@@ -1,0 +1,133 @@
+using CircuitWeave.Contracts;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.Operations;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Text;
+
+namespace CircuitWeave.Frontend.Roslyn;
+
+/// <summary>Operation-level diagnostic result. Not binding admission or HWIR.</summary>
+public sealed record RoslynScalarEffectResult(bool SafeSubset,
+    IReadOnlyList<HwDiagnostic> Diagnostics, IReadOnlyList<string> DirectCalls);
+
+/// <summary>
+/// Narrow IOperation preflight for pure scalar methods. Refuses all operations
+/// lacking an explicit hardware meaning. Full CFG, dependency-body ownership,
+/// temporal semantics and RTL equivalence remain separate gates.
+/// </summary>
+public sealed class RoslynScalarEffectPreflight
+{
+    public RoslynScalarEffectResult Analyze(IMethodSymbol method, IOperation body,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(method);
+        ArgumentNullException.ThrowIfNull(body);
+        List<HwDiagnostic> errors = new List<HwDiagnostic>();
+        SortedSet<string> calls = new SortedSet<string>(StringComparer.Ordinal);
+        void Error(string code, string reason, IOperation? operation = null)
+        {
+            TextSpan? span = operation?.Syntax.Span;
+            errors.Add(new HwDiagnostic(code, HwDiagnosticSeverity.Error, reason,
+                operation?.Syntax.SyntaxTree.FilePath, span?.Start, span?.Length));
+        }
+
+        if (!method.IsStatic || method.IsAsync || method.IsGenericMethod ||
+            method.IsVirtual || method.IsOverride || method.IsAbstract ||
+            !Scalar(method.ReturnType) || method.Parameters.Any(p =>
+                p.RefKind != RefKind.None || !Scalar(p.Type)))
+            Error("HWR0400", "Only static, non-generic, value-parameter scalar methods are supported.");
+
+        // Expression-bodied helpers (e.g. Golden SignExtendWord) are analyzed
+        // only when the operation is exactly the owned method expression, not an
+        // arbitrary child expression that could hide effects in sibling nodes.
+        bool ownedExpressionBody = method.DeclaringSyntaxReferences.Length == 1 &&
+            method.DeclaringSyntaxReferences[0].GetSyntax() is MethodDeclarationSyntax
+            {
+                ExpressionBody: { Expression: { } expression }
+            } &&
+            expression.Span == body.Syntax.Span &&
+            expression.SyntaxTree == body.Syntax.SyntaxTree;
+        if (body is not IBlockOperation and not IMethodBodyOperation && !ownedExpressionBody)
+            Error("HWR0401", "Expected an owned block, method body, or exact expression body.");
+        HashSet<IOperation> seen = new HashSet<IOperation>(ReferenceEqualityComparer.Instance);
+        void Visit(IOperation operation)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!seen.Add(operation)) return;
+            if (operation.Kind == OperationKind.Invalid)
+                Error("HWR0401", $"Invalid Roslyn operation: {operation.Kind}.", operation);
+            switch (operation)
+            {
+                case IMethodBodyOperation:
+                case IBlockOperation:
+                case IVariableDeclarationGroupOperation:
+                case IVariableDeclarationOperation:
+                case IVariableInitializerOperation:
+                case IReturnOperation:
+                case IArgumentOperation:
+                case IExpressionStatementOperation:
+                    break;
+                case IVariableDeclaratorOperation variable:
+                    if (variable.Initializer is null || !Scalar(variable.Symbol.Type) ||
+                        variable.Symbol.IsConst || variable.Symbol.RefKind != RefKind.None)
+                        Error("HWR0402", "Only initialized scalar locals are supported.", operation);
+                    break;
+                case IInvocationOperation invocation:
+                    IMethodSymbol target = invocation.TargetMethod;
+                    if (!target.IsStatic || target.IsVirtual || target.IsAbstract ||
+                        target.IsGenericMethod || target.IsExtern ||
+                        !SymbolEqualityComparer.Default.Equals(target.ContainingAssembly,
+                            method.ContainingAssembly) ||
+                        target.DeclaringSyntaxReferences.Length != 1 ||
+                        !Scalar(target.ReturnType) ||
+                        target.Parameters.Any(p => !Scalar(p.Type) || p.RefKind != RefKind.None))
+                        Error("HWR0403", "Call is not a single source-owned static scalar method.", operation);
+                    else
+                        calls.Add(target.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat));
+                    break;
+                case IConversionOperation conversion:
+                    if (conversion.Conversion.IsUserDefined ||
+                        !Scalar(conversion.Operand.Type) || !Scalar(conversion.Type) ||
+                        conversion.IsChecked)
+                        Error("HWR0404", "Checked, non-scalar or user-defined conversion refused.", operation);
+                    break;
+                case IBinaryOperation binary:
+                    if (binary.OperatorKind is not (BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or BinaryOperatorKind.Multiply
+                        or BinaryOperatorKind.And or BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr) ||
+                        binary.OperatorMethod is not null || binary.IsChecked ||
+                        !Scalar(binary.LeftOperand.Type) || !Scalar(binary.RightOperand.Type) ||
+                        !Scalar(binary.Type) ||
+                        !SymbolEqualityComparer.Default.Equals(binary.LeftOperand.Type, binary.Type) ||
+                        !SymbolEqualityComparer.Default.Equals(binary.RightOperand.Type, binary.Type))
+                        Error("HWR0405", "Unsupported, checked, overloaded or width-changing binary operation.", operation);
+                    break;
+                case ILocalReferenceOperation local:
+                    if (!Scalar(local.Type))
+                        Error("HWR0402", "Non-scalar local reference.", operation);
+                    break;
+                case IParameterReferenceOperation parameter:
+                    if (!Scalar(parameter.Type))
+                        Error("HWR0400", "Non-scalar parameter reference.", operation);
+                    break;
+                case ILiteralOperation literal:
+                    if (!Scalar(literal.Type))
+                        Error("HWR0406", "Non-scalar literal.", operation);
+                    break;
+                default:
+                    Error("HWR0407", $"Unsupported C# operation '{operation.Kind}'.", operation);
+                    break;
+            }
+            foreach (IOperation child in operation.ChildOperations)
+                Visit(child);
+        }
+        Visit(body);
+        return new(errors.Count == 0, errors.ToArray(), calls.ToArray());
+    }
+
+    private static bool Scalar(ITypeSymbol? symbol) =>
+        symbol?.SpecialType is SpecialType.System_UInt32 or SpecialType.System_Int32
+            or SpecialType.System_UInt64 or SpecialType.System_Int64
+            or SpecialType.System_UInt16 or SpecialType.System_Int16
+            or SpecialType.System_Byte or SpecialType.System_SByte
+            or SpecialType.System_Boolean;
+}

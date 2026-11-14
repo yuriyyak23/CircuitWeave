@@ -1,0 +1,156 @@
+name: cw-p00-circt-recovery
+on:
+  pull_request:
+    paths:
+      - "src/CircuitWeave.Backend.Circt/**"
+      - "tests/CircuitWeave.P00.Circt.*/**"
+      - ".github/workflows/cw-p00-circt-recovery.yml"
+      - "docs/implementation/P00_*.md"
+  workflow_dispatch:
+jobs:
+  circt-addword-candidate:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Enforce P00 exclusive path ownership
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin main
+          while IFS= read -r changed; do
+            case "$changed" in
+              src/CircuitWeave.Backend.Circt/*|tests/CircuitWeave.P00.Circt.*/*|.github/workflows/cw-p00-circt-recovery.yml|docs/implementation/P00_*.md) ;;
+              *) echo "P00 ownership violation: $changed" >&2; exit 1 ;;
+            esac
+          done < <(git diff --name-only origin/main...HEAD)
+          echo "P00 exclusive path ownership PASS"
+      - uses: actions/checkout@v4
+        with:
+          repository: yuriyyak23/HybridCPU-v2
+          ref: 6946ccab9d888f7dae0a4d8e18480f436138acd9
+          path: pinned-golden
+          persist-credentials: false
+      - name: Verify pinned Golden commit and Git blob
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C pinned-golden rev-parse HEAD)" = "6946ccab9d888f7dae0a4d8e18480f436138acd9"
+          test "$(git hash-object pinned-golden/HybridCPU_ISE/CloseToHSL/Core/Execution/Scalar/ALU/ScalarAluOps.cs)" = "c375dd8f9388fb09bf0cb8c4c09a06f3a25403bc"
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Pin and verify CIRCT firtool-1.160.0 distribution archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 --retry-delay 3 \
+            "https://github.com/llvm/circt/releases/download/firtool-1.160.0/circt-full-shared-linux-x64.tar.gz" \
+            -o "$RUNNER_TEMP/circt-full-shared-linux-x64.tar.gz"
+          echo "1dd7ecc0b24706c77da9f09a0578ccfd9385773271e83321737d255f2d86c823  $RUNNER_TEMP/circt-full-shared-linux-x64.tar.gz" | sha256sum -c -
+          # P10 ToolBridge rejects user-owned executables and LD_LIBRARY_PATH:
+          # install the verified archive in a root-owned, immutable CLI prefix.
+          # /opt is world-writable (0777) on GitHub hosted runners: it does
+          # NOT satisfy P10's requirement that every ancestor be immutable.
+          # /usr/local/libexec is expected to be root-owned and non-writable.
+          sudo install -d -m 0755 /usr/local/libexec/circuitweave-p00
+          sudo tar --no-same-owner -xzf "$RUNNER_TEMP/circt-full-shared-linux-x64.tar.gz" -C /usr/local/libexec/circuitweave-p00
+          # The trusted CIRCT release archive may carry group-writable modes.
+          # P10 validates every executable-path ancestor, not just file owner.
+          sudo chmod -R go-w /usr/local/libexec/circuitweave-p00
+          CIRCT_OPT="$(find /usr/local/libexec/circuitweave-p00 -type f -name circt-opt -print -quit)"
+          test -n "$CIRCT_OPT"
+          echo "CIRCT_OPT=$CIRCT_OPT" >> "$GITHUB_ENV"
+          CIRCT_LIB="$(find /usr/local/libexec/circuitweave-p00 -type d -name lib -print -quit)"
+          test -n "$CIRCT_LIB"
+          # Root-owned system loader cache replaces forbidden LD_* child env.
+          printf '%s\n' "$CIRCT_LIB" | sudo tee /etc/ld.so.conf.d/circuitweave-p00.conf
+          sudo ldconfig
+          test "$(stat -c %u "$CIRCT_OPT")" = "0"
+          test "$(stat -c %u "$CIRCT_LIB")" = "0"
+          for part in /usr /usr/local /usr/local/libexec /usr/local/libexec/circuitweave-p00 /usr/local/libexec/circuitweave-p00/firtool-1.160.0 \
+            /usr/local/libexec/circuitweave-p00/firtool-1.160.0/bin "$CIRCT_OPT"; do
+            stat -c '%n owner=%u mode=%a type=%F' "$part"
+            test "$(stat -c %u "$part")" = 0
+            mode="$(stat -c %a "$part")"
+            # P10 bridge performs the definitive Linux statx mode and symlink checks.
+          done
+          test -z "$(ldd "$CIRCT_OPT" | grep 'not found' || true)"
+      - name: Inspect pinned external tool version and shared libraries
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$CIRCT_OPT" --version | tee "$RUNNER_TEMP/p00-circt-version.txt"
+          if ! grep -Fx "CIRCT firtool-1.160.0" "$RUNNER_TEMP/p00-circt-version.txt"; then
+            echo "HWC0708: CIRCT release banner mismatch" >&2
+            exit 1
+          fi
+          ldd "$CIRCT_OPT"
+          sha256sum "$CIRCT_OPT"
+          test "$(sha256sum "$CIRCT_OPT" | cut -d ' ' -f1)" = "187c0c0f0f1464a58997a3e99ca96560cc002b97276cc38c12c28addf0112c4e"
+          dotnet --info
+      - name: Install independent RTL simulator (version logged, not fully pinned)
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y iverilog=12.0-3
+          iverilog -V | head -12
+          sha256sum "$(command -v iverilog)"
+          test "$(sha256sum "$(command -v iverilog)" | cut -d ' ' -f1)" = "f5036494e3adabe20f064adbcf1717f6de65c4688773899ae08534d09dd80bf1"
+          vvp -V 2>&1 | head -4
+      - name: Restore and build integration harness
+        shell: bash
+        run: |
+          dotnet restore src/CircuitWeave.Backend.Circt/CircuitWeave.Backend.Circt.csproj
+          dotnet build src/CircuitWeave.Backend.Circt/CircuitWeave.Backend.Circt.csproj --no-restore --configuration Release
+          dotnet restore tests/CircuitWeave.P00.Circt.Recovery/CircuitWeave.P00.Circt.Recovery.csproj
+          dotnet build tests/CircuitWeave.P00.Circt.Recovery/CircuitWeave.P00.Circt.Recovery.csproj --no-restore --configuration Release
+      - name: Pinned Golden AST to validated HWIR to pinned CIRCT candidate SystemVerilog
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$PWD/candidate-work"
+          dotnet run --no-build --configuration Release --project tests/CircuitWeave.P00.Circt.Recovery/CircuitWeave.P00.Circt.Recovery.csproj -- \
+            pinned-golden/HybridCPU_ISE/CloseToHSL/Core/Execution/Scalar/ALU/ScalarAluOps.cs \
+            samples/HybridCPU/bindings.v0.2.json \
+            "$CIRCT_OPT" "$PWD/candidate-work"
+      - name: Independent Icarus Verilog C#-oracle differential simulation (candidate only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          iverilog -g2012 -s tb -o "$PWD/candidate-work/sim.vvp" \
+            "$PWD/candidate-work/scalar_addw.sv" "$PWD/candidate-work/tb.sv"
+          vvp "$PWD/candidate-work/sim.vvp"
+      - name: Negative fault injection must be detected by C# ↔ RTL differential checker
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          source = Path("candidate-work/tb.sv").read_text()
+          before = "  initial begin"
+          if source.count(before) != 1:
+              raise RuntimeError("Cannot safely inject a single output mutation")
+          mutant = source.replace(before, before + "\n    force dut.result = 64'h0000000000000000;", 1)
+          Path("candidate-work/tb.mutant.sv").write_text(mutant)
+          PY
+          iverilog -g2012 -s tb -o "$PWD/candidate-work/sim.mutant.vvp" \
+            "$PWD/candidate-work/scalar_addw.sv" "$PWD/candidate-work/tb.mutant.sv"
+          if vvp "$PWD/candidate-work/sim.mutant.vvp"; then
+            echo "FAIL: mutated RTL output was not detected by the differential oracle"
+            exit 1
+          fi
+          echo "Mutation rejection PASS: forced incorrect RTL result detected"
+      - name: Record candidate artifact digests (not acceptance evidence)
+        shell: bash
+        run: |
+          git rev-parse HEAD
+          git -C pinned-golden rev-parse HEAD
+          git hash-object pinned-golden/HybridCPU_ISE/CloseToHSL/Core/Execution/Scalar/ALU/ScalarAluOps.cs
+          sha256sum pinned-golden/HybridCPU_ISE/CloseToHSL/Core/Execution/Scalar/ALU/ScalarAluOps.cs samples/HybridCPU/bindings.v0.2.json samples/HybridCPU/bindings.lock.example.json
+          sha256sum candidate-work/scalar_addw.sv candidate-work/tb.sv
+          printf '%s\n' "P00 candidate-only: ACCEPTED RTL = NO-GO; FORMAL = NOT RUN; FULL CPU = NOT RUN"

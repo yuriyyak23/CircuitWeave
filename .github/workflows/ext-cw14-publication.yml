@@ -1,0 +1,49 @@
+name: ext-cw14-publication
+on:
+  pull_request:
+    paths:
+      - 'src/CircuitWeave.Visualization.Publishing/External/ExternalPublicationContracts.cs'
+      - 'src/CircuitWeave.Visualization.Publishing/External/ArtifactProjection/**'
+      - 'tests/CircuitWeave.EXT14.Publication/**'
+      - '.github/workflows/ext-cw14-publication.yml'
+      - 'docs/implementation/EXT14_Publication.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  candidate-raw-publication:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Show exact SDK and OS
+        run: |
+          dotnet --info
+          uname -a
+      - name: Restore pinned net11 project
+        run: dotnet restore tests/CircuitWeave.EXT14.Publication/CircuitWeave.EXT14.Publication.csproj
+      - name: Build production projection and standalone harness
+        run: dotnet build tests/CircuitWeave.EXT14.Publication/CircuitWeave.EXT14.Publication.csproj -c Release --no-restore
+      - name: Run candidate roundtrip and negative cases (NO native EDA)
+        run: dotnet run --project tests/CircuitWeave.EXT14.Publication/CircuitWeave.EXT14.Publication.csproj -c Release --no-build
+      - name: Enforce EXT14 exclusive write allowlist
+        shell: bash
+        run: |
+          git fetch --no-tags origin main
+          while IFS= read -r file; do
+            case "$file" in
+              src/CircuitWeave.Visualization.Publishing/External/ExternalPublicationContracts.cs|src/CircuitWeave.Visualization.Publishing/External/ArtifactProjection/*|tests/CircuitWeave.EXT14.Publication/*|.github/workflows/ext-cw14-publication.yml|docs/implementation/EXT14_Publication.md)
+                printf 'allowed: %s\n' "$file" ;;
+              *)
+                printf 'FORBIDDEN: %s\n' "$file" >&2
+                exit 1 ;;
+            esac
+          done < <(git diff --name-only origin/main...HEAD)

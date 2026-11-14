@@ -1,0 +1,45 @@
+name: EXT10 offline reusable IP
+on:
+  pull_request:
+    paths:
+      - 'src/CircuitWeave.IP/External/IpSourceContracts.cs'
+      - 'src/CircuitWeave.IP/External/ReusableIp/**'
+      - 'tests/CircuitWeave.EXT10.ReusableIp/**'
+      - '.github/workflows/ext-cw10-reusable-ip.yml'
+      - 'docs/implementation/EXT10_ReusableIp.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ext10-offline:
+    name: Offline source pins and negative gates (no EDA)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5, Node 24
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5, Node 24
+        with:
+          global-json-file: global.json
+      - name: SDK and immutable workflow provenance
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          dotnet --info
+          sha256sum "$(readlink -f "$(command -v dotnet)")"
+      - name: Restore isolated EXT10 test project
+        run: dotnet restore tests/CircuitWeave.EXT10.ReusableIp/CircuitWeave.EXT10.ReusableIp.csproj
+      - name: Build isolated EXT10 tests
+        run: dotnet build tests/CircuitWeave.EXT10.ReusableIp/CircuitWeave.EXT10.ReusableIp.csproj --no-restore -c Release
+      - name: Execute negative and positive source-policy assertions (mandatory)
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet run --project tests/CircuitWeave.EXT10.ReusableIp/CircuitWeave.EXT10.ReusableIp.csproj --no-build -c Release | tee ext10-assertions.log
+          grep -Eq '^EXT10 source/policy checks PASS: [1-9][0-9]*; EDA NOT RUN; provider lock BLOCKED
+ ext10-assertions.log
+      - name: dotnet test smoke command (console project has no discoverable unit tests)
+        run: dotnet test tests/CircuitWeave.EXT10.ReusableIp/CircuitWeave.EXT10.ReusableIp.csproj --no-restore -c Release

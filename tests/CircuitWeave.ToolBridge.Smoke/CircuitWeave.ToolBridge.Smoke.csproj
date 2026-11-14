@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType></PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/CircuitWeave.ToolBridge/CircuitWeave.ToolBridge.csproj" />
+    <ProjectReference Include="../../src/CircuitWeave.Orchestration/CircuitWeave.Orchestration.csproj" />
+    <ProjectReference Include="../../src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj" />
+    <ProjectReference Include="../../src/CircuitWeave.Backend.Circt/CircuitWeave.Backend.Circt.csproj" />
+  </ItemGroup>
+</Project>

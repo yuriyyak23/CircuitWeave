@@ -1,0 +1,50 @@
+name: ext-cw09-csr
+on:
+  pull_request:
+    paths:
+      - 'src/CircuitWeave.IP/External/RegisterGenerationContracts.cs'
+      - 'src/CircuitWeave.IP/External/CsrGeneration/**'
+      - 'tests/CircuitWeave.EXT09.Csr/**'
+      - '.github/workflows/ext-cw09-csr.yml'
+      - 'docs/implementation/EXT09_Csr.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  csr-contract-and-negative-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: SDK and commit
+        run: |
+          dotnet --info
+          git rev-parse HEAD
+      - name: Dedicated EXT09 scope audit
+        if: github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin '+refs/heads/main:refs/remotes/origin/main'
+          git diff --name-only origin/main...HEAD | tee /tmp/ext09-changed.txt
+          if grep -Ev '^(src/CircuitWeave\.IP/External/RegisterGenerationContracts\.cs$|src/CircuitWeave\.IP/External/CsrGeneration/|tests/CircuitWeave\.EXT09\.Csr/|\.github/workflows/ext-cw09-csr\.yml$|docs/implementation/EXT09_Csr\.md$)' /tmp/ext09-changed.txt; then
+            echo "EXT09 ownership violation"; exit 1
+          fi
+          test -s /tmp/ext09-changed.txt
+      - name: Restore standalone EXT09 project
+        run: dotnet restore tests/CircuitWeave.EXT09.Csr/CircuitWeave.EXT09.Csr.csproj
+      - name: Build production and test contracts
+        run: dotnet build tests/CircuitWeave.EXT09.Csr/CircuitWeave.EXT09.Csr.csproj --no-restore -c Release
+      - name: Reference trace, malformed input and synthetic pinned-receipt negatives
+        run: dotnet run --project tests/CircuitWeave.EXT09.Csr/CircuitWeave.EXT09.Csr.csproj --no-build -c Release
+      - name: Fresh process deterministic replay
+        run: dotnet run --project tests/CircuitWeave.EXT09.Csr/CircuitWeave.EXT09.Csr.csproj --no-build -c Release
+      # NO PeakRDL invocation here: approved isolated ToolBridge host and immutable
+      # native interpreter+wheel closure are not provisioned by this workflow.

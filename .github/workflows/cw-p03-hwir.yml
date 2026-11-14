@@ -1,0 +1,30 @@
+name: cw-p03-hwir
+
+on:
+  pull_request:
+    paths:
+      - 'src/CircuitWeave.HWIR/**'
+      - 'schemas/hwir.v0.1.schema.json'
+      - 'tests/CircuitWeave.P03.HwirCanonical/**'
+      - '.github/workflows/cw-p03-hwir.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  hwir-canonical-semantic-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Actual SDK and toolchain
+        run: dotnet --info
+      - name: Restore dedicated P03 executable smoke
+        run: dotnet restore tests/CircuitWeave.P03.HwirCanonical/CircuitWeave.P03.HwirCanonical.csproj
+      - name: Build dedicated P03 executable smoke
+        run: dotnet build tests/CircuitWeave.P03.HwirCanonical/CircuitWeave.P03.HwirCanonical.csproj --no-restore -c Release
+      - name: Execute positive/negative/mutation/determinism checks
+        run: dotnet run --project tests/CircuitWeave.P03.HwirCanonical/CircuitWeave.P03.HwirCanonical.csproj --no-build -c Release

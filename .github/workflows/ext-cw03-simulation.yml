@@ -1,0 +1,85 @@
+name: ext-cw03-simulation
+on:
+  pull_request:
+    paths:
+      - 'src/CircuitWeave.Verification/External/SimulationContracts.cs'
+      - 'src/CircuitWeave.Verification/External/Simulation/**'
+      - 'tests/CircuitWeave.EXT03.Simulation/**'
+      - 'docs/implementation/EXT03_Simulation.md'
+      - '.github/workflows/ext-cw03-simulation.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unit-and-qualified-native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CW_EXT03_IVERILOG_PATH: ${{ vars.CW_EXT03_IVERILOG_PATH }}
+      CW_EXT03_IVERILOG_SHA256: ${{ vars.CW_EXT03_IVERILOG_SHA256 }}
+      CW_EXT03_IVERILOG_VERSION: ${{ vars.CW_EXT03_IVERILOG_VERSION }}
+      CW_EXT03_IVERILOG_VERSION_TRANSCRIPT_SHA256: ${{ vars.CW_EXT03_IVERILOG_VERSION_TRANSCRIPT_SHA256 }}
+      CW_EXT03_VVP_PATH: ${{ vars.CW_EXT03_VVP_PATH }}
+      CW_EXT03_VVP_SHA256: ${{ vars.CW_EXT03_VVP_SHA256 }}
+      CW_EXT03_VVP_VERSION: ${{ vars.CW_EXT03_VVP_VERSION }}
+      CW_EXT03_VVP_VERSION_TRANSCRIPT_SHA256: ${{ vars.CW_EXT03_VVP_VERSION_TRANSCRIPT_SHA256 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: SDK inventory
+        run: dotnet --info
+      - name: Restore isolated EXT03 test project
+        run: dotnet restore tests/CircuitWeave.EXT03.Simulation/CircuitWeave.EXT03.Simulation.csproj
+      - name: Build isolated EXT03 test project
+        run: dotnet build tests/CircuitWeave.EXT03.Simulation/CircuitWeave.EXT03.Simulation.csproj -c Release --no-restore
+      - name: Non-native negative and transcript tests
+        run: dotnet run --project tests/CircuitWeave.EXT03.Simulation/CircuitWeave.EXT03.Simulation.csproj -c Release --no-build -- --unit
+      - name: Approved native tools gate (NOT RUN unless full pin set)
+        id: native
+        shell: bash
+        run: |
+          set -euo pipefail
+          names=(
+            CW_EXT03_IVERILOG_PATH CW_EXT03_IVERILOG_SHA256
+            CW_EXT03_IVERILOG_VERSION CW_EXT03_IVERILOG_VERSION_TRANSCRIPT_SHA256
+            CW_EXT03_VVP_PATH CW_EXT03_VVP_SHA256
+            CW_EXT03_VVP_VERSION CW_EXT03_VVP_VERSION_TRANSCRIPT_SHA256
+          )
+          count=0
+          for name in "${names[@]}"; do
+            if [[ -n "${!name:-}" ]]; then count=$((count + 1)); fi
+          done
+          if [[ $count -eq 0 ]]; then
+            echo "::notice title=EXT03 Native NOT RUN::No approved Icarus and VVP pins."
+            echo "Native EDA: NOT RUN (no approved native binary/version pins)." >> "$GITHUB_STEP_SUMMARY"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ $count -ne ${#names[@]} ]]; then
+            echo "::error::BLOCKED: partial native tool pins; no fallback or PATH search."
+            echo "Native EDA: BLOCKED (partial pin set)." >> "$GITHUB_STEP_SUMMARY"
+            exit 42
+          fi
+          [[ "$CW_EXT03_IVERILOG_PATH" == /* && "$CW_EXT03_VVP_PATH" == /* ]] || exit 42
+          [[ -x "$CW_EXT03_IVERILOG_PATH" && -x "$CW_EXT03_VVP_PATH" ]] || {
+            echo "::error::BLOCKED: pinned native tools absent"; exit 42;
+          }
+          printf '%s  %s\n' "$CW_EXT03_IVERILOG_SHA256" "$CW_EXT03_IVERILOG_PATH" |
+            sha256sum -c -
+          printf '%s  %s\n' "$CW_EXT03_VVP_SHA256" "$CW_EXT03_VVP_PATH" |
+            sha256sum -c -
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+          echo "Native EDA: PIN PRECHECK PASSED (not evidence of simulation)." >> "$GITHUB_STEP_SUMMARY"
+      - name: Real Icarus vectors, RTL/reset mutations, unknowns and VCD
+        if: steps.native.outputs.ready == 'true'
+        run: dotnet run --project tests/CircuitWeave.EXT03.Simulation/CircuitWeave.EXT03.Simulation.csproj -c Release --no-build -- --real
+      - name: Report qualified native test result
+        if: steps.native.outputs.ready == 'true' && success()
+        shell: bash
+        run: echo "Native EDA: test executable reported PASS (scoped raw vector observations only)." >> "$GITHUB_STEP_SUMMARY"

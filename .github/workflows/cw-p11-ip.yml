@@ -1,0 +1,46 @@
+name: cw-p11-ip
+on:
+  pull_request:
+    paths:
+      - 'src/CircuitWeave.IP/**'
+      - 'tests/CircuitWeave.P11.IP/**'
+      - '.github/workflows/cw-p11-ip.yml'
+      - 'docs/implementation/P11_*.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  local-ip-qualification:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: SDK / commit provenance
+        run: |
+          dotnet --info
+          git rev-parse HEAD
+          git rev-parse origin/main
+      - name: Exclusive P11 path audit
+        shell: bash
+        run: |
+          git diff --name-only origin/main...HEAD | while IFS= read -r path; do
+            case "$path" in
+              src/CircuitWeave.IP/*|tests/CircuitWeave.P11.IP/*|.github/workflows/cw-p11-ip.yml|docs/implementation/P11_*.md) ;;
+              *) echo "P11 path ownership violation: $path"; exit 1;;
+            esac
+          done
+      - name: Restore P11 independent smoke
+        run: dotnet restore tests/CircuitWeave.P11.IP/CircuitWeave.P11.IP.csproj
+      - name: Build P11 independent smoke
+        run: dotnet build tests/CircuitWeave.P11.IP/CircuitWeave.P11.IP.csproj --no-restore -c Release
+      - name: Exact match / negative mutations / explicit evidence / lock replay
+        run: dotnet run --project tests/CircuitWeave.P11.IP/CircuitWeave.P11.IP.csproj --no-build -c Release
+      - name: Deterministic fresh-process replay
+        run: dotnet run --project tests/CircuitWeave.P11.IP/CircuitWeave.P11.IP.csproj --no-build -c Release

@@ -1,0 +1,577 @@
+using System.Text;
+using System.Text.Json;
+using CircuitWeave.Bindings;
+using CircuitWeave.Contracts;
+using CircuitWeave.HWIR;
+using CircuitWeave.Verification;
+using CircuitWeave.Verification.IndependentLadder;
+
+// All test source, RTL and simulator are independently hand-written FIXTURES.
+// They exercise the evidence contract; they do NOT qualify a real RTL backend.
+static void Check(bool value, string message)
+{
+    if (!value) throw new InvalidOperationException(message);
+}
+static string Sha(string text) => ImmutableVerificationEvidence.HashText(text);
+static void Write(string path, string content) => File.WriteAllText(path, content, new UTF8Encoding(false));
+static VerificationEvidence Stage(VerificationLadderResult r, VerificationStage stage) =>
+    r.Evidence.Single(x => x.Stage == stage);
+
+var root = Path.Combine(Path.GetTempPath(), "cw-p06-" + Guid.NewGuid().ToString("N"));
+Directory.CreateDirectory(root);
+try
+{
+    var sourceFile = Path.Combine(root, "frozen.cs");
+    var lockFile = Path.Combine(root, "binding.lock.json");
+    var hwirFile = Path.Combine(root, "design.hwir.json");
+    var oracleFile = Path.Combine(root, "independent-oracle.cs");
+    var rtlFile = Path.Combine(root, "candidate.sv");
+    var simFile = Path.Combine(root, "fixture-simulator.sh");
+    Write(sourceFile, "static ulong AddWord(ulong a, ulong b) => unchecked((ulong)(long)(int)((uint)a+(uint)b));");
+    Write(oracleFile, "independently pinned Golden fixture, not a generated RTL oracle");
+    var sample = HardwareManifestCodec.LoadFile("samples/HybridCPU/bindings.v0.2.json");
+    var original = sample.Bindings.Single(x => x.BindingId == "hybridcpu.scalar.addword.v1");
+    var source = original.Source with
+    {
+        Assembly = "YAKSys_Hybrid_CPU",
+        SourceDigest = ImmutableVerificationEvidence.Sha256(File.ReadAllBytes(sourceFile)),
+        SymbolDigest = new string('b',64)
+    };
+    var binding = original with
+    {
+        Source = source,
+        Hardware = original.Hardware with { Signedness = "unsigned" },
+        Policy = original.Policy with
+        {
+            RequiredLadder = ["SourceIdentity", "CanonicalHwir", "GoldenVectors",
+                "RtlSimulation", "BoundedFormal", "RtlEquivalence"]
+        }
+    };
+    var manifest = sample with { Bindings = [binding] };
+    var symbol = new HwSourceSymbolIdentity(source.Repository,source.Commit,source.Path,
+        source.Assembly!,source.Type,source.Member,source.MemberKind,source.ParameterTypes,
+        source.ReturnType,source.GenericArity,source.SourceDigest,source.SymbolDigest);
+    var u64 = new HwBitVectorType(64);
+    var u32 = new HwBitVectorType(32);
+    var s32 = new HwBitVectorType(32,HwSignedness.Signed);
+    var s64 = new HwBitVectorType(64,HwSignedness.Signed);
+    HwPortContract[] ports =
+    [
+        new("lhs",HwPortDirection.Input,u64),
+        new("rhs",HwPortDirection.Input,u64),
+        new("result",HwPortDirection.Output,u64)
+    ];
+    var contract = new HwHardwareContract(binding.Hardware.SemanticId,
+        HwModuleKind.Combinational,ports,new HwTimingContract(0,1));
+    var closure = new HwSourceClosure(new string('c',64),
+        [new string('d',64)], [new string('e',64)]);
+    var resolution = new BindingResolutionResult(HwAdmissionVerdict.Admitted,
+        binding,symbol,contract,[],closure);
+    var target = new HwTargetDescription("portable","generic","circt",
+        ToolchainDigest: HardwareBindingLockCodec.ComputeToolchainDigest(manifest));
+    var locked = HardwareBindingLockCodec.Create(manifest,[resolution],target);
+    Write(lockFile,HardwareBindingLockCodec.CanonicalJson(locked));
+
+    var origin = new HwSourceOrigin(source.Repository,source.Commit,source.Path,
+        source.Assembly!,source.Type,source.Member,source.SymbolDigest!,HwSourceRole.Primary);
+    HwNode[] nodes =
+    [
+        new HwOperationNode("l32","trunc",["lhs"],u32),
+        new HwOperationNode("r32","trunc",["rhs"],u32),
+        new HwOperationNode("sum","add",["l32","r32"],u32),
+        new HwOperationNode("signed","bitcast",["sum"],s32),
+        new HwOperationNode("expanded","sext",["signed"],s64),
+        new HwOperationNode("result64","bitcast",["expanded"],u64),
+        new HwOutputDriveNode("drive","result","result64")
+    ];
+    var module = new HwModule("top","scalar_addw",ports,nodes,[],contract,origin);
+    var design = new HwDesign("hwir/v0.1","top",[module],
+        new HwToolchainIdentity("11.0.100-rc.2.26504.105","15.0","hwp-scalar-v1","circt"),[]);
+    var validator = new ScalarCombinationalHardwareIrValidator();
+    var admission = validator.Validate(design);
+    Check(admission.Accepted && admission.Validated is not null,
+        "fixture semantic admission");
+    // Reproduce the current scalar validator's exact frozen canonical projection;
+    // P03 must replace this duplication with its separately validated serializer.
+    var hwirJson = JsonSerializer.Serialize(new
+    {
+        profile = "CircuitWeave/scalar-candidate/v1",
+        design.SchemaVersion,design.TopModule,design.Toolchain,
+        module.Id,module.Name,module.Origin,module.Contract,
+        ports = module.Ports.OrderBy(p => p.Name,StringComparer.Ordinal).ToArray(),
+        nodes = module.Nodes.OrderBy(n => n.Id,StringComparer.Ordinal).Select(n => n switch
+        {
+            HwConstantNode c => (object)new { kind = "const",c.Id,c.Type,c.BitPattern,c.Origin },
+            HwOperationNode o => new { kind = "op",o.Id,o.Opcode,o.Operands,o.ResultType,
+                o.Overflow,o.Faults,o.Origin },
+            HwOutputDriveNode d => new { kind = "drive",d.Id,d.OutputPort,d.Value,d.Origin },
+            _ => throw new InvalidOperationException("Unexpected node.")
+        }).ToArray()
+    });
+    Write(hwirFile,hwirJson);
+    Check(Sha(hwirJson)==admission.Validated!.CanonicalDigest,"canonical HWIR digest replay");
+    Write(rtlFile, "module scalar_addw(input [63:0] lhs,rhs,output [63:0] result); " +
+        "wire [31:0] low = lhs[31:0]+rhs[31:0]; " +
+        "assign result = {{32{low[31]}},low}; endmodule\n");
+    var pins = new[] { new VerificationRtlFile("candidate.sv",
+        ImmutableVerificationEvidence.Sha256(File.ReadAllBytes(rtlFile))) };
+    static GoldenInputVector Input(string lhs,string rhs) =>
+        new(new Dictionary<string,string> { ["lhs"]=lhs,["rhs"]=rhs });
+    static GoldenOutputVector Output(string value) =>
+        new(new Dictionary<string,string> { ["result"]=value });
+    var vectors = new[]
+    {
+        Input("0x000000007fffffff","0x0000000000000001"),
+        Input("0x0000000000000000","0x0000000000000001")
+    };
+    // Hand-checked independent fixture values, not computed by the RTL emitter.
+    var pairs = new[]
+    {
+        new VerificationVectorPair(vectors[0],Output("0xffffffff80000000")),
+        new VerificationVectorPair(vectors[1],Output("0x0000000000000001"))
+    };
+    var expectedPayload = JsonSerializer.Serialize(pairs);
+
+    void MakeScript(string json)
+    {
+        // Output produced afresh by the independent subprocess adapter.
+        Write(simFile,"#!/bin/sh\ncat >/dev/null\ncat > sim-output.json <<'CW_P06_PAYLOAD'\n" +
+            json + "\nCW_P06_PAYLOAD\ncat sim-output.json\n");
+        File.SetUnixFileMode(simFile,UnixFileMode.UserRead|UnixFileMode.UserWrite|
+            UnixFileMode.UserExecute|UnixFileMode.GroupRead|UnixFileMode.GroupExecute);
+    }
+    VerificationToolPin Pin() => new(simFile,
+        ImmutableVerificationEvidence.Sha256(File.ReadAllBytes(simFile)),
+        "p06-fixture-tool/v1",[],JsonSerializer.Serialize(new[] { simFile }));
+    MakeScript(expectedPayload);
+    VerificationMaterial Material(VerificationToolPin? tool = null) => new()
+    {
+        Manifest=manifest, Resolutions=[resolution],Target=target,
+        SourceFile=sourceFile,LockFile=lockFile,HwirFile=hwirFile,
+        OracleSourceFile=oracleFile,
+        OracleSourceSha256=ImmutableVerificationEvidence.Sha256(File.ReadAllBytes(oracleFile)),
+        RtlFiles=pins,Vectors=vectors,SimulatorTool=tool??Pin()
+    };
+    var adapter = new PinnedProcessVerificationAdapter(new Dictionary<VerificationStage,
+        IReadOnlyList<string>> { [VerificationStage.RtlSimulation]=["sim-output.json"] });
+    var golden = new TestOracle();
+    var material = Material();
+    async Task<VerificationLadderResult> Run(VerificationMaterial m,
+        IIndependentRtlSimulator? sim = null,
+        IIndependentVerificationTool? formalTool = null,
+        IIndependentStageAttestationGate? attestation = null,
+        IHardwareRetireTraceComparator? retireComparer = null,
+        IHardwareCycleTraceComparator? cycleComparer = null) =>
+        await new HardwareVerificationLadder(new FixedMaterialProvider(m),golden,
+            sim??adapter,formalTool,retireComparer,cycleComparer,attestation,
+            new FixtureOracleGate(valid:true))
+            .RunAsync(binding,admission.Validated!,root);
+
+    var unqualifiedOracle = await new HardwareVerificationLadder(
+        new FixedMaterialProvider(material), golden, adapter)
+        .RunAsync(binding, admission.Validated!, root);
+    Check(Stage(unqualifiedOracle,VerificationStage.GoldenVectors).Disposition ==
+        VerificationDisposition.Blocked &&
+        Stage(unqualifiedOracle,VerificationStage.GoldenVectors).DiagnosticCode ==
+            "HWV0620",
+        "matching oracle source file SHA is not sufficient to qualify injected code");
+    var invalidOracle = await new HardwareVerificationLadder(
+        new FixedMaterialProvider(material), golden, adapter,
+        oracleProvenanceGate:new FixtureOracleGate(valid:false))
+        .RunAsync(binding, admission.Validated!, root);
+    Check(Stage(invalidOracle,VerificationStage.GoldenVectors).Disposition ==
+        VerificationDisposition.Blocked,
+        "oracle attestation with wrong source binding must be blocked");
+
+    var first = await Run(material);
+    Check(Stage(first,VerificationStage.SourceIdentity).Disposition==VerificationDisposition.Passed,
+        "source/lock provenance stage");
+    Check(Stage(first,VerificationStage.HardwareAdmission).Disposition==VerificationDisposition.Passed,
+        "semantic HWIR admission stage");
+    Check(Stage(first,VerificationStage.CanonicalHwir).Disposition==VerificationDisposition.Passed,
+        "canonical bytes");
+    Check(Stage(first,VerificationStage.GoldenVectors).Disposition==VerificationDisposition.Passed,
+        "genuine Golden fixture evaluation");
+    Check(Stage(first,VerificationStage.RtlSimulation).Disposition==VerificationDisposition.Passed,
+        "executed independent simulator fixture with exact matching paired input: " +
+        JsonSerializer.Serialize(Stage(first,VerificationStage.RtlSimulation)));
+    Check(Stage(first,VerificationStage.BoundedFormal).Disposition==VerificationDisposition.Blocked &&
+        Stage(first,VerificationStage.RtlEquivalence).Disposition==VerificationDisposition.Blocked &&
+        first.Disposition==VerificationDisposition.Blocked,"formal/equivalence mandatory fail-closed");
+    Check(first.Evidence.Count==Enum.GetValues<VerificationStage>().Length,"exact stage count");
+    var frozen = ImmutableVerificationEvidence.Serialize(first);
+    using (var document = JsonDocument.Parse(frozen))
+        Check(document.RootElement.GetProperty("schemaVersion").GetString() ==
+            "cw.verification.evidence/v2" &&
+            document.RootElement.GetProperty("requiredStages").GetArrayLength() ==
+                first.RequiredStages.Count,
+            "versioned v2 evidence includes exact mandatory stage inventory");
+    var evidencePath = Path.Combine(root, "immutable-evidence.json");
+    var publishedSha = ImmutableVerificationEvidence.PublishNew(evidencePath, first);
+    Check(publishedSha == ImmutableVerificationEvidence.Sha256(File.ReadAllBytes(evidencePath)) &&
+        File.ReadAllText(evidencePath) == frozen, "immutable JSON publication and replay");
+    var refusedOverwrite = false;
+    try { ImmutableVerificationEvidence.PublishNew(evidencePath, first); }
+    catch (IOException) { refusedOverwrite = true; }
+    Check(refusedOverwrite && File.ReadAllText(evidencePath) == frozen,
+        "published immutable evidence cannot be overwritten");
+    Check(first.Evidence.All(ImmutableVerificationEvidence.IsAuthenticId),"evidence id hashes");
+    var second = await Run(material);
+    Check(frozen==ImmutableVerificationEvidence.Serialize(second),"deterministic evidence replay");
+    var inconsistent = false;
+    try { _ = ImmutableVerificationEvidence.Serialize(first with
+        { Disposition = VerificationDisposition.Passed }); }
+    catch (InvalidOperationException ex) when (ex.Message.Contains("HWV0617"))
+    { inconsistent = true; }
+    Check(inconsistent, "forged terminal PASS with mandatory blocked must refuse");
+    inconsistent = false;
+    try { _ = ImmutableVerificationEvidence.Serialize(first with
+        { RequiredStages = [] }); }
+    catch (InvalidOperationException ex) when (ex.Message.Contains("HWV0617"))
+    { inconsistent = true; }
+    Check(inconsistent, "missing mandatory stage declaration must refuse");
+    Check(first.RequiredStages.Contains(VerificationStage.BoundedFormal) &&
+        first.RequiredStages.Contains(VerificationStage.RtlEquivalence),
+        "complete exact mandatory stage snapshot");
+    var altered = first.Evidence[0] with { RtlDigest = new string('f',64) };
+    Check(!ImmutableVerificationEvidence.IsAuthenticId(altered),
+        "tampered immutable evidence must invalidate its identity");
+    var originalSource = File.ReadAllText(sourceFile);
+    var racy = await Run(material,new MutatingSimulator(adapter,sourceFile));
+    Check(Stage(racy,VerificationStage.SourceIdentity).Disposition==
+        VerificationDisposition.Blocked &&
+        Stage(racy,VerificationStage.SourceIdentity).DiagnosticCode=="HWV0618",
+        "source mutation during tool execution must invalidate provenance");
+    Write(sourceFile,originalSource);
+    Check(!string.IsNullOrEmpty(Stage(first,VerificationStage.RtlSimulation).InputSha256) &&
+        !string.IsNullOrEmpty(Stage(first,VerificationStage.RtlSimulation).OutputSha256) &&
+        !string.IsNullOrEmpty(Stage(first,VerificationStage.RtlSimulation).ToolVersion) &&
+        ImmutableVerificationEvidence.IsSha256(
+            Stage(first,VerificationStage.RtlSimulation).ToolBinarySha256),
+        "tool/inputs/outputs provenance");
+
+    async Task BlockedMutation(string path,string content,VerificationStage stage)
+    {
+        var old = File.ReadAllText(path);
+        Write(path,content);
+        var result = await Run(material);
+        Check(Stage(result,stage).Disposition==VerificationDisposition.Blocked &&
+            result.Disposition!=VerificationDisposition.Passed,
+            "stale mutation must block "+stage);
+        Write(path,old);
+    }
+    await BlockedMutation(sourceFile,"tampered source",VerificationStage.SourceIdentity);
+    await BlockedMutation(lockFile,"{}",VerificationStage.SourceIdentity);
+    await BlockedMutation(lockFile,new string('a',4*1024*1024+1),
+        VerificationStage.SourceIdentity);
+    await BlockedMutation(hwirFile,"stale hwir",VerificationStage.CanonicalHwir);
+    await BlockedMutation(rtlFile,"mutated RTL",VerificationStage.RtlSimulation);
+    var staleTarget = material with { Target = target with { Family = "changed" } };
+    Check(Stage(await Run(staleTarget),VerificationStage.SourceIdentity)
+        .Disposition==VerificationDisposition.Blocked,"target mutation");
+    var malformedBitWidth = material with
+    {
+        Vectors = [Input("0x1", "0x0000000000000001")]
+    };
+    Check(Stage(await Run(malformedBitWidth),VerificationStage.GoldenVectors)
+        .Disposition == VerificationDisposition.Blocked,
+        "noncanonical input bit width must refuse even when scalar values could agree");
+    var changedArgv = material with { SimulatorTool = material.SimulatorTool! with
+        { Arguments=["--unexpected"] } };
+    Check(Stage(await Run(changedArgv),VerificationStage.RtlSimulation)
+        .Disposition==VerificationDisposition.Blocked,"command mutation");
+    var changedTool = material with { SimulatorTool = material.SimulatorTool! with
+        { Sha256 = new string('a',64) } };
+    Check(Stage(await Run(changedTool),VerificationStage.RtlSimulation)
+        .Disposition==VerificationDisposition.Blocked,"tool mutation");
+    var oldScript = File.ReadAllText(simFile);
+    Write(simFile, "#!/bin/sh\ncat >/dev/null\nprintf 'ééé' >&2\nexit 7\n");
+    File.SetUnixFileMode(simFile,UnixFileMode.UserRead|UnixFileMode.UserWrite|
+        UnixFileMode.UserExecute|UnixFileMode.GroupRead|UnixFileMode.GroupExecute);
+    var unicodeFailure = await Run(Material());
+    Check(Stage(unicodeFailure,VerificationStage.RtlSimulation).Disposition ==
+        VerificationDisposition.Blocked &&
+        Stage(unicodeFailure,VerificationStage.RtlSimulation).FailureReason is { } message &&
+        message.Contains("exited 7: ééé", StringComparison.Ordinal),
+        "UTF-8 stderr tool failure must preserve diagnostic, not slice by bytes");
+    Write(simFile,oldScript);
+    File.SetUnixFileMode(simFile,UnixFileMode.UserRead|UnixFileMode.UserWrite|
+        UnixFileMode.UserExecute|UnixFileMode.GroupRead|UnixFileMode.GroupExecute);
+    var reusedRtlOutput = await Run(material,new InputReplaySimulator(expectedPayload));
+    Check(Stage(reusedRtlOutput,VerificationStage.RtlSimulation).Disposition ==
+        VerificationDisposition.Blocked &&
+        Stage(reusedRtlOutput,VerificationStage.RtlSimulation).DiagnosticCode == "HWV0608",
+        "RTL input bytes may not be falsely reused as a simulator output artifact");
+    var duplicateRtlOutput = await Run(material,new InputAliasSimulator(expectedPayload));
+    Check(Stage(duplicateRtlOutput,VerificationStage.RtlSimulation).Disposition ==
+        VerificationDisposition.Blocked &&
+        Stage(duplicateRtlOutput,VerificationStage.RtlSimulation).DiagnosticCode == "HWV0608",
+        "content-identical aliased RTL input cannot count as independent tool output");
+    var badPayload = await Run(material,new EmptySimulator());
+    Check(Stage(badPayload,VerificationStage.RtlSimulation).Disposition==
+        VerificationDisposition.Blocked,"empty and forged simulator evidence");
+    var formalScope = new VerificationRequirement(
+        VerificationStage.BoundedFormal, true, "exhaustive", "all-outputs");
+    var claimedProof = material with
+    {
+        Requirements = [formalScope],
+        StageTools = new Dictionary<VerificationStage, VerificationToolPin>
+        { [VerificationStage.BoundedFormal] = Pin() }
+    };
+    var forgedProofTool = new ForgedProofTool(binding.BindingId,
+        admission.Validated!.CanonicalDigest,
+        Sha("candidate.sv\0" + pins[0].Sha256 + "\n"), locked.TargetDigest);
+    var uncheckedProof = await Run(claimedProof,formalTool:forgedProofTool);
+    Check(Stage(uncheckedProof,VerificationStage.BoundedFormal).Disposition ==
+        VerificationDisposition.Blocked &&
+        Stage(uncheckedProof,VerificationStage.BoundedFormal).DiagnosticCode == "HWV0619",
+        "pinned executable self-reported proven is not independent proof: " +
+        JsonSerializer.Serialize(Stage(uncheckedProof,VerificationStage.BoundedFormal)));
+    var bogusAuthority = await Run(claimedProof,formalTool:forgedProofTool,
+        attestation:new FixtureProofGate(valid:false));
+    Check(Stage(bogusAuthority,VerificationStage.BoundedFormal).Disposition ==
+        VerificationDisposition.Blocked,
+        "attestation mismatched proof artifact must block");
+    var approvedFixture = await Run(claimedProof,formalTool:forgedProofTool,
+        attestation:new FixtureProofGate(valid:true));
+    Check(Stage(approvedFixture,VerificationStage.BoundedFormal).Disposition ==
+        VerificationDisposition.Passed &&
+        Stage(approvedFixture,VerificationStage.BoundedFormal).AuthorityId ==
+            "p06-fixture-attestation-only" &&
+        approvedFixture.Disposition == VerificationDisposition.Blocked,
+        "explicit authority gate handshake only; RTL equivalence still mandatory blocked");
+
+    var mandatoryTrace = material with { Requirements =
+        [new VerificationRequirement(VerificationStage.RetireTraceEquivalence,true,null,null)] };
+    Check(Stage(await Run(mandatoryTrace),VerificationStage.RetireTraceEquivalence)
+        .Disposition==VerificationDisposition.Blocked,"missing mandatory trace stage");
+
+    // An independently pinned but wrong sign extension must FAIL comparison,
+    // rather than be accepted merely because process exited zero.
+    MakeScript(expectedPayload.Replace("0xffffffff80000000","0x0000000080000000",
+        StringComparison.Ordinal));
+    var wrongSign = await Run(Material());
+    Check(Stage(wrongSign,VerificationStage.RtlSimulation).Disposition==
+        VerificationDisposition.Failed && wrongSign.Disposition==VerificationDisposition.Failed,
+        "injected sign-extension error must fail terminal outcome");
+
+    var effects = new[] { new RetireMemoryEffect(0,"write","0x1000",32,"0x0000007f") };
+    RetireTraceEvent Retire(long seq,int ctx,int lane) => new(seq,ctx,0x100,0x13,
+        "scalar","x1=0x7f","write[0x1000]=0x7f","none")
+    { Lane=lane,Destination="x1",OrderedMemoryEffects=effects };
+    var retire = new OrderedRetireTraceComparator();
+    Check(retire.Compare([Retire(1,0,6)],[Retire(1,0,6)]).Disposition==
+        VerificationDisposition.Passed,"retire ordered positive");
+    Check(retire.Compare([Retire(1,0,6)],[Retire(1,1,6)]).Disposition==
+        VerificationDisposition.Failed,"SMT context mismatch");
+    Check(retire.Compare([Retire(1,0,6)],[Retire(1,0,7)]).Disposition==
+        VerificationDisposition.Failed,"lane mismatch");
+    Check(retire.Compare([Retire(1,0,6),Retire(2,1,2)],
+        [Retire(2,1,2),Retire(1,0,6)]).Disposition==
+        VerificationDisposition.Blocked,"trace order refusal");
+    Check(retire.Compare([Retire(1,0,6)],[Retire(1,0,6) with
+        { OrderedMemoryEffects = [effects[0] with { Value="0x00000080" }] }]).Disposition==
+        VerificationDisposition.Failed,"memory value mismatch");
+    var clock = new ClockedCycleTraceComparator();
+    CycleTraceEvent Cycle(long n,string domain) => new(n,domain,
+        new Dictionary<string,string> { ["enable"]="1",["q"]=n.ToString() });
+    Check(clock.Compare([Cycle(0,"clk"),Cycle(1,"clk")],
+        [Cycle(0,"clk"),Cycle(1,"clk")]).Disposition==VerificationDisposition.Passed,
+        "clocked exact cycle positive");
+    Check(clock.Compare([Cycle(0,"clk")],[Cycle(0,"other")]).Disposition==
+        VerificationDisposition.Failed,"clock domain mismatch");
+    Check(clock.Compare([Cycle(1,"clk"),Cycle(0,"clk")],
+        [Cycle(0,"clk"),Cycle(1,"clk")]).Disposition==VerificationDisposition.Blocked,
+        "nonmonotone cycle refusal");
+    MakeScript(expectedPayload);
+    var dishonestRetire = Material() with
+    {
+        GoldenRetire = [Retire(1,0,6)],
+        RtlRetire = [Retire(1,1,6)],
+        Requirements = [new VerificationRequirement(
+            VerificationStage.RetireTraceEquivalence,true,null,null)]
+    };
+    var refusedRetire = await Run(dishonestRetire,
+        retireComparer:new ForgedRetireComparator());
+    Check(Stage(refusedRetire,VerificationStage.RetireTraceEquivalence).Disposition ==
+        VerificationDisposition.Blocked &&
+        Stage(refusedRetire,VerificationStage.RetireTraceEquivalence).DiagnosticCode ==
+            "HWV0617", "injected false retire PASS must refuse");
+    var dishonestCycle = Material() with
+    {
+        GoldenCycles = [Cycle(0,"clk")],
+        RtlCycles = [Cycle(0,"forged")],
+        Requirements = [new VerificationRequirement(
+            VerificationStage.CycleEquivalence,true,null,null)]
+    };
+    var refusedCycles = await Run(dishonestCycle,
+        cycleComparer:new ForgedCycleComparator());
+    Check(Stage(refusedCycles,VerificationStage.CycleEquivalence).Disposition ==
+        VerificationDisposition.Blocked &&
+        Stage(refusedCycles,VerificationStage.CycleEquivalence).DiagnosticCode ==
+            "HWV0617", "injected false cycle PASS must refuse");
+    Check(Stage(await new HardwareVerificationLadder().RunAsync(binding,
+        admission.Validated!,root),VerificationStage.BoundedFormal).Disposition==
+        VerificationDisposition.Blocked,"parameterless ladder never succeeds");
+    Console.WriteLine("P06 PASS: source/lock/HWIR fixture, process/tool/hash pairing, replay, " +
+        "stale/mutated provenance, sign-extension, ordered SMT/memory retire, cycles; " +
+        "MANDATORY FORMAL NOT RUN => BLOCKED. Not independent RTL qualification.");
+}
+finally
+{
+    Directory.Delete(root,recursive:true);
+}
+
+sealed class FixedMaterialProvider(VerificationMaterial value) : IVerificationMaterialProvider
+{
+    public Task<VerificationMaterial?> CaptureAsync(HardwareBindingEntry b,
+        HwValidatedDesign d,string root,CancellationToken ct) =>
+        Task.FromResult<VerificationMaterial?>(value);
+}
+sealed class TestOracle : IGoldenHardwareOracle
+{
+    public Task<GoldenOutputVector> EvaluateAsync(HardwareBindingEntry binding,
+        GoldenInputVector v,CancellationToken ct)
+    {
+        var lhs=Convert.ToUInt64(v.Inputs["lhs"][2..],16);
+        var rhs=Convert.ToUInt64(v.Inputs["rhs"][2..],16);
+        var low=unchecked((uint)lhs+(uint)rhs);
+        var result=unchecked((ulong)(long)(int)low);
+        return Task.FromResult(new GoldenOutputVector(new Dictionary<string,string>
+        { ["result"]="0x"+result.ToString("x16") }));
+    }
+}
+sealed class EmptySimulator : IIndependentRtlSimulator
+{
+    public Task<VerificationToolRun> RunAsync(VerificationMaterial material,
+        string root,CancellationToken ct) =>
+        Task.FromResult(new VerificationToolRun(material.SimulatorTool!.Sha256,
+            material.SimulatorTool!.Version,material.SimulatorTool.ExactCommandLine,0,
+            [],new string('a',64),[]));
+}
+
+sealed class MutatingSimulator(IIndependentRtlSimulator inner,string sourcePath)
+    : IIndependentRtlSimulator
+{
+    public async Task<VerificationToolRun> RunAsync(VerificationMaterial material,
+        string root,CancellationToken ct)
+    {
+        var result = await inner.RunAsync(material,root,ct);
+        File.AppendAllText(sourcePath,"//malicious mutation during simulation");
+        return result;
+    }
+}
+
+sealed class ForgedProofTool(string bindingId, string hwirDigest,
+    string rtlDigest, string targetDigest) : IIndependentVerificationTool
+{
+    public Task<VerificationToolRun> RunAsync(VerificationStage stage,
+        VerificationMaterial material, string root,CancellationToken ct)
+    {
+        var pin = material.StageTools[stage];
+        var file = "forged-proof-" + stage + ".log";
+        var path = Path.Combine(root,file);
+        File.WriteAllText(path,"This is NOT an independent formal proof.");
+        var sha = ImmutableVerificationEvidence.Sha256(File.ReadAllBytes(path));
+        var artifactDigest = ImmutableVerificationEvidence.HashText(
+            file + "\0" + sha + "\n");
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            Stage=stage,Verdict="proven",BindingId=bindingId,
+            HwirDigest=hwirDigest,RtlDigest=rtlDigest,TargetDigest=targetDigest,
+            Scope="all-outputs",Bound="exhaustive",
+            ProofArtifactDigest=artifactDigest
+        });
+        return Task.FromResult(new VerificationToolRun(pin.Sha256,pin.Version,
+            pin.ExactCommandLine,0,bytes,ImmutableVerificationEvidence.Sha256(bytes),
+            [new VerificationRtlFile(file,sha)]));
+    }
+}
+sealed class FixtureProofGate(bool valid) : IIndependentStageAttestationGate
+{
+    public Task<QualifiedStageAttestation?> VerifyAsync(VerificationStage stage,
+        VerificationMaterial material,VerificationToolPin pin, VerificationToolRun run,
+        string artifactDigest,CancellationToken ct)
+    {
+        var cert = new QualifiedStageAttestation(
+            stage,"p06-fixture-attestation-only",
+            ImmutableVerificationEvidence.HashText("fixture-cert"),
+            pin.Sha256,run.OutputSha256,valid?artifactDigest:new string('f',64),
+            ImmutableVerificationEvidence.Sha256(File.ReadAllBytes(material.SourceFile)),
+            ImmutableVerificationEvidence.HashText(File.ReadAllText(material.LockFile)),
+            material.OracleSourceSha256,
+            // These values are extracted from the actual injected fixture claim.
+            JsonDocument.Parse(run.OutputPayload).RootElement.GetProperty("HwirDigest").GetString()!,
+            JsonDocument.Parse(run.OutputPayload).RootElement.GetProperty("RtlDigest").GetString()!,
+            JsonDocument.Parse(run.OutputPayload).RootElement.GetProperty("TargetDigest").GetString()!,
+            "all-outputs","exhaustive");
+        return Task.FromResult<QualifiedStageAttestation?>(cert);
+    }
+}
+sealed class ForgedRetireComparator : IHardwareRetireTraceComparator
+{
+    public VerificationEvidence Compare(IReadOnlyList<RetireTraceEvent> golden,
+        IReadOnlyList<RetireTraceEvent> rtl)
+    {
+        var forged = new VerificationEvidence("",VerificationStage.RetireTraceEquivalence,
+            VerificationDisposition.Passed,"","","","",null,null,
+            ImmutableVerificationEvidence.HashText("forged-retire"),null);
+        return forged with { EvidenceId=ImmutableVerificationEvidence.ComputeId(forged) };
+    }
+}
+sealed class ForgedCycleComparator : IHardwareCycleTraceComparator
+{
+    public VerificationEvidence Compare(IReadOnlyList<CycleTraceEvent> golden,
+        IReadOnlyList<CycleTraceEvent> rtl)
+    {
+        var forged = new VerificationEvidence("",VerificationStage.CycleEquivalence,
+            VerificationDisposition.Passed,"","","","",null,null,
+            ImmutableVerificationEvidence.HashText("forged-cycle"),null);
+        return forged with { EvidenceId=ImmutableVerificationEvidence.ComputeId(forged) };
+    }
+}
+
+sealed class FixtureOracleGate(bool valid) : IIndependentOracleProvenanceGate
+{
+    public Task<QualifiedOracleAttestation?> VerifyAsync(IGoldenHardwareOracle oracle,
+        VerificationMaterial material,HardwareBindingEntry binding,CancellationToken ct)
+    {
+        // Fixture gate only: exercising DI/binding contract, NOT external Golden proof.
+        var certificate = new QualifiedOracleAttestation("p06-fixture-oracle-only",
+            ImmutableVerificationEvidence.HashText("synthetic-oracle-certificate"),
+            valid ? material.OracleSourceSha256 : new string('0',64),
+            binding.BindingId, binding.Source.SourceDigest ?? "",
+            binding.Source.SymbolDigest ?? "");
+        return Task.FromResult<QualifiedOracleAttestation?>(certificate);
+    }
+}
+
+sealed class InputReplaySimulator(string payload) : IIndependentRtlSimulator
+{
+    public Task<VerificationToolRun> RunAsync(VerificationMaterial material,
+        string root,CancellationToken ct)
+    {
+        var pin = material.SimulatorTool!;
+        var bytes = Encoding.UTF8.GetBytes(payload);
+        // No newly generated output file: only the existing RTL input is claimed.
+        return Task.FromResult(new VerificationToolRun(pin.Sha256,pin.Version,
+            pin.ExactCommandLine,0,bytes,ImmutableVerificationEvidence.Sha256(bytes),
+            material.RtlFiles));
+    }
+}
+
+sealed class InputAliasSimulator(string payload) : IIndependentRtlSimulator
+{
+    public Task<VerificationToolRun> RunAsync(VerificationMaterial material,
+        string root,CancellationToken ct)
+    {
+        var pin = material.SimulatorTool!;
+        var source = material.RtlFiles[0];
+        var alias = "copied-rtl-output.sv";
+        File.Copy(Path.Combine(root,source.RelativePath),Path.Combine(root,alias),true);
+        var bytes = Encoding.UTF8.GetBytes(payload);
+        return Task.FromResult(new VerificationToolRun(pin.Sha256,pin.Version,
+            pin.ExactCommandLine,0,bytes,ImmutableVerificationEvidence.Sha256(bytes),
+            [new VerificationRtlFile(alias,source.Sha256)]));
+    }
+}

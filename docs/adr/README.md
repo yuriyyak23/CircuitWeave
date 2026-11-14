@@ -1,0 +1,26 @@
+# Architecture Decision Records
+
+- [ADR-0001: Two authoring modes](ADR-0001.md)
+- [ADR-0002: Portable versioned HWIR](ADR-0002.md)
+- [ADR-0003: Reactor-inspired mapping](ADR-0003.md)
+- [ADR-0004: CIRCT backend CLI-first](ADR-0004.md)
+- [ADR-0005: IP provider and independent verification](ADR-0005.md)
+- [ADR-0006: CPU porting order](ADR-0006.md)
+- [ADR-0007: Manifest-first source of truth](ADR-0007.md)
+- [ADR-0008: Attributes are intent](ADR-0008.md)
+- [ADR-0009: .NET11 host and C#15 profile](ADR-0009.md)
+- [ADR-0010: Exact identity and staleness](ADR-0010.md)
+- [ADR-0011: HwComponent structural only](ADR-0011.md)
+- [ADR-0012: Independent verification authority](ADR-0012.md)
+- [ADR-0013: Optional MLIR.NET and native CIRCT](ADR-0013.md)
+- [ADR-0014: External IP generators](ADR-0014.md)
+- [ADR-0015: CircuitWeave library boundary](ADR-0015.md)
+
+- [ADR-0016: Pinned tool bridge and orchestration](ADR-0016.md)
+- [ADR-0017: Dependency-aware pass planning](ADR-0017.md)
+
+Changes that alter source matching, hardware semantics, clock/memory behavior or verification gates require new ADRs and explicit tests.
+
+- [ADR-0018 — Studio interchange and visualization boundary](ADR-0018.md)
+
+- [ADR-0019 — Candidate-only Studio publishing and coordinator handoff](ADR-0019.md)

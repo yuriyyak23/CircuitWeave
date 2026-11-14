@@ -1,0 +1,277 @@
+using System.Text;
+using CircuitWeave.Contracts;
+using CircuitWeave.HWIR;
+
+namespace CircuitWeave.Backend.Circt;
+
+/// <summary>Candidate-only SystemVerilog for a single explicitly enabled synchronous register.</summary>
+public sealed class ClockedRegisterSystemVerilogEmitter
+{
+    public string Emit(HwValidatedDesign candidate)
+    {
+        ArgumentNullException.ThrowIfNull(candidate);
+        HwValidationResult checkedDesign = new FailClosedHardwareIrValidator().Validate(candidate.Design);
+        if (!checkedDesign.Accepted || checkedDesign.Validated?.CanonicalDigest != candidate.CanonicalDigest ||
+            candidate.Design.Toolchain.HardwareLanguageProfile is not ("hwp-clocked-sync-enable-v1" or "hwp-clocked-init-enable-v1" or "hwp-clocked-init-enable-phase-output-v1"))
+            throw new InvalidDataException("Clocked candidate failed validation or canonical identity changed.");
+        HwModule module = candidate.Design.Modules.Single();
+        HwRegisterNode[] registers = module.Nodes.OfType<HwRegisterNode>().ToArray();
+        HwOutputDriveNode[] outputs = module.Nodes.OfType<HwOutputDriveNode>().ToArray();
+        if (candidate.Design.Toolchain.HardwareLanguageProfile is "hwp-clocked-init-enable-v1" or "hwp-clocked-init-enable-phase-output-v1")
+            return EmitResetlessInitialCounter(candidate, module, registers, outputs);
+        if (registers.Length != 1 || outputs.Length != 1 || module.Nodes.Count != 2 || module.Ports.Count != 5 || module.Instances.Count != 0)
+            throw new InvalidDataException("Emitter requires exactly one register, one drive and five ports.");
+        HwRegisterNode reg = registers[0]; HwOutputDriveNode drive = outputs[0];
+        if (reg.EnablePolicy != HwRegisterEnablePolicy.ResetDominatesHold || reg.Enable is null || reg.Reset is null ||
+            reg.Type.Signedness != HwSignedness.Unsigned || reg.Type.FourState || reg.Type.Width is < 1 or > 64 ||
+            drive.Value != reg.Id || !ScalarCirctMlirLowerer.SafeName(module.Name) ||
+            module.Ports.Any(p => !ScalarCirctMlirLowerer.SafeName(p.Name)) || !ScalarCirctMlirLowerer.SafeName(reg.Id))
+            throw new InvalidDataException("Unsupported register policy, type or identity.");
+        HwPortContract Port(string name) => module.Ports.Single(p => p.Name == name);
+        HwPortContract clock = Port(reg.Clock); HwPortContract reset = Port(reg.Reset.Signal); HwPortContract enable = Port(reg.Enable);
+        HwPortContract input = Port(reg.NextValue); HwPortContract output = Port(drive.OutputPort);
+        if (clock.Kind != HwSignalKind.Clock || reset.Kind != HwSignalKind.Reset ||
+            enable.Kind != HwSignalKind.Data || enable.Direction != HwPortDirection.Input || enable.Type != new HwBitVectorType(1) ||
+            input.Kind != HwSignalKind.Data || input.Direction != HwPortDirection.Input || input.Type != reg.Type ||
+            output.Kind != HwSignalKind.Data || output.Direction != HwPortDirection.Output || output.Type != reg.Type ||
+            new[] { clock.Name, reset.Name, enable.Name, input.Name, output.Name, reg.Id }.Distinct(StringComparer.Ordinal).Count() != 6)
+            throw new InvalidDataException("Register ports must be distinct, direct and explicitly typed.");
+        StringBuilder text = new StringBuilder(); int width = reg.Type.Width;
+        text.AppendLine("// Candidate only; no source or cycle equivalence claim.");
+        text.AppendLine("// canonical-hwir-sha256: " + candidate.CanonicalDigest);
+        text.AppendLine($"module {module.Name}(input logic {clock.Name}, input logic {reset.Name}, input logic {enable.Name}, input logic [{width - 1}:0] {input.Name}, output logic [{width - 1}:0] {output.Name});");
+        text.AppendLine($"  logic [{width - 1}:0] {reg.Id};");
+        text.AppendLine($"  assign {output.Name} = {reg.Id};");
+        text.AppendLine($"  always_ff @(posedge {clock.Name}) begin");
+        text.AppendLine($"    if ({reset.Name}) {reg.Id} <= {width}'b{reg.Reset.Value};");
+        text.AppendLine($"    else if ({enable.Name}) {reg.Id} <= {input.Name};");
+        text.AppendLine("  end"); text.AppendLine("endmodule");
+        return text.ToString().Replace("\r\n", "\n", StringComparison.Ordinal);
+    }
+
+    private static string EmitResetlessInitialCounter(HwValidatedDesign candidate, HwModule module,
+        HwRegisterNode[] registers, HwOutputDriveNode[] outputs)
+    {
+        HwConstantNode[] constants = module.Nodes.OfType<HwConstantNode>().ToArray();
+        HwOperationNode[] operations = module.Nodes.OfType<HwOperationNode>().ToArray();
+        bool guardedSchedulerShape = module.Ports.Count == 4 && constants.Length == 2 && operations.Length == 3 && module.Nodes.Count == 7;
+        bool directCounterShape = module.Ports.Count == 3 && constants.Length == 1 && operations.Length == 1 && module.Nodes.Count == 4;
+        bool schedulerTdmPhaseShape = module.Ports.Count == 17 && constants.Length == 15 && operations.Length == 23 && module.Nodes.Count == 47;
+        if (registers.Length != 1 || outputs.Length != (schedulerTdmPhaseShape ? 8 : 1) ||
+            (!guardedSchedulerShape && !directCounterShape && !schedulerTdmPhaseShape) || module.Instances.Count != 0 ||
+            module.Ports.Any(p => !ScalarCirctMlirLowerer.SafeName(p.Name)) || !ScalarCirctMlirLowerer.SafeName(module.Name))
+            throw new InvalidDataException("Resetless initial-value emission requires a bounded counter register, increment, and direct state output.");
+
+        HwRegisterNode reg = registers[0];
+        HwConstantNode one = constants.SingleOrDefault(c => c.Type == reg.Type && c.BitPattern == new string('0', reg.Type.Width - 1) + "1")
+            ?? throw new InvalidDataException("Counter increment constant must be one at the register width.");
+        HwOperationNode increment = operations.SingleOrDefault(o => o.Id == reg.NextValue)
+            ?? throw new InvalidDataException("Register next value must be the bounded increment operation.");
+        HwOutputDriveNode drive = outputs[0];
+        if (reg.Enable is null || reg.EnablePolicy is not null || reg.Reset is not null || reg.InitialValue is null ||
+            reg.Type.Signedness != HwSignedness.Unsigned || reg.Type.FourState || reg.Type.Width is < 1 or > 64 ||
+            increment.Id != reg.NextValue || increment.Opcode != "add" || increment.ResultType != reg.Type ||
+            increment.Overflow != HwOverflowMode.Wrap || increment.Faults != HwFaultSemantics.None ||
+            increment.Operands.Count != 2 || increment.Operands[0] != reg.Id || increment.Operands[1] != one.Id ||
+            drive.Value != reg.Id || drive.OutputPort == reg.Clock ||
+            drive.OutputPort == increment.Id || !ScalarCirctMlirLowerer.SafeName(reg.Id) ||
+            !ScalarCirctMlirLowerer.SafeName(reg.Clock) || !ScalarCirctMlirLowerer.SafeName(drive.OutputPort) ||
+            !ScalarCirctMlirLowerer.SafeName(increment.Id))
+            throw new InvalidDataException("Resetless counter requires a wrapping unsigned increment, explicit initial bits, enable, and direct registered output.");
+
+        HwPortContract clock = module.Ports.SingleOrDefault(p => p.Name == reg.Clock)
+            ?? throw new InvalidDataException("Clock port is missing.");
+        HwPortContract output = module.Ports.SingleOrDefault(p => p.Name == drive.OutputPort)
+            ?? throw new InvalidDataException("Counter output port is missing.");
+        if (clock.Direction != HwPortDirection.Input || clock.Kind != HwSignalKind.Clock ||
+            output.Direction != HwPortDirection.Output || output.Kind != HwSignalKind.Data || output.Type != reg.Type ||
+            module.Ports.Select(p => p.Name).Distinct(StringComparer.Ordinal).Count() != module.Ports.Count)
+            throw new InvalidDataException("Counter ports must be distinct, explicitly typed, and contain the direct state output.");
+
+        int width = reg.Type.Width;
+        string initial = Convert.ToUInt64(reg.InitialValue, 2).ToString("X", System.Globalization.CultureInfo.InvariantCulture);
+        StringBuilder logic = new StringBuilder();
+        if (directCounterShape)
+        {
+            HwPortContract enable = module.Ports.SingleOrDefault(p => p.Name == reg.Enable)
+                ?? throw new InvalidDataException("Counter enable port is missing.");
+            if (module.Ports.Count != 3 || enable.Direction != HwPortDirection.Input || enable.Kind != HwSignalKind.Data || enable.Type != new HwBitVectorType(1) ||
+                operations[0] != increment || constants[0] != one)
+                throw new InvalidDataException("Direct counter ports/nodes do not match clock, enable and output contract.");
+            logic.AppendLine($"  wire [{width - 1}:0] {increment.Id} = {reg.Id} + {width}'h1;");
+            logic.AppendLine($"  always_ff @(posedge {clock.Name}) if ({enable.Name}) {reg.Id} <= {increment.Id};");
+        }
+        else if (guardedSchedulerShape)
+        {
+            HwConstantNode eight = constants.SingleOrDefault(c => c.Type == new HwBitVectorType(32) && c.BitPattern == new string('0', 28) + "1000")
+                ?? throw new InvalidDataException("Scheduler bundle guard constant must be 32-bit eight.");
+            HwOperationNode equal = operations.SingleOrDefault(o => o.Opcode == "eq" && o.Operands.SequenceEqual(new[] { "bundle_count", eight.Id }) &&
+                o.ResultType == new HwBitVectorType(1)) ?? throw new InvalidDataException("Scheduler bundle-count equality is missing.");
+            HwOperationNode valid = operations.SingleOrDefault(o => o.Id == reg.Enable && o.Opcode == "and" &&
+                o.Operands.SequenceEqual(new[] { "bundle_present", equal.Id }) && o.ResultType == new HwBitVectorType(1))
+                ?? throw new InvalidDataException("Scheduler valid-call enable is not wired from presence and eight-slot shape.");
+            HwPortContract present = module.Ports.SingleOrDefault(p => p.Name == "bundle_present")
+                ?? throw new InvalidDataException("Scheduler bundle presence port is missing.");
+            HwPortContract bundleCount = module.Ports.SingleOrDefault(p => p.Name == "bundle_count")
+                ?? throw new InvalidDataException("Scheduler bundle count port is missing.");
+            if (present.Direction != HwPortDirection.Input || present.Kind != HwSignalKind.Data || present.Type != new HwBitVectorType(1) ||
+                bundleCount.Direction != HwPortDirection.Input || bundleCount.Kind != HwSignalKind.Data || bundleCount.Type != new HwBitVectorType(32) ||
+                operations.Any(o => o.Id != increment.Id && o.Id != equal.Id && o.Id != valid.Id) ||
+                constants.Any(c => c.Id != one.Id && c.Id != eight.Id))
+                throw new InvalidDataException("Scheduler guard ports/nodes exceed the source-derived call-prefix shape.");
+            logic.AppendLine($"  localparam logic [31:0] {eight.Id} = 32'h8;");
+            logic.AppendLine($"  wire {equal.Id} = ({bundleCount.Name} == {eight.Id});");
+            logic.AppendLine($"  wire {valid.Id} = {present.Name} && {equal.Id};");
+            logic.AppendLine($"  localparam logic [{width - 1}:0] {one.Id} = {width}'h1;");
+            logic.AppendLine($"  wire [{width - 1}:0] {increment.Id} = {reg.Id} + {one.Id};");
+            logic.AppendLine($"  always_ff @(posedge {clock.Name}) if ({valid.Id}) {reg.Id} <= {increment.Id};");
+        }
+        else
+        {
+            HwConstantNode eight = constants.SingleOrDefault(c => c.Id == "eight" && c.Type == new HwBitVectorType(32) && c.BitPattern == new string('0', 28) + "1000")
+                ?? throw new InvalidDataException("Scheduler TDM bundle-size constant changed.");
+            HwConstantNode mask = constants.SingleOrDefault(c => c.Id == "period_mask" && c.Type == reg.Type && c.BitPattern == new string('0', width - 6) + new string('1', 6))
+                ?? throw new InvalidDataException("Scheduler TDM phase mask must select the low six post-increment bits.");
+            HwConstantNode zero = constants.SingleOrDefault(c => c.Id == "zero_u64" && c.Type == reg.Type && c.BitPattern == new string('0', width))
+                ?? throw new InvalidDataException("Scheduler TDM zero constant is missing.");
+            HwOperationNode equal = Op("eq", "bundle_count", eight.Id, "count_is_eight");
+            HwOperationNode valid = Op("and", "bundle_present", equal.Id, "valid_call");
+            HwOperationNode phase = Op("and", reg.Id, mask.Id, "count_phase");
+            HwOperationNode phaseZero = Op("eq", phase.Id, zero.Id, "phase_zero");
+            HwOperationNode pipelineDisabled = operations.SingleOrDefault(o => o.Id == "pipeline_disabled" && o.Opcode == "not" &&
+                o.Operands.SequenceEqual(new[] { "pipelined_fsp_enabled" }) && o.ResultType == new HwBitVectorType(1))
+                ?? throw new InvalidDataException("FSP pipeline bypass gate is missing.");
+            HwOperationNode boundaryClear = operations.SingleOrDefault(o => o.Id == "boundary_clear" && o.Opcode == "not" &&
+                o.Operands.SequenceEqual(new[] { "boundary_guard_blocked" }) && o.ResultType == new HwBitVectorType(1))
+                ?? throw new InvalidDataException("Boundary legality gate is missing.");
+            HwOperationNode outerGatesClear = Op("and", pipelineDisabled.Id, boundaryClear.Id, "outer_gates_clear");
+            HwOperationNode decodeEnabled = Op("and", valid.Id, outerGatesClear.Id, "decode_enabled");
+            HwOperationNode tdm = Op("and", decodeEnabled.Id, phaseZero.Id, "tdm_slot_value");
+            var u8 = new HwBitVectorType(8);
+            HwConstantNode eligibleMask = constants.SingleOrDefault(c => c.Id == "eligible_mask" && c.Type == u8 && c.BitPattern == "00001111")
+                ?? throw new InvalidDataException("Eligible VT mask must select the four modeled SMT ways.");
+            HwConstantNode backgroundMask = constants.SingleOrDefault(c => c.Id == "background_mask" && c.Type == u8 && c.BitPattern == "00001110")
+                ?? throw new InvalidDataException("Background-thread mask must select VTs 1 through 3.");
+            HwConstantNode zeroU8 = constants.SingleOrDefault(c => c.Id == "zero_u8" && c.Type == u8 && c.BitPattern == "00000000")
+                ?? throw new InvalidDataException("Visible-ready mask zero constant is missing.");
+            HwOperationNode readyPortMask = operations.SingleOrDefault(o => o.Id == "ready_port_mask" && o.Opcode == "and" &&
+                o.Operands.SequenceEqual(new[] { "smt_port_valid_mask", "smt_port_nonnull_mask" }) && o.ResultType == u8)
+                ?? throw new InvalidDataException("Per-VT valid/non-null port condition is missing.");
+            HwOperationNode eligibleNormalized = operations.SingleOrDefault(o => o.Id == "eligible_normalized" && o.Opcode == "and" &&
+                o.Operands.SequenceEqual(new[] { "eligible_virtual_thread_mask", eligibleMask.Id }) && o.ResultType == u8)
+                ?? throw new InvalidDataException("Runnable SMT mask normalization is missing.");
+            HwOperationNode visibleReady = operations.SingleOrDefault(o => o.Id == "visible_ready_mask" && o.Opcode == "and" &&
+                o.Operands.SequenceEqual(new[] { readyPortMask.Id, eligibleNormalized.Id }) && o.ResultType == u8)
+                ?? throw new InvalidDataException("Live-ready port/runnable mask intersection is missing.");
+            HwOperationNode backgroundCandidates = operations.SingleOrDefault(o => o.Id == "background_candidates" && o.Opcode == "and" &&
+                o.Operands.SequenceEqual(new[] { visibleReady.Id, backgroundMask.Id }) && o.ResultType == u8)
+                ?? throw new InvalidDataException("Visible-ready background mask operation is missing.");
+            HwOperationNode backgroundNone = operations.SingleOrDefault(o => o.Id == "background_none" && o.Opcode == "eq" &&
+                o.Operands.SequenceEqual(new[] { backgroundCandidates.Id, zeroU8.Id }) && o.ResultType == new HwBitVectorType(1))
+                ?? throw new InvalidDataException("Background candidate empty check is missing.");
+            HwOperationNode backgroundReady = operations.SingleOrDefault(o => o.Id == "background_ready" && o.Opcode == "not" &&
+                o.Operands.SequenceEqual(new[] { backgroundNone.Id }) && o.ResultType == new HwBitVectorType(1))
+                ?? throw new InvalidDataException("Background readiness inversion is missing.");
+            HwOperationNode force = Op("and", tdm.Id, backgroundReady.Id, "force_tdm_value");
+            HwOperationNode creditDisabled = operations.SingleOrDefault(o => o.Id == "credit_disabled" && o.Opcode == "not" &&
+                o.Operands.SequenceEqual(new[] { "credit_fairness_enabled" }) && o.ResultType == new HwBitVectorType(1))
+                ?? throw new InvalidDataException("Credit fairness inversion is missing.");
+            HwOperationNode legacy = Op("and", force.Id, creditDisabled.Id, "legacy_rotate_value");
+            HwOperationNode[] rankMuxes = Enumerable.Range(0, 4).Select(i => operations.SingleOrDefault(o =>
+                o.Id == $"legacy_rank_value{i}" && o.Opcode == "mux" &&
+                o.Operands.SequenceEqual(new[] { legacy.Id, $"rank{i}_rotated", $"rank{i}_base" }) &&
+                o.ResultType == new HwBitVectorType(2)) ?? throw new InvalidDataException($"Legacy rank mux {i} changed.")).ToArray();
+            HwPortContract present = Input("bundle_present", new HwBitVectorType(1));
+            HwPortContract bundleCount = Input("bundle_count", new HwBitVectorType(32));
+            Input("pipelined_fsp_enabled", new HwBitVectorType(1));
+            Input("boundary_guard_blocked", new HwBitVectorType(1));
+            Input("smt_port_valid_mask", u8);
+            Input("smt_port_nonnull_mask", u8);
+            Input("eligible_virtual_thread_mask", u8);
+            Input("credit_fairness_enabled", new HwBitVectorType(1));
+            foreach (string name in new[] { "is_tdm_slot", "force_tdm", "legacy_tdm_rotate" })
+                Output(name, new HwBitVectorType(1));
+            for (int i = 0; i < 4; i++) Output($"legacy_rank_{i}", new HwBitVectorType(2));
+            if (present.Kind != HwSignalKind.Data || bundleCount.Kind != HwSignalKind.Data ||
+                !module.Ports.Select(p => p.Name).ToHashSet(StringComparer.Ordinal).SetEquals(new[]
+                { "call_clock", "bundle_present", "bundle_count", "pipelined_fsp_enabled", "boundary_guard_blocked", "smt_port_valid_mask", "smt_port_nonnull_mask", "eligible_virtual_thread_mask", "credit_fairness_enabled", "cycle_count", "is_tdm_slot", "force_tdm", "legacy_tdm_rotate", "legacy_rank_0", "legacy_rank_1", "legacy_rank_2", "legacy_rank_3" }) ||
+                operations.Any(o => o.Id != increment.Id && o.Id != equal.Id && o.Id != valid.Id && o.Id != phase.Id &&
+                    o.Id != phaseZero.Id && o.Id != pipelineDisabled.Id && o.Id != boundaryClear.Id &&
+                    o.Id != outerGatesClear.Id && o.Id != decodeEnabled.Id && o.Id != tdm.Id && o.Id != force.Id &&
+                    o.Id != readyPortMask.Id && o.Id != eligibleNormalized.Id && o.Id != visibleReady.Id &&
+                    o.Id != backgroundCandidates.Id &&
+                    o.Id != backgroundNone.Id && o.Id != backgroundReady.Id &&
+                    o.Id != creditDisabled.Id && o.Id != legacy.Id && !rankMuxes.Contains(o)) ||
+                constants.Any(c => c.Id != one.Id && c.Id != eight.Id && c.Id != mask.Id && c.Id != zero.Id &&
+                    c.Id != eligibleMask.Id && c.Id != backgroundMask.Id && c.Id != zeroU8.Id &&
+                    !Enumerable.Range(0, 4).Any(i => c.Id == $"rank{i}_base" || c.Id == $"rank{i}_rotated")) ||
+                !outputs.Select(o => o.OutputPort).ToHashSet(StringComparer.Ordinal).SetEquals(new[]
+                { "cycle_count", "is_tdm_slot", "force_tdm", "legacy_tdm_rotate", "legacy_rank_0", "legacy_rank_1", "legacy_rank_2", "legacy_rank_3" }) ||
+                outputs.Single(o => o.OutputPort == "is_tdm_slot").Value != "tdm_slot_value" ||
+                outputs.Single(o => o.OutputPort == "force_tdm").Value != "force_tdm_value" ||
+                outputs.Single(o => o.OutputPort == "legacy_tdm_rotate").Value != "legacy_rotate_value" ||
+                Enumerable.Range(0, 4).Any(i => outputs.Single(o => o.OutputPort == $"legacy_rank_{i}").Value != rankMuxes[i].Id))
+                throw new InvalidDataException("Scheduler TDM phase graph has an unexpected node, output, or source gate.");
+
+            logic.AppendLine($"  localparam logic [31:0] {eight.Id} = 32'h8;");
+            logic.AppendLine($"  localparam logic [{width - 1}:0] {one.Id} = {width}'h1;");
+            logic.AppendLine($"  localparam logic [{width - 1}:0] {mask.Id} = {width}'h3f;");
+            logic.AppendLine($"  localparam logic [{width - 1}:0] {zero.Id} = '0;");
+            logic.AppendLine($"  localparam logic [7:0] {eligibleMask.Id} = 8'h0f;");
+            logic.AppendLine($"  localparam logic [7:0] {backgroundMask.Id} = 8'h0e;");
+            logic.AppendLine($"  localparam logic [7:0] {zeroU8.Id} = 8'h00;");
+            for (int i = 0; i < 4; i++)
+            {
+                logic.AppendLine($"  localparam logic [1:0] rank{i}_base = 2'd{i};");
+                logic.AppendLine($"  localparam logic [1:0] rank{i}_rotated = 2'd{(i + 1) % 4};");
+            }
+            logic.AppendLine($"  wire {equal.Id} = ({bundleCount.Name} == {eight.Id});");
+            logic.AppendLine($"  wire {valid.Id} = {present.Name} && {equal.Id};");
+            logic.AppendLine($"  wire [{width - 1}:0] {increment.Id} = {reg.Id} + {one.Id};");
+            logic.AppendLine($"  always_ff @(posedge {clock.Name}) if ({valid.Id}) {reg.Id} <= {increment.Id};");
+            logic.AppendLine($"  wire [{width - 1}:0] {phase.Id} = {reg.Id} & {mask.Id};");
+            logic.AppendLine($"  wire {phaseZero.Id} = ({phase.Id} == {zero.Id});");
+            logic.AppendLine($"  wire {pipelineDisabled.Id} = !pipelined_fsp_enabled;");
+            logic.AppendLine($"  wire {boundaryClear.Id} = !boundary_guard_blocked;");
+            logic.AppendLine($"  wire {outerGatesClear.Id} = {pipelineDisabled.Id} && {boundaryClear.Id};");
+            logic.AppendLine($"  wire {decodeEnabled.Id} = {valid.Id} && {outerGatesClear.Id};");
+            logic.AppendLine($"  wire {tdm.Id} = {decodeEnabled.Id} && {phaseZero.Id};");
+            logic.AppendLine($"  wire [7:0] {readyPortMask.Id} = smt_port_valid_mask & smt_port_nonnull_mask;");
+            logic.AppendLine($"  wire [7:0] {eligibleNormalized.Id} = eligible_virtual_thread_mask & {eligibleMask.Id};");
+            logic.AppendLine($"  wire [7:0] {visibleReady.Id} = {readyPortMask.Id} & {eligibleNormalized.Id};");
+            logic.AppendLine($"  wire [7:0] {backgroundCandidates.Id} = {visibleReady.Id} & {backgroundMask.Id};");
+            logic.AppendLine($"  wire {backgroundNone.Id} = ({backgroundCandidates.Id} == {zeroU8.Id});");
+            logic.AppendLine($"  wire {backgroundReady.Id} = !{backgroundNone.Id};");
+            logic.AppendLine($"  wire {force.Id} = {tdm.Id} && {backgroundReady.Id};");
+            logic.AppendLine($"  wire {creditDisabled.Id} = !credit_fairness_enabled;");
+            logic.AppendLine($"  wire {legacy.Id} = {force.Id} && {creditDisabled.Id};");
+            for (int i = 0; i < 4; i++)
+                logic.AppendLine($"  wire [1:0] legacy_rank_value{i} = {legacy.Id} ? rank{i}_rotated : rank{i}_base;");
+
+            HwOperationNode Op(string opcode, string lhs, string rhs, string id) => operations.SingleOrDefault(o => o.Id == id &&
+                o.Opcode == opcode && o.Operands.SequenceEqual(new[] { lhs, rhs }) &&
+                o.ResultType == (opcode == "eq" || id is "valid_call" or "outer_gates_clear" or "decode_enabled" or "tdm_slot_value" or "force_tdm_value" or "legacy_rotate_value" ? new HwBitVectorType(1) : reg.Type))
+                ?? throw new InvalidDataException($"Scheduler TDM operation '{id}' does not match the source contract.");
+            HwPortContract Input(string name, HwBitVectorType type) => module.Ports.SingleOrDefault(p => p.Name == name &&
+                p.Direction == HwPortDirection.Input && p.Kind == HwSignalKind.Data && p.Type == type)
+                ?? throw new InvalidDataException($"Scheduler TDM input '{name}' is missing or mistyped.");
+            HwPortContract Output(string name, HwBitVectorType type) => module.Ports.SingleOrDefault(p => p.Name == name &&
+                p.Direction == HwPortDirection.Output && p.Kind == HwSignalKind.Data && p.Type == type)
+                ?? throw new InvalidDataException($"Scheduler TDM output '{name}' is missing or mistyped.");
+        }
+        StringBuilder text = new StringBuilder();
+        text.AppendLine("// Candidate only; initial bits map the active C# field initializer; this module has no runtime reset.");
+        text.AppendLine("// Target-specific power-up initialization and physical call-clock mapping remain unqualified.");
+        text.AppendLine("// canonical-hwir-sha256: " + candidate.CanonicalDigest);
+        string[] portDeclarations = module.Ports.Select(p =>
+            $"{(p.Direction == HwPortDirection.Output ? "output" : "input")} logic {(p.Type.Width == 1 ? "" : $"[{p.Type.Width - 1}:0] ")}{p.Name}").ToArray();
+        text.AppendLine($"module {module.Name}({string.Join(", ", portDeclarations)});");
+        text.AppendLine($"  logic [{width - 1}:0] {reg.Id};");
+        text.Append(logic);
+        foreach (HwOutputDriveNode outputDrive in outputs)
+            text.AppendLine($"  assign {outputDrive.OutputPort} = {outputDrive.Value};");
+        text.AppendLine($"  initial {reg.Id} = {width}'h{initial};");
+        text.AppendLine("endmodule");
+        return text.ToString().Replace("\r\n", "\n", StringComparison.Ordinal);
+    }
+}

@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net11.0</TargetFramework><Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings></PropertyGroup>
+  <ItemGroup><Reference Include="HybridCPU_ISE" HintPath="$(HybridCpuModelAssembly)" Private="true" /></ItemGroup>
+  <Target Name="RequireIsolatedModel" BeforeTargets="ResolveReferences" Condition="'$(HybridCpuModelAssembly)' == '' Or !Exists('$(HybridCpuModelAssembly)')">
+    <Error Text="Set HybridCpuModelAssembly to the isolated model DLL." />
+  </Target>
+</Project>

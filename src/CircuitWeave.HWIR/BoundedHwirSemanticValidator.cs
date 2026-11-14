@@ -1,0 +1,391 @@
+using CircuitWeave.Contracts;
+
+namespace CircuitWeave.HWIR;
+
+/// <summary>
+/// Bounded semantic admission for explicitly described, 2-state combinational
+/// (including acyclic hierarchy) and one-rising-clock synchronous-state graphs.
+/// Does not infer RAM port wiring, async reset, unknown-state, shifts, FP, IP,
+/// scheduling, equivalence, or implementation proof. Those paths refuse.
+/// </summary>
+internal sealed class BoundedHwirSemanticValidator : IHardwareIrValidator
+{
+    private const int MaxModules = 81;
+    private const int MaxNodes = 2048;
+    private const int MaxPorts = 256;
+    private const int MaxInstances = 128;
+    private const int MaxWidth = 256;
+
+    public HwValidationResult Validate(HwDesign design, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(design);
+        cancellationToken.ThrowIfCancellationRequested();
+        List<HwDiagnostic> errors = new List<HwDiagnostic>();
+        void Error(string code, string detail) =>
+            errors.Add(new HwDiagnostic(code, HwDiagnosticSeverity.Error, detail));
+
+        // Reject resource amplification BEFORE invoking recursive structural preflight.
+        if (design.Modules is null || design.Modules.Count is < 1 or > MaxModules ||
+            design.Evidence is null || design.Evidence.Count > 128 ||
+            design.Modules.Any(m => m is null || m.Ports is null || m.Nodes is null ||
+                m.Instances is null || m.Ports.Count > MaxPorts || m.Nodes.Count > MaxNodes ||
+                m.Instances.Count > MaxInstances ||
+                m.Nodes.Count + m.Instances.Count > MaxNodes))
+        {
+            Error("HWI0300", "HWIR exceeds module/port/node/instance bounds or has null collections.");
+            return new(false, null, errors);
+        }
+
+        HwStructuralPreflightResult preflight = new HardwareIrStructuralPreflight().Check(design, cancellationToken);
+        if (!preflight.WellFormed) return new(false, null, preflight.Diagnostics);
+
+        string profile = design.Toolchain.HardwareLanguageProfile;
+        if (profile is not ("hwp-scalar-v1" or "hwp-hwir-comb-v1" or "hwp-clocked-sync-v1" or "hwp-clocked-sync-enable-v1" or "hwp-clocked-init-enable-v1" or "hwp-clocked-init-enable-phase-output-v1") ||
+            string.IsNullOrWhiteSpace(design.Toolchain.LanguageVersion) ||
+            string.IsNullOrWhiteSpace(design.Toolchain.SdkVersion) ||
+            string.IsNullOrWhiteSpace(design.Toolchain.BackendId))
+            Error("HWI0300", "Only pinned scalar/comb/clocked-sync candidate profiles are admitted.");
+        if (design.Evidence.Count != 0)
+            Error("HWI0300", "Evidence references require an independent consumer gate; no proof admitted here.");
+        if (profile == "hwp-scalar-v1" && design.Modules.Count != 1)
+            Error("HWI0300", "Scalar profile requires exactly one module.");
+        if (profile is "hwp-clocked-sync-v1" or "hwp-clocked-sync-enable-v1" or "hwp-clocked-init-enable-v1" or "hwp-clocked-init-enable-phase-output-v1" && design.Modules.Count != 1)
+            Error("HWI0300", "Clocked profile has no qualified cross-module temporal composition.");
+
+        Dictionary<string, HwModule> modules = design.Modules.ToDictionary(m => m.Id, StringComparer.Ordinal);
+        foreach (HwModule? module in design.Modules.OrderBy(m => m.Id, StringComparer.Ordinal))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            CheckModule(module, modules, profile, Error, cancellationToken);
+        }
+
+        if (errors.Count != 0) return new(false, null, errors);
+        try
+        {
+            string digest = new CanonicalHwirSerializer().ComputeSha256(design);
+            return new(true, new HwValidatedDesign(design, digest, []), []);
+        }
+        catch (HwCanonicalException e)
+        {
+            Error(e.Code, e.Message);
+            return new(false, null, errors);
+        }
+    }
+
+    private static bool SafeType(HwBitVectorType? t) =>
+        t is { Width: >= 1 and <= MaxWidth, FourState: false } &&
+        t.Signedness is HwSignedness.Signed or HwSignedness.Unsigned;
+
+    private static bool IsHex(char c) => c is >= '0' and <= '9' or >= 'a' and <= 'f';
+
+    private static bool ValidOrigin(HwSourceOrigin? origin) =>
+        origin is { Role: HwSourceRole.Primary } &&
+        !string.IsNullOrWhiteSpace(origin.Repository) &&
+        origin.Commit is { Length: 40 } && origin.Commit.All(IsHex) &&
+        !string.IsNullOrWhiteSpace(origin.Path) &&
+        !string.IsNullOrWhiteSpace(origin.Assembly) &&
+        !string.IsNullOrWhiteSpace(origin.Type) &&
+        !string.IsNullOrWhiteSpace(origin.Member) &&
+        origin.IdentityDigest is { Length: 64 } && origin.IdentityDigest.All(IsHex) &&
+        ((origin.Line is null && origin.Column is null) || (origin.Line is > 0 && origin.Column is > 0));
+
+    private static void CheckModule(HwModule m, Dictionary<string,HwModule> modules,
+        string profile, Action<string,string> error, CancellationToken ct)
+    {
+        void Error(string code, string message) => error(code, $"Module '{m.Id}': {message}");
+        if (!ValidOrigin(m.Origin))
+            Error("HWI0301", "Pinned primary source provenance is required.");
+        if (m.ArchitecturalTags is { Count: > 0 })
+            Error("HWI0308", "Architecture-specific tags are not assigned semantics by this profile.");
+
+        HwHardwareContract? contract = m.Contract;
+        if (contract is null || string.IsNullOrWhiteSpace(contract.SemanticId) ||
+            contract.Ports is null || contract.Timing is null ||
+            contract.Ports.Count != m.Ports.Count ||
+            !contract.Ports.OrderBy(p => p.Name, StringComparer.Ordinal)
+                .SequenceEqual(m.Ports.OrderBy(p => p.Name, StringComparer.Ordinal)) ||
+            contract.Overflow != HwOverflowMode.Wrap || contract.Faults != HwFaultSemantics.None ||
+            contract.Memory is not null)
+        {
+            Error("HWI0301", "Explicit, identical module/port contract, wrap/no-fault semantics and no memory are required.");
+            return;
+        }
+
+        bool clocked = contract.Kind == HwModuleKind.Clocked;
+        bool phaseOutputProfile = profile == "hwp-clocked-init-enable-phase-output-v1";
+        bool initOnlyProfile = profile is "hwp-clocked-init-enable-v1" or "hwp-clocked-init-enable-phase-output-v1";
+        if ((profile is "hwp-clocked-sync-v1" or "hwp-clocked-sync-enable-v1" or "hwp-clocked-init-enable-v1" or "hwp-clocked-init-enable-phase-output-v1") != clocked ||
+            (!clocked && contract.Kind != HwModuleKind.Combinational))
+            Error("HWI0305", "Module kind does not match the admitted hardware profile.");
+
+        HwPortContract[] clocks = m.Ports.Where(p => p.Kind == HwSignalKind.Clock).ToArray();
+        HwPortContract[] resets = m.Ports.Where(p => p.Kind == HwSignalKind.Reset).ToArray();
+        HwRegisterNode[] registers = m.Nodes.OfType<HwRegisterNode>().ToArray();
+        string? clockName = null;
+        if (clocked)
+        {
+            HwClockDomain? domain = m.ClockDomains is { Count: 1 } ? m.ClockDomains[0] : null;
+            HwResetContract? reset = contract.Reset;
+            bool resetContractValid = initOnlyProfile
+                ? resets.Length == 0 && domain?.ResetName is null && reset is null
+                : resets.Length == 1 && domain?.ResetName == resets[0].Name && reset is not null &&
+                  reset.Kind == HwResetKind.Synchronous && reset.Polarity == HwResetPolarity.ActiveHigh &&
+                  reset.Signal == resets[0].Name;
+            if (m.Instances.Count != 0 ||
+                contract.Timing is not { LatencyCycles: 1, InitiationInterval: 1 } ||
+                clocks.Length != 1 ||
+                domain is null || domain.Edge != HwClockEdge.Rising ||
+                domain.Name != clocks[0].Name ||
+                contract.Timing.ClockDomain != domain.Name ||
+                !resetContractValid ||
+                registers.Length == 0)
+                Error("HWI0304", initOnlyProfile
+                    ? "Resetless clocked admission requires one explicit rising clock, an explicit per-register initial value, II=1, latency=1, and no reset or instances."
+                    : "Clocked admission requires one explicit rising clock, active-high synchronous reset, II=1, latency=1, registers and no instances.");
+            else
+                clockName = domain.Name;
+        }
+        else if (contract.Timing is not { LatencyCycles: 0, InitiationInterval: 1, ClockDomain: null } ||
+                 contract.Reset is not null || clocks.Length != 0 || resets.Length != 0 ||
+                 m.ClockDomains is { Count: > 0 } || registers.Length != 0)
+            Error("HWI0304", "Combinational modules cannot have clock/reset/state/latency.");
+
+        Dictionary<string, HwBitVectorType> signals = new Dictionary<string,HwBitVectorType>(StringComparer.Ordinal);
+        Dictionary<string, HwBitVectorType> outputTypes = new Dictionary<string,HwBitVectorType>(StringComparer.Ordinal);
+        Dictionary<string, HwBitVectorType> wireTypes = new Dictionary<string,HwBitVectorType>(StringComparer.Ordinal);
+        foreach (HwPortContract? port in m.Ports.OrderBy(p => p.Name, StringComparer.Ordinal))
+        {
+            if (port.Kind == HwSignalKind.Data && port.ClockDomain is not null &&
+                (!clocked || port.ClockDomain != contract.Timing.ClockDomain))
+                Error("HWI0304", $"Port '{port.Name}' declares an unqualified data clock domain.");
+            if (!SafeType(port.Type) || port.Direction == HwPortDirection.InOut)
+            {
+                Error("HWI0308", $"Port '{port.Name}' has unsupported width/signedness/X-state or inout.");
+                continue;
+            }
+            if (port.Kind == HwSignalKind.Data &&
+                port.Direction == HwPortDirection.Input)
+                signals.Add(port.Name,port.Type);
+            else if (port.Kind == HwSignalKind.Data &&
+                     port.Direction == HwPortDirection.Output)
+                outputTypes.Add(port.Name,port.Type);
+            else if (clocked && port.Direction == HwPortDirection.Input &&
+                port.Type == new HwBitVectorType(1) &&
+                port.Kind is HwSignalKind.Clock or HwSignalKind.Reset &&
+                (port.ClockDomain is null || port.ClockDomain == clockName ||
+                    port.ClockDomain == contract.Timing.ClockDomain))
+            {
+                // Clock/reset are never data operands. They are identified only by
+                // explicit contracts and cannot be used in implicit combinational logic.
+            }
+            else
+                Error("HWI0304", $"Port '{port.Name}' has unsupported clock/reset/data role.");
+        }
+
+        // Values of outputs are not operands. Every output must be driven explicitly,
+        // either by a drive node or by exactly one child's output pin.
+        foreach (HwNode? n in m.Nodes.OrderBy(n => n.Id, StringComparer.Ordinal))
+        {
+            ct.ThrowIfCancellationRequested();
+            if (n.Origin is not null && n.Origin != m.Origin)
+                Error("HWI0301", $"Node '{n.Id}' has foreign/unbound origin.");
+            HwBitVectorType? type = n switch
+            {
+                HwConstantNode constantTypeNode => constantTypeNode.Type,
+                HwOperationNode o => o.ResultType,
+                HwMuxNode x => x.ResultType,
+                HwWireNode w => w.WireType,
+                HwRegisterNode r => r.Type,
+                _ => null
+            };
+            if (type is not null)
+            {
+                if (!SafeType(type))
+                    Error("HWI0308", $"Node '{n.Id}' has unsupported type/X-state.");
+                else
+                    signals[n.Id] = type;
+            }
+            if (n is HwWireNode wire)
+            {
+                if (profile != "hwp-hwir-comb-v1" || clocked || !SafeType(wire.WireType))
+                    Error("HWI0307", $"Internal wire '{wire.Id}' requires the combinational hierarchy profile.");
+                else wireTypes.Add(wire.Id, wire.WireType);
+            }
+            if (n is HwMemoryNode mem)
+                Error("HWI0306", $"Memory '{mem.Id}' has no explicit address/port/collision wiring model; RDW and multi-port arbitration are not admitted.");
+            if (n is HwChannelNode or HwAssertionNode)
+                Error("HWI0305", $"Node '{n.Id}' has unqualified channel/assertion timing semantics.");
+            if (n is HwInstanceNode)
+                Error("HWI0307", $"Instance '{n.Id}' must only occur in Instances.");
+            if (n is HwConstantNode c &&
+                (c.BitPattern is null || c.Type is null ||
+                 c.BitPattern.Length != c.Type.Width ||
+                 c.BitPattern.Any(b => b is not ('0' or '1'))))
+                Error("HWI0308", $"Constant '{n.Id}' requires an exact 2-state bit pattern.");
+        }
+
+        bool TypeOf(string id, out HwBitVectorType type) => signals.TryGetValue(id, out type!);
+        bool DependsOnRegister(string id, HashSet<string>? visited = null)
+        {
+            if (registers.Any(r => r.Id == id)) return true;
+            visited ??= new HashSet<string>(StringComparer.Ordinal);
+            if (!visited.Add(id)) return false;
+            HwOperationNode? operation = m.Nodes.OfType<HwOperationNode>().SingleOrDefault(o => o.Id == id);
+            if (operation is not null) return operation.Operands.Any(operand => DependsOnRegister(operand, visited));
+            HwMuxNode? mux = m.Nodes.OfType<HwMuxNode>().SingleOrDefault(o => o.Id == id);
+            return mux is not null && (DependsOnRegister(mux.Condition, visited) ||
+                DependsOnRegister(mux.WhenTrue, visited) || DependsOnRegister(mux.WhenFalse, visited));
+        }
+        Dictionary<string, string> drivers = new Dictionary<string,string>(StringComparer.Ordinal);
+        void Drive(string port, string id, HwBitVectorType type)
+        {
+            if ((!outputTypes.TryGetValue(port, out HwBitVectorType? expected) && !wireTypes.TryGetValue(port, out expected)) || type != expected)
+                Error("HWI0303", $"Driver '{id}' has absent or type-mismatched output port '{port}'.");
+            if (!drivers.TryAdd(port,id))
+                Error("HWI0303", $"Output '{port}' has multiple drivers: '{drivers[port]}' and '{id}'.");
+        }
+
+        foreach (HwNode? node in m.Nodes.OrderBy(n => n.Id, StringComparer.Ordinal))
+        {
+            ct.ThrowIfCancellationRequested();
+            switch (node)
+            {
+                case HwOperationNode op:
+                    if (op.Faults != HwFaultSemantics.None ||
+                        op.Overflow != HwOverflowMode.Wrap || !SafeType(op.ResultType) ||
+                        op.Operands is null || op.Operands.Any(x => !signals.ContainsKey(x)))
+                    {
+                        Error("HWI0302", $"Operation '{op.Id}' has unresolved operand, overflow, fault or type.");
+                        break;
+                    }
+                    HwBitVectorType[] operands = op.Operands.Select(x => signals[x]).ToArray();
+                    bool valid = op.Opcode switch
+                    {
+                        "add" or "sub" or "mul" or "and" or "or" or "xor" =>
+                            operands.Length == 2 && operands.All(x => x == op.ResultType),
+                        // Exact 32-bit bit-pattern shifts. The low five bits of the
+                        // unsigned second operand determine the shift; ashr treats bit 31 as sign.
+                        "shl32_mask5" or "lshr32_mask5" or "ashr32_mask5" =>
+                            op.ResultType == new HwBitVectorType(32) && operands.Length == 2 &&
+                            operands.All(x => x == op.ResultType),
+                        "shl64_mask6" or "lshr64_mask6" or "ashr64_mask6" => op.ResultType == new HwBitVectorType(64) && operands.Length == 2 && operands.All(x => x == op.ResultType),
+                        "slt64" or "ult64" => op.ResultType == new HwBitVectorType(1) && operands.Length == 2 && operands.All(x => x == new HwBitVectorType(64)),
+                        "clz64" or "ctz64" or "popcount64" or "revbytes64" or "brev8_64" => op.ResultType == new HwBitVectorType(64) && operands.Length == 1 && operands[0] == new HwBitVectorType(64),
+                        "eq" => operands.Length == 2 && operands[0] == operands[1] &&
+                            op.ResultType == new HwBitVectorType(1),
+                        "mux" => operands.Length == 3 && operands[0] == new HwBitVectorType(1) &&
+                            operands[1] == op.ResultType && operands[2] == op.ResultType,
+                        "not" => operands.Length == 1 && operands[0] == op.ResultType,
+                        "trunc" => operands.Length == 1 &&
+                            operands[0].Width > op.ResultType.Width &&
+                            operands[0].Signedness == op.ResultType.Signedness,
+                        "sext" => operands.Length == 1 &&
+                            operands[0].Width < op.ResultType.Width &&
+                            operands[0].Signedness == HwSignedness.Signed &&
+                            op.ResultType.Signedness == HwSignedness.Signed,
+                        "zext" => operands.Length == 1 &&
+                            operands[0].Width < op.ResultType.Width &&
+                            operands[0].Signedness == HwSignedness.Unsigned &&
+                            op.ResultType.Signedness == HwSignedness.Unsigned,
+                        "bitcast" => operands.Length == 1 &&
+                            operands[0].Width == op.ResultType.Width,
+                        _ => false
+                    };
+                    if (!valid)
+                        Error("HWI0302", $"Operation '{op.Id}' opcode '{op.Opcode}' has no qualified operand/sign/width semantics.");
+                    break;
+                case HwMuxNode mux:
+                    if (!TypeOf(mux.Condition,out HwBitVectorType? condition) ||
+                        condition != new HwBitVectorType(1) ||
+                        !TypeOf(mux.WhenTrue,out HwBitVectorType? yes) || yes != mux.ResultType ||
+                        !TypeOf(mux.WhenFalse,out HwBitVectorType? no) || no != mux.ResultType)
+                        Error("HWI0302", $"Mux '{mux.Id}' selector/data types differ or are unresolved.");
+                    break;
+                case HwRegisterNode reg:
+                    bool enableContractValid = initOnlyProfile
+                        ? reg.Enable is not null && reg.EnablePolicy is null
+                        : reg.Enable is not null
+                            ? profile == "hwp-clocked-sync-enable-v1" && reg.EnablePolicy == HwRegisterEnablePolicy.ResetDominatesHold
+                            : reg.EnablePolicy is null;
+                    bool initializationValid = initOnlyProfile
+                        ? reg.InitialValue is not null && reg.InitialValue.Length == (reg.Type?.Width ?? 0) && reg.InitialValue.All(x => x is '0' or '1')
+                        : reg.InitialValue is null;
+                    if (!enableContractValid || !initializationValid)
+                        Error("HWI0304", $"Register '{reg.Id}' has missing or unsupported explicit reset/enable/initial-state contract.");
+                    if (!clocked || clockName is null || reg.Clock != clockName ||
+                        (initOnlyProfile ? reg.Reset is not null : reg.Reset is null || reg.Reset != contract.Reset) ||
+                        !SafeType(reg.Type) ||
+                        !TypeOf(reg.NextValue,out HwBitVectorType? next) || next != reg.Type ||
+                        (reg.Enable is not null &&
+                         (!TypeOf(reg.Enable,out HwBitVectorType? enable) || enable != new HwBitVectorType(1))) ||
+                        (!initOnlyProfile && (reg.Reset?.Value is null || reg.Reset.Value.Length != reg.Type.Width || reg.Reset.Value.Any(x => x is not ('0' or '1')))))
+                        Error("HWI0304", $"Register '{reg.Id}' has missing/inexact clock/edge/reset/next/enable semantics.");
+                    break;
+                case HwOutputDriveNode drive:
+                    // A latency=1 clocked contract cannot drive an output from
+                    // a current-cycle input or a combinational bypass. Without a
+                    // separately versioned output timing model, admit only direct
+                    // register-output drivers (no implicit fall-through path).
+                    if (clocked && !(registers.Any(r => r.Id == drive.Value) ||
+                        (phaseOutputProfile && DependsOnRegister(drive.Value))))
+                        Error("HWI0304", $"Clocked output '{drive.OutputPort}' bypasses a register.");
+                    if (!outputTypes.ContainsKey(drive.OutputPort))
+                        Error("HWI0303", $"Explicit drive '{drive.Id}' must target an output port.");
+                    else if (!TypeOf(drive.Value,out HwBitVectorType? driverType))
+                        Error("HWI0303", $"Driver '{drive.Id}' uses missing value '{drive.Value}'.");
+                    else Drive(drive.OutputPort,drive.Id,driverType);
+                    break;
+            }
+        }
+
+        foreach (HwInstanceNode? instance in m.Instances.OrderBy(i => i.Id, StringComparer.Ordinal))
+        {
+            ct.ThrowIfCancellationRequested();
+            if (instance.Origin is not null && instance.Origin != m.Origin ||
+                instance.IpBindingId is not null || instance.Parameters is null ||
+                instance.Parameters.Count != 0)
+            {
+                Error("HWI0307", $"Instance '{instance.Id}' requires explicit same-source unparameterized non-IP ownership.");
+                continue;
+            }
+            if (clocked || profile != "hwp-hwir-comb-v1" ||
+                !modules.TryGetValue(instance.ModuleReference, out HwModule? child) ||
+                child.Contract?.Kind != HwModuleKind.Combinational ||
+                instance.PortConnections is null ||
+                child.Ports.Count != instance.PortConnections.Count)
+            {
+                Error("HWI0307", $"Instance '{instance.Id}' has unknown/unqualified module or mappings.");
+                continue;
+            }
+            foreach (HwPortContract? remote in child.Ports.OrderBy(p => p.Name,StringComparer.Ordinal))
+            {
+                if (!instance.PortConnections.TryGetValue(remote.Name,out string? local))
+                {
+                    Error("HWI0307", $"Instance '{instance.Id}' missing port '{remote.Name}'.");
+                    continue;
+                }
+                if (remote.Direction == HwPortDirection.Input)
+                {
+                    if (!TypeOf(local,out HwBitVectorType? source) || source != remote.Type)
+                        Error("HWI0307", $"Instance '{instance.Id}' input '{remote.Name}' is unresolved or mismatched.");
+                }
+                else if (remote.Direction == HwPortDirection.Output)
+                    Drive(local, instance.Id + "." + remote.Name, remote.Type);
+                else
+                    Error("HWI0307", $"Instance '{instance.Id}' inout '{remote.Name}' is not qualified.");
+            }
+        }
+        foreach (string? port in outputTypes.Keys.Order(StringComparer.Ordinal))
+            if (!drivers.ContainsKey(port))
+                Error("HWI0303", $"Output '{port}' has no explicit driver.");
+        foreach (string? wire in wireTypes.Keys.Order(StringComparer.Ordinal))
+            if (!drivers.ContainsKey(wire))
+                Error("HWI0303", $"Internal wire '{wire}' has no explicit instance output driver.");
+
+        // Identity maps / no renaming or implicit port promotion; no output may also
+        // be read as an internal wire. Structural preflight already rejects comb
+        // dependency cycles and module hierarchy cycles.
+        if (outputTypes.Count == 0)
+            Error("HWI0303", "Module must have at least one driven output.");
+    }
+}

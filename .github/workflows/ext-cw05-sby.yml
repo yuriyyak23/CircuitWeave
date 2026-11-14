@@ -1,0 +1,37 @@
+name: ext-cw05-sby
+on:
+  pull_request:
+    paths:
+      - 'src/CircuitWeave.Verification/External/FormalProofContracts.cs'
+      - 'src/CircuitWeave.Verification/External/Sby/**'
+      - 'tests/CircuitWeave.EXT05.Sby/**'
+      - '.github/workflows/ext-cw05-sby.yml'
+      - 'docs/implementation/EXT05_Sby.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scoped-raw-contract-only:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4, observed tag commit
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4, observed tag commit
+        with:
+          global-json-file: global.json
+      - name: Exact host SDK (global.json is authoritative)
+        run: dotnet --info
+      - name: Restore isolated EXT05 test project
+        run: dotnet restore tests/CircuitWeave.EXT05.Sby/CircuitWeave.EXT05.Sby.csproj
+      - name: Compile isolated EXT05 test project
+        run: dotnet build tests/CircuitWeave.EXT05.Sby/CircuitWeave.EXT05.Sby.csproj -c Release --no-restore
+      - name: Negative tests and synthetic raw-protocol fixtures only
+        run: dotnet run --project tests/CircuitWeave.EXT05.Sby/CircuitWeave.EXT05.Sby.csproj -c Release --no-build -- --unit
+      - name: Native EDA status
+        run: |
+          echo "::notice title=EXT05 Native EDA::NOT RUN: no approved SBY/Yosys/solver child-process sandbox or reviewed version/SHA pins."
+          echo "Native EDA: NOT RUN (not a PASS)"

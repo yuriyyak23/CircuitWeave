@@ -1,0 +1,21 @@
+{
+  "schema": "circuitweave.hybridcpu.coverage-slice/v1",
+  "symbols": [
+    "YAKSys_Hybrid_CPU.Core.MicroOpScheduler.AccumulateFairnessCredits",
+    "YAKSys_Hybrid_CPU.Core.MicroOpScheduler.PackBundleIntraCoreSmt"
+  ],
+  "inventory": "Source syntax, four-way count, credit cap, field initialization and call gate are anchored to hashed working-tree inputs.",
+  "hwir": "Validated combinational next credits and starvation-event delta alongside the existing ranked admission hierarchy. post_flags bits 0..3 carry post-admission ready and bits 4..7 carry wasInjected. The counter register and credit registers are external.",
+  "rtl": "Candidate SystemVerilog generated locally by CIRCT; not part of the structural publication.",
+  "simulation": "20,000 RTL cases compared next credits and event delta against the exact separately compiled source method, including signed boundaries and disabled fairness. The ranked admission child was reused for composition wiring checks.",
+  "independentVerification": "Bounded source-method comparison only; no full scheduler, state register, reset, cycle, replay or memory trace verification.",
+  "diagnostic": {
+    "code": "SMT_FAIRNESS_STATE_EXTERNAL",
+    "detail": "Post-admission readiness and injection flags are external: they are not inferred from the candidate admission because nomination mutation and repeated-attempt legality refresh are not yet connected. The source initializes credits to zero on object construction; no hardware reset contract is inferred. Starvation output is a per-call increment, not the long counter state.",
+    "conditionToResolve": "Connect the post-admission nomination and injection lifecycle, define clock/reset/enable for credits and counter using confirmed model semantics, and compare independent full cycle, stall and replay traces. Resolve the unwritten credit-ranking tail and per-attempt gate refresh."
+  },
+  "publication": "%TEMP%/cw-ordered-admission-50e1325d2be14eb3b4860fb8073e9097/publication/studio.project.json",
+  "studio": "Studio loader smoke confirms 17 modules and captured source for ranking, collection and fairness instances; Windows GUI for this publication was not checked.",
+  "reproduction": "tests/CircuitWeave.Golden.AddWord.Smoke/Run-OrderedAdmissionCandidate.ps1 -IncludeFairness",
+  "limitations": "No sequential HWIR, complete scheduler, CPU top or whole-design RTL equivalence."
+}

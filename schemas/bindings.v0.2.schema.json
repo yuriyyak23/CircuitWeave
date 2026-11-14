@@ -1,0 +1,348 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CircuitWeave Hardware Bindings v0.2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "generatorTargetFramework",
+    "toolchain",
+    "bindings"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "hwbindings/v0.2"
+    },
+    "generatorTargetFramework": {
+      "const": "net11.0"
+    },
+    "toolchain": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sdkPin",
+        "languageVersion",
+        "hardwareLanguageProfile",
+        "backend"
+      ],
+      "properties": {
+        "sdkPin": {
+          "type": "string",
+          "minLength": 1
+        },
+        "languageVersion": {
+          "type": "string",
+          "minLength": 1
+        },
+        "hardwareLanguageProfile": {
+          "type": "string",
+          "minLength": 1
+        },
+        "backend": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "bindings": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/binding"
+      }
+    }
+  },
+  "$defs": {
+    "binding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "bindingId",
+        "revision",
+        "status",
+        "source",
+        "hardware",
+        "implementation",
+        "policy",
+        "evidence"
+      ],
+      "properties": {
+        "bindingId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "status": {
+          "enum": [
+            "proposed",
+            "blocked",
+            "verified"
+          ]
+        },
+        "source": {
+          "$ref": "#/$defs/source"
+        },
+        "hardware": {
+          "$ref": "#/$defs/hardware"
+        },
+        "implementation": {
+          "$ref": "#/$defs/implementation"
+        },
+        "policy": {
+          "$ref": "#/$defs/policy"
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/evidence"
+          }
+        },
+        "blockReason": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "blocked"
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          "then": {
+            "required": [
+              "blockReason"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "verified"
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          "then": {
+            "properties": {
+              "evidence": {
+                "minItems": 1
+              }
+            }
+          }
+        }
+      ]
+    },
+    "source": {
+      "type": "object",
+      "required": [
+        "repository",
+        "commit",
+        "path",
+        "type",
+        "member",
+        "memberKind",
+        "parameterTypes",
+        "returnType",
+        "genericArity"
+      ],
+      "properties": {
+        "repository": {
+          "type": "string",
+          "minLength": 1
+        },
+        "commit": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "assembly": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "minLength": 1
+        },
+        "member": {
+          "type": "string",
+          "minLength": 1
+        },
+        "memberKind": {
+          "enum": [
+            "type",
+            "field",
+            "method"
+          ]
+        },
+        "parameterTypes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "returnType": {
+          "type": "string"
+        },
+        "genericArity": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "sourceDigest": {
+          "type": "string"
+        },
+        "symbolDigest": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "hardware": {
+      "type": "object",
+      "required": [
+        "moduleName",
+        "kind",
+        "semanticId"
+      ],
+      "properties": {
+        "moduleName": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "enum": [
+            "combinational",
+            "clocked",
+            "memory",
+            "externalIp"
+          ]
+        },
+        "semanticId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "resultWidth": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "signedness": {
+          "enum": [
+            "unsigned",
+            "signed",
+            "mixed"
+          ]
+        },
+        "overflow": {
+          "enum": [
+            "wrap",
+            "checked",
+            "saturate"
+          ]
+        },
+        "latencyCycles": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "initiationInterval": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "clock": {
+          "type": "string"
+        },
+        "reset": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "implementation": {
+      "type": "object",
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "extracted",
+            "component",
+            "externalIp"
+          ]
+        },
+        "componentType": {
+          "type": "string"
+        },
+        "providerId": {
+          "type": "string"
+        },
+        "providerVersion": {
+          "type": "string"
+        },
+        "moduleTop": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "policy": {
+      "type": "object",
+      "required": [
+        "languageProfile",
+        "target",
+        "requiredLadder"
+      ],
+      "properties": {
+        "languageProfile": {
+          "type": "string",
+          "minLength": 1
+        },
+        "target": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requiredLadder": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "evidence": {
+      "type": "object",
+      "required": [
+        "evidenceId",
+        "digest",
+        "level"
+      ],
+      "properties": {
+        "evidenceId": {
+          "type": "string"
+        },
+        "digest": {
+          "type": "string"
+        },
+        "level": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

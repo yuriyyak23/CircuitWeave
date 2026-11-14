@@ -1,0 +1,7 @@
+<Project>
+  <!-- Deliberately empty initially. Pin external NuGet packages only after SDK compatibility is proven. -->
+  <PropertyGroup><ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally></PropertyGroup>
+  <ItemGroup>
+    <PackageVersion Include="Microsoft.CodeAnalysis" Version="5.9.0" />
+  </ItemGroup>
+</Project>

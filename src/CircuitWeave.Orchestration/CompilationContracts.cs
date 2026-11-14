@@ -1,0 +1,111 @@
+using CircuitWeave.Backend;
+using CircuitWeave.Bindings;
+using CircuitWeave.Contracts;
+using CircuitWeave.Frontend;
+using CircuitWeave.HWIR;
+using CircuitWeave.Verification;
+
+namespace CircuitWeave.Orchestration;
+
+public enum CompilationStage
+{
+    BindingAuthorization,
+    SymbolResolution,
+    SourceAdmission,
+    HardwareIrValidation,
+    RtlEmission,
+    IndependentVerification,
+    EvidencePromotion
+}
+public enum CompilationStageStatus { NotRun, Completed, Refused }
+
+public sealed record CompilationStageRecord(
+    CompilationStage Stage,
+    CompilationStageStatus Status,
+    string Message);
+
+/// <summary>
+/// Input identity must be pinned independently. Manifest and Session are optional only
+/// for candidate research: accepted compilation MUST have both, and a singleton lock
+/// whose complete source closure can be independently re-derived on current v0.2 APIs.
+/// The wider multi-binding lock needs a later serial integration adapter.
+/// </summary>
+public sealed record HardwareCompilationRequest(
+    HardwareBindingEntry Binding,
+    HardwareBindingsLock? BindingLock,
+    HardwareSourceRequest Source,
+    HwSourceClosure OwnedSourceClosure,
+    HwTargetDescription Target,
+    HardwareBackendOptions BackendOptions,
+    string VerificationWorkspace,
+    HardwareBindingsManifest? Manifest = null,
+    HardwareBuildSession? Session = null);
+
+/// <summary>
+/// Accepted is only true after externally attested RTL and the independent evidence
+/// gate. CandidateRtl is never a proof; refusal never promotes a partial candidate.
+/// </summary>
+public sealed record HardwareCompilationResult(
+    bool Accepted,
+    IReadOnlyList<CompilationStageRecord> Stages,
+    IReadOnlyList<HwDiagnostic> Diagnostics,
+    HardwareBackendResult? CandidateRtl,
+    VerificationLadderResult? Verification,
+    HwValidatedDesign? ValidatedDesign = null);
+
+public enum HardwareCandidateStatus { Candidate, Refused }
+
+/// <summary>
+/// Research output is unqualified by construction. This type deliberately has no
+/// Accepted flag, lock promotion, verification result or evidence authority.
+/// </summary>
+public sealed record HardwareCandidateResearchResult(
+    HardwareCandidateStatus Status,
+    IReadOnlyList<CompilationStageRecord> Stages,
+    IReadOnlyList<HwDiagnostic> Diagnostics,
+    HardwareBackendResult? CandidateRtl,
+    HwValidatedDesign? ValidatedDesign);
+
+public static class OrchestrationDiagnosticCodes
+{
+    public const string UnqualifiedCandidate = "CWO0800";
+    public const string BindingDenied = "CWO0801";
+    public const string LockMissingOrStale = "CWO0802";
+    public const string SessionMismatch = "CWO0803";
+    public const string ResolutionRefused = "CWO0804";
+    public const string SourceRefused = "CWO0805";
+    public const string HwirRefused = "CWO0806";
+    public const string RtlRefused = "CWO0807";
+    public const string VerificationRefused = "CWO0808";
+    public const string EvidenceRefused = "CWO0809";
+    public const string StageException = "CWO0810";
+    public const string ToolTimeout = "CWO0811";
+    public const string UnsupportedPolicy = "CWO0812";
+}
+
+public interface IHardwareCompilationCoordinator
+{
+    Task<HardwareCompilationResult> CompileAsync(
+        HardwareCompilationRequest request,
+        CancellationToken cancellationToken = default);
+
+    // A default refusal preserves compatibility with existing independently owned
+    // IHardwareCompilationCoordinator adapters. It cannot accidentally route a
+    // candidate request through CompileAsync or grant an accepted result.
+    Task<HardwareCandidateResearchResult> ResearchCandidateAsync(
+        HardwareCompilationRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        cancellationToken.ThrowIfCancellationRequested();
+        return Task.FromResult(new HardwareCandidateResearchResult(
+            HardwareCandidateStatus.Refused,
+            Enum.GetValues<CompilationStage>().Select(stage =>
+                new CompilationStageRecord(stage, CompilationStageStatus.NotRun,
+                    "Adapter does not support candidate research; no evidence.")).ToArray(),
+            [new HwDiagnostic(OrchestrationDiagnosticCodes.UnsupportedPolicy,
+                HwDiagnosticSeverity.Error,
+                "Candidate research is not implemented by this coordinator adapter.")],
+            null, null));
+    }
+}

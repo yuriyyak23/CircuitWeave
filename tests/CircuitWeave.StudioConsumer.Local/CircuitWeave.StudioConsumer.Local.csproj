@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+  </PropertyGroup>
+  <Target Name="RequireCopiedConsumer" BeforeTargets="PrepareForBuild" Condition="'$(StudioSourceRoot)' == ''">
+    <Error Text="Use Run.ps1: StudioSourceRoot must point to the isolated consumer source copy." />
+  </Target>
+  <ItemGroup>
+    <ProjectReference Include="$(StudioSourceRoot)/src/CircuitWeave.Studio.Integration/CircuitWeave.Studio.Integration.csproj" />
+    <ProjectReference Include="$(StudioSourceRoot)/src/CircuitWeave.Studio.GraphNavigation/CircuitWeave.Studio.GraphNavigation.csproj" />
+  </ItemGroup>
+</Project>

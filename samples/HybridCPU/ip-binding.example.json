@@ -1,0 +1,15 @@
+{
+  "semanticId": "portable.fifo.v1",
+  "provider": "fusesoc",
+  "version": "NOT_PINNED",
+  "top": "UNRESOLVED",
+  "license": "NOT_VALIDATED",
+  "ports": [],
+  "timing": {
+    "latencyCycles": null,
+    "initiationInterval": null
+  },
+  "target": "portable",
+  "sourceDigest": "NOT_QUALIFIED",
+  "dependencies": []
+}

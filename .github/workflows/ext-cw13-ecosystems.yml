@@ -1,0 +1,52 @@
+name: ext-cw13-ecosystems
+on:
+  pull_request:
+    paths:
+      - 'src/CircuitWeave.Frontend.Roslyn/External/AlternateFrontendContracts.cs'
+      - 'src/CircuitWeave.Frontend.Roslyn/External/Ecosystems/**'
+      - 'tests/CircuitWeave.EXT13.Alternate/**'
+      - '.github/workflows/ext-cw13-ecosystems.yml'
+      - 'docs/implementation/EXT13_AlternateFrontend.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rohd-offline-candidate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1 pinned upstream tag commit
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1 pinned upstream tag commit
+        with:
+          global-json-file: global.json
+      - name: Exact repo revision, tool inventory, and allowlist audit
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet --info
+          dotnet --list-sdks
+          echo 'HOST .NET SDK is selected only through global.json; EDA/Dart executable pins are NOT available.'
+          git rev-parse HEAD
+          git rev-parse origin/main
+          git diff --name-only origin/main...HEAD | tee /tmp/cw13-paths
+          while IFS= read -r path; do
+            case "$path" in
+              src/CircuitWeave.Frontend.Roslyn/External/AlternateFrontendContracts.cs|src/CircuitWeave.Frontend.Roslyn/External/Ecosystems/*|tests/CircuitWeave.EXT13.Alternate/*|.github/workflows/ext-cw13-ecosystems.yml|docs/implementation/EXT13_AlternateFrontend.md) ;;
+              *) echo "EXT13 OWN violation: $path"; exit 1 ;;
+            esac
+          done < /tmp/cw13-paths
+          echo 'NOT RUN: Dart/ROHD producer binary (no pinned executable or isolated runner).'
+          echo 'NOT RUN: Verilator/iverilog/Yosys/RTL compare (no vetted ToolBridge invocation + executable digest).'
+      - name: Restore own independent smoke
+        run: dotnet restore tests/CircuitWeave.EXT13.Alternate/CircuitWeave.EXT13.Alternate.csproj
+      - name: Build own independent smoke
+        run: dotnet build tests/CircuitWeave.EXT13.Alternate/CircuitWeave.EXT13.Alternate.csproj --no-restore -c Release
+      - name: Synthetic offline candidate positive and negative tests
+        run: dotnet run --project tests/CircuitWeave.EXT13.Alternate/CircuitWeave.EXT13.Alternate.csproj --no-build -c Release
+      - name: Fresh-process deterministic replay
+        run: dotnet run --project tests/CircuitWeave.EXT13.Alternate/CircuitWeave.EXT13.Alternate.csproj --no-build -c Release

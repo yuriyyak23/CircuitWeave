@@ -1,0 +1,44 @@
+{
+  "schema": "circuitweave.hybridcpu.coverage-slice/v1",
+  "source": {
+    "repository": "https://github.com/yuriyyak23/HybridCPU-v2",
+    "head": "1bfe41a49cf11c80fa6c6aee87accb54b78b331f",
+    "workingTree": "modified; copied source bytes recorded separately",
+    "configuration": "Release, net11.0, EnableVmxProjectionLineageCheck=false"
+  },
+  "symbol": "YAKSys_Hybrid_CPU.Core.MicroOpScheduler.PackBundleIntraCoreSmt",
+  "projection": "smt_two_candidate_projection",
+  "inventory": "partial: two ordered typed-slot candidates and their directly projected dependencies",
+  "hwir": "validated combinational candidate; source preflight compares typed branch and iteration structure, but does not elaborate the complete scheduler",
+  "rtl": "emitted for this combinational candidate by firtool 1.163.0",
+  "simulation": "12000 model-derived vectors passed on Icarus Verilog 14.0",
+  "independentCheck": {
+    "status": "bounded model comparison; not full-scheduler or cycle verification",
+    "reference": "Release build of copied current model; actual TryClassAdmission and TryMaterializeLane methods; legality proxy and caller-supplied outer inputs",
+    "cases": 12000,
+    "bothCandidatesAccepted": 1236,
+    "firstAcceptedSecondRejected": 1812,
+    "sameClass": 8035,
+    "bothStageBEvaluated": 3059,
+    "observationsSha256": "52e5d1c1e270589f1074b9b8a249caf52a9cfaaea4b56446673a50924fc6fca6",
+    "testbenchSha256": "edb3e12e6671d6d4cb2e14407389baee41035828c44919fa0275ff7cab956498",
+    "sourceRecordSha256": "ef60ddaa6884ee06e49c1cad2cc34222ddcc19389fbd37b919bf4207ae93fc11",
+    "copiedFilesMatched": 2212
+  },
+  "artifacts": {
+    "mlirSha256": "21c650c80d4eb8a4340ff98f4f91f04dbf0dcab575abe8de9a41eff9b2af1f61",
+    "systemVerilogSha256": "679fd8501e1967763bf39f044b007ef7207c19e94b89952b650d82460ad0eb5c",
+    "publication": "%TEMP%/cw-two-combined-publication/studio.project.json",
+    "publicationEvidenceStatus": "imported unattested candidate; publisher checks hashes and does not run the comparison",
+    "sourceInventory": "previous immutable semantic inventory imported after validating artifact identities, all captured byte hashes, all listed live source hashes, and the seven current projection input identities; current Debug ProjectGraph was compared with previous independent evaluations, including 1372 source/import identities and six Compile sets. Diagnostic Roslyn replay used isolated Csc sources, references and 50 emitted generator files; all six compilations had zero error diagnostics. The previous and replayed inventories had the same 2353 types, 40818 member IDs and matching non-generated declaration/member coordinates, type/member metadata and observed dependency counts. The replay does not execute analyzers or prove exact dependency-edge identity or complete project/semantic closure.",
+    "semanticSnapshotLimit": "The combined snapshot contains captured sources, the old dependency index, model observations and a 6 MiB compact replay index; the full 60 MiB semantic replay remains in the separate cw-two-semantic-publication snapshot to respect the 96 MiB publisher limit.",
+    "studioObservation": "Windows Studio loaded the combined snapshot and displayed captured source and the compact replay in one project. The full-shard snapshot displayed 2353 types, 40818 members and 88824 observed references; search selected Processor, showed 96 declarations and displayed four replay references for AllocateCompatThreadDomains. Source association remains unverified."
+  },
+  "remaining": [
+    "Full SMT candidate selection, ordering, legality refresh, side effects and iteration are external.",
+    "Register, clock, reset, stall, replay and cycle-accurate behavior are not implemented or tested by this projection.",
+    "Classes outside 0 through 5 and undefined outcomes are not covered by this model comparison.",
+    "Current graph propagates EnableInternalTestHooks=true to four referenced projects where the earlier independent evaluations had an empty value. Isolated compiler commands show TESTING only in the root project and identical evaluated source sets. The replay consumes emitted generator output but does not rerun generators with the exact analyzer configuration.",
+    "The active Processor inventory, CPU hierarchy and full RTL/independent verification remain incomplete."
+  ]
+}

@@ -1,0 +1,51 @@
+name: cw-p04-elaboration
+on:
+  pull_request:
+    paths:
+      - 'src/CircuitWeave.Components/**'
+      - 'tests/CircuitWeave.P04.Elaboration/**'
+      - '.github/workflows/cw-p04-elaboration.yml'
+      - 'docs/implementation/P04_*.md'
+  push:
+    branches:
+      - 'feat/cw-p04-component-elaboration'
+      - 'fix/cw-p04-*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  p04-bounded-elaboration:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # required by origin/main...HEAD ownership gate
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: SDK provenance
+        run: dotnet --info
+      - name: Restore dedicated executable test project
+        run: dotnet restore tests/CircuitWeave.P04.Elaboration/CircuitWeave.P04.Elaboration.csproj
+      - name: Build dedicated executable test project
+        run: dotnet build tests/CircuitWeave.P04.Elaboration/CircuitWeave.P04.Elaboration.csproj --no-restore -c Release
+      - name: Positive, negative, mutation and deterministic replay
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet run --project tests/CircuitWeave.P04.Elaboration/CircuitWeave.P04.Elaboration.csproj -c Release --no-build | tee /tmp/cw-p04-1.log
+          dotnet run --project tests/CircuitWeave.P04.Elaboration/CircuitWeave.P04.Elaboration.csproj -c Release --no-build | tee /tmp/cw-p04-2.log
+          cmp /tmp/cw-p04-1.log /tmp/cw-p04-2.log
+      - name: Exclusive ownership regression guard
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin main
+          git diff --name-only origin/main...HEAD | while IFS= read -r path; do
+            case "$path" in
+              src/CircuitWeave.Components/*|tests/CircuitWeave.P04.Elaboration/*|.github/workflows/cw-p04-elaboration.yml|docs/implementation/P04_*.md) ;;
+              *) echo "P04 path ownership violation: $path" >&2; exit 1 ;;
+            esac
+          done

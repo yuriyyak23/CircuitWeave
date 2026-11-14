@@ -1,0 +1,16 @@
+name: roslyn-scalar-effects
+on:
+  pull_request:
+  workflow_dispatch:
+jobs:
+  effect-preflight:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - run: dotnet --info
+      - run: dotnet restore tests/CircuitWeave.Roslyn.Effects.Smoke/CircuitWeave.Roslyn.Effects.Smoke.csproj
+      - run: dotnet build tests/CircuitWeave.Roslyn.Effects.Smoke/CircuitWeave.Roslyn.Effects.Smoke.csproj --configuration Release --no-restore
+      - run: dotnet run --project tests/CircuitWeave.Roslyn.Effects.Smoke/CircuitWeave.Roslyn.Effects.Smoke.csproj --configuration Release --no-build

@@ -1,0 +1,22 @@
+{
+  "schema": "circuitweave.hybridcpu.coverage-slice/v1",
+  "symbols": [
+    "YAKSys_Hybrid_CPU.Core.MicroOpScheduler.PackBundleIntraCoreSmt",
+    "YAKSys_Hybrid_CPU.Core.MicroOpScheduler.SmtNominationState.WithoutCandidate",
+    "YAKSys_Hybrid_CPU.Core.MicroOpScheduler.AccumulateFairnessCredits"
+  ],
+  "inventory": "The typed admission branch, source nomination-port clearing and fairness update are anchored to hashed source syntax.",
+  "hwir": "VT identities are carried through candidate collection and pressure sorting into the four-position admission chain. A position is suppressed only when the same VT has previously committed. A rejected position leaves a repeated VT eligible. Post-admission nomination flags feed combinational fairness next-state.",
+  "rtl": "Candidate SystemVerilog emitted locally by CIRCT; not included in the structural publication.",
+  "simulation": "12,000 RTL composition cases, including 3,000 repeated-VT cases with 1,200 directed successful-first suppression and 1,200 directed rejected-first retries. The ranked and fairness children are reused as wiring references; this is not an independent full scheduler oracle. The older guarded variant also passed its 12,000-case regression.",
+  "independentVerification": "Not established for complete scheduler, state registers, cycle, replay or memory traces. Prior isolated ranking and fairness method comparisons cover only those fragments.",
+  "diagnostic": {
+    "code": "SMT_EXTERNAL_GATE_REFRESH_AND_STATE",
+    "detail": "Legality and outer gates are still externally supplied per VT and do not refresh after each earlier commit. The remaining nomination port state, fairness and scoreboard registers, clock/reset/enable and other scheduler side effects remain external. The unwritten fourth credit rank is an explicit input.",
+    "conditionToResolve": "Implement per-attempt legality and outer-gate recomputation from committed state, connect nomination and scoreboard state with confirmed timing/reset contracts, and compare independent cycle, stall, replay and memory traces. Resolve the fourth-rank source contract."
+  },
+  "publication": "%TEMP%/cw-ordered-admission-ac3b697a381645bdab1a0d936327b315/publication/studio.project.json",
+  "studio": "Studio loader smoke confirms 17 modules and captured source for ranking, admission and fairness instances; Windows GUI for this publication was not checked.",
+  "reproduction": "tests/CircuitWeave.Golden.AddWord.Smoke/Run-OrderedAdmissionCandidate.ps1 -IncludeRepeat",
+  "limitations": "Candidate only; no complete scheduler, CPU top, cycle trace or whole-design RTL equivalence."
+}

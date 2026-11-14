@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CircuitWeave external IP contract v0.1",
+  "type": "object",
+  "required": [
+    "semanticId",
+    "provider",
+    "version",
+    "top",
+    "license",
+    "ports",
+    "timing",
+    "target"
+  ],
+  "properties": {
+    "semanticId": {
+      "type": "string"
+    },
+    "provider": {
+      "type": "string"
+    },
+    "version": {
+      "type": "string"
+    },
+    "top": {
+      "type": "string"
+    },
+    "license": {
+      "type": "string"
+    },
+    "ports": {
+      "type": "array",
+      "maxItems": 4096,
+      "items": {
+        "type": "object",
+        "required": ["name", "direction", "width"],
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[A-Za-z_][A-Za-z0-9_$]*$"
+          },
+          "direction": {
+            "type": "string",
+            "enum": ["input", "output", "inout"]
+          },
+          "width": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65536
+          },
+          "signed": { "type": "boolean" },
+          "interface": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9_.:/+-]+$"
+          },
+          "protocol": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9_.:/+-]+$"
+          }
+        }
+      }
+    },
+    "timing": {
+      "type": "object"
+    },
+    "target": {
+      "type": "string"
+    },
+    "sourceDigest": {
+      "type": "string"
+    },
+    "dependencies": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}

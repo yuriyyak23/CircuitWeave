@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../CircuitWeave.Frontend.Abstractions/CircuitWeave.Frontend.Abstractions.csproj" />
+    <ProjectReference Include="../CircuitWeave.Bindings/CircuitWeave.Bindings.csproj" />
+  </ItemGroup>
+  <!-- SDK-provided Roslyn for compile-time skeleton; replace with a pinned NuGet package after qualification. -->
+  <ItemGroup>
+    <Reference Include="Microsoft.CodeAnalysis">
+      <HintPath>$(MSBuildSDKsPath)/../Roslyn/bincore/Microsoft.CodeAnalysis.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="Microsoft.CodeAnalysis.CSharp">
+      <HintPath>$(MSBuildSDKsPath)/../Roslyn/bincore/Microsoft.CodeAnalysis.CSharp.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+  </ItemGroup>
+</Project>

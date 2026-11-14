@@ -1,0 +1,16 @@
+name: hwir-scalar-semantics
+on:
+  pull_request:
+  workflow_dispatch:
+jobs:
+  scalar-semantics:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - run: dotnet --info
+      - run: dotnet restore tests/CircuitWeave.HWIR.Scalar.Smoke/CircuitWeave.HWIR.Scalar.Smoke.csproj
+      - run: dotnet build tests/CircuitWeave.HWIR.Scalar.Smoke/CircuitWeave.HWIR.Scalar.Smoke.csproj --configuration Release --no-restore
+      - run: dotnet run --project tests/CircuitWeave.HWIR.Scalar.Smoke/CircuitWeave.HWIR.Scalar.Smoke.csproj --configuration Release --no-build

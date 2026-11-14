@@ -1,0 +1,42 @@
+// EXT12: target-specific raw reports only. Independent verification remains the sole evidence authority.
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace CircuitWeave.Orchestration.External;
+
+/// <summary>Exact target, netlist, constraints and optional technology library identities.</summary>
+/// <remarks>The original positional constructor is kept for existing callers.</remarks>
+public sealed record ExternalTargetImplementationRequest(string TargetDescriptorDigest,
+    string NetlistDigest, string ConstraintDigest, string? TechnologyLibraryDigest)
+{
+    /// <summary>Explicit in-memory snapshot for data-only target flow planning.</summary>
+    public ExternalTargetFlowDescriptor? Descriptor { get; init; }
+}
+
+public enum ExternalTargetImplementationStatus
+{
+    NotRun,
+    Blocked,
+    ReportOnly
+}
+
+/// <summary>Raw artifact identities. Never represents qualified PPA, ASIC sign-off or accepted RTL.</summary>
+public sealed record ExternalTargetImplementationObservation(string? TimingReportDigest,
+    string? AreaReportDigest, string? PlacedNetlistDigest, string? PhysicalDatabaseDigest,
+    string? ToolInvocationDigest)
+{
+    public ExternalTargetImplementationStatus Status { get; init; } =
+        ExternalTargetImplementationStatus.NotRun;
+    public string? DiagnosticCode { get; init; }
+    public string? TargetPart { get; init; }
+    public string? PlanDigest { get; init; }
+    /// <summary>EXT12 cannot grant verification or timing-closure authority.</summary>
+    public bool IsQualifiedPpa => false;
+}
+
+/// <summary>Data-only interface. A native executor requires separate tool/runtime approval.</summary>
+public interface IExternalTargetImplementationProvider
+{
+    Task<ExternalTargetImplementationObservation> ImplementAsync(
+        ExternalTargetImplementationRequest request, CancellationToken cancellationToken);
+}

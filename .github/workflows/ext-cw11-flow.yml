@@ -1,0 +1,50 @@
+name: ext-cw11-flow
+on:
+  pull_request:
+    paths:
+      - 'src/CircuitWeave.Orchestration/External/FlowPlanningContracts.cs'
+      - 'src/CircuitWeave.Orchestration/External/IsolatedFlows/**'
+      - 'tests/CircuitWeave.EXT11.IsolatedFlow/**'
+      - '.github/workflows/ext-cw11-flow.yml'
+      - 'docs/implementation/EXT11_IsolatedFlow.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  edam-data-only:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: SDK provenance (no native EDA tool invocation)
+        run: dotnet --info
+      - name: Restore dedicated test project
+        run: dotnet restore tests/CircuitWeave.EXT11.IsolatedFlow/CircuitWeave.EXT11.IsolatedFlow.csproj
+      - name: Build dedicated test project
+        run: dotnet build tests/CircuitWeave.EXT11.IsolatedFlow/CircuitWeave.EXT11.IsolatedFlow.csproj --no-restore -c Release
+      - name: Negative tests + immutable replay (data only)
+        run: dotnet run --project tests/CircuitWeave.EXT11.IsolatedFlow/CircuitWeave.EXT11.IsolatedFlow.csproj --no-build -c Release
+      - name: Replay in second independent process
+        run: dotnet run --project tests/CircuitWeave.EXT11.IsolatedFlow/CircuitWeave.EXT11.IsolatedFlow.csproj --no-build -c Release
+      - name: Exact write allowlist
+        if: github.event_name == 'pull_request' && runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin '+refs/heads/main:refs/remotes/origin/main'
+          git diff --name-only origin/main...HEAD | tee /tmp/ext11-paths.txt
+          if grep -Ev '^(src/CircuitWeave\.Orchestration/External/FlowPlanningContracts\.cs$|src/CircuitWeave\.Orchestration/External/IsolatedFlows/|tests/CircuitWeave\.EXT11\.IsolatedFlow/|\.github/workflows/ext-cw11-flow\.yml$|docs/implementation/EXT11_IsolatedFlow\.md$)' /tmp/ext11-paths.txt; then
+            echo "EXT11 allowlist violation"; exit 1
+          fi
+          test -s /tmp/ext11-paths.txt

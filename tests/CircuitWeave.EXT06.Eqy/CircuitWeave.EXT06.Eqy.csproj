@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType></PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/CircuitWeave.Verification/CircuitWeave.Verification.csproj" />
+    <None Update="Fixtures/*.sv" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

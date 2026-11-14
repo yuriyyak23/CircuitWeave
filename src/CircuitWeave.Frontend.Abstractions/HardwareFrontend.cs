@@ -1,0 +1,40 @@
+using CircuitWeave.Bindings;
+using CircuitWeave.Contracts;
+using CircuitWeave.HWIR;
+
+namespace CircuitWeave.Frontend;
+
+public sealed record HardwareSourceRequest(
+    IReadOnlyList<string> SourcePaths,
+    IReadOnlyList<string> OwnedBodyReferences,
+    IReadOnlyList<string> MetadataOnlyReferences,
+    IReadOnlyList<string> RootSelectors,
+    HwToolchainIdentity Toolchain,
+    string? SourceInputsDigest = null);
+
+public sealed record HardwareAdmissionReport(
+    HwAdmissionVerdict Verdict, IReadOnlyList<HwDiagnostic> Diagnostics,
+    HwSourceSymbolIdentity? Symbol,
+    string LanguageProfile, string? TypedBodyDigest = null);
+
+public sealed record HardwareFrontendResult(
+    HardwareAdmissionReport Admission,
+    HwDesign? CandidateDesign,
+    IReadOnlyList<HwSourceOrigin> SourceMaps);
+
+public interface IHardwareFrontend
+{
+    HardwareFrontendResult Extract(HardwareSourceRequest request,
+        HardwareBindingEntry binding, CancellationToken cancellationToken = default);
+}
+
+public interface IHardwareSourceSemanticAnalyzer
+{
+    HardwareAdmissionReport Analyze(HardwareSourceRequest request,
+        HardwareBindingEntry binding, CancellationToken cancellationToken = default);
+}
+
+public interface IHardwareIntrinsicRegistry
+{
+    bool ContainsExactSemanticId(string semanticId);
+}

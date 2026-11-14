@@ -1,0 +1,64 @@
+name: cw-p07-formal
+on:
+  pull_request:
+    paths:
+      - 'src/CircuitWeave.Verification/Formal/**'
+      - 'tests/CircuitWeave.P07.Formal/**'
+      - '.github/workflows/cw-p07-formal.yml'
+      - 'docs/implementation/P07_*.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bounded-combinational:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    env:
+      CW_P07_YOSYS_PATH: /usr/bin/yosys
+      CW_P07_YOSYS_SHA256: ${{ vars.CW_P07_YOSYS_SHA256 }}
+      CW_P07_YOSYS_VERSION: ${{ vars.CW_P07_YOSYS_VERSION }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Exact SDK
+        run: dotnet --info
+      - name: Host restore
+        run: dotnet restore tests/CircuitWeave.P07.Formal/CircuitWeave.P07.Formal.csproj
+      - name: Host build
+        run: dotnet build tests/CircuitWeave.P07.Formal/CircuitWeave.P07.Formal.csproj --no-restore -c Release
+      - name: Fail-closed unit/refusal smoke (no solver)
+        run: dotnet run --project tests/CircuitWeave.P07.Formal/CircuitWeave.P07.Formal.csproj -c Release --no-build -- --unit
+      - name: Install actual formal prover
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y --no-install-recommends yosys
+          /usr/bin/yosys -V
+          sha256sum /usr/bin/yosys
+      - name: External solver registration gate (BLOCKED until reviewed pins configured)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$CW_P07_YOSYS_SHA256" || -z "$CW_P07_YOSYS_VERSION" ]]; then
+            echo "::error title=HWF0707::BLOCKED: set reviewed repository variables CW_P07_YOSYS_SHA256 and CW_P07_YOSYS_VERSION from an out-of-band qualification record."
+            exit 42
+          fi
+          printf '%s  %s\n' "$CW_P07_YOSYS_SHA256" "$CW_P07_YOSYS_PATH" | sha256sum -c -
+          test "$(/usr/bin/yosys -V)" = "$CW_P07_YOSYS_VERSION"
+      - name: Real SAT/UNSAT 8/32-bit proof, mutations, replay
+        env:
+          CW_P07_EVIDENCE_DIR: ${{ runner.temp }}/cw-p07-formal-evidence
+        run: dotnet run --project tests/CircuitWeave.P07.Formal/CircuitWeave.P07.Formal.csproj -c Release --no-build
+      - name: Upload immutable candidate proof artifacts and counterexamples
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cw-p07-formal-evidence
+          path: ${{ runner.temp }}/cw-p07-formal-evidence
+          if-no-files-found: warn
+          retention-days: 14

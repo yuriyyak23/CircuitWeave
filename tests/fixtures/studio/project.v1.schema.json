@@ -1,0 +1,90 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CircuitWeave Studio Project v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "projectId",
+    "title",
+    "artifacts"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "cwstudio.project/v1"
+    },
+    "projectId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "title": {
+      "type": "string"
+    },
+    "defaultGraphArtifactId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "artifacts": {
+      "type": "array",
+      "maxItems": 10000,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "kind",
+          "relativePath"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "kind": {
+            "enum": [
+              "hardwareIr",
+              "hardwareBindings",
+              "mlir",
+              "systemVerilog",
+              "yosysNetlist",
+              "svgDiagram",
+              "dotGraph",
+              "vcdWaveform",
+              "fstWaveform",
+              "retireTrace",
+              "verificationReport",
+              "sourceMap",
+              "toolchainLock"
+            ]
+          },
+          "relativePath": {
+            "type": "string",
+            "minLength": 1
+          },
+          "sha256": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "byteLength": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "mediaType": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    }
+  },
+  "description": "A project manifest is data, never executable instructions. Paths are validated separately in Studio."
+}

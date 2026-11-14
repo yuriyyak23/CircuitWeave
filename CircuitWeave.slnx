@@ -1,0 +1,32 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/CircuitWeave.Contracts/CircuitWeave.Contracts.csproj" />
+    <Project Path="src/CircuitWeave.HWIR/CircuitWeave.HWIR.csproj" />
+    <Project Path="src/CircuitWeave.Components/CircuitWeave.Components.csproj" />
+    <Project Path="src/CircuitWeave.Bindings/CircuitWeave.Bindings.csproj" />
+    <Project Path="src/CircuitWeave.Frontend.Abstractions/CircuitWeave.Frontend.Abstractions.csproj" />
+    <Project Path="src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj" />
+    <Project Path="src/CircuitWeave.Backend.Abstractions/CircuitWeave.Backend.Abstractions.csproj" />
+    <Project Path="src/CircuitWeave.Backend.Circt/CircuitWeave.Backend.Circt.csproj" />
+    <Project Path="src/CircuitWeave.ToolBridge/CircuitWeave.ToolBridge.csproj" />
+    <Project Path="src/CircuitWeave.Orchestration/CircuitWeave.Orchestration.csproj" />
+    <Project Path="src/CircuitWeave.IP/CircuitWeave.IP.csproj" />
+    <Project Path="src/CircuitWeave.Verification/CircuitWeave.Verification.csproj" />
+    <Project Path="src/CircuitWeave.Templates/CircuitWeave.Templates.csproj" />
+    <Project Path="src/CircuitWeave.HybridCPU/CircuitWeave.HybridCPU.csproj" />
+    <Project Path="src/CircuitWeave.Visualization/CircuitWeave.Visualization.csproj" />
+    <Project Path="src/CircuitWeave.Visualization.Export/CircuitWeave.Visualization.Export.csproj" />
+    <Project Path="src/CircuitWeave.Visualization.Publishing/CircuitWeave.Visualization.Publishing.csproj" />
+    <Project Path="src/CircuitWeave.Cli/CircuitWeave.Cli.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/CircuitWeave.Architecture.Smoke/CircuitWeave.Architecture.Smoke.csproj" />
+    <Project Path="tests/CircuitWeave.Roslyn.Identity.Smoke/CircuitWeave.Roslyn.Identity.Smoke.csproj" />
+    <Project Path="tests/CircuitWeave.Roslyn.Closure.Smoke/CircuitWeave.Roslyn.Closure.Smoke.csproj" />
+    <Project Path="tests/CircuitWeave.Bindings.Lock.Smoke/CircuitWeave.Bindings.Lock.Smoke.csproj" />
+    <Project Path="tests/CircuitWeave.ToolBridge.Smoke/CircuitWeave.ToolBridge.Smoke.csproj" />
+    <Project Path="tests/CircuitWeave.PassPlanning.Smoke/CircuitWeave.PassPlanning.Smoke.csproj" />
+    <Project Path="tests/CircuitWeave.Visualization.Smoke/CircuitWeave.Visualization.Smoke.csproj" />
+    <Project Path="tests/CircuitWeave.StudioPublication.Smoke/CircuitWeave.StudioPublication.Smoke.csproj" />
+  </Folder>
+</Solution>

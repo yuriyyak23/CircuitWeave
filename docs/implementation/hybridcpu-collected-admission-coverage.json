@@ -1,0 +1,23 @@
+{
+  "schema": "circuitweave.hybridcpu.coverage-slice/v1",
+  "symbols": [
+    "YAKSys_Hybrid_CPU.Core.MicroOpScheduler.PackBundleIntraCoreSmt",
+    "YAKSys_Hybrid_CPU.Core.MicroOpScheduler.SmtNominationState.IsReadyCandidate",
+    "YAKSys_Hybrid_CPU.Core.MicroOpScheduler.SmtNominationState.IsReadyNonOwnerCandidate",
+    "YAKSys_Hybrid_CPU.Core.MicroOpScheduler.GetBankPressureScore"
+  ],
+  "inventory": "Collection loop, nomination predicates, pressure and admission source fragments are syntax-anchored and hashed against the modified working tree.",
+  "hwir": "Validated combinational collection of ready non-owner non-null VT candidates in externally supplied 32-bit rank order, LoadStore bank selection, scoreboard pressure, ordering and four admission projections. Repeated VT values are collected again and out-of-range values are skipped, matching the source loop. Ordered outputs include original VT identifiers.",
+  "rtl": "Candidate SystemVerilog generated locally with CIRCT; not included in the structural publication.",
+  "simulation": "12,000 RTL cases compare explicit collection and bank-routing reference with the same scored child RTL, including empty and partial sets, owner exclusion, permutations, duplicate and out-of-range ranks. A separate 6,144-case captured-source method audit establishes that credit ranking leaves the fourth slot untouched for a valid owner. This is not an independent full scheduler oracle.",
+  "independentVerification": "No stateful scheduler, cycle, replay, reset or memory trace verification.",
+  "diagnostic": {
+    "code": "SMT_COLLECTION_EXTERNAL_RANK_AND_STATE",
+    "detail": "Rank, ready and candidate snapshots, class metadata, scoreboard snapshot, legality, outer gates and scheduler state/side effects are external. For owner 0..3 GetCreditRankedOrder writes only three elements of the four-element stackalloc rank span; the source loop subsequently reads all four. Actual stack contents are not assumed. Repeated VT attempts reuse externally supplied gates in this candidate even though the source may refresh them after a commit. Tie-order comment differs from source exchange-sort behavior.",
+    "conditionToResolve": "Define the intended fourth rank or model its actual production semantics without modifying the read-only model; implement fairness/TDM ranking, nomination and scoreboard lifecycles and per-attempt refreshed dependencies, then independently verify stateful cycle, memory and replay traces. Resolve the tie-order contract."
+  },
+  "publication": "%TEMP%/cw-ordered-admission-c5e555f04b084d4abc139036c11047f0/publication/studio.project.json",
+  "studio": "Windows Studio loaded 13 modules and 3427 nodes; selecting scored_admission displayed its target source excerpt from captured bytes. Producer source association remains unverified. A subsequent publication generated from the persistent Studio eng inventory passed the Studio loader and source-resolution smoke.",
+  "reproduction": "tests/CircuitWeave.Golden.AddWord.Smoke/Run-OrderedAdmissionCandidate.ps1 -IncludeCollection; defaults to validated Studio eng reports, use -InventoryDirectory or -InventoryManifest to override, or -StructuralOnly to omit source snapshots. Existing reports must match current sources and dependencies; this command does not regenerate the semantic inventory.",
+  "limitations": "Candidate only; no complete scheduler, CPU top, RTL equivalence or cycle-level verification."
+}

@@ -1,0 +1,389 @@
+{
+  "schemaVersion": "hwbindings/v0.3",
+  "generatorTargetFramework": "net11.0",
+  "toolchain": {
+    "sdkPin": "11.0.100-rc.2.26504.105",
+    "languageVersion": "15.0",
+    "hardwareLanguageProfile": "cw-hardware/v0.1",
+    "backend": "circt"
+  },
+  "bindings": [
+    {
+      "revision": 1,
+      "status": "proposed",
+      "implementation": {
+        "kind": "component",
+        "componentType": "Example.Unit"
+      },
+      "policy": {
+        "languageProfile": "cw-hardware/v0.1",
+        "target": "portable",
+        "requiredLadder": [
+          "syntax",
+          "simulation"
+        ]
+      },
+      "evidence": [],
+      "bindingId": "example.memory.v1",
+      "source": {
+        "repository": "yuriyyak23/HybridCPU-v2",
+        "commit": "6946ccab9d888f7dae0a4d8e18480f436138acd9",
+        "path": "HybridCPU_ISE/CloseToHSL/Unit.cs",
+        "type": "Example.Unit",
+        "memberKind": "method",
+        "parameterTypes": [],
+        "returnType": "System.UInt32",
+        "genericArity": 0,
+        "member": "Memory"
+      },
+      "hardware": {
+        "moduleName": "MemoryTop",
+        "kind": "memory",
+        "semanticId": "example.memory/1",
+        "ports": [
+          {
+            "name": "clk",
+            "kind": "clock",
+            "direction": "input",
+            "width": 1,
+            "signedness": "unsigned",
+            "fourState": false
+          },
+          {
+            "name": "rst_n",
+            "kind": "reset",
+            "direction": "input",
+            "width": 1,
+            "signedness": "unsigned",
+            "fourState": false
+          },
+          {
+            "name": "fault",
+            "kind": "data",
+            "direction": "output",
+            "width": 1,
+            "signedness": "unsigned",
+            "fourState": false
+          },
+          {
+            "name": "addr0",
+            "kind": "memory",
+            "direction": "input",
+            "width": 8,
+            "signedness": "unsigned",
+            "fourState": false
+          },
+          {
+            "name": "d_in0",
+            "kind": "memory",
+            "direction": "input",
+            "width": 32,
+            "signedness": "unsigned",
+            "fourState": false
+          },
+          {
+            "name": "d_out0",
+            "kind": "memory",
+            "direction": "output",
+            "width": 32,
+            "signedness": "unsigned",
+            "fourState": false
+          },
+          {
+            "name": "we0",
+            "kind": "memory",
+            "direction": "input",
+            "width": 1,
+            "signedness": "unsigned",
+            "fourState": false
+          },
+          {
+            "name": "addr1",
+            "kind": "memory",
+            "direction": "input",
+            "width": 8,
+            "signedness": "unsigned",
+            "fourState": false
+          },
+          {
+            "name": "d_in1",
+            "kind": "memory",
+            "direction": "input",
+            "width": 32,
+            "signedness": "unsigned",
+            "fourState": false
+          },
+          {
+            "name": "d_out1",
+            "kind": "memory",
+            "direction": "output",
+            "width": 32,
+            "signedness": "unsigned",
+            "fourState": false
+          },
+          {
+            "name": "we1",
+            "kind": "memory",
+            "direction": "input",
+            "width": 1,
+            "signedness": "unsigned",
+            "fourState": false
+          },
+          {
+            "name": "valid",
+            "kind": "channel",
+            "direction": "output",
+            "width": 1,
+            "signedness": "unsigned",
+            "fourState": false
+          },
+          {
+            "name": "ready",
+            "kind": "channel",
+            "direction": "input",
+            "width": 1,
+            "signedness": "unsigned",
+            "fourState": false
+          },
+          {
+            "name": "payload",
+            "kind": "channel",
+            "direction": "output",
+            "width": 32,
+            "signedness": "unsigned",
+            "fourState": false
+          },
+          {
+            "name": "tag",
+            "kind": "channel",
+            "direction": "output",
+            "width": 4,
+            "signedness": "unsigned",
+            "fourState": false
+          }
+        ],
+        "latencyCycles": 1,
+        "initiationInterval": 1,
+        "overflow": "notApplicable",
+        "faults": {
+          "mode": "flag",
+          "codes": [
+            "addressOutOfRange",
+            "writeConflict"
+          ],
+          "faultPort": "fault"
+        },
+        "clock": {
+          "signal": "clk",
+          "edge": "rising"
+        },
+        "reset": {
+          "signal": "rst_n",
+          "polarity": "activeLow",
+          "kind": "synchronous"
+        },
+        "memory": {
+          "depth": 256,
+          "wordWidth": 32,
+          "readDuringWrite": "oldData",
+          "writeCollision": "firstPortWins",
+          "ports": [
+            {
+              "name": "bank0",
+              "mode": "readWrite",
+              "addressPort": "addr0",
+              "dataInPort": "d_in0",
+              "dataOutPort": "d_out0",
+              "writeEnablePort": "we0"
+            },
+            {
+              "name": "bank1",
+              "mode": "readWrite",
+              "addressPort": "addr1",
+              "dataInPort": "d_in1",
+              "dataOutPort": "d_out1",
+              "writeEnablePort": "we1"
+            }
+          ]
+        },
+        "channels": [
+          {
+            "name": "response",
+            "direction": "source",
+            "ordering": "inOrder",
+            "validPort": "valid",
+            "readyPort": "ready",
+            "payloadPorts": [
+              "payload",
+              "tag"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "revision": 1,
+      "status": "proposed",
+      "implementation": {
+        "kind": "component",
+        "componentType": "Example.Unit"
+      },
+      "policy": {
+        "languageProfile": "cw-hardware/v0.1",
+        "target": "portable",
+        "requiredLadder": [
+          "syntax",
+          "simulation"
+        ]
+      },
+      "evidence": [],
+      "bindingId": "example.clocked.v1",
+      "source": {
+        "repository": "yuriyyak23/HybridCPU-v2",
+        "commit": "6946ccab9d888f7dae0a4d8e18480f436138acd9",
+        "path": "HybridCPU_ISE/CloseToHSL/Unit.cs",
+        "type": "Example.Unit",
+        "memberKind": "method",
+        "parameterTypes": [],
+        "returnType": "System.UInt32",
+        "genericArity": 0,
+        "member": "Step"
+      },
+      "hardware": {
+        "moduleName": "ClockTop",
+        "kind": "clocked",
+        "semanticId": "example.clocked/1",
+        "ports": [
+          {
+            "name": "clk",
+            "kind": "clock",
+            "direction": "input",
+            "width": 1,
+            "signedness": "unsigned",
+            "fourState": false
+          },
+          {
+            "name": "reset",
+            "kind": "reset",
+            "direction": "input",
+            "width": 1,
+            "signedness": "unsigned",
+            "fourState": false
+          },
+          {
+            "name": "next",
+            "kind": "data",
+            "direction": "input",
+            "width": 8,
+            "signedness": "unsigned",
+            "fourState": false
+          },
+          {
+            "name": "value",
+            "kind": "data",
+            "direction": "output",
+            "width": 8,
+            "signedness": "unsigned",
+            "fourState": false
+          },
+          {
+            "name": "trap",
+            "kind": "data",
+            "direction": "output",
+            "width": 1,
+            "signedness": "unsigned",
+            "fourState": false
+          }
+        ],
+        "latencyCycles": 1,
+        "initiationInterval": 2,
+        "overflow": "checked",
+        "faults": {
+          "mode": "trap",
+          "codes": [
+            "overflow"
+          ],
+          "faultPort": "trap"
+        },
+        "clock": {
+          "signal": "clk",
+          "edge": "falling"
+        },
+        "reset": {
+          "signal": "reset",
+          "polarity": "activeHigh",
+          "kind": "asynchronous"
+        },
+        "channels": []
+      }
+    },
+    {
+      "revision": 1,
+      "status": "proposed",
+      "implementation": {
+        "kind": "component",
+        "componentType": "Example.Unit"
+      },
+      "policy": {
+        "languageProfile": "cw-hardware/v0.1",
+        "target": "portable",
+        "requiredLadder": [
+          "syntax",
+          "simulation"
+        ]
+      },
+      "evidence": [],
+      "bindingId": "example.combinational.v1",
+      "source": {
+        "repository": "yuriyyak23/HybridCPU-v2",
+        "commit": "6946ccab9d888f7dae0a4d8e18480f436138acd9",
+        "path": "HybridCPU_ISE/CloseToHSL/Unit.cs",
+        "type": "Example.Unit",
+        "memberKind": "method",
+        "parameterTypes": [],
+        "returnType": "System.UInt32",
+        "genericArity": 0,
+        "member": "Add"
+      },
+      "hardware": {
+        "moduleName": "AddTop",
+        "kind": "combinational",
+        "semanticId": "example.add/1",
+        "ports": [
+          {
+            "name": "a",
+            "kind": "data",
+            "direction": "input",
+            "width": 8,
+            "signedness": "unsigned",
+            "fourState": false
+          },
+          {
+            "name": "b",
+            "kind": "data",
+            "direction": "input",
+            "width": 8,
+            "signedness": "unsigned",
+            "fourState": false
+          },
+          {
+            "name": "r",
+            "kind": "data",
+            "direction": "output",
+            "width": 8,
+            "signedness": "unsigned",
+            "fourState": false
+          }
+        ],
+        "latencyCycles": 0,
+        "initiationInterval": 1,
+        "overflow": "wrap",
+        "faults": {
+          "mode": "none",
+          "codes": []
+        },
+        "channels": []
+      }
+    }
+  ]
+}

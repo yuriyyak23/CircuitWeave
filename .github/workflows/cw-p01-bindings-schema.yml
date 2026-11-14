@@ -1,0 +1,39 @@
+name: cw-p01-bindings-schema
+on:
+  pull_request:
+    paths:
+      - 'src/CircuitWeave.Bindings/ManifestModels.cs'
+      - 'src/CircuitWeave.Bindings/HardwareManifestCodec.cs'
+      - 'src/CircuitWeave.Bindings/HardwareBindingLockCodec.cs'
+      - 'schemas/bindings.v0.3.schema.json'
+      - 'tests/CircuitWeave.P01.Bindings.Schema/**'
+      - '.github/workflows/cw-p01-bindings-schema.yml'
+  workflow_dispatch:
+
+jobs:
+  bindings-v03-contracts:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Toolchain identity
+        run: |
+          dotnet --version
+          dotnet --info
+          python3 --version
+          git rev-parse HEAD
+          sha256sum schemas/bindings.v0.3.schema.json tests/CircuitWeave.P01.Bindings.Schema/fixtures/v03-full.json
+      - name: Restore dedicated P01 project
+        run: dotnet restore tests/CircuitWeave.P01.Bindings.Schema/CircuitWeave.P01.Bindings.Schema.csproj
+      - name: Build dedicated P01 project
+        run: dotnet build tests/CircuitWeave.P01.Bindings.Schema/CircuitWeave.P01.Bindings.Schema.csproj --no-restore -c Release
+      - name: Positive, negative, mutation, deterministic and v0.2 replay (NOT RTL proof)
+        run: dotnet run --project tests/CircuitWeave.P01.Bindings.Schema/CircuitWeave.P01.Bindings.Schema.csproj --no-build --no-restore -c Release
+      - name: Install pinned independent JSON Schema validator
+        run: python3 -m pip install --disable-pip-version-check jsonschema==4.23.0
+      - name: Draft 2020-12 schema/shape parity tests
+        run: python3 tests/CircuitWeave.P01.Bindings.Schema/schema_checks.py

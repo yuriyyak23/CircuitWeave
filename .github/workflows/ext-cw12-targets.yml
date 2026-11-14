@@ -1,0 +1,60 @@
+name: ext-cw12-targets
+
+on:
+  pull_request:
+    paths:
+      - 'src/CircuitWeave.Orchestration/External/TargetImplementationContracts.cs'
+      - 'src/CircuitWeave.Orchestration/External/TargetFlows/**'
+      - 'tests/CircuitWeave.EXT12.Targets/**'
+      - '.github/workflows/ext-cw12-targets.yml'
+      - 'docs/implementation/EXT12_Targets.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  data-only-descriptor-gates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Exclusive EXT12 path audit
+        if: github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin '+refs/heads/main:refs/remotes/origin/main'
+          git diff --name-only origin/main...HEAD | tee /tmp/ext12-paths
+          if grep -Ev '^(src/CircuitWeave\.Orchestration/External/TargetImplementationContracts\.cs$|src/CircuitWeave\.Orchestration/External/TargetFlows/|tests/CircuitWeave\.EXT12\.Targets/|\.github/workflows/ext-cw12-targets\.yml$|docs/implementation/EXT12_Targets\.md$)' /tmp/ext12-paths; then
+            echo 'EXT12 scope violation'; exit 1
+          fi
+          test -s /tmp/ext12-paths
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: SDK, checkout and EDA inventory (NO native execution)
+        shell: bash
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          dotnet --info
+          for bin in yosys nextpnr-ice40 opensta sta openroad openFPGALoader; do
+            if command -v "$bin" >/dev/null 2>&1; then
+              echo "PRESENT (NOT APPROVED/NOT RUN): $bin"
+            else
+              echo "ABSENT (NOT RUN): $bin"
+            fi
+          done
+      - name: Restore independent EXT12 project
+        run: dotnet restore tests/CircuitWeave.EXT12.Targets/CircuitWeave.EXT12.Targets.csproj
+      - name: Build independent EXT12 project
+        run: dotnet build tests/CircuitWeave.EXT12.Targets/CircuitWeave.EXT12.Targets.csproj -c Release --no-restore
+      - name: Positive/negative deterministic descriptor and report gates
+        run: dotnet run --project tests/CircuitWeave.EXT12.Targets/CircuitWeave.EXT12.Targets.csproj -c Release --no-build
+      - name: Explicit native EDA boundary
+        run: |
+          echo 'NOT RUN: Yosys synthesis, nextpnr timing, OpenSTA/OpenROAD, FPGA programming.'
+          echo 'Reason: no approved native executable/version/digest, PDK materialization or isolated runner.'

@@ -1,0 +1,47 @@
+name: cw-p09-pass-execution
+on:
+  pull_request:
+    paths:
+      - 'src/CircuitWeave.Orchestration/HardwarePassPlanning.cs'
+      - 'src/CircuitWeave.Orchestration/PassExecution/**'
+      - 'tests/CircuitWeave.P09.PassExecution/**'
+      - '.github/workflows/cw-p09-pass-execution.yml'
+      - 'docs/implementation/P09_*.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deterministic-pass-execution:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check P09 exclusive file ownership
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin main
+          git diff --name-only origin/main...HEAD | tee /tmp/p09-touched.txt
+          if grep -Ev '^(src/CircuitWeave.Orchestration/HardwarePassPlanning.cs|src/CircuitWeave.Orchestration/PassExecution/.+|tests/CircuitWeave.P09.PassExecution/.+|\.github/workflows/cw-p09-pass-execution.yml|docs/implementation/P09_[^/]+\.md)$' /tmp/p09-touched.txt; then
+            echo 'P09 exclusive ownership violated'
+            exit 1
+          fi
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Actual SDK version and commit
+        run: |
+          git rev-parse HEAD
+          dotnet --info
+      - name: Restore dedicated project
+        run: dotnet restore tests/CircuitWeave.P09.PassExecution/CircuitWeave.P09.PassExecution.csproj
+      - name: Build dedicated project (Release)
+        run: dotnet build tests/CircuitWeave.P09.PassExecution/CircuitWeave.P09.PassExecution.csproj --no-restore -c Release
+      - name: Positive / negative / mutation and 1-2-4 worker deterministic replay
+        run: dotnet run --project tests/CircuitWeave.P09.PassExecution/CircuitWeave.P09.PassExecution.csproj -c Release --no-build
+      - name: Existing pass planner regression
+        run: dotnet run --project tests/CircuitWeave.PassPlanning.Smoke/CircuitWeave.PassPlanning.Smoke.csproj -c Release

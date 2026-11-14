@@ -1,0 +1,39 @@
+name: EXT04 HDL analysis scoped tests
+
+on:
+  pull_request:
+    paths:
+      - 'src/CircuitWeave.Backend.Circt/External/HdlSemanticAnalysisContracts.cs'
+      - 'src/CircuitWeave.Backend.Circt/External/HdlQualityContracts.cs'
+      - 'src/CircuitWeave.Backend.Circt/External/Slang/**'
+      - 'src/CircuitWeave.Backend.Circt/External/Verible/**'
+      - 'tests/CircuitWeave.EXT04.HdlAnalysis/**'
+      - '.github/workflows/ext-cw04-hdl.yml'
+      - 'docs/implementation/EXT04_HdlAnalysis.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ext04-contract-and-negative-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup .NET 11
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '11.0.x'
+          include-prerelease: true
+      - name: Exact SDK report
+        run: dotnet --info
+      - name: Build isolated EXT04 project
+        run: dotnet build tests/CircuitWeave.EXT04.HdlAnalysis/CircuitWeave.EXT04.HdlAnalysis.csproj --configuration Release --nologo
+      - name: dotnet test (project compatibility, NOT the executable regression runner)
+        run: dotnet test tests/CircuitWeave.EXT04.HdlAnalysis/CircuitWeave.EXT04.HdlAnalysis.csproj --configuration Release --no-build --nologo
+      - name: Run actual isolated negative regression executable
+        run: dotnet run --project tests/CircuitWeave.EXT04.HdlAnalysis/CircuitWeave.EXT04.HdlAnalysis.csproj --configuration Release --no-build -- --unit
+      - name: Record native EDA gate
+        run: echo 'NOT RUN - no approved slang/Verible binary pins or isolated native execution environment are provided by this workflow.'

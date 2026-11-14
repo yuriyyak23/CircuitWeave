@@ -1,0 +1,718 @@
+{
+  "schema": "circuitweave.hybridcpu.coverage-slice/v1",
+  "date": "2026-11-14",
+  "disposition": "INCOMPLETE: bounded CSR_CLEAR decode-to-retire event projection and partial Studio source publication pass finite checks; full Processor inventory/CPU composition, physical state timing and independent Golden lifecycle traces remain open.",
+  "finalHostSuite": {
+    "passedHarness": 37,
+    "blocked": 7,
+    "failed": 0,
+    "report": "artifacts/processor-20261114/final-suite/results.json",
+    "scope": "Harness assertions only; native tools and independent hardware verification retain their own statuses."
+  },
+  "modelHead": "1bfe41a49cf11c80fa6c6aee87accb54b78b331f",
+  "cleanTreeClaim": false,
+  "goldenCommit": "6946ccab9d888f7dae0a4d8e18480f436138acd9",
+  "goldenAvailability": "Fetched exact commit into TEMP bare repository; ISE repository unchanged.",
+  "inventory": {
+    "freshRootFiles": 1135,
+    "referencedProjects": 5,
+    "types": 3202,
+    "replayedDeclarationsIncludingGenerated": 3617,
+    "processorPartialDeclarations": 96,
+    "replayGeneratedFiles": 50,
+    "replayMissingTypes": 0,
+    "replayRootCompilationErrors": 0,
+    "freshReportCompilationErrorsWithoutGenerators": 5,
+    "scope": "Active named type completeness and exact selected Debug target Csc closure are separately attested; other configurations remain unqualified.",
+    "matrix": "artifacts/processor-20261114/stage-matrix-v54.json",
+    "replaySummary": "artifacts/processor-20261114/roslyn-completeness-summary-v10.json",
+    "enums": 739,
+    "delegates": 12,
+    "enumCount": 739,
+    "delegateCount": 12,
+    "replayReport": "artifacts/processor-20261114/roslyn-completeness-replay-v10.json",
+    "interfaceCount": 98,
+    "generatorOutputHashesMatchPreviousReplay": true,
+    "replayInputs": "artifacts/processor-20261114/generator-replay-inputs-v1",
+    "memberDependencyEdges": 88869,
+    "matrixSha256": "2cad1ec141fa6c1a0c6f9c82fa34bb37d8a645eaebb0c35bb519ab72780eec72",
+    "inputIdentityValidation": "Duplicate root source, per-reference source and graph project paths rejected; shared source across projects accepted. Synthetic fixture passed."
+  },
+  "hwir": "Pinned Golden scalar candidates, 17-module repeat composition, and fresh active-source partial 45-opcode immediate dispatch; no Processor elaboration. Latest source-bounded signed REM candidate is separately mapped in stage-matrix-v42; no Processor top. Source-bound pipeline invocation gate composes with explicit scalar-load logical event; no Processor top.",
+  "rtl": "CIRCT emitted repeat, 45-opcode immediate-dispatch and 8-slot memory logical-event combinational next-state candidates. Memory RTL is hash-pinned and published with its run receipt; none is complete CPU RTL or promoted. Signed REM has a combinational fatal_valid/code candidate; not a CPU pipeline fatal bridge. Pipeline-step candidate has no physical clock/reset/RAM semantics and is not CPU RTL.",
+  "simulation": "12000 Icarus repeat composition cases, 197280 independent C# source-Compute immediate dispatch vectors and 400 independent memory logical-event transition-vs-RTL vectors passed. Admission 131072, shift boundary 3072, immediate boundaries 8192, bit boundaries 8192, min/max boundaries 256 passed; dispatch VCD retained in immutable publication. Physical stateful/CPU traces absent. Signed REM: 377024 source-AST rows passed CIRCT/Icarus with two aliases of the one overflow operand pair; no architectural trap/replay cycle traces. Pipeline-step: 400 independent logical transitions passed; disabled holds=207, enabled post-edge stalls advance=28, edge-2 completion assertion=1.",
+  "independentVerification": "8292 real Golden C# oracle/HWIR vectors per scalar operation and 197280 active-source C# Compute-vs-RTL immediate dispatch vectors passed. This finite combinational result is not Golden equivalence or complete CPU verification; no independent scheduler/stateful/CPU RTL result.",
+  "publication": "Latest signed REM candidate: artifacts/processor-20261114/dispatch-signedrem-publication-v1/studio.project.json (candidateOnly/StructuralOnly); earlier publication: artifacts/processor-20261114/dispatch-verified-candidate-publication/studio.project.json (45-opcode candidate plus RTL/VCD/receipt; candidateOnly). Earlier repeat publication: artifacts/processor-20261114/repeat-publication/studio.project.json. Pipeline logical-step candidate: artifacts/processor-20261114/memory-pipeline-step-publication-v1/studio.project.json; current-source Studio consumer PASS, StructuralOnly.",
+  "studio": "Current-source consumer harness opened immediate-dispatch publication: 40 modules, 39 instances, 618 nodes, 1347 edges, 2353 source symbols, 500 captured excerpts; StructuralOnly. Existing WinUI earlier loaded fresh repeat inventory publication, selected module, displayed captured source and paginated explorer. Interactive inventory search not established. Signed REM current-source consumer PASS: 81 modules, 80 instances, 8911 nodes, 24464 edges, 3202 source symbols, 4769 excerpts; missing/stale/invalid HWIR refused. Its 21.5 MB VCD exceeds Studio 16 MiB timeline preview cap; clock/enable/nextValue relations are not visualized by current importer. Pipeline-step consumer: 3 modules, 2 instances, 1720 nodes, 4490 edges, 3202 source symbols, 1112 excerpts; interactive UI not opened for this publication. Interactive read-only Studio inspection of pipeline-step publication is recorded in stage-matrix-v43: StructuralOnly, 3 modules/1720 nodes, pipeline_step_gate origin shown, 13 artifacts, NOT RUN / NO PROOF; Source Map excerpt not visibly verified; stale prior dispatch-addiw VCD remained in Waveform pane though publication has no VCD. Scheduler outer-gate refresh publication: PASS 1 module, 2010 graph nodes, 5587 edges, 3202 source symbols, 1856 captured excerpts; missing/stale/digest-matched invalid HWIR refused. Read-only WinUI opened StructuralOnly publication; architecture hierarchy page advanced 1–75 to 76–150 of 2010; Source Map advanced 1–100 to 101–200 of 1856 and module inspector showed captured SMT source text; verification NOT RUN / NO PROOF; 21 artifacts hash-matched.",
+  "retireTraceInterop": "Producer cwstudio.retire-trace/v1 presentation projects lane/destination and ordered memory effects into recognized Studio v1 string fields; limits now match reader (100000 events, 16 MiB, 32768 UTF-8 bytes/line). Exact byte ceiling and under/over event, artifact, and escaped-Unicode line cases passed. Current-source Studio loader passed: one document, two events, one extended event, StructuralOnly. Publication and result: artifacts/processor-20261114/retire-trace-interop-bounded/.",
+  "memoryLogicalEvent": {
+    "stage": "rtl-candidate-simulated-400-independent-logical-transitions",
+    "sourceSymbols": [
+      "HybridCPU_ISE.CloseToHSL.Memory.Timing.MemoryCycleController.TryAcceptExplicitPacketScalarLoad",
+      "YAKSys_Hybrid_CPU.Memory.PhysicalMemoryBankBinding"
+    ],
+    "sourceSha256": {
+      "MemoryCycleController.cs": "6d7a0d7b72f2594701dd49bedb6a5a6d0eb500ea19091d1024c1d98cb556d551",
+      "PhysicalMemoryBankBinding.cs": "5d8135c290565068cfabe9ecaecfa31d73a4a66aad134ab64877fb31be7101f7"
+    },
+    "artifact": "artifacts/processor-20261114/memory-logical-event/logical-event-optimized.hwir.json",
+    "canonicalSha256": "6d055541179677ab75965690395494a6501e32aed4e70052a4a2f318afc5a76e",
+    "nodes": 1110,
+    "semantics": "Serialized logical event order only; 8 outstanding slots; 4096-event horizon; source-observed phases Queued/Next/Published; backend result supplied as checked input observation. No physical clock/reset/RAM/stall/retire contract.",
+    "checks": "HWIR semantic validator accepted; source-byte mutation rejected; independent transition evaluator and Icarus RTL matched a separately implemented eight-slot model for 400 deterministic transitions (seed 0x4d454d32), checking defined outputs; Empty-slot payload is treated as source-defined unspecified.",
+    "rtlLimitResolution": "Removed the obsolete 1024-node emitter ceiling. HierarchicalCirctMlirLowerer now aligns with the HWIR 2048-node module bound; real 1110-node candidate and validated 2048-node boundary lower, and 2049 is refused by HWIR preflight. This enables combinational RTL only; physical clock/reset/stall/RAM behavior remains unqualified.",
+    "rtlArtifact": "artifacts/processor-20261114/memory-logical-event-rtl-candidate-v1/memory-logical-event-rtl.sv",
+    "rtlRunReceipt": "artifacts/processor-20261114/memory-logical-event-rtl-candidate-v1/memory-logical-event-rtl-run.json",
+    "rtlReceiptNegative": "PASS; appended-byte TEMP SystemVerilog copy rejected by the producer's receipt hash check before publication.",
+    "lowererBoundaryTestLog": "artifacts/processor-20261114/memory-logical-event-rtl-candidate-v1/lowerer-boundary-test.log",
+    "rtlReceiptNegativeLog": "artifacts/processor-20261114/memory-logical-event-rtl-candidate-v1/stale-receipt-negative.log",
+    "publication": "artifacts/processor-20261114/memory-logical-event-rtl-publication-v1/studio.project.json; immutable snapshot 9702ccafd8ce004be962cde081e4aeeb1405812f76e432476396e55dc29e9532; current-source consumer StructuralOnly, 1 module, 1310 graph nodes, 3674 edges, 3202 inventory symbols, 1111 captured excerpts, with hash-checked SV/MLIR/receipt/simulation log; missing/stale/invalid input checks passed. Interactive UI not verified for this revision.",
+    "consumerLog": "artifacts/processor-20261114/memory-logical-event-rtl-consumer-v2.log"
+  },
+  "isolatedIseTestAttempt": {
+    "command": "dotnet test HybridCPU_ISE.Tests.csproj --filter FullyQualifiedName~Rf102ExplicitPacketScalarLoadMemoryCycleTests --artifacts-path %TEMP%/cw-ise-rf102-592c371e750c46889234a93c25c63bfa/artifacts -p:HybridCpuTestArtifactsRoot=<same TEMP root>",
+    "result": "terminated before tests completed",
+    "incident": "ProjectReference output overrides wrote generated binaries to read-only source trees despite --artifacts-path. Known output destinations include ISE/artifacts/shadow-frontend/lib-bin/ShadowFrontend.dll and HybridCPU Compilers Platform.Contracts/RuntimeKernel/ManagedRuntime bin/Debug/testsupport. No source files were intentionally edited. Pre-run hashes of generated outputs were not captured; no speculative cleanup/restoration was performed.",
+    "followupCondition": "Do not retry until every referenced project target/output path is proven to resolve inside an isolated copy or %TEMP%."
+  },
+  "statefulContractAudit": {
+    "nomination": "Software call-order facts were traced: Nominate accepts VT 0..3, non-null and not-already-issued candidates; Withdraw clears only the same object reference; Clear zeros four ports; ready is valid && non-null. RTL priority for simultaneous operations and managed identity/token representation are not specified.",
+    "memoryCycle": "Source exposes logical cycle stages: prior completions publish, agents advance, then up to one read and one store-readiness request are serviced; first uncontended completion is visible on logical edge 2. This does not establish a physical clock/reset/RAM contract.",
+    "blocker": "No qualified physical edge, reset polarity/kind/priority, stall behavior, arbitration, token representation or RAM port/collision behavior; no stateful RTL claim.",
+    "activeISEHead": "1bfe41a49cf11c80fa6c6aee87accb54b78b331f"
+  },
+  "diagnostics": [
+    {
+      "code": "PROCESSOR_SYMBOL_NOT_ELABORATED",
+      "symbols": "Every unmapped symbol in stage-matrix-v2.json",
+      "conditionToResolve": "Resolve roles and active closure, source-bound module/instance mappings, and architectural interfaces; no manual model enumeration."
+    },
+    {
+      "code": "SMT_EXTERNAL_GATE_REFRESH_AND_STATE",
+      "symbols": [
+        "YAKSys_Hybrid_CPU.Core.MicroOpScheduler.PackBundleIntraCoreSmt"
+      ],
+      "conditionToResolve": "Compose the bounded four-attempt projected capacity/issue-budget refresh with source-authentic replay-certificate legality, per-attempt bank-pending and lane admission; then add scheduler state and independent cycle/replay traces. Current projection does not close this diagnostic."
+    },
+    {
+      "code": "SMT_UNWRITTEN_FOURTH_RANK",
+      "symbols": [
+        "YAKSys_Hybrid_CPU.Core.MicroOpScheduler.GetCreditRankedOrder"
+      ],
+      "conditionToResolve": "Confirm rank-count/validity contract or model unconstrained tail; never substitute owner/zero for unwritten stackalloc entry."
+    },
+    {
+      "code": "STATE_TEMPORAL_CONTRACT_UNQUALIFIED",
+      "symbols": [
+        "YAKSys_Hybrid_CPU.Core.MicroOpScheduler.GlobalCycleCounter",
+        "YAKSys_Hybrid_CPU.Core.MicroOpScheduler",
+        "YAKSys_Hybrid_CPU.Memory.StreamRegisterFile"
+      ],
+      "conditionToResolve": "Source-authorized clock/reset/enable/stall/ownership, handshakes, arbitration, RAM ports/latency/collisions and independent reset/stall/replay cycle traces."
+    },
+    {
+      "code": "CPU_PIPELINE_RETIRE_TRAP_REPLAY_NOT_IMPLEMENTED",
+      "conditionToResolve": "Elaborate active frontend/decode/ALU/LSU/cache/translation/DMA/MatrixTile/vector/system paths and CPU top, then independent retire/memory/trap/Golden RTL comparison."
+    },
+    {
+      "code": "CSR_FILE_STORAGE_STATEFUL_NOT_ELABORATED",
+      "symbols": [
+        "YAKSys_Hybrid_CPU.Core.Registers.CsrFile"
+      ],
+      "conditionToResolve": "Elaborate active address registration, policy storage, reservation callbacks, side effects and source-authorized timing; then use executable active/Golden and independent stateful traces. The existing pure privilege helper candidate does not cover the CSR register file."
+    },
+    {
+      "code": "PIPELINE_STEP_ISOLATED_ABSTRACTION",
+      "conditionToResolve": "Bind secure pipeline admission, shared-core CWT dedup/rebase and physical clock/reset/RAM contracts from source and independent cycle traces before composing a CPU pipeline."
+    },
+    {
+      "code": "SCHEDULER_OUTER_GATE_REFRESH_PROJECTION_INCOMPLETE",
+      "symbols": [
+        "YAKSys_Hybrid_CPU.Core.MicroOpScheduler.PackBundleIntraCoreSmt"
+      ],
+      "conditionToResolve": "Current four-attempt projection updates only its modeled VT capacity and issue-budget state. Bind committed replay-certificate legality, fresh per-attempt bank-pending and lane admission from source, include scheduler temporal state and resolve the actual fourth-rank contract; validate independent cycle/replay traces."
+    },
+    {
+      "code": "SMT_TYPED_CLASS_ADMISSION_NOT_COMPOSED",
+      "symbols": [
+        "YAKSys_Hybrid_CPU.Core.MicroOpScheduler.TryClassAdmission",
+        "YAKSys_Hybrid_CPU.Core.SlotClassCapacityState.HasFreeCapacity",
+        "YAKSys_Hybrid_CPU.Core.MicroOpScheduler.ClassTemplateAdmissionState.TryConsumeFastPathBudget"
+      ],
+      "conditionToResolve": "The 264-scenario source-pinned C# oracle now models class/template admission and the physical HardPinned/ClassFlexible lane chooser. Compose lane masks, permitted/stable-donor constraints, template budget, and commit-only class/lane occupancy into scheduler HWIR/RTL; then compare selection, rejection, and state against independent source-driven traces and Golden. Current RTL still receives class_capacity_ok/lane_available externally."
+    }
+  ],
+  "reproduction": "docs/implementation/P16_Processor_Traceability_20261114.md",
+  "limitations": "Not a complete CPU integration. No Verified status. Initial pre-existing bridge output redirect wrote generated Studio build artifacts; Studio source was not edited, redirect fixed within HardwareBridge. ISE tests ran from a TEMP sibling-copy; the copy required only temporary Compile Remove exclusions for nested HardwareBridge audit utilities and VMX lineage was disabled, so it is not an exact original-project build attestation.",
+  "powerControlCsr": {
+    "stage": "rtl-candidate-and-independent-combinational-simulation",
+    "scope": "Active system-interface CSR helper only; not Processor top or CPU datapath",
+    "symbols": [
+      "YAKSys_Hybrid_CPU.Arch.PowerControlCsr.IsPerformanceState",
+      "YAKSys_Hybrid_CPU.Arch.PowerControlCsr.ResolveTargetCsr",
+      "YAKSys_Hybrid_CPU.Arch.PowerControlCsr.EncodeState",
+      "YAKSys_Hybrid_CPU.Arch.PowerControlCsr.DecodePowerState",
+      "YAKSys_Hybrid_CPU.Arch.PowerControlCsr.DecodePerformanceLevel"
+    ],
+    "dependencies": [
+      "YAKSys_Hybrid_CPU.Processor.CPU_Core.CorePowerState (nested enum in active Processor partial)",
+      "YAKSys_Hybrid_CPU.Arch.CsrAddresses.MpowerState",
+      "YAKSys_Hybrid_CPU.Arch.CsrAddresses.MperfLevel"
+    ],
+    "sourceCommit": "1bfe41a49cf11c80fa6c6aee87accb54b78b331f",
+    "sourceHashes": {
+      "PowerControlCsr.cs": "87f296e4674d2716cbfe51ff567c4a4b5799732da14ad30f4fdee0f5e1a307c6",
+      "CPU_Core.FSM.cs": "43214e337d4640febb6877460df4478ad74bd7c63dfb71be6f410b1a7e05a54f",
+      "CsrAddresses.cs": "a2be00ba7d3248bc0aa4e3a49e238a5e0afdd919b5cf1c0d9d2e0bfa01893ef9"
+    },
+    "hwir": {
+      "path": "artifacts/processor-20261114/power-control-candidate-run4/power-control-csr.hwir.json",
+      "sha256": "f5da31e2e1b0aea7ecaa011a939e16025d8fc8c608c7546ecbea999e7eedafb9",
+      "artifactSha256": "aad6da82eb319877f05e00675108a12acc496b42dbdaab6f480d9c6e40c82dfa",
+      "nodes": 40,
+      "profile": "hwp-hwir-comb-v1"
+    },
+    "rtl": {
+      "path": "artifacts/processor-20261114/power-control-candidate-run4/power-control-csr.sv",
+      "sha256": "eaa0917f8dfb4b69e5e1f1ca64a1955b40d50b66b64d00a201c207f84a3ef85d",
+      "module": "power_control_csr",
+      "trust": "candidate-only"
+    },
+    "simulation": {
+      "oracle": "separately coded bit-vector expectations derived from exact pinned source operations and constants; not execution of the Golden or active C# assembly",
+      "coverage": "65,536 low uint state values; all mapped decode values; boundary and 250,000 seeded 32/64-bit cases",
+      "sourceVectorCount": 315559,
+      "icarusVectorCount": 315559,
+      "result": "PASS PowerControlCsr: 315559 pinned-source expectation vectors",
+      "waveform": "not produced"
+    },
+    "tools": {
+      "circtVersion": "CIRCT firtool-1.160.0",
+      "circtExecutableSha256": "187c0c0f0f1464a58997a3e99ca96560cc002b97276cc38c12c28addf0112c4e",
+      "circtArchiveSha256": "1dd7ecc0b24706c77da9f09a0578ccfd9385773271e83321737d255f2d86c823",
+      "iverilogVersion": "Icarus Verilog version 12.0 (stable) ()",
+      "iverilogExecutableSha256": "a6681e0b577dcfc4ea83d1591a5714710b0b3535ebb36491ee8177553bab9631"
+    },
+    "publication": {
+      "manifest": "artifacts/processor-20261114/power-control-csr-publication-v2/studio.project.json",
+      "snapshotId": "5c8764b3fa9218dd4a98a7e6961151e876330e9903e9eee83340ba75bb50e573",
+      "consumerResult": "artifacts/processor-20261114/power-control-csr-consumer-v2/consumer-result.json",
+      "consumer": "PASS; StructuralOnly; 1 module, 48 graph nodes, 97 edges, 2353 inventory types, 41 captured excerpts; missing/stale/invalid HWIR negative cases passed",
+      "ui": "Read-only Studio loaded v2 manifest; architecture 1 module/48 nodes/97 edges; 14 artifact digests matched; source map 1–41 of 41, completeness partial, RTL unmapped/UNQUALIFIED; verification NOT RUN / NO PROOF"
+    },
+    "limitations": [
+      "not attached to Processor top",
+      "no Golden build/RTL equivalence",
+      "not stateful; no cycle/reset/stall/replay claim",
+      "source origin/captured bytes are integrity checked but architectural source association remains unqualified",
+      "no waveform produced"
+    ]
+  },
+  "csrAccess": {
+    "stage": "rtl-candidate-and-independent-combinational-simulation",
+    "scope": "CsrFile.CheckReadAccess and CheckWriteAccess only; excludes address membership, exception object construction, access reservation and CSR storage",
+    "symbols": [
+      "YAKSys_Hybrid_CPU.Core.Registers.CsrFile.CheckReadAccess",
+      "YAKSys_Hybrid_CPU.Core.Registers.CsrFile.CheckWriteAccess",
+      "YAKSys_Hybrid_CPU.Core.Registers.CsrAccessPolicy",
+      "YAKSys_Hybrid_CPU.Core.Registers.PrivilegeLevel"
+    ],
+    "sourceCommit": "1bfe41a49cf11c80fa6c6aee87accb54b78b331f",
+    "sourceHashes": {
+      "CsrFile.cs": "2dc2c172d8248ad2fed0a3832b39008b0449f302e75280b8fef46b2d499ad470",
+      "CsrAccessPolicy.cs": "4d899b1daa5442738b89730ff00d856cca381a81a7b7b1df65da008d78cc93d5"
+    },
+    "hwir": {
+      "path": "artifacts/processor-20261114/csr-access-candidate-v2/csr-access.hwir.json",
+      "canonicalSha256": "2bb43e295a71dbeed31bf567248a869ad8e7df1d3cc09f6b03dd8ab67046756f",
+      "nodes": 34
+    },
+    "rtl": {
+      "path": "artifacts/processor-20261114/csr-access-candidate-v2/csr-access.sv",
+      "sha256": "7c7c287b30fdfba4f0330de31e51647eb872981987c4f492e369b7fe05012f06",
+      "module": "csr_access_policy",
+      "trust": "candidate-only"
+    },
+    "simulation": {
+      "expectation": "separately coded exact raw-enum checks based on source condition ordering; does not execute active/Golden assembly",
+      "sourceVectorCount": 105808,
+      "icarusVectorCount": 105808,
+      "result": "PASS CsrAccess: 105808 raw-enum expectation vectors",
+      "waveform": "not produced"
+    },
+    "publication": {
+      "manifest": "artifacts/processor-20261114/csr-access-publication-cli-v2/studio.project.json",
+      "snapshotId": "a062f9665d2a1a7e7bf051d40cf29492388a3e94a19c8beebbdfcf69701fc633",
+      "consumerResult": "artifacts/processor-20261114/csr-access-consumer-cli-v2/consumer-result.json",
+      "consumer": "PASS; StructuralOnly; 1 module, 40 graph nodes, 97 edges, 2353 inventory symbols, 35 captured excerpts; missing/stale/invalid HWIR refusal passed",
+      "ui": "Read-only Studio opened harness publication of same canonical candidate; interactive CLI manifest not opened. CLI manifest passed current-source consumer harness."
+    },
+    "limitations": [
+      "not complete CsrFile or Processor integration",
+      "no Golden/active assembly execution or equivalence",
+      "no stateful read/write/reset/cycle behavior",
+      "captured source excerpt association is explicitly unverified in Studio",
+      "no waveform"
+    ],
+    "sourceHashNegative": "PASS; appended-byte CsrFile.cs TEMP copy refused before candidate generation.",
+    "productionCliNegative": "PASS; publish-csr-access refused a mutated TEMP CsrFile.cs before publication."
+  },
+  "studioFullInventoryPublication": {
+    "manifest": "artifacts/processor-20261114/full-inventory-immediate-dispatch-publication-v2/studio.project.json",
+    "snapshotDigest": "81de539a3f09ca22248fbffcc03a59d695bae9652b585b848a9ef14aa62c3e8a",
+    "consumerLog": "artifacts/processor-20261114/full-inventory-immediate-dispatch-consumer-v2.log",
+    "consumer": "PASS; 3202 source symbols, 1221 captured source files; 40 modules, 39 instances, 618 nodes, 1347 edges, 500 graph-node source-map mappings; inventory search/pagination exercised; missing/stale/invalid HWIR negative cases passed; StructuralOnly. Interactive WinUI open of this snapshot not confirmed.",
+    "interactiveUi": "Not confirmed; automation lost the WinUI process/window after opening the new manifest; no matching Windows Application crash event was found."
+  },
+  "latestCandidatePublication": {
+    "slice": "four-attempt SMT outer-gate projection plus separate source-pinned class/template/lane reference model",
+    "publication": "artifacts/scheduler-outer-gate-refresh-publication-v2/studio.project.json",
+    "manifestSha256": "1f251994eae5428871e718db6a43edbd2c79247c23c46d488248805c09cae999",
+    "snapshotDigest": "f3438caa1fff516c6f3299a2e3d45ca6b8d45de1fca489bf3d1859b5404d174f",
+    "candidateRun": "artifacts/scheduler-outer-gate-refresh-lanes",
+    "status": "candidateOnly / StructuralOnly",
+    "evidence": "outer-gate CIRCT/Icarus PASS 521 vectors; class/template/lane C# reference PASS 264 scenarios; current Studio API consumer PASS; class/lane RTL composition and Golden equivalence not proven",
+    "interactiveStudioV2Attempt": {
+      "status": "v2-not-confirmed-in-interactive-ui",
+      "requestedManifest": "artifacts/scheduler-outer-gate-refresh-publication-v2/studio.project.json",
+      "requestedSnapshot": "f3438caa1fff516c6f3299a2e3d45ca6b8d45de1fca489bf3d1859b5404d174f",
+      "displayedSnapshotAfterLoadAttempt": "cece490a52b1f2623bc8e4d2dd75f63c2bf69aa2202178f3149253cf26816d17",
+      "displayedModules": 1,
+      "displayedNodes": 2010,
+      "displayedEdges": 5587,
+      "displayedProof": "NOT RUN / NO PROOF",
+      "displayedArtifactCount": 21,
+      "integrity": "displayed v1 artifacts SHA-256 matched; v2 artifact SHA status not observed",
+      "note": "Studio showed a Loading state with previous snapshot retained, then returned to v1 snapshot. The UI did not confirm a switch to v2; no Studio files were changed."
+    }
+  },
+  "exactTargetCompilation": {
+    "result": "PASS",
+    "evidenceIndex": "artifacts/processor-20261114/exact-target-compilation-v1/evidence-index.json",
+    "evidenceIndexSha256": "4b30ea054117a43d0dde50d01262c04fdd0bd2b5afcf01a9385322d6b4a1b2e3",
+    "configuration": "Debug",
+    "sdk": "11.0.100",
+    "msbuild": "18.12.2.53018",
+    "defines": [
+      "TRACE",
+      "TESTING",
+      "DEBUG"
+    ],
+    "cscReferences": 181,
+    "warnings": 108,
+    "errors": 0,
+    "watcherEvents": 0,
+    "sourceTreeDirty": true,
+    "targetOutputSha256": "ed5f98f9ce41093929e0a5dec79bc838e8b3e84e2b3079c667366e4c0366f95f"
+  },
+  "schedulerOuterGateRefresh": {
+    "stageMatrix": "artifacts/processor-20261114/stage-matrix-v48.json",
+    "stageMatrixSha256": "4c65e5b504fb3c3a954d024b8e700fd3ff42f3073e343a0225ae3a635cbae69a",
+    "candidateRun": "artifacts/scheduler-outer-gate-refresh",
+    "sourceProjectionReceiptSha256": "6173c4041a7ab2de9d446b24959ddd36ac7ee4c7b0cb3914fb707425bf680aac",
+    "runEvidenceReceiptSha256": "18e14cb7eb886a43afe27e67a23b766b83a7e21a4d32f5a6c40c16ed63e2c24f",
+    "status": "candidateOnly; published StructuralOnly; no Golden equivalence or Verified status",
+    "publication": {
+      "manifest": "artifacts/scheduler-outer-gate-refresh-publication-v2/studio.project.json",
+      "manifestSha256": "1f251994eae5428871e718db6a43edbd2c79247c23c46d488248805c09cae999",
+      "snapshotDigest": "f3438caa1fff516c6f3299a2e3d45ca6b8d45de1fca489bf3d1859b5404d174f",
+      "canonicalHwirDigest": "78e55c7b258332de54ab2c13533d69bbcd9ae14b9ad6ab6bf92b13c4a7ca1c2d",
+      "cleanRtlSha256": "68eb51721ff9598dc97550c635071cdeae6d6e16649bcad4f44cef9e65d5a271"
+    },
+    "evidence": {
+      "circt": "firtool-1.160.0 export byte-matched to design.sv",
+      "iverilog": "Icarus 12.0 PASS 521/521 four-attempt vectors",
+      "classAdmissionReferenceModel": "C# source-bounded transition oracle PASS 264 cases; not composed into RTL"
+    },
+    "consumer": {
+      "status": "PASS",
+      "manifest": "artifacts/scheduler-outer-gate-refresh-publication-v2/studio.project.json",
+      "modules": 1,
+      "instances": 0,
+      "nodes": 2010,
+      "edges": 5587,
+      "sourceSymbols": 3202,
+      "capturedExcerpts": 1856,
+      "retireTraceDocuments": 0,
+      "retireTraceEvents": 0,
+      "extendedRetireEvents": 0,
+      "trust": "StructuralOnly",
+      "negativeChecks": [
+        "missing-hwir",
+        "stale-hwir-sha256",
+        "digest-matched-invalid-hwir"
+      ],
+      "scope": "current Studio source APIs; no interactive UI or hardware equivalence"
+    },
+    "interactiveStudio": {
+      "status": "opened-read-only",
+      "trust": "StructuralOnly",
+      "proof": "NOT RUN / NO PROOF",
+      "hierarchy": "1 module; nodes 1–75 then 76–150 of 2010; pagination advanced successfully",
+      "sourceMap": "1856 mappings; page 1–100 then 101–200; selected module displays captured source excerpt at the pinned SMT source (origin association remains unverified); an unoriginated port shows UNMAPPED and no excerpt",
+      "artifactCatalog": "21 entries visible and SHA-256 matched"
+    },
+    "goldenSourceComparison": {
+      "artifact": "artifacts/processor-20261114/golden-scheduler-source-comparison-6946ccab.json",
+      "sha256": "0355afc5b761588c04e2fcb1a8926e1599e9faefc766a4554ba48d1a5c29d98f",
+      "commit": "6946ccab9d888f7dae0a4d8e18480f436138acd9",
+      "verifiedGitObject": true,
+      "sourcesByteIdentical": 3,
+      "sourcesDiffer": 4,
+      "scope": "source-byte comparison only; no C# behavior or RTL equivalence"
+    },
+    "limitations": [
+      "Replay-certificate legality and per-attempt bank-pending remain explicit external inputs.",
+      "Candidate ranking/order, class legality and lane materialization remain external; class/template behavior is currently only a separate reference model.",
+      "No scheduler clock/reset/replay state, fourth-rank resolution or physical RAM timing.",
+      "No independent cycle/retire/memory/trap/Golden equivalence.",
+      "No CPU top; RTL is a single combinational projection."
+    ],
+    "classLaneReference": {
+      "candidateRun": "artifacts/scheduler-outer-gate-refresh-lanes",
+      "model": "source-pinned C# transition oracle; 264 scenarios, four ordered attempts each",
+      "activeSourcePins": [
+        {
+          "path": "C:\\Users\\Yuriy\\Desktop\\HybridCPU ISE\\HybridCPU_ISE\\CloseToHSL\\Core\\Pipeline\\Scheduling\\SlotLegality\\SlotClassDefinitions.cs",
+          "sha256": "489edf25fe528393aba2e298c259e7929f59260430b4946ccea4c713065d9ff1"
+        },
+        {
+          "path": "C:\\Users\\Yuriy\\Desktop\\HybridCPU ISE\\HybridCPU_ISE\\CloseToHSL\\Core\\Pipeline\\Scheduling\\SlotLegality\\SlotClassCapacity.cs",
+          "sha256": "54dcc1597997bab5fbea400c2f2ab61f2da750b29db5592e2048a05adc49ade1"
+        },
+        {
+          "path": "C:\\Users\\Yuriy\\Desktop\\HybridCPU ISE\\HybridCPU_ISE\\CloseToHSL\\Core\\Pipeline\\Certificates\\ReplayPhaseSubstrate.cs",
+          "sha256": "d65e7306e12ef18b9dd7171f6df796fa3cb1a6165a9835a5f6bb29dbbb66a1c8"
+        },
+        {
+          "path": "C:\\Users\\Yuriy\\Desktop\\HybridCPU ISE\\HybridCPU_ISE\\CloseToHSL\\Core\\Pipeline\\Scheduling\\MicroOpScheduler.cs",
+          "sha256": "c7e675d76bb4eed9ecccb0b20c13c973895cce556e93c21457d966add731d8bf"
+        },
+        {
+          "path": "C:\\Users\\Yuriy\\Desktop\\HybridCPU ISE\\HybridCPU_ISE\\CloseToHSL\\Core\\Pipeline\\Scheduling\\Admission\\MicroOpScheduler.Admission.cs",
+          "sha256": "6cdd37f43a0a58c0b887f9e8bffe9d2d17abb5d404f7ace70fead05db4edbe25"
+        },
+        {
+          "path": "C:\\Users\\Yuriy\\Desktop\\HybridCPU ISE\\HybridCPU_ISE\\CloseToHSL\\Core\\Pipeline\\Scheduling\\Smt\\MicroOpScheduler.SMT.cs",
+          "sha256": "4ecfa34a01d71033b9d6c0b3f2ce752cb50ff8d6004b3a2ba3d6f1c5710e340d"
+        },
+        {
+          "path": "C:\\Users\\Yuriy\\Desktop\\HybridCPU ISE\\HybridCPU_ISE\\CloseToHSL\\Core\\Pipeline\\Scheduling\\LaneChoice\\DeterministicLaneChooser.cs",
+          "sha256": "7bb9602c10dc8dde50793cbe0c2f49f8cda7dd4779ba3f7757446be5894a4f28"
+        }
+      ],
+      "sourceMemberIds": [
+        "YAKSys_Hybrid_CPU.Core.SlotClassLaneMap.GetLaneMask",
+        "YAKSys_Hybrid_CPU.Core.SlotClassLaneMap.GetAliasedClasses",
+        "YAKSys_Hybrid_CPU.Core.SlotClassCapacityState.HasFreeCapacity",
+        "YAKSys_Hybrid_CPU.Core.SlotClassCapacityState.GetFreeCapacity",
+        "YAKSys_Hybrid_CPU.Core.SlotClassCapacityState.IncrementOccupancy",
+        "YAKSys_Hybrid_CPU.Core.ClassCapacityTemplate.IsCompatibleWith",
+        "YAKSys_Hybrid_CPU.Core.TemplateBudget.GetRemaining",
+        "YAKSys_Hybrid_CPU.Core.TemplateBudget.Decrement",
+        "YAKSys_Hybrid_CPU.Core.MicroOpScheduler.ClassTemplateAdmissionState.TryConsumeFastPathBudget",
+        "YAKSys_Hybrid_CPU.Core.MicroOpScheduler.PrepareClassTemplateAdmissionState",
+        "YAKSys_Hybrid_CPU.Core.MicroOpScheduler.TryClassAdmission",
+        "YAKSys_Hybrid_CPU.Core.MicroOpScheduler.PackBundleIntraCoreSmt",
+        "YAKSys_Hybrid_CPU.Core.DeterministicLaneChooser.SelectWithReplayHint",
+        "YAKSys_Hybrid_CPU.Core.DeterministicLaneChooser.SelectLowestFree",
+        "YAKSys_Hybrid_CPU.Core.MicroOpScheduler.TryMaterializeLane"
+      ],
+      "directedCases": [
+        "failed legality consumes template fast-path budget without occupancy change",
+        "accepted class injection exhausts live class capacity",
+        "DMA/MatrixTile alias permits stage A but physical lane conflict blocks commit",
+        "Branch/System alias blocks fallback capacity",
+        "Unclassified bypasses class-capacity gate",
+        "typed-slot disabled bypasses class state update",
+        "template compatibility and domain/replay miss fall back to live capacity",
+        "HardPinned uses exact lane",
+        "ClassFlexible reuses an available replay lane hint",
+        "opportunistic lane selection obeys stable donor mask"
+      ],
+      "classVectorSha256": "b96fb3a68b4806d013cb21016acadd09722078bb233921597ee887996c6a36e9",
+      "classVectorArtifactSha256": "b96fb3a68b4806d013cb21016acadd09722078bb233921597ee887996c6a36e9",
+      "sourceProjectionReceiptSha256": "3f008129d6f0e39b48306293a41e8685ed7b2626c76b8f847df4dd129b120ee3",
+      "status": "C# reference only; class/template/lane state not composed into HWIR/RTL",
+      "publication": {
+        "manifest": "artifacts/scheduler-outer-gate-refresh-publication-v2/studio.project.json",
+        "manifestSha256": "1f251994eae5428871e718db6a43edbd2c79247c23c46d488248805c09cae999",
+        "snapshotDigest": "f3438caa1fff516c6f3299a2e3d45ca6b8d45de1fca489bf3d1859b5404d174f",
+        "hwirArtifactSha256": "733b5683282fde05a9d60b136c368ce8cfa9d456e8e920ea74364502ec73a629"
+      },
+      "consumer": {
+        "status": "PASS",
+        "manifest": "artifacts/scheduler-outer-gate-refresh-publication-v2/studio.project.json",
+        "modules": 1,
+        "instances": 0,
+        "nodes": 2010,
+        "edges": 5587,
+        "sourceSymbols": 3202,
+        "capturedExcerpts": 1856,
+        "retireTraceDocuments": 0,
+        "retireTraceEvents": 0,
+        "extendedRetireEvents": 0,
+        "trust": "StructuralOnly",
+        "negativeChecks": [
+          "missing-hwir",
+          "stale-hwir-sha256",
+          "digest-matched-invalid-hwir"
+        ],
+        "scope": "current Studio source APIs; no interactive UI or hardware equivalence"
+      },
+      "limitations": [
+        "Primary HWIR/RTL still has external class_capacity_ok and lane_available inputs.",
+        "No generated class/lane RTL or independent class/lane simulation.",
+        "No cycle-level replay/template capture/invalidation trace or Processor equivalence."
+      ]
+    },
+    "interactiveStudioPublicationV2Attempt": {
+      "status": "v2-not-confirmed-in-interactive-ui",
+      "requestedManifest": "artifacts/scheduler-outer-gate-refresh-publication-v2/studio.project.json",
+      "requestedSnapshot": "f3438caa1fff516c6f3299a2e3d45ca6b8d45de1fca489bf3d1859b5404d174f",
+      "displayedSnapshotAfterLoadAttempt": "cece490a52b1f2623bc8e4d2dd75f63c2bf69aa2202178f3149253cf26816d17",
+      "displayedModules": 1,
+      "displayedNodes": 2010,
+      "displayedEdges": 5587,
+      "displayedProof": "NOT RUN / NO PROOF",
+      "displayedArtifactCount": 21,
+      "integrity": "displayed v1 artifacts SHA-256 matched; v2 artifact SHA status not observed",
+      "note": "Studio showed a Loading state with previous snapshot retained, then returned to v1 snapshot. The UI did not confirm a switch to v2; no Studio files were changed."
+    }
+  },
+  "latestIndependentRecheckV49": {
+    "scheduler": "Source-pinned candidate regenerated; existing RTL passed 521 Icarus vectors. No full scheduler or Golden equivalence.",
+    "studio": "Current Studio source API import of publication v2 passed including missing/stale/invalid HWIR refusals; interactive v2 remains unconfirmed.",
+    "studioBlocker": "Expanded instance hierarchy and distinct state-node visualization require Studio changes.",
+    "integration": "incomplete"
+  },
+  "csrStorageSourceInventoryV1": {
+    "schema": "circuitweave.processor-csr-stage-addendum/v1",
+    "symbol": "YAKSys_Hybrid_CPU.Core.Registers.CsrFile",
+    "role": "stateful CSR storage and access-control source inventory",
+    "sourceInventory": "artifacts/processor-20261114/csr-source-inventory-v1.json",
+    "sourceInventorySha256": "d33234d4014ca11a3b1bfa8a931bff7cb516e5380353ad91e0249515589ba50f",
+    "registeredAddressCount": 38,
+    "hwir": "not-elaborated",
+    "rtl": "not-produced",
+    "simulation": "source behavior only; no cycle model",
+    "independentVerification": "not-established",
+    "diagnostic": "CSR_FILE_STORAGE_STATEFUL_NOT_ELABORATED",
+    "resolution": "Requires source-authorized clock/reset, reservation callback handshake/ownership, storage and collision semantics, then independent stateful RTL traces against active and pinned Golden."
+  },
+  "smtRankCallsiteAuditV1": {
+    "artifact": "artifacts/processor-20261114/smt-rank-callsite-audit-v1.json",
+    "sha256": "1f366133fcb112ebc3861b5463e91d087da4d61a91a7df15d9ca6469f1139e0c",
+    "result": "owner range proven only on FSP path; direct API and MatrixTile forward owner; scalar adapter checks candidate but not owner; no unique fourth-rank invariant; downstream lacks dedup",
+    "disposition": "SMT_UNWRITTEN_FOURTH_RANK remains open; RTL elaboration blocked"
+  },
+  "csrPolicyCrosswalkV1": {
+    "artifact": "artifacts/processor-20261114/csr-policy-crosswalk-v1.json",
+    "sha256": "1508a0e3d6d29c3885dbda5954cd1e0ae787a12cf806005f18bbde02c8238f52",
+    "registeredAddresses": 38,
+    "numericAddressesUnique": true,
+    "policyCandidateSourceHashesMatch": true,
+    "candidateScope": "policy and privilege combinational logic only; no address decode or CSR storage",
+    "disposition": "source crosswalk completed; CSR stateful HWIR remains open"
+  },
+  "csrSourceConsistencyV1": {
+    "artifact": "artifacts/processor-20261114/csr-source-consistency-v1.json",
+    "sha256": "0bf0c742224865918e7e9ab728e4cc15a741cccb9d0a41e162e1292de0ef0faa",
+    "schema": "circuitweave.csr-source-consistency/v1",
+    "inventorySha256": "08429d77e73db3dc2a02dda391494e94d020f17fa098e759111b9350dfe9e0ef",
+    "crosswalkSha256": "53b8ff767c065df0e92999e3834052cb0b97061638e7d207e1332b7d71f06702",
+    "stateContractSha256": "adcd313fd0843331ce93a5f40f8176b49b906debad4ba1827f14bbc491fd654d",
+    "registeredRows": 40,
+    "addressConstants": 42,
+    "unregistered": [
+      "VexcpMask",
+      "VexcpPri"
+    ],
+    "rowByRowCrosswalkMatchesCurrentSource": true,
+    "csrSourceHashMatches": true,
+    "qualification": "source mapping only; no storage RTL/reset equivalence"
+  },
+  "csrPolicyCrosswalk": "artifacts/processor-20261114/csr-policy-crosswalk-v1.json",
+  "csrRegisteredAddresses": 40,
+  "csrUnregisteredAddressConstants": [
+    "VexcpMask",
+    "VexcpPri"
+  ],
+  "vectorCsrSourceCrosswalkV1": {
+    "artifact": "artifacts/processor-20261114/vector-csr-source-crosswalk-v1.json",
+    "sha256": "1a13cf0421a24d557d72d1babb81e65b84f275aafaa3dfaaf22e57de7de0a345",
+    "status": "source-mapped-software-state-owner; RTL/timing unqualified"
+  },
+  "vectorCsrStateContractV1": {
+    "artifact": "artifacts/processor-20261114/vector-csr-state-contract-v1.json",
+    "sha256": "f91da191831af928c4028bb96f077ab5589bbc14e634783313ba63a81e00938d",
+    "status": "software-state-source-mapped; physical-state-timing-unqualified",
+    "sourceHashesMatch": true,
+    "rtlElaborated": false,
+    "independentStatefulTrace": false
+  },
+  "latestStageMatrixSnapshot": "artifacts/processor-20261114/stage-matrix-v63.json",
+  "studioConsumerAuditV1": {
+    "artifact": "artifacts/processor-20261114/studio-consumer-audit-v1.json",
+    "sha256": "c9f30291b1646992c2408b2b1efa711c7b3e8c3b738538d20299b935cdd6c1d9",
+    "interactiveLoadVerified": false,
+    "structuralOnly": true
+  },
+  "inventoryValidatorFocusedTestV1": {
+    "artifact": "artifacts/processor-20261114/inventory-validator-focused-test-v1.json",
+    "sha256": "fa1f414a48c2c38c3b468bfbb7a1fa33b074bf4990f9c0d42d3e6e2b01552076",
+    "result": "passed",
+    "scope": "focused duplicate-path identity checks"
+  },
+  "vectorCsrHwirCapabilityAuditV1": {
+    "artifact": "artifacts/processor-20261114/vector-csr-hwir-capability-audit-v1.json",
+    "sha256": "dbf3c694a92df0c9bd31d82e72889986a34cadbf163f5e1bc1e9f3c387ba1d90",
+    "status": "blocked-before-elaboration"
+  },
+  "processorCliCapabilityAuditV1": {
+    "artifact": "artifacts/processor-20261114/processor-cli-capability-audit-v1.json",
+    "sha256": "b720cfaed8da77b40cd5813d07bfc84fcd67c7962512760b0c4755f84d0efba8",
+    "genericProcessorElaboration": "not-implemented"
+  },
+  "vectorCsrHwirCapabilityAuditV2": {
+    "artifact": "artifacts/processor-20261114/vector-csr-hwir-capability-audit-v2.json",
+    "sha256": "c8d1b882a6f62c6840b9ef98752a0fd56493a2f9e7c82e71a3e831229cb5bc61",
+    "status": "implemented-and-independently-simulated-combinational-candidate; stateful-integration-open"
+  },
+  "goldenVectorCsrSourceManifestV1": {
+    "artifact": "artifacts/processor-20261114/golden-vector-csr-source-manifest-v1.json",
+    "sha256": "6ee714267bff31f95bcddc23fe14fbd764f832a2a27f8615f5162fb4f178a621",
+    "commit": "6946ccab9d888f7dae0a4d8e18480f436138acd9"
+  },
+  "vectorPodCsrCandidateV2": {
+    "verificationReceipt": "artifacts/processor-20261114/vector-pod-csr-candidate-v2/verification-receipt-v2.json",
+    "sha256": "26c00cc8fa4336a474b03801616dffd9beb256141d2791c311e58367d1663486",
+    "status": "StructuralOnly",
+    "modules": 2,
+    "nodes": 35,
+    "independentVectorsPassed": 363584,
+    "rtl": "CIRCT export and Icarus simulation passed",
+    "limitations": [
+      "not full Golden equivalence",
+      "no clock/reset/stateful trace",
+      "not composed into CPU top",
+      "no waveform"
+    ]
+  },
+  "vectorPodCsrStudioPublicationV1": {
+    "artifact": "artifacts/processor-20261114/vector-pod-csr-studio-publication-audit-v1.json",
+    "sha256": "99e9c3260ce643cec3d4280b4fb12b6c34d47cf96c18ef8800acd78e6ecbe764",
+    "manifest": "artifacts/processor-20261114/vector-pod-csr-studio-publication-v1/studio.project.json",
+    "manifestSha256": "d506aa626c1d6c2c59df95b98b992c93b7374a01601ad0ae3bfa0ee6bb87e275",
+    "publicationStatus": "Blocked",
+    "consumerApi": "PASS",
+    "capturedSourceExcerptCount": 0,
+    "interactiveUiVerified": false
+  },
+  "vectorPodCsrCandidateV3": {
+    "artifact": "artifacts/processor-20261114/vector-pod-csr-candidate-v3/verification-receipt-v3.json",
+    "sha256": "70d497cbcbb9bd5c671700a2e5845cf8cc9b1b91eea2e32a3bee8fdfc1aaf1e3",
+    "status": "StructuralOnly",
+    "passedVectors": 363584,
+    "sourceOwnerCorrection": "ReadPackedExceptionPriorities belongs to CSRMicroOp; write belongs to CPU_Core"
+  },
+  "vectorPodCsrStudioPublicationV2": {
+    "artifact": "artifacts/processor-20261114/vector-pod-csr-studio-publication-audit-v2.json",
+    "sha256": "f2c6dffc312f52a6dd30cb143d39040a9d8227598e60f65e2e222085597a3c8b",
+    "manifest": "artifacts/processor-20261114/vector-pod-csr-studio-publication-v2/studio.project.json",
+    "manifestSha256": "1954df13f9b47b538add2718206c77616342215ffe1841e1663209b234d6e8cd",
+    "publicationStatus": "Blocked",
+    "consumerApi": "PASS",
+    "sourceSymbols": 2,
+    "capturedSourceExcerpts": 37,
+    "inventoryDisposition": "incomplete-unqualified",
+    "interactiveUiVerified": false
+  },
+  "vectorPodCsrRetireCounterClearV1": {
+    "status": "source-mapped-combinational-candidate-simulated-StructuralOnly",
+    "supersedes": "vectorPodCsrCandidateV3",
+    "candidate": "artifacts/processor-20261114/vector-pod-csr-retire-candidate-v4",
+    "candidateReceiptSha256": "29b1bd42ec39e1378991ca70a4052d0831efcf6324e3f90f8fcf8536b6e75a59",
+    "verificationReceipt": "artifacts/processor-20261114/vector-pod-csr-retire-candidate-v4/verification-receipt-v2.json",
+    "verificationReceiptSha256": "2b3625158edfac03e99284fae9fe372947f4f51203758c51e1a37194aa65ce88",
+    "hwirSha256": "09b3443bdcf59ef9e1a9a44bc4d660ad6c748e46b46ebeb65402ecb6d8ea2481",
+    "modules": [
+      {
+        "id": "vector_pod_csr_read_projection",
+        "path": "HybridCPU_ISE/CloseToHSL/Core/Pipeline/MicroOps/Control/MicroOp.Control.cs",
+        "member": "YAKSys_Hybrid_CPU.Core.CSRMicroOp.ReadPackedExceptionPriorities"
+      },
+      {
+        "id": "vector_pod_csr_write_projection",
+        "path": "HybridCPU_ISE/CloseToHSL/Core/Architecture/State/Architectural/CPU_Core.VectorConfig.cs",
+        "member": "YAKSys_Hybrid_CPU.Processor.CPU_Core.WritePackedExceptionPriorities"
+      },
+      {
+        "id": "retired_csr_exception_counter_transition",
+        "path": "HybridCPU_ISE/CloseToHSL/Core/Pipeline/Retire/Evidence/CPU_Core.PipelineExecution.Retire.cs",
+        "member": "YAKSys_Hybrid_CPU.Processor.CPU_Core.ApplyRetiredCsrEffect"
+      },
+      {
+        "id": "vector_exception_counter_clear_action",
+        "path": "HybridCPU_ISE/CloseToHSL/Core/Architecture/State/Architectural/CPU_Core.State.cs",
+        "member": "YAKSys_Hybrid_CPU.Processor.CPU_Core.VectorExceptionStatus.ClearExceptionCounters"
+      }
+    ],
+    "rtl": "CIRCT export; Icarus PASS 363584 CSR vectors and 20036 counter transition vectors",
+    "independentVerification": "finite combinational reference-model vectors; no CPU state timing or active/Golden sequential equivalence",
+    "publication": {
+      "consumerApi": "PASS: 4 modules, 1 instance, 96 nodes, 187 edges; 0 source symbols/excerpts; integrity refusal checks passed",
+      "manifest": "artifacts/processor-20261114/vector-pod-csr-studio-publication-v3/studio.project.json",
+      "snapshotDigest": "038dcd1737e844c64da329095e600e03c0c87a5faf2cb4bf13656f567f393a31",
+      "consumerAuditSha256": "f79bc64e8138e08bd85dae9888fef7d845127370023ad4eba68a460c656ed1b5",
+      "manifestSha256": "02cadea6f4bf13e4b5d70142f94c7bb17ff2786b5a3c123728e66eb6ca122b0c",
+      "interactiveUi": "not run",
+      "consumerAudit": "artifacts/processor-20261114/vector-pod-csr-studio-publication-audit-v3.json",
+      "status": "Blocked"
+    },
+    "remaining": [
+      "physical clock/reset/enable/stall/replay",
+      "canonical-core reservation and effect ordering/arbitration",
+      "stateful vector exception counters",
+      "full Processor inventory and active closure",
+      "CPU top",
+      "full independent Golden lifecycle traces",
+      "interactive Studio navigation/search/pagination/source selection"
+    ]
+  },
+  "currentStageMatrix": {
+    "artifact": "artifacts/processor-20261114/stage-matrix-v67.json",
+    "sha256": "365c4caaac6375c59ec038622df88a606aba6e14a1e3f97da1fe21166950eaf5",
+    "inventorySymbols": 3202,
+    "diagnostics": 9
+  },
+  "csrClearRetireEventPathV1": {
+    "artifact": "artifacts/processor-20261114/stage-matrix-v64.json#csrClearRetireEventPathV1",
+    "candidate": "artifacts/processor-20261114/csr-clear-retire-path-candidate-v3",
+    "verificationReceiptSha256": "6cf34eef047976cf973d9e4f5c971657ce526e7746b2cb5d219e9ea30622f08f",
+    "publicationManifestSha256": "42b3aaae2314ac3fb598c9d2ccb2a03d77e0215a39fe9aaa9383429a318a2964",
+    "snapshotDigest": "509a27f9685f04690b0e7963cec424ca9a2d8dbf254d7d2a90fff2b70c7d0c48",
+    "publicationStatus": "Blocked",
+    "consumerApi": "PASS: 7 modules, 4 instances, 141 nodes, 272 edges, 5 source symbols, 37 excerpts; integrity refusal checks passed",
+    "interactiveStudio": "not run: no targetable Studio window",
+    "trust": "StructuralOnly; no independent lifecycle verification"
+  },
+  "smtRankTailConsumerAuditV1": {
+    "artifact": "artifacts/processor-20261114/smt-rank-tail-consumer-audit-v1.json",
+    "sha256": "5ddb0fb2d07ecec4dee635a4aa3d6072ce988d1f8f763f837d22cf2dd4dab1a4",
+    "status": "source audit confirms duplicate main-path candidate and unchecked assist index; no simulation"
+  },
+  "smtRankTailConsumerSliceV1": {
+    "artifact": "artifacts/processor-20261114/smt-rank-tail-candidate-v9/studio.project.json",
+    "status": "StructuralOnly; reference and combinational RTL projections passed; full integration incomplete",
+    "referenceCases": 33554432,
+    "rtlCases": 131072,
+    "studioApi": "passed",
+    "studioGui": "not exercised",
+    "independentGolden": "not run"
+  },
+  "smtRankTailStudioUiAuditV1": {
+    "artifact": "artifacts/processor-20261114/smt-rank-tail-studio-ui-audit-v1.json",
+    "status": "loaded in prebuilt Studio; partial UI observations; not full UX verification"
+  }
+}

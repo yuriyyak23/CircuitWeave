@@ -1,0 +1,20 @@
+{
+  "schema": "circuitweave.hybridcpu.coverage-slice/v1",
+  "symbols": [
+    "YAKSys_Hybrid_CPU.Core.MicroOpScheduler.GetBankPressureScore",
+    "YAKSys_Hybrid_CPU.Core.MicroOpScheduler.PackBundleIntraCoreSmt"
+  ],
+  "inventory": "Score method, enum, dimensions, pressure gate and ordering are syntax-anchored to hashed inputs in the current modified HybridCPU working tree.",
+  "hwir": "Validated combinational pressure computation for an external 4-by-8 scoreboard snapshot, composed with sorting and four admission projections for an already collected prefix.",
+  "rtl": "Candidate SystemVerilog generated locally with CIRCT; not part of the structural publication.",
+  "simulation": "10,000 RTL cases compare pressure arithmetic and composition wiring with a separately expressed arithmetic reference and the same ordered-admission child RTL, including negative banks, empty entries and load/store selection. This is not an independent complete scheduler oracle.",
+  "independentVerification": "No complete scheduler, cycle, replay, reset or memory trace verification.",
+  "diagnostic": {
+    "code": "SMT_SCORED_ADMISSION_EXTERNAL_STATE",
+    "detail": "Candidate collection and bank extraction, scoreboard state, refreshed legality, outer gates, registers and scheduler side effects remain external. Tie-order comment differs from source exchange-sort behavior.",
+    "conditionToResolve": "Implement and verify nomination and collection, scoreboard lifecycle and stateful scheduler integration against independent cycle, memory and replay traces; resolve the tie-order contract."
+  },
+  "publication": "%TEMP%/cw-scored-admission-e7806b41d8334d998b9f96d3f338ad52/publication/studio.project.json",
+  "reproduction": "tests/CircuitWeave.Golden.AddWord.Smoke/Run-OrderedAdmissionCandidate.ps1 -IncludeScoreboard",
+  "limitations": "Candidate only; no CPU top, RTL equivalence or cycle-level verification."
+}

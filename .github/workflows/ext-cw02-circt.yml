@@ -1,0 +1,121 @@
+name: ext-cw02-circt
+
+on:
+  pull_request:
+    paths:
+      - 'src/CircuitWeave.Backend.Circt/CirctBackend.cs'
+      - 'src/CircuitWeave.Backend.Circt/CirctScalarCandidateEmitter.cs'
+      - 'src/CircuitWeave.Backend.Circt/ScalarCirctMlirLowerer.cs'
+      - 'tests/CircuitWeave.EXT02.Circt/**'
+      - '.github/workflows/ext-cw02-circt.yml'
+      - 'docs/implementation/EXT02_Circt.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  offline-candidate:
+    name: No EDA needed - negative gates and deterministic MLIR
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Enforce exclusive EXT02 paths (PR's immutable base and head)
+        shell: bash
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" != "pull_request" ]]; then
+            echo "Manual dispatch: no PR diff; allowlist is enforced on PR runs."
+          else
+            [[ "$PR_BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+            [[ "$PR_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+            while IFS= read -r path; do
+              case "$path" in
+                src/CircuitWeave.Backend.Circt/CirctBackend.cs|src/CircuitWeave.Backend.Circt/CirctScalarCandidateEmitter.cs|src/CircuitWeave.Backend.Circt/ScalarCirctMlirLowerer.cs|tests/CircuitWeave.EXT02.Circt/*|.github/workflows/ext-cw02-circt.yml|docs/implementation/EXT02_Circt.md) ;;
+                *) echo "EXT02 path violation: $path" >&2; exit 1 ;;
+              esac
+            done < <(git diff --name-only "$PR_BASE_SHA...$PR_HEAD_SHA")
+          fi
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: SDK and host inventory
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet --info
+          for native in circt-opt firtool verilator slang; do
+            if command -v "$native" >/dev/null 2>&1; then
+              echo "$native present but never implicitly executed"
+            else
+              echo "$native: NOT INSTALLED / native invocation NOT RUN"
+            fi
+          done
+      - name: Build isolated project
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet restore tests/CircuitWeave.EXT02.Circt/CircuitWeave.EXT02.Circt.csproj
+          dotnet build tests/CircuitWeave.EXT02.Circt/CircuitWeave.EXT02.Circt.csproj -c Release --no-restore
+      - name: Execute negative, mutation witness and deterministic-MLIR checks
+        shell: bash
+        env:
+          CW_EXT02_SOURCE_COMMIT: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          dotnet run --no-build -c Release --project tests/CircuitWeave.EXT02.Circt/CircuitWeave.EXT02.Circt.csproj
+          echo "CIRCT candidate SV: BLOCKED / NOT RUN"
+          echo "Independent Verilator lint: BLOCKED / NOT RUN"
+          echo "Independent functional equivalence: BLOCKED / NOT RUN"
+      - name: Dotnet test discovery only (the executable smoke assertions are above)
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet test tests/CircuitWeave.EXT02.Circt/CircuitWeave.EXT02.Circt.csproj -c Release --no-restore
+          echo "No VSTest adapter is used here; do not count discovery as tests."
+
+  explicit-native:
+    # No download/install, and no implicit PATH. Opt-in self-hosted runner only.
+    if: ${{ github.event_name == 'workflow_dispatch' && vars.CW_EXT02_NATIVE_ENABLED == 'true' }}
+    name: Explicit CIRCT/Verilator pins on trusted self-hosted Linux
+    runs-on: [self-hosted, linux, x64, cw-ext02-pinned]
+    env:
+      CW_EXT02_SOURCE_COMMIT: ${{ github.sha }}
+      CW_EXT02_CIRCT: ${{ vars.CW_EXT02_CIRCT_PATH }}
+      CW_EXT02_CIRCT_SHA: ${{ vars.CW_EXT02_CIRCT_SHA256 }}
+      CW_EXT02_VERILATOR: ${{ vars.CW_EXT02_VERILATOR_PATH }}
+      CW_EXT02_VERILATOR_SHA: ${{ vars.CW_EXT02_VERILATOR_SHA256 }}
+      CW_EXT02_VERILATOR_VERSION: ${{ vars.CW_EXT02_VERILATOR_VERSION }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Pinned native tool execution, outputs remain candidate-only
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$CW_EXT02_CIRCT" && test -n "$CW_EXT02_CIRCT_SHA"
+          test -n "$CW_EXT02_VERILATOR" && test -n "$CW_EXT02_VERILATOR_SHA"
+          test -n "$CW_EXT02_VERILATOR_VERSION"
+          test "$CW_EXT02_CIRCT_SHA" = "187c0c0f0f1464a58997a3e99ca96560cc002b97276cc38c12c28addf0112c4e"
+          test -f "$CW_EXT02_CIRCT" && test -f "$CW_EXT02_VERILATOR"
+          test "$(sha256sum "$CW_EXT02_CIRCT" | cut -d ' ' -f1)" = "$CW_EXT02_CIRCT_SHA"
+          test "$(sha256sum "$CW_EXT02_VERILATOR" | cut -d ' ' -f1)" = "$CW_EXT02_VERILATOR_SHA"
+          dotnet restore tests/CircuitWeave.EXT02.Circt/CircuitWeave.EXT02.Circt.csproj
+          dotnet build tests/CircuitWeave.EXT02.Circt/CircuitWeave.EXT02.Circt.csproj -c Release --no-restore
+          workspace="$(mktemp -d)"
+          dotnet run --no-build -c Release --project tests/CircuitWeave.EXT02.Circt/CircuitWeave.EXT02.Circt.csproj -- \
+            --native "$CW_EXT02_CIRCT" "$CW_EXT02_CIRCT_SHA" \
+            "$CW_EXT02_VERILATOR" "$CW_EXT02_VERILATOR_SHA" \
+            "$workspace" "$CW_EXT02_VERILATOR_VERSION"
+          sha256sum "$workspace"/*.sv
+          echo "Verilator lint and mutation witness do not establish equivalence."

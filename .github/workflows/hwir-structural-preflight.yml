@@ -1,0 +1,21 @@
+name: hwir-structural-preflight
+on:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  structural-preflight:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: SDK
+        run: dotnet --info
+      - name: Restore structural preflight smoke
+        run: dotnet restore tests/CircuitWeave.HWIR.Preflight.Smoke/CircuitWeave.HWIR.Preflight.Smoke.csproj
+      - name: Build structural preflight smoke
+        run: dotnet build tests/CircuitWeave.HWIR.Preflight.Smoke/CircuitWeave.HWIR.Preflight.Smoke.csproj --no-restore --configuration Release
+      - name: Execute structural negative and deterministic checks
+        run: dotnet run --project tests/CircuitWeave.HWIR.Preflight.Smoke/CircuitWeave.HWIR.Preflight.Smoke.csproj --no-build --configuration Release

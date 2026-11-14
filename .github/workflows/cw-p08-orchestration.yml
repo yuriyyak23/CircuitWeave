@@ -1,0 +1,30 @@
+name: cw-p08-orchestration
+on:
+  pull_request:
+    paths:
+      - 'src/CircuitWeave.Orchestration/HardwareCompilationCoordinator.cs'
+      - 'src/CircuitWeave.Orchestration/CompilationContracts.cs'
+      - 'src/CircuitWeave.Orchestration/BuildSession.cs'
+      - 'tests/CircuitWeave.P08.Orchestration/**'
+      - '.github/workflows/cw-p08-orchestration.yml'
+      - 'docs/implementation/P08_*.md'
+  workflow_dispatch:
+jobs:
+  staged-acceptance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Toolchain
+        run: dotnet --info
+      - name: Restore isolated P08 project
+        run: dotnet restore tests/CircuitWeave.P08.Orchestration/CircuitWeave.P08.Orchestration.csproj
+      - name: Build isolated P08 project
+        run: dotnet build tests/CircuitWeave.P08.Orchestration/CircuitWeave.P08.Orchestration.csproj --no-restore -c Release
+      - name: Positive, negative, mutation and deterministic replay smoke
+        run: dotnet run --project tests/CircuitWeave.P08.Orchestration/CircuitWeave.P08.Orchestration.csproj --no-build -c Release
+      - name: Independent process replay
+        run: dotnet run --project tests/CircuitWeave.P08.Orchestration/CircuitWeave.P08.Orchestration.csproj --no-build -c Release

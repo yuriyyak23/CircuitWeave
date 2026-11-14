@@ -1,0 +1,11 @@
+{
+  "bindingId": "hybridcpu.scalar.addword.v1",
+  "disposition": "not-run",
+  "requiredLadder": [
+    "exact-identity",
+    "golden-vectors",
+    "rtl-simulation",
+    "negative-refusal"
+  ],
+  "evidence": []
+}

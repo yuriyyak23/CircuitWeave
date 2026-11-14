@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Deliberately NOT part of CircuitWeave.slnx. CI checks out the pinned Studio
+       consumer into .studio-consumer before building this cross-repository adapter. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../.studio-consumer/src/CircuitWeave.Studio.Integration/CircuitWeave.Studio.Integration.csproj" />
+  </ItemGroup>
+</Project>

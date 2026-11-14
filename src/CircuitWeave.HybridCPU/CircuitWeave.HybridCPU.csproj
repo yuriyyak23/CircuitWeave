@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../CircuitWeave.Components/CircuitWeave.Components.csproj" />
+    <ProjectReference Include="../CircuitWeave.Bindings/CircuitWeave.Bindings.csproj" />
+    <ProjectReference Include="../CircuitWeave.Frontend.Abstractions/CircuitWeave.Frontend.Abstractions.csproj" />
+  </ItemGroup>
+</Project>

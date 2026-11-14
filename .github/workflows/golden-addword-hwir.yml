@@ -1,0 +1,38 @@
+name: golden-addword-hwir
+on:
+  pull_request:
+  workflow_dispatch:
+jobs:
+  golden-addword:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: yuriyyak23/HybridCPU-v2
+          ref: 6946ccab9d888f7dae0a4d8e18480f436138acd9
+          path: pinned-golden
+          persist-credentials: false
+      - name: Verify exact checkout and Git blob
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C pinned-golden rev-parse HEAD)" = "6946ccab9d888f7dae0a4d8e18480f436138acd9"
+          f="pinned-golden/HybridCPU_ISE/CloseToHSL/Core/Execution/Scalar/ALU/ScalarAluOps.cs"
+          test "$(git hash-object "$f")" = "c375dd8f9388fb09bf0cb8c4c09a06f3a25403bc"
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Actual SDK versions
+        run: dotnet --info
+      - name: Restore
+        run: dotnet restore tests/CircuitWeave.Golden.AddWord.Smoke/CircuitWeave.Golden.AddWord.Smoke.csproj
+      - name: Compile
+        run: dotnet build tests/CircuitWeave.Golden.AddWord.Smoke/CircuitWeave.Golden.AddWord.Smoke.csproj --no-restore --configuration Release
+      - name: Real pinned Golden AST + semantic checks and 8292 differential vectors
+        run: |
+          dotnet run --no-build --configuration Release --project tests/CircuitWeave.Golden.AddWord.Smoke/CircuitWeave.Golden.AddWord.Smoke.csproj -- \
+            pinned-golden/HybridCPU_ISE/CloseToHSL/Core/Execution/Scalar/ALU/ScalarAluOps.cs \
+            samples/HybridCPU/bindings.v0.2.json

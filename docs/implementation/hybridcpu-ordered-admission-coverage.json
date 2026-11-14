@@ -1,0 +1,18 @@
+{
+  "schema": "circuitweave.hybridcpu.coverage-slice/v1",
+  "symbol": "YAKSys_Hybrid_CPU.Core.MicroOpScheduler.PackBundleIntraCoreSmt",
+  "stage": "pressure ordering composed with four-candidate admission",
+  "inventory": "Source fragments and dependencies anchored to hashes of the current modified HybridCPU working tree; see the publication provenance.",
+  "hwir": "Validated combinational candidate connects bounded pressure sorting to four ordered admission projections and routes all candidate fields by sorted identity.",
+  "rtl": "Candidate SystemVerilog generated locally with CIRCT; not included in the structural publication.",
+  "simulation": "15,000 routing cases passed comparing combined RTL with an explicit exchange sort and the same four-admission child RTL, including empty prefixes and a directed equal-pressure case; this is not an independent admission oracle.",
+  "independentVerification": "Not established for the composition or the complete scheduler; prior isolated fragment results do not establish cycle-level behavior.",
+  "diagnostic": {
+    "code": "SMT_ORDERED_ADMISSION_EXTERNAL_STATE",
+    "detail": "The input is a pre-collected prefix of at most four candidates; pressure, refreshed legality, outer gates and initial scheduler state are external. The output is combinational next-state projection.",
+    "conditionToResolve": "Implement and verify candidate collection, pressure calculation, refreshed dependencies, scheduler state and side effects against independent cycle and replay traces. Resolve the observed source tie-order comment discrepancy."
+  },
+  "publication": "%TEMP%/cw-ordered-admission/publication/studio.project.json",
+  "reproduction": "tests/CircuitWeave.Golden.AddWord.Smoke/Run-OrderedAdmissionCandidate.ps1",
+  "limitations": "No clock, reset, stall, full nomination, scheduler timing, Processor top or independently verified complete RTL. Other Processor blocks remain separately blocked."
+}

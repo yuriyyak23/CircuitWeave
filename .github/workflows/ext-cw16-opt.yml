@@ -1,0 +1,56 @@
+name: ext-cw16-opt
+on:
+  pull_request:
+    paths:
+      - 'src/CircuitWeave.Orchestration/PassExecution/External/**'
+      - 'tests/CircuitWeave.EXT16.Optimization/**'
+      - '.github/workflows/ext-cw16-opt.yml'
+      - 'docs/implementation/EXT16_Optimization.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ext16-candidate-passes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Verify strict EXT16 file ownership
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin main
+          git diff --name-only origin/main...HEAD | tee /tmp/ext16-changed.txt
+          if grep -Ev '^(src/CircuitWeave.Orchestration/PassExecution/External/.+|tests/CircuitWeave.EXT16.Optimization/.+|\.github/workflows/ext-cw16-opt.yml|docs/implementation/EXT16_Optimization.md)$' /tmp/ext16-changed.txt; then
+            echo 'EXT16 allowlist violation'
+            exit 1
+          fi
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Report pinned host SDK and actual commit
+        run: |
+          git rev-parse HEAD
+          dotnet --info
+      - name: Report EDA availability without executing unpinned binaries
+        shell: bash
+        run: |
+          for tool in circt-opt yosys abc; do
+            if command -v "$tool" >/dev/null 2>&1; then
+              echo "$tool present but NOT RUN: explicit SHA-256 and revision pin required"
+            else
+              echo "$tool NOT INSTALLED / NOT RUN"
+            fi
+          done
+      - name: Restore dedicated EXT16 test project
+        run: dotnet restore tests/CircuitWeave.EXT16.Optimization/CircuitWeave.EXT16.Optimization.csproj
+      - name: Build dedicated EXT16 test project
+        run: dotnet build tests/CircuitWeave.EXT16.Optimization/CircuitWeave.EXT16.Optimization.csproj --no-restore -c Release
+      - name: Execute EXT16 deterministic positive/negative/mutation fixtures
+        run: dotnet run --project tests/CircuitWeave.EXT16.Optimization/CircuitWeave.EXT16.Optimization.csproj -c Release --no-build
+      - name: Existing P09 deterministic pass regression
+        run: dotnet run --project tests/CircuitWeave.P09.PassExecution/CircuitWeave.P09.PassExecution.csproj -c Release

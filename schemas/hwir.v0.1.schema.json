@@ -1,0 +1,1021 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://circuitweave.dev/schemas/hwir.v0.1.schema.json",
+  "title": "CircuitWeave canonical HWIR v0.1 (not RTL acceptance)",
+  "description": "Identity-only canonical JSON shape. Actual strict duplicate/order, graph, timing and 2-state admission are enforced by CanonicalHwirSerializer and FailClosedHardwareIrValidator.",
+  "type": "object",
+  "properties": {
+    "domain": {
+      "const": "CircuitWeave/HWIR/canonical/v1"
+    },
+    "schemaVersion": {
+      "const": "hwir/v0.1"
+    },
+    "topModule": {
+      "type": "string",
+      "minLength": 1
+    },
+    "modules": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/module"
+      },
+      "minItems": 1,
+      "maxItems": 128
+    },
+    "toolchain": {
+      "$ref": "#/$defs/toolchain"
+    },
+    "evidence": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/evidence"
+      },
+      "maxItems": 128
+    }
+  },
+  "required": [
+    "domain",
+    "schemaVersion",
+    "topModule",
+    "modules",
+    "toolchain",
+    "evidence"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "bitvector": {
+      "type": "object",
+      "properties": {
+        "width": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65536
+        },
+        "signedness": {
+          "type": "string",
+          "enum": [
+            "Unsigned",
+            "Signed",
+            "Mixed"
+          ]
+        },
+        "fourState": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "width",
+        "signedness",
+        "fourState"
+      ],
+      "additionalProperties": false
+    },
+    "port": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "direction": {
+          "type": "string",
+          "enum": [
+            "Input",
+            "Output",
+            "InOut"
+          ]
+        },
+        "type": {
+          "$ref": "#/$defs/bitvector"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "Data",
+            "Clock",
+            "Reset",
+            "Channel",
+            "Memory"
+          ]
+        },
+        "clockDomain": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "direction",
+        "type",
+        "kind",
+        "clockDomain"
+      ],
+      "additionalProperties": false
+    },
+    "timing": {
+      "type": "object",
+      "properties": {
+        "latencyCycles": {
+          "type": "integer"
+        },
+        "initiationInterval": {
+          "type": "integer"
+        },
+        "clockDomain": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "latencyCycles",
+        "initiationInterval",
+        "clockDomain"
+      ],
+      "additionalProperties": false
+    },
+    "reset": {
+      "type": "object",
+      "properties": {
+        "signal": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "Synchronous",
+            "Asynchronous"
+          ]
+        },
+        "polarity": {
+          "type": "string",
+          "enum": [
+            "ActiveHigh",
+            "ActiveLow"
+          ]
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "signal",
+        "kind",
+        "polarity",
+        "value"
+      ],
+      "additionalProperties": false
+    },
+    "memoryContract": {
+      "type": "object",
+      "properties": {
+        "depth": {
+          "type": "integer"
+        },
+        "wordWidth": {
+          "type": "integer"
+        },
+        "readPorts": {
+          "type": "integer"
+        },
+        "writePorts": {
+          "type": "integer"
+        },
+        "readLatency": {
+          "type": "integer"
+        },
+        "readDuringWrite": {
+          "type": "string",
+          "enum": [
+            "OldData",
+            "NewData",
+            "NoChange",
+            "Undefined"
+          ]
+        },
+        "clockDomain": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "byteEnable": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "depth",
+        "wordWidth",
+        "readPorts",
+        "writePorts",
+        "readLatency",
+        "readDuringWrite",
+        "clockDomain",
+        "byteEnable"
+      ],
+      "additionalProperties": false
+    },
+    "contract": {
+      "type": "object",
+      "properties": {
+        "semanticId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "Combinational",
+            "Clocked",
+            "Memory",
+            "ExternalIp"
+          ]
+        },
+        "ports": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/port"
+          },
+          "maxItems": 256
+        },
+        "timing": {
+          "$ref": "#/$defs/timing"
+        },
+        "reset": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/reset"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "memory": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/memoryContract"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "overflow": {
+          "type": "string",
+          "enum": [
+            "Wrap",
+            "CheckedTrap",
+            "Saturate"
+          ]
+        },
+        "faults": {
+          "type": "string",
+          "enum": [
+            "None",
+            "Trap",
+            "ExplicitFlag",
+            "Refused"
+          ]
+        }
+      },
+      "required": [
+        "semanticId",
+        "kind",
+        "ports",
+        "timing",
+        "reset",
+        "memory",
+        "overflow",
+        "faults"
+      ],
+      "additionalProperties": false
+    },
+    "source": {
+      "type": "object",
+      "properties": {
+        "repository": {
+          "type": "string",
+          "minLength": 1
+        },
+        "commit": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "assembly": {
+          "type": "string",
+          "minLength": 1
+        },
+        "type": {
+          "type": "string",
+          "minLength": 1
+        },
+        "member": {
+          "type": "string",
+          "minLength": 1
+        },
+        "identityDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "role": {
+          "type": "string",
+          "enum": [
+            "Primary",
+            "DependencyBody",
+            "MetadataOnly"
+          ]
+        }
+      },
+      "required": [
+        "repository",
+        "commit",
+        "path",
+        "assembly",
+        "type",
+        "member",
+        "identityDigest",
+        "role"
+      ],
+      "additionalProperties": false
+    },
+    "toolchain": {
+      "type": "object",
+      "properties": {
+        "sdkVersion": {
+          "type": "string",
+          "minLength": 1
+        },
+        "languageVersion": {
+          "type": "string",
+          "minLength": 1
+        },
+        "hardwareLanguageProfile": {
+          "type": "string",
+          "minLength": 1
+        },
+        "backendId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "roslynVersion": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "circtVersion": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "sdkVersion",
+        "languageVersion",
+        "hardwareLanguageProfile",
+        "backendId",
+        "roslynVersion",
+        "circtVersion"
+      ],
+      "additionalProperties": false
+    },
+    "evidence": {
+      "type": "object",
+      "properties": {
+        "evidenceId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "digest": {
+          "type": "string"
+        },
+        "level": {
+          "type": "string",
+          "enum": [
+            "SyntaxOnly",
+            "Functional",
+            "CycleAccurate",
+            "Architectural"
+          ]
+        },
+        "sourceDigest": {
+          "type": "string"
+        },
+        "hwirDigest": {
+          "type": "string"
+        },
+        "rtlDigest": {
+          "type": "string"
+        },
+        "toolchainDigest": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "evidenceId",
+        "digest",
+        "level",
+        "sourceDigest",
+        "hwirDigest",
+        "rtlDigest",
+        "toolchainDigest"
+      ],
+      "additionalProperties": false
+    },
+    "clockDomain": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "edge": {
+          "type": "string",
+          "enum": [
+            "Rising",
+            "Falling"
+          ]
+        },
+        "resetName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "edge",
+        "resetName"
+      ],
+      "additionalProperties": false
+    },
+    "constant": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "const"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "type": {
+          "$ref": "#/$defs/bitvector"
+        },
+        "bitPattern": {
+          "type": "string"
+        },
+        "origin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/source"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "id",
+        "type",
+        "bitPattern",
+        "origin"
+      ],
+      "additionalProperties": false
+    },
+    "operation": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "op"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "opcode": {
+          "type": "string",
+          "minLength": 1
+        },
+        "operands": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 128
+        },
+        "resultType": {
+          "$ref": "#/$defs/bitvector"
+        },
+        "overflow": {
+          "type": "string",
+          "enum": [
+            "Wrap",
+            "CheckedTrap",
+            "Saturate"
+          ]
+        },
+        "faults": {
+          "type": "string",
+          "enum": [
+            "None",
+            "Trap",
+            "ExplicitFlag",
+            "Refused"
+          ]
+        },
+        "origin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/source"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "id",
+        "opcode",
+        "operands",
+        "resultType",
+        "overflow",
+        "faults",
+        "origin"
+      ],
+      "additionalProperties": false
+    },
+    "mux": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "mux"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "condition": {
+          "type": "string",
+          "minLength": 1
+        },
+        "whenTrue": {
+          "type": "string",
+          "minLength": 1
+        },
+        "whenFalse": {
+          "type": "string",
+          "minLength": 1
+        },
+        "resultType": {
+          "$ref": "#/$defs/bitvector"
+        },
+        "origin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/source"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "id",
+        "condition",
+        "whenTrue",
+        "whenFalse",
+        "resultType",
+        "origin"
+      ],
+      "additionalProperties": false
+    },
+    "register": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "register"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "type": {
+          "$ref": "#/$defs/bitvector"
+        },
+        "clock": {
+          "type": "string",
+          "minLength": 1
+        },
+        "nextValue": {
+          "type": "string",
+          "minLength": 1
+        },
+        "enable": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reset": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/reset"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "origin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/source"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "id",
+        "type",
+        "clock",
+        "nextValue",
+        "enable",
+        "reset",
+        "origin"
+      ],
+      "additionalProperties": false
+    },
+    "memory": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "memory"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "contract": {
+          "$ref": "#/$defs/memoryContract"
+        },
+        "origin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/source"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "id",
+        "contract",
+        "origin"
+      ],
+      "additionalProperties": false
+    },
+    "channel": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "channel"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "payloadType": {
+          "$ref": "#/$defs/bitvector"
+        },
+        "valid": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ready": {
+          "type": "string",
+          "minLength": 1
+        },
+        "clockDomain": {
+          "type": "string",
+          "minLength": 1
+        },
+        "origin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/source"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "id",
+        "payloadType",
+        "valid",
+        "ready",
+        "clockDomain",
+        "origin"
+      ],
+      "additionalProperties": false
+    },
+    "assertion": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "assertion"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "expression": {
+          "type": "string",
+          "minLength": 1
+        },
+        "clockDomain": {
+          "type": "string",
+          "minLength": 1
+        },
+        "scope": {
+          "type": "string"
+        },
+        "origin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/source"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "id",
+        "expression",
+        "clockDomain",
+        "scope",
+        "origin"
+      ],
+      "additionalProperties": false
+    },
+    "drive": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "drive"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "outputPort": {
+          "type": "string",
+          "minLength": 1
+        },
+        "value": {
+          "type": "string",
+          "minLength": 1
+        },
+        "origin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/source"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "id",
+        "outputPort",
+        "value",
+        "origin"
+      ],
+      "additionalProperties": false
+    },
+    "instance": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "instance"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "moduleReference": {
+          "type": "string",
+          "minLength": 1
+        },
+        "portConnections": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string",
+            "minLength": 1
+          },
+          "additionalProperties": {
+            "type": "string"
+          },
+          "maxProperties": 256
+        },
+        "parameters": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string",
+            "minLength": 1
+          },
+          "additionalProperties": {
+            "type": "string"
+          },
+          "maxProperties": 256
+        },
+        "ipBindingId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "origin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/source"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "id",
+        "moduleReference",
+        "portConnections",
+        "parameters",
+        "ipBindingId",
+        "origin"
+      ],
+      "additionalProperties": false
+    },
+    "node": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/constant"
+        },
+        {
+          "$ref": "#/$defs/operation"
+        },
+        {
+          "$ref": "#/$defs/mux"
+        },
+        {
+          "$ref": "#/$defs/register"
+        },
+        {
+          "$ref": "#/$defs/memory"
+        },
+        {
+          "$ref": "#/$defs/channel"
+        },
+        {
+          "$ref": "#/$defs/assertion"
+        },
+        {
+          "$ref": "#/$defs/drive"
+        }
+      ]
+    },
+    "module": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ports": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/port"
+          },
+          "maxItems": 256
+        },
+        "nodes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/node"
+          },
+          "maxItems": 4096
+        },
+        "instances": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/instance"
+          },
+          "maxItems": 512
+        },
+        "contract": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/contract"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "origin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/source"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "architecturalTags": {
+          "anyOf": [
+            {
+              "type": "object",
+              "propertyNames": {
+                "type": "string",
+                "minLength": 1
+              },
+              "additionalProperties": {
+                "type": "string"
+              },
+              "maxProperties": 256
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "clockDomains": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/clockDomain"
+              },
+              "maxItems": 32
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "ports",
+        "nodes",
+        "instances",
+        "contract",
+        "origin",
+        "architecturalTags",
+        "clockDomains"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

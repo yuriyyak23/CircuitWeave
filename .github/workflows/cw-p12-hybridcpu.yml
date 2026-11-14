@@ -1,0 +1,54 @@
+name: cw-p12-hybridcpu-contracts
+
+on:
+  pull_request:
+    paths:
+      - 'src/CircuitWeave.HybridCPU/**'
+      - 'tests/CircuitWeave.P12.HybridCpu.Contracts/**'
+      - '.github/workflows/cw-p12-hybridcpu.yml'
+      - 'docs/implementation/P12_*.md'
+  workflow_dispatch:
+
+jobs:
+  p12-contracts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout full history for ownership review
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5, Node24
+        with:
+          fetch-depth: 0
+      - name: Enforce P12-exclusive changed paths
+        shell: bash
+        run: |
+          git fetch origin main
+          git diff --name-only origin/main...HEAD | while IFS= read -r path; do
+            case "$path" in
+              src/CircuitWeave.HybridCPU/*|tests/CircuitWeave.P12.HybridCpu.Contracts/*|.github/workflows/cw-p12-hybridcpu.yml|docs/implementation/P12_*.md)
+                echo "P12 allowed: $path" ;;
+              *)
+                echo "P12 OWNERSHIP VIOLATION: $path"
+                exit 1 ;;
+            esac
+          done
+      - name: Use pinned SDK from repository (shared global.json read-only)
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5, Node24
+        with:
+          global-json-file: global.json
+      - name: Report actual SDK
+        run: dotnet --info
+      - name: Restore P12 only
+        run: dotnet restore tests/CircuitWeave.P12.HybridCpu.Contracts/CircuitWeave.P12.HybridCpu.Contracts.csproj
+      - name: Build P12 in Release
+        run: dotnet build tests/CircuitWeave.P12.HybridCpu.Contracts/CircuitWeave.P12.HybridCpu.Contracts.csproj --no-restore -c Release
+      - name: Positive negative mutation and deterministic contract smoke
+        run: dotnet run --project tests/CircuitWeave.P12.HybridCpu.Contracts/CircuitWeave.P12.HybridCpu.Contracts.csproj -c Release --no-build
+      - name: Replay comparison across separate processes
+        shell: bash
+        run: |
+          dotnet run --project tests/CircuitWeave.P12.HybridCpu.Contracts/CircuitWeave.P12.HybridCpu.Contracts.csproj -c Release --no-build > /tmp/p12-first.log
+          dotnet run --project tests/CircuitWeave.P12.HybridCpu.Contracts/CircuitWeave.P12.HybridCpu.Contracts.csproj -c Release --no-build > /tmp/p12-second.log
+          cmp /tmp/p12-first.log /tmp/p12-second.log
+          cat /tmp/p12-first.log

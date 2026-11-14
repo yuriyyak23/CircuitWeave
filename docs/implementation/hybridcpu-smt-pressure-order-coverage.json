@@ -1,0 +1,22 @@
+{
+  "schema": "circuitweave.hybridcpu.coverage-slice/v1",
+  "symbol": "YAKSys_Hybrid_CPU.Core.MicroOpScheduler.PackBundleIntraCoreSmt",
+  "stage": "pressure ordering before typed admission",
+  "inventory": "source fragment observed in current modified HybridCPU working tree",
+  "hwir": "validated combinational candidate for four already collected candidates, explicit enabled/count and pressure range 0..32",
+  "rtl": "candidate SystemVerilog emitted with firtool 1.163.0",
+  "simulation": "6250 RTL comparisons against an independently compiled exact source sorting fragment, counts 0..4 and pressure values 0,1,2,31,32; invalid count and pressure boundaries checked",
+  "independentVerification": "bounded source-fragment comparison passed; no full scheduler or cycle-level verification",
+  "diagnostic": {
+    "code": "SMT_PRESSURE_TIE_ORDER_COMMENT_MISMATCH",
+    "detail": "The source comment promises preservation of credit/VT order for equal pressure, but the nested exchange sort does not guarantee it.",
+    "inputVtOrder": [0, 1, 2],
+    "inputPressure": [1, 1, 0],
+    "actualVtOrder": [2, 1, 0],
+    "actualPressure": [0, 1, 1],
+    "conditionToResolve": "Confirm the intended tie-order contract; the current HWIR preserves observed source behavior. Integration still needs candidate validity, VT identity routing and reordering of every candidate field."
+  },
+  "provenance": "%TEMP%/cw-pressure-order-audit/pressure-order-audit.json",
+  "publication": "%TEMP%/cw-pressure-rtl-test/publication/studio.project.json",
+  "limitations": "This fragment harness does not execute nomination, score calculation, full scheduling, RTL or cycle traces."
+}

@@ -1,0 +1,255 @@
+using System.Security.Cryptography;
+using System.Text;
+using CircuitWeave.Backend;
+using CircuitWeave.Contracts;
+using CircuitWeave.HWIR;
+
+namespace CircuitWeave.Backend.Circt;
+
+/// <summary>Stable typed rejection for an unsupported or mutated CIRCT candidate.</summary>
+public sealed class CirctScalarCandidateException(string code, string reason)
+    : Exception($"{code}: {reason}")
+{
+    public string Code { get; } = code;
+}
+
+/// <summary>
+/// CLI-first HW/Comb MLIR for one 2-state scalar combinational module.
+/// The IR is a candidate and must never bypass source/evidence/RTL proof gates.
+/// </summary>
+public sealed class ScalarCirctMlirLowerer : IHardwareMlirLowerer
+{
+    public HardwareMlirModule LowerToMlir(HwValidatedDesign candidate,
+        HardwareBackendOptions options, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(candidate);
+        ArgumentNullException.ThrowIfNull(options);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (options.BackendId != "circt-cli")
+            Refuse("HWC0700", "Explicit circt-cli backend required.");
+
+        // Bound untrusted input BEFORE full-graph structural/semantic traversal.
+        // A validated digest is not a substitute for a resource budget.
+        if (candidate.Design?.Modules is { Count: 1 } candidateModules &&
+            candidateModules[0] is { } top &&
+            (top.Ports?.Count > 16 || top.Nodes?.Count > 257))
+            Refuse("HWC0702", "Scalar candidate exceeds 16 ports / 257 total nodes.");
+
+        // Revalidate the full immutable candidate and its SHA-256 before trusting any node.
+        HwValidationResult check = new ScalarCombinationalHardwareIrValidator()
+            .Validate(candidate.Design, cancellationToken);
+        if (!check.Accepted || check.Validated is null ||
+            check.Validated.CanonicalDigest != candidate.CanonicalDigest)
+            Refuse("HWC0701", "HWIR candidate was not validated or its digest is stale.");
+
+        HwDesign design = candidate.Design;
+        HwModule module = design.Modules.Single();
+        // Explicit resource budget: the generic scalar validator does not cap graph size.
+        // Bounded emission must not walk attacker-provided unbounded DAGs.
+        if (module.Ports.Count > 16 || module.Nodes.Count > 257 ||
+            module.Instances.Count != 0 || module.ClockDomains is { Count: > 0 } ||
+            module.Nodes.Any(n =>
+                n is not HwOperationNode and not HwOutputDriveNode) ||
+            module.Ports.Count(p => p.Direction == HwPortDirection.Output) != 1 ||
+            module.Ports.Any(p => p.Type.Width > 64) ||
+            module.Nodes.OfType<HwOperationNode>().Any(o => o.ResultType.Width > 64) ||
+            !SafeName(module.Name) ||
+            module.Ports.Any(p => !SafeName(p.Name)) ||
+            module.Nodes.Any(n => !SafeName(n.Id)))
+            Refuse("HWC0702",
+                "Only <=64-bit, safe-named, two-state combinational hw/comb is supported; no seq, clock domains, memory, instances or constants.");
+
+        // Scalar admission hashes ports in ordinal-name order. Emit the exact same
+        // stable ABI order, independent of the original HWIR list ordering.
+        // CIRCT's signless iN types preserve bit patterns; explicit sext/zext
+        // operations below preserve the signed interpretation at widenings.
+        HwPortContract[] dataPorts = module.Ports.Where(p => p.Direction == HwPortDirection.Input)
+            .OrderBy(p => p.Name, StringComparer.Ordinal).ToArray();
+        HwPortContract outputPort = module.Ports.Single(p => p.Direction == HwPortDirection.Output);
+        HwOutputDriveNode[] drives = module.Nodes.OfType<HwOutputDriveNode>().ToArray();
+        if (drives.Length != 1 || drives[0].OutputPort != outputPort.Name)
+            Refuse("HWC0702", "One exact output driver required.");
+
+        Dictionary<string, HwBitVectorType> types = new Dictionary<string,HwBitVectorType>(StringComparer.Ordinal);
+        Dictionary<string, string> ids = new Dictionary<string,string>(StringComparer.Ordinal);
+        foreach (HwPortContract? p in dataPorts)
+        {
+            types[p.Name] = p.Type;
+            ids[p.Name] = "%" + p.Name;
+        }
+        Dictionary<string, HwOperationNode> operations = module.Nodes.OfType<HwOperationNode>()
+            .ToDictionary(o => o.Id, StringComparer.Ordinal);
+        foreach (HwOperationNode? operation in operations.Values)
+            types.Add(operation.Id, operation.ResultType);
+
+        // SSA helper IDs must be distinct from every user-controlled port/node ID,
+        // including unused nodes. CIRCT otherwise accepts an accidental collision
+        // only to fail much later with opaque duplicate-SSA diagnostics.
+        HashSet<string> usedSsaNames = new HashSet<string>(types.Keys, StringComparer.Ordinal);
+        string Helper(string stem)
+        {
+            string id = stem;
+            while (!usedSsaNames.Add(id))
+                id += "_";
+            return "%" + id;
+        }
+
+        List<HwOperationNode> sorted = new List<HwOperationNode>();
+        HashSet<string> active = new HashSet<string>(StringComparer.Ordinal);
+        HashSet<string> done = new HashSet<string>(StringComparer.Ordinal);
+        void Walk(string id)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!operations.TryGetValue(id, out HwOperationNode? operation)) return;
+            if (done.Contains(id)) return;
+            if (!active.Add(id))
+                Refuse("HWC0703", "Combinational cycle in candidate lowering.");
+            foreach (string input in operation.Operands)
+            {
+                if (!types.ContainsKey(input))
+                    Refuse("HWC0703", $"Unbound signal {input}.");
+                Walk(input);
+            }
+            active.Remove(id);
+            done.Add(id);
+            sorted.Add(operation);
+        }
+        foreach (string? id in operations.Keys.Order(StringComparer.Ordinal)) Walk(id);
+
+        StringBuilder text = new StringBuilder();
+        text.AppendLine("// CircuitWeave scalar CANDIDATE: neither verified Golden nor accepted RTL.");
+        string canonicalHwirSha;
+        try
+        {
+            canonicalHwirSha = new CanonicalHwirSerializer().ComputeSha256(candidate.Design);
+        }
+        catch (HwCanonicalException error)
+        {
+            throw new CirctScalarCandidateException("HWC0701",
+                "Canonical HWIR serialization failed: " + error.Code);
+        }
+        text.AppendLine($"// declared-source-identity-sha256: {module.Origin!.IdentityDigest}");
+        text.AppendLine($"// canonical-hwir-sha256: {canonicalHwirSha}");
+        text.AppendLine($"// scalar-admission-sha256: {candidate.CanonicalDigest}");
+        text.AppendLine("module {");
+        IEnumerable<string> portList = dataPorts.Select(p => $"in %{p.Name} : i{p.Type.Width}")
+            .Concat([$"out {outputPort.Name} : i{outputPort.Type.Width}"]);
+        text.AppendLine($"  hw.module @{module.Name}({string.Join(", ", portList)}) {{");
+
+        foreach (HwOperationNode operation in sorted)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            string[] args = operation.Operands.Select(id =>
+                ids.TryGetValue(id, out string? value) ? value :
+                    throw new CirctScalarCandidateException("HWC0703", $"Missing value for {id}"))
+                .ToArray();
+            string id = "%" + operation.Id;
+            int width = operation.ResultType.Width;
+            switch (operation.Opcode)
+            {
+                case "add" or "sub" or "mul" or "and" or "or" or "xor":
+                    text.AppendLine($"    {id} = comb.{operation.Opcode} bin {string.Join(", ", args)} : i{width}");
+                    break;
+                case "eq":
+                    text.AppendLine($"    {id} = comb.icmp bin eq {args[0]}, {args[1]} : i{types[operation.Operands[0]].Width}");
+                    break;
+                case "mux":
+                    text.AppendLine($"    {id} = comb.mux bin {args[0]}, {args[1]}, {args[2]} : i{width}");
+                    break;
+                case "trunc":
+                    text.AppendLine($"    {id} = comb.extract {args[0]} from 0 : (i{types[operation.Operands[0]].Width}) -> i{width}");
+                    break;
+                case "sext":
+                {
+                        int inputWidth = types[operation.Operands[0]].Width;
+                        int extension = width - inputWidth;
+                        string sign = Helper(operation.Id + "_sign");
+                        string fill = Helper(operation.Id + "_fill");
+                    text.AppendLine($"    {sign} = comb.extract {args[0]} from {inputWidth - 1} : (i{inputWidth}) -> i1");
+                    text.AppendLine($"    {fill} = comb.replicate {sign} : (i1) -> i{extension}");
+                    text.AppendLine($"    {id} = comb.concat {fill}, {args[0]} : i{extension}, i{inputWidth}");
+                    break;
+                }
+                case "zext":
+                {
+                        int inputWidth = types[operation.Operands[0]].Width;
+                        int extension = width - inputWidth;
+                        string zeros = Helper(operation.Id + "_zeros");
+                    text.AppendLine($"    {zeros} = hw.constant 0 : i{extension}");
+                    text.AppendLine($"    {id} = comb.concat {zeros}, {args[0]} : i{extension}, i{inputWidth}");
+                    break;
+                }
+                case "bitcast":
+                    // Same bit width, already verified. CIRCT integers are signless;
+                    // the value is an SSA alias (no redundant hardware cast).
+                    ids.Add(operation.Id, args[0]);
+                    continue;
+                default:
+                    Refuse("HWC0704", $"Unsupported comb opcode {operation.Opcode}.");
+                    break;
+            }
+            ids.Add(operation.Id, id);
+        }
+
+        if (!ids.TryGetValue(drives[0].Value, out string? resultId))
+            Refuse("HWC0703", "Missing explicit output value.");
+        text.AppendLine($"    hw.output {resultId} : i{outputPort.Type.Width}");
+        text.AppendLine("  }");
+        text.AppendLine("}");
+        // StringBuilder.AppendLine uses Environment.NewLine. MLIR is an immutable
+        // cross-host artifact: force LF on Windows and Linux before hashing.
+        string mlir = text.ToString().Replace("\r\n", "\n", StringComparison.Ordinal);
+        string digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(mlir)))
+            .ToLowerInvariant();
+        return new HardwareMlirModule(mlir, digest);
+    }
+
+    // Conservatively reject Verilog/SystemVerilog keywords, since CIRCT exports
+    // user-controlled module and port names verbatim. This is a narrow profile,
+    // not a general escaped-identifier serializer.
+    private static readonly HashSet<string> ReservedSvIdentifiers = new(
+        ("always always_comb always_ff always_latch and assign automatic begin buf bufif0 bufif1 " +
+         "case casex casez cell cmos config deassign default defparam design disable edge else " +
+         "end endcase endconfig endfunction endgenerate endmodule endpackage endprimitive " +
+         "endprogram endproperty endsequence endtask enum event for force foreach forever fork " +
+         "function generate genvar if iff import inout input inside instance integer interface " +
+         "join join_any join_none local localparam logic macromodule modport module nand negedge " +
+         "nor not or output package parameter pmos posedge primitive priority program property " +
+         "pull0 pull1 pulldown pullup rand randc reg release repeat return rnmos rpmos " +
+         "scalared sequence signed specify specparam static string struct supply0 supply1 " +
+         "table task time tran tranif0 tranif1 tri tri0 tri1 triand trior trireg type typedef " +
+         "union unique unsigned use uwire var vectored virtual void wait wand weak0 weak1 " +
+         "while wire with wor xnor xor " +
+         // Remaining IEEE 1800 keyword families omitted by the legacy narrow
+         // reject-set. Names like 'bit', 'int', 'clocking' and 'class' are
+         // valid HWIR identifiers but invalid unescaped SV module/port names.
+         "accept_on alias before bind bins binsof bit break byte checker chandle " +
+         "class clocking const constraint context continue cover covergroup " +
+         "coverpoint cross dist do endchecker endclass endclocking endgroup " +
+         "endtable expect extends extern final first_match implements implies " +
+         "int intersect let liblist library longint matches nettype new " +
+         "nexttime null priority protected pure randcase randsequence real " +
+         "realtime ref reject_on restrict s_always s_eventually s_nexttime " +
+         "s_until s_until_with shortint shortreal soft solve std strong super " +
+         "sync_accept_on sync_reject_on tagged this throughout timeprecision " +
+         "timeunit unique0 until until_with untyped weak wildcard " +
+         "pulsestyle_onevent pulsestyle_ondetect showcancelled noshowcancelled " +
+         "specify endspecify endgenerate endprimitive endconfig endmodule " +
+         "endfunction endtask endproperty endsequence join_none localparam " +
+         // Verilog primitive, strength, timing and SV assertion/coverage tokens.
+         "assert assume initial highz0 highz1 large medium small nmos " +
+         "notif0 notif1 rcmos rtran rtranif0 rtranif1 strong0 strong1 " +
+         "endinterface endspecify export packed wait_order ignore_bins illegal_bins " +
+         "interconnect " +
+         "endgenerate endprimitive endtable endclocking endclass").Split(' ', StringSplitOptions.RemoveEmptyEntries),
+        StringComparer.Ordinal);
+
+    internal static bool SafeName(string? name) =>
+        !string.IsNullOrEmpty(name) && name.Length <= 128 &&
+        (char.IsAsciiLetter(name[0]) || name[0] == '_') &&
+        name.All(c => char.IsAsciiLetterOrDigit(c) || c == '_') &&
+        !ReservedSvIdentifiers.Contains(name);
+
+    private static void Refuse(string code, string reason) =>
+        throw new CirctScalarCandidateException(code, reason);
+}

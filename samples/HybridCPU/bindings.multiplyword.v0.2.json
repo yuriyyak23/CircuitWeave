@@ -1,0 +1,55 @@
+{
+  "schemaVersion": "hwbindings/v0.2",
+  "generatorTargetFramework": "net11.0",
+  "toolchain": {
+    "sdkPin": "11.0.100-rc.2.26504.105",
+    "languageVersion": "15.0",
+    "hardwareLanguageProfile": "hwp-scalar-v1",
+    "backend": "circt"
+  },
+  "bindings": [
+    {
+      "bindingId": "hybridcpu.scalar.multiplyword.v1",
+      "revision": 1,
+      "status": "proposed",
+      "source": {
+        "repository": "https://github.com/yuriyyak23/HybridCPU-v2",
+        "commit": "6946ccab9d888f7dae0a4d8e18480f436138acd9",
+        "path": "HybridCPU_ISE/CloseToHSL/Core/Execution/Scalar/ALU/ScalarAluOps.cs",
+        "type": "YAKSys_Hybrid_CPU.Core.ScalarAluOps",
+        "member": "MultiplyWord",
+        "memberKind": "method",
+        "parameterTypes": [
+          "System.UInt64",
+          "System.UInt64"
+        ],
+        "returnType": "System.UInt64",
+        "genericArity": 0
+      },
+      "hardware": {
+        "moduleName": "scalar_mulw",
+        "kind": "combinational",
+        "semanticId": "scalar.mulw.signextend32.wrap.v1",
+        "resultWidth": 64,
+        "signedness": "mixed",
+        "overflow": "wrap",
+        "latencyCycles": 0,
+        "initiationInterval": 1
+      },
+      "implementation": {
+        "kind": "extracted"
+      },
+      "policy": {
+        "languageProfile": "hwp-scalar-v1",
+        "target": "portable",
+        "requiredLadder": [
+          "exact-identity",
+          "golden-vectors",
+          "rtl-simulation",
+          "negative-refusal"
+        ]
+      },
+      "evidence": []
+    }
+  ]
+}

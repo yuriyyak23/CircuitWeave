@@ -1,0 +1,134 @@
+using CircuitWeave.Bindings;
+using CircuitWeave.Visualization;
+using CircuitWeave.Visualization.Export;
+using CircuitWeave.Visualization.Publishing;
+using CircuitWeave.Contracts;
+using CircuitWeave.HWIR;
+using CircuitWeave.Orchestration;
+using System.Security.Cryptography;
+
+namespace CircuitWeave.Cli;
+
+public static class Program
+{
+    public static async Task<int> Main(string[] args)
+    {
+        if (args.Length > 0 && (args[0] is "candidate" or "hwir" ||
+            args.Length >= 2 && args[0] == "studio" && args[1] is "publish-addword" or "publish-subword" or "publish-multiplyword" or "publish-working-addword" or "publish-working-subword" or "publish-working-multiplyword" or "publish-working-word-dispatch" or "publish-scheduler-prefix" or "publish-scheduler-cycle-counter" or "publish-scheduler-outer-gate-refresh" or "publish-csr-access"))
+            return await CandidateCliWorkflow.RunAsync(args).ConfigureAwait(false);
+        if (args.Length == 1 && args[0] is "--help" or "-h" or "help")
+        {
+            Console.WriteLine("""
+                CircuitWeave bounded candidate CLI — .NET 11
+                Available:
+                  manifest validate <path>   Strict v0.2 authoring validation + canonical SHA-256
+                  candidate addword --golden-source <absolute-file> --manifest <absolute-file> --output <existing-absolute-workspace>
+                      Exact pinned Golden AddWord AST projection -> validated scalar HWIR candidate only.
+                      Emits immutable candidate-<sha256>.json and report-<sha256>.json; JSON stdout.
+                  hwir inspect <absolute-candidate-json>    Inspect and revalidate bounded scalar candidate JSON.
+                  hwir validate <absolute-candidate-json>   Recheck typed scalar semantics and canonical digest.
+                  studio publish-addword --golden-source <absolute-file> --manifest <absolute-file> --output <existing-absolute-workspace> [--source-inventory <file> --inventory-report <file> --source-capture <file> --project-graph <file>]
+                      Publish the pinned source-derived HWIR candidate; RTL and proof not run.
+                  studio publish-subword --golden-source <absolute-file> --manifest <absolute-file> --output <existing-absolute-workspace> [--source-inventory <file> --inventory-report <file> --source-capture <file> --project-graph <file>]
+                      Publish the pinned SubWord candidate; RTL and proof not run.
+                  studio publish-working-addword --working-source <file> --git-root <dir> --manifest <file> --output <dir> --source-inventory <file> --inventory-report <file> --source-capture <file> --project-graph <file> [--dependency-index <file>]
+                  studio publish-working-subword --working-source <file> --git-root <dir> --manifest <file> --output <dir> --source-inventory <file> --inventory-report <file> --source-capture <file> --project-graph <file> [--dependency-index <file>]
+                  studio publish-multiplyword --golden-source <file> --manifest <file> --output <dir>
+                  studio publish-working-multiplyword --working-source <file> --git-root <dir> --manifest <file> --output <dir> --source-inventory <file> --inventory-report <file> --source-capture <file> --project-graph <file> [--dependency-index <file>]
+                  studio publish-working-word-dispatch --working-source <file> --enum-source <file> --git-root <dir> --manifest <file> --output <dir> --source-inventory <file> --inventory-report <file> --source-capture <file> --project-graph <file> --dependency-index <file> --msbuild-imports <file> [--candidate-run <dir>] [--include-direct true] [--include-shifts true]
+                      Publish exact captured working-tree AddWord; HEAD is base context, not a clean-tree claim.
+                  studio publish-scheduler-prefix --git-root <dir> --output <dir> --source-inventory <file> --inventory-report <file> --source-capture <file> --project-graph <file> --dependency-index <file> --msbuild-imports <file>
+                      Captured scheduler call-prefix candidate; no clock/reset/stall qualification.
+                  studio publish-scheduler-cycle-counter --git-root <dir> --output <dir> --source-inventory <file> --inventory-report <file> --source-capture <file> --project-graph <file> --dependency-index <file> --msbuild-imports <file> --candidate-run <dir>
+                      Publish the bounded source-bound initialized counter candidate; call_clock is an abstract invocation event, with no physical-clock claim.
+                  studio publish-scheduler-outer-gate-refresh --git-root <dir> --output <dir> --source-inventory <file> --inventory-report <file> --source-capture <file> --project-graph <file> --dependency-index <file> --msbuild-imports <file> --candidate-run <dir>
+                      Publish the source-pinned four-attempt scheduler outer-gate candidate; StructuralOnly, no Processor equivalence.
+                  studio publish-csr-access --csr-file <file> --policy-file <file> --base-commit <40-hex> --candidate-run <dir> --source-inventory <file> --captured-sources <file> --source-dependencies <file> --output <existing-dir>
+                      Validate and publish the source-pinned CSR access candidate run; StructuralOnly, not Golden equivalence.
+                  studio export-demo <empty-dir>  Synthetic, unverified Studio interchange bundle
+                  studio publish-demo <workspace> Content-addressed synthetic Studio snapshot + live manifest
+                Commands (PLANNED, NOT IMPLEMENTED):
+                  binding resolve <path>
+                  analyze <path>
+                  elaborate <path>
+                  rtl emit <path>
+                  verify ladder <path>
+                RTL/formal/independent verification: NotRun. Never accepted RTL.
+                Candidate JSON is a bounded CLI interchange, not the general canonical HWIR serializer.
+                """);
+            return 0;
+        }
+
+        if (args.Length == 3 && args[0] == "manifest" && args[1] == "validate")
+        {
+            try
+            {
+                HardwareBindingsManifest manifest = new HardwareManifestLoader().Load(args[2]);
+                Console.WriteLine($"schema: {manifest.SchemaVersion}");
+                Console.WriteLine($"bindings: {manifest.Bindings.Count}");
+                Console.WriteLine($"canonical-sha256: {HardwareManifestCodec.Sha256(manifest)}");
+                Console.WriteLine("authoring-only: source identity, evidence and RTL NOT qualified");
+                return 0;
+            }
+            catch (HardwareManifestException ex)
+            {
+                Console.Error.WriteLine(ex.Message);
+                return 2;
+            }
+        }
+
+        if (args.Length == 3 && args[0] == "studio" && args[1] == "export-demo")
+        {
+            try
+            {
+                StudioExportBundle bundle = new StudioArtifactBundleExporter().Export(
+                    StudioDemoDesign.Create(),
+                    new StudioExportOptions("synthetic-scalar-demo", "Synthetic scalar addition"));
+                await new StudioArtifactWriter().WriteAsync(
+                    bundle, Path.GetFullPath(args[2])).ConfigureAwait(false);
+                Console.WriteLine("Studio bundle written: structuralOnly; RTL/Golden verification NOT RUN.");
+                return 0;
+            }
+            catch (Exception ex) when (ex is StudioVisualizationException
+                or IOException or UnauthorizedAccessException or ArgumentException)
+            {
+                Console.Error.WriteLine("Studio export refused: " + ex.Message);
+                return 2;
+            }
+        }
+
+        if (args.Length == 3 && args[0] == "studio" && args[1] == "publish-demo")
+        {
+            try
+            {
+                // Synthetic fixture only. The digest below identifies serialized preview bytes,
+                // NOT a passed canonical HWIR validator, Golden ISE or RTL backend.
+                HwDesign design = StudioDemoDesign.Create();
+                byte[] preview = new StudioHwirPreviewSerializer().Serialize(design);
+                HwValidatedDesign candidate = new HwValidatedDesign(design,
+                    Convert.ToHexString(SHA256.HashData(preview)).ToLowerInvariant(), []);
+                StudioCompilerPublicationRequest request = new StudioCompilerPublicationRequest(
+                    "synthetic-scalar", "Synthetic scalar demonstration", "demo-v1",
+                    candidate, new HwTargetDescription("demonstration", "none", "none"),
+                    [new CompilationStageRecord(CompilationStage.SourceAdmission,
+                        CompilationStageStatus.NotRun,
+                        "Golden Roslyn frontend has NOT run; this is synthetic data.")]);
+                StudioPublicationReceipt receipt = await new StudioSnapshotPublisher().PublishAsync(request,
+                    Path.GetFullPath(args[2])).ConfigureAwait(false);
+                Console.WriteLine("Published candidate-only Studio project: " +
+                    receipt.StableManifestPath);
+                Console.WriteLine("Snapshot " + receipt.SnapshotDigest +
+                    " (C#→RTL/Golden equivalence NOT RUN).");
+                return 0;
+            }
+            catch (Exception ex) when (ex is StudioVisualizationException
+                or IOException or UnauthorizedAccessException or ArgumentException)
+            {
+                Console.Error.WriteLine("Studio snapshot publication refused: " + ex.Message);
+                return 2;
+            }
+        }
+
+        return CandidateCliWorkflow.Unsupported(args);
+    }
+}

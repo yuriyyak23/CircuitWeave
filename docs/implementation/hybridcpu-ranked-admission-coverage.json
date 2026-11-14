@@ -1,0 +1,22 @@
+{
+  "schema": "circuitweave.hybridcpu.coverage-slice/v1",
+  "symbols": [
+    "YAKSys_Hybrid_CPU.Core.MicroOpScheduler.GetCreditRankedOrder",
+    "YAKSys_Hybrid_CPU.Core.MicroOpScheduler.GetRankedVirtualThread",
+    "YAKSys_Hybrid_CPU.Core.MicroOpScheduler.PackBundleIntraCoreSmt"
+  ],
+  "inventory": "Ranking methods, TDM period, background-ready predicate and caller selection are anchored to hashed source syntax; scoreboard and admission dependencies are separately captured.",
+  "hwir": "Validated combinational credit/TDM ranking connected to candidate collection, scoreboard pressure and admission. The unwritten fourth stack slot is an explicit 32-bit input when the owner is in range.",
+  "rtl": "Candidate SystemVerilog emitted locally by CIRCT; not included in the structural publication.",
+  "simulation": "12,000 rank RTL vectors compared with separately compiled exact captured C# ranking methods, including signed credit boundaries, tie values, owner outside range, explicit tail values, TDM enabled/disabled and background readiness; composition wiring compared against the existing child RTL.",
+  "independentVerification": "The bounded ranking method comparison is not cycle, full-scheduler or Processor verification; state and gate refresh remain external.",
+  "diagnostic": {
+    "code": "SMT_CREDIT_UNWRITTEN_FOURTH_RANK",
+    "detail": "When owner is 0..3 the source method writes only three of four stackalloc positions. The model leaves the fourth value explicit and does not assume the runtime memory value. Repeated candidate decisions reuse externally supplied gates even when the source refreshes them after a commit.",
+    "conditionToResolve": "Establish the intended fourth-rank contract and implement nomination, scoreboard and fairness-credit state, per-attempt legality refresh and independent cycle/replay/memory verification."
+  },
+  "publication": "%TEMP%/cw-ordered-admission-70757f4736b24ea2839e506a79890690/publication/studio.project.json",
+  "studio": "Studio loader smoke confirms 15 modules, source inventory, captured ranking and admission instance sources; Windows UI for this particular publication not yet checked.",
+  "reproduction": "tests/CircuitWeave.Golden.AddWord.Smoke/Run-OrderedAdmissionCandidate.ps1 -IncludeRanking",
+  "limitations": "No complete scheduler, CPU top or RTL equivalence; ranking vector oracle compiles only the isolated exact source methods."
+}

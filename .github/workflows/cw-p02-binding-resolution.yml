@@ -1,0 +1,51 @@
+name: cw-p02-binding-resolution
+on:
+  pull_request:
+    paths:
+      - 'src/CircuitWeave.Bindings/Resolvers.cs'
+      - 'src/CircuitWeave.Bindings/Resolution/**'
+      - 'tests/CircuitWeave.P02.BindingResolution/**'
+      - '.github/workflows/cw-p02-binding-resolution.yml'
+      - 'docs/implementation/P02_*.md'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  binding-resolution:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Exact branch/base SHA and allowlist audit
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin main
+          echo "HEAD=$(git rev-parse HEAD)"
+          echo "origin/main=$(git rev-parse origin/main)"
+          git diff --name-only origin/main...HEAD | tee /tmp/p02-changed.txt
+          while IFS= read -r path; do
+            case "$path" in
+              src/CircuitWeave.Bindings/Resolvers.cs|src/CircuitWeave.Bindings/Resolution/*|tests/CircuitWeave.P02.BindingResolution/*|.github/workflows/cw-p02-binding-resolution.yml|docs/implementation/P02_*.md) ;;
+              *) echo "P02 path ownership violation: $path" >&2; exit 1 ;;
+            esac
+          done < /tmp/p02-changed.txt
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Real host toolchain
+        run: dotnet --info
+      - name: Restore P02 only
+        run: dotnet restore tests/CircuitWeave.P02.BindingResolution/CircuitWeave.P02.BindingResolution.csproj
+      - name: Build P02 Release without restore
+        run: dotnet build tests/CircuitWeave.P02.BindingResolution/CircuitWeave.P02.BindingResolution.csproj --no-restore -c Release
+      - name: Positive, negative, mutation and deterministic replay
+        run: |
+          dotnet run --project tests/CircuitWeave.P02.BindingResolution/CircuitWeave.P02.BindingResolution.csproj --no-build -c Release
+          dotnet run --project tests/CircuitWeave.P02.BindingResolution/CircuitWeave.P02.BindingResolution.csproj --no-build -c Release
+      - name: Existing lock smoke compatibility
+        run: |
+          dotnet restore tests/CircuitWeave.Bindings.Lock.Smoke/CircuitWeave.Bindings.Lock.Smoke.csproj
+          dotnet build tests/CircuitWeave.Bindings.Lock.Smoke/CircuitWeave.Bindings.Lock.Smoke.csproj --no-restore -c Release
+          dotnet run --project tests/CircuitWeave.Bindings.Lock.Smoke/CircuitWeave.Bindings.Lock.Smoke.csproj --no-build -c Release

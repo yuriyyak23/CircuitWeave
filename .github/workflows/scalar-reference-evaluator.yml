@@ -1,0 +1,16 @@
+name: scalar-reference-evaluator
+on:
+  pull_request:
+  workflow_dispatch:
+jobs:
+  reference-oracle:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - run: dotnet --info
+      - run: dotnet restore tests/CircuitWeave.Scalar.Reference.Smoke/CircuitWeave.Scalar.Reference.Smoke.csproj
+      - run: dotnet build tests/CircuitWeave.Scalar.Reference.Smoke/CircuitWeave.Scalar.Reference.Smoke.csproj --configuration Release --no-restore
+      - run: dotnet run --project tests/CircuitWeave.Scalar.Reference.Smoke/CircuitWeave.Scalar.Reference.Smoke.csproj --configuration Release --no-build

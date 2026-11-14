@@ -1,0 +1,380 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using CircuitWeave.Backend;
+using CircuitWeave.Visualization;
+using CircuitWeave.Visualization.Export;
+
+namespace CircuitWeave.Visualization.Publishing;
+
+/// <summary>
+/// Publishes verified *file integrity*, not hardware equivalence:
+/// 1. Generate immutable payloads and validate all SHA-256 values.
+/// 2. Write a private staging folder under the chosen workspace.
+/// 3. Rename it to a content-addressed snapshot folder.
+/// 4. Replace the stable Studio project manifest atomically LAST.
+/// No partial snapshot becomes the current Studio project on failed publication.
+/// </summary>
+public sealed class StudioSnapshotPublisher(
+    IStudioArtifactBundleExporter? exporter = null) : IStudioSnapshotPublisher
+{
+    private readonly IStudioArtifactBundleExporter _exporter =
+        exporter ?? new StudioArtifactBundleExporter();
+    private static readonly HashSet<StudioArtifactKind> SupplementalKinds =
+    [
+        StudioArtifactKind.HardwareBindings, StudioArtifactKind.SourceInventory, StudioArtifactKind.BridgeProvenance, StudioArtifactKind.CapturedSources, StudioArtifactKind.SourceDependencies, StudioArtifactKind.CandidateRunProvenance, StudioArtifactKind.Mlir,
+        StudioArtifactKind.SystemVerilog, StudioArtifactKind.VcdWaveform,
+        StudioArtifactKind.FstWaveform, StudioArtifactKind.RetireTrace,
+        StudioArtifactKind.VerificationReport, StudioArtifactKind.ToolchainLock
+    ];
+    private const int MaxArtifact = 32 * 1024 * 1024;
+    private const int MaxTotal = 128 * 1024 * 1024;
+
+    public async Task<StudioPublicationReceipt> PublishAsync(
+        StudioCompilerPublicationRequest request, string workspaceRoot,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!ValidName(request.BuildId) || !ValidName(request.ProjectId) ||
+            string.IsNullOrWhiteSpace(request.Title) || request.Title.Length > 160 ||
+            request.ValidatedDesign is null ||
+            request.Stages is null || request.Target is null ||
+            string.IsNullOrWhiteSpace(request.Target.Name) ||
+            string.IsNullOrWhiteSpace(request.Target.Family))
+            throw Refuse("Invalid project/build/target publication identity.");
+        if (!Digest(request.ValidatedDesign.CanonicalDigest))
+            throw Refuse("A pinned validated HWIR digest is required (not a proof).");
+        if (request.SourceDigest is not null && !Digest(request.SourceDigest) ||
+            request.BindingsLockDigest is not null && !Digest(request.BindingsLockDigest) ||
+            request.ExpectedManifestSha256 is not null && !Digest(request.ExpectedManifestSha256))
+            throw Refuse("Source and bindings-lock digests must be SHA-256.");
+
+        if (request.Backend is { Accepted: false, Files.Count: > 0 })
+            throw Refuse("A rejected backend result cannot publish partial RTL.");
+        if (request.Backend is { Accepted: true, Files.Count: 0 })
+            throw Refuse("Backend reported success but generated no RTL files.");
+        if (request.Backend?.Files.Count > 16 || request.Supplements?.Count > 64)
+            throw Refuse("Too many artifacts for a bounded Studio publication.");
+
+        StudioPublicationStatus publicationStatus = StudioCandidateEvidenceGate.Stages(request.Stages);
+        StudioCandidateEvidenceGate.StructuralIdentity(request.ValidatedDesign);
+        StudioExportBundle bundle = _exporter.Export(request.ValidatedDesign.Design,
+            new StudioExportOptions(request.ProjectId, request.Title), cancellationToken);
+        if (bundle.Graph.Trust != StudioDocumentTrust.StructuralOnly ||
+            bundle.Project.SchemaVersion != StudioVisualizationSchemas.Project ||
+            bundle.Project.DefaultGraphArtifactId != "hwir")
+            throw Refuse("Compiler candidate cannot be promoted by an exporter.");
+        if (bundle.SourceMap.SchemaVersion != StudioVisualizationSchemas.SourceMap ||
+            bundle.SourceMap.Completeness != "partial" ||
+            bundle.SourceMap.SnapshotId != bundle.Graph.SnapshotId ||
+            bundle.SourceMap.Mappings.Any(m => m is null || m.RtlSignal is not null) ||
+            bundle.Graph.Nodes.GroupBy(n => n.Id, StringComparer.Ordinal).Any(g => g.Count() != 1) ||
+            !bundle.Files.TryGetValue("source-map.json", out byte[]? sourceMapBytes) ||
+            !bundle.Files.TryGetValue("graph.json", out byte[]? graphBytes) ||
+            !sourceMapBytes.SequenceEqual(StudioVisualizationJson.Serialize(bundle.SourceMap)) ||
+            !graphBytes.SequenceEqual(StudioVisualizationJson.Serialize(bundle.Graph)))
+            throw Refuse("CWSP1302: Exporter forged a qualified graph/source map or mismatched its bytes.");
+
+        SortedDictionary<string, byte[]> payloads = new SortedDictionary<string, byte[]>(StringComparer.Ordinal);
+        foreach ((string? name, byte[]? bytes) in bundle.Files)
+        {
+            if (name == "studio.project.json") continue;
+            AddPayload(name, bytes);
+        }
+        List<StudioArtifactReference> artifacts = bundle.Project.Artifacts.ToList();
+        List<StudioCandidateEvidenceGate.PublishedRtl> rtlEntries = new List<StudioCandidateEvidenceGate.PublishedRtl>();
+        if (artifacts.Select(a => a.Id).Distinct(StringComparer.Ordinal).Count() != artifacts.Count ||
+            artifacts.Any(a => !ValidName(a.Id) || !ValidFileName(a.RelativePath) ||
+                !payloads.TryGetValue(a.RelativePath, out byte[]? raw) ||
+                a.Sha256 != Sha(raw) || a.ByteLength != raw.LongLength))
+            throw Refuse("CWSP1303: Exporter artifact identity/hash mismatch.");
+
+        if (request.Backend is { Accepted: true } backend)
+        {
+            if (backend.Files is null || backend.Files.Any(f => f is null))
+                throw Refuse("CWSP1303: Missing backend output file.");
+            HashSet<string> rtlPaths = new HashSet<string>(StringComparer.Ordinal);
+            int index = 0;
+            foreach (RtlSourceFile? rtl in backend.Files.OrderBy(f => f.Path, StringComparer.Ordinal))
+            {
+                if (rtl is null || string.IsNullOrWhiteSpace(rtl.Path) ||
+                    !rtl.Path.EndsWith(".sv", StringComparison.OrdinalIgnoreCase) &&
+                    !rtl.Path.EndsWith(".v", StringComparison.OrdinalIgnoreCase))
+                    throw Refuse("Backend RTL must be a named .sv or .v source.");
+                if (!rtlPaths.Add(rtl.Path))
+                    throw Refuse("CWSP1303: Duplicate backend RTL output path.");
+                if (rtl.Content is null || Path.IsPathRooted(rtl.Path) ||
+                    rtl.Path.Split('/').Any(x => x is "" or "." or "..") ||
+                    rtl.Path.Contains('\\'))
+                    throw Refuse("CWSP1306: Backend RTL path is unsafe.");
+                byte[] bytes = Encoding.UTF8.GetBytes(rtl.Content);
+                if (!Digest(rtl.Sha256) || Sha(bytes) != rtl.Sha256)
+                    throw Refuse("RTL bytes do not match backend SHA-256.");
+                string fileName = $"rtl-{index++:D3}.sv";
+                AddPayload(fileName, bytes);
+                rtlEntries.Add(new(rtl.Path, fileName, rtl.Sha256));
+                artifacts.Add(Reference("rtl-" + (index - 1).ToString("D3"),
+                    StudioArtifactKind.SystemVerilog, fileName, "text/x-systemverilog", bytes));
+            }
+        }
+        if (request.Supplements is not null)
+        {
+            HashSet<string> ids = new HashSet<string>(artifacts.Select(a => a.Id), StringComparer.Ordinal);
+            foreach (StudioSupplementArtifact? item in request.Supplements.OrderBy(a => a.Id, StringComparer.Ordinal))
+            {
+                if (item is not null && item.Id is "producer-build-state" or "producer-provenance" or "producer-rtl-mapping")
+                    throw Refuse("CWSP1303: Supplement ID is reserved for producer artifacts.");
+                if (item is null || !ValidName(item.Id) || !ValidFileName(item.FileName) ||
+                    !SupplementalKinds.Contains(item.Kind) ||
+                    !ids.Add(item.Id) || !Digest(item.Sha256) ||
+                    item.Bytes is null || Sha(item.Bytes) != item.Sha256)
+                    throw Refuse("Supplement is unsafe, duplicated, unrecognized or hash-mismatched.");
+                if (item.Kind == StudioArtifactKind.VerificationReport)
+                    throw Refuse("CWSP1302: Caller-supplied verification reports cannot assert proof.");
+                bool cycleTrace = StudioCandidateEvidenceGate.TraceSupplement(item);
+                AddPayload(item.FileName, item.Bytes);
+                byte[] frozenBytes = payloads[item.FileName];
+                if (Sha(frozenBytes) != item.Sha256)
+                    throw Refuse("CWSP1303: Supplement changed while being copied.");
+                // Cycle schema has no artifact enum value in Studio v1. Reusing
+                // RetireTrace in the root manifest would mislead a v1 consumer.
+                // Keep cycle JSONL content-addressed but unindexed until schema parity.
+                if (!cycleTrace)
+                    artifacts.Add(Reference(item.Id, item.Kind, item.FileName,
+                        ContentType(item.Kind), frozenBytes));
+            }
+        }
+
+        StudioBuildState buildState = new StudioBuildState(
+            StudioPublishingSchemas.BuildState, request.ProjectId, request.BuildId,
+            publicationStatus,
+            request.ValidatedDesign.CanonicalDigest,
+            request.SourceDigest, request.BindingsLockDigest,
+            request.Target.Name, request.Target.Family,
+            request.ValidatedDesign.Design.Toolchain.BackendId,
+            request.Target.ToolchainDigest,
+            request.Stages.OrderBy(s => s.Stage).Select(s => new StudioCompilationStageView(
+                s.Stage.ToString(), System.Text.Json.JsonNamingPolicy.CamelCase.ConvertName(s.Status.ToString()), s.Message)).ToArray(),
+            "STRUCTURAL ONLY — an artifact digest or a backend status does not certify C#↔RTL.");
+        byte[] buildStateBytes = StudioVisualizationJson.Serialize(buildState);
+        AddPayload("studio-build-state.json", buildStateBytes);
+        // Producer metadata is deliberately NOT indexed as VerificationReport:
+        // a v1 consumer might treat that enum as an independently verified badge.
+        // These immutable, versioned sidecars require a separately gated consumer.
+
+        byte[] provenance = StudioCandidateEvidenceGate.Provenance(request,
+            publicationStatus, payloads, rtlEntries);
+        AddPayload("studio-provenance.json", provenance);
+        // The provenance sidecar remains candidate-only and unindexed in Studio v1.
+
+        if (request.MappingCandidates is not null)
+        {
+            if (request.Backend is not { Accepted: true })
+                throw Refuse("CWSP1306: Candidate mapping requires actual backend RTL output.");
+            byte[] mappingBytes = StudioCandidateEvidenceGate.Mapping(request, bundle.Graph,
+                request.Backend.Files);
+            AddPayload("rtl-mapping-candidate.json", mappingBytes);
+            // A lexical mapping proposal is not a VerificationReport.
+        }
+        if (artifacts.Select(a => a.Id).Distinct(StringComparer.Ordinal).Count() != artifacts.Count)
+            throw Refuse("CWSP1303: Duplicate generated/supplemental artifact IDs.");
+
+        if (payloads.Values.Sum(x => (long)x.Length) > MaxTotal)
+            throw Refuse("Publication exceeds bounded 128 MiB payload budget.");
+
+        StudioProjectManifest snapshotManifest = bundle.Project with
+        {
+            Artifacts = artifacts.OrderBy(a => a.Id, StringComparer.Ordinal).ToArray()
+        };
+        byte[] snapshotManifestBytes = StudioVisualizationJson.Serialize(snapshotManifest);
+        AddPayload("studio.project.json", snapshotManifestBytes);
+        if (payloads.Values.Sum(x => (long)x.Length) > MaxTotal)
+            throw Refuse("CWSP1303: Snapshot including its manifest exceeds 128 MiB.");
+
+        // The self-contained manifest is included in the content address.
+        StringBuilder digestBuilder = new StringBuilder("CircuitWeave/StudioSnapshot/v2\n");
+        foreach ((string? name, byte[]? bytes) in payloads)
+            digestBuilder.Append(name).Append(':').Append(bytes.LongLength)
+                .Append(':').Append(Sha(bytes)).Append('\n');
+        string snapshotDigest = Sha(Encoding.UTF8.GetBytes(digestBuilder.ToString()));
+        string relativeFolder = "snapshots/" + snapshotDigest;
+        StudioProjectManifest currentManifest = snapshotManifest with
+        {
+            Artifacts = snapshotManifest.Artifacts.Select(a =>
+                a with { RelativePath = relativeFolder + "/" + a.RelativePath }).ToArray()
+        };
+        byte[] currentManifestBytes = StudioVisualizationJson.Serialize(currentManifest);
+
+        if (string.IsNullOrWhiteSpace(workspaceRoot) ||
+            !Path.IsPathFullyQualified(workspaceRoot) ||
+            !Directory.Exists(workspaceRoot))
+            throw Refuse("Publisher needs an existing absolute workspace root.");
+        DirectoryInfo root = new DirectoryInfo(Path.GetFullPath(workspaceRoot));
+        if ((root.Attributes & FileAttributes.ReparsePoint) != 0)
+            throw Refuse("A linked workspace root is forbidden.");
+        string snapshotsRoot = Path.Combine(root.FullName, "snapshots");
+        if (Directory.Exists(snapshotsRoot) &&
+            (File.GetAttributes(snapshotsRoot) & FileAttributes.ReparsePoint) != 0)
+            throw Refuse("A linked snapshots directory is forbidden.");
+        Directory.CreateDirectory(snapshotsRoot);
+
+        string lockPath = Path.Combine(root.FullName, ".studio-publish.lock");
+        FileStream? publishLock = null;
+        string? stagingDirectory = null;
+        string? temporaryManifest = null;
+        try
+        {
+            publishLock = new FileStream(lockPath, FileMode.CreateNew,
+                FileAccess.Write, FileShare.None);
+            string current = Path.Combine(root.FullName, "studio.project.json");
+            if (File.Exists(current))
+            {
+                if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+                    throw Refuse("Existing manifest must not be a symlink.");
+                byte[] bytes = await File.ReadAllBytesAsync(current, cancellationToken);
+                if (bytes.Length > 4 * 1024 * 1024)
+                    throw Refuse("Existing project manifest exceeds 4 MiB.");
+                if (request.ExpectedManifestSha256 is not null &&
+                    Sha(bytes) != request.ExpectedManifestSha256)
+                    throw Refuse("CWSP1307: Stale project pointer (CAS digest mismatch).");
+                if (request.MappingCandidates is not null &&
+                    request.ExpectedManifestSha256 is null)
+                    throw Refuse("CWSP1307: Mapping update requires the current manifest CAS digest.");
+                try
+                {
+                    StudioProjectManifest? previous = JsonSerializer.Deserialize<StudioProjectManifest>(
+                        bytes, StudioVisualizationJson.Options);
+                    if (previous?.SchemaVersion != StudioVisualizationSchemas.Project ||
+                        previous.ProjectId != request.ProjectId)
+                        throw Refuse("Existing workspace belongs to a different Studio project.");
+                }
+                catch (JsonException)
+                {
+                    throw Refuse("Existing Studio manifest is malformed; refusing overwrite.");
+                }
+            }
+            if (!File.Exists(current) && request.ExpectedManifestSha256 is not null)
+                throw Refuse("CWSP1307: Expected manifest is absent.");
+            string finalSnapshot = Path.Combine(snapshotsRoot, snapshotDigest);
+            bool reused;
+            if (Directory.Exists(finalSnapshot))
+            {
+                if ((File.GetAttributes(finalSnapshot) & FileAttributes.ReparsePoint) != 0)
+                    throw Refuse("Snapshot directory is a symlink.");
+                await VerifyExistingAsync(finalSnapshot, payloads, cancellationToken);
+                reused = true;
+            }
+            else
+            {
+                stagingDirectory = Path.Combine(root.FullName,
+                    ".studio-staging-" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(stagingDirectory);
+                foreach ((string? name, byte[]? bytes) in payloads)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    string filePath = Path.Combine(stagingDirectory, name);
+                    await using FileStream output = new FileStream(filePath, FileMode.CreateNew,
+                        FileAccess.Write, FileShare.None, 81920, FileOptions.Asynchronous);
+                    await output.WriteAsync(bytes, cancellationToken);
+                    await output.FlushAsync(cancellationToken);
+                    output.Flush(flushToDisk: true);
+                }
+                cancellationToken.ThrowIfCancellationRequested();
+                Directory.Move(stagingDirectory, finalSnapshot);
+                stagingDirectory = null;
+                reused = false;
+            }
+            temporaryManifest = Path.Combine(root.FullName,
+                ".studio-project-" + Guid.NewGuid().ToString("N") + ".tmp");
+            await using (FileStream output = new FileStream(temporaryManifest, FileMode.CreateNew,
+                FileAccess.Write, FileShare.None, 81920, FileOptions.Asynchronous))
+            {
+                await output.WriteAsync(currentManifestBytes, cancellationToken);
+                await output.FlushAsync(cancellationToken);
+                output.Flush(flushToDisk: true);
+            }
+            cancellationToken.ThrowIfCancellationRequested();
+            // The Studio file watcher sees only fully materialized snapshots.
+            File.Move(temporaryManifest, current, overwrite: true);
+            temporaryManifest = null;
+            return new(current, finalSnapshot, snapshotDigest, Sha(currentManifestBytes),
+                reused, publicationStatus);
+        }
+        finally
+        {
+            publishLock?.Dispose();
+            if (stagingDirectory is not null && Directory.Exists(stagingDirectory))
+                Directory.Delete(stagingDirectory, recursive: true);
+            if (temporaryManifest is not null && File.Exists(temporaryManifest))
+                File.Delete(temporaryManifest);
+            if (publishLock is not null && File.Exists(lockPath))
+                File.Delete(lockPath);
+        }
+
+        void AddPayload(string name, byte[] bytes)
+        {
+            if (!ValidFileName(name) || bytes is null || bytes.Length == 0 ||
+                bytes.Length > MaxArtifact || payloads.ContainsKey(name))
+                throw Refuse("Invalid, duplicate, empty or oversized payload: " + name);
+            // Do not retain caller-owned mutable arrays across CAS/hash/staging.
+            payloads.Add(name, (byte[])bytes.Clone());
+        }
+    }
+
+    private static async Task VerifyExistingAsync(
+        string folder, IReadOnlyDictionary<string, byte[]> expected,
+        CancellationToken cancellationToken)
+    {
+        string[] actual = Directory.EnumerateFileSystemEntries(folder).ToArray();
+        if (actual.Length != expected.Count ||
+            actual.Any(path => !expected.ContainsKey(Path.GetFileName(path))))
+            throw Refuse("An existing content-addressed snapshot differs from the expected file set.");
+        foreach ((string? name, byte[]? bytes) in expected)
+        {
+            string path = Path.Combine(folder, name);
+            if (!File.Exists(path) ||
+                (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0 ||
+                new FileInfo(path).Length != bytes.LongLength)
+                throw Refuse("Existing snapshot has a missing, linked or changed artifact.");
+            await using FileStream stream = File.OpenRead(path);
+            string digest = Convert.ToHexString(
+                await SHA256.HashDataAsync(stream, cancellationToken)).ToLowerInvariant();
+            if (digest != Sha(bytes))
+                throw Refuse("Existing snapshot bytes differ from their content address.");
+        }
+    }
+
+    private static StudioArtifactReference Reference(
+        string id, StudioArtifactKind kind, string path, string contentType, byte[] bytes) =>
+        new(id, kind, path, Sha(bytes), bytes.LongLength, contentType);
+
+    private static string ContentType(StudioArtifactKind kind) => kind switch
+    {
+        StudioArtifactKind.SystemVerilog => "text/x-systemverilog",
+        StudioArtifactKind.Mlir => "text/plain",
+        StudioArtifactKind.VcdWaveform => "text/plain",
+        StudioArtifactKind.FstWaveform => "application/octet-stream",
+        StudioArtifactKind.RetireTrace => "application/x-ndjson",
+        StudioArtifactKind.HardwareBindings or StudioArtifactKind.VerificationReport
+            or StudioArtifactKind.ToolchainLock or StudioArtifactKind.SourceInventory or StudioArtifactKind.BridgeProvenance or StudioArtifactKind.CapturedSources or StudioArtifactKind.SourceDependencies or StudioArtifactKind.CandidateRunProvenance => "application/json",
+        _ => "application/octet-stream"
+    };
+
+    private static bool ValidName(string? value) =>
+        value is { Length: >= 1 and <= 64 } &&
+        value.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_');
+
+    private static bool ValidFileName(string? value) =>
+        value is { Length: >= 1 and <= 120 } &&
+        !value.StartsWith('.') && !value.EndsWith('.') &&
+        value.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-' or '.');
+
+    private static bool Digest(string? sha) =>
+        sha is { Length: 64 } && sha.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
+
+    private static string Sha(byte[] bytes) =>
+        Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+
+    private static StudioVisualizationException Refuse(string reason) => new(reason);
+}

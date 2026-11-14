@@ -1,0 +1,30 @@
+name: P15 normative traceability and doc-audit
+on:
+  push:
+    branches:
+      - main
+      - 'feat/cw-p15-*'
+      - 'fix/cw-p15-*'
+  pull_request:
+    paths:
+      - 'docs/whitebook/**'
+      - 'docs/roadmap/**'
+      - 'docs/architecture/NORMATIVE_GAP_*.md'
+      - 'tests/CircuitWeave.P15.DocAudit/**'
+      - '.github/workflows/cw-p15-doc-audit.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  doc-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Fetch actual main revision
+        run: git fetch --no-tags origin main
+      - name: Run 12 positive, negative, mutation and deterministic tests
+        run: python3 -m unittest discover -s tests/CircuitWeave.P15.DocAudit -p 'test_*.py' -v
+      - name: Verify pinned source/test blobs and parallel write ownership
+        run: python3 tests/CircuitWeave.P15.DocAudit/audit.py --root . --live

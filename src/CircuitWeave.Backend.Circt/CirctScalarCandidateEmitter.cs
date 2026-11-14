@@ -1,0 +1,178 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
+using CircuitWeave.Backend;
+using CircuitWeave.HWIR;
+using CircuitWeave.ToolBridge;
+
+namespace CircuitWeave.Backend.Circt;
+
+/// <summary>
+/// Candidate-only content. Neither sampled simulation nor its digests promote a
+/// hardware binding or produce a HardwareBackendResult.Accepted artifact.
+/// </summary>
+public sealed record CirctScalarCandidateArtifacts(
+    string MlirText, string MlirSha256, string SystemVerilogText,
+    string SystemVerilogSha256, string CirctExecutableSha256, string ToolStderr)
+{
+    // All links are descriptive digests. Neither the asserted source identity nor
+    // a successful native export constitutes independently verified provenance.
+    public string CanonicalHwirSha256 { get; init; } = "";
+    public string ScalarAdmissionSha256 { get; init; } = "";
+    public string DeclaredSourceIdentitySha256 { get; init; } = "";
+    public string ModuleName { get; init; } = "";
+    public int CirctVersionExitCode { get; init; }
+    public int CirctExportExitCode { get; init; }
+    public string TrustState => "CandidateOnly";
+}
+
+/// <summary>
+/// A deliberately single-release CIRCT CLI adapter. The package archive is
+/// independently SHA-256 pinned by the dedicated P00 workflow; the executable
+/// is rehashed by PinnedProcessToolBridge on every invocation.
+/// </summary>
+public sealed class CirctScalarCandidateEmitter(IHardwareToolBridge bridge)
+{
+    public const string QualifiedRelease = "firtool-1.160.0";
+    public const string QualifiedExecutableSha256 =
+        "187c0c0f0f1464a58997a3e99ca96560cc002b97276cc38c12c28addf0112c4e";
+
+    public async Task<CirctScalarCandidateArtifacts> EmitCandidateAsync(
+        HwValidatedDesign design, string workspace, string circtToolId,
+        IReadOnlyDictionary<string, string>? environment = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(bridge);
+        ArgumentException.ThrowIfNullOrWhiteSpace(workspace);
+        ArgumentException.ThrowIfNullOrWhiteSpace(circtToolId);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!OperatingSystem.IsLinux() || !Path.IsPathFullyQualified(workspace) ||
+            !Directory.Exists(workspace))
+            throw new CirctScalarCandidateException("HWC0705",
+                "An existing absolute Linux workspace is required.");
+
+        // Revalidated semantic HWIR is the only accepted input, never arbitrary MLIR.
+        HardwareMlirModule mlir = new ScalarCirctMlirLowerer().LowerToMlir(design,
+            new HardwareBackendOptions("circt-cli", "", null,
+                new Dictionary<string, string>()), cancellationToken);
+        HwModule module = design.Design.Modules.Single();
+        string canonicalHwirSha256;
+        try
+        {
+            canonicalHwirSha256 = new CanonicalHwirSerializer().ComputeSha256(design.Design);
+        }
+        catch (HwCanonicalException ex)
+        {
+            throw new CirctScalarCandidateException("HWC0701",
+                "Canonical HWIR identity was refused: " + ex.Code);
+        }
+
+        async Task<ToolInvocationResult> InvokeAsync(IReadOnlyList<string> arguments,
+            int maxCharacters)
+        {
+            try
+            {
+                return await bridge.InvokeAsync(
+                    new ToolInvocation(circtToolId, arguments, workspace,
+                        TimeSpan.FromMinutes(2), maxCharacters, environment),
+                    cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (ToolPinMismatchException ex)
+            {
+                throw new CirctScalarCandidateException("HWC0708",
+                    "CIRCT executable changed relative to its registry pin: " + ex.Message);
+            }
+            catch (Exception ex) when (ex is IOException or InvalidOperationException
+                or TimeoutException or UnauthorizedAccessException
+                or System.ComponentModel.Win32Exception)
+            {
+                throw new CirctScalarCandidateException("HWC0706",
+                    "Pinned CIRCT ToolBridge invocation refused: " + ex.Message);
+            }
+        }
+
+        // The tool's own version banner AND its fixed release executable hash
+        // are mandatory. The CLI alone cannot verify the distribution archive.
+        ToolInvocationResult version = await InvokeAsync(["--version"], 16_384).ConfigureAwait(false);
+        if (!version.Succeeded || version.ToolId != circtToolId ||
+            !version.StandardOutput.Split('\n').Any(line =>
+                line.TrimEnd('\r') == "CIRCT " + QualifiedRelease) ||
+            !string.Equals(version.ExecutableSha256, QualifiedExecutableSha256,
+                StringComparison.OrdinalIgnoreCase))
+            throw new CirctScalarCandidateException("HWC0708",
+                $"Unqualified CIRCT version/hash (expected {QualifiedRelease} " +
+                $"{QualifiedExecutableSha256}; observed hash {version.ExecutableSha256}; " +
+                $"exit {version.ExitCode}; truncated {version.OutputTruncated}).");
+
+        string fileName = "cw_" + mlir.ContentDigest + ".mlir";
+        string path = Path.Combine(workspace, fileName);
+        // CreateNew refuses pre-existing paths, including symlinks. A failed
+        // write/cancel/export MUST NOT leave a poisoned deterministic filename.
+        // Never delete a path we did not successfully create.
+        bool created = false;
+        try
+        {
+            try
+            {
+                await using (FileStream stream = new FileStream(path, FileMode.CreateNew,
+                    FileAccess.Write, FileShare.None, 4096, FileOptions.Asynchronous))
+                {
+                    created = true;
+                    await using StreamWriter writer = new StreamWriter(stream, new UTF8Encoding(false));
+                    await writer.WriteAsync(mlir.Text.AsMemory(), cancellationToken);
+                }
+            }
+            catch (IOException ex)
+            {
+                throw new CirctScalarCandidateException("HWC0705",
+                    "Cannot create/write exclusive candidate MLIR file: " + ex.Message);
+            }
+
+            ToolInvocationResult result = await InvokeAsync(
+                ["--export-verilog", fileName, "-o", "/dev/null"],
+                1_048_576).ConfigureAwait(false);
+            if (!string.Equals(result.ExecutableSha256, QualifiedExecutableSha256,
+                    StringComparison.OrdinalIgnoreCase) ||
+                result.ToolId != circtToolId)
+                throw new CirctScalarCandidateException("HWC0708",
+                    "CIRCT executable hash/tool identity changed between version and export.");
+
+            // The bridge's result is untrusted until successful/complete. Reject
+            // extra modules and partial output even with exit code zero.
+            string sv = result.StandardOutput;
+            MatchCollection headers = Regex.Matches(sv,
+                @"(?m)^[ \t]*module[ \t]+([a-zA-Z_][a-zA-Z0-9_$]*)[ \t]*\(",
+                RegexOptions.CultureInvariant);
+            MatchCollection endings = Regex.Matches(sv, @"(?m)^[ \t]*endmodule\b",
+                RegexOptions.CultureInvariant);
+            if (!result.Succeeded || headers.Count != 1 ||
+                headers[0].Groups[1].Value != module.Name || endings.Count != 1)
+                throw new CirctScalarCandidateException("HWC0707",
+                    $"CIRCT did not emit exactly one complete {module.Name} candidate (exit {result.ExitCode}, " +
+                    $"truncated {result.OutputTruncated}, modules {headers.Count}, ends {endings.Count}). " +
+                    result.StandardError[..Math.Min(result.StandardError.Length, 4096)]);
+
+            string digest = Convert.ToHexString(SHA256.HashData(
+                Encoding.UTF8.GetBytes(sv))).ToLowerInvariant();
+            return new CirctScalarCandidateArtifacts(mlir.Text, mlir.ContentDigest,
+                sv, digest, result.ExecutableSha256, result.StandardError)
+            {
+                CanonicalHwirSha256 = canonicalHwirSha256,
+                ScalarAdmissionSha256 = design.CanonicalDigest,
+                DeclaredSourceIdentitySha256 = module.Origin!.IdentityDigest,
+                ModuleName = module.Name,
+                CirctVersionExitCode = version.ExitCode,
+                CirctExportExitCode = result.ExitCode
+            };
+        }
+        finally
+        {
+            if (created)
+                File.Delete(path);
+        }
+    }
+}

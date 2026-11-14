@@ -1,0 +1,70 @@
+using CircuitWeave.Contracts;
+using CircuitWeave.HWIR;
+
+static void Check(bool condition, string message)
+{
+    if (!condition) throw new Exception(message);
+}
+var u64 = new HwBitVectorType(64);
+var u32 = new HwBitVectorType(32);
+var s32 = new HwBitVectorType(32, HwSignedness.Signed);
+var s64 = new HwBitVectorType(64, HwSignedness.Signed);
+var ports = new[]
+{
+    new HwPortContract("lhs", HwPortDirection.Input, u64),
+    new HwPortContract("rhs", HwPortDirection.Input, u64),
+    new HwPortContract("result", HwPortDirection.Output, u64)
+};
+var origin = new HwSourceOrigin("github.com/yuriyyak23/HybridCPU-v2",
+    "6946ccab9d888f7dae0a4d8e18480f436138acd9",
+    "HybridCPU_ISE/CloseToHSL/Core/Execution/Scalar/ALU/ScalarAluOps.cs",
+    "Golden", "ScalarAluOps", "AddWord", new string('a', 64), HwSourceRole.Primary);
+var nodes = new HwNode[]
+{
+    new HwOperationNode("l32", "trunc", ["lhs"], u32),
+    new HwOperationNode("r32", "trunc", ["rhs"], u32),
+    new HwOperationNode("sum", "add", ["l32","r32"], u32),
+    new HwOperationNode("signed32", "bitcast", ["sum"], s32),
+    new HwOperationNode("wideSigned", "sext", ["signed32"], s64),
+    new HwOperationNode("wideUnsigned", "bitcast", ["wideSigned"], u64),
+    new HwOutputDriveNode("out_driver", "result", "wideUnsigned")
+};
+var contract = new HwHardwareContract("scalar.addword", HwModuleKind.Combinational,
+    ports, new HwTimingContract(0,1), Overflow: HwOverflowMode.Wrap);
+var module = new HwModule("alu", "alu", ports, nodes, [], contract, origin);
+var toolchain = new HwToolchainIdentity("11.0.100", "15.0", "hwp-scalar-v1", "circt");
+var design = new HwDesign("hwir/v0.1", "alu", [module], toolchain, []);
+var validator = new ScalarCombinationalHardwareIrValidator();
+var actual = validator.Validate(design);
+Check(actual.Accepted && actual.Validated is not null &&
+      actual.Validated.CanonicalDigest.Length == 64, "canonical scalar candidate accepted");
+Check(actual.Validated.CanonicalDigest == validator.Validate(design).Validated!.CanonicalDigest,
+    "deterministic replay");
+void Refuses(HwDesign candidate, string expected)
+{
+    var result = validator.Validate(candidate);
+    Check(!result.Accepted && result.Validated is null &&
+        result.Diagnostics.Any(d => d.Code == expected),
+        $"Expected {expected}, got {string.Join(", ", result.Diagnostics.Select(d => d.Code))}");
+}
+HwDesign With(HwModule modified) => design with { Modules = [modified] };
+Refuses(With(module with { Origin = null }), "HWI0201");
+Refuses(With(module with { Contract = null }), "HWI0203");
+Refuses(With(module with { Nodes = nodes.Where(n => n is not HwOutputDriveNode).ToArray() }), "HWI0206");
+Refuses(With(module with { Nodes = [..nodes, new HwOutputDriveNode("driver2", "result", "wideUnsigned")] }),
+    "HWI0206");
+Refuses(With(module with { Nodes = nodes.Select(n =>
+    n is HwOperationNode o && o.Id == "sum" ? o with { Opcode = "saturating_add" } : n).ToArray() }),
+    "HWI0205");
+Refuses(With(module with { Nodes = nodes.Select(n =>
+    n is HwOperationNode o && o.Id == "sum" ? o with { Overflow = HwOverflowMode.CheckedTrap } : n).ToArray() }),
+    "HWI0205");
+Refuses(With(module with { Nodes = nodes.Select(n =>
+    n is HwOperationNode o && o.Id == "wideSigned" ? o with { Opcode = "zext" } : n).ToArray() }),
+    "HWI0205");
+Refuses(With(module with { Nodes = [..nodes, new HwRegisterNode("state", u32, "clk","sum",null,null)] }),
+    "HWI0107");
+Refuses(design with { Evidence = [new HwEvidenceReference("proof",new string('a',64),
+    HwProofLevel.Functional,"","","","")] }, "HWI0200");
+Refuses(design with { Toolchain = toolchain with { HardwareLanguageProfile = "full-csharp" } }, "HWI0200");
+Console.WriteLine("Scalar HWIR semantic candidate smoke PASS (not Golden↔RTL equivalence).");

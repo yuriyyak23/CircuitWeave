@@ -1,0 +1,8 @@
+{
+  "schemaVersion": "hwbindings.lock/v0.2",
+  "status": "NOT_QUALIFIED",
+  "manifestDigest": null,
+  "sourceClosureDigest": null,
+  "toolchainDigest": null,
+  "bindings": []
+}

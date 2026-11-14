@@ -1,0 +1,31 @@
+{
+  "schema": "circuitweave.hybridcpu.coverage-slice/v1",
+  "symbol": "YAKSys_Hybrid_CPU.Core.MicroOpScheduler.PackBundleIntraCoreSmt",
+  "projection": "smt_four_candidate_projection",
+  "sourceRevision": "1bfe41a49cf11c80fa6c6aee87accb54b78b331f",
+  "sourceState": "modified working tree; source hashes and copied-source inventory are in the publication",
+  "inventory": "partial; four already ordered candidate positions and supplied legality/outer decisions",
+  "hwir": "validated combinational projection, four instances with explicit presence; SMT_WAYS and nomination-port shapes checked against source",
+  "rtl": "candidate SystemVerilog generated using firtool 1.163.0",
+  "simulation": "12000 comparisons against copied Release model's TryClassAdmission and TryMaterializeLane using Icarus Verilog 14.0",
+  "independentCheck": {
+    "status": "bounded model comparison, not complete scheduler verification",
+    "cases": 12000,
+    "allPresenceMasks": 16,
+    "allFourAccepted": 1200,
+    "allFourAbsent": 1151,
+    "allFourPresent": 2982,
+    "absentSlotsWithInvalidClass": 20357,
+    "mlirSha256": "fdd01c2c9271a80c37b910250babefbebdaf5d997b717c69fe52a695306aea2a",
+    "rtlSha256": "5892dcd957bd15ee2319041d2b8835b6fc2fbd8aec408d39599d136853a6297d",
+    "observationsSha256": "1dc0e81dc2f399447313e850372b7a1d843847f68b5edc53235d975285879c91"
+  },
+  "studio": "File loader and Windows GUI imported 1166 nodes, four candidate instances and 17 artifacts; c3_candidate selection displays its captured source and the source inventory includes compact Roslyn replay. Source association remains unverified.",
+  "publication": "%TEMP%/cw-four-traceable/publication/studio.project.json",
+  "remaining": [
+    "Candidate selection, ordering, legality refresh and other scheduler side effects are supplied externally.",
+    "Clock, reset, stall, replay and cycle/retire/memory/trap traces remain unimplemented and unverified.",
+    "Comparison covers defined input combinations and does not establish correctness after an undefined model operation.",
+    "Full Processor hierarchy and hardware blocks remain incomplete."
+  ]
+}

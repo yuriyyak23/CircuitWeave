@@ -1,0 +1,135 @@
+{
+  "schemaVersion": "hwbindings/v0.2",
+  "generatorTargetFramework": "net11.0",
+  "toolchain": {
+    "sdkPin": "11.0.100-rc.2.26504.105",
+    "languageVersion": "15.0",
+    "hardwareLanguageProfile": "hwp-scalar-v1",
+    "backend": "circt"
+  },
+  "bindings": [
+    {
+      "bindingId": "hybridcpu.scalar.addword.v1",
+      "revision": 1,
+      "status": "proposed",
+      "source": {
+        "repository": "https://github.com/yuriyyak23/HybridCPU-v2",
+        "commit": "6946ccab9d888f7dae0a4d8e18480f436138acd9",
+        "path": "HybridCPU_ISE/CloseToHSL/Core/Execution/Scalar/ALU/ScalarAluOps.cs",
+        "type": "YAKSys_Hybrid_CPU.Core.ScalarAluOps",
+        "member": "AddWord",
+        "memberKind": "method",
+        "parameterTypes": [
+          "System.UInt64",
+          "System.UInt64"
+        ],
+        "returnType": "System.UInt64",
+        "genericArity": 0
+      },
+      "hardware": {
+        "moduleName": "scalar_addw",
+        "kind": "combinational",
+        "semanticId": "scalar.addw.signextend32.wrap.v1",
+        "resultWidth": 64,
+        "signedness": "mixed",
+        "overflow": "wrap",
+        "latencyCycles": 0,
+        "initiationInterval": 1
+      },
+      "implementation": {
+        "kind": "extracted"
+      },
+      "policy": {
+        "languageProfile": "hwp-scalar-v1",
+        "target": "portable",
+        "requiredLadder": [
+          "exact-identity",
+          "golden-vectors",
+          "rtl-simulation",
+          "negative-refusal"
+        ]
+      },
+      "evidence": []
+    },
+    {
+      "bindingId": "hybridcpu.scheduler.global_cycle.v1",
+      "revision": 1,
+      "status": "blocked",
+      "source": {
+        "repository": "https://github.com/yuriyyak23/HybridCPU-v2",
+        "commit": "6946ccab9d888f7dae0a4d8e18480f436138acd9",
+        "path": "HybridCPU_ISE/CloseToHSL/Core/Pipeline/Scheduling/MicroOpScheduler.cs",
+        "type": "YAKSys_Hybrid_CPU.Core.MicroOpScheduler",
+        "member": "GlobalCycleCounter",
+        "memberKind": "field",
+        "parameterTypes": [],
+        "returnType": "System.UInt64",
+        "genericArity": 0
+      },
+      "hardware": {
+        "moduleName": "scheduler_cycle_state",
+        "kind": "clocked",
+        "semanticId": "scheduler.tdm.global-cycle.v1",
+        "resultWidth": 64,
+        "clock": "core_clk",
+        "reset": "core_reset",
+        "latencyCycles": 1
+      },
+      "implementation": {
+        "kind": "component",
+        "componentType": "CircuitWeave.HybridCPU.MicroOpSchedulerAdaptedComponent"
+      },
+      "policy": {
+        "languageProfile": "hwp-clocked-v1",
+        "target": "portable",
+        "requiredLadder": [
+          "exact-identity",
+          "state-transition-contract",
+          "cycle-differential",
+          "negative-refusal"
+        ]
+      },
+      "evidence": [],
+      "blockReason": "Unproven exact clock/reset/stall transition; object-reference nomination ports have no packed RTL layout"
+    },
+    {
+      "bindingId": "hybridcpu.memory.stream_register_file.v1",
+      "revision": 1,
+      "status": "blocked",
+      "source": {
+        "repository": "https://github.com/yuriyyak23/HybridCPU-v2",
+        "commit": "6946ccab9d888f7dae0a4d8e18480f436138acd9",
+        "path": "HybridCPU_ISE/CloseToHSL/Memory/Registers/StreamRegisterFile.cs",
+        "type": "YAKSys_Hybrid_CPU.Memory.StreamRegisterFile",
+        "member": "StreamRegisterFile",
+        "memberKind": "type",
+        "parameterTypes": [],
+        "returnType": "System.Void",
+        "genericArity": 0
+      },
+      "hardware": {
+        "moduleName": "stream_register_file",
+        "kind": "memory",
+        "semanticId": "memory.srf.v1",
+        "clock": "core_clk",
+        "reset": "core_reset"
+      },
+      "implementation": {
+        "kind": "component",
+        "componentType": "CircuitWeave.HybridCPU.StreamRegisterFileAdaptedComponent"
+      },
+      "policy": {
+        "languageProfile": "hwp-memory-v1",
+        "target": "portable",
+        "requiredLadder": [
+          "exact-identity",
+          "state-transition-contract",
+          "cycle-differential",
+          "negative-refusal"
+        ]
+      },
+      "evidence": [],
+      "blockReason": "CLR RegisterEntry[]/byte[] storage; explicit geometry/ports/read-during-write/collision and independent equivalence required"
+    }
+  ]
+}

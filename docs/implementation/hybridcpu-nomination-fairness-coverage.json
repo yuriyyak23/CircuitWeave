@@ -1,0 +1,22 @@
+{
+  "schema": "circuitweave.hybridcpu.coverage-slice/v1",
+  "symbols": [
+    "YAKSys_Hybrid_CPU.Core.MicroOpScheduler.PackBundleIntraCoreSmt",
+    "YAKSys_Hybrid_CPU.Core.MicroOpScheduler.SmtNominationState.WithoutCandidate",
+    "YAKSys_Hybrid_CPU.Core.MicroOpScheduler.AccumulateFairnessCredits"
+  ],
+  "inventory": "Typed admission commit flow, nomination removal and fairness update are anchored to captured source syntax and current source hashes.",
+  "hwir": "Validated combinational typed-admission projection derives per-VT wasInjected and post-admission ready flags from successful commits and routes them into fairness next-state. A duplicate collected VT clears valid; all other outputs are unqualified when valid is false.",
+  "rtl": "Candidate SystemVerilog emitted locally by CIRCT; not included in the structural publication.",
+  "simulation": "12,000 composition RTL cases against separately instantiated ranked and fairness child modules and a procedural flags reference: 9,600 had at least one acceptance, 2,400 had none, and 3,000 had duplicate VTs and were guarded. This is not an independent scheduler oracle.",
+  "independentVerification": "Earlier isolated fairness source-method comparisons do not establish complete scheduler or cycle-level behavior.",
+  "diagnostic": {
+    "code": "SMT_REPEAT_AND_GATE_REFRESH_UNSUPPORTED",
+    "detail": "The source clears a nomination after a successful commit; the four-candidate admission projection cannot yet suppress a repeated candidate after that commit. Duplicate collected VTs therefore clear valid. Legality, outer gates, credit and scoreboard registers, and other side effects remain external. The fourth credit rank is still an explicit unwritten input.",
+    "conditionToResolve": "Implement sequential per-attempt nomination suppression and refreshed legality/outer-gate dependencies, then add confirmed clock/reset/enable contracts and independent cycle, stall and replay traces. Resolve the fourth-rank source contract."
+  },
+  "publication": "%TEMP%/cw-ordered-admission-37eadd7a1d4d4d23bff2c5590b77d121/publication/studio.project.json",
+  "studio": "Studio loader smoke confirms 17 modules and captured source for ranking, admission and fairness instances. Windows GUI for this publication was not checked.",
+  "reproduction": "tests/CircuitWeave.Golden.AddWord.Smoke/Run-OrderedAdmissionCandidate.ps1 -IncludeNomination",
+  "limitations": "Candidate only; no complete scheduler, CPU top, sequential trace or RTL equivalence."
+}

@@ -1,0 +1,132 @@
+name: ext-cw15-e2e
+on:
+  pull_request:
+    paths:
+      - 'src/CircuitWeave.Orchestration/HardwareCompilationCoordinator.cs'
+      - 'src/CircuitWeave.Orchestration/External/Acceptance/**'
+      - 'src/CircuitWeave.Cli/CandidateCliWorkflow.cs'
+      - 'tests/CircuitWeave.EXT15.EndToEnd/**'
+      - '.github/workflows/ext-cw15-e2e.yml'
+      - 'docs/implementation/EXT15_EndToEnd.md'
+      # Re-run EXT15 managed integration contract checks when merged adapter
+      # implementations change; no edits to their own workflow files.
+      - 'src/CircuitWeave.Backend.Circt/CirctScalarCandidateEmitter.cs'
+      - 'src/CircuitWeave.Verification/External/Simulation/**'
+      - 'src/CircuitWeave.Verification/External/Sby/**'
+      - 'src/CircuitWeave.Visualization.Publishing/External/ArtifactProjection/**'
+      - 'tests/CircuitWeave.EXT02.Circt/**'
+      - 'tests/CircuitWeave.EXT03.Simulation/**'
+      - 'tests/CircuitWeave.EXT05.Sby/**'
+      - 'tests/CircuitWeave.EXT14.Publication/**'
+  push:
+    branches: [main]
+    paths:
+      - 'src/CircuitWeave.Orchestration/External/Acceptance/**'
+      - 'tests/CircuitWeave.EXT15.EndToEnd/**'
+      - '.github/workflows/ext-cw15-e2e.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  managed-safe-scope:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Exact host SDK version
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet --info
+          observed="$(dotnet --version)"
+          echo "Host SDK: $observed"
+          test "$observed" = '11.0.100-rc.2.26504.105'
+      - name: Original managed qualification smoke and EXT15
+        shell: bash
+        run: |
+          set -euo pipefail
+          for project in \
+            tests/CircuitWeave.P02.BindingResolution \
+            tests/CircuitWeave.P03.HwirCanonical \
+            tests/CircuitWeave.P04.Elaboration \
+            tests/CircuitWeave.P05.RoslynCfg \
+            tests/CircuitWeave.P06.VerificationLadder \
+            tests/CircuitWeave.P08.Orchestration \
+            tests/CircuitWeave.P13.StudioPublisher \
+            tests/CircuitWeave.P14.Cli \
+            tests/CircuitWeave.EXT15.EndToEnd
+          do
+            echo "::group::$project"
+            dotnet restore "$project/$(basename "$project").csproj"
+            dotnet build "$project/$(basename "$project").csproj" --no-restore -c Release
+            dotnet run --project "$project/$(basename "$project").csproj" --no-build --no-restore -c Release
+            echo "::endgroup::"
+          done
+      - name: Merged EXT02 / EXT03 / EXT05 / EXT14 adapter contract and refusal smoke
+        shell: bash
+        run: |
+          set -euo pipefail
+          # All of these are **managed protocol/fixture** tests. Zero actual
+          # external CIRCT/Icarus/cocotb/SBY binaries are launched here.
+          for project in \
+            tests/CircuitWeave.EXT02.Circt \
+            tests/CircuitWeave.EXT03.Simulation \
+            tests/CircuitWeave.EXT05.Sby \
+            tests/CircuitWeave.EXT14.Publication
+          do
+            echo "::group::$project"
+            csproj="$project/$(basename "$project").csproj"
+            dotnet restore "$csproj"
+            dotnet build "$csproj" --no-restore -c Release
+            if [[ "$project" == tests/CircuitWeave.EXT05.Sby ]]; then
+              dotnet run --project "$csproj" --no-build --no-restore -c Release -- --unit
+            elif [[ "$project" == tests/CircuitWeave.EXT02.Circt ]]; then
+              CW_EXT02_SOURCE_COMMIT="$(git rev-parse --verify HEAD)" \
+                dotnet run --project "$csproj" --no-build --no-restore -c Release
+            else
+              dotnet run --project "$csproj" --no-build --no-restore -c Release
+            fi
+            echo "::endgroup::"
+          done
+      - name: Managed-only qualification summary
+        shell: bash
+        run: |
+          {
+            echo '### EXT15 managed safe-scope'
+            echo 'Managed projects: executed only if this step is reached; see job logs and individual exit codes.'
+            echo 'These projects are executable smoke harnesses, not dotnet test framework tests.'
+            echo 'Native CIRCT/Verilator/Icarus/cocotb/Yosys/SBY: NOT RUN; managed protocol fixtures are NOT native evidence.'
+            echo 'C# source-to-RTL independent equivalence: NOT RUN.'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  native-e2e-go-no-go:
+    needs: managed-safe-scope
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Explicit native prerequisite refusal
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo '### EXT15 mandatory native stage — NO-GO'
+            echo '| Stage | Status | Reason |'
+            echo '| --- | --- | --- |'
+            echo '| CIRCT lowering of third-party HwComponent | NOT RUN | EXT02 merged; approved source-to-HWIR closure and native release pin not qualified for EXT15 |'
+            echo '| Verilator + cocotb oracle comparison | NOT RUN | EXT03 merged with scoped Icarus raw observation, not independently qualified Verilator/cocotb proof |'
+            echo '| Yosys + SBY independent property gate | NOT RUN | EXT05 merged raw SBY job descriptor; no approved nested native child-process runner |'
+            echo '| Immutable accepted Studio artifact | NOT RUN | EXT14 merged candidate-only projection; independent source-to-RTL gate absent |'
+            echo ''
+            echo 'This is an intentional failing release gate, NOT a passing EDA test.'
+            echo 'No binary is downloaded, resolved from PATH, or executed.'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          echo '::error::EXT15 native/accepted end-to-end NOT RUN; merged adapters do not supply independently qualified authority.'
+          exit 42

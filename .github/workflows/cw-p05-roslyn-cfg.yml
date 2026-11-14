@@ -1,0 +1,65 @@
+name: cw-p05-roslyn-cfg
+on:
+  pull_request:
+    paths:
+      - 'src/CircuitWeave.Frontend.Roslyn/**'
+      - 'tests/CircuitWeave.P05.RoslynCfg/**'
+      - '.github/workflows/cw-p05-roslyn-cfg.yml'
+      - 'docs/implementation/P05_*.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cfg-scalar-admission:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Toolchain, commit and source snapshots
+        shell: bash
+        run: |
+          dotnet --info
+          git rev-parse HEAD
+          git fetch origin main
+          git diff --name-only origin/main...HEAD | tee /tmp/p05-touched.txt
+          while IFS= read -r path; do
+            case "$path" in
+              src/CircuitWeave.Frontend.Roslyn/*|tests/CircuitWeave.P05.RoslynCfg/*|.github/workflows/cw-p05-roslyn-cfg.yml|docs/implementation/P05_*.md) ;;
+              *) echo "P05 ownership VIOLATION: $path"; exit 1 ;;
+            esac
+          done </tmp/p05-touched.txt
+      - uses: actions/checkout@v4
+        with:
+          repository: yuriyyak23/HybridCPU-v2
+          ref: 6946ccab9d888f7dae0a4d8e18480f436138acd9
+          path: pinned-golden
+          persist-credentials: false
+      - name: Verify original Golden commit and raw Git blob (read-only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C pinned-golden rev-parse HEAD)" = "6946ccab9d888f7dae0a4d8e18480f436138acd9"
+          file="pinned-golden/HybridCPU_ISE/CloseToHSL/Core/Execution/Scalar/ALU/ScalarAluOps.cs"
+          test "$(git hash-object "$file")" = "c375dd8f9388fb09bf0cb8c4c09a06f3a25403bc"
+      - name: Restore P05 independent smoke project
+        run: dotnet restore tests/CircuitWeave.P05.RoslynCfg/CircuitWeave.P05.RoslynCfg.csproj
+      - name: Build P05 independent smoke project
+        run: dotnet build tests/CircuitWeave.P05.RoslynCfg/CircuitWeave.P05.RoslynCfg.csproj -c Release --no-restore
+      - name: CFG/effects/closure and negative/mutation deterministic replay (synthetic)
+        run: dotnet run --project tests/CircuitWeave.P05.RoslynCfg/CircuitWeave.P05.RoslynCfg.csproj -c Release --no-build
+      - name: Real pinned Golden AST + CFG + typed HWIR (4177 differential vectors)
+        run: |
+          dotnet run --project tests/CircuitWeave.P05.RoslynCfg/CircuitWeave.P05.RoslynCfg.csproj -c Release --no-build -- \
+            pinned-golden/HybridCPU_ISE/CloseToHSL/Core/Execution/Scalar/ALU/ScalarAluOps.cs \
+            samples/HybridCPU/bindings.v0.2.json
+      - name: Confirm scope and proof boundaries
+        run: |
+          echo "P05: pinned original Golden AST projection and bounded scalar differential vectors only."
+          echo "NOT RUN: full Golden assembly replay, CIRCT, RTL, sequential/equivalence formal proof."

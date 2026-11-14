@@ -1,0 +1,54 @@
+using CircuitWeave.Contracts;
+
+namespace CircuitWeave.HWIR;
+
+public sealed record HwModule(string Id, string Name,
+    IReadOnlyList<HwPortContract> Ports,
+    IReadOnlyList<HwNode> Nodes,
+    IReadOnlyList<HwInstanceNode> Instances,
+    HwHardwareContract? Contract = null,
+    HwSourceOrigin? Origin = null,
+    IReadOnlyDictionary<string,string>? ArchitecturalTags = null,
+    IReadOnlyList<HwClockDomain>? ClockDomains = null);
+
+public sealed record HwDesign(string SchemaVersion, string TopModule,
+    IReadOnlyList<HwModule> Modules, HwToolchainIdentity Toolchain,
+    IReadOnlyList<HwEvidenceReference> Evidence);
+
+public sealed record HwValidatedDesign(HwDesign Design, string CanonicalDigest,
+    IReadOnlyList<HwDiagnostic> Diagnostics);
+
+public sealed record HwValidationResult(bool Accepted, HwValidatedDesign? Validated,
+    IReadOnlyList<HwDiagnostic> Diagnostics);
+
+public interface IHardwareIrValidator
+{
+    HwValidationResult Validate(HwDesign design, CancellationToken cancellationToken = default);
+}
+
+public interface IHardwareCanonicalSerializer
+{
+    byte[] Serialize(HwValidatedDesign design);
+    HwDesign Deserialize(ReadOnlySpan<byte> payload);
+    string ComputeSha256(HwDesign design);
+}
+
+public interface IHardwarePass
+{
+    string Id { get; }
+    HwValidatedDesign Apply(HwValidatedDesign input, CancellationToken cancellationToken = default);
+}
+
+/// <summary>Bounded HWIR admission; never grants RTL equivalence or proof status.</summary>
+public sealed class FailClosedHardwareIrValidator : IHardwareIrValidator
+{
+    public HwValidationResult Validate(HwDesign design, CancellationToken cancellationToken = default)
+        => new BoundedHwirSemanticValidator().Validate(design, cancellationToken);
+}
+
+public sealed class CanonicalHwirSerializer : IHardwareCanonicalSerializer
+{
+    public byte[] Serialize(HwValidatedDesign design) => CanonicalHwirCodec.Serialize(design);
+    public HwDesign Deserialize(ReadOnlySpan<byte> payload) => CanonicalHwirCodec.Deserialize(payload);
+    public string ComputeSha256(HwDesign design) => CanonicalHwirCodec.ComputeSha256(design);
+}

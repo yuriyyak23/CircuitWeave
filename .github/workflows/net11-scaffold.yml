@@ -1,0 +1,102 @@
+name: net11-scaffold
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  architecture:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: SDK info
+        run: dotnet --info
+      - name: Restore
+        run: dotnet restore CircuitWeave.slnx
+      - name: Compile architecture projects
+        run: dotnet build CircuitWeave.slnx --no-restore --configuration Release
+      - name: Architecture + strict manifest negative/deterministic smoke (not RTL qualification)
+        run: dotnet run --no-restore --configuration Release --project tests/CircuitWeave.Architecture.Smoke/CircuitWeave.Architecture.Smoke.csproj
+      - name: Bindings lock deterministic and mutation smoke (synthetic, not RTL proof)
+        run: dotnet run --no-restore --configuration Release --project tests/CircuitWeave.Bindings.Lock.Smoke/CircuitWeave.Bindings.Lock.Smoke.csproj
+      - name: Roslyn exact symbol identity smoke (synthetic, no Golden body proof)
+        run: dotnet run --no-restore --configuration Release --project tests/CircuitWeave.Roslyn.Identity.Smoke/CircuitWeave.Roslyn.Identity.Smoke.csproj
+      - name: Bounded owned-call graph and negative refusal smoke (not RTL proof)
+        run: dotnet run --no-restore --configuration Release --project tests/CircuitWeave.Roslyn.Closure.Smoke/CircuitWeave.Roslyn.Closure.Smoke.csproj
+      - name: Manifest CLI positive (authoring only)
+        run: dotnet run --no-restore --configuration Release --project src/CircuitWeave.Cli -- manifest validate samples/HybridCPU/bindings.v0.2.json
+      - name: Manifest CLI refuses unsupported input
+        shell: bash
+        run: |
+          if dotnet run --no-restore --configuration Release --project src/CircuitWeave.Cli -- manifest validate /definitely/no/manifest.json; then
+            echo 'FAIL: invalid manifest was accepted'; exit 1
+          fi
+      - name: Deterministic module pass planner smoke (not RTL qualification)
+        run: dotnet run --no-restore --configuration Release --project tests/CircuitWeave.PassPlanning.Smoke/CircuitWeave.PassPlanning.Smoke.csproj
+      - name: ToolBridge smoke (pinned process + refusal; not RTL qualification)
+        run: dotnet run --no-restore --configuration Release --project tests/CircuitWeave.ToolBridge.Smoke/CircuitWeave.ToolBridge.Smoke.csproj
+      - name: Studio structural interchange smoke (never RTL proof)
+        run: dotnet run --no-restore --configuration Release --project tests/CircuitWeave.Visualization.Smoke/CircuitWeave.Visualization.Smoke.csproj
+      - name: Studio synthetic CLI export (candidate only)
+        shell: bash
+        run: |
+          dir="$(mktemp -d)"
+          dotnet run --no-restore --configuration Release --project src/CircuitWeave.Cli -- studio export-demo "$dir"
+          test -s "$dir/studio.project.json"
+          test -s "$dir/hwir-preview.json"
+          test -s "$dir/graph.json"
+          test -s "$dir/graph.dot"
+      - name: Immutable Studio snapshot + trace + provenance negative tests (NOT RTL proof)
+        run: dotnet run --no-restore --configuration Release --project tests/CircuitWeave.StudioPublication.Smoke/CircuitWeave.StudioPublication.Smoke.csproj
+      - name: Studio atomic file publication CLI smoke (synthetic only)
+        shell: bash
+        run: |
+          root="$(mktemp -d)"
+          dotnet run --no-restore --configuration Release --project src/CircuitWeave.Cli -- studio publish-demo "$root"
+          test -s "$root/studio.project.json"
+          python3 - "$root" <<'PY'
+          import hashlib, json, pathlib, sys
+          root = pathlib.Path(sys.argv[1])
+          manifest = json.loads((root/'studio.project.json').read_text())
+          assert manifest['schemaVersion'] == 'cwstudio.project/v1'
+          assert manifest['defaultGraphArtifactId'] == 'hwir'
+          for item in manifest['artifacts']:
+              path = (root/item['relativePath']).resolve()
+              assert path.is_relative_to(root.resolve())
+              data = path.read_bytes()
+              assert hashlib.sha256(data).hexdigest() == item['sha256']
+              assert len(data) == item['byteLength']
+          state = next((root/'snapshots').glob('*/studio-build-state.json'))
+          assert json.loads(state.read_text())['status'] == 'candidateOnly'
+          PY
+      - name: Validate published artifacts against pinned Studio v1 schemas (offline)
+        shell: bash
+        run: |
+          workspace="$(mktemp -d)"
+          dotnet run --no-restore --configuration Release --project src/CircuitWeave.Cli -- studio publish-demo "$workspace"
+          python3 eng/verify-studio-parity.py "$workspace"
+
+      # The default GITHUB_TOKEN belongs to CircuitWeave and cannot read a
+      # private CircuitWeave-Studio repository. Enable this optional gate with
+      # repository variable CW_STUDIO_INTEROP_ENABLED=true and a dedicated
+      # least-privilege secret CW_STUDIO_READ_TOKEN.
+      - name: Checkout pinned Studio consumer contract (private repo opt-in)
+        if: ${{ vars.CW_STUDIO_INTEROP_ENABLED == 'true' }}
+        uses: actions/checkout@v4
+        with:
+          repository: yuriyyak23/CircuitWeave-Studio
+          ref: 7a762fbc18eb04c212925d98a7f7bf17a7280873
+          token: ${{ secrets.CW_STUDIO_READ_TOKEN }}
+          path: .studio-consumer
+          persist-credentials: false
+      - name: Actual Studio file importer consumes a CircuitWeave snapshot (opt-in)
+        if: ${{ vars.CW_STUDIO_INTEROP_ENABLED == 'true' }}
+        shell: bash
+        run: |
+          workspace="$(mktemp -d)"
+          dotnet run --no-restore --configuration Release --project src/CircuitWeave.Cli -- studio publish-demo "$workspace"
+          dotnet run --configuration Release --project tests/CircuitWeave.StudioConsumer.Interop/CircuitWeave.StudioConsumer.Interop.csproj -- "$workspace/studio.project.json"

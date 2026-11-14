@@ -1,0 +1,893 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/yuriyyak23/CircuitWeave/schemas/bindings.v0.3.schema.json",
+  "title": "CircuitWeave Hardware Bindings authoring v0.3 (not verification authority)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "generatorTargetFramework",
+    "toolchain",
+    "bindings"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "hwbindings/v0.3"
+    },
+    "generatorTargetFramework": {
+      "const": "net11.0"
+    },
+    "toolchain": {
+      "$ref": "#/$defs/toolchain"
+    },
+    "bindings": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/binding"
+      }
+    }
+  },
+  "$defs": {
+    "toolchain": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sdkPin",
+        "languageVersion",
+        "hardwareLanguageProfile",
+        "backend"
+      ],
+      "properties": {
+        "sdkPin": {
+          "type": "string",
+          "minLength": 1
+        },
+        "languageVersion": {
+          "type": "string",
+          "minLength": 1
+        },
+        "hardwareLanguageProfile": {
+          "type": "string",
+          "minLength": 1
+        },
+        "backend": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "repository",
+        "commit",
+        "path",
+        "type",
+        "member",
+        "memberKind",
+        "parameterTypes",
+        "returnType",
+        "genericArity"
+      ],
+      "properties": {
+        "repository": {
+          "type": "string",
+          "minLength": 1
+        },
+        "commit": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)(?!.*\\/$)[^\\\\]+$"
+        },
+        "assembly": {
+          "type": "string",
+          "minLength": 1
+        },
+        "type": {
+          "type": "string",
+          "minLength": 1
+        },
+        "member": {
+          "type": "string",
+          "minLength": 1
+        },
+        "memberKind": {
+          "enum": [
+            "type",
+            "field",
+            "method"
+          ]
+        },
+        "parameterTypes": {
+          "type": "array",
+          "minItems": 0,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "returnType": {
+          "type": "string",
+          "minLength": 1
+        },
+        "genericArity": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "sourceDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "symbolDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "implementation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "extracted",
+            "component",
+            "externalIp"
+          ]
+        },
+        "componentType": {
+          "type": "string",
+          "minLength": 1
+        },
+        "providerId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "providerVersion": {
+          "type": "string",
+          "minLength": 1
+        },
+        "moduleTop": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "languageProfile",
+        "target",
+        "requiredLadder"
+      ],
+      "properties": {
+        "languageProfile": {
+          "type": "string",
+          "minLength": 1
+        },
+        "target": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requiredLadder": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "evidenceId",
+        "digest",
+        "level"
+      ],
+      "properties": {
+        "evidenceId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "level": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "port": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "kind",
+        "direction",
+        "width",
+        "signedness",
+        "fourState"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "enum": [
+            "data",
+            "clock",
+            "reset",
+            "channel",
+            "memory"
+          ]
+        },
+        "direction": {
+          "enum": [
+            "input",
+            "output",
+            "inOut"
+          ]
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "signedness": {
+          "enum": [
+            "unsigned",
+            "signed"
+          ]
+        },
+        "fourState": {
+          "type": "boolean"
+        }
+      }
+    },
+    "clock": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "signal",
+        "edge"
+      ],
+      "properties": {
+        "signal": {
+          "type": "string",
+          "minLength": 1
+        },
+        "edge": {
+          "enum": [
+            "rising",
+            "falling"
+          ]
+        }
+      }
+    },
+    "reset": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "signal",
+        "polarity",
+        "kind"
+      ],
+      "properties": {
+        "signal": {
+          "type": "string",
+          "minLength": 1
+        },
+        "polarity": {
+          "enum": [
+            "activeHigh",
+            "activeLow"
+          ]
+        },
+        "kind": {
+          "enum": [
+            "synchronous",
+            "asynchronous"
+          ]
+        }
+      }
+    },
+    "faults": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mode",
+        "codes"
+      ],
+      "properties": {
+        "mode": {
+          "enum": [
+            "none",
+            "trap",
+            "flag"
+          ]
+        },
+        "codes": {
+          "type": "array",
+          "minItems": 0,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "faultPort": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "mode": {
+                "const": "none"
+              }
+            },
+            "required": [
+              "mode"
+            ]
+          },
+          "then": {
+            "properties": {
+              "codes": {
+                "maxItems": 0
+              }
+            },
+            "not": {
+              "required": [
+                "faultPort"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "mode": {
+                "enum": [
+                  "trap",
+                  "flag"
+                ]
+              }
+            },
+            "required": [
+              "mode"
+            ]
+          },
+          "then": {
+            "required": [
+              "faultPort"
+            ],
+            "properties": {
+              "codes": {
+                "minItems": 1,
+                "uniqueItems": true
+              }
+            }
+          }
+        }
+      ]
+    },
+    "memoryPort": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "mode",
+        "addressPort"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "mode": {
+          "enum": [
+            "read",
+            "write",
+            "readWrite"
+          ]
+        },
+        "addressPort": {
+          "type": "string",
+          "minLength": 1
+        },
+        "dataInPort": {
+          "type": "string",
+          "minLength": 1
+        },
+        "dataOutPort": {
+          "type": "string",
+          "minLength": 1
+        },
+        "writeEnablePort": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "mode": {
+                "const": "read"
+              }
+            },
+            "required": [
+              "mode"
+            ]
+          },
+          "then": {
+            "required": [
+              "dataOutPort"
+            ],
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "dataInPort"
+                  ]
+                },
+                {
+                  "required": [
+                    "writeEnablePort"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "mode": {
+                "const": "write"
+              }
+            },
+            "required": [
+              "mode"
+            ]
+          },
+          "then": {
+            "required": [
+              "dataInPort",
+              "writeEnablePort"
+            ],
+            "not": {
+              "required": [
+                "dataOutPort"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "mode": {
+                "const": "readWrite"
+              }
+            },
+            "required": [
+              "mode"
+            ]
+          },
+          "then": {
+            "required": [
+              "dataInPort",
+              "dataOutPort",
+              "writeEnablePort"
+            ]
+          }
+        }
+      ]
+    },
+    "memory": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "depth",
+        "wordWidth",
+        "readDuringWrite",
+        "writeCollision",
+        "ports"
+      ],
+      "properties": {
+        "depth": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "wordWidth": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "readDuringWrite": {
+          "enum": [
+            "oldData",
+            "newData",
+            "noChange"
+          ]
+        },
+        "writeCollision": {
+          "enum": [
+            "reject",
+            "firstPortWins",
+            "lastPortWins"
+          ]
+        },
+        "ports": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/memoryPort"
+          }
+        }
+      }
+    },
+    "channel": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "direction",
+        "ordering",
+        "validPort",
+        "readyPort",
+        "payloadPorts"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "direction": {
+          "enum": [
+            "source",
+            "sink"
+          ]
+        },
+        "ordering": {
+          "enum": [
+            "inOrder",
+            "unordered"
+          ]
+        },
+        "validPort": {
+          "type": "string",
+          "minLength": 1
+        },
+        "readyPort": {
+          "type": "string",
+          "minLength": 1
+        },
+        "payloadPorts": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        }
+      }
+    },
+    "hardware": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "moduleName",
+        "kind",
+        "semanticId",
+        "ports",
+        "latencyCycles",
+        "initiationInterval",
+        "overflow",
+        "faults"
+      ],
+      "properties": {
+        "moduleName": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "enum": [
+            "combinational",
+            "clocked",
+            "memory",
+            "externalIp"
+          ]
+        },
+        "semanticId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ports": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/port"
+          }
+        },
+        "latencyCycles": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "initiationInterval": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "overflow": {
+          "enum": [
+            "wrap",
+            "checked",
+            "saturate",
+            "notApplicable"
+          ]
+        },
+        "faults": {
+          "$ref": "#/$defs/faults"
+        },
+        "clock": {
+          "$ref": "#/$defs/clock"
+        },
+        "reset": {
+          "$ref": "#/$defs/reset"
+        },
+        "memory": {
+          "$ref": "#/$defs/memory"
+        },
+        "channels": {
+          "type": "array",
+          "minItems": 0,
+          "items": {
+            "$ref": "#/$defs/channel"
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "combinational"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "clock"
+                  ]
+                },
+                {
+                  "required": [
+                    "reset"
+                  ]
+                },
+                {
+                  "required": [
+                    "memory"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "clocked",
+                  "memory",
+                  "externalIp"
+                ]
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "required": [
+              "clock",
+              "reset"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "memory"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "required": [
+              "memory"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "clocked",
+                  "externalIp"
+                ]
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "not": {
+              "required": [
+                "memory"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "overflow": {
+                "const": "checked"
+              }
+            },
+            "required": [
+              "overflow"
+            ]
+          },
+          "then": {
+            "properties": {
+              "faults": {
+                "type": "object",
+                "required": [
+                  "mode",
+                  "codes"
+                ],
+                "properties": {
+                  "mode": {
+                    "enum": [
+                      "trap",
+                      "flag"
+                    ]
+                  },
+                  "codes": {
+                    "type": "array",
+                    "contains": {
+                      "const": "overflow"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "binding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "bindingId",
+        "revision",
+        "status",
+        "source",
+        "hardware",
+        "implementation",
+        "policy",
+        "evidence"
+      ],
+      "properties": {
+        "bindingId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "status": {
+          "enum": [
+            "proposed",
+            "blocked",
+            "verified"
+          ]
+        },
+        "source": {
+          "$ref": "#/$defs/source"
+        },
+        "hardware": {
+          "$ref": "#/$defs/hardware"
+        },
+        "implementation": {
+          "$ref": "#/$defs/implementation"
+        },
+        "policy": {
+          "$ref": "#/$defs/policy"
+        },
+        "evidence": {
+          "type": "array",
+          "minItems": 0,
+          "items": {
+            "$ref": "#/$defs/evidence"
+          }
+        },
+        "blockReason": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "blocked"
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          "then": {
+            "required": [
+              "blockReason"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "verified"
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          "then": {
+            "properties": {
+              "evidence": {
+                "minItems": 1
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

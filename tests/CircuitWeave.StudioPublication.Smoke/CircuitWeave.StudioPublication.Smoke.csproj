@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType></PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/CircuitWeave.Visualization.Publishing/CircuitWeave.Visualization.Publishing.csproj" />
+  </ItemGroup>
+</Project>

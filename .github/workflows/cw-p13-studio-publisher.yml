@@ -1,0 +1,44 @@
+name: cw-p13-studio-publisher
+on:
+  pull_request:
+    paths:
+      - 'src/CircuitWeave.Visualization.Publishing/**'
+      - 'tests/CircuitWeave.P13.StudioPublisher/**'
+      - '.github/workflows/cw-p13-studio-publisher.yml'
+      - 'docs/implementation/P13_*.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  producer-candidate-contracts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Toolchain identity
+        run: dotnet --info
+      - name: Restore dedicated P13 harness
+        run: dotnet restore tests/CircuitWeave.P13.StudioPublisher/CircuitWeave.P13.StudioPublisher.csproj
+      - name: Build dedicated P13 harness
+        run: dotnet build tests/CircuitWeave.P13.StudioPublisher/CircuitWeave.P13.StudioPublisher.csproj -c Release --no-restore
+      - name: Candidate, negative, mutation, CAS, trace replay smoke (not RTL verification)
+        run: dotnet run --project tests/CircuitWeave.P13.StudioPublisher/CircuitWeave.P13.StudioPublisher.csproj -c Release --no-build
+      - name: Verify exclusive file ownership
+        shell: bash
+        run: |
+          git fetch origin main
+          git diff --name-only origin/main...HEAD | while IFS= read -r file; do
+            case "$file" in
+              src/CircuitWeave.Visualization.Publishing/*|tests/CircuitWeave.P13.StudioPublisher/*|.github/workflows/cw-p13-studio-publisher.yml|docs/implementation/P13_*.md)
+                echo "P13 allowed: $file" ;;
+              *)
+                echo "P13 forbidden path: $file" >&2
+                exit 1 ;;
+            esac
+          done

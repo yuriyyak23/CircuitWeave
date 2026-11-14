@@ -1,0 +1,50 @@
+name: cw-p10-toolbridge
+on:
+  pull_request:
+    paths:
+      - 'src/CircuitWeave.ToolBridge/**'
+      - 'tests/CircuitWeave.P10.ToolBridge.Security/**'
+      - '.github/workflows/cw-p10-toolbridge.yml'
+      - 'docs/implementation/P10_*.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux-trusted-process-security:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: SDK and kernel provenance
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet --info
+          uname -a
+          sha256sum /usr/bin/printf /usr/bin/yes /usr/bin/dash /usr/bin/sleep /usr/bin/false
+          stat -c '%n %u %g %a %F' / /usr /usr/bin /usr/bin/printf
+      - name: Restore dedicated test project
+        run: dotnet restore tests/CircuitWeave.P10.ToolBridge.Security/CircuitWeave.P10.ToolBridge.Security.csproj
+      - name: Build dedicated test project
+        run: dotnet build tests/CircuitWeave.P10.ToolBridge.Security/CircuitWeave.P10.ToolBridge.Security.csproj --no-restore -c Release
+      - name: Positive negative mutation and deterministic replay (real Linux tools)
+        run: dotnet run --project tests/CircuitWeave.P10.ToolBridge.Security/CircuitWeave.P10.ToolBridge.Security.csproj -c Release --no-build
+      - name: Scope enforcement (PR only)
+        if: github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin '+refs/heads/main:refs/remotes/origin/main'
+          git merge-base origin/main HEAD
+          git diff --name-only origin/main...HEAD | tee /tmp/p10-touched.txt
+          if grep -Ev '^(src/CircuitWeave\.ToolBridge/|tests/CircuitWeave\.P10\.ToolBridge\.Security/|\.github/workflows/cw-p10-toolbridge\.yml$|docs/implementation/P10_[^/]*\.md$)' /tmp/p10-touched.txt; then
+            echo "P10 ownership violation"; exit 1
+          fi
+          test -s /tmp/p10-touched.txt
