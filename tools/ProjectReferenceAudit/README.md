@@ -16,7 +16,7 @@ The existing positional replay interface accepts absolute capture, graph and out
 
 Each inventory type has an assembly-qualified documentation ID and optional containing-type ID. Each declaration records its owning project, origin and UTF-8 text digest. For captured files, `sourceSha256` identifies the original captured file bytes, preserving the distinction from decoded/re-encoded source text and generated text. Generated text has no original file-byte digest. Existing report fields are retained. `ExportReplayInventory.py` projects exact declaration spans/member IDs and generated-source provenance from a complete replay output.
 
-The replay remains explicitly `independent-replay-unqualified`. The replay is not a final MSBuild Csc invocation: per-file analyzer config, complete compiler arguments and every target-time build property remain outside scope. Hardware elaboration is separate from source inventory. The 2026-11-14 replay v10 traverses 3,202 named types and 3,617 declarations across class/struct/interface/record/enum/delegate (including 739 enums, 12 delegates and 98 interfaces). It replays ten root generators with 17 global options, attributes all 50 generated texts to the pinned `System.Text.Json.SourceGeneration.dll`, matches the prior output hash set, and reports no root/project compiler errors. Per-file analyzer config and the full Csc command line remain outside the replay. Use `ExportReplayInventory.py` to project exact declarations, per-part member IDs, dependencies and generated-source provenance into the semantic inventory schema. The resulting projection has passed `PrepareInventoryPublication.py`, the HardwareBridge inventory checker, the actual producer CLI publication path and the current Studio consumer harness. No RTL, cycle equivalence or CPU verification is established here.
+The replay remains explicitly `independent-replay-unqualified`. The current raw-task closure maps selected Csc settings (output kind, defines/language/nullable, optimization, overflow, unsafe, warning level and warning policies) into Roslyn options, but is not a final MSBuild Csc invocation: remaining compiler arguments, per-file analyzer config and every target-time build property remain outside scope. Hardware elaboration is separate from source inventory. The 2026-11-14 replay v10 traverses 3,202 named types and 3,617 declarations across class/struct/interface/record/enum/delegate (including 739 enums, 12 delegates and 98 interfaces). It replays ten root generators with 17 global options, attributes all 50 generated texts to the pinned `System.Text.Json.SourceGeneration.dll`, matches the prior output hash set, and reports no root/project compiler errors. Per-file analyzer config and the full Csc command line remain outside the replay. Use `ExportReplayInventory.py` to project exact declarations, per-part member IDs, dependencies and generated-source provenance into the semantic inventory schema. The resulting projection has passed `PrepareInventoryPublication.py`, the HardwareBridge inventory checker, the actual producer CLI publication path and the current Studio consumer harness. No RTL, cycle equivalence or CPU verification is established here.
 
 ## Fresh evaluated Csc and source-generator closure
 
@@ -32,7 +32,7 @@ The current Release capture also has a location-deduplicated diagnostic summary 
 
 ### Per-project Csc-driven Roslyn inventory replay
 
-`BuildReplayInputsFromCscClosure.py --closure <closure.json> --output <new-directory>` creates an isolated replay capture from a complete six-project closure. It hash-checks each Csc source and metadata reference, records the evaluated per-project defines/language/nullable settings, maps project-reference assemblies to source-compilation dependencies, and imports the separately captured emitted generator sources from the closure artifact. The auditor validates the captured reference bytes and compiles each dependency with its own Csc reference set; the target compilation uses its own Csc references plus the source-built project dependencies. This avoids silently applying root `ReferencePath` to dependency projects.
+`BuildReplayInputsFromCscClosure.py --closure <closure.json> --output <new-directory>` creates an isolated replay capture from a complete six-project closure. It hash-checks each Csc source and metadata reference, records evaluated per-project defines/language/nullable plus selected normalized Csc compilation options, maps project-reference assemblies to source-compilation dependencies, and imports the separately captured emitted generator sources from the closure artifact. The auditor validates the captured reference bytes and compiles each dependency with its own Csc reference set; the target compilation uses its own Csc references plus the source-built project dependencies. This avoids silently applying root `ReferencePath` to dependency projects.
 
 Example for the current Release capture:
 
@@ -62,3 +62,33 @@ python tools/ProjectReferenceAudit/VerifyStudioReleaseInventoryProjection.py --r
 `EnrichReleaseInventoryGeneratedProvenance.py` requires all 50 replayed generated declarations to match the captured MSBuild generated-output manifest by exact path, generator, hint name and byte SHA/length; it also checks each Roslyn text digest against UTF-8 text decoded from the captured bytes. The receipt deliberately states that generator execution was not repeated and that scope is limited to the captured Release Csc closure. The schema disposition remains `incomplete-unqualified`, and these source symbols remain unelaborated until linked to HWIR.
 
 `VerifyStudioReleaseInventoryProjection.py` compares every Release type's semantic fields/attributes/dependencies, each member's identity/signature kind/accessibility/staticness/attributes/locations/dependency count, declaration coordinates/member ownership/modifiers/provenance, all 1,138 root Csc source byte identities and all 50 captured generated output identities against the stable Studio source inventory. The current check is `artifacts/processor-20261114/memory-conflict-classifier-studio-v4/release-inventory-equivalence-check-v4.json`. This check does not prove that all inventory roles are resolved or that every symbol is mapped/elaborated into HWIR.
+
+To independently compare archived generated source outputs from the current Debug/Release captures, run from the Producer root:
+
+```powershell
+python tools/ProjectReferenceAudit/VerifyDebugReleaseGeneratedOutputs.py `
+  --debug-bundle artifacts/processor-20261114/csc-fresh-20261116-v2 `
+  --release-bundle artifacts/processor-20261114/csc-fresh-release-20261117-v1 `
+  --crosscheck artifacts/processor-20261114/csc-fresh-debug-release-crosscheck-20261117-v1.json `
+  --output artifacts/processor-20261114/csc-fresh-debug-release-crosscheck-20261117-v1/independent-generated-output-check.json
+```
+
+This validates the archived file bytes against both per-configuration generator manifests and checks exact path/hint/length/SHA identity between configurations. It does not rerun the generators or establish compiler-equivalent Roslyn replay.
+
+To compare captured Debug and Release replay symbol inventories and confirm `TESTING` guards on Debug-only declarations, run:
+
+```powershell
+python tools/ProjectReferenceAudit/CompareDebugReleaseReplayInventories.py `
+  --debug-replay artifacts/processor-20261114/csc-raw-task-parameters-debug-v1/replay-inputs-v1/replay.json `
+  --release-replay artifacts/processor-20261114/csc-raw-task-parameters-release-v2/replay-inputs-v1/replay.json `
+  --output artifacts/processor-20261114/csc-raw-task-parameters-debug-v1/replay-inputs-v1/debug-release-symbol-guard-check.json
+```
+
+The checker matches types by stable symbol IDs, rehashes source bytes for Debug-only declarations, and requires each declaration to be lexically enclosed by `#if TESTING`. It does not qualify the Roslyn replay as equivalent to MSBuild Csc.
+
+
+### Selected captured Csc compilation options
+
+Closures exported by `ExportCapturedCscClosure.py` now preserve ordered `rawTaskParameters`. `BuildReplayInputsFromCscClosure.py` requires and normalizes `TargetType`, `Optimize`, `CheckForOverflowUnderflow`, `AllowUnsafeBlocks`, `TreatWarningsAsErrors`, `WarningsAsErrors`, `DisabledWarnings`, `WarningLevel`, `Nullable`, `LangVersion`, and `DefineConstants`. `Program.cs` applies the supported fields to each dependency and root compilation; unsupported target types or mismatches against the legacy define/language/nullable fields fail closed. This improves reconstruction fidelity but does not replay `DebugType`, deterministic/signing settings, analyzer config, all compiler switches, or the actual generator pipeline.
+
+Run the focused option mapper fixtures with `python tools/ProjectReferenceAudit/BuildReplayInputsFromCscClosure.py --self-test-csc-options` and `dotnet run --project tools/ProjectReferenceAudit -- --self-test-csc-options`. The fixture checks field mapping and rejects missing critical fields/unsupported output kinds.

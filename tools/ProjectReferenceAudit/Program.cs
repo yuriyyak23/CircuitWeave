@@ -14,6 +14,11 @@ if (args is ["--self-test-inventory"])
     InventoryCompleteness.SelfTest();
     return;
 }
+if (args is ["--self-test-csc-options"])
+{
+    CapturedCscOptions.SelfTest();
+    return;
+}
 if (args.Length is not (3 or 4 or 5 or 6 or 7 or 8 or 9) || args.Any(x => !Path.IsPathFullyQualified(x)))
     throw new ArgumentException("Expected absolute capture, graph, output, optional ReferencePath probe and optional semantic report and per-project ReferencePath probe paths.");
 static string Sha(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
@@ -160,9 +165,14 @@ CSharpCompilation Build(string input)
     if (!entries.TryGetValue(path, out var entry) || !active.Add(path)) throw new InvalidDataException("Missing or cyclic project: " + path);
     if (Sha(File.ReadAllBytes(path)) != entry.GetProperty("projectSha256").GetString()) throw new InvalidDataException("Project changed: " + path);
     var properties = entry.GetProperty("properties");
-    if (!LanguageVersionFacts.TryParse(properties.GetProperty("LangVersion").GetString(), out var language)) throw new InvalidDataException("Unsupported language version.");
-    var defines = (properties.GetProperty("DefineConstants").GetString() ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-    var parse = new CSharpParseOptions(language, preprocessorSymbols: defines);
+    var hasCapturedCscOptions = entry.TryGetProperty("cscOptions", out var capturedCscOptions);
+    if (hasCapturedCscOptions) CapturedCscOptions.ValidateAgainstProperties(capturedCscOptions, properties);
+    var parse = hasCapturedCscOptions
+        ? CapturedCscOptions.CreateParseOptions(capturedCscOptions)
+        : CapturedCscOptions.CreateLegacyParseOptions(properties);
+    var compilationOptions = hasCapturedCscOptions
+        ? CapturedCscOptions.CreateCompilationOptions(capturedCscOptions)
+        : CapturedCscOptions.CreateLegacyCompilationOptions(properties);
     var trees = new List<SyntaxTree>();
     var sourceIdentities = new List<object>();
     var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -188,10 +198,9 @@ CSharpCompilation Build(string input)
     }
     var dependencies = entry.GetProperty("projectReferences").EnumerateArray().Select(x => Build(x.GetString()!).ToMetadataReference()).ToArray();
     var usingTree = CSharpSyntaxTree.ParseText(string.Join("\n", usings), parse, "<MSBuild-evaluated-global-usings>");
-    var nullable = properties.GetProperty("Nullable").GetString() == "enable" ? NullableContextOptions.Enable : NullableContextOptions.Disable;
     var nameOfAssembly = properties.GetProperty("AssemblyName").GetString();
     var compilation = CSharpCompilation.Create(string.IsNullOrWhiteSpace(nameOfAssembly) ? Path.GetFileNameWithoutExtension(path) : nameOfAssembly,
-        trees.Append(usingTree), (projectFrameworkReferences.TryGetValue(path, out var projectRefs) ? projectRefs : refs).Concat(dependencies), new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: nullable));
+        trees.Append(usingTree), (projectFrameworkReferences.TryGetValue(path, out var projectRefs) ? projectRefs : refs).Concat(dependencies), compilationOptions);
     var actual = compilation.SyntaxTrees.Where(t => t != usingTree).Select(t => t.FilePath).ToArray();
     if (actual.Length != seen.Count || !seen.SetEquals(actual)) throw new InvalidDataException("Compilation tree set differs: " + path);
     object? generatorObservation = null;
@@ -247,10 +256,14 @@ if (args.Length >= 4 || rootCapturedReferences.Count > 0)
     var rootPath = Path.GetFullPath(root.GetProperty("project").GetString()!);
     if (Sha(File.ReadAllBytes(rootPath)) != root.GetProperty("projectSha256").GetString()) throw new InvalidDataException("Root project changed.");
     var properties = root.GetProperty("properties");
-    if (!LanguageVersionFacts.TryParse(properties.GetProperty("LangVersion").GetString(), out var language))
-        throw new InvalidDataException("Unsupported root language version.");
-    var defines = (properties.GetProperty("DefineConstants").GetString() ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-    var parse = new CSharpParseOptions(language, preprocessorSymbols: defines);
+    var hasRootCscOptions = root.TryGetProperty("cscOptions", out var rootCscOptions);
+    if (hasRootCscOptions) CapturedCscOptions.ValidateAgainstProperties(rootCscOptions, properties);
+    var parse = hasRootCscOptions
+        ? CapturedCscOptions.CreateParseOptions(rootCscOptions)
+        : CapturedCscOptions.CreateLegacyParseOptions(properties);
+    var rootCompilationOptions = hasRootCscOptions
+        ? CapturedCscOptions.CreateCompilationOptions(rootCscOptions)
+        : CapturedCscOptions.CreateLegacyCompilationOptions(properties);
     var rootTrees = new List<SyntaxTree>();
     var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
     foreach (var file in root.GetProperty("files").EnumerateArray())
@@ -272,7 +285,6 @@ if (args.Length >= 4 || rootCapturedReferences.Count > 0)
         globalUsings.Add("global using " + (isStatic ? "static " : "") + (string.IsNullOrEmpty(alias) ? "" : alias + " = ") + name + ";");
     }
     var usingTree = CSharpSyntaxTree.ParseText(string.Join("\n", globalUsings), parse, "<MSBuild-evaluated-global-usings>");
-    var nullable = properties.GetProperty("Nullable").GetString() == "enable" ? NullableContextOptions.Enable : NullableContextOptions.Disable;
     var generatedTrees = new List<SyntaxTree>();
     if (root.TryGetProperty("generatedSources", out var capturedGeneratedSources))
     {
@@ -365,7 +377,7 @@ if (args.Length >= 4 || rootCapturedReferences.Count > 0)
             projectFrameworkReferences.TryGetValue(rootProjectPath, out var capturedRootReferences) ? capturedRootReferences : refs;
         var inputCompilation = CSharpCompilation.Create(properties.GetProperty("AssemblyName").GetString(), rootTrees.Append(usingTree),
             rootReferences.Concat(built.Values.Select(c => c.ToMetadataReference())),
-            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: nullable));
+            rootCompilationOptions);
         GeneratorDriver driver = CSharpGeneratorDriver.Create(generators, parseOptions: parse, optionsProvider: globalOptions);
         driver = driver.RunGeneratorsAndUpdateCompilation(inputCompilation, out var generatedCompilation, out var generatorDiagnostics);
         var run = driver.GetRunResult();
@@ -425,7 +437,7 @@ if (args.Length >= 4 || rootCapturedReferences.Count > 0)
         projectFrameworkReferences.TryGetValue(rootInventoryProjectPath, out var capturedInventoryRootReferences) ? capturedInventoryRootReferences : refs;
     var compilation = CSharpCompilation.Create(properties.GetProperty("AssemblyName").GetString(), rootTrees.Append(usingTree).Concat(generatedTrees),
         rootInventoryReferences.Concat(built.Values.Select(c => c.ToMetadataReference())),
-        new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: nullable));
+        rootCompilationOptions);
     var processor = compilation.GetTypeByMetadataName("YAKSys_Hybrid_CPU.Processor") ?? throw new InvalidDataException("Processor symbol not resolved.");
     var declarations = processor.DeclaringSyntaxReferences.Select(reference => {
         var span = reference.GetSyntax().GetLocation().GetLineSpan();
