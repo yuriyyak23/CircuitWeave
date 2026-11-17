@@ -31,6 +31,13 @@ This document is an implementation matrix, not a blanket claim that the ten comp
 4. Publisher writes all immutable payloads to a private staging folder, renames it to `snapshots/<content digest>`, checks any pre-existing snapshot for byte-exact agreement, then atomically replaces the root `studio.project.json`. Existing snapshot folders are never overwritten.
 5. Studio FileSystemWatcher sees only the completed root manifest and reloads all artifact hashes before displaying them.
 
+The `hybridcpu-power-control-csr` candidate additionally publishes the exact
+`power-control-csr.hwir.json` run bytes as the `power-control-run-hwir`
+`CandidateRunProvenance` supplement. Its receipt's `hwirArtifactSha256` must
+match those published bytes. This run artifact is deliberately distinct from
+the publisher's default `hwir` preview; neither identity promotes the project
+beyond `StructuralOnly` or `Formal NotRun`.
+
 ## Security / limitations
 
 - Trusted local workspace only: output root and snapshot directory must not be reparse points; supplemental names must be single-segment and bounded. This **does not** sandbox arbitrary filesystem ancestors, ACL manipulation, symlink races or hostile simultaneous publishers on separate shares.
@@ -46,3 +53,17 @@ This document is an implementation matrix, not a blanket claim that the ten comp
 3. Implement CIRCT `hw/comb/seq` lowering with pinned `circt-opt` and verified tool invocation; produce real `RtlSourceFile` from actual external tool output.
 4. Add source-map v2 provenance from actual MLIR/CIRCT transformations and independent evidence authority; only then enable Studio's source↔RTL cross-highlighting and `VerifiedEvidence`.
 5. Generate real source-owned HybridCPU retire/memory traces with 4 SMT contexts and typed lanes; do not conflate slot scheduler and RTL timing.
+
+## Composed page-fault Studio receipt byte contract
+
+The historical `pagefault-metadata-winner-studio-v18` publication remains
+unchanged and its `candidateRtlSha256` is inconsistent with the published RTL
+artifact because the verifier decoded/re-encoded line endings before publication.
+Studio keeps that v18 association unbound. The HardwareBridge producer now emits
+`circuitweave.processor-composed-pagefault-delivery-rtl-check/v2`: it stages and
+tests the exact source RTL byte copy, records its SHA-256 plus `vectorsSha256`,
+and the publisher refuses to publish if either receipt digest differs from the
+copied artifact bytes. This is a byte-identity contract, not producer
+authentication, simulation fidelity, formal equivalence or proof. No new v2
+publication has been generated in this update because the verifier invokes
+Icarus/vvp; the isolation and explicit execution gates still apply.

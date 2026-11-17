@@ -56,7 +56,12 @@
               "retireTrace",
               "verificationReport",
               "sourceMap",
-              "toolchainLock"
+              "toolchainLock",
+              "sourceInventory",
+              "bridgeProvenance",
+              "capturedSources",
+              "sourceDependencies",
+              "candidateRunProvenance"
             ]
           },
           "relativePath": {

@@ -342,6 +342,7 @@ static async Task<int> PublishAsync(string[] a)
         new StudioSupplementArtifact("captured-sources", StudioArtifactKind.CapturedSources, "captured-sources.json", capture, Sha(capture)),
         new StudioSupplementArtifact("source-dependencies", StudioArtifactKind.SourceDependencies, "source-dependencies.json", dependencies, Sha(dependencies)),
         new StudioSupplementArtifact("power-control-mlir", StudioArtifactKind.Mlir, "power-control-csr.mlir", mlir, Sha(mlir)),
+        new StudioSupplementArtifact("power-control-run-hwir", StudioArtifactKind.CandidateRunProvenance, "power-control-csr-run-hwir.json", hwir, Sha(hwir)),
         new StudioSupplementArtifact("power-control-rtl", StudioArtifactKind.SystemVerilog, "power-control-csr.sv", rtl, Sha(rtl)),
         new StudioSupplementArtifact("power-control-vectors", StudioArtifactKind.CandidateRunProvenance, "power-control-csr-vectors.txt", vectors, Sha(vectors)),
         new StudioSupplementArtifact("power-control-testbench", StudioArtifactKind.CandidateRunProvenance, "PowerControlCsrVectors.sv", testbench, Sha(testbench)),

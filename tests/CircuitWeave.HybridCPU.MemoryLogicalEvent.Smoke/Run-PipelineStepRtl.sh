@@ -11,11 +11,12 @@ circt=$(realpath "$2")
 mlir="$dir/pipeline-memory-step.mlir"
 tb="$dir/pipeline-memory-step.tb.sv"
 vectors="$dir/pipeline-memory-step-vectors.txt"
+evaluator="$dir/pipeline-memory-step-independent-evaluator.json"
 raw="$dir/circt-export-stdout.txt"
 rtl="$dir/pipeline-memory-step-rtl.sv"
 vvp="$dir/pipeline-memory-step.vvp"
 
-for file in "$mlir" "$tb" "$vectors" "$circt"; do
+for file in "$mlir" "$tb" "$vectors" "$evaluator" "$circt"; do
   [[ -f "$file" ]] || { echo "missing input: $file" >&2; exit 3; }
 done
 
@@ -26,6 +27,10 @@ modules=$(grep -c '^module ' "$rtl")
 iverilog -g2012 -s memory_logical_event_tb -o "$vvp" "$rtl" "$tb" > "$dir/iverilog.log" 2>&1
 (cd "$dir" && vvp ./pipeline-memory-step.vvp) > "$dir/simulation.log" 2>&1
 grep -q '^PASS pipeline-step memory logical-event RTL vectors: 400$' "$dir/simulation.log"
+grep -q '"result": "PASS"' "$evaluator"
+grep -q '"staleQueuedHeadSkippedChecks": 1' "$evaluator"
+grep -q '"canceledInServiceCompletionSuppressedChecks": 1' "$evaluator"
+grep -q '"canceledPublishedCompletionUnavailableToTakeChecks": 1' "$evaluator"
 
 circt_sha=$(sha256sum "$circt" | cut -d ' ' -f1)
 iverilog_sha=$(sha256sum "$(command -v iverilog)" | cut -d ' ' -f1)
@@ -35,6 +40,7 @@ raw_sha=$(sha256sum "$raw" | cut -d ' ' -f1)
 mlir_sha=$(sha256sum "$mlir" | cut -d ' ' -f1)
 tb_sha=$(sha256sum "$tb" | cut -d ' ' -f1)
 vectors_sha=$(sha256sum "$vectors" | cut -d ' ' -f1)
+evaluator_sha=$(sha256sum "$evaluator" | cut -d ' ' -f1)
 sim_sha=$(sha256sum "$dir/simulation.log" | cut -d ' ' -f1)
 script_sha=$(sha256sum "$0" | cut -d ' ' -f1)
 circt_version=$("$circt" --version 2>&1 | tr '\n' ' ' | sed 's/[[:space:]]*$//')
@@ -63,10 +69,11 @@ cat > "$dir/pipeline-memory-step-rtl-run.json" <<EOF
   "rawExportSha256": "$raw_sha",
   "modules": $modules,
   "vectorsSha256": "$vectors_sha",
+  "independentEvaluatorSha256": "$evaluator_sha",
   "testbenchSha256": "$tb_sha",
   "simulationLogSha256": "$sim_sha",
   "vectors": 400,
-  "coverage": {"pipelineDisabledHolds": true, "enabledWithPostEdgeStallAdvances": true, "completionPublishesAtSecondEnabledControllerEdge": true},
+  "coverage": {"pipelineDisabledHolds": true, "enabledWithPostEdgeStallAdvances": true, "completionPublishesAtSecondEnabledControllerEdge": true, "canceledQueuedHeadSkipped": true, "canceledInServiceCompletionSuppressed": true, "canceledPublishedCompletionUnavailableToTake": true},
   "independentReference": "separate C# state-transition model derived from the exact admitted logical-event candidate; gate is independently derived from ExecuteUnparkedPipelineCycle source order",
   "tools": {
     "circtOptVersion": "$circt_version",

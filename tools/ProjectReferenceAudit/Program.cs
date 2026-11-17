@@ -56,6 +56,20 @@ if (args.Length >= 4)
 else referencePaths = ((string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries);
 var referenceIdentities = referencePaths.Select(path => new { path, sha256 = Sha(File.ReadAllBytes(path)) }).ToArray();
 var refs = referencePaths.Select(p => MetadataReference.CreateFromFile(p)).ToArray();
+var rootCapturedReferences = new List<MetadataReference>();
+if (root.TryGetProperty("cscReferences", out var rootCscReferences))
+{
+    var seenRootReferences = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    foreach (var item in rootCscReferences.EnumerateArray())
+    {
+        var path = Path.GetFullPath(item.GetProperty("path").GetString()!);
+        if (!seenRootReferences.Add(path) || !File.Exists(path)) throw new InvalidDataException("Captured root Csc reference missing or duplicated: " + path);
+        var bytes = File.ReadAllBytes(path);
+        if (bytes.LongLength != item.GetProperty("length").GetInt64() || Sha(bytes) != item.GetProperty("sha256").GetString())
+            throw new InvalidDataException("Captured root Csc reference bytes changed: " + path);
+        rootCapturedReferences.Add(MetadataReference.CreateFromFile(path));
+    }
+}
 var projectFrameworkReferences = new Dictionary<string, MetadataReference[]>(StringComparer.OrdinalIgnoreCase);
 string? projectProbeSha256 = null;
 if (args.Length >= 6)
@@ -92,6 +106,27 @@ if (args.Length >= 6)
     }
     if (projectFrameworkReferences.Count != entries.Count)
         throw new InvalidDataException("Per-project probe does not cover the project graph.");
+}
+else if (entries.Values.Any(x => x.TryGetProperty("cscReferences", out _)))
+{
+    foreach (var pair in entries)
+    {
+        if (!pair.Value.TryGetProperty("cscReferences", out var capturedReferences))
+            throw new InvalidDataException("Captured Csc reference closure is incomplete: " + pair.Key);
+        var references = new List<MetadataReference>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in capturedReferences.EnumerateArray())
+        {
+            var path = Path.GetFullPath(item.GetProperty("path").GetString()!);
+            if (!seen.Add(path) || !File.Exists(path)) throw new InvalidDataException("Captured Csc reference missing or duplicated: " + path);
+            var bytes = File.ReadAllBytes(path);
+            if (bytes.LongLength != item.GetProperty("length").GetInt64() || Sha(bytes) != item.GetProperty("sha256").GetString())
+                throw new InvalidDataException("Captured Csc reference bytes changed: " + path);
+            references.Add(MetadataReference.CreateFromFile(path));
+        }
+        if (references.Count == 0 || !projectFrameworkReferences.TryAdd(pair.Key, references.ToArray()))
+            throw new InvalidDataException("Captured Csc references empty or duplicated: " + pair.Key);
+    }
 }
 
 var projectAnalyzerProbes = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
@@ -204,9 +239,10 @@ CSharpCompilation Build(string input)
     return compilation;
 }
 foreach (var reference in root.GetProperty("projectReferences").EnumerateArray()) Build(reference.GetString()!);
-if (built.Count != entries.Count) throw new InvalidDataException("Graph contains unreachable projects.");
+if (built.Count != entries.Count)
+    throw new InvalidDataException("Graph contains unreachable projects: " + string.Join("; ", entries.Keys.Except(built.Keys, StringComparer.OrdinalIgnoreCase)));
 object? rootObservation = null;
-if (args.Length >= 4)
+if (args.Length >= 4 || rootCapturedReferences.Count > 0)
 {
     var rootPath = Path.GetFullPath(root.GetProperty("project").GetString()!);
     if (Sha(File.ReadAllBytes(rootPath)) != root.GetProperty("projectSha256").GetString()) throw new InvalidDataException("Root project changed.");
@@ -238,6 +274,18 @@ if (args.Length >= 4)
     var usingTree = CSharpSyntaxTree.ParseText(string.Join("\n", globalUsings), parse, "<MSBuild-evaluated-global-usings>");
     var nullable = properties.GetProperty("Nullable").GetString() == "enable" ? NullableContextOptions.Enable : NullableContextOptions.Disable;
     var generatedTrees = new List<SyntaxTree>();
+    if (root.TryGetProperty("generatedSources", out var capturedGeneratedSources))
+    {
+        foreach (var item in capturedGeneratedSources.EnumerateArray())
+        {
+            var sourcePath = Path.GetFullPath(item.GetProperty("path").GetString()!);
+            var bytes = File.ReadAllBytes(sourcePath);
+            if (bytes.LongLength != item.GetProperty("length").GetInt64() || Sha(bytes) != item.GetProperty("sha256").GetString())
+                throw new InvalidDataException("Captured generated source bytes changed: " + sourcePath);
+            using var source = new MemoryStream(bytes, false);
+            generatedTrees.Add(CSharpSyntaxTree.ParseText(SourceText.From(source, encoding: null, checksumAlgorithm: SourceHashAlgorithm.Sha256), parse, sourcePath));
+        }
+    }
     string? generatorReportSha256 = null;
     if (args.Length >= 5)
     {
@@ -312,8 +360,11 @@ if (args.Length >= 4)
             generatorGroups.Add((Path.GetFullPath(item.GetProperty("path").GetString()!), item.GetProperty("sha256").GetString()!, found.ToArray()));
         }
         if (failures.Count != 0) throw new InvalidDataException("Generator loading failed: " + string.Join("; ", failures));
+        var rootProjectPath = Path.GetFullPath(root.GetProperty("project").GetString()!);
+        IEnumerable<MetadataReference> rootReferences = args.Length < 4 && rootCapturedReferences.Count > 0 ? rootCapturedReferences :
+            projectFrameworkReferences.TryGetValue(rootProjectPath, out var capturedRootReferences) ? capturedRootReferences : refs;
         var inputCompilation = CSharpCompilation.Create(properties.GetProperty("AssemblyName").GetString(), rootTrees.Append(usingTree),
-            refs.Cast<MetadataReference>().Concat(built.Values.Select(c => c.ToMetadataReference())),
+            rootReferences.Concat(built.Values.Select(c => c.ToMetadataReference())),
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: nullable));
         GeneratorDriver driver = CSharpGeneratorDriver.Create(generators, parseOptions: parse, optionsProvider: globalOptions);
         driver = driver.RunGeneratorsAndUpdateCompilation(inputCompilation, out var generatedCompilation, out var generatorDiagnostics);
@@ -369,8 +420,11 @@ if (args.Length >= 4)
             failures = run.Results.Where(r => r.Exception is not null).Select(r => r.Exception!.ToString()).ToArray(),
             compilationErrors = generatedErrors, scope = "Diagnostic run optionally uses captured global MSBuild properties; per-file editorconfig and additional files are not applied; not final compiler-equivalent generator execution." };
     }
+    var rootInventoryProjectPath = Path.GetFullPath(root.GetProperty("project").GetString()!);
+    IEnumerable<MetadataReference> rootInventoryReferences = args.Length < 4 && rootCapturedReferences.Count > 0 ? rootCapturedReferences :
+        projectFrameworkReferences.TryGetValue(rootInventoryProjectPath, out var capturedInventoryRootReferences) ? capturedInventoryRootReferences : refs;
     var compilation = CSharpCompilation.Create(properties.GetProperty("AssemblyName").GetString(), rootTrees.Append(usingTree).Concat(generatedTrees),
-        refs.Cast<MetadataReference>().Concat(built.Values.Select(c => c.ToMetadataReference())),
+        rootInventoryReferences.Concat(built.Values.Select(c => c.ToMetadataReference())),
         new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: nullable));
     var processor = compilation.GetTypeByMetadataName("YAKSys_Hybrid_CPU.Processor") ?? throw new InvalidDataException("Processor symbol not resolved.");
     var declarations = processor.DeclaringSyntaxReferences.Select(reference => {
@@ -523,8 +577,8 @@ if (args.Length >= 4)
 }
 var result = new { schema = "circuitweave.project-reference-roslyn-replay/v1", disposition = "independent-replay-unqualified",
     rootCaptureSha256 = Sha(captureBytes), projectGraphSha256 = Sha(graphBytes), roslynVersion = typeof(CSharpCompilation).Assembly.GetName().Version?.ToString(),
-    referenceMode = args.Length >= 6 ? "per-project-referencepath-framework" : args.Length >= 4 ? "root-referencepath-framework" : "executing-runtime", referenceProbeSha256,
-    projectProbeSha256, projectAnalyzerProbeSha256, scope = "Independent replay from captured graph; when projectProbeSha256 is present each project uses its own captured framework ReferencePath; otherwise framework mode uses root ReferencePath for all projects. Project dependencies are source compilation references. Root inventory compilation imports prior generated text; an optional diagnostic generator run is reported separately without MSBuild analyzer configuration. Does not attest original execution, property propagation, generator closure or resolved project binaries.", runtimeMetadataReferences = referenceIdentities, projects = results, rootObservation };
+    referenceMode = projectFrameworkReferences.Count == entries.Count && entries.Values.Any(x => x.TryGetProperty("cscReferences", out _)) ? "per-project-captured-csc-references" : args.Length >= 6 ? "per-project-referencepath-framework" : args.Length >= 4 ? "root-referencepath-framework" : "executing-runtime", referenceProbeSha256,
+    projectProbeSha256, projectAnalyzerProbeSha256, scope = "Independent replay from captured graph; each project may use identity-checked Csc metadata references, captured project ReferencePath, root ReferencePath, or runtime references in descending preference. Project dependencies are source compilation references. Root inventory compilation imports prior generated text; an optional diagnostic generator run is reported separately without MSBuild analyzer configuration. Does not attest original execution, property propagation, generator closure or compiler execution.", runtimeMetadataReferences = referenceIdentities, projects = results, rootObservation };
 using var target = new FileStream(output, FileMode.CreateNew, FileAccess.Write, FileShare.None);
 JsonSerializer.Serialize(target, result, new JsonSerializerOptions { WriteIndented = true });
 Console.WriteLine($"Replayed {built.Count} project compilations and {results.Count} observed syntax-tree lists; unqualified.");

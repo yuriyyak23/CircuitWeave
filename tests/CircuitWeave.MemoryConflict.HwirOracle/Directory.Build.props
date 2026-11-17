@@ -1,0 +1,8 @@
+<Project>
+  <PropertyGroup>
+    <MemoryConflictArtifactsRoot Condition="'$(MemoryConflictArtifactsRoot)' == ''">$(MSBuildThisFileDirectory)..\..\artifacts\processor-20261114\memory-conflict-hwir-v1</MemoryConflictArtifactsRoot>
+    <BaseIntermediateOutputPath>$(MemoryConflictArtifactsRoot)\obj\</BaseIntermediateOutputPath>
+    <MSBuildProjectExtensionsPath>$(BaseIntermediateOutputPath)</MSBuildProjectExtensionsPath>
+    <OutputPath>$(MemoryConflictArtifactsRoot)\bin\</OutputPath>
+  </PropertyGroup>
+</Project>

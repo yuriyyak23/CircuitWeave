@@ -59,11 +59,11 @@ public sealed class HardwareIrStructuralPreflight
             Error("HWI0100", "Structural module budget (81) exceeded.");
         foreach (HwModule? m in modules.Values.OrderBy(x => x.Id, StringComparer.Ordinal))
         {
-            if (m.Ports.Count > 256 || m.Ports.Any(port =>
+            if (m.Ports.Count > 1024 || m.Ports.Any(port =>
                 port is null || string.IsNullOrWhiteSpace(port.Name) || port.Type is null))
-                Error("HWI0102", $"Module '{m.Id}' contains a null/invalid port or exceeds 256 ports.");
+                Error("HWI0102", $"Module '{m.Id}' contains a null/invalid port or exceeds 1024 ports.");
             if (m.Contract?.Ports is { } declaredPorts &&
-                (declaredPorts.Count > 256 || declaredPorts.Any(port =>
+                (declaredPorts.Count > 1024 || declaredPorts.Any(port =>
                     port is null || string.IsNullOrWhiteSpace(port.Name) || port.Type is null)))
                 Error("HWI0102", $"Module '{m.Id}' contains an invalid declared contract port.");
             if (m.Nodes.Count > 2048 || m.Nodes.Any(node =>
@@ -93,7 +93,7 @@ public sealed class HardwareIrStructuralPreflight
                 inst is null || string.IsNullOrWhiteSpace(inst.Id) ||
                 string.IsNullOrWhiteSpace(inst.ModuleReference) ||
                 inst.PortConnections is null || inst.Parameters is null ||
-                inst.PortConnections.Count > 256 ||
+                inst.PortConnections.Count > 1024 ||
                 inst.PortConnections.Any(kv =>
                     string.IsNullOrWhiteSpace(kv.Key) || string.IsNullOrWhiteSpace(kv.Value))))
                 Error("HWI0108", $"Module '{m.Id}' contains invalid instance mappings or exceeds 128 instances.");

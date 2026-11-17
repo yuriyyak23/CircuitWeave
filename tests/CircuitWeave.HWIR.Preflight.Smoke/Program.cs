@@ -15,20 +15,31 @@ var design = new HwDesign("hwir/v0.1", "top", [module],
 var check = new HardwareIrStructuralPreflight();
 var good = check.Check(design);
 Check(good.WellFormed && good.Diagnostics.Count == 0, "well-formed structural fixture");
-var maxPortModule = module with { Ports = Enumerable.Range(0, 256).Select(i => port with { Name = "p" + i }).ToArray(), Nodes = [] };
+var primaryOrigin = new HwSourceOrigin("https://example.invalid/repo", new string('a', 40), "src/Primary.cs", "Example", "Cpu", "Run", new string('1', 64), HwSourceRole.Primary, 1, 1);
+var nestedOrigin = primaryOrigin with { Path = "src/Nested.cs", Type = "FaultRecord", Member = "Reason", IdentityDigest = new string('2', 64), Line = 10, Column = 5 };
+var multiOriginPorts = new[] { new HwPortContract("in", HwPortDirection.Input, bits), new HwPortContract("out", HwPortDirection.Output, bits) };
+var multiOriginModule = new HwModule("multi", "multi", multiOriginPorts,
+    [new HwOutputDriveNode("drive", "out", "in", nestedOrigin)], [],
+    new HwHardwareContract("multi-source-origin.smoke.v1", HwModuleKind.Combinational, multiOriginPorts, new HwTimingContract(0, 1)), primaryOrigin);
+var multiOriginDesign = new HwDesign("hwir/v0.1", "multi", [multiOriginModule],
+    new HwToolchainIdentity("11.0.100", "15.0", "hwp-hwir-comb-v1", "circt"), []);
+var multiOriginValidation = new FailClosedHardwareIrValidator().Validate(multiOriginDesign);
+Check(multiOriginValidation.Validated is not null,
+    "valid node-level provenance can differ from module primary provenance: " + string.Join("; ", multiOriginValidation.Diagnostics.Select(d => d.Code + " " + d.Message)));
+var maxPortModule = module with { Ports = Enumerable.Range(0, 1024).Select(i => port with { Name = "p" + i }).ToArray(), Nodes = [] };
 var maxPortDesign = design with { Modules = [maxPortModule] };
-Check(check.Check(maxPortDesign).WellFormed, "256 ports are structurally admitted");
-var excessPortDesign = design with { Modules = [maxPortModule with { Ports = [.. maxPortModule.Ports, port with { Name = "p256" }] }] };
-Check(check.Check(excessPortDesign).Diagnostics.Any(d => d.Code == "HWI0102"), "257 ports are structurally refused");
-Check(new FailClosedHardwareIrValidator().Validate(excessPortDesign).Diagnostics.Any(d => d.Code == "HWI0300"), "257 ports are refused before semantic traversal");
+Check(check.Check(maxPortDesign).WellFormed, "1024 ports are structurally admitted");
+var excessPortDesign = design with { Modules = [maxPortModule with { Ports = [.. maxPortModule.Ports, port with { Name = "p1024" }] }] };
+Check(check.Check(excessPortDesign).Diagnostics.Any(d => d.Code == "HWI0102"), "1025 ports are structurally refused");
+Check(new FailClosedHardwareIrValidator().Validate(excessPortDesign).Diagnostics.Any(d => d.Code == "HWI0300"), "1025 ports are refused before semantic traversal");
 var mappedChild = maxPortModule with { Id = "child", Name = "child" };
 var connections = maxPortModule.Ports.ToDictionary(p => p.Name, p => p.Name);
 var mappedTop = maxPortModule with { Instances = [new HwInstanceNode("child_inst", "child", connections, new Dictionary<string, string>())] };
 var mappedDesign = design with { Modules = [mappedTop, mappedChild] };
-Check(check.Check(mappedDesign).WellFormed, "256 instance connections are structurally admitted");
-var excessConnections = new Dictionary<string, string>(connections) { ["p256"] = "p0" };
+Check(check.Check(mappedDesign).WellFormed, "1024 instance connections are structurally admitted");
+var excessConnections = new Dictionary<string, string>(connections) { ["p1024"] = "p0" };
 var excessMapping = mappedDesign with { Modules = [mappedTop with { Instances = [new HwInstanceNode("child_inst", "child", excessConnections, new Dictionary<string, string>())] }, mappedChild] };
-Check(check.Check(excessMapping).Diagnostics.Any(d => d.Code == "HWI0108"), "257 instance connections are refused");
+Check(check.Check(excessMapping).Diagnostics.Any(d => d.Code == "HWI0108"), "1025 instance connections are refused");
 
 void Refuses(HwDesign candidate, string code)
 {

@@ -27,6 +27,23 @@ public sealed record ExternalRtlPublicationPin(string RelativePath, string Sha25
 public sealed record ExternalIndependentAttestationLink(string AuthorityId,
     string RelativePath, string Sha256);
 
+/// <summary>Data-only formal candidate declaration; never an accepted proof.</summary>
+public sealed record ExternalFormalArtifactLink(string ArtifactId, string Sha256);
+public sealed record ExternalFormalWitnessLink(string ArtifactId, string Sha256,
+    long ByteLength, string PropertyId);
+public sealed record ExternalFormalRunCandidate(string SchemaVersion, string ProjectId,
+    string BuildId, string ToolId, string ToolVersion, string ToolExecutableSha256,
+    string ProofScopeId, string Mode, string Engine, string TopModule,
+    string PropertySetSha256, IReadOnlyList<string> PropertyIds,
+    IReadOnlyList<string> AssumptionIds, string? MutationSuiteSha256,
+    string ClaimedStatus, int ExitCode, string SourceDigest,
+    string BindingsLockDigest, string HwirDigest, string TargetDigest,
+    string ToolchainDigest, IReadOnlyList<ExternalFormalArtifactLink> ReferenceRtlArtifacts,
+    IReadOnlyList<ExternalFormalArtifactLink> ImplementationRtlArtifacts,
+    string ReportArtifactId, string ReportSha256, long ReportByteLength,
+    IReadOnlyList<ExternalFormalWitnessLink> Witnesses,
+    string Disposition = "candidateUnqualified");
+
 /// <summary>
 /// The exact compile identity and raw-tool graph to bind to a single publication.
 /// Project/build/source/lock/HWIR/RTL/target/toolchain pins must match the compiler
@@ -37,7 +54,8 @@ public sealed record ExternalPublicationBatch(
     string BindingsLockDigest, string HwirDigest, string TargetDigest,
     string ToolchainDigest, IReadOnlyList<ExternalRtlPublicationPin> Rtl,
     IReadOnlyList<ExternalRawPublicationArtifact> Artifacts,
-    ExternalIndependentAttestationLink? IndependentAttestation = null);
+    ExternalIndependentAttestationLink? IndependentAttestation = null,
+    IReadOnlyList<ExternalFormalRunCandidate>? FormalRuns = null);
 
 /// <summary>Metadata description only; validates identity but cannot accept proof.</summary>
 public interface IExternalToolPublicationProjection

@@ -130,12 +130,39 @@ if (((args.Length == 10 || args.Length == 12) && args[0] == "--admission-decisio
     if(args.Skip(1).Any(p=>!Path.IsPathFullyQualified(p)))throw new InvalidDataException("Absolute paths required.");var temp=Path.GetFullPath(Path.GetTempPath());foreach(var output in args.Skip(8).Take(2)){if(!Path.GetFullPath(output).StartsWith(temp,StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("Outputs must be in TEMP.");for(var d=new DirectoryInfo(Path.GetDirectoryName(Path.GetFullPath(output))!);d is not null;d=d.Parent)if(d.Exists&&(d.Attributes&FileAttributes.ReparsePoint)!=0)throw new InvalidDataException("Linked output ancestor unsupported.");}
     bool useSemanticShards=args.Length==16 && Directory.Exists(args[14]);
     var sources=args.Skip(1).Take(7).Select(File.ReadAllBytes).ToArray();static string HD(byte[] b)=>Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(b)).ToLowerInvariant();var toolchain=new HwToolchainIdentity("11.0.100","15.0","hwp-hwir-comb-v1","circt-cli");const string commit="1bfe41a49cf11c80fa6c6aee87accb54b78b331f";
+    if(args.Length<12||!Directory.Exists(args[11]))throw new InvalidDataException("Admission projections require a captured-source inventory directory at argument 11.");
+    var capturedRoot=Path.GetFullPath(args[11]);var capturedReport=Path.Combine(capturedRoot,"hybridcpu-debug-member-dependencies-v3.json");
+    string? CapturedCscCrosscheck(string root){var path=Path.GetFullPath(Path.Combine(root,"..","..","exact-target-compilation-v1","csc-argv-crosscheck.json"));return File.Exists(path)?path:null;}
+    var capturedCscCrosscheck=CapturedCscCrosscheck(capturedRoot);
+    var capturedInventory=InventoryEvidenceValidator.ValidateAndAnnotate(File.ReadAllBytes(Path.Combine(capturedRoot,"hybridcpu-debug-source-coverage-index-v40.json")),capturedReport,Path.Combine(capturedRoot,"hybridcpu-debug-source-bytes-v3.json"),Path.Combine(capturedRoot,"hybridcpu-debug-project-graph-v3.json"),Path.Combine(capturedRoot,"hybridcpu-debug-msbuild-import-graph-v1.json"),capturedCscCrosscheck);
+    var capturedBundle=InventoryEvidenceValidator.CreateCapturedSources(capturedInventory,capturedReport);using var capturedDocument=System.Text.Json.JsonDocument.Parse(capturedBundle);using var capturedInventoryDocument=System.Text.Json.JsonDocument.Parse(capturedInventory);
+    var capturedIdentityByPath=capturedInventoryDocument.RootElement.GetProperty("capturedSourceFiles").EnumerateArray().ToDictionary(x=>x.GetProperty("path").GetString()!,StringComparer.OrdinalIgnoreCase);
+    for(int i=0;i<sources.Length;i++){string path=Path.GetFullPath(args[i+1]);if(!capturedIdentityByPath.TryGetValue(path,out var identity)||identity.GetProperty("sha256").GetString()!=HD(sources[i])||identity.GetProperty("length").GetInt64()!=sources[i].LongLength)throw new InvalidDataException("Inventory does not capture current admission input: "+path);}
+    var modelSourceInputs=new List<object>();
+    byte[] CapturedModelSource(string relative)
+    {
+        string suffix=relative.Replace('\\','/');var matches=capturedDocument.RootElement.GetProperty("files").EnumerateArray().Where(x=>x.GetProperty("path").GetString()!.Replace('\\','/').EndsWith("/HybridCPU_ISE/"+suffix,StringComparison.OrdinalIgnoreCase)).ToArray();
+        if(matches.Length!=1)throw new InvalidDataException("Expected exactly one captured model source: "+relative);
+        var entry=matches[0];var path=entry.GetProperty("path").GetString()!;var bytes=entry.GetProperty("bytes").GetBytesFromBase64();
+        if(!capturedIdentityByPath.TryGetValue(path,out var identity)||identity.GetProperty("length").GetInt64()!=bytes.LongLength||identity.GetProperty("sha256").GetString()!=HD(bytes))throw new InvalidDataException("Captured model source identity differs: "+relative);
+        var live=new FileInfo(path);if(!live.Exists||(live.Attributes&FileAttributes.ReparsePoint)!=0||live.Length!=bytes.Length)throw new InvalidDataException("Captured model source is missing or linked: "+relative);using var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read);if(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(stream)).ToLowerInvariant()!=HD(bytes))throw new InvalidDataException("Captured model source is stale: "+relative);
+        modelSourceInputs.Add(new{path=Path.GetFullPath(path),length=bytes.LongLength,sha256=HD(bytes)});
+        return bytes;
+    }
+    var guardSource=CapturedModelSource(@"CloseToHSL\Core\Pipeline\Safety\SafetyVerifier.SmtLegality.cs");var guardsSource=CapturedModelSource(@"CloseToHSL\Core\Pipeline\Safety\SafetyVerifier.Guards.cs");
+    var certificateSource=CapturedModelSource(@"CloseToHSL\Core\Pipeline\Certificates\BundleResourceCertificate4Way.cs");var admissionMetadata=CapturedModelSource(@"CloseToHSL\Core\Pipeline\Metadata\MicroOpAdmissionMetadata.cs");
+    var scoreboardSource=CapturedModelSource(@"CloseToHSL\Core\Pipeline\Scheduling\Scoreboard\MicroOpScheduler.Scoreboard.cs");var infrastructureSource=CapturedModelSource(@"CloseToHSL\Core\Pipeline\Scheduling\MicroOpScheduler.Infrastructure.cs");
+    var loadStoreSource=CapturedModelSource(@"CloseToHSL\Core\Pipeline\MicroOps\Memory\MicroOp.LoadStore.cs");var atomicSource=CapturedModelSource(@"CloseToHSL\Core\Pipeline\MicroOps\Types\MicroOp.Misc.cs");var occupancySource=CapturedModelSource(@"CloseToHSL\Core\Memory\IHardwareOccupancyInput.cs");
+    var assistSource=CapturedModelSource(@"CloseToHSL\Core\Pipeline\Assist\Runtime\MicroOpScheduler.Assist.cs");
     var a=BridgeHwirClassAdmission.Compile(sources[1],sources[2],sources[3],[HD(sources[1]),HD(sources[2]),HD(sources[3])],commit,toolchain);var cap=BridgeHwirClassCapacity.Compile(sources[4],sources[3],[HD(sources[4]),HD(sources[3])],commit,toolchain);var stageA=BridgeHwirClassCapacity.AttachToStageA(a,cap);
-    var stageB=BridgeHwirLaneMaterialization.Compile(sources[1],sources[5],sources[3],sources[6],[HD(sources[1]),HD(sources[5]),HD(sources[3]),HD(sources[6])],commit,toolchain);var design=BridgeHwirAdmissionDecision.Compile(sources[0],HD(sources[0]),stageA,stageB,commit,sources[4],HD(sources[4]));
+    var stageB=BridgeHwirLaneMaterialization.Compile(sources[1],sources[5],sources[3],sources[6],[HD(sources[1]),HD(sources[5]),HD(sources[3]),HD(sources[6])],commit,toolchain);
+    var guardPlane=BridgeHwirSmtLegalityGuardPlane.Compile(guardSource,guardsSource,toolchain);var certificatePredicate=BridgeHwirSmtCertificatePredicate.Compile(certificateSource,admissionMetadata,toolchain);
+    var outerGate=BridgeHwirSmtOuterGate.Compile(sources[1],sources[3],scoreboardSource,infrastructureSource,loadStoreSource,atomicSource,occupancySource,sources[2],[HD(sources[1]),HD(sources[3]),HD(scoreboardSource),HD(infrastructureSource),HD(loadStoreSource),HD(atomicSource),HD(occupancySource),HD(sources[2])],commit,toolchain);
+    var design=BridgeHwirAdmissionDecision.Compile(sources[0],HD(sources[0]),stageA,stageB,guardPlane,certificatePredicate,outerGate,commit,sources[4],HD(sources[4]));
     if(args[0] is "--two-admission-mlir" or "--four-admission-mlir" or "--ordered-admission-mlir" or "--scored-admission-mlir" or "--collected-admission-mlir" or "--ranked-admission-mlir" or "--fairness-admission-mlir" or "--nomination-admission-mlir" or "--nomination-repeat-mlir" or "--attempt-gates-mlir")
     {
         var one=design; bool four=args[0] is "--four-admission-mlir" or "--ordered-admission-mlir" or "--scored-admission-mlir" or "--collected-admission-mlir" or "--ranked-admission-mlir" or "--fairness-admission-mlir" or "--nomination-admission-mlir" or "--nomination-repeat-mlir" or "--attempt-gates-mlir";
-        HwValidatedDesign CompileOrdered(byte[] source)=>four?BridgeHwirTwoCandidateAdmission.CompileFour(source,sources[2],[HD(source),HD(sources[2])],one,commit,args[0] is "--nomination-repeat-mlir" or "--attempt-gates-mlir"):BridgeHwirTwoCandidateAdmission.Compile(source,sources[2],[HD(source),HD(sources[2])],one,commit);
+        HwValidatedDesign CompileOrdered(byte[] source)=>four?BridgeHwirTwoCandidateAdmission.CompileFour(source,sources[2],sources[4],sources[3],[HD(source),HD(sources[2])],one,commit,args[0] is "--nomination-repeat-mlir" or "--attempt-gates-mlir"):BridgeHwirTwoCandidateAdmission.Compile(source,sources[2],[HD(source),HD(sources[2])],one,commit);
         design=CompileOrdered(sources[0]);
         var originalSmtText=Encoding.UTF8.GetString(sources[0]);
         void RejectMutation(string before,string after,string description)
@@ -151,12 +178,12 @@ if (((args.Length == 10 || args.Length == 12) && args[0] == "--admission-decisio
         RejectMutation("result[lane] = candidate;","if (candidate.IsMemoryOp) continue; result[lane] = candidate;","inserted early exit");
         RejectMutation("if (candidate == null) continue;","if (candidate == null) continue; if (candidate.IsMemoryOp) continue;","inserted iteration gate");
         RejectMutation("SmtInjectionsCount++;\r\n                    realInjectedCount++;","realInjectedCount++;\r\n                    SmtInjectionsCount++;","update ordering");
-        if(four){var wrongWidth=Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(sources[2]).Replace("SMT_WAYS = 4;","SMT_WAYS = 2;",StringComparison.Ordinal));Require(!wrongWidth.AsSpan().SequenceEqual(sources[2]),"SMT width mutation changes source");try{BridgeHwirTwoCandidateAdmission.CompileFour(sources[0],wrongWidth,[HD(sources[0]),HD(wrongWidth)],one,commit);throw new InvalidOperationException("Changed SMT width accepted");}catch(InvalidDataException){}}
+        if(four){var wrongWidth=Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(sources[2]).Replace("SMT_WAYS = 4;","SMT_WAYS = 2;",StringComparison.Ordinal));Require(!wrongWidth.AsSpan().SequenceEqual(sources[2]),"SMT width mutation changes source");try{BridgeHwirTwoCandidateAdmission.CompileFour(sources[0],wrongWidth,sources[4],sources[3],[HD(sources[0]),HD(wrongWidth)],one,commit);throw new InvalidOperationException("Changed SMT width accepted");}catch(InvalidDataException){}}
         var formatted=Encoding.UTF8.GetBytes(originalSmtText.Replace("result[lane] = candidate;","result [ lane ] = candidate ;",StringComparison.Ordinal));
         Require(!formatted.AsSpan().SequenceEqual(sources[0]),"formatting mutation changes source");
         _=CompileOrdered(formatted);
     }
-    if(args[0] is "--ordered-admission-mlir" or "--scored-admission-mlir" or "--collected-admission-mlir" or "--ranked-admission-mlir" or "--fairness-admission-mlir" or "--nomination-admission-mlir" or "--nomination-repeat-mlir" or "--attempt-gates-mlir"){var ordering=BridgeHwirPressureOrder.Compile(sources[0],sources[2],sources[1],[HD(sources[0]),HD(sources[2]),HD(sources[1])],commit,toolchain);design=BridgeHwirOrderedAdmission.Compile(ordering,design,args[0]=="--attempt-gates-mlir");}
+    if(args[0] is "--ordered-admission-mlir" or "--scored-admission-mlir" or "--collected-admission-mlir" or "--ranked-admission-mlir" or "--fairness-admission-mlir" or "--nomination-admission-mlir" or "--nomination-repeat-mlir" or "--attempt-gates-mlir"){var ordering=BridgeHwirPressureOrder.Compile(sources[0],sources[2],sources[1],[HD(sources[0]),HD(sources[2]),HD(sources[1])],commit,toolchain);design=BridgeHwirOrderedAdmission.Compile(ordering,design,guardPlane,perAttemptGates:args[0]=="--attempt-gates-mlir");}
     if(args[0] is "--scored-admission-mlir" or "--collected-admission-mlir" or "--ranked-admission-mlir" or "--fairness-admission-mlir" or "--nomination-admission-mlir" or "--nomination-repeat-mlir" or "--attempt-gates-mlir"){var score=BridgeHwirBankPressure.Compile(sources[0],sources[2],sources[1],[HD(sources[0]),HD(sources[2]),HD(sources[1])],commit,toolchain);design=BridgeHwirBankPressure.AttachToOrderedAdmission(sources[0],sources[2],sources[1],commit,score,design);}
     if(args[0] is "--collected-admission-mlir" or "--ranked-admission-mlir" or "--fairness-admission-mlir" or "--nomination-admission-mlir" or "--nomination-repeat-mlir" or "--attempt-gates-mlir")
     {
@@ -168,28 +195,31 @@ if (((args.Length == 10 || args.Length == 12) && args[0] == "--admission-decisio
     }
     if(args[0] is "--ranked-admission-mlir" or "--fairness-admission-mlir" or "--nomination-admission-mlir" or "--nomination-repeat-mlir" or "--attempt-gates-mlir")
     {
-        var collected=design;design=BridgeHwirSmtRanking.Compile(sources[0],sources[2],sources[1],commit,collected);
+        var collected=design;design=BridgeHwirSmtRanking.Compile(sources[0],sources[2],sources[1],assistSource,commit,collected,includeCollectedHierarchy:true);
         var changed=Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(sources[1]).Replace("_fairnessCredits[b] > _fairnessCredits[a]", "_fairnessCredits[b] < _fairnessCredits[a]", StringComparison.Ordinal));
         Require(!changed.AsSpan().SequenceEqual(sources[1]),"Ranking mutation changes source");
-        try{BridgeHwirSmtRanking.Compile(sources[0],sources[2],changed,commit,collected);throw new InvalidOperationException("Changed ranking source accepted");}catch(InvalidDataException){}
+        try{BridgeHwirSmtRanking.Compile(sources[0],sources[2],changed,assistSource,commit,collected,includeCollectedHierarchy:true);throw new InvalidOperationException("Changed ranking source accepted");}catch(InvalidDataException){}
+        var changedConsumer=Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(sources[0]).Replace("int vt = vtOrder[i];", "int vt = vtOrder[i] + 1;", StringComparison.Ordinal));
+        Require(!changedConsumer.AsSpan().SequenceEqual(sources[0]),"Rank consumer mutation changes source");
+        try{BridgeHwirSmtRanking.Compile(changedConsumer,sources[2],sources[1],assistSource,commit,collected,includeCollectedHierarchy:true);throw new InvalidOperationException("Changed rank consumer accepted");}catch(InvalidDataException){}
     }
     if(args[0] is "--fairness-admission-mlir" or "--nomination-admission-mlir" or "--nomination-repeat-mlir" or "--attempt-gates-mlir") design=BridgeHwirFairnessUpdate.Compile(sources[0],sources[2],sources[1],commit,design,args[0] is "--nomination-admission-mlir" or "--nomination-repeat-mlir" or "--attempt-gates-mlir",args[0] is "--nomination-repeat-mlir" or "--attempt-gates-mlir");
     var alteredCapacity=Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(sources[4]).Replace("AluOccupied++;", "AluOccupied--;",StringComparison.Ordinal));Require(!alteredCapacity.AsSpan().SequenceEqual(sources[4]),"occupancy mutation changes source");
-    try{BridgeHwirAdmissionDecision.Compile(sources[0],HD(sources[0]),stageA,stageB,commit,alteredCapacity,HD(alteredCapacity));throw new InvalidOperationException("Changed capacity increment accepted");}catch(InvalidDataException){}
+    try{BridgeHwirAdmissionDecision.Compile(sources[0],HD(sources[0]),stageA,stageB,guardPlane,certificatePredicate,outerGate,commit,alteredCapacity,HD(alteredCapacity));throw new InvalidOperationException("Changed capacity increment accepted");}catch(InvalidDataException){}
     var mlir=Encoding.UTF8.GetBytes(new HierarchicalCirctMlirLowerer().LowerToMlir(design,new HardwareBackendOptions("circt-cli","",null,new Dictionary<string,string>())).Text);using(var file=new FileStream(args[8],FileMode.CreateNew,FileAccess.Write,FileShare.None))file.Write(mlir);
     CompilationStageRecord[] report=[new(CompilationStage.SymbolResolution,CompilationStageStatus.NotRun,"Source syntax projection and external gate inputs."),new(CompilationStage.HardwareIrValidation,CompilationStageStatus.Completed,args[0]=="--attempt-gates-mlir" ? "Per-attempt external legality and outer gates after sorting; no internal gate refresh." : args[0]=="--nomination-repeat-mlir" ? "VT-aware admission suppresses repeats after commit; legality and other state remain external." : args[0]=="--nomination-admission-mlir" ? "Typed candidate commits update nomination flags and fairness, with duplicate VT guarded; external legality and state." : args[0]=="--fairness-admission-mlir" ? "External post-admission flags and combinational fairness credit next-state with ranked admission." : args[0]=="--ranked-admission-mlir" ? "Credit/TDM ranking, candidate collection and admission; unwritten credit tail and state external." : args[0]=="--collected-admission-mlir" ? "Ranked ready-candidate collection, scoreboard pressure and admission; external ranking and state." : args[0]=="--scored-admission-mlir" ? "Scoreboard pressure, ordering and four candidate projections; external scoreboard snapshot and gates." : args[0]=="--ordered-admission-mlir" ? "Pressure ordering and four candidate projections; external gates and state." : args[0]=="--four-admission-mlir" ? "Four ordered candidate projections with presence; external gates and state." : args[0]=="--two-admission-mlir" ? "Two ordered candidate projections; external gates and state." : "One candidate A/B decision only."),new(CompilationStage.RtlEmission,CompilationStageStatus.NotRun,"Publisher does not execute RTL tools."),new(CompilationStage.IndependentVerification,CompilationStageStatus.NotRun,"No stateful scheduler verification."),new(CompilationStage.EvidencePromotion,CompilationStageStatus.NotRun,"Candidate only.")];
-    var note=Encoding.UTF8.GetBytes(System.Text.Json.JsonSerializer.Serialize(new{schema="circuitweave.admission-decision-candidate/v1",status="unqualified",sourceInputs=sources.Select((b,i)=>new{path=Path.GetFullPath(args[i+1]),sha256=HD(b)}).ToArray(),scope=args[0]=="--attempt-gates-mlir" ? "Per-attempt external legality and outer gates after sorting; no internal gate refresh." : args[0]=="--nomination-repeat-mlir" ? "VT-aware admission suppresses repeats after commit; legality and other state remain external." : args[0]=="--nomination-admission-mlir" ? "Typed candidate commits update nomination flags and fairness, with duplicate VT guarded; external legality and state." : args[0]=="--fairness-admission-mlir" ? "External post-admission flags and combinational fairness credit next-state with ranked admission." : args[0]=="--ranked-admission-mlir" ? "Credit/TDM ranking with explicit unwritten stack tail, candidate collection, scoreboard pressure, sorting and admission. Legality and other state remain external; repeated attempts do not refresh gates." : args[0]=="--collected-admission-mlir" ? "Ranked ready non-owner candidate collection accepts repeated and out-of-range 32-bit rank values; bank extraction, scoreboard snapshot pressure, sorting and Stage A/B projections are combinational. Caller supplies ranking, scoreboard snapshot, legality and outer gates per VT and owns state and side effects; repeated VT decisions do not refresh external gates between attempts." : args[0]=="--scored-admission-mlir" ? "Scoreboard snapshot pressure and sorting of a pre-collected prefix of up to four candidates followed by Stage A/B projections; caller owns candidate collection, refreshed legality, outer gates, registers and other scheduler side effects." : args[0]=="--ordered-admission-mlir" ? "Pressure sorting of a pre-collected prefix of up to four candidates and Stage A/B projections with forwarded state; caller supplies bounded pressures, externally refreshed legality and outer gates and owns registers and other scheduler side effects." : args[0]=="--four-admission-mlir" ? "Four ordered candidate Stage A/B projections with presence, forwarded occupancy, capacity, budgets, count and replay lanes; caller supplies externally refreshed legality and outer gates and owns registers, other scheduler side effects and candidate ordering." : args[0]=="--two-admission-mlir" ? "Two ordered candidate Stage A/B projections and forwarded occupancy, capacity, budgets, count and replay lanes; caller supplies externally refreshed legality and outer gates and owns registers, other scheduler side effects and iteration." : "One candidate Stage A/B decision and occupancy/capacity next values; caller owns iteration and registers; legality and outer gates are external."}));var supplements=new List<StudioSupplementArtifact>{new("hierarchy-mlir",StudioArtifactKind.Mlir,"hierarchy.mlir",mlir,HD(mlir)),new("admission-candidate",StudioArtifactKind.CandidateRunProvenance,"admission-candidate.json",note,HD(note))};
+    var note=Encoding.UTF8.GetBytes(System.Text.Json.JsonSerializer.Serialize(new{schema="circuitweave.admission-decision-candidate/v1",status="unqualified",sourceInputs=sources.Select((b,i)=>new{path=Path.GetFullPath(args[i+1]),length=b.LongLength,sha256=HD(b)}).Concat(modelSourceInputs).ToArray(),scope=args[0]=="--attempt-gates-mlir" ? "Per-attempt external legality and outer gates after sorting; no internal gate refresh." : args[0]=="--nomination-repeat-mlir" ? "VT-aware admission suppresses repeats after commit; legality and other state remain external." : args[0]=="--nomination-admission-mlir" ? "Typed candidate commits update nomination flags and fairness, with duplicate VT guarded; external legality and state." : args[0]=="--fairness-admission-mlir" ? "External post-admission flags and combinational fairness credit next-state with ranked admission." : args[0]=="--ranked-admission-mlir" ? "Credit/TDM ranking with explicit unwritten stack tail, candidate collection, scoreboard pressure, sorting and admission. Legality and other state remain external; repeated attempts do not refresh gates." : args[0]=="--collected-admission-mlir" ? "Ranked ready non-owner candidate collection accepts repeated and out-of-range 32-bit rank values; bank extraction, scoreboard snapshot pressure, sorting and Stage A/B projections are combinational. Caller supplies ranking, scoreboard snapshot, legality and outer gates per VT and owns state and side effects; repeated VT decisions do not refresh external gates between attempts." : args[0]=="--scored-admission-mlir" ? "Scoreboard snapshot pressure and sorting of a pre-collected prefix of up to four candidates followed by Stage A/B projections; caller owns candidate collection, refreshed legality, outer gates, registers and other scheduler side effects." : args[0]=="--ordered-admission-mlir" ? "Pressure sorting of a pre-collected prefix of up to four candidates and Stage A/B projections with forwarded state; caller supplies bounded pressures, externally refreshed legality and outer gates and owns registers and other scheduler side effects." : args[0]=="--four-admission-mlir" ? "Four ordered candidate Stage A/B projections with presence, forwarded occupancy, capacity, budgets, count and replay lanes; caller supplies externally refreshed legality and outer gates and owns registers, other scheduler side effects and candidate ordering." : args[0]=="--two-admission-mlir" ? "Two ordered candidate Stage A/B projections and forwarded occupancy, capacity, budgets, count and replay lanes; caller supplies externally refreshed legality and outer gates and owns registers, other scheduler side effects and iteration." : "One candidate Stage A/B decision and occupancy/capacity next values; caller owns iteration and registers; legality and outer gates are external."}));var supplements=new List<StudioSupplementArtifact>{new("hierarchy-mlir",StudioArtifactKind.Mlir,"hierarchy.mlir",mlir,HD(mlir)),new("admission-candidate",StudioArtifactKind.CandidateRunProvenance,"admission-candidate.json",note,HD(note))};
     if(args.Length==12 && args[0]=="--admission-decision-mlir"){string run=Path.GetFullPath(args[10]);if(!Directory.Exists(run)||(File.GetAttributes(run)&FileAttributes.ReparsePoint)!=0)throw new InvalidDataException("Invalid run directory.");byte[] ReadRun(string name,long limit){var f=new FileInfo(Path.Combine(run,name));if(!f.Exists||f.Length>limit||(f.Attributes&FileAttributes.ReparsePoint)!=0)throw new InvalidDataException("Invalid run artifact: "+name);return File.ReadAllBytes(f.FullName);}
         var receiptBytes=ReadRun("receipt.json",65536);using var document=System.Text.Json.JsonDocument.Parse(receiptBytes);var receipt=document.RootElement;var rtl=ReadRun("admission.sv",4_000_000);var wave=ReadRun("admission.vcd",32_000_000);var vectors=ReadRun("vectors.txt",8_000_000);
         if(receipt.GetProperty("schema").GetString()!="circuitweave.admission-decision-windows-run/v1"||receipt.GetProperty("cases").GetInt32()!=12000||receipt.GetProperty("mlirSha256").GetString()!=HD(mlir)||receipt.GetProperty("rtlSha256").GetString()!=HD(rtl)||receipt.GetProperty("waveformSha256").GetString()!=HD(wave)||receipt.GetProperty("vectorsSha256").GetString()!=HD(vectors)||!receipt.GetProperty("sourceHashes").EnumerateArray().Select(x=>x.GetString()).SequenceEqual(sources.Select(HD)))throw new InvalidDataException("Admission run identities differ.");var imported=Encoding.UTF8.GetBytes(System.Text.Json.JsonSerializer.Serialize(new{schema="circuitweave.imported-windows-candidate/v1",status="unattested-candidate",scope="Caller-supplied hashes match; publisher did not execute or attest comparison.",receipt=receipt.Clone()}));supplements.Add(new("windows-candidate-rtl",StudioArtifactKind.SystemVerilog,"candidate.sv",rtl,HD(rtl)));supplements.Add(new("windows-candidate-waveform",StudioArtifactKind.VcdWaveform,"candidate.vcd",wave,HD(wave)));supplements.Add(new("windows-candidate-receipt",StudioArtifactKind.CandidateRunProvenance,"candidate-receipt.json",imported,HD(imported)));
-        var eng=Path.GetFullPath(args[11]);var reportPath=Path.Combine(eng,"hybridcpu-debug-member-dependencies-v3.json");var inventory=InventoryEvidenceValidator.ValidateAndAnnotate(File.ReadAllBytes(Path.Combine(eng,"hybridcpu-debug-source-coverage-index-v40.json")),reportPath,Path.Combine(eng,"hybridcpu-debug-source-bytes-v3.json"),Path.Combine(eng,"hybridcpu-debug-project-graph-v3.json"),Path.Combine(eng,"hybridcpu-debug-msbuild-import-graph-v1.json"));var sourceBundle=InventoryEvidenceValidator.CreateCapturedSources(inventory,reportPath);var dependencies=File.ReadAllBytes(Path.Combine(eng,"hybridcpu-debug-dependency-index-v2.json"));InventoryEvidenceValidator.ValidateDependencies(dependencies,reportPath);supplements.Add(new("source-inventory",StudioArtifactKind.SourceInventory,"source-inventory.json",inventory,HD(inventory)));supplements.Add(new("captured-sources",StudioArtifactKind.CapturedSources,"captured-sources.json",sourceBundle,HD(sourceBundle)));supplements.Add(new("source-dependencies",StudioArtifactKind.SourceDependencies,"source-dependencies.json",dependencies,HD(dependencies)));}
+        var eng=Path.GetFullPath(args[11]);var reportPath=Path.Combine(eng,"hybridcpu-debug-member-dependencies-v3.json");var cscPath=CapturedCscCrosscheck(eng);var inventory=InventoryEvidenceValidator.ValidateAndAnnotate(File.ReadAllBytes(Path.Combine(eng,"hybridcpu-debug-source-coverage-index-v40.json")),reportPath,Path.Combine(eng,"hybridcpu-debug-source-bytes-v3.json"),Path.Combine(eng,"hybridcpu-debug-project-graph-v3.json"),Path.Combine(eng,"hybridcpu-debug-msbuild-import-graph-v1.json"),cscPath);var sourceBundle=InventoryEvidenceValidator.CreateCapturedSources(inventory,reportPath);var dependencies=File.ReadAllBytes(Path.Combine(eng,"hybridcpu-debug-dependency-index-v2.json"));InventoryEvidenceValidator.ValidateDependencies(dependencies,reportPath);supplements.Add(new("source-inventory",StudioArtifactKind.SourceInventory,"source-inventory.json",inventory,HD(inventory)));supplements.Add(new("captured-sources",StudioArtifactKind.CapturedSources,"captured-sources.json",sourceBundle,HD(sourceBundle)));supplements.Add(new("source-dependencies",StudioArtifactKind.SourceDependencies,"source-dependencies.json",dependencies,HD(dependencies)));if(cscPath is not null){var cscBytes=File.ReadAllBytes(cscPath);supplements.Add(new("captured-csc-argv-crosscheck",StudioArtifactKind.CandidateRunProvenance,"csc-argv-crosscheck.json",cscBytes,HD(cscBytes)));}}
     if(args.Length==12 && (args[0] is "--ordered-admission-mlir" or "--scored-admission-mlir" or "--collected-admission-mlir" or "--ranked-admission-mlir" or "--fairness-admission-mlir" or "--nomination-admission-mlir" or "--nomination-repeat-mlir" or "--attempt-gates-mlir") && Directory.Exists(args[11]))
     {
         var eng=Path.GetFullPath(args[11]); var reportPath=Path.Combine(eng,"hybridcpu-debug-member-dependencies-v3.json");
-        var inventory=InventoryEvidenceValidator.ValidateAndAnnotate(File.ReadAllBytes(Path.Combine(eng,"hybridcpu-debug-source-coverage-index-v40.json")),reportPath,Path.Combine(eng,"hybridcpu-debug-source-bytes-v3.json"),Path.Combine(eng,"hybridcpu-debug-project-graph-v3.json"),Path.Combine(eng,"hybridcpu-debug-msbuild-import-graph-v1.json"));
+        var cscPath=CapturedCscCrosscheck(eng);var inventory=InventoryEvidenceValidator.ValidateAndAnnotate(File.ReadAllBytes(Path.Combine(eng,"hybridcpu-debug-source-coverage-index-v40.json")),reportPath,Path.Combine(eng,"hybridcpu-debug-source-bytes-v3.json"),Path.Combine(eng,"hybridcpu-debug-project-graph-v3.json"),Path.Combine(eng,"hybridcpu-debug-msbuild-import-graph-v1.json"),cscPath);
         using(var index=System.Text.Json.JsonDocument.Parse(inventory)) { var identities=index.RootElement.GetProperty("capturedSourceFiles").EnumerateArray().ToDictionary(x=>x.GetProperty("path").GetString()!,StringComparer.OrdinalIgnoreCase); for(int i=0;i<sources.Length;i++){var path=Path.GetFullPath(args[i+1]);if(!identities.TryGetValue(path,out var identity)||identity.GetProperty("sha256").GetString()!=HD(sources[i]))throw new InvalidDataException("Inventory does not capture current projection input: "+path);} }
         var capture=InventoryEvidenceValidator.CreateCapturedSources(inventory,reportPath); var dependencies=File.ReadAllBytes(Path.Combine(eng,"hybridcpu-debug-dependency-index-v2.json")); InventoryEvidenceValidator.ValidateDependencies(dependencies,reportPath);
-        supplements.Add(new("source-inventory",StudioArtifactKind.SourceInventory,"source-inventory.json",inventory,HD(inventory))); supplements.Add(new("captured-sources",StudioArtifactKind.CapturedSources,"captured-sources.json",capture,HD(capture))); supplements.Add(new("source-dependencies",StudioArtifactKind.SourceDependencies,"source-dependencies.json",dependencies,HD(dependencies)));
+        supplements.Add(new("source-inventory",StudioArtifactKind.SourceInventory,"source-inventory.json",inventory,HD(inventory))); supplements.Add(new("captured-sources",StudioArtifactKind.CapturedSources,"captured-sources.json",capture,HD(capture))); supplements.Add(new("source-dependencies",StudioArtifactKind.SourceDependencies,"source-dependencies.json",dependencies,HD(dependencies)));if(cscPath is not null){var cscBytes=File.ReadAllBytes(cscPath);supplements.Add(new("captured-csc-argv-crosscheck",StudioArtifactKind.CandidateRunProvenance,"csc-argv-crosscheck.json",cscBytes,HD(cscBytes)));}
     }
     if(args.Length>=11 && args[0]=="--two-admission-mlir"){string run=Path.GetFullPath(args[10]);if(!Directory.Exists(run)||(File.GetAttributes(run)&FileAttributes.ReparsePoint)!=0)throw new InvalidDataException("Invalid two-candidate run directory.");
         byte[] ReadEvidence(string name,long limit){var f=new FileInfo(Path.Combine(run,name));if(!f.Exists||f.Length>limit||(f.Attributes&FileAttributes.ReparsePoint)!=0)throw new InvalidDataException("Invalid two-candidate run artifact: "+name);return File.ReadAllBytes(f.FullName);}
@@ -378,6 +408,560 @@ if ((args.Length == 4 || args.Length == 6) && args[0] == "--slot-class-mask-mlir
     }
     var request=new StudioCompilerPublicationRequest("hybridcpu-slot-class-mask","Slot class lane mask (candidate)",design.CanonicalDigest,design,new HwTargetDescription("portable","generic","circt"),report,Supplements:supplements,SourceDigest:H(source));
     Directory.CreateDirectory(args[3]); var published=await new StudioSnapshotPublisher().PublishAsync(request,args[3]); Console.WriteLine("Slot class mask candidate: "+published.StableManifestPath); return;
+}
+if (args.Length == 3 && args[0] == "--typed-slot-facts-mlir")
+{
+    if (!Path.IsPathFullyQualified(args[1]) || !Path.IsPathFullyQualified(args[2])) throw new InvalidDataException("Absolute paths required.");
+    var source = File.ReadAllBytes(args[1]);
+    static string TypedHash(byte[] b) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(b)).ToLowerInvariant();
+    var design = BridgeHwirTypedSlotFacts.Compile(source, TypedHash(source), "1bfe41a49cf11c80fa6c6aee87accb54b78b331f", new HwToolchainIdentity("11.0.100", "15.0", "hwp-hwir-comb-v1", "circt-cli"));
+    var mlir = Encoding.UTF8.GetBytes(new HierarchicalCirctMlirLowerer().LowerToMlir(design, new HardwareBackendOptions("circt-cli", "", null, new Dictionary<string, string>())).Text);
+    using var output = new FileStream(args[2], FileMode.CreateNew, FileAccess.Write, FileShare.None); output.Write(mlir); return;
+}
+if (args.Length == 7 && args[0] == "--typed-slot-facts-publish")
+{
+    if (args.Skip(1).Any(p => !Path.IsPathFullyQualified(p))) throw new InvalidDataException("Absolute paths required.");
+    static string TypedPublishHash(byte[] b) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(b)).ToLowerInvariant();
+    byte[] source = File.ReadAllBytes(args[1]);
+    var design = BridgeHwirTypedSlotFacts.Compile(source, TypedPublishHash(source), "1bfe41a49cf11c80fa6c6aee87accb54b78b331f", new HwToolchainIdentity("11.0.100", "15.0", "hwp-hwir-comb-v1", "circt-cli"));
+    string runDirectory = Path.GetFullPath(args[2]);
+    if (!Directory.Exists(runDirectory) || (File.GetAttributes(runDirectory) & FileAttributes.ReparsePoint) != 0) throw new InvalidDataException("Invalid typed-slot run directory.");
+    byte[] ReadTypedRun(string name, long limit) { var f = new FileInfo(Path.Combine(runDirectory, name)); if (!f.Exists || f.Length is < 1 || f.Length > limit || (f.Attributes & FileAttributes.ReparsePoint) != 0) throw new InvalidDataException("Missing or invalid typed-slot artifact: " + name); return File.ReadAllBytes(f.FullName); }
+    var receiptBytes = ReadTypedRun("run-receipt.json", 1_000_000); using var receiptDoc = System.Text.Json.JsonDocument.Parse(receiptBytes); var receipt = receiptDoc.RootElement;
+    if (receipt.GetProperty("schema").GetString() != "circuitweave.typed-slot-facts-rtl-run/v1" || receipt.GetProperty("status").GetString() != "PASS" || receipt.GetProperty("modelHead").GetString() != "1bfe41a49cf11c80fa6c6aee87accb54b78b331f" || receipt.GetProperty("goldenCommit").GetString() != "6946ccab9d888f7dae0a4d8e18480f436138acd9" || receipt.GetProperty("source").GetProperty("sha256").GetString() != TypedPublishHash(source) || receipt.GetProperty("simulation").GetProperty("comparedVectors").GetInt32() != 12002 || receipt.GetProperty("simulation").GetProperty("errors").GetInt32() != 0) throw new InvalidDataException("Typed-slot run receipt does not match the selected source or expected verification scope.");
+    byte[] mlir = ReadTypedRun("typed-slot.mlir", 2_000_000), rtl = ReadTypedRun("typed-slot.sv", 4_000_000), vectors = ReadTypedRun("oracle-vectors.txt", 32_000_000), testbench = ReadTypedRun("tb.sv", 32_000_000), simulationLog = ReadTypedRun("simulation.log", 1_000_000);
+    foreach (var item in new[] { ("typed-slot.mlir", mlir), ("typed-slot.sv", rtl), ("oracle-vectors.txt", vectors), ("tb.sv", testbench), ("simulation.log", simulationLog) }) if (receipt.GetProperty("artifacts").GetProperty(item.Item1).GetProperty("sha256").GetString() != TypedPublishHash(item.Item2) || receipt.GetProperty("artifacts").GetProperty(item.Item1).GetProperty("byteLength").GetInt64() != item.Item2.LongLength) throw new InvalidDataException("Typed-slot receipt artifact identity differs: " + item.Item1);
+    byte[] expectedMlir = Encoding.UTF8.GetBytes(new HierarchicalCirctMlirLowerer().LowerToMlir(design, new HardwareBackendOptions("circt-cli", "", null, new Dictionary<string, string>())).Text);
+    if (!mlir.AsSpan().SequenceEqual(expectedMlir)) throw new InvalidDataException("Typed-slot MLIR does not match selected source bytes.");
+    byte[] inventory = File.ReadAllBytes(args[4]), typedCaptured = File.ReadAllBytes(args[5]), dependencies = File.ReadAllBytes(args[6]);
+    using (var inv = System.Text.Json.JsonDocument.Parse(inventory))
+    {
+        string sourcePath = Path.GetFullPath(args[1]);
+        var record = inv.RootElement.GetProperty("capturedSourceFiles").EnumerateArray().SingleOrDefault(x => string.Equals(x.GetProperty("path").GetString(), sourcePath, StringComparison.OrdinalIgnoreCase));
+        if (record.ValueKind == System.Text.Json.JsonValueKind.Undefined || record.GetProperty("sha256").GetString() != TypedPublishHash(source) || record.GetProperty("length").GetInt64() != source.LongLength) throw new InvalidDataException("Selected typed-slot source is not exactly present in the captured inventory.");
+    }
+    var report = new CompilationStageRecord[] { new(CompilationStage.SymbolResolution, CompilationStageStatus.Completed, "Source-bound Roslyn projection; adapter inputs remain external."), new(CompilationStage.HardwareIrValidation, CompilationStageStatus.Completed, "Typed slot bundle facts HWIR candidate."), new(CompilationStage.RtlEmission, CompilationStageStatus.Completed, "firtool RTL artifact imported with run receipt."), new(CompilationStage.IndependentVerification, CompilationStageStatus.Completed, "12,002 source-oracle vectors passed in Icarus; no Golden CPU equivalence."), new(CompilationStage.EvidencePromotion, CompilationStageStatus.NotRun, "Candidate only; no Verified claim.") };
+    var provenance = Encoding.UTF8.GetBytes(System.Text.Json.JsonSerializer.Serialize(new { schema = "circuitweave.typed-slot-facts-candidate/v1", status = "StructuralOnly", scope = receipt.GetProperty("scope").GetString(), sourcePath = Path.GetFullPath(args[1]), sourceSha256 = TypedPublishHash(source), runReceiptSha256 = TypedPublishHash(receiptBytes) }));
+    var supplements = new List<StudioSupplementArtifact> { new("hierarchy-mlir", StudioArtifactKind.Mlir, "hierarchy.mlir", mlir, TypedPublishHash(mlir)), new("typed-slot-rtl", StudioArtifactKind.SystemVerilog, "typed-slot.sv", rtl, TypedPublishHash(rtl)), new("typed-slot-oracle-vectors", StudioArtifactKind.CandidateRunProvenance, "typed-slot-oracle-vectors.txt", vectors, TypedPublishHash(vectors)), new("typed-slot-testbench", StudioArtifactKind.CandidateRunProvenance, "typed-slot-testbench.sv", testbench, TypedPublishHash(testbench)), new("typed-slot-simulation-log", StudioArtifactKind.CandidateRunProvenance, "typed-slot-simulation.log", simulationLog, TypedPublishHash(simulationLog)), new("typed-slot-run-receipt", StudioArtifactKind.CandidateRunProvenance, "typed-slot-run-receipt.json", receiptBytes, TypedPublishHash(receiptBytes)), new("typed-slot-candidate", StudioArtifactKind.CandidateRunProvenance, "typed-slot-candidate.json", provenance, TypedPublishHash(provenance)), new("source-inventory", StudioArtifactKind.SourceInventory, "source-inventory.json", inventory, TypedPublishHash(inventory)), new("captured-sources", StudioArtifactKind.CapturedSources, "captured-sources.json", typedCaptured, TypedPublishHash(typedCaptured)), new("source-dependencies", StudioArtifactKind.SourceDependencies, "source-dependencies.json", dependencies, TypedPublishHash(dependencies)) };
+    var request = new StudioCompilerPublicationRequest("hybridcpu-typed-slot-facts", "HybridCPU typed VLIW slot facts (candidate)", design.CanonicalDigest, design, new HwTargetDescription("portable", "generic", "circt"), report, Supplements: supplements, SourceDigest: TypedPublishHash(source));
+    Directory.CreateDirectory(args[3]); var published = await new StudioSnapshotPublisher().PublishAsync(request, args[3]); Console.WriteLine("Typed-slot facts candidate: " + published.StableManifestPath); return;
+}
+if (args.Length == 13 && args[0] == "--consumed-decoded-bundle-slot-mask-publish")
+{
+    if (args.Skip(1).Take(5).Concat(args.Skip(6)).Any(p => !Path.IsPathFullyQualified(p))) throw new InvalidDataException("Absolute paths required.");
+    static string ConsumedPublishHash(byte[] b) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(b)).ToLowerInvariant();
+    var publishInputs = args.Skip(1).Take(5).Select(File.ReadAllBytes).ToArray();
+    const string publishModelCommit = "1bfe41a49cf11c80fa6c6aee87accb54b78b331f";
+    var publishToolchain = new HwToolchainIdentity("11.0.100", "15.0", "hwp-hwir-comb-v1", "circt-cli");
+    var publishDesign = BridgeHwirConsumedDecodedBundleSlotMask.Compile(publishInputs, publishModelCommit, publishToolchain);
+    byte[] consumedInventoryBytes = File.ReadAllBytes(args[8]); byte[] consumedCapturedBytes = File.ReadAllBytes(args[9]); byte[] consumedDependencyBytes = File.ReadAllBytes(args[10]);
+    using var consumedInventoryDocument = System.Text.Json.JsonDocument.Parse(consumedInventoryBytes);
+    using var consumedCaptureDocument = System.Text.Json.JsonDocument.Parse(consumedCapturedBytes);
+    var inventoryFiles = consumedInventoryDocument.RootElement.GetProperty("capturedSourceFiles").EnumerateArray()
+        .ToDictionary(e => e.GetProperty("path").GetString()!, e => (Hash: e.GetProperty("sha256").GetString()!, Length: e.GetProperty("length").GetInt64()), StringComparer.OrdinalIgnoreCase);
+    var capturedFiles = consumedCaptureDocument.RootElement.GetProperty("files").EnumerateArray()
+        .ToDictionary(e => e.GetProperty("path").GetString()!, e => e.GetProperty("bytes").GetBytesFromBase64(), StringComparer.OrdinalIgnoreCase);
+    for (int i = 0; i < publishInputs.Length; i++)
+    {
+        string hash = ConsumedPublishHash(publishInputs[i]);
+        string sourcePath = Path.GetFullPath(args[i + 1]);
+        if (!inventoryFiles.TryGetValue(sourcePath, out var inventoryRecord) || inventoryRecord.Hash != hash || inventoryRecord.Length != publishInputs[i].LongLength ||
+            !capturedFiles.TryGetValue(sourcePath, out byte[]? capturedSource) || ConsumedPublishHash(capturedSource) != hash)
+            throw new InvalidDataException("Pinned source bytes are not represented in attached source inventory/capture: " + hash);
+    }
+    var supplement = new List<StudioSupplementArtifact>();
+    void AddConsumedSupplement(string id, StudioArtifactKind kind, string fileName, byte[] bytes) =>
+        supplement.Add(new(id, kind, fileName, bytes, ConsumedPublishHash(bytes)));
+    AddConsumedSupplement("source-inventory", StudioArtifactKind.SourceInventory, "source-inventory.json", consumedInventoryBytes);
+    AddConsumedSupplement("captured-sources", StudioArtifactKind.CapturedSources, "captured-sources.json", consumedCapturedBytes);
+    AddConsumedSupplement("source-dependencies", StudioArtifactKind.SourceDependencies, "source-dependencies.json", consumedDependencyBytes);
+    AddConsumedSupplement("consumed-slots-rtl", StudioArtifactKind.SystemVerilog, "consumed-slots.sv", File.ReadAllBytes(args[11]));
+    AddConsumedSupplement("consumed-slots-receipt", StudioArtifactKind.CandidateRunProvenance, "simulation-receipt.json", File.ReadAllBytes(args[12]));
+    AddConsumedSupplement("consumed-slots-oracle", StudioArtifactKind.CandidateRunProvenance, "oracle.jsonl", File.ReadAllBytes(Path.Combine(args[6], "oracle.jsonl")));
+    AddConsumedSupplement("consumed-slots-vectors", StudioArtifactKind.CandidateRunProvenance, "oracle-vectors.mem", File.ReadAllBytes(Path.Combine(args[6], "oracle-vectors.mem")));
+    var stages = new CompilationStageRecord[]
+    {
+        new(CompilationStage.BindingAuthorization, CompilationStageStatus.NotRun, "No source binding authorization was performed."),
+        new(CompilationStage.SymbolResolution, CompilationStageStatus.NotRun, "Pinned Roslyn member extraction is research evidence, not Producer symbol authorization."),
+        new(CompilationStage.SourceAdmission, CompilationStageStatus.NotRun, "Runtime packet/transport fact identity is not admitted."),
+        new(CompilationStage.HardwareIrValidation, CompilationStageStatus.Completed, "Bounded consumed-slot HWIR passed the structural validator."),
+        new(CompilationStage.RtlEmission, CompilationStageStatus.Completed, "CIRCT-generated RTL is attached; this stage does not assert C# equivalence."),
+        new(CompilationStage.IndependentVerification, CompilationStageStatus.Completed, "4240 bounded-input Roslyn/Icarus comparisons; runtime identity and Golden comparison are outside this evidence."),
+        new(CompilationStage.EvidencePromotion, CompilationStageStatus.NotRun, "StructuralOnly candidate; no proof promotion.")
+    };
+    byte[] sourceDigestBytes = System.Security.Cryptography.SHA256.HashData(publishInputs.SelectMany(b => b).ToArray());
+    string sourceDigest = Convert.ToHexString(sourceDigestBytes).ToLowerInvariant();
+    var request = new StudioCompilerPublicationRequest("hybridcpu-consumed-decoded-bundle-slots-v1",
+        "Consumed decoded-bundle slots (bounded candidate)", publishDesign.CanonicalDigest, publishDesign,
+        new HwTargetDescription("portable", "generic", "circt-cli-1.163.0"), stages,
+        Supplements: supplement, SourceDigest: sourceDigest);
+    Directory.CreateDirectory(Path.GetFullPath(args[7]));
+    var result = await new StudioSnapshotPublisher().PublishAsync(request, Path.GetFullPath(args[7]));
+    Console.WriteLine($"Consumed-slot Studio candidate published: {result.StableManifestPath}; snapshot={result.SnapshotDigest}; status={result.Status}");
+    return;
+}
+if (args.Length == 9 && args[0] == "--consumed-decoded-bundle-slot-mask-mlir")
+{
+    if (args.Skip(1).Any(p => !Path.IsPathFullyQualified(p))) throw new InvalidDataException("Absolute paths required.");
+    static string ConsumedSlotHash(byte[] b) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(b)).ToLowerInvariant();
+    var inputs = args.Skip(1).Take(5).Select(File.ReadAllBytes).ToArray();
+    const string modelCommit = "1bfe41a49cf11c80fa6c6aee87accb54b78b331f";
+    var toolchain = new HwToolchainIdentity("11.0.100", "15.0", "hwp-hwir-comb-v1", "circt-cli");
+    var design = BridgeHwirConsumedDecodedBundleSlotMask.Compile(inputs, modelCommit, toolchain);
+    var canonical = new CanonicalHwirSerializer().Serialize(design);
+    var mlir = Encoding.UTF8.GetBytes(new HierarchicalCirctMlirLowerer().LowerToMlir(design,
+        new HardwareBackendOptions("circt-cli", "", null, new Dictionary<string, string>())).Text);
+    using (var hwirOut = new FileStream(args[6], FileMode.CreateNew, FileAccess.Write, FileShare.None)) hwirOut.Write(canonical);
+    using (var mlirOut = new FileStream(args[7], FileMode.CreateNew, FileAccess.Write, FileShare.None)) mlirOut.Write(mlir);
+    string[] consumedSlotNames = ["StageFlow", "Materialization", "BundleIssuePacket", "IssuePacketLane", "DecodedBundleDescriptor"];
+    var consumedSlotManifestLines = new List<string> { "modelCommit=" + modelCommit };
+    consumedSlotManifestLines.AddRange(inputs.Select((b, i) => $"{consumedSlotNames[i]}={Path.GetFullPath(args[i + 1])}|{ConsumedSlotHash(b)}"));
+    string consumedSlotManifest = string.Join(Environment.NewLine, consumedSlotManifestLines);
+    using (var hashOut = new FileStream(args[8], FileMode.CreateNew, FileAccess.Write, FileShare.None))
+    using (var writer = new StreamWriter(hashOut, new UTF8Encoding(false))) writer.Write(consumedSlotManifest);
+    Console.WriteLine($"Consumed decoded-bundle slot-mask HWIR validated: {design.CanonicalDigest}; modules={design.Design.Modules.Count}; nodes={design.Design.Modules.Sum(m => m.Nodes.Count)}; instances={design.Design.Modules.Sum(m => m.Instances.Count)}");
+    return;
+}
+if (args.Length == 5 && args[0] == "--issue-packet-lane-resolution-mlir")
+{
+    if (args.Skip(1).Any(p => !Path.IsPathFullyQualified(p)) || !Path.GetFullPath(args[4]).StartsWith(Path.GetFullPath(Path.GetTempPath()), StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("Absolute source paths and TEMP output required.");
+    var inputs = args.Skip(1).Take(3).Select(File.ReadAllBytes).ToArray();
+    static string IssueLaneHash(byte[] b) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(b)).ToLowerInvariant();
+    var design = BridgeHwirIssuePacketLaneResolution.Compile(inputs[0], inputs[1], inputs[2], inputs.Select(IssueLaneHash).ToArray(), "1bfe41a49cf11c80fa6c6aee87accb54b78b331f", new HwToolchainIdentity("11.0.100", "15.0", "hwp-hwir-comb-v1", "circt-cli"));
+    var mlir = Encoding.UTF8.GetBytes(new HierarchicalCirctMlirLowerer().LowerToMlir(design, new HardwareBackendOptions("circt-cli", "", null, new Dictionary<string, string>())).Text);
+    using var output = new FileStream(args[4], FileMode.CreateNew, FileAccess.Write, FileShare.None); output.Write(mlir); return;
+}
+if (args.Length == 6 && args[0] == "--issue-packet-lane-publish")
+{
+    if (args.Skip(1).Any(p => !Path.IsPathFullyQualified(p))) throw new InvalidDataException("Absolute paths required.");
+    static string PublishHash(byte[] b) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(b)).ToLowerInvariant();
+    var sourceBytes = args.Skip(1).Take(3).Select(File.ReadAllBytes).ToArray();
+    var artifactRoot = Path.GetFullPath(args[4]);
+    if (!Directory.Exists(artifactRoot) || (File.GetAttributes(artifactRoot) & FileAttributes.ReparsePoint) != 0) throw new InvalidDataException("Issue-packet candidate artifact directory missing or linked.");
+    byte[] ReadArtifact(string name, long max) { var path = Path.Combine(artifactRoot, name); var info = new FileInfo(path); if (!info.Exists || info.Length > max || (info.Attributes & FileAttributes.ReparsePoint) != 0) throw new InvalidDataException("Missing or invalid candidate artifact: " + name); return File.ReadAllBytes(path); }
+    var mlirBytes = ReadArtifact("issue-packet-lane.mlir", 4_000_000);
+    var rtlBytes = ReadArtifact("issue-packet-lane.sv", 4_000_000);
+    var tbBytes = ReadArtifact("tb.sv", 20_000_000);
+    var oracleBytes = ReadArtifact("oracle-vectors.txt", 4_000_000);
+    var receiptBytes = ReadArtifact("run-receipt.json", 65_536);
+    using var receiptDoc = System.Text.Json.JsonDocument.Parse(Encoding.UTF8.GetString(receiptBytes).TrimStart('\uFEFF'));
+    var runReceipt = receiptDoc.RootElement;
+    if (runReceipt.GetProperty("schema").GetString() != "circuitweave.issue-packet-lane-resolution-run/v1" || runReceipt.GetProperty("status").GetString() != "pass" ||
+        runReceipt.GetProperty("modelCommit").GetString() != "1bfe41a49cf11c80fa6c6aee87accb54b78b331f" || runReceipt.GetProperty("oracle").GetProperty("vectors").GetInt32() != 16000 ||
+        runReceipt.GetProperty("oracle").GetProperty("sha256").GetString() != PublishHash(oracleBytes) || runReceipt.GetProperty("hwirMlirSha256").GetString() != PublishHash(mlirBytes) ||
+        runReceipt.GetProperty("rtlSha256").GetString() != PublishHash(rtlBytes) || runReceipt.GetProperty("testbenchSha256").GetString() != PublishHash(tbBytes) ||
+        !runReceipt.GetProperty("modelInputs").EnumerateArray().Select((x, i) => x.GetProperty("sha256").GetString() == PublishHash(sourceBytes[i])).All(x => x))
+        throw new InvalidDataException("Candidate run receipt does not bind current inputs and outputs.");
+    var issueLaneDesign = BridgeHwirIssuePacketLaneResolution.Compile(sourceBytes[0], sourceBytes[1], sourceBytes[2], sourceBytes.Select(PublishHash).ToArray(), "1bfe41a49cf11c80fa6c6aee87accb54b78b331f", new HwToolchainIdentity("11.0.100", "15.0", "hwp-hwir-comb-v1", "circt-cli"));
+    var regenerated = Encoding.UTF8.GetBytes(new HierarchicalCirctMlirLowerer().LowerToMlir(issueLaneDesign, new HardwareBackendOptions("circt-cli", "", null, new Dictionary<string, string>())).Text);
+    if (!regenerated.AsSpan().SequenceEqual(mlirBytes)) throw new InvalidDataException("Published MLIR differs from source-bound HWIR lowering.");
+    CompilationStageRecord[] stages = [
+        new(CompilationStage.HardwareIrValidation, CompilationStageStatus.Completed, "Scalar BundleIssuePacket.TryResolvePacketLane source-bounded HWIR candidate validated."),
+        new(CompilationStage.RtlEmission, CompilationStageStatus.Completed, "CIRCT emitted RTL; exact artifact hash bound by run receipt."),
+        new(CompilationStage.IndependentVerification, CompilationStageStatus.Completed, "16,000 exact-source scalar resolver observations compared with candidate RTL in Icarus; no whole-packet or Processor equivalence claim.")];
+    var sourceDigest = PublishHash(Encoding.UTF8.GetBytes(string.Join("\n", sourceBytes.Select(PublishHash))));
+    var supplements = new List<StudioSupplementArtifact>
+    {
+        new("hierarchy-mlir", StudioArtifactKind.Mlir, "hierarchy.mlir", mlirBytes, PublishHash(mlirBytes)),
+        new("issue-packet-lane-rtl", StudioArtifactKind.SystemVerilog, "issue-packet-lane.sv", rtlBytes, PublishHash(rtlBytes)),
+        new("issue-packet-lane-oracle", StudioArtifactKind.CandidateRunProvenance, "issue-packet-lane-run.json", receiptBytes, PublishHash(receiptBytes)),
+        new("issue-packet-lane-vectors", StudioArtifactKind.CandidateRunProvenance, "issue-packet-lane-oracle-vectors.txt", oracleBytes, PublishHash(oracleBytes))
+    };
+    var request = new StudioCompilerPublicationRequest("hybridcpu-issue-packet-lane-resolution", "Issue packet scalar lane resolution (candidate)", issueLaneDesign.CanonicalDigest, issueLaneDesign,
+        new HwTargetDescription("portable", "generic", "circt"), stages, Supplements: supplements, SourceDigest: sourceDigest);
+    Directory.CreateDirectory(args[5]);
+    var publication = await new StudioSnapshotPublisher().PublishAsync(request, Path.GetFullPath(args[5]));
+    Console.WriteLine("Issue-packet lane candidate: " + publication.StableManifestPath);
+    Console.WriteLine("Published stable manifest.");
+    return;
+}
+if (args.Length == 23 && args[0] == "--issue-packet-create-materialization-publish")
+{
+    if (args.Skip(1).Take(12).Any(p => !Path.IsPathFullyQualified(p))) throw new InvalidDataException("Absolute source paths required.");
+    static string CompositionHash(byte[] b) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(b)).ToLowerInvariant();
+    var sourceBytes = args.Skip(1).Take(12).Select(File.ReadAllBytes).ToArray();
+    static byte[] ReadBoundedEvidence(string path, long max)
+    {
+        if (!Path.IsPathFullyQualified(path)) throw new InvalidDataException("Absolute evidence path required.");
+        var f = new FileInfo(path);
+        if (!f.Exists || f.Length > max || (f.Attributes & FileAttributes.ReparsePoint) != 0)
+            throw new InvalidDataException("Missing, linked, or oversized source evidence: " + path);
+        return File.ReadAllBytes(f.FullName);
+    }
+    var sourceInventoryBytes = ReadBoundedEvidence(args[15], 32L * 1024 * 1024);
+    var capturedSourcesBytes = ReadBoundedEvidence(args[16], 32L * 1024 * 1024);
+    var sourceDependenciesBytes = ReadBoundedEvidence(args[17], 32L * 1024 * 1024);
+    var cscCrosscheckBytes = ReadBoundedEvidence(args[18], 8L * 1024 * 1024);
+    var cscEvidenceIndexBytes = ReadBoundedEvidence(args[19], 8L * 1024 * 1024);
+    var cscBuildManifestBytes = ReadBoundedEvidence(args[20], 2L * 1024 * 1024);
+    var cscReceiptBytes = ReadBoundedEvidence(args[21], 128L * 1024);
+    var cscCommandBytes = ReadBoundedEvidence(args[22], 512L * 1024);
+    using var sourceInventoryDoc = System.Text.Json.JsonDocument.Parse(sourceInventoryBytes);
+    using var capturedSourcesDoc = System.Text.Json.JsonDocument.Parse(capturedSourcesBytes);
+    using var sourceDependenciesDoc = System.Text.Json.JsonDocument.Parse(sourceDependenciesBytes);
+    using var cscCrosscheckDoc = System.Text.Json.JsonDocument.Parse(cscCrosscheckBytes);
+    using var cscEvidenceIndexDoc = System.Text.Json.JsonDocument.Parse(cscEvidenceIndexBytes);
+    using var cscBuildManifestDoc = System.Text.Json.JsonDocument.Parse(cscBuildManifestBytes);
+    using var cscReceiptDoc = System.Text.Json.JsonDocument.Parse(cscReceiptBytes);
+    var sourceInventory = sourceInventoryDoc.RootElement;
+    var capturedSources = capturedSourcesDoc.RootElement;
+    var sourceDependencies = sourceDependenciesDoc.RootElement;
+    var cscCrosscheck = cscCrosscheckDoc.RootElement;
+    var cscEvidenceIndex = cscEvidenceIndexDoc.RootElement;
+    var cscBuildManifest = cscBuildManifestDoc.RootElement;
+    var cscReceipt = cscReceiptDoc.RootElement;
+    string inventorySha = CompositionHash(sourceInventoryBytes);
+    const string expectedInventoryProject = @"C:\Users\Yuriy\Desktop\HybridCPU ISE\HybridCPU_ISE\HybridCPU_ISE.csproj";
+    if (sourceInventory.GetProperty("schema").GetString() != "circuitweave.source-coverage-index/v1" ||
+        sourceInventory.GetProperty("disposition").GetString() != "incomplete-unqualified" ||
+        sourceInventory.GetProperty("project").GetString() != expectedInventoryProject ||
+        capturedSources.GetProperty("schema").GetString() != "circuitweave.captured-sources/v1" ||
+        capturedSources.GetProperty("inventorySha256").GetString() != inventorySha ||
+        sourceDependencies.GetProperty("schema").GetString() != "circuitweave.source-dependency-index/v1" ||
+        sourceDependencies.GetProperty("semanticReportSha256").GetString() != sourceInventory.GetProperty("semanticReportSha256").GetString())
+        throw new InvalidDataException("Source inventory, captures, or dependency sidecar are not a matching pinned evidence set.");
+    string cscCrosscheckSha = CompositionHash(cscCrosscheckBytes);
+    string cscEvidenceIndexSha = CompositionHash(cscEvidenceIndexBytes);
+    string cscBuildManifestSha = CompositionHash(cscBuildManifestBytes);
+    string cscCommandSha = CompositionHash(cscCommandBytes);
+    if (cscCrosscheck.GetProperty("schema").GetString() != "circuitweave.captured-csc-argv-crosscheck/v1" ||
+        cscCrosscheck.GetProperty("result").GetString() != "PASS" ||
+        cscCrosscheck.GetProperty("evidenceIndexSha256").GetString() != cscEvidenceIndexSha ||
+        cscCrosscheck.GetProperty("buildOutputManifestSha256").GetString() != cscBuildManifestSha ||
+        cscCrosscheck.GetProperty("cscCommandSha256").GetString() != cscCommandSha ||
+        cscCrosscheck.GetProperty("rootSourcesMatchedToCsc").GetBoolean() != true ||
+        cscCrosscheck.GetProperty("currentRootSourceByteHashesMatched").GetInt32() != 1135 ||
+        cscCrosscheck.GetProperty("rootCapturedSourceCount").GetInt32() != 1135 ||
+        cscCrosscheck.GetProperty("csharpSourceArgumentCount").GetInt32() != 1136 ||
+        cscCrosscheck.GetProperty("additionalGeneratedSourceCount").GetInt32() != 1 ||
+        cscCrosscheck.GetProperty("defines").GetString() != "TRACE;TESTING;DEBUG" ||
+        cscEvidenceIndex.GetProperty("schema").GetString() != "circuitweave.hybridcpu-exact-target-compilation-evidence/v1" ||
+        cscEvidenceIndex.GetProperty("result").GetString() != "PASS" ||
+        cscEvidenceIndex.GetProperty("targetProject").GetString() != expectedInventoryProject ||
+        cscEvidenceIndex.GetProperty("sourceHead").GetString() != "1bfe41a49cf11c80fa6c6aee87accb54b78b331f" ||
+        cscEvidenceIndex.GetProperty("sdk").GetString() != "11.0.100" ||
+        cscEvidenceIndex.GetProperty("msbuild").GetString() != "18.12.2.53018" ||
+        cscEvidenceIndex.GetProperty("configuration").GetString() != "Debug" ||
+        cscEvidenceIndex.GetProperty("restoreExitCode").GetInt32() != 0 ||
+        cscEvidenceIndex.GetProperty("buildExitCode").GetInt32() != 0 ||
+        cscReceipt.GetProperty("schema").GetString() != "hwir.ise-exact-target-csc-build/v1" ||
+        cscReceipt.GetProperty("result").GetString() != "PASS" ||
+        cscReceipt.GetProperty("sourceHead").GetString() != "1bfe41a49cf11c80fa6c6aee87accb54b78b331f" ||
+        cscReceipt.GetProperty("sdk").GetString() != "11.0.100" ||
+        cscReceipt.GetProperty("configuration").GetString() != "Debug" ||
+        cscReceipt.GetProperty("restoreExitCode").GetInt32() != 0 || cscReceipt.GetProperty("buildExitCode").GetInt32() != 0 ||
+        cscReceipt.GetProperty("allBuildOutputsManifestSha256").GetString() != cscBuildManifestSha ||
+        cscReceipt.GetProperty("cscCommandLineSha256").GetString() != cscCommandSha ||
+        cscBuildManifest.GetProperty("schema").GetString() != "hwir.ise-exact-build-output-manifest/v1" ||
+        cscBuildManifest.GetProperty("fileCount").GetInt32() != 151)
+        throw new InvalidDataException("Captured Debug Csc closure or its exact build evidence does not validate.");
+    var inventoryProjectRoot = Path.GetDirectoryName(expectedInventoryProject)!;
+    string rootPrefix = Path.GetFullPath(inventoryProjectRoot).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+    var inventoryFiles = sourceInventory.GetProperty("capturedSourceFiles").EnumerateArray().ToDictionary(
+        x => Path.GetFullPath(x.GetProperty("path").GetString()!), StringComparer.OrdinalIgnoreCase);
+    var inventoryRootFiles = inventoryFiles.Keys.Where(p => p.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+    var generatedCscPaths = cscCrosscheck.GetProperty("additionalGeneratedSources").EnumerateArray()
+        .Select(x => Path.GetFullPath(x.GetString()!)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+    var cscRootFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    var cscSourceRows = cscCrosscheck.GetProperty("sources").EnumerateArray().ToArray();
+    if (cscSourceRows.Length != 1136 || generatedCscPaths.Count != 1)
+        throw new InvalidDataException("Exact Csc input list has an unexpected source count.");
+    foreach (var cscSource in cscSourceRows)
+    {
+        string path = Path.GetFullPath(cscSource.GetProperty("path").GetString()!);
+        if (generatedCscPaths.Contains(path)) continue;
+        if (!path.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase) || !cscRootFiles.Add(path) ||
+            !inventoryFiles.TryGetValue(path, out var inventoryIdentity) ||
+            inventoryIdentity.GetProperty("sha256").GetString() != cscSource.GetProperty("sha256").GetString() ||
+            inventoryIdentity.GetProperty("length").GetInt64() != cscSource.GetProperty("length").GetInt64())
+            throw new InvalidDataException("An exact Debug Csc root input differs from captured inventory bytes: " + path);
+    }
+    if (cscRootFiles.Count != 1135 || !cscRootFiles.IsSubsetOf(inventoryRootFiles) || inventoryRootFiles.Count < cscRootFiles.Count)
+        throw new InvalidDataException("Exact Debug Csc source set is not fully present in the captured project-root source inventory.");
+    int capturedRootSourcesNotPassedToCsc = inventoryRootFiles.Count - cscRootFiles.Count;
+    static bool EvidenceIndexBinds(System.Text.Json.JsonElement evidence, string name, byte[] bytes, string sha)
+    {
+        foreach (var item in evidence.GetProperty("copiedItems").EnumerateArray())
+            if (string.Equals(item.GetProperty("path").GetString(), name, StringComparison.OrdinalIgnoreCase))
+                return item.GetProperty("bytes").GetInt64() == bytes.LongLength && item.GetProperty("sha256").GetString() == sha;
+        return false;
+    }
+    if (!EvidenceIndexBinds(cscEvidenceIndex, "exact-target-csc-receipt.json", cscReceiptBytes, CompositionHash(cscReceiptBytes)) ||
+        !EvidenceIndexBinds(cscEvidenceIndex, "root-csc-command.txt", cscCommandBytes, cscCommandSha) ||
+        !EvidenceIndexBinds(cscEvidenceIndex, "build-output-manifest.json", cscBuildManifestBytes, cscBuildManifestSha))
+        throw new InvalidDataException("Exact Csc evidence index does not bind its receipt, command, and build output manifest.");
+    var capturedFiles = capturedSources.GetProperty("files").EnumerateArray().ToArray();
+    if (capturedFiles.Length != inventoryFiles.Count)
+        throw new InvalidDataException("Captured source count differs from its inventory.");
+    var capturedFilePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    foreach (var file in capturedFiles)
+    {
+        string path = file.GetProperty("path").GetString() ?? throw new InvalidDataException("Captured source path missing.");
+        byte[] bytes = file.GetProperty("bytes").GetBytesFromBase64();
+        if (!capturedFilePaths.Add(path) || !inventoryFiles.TryGetValue(path, out var identity) ||
+            identity.GetProperty("sha256").GetString() != CompositionHash(bytes) ||
+            identity.GetProperty("length").GetInt64() != bytes.LongLength)
+            throw new InvalidDataException("Captured source bytes differ from their inventory identity: " + path);
+    }
+    var generatedIdentities = sourceInventory.GetProperty("generatedSourceFiles").EnumerateArray().ToDictionary(
+        x => x.GetProperty("path").GetString()!, StringComparer.OrdinalIgnoreCase);
+    var capturedGenerated = capturedSources.GetProperty("generatedFiles").EnumerateArray().ToArray();
+    if (capturedGenerated.Length != generatedIdentities.Count)
+        throw new InvalidDataException("Captured generated source count differs from its inventory.");
+    foreach (var file in capturedGenerated)
+    {
+        string path = file.GetProperty("path").GetString() ?? throw new InvalidDataException("Generated source path missing.");
+        byte[] bytes = file.GetProperty("bytes").GetBytesFromBase64();
+        if (!generatedIdentities.TryGetValue(path, out var identity) ||
+            identity.GetProperty("sha256").GetString() != CompositionHash(bytes) ||
+            identity.GetProperty("length").GetInt64() != bytes.LongLength)
+            throw new InvalidDataException("Generated source bytes differ from their inventory identity: " + path);
+    }
+    for (int i = 0; i < sourceBytes.Length; i++)
+    {
+        string path = Path.GetFullPath(args[i + 1]);
+        if (!inventoryFiles.TryGetValue(path, out var identity) || identity.GetProperty("sha256").GetString() != CompositionHash(sourceBytes[i]) ||
+            identity.GetProperty("length").GetInt64() != sourceBytes[i].LongLength)
+            throw new InvalidDataException("Composition source is not bound by the attached Processor inventory: " + path);
+    }
+    string[] createExpected = [
+        "9a46971ca2c41a52611a4c7fb65991df90c7645d1e25b21cbad63c38268b049c",
+        "9ce089b7aabba6c9872a7320c5890cac6da414255046c780250e0e4808732667",
+        "28349db7aa7df0d16747099ed952f742adb59b195f7a21ae3c3826b7052d1557",
+        "489edf25fe528393aba2e298c259e7929f59260430b4946ccea4c713065d9ff1",
+        "06cac68870c46136250bfdc4c5b195c6f569d7113d7c5d10bfbc41d5b0797f19",
+        "3337b0187d2345b7bc40f8c2dd7732c5757696c2a91028353bd15dbf53e6cbe4",
+        "ad3878ae15aad02e44f181ad7abb26d40b7da13ca6a7e46ae003b4a8a5e98c2f"
+    ];
+    string[] materializationExpected = [
+        "8d265200a0faabc52f7c5b62eea7fa04a938f9fe1b8f61326aa3bed83bc39328",
+        "9a46971ca2c41a52611a4c7fb65991df90c7645d1e25b21cbad63c38268b049c",
+        "030a4262d0d57db5185b70e20ac3c61cce37bd471aa10116ce309b30971d665c"
+    ];
+    string[] resolverExpected = [
+        "672e9d2523dd04068dc63650a7f52a7df67a904abe57c5639abb3b8b89d2317e",
+        "ad3878ae15aad02e44f181ad7abb26d40b7da13ca6a7e46ae003b4a8a5e98c2f",
+        "030a4262d0d57db5185b70e20ac3c61cce37bd471aa10116ce309b30971d665c",
+        "9a46971ca2c41a52611a4c7fb65991df90c7645d1e25b21cbad63c38268b049c"
+    ];
+    if (!sourceBytes.Take(7).Select(CompositionHash).SequenceEqual(createExpected, StringComparer.Ordinal) ||
+        !sourceBytes.Skip(7).Take(3).Select(CompositionHash).SequenceEqual(materializationExpected, StringComparer.Ordinal) ||
+        !new[] { sourceBytes[10], sourceBytes[11], sourceBytes[9], sourceBytes[8] }.Select(CompositionHash).SequenceEqual(resolverExpected, StringComparer.Ordinal))
+        throw new InvalidDataException("Composition source snapshot differs from pinned model bytes.");
+    string artifactRoot = Path.GetFullPath(args[13]);
+    if (!Directory.Exists(artifactRoot) || (File.GetAttributes(artifactRoot) & FileAttributes.ReparsePoint) != 0) throw new InvalidDataException("Composition artifact directory missing or linked.");
+    byte[] ReadCompositionArtifact(string name, long max) { var f = new FileInfo(Path.Combine(artifactRoot, name)); if (!f.Exists || f.Length > max || (f.Attributes & FileAttributes.ReparsePoint) != 0) throw new InvalidDataException("Missing or invalid composition artifact: " + name); return File.ReadAllBytes(f.FullName); }
+    var mlirBytes = ReadCompositionArtifact("composition.mlir", 12_000_000);
+    var hwirBytes = ReadCompositionArtifact("composition.hwir.json", 12_000_000);
+    var rtlBytes = ReadCompositionArtifact("composition.sv", 16_000_000);
+    var tbBytes = ReadCompositionArtifact("composition_tb.sv", 4_000_000);
+    var oracleBytes = ReadCompositionArtifact("oracle.jsonl", 16_000_000);
+    var vectorBytes = ReadCompositionArtifact("composition-oracle-vectors.mem", 8_000_000);
+    var receiptBytes = ReadCompositionArtifact("simulation-receipt.json", 65_536);
+    var sourceHashesBytes = ReadCompositionArtifact("source-hashes.txt", 65_536);
+    var createOracleBytes = ReadCompositionArtifact("create-oracle.jsonl", 8_000_000);
+    string[] createSourceNames = [
+        "Pipeline/Core/RuntimeClusterAdmissionPreparation.BundleIssuePacket.cs", "Legality/ClusterIssueIntent.cs",
+        "Decoder/ClusterIssuePreparation.cs", "Pipeline/Scheduling/SlotLegality/SlotClassDefinitions.cs",
+        "Pipeline/Scheduling/SlotPlacementMetadata.cs", "Pipeline/Metadata/BundleMetadata.cs", "Decoder/DecodedBundleDescriptor.cs"
+    ];
+    string[] materializationSourceNames = [
+        "Pipeline/ExecutionFlow/Materialization/CPU_Core.PipelineExecution.Materialization.cs",
+        "Pipeline/Core/RuntimeClusterAdmissionPreparation.BundleIssuePacket.cs", "Pipeline/Core/RuntimeClusterAdmissionPreparation.IssuePacketLane.cs"
+    ];
+    string[] resolverSourceNames = [
+        "Pipeline/ExecutionFlow/StageFlow/CPU_Core.PipelineExecution.StageFlow.cs", "Decoder/DecodedBundleDescriptor.cs",
+        "Pipeline/Core/RuntimeClusterAdmissionPreparation.IssuePacketLane.cs", "Pipeline/Core/RuntimeClusterAdmissionPreparation.BundleIssuePacket.cs"
+    ];
+    byte[] expectedSourceHashes = Encoding.UTF8.GetBytes(string.Join(Environment.NewLine,
+        ["commit=1bfe41a49cf11c80fa6c6aee87accb54b78b331f",
+            .. sourceBytes.Take(7).Select((b, i) => $"create[{i}]={createSourceNames[i]}|{CompositionHash(b)}"),
+            .. sourceBytes.Skip(7).Take(3).Select((b, i) => $"materialization[{i}]={materializationSourceNames[i]}|{CompositionHash(b)}"),
+            .. new[] { sourceBytes[10], sourceBytes[11], sourceBytes[9], sourceBytes[8] }.Select((b, i) => $"resolver[{i}]={resolverSourceNames[i]}|{CompositionHash(b)}")]) );
+    if (!sourceHashesBytes.AsSpan().SequenceEqual(expectedSourceHashes))
+        throw new InvalidDataException("Composition source hash manifest does not bind all 14 positional model inputs.");
+    using var receiptDoc = System.Text.Json.JsonDocument.Parse(receiptBytes);
+    var receipt = receiptDoc.RootElement;
+    if (receipt.GetProperty("schema").GetString() != "circuitweave.issue-packet-nonscalar-resolver-simulation/v1" ||
+        receipt.GetProperty("simulation").GetString() != "PASS" || receipt.GetProperty("oracleCases").GetInt32() != 5290 ||
+        !receipt.GetProperty("compositionSimulation").GetString()!.StartsWith("PASS:", StringComparison.Ordinal) ||
+        receipt.GetProperty("zeroOutputMutation").GetString() != "DETECTED" ||
+        receipt.GetProperty("modelCommit").GetString() != "1bfe41a49cf11c80fa6c6aee87accb54b78b331f" ||
+        receipt.GetProperty("artifacts").GetProperty("composition.sv").GetString() != CompositionHash(rtlBytes) ||
+        receipt.GetProperty("artifacts").GetProperty("composition.mlir").GetString() != CompositionHash(mlirBytes) ||
+        receipt.GetProperty("artifacts").GetProperty("composition.hwir.json").GetString() != CompositionHash(hwirBytes) ||
+        receipt.GetProperty("artifacts").GetProperty("composition_tb.sv").GetString() != CompositionHash(tbBytes) ||
+        receipt.GetProperty("artifacts").GetProperty("oracle.jsonl").GetString() != CompositionHash(oracleBytes) ||
+        receipt.GetProperty("artifacts").GetProperty("composition-oracle-vectors.mem").GetString() != CompositionHash(vectorBytes))
+        throw new InvalidDataException("Composition simulation receipt does not bind candidate artifacts.");
+    if (receipt.GetProperty("artifacts").GetProperty("create-oracle.jsonl").GetString() != CompositionHash(createOracleBytes))
+        throw new InvalidDataException("Composition simulation receipt does not bind the independent Create oracle rows.");
+    if (receipt.GetProperty("compositionVectors").GetInt32() != 4008 ||
+        receipt.GetProperty("compositionDifferentSlotAndLaneMaskCases").GetInt32() != 3746 ||
+        !receipt.GetProperty("compositionSimulation").GetString()!.Contains("slot-domain scalar mask", StringComparison.Ordinal) ||
+        !receipt.GetProperty("compositionSimulation").GetString()!.Contains("physical-lane occupancy", StringComparison.Ordinal))
+        throw new InvalidDataException("Composition receipt lacks corrected slot/lane domain and directed mismatch coverage.");
+    using (var createOracleDoc = System.Text.Json.JsonDocument.Parse(Encoding.UTF8.GetString(createOracleBytes).Split('\n', 2)[0].TrimEnd('\r')))
+    {
+        var createOracleHeader = createOracleDoc.RootElement;
+        if (createOracleHeader.GetProperty("schema").GetString() != "circuitweave.bundle-issue-packet-create-oracle/v1" ||
+            createOracleHeader.GetProperty("modelCommit").GetString() != "1bfe41a49cf11c80fa6c6aee87accb54b78b331f" ||
+            !createOracleHeader.GetProperty("sources").EnumerateArray().Select(x => x.GetProperty("sha256").GetString())
+                .SequenceEqual(new[] { createExpected[0], createExpected[3], createExpected[4], createExpected[2], createExpected[1] }, StringComparer.Ordinal))
+            throw new InvalidDataException("Composition Create oracle header differs from the pinned source inputs.");
+    }
+    if (Encoding.UTF8.GetString(oracleBytes).Split('\n', StringSplitOptions.RemoveEmptyEntries).Length != 5291)
+        throw new InvalidDataException("The source oracle does not contain exactly 5290 rows plus a header.");
+    var toolchain = new HwToolchainIdentity("11.0.100", "15.0", "hwp-hwir-comb-v1", "circt-cli");
+    var design = BridgeHwirIssuePacketMaterializationComposition.Compile(sourceBytes[0], sourceBytes[1], sourceBytes[2], sourceBytes[3], sourceBytes[4], sourceBytes[5], sourceBytes[6], sourceBytes[7], sourceBytes[0], sourceBytes[9], sourceBytes[10], sourceBytes[11], createExpected, materializationExpected, resolverExpected, "1bfe41a49cf11c80fa6c6aee87accb54b78b331f", toolchain);
+    var regeneratedHwir = new CanonicalHwirSerializer().Serialize(design);
+    if (!regeneratedHwir.AsSpan().SequenceEqual(hwirBytes)) throw new InvalidDataException("Composition canonical HWIR differs from current pinned source lowering.");
+    var regeneratedMlir = Encoding.UTF8.GetBytes(new HierarchicalCirctMlirLowerer().LowerToMlir(design, new HardwareBackendOptions("circt-cli", "", null, new Dictionary<string, string>())).Text);
+    if (!regeneratedMlir.AsSpan().SequenceEqual(mlirBytes)) throw new InvalidDataException("Composition MLIR differs from current source-bound HWIR lowering.");
+    CompilationStageRecord[] stages = [
+        new(CompilationStage.HardwareIrValidation, CompilationStageStatus.Completed, "Source-pinned Create allocation, executable non-scalar hazard resolution and eight materialization eligibility instances validate as a six-module HWIR hierarchy."),
+        new(CompilationStage.RtlEmission, CompilationStageStatus.Completed, "CIRCT emitted resolver and integrated hierarchical SystemVerilog; exact bytes are receipt-bound."),
+        new(CompilationStage.IndependentVerification, CompilationStageStatus.Completed, "5,290 exact-source resolver rows and 4,008 integrated rows passed Icarus/VVP, including 3,746 rows where shared scalar slot mask differs from Create physical assigned-lane mask. Create outputs are checked separately; occupancy gates all eight eligibility instances. Runtime packet-fact identity and Golden equivalence remain unproven."),
+        new(CompilationStage.EvidencePromotion, CompilationStageStatus.NotRun, "Candidate only; not Verified against Golden.")];
+    var sourceDigest = CompositionHash(Encoding.UTF8.GetBytes(string.Join("\n", sourceBytes.Select(CompositionHash))));
+    var note = Encoding.UTF8.GetBytes(System.Text.Json.JsonSerializer.Serialize(new { schema = "circuitweave.issue-packet-create-materialization-composition-candidate/v3", status = "unqualified", modelCommit = "1bfe41a49cf11c80fa6c6aee87accb54b78b331f", sourceInputs = sourceBytes.Select((b, i) => new { path = Path.GetFullPath(args[i + 1]), sha256 = CompositionHash(b) }).ToArray(), cscConfiguration = "Debug", cscSourceClosure = "PASS: 1135 project-root sources plus one generated source; all 1135 root byte identities match captured inventory", capturedRootSourcesNotPassedToCsc, cscCrosscheckSha256 = cscCrosscheckSha, cscEvidenceIndexSha256 = cscEvidenceIndexSha, cscBuildManifestSha256 = cscBuildManifestSha, cscReceiptSha256 = CompositionHash(cscReceiptBytes), cscCommandSha256 = cscCommandSha, sourceInventorySha256 = inventorySha, sourceInventoryDisposition = "semantic inventory remains incomplete-unqualified; exact Debug root Csc source closure is separately crosschecked; hardware roles remain unclassified", capturedSourcesSha256 = CompositionHash(capturedSourcesBytes), sourceDependenciesSha256 = CompositionHash(sourceDependenciesBytes), oracleCases = 5290, compositionSimulation = "PASS; Create and resolver share the slot-domain scalar mask; physical assigned-lane mask is separate and gates materialization; mismatch masks are included", scope = "Bounded combinational Create, exact-source non-scalar resolver projection and materialization eligibility. Input fact relationship remains compositional; no runtime identity, Golden equivalence, stateful timing or full Processor proof." }));
+    var supplements = new List<StudioSupplementArtifact> {
+        new("hierarchy-mlir", StudioArtifactKind.Mlir, "hierarchy.mlir", mlirBytes, CompositionHash(mlirBytes)),
+        new("composition-hwir", StudioArtifactKind.CandidateRunProvenance, "composition.hwir.json", hwirBytes, CompositionHash(hwirBytes)),
+        new("composition-rtl", StudioArtifactKind.SystemVerilog, "composition.sv", rtlBytes, CompositionHash(rtlBytes)),
+        new("composition-testbench", StudioArtifactKind.CandidateRunProvenance, "composition-testbench.sv", tbBytes, CompositionHash(tbBytes)),
+        new("composition-oracle", StudioArtifactKind.CandidateRunProvenance, "oracle.jsonl", oracleBytes, CompositionHash(oracleBytes)),
+        new("composition-oracle-vectors", StudioArtifactKind.CandidateRunProvenance, "composition-oracle-vectors.mem", vectorBytes, CompositionHash(vectorBytes)),
+        new("composition-run-receipt", StudioArtifactKind.CandidateRunProvenance, "simulation-receipt.json", receiptBytes, CompositionHash(receiptBytes)),
+        new("composition-source-hashes", StudioArtifactKind.CandidateRunProvenance, "source-hashes.txt", sourceHashesBytes, CompositionHash(sourceHashesBytes)),
+        new("source-inventory", StudioArtifactKind.SourceInventory, "source-inventory.json", sourceInventoryBytes, CompositionHash(sourceInventoryBytes)),
+        new("captured-sources", StudioArtifactKind.CapturedSources, "captured-sources.json", capturedSourcesBytes, CompositionHash(capturedSourcesBytes)),
+        new("source-dependencies", StudioArtifactKind.SourceDependencies, "source-dependencies.json", sourceDependenciesBytes, CompositionHash(sourceDependenciesBytes)),
+        new("exact-csc-crosscheck", StudioArtifactKind.CandidateRunProvenance, "csc-argv-crosscheck.json", cscCrosscheckBytes, cscCrosscheckSha),
+        new("exact-csc-evidence-index", StudioArtifactKind.CandidateRunProvenance, "csc-evidence-index.json", cscEvidenceIndexBytes, cscEvidenceIndexSha),
+        new("exact-csc-build-manifest", StudioArtifactKind.CandidateRunProvenance, "csc-build-output-manifest.json", cscBuildManifestBytes, cscBuildManifestSha),
+        new("exact-csc-receipt", StudioArtifactKind.CandidateRunProvenance, "exact-target-csc-receipt.json", cscReceiptBytes, CompositionHash(cscReceiptBytes)),
+        new("exact-csc-command", StudioArtifactKind.CandidateRunProvenance, "root-csc-command.txt", cscCommandBytes, cscCommandSha),
+        new("composition-candidate", StudioArtifactKind.CandidateRunProvenance, "composition-candidate.json", note, CompositionHash(note))
+    };
+    var request = new StudioCompilerPublicationRequest("hybridcpu-issue-packet-create-materialization-composition-v2", "Issue packet Create, hazard resolver and materialization (candidate)", design.CanonicalDigest, design, new HwTargetDescription("portable", "generic", "circt"), stages, Supplements: supplements, SourceDigest: sourceDigest);
+    Directory.CreateDirectory(args[14]);
+    var publication = await new StudioSnapshotPublisher().PublishAsync(request, Path.GetFullPath(args[14]));
+    Console.WriteLine("Issue-packet Create/materialization composition candidate: " + publication.StableManifestPath);
+    return;
+}
+if (args.Length == 6 && args[0] == "--issue-packet-materialization-publish")
+{
+    if (args.Skip(1).Any(p => !Path.IsPathFullyQualified(p))) throw new InvalidDataException("Absolute paths required.");
+    static string MaterializeHash(byte[] b) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(b)).ToLowerInvariant();
+    var sourceBytes = args.Skip(1).Take(3).Select(File.ReadAllBytes).ToArray();
+    string[] expected = [
+        "8d265200a0faabc52f7c5b62eea7fa04a938f9fe1b8f61326aa3bed83bc39328",
+        "9a46971ca2c41a52611a4c7fb65991df90c7645d1e25b21cbad63c38268b049c",
+        "030a4262d0d57db5185b70e20ac3c61cce37bd471aa10116ce309b30971d665c"
+    ];
+    if (!sourceBytes.Select(MaterializeHash).SequenceEqual(expected, StringComparer.Ordinal))
+        throw new InvalidDataException("Materialization candidate source bytes differ from pinned model.");
+    string artifactRoot = Path.GetFullPath(args[4]);
+    if (!Directory.Exists(artifactRoot) || (File.GetAttributes(artifactRoot) & FileAttributes.ReparsePoint) != 0)
+        throw new InvalidDataException("Materialization candidate artifact directory missing or linked.");
+    byte[] ReadMatArtifact(string name, long max)
+    {
+        string path = Path.Combine(artifactRoot, name); var info = new FileInfo(path);
+        if (!info.Exists || info.Length > max || (info.Attributes & FileAttributes.ReparsePoint) != 0)
+            throw new InvalidDataException("Missing or invalid materialization artifact: " + name);
+        return File.ReadAllBytes(path);
+    }
+    var mlirBytes = ReadMatArtifact("materialization-eligibility.mlir", 1_000_000);
+    var rtlBytes = ReadMatArtifact("issue-packet-materialization.sv", 2_000_000);
+    var tbBytes = ReadMatArtifact("tb.sv", 4_000_000);
+    var oracleBytes = ReadMatArtifact("oracle.jsonl", 16_000_000);
+    var receiptBytes = ReadMatArtifact("run-receipt.json", 65_536);
+    using var receiptDoc = System.Text.Json.JsonDocument.Parse(Encoding.UTF8.GetString(receiptBytes).TrimStart('\uFEFF'));
+    var receipt = receiptDoc.RootElement;
+    if (receipt.GetProperty("schema").GetString() != "circuitweave.issue-packet-materialization-rtl-comparison/v1" ||
+        receipt.GetProperty("status").GetString() != "PASS_EXHAUSTIVE_EXACT_SOURCE_ORACLE_VS_CIRCT_RTL" ||
+        receipt.GetProperty("modelCommit").GetString() != "1bfe41a49cf11c80fa6c6aee87accb54b78b331f" ||
+        receipt.GetProperty("cases").GetInt32() != 131072 || receipt.GetProperty("mismatches").GetInt32() != 0 ||
+        receipt.GetProperty("inputs").GetProperty("oracleJsonlSha256").GetString() != MaterializeHash(oracleBytes) ||
+        receipt.GetProperty("inputs").GetProperty("mlirSha256").GetString() != MaterializeHash(mlirBytes) ||
+        receipt.GetProperty("outputs").GetProperty("systemVerilogSha256").GetString() != MaterializeHash(rtlBytes) ||
+        receipt.GetProperty("outputs").GetProperty("testbenchSha256").GetString() != MaterializeHash(tbBytes) ||
+        !new HashSet<string>(receipt.GetProperty("oracleSources").EnumerateArray().Select(x => x.GetString() ?? ""), StringComparer.Ordinal)
+            .SetEquals(expected))
+        throw new InvalidDataException("Materialization run receipt does not bind candidate artifacts.");
+    var design = BridgeHwirIssuePacketMaterializationEligibility.Compile(sourceBytes[0], sourceBytes[1], sourceBytes[2],
+        expected, "1bfe41a49cf11c80fa6c6aee87accb54b78b331f",
+        new HwToolchainIdentity("11.0.100", "15.0", "hwp-hwir-comb-v1", "circt-cli"));
+    var regenerated = Encoding.UTF8.GetBytes(new HierarchicalCirctMlirLowerer().LowerToMlir(design,
+        new HardwareBackendOptions("circt-cli", "", null, new Dictionary<string, string>())).Text);
+    if (!regenerated.AsSpan().SequenceEqual(mlirBytes)) throw new InvalidDataException("Materialization MLIR differs from source-bound HWIR lowering.");
+    CompilationStageRecord[] matStages = [
+        new(CompilationStage.HardwareIrValidation, CompilationStageStatus.Completed, "Source-bounded ShouldMaterializeIssuePacketLane predicate validated."),
+        new(CompilationStage.RtlEmission, CompilationStageStatus.Completed, "CIRCT emitted eligibility RTL; immutable receipt binds exact bytes."),
+        new(CompilationStage.IndependentVerification, CompilationStageStatus.Completed, "131,072 exhaustive exact-source observations compared with emitted RTL; this does not verify execute state or Processor behavior.")];
+    var sourceDigest = MaterializeHash(Encoding.UTF8.GetBytes(string.Join("\n", sourceBytes.Select(MaterializeHash))));
+    var supplements = new List<StudioSupplementArtifact>
+    {
+        new("hierarchy-mlir", StudioArtifactKind.Mlir, "hierarchy.mlir", mlirBytes, MaterializeHash(mlirBytes)),
+        new("materialization-eligibility-rtl", StudioArtifactKind.SystemVerilog, "issue-packet-materialization.sv", rtlBytes, MaterializeHash(rtlBytes)),
+        new("materialization-run-receipt", StudioArtifactKind.CandidateRunProvenance, "materialization-run.json", receiptBytes, MaterializeHash(receiptBytes)),
+        new("materialization-oracle-vectors", StudioArtifactKind.CandidateRunProvenance, "oracle.jsonl", oracleBytes, MaterializeHash(oracleBytes)),
+        new("materialization-testbench", StudioArtifactKind.CandidateRunProvenance, "materialization-testbench.sv", tbBytes, MaterializeHash(tbBytes))
+    };
+    var request = new StudioCompilerPublicationRequest("hybridcpu-issue-packet-materialization-eligibility",
+        "Issue packet lane materialization eligibility (candidate)", design.CanonicalDigest, design,
+        new HwTargetDescription("portable", "generic", "circt"), matStages, Supplements: supplements, SourceDigest: sourceDigest);
+    Directory.CreateDirectory(args[5]);
+    var publication = await new StudioSnapshotPublisher().PublishAsync(request, Path.GetFullPath(args[5]));
+    Console.WriteLine("Issue-packet materialization eligibility candidate: " + publication.StableManifestPath);
+    Console.WriteLine("Published stable manifest.");
+    return;
+}
+if (args.Length == 10 && args[0] == "--issue-packet-create-publish")
+{
+    if (args.Skip(1).Any(p => !Path.IsPathFullyQualified(p))) throw new InvalidDataException("Absolute paths required.");
+    static string CreateHash(byte[] b) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(b)).ToLowerInvariant();
+    var sourceBytes = args.Skip(1).Take(7).Select(File.ReadAllBytes).ToArray();
+    var artifactRoot = Path.GetFullPath(args[8]);
+    if (!Directory.Exists(artifactRoot) || (File.GetAttributes(artifactRoot) & FileAttributes.ReparsePoint) != 0) throw new InvalidDataException("Create candidate artifact directory missing or linked.");
+    byte[] ReadCreateArtifact(string name, long max) { var path = Path.Combine(artifactRoot, name); var info = new FileInfo(path); if (!info.Exists || info.Length > max || (info.Attributes & FileAttributes.ReparsePoint) != 0) throw new InvalidDataException("Missing or invalid Create artifact: " + name); return File.ReadAllBytes(path); }
+    var mlirBytes = ReadCreateArtifact("issue-packet-create.mlir", 12_000_000);
+    var rtlBytes = ReadCreateArtifact("issue-packet-create.sv", 16_000_000);
+    var tbBytes = ReadCreateArtifact("tb.sv", 32_000_000);
+    var oracleBytes = ReadCreateArtifact("oracle-vectors.jsonl", 8_000_000);
+    var receiptBytes = ReadCreateArtifact("run-receipt.json", 65_536);
+    using var receiptDoc = System.Text.Json.JsonDocument.Parse(Encoding.UTF8.GetString(receiptBytes).TrimStart('\uFEFF'));
+    var receipt = receiptDoc.RootElement;
+    if (receipt.GetProperty("schema").GetString() != "circuitweave.bundle-issue-packet-create-run/v1" || receipt.GetProperty("status").GetString() != "pass" ||
+        receipt.GetProperty("modelCommit").GetString() != "1bfe41a49cf11c80fa6c6aee87accb54b78b331f" || receipt.GetProperty("oracleCases").GetInt32() != 1028 ||
+        receipt.GetProperty("oracleSha256").GetString() != CreateHash(oracleBytes) || receipt.GetProperty("mlirSha256").GetString() != CreateHash(mlirBytes) ||
+        receipt.GetProperty("rtlSha256").GetString() != CreateHash(rtlBytes) || receipt.GetProperty("testbenchSha256").GetString() != CreateHash(tbBytes) ||
+        !receipt.GetProperty("modelInputs").EnumerateArray().Select((x, i) => x.GetProperty("sha256").GetString() == CreateHash(sourceBytes[i])).All(x => x))
+        throw new InvalidDataException("Create candidate receipt does not bind current source and output bytes.");
+    var createDesign = BridgeHwirIssuePacketCreateAllocation.Compile(sourceBytes[0], sourceBytes[1], sourceBytes[2], sourceBytes[3], sourceBytes[4], sourceBytes[5], sourceBytes[6],
+        sourceBytes.Select(CreateHash).ToArray(), "1bfe41a49cf11c80fa6c6aee87accb54b78b331f", new HwToolchainIdentity("11.0.100", "15.0", "hwp-hwir-comb-v1", "circt-cli"));
+    var regeneratedMlir = Encoding.UTF8.GetBytes(new HierarchicalCirctMlirLowerer().LowerToMlir(createDesign, new HardwareBackendOptions("circt-cli", "", null, new Dictionary<string, string>())).Text);
+    if (!regeneratedMlir.AsSpan().SequenceEqual(mlirBytes)) throw new InvalidDataException("Published Create MLIR differs from current source-bounded HWIR lowering.");
+    CompilationStageRecord[] createStages = [
+        new(CompilationStage.HardwareIrValidation, CompilationStageStatus.Completed, "Source-bounded BundleIssuePacket.Create lane/slot allocation projection validated."),
+        new(CompilationStage.RtlEmission, CompilationStageStatus.Completed, "CIRCT emitted allocation RTL; artifact hashes bound by run receipt."),
+        new(CompilationStage.IndependentVerification, CompilationStageStatus.Completed, "1,028 exact extracted Create allocation observations compared with RTL in Icarus; packet payload, execution handoff and Processor equivalence are outside scope.")];
+    var sourceDigest = CreateHash(Encoding.UTF8.GetBytes(string.Join("\n", sourceBytes.Select(CreateHash))));
+    var supplements = new List<StudioSupplementArtifact>
+    {
+        new("hierarchy-mlir", StudioArtifactKind.Mlir, "hierarchy.mlir", mlirBytes, CreateHash(mlirBytes)),
+        new("issue-packet-create-rtl", StudioArtifactKind.SystemVerilog, "issue-packet-create.sv", rtlBytes, CreateHash(rtlBytes)),
+        new("issue-packet-create-oracle", StudioArtifactKind.CandidateRunProvenance, "issue-packet-create-run.json", receiptBytes, CreateHash(receiptBytes)),
+        new("issue-packet-create-vectors", StudioArtifactKind.CandidateRunProvenance, "issue-packet-create-oracle-vectors.jsonl", oracleBytes, CreateHash(oracleBytes))
+    };
+    var request = new StudioCompilerPublicationRequest("hybridcpu-issue-packet-create-allocation", "Issue packet Create allocation (candidate)", createDesign.CanonicalDigest, createDesign,
+        new HwTargetDescription("portable", "generic", "circt"), createStages, Supplements: supplements, SourceDigest: sourceDigest);
+    Directory.CreateDirectory(args[9]);
+    var publication = await new StudioSnapshotPublisher().PublishAsync(request, Path.GetFullPath(args[9]));
+    Console.WriteLine("Issue-packet Create allocation candidate: " + publication.StableManifestPath);
+    Console.WriteLine("Published stable manifest.");
+    return;
 }
 if ((args.Length == 8 || args.Length == 10) && args[0] == "--opcode-bundle-mlir")
 {

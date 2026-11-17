@@ -57,5 +57,29 @@ $env:PATH = (Join-Path $OssSuite 'bin') + ';' + (Join-Path $OssSuite 'lib') + ';
 if ($LASTEXITCODE -ne 0) { throw 'RTL compilation failed.' }
 & (Join-Path $OssSuite 'bin\vvp.exe') (Join-Path $run 'sim.vvp')
 if ($LASTEXITCODE -ne 0) { throw 'Routing comparison failed.' }
+$manifestPath = Join-Path $publication 'studio.project.json'
+$manifestBytes = [IO.File]::ReadAllBytes($manifestPath)
+$manifest = [Text.Encoding]::UTF8.GetString($manifestBytes) | ConvertFrom-Json
+$candidateArtifact = $manifest.artifacts | Where-Object id -eq 'admission-candidate'
+if (@($candidateArtifact).Count -ne 1) { throw 'Admission candidate provenance artifact missing or duplicated.' }
+$candidatePath = Join-Path $publication $candidateArtifact.relativePath
+$candidate = Get-Content -LiteralPath $candidatePath -Raw | ConvertFrom-Json
+function Hash-File([string]$path) { (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant() }
+$outputs = [ordered]@{ mlirSha256 = (Hash-File $mlir); rtlPath = [IO.Path]::GetFullPath((Join-Path $run 'ordered.sv')); rtlSha256 = (Hash-File (Join-Path $run 'ordered.sv')); testbenchSha256 = (Hash-File (Join-Path $run 'tb.sv')) }
+$observationsPath = @('ranking-vectors.txt','fairness-vectors.txt') | ForEach-Object { Join-Path $run $_ } | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+if ($observationsPath) { $outputs.observationsPath = [IO.Path]::GetFullPath($observationsPath); $outputs.observationsSha256 = Hash-File $observationsPath }
+$caseCount = if ($mode -eq '--ordered-admission-mlir') { 15000 } elseif ($IncludeFairness) { 20000 } elseif ($IncludeScoreboard) { 10000 } else { 12000 }
+$semantics = if ($IncludeRepeat) { 'nomination repeat suppression/retry projection' } elseif ($IncludeNomination) { 'nomination flags and fairness projection' } elseif ($IncludeFairness) { 'fairness next-state projection' } elseif ($IncludeRanking) { 'captured ranking method and candidate composition' } elseif ($IncludeCollection) { 'candidate collection and ordered admission' } elseif ($IncludeScoreboard) { 'scoreboard pressure and ordered admission' } else { 'combinational ordered routing projection' }
+$receipt = [ordered]@{
+    schema = 'circuitweave.ordered-admission-rtl-run/v1'
+    status = 'pass'
+    mode = $mode
+    sourceInputs = @($candidate.sourceInputs)
+    publication = [ordered]@{ manifestPath = [IO.Path]::GetFullPath($manifestPath); manifestSha256 = (Hash-File $manifestPath); candidateProvenanceSha256 = (Hash-File $candidatePath); hwirSha256 = ($manifest.artifacts | Where-Object id -eq $manifest.defaultGraphArtifactId).sha256 }
+    outputs = $outputs
+    simulation = [ordered]@{ tool = 'Icarus Verilog (iverilog/vvp)'; result = 'PASS'; comparedCases = $caseCount; semantics = $semantics; waveform = 'not-generated' }
+    scope = 'Candidate-only combinational routing comparison. No stateful cycle, reset, stall, replay, retire, memory timing, waveform, or exact Golden RTL equivalence claim.'
+}
+$receipt | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath (Join-Path $run 'rtl-run-receipt.json') -Encoding utf8
 Write-Host "Publication: $publication\studio.project.json"
 Write-Host "Run artifacts: $run"

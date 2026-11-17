@@ -9,7 +9,7 @@ def sha256(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def export(replay_path: Path, capture_path: Path):
+def export(replay_path: Path, capture_path: Path, generator_report_path: Path | None = None):
     replay = json.loads(replay_path.read_text(encoding="utf-8"))
     capture = json.loads(capture_path.read_text(encoding="utf-8"))
     if replay.get("schema") != "circuitweave.project-reference-roslyn-replay/v1":
@@ -60,6 +60,20 @@ def export(replay_path: Path, capture_path: Path):
         })
     properties = capture["properties"]
     generator_provenance = None
+    if generator_report_path is not None:
+        report = json.loads(generator_report_path.read_text(encoding="utf-8"))
+        if report.get("schema") != "hardwarebridge.semantic-inventory/v1" or report.get("sourceInventorySha256") != sha256(capture_path) or report.get("projectGraphSha256") != replay.get("projectGraphSha256"):
+            raise ValueError("captured generator report identity differs from replay inputs")
+        provenance = report.get("generatorProvenance")
+        if not provenance or sha256(Path(provenance["path"])) != provenance.get("sha256"):
+            raise ValueError("captured generator assembly missing or stale")
+        outputs = provenance.get("generated", [])
+        if not outputs:
+            raise ValueError("captured generator report has no outputs")
+        for source in outputs:
+            if hashlib.sha256(source["text"].encode("utf-8")).hexdigest() != source.get("sha256"):
+                raise ValueError("captured generated text hash mismatch")
+        generator_provenance = {**provenance, "status": "msbuild-captured-output-unqualified-execution", "reportSha256": sha256(generator_report_path)}
     if generator:
         generated_sources = generator["generatedSources"]
         if not generated_sources:
@@ -115,8 +129,9 @@ if __name__ == "__main__":
     parser.add_argument("replay", type=Path)
     parser.add_argument("capture", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--generator-report", type=Path)
     args = parser.parse_args()
-    inventory = export(args.replay, args.capture)
+    inventory = export(args.replay, args.capture, args.generator_report)
     with args.output.open("x", encoding="utf-8") as stream:
         json.dump(inventory, stream, ensure_ascii=False, indent=2)
     print(f"Exported {len(inventory['types'])} source/generated types")

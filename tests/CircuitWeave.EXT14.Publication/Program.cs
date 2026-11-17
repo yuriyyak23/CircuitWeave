@@ -13,6 +13,10 @@ using CircuitWeave.Visualization.Publishing;
 using CircuitWeave.Visualization.Publishing.External;
 using CircuitWeave.Visualization.Publishing.External.ArtifactProjection;
 
+bool exportFormalBundle = args.Length == 2 && args[0] == "--export-formal-bundle";
+if (args.Length != 0 && !exportFormalBundle)
+    throw new ArgumentException("Usage: EXT14.Publication [--export-formal-bundle <new-empty-directory>]");
+
 static string Sha(byte[] bytes) =>
     Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
 static string Hash(char c) => new(c, 64);
@@ -367,6 +371,90 @@ try
     }), "EXT1402");
     Refuses(() => new ExternalToolPublicationProjection().Describe(
         Hash('X'), raw.Select(x => x.Identity).ToArray()), "EXT1403");
+
+    // Strict optional formal path: report's declared tool/scope and every linked
+    // byte are pinned. The result remains candidate provenance only.
+    var formalBytes = Utf8("{\"toolId\":\"sby\",\"proofScopeId\":\"scope_sby\",\"status\":\"PASS\"}");
+    var strictRaw = raw.Select(x => x with { Bytes = x.Bytes.ToArray() }).ToArray();
+    int sbyIndex = Array.FindIndex(strictRaw, x => x.Identity.Role == "sby-report");
+    strictRaw[sbyIndex] = strictRaw[sbyIndex] with
+    {
+        Identity = strictRaw[sbyIndex].Identity with { Sha256 = Sha(formalBytes) },
+        Bytes = formalBytes,
+        ByteLength = formalBytes.LongLength,
+        Tool = tool with { ToolId = "sby" }
+    };
+    var formalCandidate = new ExternalFormalRunCandidate("cwstudio.formal-run-candidate/v1",
+        batch.ProjectId, batch.BuildId, "sby", tool.Version, tool.ExecutableSha256,
+        "scope_sby", "bmc", "smtbmc", "synthetic_scalar_add", Hash('1'),
+        ["p_add"], [], null, "PASS", 0, source, locked, validated.CanonicalDigest,
+        targetDigest, target.ToolchainDigest!, [new("rtl-000", rtl.Sha256)],
+        [new("rtl-000", rtl.Sha256)], "ext14-005", Sha(formalBytes), formalBytes.LongLength,
+        [], "candidateUnqualified");
+    var strictBatch = batch with { Artifacts = strictRaw, FormalRuns = [formalCandidate] };
+    var strictPublisher = ExternalToolPublicationProjection.CreatePublisher(strictBatch);
+    var formalRoot = exportFormalBundle
+        ? Path.GetFullPath(args[1])
+        : Path.Combine(Path.GetTempPath(), "cw-ext14-formal-" + Guid.NewGuid().ToString("N"));
+    if (Directory.Exists(formalRoot) && Directory.EnumerateFileSystemEntries(formalRoot).Any())
+        throw new InvalidOperationException("EXT14 export directory must be new or empty.");
+    Directory.CreateDirectory(formalRoot);
+    try
+    {
+        var formalPublication = await strictPublisher.PublishAsync(request, formalRoot);
+        Check(formalPublication.Status == StudioPublicationStatus.CandidateOnly &&
+            !formalPublication.ReusedSnapshot,
+            "formal receipt publishes only in a fresh candidate snapshot");
+        using var formalManifest = JsonDocument.Parse(
+            await File.ReadAllBytesAsync(formalPublication.StableManifestPath));
+        var formalArtifacts = formalManifest.RootElement.GetProperty("artifacts").EnumerateArray().ToArray();
+        var receiptArtifact = formalArtifacts.Single(item =>
+            item.GetProperty("id").GetString() == "ext14-formal-sby-scope_sby");
+        var reportArtifact = formalArtifacts.Single(item =>
+            item.GetProperty("id").GetString() == "ext14-005");
+        Check(receiptArtifact.GetProperty("kind").GetString() == "candidateRunProvenance" &&
+            reportArtifact.GetProperty("kind").GetString() == "verificationReport" &&
+            reportArtifact.GetProperty("mediaType").GetString() == "application/json" &&
+            reportArtifact.GetProperty("relativePath").GetString()!.EndsWith("sby-report.json", StringComparison.Ordinal),
+            "formal receipt and only its linked raw report get their data-only manifest kinds");
+        string receiptPath = Path.Combine(formalRoot, receiptArtifact.GetProperty("relativePath").GetString()!
+            .Replace('/', Path.DirectorySeparatorChar));
+        string reportPath = Path.Combine(formalRoot, reportArtifact.GetProperty("relativePath").GetString()!
+            .Replace('/', Path.DirectorySeparatorChar));
+        byte[] publishedReceipt = await File.ReadAllBytesAsync(receiptPath);
+        byte[] publishedReport = await File.ReadAllBytesAsync(reportPath);
+        using var publishedReceiptJson = JsonDocument.Parse(publishedReceipt);
+        Check(Sha(publishedReceipt) == receiptArtifact.GetProperty("sha256").GetString() &&
+            Sha(publishedReport) == reportArtifact.GetProperty("sha256").GetString() &&
+            publishedReceiptJson.RootElement.GetProperty("schemaVersion").GetString() == "cwstudio.formal-run-candidate/v1" &&
+            !publishedReceiptJson.RootElement.TryGetProperty("mutationSuiteSha256", out _) &&
+            publishedReceiptJson.RootElement.GetProperty("reportArtifactId").GetString() == "ext14-005" &&
+            publishedReceiptJson.RootElement.GetProperty("reportSha256").GetString() == Sha(formalBytes),
+            "serialized SBY receipt omits the null MCY-only field and binds the emitted raw report bytes");
+        Check(formalPublication.Status == StudioPublicationStatus.CandidateOnly,
+            "formal producer publication cannot raise snapshot trust");
+    }
+    finally
+    {
+        if (!exportFormalBundle && Directory.Exists(formalRoot))
+            Directory.Delete(formalRoot, recursive: true);
+    }
+    Refuses(() => ExternalToolPublicationProjection.CreatePublisher(strictBatch with
+    {
+        FormalRuns = [formalCandidate with { ProofScopeId = "other_scope" }]
+    }), "EXT1411");
+    Refuses(() => ExternalToolPublicationProjection.CreatePublisher(strictBatch with
+    {
+        FormalRuns = [formalCandidate, formalCandidate]
+    }), "EXT1411");
+    Refuses(() => ExternalToolPublicationProjection.CreatePublisher(strictBatch with
+    {
+        FormalRuns = [formalCandidate with { ToolId = "mcy", MutationSuiteSha256 = null }]
+    }), "EXT1411");
+    Refuses(() => ExternalToolPublicationProjection.CreatePublisher(strictBatch with
+    {
+        FormalRuns = [formalCandidate with { ReportSha256 = Hash('0') }]
+    }), "EXT1411");
 
     // Existing real StudioCompilationPublicationService is the orchestration seam.
     // The fake compiler supplies only a synthetic fixture, NEVER independent proof.

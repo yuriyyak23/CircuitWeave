@@ -1,0 +1,8 @@
+<Project>
+  <PropertyGroup>
+    <PacketOwnerHwirArtifactsRoot Condition="'$(PacketOwnerHwirArtifactsRoot)' == ''">$(MSBuildThisFileDirectory)..\..\artifacts\processor-20261114\packet-owner-hwir-candidate-v1\build</PacketOwnerHwirArtifactsRoot>
+    <BaseIntermediateOutputPath>$(PacketOwnerHwirArtifactsRoot)\obj\$(MSBuildProjectName)\</BaseIntermediateOutputPath>
+    <MSBuildProjectExtensionsPath>$(BaseIntermediateOutputPath)</MSBuildProjectExtensionsPath>
+    <OutputPath>$(PacketOwnerHwirArtifactsRoot)\bin\$(MSBuildProjectName)\</OutputPath>
+  </PropertyGroup>
+</Project>

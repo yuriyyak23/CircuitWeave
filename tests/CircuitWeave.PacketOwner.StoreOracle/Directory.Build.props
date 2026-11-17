@@ -1,0 +1,8 @@
+<Project>
+  <PropertyGroup>
+    <PacketOwnerStoreArtifactsRoot Condition="'$(PacketOwnerStoreArtifactsRoot)' == ''">$(MSBuildThisFileDirectory)..\..\artifacts\processor-20261114\packet-owner-store-oracle-v1</PacketOwnerStoreArtifactsRoot>
+    <BaseIntermediateOutputPath>$(PacketOwnerStoreArtifactsRoot)\obj\</BaseIntermediateOutputPath>
+    <MSBuildProjectExtensionsPath>$(BaseIntermediateOutputPath)</MSBuildProjectExtensionsPath>
+    <OutputPath>$(PacketOwnerStoreArtifactsRoot)\bin\</OutputPath>
+  </PropertyGroup>
+</Project>

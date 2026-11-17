@@ -214,6 +214,7 @@ internal static class CandidateCliWorkflow
     {
         List<string> names = new List<string> { "--git-root", "--output", "--source-inventory", "--inventory-report", "--source-capture", "--project-graph", "--dependency-index", "--msbuild-imports" };
         if (args.Contains("--candidate-run", StringComparer.Ordinal)) names.Add("--candidate-run");
+        if (args.Contains("--csc-crosscheck", StringComparer.Ordinal)) names.Add("--csc-crosscheck");
         Dictionary<string, string> options = ParseOptions(args, names.ToArray());
         string root = Path.GetFullPath(options["--git-root"]); string workspace = Workspace(options["--output"]);
         string compilerRoot = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(root)!, "HybridCPU Compilers"));
@@ -248,7 +249,7 @@ internal static class CandidateCliWorkflow
             new HwToolchainIdentity("11.0.100", "15.0", "hwp-hwir-comb-v1", "circt-cli"), false);
         HardwareMlirModule mlir = new HierarchicalCirctMlirLowerer().LowerToMlir(candidate.Design, new HardwareBackendOptions("circt-cli", "", null, new Dictionary<string,string>()));
         byte[] mlirBytes = Encoding.UTF8.GetBytes(mlir.Text);
-        byte[] inventory = InventoryEvidenceValidator.ValidateAndAnnotate(ReadLimited(options["--source-inventory"], 32 * 1024 * 1024), options["--inventory-report"], options["--source-capture"], options["--project-graph"], options["--msbuild-imports"]);
+        byte[] inventory = InventoryEvidenceValidator.ValidateAndAnnotate(ReadLimited(options["--source-inventory"], 32 * 1024 * 1024), options["--inventory-report"], options["--source-capture"], options["--project-graph"], options["--msbuild-imports"], options.GetValueOrDefault("--csc-crosscheck"));
         byte[] sources = InventoryEvidenceValidator.CreateCapturedSources(inventory, options["--inventory-report"]);
         byte[] dependencies = ReadLimited(options["--dependency-index"], 32 * 1024 * 1024);
         InventoryEvidenceValidator.ValidateDependencies(dependencies, options["--inventory-report"]);
@@ -256,6 +257,15 @@ internal static class CandidateCliWorkflow
             new("source-inventory", StudioArtifactKind.SourceInventory, "source-inventory.json", inventory, Sha(inventory)),
             new("captured-sources", StudioArtifactKind.CapturedSources, "captured-sources.json", sources, Sha(sources)),
             new("source-dependencies", StudioArtifactKind.SourceDependencies, "source-dependencies.json", dependencies, Sha(dependencies)) };
+        if (options.TryGetValue("--csc-crosscheck", out string? cscCrosscheckPath))
+        {
+            byte[] cscCrosscheck = ReadLimited(cscCrosscheckPath, 32 * 1024 * 1024);
+            using JsonDocument annotated = JsonDocument.Parse(inventory);
+            if (annotated.RootElement.GetProperty("captureVerification").GetProperty("cscCrosscheckSha256").GetString() != Sha(cscCrosscheck))
+                throw new InvalidDataException("Csc crosscheck changed during publication preparation.");
+            supplements.Add(new("captured-csc-argv-crosscheck", StudioArtifactKind.CandidateRunProvenance,
+                "csc-argv-crosscheck.json", cscCrosscheck, Sha(cscCrosscheck)));
+        }
         byte[] canonicalHwir = new CanonicalHwirSerializer().Serialize(candidate.Design);
         supplements.Add(new("scheduler-canonical-hwir", StudioArtifactKind.CandidateRunProvenance, "scheduler-canonical-hwir.json", canonicalHwir, Sha(canonicalHwir)));
         if (options.TryGetValue("--candidate-run", out string? runPath))

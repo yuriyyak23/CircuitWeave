@@ -80,20 +80,172 @@ try
         if (session.SourceMap is { } map)
             excerpts = map.Mappings.Count(m => CapturedNodeSource.Excerpt(session, m.Source) is not null);
         int sourceCount = session.SourceInventory?.Symbols.Count ?? 0;
+        bool translationFaultSourceTransition = false;
+        bool packetOwnerSourceTransition = false;
+        bool memoryConflictSourceTransition = false;
+        bool memoryConflictSourceSearch = false;
+        bool storeAdmissionSourceTransition = false;
+        bool storeAdmissionSourceSearch = false;
+        bool packetOwnerSourceSearch = false;
+        int packetOwnerMappings = 0;
+        int storeAdmissionMappings = 0;
+        int translationFaultDerivedOutputsMapped = 0;
         if (session.SourceInventory is { } inventory)
         {
+            int expectedCapturedTextCount = (inventory.CapturedSourceFiles?.Count ?? 0) + (inventory.GeneratedSourceFiles?.Count ?? 0);
+            Check(session.CapturedSourceTexts?.Count == expectedCapturedTextCount,
+                $"Studio did not load every captured project/generated source: expected={expectedCapturedTextCount}, actual={session.CapturedSourceTexts?.Count ?? 0}.");
+            var dependencyProjectType = inventory.Symbols.SingleOrDefault(s => s.Symbol == "global::HybridCPU.ManagedRuntime.HybridCpuManagedActiveAllocationV1");
+            Check(dependencyProjectType is not null && dependencyProjectType.Declarations.Count > 0,
+                "Release dependency-project symbol is absent from source inventory.");
+            string dependencySourcePath = dependencyProjectType!.Declarations[0].File;
+            Check(session.CapturedSourceTexts!.TryGetValue(dependencySourcePath, out string? dependencySourceText) &&
+                  dependencySourceText.Contains("HybridCpuManagedActiveAllocationV1", StringComparison.Ordinal),
+                "Release dependency-project captured source bytes cannot be retrieved.");
             var all = SourceInventorySearch.Find(inventory.Symbols, "");
             Check(all.Count == sourceCount, "Source search lost symbols.");
+            bool consumedSlotCandidate = session.Project.ProjectId == "hybridcpu-consumed-decoded-bundle-slots-v1";
+            bool trapEntryCandidate = session.Project.ProjectId == "hybridcpu-trap-entry-retire";
+            bool pageFaultMetadataCandidate = session.Project.ProjectId == "hybridcpu-pagefault-delivery-composed";
+            bool memoryConflictCandidate = session.Project.ProjectId == "hybridcpu-coarse-memory-conflict-classifier-v1";
+            bool storeAdmissionCandidate = session.Project.ProjectId == "hybridcpu-single-lane-scalar-store-admission-v1";
+            var consumedSearch = consumedSlotCandidate
+                ? SourceInventorySearch.Find(inventory.Symbols, "ResolveConsumedDecodedBundleSlotMask")
+                : Array.Empty<SourceInventorySearch.Match>();
+            if (consumedSlotCandidate)
+                Check(consumedSearch.Any(m => m.MatchingMembers > 0), "Consumed-slot Processor member is not searchable in captured inventory.");
+            var memoryConflictSearch = memoryConflictCandidate
+                ? SourceInventorySearch.Find(inventory.Symbols, "HasCoarseMemoryConflict")
+                : Array.Empty<SourceInventorySearch.Match>();
+            memoryConflictSourceSearch = memoryConflictSearch.Any(m => m.MatchingMembers > 0);
+            if (memoryConflictCandidate)
+                Check(memoryConflictSearch.Any(m => m.MatchingMembers > 0 && m.Symbol.Symbol.EndsWith("YAKSys_Hybrid_CPU.Core.Legality.BundleLegalityAnalyzer", StringComparison.Ordinal)),
+                    "Coarse memory conflict method is not searchable in captured inventory.");
+            var storeAdmissionSearch = storeAdmissionCandidate
+                ? SourceInventorySearch.Find(inventory.Symbols, "TryAcceptScalarStore")
+                : Array.Empty<SourceInventorySearch.Match>();
+            storeAdmissionSourceSearch = storeAdmissionSearch.Any(m => m.MatchingMembers > 0);
+            if (storeAdmissionCandidate)
+                Check(storeAdmissionSearch.Any(m => m.MatchingMembers > 0 && m.Symbol.Symbol.EndsWith("HybridCPU_ISE.CloseToHSL.Memory.Timing.MemoryCycleController", StringComparison.Ordinal)),
+                    "Single-lane store admission method is not searchable in captured inventory.");
+            var trapEntrySearch = trapEntryCandidate
+                ? SourceInventorySearch.Find(inventory.Symbols, "CreatePipelineEvent")
+                : Array.Empty<SourceInventorySearch.Match>();
+            if (trapEntryCandidate)
+                Check(trapEntrySearch.Any(m => m.Symbol.Symbol.Contains("TrapMicroOp", StringComparison.Ordinal) && m.MatchingMembers > 0),
+                    "TrapMicroOp event-construction member is not searchable in captured inventory.");
+            var translationFaultSearch = pageFaultMetadataCandidate
+                ? SourceInventorySearch.Find(inventory.Symbols, "CpuInstructionTranslationFault")
+                : Array.Empty<SourceInventorySearch.Match>();
+            if (pageFaultMetadataCandidate)
+                Check(translationFaultSearch.Any(m => m.Symbol.Symbol.EndsWith(".CpuInstructionTranslationFault", StringComparison.Ordinal) && m.MatchingMembers > 0),
+                    "CpuInstructionTranslationFault type is not searchable in captured inventory.");
             foreach (var processor in inventory.Symbols.Where(s => s.Symbol.EndsWith("YAKSys_Hybrid_CPU.Processor", StringComparison.Ordinal)))
             {
                 Check(SourceInventorySearch.Find(inventory.Symbols, processor.Symbol).Any(m => m.Symbol == processor), "Processor selection failed.");
                 Check(processor.Declarations.Count > 0, "Processor partial locations missing.");
                 Check(processor.Declarations.SelectMany(d => d.MemberIds ?? Array.Empty<string>()).All(id => processor.Members?.Any(m => m.Id == id) == true), "Partial member identity missing.");
             }
+            if (session.Project.ProjectId == "hybridcpu-packet-owner-partial-grant")
+            {
+                const string symbol = "YAKSys_Hybrid_CPU.Processor.CPU_Core.TryPreparePacketOwnerScalarIssue";
+                var search = SourceInventorySearch.Find(inventory.Symbols, "TryPreparePacketOwnerScalarIssue");
+                packetOwnerSourceSearch = search.Any(match => match.MatchingMembers > 0 && match.Symbol.Symbol.EndsWith("YAKSys_Hybrid_CPU.Processor.CPU_Core", StringComparison.Ordinal));
+                Check(packetOwnerSourceSearch, "Packet-owner source member is not searchable in captured Release inventory.");
+                var mapped = session.SourceMap?.Mappings.Where(m => m.Source.Symbol == symbol &&
+                    m.Source.RelativePath.EndsWith("CPU_Core.PacketOwnerIssue.cs", StringComparison.Ordinal)).ToArray()
+                    ?? Array.Empty<StudioImportedSourceMapping>();
+                packetOwnerMappings = mapped.Length;
+                Check(mapped.Length > 0, "Packet-owner caller has no source-map entry.");
+                Check(mapped.Any(m => graph.GetPath(m.GraphNodeId).Contains(session.Graph.TopModuleId)),
+                    "Packet-owner graph node cannot be selected in its hierarchy.");
+                Check(mapped.Any(m => m.Source.Repository.StartsWith("urn:circuitweave:dirty-source-capture:sha256:", StringComparison.Ordinal) &&
+                    m.Source.Commit.Length == 40 && CapturedNodeSource.Excerpt(session, m.Source)?.Contains("TryPreparePacketOwnerScalarIssue", StringComparison.Ordinal) == true),
+                    "Packet-owner source-map entry does not resolve to its exact captured source excerpt.");
+                packetOwnerSourceTransition = true;
+            }
+            if (memoryConflictCandidate && session.SourceMap is { } memoryConflictMap)
+            {
+                const string symbol = "YAKSys_Hybrid_CPU.Core.Legality.BundleLegalityAnalyzer.HasCoarseMemoryConflict";
+                var mapped = memoryConflictMap.Mappings.Where(m => m.Source.Symbol == symbol &&
+                    m.Source.RelativePath.EndsWith("BundleLegalityAnalyzer.cs", StringComparison.Ordinal)).ToArray();
+                Check(mapped.Length > 0, "Coarse-memory-conflict HWIR node has no source-map entry.");
+                Check(mapped.Any(m => graph.GetPath(m.GraphNodeId).Contains(session.Graph.TopModuleId)),
+                    "Coarse-memory-conflict source node is not addressable under the module hierarchy.");
+                Check(mapped.Any(m => m.Source.Repository.StartsWith("urn:circuitweave:dirty-source-capture:sha256:", StringComparison.Ordinal) &&
+                    m.Source.Commit.Length == 40 && CapturedNodeSource.Excerpt(session, m.Source)?.Contains("HasCoarseMemoryConflict", StringComparison.Ordinal) == true),
+                    "Coarse-memory-conflict source map does not transition to exact captured source text.");
+                memoryConflictSourceTransition = true;
+            }
+            if (storeAdmissionCandidate && session.SourceMap is { } storeAdmissionMap)
+            {
+                const string symbol = "HybridCPU_ISE.CloseToHSL.Memory.Timing.MemoryCycleController.TryAcceptScalarStore";
+                var mapped = storeAdmissionMap.Mappings.Where(m => m.Source.Symbol == symbol &&
+                    m.Source.RelativePath.EndsWith("MemoryCycleController.cs", StringComparison.Ordinal)).ToArray();
+                storeAdmissionMappings = mapped.Length;
+                Check(mapped.Length > 0, "Single-lane store admission HWIR node has no source-map entry.");
+                Check(mapped.Any(m => graph.GetPath(m.GraphNodeId).Contains(session.Graph.TopModuleId)),
+                    "Single-lane store admission source node is not addressable under the module hierarchy.");
+                Check(mapped.Any(m => m.Source.Repository.StartsWith("urn:circuitweave:dirty-source-capture:sha256:", StringComparison.Ordinal) &&
+                    m.Source.Commit.Length == 40 && CapturedNodeSource.Excerpt(session, m.Source)?.Contains("TryAcceptScalarStore", StringComparison.Ordinal) == true),
+                    "Single-lane store admission source map does not transition to exact captured source text.");
+                storeAdmissionSourceTransition = true;
+            }
             if (session.CapturedSourceTexts is { Count: > 0 } && session.SourceMap?.Mappings.Any(m => m.Source.Symbol is not null) == true)
                 Check(excerpts > 0, "No mapped captured source can be selected.");
+            if (session.SourceMap is { } sourceMap && consumedSearch.Any())
+            {
+                const string consumedSymbol = "YAKSys_Hybrid_CPU.Processor.CPU_Core.ResolveConsumedDecodedBundleSlotMask";
+                var mapped = sourceMap.Mappings.Where(m => m.Source.Symbol == consumedSymbol).ToArray();
+                Check(mapped.Length > 0, "Consumed-slot source member has no graph/source-map entry.");
+                Check(mapped.Any(m => graph.GetPath(m.GraphNodeId).Any()), "Consumed-slot graph selection has no hierarchy path.");
+                Check(mapped.Any(m => CapturedNodeSource.Excerpt(session, m.Source)?.Contains("ResolveConsumedDecodedBundleSlotMask", StringComparison.Ordinal) == true),
+                    "Consumed-slot graph selection cannot transition to its captured source excerpt.");
+            }
+            if (session.SourceMap is { } trapSourceMap && trapEntrySearch.Any())
+            {
+                const string trapEventSymbol = "YAKSys_Hybrid_CPU.Core.TrapMicroOp.CreatePipelineEvent";
+                var mapped = trapSourceMap.Mappings.Where(m => m.Source.Symbol == trapEventSymbol).ToArray();
+                Check(mapped.Length > 0, "TrapMicroOp event-construction member has no graph/source-map entry.");
+                Check(mapped.Any(m => graph.GetPath(m.GraphNodeId).Any()), "Trap event source selection has no hierarchy path.");
+                Check(mapped.Any(m => CapturedNodeSource.Excerpt(session, m.Source)?.Contains("TrapEntryEvent", StringComparison.Ordinal) == true),
+                    "Trap event graph selection cannot transition to its captured source excerpt.");
+            }
+            if (pageFaultMetadataCandidate && session.SourceMap is { } faultSourceMap)
+            {
+                string[] flattenedFields = ["reason", "scope_domain_id", "scope_context_id", "scope_virtual_thread_id",
+                    "access_kind", "virtual_address", "access_size", "operation_attempt_id", "operation_event_id",
+                    "memory_operation_id", "owner_epoch", "qualification", "auxiliary", "fault_stage",
+                    "has_guest_physical_address", "guest_physical_address", "memory_domain_owner_epoch",
+                    "address_space_generation", "address_space_identity", "failure_offset", "translation_generation",
+                    "has_request_start_guest_physical_address", "request_start_guest_physical_address"];
+                foreach (string field in flattenedFields)
+                {
+                    var mapped = faultSourceMap.Mappings.Where(m =>
+                        m.GraphNodeId == "port:processor_pagefault_delivery_top:winner_cpu_translation_fault_" + field &&
+                        m.Source.RelativePath.EndsWith("CpuInstructionTranslationContour.cs", StringComparison.Ordinal)).ToArray();
+                    Check(mapped.Length == 1, "Flattened translation-fault winner port is not mapped uniquely to its declaration source: " + field);
+                    Check(graph.GetPath(mapped[0].GraphNodeId).Any(), "Translation-fault graph selection has no hierarchy path: " + field);
+                    Check(CapturedNodeSource.Excerpt(session, mapped[0].Source)?.Contains("CpuInstructionTranslation", StringComparison.Ordinal) == true,
+                        "Translation-fault graph selection cannot transition to the captured declaration source: " + field);
+                }
+                string[] derivedFields = ["is_valid", "failing_virtual_address_wrapped_sum", "failing_virtual_address_overflow"];
+                foreach (string field in derivedFields)
+                {
+                    var mapped = faultSourceMap.Mappings.Where(m =>
+                        m.GraphNodeId == "port:processor_pagefault_delivery_top:winner_cpu_translation_fault_" + field &&
+                        m.Source.RelativePath.EndsWith("CpuInstructionTranslationContour.cs", StringComparison.Ordinal)).ToArray();
+                    Check(mapped.Length == 1, "Derived translation-fault output is not mapped uniquely to source: " + field);
+                    Check(graph.GetPath(mapped[0].GraphNodeId).Any(), "Derived translation-fault graph selection has no hierarchy path: " + field);
+                    Check(mapped[0].Source.Symbol?.EndsWith(".CpuInstructionTranslationFault.#ctor", StringComparison.Ordinal) == true &&
+                          CapturedNodeSource.Excerpt(session, mapped[0].Source)?.Contains("CpuInstructionTranslationFault", StringComparison.Ordinal) == true,
+                        "Derived translation-fault output is not explicitly mapped to its containing source declaration: " + field);
+                }
+                translationFaultDerivedOutputsMapped = derivedFields.Length;
+                translationFaultSourceTransition = flattenedFields.Length == 23;
+            }
         }
-        Console.WriteLine(JsonSerializer.Serialize(new { status="PASS", manifest=Path.GetFullPath(manifest), modules=session.Graph.Nodes.Count(n => n.Kind == StudioGraphNodeKind.Module), instances=session.Graph.Nodes.Count(n => n.Kind == StudioGraphNodeKind.Instance), nodes=graph.NodeCount, edges=graph.EdgeCount, sourceSymbols=sourceCount, capturedExcerpts=excerpts, retireTraceDocuments=loadedRetireTraces, retireTraceEvents=loadedTraceDocuments.Sum(t => t.Events.Count), extendedRetireEvents=extendedRetireEvents.Length, trust="StructuralOnly", negativeChecks=new[] { "missing-hwir", "stale-hwir-sha256", "digest-matched-invalid-hwir" }, scope="current Studio source APIs; no interactive UI or hardware equivalence" }));
+        Console.WriteLine(JsonSerializer.Serialize(new { status="PASS", manifest=Path.GetFullPath(manifest), modules=session.Graph.Nodes.Count(n => n.Kind == StudioGraphNodeKind.Module), instances=session.Graph.Nodes.Count(n => n.Kind == StudioGraphNodeKind.Instance), nodes=graph.NodeCount, edges=graph.EdgeCount, sourceSymbols=sourceCount, capturedSourceFiles=session.SourceInventory?.CapturedSourceFiles?.Count ?? 0, generatedSourceFiles=session.SourceInventory?.GeneratedSourceFiles?.Count ?? 0, loadedCapturedSourceTexts=session.CapturedSourceTexts?.Count ?? 0, capturedExcerpts=excerpts, packetOwnerSourceSearch, packetOwnerSourceTransition, packetOwnerMappings, memoryConflictSourceSearch, memoryConflictSourceTransition, storeAdmissionSourceSearch, storeAdmissionSourceTransition, storeAdmissionMappings, translationFaultSourceTransition, translationFaultSourceFieldsChecked=translationFaultSourceTransition ? 23 : 0, translationFaultDerivedOutputsMappedToContainingType=translationFaultDerivedOutputsMapped, translationFaultDerivedExpressionTransition="BLOCKED: read-only Studio CapturedNodeSource resolves only M:<symbol>(...) method locations; property getter inventory IDs omit the opening parameter signature and cannot resolve IsValid/FailingVirtualAddress source lines.", retireTraceDocuments=loadedRetireTraces, retireTraceEvents=loadedTraceDocuments.Sum(t => t.Events.Count), extendedRetireEvents=extendedRetireEvents.Length, trust="StructuralOnly", negativeChecks=new[] { "missing-hwir", "stale-hwir-sha256", "digest-matched-invalid-hwir" }, scope="current Studio source APIs; no interactive UI or hardware equivalence" }));
     }
 }
 finally { Directory.Delete(scratch, true); }

@@ -3,8 +3,7 @@
 `studio publish-addword` shares the bounded AddWord compilation and scalar HWIR
 validation with `candidate addword`. It publishes a content-addressed structural
 snapshot using `StudioSnapshotPublisher`. It does not emit RTL or claim verification.
-It is not yet wired through the general `HardwareCompilationCoordinator` or
-HardwareBridge.
+The current CLI routes this bounded candidate through HardwareBridge and validates the scalar HWIR. This is not general Processor elaboration or a full-assembly compilation.
 
 The existing P14 fixture is checked against the compiler's pinned Git blob SHA-1
 and SHA-256 before use; it is not a substitute for the separate requirement to

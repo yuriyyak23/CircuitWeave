@@ -12,7 +12,7 @@ internal sealed class BoundedHwirSemanticValidator : IHardwareIrValidator
 {
     private const int MaxModules = 81;
     private const int MaxNodes = 2048;
-    private const int MaxPorts = 256;
+    private const int MaxPorts = 1024;
     private const int MaxInstances = 128;
     private const int MaxWidth = 256;
 
@@ -187,8 +187,11 @@ internal sealed class BoundedHwirSemanticValidator : IHardwareIrValidator
         foreach (HwNode? n in m.Nodes.OrderBy(n => n.Id, StringComparer.Ordinal))
         {
             ct.ThrowIfCancellationRequested();
-            if (n.Origin is not null && n.Origin != m.Origin)
-                Error("HWI0301", $"Node '{n.Id}' has foreign/unbound origin.");
+            // A composed module may contain nodes projected from multiple exact
+            // source declarations. Bind each node origin independently rather
+            // than forcing it to equal the module's primary origin.
+            if (n.Origin is not null && !ValidOrigin(n.Origin))
+                Error("HWI0301", $"Node '{n.Id}' has an invalid/unbound source origin.");
             HwBitVectorType? type = n switch
             {
                 HwConstantNode constantTypeNode => constantTypeNode.Type,
@@ -269,7 +272,10 @@ internal sealed class BoundedHwirSemanticValidator : IHardwareIrValidator
                             op.ResultType == new HwBitVectorType(32) && operands.Length == 2 &&
                             operands.All(x => x == op.ResultType),
                         "shl64_mask6" or "lshr64_mask6" or "ashr64_mask6" => op.ResultType == new HwBitVectorType(64) && operands.Length == 2 && operands.All(x => x == op.ResultType),
-                        "slt64" or "ult64" => op.ResultType == new HwBitVectorType(1) && operands.Length == 2 && operands.All(x => x == new HwBitVectorType(64)),
+                        "slt64" => op.ResultType == new HwBitVectorType(1) && operands.Length == 2 &&
+                            operands.All(x => x == new HwBitVectorType(64, HwSignedness.Signed)),
+                        "ult64" => op.ResultType == new HwBitVectorType(1) && operands.Length == 2 &&
+                            operands.All(x => x == new HwBitVectorType(64)),
                         "clz64" or "ctz64" or "popcount64" or "revbytes64" or "brev8_64" => op.ResultType == new HwBitVectorType(64) && operands.Length == 1 && operands[0] == new HwBitVectorType(64),
                         "eq" => operands.Length == 2 && operands[0] == operands[1] &&
                             op.ResultType == new HwBitVectorType(1),

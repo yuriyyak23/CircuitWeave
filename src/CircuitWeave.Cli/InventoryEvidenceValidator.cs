@@ -12,7 +12,7 @@ internal static class InventoryEvidenceValidator
     private const long MaxInputFile = 128L * 1024 * 1024;
     private const int MaxFiles = 20_000;
 
-    internal static byte[] ValidateAndAnnotate(byte[] indexBytes, string reportPath, string capturePath, string graphPath, string? importsPath = null)
+    internal static byte[] ValidateAndAnnotate(byte[] indexBytes, string reportPath, string capturePath, string graphPath, string? importsPath = null, string? cscCrosscheckPath = null)
     {
         byte[] reportBytes = Read(reportPath, MaxReport);
         byte[] captureBytes = Read(capturePath, MaxMetadata);
@@ -208,6 +208,50 @@ internal static class InventoryEvidenceValidator
             importsDigest = Sha(importBytes);
             importsReportBytes = importBytes;
         }
+        string? cscCrosscheckDigest = null;
+        int? cscSourceCount = null;
+        int? cscGeneratedSourceCount = cscCrosscheckPath is null ? null : 0;
+        if (cscCrosscheckPath is not null)
+        {
+            byte[] cscBytes = Read(cscCrosscheckPath, MaxMetadata);
+            using JsonDocument cscDoc = JsonDocument.Parse(cscBytes, new JsonDocumentOptions { MaxDepth = 16 });
+            JsonElement csc = cscDoc.RootElement;
+            if (csc.GetProperty("schema").GetString() != "circuitweave.captured-csc-argv-crosscheck/v1" ||
+                csc.GetProperty("result").GetString() != "PASS" ||
+                csc.GetProperty("sourceCaptureSha256").GetString() != Sha(captureBytes) ||
+                csc.GetProperty("rootSourcesMatchedToCsc").GetBoolean() != true ||
+                csc.GetProperty("currentRootSourceByteHashesMatched").GetInt32() != captured.GetArrayLength())
+                throw new InvalidDataException("Captured Csc crosscheck identity differs from source capture.");
+            JsonElement cscSources = csc.GetProperty("sources");
+            if (cscSources.ValueKind != JsonValueKind.Array || cscSources.GetArrayLength() != csc.GetProperty("csharpSourceArgumentCount").GetInt32() ||
+                cscSources.GetArrayLength() > MaxFiles)
+                throw new InvalidDataException("Captured Csc source set is incomplete or over budget.");
+            HashSet<string> cscPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (JsonElement source in cscSources.EnumerateArray())
+            {
+                string path = Path.GetFullPath(source.GetProperty("path").GetString()!);
+                if (!cscPaths.Add(path)) throw new InvalidDataException("Duplicate Csc source path.");
+                CheckFile(path, source.GetProperty("sha256").GetString()!, source.GetProperty("length").GetInt64());
+            }
+            if (!rootSourcePaths.IsSubsetOf(cscPaths) || cscPaths.Count - rootSourcePaths.Count != csc.GetProperty("additionalGeneratedSourceCount").GetInt32() ||
+                csc.GetProperty("generatedSourcesMatchBuildOutputManifest").GetBoolean() != true)
+                throw new InvalidDataException("Csc source closure differs from captured root sources.");
+            string manifestPath = csc.GetProperty("buildOutputManifestPath").GetString()!;
+            CheckFile(manifestPath, csc.GetProperty("buildOutputManifestSha256").GetString()!, null);
+            using JsonDocument buildManifest = JsonDocument.Parse(Read(manifestPath, MaxMetadata));
+            Dictionary<string, JsonElement> manifestSources = buildManifest.RootElement.GetProperty("files").EnumerateArray().ToDictionary(
+                f => Path.GetFullPath(Path.Combine(buildManifest.RootElement.GetProperty("root").GetString()!, f.GetProperty("path").GetString()!)),
+                f => f, StringComparer.OrdinalIgnoreCase);
+            foreach (string path in cscPaths.Except(rootSourcePaths, StringComparer.OrdinalIgnoreCase))
+            {
+                if (!manifestSources.TryGetValue(path, out JsonElement generated) ||
+                    generated.GetProperty("sha256").GetString() != cscSources.EnumerateArray().Single(s => string.Equals(Path.GetFullPath(s.GetProperty("path").GetString()!), path, StringComparison.OrdinalIgnoreCase)).GetProperty("sha256").GetString())
+                    throw new InvalidDataException("Additional Csc source is not pinned by the build output manifest.");
+                cscGeneratedSourceCount++;
+            }
+            cscSourceCount = cscSources.GetArrayLength();
+            cscCrosscheckDigest = Sha(cscBytes);
+        }
         List<(string Path, string Sha256, long Length, string Generator, string HintName)> generatedSources = new List<(string Path, string Sha256, long Length, string Generator, string HintName)>();
         if (r.TryGetProperty("generatorProvenance", out JsonElement generator) && generator.ValueKind == JsonValueKind.Object)
         {
@@ -318,6 +362,7 @@ internal static class InventoryEvidenceValidator
                 rootProject = hasRootProjectIdentity ? "matched" : "not-captured",
                 importInventorySha256 = importsDigest, checkedImports = importsChecked,
                 checkedImportProjects = importProjectsChecked, importFileOccurrences,
+                cscCrosscheckSha256 = cscCrosscheckDigest, checkedCscSources = cscSourceCount, checkedCscGeneratedSources = cscGeneratedSourceCount,
                 scope = "Captured listed files matched at publication; MSBuild evaluation, imports, generator closure, later freshness and hardware correctness are not verified."
             });
             writer.WriteEndObject();

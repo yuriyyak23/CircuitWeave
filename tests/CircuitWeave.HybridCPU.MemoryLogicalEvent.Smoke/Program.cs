@@ -144,7 +144,8 @@ Console.WriteLine("Scope remains logical event order only; no physical clock, re
 return 0;
 
 static void RunIndependentTransitionVectors(HwModule module, string vectorPath,
-    IEnumerable<string>? additionalOutputNames = null, bool includePostEdgeStallProbe = false)
+    IEnumerable<string>? additionalOutputNames = null, bool includePostEdgeStallProbe = false,
+    string? evaluatorEvidencePath = null)
 {
     var inputs = module.Ports.Where(p => p.Direction == HwPortDirection.Input).ToDictionary(p => p.Name, p => BigInteger.Zero, StringComparer.Ordinal);
     var drivers = module.Nodes.OfType<HwOutputDriveNode>().ToDictionary(n => n.OutputPort, n => n.Value, StringComparer.Ordinal);
@@ -192,14 +193,25 @@ static void RunIndependentTransitionVectors(HwModule module, string vectorPath,
     string[] outputNames = module.Ports.Where(p => p.Direction == HwPortDirection.Output).Select(p => p.Name)
         .Concat(additionalOutputNames ?? []).Distinct(StringComparer.Ordinal).OrderBy(n => n, StringComparer.Ordinal).ToArray();
     using var vectors = new StreamWriter(vectorPath, false, new System.Text.UTF8Encoding(false));
-    int[] directedEvents = [0,1,1,1,2,0,0,0,0, 1,1,1,1,1,1,1,1,1, 2,2,2,2,2,2,2,2, 0,3,0,1,3,1,0];
+    int[] directedEvents = [0,1,1,1,2,0,0,0,0, 1,1,1,1,1,1,1,1,1, 2,2,2,2,2,2,2,2, 0,3,0,1,3,1,0,
+        0,0,0,3,1,3,1,1,2,0,1,1,3,2];
     int gateDisabledSteps = 0, enabledStallSteps = 0, edgeTwoCompletionChecks = 0;
+    int staleQueuedHeadChecks = 0, canceledInServiceChecks = 0, canceledPublishedTakeChecks = 0;
     for (int step = 0; step < 400; step++)
     {
+        // The transition interface accepts explicit current state. Start a fresh
+        // source-initialized trace here so queue tombstone/cancel ordering is
+        // deterministic; this is not a hardware reset port or reset claim.
+        if (step == 33)
+        {
+            slots = Enumerable.Range(0, 8).Select(_ => new Slot()).ToArray();
+            eventCount = 0; cycle = 0; nextId = 1;
+        }
         int eventKind = step < directedEvents.Length ? directedEvents[step] : step % 4;
         int size = step == 32 ? 3 : new[] { 1, 2, 4, 8 }[random.Next(4)];
-        ulong requestId = step == 4 ? 1UL : step is >= 18 and <= 25 ? (ulong)(step - 17) : step is 27 or 30 ? nextId - 1 : (ulong)random.Next(1, 18);
-        bool pipelineEnabled = step == 2 ? false : step < 5 ? true : random.Next(2) != 0;
+        ulong requestId = step == 4 ? 1UL : step is >= 18 and <= 25 ? (ulong)(step - 17) : step is 27 or 30 ? nextId - 1 :
+            step == 36 ? 1UL : step == 38 ? 2UL : step == 41 ? 3UL : step is 45 or 46 ? 4UL : (ulong)random.Next(1, 18);
+        bool pipelineEnabled = step == 2 ? false : step < 5 || step is >= 33 and <= 46 ? true : random.Next(2) != 0;
         bool stallProbe = step is 1 or 3 || (step >= 5 && random.Next(2) != 0);
         if (inputs.ContainsKey("pipeline_enabled")) inputs["pipeline_enabled"] = pipelineEnabled ? 1 : 0;
         inputs["event_count"] = eventCount; inputs["cycle"] = cycle; inputs["next_id"] = nextId; inputs["event_kind"] = eventKind;
@@ -267,6 +279,31 @@ static void RunIndependentTransitionVectors(HwModule module, string vectorPath,
             if (publish) published++;
         }
         Check("taken", take ? 1 : 0); Check("canceled", cancel ? 1 : 0); Check("published_count", published);
+        if (step == 36)
+        {
+            if (!cancel || slots.Single(s => s.Id == 1).Phase != 1)
+                throw new InvalidDataException("Directed cancellation did not remove the queued FIFO head.");
+            staleQueuedHeadChecks++;
+        }
+        if (step == 37 && (actual["serviced"] != 1 || actual["service_id"] != 2))
+            throw new InvalidDataException("Service after a canceled FIFO head did not select the next live request.");
+        if (step == 38)
+        {
+            if (!cancel || slots.Single(s => s.Id == 2).Phase != 2)
+                throw new InvalidDataException("Directed cancellation did not remove an in-service completion.");
+            canceledInServiceChecks++;
+        }
+        if (step == 39 && (actual["serviced"] != 1 || actual["service_id"] != 3))
+            throw new InvalidDataException("Canceled in-service identity blocked the next queued read.");
+        if (step == 40 && (published != 1 || !actual.ContainsKey("next_s2_phase") || actual["next_s2_phase"] != 3))
+            throw new InvalidDataException("Live queued read did not publish on the edge after service.");
+        if (step == 45 && !cancel)
+            throw new InvalidDataException("Published completion could not be canceled before take.");
+        if (step == 46 && (take || actual["taken"] != 0))
+        {
+            throw new InvalidDataException("Canceled published completion remained available to take.");
+        }
+        if (step == 46) canceledPublishedTakeChecks++;
         if (take)
         {
             Slot taken = slots.Single(s => s.Phase == 3 && s.Id == requestId);
@@ -320,6 +357,27 @@ static void RunIndependentTransitionVectors(HwModule module, string vectorPath,
         if (gateDisabledSteps == 0 || enabledStallSteps == 0 || edgeTwoCompletionChecks != 1)
             throw new InvalidDataException("Pipeline gate directed coverage incomplete.");
         Console.WriteLine($"Pipeline gate coverage: disabled holds={gateDisabledSteps}; enabled+post-edge-stall advances={enabledStallSteps}; edge-2 completion checks={edgeTwoCompletionChecks}.");
+    }
+    if (staleQueuedHeadChecks != 1 || canceledInServiceChecks != 1 || canceledPublishedTakeChecks != 1)
+        throw new InvalidDataException("Directed queue/cancel/take lifecycle coverage incomplete.");
+    Console.WriteLine("Directed lifecycle coverage: canceled queued head skipped; canceled in-service completion suppressed; canceled published completion unavailable to take.");
+    if (evaluatorEvidencePath is not null)
+    {
+        byte[] report = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            schema = "circuitweave.hybridcpu.pipeline-memory-independent-evaluator/v1",
+            result = "PASS",
+            vectors = checkedSteps,
+            directedTrace = new { startStep = 33, endStep = 46, stateBasis = "explicit source-initialized transition inputs; not physical reset" },
+            staleQueuedHeadSkippedChecks = staleQueuedHeadChecks,
+            canceledInServiceCompletionSuppressedChecks = canceledInServiceChecks,
+            canceledPublishedCompletionUnavailableToTakeChecks = canceledPublishedTakeChecks,
+            pipelineDisabledHoldChecks = gateDisabledSteps,
+            enabledPostEdgeStallAdvanceChecks = enabledStallSteps,
+            secondEnabledControllerEdgePublicationChecks = edgeTwoCompletionChecks,
+            reference = "Separate C# state-transition model checked every HWIR output; generated RTL testbench consumes the same serialized expected vectors."
+        }, new JsonSerializerOptions { WriteIndented = true });
+        File.WriteAllBytes(evaluatorEvidencePath, report);
     }
 
 }
@@ -394,7 +452,9 @@ static async Task<int> RunPipelineStepCandidate(string[] pipelineArgs)
     Directory.CreateDirectory(evidenceDirectory);
     string vectorPath = Path.Combine(evidenceDirectory, "pipeline-memory-step-vectors.txt");
     Directory.CreateDirectory(evidenceDirectory);
-    RunIndependentTransitionVectors(eventModule, vectorPath, ["pipeline_edge"], includePostEdgeStallProbe: true);
+    string evaluatorEvidencePath = Path.Combine(evidenceDirectory, "pipeline-memory-step-independent-evaluator.json");
+    RunIndependentTransitionVectors(eventModule, vectorPath, ["pipeline_edge"], includePostEdgeStallProbe: true,
+        evaluatorEvidencePath: evaluatorEvidencePath);
     HardwareMlirModule mlir = new HierarchicalCirctMlirLowerer().LowerToMlir(validated,
         new HardwareBackendOptions("circt-cli", "", null, new Dictionary<string, string>()));
     string mlirPath = Path.Combine(evidenceDirectory, "pipeline-memory-step.mlir");
@@ -408,7 +468,7 @@ static async Task<int> RunPipelineStepCandidate(string[] pipelineArgs)
     }
 
     string Sha(byte[] bytes) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)).ToLowerInvariant();
-    string[] evidenceFiles = ["pipeline-memory-step-rtl.sv", "pipeline-memory-step.mlir", "pipeline-memory-step-vectors.txt", "pipeline-memory-step.tb.sv", "pipeline-memory-step-rtl-run.json", "simulation.log"];
+    string[] evidenceFiles = ["pipeline-memory-step-rtl.sv", "pipeline-memory-step.mlir", "pipeline-memory-step-vectors.txt", "pipeline-memory-step.tb.sv", "pipeline-memory-step-rtl-run.json", "simulation.log", "pipeline-memory-step-independent-evaluator.json"];
     byte[][] evidence = evidenceFiles.Select(name => File.ReadAllBytes(Path.Combine(evidenceDirectory, name))).ToArray();
     using (var receipt = System.Text.Json.JsonDocument.Parse(evidence[4]))
     {
@@ -426,10 +486,20 @@ static async Task<int> RunPipelineStepCandidate(string[] pipelineArgs)
             root.GetProperty("vectorsSha256").GetString() == Sha(evidence[2]) ? null : "vectors hash",
             root.GetProperty("testbenchSha256").GetString() == Sha(evidence[3]) ? null : "testbench hash",
             root.GetProperty("simulationLogSha256").GetString() == Sha(evidence[5]) ? null : "simulation log hash",
+            root.GetProperty("independentEvaluatorSha256").GetString() == Sha(evidence[6]) ? null : "independent evaluator report hash",
             root.GetProperty("vectors").GetInt32() == 400 ? null : "vector count",
             System.Text.Encoding.UTF8.GetString(evidence[5]).StartsWith("PASS pipeline-step memory logical-event RTL vectors: 400", StringComparison.Ordinal) ? null : "simulation log result"
         }.Where(x => x is not null).Select(x => x!).ToArray();
         if (failed.Length != 0) throw new InvalidDataException("Pipeline-step RTL receipt mismatch: " + string.Join(", ", failed));
+    }
+    using (var evaluator = System.Text.Json.JsonDocument.Parse(evidence[6]))
+    {
+        JsonElement report = evaluator.RootElement;
+        if (report.GetProperty("result").GetString() != "PASS" ||
+            report.GetProperty("staleQueuedHeadSkippedChecks").GetInt32() != 1 ||
+            report.GetProperty("canceledInServiceCompletionSuppressedChecks").GetInt32() != 1 ||
+            report.GetProperty("canceledPublishedCompletionUnavailableToTakeChecks").GetInt32() != 1)
+            throw new InvalidDataException("Directed controller queue lifecycle evidence is missing or failed.");
     }
 
     byte[] inventoryBytes = File.ReadAllBytes(pipelineArgs[5]);
@@ -474,7 +544,8 @@ static async Task<int> RunPipelineStepCandidate(string[] pipelineArgs)
         new("pipeline-step-vectors", StudioArtifactKind.CandidateRunProvenance, "pipeline-memory-step-vectors.txt", evidence[2], Sha(evidence[2])),
         new("pipeline-step-testbench", StudioArtifactKind.CandidateRunProvenance, "pipeline-memory-step.tb.sv", evidence[3], Sha(evidence[3])),
         new("pipeline-step-run-receipt", StudioArtifactKind.CandidateRunProvenance, "pipeline-memory-step-rtl-run.json", receiptBytes, Sha(receiptBytes)),
-        new("pipeline-step-simulation-log", StudioArtifactKind.CandidateRunProvenance, "pipeline-memory-step-simulation.log", evidence[5], Sha(evidence[5]))
+        new("pipeline-step-simulation-log", StudioArtifactKind.CandidateRunProvenance, "pipeline-memory-step-simulation.log", evidence[5], Sha(evidence[5])),
+        new("pipeline-step-independent-evaluator", StudioArtifactKind.CandidateRunProvenance, "pipeline-memory-step-independent-evaluator.json", evidence[6], Sha(evidence[6]))
     };
     byte[] provenance = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new
     {

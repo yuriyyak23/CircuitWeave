@@ -80,6 +80,6 @@ assert map_json["schemaVersion"] == "cwstudio.sourcemap/v1"
 assert map_json["snapshotId"] == manifest["projectId"]
 state = json.loads((snapshot / "studio-build-state.json").read_text())
 assert state["schemaVersion"] == "cwstudio.build-state/v1"
-assert state["status"] == "candidateOnly"
+assert state["status"] in {"candidateOnly", "blocked"}, "publication must remain non-verified"
 assert all(x["status"] in {"notRun", "completed", "refused"} for x in state["stages"])
 print("Pinned Studio v1 schema fixture parity PASS (offline; independent RTL proof NOT RUN).")

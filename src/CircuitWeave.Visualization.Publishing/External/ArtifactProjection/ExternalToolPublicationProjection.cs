@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Text.Json;
 using CircuitWeave.Backend;
 using CircuitWeave.HWIR;
 using CircuitWeave.Orchestration;
@@ -150,6 +151,7 @@ internal sealed class ExternalArtifactBundleExporter(
             string suffix = role switch
             {
                 "yosys-json" => ".json",
+                "sby-report" or "eqy-report" or "mcy-report" => ".json",
                 "vcd" => ".vcd",
                 "fst" => ".fst",
                 _ => ".bin" // v1 has no scoped report, CSR or IP-map kind
@@ -160,21 +162,23 @@ internal sealed class ExternalArtifactBundleExporter(
                 throw ExternalProjectionRules.Refuse("EXT1402", "Projected artifact name collision.");
 
             // Studio v1 understands Yosys, VCD and FST as data-only artifacts.
-            // Formal, CSR and IP reports MUST stay unindexed; VerificationReport
-            // is not an independently attested proof certificate in this schema.
+            // A formal raw report is indexed only when a strict formal candidate
+            // receipt references it; VerificationReport remains no proof authority.
+            string id = $"ext14-{i:D3}";
+            bool formalReportReferenced = batch.FormalRuns?.Any(run => run.ReportArtifactId == id) == true;
             StudioArtifactKind? kind = role switch
             {
                 "yosys-json" => StudioArtifactKind.YosysNetlist,
                 "vcd" => StudioArtifactKind.VcdWaveform,
                 "fst" => StudioArtifactKind.FstWaveform,
+                "sby-report" or "eqy-report" or "mcy-report" when formalReportReferenced => StudioArtifactKind.VerificationReport,
                 _ => (StudioArtifactKind?)null
             };
-            string id = $"ext14-{i:D3}";
             if (kind.HasValue)
                 artifacts.Add(new StudioArtifactReference(id, kind.Value, output,
                     artifact.Identity.Sha256, artifact.ByteLength, role switch
                     {
-                        "yosys-json" => "application/json",
+                        "yosys-json" or "sby-report" or "eqy-report" or "mcy-report" => "application/json",
                         "vcd" => "text/x-vcd",
                         _ => "application/octet-stream"
                     }));
@@ -200,6 +204,22 @@ internal sealed class ExternalArtifactBundleExporter(
                 },
                 Disposition = "candidateUnqualified"
             });
+        }
+
+        if (batch.FormalRuns is { Count: > 0 })
+        {
+            foreach (ExternalFormalRunCandidate run in batch.FormalRuns)
+            {
+                byte[] receipt = StudioVisualizationJson.Serialize(run);
+                string path = $"ext14-formal-run-{run.ToolId}-{run.ProofScopeId}.json";
+                if (!files.TryAdd(path, receipt))
+                    throw ExternalProjectionRules.Refuse("EXT1412", "Formal receipt path collision.");
+                artifacts.Add(new StudioArtifactReference(
+                    $"ext14-formal-{run.ToolId}-{run.ProofScopeId}",
+                    StudioArtifactKind.CandidateRunProvenance, path,
+                    Convert.ToHexString(SHA256.HashData(receipt)).ToLowerInvariant(),
+                    receipt.LongLength, "application/json"));
+            }
         }
 
         // Unindexed, immutable diagnostic index. Exactly the same snapshot digest
@@ -331,12 +351,97 @@ internal static class ExternalProjectionRules
         // Freeze order is deterministic; all bytes were checked AFTER detaching.
         ExternalRawPublicationArtifact[] byRole = frozenArtifacts.OrderBy(x => x.Identity.Role, StringComparer.Ordinal)
             .ThenBy(x => x.Identity.RelativePath, StringComparer.Ordinal).ToArray();
-        return batch with
+        ExternalPublicationBatch frozenBatch = batch with
         {
             Rtl = Array.AsReadOnly(batch.Rtl.OrderBy(x => x.RelativePath, StringComparer.Ordinal)
                 .ToArray()),
             Artifacts = Array.AsReadOnly(byRole)
         };
+        if (batch.FormalRuns is { Count: > 0 })
+            frozenBatch = frozenBatch with { FormalRuns = FreezeFormalRuns(frozenBatch) };
+        return frozenBatch;
+    }
+
+    private static IReadOnlyList<ExternalFormalRunCandidate> FreezeFormalRuns(ExternalPublicationBatch batch)
+    {
+        if (batch.FormalRuns is null || batch.FormalRuns.Count > 16)
+            throw Refuse("EXT1411", "Invalid formal candidate inventory.");
+        var ids = batch.Artifacts.Select((a, i) => (a, id: $"ext14-{i:D3}"))
+            .ToDictionary(x => x.id, x => x.a, StringComparer.Ordinal);
+        var scopes = new HashSet<string>(StringComparer.Ordinal);
+        var result = new List<ExternalFormalRunCandidate>();
+        foreach (ExternalFormalRunCandidate? candidate in batch.FormalRuns)
+        {
+            if (candidate is null || candidate.SchemaVersion != "cwstudio.formal-run-candidate/v1" ||
+                candidate.ProjectId != batch.ProjectId || candidate.BuildId != batch.BuildId ||
+                candidate.Disposition != "candidateUnqualified" ||
+                candidate.ToolId is not ("sby" or "eqy" or "mcy") ||
+                !Token(candidate.ToolVersion, 96) || !Token(candidate.ProofScopeId, 100) ||
+                !Token(candidate.Mode, 96) || !Token(candidate.Engine, 96) ||
+                !Token(candidate.TopModule, 100) || !Token(candidate.ClaimedStatus, 96) ||
+                candidate.ExitCode is < -1 or > 255 || !scopes.Add(candidate.ToolId + ":" + candidate.ProofScopeId) ||
+                candidate.PropertyIds is null || candidate.PropertyIds.Count is < 1 or > 256 ||
+                candidate.AssumptionIds is null || candidate.AssumptionIds.Count > 256 ||
+                candidate.Witnesses is null || candidate.Witnesses.Count > 256)
+                throw Refuse("EXT1411", "Malformed or ambiguous formal candidate.");
+            foreach (string digest in new[] { candidate.ToolExecutableSha256, candidate.PropertySetSha256,
+                         candidate.SourceDigest, candidate.BindingsLockDigest, candidate.HwirDigest,
+                         candidate.TargetDigest, candidate.ToolchainDigest, candidate.ReportSha256 })
+                RequireDigest(digest, "formal candidate");
+            if (candidate.ToolId == "mcy")
+            {
+                if (candidate.MutationSuiteSha256 is null)
+                    throw Refuse("EXT1411", "MCY candidate requires a mutation-suite digest.");
+                RequireDigest(candidate.MutationSuiteSha256, "mutation suite");
+            }
+            else if (candidate.MutationSuiteSha256 is not null)
+                throw Refuse("EXT1411", "Mutation-suite identity is supported only for MCY candidates.");
+            if (candidate.SourceDigest != batch.SourceDigest || candidate.BindingsLockDigest != batch.BindingsLockDigest ||
+                candidate.HwirDigest != batch.HwirDigest || candidate.TargetDigest != batch.TargetDigest ||
+                candidate.ToolchainDigest != batch.ToolchainDigest)
+                throw Refuse("EXT1411", "Formal candidate compile identity mismatch.");
+            if (!ids.TryGetValue(candidate.ReportArtifactId, out var report) ||
+                report.Identity.Role != candidate.ToolId + "-report" || report.Tool.ToolId != candidate.ToolId ||
+                report.Tool.Version != candidate.ToolVersion || report.Tool.ExecutableSha256 != candidate.ToolExecutableSha256 ||
+                report.Identity.ProofScopeId != candidate.ProofScopeId || report.Identity.Sha256 != candidate.ReportSha256 ||
+                report.ByteLength != candidate.ReportByteLength || candidate.ReportByteLength != report.Bytes.LongLength)
+                throw Refuse("EXT1411", "Formal report pin, tool, or scope mismatch.");
+            try
+            {
+                using JsonDocument doc = JsonDocument.Parse(report.Bytes);
+                JsonElement root = doc.RootElement;
+                if (root.GetProperty("toolId").GetString() != candidate.ToolId ||
+                    root.GetProperty("proofScopeId").GetString() != candidate.ProofScopeId)
+                    throw Refuse("EXT1411", "Formal report declares a different tool or proof scope.");
+            }
+            catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException)
+            { throw Refuse("EXT1411", "Formal report must contain toolId and proofScopeId."); }
+            ValidateLinks(candidate.ReferenceRtlArtifacts, batch.Rtl, "reference RTL");
+            ValidateLinks(candidate.ImplementationRtlArtifacts, batch.Rtl, "implementation RTL");
+            foreach (var witness in candidate.Witnesses)
+                if (witness is null || !ids.TryGetValue(witness.ArtifactId, out var w) ||
+                    w.Identity.Role is not ("vcd" or "fst") || w.Identity.Sha256 != witness.Sha256 ||
+                    w.ByteLength != witness.ByteLength || !candidate.PropertyIds.Contains(witness.PropertyId, StringComparer.Ordinal))
+                    throw Refuse("EXT1411", "Witness is not linked to a pinned waveform/property.");
+            result.Add(candidate with { PropertyIds = Array.AsReadOnly(candidate.PropertyIds.ToArray()),
+                AssumptionIds = Array.AsReadOnly(candidate.AssumptionIds.ToArray()),
+                ReferenceRtlArtifacts = Array.AsReadOnly(candidate.ReferenceRtlArtifacts.ToArray()),
+                ImplementationRtlArtifacts = Array.AsReadOnly(candidate.ImplementationRtlArtifacts.ToArray()),
+                Witnesses = Array.AsReadOnly(candidate.Witnesses.ToArray()) });
+        }
+        return Array.AsReadOnly(result.ToArray());
+
+        static void ValidateLinks(IReadOnlyList<ExternalFormalArtifactLink>? links,
+            IReadOnlyList<ExternalRtlPublicationPin> rtl, string label)
+        {
+            if (links is null || links.Count is < 1 or > 16) throw Refuse("EXT1411", "Missing " + label + ".");
+            foreach (var link in links)
+            {
+                if (link is null || !int.TryParse(link.ArtifactId.Replace("rtl-", ""), out int i) ||
+                    i < 0 || i >= rtl.Count || link.ArtifactId != $"rtl-{i:D3}" || rtl[i].Sha256 != link.Sha256)
+                    throw Refuse("EXT1411", "Unpinned " + label + " link.");
+            }
+        }
     }
 
     public static void ValidateIdentity(ExternalToolPublicationItem item)

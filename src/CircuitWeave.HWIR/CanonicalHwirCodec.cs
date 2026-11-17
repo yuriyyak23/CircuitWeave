@@ -75,7 +75,7 @@ internal static class CanonicalHwirCodec
                 if (module is null || string.IsNullOrWhiteSpace(module.Id) ||
                     string.IsNullOrWhiteSpace(module.Name) || module.Ports is null ||
                     module.Nodes is null || module.Instances is null ||
-                    module.Ports.Count > 256 || module.Nodes.Count > 4096 ||
+                    module.Ports.Count > 1024 || module.Nodes.Count > 4096 ||
                     module.Instances.Count > 512 || module.ClockDomains?.Count > 32 ||
                     module.ArchitecturalTags?.Count > 256)
                     throw Refuse("HWI0400", "Null/incomplete module or oversized graph.");

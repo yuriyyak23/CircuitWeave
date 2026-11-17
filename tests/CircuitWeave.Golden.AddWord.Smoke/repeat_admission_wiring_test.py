@@ -11,6 +11,10 @@ def ports(name):
 top=ports("smt_nomination_fairness_admission_projection");child=ports("smt_ranked_collected_admission_projection");fair=ports("smt_fairness_update_projection")
 lines=["module tb;"]
 for d,n,w in top:lines.append(f"{'reg' if d=='in' else 'wire'} [{w-1}:0] {n};")
+input_names={n for d,n,w in top if d=='in'}
+def drive(name,value):
+    if name not in input_names:raise ValueError("testbench requires current top input "+name)
+    lines.append(f"{name}={value};")
 for d,n,w in child:lines.append(f"{'reg' if d=='in' else 'wire'} [{w-1}:0] ref_{n};")
 for d,n,w in fair:lines.append(f"{'reg' if d=='in' else 'wire'} [{w-1}:0] fair_{n};")
 lines += ["smt_nomination_fairness_admission_projection dut("+",".join(f".{n}({n})" for _,n,_ in top)+");",
@@ -20,11 +24,20 @@ lines += ["smt_nomination_fairness_admission_projection dut("+",".join(f".{n}({n
           "initial begin accepted_cases=0;rejected_cases=0;duplicate_cases=0;suppressed_cases=0;retried_cases=0;for(i=0;i<12000;i=i+1)begin"]
 for d,n,w in top:
     if d=='in':lines.append(f"{n}=$random;")
-lines += ["owner_vt=0;fairness_enabled=(i%2);cycle=1;sort_enabled=0;unwritten_tail=(i%4==1)?1:0;occupancy=0;current_injections=0;template_hit=0;replay_active=0;stable_donor=0;donor_mask=8'hff;",
-          "credit0=5;credit1=5;credit2=5;credit3=5;total0=8;total1=8;total2=8;total3=8;total4=8;total5=8;occupied0=0;occupied1=0;occupied2=0;occupied3=0;occupied4=0;occupied5=0;"]
+drive("owner_vt","0");drive("owner_context","0");drive("owner_context_known","0");drive("owner_domain_certificate","0");drive("kernel_domain_isolation","0");drive("boundary_blocked","0")
+drive("fairness_enabled","(i%2)");drive("cycle","1");drive("sort_enabled","0");drive("unwritten_tail","(i%4==1)?1:0");drive("current_injections","0");drive("template_hit","0");drive("replay_active","0");drive("stable_donor","0");drive("donor_mask","8'hff")
+drive("bundle_shared_low","0");drive("bundle_shared_high","0");drive("bundle_is_nop_mask","0");drive("bundle_stealable_mask","0")
+drive("speculation_budget_enabled","0");drive("speculation_budget","0");drive("suppress_lsu","0");drive("remaining_memory_issue_budget","8");drive("remaining_read_issue_budget","8");drive("remaining_write_issue_budget","8")
+drive("consumed_memory_budget_by_bank","0");drive("consumed_read_budget_by_bank","0");drive("consumed_write_budget_by_bank","0")
+drive("memory_bank_budget_at_least_one_mask","0");drive("memory_bank_budget_at_least_two_mask","0");drive("read_bank_budget_at_least_one_mask","0");drive("read_bank_budget_at_least_two_mask","0");drive("write_bank_budget_at_least_one_mask","0");drive("write_bank_budget_at_least_two_mask","0")
+for k in range(8):
+    drive(f"budget{k}","8");drive(f"previous{k}","0");drive(f"bundle_slot{k}_class","0");drive(f"bundle_slot{k}_present","0")
+for k in range(4):
+    drive(f"credit{k}","5");drive(f"bundle_vt{k}_mask","0");drive(f"projected_capacity_vt{k}","8");drive(f"projected_count_vt{k}","0")
 for j in range(4):
-    lines.append(f"vt{j}_ready=1;vt{j}_present=1;vt{j}_slot_class=0;vt{j}_legality_allowed=1;vt{j}_outer_allowed=1;vt{j}_is_assist=0;vt{j}_is_memory=0;vt{j}_is_loadstore=0;vt{j}_pinning_kind=0;vt{j}_permitted_lanes=8'hff;vt{j}_opportunistic=0;")
-lines.append("if(i%8==1)vt1_legality_allowed=0; if(i%5==0)begin vt0_legality_allowed=0;vt1_legality_allowed=0;vt2_legality_allowed=0;vt3_legality_allowed=0;end")
+    for field,value in [("ready","1"),("present","1"),("slot_class","0"),("is_assist","0"),("is_memory","0"),("is_loadstore","0"),("is_load","0"),("is_store","0"),("pinning_kind","0"),("pinned_lane","0"),("permitted_lanes","8'hff"),("opportunistic","0"),("owner_context_id","0"),("domain_tag","0"),("candidate_shared_low","0"),("candidate_shared_high","0"),("candidate_register_hazard_mask","0"),("phase_key_valid","0"),("phase_template_matches","0"),("phase_shared_low","0"),("phase_shared_high","0"),("outer_gate_condition_facts","0"),("bank_id","0"),("bank_pending","0"),("bundle_store_bank_pending","0")]:drive(f"vt{j}_{field}",value)
+    for k in range(4):drive(f"vt{j}_phase_vt{k}_mask","0")
+lines.append("if(i%5==0)boundary_blocked=1; if(i%8==1 && i%5!=0)begin owner_context_known=1;vt1_owner_context_id=1;end")
 for d,n,w in child:
     if d=='in':lines.append(f"ref_{n}={n};")
 lines += ["#1;vt[0]=ref_ordered_vt0;vt[1]=ref_ordered_vt1;vt[2]=ref_ordered_vt2;vt[3]=ref_ordered_vt3;accepted={ref_c3_accepted,ref_c2_accepted,ref_c1_accepted,ref_c0_accepted};",

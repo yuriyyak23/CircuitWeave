@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>HybridCPU_ISE.Tests</AssemblyName>
+    <PacketOwnerIsolatedModelDirectory Condition="'$(PacketOwnerIsolatedModelDirectory)' == ''">$(MSBuildThisFileDirectory)..\..\artifacts\processor-20261114\packet-owner-telemetry-v5\ise\ise-bin</PacketOwnerIsolatedModelDirectory>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="artifacts\**\*.cs" />
+    <Reference Include="HybridCPU_ISE"><HintPath>$(PacketOwnerIsolatedModelDirectory)\HybridCPU_ISE.dll</HintPath><Private>true</Private></Reference>
+    <Reference Include="HybridCPU_ExternalRuntime.Contracts"><HintPath>$(PacketOwnerIsolatedModelDirectory)\HybridCPU_ExternalRuntime.Contracts.dll</HintPath><Private>true</Private></Reference>
+    <Reference Include="HybridCPU_ManagedRuntime"><HintPath>$(PacketOwnerIsolatedModelDirectory)\HybridCPU.ManagedRuntime.dll</HintPath><Private>true</Private></Reference>
+    <Reference Include="HybridCPU.Platform.Contracts"><HintPath>$(PacketOwnerIsolatedModelDirectory)\HybridCPU.Platform.Contracts.dll</HintPath><Private>true</Private></Reference>
+    <Reference Include="HybridCPU.RuntimeKernel"><HintPath>$(PacketOwnerIsolatedModelDirectory)\HybridCPU.RuntimeKernel.dll</HintPath><Private>true</Private></Reference>
+    <Reference Include="ShadowFrontend"><HintPath>$(PacketOwnerIsolatedModelDirectory)\ShadowFrontend.dll</HintPath><Private>true</Private></Reference>
+  </ItemGroup>
+</Project>
