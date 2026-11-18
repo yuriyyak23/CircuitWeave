@@ -9,6 +9,11 @@ using HybridCPU.Compiler.HardwareBridge.Hwir;
 
 static string Sha(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
 static void WriteNew(string path, byte[] bytes) { using var f = new FileStream(path, FileMode.CreateNew); f.Write(bytes); }
+if (args.Length == 4 && args[0] == "--publish")
+{
+    await LegacyDeferredStorePrevalidationStudioPublisher.PublishAsync(args[1], args[2], args[3]);
+    return;
+}
 if (args.Length != 3 || args.Any(x => !Path.IsPathFullyQualified(x))) throw new ArgumentException("Expected model root, raw-Golden root and new output directory.");
 string model = Path.GetFullPath(args[0]), golden = Path.GetFullPath(args[1]), output = Path.GetFullPath(args[2]);
 string artifactRoot = Path.GetFullPath(Path.Combine(Environment.CurrentDirectory, "artifacts", "processor-20261114"));

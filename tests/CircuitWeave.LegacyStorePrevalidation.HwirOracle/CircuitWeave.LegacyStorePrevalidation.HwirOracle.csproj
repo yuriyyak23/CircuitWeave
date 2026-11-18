@@ -8,7 +8,10 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="Program.cs" />
+    <Compile Include="LegacyDeferredStorePrevalidationStudioPublisher.cs" />
     <ProjectReference Include="..\..\..\HybridCPU Compilers\Compilers\HybridCPU_Compiler\HardwareBridge\HWIR\HardwareBridge.Hwir.csproj" />
     <ProjectReference Include="..\..\src\CircuitWeave.Backend.Circt\CircuitWeave.Backend.Circt.csproj" />
+    <ProjectReference Include="..\..\src\CircuitWeave.Visualization.Publishing\CircuitWeave.Visualization.Publishing.csproj" />
+    <ProjectReference Include="..\..\src\CircuitWeave.Orchestration\CircuitWeave.Orchestration.csproj" />
   </ItemGroup>
 </Project>

@@ -1,7 +1,7 @@
 {
   "schema": "circuitweave.hybridcpu.coverage-slice/v1",
   "date": "2026-11-17",
-  "disposition": "INCOMPLETE. v257 confirms AddWord publication and Studio API compatibility at CandidateOnly/StructuralOnly, records partial StageAware GUI evidence, and upgrades Release source inventory completeness specifically within the captured six-project Csc closure. It does not prove original Csc/analyzer/generator re-execution, full symbol-to-HWIR role coverage, GUI source-output selection, or whole-Processor equivalence. Rank3 remains source-unqualified; stateful store retire publication, physical RAM contract, subsystem/CPU-top coverage, and the full applicable suite remain open.",
+  "disposition": "INCOMPLETE. v280 extends the active dirty vector decoder slice through full fieldwise payload/policy HWIR, CIRCT candidate SystemVerilog, and independent exhaustive Icarus checking (65,536 opcodes x 2 metadata-valid variants plus exact C# record sample). This is bounded decode projection evidence only: pinned Golden parity, CPU integration/top, remaining source inventory closure and Studio artifact publication/loading are open.",
   "finalHostSuite": {
     "passedHarness": 37,
     "blocked": 7,
@@ -69,12 +69,12 @@
       "scope": "Completeness of captured Release Csc closure only; not original MSBuild Csc/analyzer configuration/generator execution, excludes 19 TESTING-only Debug types, and does not qualify HWIR coverage or hardware roles."
     }
   },
-  "hwir": "Processor remains unelaborated. SMT candidate projection is compositional. In the dirty working tree at pinned ISE HEAD, GetCreditRankedOrder and TryInjectAssistCandidates bodies match Golden after line-ending normalization; the checked PackBundleIntraCoreSmt rank/collection region differs in a local declaration (var versus MicroOp), and the complete method differs; whole files are dirty and whole-file pins identify working bytes. For valid owner 0..3, fairness rank writes three non-owner IDs into a four-entry stackalloc. The main collection scans all four ranks; a valid repeated VT in the unwritten tail can produce a duplicate candidate, so legalCount≤3 is not established. Assist may scan index 3 if its entry guards pass and no earlier Assist commits, then indexes state with the uninitialized tail. The HWIR preserves unconstrained unwritten_tail and OOB-if-reached. No deterministic rank3 behavior is claimed.",
+  "hwir": "Processor remains unelaborated. SMT candidate projection is compositional. In the dirty working tree at pinned ISE HEAD, GetCreditRankedOrder and TryInjectAssistCandidates bodies match Golden after line-ending normalization; the checked PackBundleIntraCoreSmt rank/collection region differs in a local declaration (var versus MicroOp), and the complete method differs; whole files are dirty and whole-file pins identify working bytes. For valid owner 0..3, fairness rank writes three non-owner IDs into a four-entry stackalloc. The main collection scans all four ranks; a valid repeated VT in the unwritten tail can produce a duplicate candidate, so legalCount\u22643 is not established. Assist may scan index 3 if its entry guards pass and no earlier Assist commits, then indexes state with the uninitialized tail. The HWIR preserves unconstrained unwritten_tail and OOB-if-reached. No deterministic rank3 behavior is claimed.",
   "rtl": "Pinned CIRCT firtool-1.160.0 emitted 20-module combinational SMT candidate RTL with provenance, including the standalone outer-gate module. No clock/reset/stall/replay scheduler or CPU RTL is claimed.",
   "simulation": "Independent combinational oracle passed 4,761 vectors (4,704 rank/collection + 57 directed). Pinned Icarus/VVP 12.0 passed 55 RTL scenarios including aggregate SmtRejectionsCount increments for Stage A, Stage B and cascaded reason-8 rejects, earlier guard and Assist bypass cases. Counter projection is typed non-Assist four-candidate only; no stateful CPU/Golden trace.",
   "independentVerification": "Independent HWIR evaluator and generated RTL passed source-bounded one-per-rejected-present-candidate SmtRejectionsCount updates for the typed non-Assist four-candidate path. A3 bit5 side event remains qualified by final Stage A reason 8. This does not model Assist quota/backpressure, legacy/FSP paths, runtime identity, temporal scheduler behavior or Golden equivalence.",
   "publication": "Latest SMT publication: immutable snapshot d6eb0a0f4c5bab5f3205b23754efea5ed996bd7a9cec73086f71dbc8907f55c7, manifest SHA-256 6a7c5e194155fda1ddd2d312ab94902c533cd63489dba4c112c83a1402512053; HWIR 24c66ea074d38df5bde4cff875c80fade94bb1198e923c7db926441827ac46cd, MLIR f54e0b7a9ba1b85a65472a004be59c178fb97289a533b5cd1ed68fb6bbff6732, RTL 31bedd153d8e133092006b22136a6d3c057080422dca3b139cab8b1ee29e30ac, receipt 7d512c0dd75acf57ab62b07694a780f1775f07e5db4b0e8859ef13021cb48a40. Producer Studio API loaded 20 modules/25 instances, 8,836 nodes/23,177 edges; all 15 artifact hashes/lengths passed. Four diagnostics; StructuralOnly, not Verified.",
-  "studio": "Current-source consumer harness opened immediate-dispatch publication: 40 modules, 39 instances, 618 nodes, 1347 edges, 2353 source symbols, 500 captured excerpts; StructuralOnly. Existing WinUI earlier loaded fresh repeat inventory publication, selected module, displayed captured source and paginated explorer. Interactive inventory search and selection work; source-map navigation does not synchronize the Inspector to the selected source and canonical source reveal is disabled. Signed REM current-source consumer PASS: 81 modules, 80 instances, 8911 nodes, 24464 edges, 3202 source symbols, 4769 excerpts; missing/stale/invalid HWIR refused. Its 21.5 MB VCD exceeds Studio 16 MiB timeline preview cap; clock/enable/nextValue relations are not visualized by current importer. Pipeline-step consumer: 3 modules, 2 instances, 1720 nodes, 4490 edges, 3202 source symbols, 1112 excerpts; interactive exact source-map selection checked; Inspector synchronization/canonical source reveal blocked. Interactive read-only Studio inspection of pipeline-step publication is recorded in stage-matrix-v43: StructuralOnly, 3 modules/1720 nodes, pipeline_step_gate origin shown, 13 artifacts, NOT RUN / NO PROOF; Source Map excerpt not visibly verified; stale prior dispatch-addiw VCD remained in Waveform pane though publication has no VCD. Scheduler outer-gate refresh publication: PASS 1 module, 2010 graph nodes, 5587 edges, 3202 source symbols, 1856 captured excerpts; missing/stale/digest-matched invalid HWIR refused. Read-only WinUI opened StructuralOnly publication; architecture hierarchy page advanced 1–75 to 76–150 of 2010; Source Map advanced 1–100 to 101–200 of 1856 and module inspector showed captured SMT source text; verification NOT RUN / NO PROOF; 21 artifacts hash-matched.",
+  "studio": "Current-source consumer harness opened immediate-dispatch publication: 40 modules, 39 instances, 618 nodes, 1347 edges, 2353 source symbols, 500 captured excerpts; StructuralOnly. Existing WinUI earlier loaded fresh repeat inventory publication, selected module, displayed captured source and paginated explorer. Interactive inventory search and selection work; source-map navigation does not synchronize the Inspector to the selected source and canonical source reveal is disabled. Signed REM current-source consumer PASS: 81 modules, 80 instances, 8911 nodes, 24464 edges, 3202 source symbols, 4769 excerpts; missing/stale/invalid HWIR refused. Its 21.5 MB VCD exceeds Studio 16 MiB timeline preview cap; clock/enable/nextValue relations are not visualized by current importer. Pipeline-step consumer: 3 modules, 2 instances, 1720 nodes, 4490 edges, 3202 source symbols, 1112 excerpts; interactive exact source-map selection checked; Inspector synchronization/canonical source reveal blocked. Interactive read-only Studio inspection of pipeline-step publication is recorded in stage-matrix-v43: StructuralOnly, 3 modules/1720 nodes, pipeline_step_gate origin shown, 13 artifacts, NOT RUN / NO PROOF; Source Map excerpt not visibly verified; stale prior dispatch-addiw VCD remained in Waveform pane though publication has no VCD. Scheduler outer-gate refresh publication: PASS 1 module, 2010 graph nodes, 5587 edges, 3202 source symbols, 1856 captured excerpts; missing/stale/digest-matched invalid HWIR refused. Read-only WinUI opened StructuralOnly publication; architecture hierarchy page advanced 1\u201375 to 76\u2013150 of 2010; Source Map advanced 1\u2013100 to 101\u2013200 of 1856 and module inspector showed captured SMT source text; verification NOT RUN / NO PROOF; 21 artifacts hash-matched.",
   "retireTraceInterop": "Producer cwstudio.retire-trace/v1 presentation projects lane/destination and ordered memory effects into recognized Studio v1 string fields; limits now match reader (100000 events, 16 MiB, 32768 UTF-8 bytes/line). Exact byte ceiling and under/over event, artifact, and escaped-Unicode line cases passed. Current-source Studio loader passed: one document, two events, one extended event, StructuralOnly. Publication and result: artifacts/processor-20261114/retire-trace-interop-bounded/.",
   "memoryLogicalEvent": {
     "stage": "rtl-candidate-simulated-400-independent-logical-transitions",
@@ -124,7 +124,7 @@
       "source": "MemoryCyclePlatformOrchestrator.AdvanceCoreObservedPlatformEdge",
       "coreIdParameter": "uint; no range guard before dictionary key use",
       "activeCallsite": "CPU_Core.CoreID mutable uint passed from ExecuteUnparkedPipelineCycle",
-      "topologyIntent": "64 pods × 16 cores = IDs 0..1023",
+      "topologyIntent": "64 pods \u00d7 16 cores = IDs 0..1023",
       "activeEnforcement": "not present at orchestrator callsite; 1024 core-table initialization found only in obsolete initialization; test runtime can size core table arbitrarily",
       "decision": "Do not cap HWIR core identity table at 1024 without an active validity gate and lifecycle contract. Keep CWT/dictionary identity-state projection unelaborated; requires upstream active system-core bound or a source-defined dynamic map hardware contract.",
       "orchestratorSourceSha256": "6d7a0d7b72f2594701dd49bedb6a5a6d0eb500ea19091d1024c1d98cb556d551",
@@ -160,7 +160,7 @@
       "symbols": [
         "YAKSys_Hybrid_CPU.Core.MicroOpScheduler.PackBundleIntraCoreSmt"
       ],
-      "conditionToResolve": "Initial remaining credits and packed bank counters must bind snapshot plus ordered original bundle to runtime identities; derive complete replay key/template selection and post-success RefreshSmtAfterMutation; validate retries and the projected event counters across cycles. A3 predicates 0–5, SpeculationBudgetExhaustionEvents and typed non-Assist four-candidate SmtRejectionsCount have combinational source projections, but lack runtime binding and temporal lifecycle."
+      "conditionToResolve": "Initial remaining credits and packed bank counters must bind snapshot plus ordered original bundle to runtime identities; derive complete replay key/template selection and post-success RefreshSmtAfterMutation; validate retries and the projected event counters across cycles. A3 predicates 0\u20135, SpeculationBudgetExhaustionEvents and typed non-Assist four-candidate SmtRejectionsCount have combinational source projections, but lack runtime binding and temporal lifecycle."
     },
     {
       "code": "SMT_UNWRITTEN_FOURTH_RANK",
@@ -266,7 +266,7 @@
       "snapshotId": "5c8764b3fa9218dd4a98a7e6961151e876330e9903e9eee83340ba75bb50e573",
       "consumerResult": "artifacts/processor-20261114/power-control-csr-consumer-v2/consumer-result.json",
       "consumer": "PASS; StructuralOnly; 1 module, 48 graph nodes, 97 edges, 2353 inventory types, 41 captured excerpts; missing/stale/invalid HWIR negative cases passed",
-      "ui": "Read-only Studio loaded v2 manifest; architecture 1 module/48 nodes/97 edges; 14 artifact digests matched; source map 1–41 of 41, completeness partial, RTL unmapped/UNQUALIFIED; verification NOT RUN / NO PROOF"
+      "ui": "Read-only Studio loaded v2 manifest; architecture 1 module/48 nodes/97 edges; 14 artifact digests matched; source map 1\u201341 of 41, completeness partial, RTL unmapped/UNQUALIFIED; verification NOT RUN / NO PROOF"
     },
     "limitations": [
       "not attached to Processor top",
@@ -446,8 +446,8 @@
       "status": "opened-read-only",
       "trust": "StructuralOnly",
       "proof": "NOT RUN / NO PROOF",
-      "hierarchy": "1 module; nodes 1–75 then 76–150 of 2010; pagination advanced successfully",
-      "sourceMap": "1856 mappings; page 1–100 then 101–200; selected module displays captured source excerpt at the pinned SMT source (origin association remains unverified); an unoriginated port shows UNMAPPED and no excerpt",
+      "hierarchy": "1 module; nodes 1\u201375 then 76\u2013150 of 2010; pagination advanced successfully",
+      "sourceMap": "1856 mappings; page 1\u2013100 then 101\u2013200; selected module displays captured source excerpt at the pinned SMT source (origin association remains unverified); an unoriginated port shows UNMAPPED and no excerpt",
       "artifactCatalog": "21 entries visible and SHA-256 matched"
     },
     "goldenSourceComparison": {
@@ -2250,7 +2250,7 @@
     "resolverHwirDigest": "17758aea1519f25cc215f8afaad462bb3cd9a78bdcfb1d08045a302e5bc04362",
     "compositionHwir": "artifacts/processor-20261114/issue-packet-nonscalar-resolver-v6/composition.hwir.json",
     "compositionSimulation": "PASS 5290/5290 in Icarus/VVP through integrated resolver plus eight eligibility instances",
-    "compositionSimulationLimitation": "All Create allocation inputs are zero in these vectors; test validates the connected resolver→eligibility path and zero Create occupancy only. Standalone Create behavioral equivalence remains separate.",
+    "compositionSimulationLimitation": "All Create allocation inputs are zero in these vectors; test validates the connected resolver\u2192eligibility path and zero Create occupancy only. Standalone Create behavioral equivalence remains separate.",
     "resolverSimulation": "PASS 5290/5290 exact-source C# oracle rows; zero-output mutant detected",
     "receipt": "artifacts/processor-20261114/issue-packet-nonscalar-resolver-v6/simulation-receipt.json",
     "receiptSha256": "e7ea3a842e05b5885c00316440c94c4a00a3bbf96da535793e9f14c527dbf208",
@@ -2307,7 +2307,7 @@
     },
     "ui": {
       "status": "prior UI audit was v6; v12 consumer API passed but interactive UI was not reloaded",
-      "trust": "StructuralOnly · NOT VERIFIED",
+      "trust": "StructuralOnly \u00b7 NOT VERIFIED",
       "hierarchy": "consumer API: six module descriptors and 27 instances; interactive v12 hierarchy not reloaded",
       "search": "interactive search observation belongs to v6, not revalidated for v12",
       "selection": "v12 interactive selection not revalidated; source symbols and excerpts remain zero in consumer API",
@@ -3455,14 +3455,14 @@
   },
   "studioInteractiveSourceMapCheck": {
     "publication": "artifacts/processor-20261114/processor-source-inventory-20261116-v1/studio.project.json",
-    "result": "PARTIAL: exact stable project loaded and inventory search/selection worked. Source Map relation click navigated to hwir:class_capacity_projection:c0_free but Inspector stayed on the prior Processor source selection. The selected node’s source reveal was not actually evaluated because Inspector did not follow navigation.",
+    "result": "PARTIAL: exact stable project loaded and inventory search/selection worked. Source Map relation click navigated to hwir:class_capacity_projection:c0_free but Inspector stayed on the prior Processor source selection. The selected node\u2019s source reveal was not actually evaluated because Inspector did not follow navigation.",
     "trust": "StructuralOnly",
     "limitation": "Consumer runtime Inspector/navigation mismatch; the selected Producer graph/source-map/captured-source relation is internally consistent (one relation only). Current Studio source expects synchronization, but running binary/source correspondence remains unqualified. Resolve/retest on clean identity-pinned consumer build.",
     "stageMatrix": "artifacts/processor-20261114/stage-matrix-v222-delta.json"
   },
   "studioInteractiveSourceMapRuntimeAudit": {
     "publication": "artifacts/processor-20261114/processor-source-inventory-20261116-v1/studio.project.json",
-    "result": "PARTIAL: exact stable project loaded and inventory search/selection worked. Source Map relation click navigated to hwir:class_capacity_projection:c0_free but Inspector stayed on the prior Processor source selection. The selected node’s source reveal was not actually evaluated because Inspector did not follow navigation.",
+    "result": "PARTIAL: exact stable project loaded and inventory search/selection worked. Source Map relation click navigated to hwir:class_capacity_projection:c0_free but Inspector stayed on the prior Processor source selection. The selected node\u2019s source reveal was not actually evaluated because Inspector did not follow navigation.",
     "trust": "StructuralOnly",
     "limitation": "Current dirty Studio source expects selection synchronization; running EXE was SHA-pinned but exact correspondence to dirty source tree is unqualified. This is a consumer runtime/build synchronization blocker, not evidence of invalid Producer mapping. Resolve and repeat on a clean identity-pinned consumer build.",
     "stageMatrix": "artifacts/processor-20261114/stage-matrix-v222-delta.json",
@@ -3547,7 +3547,7 @@
     "status": "SOURCE_AUDIT_NO_SEQUENTIAL_OR_PHYSICAL_RESET_PROOF",
     "activeModelHead": "1bfe41a49cf11c80fa6c6aee87accb54b78b331f",
     "goldenCommit": "6946ccab9d888f7dae0a4d8e18480f436138acd9",
-    "mainlineCallSite": "PipelineStage_WriteBack from ExecutePipelineCycle; prevalidate → memory effects → selected-prefix finalize/publish → immediate effects → finalize retire window",
+    "mainlineCallSite": "PipelineStage_WriteBack from ExecutePipelineCycle; prevalidate \u2192 memory effects \u2192 selected-prefix finalize/publish \u2192 immediate effects \u2192 finalize retire window",
     "wrapperCallSiteCensus": "3 test-support call sites + wrapper declaration; wrapper is not architectural mainline retire cycle",
     "cycleSemantics": "software method: enable gate, cycle counter/CSR update, bound-memory platform edge and progress, WB, MEM, stall return before EX/decode/fetch; otherwise EX/decode/fetch and replay loop end-cycle",
     "resetAndFlush": "PrepareExecutionStart performs software execution reset/flush/initialize/cycle-counter reset then enables pipeline; FlushPipeline clears stage/stall and replay generation but does not reset CycleCount. Neither is a physical reset pin.",
@@ -3565,7 +3565,7 @@
     "observations": 13,
     "perSideSelectedTests": 17,
     "execution": "17/17 selected active tests and 17/17 selected pinned-Golden tests passed; exact byte equality of active-trace.jsonl and golden-trace.jsonl",
-    "traceSequence": "execution-start → mainline ExecutePipelineCycle retires staged scalar WB lane and writes r7 → TestStageFullCycle seeds explicit Execute readiness stall → ExecutePipelineCycle records MemoryWait stall → FlushPipeline(Replay) clears stage/stall but preserves cycle counter → PrepareExecutionStart resets software pipeline lifecycle and cycle counter",
+    "traceSequence": "execution-start \u2192 mainline ExecutePipelineCycle retires staged scalar WB lane and writes r7 \u2192 TestStageFullCycle seeds explicit Execute readiness stall \u2192 ExecutePipelineCycle records MemoryWait stall \u2192 FlushPipeline(Replay) clears stage/stall but preserves cycle counter \u2192 PrepareExecutionStart resets software pipeline lifecycle and cycle counter",
     "runtimeTrust": "SoftwareRuntimeDifferentialOnly",
     "limitations": [
       "WB carrier seeded via test-only TestSetWriteBackStage; not instruction fetch/decode/execute provenance",
@@ -3779,7 +3779,7 @@
     "scenarios": 960,
     "cycleObservations": 6480,
     "status": "PASS_ACTIVE_MODEL_SOFTWARE_RUNTIME_TRACE",
-    "directedPrefixSuffixRetry": "0xF/0x1 → 0xE/0x2 → 0xC/0xC",
+    "directedPrefixSuffixRetry": "0xF/0x1 \u2192 0xE/0x2 \u2192 0xC/0xC",
     "rtlCompared": false,
     "studioHardwarePublication": false,
     "limitations": [
@@ -3933,25 +3933,456 @@
     "rtlNavigation": "unverified",
     "artifactDetails": "unverified"
   },
-  "legacyDeferredStorePrevalidationV258": {
-    "candidate": "artifacts/processor-20261114/legacy-deferred-store-prevalidation-hwir-v2",
-    "independentReceipt": "artifacts/processor-20261114/legacy-deferred-store-prevalidation-hwir-v2/independent-check.json",
+  "legacyDeferredStorePrevalidationV259": {
+    "candidate": "artifacts/processor-20261114/legacy-deferred-store-prevalidation-hwir-v4",
+    "independentReceipt": "artifacts/processor-20261114/legacy-deferred-store-prevalidation-hwir-v4/independent-check.json",
     "status": "PASS_SOURCE_HASHES_TRUTH_TABLE_RTL_AND_MUTANT; CandidateOnly/StructuralOnly",
     "vectors": 650,
-    "studio": "not published/loaded for this slice",
+    "studioManifest": "artifacts/processor-20261114/legacy-deferred-store-prevalidation-studio-v3/studio.project.json",
+    "studioConsumer": "artifacts/processor-20261114/legacy-deferred-store-prevalidation-studio-consumer-v4/consumer-check.json",
+    "studioStatus": "PASS CandidateOnly/StructuralOnly; mapped method search/excerpt transition; negative missing/stale/invalid HWIR refusal",
     "scope": "Legacy no-selected-layout combinational prevalidation only; no store publication, typed identity, selected-layout runtime revalidation, physical RAM, clock/reset, ports, latency, arbitration, collisions, or stateful retire.",
-    "stageMatrix": "artifacts/processor-20261114/stage-matrix-v258-delta.json"
+    "stageMatrix": "artifacts/processor-20261114/stage-matrix-v259-delta.json"
   },
-  "stageMatrixV258": "artifacts/processor-20261114/stage-matrix-v258-delta.json",
+  "stageMatrixV259": "artifacts/processor-20261114/stage-matrix-v259-delta.json",
   "nextStatefulSlice": {
-    "contract": "Retire-authorized scalar-store publication with exact attempt/source/scope, full image, translation/layout revalidation, bank-domain checks, and one publication event.",
-    "independentEvidence": "Active and exact pinned-Golden runtime traces, including older-fault suppression and failed revalidation.",
+    "contract": "Extend the event-level shared scalar-read FIFO with both ExplicitPacketScalar and SingleLaneScalarLoad classes, acceptance arbitration, capacity/backpressure, next-edge completion publication, cancellation and exact-once take; run source-bound runtime tests.",
+    "requiredEvidence": "Independent active runtime trace and truth-table/HWIR/RTL checks; backend data/results remain inputs. Do not invent physical clock/reset/RAM behavior. Continue Store layout/domain/owner/page rejection traces separately.",
     "physicalUnknowns": [
-      "clock/reset",
-      "RAM ports",
+      "CPU top clock/reset",
+      "physical RAM ports",
       "latency",
       "arbitration",
       "collision semantics"
+    ],
+    "latestPositive": "Selected-store stale epoch and provider-policy rejections each preserve target bytes and issued attempt; next cycle retries and terminalizes."
+  },
+  "selectedLayoutStoreRevalidationV260": {
+    "rtl": "not implemented",
+    "runtimeReceipt": "artifacts/processor-20261114/selected-store-revalidation-active-only-v3/comparison.json",
+    "runtimeObservation": "artifacts/processor-20261114/selected-store-revalidation-active-only-v3/selected-store-active-only.jsonl",
+    "goldenParity": false,
+    "studio": "no new publication; v259 is legacy prevalidation only",
+    "probeSource": "HardwareBridge/Tests/TrapCarrier/SelectedStoreRetireRevalidationProbeTests.cs",
+    "probeSourceSha256": "6d4cf682d0533c1d6562c77e1f73cb983d9b13200c5df35cb119f122d4bfda60",
+    "observationSha256": "5bfad629229d5d99fc19fbe743a71552818ec48914bcf88158ad1ba3a2b80a34",
+    "status": "PASS active-only software WB probe: revoked bank capability caused write PageFault; bytes unchanged; retired=0",
+    "stageMatrix": "artifacts/processor-20261114/stage-matrix-v260-delta.json"
+  },
+  "stageMatrixV260": "artifacts/processor-20261114/stage-matrix-v260-delta.json",
+  "selectedStoreRevalidationV261": {
+    "runtimeReceipt": "artifacts/processor-20261114/selected-store-current-pte-active-only-v5/comparison.json",
+    "independentCheck": "artifacts/processor-20261114/selected-store-revalidation-hwir-v1/candidate-v3/independent-check-parent-repeat.json",
+    "runtimeStatus": "PASS active-only 2/2; remap throws CpuStoreTranslationRemappedException; missing PTE throws typed SecondStageViolation; bytes unchanged; retired=0",
+    "studio": "No new publication; v259 is legacy prevalidation only",
+    "stageMatrix": "artifacts/processor-20261114/stage-matrix-v261-delta.json",
+    "runtimeObservation": "artifacts/processor-20261114/selected-store-current-pte-active-only-v5/selected-store-current-pte-active-only.jsonl",
+    "runtimeMutation": "Raw live PTE byte updates after Store preparation; no generation bump, guest fence, or authorized-transition claim",
+    "hwirCandidate": "artifacts/processor-20261114/selected-store-revalidation-hwir-v1/candidate-v3",
+    "hwirStatus": "PASS source-bound comb candidate; independent truth table + CIRCT/Icarus 140 vectors + caught inverted-allow mutant; CandidateOnly/StructuralOnly",
+    "studioManifest": "artifacts/processor-20261114/selected-store-revalidation-studio-candidate-v2/studio.project.json",
+    "studioManifestSha256": "4cf3254c23d8030ed783046f682b6680dc5570285f5a8b3d5b6244af85bd3399",
+    "studioSnapshotId": "d4af1da863f43b37b630e2498d8bb9b24342d145851697fdd3ac2f555ad56c9f",
+    "studioConsumerReceipt": "artifacts/processor-20261114/selected-store-revalidation-studio-consumer-v3/consumer-check.json",
+    "studioConsumerStatus": "PASS on Studio HEAD ee0f999c6f9a449fb2e30d9985c6a9fd9a938757: 1 module, 496 nodes, 1,297 edges, 3,183 symbols, 1,239 captured source files, 1,289 texts, 428 resolvable excerpts; selected RequireCurrentSelectedStoreLayout search and graph/source excerpt transition pass; missing/stale/digest-matched-invalid HWIR rejected",
+    "studioGui": "not run per user direction"
+  },
+  "stageMatrixV261": "artifacts/processor-20261114/stage-matrix-v261-delta.json",
+  "selectedStoreRevalidationV262": {
+    "stageMatrix": "artifacts/processor-20261114/stage-matrix-v262-delta.json",
+    "candidate": "artifacts/processor-20261114/selected-store-revalidation-hwir-v1/candidate-v4-corrected",
+    "independentCheck": "artifacts/processor-20261114/selected-store-revalidation-hwir-v1/candidate-v4-corrected/independent-check-parent-final.json",
+    "independentCheckSha256": "baaa47ede882bd49ba93d4a1d4910d7b008f40b2768d0eb839e7bc894aa56389",
+    "vectorCount": 141,
+    "status": "PASS independent truth table, firtool, Icarus, mutant rejection, source drift rejection; CandidateOnly/StructuralOnly",
+    "runtime": "artifacts/processor-20261114/selected-store-current-pte-active-only-v7/comparison.json",
+    "publication": "artifacts/processor-20261114/selected-store-revalidation-studio-candidate-v2/studio.project.json",
+    "snapshotId": "bf81ae745d78674bdf5d6ab18dbd1e7044d2122e68715722274f2cd87b7d4c80",
+    "manifestSha256": "fdd699bf65dc4a9470ed571ce91f4885708bdd76178518f246d4fff7158e6932",
+    "consumerReceipt": "artifacts/processor-20261114/selected-store-revalidation-studio-consumer-v4/consumer-check.json",
+    "consumerReceiptSha256": "e9fc73966f1e53c033e81b2362ff3848762b5bb73d7bfbe00258d89340a3b5ce",
+    "consumer": "PASS current Studio API: 1 module, 497 nodes, 1,300 edges; 3,183 symbols; 429 excerpts; selected-store source transition and negative artifact checks pass.",
+    "limits": "No helper-ticket architecture, publication/ticket state RTL, physical RAM contract, active/Golden selected-layout equivalence, or GUI checks."
+  },
+  "stageMatrixV262": "artifacts/processor-20261114/stage-matrix-v262-delta.json",
+  "schedulerFourthRankAuditV1": {
+    "artifact": "artifacts/processor-20261114/scheduler-fourth-rank-audit-20261116-v1.json",
+    "sha256": "1ae60a65e6bfad33b2798b4e6d5cda525f38f81bfc4970a14ffab786b5124186",
+    "goldenCommit": "6946ccab9d888f7dae0a4d8e18480f436138acd9",
+    "modelHead": "1bfe41a49cf11c80fa6c6aee87accb54b78b331f",
+    "finding": "GetCreditRankedOrder emits three entries when SMT_WAYS=4; SMT and Assist consumers read four without a count/guard. Fourth-rank meaning is undefined in both selected active and pinned Golden source bytes. No runtime reachability or RTL schedule implication.",
+    "nextProbe": "Stage-B HardPinned lane legality can be bounded to lane ID, occupancy and permittedLanes. Do not add class mask, Stage A, scheduler state or rank semantics without independent source proof."
+  },
+  "stageBLaneMaterializationV262Recheck": {
+    "bundle": "artifacts/processor-20261114/stage-b-lane-v262-active-bytes",
+    "provenance": "artifacts/processor-20261114/stage-b-lane-v262-active-bytes/provenance.json",
+    "provenanceSha256": "b166bbc96ce472f254b31b070f77b1f09bd3088dd91d80e044d2280492e4bd5c",
+    "hwirDigest": "0453f5268091fd71f91c5b85a330fa5da3ba6a077faa468099f69fd29fa845de",
+    "independentCases": 74744,
+    "rtlScenarios": 7,
+    "rtlSha256": "dc7c2952138f56d4b48eb78ce0fc0a44394133dcbf739edbb95429e29b0cfb44",
+    "waveformSha256": "02e1d14c29cc88948fb324390adf7881e218bf34b55326e97f5bc5fca868634d",
+    "scope": "HardPinned lane ID validity, occupancy and permitted mask; combinational only. No class-mask alignment, Stage A, rank4, scheduler state, CPU cycles, or Golden parity."
+  },
+  "releaseMsbuildCscCaptureV263": {
+    "matrix": "artifacts/processor-20261114/stage-matrix-v263-delta.json",
+    "bundle": "artifacts/processor-20261114/release-msbuild-exact-capture-v262",
+    "recaptureComparison": "artifacts/processor-20261114/release-msbuild-exact-capture-v262/recapture-comparison-v262.json",
+    "freshCscClosure": "artifacts/processor-20261114/release-msbuild-exact-capture-v262/closure.json",
+    "freshBuildManifest": "artifacts/processor-20261114/release-msbuild-exact-capture-v262/fresh-build-manifest.json",
+    "independentReplay": "artifacts/processor-20261114/release-msbuild-exact-capture-v262/independent-replay-check.json",
+    "generatedByteReceipt": "artifacts/processor-20261114/release-msbuild-exact-capture-v262/generated-provenance-check-v262.json",
+    "studioProjection": "artifacts/processor-20261114/release-msbuild-exact-capture-v262/studio-inventory-projection-check-v262.json",
+    "studioProjectionSha256": "4071cf6fa0586517cdfc6201fddb2d886c02e85c3d03603f92ecb23356bc181d",
+    "counts": {
+      "cscTasks": 6,
+      "uniqueInputs": 1438,
+      "rootCscSources": 1138,
+      "generatorOutputs": 50,
+      "types": 3183,
+      "declarations": 3592,
+      "members": 45489,
+      "processorPartialDeclarations": 95
+    },
+    "status": "PASS fresh Release MSBuild/Csc+generator capture; all 36 input category sets, 12 normalized compiler invocations and 50 generator outputs matched previous capture; Roslyn completeness and stable Studio source inventory projection pass.",
+    "limitations": "Independent Roslyn reconstruction does not execute analyzers/generators or all target-time compiler switches; inventory symbols remain hardware-role unclassified and not HWIR-elaborated.",
+    "normalizerTool": "tools/ProjectReferenceAudit/NormalizeReleaseInventoryCaptureRoots.py"
+  },
+  "cpuTopRoleClosureV263": {
+    "inventory": "3,183 Release types, 3,592 declarations; 0 HWIR-elaborated types; all hardwareRole unclassified.",
+    "processor": "Processor struct has 95 partial declarations; nested CPU_Core has 83 partial declarations and 1,304 members; both currently unclassified.",
+    "existingModules": "Selected Store predicate and Stage-B lane materialization are separate bounded HWIR tops with no Processor/CPU_Core module-instance integration.",
+    "topInterfaceBlocker": "No source-traced external clock/reset, ready/valid, or RAM-port interface exists in CPU_Core FSM/software lifecycle or managed backing-store contracts.",
+    "sourceAnchor": "HybridCPU_ISE/CloseToHSL/Core/Architecture/State/Pipeline/CPU_Core.FSM.cs lines 3-6; SHA-256 43214e337d4640febbb6877460df4478ad74bd7c63dfb71be6f410b1a7e05a54f."
+  },
+  "stageMatrixV263": "artifacts/processor-20261114/stage-matrix-v263-delta.json",
+  "selectedStoreBackingOwnerAtomicV264": {
+    "receipt": "artifacts/processor-20261114/selected-store-backing-owner-active-v7/selected-store-backing-owner-receipt.json",
+    "receiptSha256": "9413985c195a826f780f5edce7b0c2f3c3fd3b7f1898248e125e9036dba23c4c",
+    "inputCount": 4061,
+    "inputManifestSha256": "9f31d60dca9aba02e54ad147d86b34f510804804f348ff02ea1a0be6bc027243",
+    "testSourceSha256": "a4a4e9b4fb4f4f60aee49e6aea49eea264a92a38f0fa3f377ddf60eeb6f067df",
+    "result": "14/14 pass (6 Buffered, 8 Paged); rejection preserves full bytes/object identities, success publishes complete writes and increments epoch once.",
+    "limits": "Active dirty Model bytes only; owner API only; no tickets, retire, physical RAM timing or RTL."
+  },
+  "issuedStorePipelineCycleV264": {
+    "manifest": "TEMP:cw-issued-store-fixture/fixture-manifest.json",
+    "manifestSha256": "092a858189044d2ff37711160d778932ee63c435222ff0e672b520dcfe611f7a",
+    "trxSha256": "4cfa815075ee7c4cc110e7ee3eb801acb33d79073eab597305a2e6d79c89d7b8",
+    "testSourceSha256": "de5fc1d48392722a62e29a7c4ba5b0d4760d05560a6e2fa68b1b73aa52e56029",
+    "result": "1/1 pass; same attempt observed at EX/MEM/WB latch; bytes unchanged before retire and updated afterward; ExecutionRecord terminal.",
+    "limits": "Current dirty Model source plus TESTING-only callback in isolated TEMP overlay; single software-cycle fixture, no RTL/reset/stall/replay or Golden equivalence."
+  },
+  "studioApiRecheckV264": {
+    "studioHead": "ee0f999c6f9a449fb2e30d9985c6a9fd9a938757",
+    "manifestSha256": "fdd699bf65dc4a9470ed571ce91f4885708bdd76178518f246d4fff7158e6932",
+    "result": "API PASS; 1 module, 497 nodes, 1,300 edges, 3,183 symbols, 429 excerpts; selected-store search/source transition and invalid/missing/stale rejection.",
+    "limitation": "GUI not run per user direction; property getter source transitions for IsValid and FailingVirtualAddress remain unsupported."
+  },
+  "stageMatrixV264": {
+    "artifact": "artifacts/processor-20261114/stage-matrix-v264-delta.json",
+    "sha256": "7f6fffc72d773c1d3d08341826969ead724556329624cc9686ed187e6a572045",
+    "parentSha256": "08181ab8aa27ab50e94c560f448ae04bb4006bfd547b55334d15fc1d37624ae9"
+  },
+  "issuedStoreStaleBackingRetryV265": {
+    "receipt": "artifacts/processor-20261114/issued-store-stale-backing-v1/stale-backing-store-receipt.json",
+    "receiptSha256": "29f195a10f6501a86c112e608fe18aaf1f32d73b289a20eefe4beab0e6adc3dc",
+    "trxSha256": "487abf69cc00b85b6016bc84199bf5e97da063b43cc8e35b30a67b16495fa274",
+    "testSourceSha256": "5df0c454b0473d9af0d66d5fa4b8f421681e8466498f27ad9f75d1a34085d644",
+    "patchSha256": "bb25fbe48b4218d321a95d0c9a637893f72c9ff4baf743f78229f01d3af8fc11",
+    "result": "1/1 passed. Stale prepared backing commit leaves bytes unchanged and the same attempt Issued/IsIssued; retry commits and becomes Terminal.",
+    "source": "Model HEAD 1bfe41a49cf11c80fa6c6aee87accb54b78b331f; 11 baseline active source hashes independently matched; TEMP TESTING-only seam; Model untouched.",
+    "limits": "One software-cycle sample, not generalized RTL/stateful equivalence."
+  },
+  "pinnedGoldenStoreBytesV265": {
+    "artifact": "artifacts/processor-20261114/pinned-golden-store-byte-comparison-v1/comparison.json",
+    "sha256": "b83c8ad0468ba0fe09858f6be35a4023571cfada9d0e98b6a2a346f5c61d7237",
+    "checker": "tools/processor-traceability/VerifyPinnedGoldenStoreBytes.py",
+    "checkerSha256": "68b58421f567c7fc94bdf03273e46425f6f20981439400241cc1a4d40e6ebc2b",
+    "goldenCommit": "6946ccab9d888f7dae0a4d8e18480f436138acd9",
+    "goldenTree": "243a67c8ef462c1da2d1f06df9bee2c31508cb40",
+    "result": "Three shared source files differ; both selected-store backing files are absent from Golden. Byte provenance only; no behavioral parity.",
+    "limits": "Commit signature unverified (GPG unavailable); Model untouched."
+  },
+  "stageMatrixV265": {
+    "artifact": "artifacts/processor-20261114/stage-matrix-v265-delta.json",
+    "sha256": "de9d6a01824446d76d3348fb8ae3b5b0c4d893df67fc68747ba23e226aa85dd5",
+    "parentSha256": "7f6fffc72d773c1d3d08341826969ead724556329624cc9686ed187e6a572045"
+  },
+  "issuedStoreProviderPolicyRejectV266": {
+    "receipt": "artifacts/processor-20261114/issued-store-policy-reject-v1/provider-policy-reject-receipt.json",
+    "receiptSha256": "c47d368fadc1a5b9504771f44eb43eef8b9029ce401e9c803f09aa8852aed1db",
+    "independentCheck": "artifacts/processor-20261114/issued-store-policy-reject-v1/independent-check.json",
+    "independentCheckSha256": "8668f17d0fc28ab497f8237049c0c8919c0b1821d47c7bfe6cb8b90c2eb935bd",
+    "trxSha256": "5931a11baabe07d2807b5609b227bb6b67a304ce179062da155cebebabef45be",
+    "testSourceSha256": "b0f10bad6dae434e452d327adcac6b2f2f29911678629172e0d363575bff70953",
+    "result": "1/1 pass: provider rejects, target bytes stay unchanged, attempt remains current/issued and record Issued; retry on next pipeline cycle commits and becomes Terminal.",
+    "source": "11/11 Model input hashes rechecked at HEAD 1bfe41a49cf11c80fa6c6aee87accb54b78b331f; overlay/test modifications in TEMP and producer evidence only.",
+    "limits": "One scenario, no RTL or generalized concurrency/reset/stall/replay."
+  },
+  "stageMatrixV266": {
+    "artifact": "artifacts/processor-20261114/stage-matrix-v266-delta.json",
+    "sha256": "498404fc97eb20b997752cac894db99eb2673ea14f9c238775da5c8cadc448b2",
+    "parentSha256": "de9d6a01824446d76d3348fb8ae3b5b0c4d893df67fc68747ba23e226aa85dd5"
+  },
+  "studioRuntimeEvidencePublicationV267": {
+    "publisher": "tests/CircuitWeave.SelectedStoreRevalidation.HwirOracle/SelectedStoreRevalidationStudioPublisher.cs",
+    "publicationCommand": "--publish-update-store model candidate runtimePte publish expectedManifestSha256 storeRuntimeBundle",
+    "casFromManifestSha256": "fdd699bf65dc4a9470ed571ce91f4885708bdd76178518f246d4fff7158e6932",
+    "stableManifest": "artifacts/processor-20261114/selected-store-revalidation-studio-candidate-v2/studio.project.json",
+    "manifestSha256": "a4d7e9ad4b7706d2f5373598979760690f97015f6f4359d806192c2f95587bab",
+    "snapshotId": "bf415092140db8d8113be94d03fb5baac488de976ec0a03518299240ee5b5337",
+    "status": "CandidateOnly/StructuralOnly",
+    "artifacts": 34,
+    "newRuntimeEvidenceArtifacts": 12,
+    "consumerApiCheck": "artifacts/processor-20261114/selected-store-revalidation-studio-consumer-v266/consumer-check.json",
+    "consumerApiCheckSha256": "cbf438c43d321e2feebf3155fc11a7d98786801a6f93768047b61e1670f587c9",
+    "consumerResult": "1 module; 34 artifacts inspected, including 12 runtime store evidence IDs; 497 nodes, 1,300 edges, 3,183 symbols, 429 excerpts; selected-store search/source transition and missing/invalid/stale checks pass; trust StructuralOnly.",
+    "limits": "No UI run. Property getter IDs IsValid and FailingVirtualAddress still cannot source-transition. Runtime traces are separate software evidence, not RTL equivalence.",
+    "snapshotIntegritySha256": "c78c5312355778737d3432a6084c5f794711322007a925b82e8219f2752eb0ae"
+  },
+  "stageMatrixV267": {
+    "artifact": "artifacts/processor-20261114/stage-matrix-v267-delta.json",
+    "sha256": "16d4c96dbc9aa67d0b01986ca4e0d49f6b2ad97231e2d8c0259c67b17dc39df0",
+    "parentSha256": "498404fc97eb20b997752cac894db99eb2673ea14f9c238775da5c8cadc448b2"
+  },
+  "sharedScalarReadLogicalEventV268": {
+    "candidate": "artifacts/processor-20261114/shared-scalar-hwir/shared-scalar-read-candidate.json",
+    "canonicalHwir": "artifacts/processor-20261114/shared-scalar-hwir/shared-scalar-read.canonical.hwir.json",
+    "canonicalHwirSha256": "e333faad206725f0b71ac12b139ea24f025ee0c45d4c72a2e3c6196a10e385ac",
+    "inputs": {
+      "modelHead": "1bfe41a49cf11c80fa6c6aee87accb54b78b331f",
+      "selectedBytes": "current dirty Model worktree bytes",
+      "controllerSha256": "6d7a0d7b72f2594701dd49bedb6a5a6d0eb500ea19091d1024c1d98cb556d551",
+      "bindingSha256": "5d8135c290565068cfabe9ecaecfa31d73a4a66aad134ab64877fb31be7101f7",
+      "goldenCommit": "6946ccab9d888f7dae0a4d8e18480f436138acd9"
+    },
+    "contract": "Two scalar read classes share oldest accepted request service; per-class capacity 8; one request serviced per logical advance; completion publishes on following advance; consume once or cancel.",
+    "checks": [
+      "FailClosedHardwareIrValidator PASS, 1453 nodes / 392 ports",
+      "Independent logical evaluator PASS: mixed-class FIFO order, delayed publication, exactly-once take, cancel, 8+8 capacity, source mutation rejected",
+      "Existing Active/pinned-Golden software cycle trace v5 matched; no RTL equivalence"
+    ],
+    "status": "CandidateOnly/StructuralOnly",
+    "limitations": [
+      "no physical clock/reset",
+      "no RAM ports/timing/collision semantics",
+      "no RTL or waveform",
+      "no pipeline stall/replay coupling",
+      "no HWIR-vs-Golden equivalence"
+    ],
+    "stageMatrix": "artifacts/processor-20261114/stage-matrix-v268-delta.json",
+    "sourceOrigin": "content-addressed dirty-source-capture URI + exact controller blob ID",
+    "studio": {
+      "manifest": "artifacts/processor-20261114/shared-scalar-studio/publication/studio.project.json",
+      "manifestSha256": "3c7b3305b9340b317bde00513742081ae03da636e177077c02c243df4b104702",
+      "snapshotId": "5af91f0aab9928ffcb466b20d9d2178a365adb58005632535d64e36823d721a0",
+      "consumer": "artifacts/processor-20261114/shared-scalar-studio/consumer-check.json",
+      "consumerSha256": "ce4e5c675d46f6c1948653569449545e4933db6d8354ec4c95074184ea428d24",
+      "result": "PASS read-only API: 10 artifacts, 1454 source-map mappings, search/source transition PASS; StructuralOnly; no UI",
+      "snapshotIntegrity": "artifacts/processor-20261114/shared-scalar-studio/snapshot-integrity-check.json",
+      "snapshotIntegritySha256": "138018ad962b944eb64c1b1fea0f84b3b21827b04ccd914d8ab1589cb8323f84"
+    }
+  },
+  "stageMatrixV268": {
+    "artifact": "artifacts/processor-20261114/stage-matrix-v268-delta.json",
+    "sha256": "56ec1774402fbd1fe24f8b3de2e7a7256133cdcea931dbbc652f978c361c8934",
+    "parentSha256": "16d4c96dbc9aa67d0b01986ca4e0d49f6b2ad97231e2d8c0259c67b17dc39df0"
+  },
+  "activeMainlineCsrClearV269": {
+    "receipt": "artifacts/processor-20261114/retire-cycle-active-golden-v12/independent-divergence-check.json",
+    "receiptSha256": "de08a16eec2994a1f13d6378c2065106c27c40cacea7643f3ce80c0ee95c5b14",
+    "checker": "tools/processor-traceability/VerifyMainlineCsrClearActiveGoldenMismatch.py",
+    "checkerSha256": "4e3e70a73015e05cda163e8b4067b089191abba3d4e3bd04d84d23357223a438",
+    "active": "PASS staged WB lane-7 CsrClearMicroOp through ExecutePipelineCycle: counters 3/2\u21920/0; state persists through MemoryWait, Replay flush and execution-start reset",
+    "pinnedGolden": "same assertion FAILS: expected OverflowCount=0, observed 3; no parity",
+    "testSourceSha256": "d4cfcf6a5e2a9d356014226b2ffb2f57de0ce5dd7f78e254610b9677a87a26a6",
+    "activeTraceSha256": "c7eeb5edfebdb61acd559e25f5d1a02eb18ee14bd88d750b0b0603e822b36f62",
+    "activeTrxSha256": "4d19dc571e1a581e22cae2d3c1573b3707b12109f9620aad99174283ffd36678",
+    "goldenTrxSha256": "82fad4f81b3d336e7cbb8af7d42b950bfaaf5b5b1456ee0195e50bfe8762e5e0",
+    "limitations": [
+      "staged WB lane, not frontend decode/issue",
+      "no selected-prefix or rejected-prevalidation proof",
+      "no RTL/waveform/physical clock-reset proof"
     ]
+  },
+  "stageMatrixV269": {
+    "artifact": "artifacts/processor-20261114/stage-matrix-v269-delta.json",
+    "sha256": "3b3f3483f3b46cca221219c650fbc39335021587c5101d995e807042603d3449",
+    "parentSha256": "56ec1774402fbd1fe24f8b3de2e7a7256133cdcea931dbbc652f978c361c8934"
+  },
+  "cliAddWordCurrentStateV270": {
+    "receipt": "artifacts/processor-20261114/cli-addword-current-state-v1/receipt.json",
+    "receiptSha256": "91cff03dc169126bb968ebe5acd6971281865c01cc24860c501472620d117840",
+    "artifactIndex": "artifacts/processor-20261114/cli-addword-current-state-v1/artifact-index.json",
+    "artifactIndexSha256": "7cc55ee4f3e6d02ab1a7bf564e559ff9f02e96c97e9b3764aa82e1e9325dbd3c",
+    "input": "Pinned Golden commit 6946ccab9d888f7dae0a4d8e18480f436138acd9 raw ScalarAluOps.cs, SHA f1726c298722496f1218aeee41de7c8f75c79c26a36c0e606cae7e8b5123c5fe; model current worktree file differs (83de112d...)",
+    "result": "Current CLI candidate addword succeeds as CandidateOnly/HWC1401 after source identity, bounded Roslyn projection, owned closure and HWIR validation; RTL/formal/independent/accepted binding NotRun.",
+    "runtime": "SDK 11.0.100 effective; project global.json requests 11.0.100-rc.2.26504.105 latestPatch; net11.0 C#15; Debug TRACE;DEBUG; central Roslyn 5.9.0; no in-tree Roslyn analyzers/source generators.",
+    "limits": [
+      "method-only projection (AddWord + SignExtendWord), not full Golden project compile",
+      "current Model ScalarAluOps.cs bytes differ from pinned Golden",
+      "HybridCpuTop elaboration blocked CW-P12-CPU-001",
+      "planned generic analyze/elaborate/rtl/verify CLI commands unimplemented"
+    ],
+    "stageMatrix": "artifacts/processor-20261114/stage-matrix-v270-delta.json"
+  },
+  "stageMatrixV270": {
+    "artifact": "artifacts/processor-20261114/stage-matrix-v270-delta.json",
+    "sha256": "54b6b3f880a67016a892f1e9859e1e4e4525dc139384f9211091dfe5554de96f",
+    "parentSha256": "3b3f3483f3b46cca221219c650fbc39335021587c5101d995e807042603d3449"
+  },
+  "hardPinnedLane6FspActiveGoldenV271": {
+    "comparison": "artifacts/processor-20261114/hardpinned-lane6-admission-active-golden-v10/comparison.json",
+    "comparisonSha256": "d8181b82c7c1e909b270e56754e731fe91eba60ad5e31f33cac0d4bb41b30341",
+    "independentCheck": "artifacts/processor-20261114/hardpinned-lane6-admission-active-golden-v10/independent-source-contract-check.json",
+    "independentCheckSha256": "b8022605252b3e87167cd4ac39793710c07fd90ee1958adc9a244d6fed9f9a8e",
+    "checker": "tools/processor-traceability/VerifyHardPinnedLane6ActiveGolden.py",
+    "checkerSha256": "8e00818ef89ef6348be98d8feb80fb9c4f8661be05151a41cbe80e518ffc6c53",
+    "result": "Active + pinned-Golden StageA\u2192StageB FSP traces match; correctly mapped DMA/Mtile commit lane6; AluClass HardPinned lane6 is accepted despite Alu mask 0x0F; mixed DMA/Mtile second request rejects class capacity. This is a contract mismatch/defect candidate, not valid RTL behavior.",
+    "outerGate": "RefreshSmtAfterMutation call source-pinned; no separate outer-gate runtime decision observed",
+    "resolutionCondition": "Source owner must either define that HardPinned placement overrides SlotClassLaneMap and update the authoritative contract/inventory, or correct the source path to reject class-mask-incompatible hard pins. Then rerun Active and exact pinned Golden and recompute class legality/outer gates. Model tree is read-only here.",
+    "status": "software only, no RTL/waveform",
+    "stageMatrix": "artifacts/processor-20261114/stage-matrix-v271-delta.json"
+  },
+  "stageMatrixV271": {
+    "artifact": "artifacts/processor-20261114/stage-matrix-v271-delta.json",
+    "sha256": "4a2f912b50e0c361778d75d71b02fcfb861d98a9501a29a1661a2e21c04b8c9c",
+    "parentSha256": "54b6b3f880a67016a892f1e9859e1e4e4525dc139384f9211091dfe5554de96f"
+  },
+  "debugReleaseCscClosureV272": {
+    "artifact": "artifacts/processor-20261114/stage-matrix-v272-delta.json",
+    "crosscheckSha256": "cb1ffc964df8723b6cad3e8b9424acb0b511574ba0dfb18da5d88e3310f0f524",
+    "releaseManifestSha256": "c2e7f149ab278d2bc242074ce4f5ce3857a31b4d24e83c1f335669dbbe4468b1",
+    "releaseClosureSha256": "5aedcb6a4646eba4dea311f3dfbd6274fc3f8088b33c5fca70d2754607331bc6",
+    "status": "Captured Debug/Release Csc closure; generated outputs match, compiler configuration inputs differ; not semantic replay."
+  },
+  "stageMatrixV272": {
+    "artifact": "artifacts/processor-20261114/stage-matrix-v272-delta.json",
+    "sha256": "d046c203e8c33b3849416af5dd3a778c4eda9ebaa4498b8605335c99b9d1439f",
+    "parentSha256": "4a2f912b50e0c361778d75d71b02fcfb861d98a9501a29a1661a2e21c04b8c9c"
+  },
+  "debugReleaseGeneratedOutputCheckV273": {
+    "artifact": "artifacts/processor-20261114/csc-fresh-debug-release-crosscheck-20261117-v1/independent-generated-output-check.json",
+    "sha256": "b8d3f963aef5da0723d59ae1d3ba9330edc7ce63967cbbe74c6972a0708e9d18",
+    "checkerSha256": "6dd9cb03d0fb3925259d8415d3cf5a6f39700f869d185f940f95a01e07cbc052",
+    "status": "PASS_ARCHIVED_GENERATED_SOURCE_BYTE_IDENTITY"
+  },
+  "stageMatrixV273": {
+    "artifact": "artifacts/processor-20261114/stage-matrix-v273-delta.json",
+    "sha256": "540dd4e13bfc5d16e015b612e6c7c417ac447bc2178d2f0cb5511611b49de1fa",
+    "parentSha256": "d046c203e8c33b3849416af5dd3a778c4eda9ebaa4498b8605335c99b9d1439f"
+  },
+  "embeddedFilesCorrectionV274": {
+    "artifact": "artifacts/processor-20261114/csc-fresh-debug-release-embedded-files-audit-v1.json",
+    "sha256": "c9f11b43e5ae9bb79a042c683b19fa6b383517c033566f7a4d208465d8f1da7b",
+    "status": "PASS_EXACT_SOURCE_LINK_EMBEDDED_FILES_DIAGNOSIS"
+  },
+  "rawCscTaskParametersV275": {
+    "closure": "artifacts/processor-20261114/csc-raw-task-parameters-release-v2/closure.json",
+    "sha256": "8f7d1b7691a82f50b6489a2947cdb8e73c3990ab63f2c13330e435cdc80acc86",
+    "verificationSha256": "9b2845a74acccc96a57fd76e4b5bddc979690e895959fbc34991e5498679d68a",
+    "status": "PASS_RAW_CSC_TASK_PARAMETER_EXPORT"
+  },
+  "stageMatrixV274": {
+    "artifact": "artifacts/processor-20261114/stage-matrix-v274-delta.json",
+    "sha256": "23907ba7ec97ed70e7bf5d25956cc6aa96509acf4613e8230400b112aa9b8730",
+    "parentSha256": "540dd4e13bfc5d16e015b612e6c7c417ac447bc2178d2f0cb5511611b49de1fa"
+  },
+  "stageMatrixV275": {
+    "artifact": "artifacts/processor-20261114/stage-matrix-v275-delta.json",
+    "sha256": "92c07bcb1bad07566708604dd747ebcd398b149fab9c2c38eb1822174dd6e3e2",
+    "parentSha256": "23907ba7ec97ed70e7bf5d25956cc6aa96509acf4613e8230400b112aa9b8730"
+  },
+  "rawCscDebugReleaseComparisonV276": {
+    "artifact": "artifacts/processor-20261114/csc-raw-task-parameters-debug-v1/comparison.json",
+    "sha256": "23253b1af43ff70cab3e0d449656df042361d2282d936588de097c942592a786",
+    "debugClosureSha256": "1c0d5899a9e4a5bab9937b57a3b728aba035bc40e1986f138658359c155abf9b",
+    "status": "PASS_SIX_PROJECT_CAPTURE_ACCOUNTING_AND_RAW_PARAMETER_COMPARISON"
+  },
+  "releaseRoslynReplayV276": {
+    "artifact": "artifacts/processor-20261114/csc-raw-task-parameters-release-v2/replay-inputs-v1/independent-verification.json",
+    "sha256": "9ddd620e8ae0d0e04410588f9254fcb8f9444c7d54bb2d9b85c8faae48bfd6dc",
+    "semanticInventorySha256": "acb812b20f1b1c496158d40495873cac0e699188fe15ba26328b894fa12c6231",
+    "status": "PASS_RELEASE_CSC_INPUT_ACCOUNTING_AND_SEMANTIC_INVENTORY_COMPLETENESS"
+  },
+  "stageMatrixV276": {
+    "artifact": "artifacts/processor-20261114/stage-matrix-v276-delta.json",
+    "sha256": "45816c68ea2994895eb5717ac9aef07b64f1d2bd9955dbc65c97b6ae0127e626",
+    "parentSha256": "92c07bcb1bad07566708604dd747ebcd398b149fab9c2c38eb1822174dd6e3e2"
+  },
+  "debugReleaseReplaySymbolCheckV277": {
+    "artifact": "artifacts/processor-20261114/csc-raw-task-parameters-debug-v1/replay-inputs-v1/debug-release-symbol-guard-check.json",
+    "sha256": "eeabc02e44a13d6214cc71112d4008ef4ddb3a0673187089abd13ea2e337673a",
+    "status": "PASS_CONFIGURATION_SPECIFIC_SYMBOL_INVENTORY_AND_TESTING_GUARDS"
+  },
+  "stageMatrixV277": {
+    "artifact": "artifacts/processor-20261114/stage-matrix-v277-delta.json",
+    "sha256": "753ba6d76a5a0a0449ccccedf58c4fbfd55145a2d3c3e2e021bc32008f519acc",
+    "parentSha256": "45816c68ea2994895eb5717ac9aef07b64f1d2bd9955dbc65c97b6ae0127e626"
+  },
+  "capturedCscOptionReplayV278": {
+    "artifact": "artifacts/processor-20261114/csc-raw-task-parameters-release-v2/replay-inputs-options-v1/independent-verification-options-v2.json",
+    "sha256": "cf3cc24b843b7bd6dd813503aa4cf718112c57594f0c0b6c7ce11f6134b6127c",
+    "status": "PASS_RELEASE_CSC_INPUT_ACCOUNTING_AND_SEMANTIC_INVENTORY_COMPLETENESS",
+    "semanticInventorySha256": "1d76f080708b3937ea870b14f2121aa3087c134c3e0ec4e26dce23f90dbc1ea5"
+  },
+  "stageMatrixV278": {
+    "artifact": "artifacts/processor-20261114/stage-matrix-v278-delta.json",
+    "sha256": "13dd957af679231f5cedbf356eba7e19dc0d7172dde41a72a39a258415759876",
+    "parentSha256": "753ba6d76a5a0a0449ccccedf58c4fbfd55145a2d3c3e2e021bc32008f519acc"
+  },
+  "activeVectorPayloadSelectorHwirV279": {
+    "artifact": "artifacts/processor-20261114/vector-payload-projection-active-v1/selector-hwir-receipt-v1.json",
+    "sha256": "7f53a3abf4adbae9ad2d03832b671225f0de7fe9299fb7d668564e8e22aad87e",
+    "sourceProjectionReceiptSha256": "89e528f7a49f9460c11cc64d37292b1160206b9737e6e5d04d97e11eb3e5cd5d",
+    "canonicalSnapshot": "artifacts/processor-20261114/vector-payload-projection-active-v1/selector-hwir.canonical.json",
+    "canonicalSha256": "7e18763f4627527721753d8f384422719581389611306fd7104e551807c3b05e",
+    "sourceMap": "artifacts/processor-20261114/vector-payload-projection-active-v1/selector-hwir-source-map.json",
+    "sourceMapSha256": "bd324d482acbced2216d3b21eb143709971ad88ed3239e993cb29e1744a8ee63",
+    "status": "PASS_BOUNDED_COMBINATIONAL_SELECTOR_HWIR_AND_65536_EXHAUSTIVE_GRAPH_EVALUATIONS",
+    "selectedOpcodes": 71,
+    "domain": 65536,
+    "validatorDiagnostics": [],
+    "goldenParity": "UNAVAILABLE; both selector source files absent at pinned Golden commit",
+    "payloadProjection": "12 field copy and two optional policies checked at source reflection only; not yet HWIR",
+    "rtl": "NOT_EMITTED",
+    "studio": "No UI/API load in this slice"
+  },
+  "stageMatrixV279": {
+    "artifact": "artifacts/processor-20261114/stage-matrix-v279-delta.json",
+    "sha256": "21007a730d4690aeaa5ef2cfca321bf742d80b7f0c25618434218c8adda79cba",
+    "parentSha256": "13dd957af679231f5cedbf356eba7e19dc0d7172dde41a72a39a258415759876"
+  },
+  "activeVectorPayloadProjectionHwirRtlV280": {
+    "artifact": "artifacts/processor-20261114/vector-payload-projection-active-v2/payload-projection-rtl-receipt-v1.json",
+    "sha256": "18f63115e6e1a2991a80d428f14091f8a9ed4be222078562b14fc2e0945c20b8",
+    "sourceCSharpProbe": "artifacts/processor-20261114/vector-payload-projection-active-v2/active-release-projection-probe-v2.json",
+    "sourceCSharpProbeSha256": "a5383d4eb08c2651306ee29b5478cb0ed7e488cf6d7fe649dbc3ed706fbedeb5",
+    "canonicalHwir": "artifacts/processor-20261114/vector-payload-projection-active-v2/payload-projection-hwir.canonical.json",
+    "canonicalSha256": "84f5bd89b68eeace1ff5c0bed575ce8db9002c8f240abfc2440f18ce861942b1",
+    "rtl": "artifacts/processor-20261114/vector-payload-projection-active-v2/payload-projection.sv",
+    "rtlSha256": "20eee6c05610459952017c77189a585435d2129ac9f2677d59f5e6cbc0dbb475",
+    "independentCheck": "artifacts/processor-20261114/vector-payload-projection-active-v2/rtl-independent-check.json",
+    "independentCheckSha256": "9109756d4bb9a43992ede5323a11c26ec6c53b294aadb4adba6fd90e0cc1b16d",
+    "status": "PASS_BOUNDED_ACTIVE_DIRTY_Hwir_RTL_AND_INDEPENDENT_SIMULATION",
+    "selectorOpcodes": 65536,
+    "variantsPerOpcode": 2,
+    "payloadFields": 12,
+    "numericPolicyFields": 18,
+    "layoutPolicyFields": 10,
+    "hwirNodes": 257,
+    "hwirPorts": 86,
+    "validatorDiagnostics": [],
+    "circt": "firtool-1.160.0 via circt-opt",
+    "icarus": "12.0",
+    "exactReflectedCSharpSampleChecks": 42,
+    "goldenParity": "UNAVAILABLE; active decoder/helper absent at pinned Golden",
+    "studio": "NOT_LOADED; UI untouched; studio.project.json not published in this slice"
+  },
+  "stageMatrixV280": {
+    "artifact": "artifacts/processor-20261114/stage-matrix-v280-delta.json",
+    "sha256": "f4c692584ce0a3760fbd9062803a75958d6dce95f8d261a0df564377945b9d51",
+    "parentSha256": "21007a730d4690aeaa5ef2cfca321bf742d80b7f0c25618434218c8adda79cba"
   }
 }

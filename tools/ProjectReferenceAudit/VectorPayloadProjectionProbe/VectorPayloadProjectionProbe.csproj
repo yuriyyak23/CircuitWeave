@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <HybridCpuReleaseRoot Condition="'$(HybridCpuReleaseRoot)' == ''">$(TEMP)\processor-ise-csc-generator-release-20261117-v1\obj</HybridCpuReleaseRoot>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="ShadowFrontend"><HintPath>$(HybridCpuReleaseRoot)\ShadowFrontend\Release\net11.0\ShadowFrontend.dll</HintPath><Private>true</Private></Reference>
+    <Reference Include="HybridCPU.Platform.Contracts"><HintPath>$(HybridCpuReleaseRoot)\HybridCPU.Platform.Contracts\Release\net11.0\HybridCPU.Platform.Contracts.dll</HintPath><Private>true</Private></Reference>
+    <Reference Include="HybridCPU.RuntimeKernel"><HintPath>$(HybridCpuReleaseRoot)\HybridCPU.RuntimeKernel\Release\net11.0\HybridCPU.RuntimeKernel.dll</HintPath><Private>true</Private></Reference>
+    <Reference Include="HybridCPU.ManagedRuntime"><HintPath>$(HybridCpuReleaseRoot)\HybridCPU.ManagedRuntime\Release\net11.0\HybridCPU.ManagedRuntime.dll</HintPath><Private>true</Private></Reference>
+    <Reference Include="HybridCPU_ExternalRuntime.Contracts"><HintPath>$(HybridCpuReleaseRoot)\HybridCPU_ExternalRuntime.Contracts\Release\net11.0\HybridCPU_ExternalRuntime.Contracts.dll</HintPath><Private>true</Private></Reference>
+    <Reference Include="HybridCPU_ISE"><HintPath>$(HybridCpuReleaseRoot)\HybridCPU_ISE\Release\net11.0\HybridCPU_ISE.dll</HintPath><Private>true</Private></Reference>
+  </ItemGroup>
+</Project>

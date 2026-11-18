@@ -27,6 +27,28 @@ try
         var session = result.Value!;
         Check(session.Graph.Trust == StudioDocumentTrust.StructuralOnly, "Consumer promoted trust.");
         Check(session.Artifacts.All(a => a.HasDeclaredDigest), "Publication lacks artifact hashes.");
+        string[] expectedRuntimeStoreArtifactIds =
+        [
+            "runtime-store-policy-reject-receipt", "runtime-store-policy-reject-check", "runtime-store-policy-reject-trx",
+            "runtime-store-stale-epoch-receipt", "runtime-store-stale-epoch-trx",
+            "runtime-store-owner-atomic-receipt", "runtime-store-owner-atomic-trx",
+            "runtime-store-golden-source-comparison", "runtime-store-test-source", "runtime-store-testing-overlay",
+            "runtime-store-testing-patch", "runtime-store-base-fixture-manifest",
+        ];
+        var runtimeStoreArtifacts = session.Artifacts
+            .Where(a => a.Artifact.Id.StartsWith("runtime-store-", StringComparison.Ordinal))
+            .ToArray();
+        if (session.Project.ProjectId == "hybridcpu-selected-store-revalidation-v1")
+        {
+            Check(runtimeStoreArtifacts.Select(a => a.Artifact.Id).OrderBy(id => id, StringComparer.Ordinal)
+                    .SequenceEqual(expectedRuntimeStoreArtifactIds.OrderBy(id => id, StringComparer.Ordinal)),
+                "Selected-store runtime evidence artifacts were omitted from the inspected Studio project.");
+            foreach (var artifact in runtimeStoreArtifacts)
+                Check(artifact.HasDeclaredDigest &&
+                      artifact.ActualSha256.Equals(artifact.Artifact.Sha256, StringComparison.OrdinalIgnoreCase) &&
+                      artifact.Artifact.ByteLength == artifact.ActualSize,
+                    "Selected-store runtime artifact digest or byte length did not verify: " + artifact.Artifact.Id);
+        }
         int indexedRetireTraces = session.Artifacts.Count(a => a.Artifact.Kind == StudioArtifactKind.RetireTrace);
         int loadedRetireTraces = session.RetireTraces?.Count ?? 0;
         Check(indexedRetireTraces == loadedRetireTraces,
@@ -86,6 +108,15 @@ try
         bool memoryConflictSourceSearch = false;
         bool storeAdmissionSourceTransition = false;
         bool storeAdmissionSourceSearch = false;
+        bool legacyDeferredStorePrevalidationSourceSearch = false;
+        bool legacyDeferredStorePrevalidationSourceTransition = false;
+        int legacyDeferredStorePrevalidationMappings = 0;
+        bool selectedStoreRevalidationSourceSearch = false;
+        bool selectedStoreRevalidationSourceTransition = false;
+        int selectedStoreRevalidationMappings = 0;
+        bool sharedScalarReadSourceSearch = false;
+        bool sharedScalarReadSourceTransition = false;
+        int sharedScalarReadMappings = 0;
         bool packetOwnerSourceSearch = false;
         int packetOwnerMappings = 0;
         int storeAdmissionMappings = 0;
@@ -109,6 +140,9 @@ try
             bool pageFaultMetadataCandidate = session.Project.ProjectId == "hybridcpu-pagefault-delivery-composed";
             bool memoryConflictCandidate = session.Project.ProjectId == "hybridcpu-coarse-memory-conflict-classifier-v1";
             bool storeAdmissionCandidate = session.Project.ProjectId == "hybridcpu-single-lane-scalar-store-admission-v1";
+            bool legacyDeferredStorePrevalidationCandidate = session.Project.ProjectId == "hybridcpu-legacy-deferred-store-prevalidation-v1";
+            bool selectedStoreRevalidationCandidate = session.Project.ProjectId == "hybridcpu-selected-store-revalidation-v1";
+            bool sharedScalarReadCandidate = session.Project.ProjectId == "hybridcpu-shared-scalar-read-fifo-v1";
             var consumedSearch = consumedSlotCandidate
                 ? SourceInventorySearch.Find(inventory.Symbols, "ResolveConsumedDecodedBundleSlotMask")
                 : Array.Empty<SourceInventorySearch.Match>();
@@ -191,6 +225,78 @@ try
                     "Single-lane store admission source map does not transition to exact captured source text.");
                 storeAdmissionSourceTransition = true;
             }
+            if (legacyDeferredStorePrevalidationCandidate && session.SourceMap is { } legacyStoreMap)
+            {
+                const string symbol = "YAKSys_Hybrid_CPU.Processor.CPU_Core.PrevalidateDeferredStoreEffect";
+                var search = SourceInventorySearch.Find(inventory.Symbols, "PrevalidateDeferredStoreEffect");
+                legacyDeferredStorePrevalidationSourceSearch = search.Any(match => match.MatchingMembers > 0 &&
+                    match.Symbol.Symbol == "global::YAKSys_Hybrid_CPU.Processor.CPU_Core");
+                Check(legacyDeferredStorePrevalidationSourceSearch,
+                    "Legacy deferred-store prevalidation member is not searchable in captured Release inventory.");
+                var mapped = legacyStoreMap.Mappings.Where(m => m.Source.Symbol == symbol &&
+                    m.Source.RelativePath.EndsWith("CPU_Core.PipelineExecution.Retire.cs", StringComparison.Ordinal)).ToArray();
+                legacyDeferredStorePrevalidationMappings = mapped.Length;
+                Check(mapped.Length > 0, "Legacy deferred-store prevalidation HWIR has no mapped source row.");
+                Check(mapped.Any(m => graph.GetPath(m.GraphNodeId).Contains(session.Graph.TopModuleId)),
+                    "Legacy deferred-store prevalidation source row has no hierarchy path.");
+                Check(mapped.Any(m => m.Source.Repository.StartsWith("urn:circuitweave:dirty-source-capture:sha256:", StringComparison.Ordinal) &&
+                    m.Source.Commit.Length == 40 && CapturedNodeSource.Excerpt(session, m.Source)?.Contains("PrevalidateDeferredStoreEffect", StringComparison.Ordinal) == true),
+                    "Legacy deferred-store source map does not transition to the exact captured method excerpt.");
+                legacyDeferredStorePrevalidationSourceTransition = true;
+            }
+            if (selectedStoreRevalidationCandidate && session.SourceMap is { } selectedStoreMap)
+            {
+                const string symbol = "YAKSys_Hybrid_CPU.Processor.CPU_Core.RequireCurrentSelectedStoreLayout";
+                var search = SourceInventorySearch.Find(inventory.Symbols, "RequireCurrentSelectedStoreLayout");
+                selectedStoreRevalidationSourceSearch = search.Any(match => match.MatchingMembers > 0 &&
+                    match.Symbol.Symbol == "global::YAKSys_Hybrid_CPU.Processor.CPU_Core");
+                Check(selectedStoreRevalidationSourceSearch,
+                    "Selected-store revalidation member is not searchable in captured Release inventory.");
+                var mapped = selectedStoreMap.Mappings.Where(m => m.Source.Symbol == symbol &&
+                    m.Source.RelativePath.EndsWith("CPU_Core.PipelineExecution.Memory.cs", StringComparison.Ordinal)).ToArray();
+                selectedStoreRevalidationMappings = mapped.Length;
+                Check(mapped.Length > 0, "Selected-store revalidation HWIR has no mapped source row.");
+                Check(mapped.Any(m => graph.GetPath(m.GraphNodeId).Contains(session.Graph.TopModuleId)),
+                    "Selected-store revalidation source row has no hierarchy path.");
+                Check(mapped.Any(m => m.Source.Repository ==
+                        "urn:circuitweave:dirty-source-capture:sha256:4b62e108e296c6a6733daa0292079e2ca18581a816888f80562c63ec65d0b1db" &&
+                    m.Source.Commit.Length == 40 &&
+                    CapturedNodeSource.Excerpt(session, m.Source)?.Contains("RequireCurrentSelectedStoreLayout", StringComparison.Ordinal) == true),
+                    "Selected-store source map does not transition to the exact captured active method excerpt.");
+                selectedStoreRevalidationSourceTransition = true;
+            }
+            if (sharedScalarReadCandidate)
+            {
+                var search = SourceInventorySearch.Find(inventory.Symbols, "TryAcceptSingleLaneScalarLoad");
+                sharedScalarReadSourceSearch = search.Any(match => match.MatchingMembers > 0 &&
+                    match.Symbol.Symbol.EndsWith("HybridCPU_ISE.CloseToHSL.Memory.Timing.MemoryCycleController", StringComparison.Ordinal));
+                Check(sharedScalarReadSourceSearch, "Shared scalar-read ingress is not searchable in captured Release inventory.");
+                var requiredIds = new[] { "shared-scalar-read-hwir", "shared-scalar-read-candidate", "shared-scalar-controller-source",
+                    "shared-scalar-binding-source", "captured-release-inventory", "captured-release-sources", "captured-release-dependencies" };
+                foreach (string id in requiredIds)
+                {
+                    var artifact = session.Artifacts.SingleOrDefault(a => a.Artifact.Id == id);
+                    Check(artifact is not null && artifact.HasDeclaredDigest &&
+                        artifact.ActualSha256.Equals(artifact.Artifact.Sha256, StringComparison.OrdinalIgnoreCase) &&
+                        artifact.Artifact.ByteLength == artifact.ActualSize,
+                        "Shared scalar-read publication artifact was not byte-verified: " + id);
+                }
+            }
+            if (sharedScalarReadCandidate && session.SourceMap is { } sharedReadMap)
+            {
+                const string symbol = "HybridCPU_ISE.CloseToHSL.Memory.Timing.MemoryCycleController.TryAcceptRead";
+                var mapped = sharedReadMap.Mappings.Where(m => m.Source.Symbol == symbol &&
+                    m.Source.RelativePath.EndsWith("MemoryCycleController.cs", StringComparison.Ordinal)).ToArray();
+                sharedScalarReadMappings = mapped.Length;
+                Check(mapped.Length > 0, "Shared scalar-read HWIR has no controller source-map entries.");
+                Check(mapped.Any(m => graph.GetPath(m.GraphNodeId).Contains(session.Graph.TopModuleId)),
+                    "Shared scalar-read source-map entry has no hierarchy path.");
+                Check(mapped.Any(m => m.Source.Repository ==
+                        "urn:circuitweave:dirty-source-capture:sha256:6d7a0d7b72f2594701dd49bedb6a5a6d0eb500ea19091d1024c1d98cb556d551" &&
+                    CapturedNodeSource.Excerpt(session, m.Source)?.Contains("TryAcceptRead", StringComparison.Ordinal) == true),
+                    "Shared scalar-read source map does not transition to exact captured controller bytes.");
+                sharedScalarReadSourceTransition = true;
+            }
             if (session.CapturedSourceTexts is { Count: > 0 } && session.SourceMap?.Mappings.Any(m => m.Source.Symbol is not null) == true)
                 Check(excerpts > 0, "No mapped captured source can be selected.");
             if (session.SourceMap is { } sourceMap && consumedSearch.Any())
@@ -245,7 +351,7 @@ try
                 translationFaultSourceTransition = flattenedFields.Length == 23;
             }
         }
-        Console.WriteLine(JsonSerializer.Serialize(new { status="PASS", manifest=Path.GetFullPath(manifest), modules=session.Graph.Nodes.Count(n => n.Kind == StudioGraphNodeKind.Module), instances=session.Graph.Nodes.Count(n => n.Kind == StudioGraphNodeKind.Instance), nodes=graph.NodeCount, edges=graph.EdgeCount, sourceSymbols=sourceCount, capturedSourceFiles=session.SourceInventory?.CapturedSourceFiles?.Count ?? 0, generatedSourceFiles=session.SourceInventory?.GeneratedSourceFiles?.Count ?? 0, loadedCapturedSourceTexts=session.CapturedSourceTexts?.Count ?? 0, capturedExcerpts=excerpts, packetOwnerSourceSearch, packetOwnerSourceTransition, packetOwnerMappings, memoryConflictSourceSearch, memoryConflictSourceTransition, storeAdmissionSourceSearch, storeAdmissionSourceTransition, storeAdmissionMappings, translationFaultSourceTransition, translationFaultSourceFieldsChecked=translationFaultSourceTransition ? 23 : 0, translationFaultDerivedOutputsMappedToContainingType=translationFaultDerivedOutputsMapped, translationFaultDerivedExpressionTransition="BLOCKED: read-only Studio CapturedNodeSource resolves only M:<symbol>(...) method locations; property getter inventory IDs omit the opening parameter signature and cannot resolve IsValid/FailingVirtualAddress source lines.", retireTraceDocuments=loadedRetireTraces, retireTraceEvents=loadedTraceDocuments.Sum(t => t.Events.Count), extendedRetireEvents=extendedRetireEvents.Length, trust="StructuralOnly", negativeChecks=new[] { "missing-hwir", "stale-hwir-sha256", "digest-matched-invalid-hwir" }, scope="current Studio source APIs; no interactive UI or hardware equivalence" }));
+        Console.WriteLine(JsonSerializer.Serialize(new { status="PASS", manifest=Path.GetFullPath(manifest), modules=session.Graph.Nodes.Count(n => n.Kind == StudioGraphNodeKind.Module), instances=session.Graph.Nodes.Count(n => n.Kind == StudioGraphNodeKind.Instance), nodes=graph.NodeCount, edges=graph.EdgeCount, sourceSymbols=sourceCount, capturedSourceFiles=session.SourceInventory?.CapturedSourceFiles?.Count ?? 0, generatedSourceFiles=session.SourceInventory?.GeneratedSourceFiles?.Count ?? 0, loadedCapturedSourceTexts=session.CapturedSourceTexts?.Count ?? 0, capturedExcerpts=excerpts, loadedArtifactCount=session.Artifacts.Count, runtimeStoreEvidenceArtifacts=runtimeStoreArtifacts.Length, runtimeStoreEvidenceIds=runtimeStoreArtifacts.Select(a => a.Artifact.Id).OrderBy(id => id, StringComparer.Ordinal).ToArray(), packetOwnerSourceSearch, packetOwnerSourceTransition, packetOwnerMappings, memoryConflictSourceSearch, memoryConflictSourceTransition, storeAdmissionSourceSearch, storeAdmissionSourceTransition, storeAdmissionMappings, legacyDeferredStorePrevalidationSourceSearch, legacyDeferredStorePrevalidationSourceTransition, legacyDeferredStorePrevalidationMappings, selectedStoreRevalidationSourceSearch, selectedStoreRevalidationSourceTransition, selectedStoreRevalidationMappings, sharedScalarReadSourceSearch, sharedScalarReadSourceTransition, sharedScalarReadMappings, translationFaultSourceTransition, translationFaultSourceFieldsChecked=translationFaultSourceTransition ? 23 : 0, translationFaultDerivedOutputsMappedToContainingType=translationFaultDerivedOutputsMapped, translationFaultDerivedExpressionTransition="BLOCKED: read-only Studio CapturedNodeSource resolves only M:<symbol>(...) method locations; property getter inventory IDs omit the opening parameter signature and cannot resolve IsValid/FailingVirtualAddress source lines.", retireTraceDocuments=loadedRetireTraces, retireTraceEvents=loadedTraceDocuments.Sum(t => t.Events.Count), extendedRetireEvents=extendedRetireEvents.Length, trust="StructuralOnly", negativeChecks=new[] { "missing-hwir", "stale-hwir-sha256", "digest-matched-invalid-hwir" }, scope="current Studio source APIs; no interactive UI or hardware equivalence" }));
     }
 }
 finally { Directory.Delete(scratch, true); }
