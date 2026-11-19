@@ -27,6 +27,20 @@ jobs:
           set -euo pipefail
           dotnet --info
           git rev-parse HEAD
+      - uses: actions/checkout@v4
+        with:
+          repository: yuriyyak23/HybridCPU-v2
+          ref: 6946ccab9d888f7dae0a4d8e18480f436138acd9
+          path: pinned-golden
+          persist-credentials: false
+      - name: Record pinned immutable Golden bytes (not used as synthetic test fixture)
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C pinned-golden rev-parse HEAD)" = "6946ccab9d888f7dae0a4d8e18480f436138acd9"
+          golden=pinned-golden/HybridCPU_ISE/CloseToHSL/Core/Execution/Scalar/ALU/ScalarAluOps.cs
+          test "$(git hash-object "$golden")" = c375dd8f9388fb09bf0cb8c4c09a06f3a25403bc
+          sha256sum "$golden" | tee "$RUNNER_TEMP/cw-int06-golden-before.sha256"
       - name: Restore and build actual managed smoke harness
         shell: bash
         run: |
@@ -48,5 +62,8 @@ jobs:
           set -euo pipefail
           git diff --exit-code
           git diff --cached --exit-code
-          test -z "$(git ls-files --others --exclude-standard)"
+          golden=pinned-golden/HybridCPU_ISE/CloseToHSL/Core/Execution/Scalar/ALU/ScalarAluOps.cs
+          sha256sum "$golden" | tee "$RUNNER_TEMP/cw-int06-golden-after.sha256"
+          cmp "$RUNNER_TEMP/cw-int06-golden-before.sha256" "$RUNNER_TEMP/cw-int06-golden-after.sha256"
+          test -z "$(git -C pinned-golden status --porcelain)"
           echo 'NOT RUN: actual HybridCPU Golden input, native CIRCT, RTL equivalence, target and physical signoff.'
