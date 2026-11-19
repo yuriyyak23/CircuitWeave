@@ -1,0 +1,61 @@
+name: cw-int15-ice40-preflight
+
+on:
+  pull_request:
+    paths:
+      - 'src/CircuitWeave.Orchestration/External/TargetImplementationContracts.cs'
+      - 'src/CircuitWeave.Orchestration/External/TargetFlows/**'
+      - 'tests/CircuitWeave.INT15.Ice40/**'
+      - 'docs/implementation/CW_INT15_Ice40.md'
+      - '.github/workflows/cw-int15-ice40-preflight.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  immutable-input-preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Scope audit against master
+        if: github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin '+refs/heads/master:refs/remotes/origin/master'
+          git diff --name-only origin/master...HEAD | tee /tmp/cw-int15-paths
+          if grep -Ev '^(src/CircuitWeave\.Orchestration/External/TargetImplementationContracts\.cs$|src/CircuitWeave\.Orchestration/External/TargetFlows/|tests/CircuitWeave\.INT15\.Ice40/|\.github/workflows/cw-int15-ice40-preflight\.yml$|docs/implementation/CW_INT15_Ice40\.md$)' /tmp/cw-int15-paths; then
+            echo 'CW-INT-15 out-of-scope diff'; exit 1
+          fi
+          test -s /tmp/cw-int15-paths
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Print SDK and native availability (no EDA launch)
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet --info
+          git rev-parse HEAD
+          for bin in yosys nextpnr-ice40; do
+            if command -v "$bin" >/dev/null; then
+              echo "PRESENT but NOT APPROVED/NOT RUN: $bin"
+            else
+              echo "ABSENT/NOT RUN: $bin"
+            fi
+          done
+      - name: Restore
+        run: dotnet restore tests/CircuitWeave.INT15.Ice40/CircuitWeave.INT15.Ice40.csproj
+      - name: Build
+        run: dotnet build tests/CircuitWeave.INT15.Ice40/CircuitWeave.INT15.Ice40.csproj -c Release --no-restore
+      - name: Preflight positive/negative/mutation tests (no native)
+        run: dotnet run --project tests/CircuitWeave.INT15.Ice40/CircuitWeave.INT15.Ice40.csproj -c Release --no-build
+      - name: Explicit native gate
+        run: |
+          echo 'NOT RUN: Yosys/nextpnr/STA, independent mapped equivalence, physical publication'
+          echo 'BLOCKED: CW-INT-08 / CW-INT-12 accepted RTL chain and CW-INT-14 isolation'
+          echo 'No FPGA flash/programming'
