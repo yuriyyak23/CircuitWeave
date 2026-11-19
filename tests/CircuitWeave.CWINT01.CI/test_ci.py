@@ -189,6 +189,7 @@ class ContractTests(unittest.TestCase):
     def test_real_msbuild_evaluation_distinguishes_optional_reference(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
+            (root / 'src/CircuitWeave.Cli').mkdir(parents=True)
             own = root / 'src/CircuitWeave.Bindings/CircuitWeave.Bindings.csproj'
             own.parent.mkdir(parents=True)
             own.write_text('<Project/>')
@@ -210,6 +211,7 @@ class ContractTests(unittest.TestCase):
     def test_eval_projectreference_rejects_symlink(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
+            (root / 'src/CircuitWeave.Cli').mkdir(parents=True)
             source = root / 'src/CircuitWeave.Bindings/CircuitWeave.Bindings.csproj'
             source.parent.mkdir(parents=True)
             source.write_text('<Project/>')
