@@ -6,6 +6,7 @@ using CircuitWeave.Contracts;
 using CircuitWeave.Frontend;
 using CircuitWeave.HWIR;
 using CircuitWeave.Orchestration;
+using CircuitWeave.Orchestration.PassExecution;
 using CircuitWeave.ToolBridge;
 using CircuitWeave.Verification;
 using CircuitWeave.Verification.IndependentLadder;
@@ -315,6 +316,134 @@ try
         Hash("rtl/candidate.sv\0" + fixture.GoodRtl.Files[0].Sha256 + "\n"),
         "P08 RTL-set digest is byte-identical to P06 HashFiles");
 
+    // CW-INT-07: the P09 executor is opt-in, with real canonical HWIR
+    // identities. All authority here remains synthetic P08 transport doubles.
+    const string exactOptions = "{\"rule\":\"identity\"}";
+    var identityPass = new ExecutableHardwareModulePass(
+        new HardwarePassDefinition("cw-int07-identity", HardwarePassDependencyMode.FullyParallel),
+        "v1", Hash(exactOptions), HardwareModulePassEffects.ReadModule,
+        (ctx, _) => Task.FromResult(ctx.Module))
+    {
+        ExactOptions = exactOptions, ProfileId = "cw-int07/identity/v1"
+    };
+    var optioned = fixture.Request with
+    {
+        PreEmissionOptimization = new HardwarePreEmissionOptimization(
+            [identityPass], new HardwarePassRunOptions(MaxConcurrency: 1))
+    };
+    var optimizedSerial = await fixture.Coordinator.CompileAsync(optioned);
+    var optimizedParallel = await fixture.Coordinator.CompileAsync(optioned with
+    {
+        PreEmissionOptimization = optioned.PreEmissionOptimization! with
+        {
+            RunOptions = new HardwarePassRunOptions(MaxConcurrency: 4)
+        }
+    });
+    Check(optimizedSerial.Accepted && optimizedParallel.Accepted &&
+        optimizedSerial.PassJournal is not null &&
+        optimizedSerial.PassJournal.Sha256 == optimizedParallel.PassJournal?.Sha256 &&
+        optimizedSerial.PassJournal.Entries.Single().ExactOptions == exactOptions &&
+        optimizedSerial.PassJournal.OriginalDesignCanonicalDigest ==
+            optimizedSerial.PassJournal.PostDesignCanonicalDigest,
+        "no-op pre-emission pass journals identical for serial and parallel orchestration");
+
+    // Mutation: a syntactically valid ADD -> SUB change may be semantically
+    // admissible; it is never independently proved by deterministic replay.
+    var signChange = new ExecutableHardwareModulePass(
+        new HardwarePassDefinition("cw-int07-change-sign", HardwarePassDependencyMode.Serial),
+        "v1", Hash(exactOptions),
+        HardwareModulePassEffects.ReadModule | HardwareModulePassEffects.WriteModule,
+        (ctx, _) => Task.FromResult(ctx.Module with
+        {
+            Nodes = ctx.Module.Nodes.Select(node => node is HwOperationNode op ?
+                op with { Opcode = "sub" } : node).ToArray()
+        }))
+    {
+        ExactOptions = exactOptions, ProfileId = "cw-int07/mutation/v1"
+    };
+    Check(fixture.Frontend.CandidateDesignNodesContainAdd(), 
+        "fixture must start with original ADD opcode");
+    var backendCallsBeforeMutation = fixture.Backend.Calls;
+    Refused(await fixture.Coordinator.CompileAsync(optioned with
+    {
+        PreEmissionOptimization = new HardwarePreEmissionOptimization(
+            [signChange], new HardwarePassRunOptions())
+    }), OrchestrationDiagnosticCodes.OptimizationUnproven,
+        CompilationStage.HardwareIrValidation);
+    Check(fixture.Backend.Calls == backendCallsBeforeMutation &&
+        fixture.Frontend.CandidateDesignNodesContainAdd(),
+        "semantic mutation must not reach accepted RTL backend or alter the frontend");
+
+    fixture.Backend.AllowAnyHwirForResearch = true;
+    try
+    {
+        var researchSign = await fixture.Coordinator.ResearchCandidateAsync(proposal with
+        {
+            PreEmissionOptimization = new HardwarePreEmissionOptimization(
+                [signChange], new HardwarePassRunOptions())
+        });
+        Check(researchSign.Status == HardwareCandidateStatus.Candidate &&
+            researchSign.PassJournal is not null &&
+            researchSign.PassJournal.OriginalDesignCanonicalDigest !=
+                researchSign.PassJournal.PostDesignCanonicalDigest &&
+            researchSign.ValidatedDesign!.Design.Modules.Single().Nodes
+                .OfType<HwOperationNode>().Single().Opcode == "sub" &&
+            fixture.Frontend.CandidateDesignNodesContainAdd(),
+            "changed arithmetic is a research candidate only, with an unproven journal");
+    }
+    finally { fixture.Backend.AllowAnyHwirForResearch = false; }
+
+    Refused(await fixture.Coordinator.CompileAsync(optioned with
+    {
+        PreEmissionOptimization = new HardwarePreEmissionOptimization(
+            [identityPass with { OptionsSha256 = new string('f', 64) }],
+            new HardwarePassRunOptions())
+    }), OrchestrationDiagnosticCodes.OptimizationRefused,
+        CompilationStage.HardwareIrValidation);
+
+    var timedPass = new ExecutableHardwareModulePass(
+        new HardwarePassDefinition("cw-int07-timeout", HardwarePassDependencyMode.Serial),
+        "v1", Hash(exactOptions), HardwareModulePassEffects.ReadModule,
+        async (ctx, ct) => { await Task.Delay(250, ct); return ctx.Module; })
+    {
+        ExactOptions = exactOptions, ProfileId = "cw-int07/timeout/v1"
+    };
+    Refused(await fixture.Coordinator.CompileAsync(optioned with
+    {
+        PreEmissionOptimization = new HardwarePreEmissionOptimization(
+            [timedPass], new HardwarePassRunOptions(
+                WorkerTimeout: TimeSpan.FromMilliseconds(1)))
+    }), OrchestrationDiagnosticCodes.OptimizationRefused,
+        CompilationStage.HardwareIrValidation);
+
+    using (var cancellation = new CancellationTokenSource())
+    {
+        var cancelPass = new ExecutableHardwareModulePass(
+            new HardwarePassDefinition("cw-int07-cancel", HardwarePassDependencyMode.Serial),
+            "v1", Hash(exactOptions), HardwareModulePassEffects.ReadModule,
+            (ctx, _) =>
+            {
+                cancellation.Cancel();
+                return Task.FromResult(ctx.Module);
+            })
+        {
+            ExactOptions = exactOptions, ProfileId = "cw-int07/cancel/v1"
+        };
+        try
+        {
+            await fixture.Coordinator.CompileAsync(optioned with
+            {
+                PreEmissionOptimization = new HardwarePreEmissionOptimization(
+                    [cancelPass], new HardwarePassRunOptions())
+            }, cancellation.Token);
+            throw new Exception("Canceled optimization must not reach backend.");
+        }
+        catch (OperationCanceledException) { }
+    }
+    Check(fixture.Frontend.CandidateDesignNodesContainAdd(),
+        "failed/canceled optimization preserves original HWIR source bytes");
+
+    Console.WriteLine("CW-INT-07 coordinator fixture checks: identity, arithmetic mutation refusal, research, exact options, timeout/cancel.");
     Console.WriteLine("P08 orchestration smoke PASS: candidate unqualified; accepted only by strict synthetic gate.");
     Console.WriteLine("Scope: no real CIRCT, Golden comparison, or formal equivalence performed.");
 }
@@ -407,9 +536,12 @@ sealed class Fixture : IDisposable
         var toolchain = new HwToolchainIdentity(manifest.Toolchain.SdkPin,
             manifest.Toolchain.LanguageVersion, profile, "circt-cli");
         var design = new HwDesign("hwir/v0.1", "top",
-            [new HwModule("top", "scalar_addw", contract.Ports, [], [], contract)],
+            [new HwModule("top", "scalar_addw", contract.Ports,
+                [new HwOperationNode("calc", "add", ["lhs", "rhs"],
+                    new HwBitVectorType(64))], [], contract)],
             toolchain, []);
-        var validated = new HwValidatedDesign(design, new string('f', 64), []);
+        var validated = new HwValidatedDesign(design,
+            new CanonicalHwirSerializer().ComputeSha256(design), []);
         const string sv = "module scalar_addw(input logic a, output logic y); assign y = a; endmodule\n";
         GoodRtl = new HardwareBackendResult(true,
             [new RtlSourceFile("rtl/candidate.sv", sv,
@@ -496,6 +628,9 @@ sealed class FakeResolver(BindingResolutionResult initial) : IHardwareBindingRes
 sealed class FakeFrontend(HardwareFrontendResult result) : IHardwareFrontend
 {
     public bool Throw { get; set; }
+    public bool CandidateDesignNodesContainAdd() =>
+        result.CandidateDesign?.Modules.Single().Nodes.OfType<HwOperationNode>()
+            .Single().Opcode == "add";
     public HardwareFrontendResult Extract(HardwareSourceRequest source,
         HardwareBindingEntry binding, CancellationToken cancellationToken = default)
     {
@@ -520,21 +655,26 @@ sealed class FakeValidator(HwValidationResult result) : IHardwareIrValidator
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        return ReferenceEquals(design, result.Validated?.Design) ? result :
-            new HwValidationResult(false, null,
-                [new HwDiagnostic("P08FIXTURE", HwDiagnosticSeverity.Error,
-                    "HWIR fixture does not match exact frontend design.")]);
+        // Synthetic transport validator: not a semantic/oracle authority.
+        // The opt-in pass path also exercises revalidation of detached snapshots.
+        if (ReferenceEquals(design, result.Validated?.Design)) return result;
+        string digest = new CanonicalHwirSerializer().ComputeSha256(design);
+        return new HwValidationResult(true, new HwValidatedDesign(design, digest, []), []);
     }
 }
 sealed class FakeBackend(HardwareBackendResult initial, string expectedHwirDigest) : IHardwareBackend
 {
     public string BackendId => "circt-cli";
     public HardwareBackendResult Result { get; set; } = initial;
+    public bool AllowAnyHwirForResearch { get; set; }
+    public int Calls { get; private set; }
     public Task<HardwareBackendResult> EmitAsync(HwValidatedDesign design,
         HardwareBackendOptions options, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        return Task.FromResult(design.CanonicalDigest == expectedHwirDigest &&
+        Calls++;
+        return Task.FromResult((AllowAnyHwirForResearch ||
+            design.CanonicalDigest == expectedHwirDigest) &&
             options.BackendId == BackendId &&
             Path.IsPathFullyQualified(options.ToolchainPath)
             ? Result : Result with { Accepted = false, Files = [] });
