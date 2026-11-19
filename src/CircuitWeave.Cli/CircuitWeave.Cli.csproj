@@ -5,6 +5,7 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../CircuitWeave.Bindings/CircuitWeave.Bindings.csproj" />
+    <ProjectReference Include="../CircuitWeave.Orchestration/CircuitWeave.Orchestration.csproj" />
     <ProjectReference Include="../CircuitWeave.Backend.Circt/CircuitWeave.Backend.Circt.csproj" />
     <ProjectReference Include="../CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj" />
     <ProjectReference Include="../../../HybridCPU Compilers/Compilers/HybridCPU_Compiler/HardwareBridge/HWIR/HardwareBridge.Hwir.csproj" />
