@@ -596,6 +596,32 @@ try
     Check(captured.Vectors[4].Inputs["lhs"] == "0x000000007fffffff" &&
         captured.Vectors[4].Inputs["rhs"] == "0x0000000000000001",
         "CW-INT-10 independent sign overflow edge retained");
+    // CW-INT-11 S6: producer/consumer handshake. The source-qualified metadata
+    // envelope stays intact, while native scalar transport receives a separate
+    // exact vector-array snapshot under the owned frozen RTL workspace.
+    Check(captured.FrozenRtlDirectory is not null &&
+        captured.VectorFileRelativePath ==
+            FrozenSessionVerificationMaterialProvider.ScalarTransportVectorsPath,
+        "CW-INT-11 frozen vector path is explicit and versioned");
+    string frozenVectorPath = Path.Combine(captured.FrozenRtlDirectory!,
+        captured.VectorFileRelativePath!);
+    string frozenVectorText = JsonSerializer.Serialize(captured.Vectors);
+    string frozenVectorSha = ImmutableVerificationEvidence.HashText(frozenVectorText);
+    Check(File.ReadAllText(frozenVectorPath) == frozenVectorText &&
+        captured.ExpectedVectorPayloadSha256 == frozenVectorSha &&
+        captured.FrozenInputPins.Any(pin =>
+            pin.AbsolutePath == Path.GetFullPath(frozenVectorPath) &&
+            pin.Sha256 == frozenVectorSha) &&
+        FileSha(sourceFile) == binding.Source.SourceDigest,
+        "CW-INT-11 vector array is exact, independently pinned and outside Golden");
+    string legacyVectorManifest = Path.Combine(
+        Path.GetDirectoryName(captured.FrozenRtlDirectory!)!, "vectors.v1.json");
+    Check(File.Exists(legacyVectorManifest) &&
+        File.ReadAllText(legacyVectorManifest).Contains(
+            FrozenSessionVerificationMaterialProvider.VectorSchema,
+            StringComparison.Ordinal),
+        "CW-INT-10 versioned vector envelope remains available and unchanged");
+
     var addOracle = new PinnedAddWordOracle();
     var wrap = await addOracle.EvaluateAsync(binding, captured.Vectors[4]);
     Check(wrap.Outputs["result"] == "0xffffffff80000000",
@@ -674,6 +700,27 @@ try
         VerificationDisposition.Blocked && snapshotResult.Disposition ==
         VerificationDisposition.Blocked,
         "CW-INT-10 real frozen inputs do not invent independent Golden runtime proof");
+    // Mutation after the frozen input SHA was captured must demote the stage:
+    // a valid in-memory list cannot excuse missing or changed on-disk stimuli.
+    byte[] originalVectorBytes = File.ReadAllBytes(frozenVectorPath);
+    try
+    {
+        Write(frozenVectorPath, "[]");
+        var changedStimulus = await new HardwareVerificationLadder(
+            new FixedMaterialProvider(captured), addOracle,
+            oracleProvenanceGate:secureGate)
+            .RunAsync(binding, admission.Validated!, root);
+        Check(Stage(changedStimulus,VerificationStage.SourceIdentity)
+                .DiagnosticCode == "HWV1012" &&
+            Stage(changedStimulus,VerificationStage.GoldenVectors)
+                .Disposition == VerificationDisposition.Blocked &&
+            changedStimulus.Disposition == VerificationDisposition.Blocked,
+            "CW-INT-11 changed frozen vector bytes invalidate evidence, no fake PASS");
+    }
+    finally { File.WriteAllBytes(frozenVectorPath, originalVectorBytes); }
+    Check(FileSha(frozenVectorPath) == frozenVectorSha,
+        "CW-INT-11 frozen vector fixture restored to original byte pin");
+
     string originalBytes = File.ReadAllText(sourceFile);
     File.AppendAllText(sourceFile, "// source mutation after frozen capture");
     var mutatedOriginal = await new HardwareVerificationLadder(
