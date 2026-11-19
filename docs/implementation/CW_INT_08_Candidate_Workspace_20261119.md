@@ -1,4 +1,4 @@
-# CW-INT-08 — candidate workspace sealing (partial implementation)
+# CW-INT-08 — candidate workspace sealing (partial implementation, v2 post-merge hardening)
 
 **Scope:** CircuitWeave Core-owned S5, bounded 2-state scalar `hw/comb` only.
 **Status:** **PARTIAL / BLOCKED**, not a completed CW-INT-08 and not independently accepted RTL.
@@ -29,7 +29,9 @@ executor, registry, source verifier, evidence gate, or native launcher.
 4. Reopen and read the **actual file bytes**; return one `RtlSourceFile`
    with SHA-256 computed from disk, a pinned relative filelist digest, and
    `LoweringDigest` covering version, canonical HWIR, admitted HWIR, MLIR,
-   CIRCT binary pin, RTL name/hash and ordered filelist name/hash.
+   CIRCT binary pin, stable version-banner hash, logical tool ID, RTL name/hash
+   and ordered filelist name/hash. Workspace-specific audit identities are
+   deliberately separate from this portable candidate lowering digest.
    `Recheck` rereads SV and filelist, refuses path/drift/symlink/tampering,
    and recomputes the versioned provenance digest.
 5. The existing P00 *test-only* Golden AddWord → pinned native CIRCT
@@ -38,11 +40,67 @@ executor, registry, source verifier, evidence gate, or native launcher.
    source bytes after emission. Historical P00 fixture and `tb.sv` remain
    compatible. No Golden source or HardwareBridge producer files are changed.
 
-**Contract:** `cw-int08-scalar-files/v1`. `Receipt.TrustState=CandidateOnly`.
+**Current contract:** `cw-int08-scalar-files/v2` (replaces unqualified v1). `Receipt.TrustState=CandidateOnly`.
 `HardwareBackendResult.Accepted=true` produced by `Materialize` means
 **candidate emitted**, per existing backend SPI; it is **not** an independent
 acceptance, Verified binding, or physical signoff. HWC0715 = stale/malformed
 emitter input; HWC0716 = unsafe, missing or mutated workspace artifact.
+
+## Post-merge corrective integration — v2 (2026-11-19)
+
+**Why this follow-up is mandatory.** Merged PR #8 shipped `Materialize`
+with a digest framed using LF (`"\\n"`) but `Recheck` framed its
+expected digest with the two literal characters backslash + n
+(`"\\\\n"`). Consequently a correct candidate would be rejected by
+the `Materialize -> Recheck` path with HWC0716 every time. This is a
+deterministic source-level defect, *not* an observed successful native run.
+
+**New contract:** `cw-int08-scalar-files/v2`; no automatic v1 receipt
+migration. The v1 receipt is not accepted by the v2 seal: rederive using a
+fresh, real P10-audited CIRCT emission. The emitted SV bytes and one-entry
+LF filelist are unchanged; the computed lowering digest changes by design.
+The current sender/consumer signatures remain source-compatible: the
+`CirctScalarCandidateArtifacts` positional constructor is unchanged, with
+two additional optional init-only P10 `ToolAuditRecord` fields, and
+`Receipt` adds corresponding init-only audit fields and digest pins.
+However `Materialize` now *requires* both real observations. Older synthetic
+or foreign adapters without the P10 audit refuse HWC0715. This is intentional.
+
+**Validated tool observations:** require qualified executable hash,
+matching logical tool IDs, successful exit (0), no output truncation,
+successful P10 diagnostic code, well-formed input/stdout/stderr hashes, export
+stdout hash equal to real emitted SV and export stderr hash equal to the
+captured stderr string. The version and export audits are preserved with their
+domain-separated deterministic audit digests. The portable lowering digest
+binds version stdout hash plus binary/tool ID, but not workspace-scoped
+`InputSha256` because that input fingerprint includes the absolute workspace
+path. This preserves byte-identical candidate lowering replay across different
+workspace roots, while retaining exact per-session process observations.
+
+**Consumption:** `RecheckAgainstDesign(validatedHwir, receipt, workspace)`
+repeats scalar semantic admission and canonical HWIR/MLIR derivation and then
+re-reads the actual RTL and filelist. Plain `Recheck` revalidates tool
+observation, file bytes, paths and v2 hash chain. Neither API proves that
+external source files stayed unchanged; P02 independent source ownership
+still checks those bytes. Native tool supply-chain assertions and P10
+observations are **not signed isolation attestations** or an RTL equivalence
+proof.
+
+**Additional negative tests** in the *existing, real-positive P00 native*
+harness: missing audit, wrong tool ID, invalid input SHA, nonzero audited
+exit, substituted process observation, malformed module with fake commented
+endmodule, trailing injected SV, stale HWIR/seq register, modified audit
+receipt digest and same-byte deterministic replay. Only the negative
+fixtures forge P10 data in order to verify refusal; they never generate a
+claimed positive native PASS.
+
+**Execution remains blocked** until CW-INT-14 supplies a qualified isolated
+launch and CW-INT-05/06 dependencies are independently qualified.
+`CirctCliBackend.EmitAsync` continues HWC0709: no implicit invocation,
+no accepted RTL, no Verified status. Run the exact build/P00 Golden native
+commands below on an eligible isolated Linux host. Current local SDK/CIRCT
+availability was checked separately; no current native exit, RTL SHA or
+new test PASS is available yet.
 
 ## Native execution boundary: explicit blocker
 
