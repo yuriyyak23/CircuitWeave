@@ -350,9 +350,11 @@ public sealed class PinnedGoldenRoslynInputs
 }
 
 /// <summary>
-/// Never reads request paths. The caller must provide snapshotted original bytes
-/// and metadata bytes, both checked against exact request identities. Successful
-/// Extract means *candidate* HWIR only, not compiled Golden PE or accepted RTL.
+/// Compatibility adapter for historical pinned Golden AddWord/SignExtendWord consumers.
+/// New exact-symbol bounded scalar candidates use BoundedRoslynHardwareFrontend;
+/// this adapter deliberately preserves all previous P05 request and pin checks.
+/// Never reads request paths. The caller provides snapshotted original bytes
+/// and metadata bytes. Extract means candidate HWIR, not accepted RTL.
 /// </summary>
 public sealed class RoslynHardwareFrontend(PinnedGoldenRoslynInputs? inputs = null) : IHardwareFrontend
 {

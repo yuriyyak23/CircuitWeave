@@ -1,0 +1,69 @@
+name: cw-int-06-bounded-roslyn
+
+on:
+  pull_request:
+    paths:
+      - 'src/CircuitWeave.Frontend.Roslyn/**'
+      - 'tests/CircuitWeave.CWINT06.BoundedRoslyn/**'
+      - 'docs/implementation/CW_INT_06*'
+      - '.github/workflows/cw-int-06-bounded-roslyn.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  candidate-semantic-replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '11.0.x'
+      - name: Assert real SDK and commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet --info
+          git rev-parse HEAD
+      - uses: actions/checkout@v4
+        with:
+          repository: yuriyyak23/HybridCPU-v2
+          ref: 6946ccab9d888f7dae0a4d8e18480f436138acd9
+          path: pinned-golden
+          persist-credentials: false
+      - name: Record pinned immutable Golden bytes (not used as synthetic test fixture)
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C pinned-golden rev-parse HEAD)" = "6946ccab9d888f7dae0a4d8e18480f436138acd9"
+          golden=pinned-golden/HybridCPU_ISE/CloseToHSL/Core/Execution/Scalar/ALU/ScalarAluOps.cs
+          test "$(git hash-object "$golden")" = c375dd8f9388fb09bf0cb8c4c09a06f3a25403bc
+          sha256sum "$golden" | tee "$RUNNER_TEMP/cw-int06-golden-before.sha256"
+      - name: Restore and build actual managed smoke harness
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet restore tests/CircuitWeave.CWINT06.BoundedRoslyn/CircuitWeave.CWINT06.BoundedRoslyn.csproj
+          dotnet build tests/CircuitWeave.CWINT06.BoundedRoslyn/CircuitWeave.CWINT06.BoundedRoslyn.csproj -c Release --no-restore
+      - name: Execute differential, refusal and mutation twice and hash actual logs
+        shell: bash
+        run: |
+          set -euo pipefail
+          project=tests/CircuitWeave.CWINT06.BoundedRoslyn/CircuitWeave.CWINT06.BoundedRoslyn.csproj
+          dotnet run --project "$project" -c Release --no-build | tee "$RUNNER_TEMP/cw-int06-first.log"
+          dotnet run --project "$project" -c Release --no-build | tee "$RUNNER_TEMP/cw-int06-second.log"
+          cmp "$RUNNER_TEMP/cw-int06-first.log" "$RUNNER_TEMP/cw-int06-second.log"
+          sha256sum "$RUNNER_TEMP/cw-int06-first.log" "$RUNNER_TEMP/cw-int06-second.log"
+      - name: Guard source-tree no writes and preserve trust boundary
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --exit-code
+          git diff --cached --exit-code
+          golden=pinned-golden/HybridCPU_ISE/CloseToHSL/Core/Execution/Scalar/ALU/ScalarAluOps.cs
+          sha256sum "$golden" | tee "$RUNNER_TEMP/cw-int06-golden-after.sha256"
+          cmp "$RUNNER_TEMP/cw-int06-golden-before.sha256" "$RUNNER_TEMP/cw-int06-golden-after.sha256"
+          test -z "$(git -C pinned-golden status --porcelain)"
+          echo 'NOT RUN: actual HybridCPU Golden input, native CIRCT, RTL equivalence, target and physical signoff.'

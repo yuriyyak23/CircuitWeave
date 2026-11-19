@@ -66,6 +66,7 @@ public sealed class RoslynScalarEffectPreflight
                 case IReturnOperation:
                 case IArgumentOperation:
                 case IExpressionStatementOperation:
+                case IParenthesizedOperation:
                     break;
                 case IVariableDeclaratorOperation variable:
                     if (variable.Initializer is null || !Scalar(variable.Symbol.Type) ||
