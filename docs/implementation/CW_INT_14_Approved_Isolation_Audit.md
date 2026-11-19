@@ -1,0 +1,52 @@
+# CW-INT-14 — approved native EDA launch security review (partial, fail-closed)
+
+**Date:** 2026-11-19. **Owner:** CircuitWeave ToolBridge / EXT01. **Backlog:** [CW-INT-14](../roadmap/circuitweave/12_CW_INT_Execution_Packages.md). **Baseline checked:** `master@555672232e46cb4e8b157e2d1b1db1e873c4194e` (newer than audit `58a7c44...`). **Related plan:** [CircuitWeave PR #1](https://github.com/yuriyyak23/CircuitWeave/pull/1). **Dependency:** CW-INT-01, CW-INT-05 (not independently established as completed at review).
+
+## Implemented in this bounded slice
+
+- EXT01's existing data-only `PlanAsync` retains its immutable `ExternalPlannedAction`, `cw-ext01-action/v1` digest, versioned tool profile, exact input identities, time/capture/CPU/RSS budgets and deterministic runner fingerprint.
+- At `ExecuteApprovedAsync` (only after *exact* approval digest check), `ApprovedExecutionPreflight` revalidates every input's path, no-follow regular descriptor, size and SHA-256; rechecks the path for link swaps. It checks the tool's Linux trusted executable chain and SHA-256 against the approved pin, and checks the frozen runner fingerprint and budget.
+- A source-byte mutation between planning and approval returns `CW-EXT01-DRIFT`; a replaced path or symlink returns `CW-EXT01-PATH`/`CW-EXT01-INPUT`; a wrong or untrusted executable returns `CW-EXT01-PIN`. Wrong approval stays `CW-EXT01-APPROVAL`. None launches native EDA.
+- Even after a matching revalidation, `ExecuteApprovedAsync` returns **CW-EXT01-ISOLATION**. The existing `IHardwareToolBridge` remains the only native transport and is **not invoked** for this action.
+
+This is a **security regression and preparation slice**, not full CW-INT-14 delivery. No partial environment probe, successful hash, user-supplied capability assertion, mock result or successful `Process.Start` may enable the launch.
+
+## Threat review and enforceable reality
+
+| Threat / control | Existing implementation or new check | Approved EDA status |
+|---|---|---|
+| Exact action approval | `ExternalPlannedAction.ActionDigest` exact match; immutable arguments and ordered closure; runner fingerprint checked again | Enforced before refusal |
+| Native executable bytes, PATH injection, preload | Linux trusted root-owned path chain, SHA-256; `UseShellExecute=false`, no PATH/LD_*/DYLD_*/DOTNET_* in bridge environment | Pin preflight enforced; loader dependency closure **not** frozen; launch blocked |
+| Golden/source mutability | Re-read and re-hash each declared input, reject source directory symlink, no output to Golden during refusal | Mutation detection only; no immutable mount or full Golden root protection |
+| File symlink/path TOCTOU | `O_NOFOLLOW` regular-file open on final component; directory checks before and after read | Not atomic across ancestor rename or start; **blocked** |
+| CPU duration and RSS | EXT01 budgets are declared but `PinnedProcessToolBridge` has no enforcing cgroup/Job Object controller | **Blocked** |
+| Wall clock and cancellation | Bridge bounds elapsed time and uses process-tree kill; detached children can escape | **Blocked** for approved EDA |
+| Descendants, fork bomb, detached child | No cgroup-pid / Windows Job assignment-before-resume | **Blocked** |
+| Network and inherited secrets | Child environment clear; no Linux network namespace/seccomp or Windows network policy/credential-isolation guarantee | **Blocked** |
+| Output files and stdout/stderr | Char capture limits, explicit truncation and `Observe` rejects success on truncation; **no file quota** | **Blocked** |
+| Windows | No reviewed Windows Job Object/ACL/handle inheritance isolation driver | **Blocked** |
+| Linux | No reviewed cgroup v2 ownership + process-before-exec placement, mount/user/net namespaces and read-only bind mounts | **Blocked** |
+| Privileged attacker | Root can replace trusted tool/paths, remount or bypass the policy | Outside current threat model; requires host trust |
+
+**No OS-specific isolation driver is shipped by this PR.** Admission must remain closed until a reviewable driver attests *actual* controls as an inseparable action, including executable fd/loader closure, resources, PID descendants, frozen read-only inputs, protected Golden roots, network denial and output quotas. Merely finding `/sys/fs/cgroup`, `unshare`, `bwrap` or Windows Job Objects is **not** proof of these properties. Never stage after the process has begun running; cancellation must kill the entire already-contained group.
+
+## Compatibility and migration
+
+No JSON/schema change: `cw-ext01-action/v1`, `IHardwareToolBridge`, `ToolInvocation`, `ToolInvocationResult`, and `ExternalPlannedAction` stay source compatible. Existing consumers should expect new **early** `CW-EXT01-DRIFT`, `CW-EXT01-PATH`, `CW-EXT01-INPUT`, `CW-EXT01-PIN` refusals for stale approvals; valid approvals still return `CW-EXT01-ISOLATION`. Re-plan after any input/tool change and obtain fresh explicit approval; do not reuse an old digest.
+
+The `OfflineEdamFlowPlanner` remains data-only and is not connected to native execution. No changes to HardwareBridge, Golden C#, Studio or the independent verification ladder. Downstream CW-INT-08/11/15/16 native/target/physical gates remain **Blocked**; no Candidate → Accepted/Verified or target signoff promotion.
+
+## QA evidence and missing prerequisites
+
+Run on an eligible Linux CI host:
+
+```sh
+dotnet --info
+dotnet run --project tests/CircuitWeave.EXT01.ToolProfile/CircuitWeave.EXT01.ToolProfile.csproj -c Release
+dotnet run --project tests/CircuitWeave.P10.ToolBridge.Security/CircuitWeave.P10.ToolBridge.Security.csproj -c Release
+git diff master...HEAD --check
+```
+
+The extended EXT01 fixture covers: positive **data-only** plan/replay; post-plan byte drift, symlink input/whole workspace swap, fake tool pin, same-digest user-writable executable, exact action digest mismatch, cancel; existing bounded FIFO/iterator, PATH/LD_PRELOAD and nonzero/truncated synthetic observation tests. It creates an isolated **test-only** Golden fixture and compares its SHA-256 before/after all refusal paths. These do not establish native isolation. **Runaway child, CPU/RSS, network egress, output-file overflow, detached child cancellation and actual Golden repository immutability require a qualified native sandbox and remain NotRun/Blocked.**
+
+At authoring time, the available container has no `dotnet` / `csc`; GitHub clone over DNS is unavailable. No local .NET compile, test exit code, real isolated EDA exit/output SHA or genuine CPU/RSS receipt can therefore be asserted. CI results must be checked separately and failures fixed before merge. Do not label fixture assertions as native EDA PASS.
