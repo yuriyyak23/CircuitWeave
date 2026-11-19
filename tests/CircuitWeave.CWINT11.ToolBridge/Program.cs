@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using CircuitWeave.ToolBridge;
+using CircuitWeave.Verification;
 using CircuitWeave.Verification.IndependentLadder;
 
 // Transport-contract and refusal tests ONLY. No fake process result is native proof.
