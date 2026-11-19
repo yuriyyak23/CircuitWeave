@@ -146,6 +146,14 @@ HardwareBindingLockCodec.RequireCurrent(multiLock, multiManifest,
 Check(HardwareBindingLockCodec.Sha256(multiLock) ==
     HardwareBindingLockCodec.Sha256(HardwareBindingLockCodec.Parse(
         HardwareBindingLockCodec.CanonicalJson(multiLock))), "multi-lock canonical replay");
+VersionedHardwareBindingsLock versionedMulti = HardwareBindingLockCodec.ParseVersioned(
+    HardwareBindingLockCodec.CanonicalJson(multiLock));
+Check(versionedMulti.SchemaVersion == HardwareBindingLockCodec.MultiBindingSchemaVersion &&
+    versionedMulti.V03 is not null && versionedMulti.V01 is null &&
+    versionedMulti.V02 is null, "qualified multi-lock is not the P01 authoring lock");
+Check(HardwareBindingLockCodec.ParseVersioned(canonical).V01 is not null &&
+    HardwareBindingLockCodec.ParseVersioned(canonical).V03 is null,
+    "legacy scalar lock continues to use the original versioned reader");
 Check(multiLock.Bindings[0].BindingId == multiA.BindingId &&
     multiLock.Bindings[1].BindingId == multiB.BindingId, "multi-lock deterministic ordering");
 
