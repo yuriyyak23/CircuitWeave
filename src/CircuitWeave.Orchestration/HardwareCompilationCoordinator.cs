@@ -553,6 +553,10 @@ public sealed class HardwareCompilationCoordinator(
         VerificationLadderResult result)
     {
         if (!TryRequirements(request.Binding, out HashSet<VerificationStage>? required) ||
+            result.RequiredStages is null ||
+            result.RequiredStages.Distinct().Count() != result.RequiredStages.Count ||
+            result.RequiredStages.Any(stage => !Enum.IsDefined(stage)) ||
+            !required.IsSubsetOf(result.RequiredStages.ToHashSet()) ||
             result.BindingId != request.Binding.BindingId ||
             result.Disposition != VerificationDisposition.Passed ||
             result.Evidence is null ||
@@ -610,9 +614,19 @@ public sealed class HardwareCompilationCoordinator(
                     string.IsNullOrWhiteSpace(e.ToolVersion))
                     return false;
             }
+            // A self-reported tool verdict, or a caller-recomputed EvidenceId hash,
+            // cannot replace independently issued oracle/formal/EQY receipts.
+            if (e.Stage is VerificationStage.BoundedFormal or VerificationStage.RtlEquivalence)
+            {
+                if (string.IsNullOrWhiteSpace(e.AuthorityId) ||
+                    !HardwareBuildSession.IsSha256(e.AuthorityEvidenceSha256))
+                    return false;
+            }
             if (e.Stage == VerificationStage.GoldenVectors &&
                 (!HardwareBuildSession.IsSha256(e.OracleSourceDigest) ||
-                 !HardwareBuildSession.IsSha256(e.InputSha256)))
+                 !HardwareBuildSession.IsSha256(e.InputSha256) ||
+                 string.IsNullOrWhiteSpace(e.OracleAuthorityId) ||
+                 !HardwareBuildSession.IsSha256(e.OracleAuthorityEvidenceSha256)))
                 return false;
         }
         return seen.Count == Enum.GetValues<VerificationStage>().Length &&

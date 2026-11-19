@@ -1,4 +1,6 @@
 using System.Text;
+using System.Security.Cryptography;
+using CircuitWeave.Bindings.Resolution;
 using System.Text.Json;
 using CircuitWeave.Bindings;
 using CircuitWeave.Contracts;
@@ -156,6 +158,118 @@ try
         IReadOnlyList<string>> { [VerificationStage.RtlSimulation]=["sim-output.json"] });
     var golden = new TestOracle();
     var material = Material();
+
+    // CW-INT-12: separately signed fixture attestations test the P06 receipt
+    // adapters. This fixture key and fake proof are NEVER native oracle/formal proof.
+    using (ECDsa issuer = ECDsa.Create(ECCurve.NamedCurves.nistP256))
+    {
+        var authRoot = Path.Combine(root, "independent-authority-fixtures");
+        Directory.CreateDirectory(authRoot);
+        var body = Encoding.UTF8.GetBytes("fixture independent proof bytes; no native solver invoked");
+        var proofSha = ImmutableVerificationEvidence.Sha256(body);
+        string Save(string filename, byte[] bytes)
+        {
+            var path = Path.Combine(authRoot, filename);
+            File.WriteAllBytes(path, bytes);
+            return path;
+        }
+        string Signed(string name, SignedVerificationAuthorityDocument unsigned)
+        {
+            var signature = issuer.SignData(unsigned.SigningBytes(), HashAlgorithmName.SHA256,
+                DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+            return Save(name, (unsigned with
+            { SignatureBase64 = Convert.ToBase64String(signature) }).CanonicalBytes());
+        }
+
+        var sourceSha = ImmutableVerificationEvidence.Sha256(File.ReadAllBytes(sourceFile));
+        var lockSha = ImmutableVerificationEvidence.Sha256(File.ReadAllBytes(lockFile));
+        var oracleSha = ImmutableVerificationEvidence.Sha256(File.ReadAllBytes(oracleFile));
+        var hwirSha = ImmutableVerificationEvidence.Sha256(File.ReadAllBytes(hwirFile));
+        var rtlSet = Sha(string.Concat(material.RtlFiles.OrderBy(x => x.RelativePath,
+            StringComparer.Ordinal).Select(x => x.RelativePath + "\0" + x.Sha256 + "\n")));
+        var targetSha = BindingResolutionDigests.Target(target);
+        var oracleAssembly = golden.GetType().Assembly.Location;
+        var oracleDocument = new SignedVerificationAuthorityDocument(
+            SignedVerificationAuthorityDocument.Schema, "oracle-provenance",
+            "p06-fixture-issuer", binding.BindingId, "oracle-provenance",
+            sourceSha, binding.Source.SymbolDigest!, lockSha, oracleSha,
+            hwirSha, rtlSet, targetSha, "", locked.ToolchainDigest,
+            "", "", "", "", "exact-golden-method",
+            null, proofSha,
+            ImmutableVerificationEvidence.Sha256(File.ReadAllBytes(oracleAssembly)),
+            golden.GetType().AssemblyQualifiedName!, "");
+        var pin = material.SimulatorTool!;
+        var claimedOutput = Encoding.UTF8.GetBytes("fixture unsigned stage tool output");
+        var fakeRun = new VerificationToolRun(pin.Sha256, pin.Version,
+            pin.ExactCommandLine, 0, claimedOutput,
+            ImmutableVerificationEvidence.Sha256(claimedOutput), []);
+        var stageArtifact = Sha("fixture formal artifact listing only");
+        var formalDocument = new SignedVerificationAuthorityDocument(
+            SignedVerificationAuthorityDocument.Schema, "stage-attestation",
+            "p06-fixture-issuer", binding.BindingId, "BoundedFormal",
+            sourceSha, binding.Source.SymbolDigest!, lockSha, oracleSha,
+            hwirSha, rtlSet, targetSha, pin.Sha256, locked.ToolchainDigest,
+            pin.Version, pin.ExactCommandLine, fakeRun.OutputSha256,
+            stageArtifact, "all-outputs", "exhaustive", proofSha, "", "", "");
+
+        var oracleReceipt = Signed("oracle-receipt.json", oracleDocument);
+        var formalReceipt = Signed("formal-receipt.json", formalDocument);
+        var oracleProof = Save("oracle-proof.bin", body);
+        var formalProof = Save("formal-proof.bin", body);
+        var locations = new Dictionary<string, VerificationAuthorityFilePair>
+        {
+            ["oracle-provenance"] = new(oracleReceipt, oracleProof),
+            ["BoundedFormal"] = new(formalReceipt, formalProof)
+        };
+        var signedGates = new SignedIndependentVerificationGates(
+            issuer.ExportSubjectPublicKeyInfoPem(), "p06-fixture-issuer", locations);
+        Check(await signedGates.VerifyAsync(golden, material, binding,
+            CancellationToken.None) is not null,
+            "signed fixture oracle receipt matches loaded assembly and symbol");
+        Check(await signedGates.VerifyAsync(VerificationStage.BoundedFormal,
+            material, pin, fakeRun, stageArtifact, CancellationToken.None) is not null,
+            "signed fixture formal stage receipt transport");
+        var validOracleReceipt = File.ReadAllBytes(oracleReceipt);
+        try
+        {
+            var forged = SignedVerificationAuthorityDocument.ParseCanonical(
+                validOracleReceipt)! with { OracleAssemblyDigest = new string('f',64) };
+            File.WriteAllBytes(oracleReceipt, forged.CanonicalBytes());
+            Check(await signedGates.VerifyAsync(golden, material, binding,
+                CancellationToken.None) is null,
+                "modified loaded oracle assembly identity invalidates signature");
+        }
+        finally { File.WriteAllBytes(oracleReceipt, validOracleReceipt); }
+        var validFormalReceipt = File.ReadAllBytes(formalReceipt);
+        try
+        {
+            var forged = SignedVerificationAuthorityDocument.ParseCanonical(
+                validFormalReceipt)! with { Scope = "wrong-target-scope" };
+            File.WriteAllBytes(formalReceipt, forged.CanonicalBytes());
+            Check(await signedGates.VerifyAsync(VerificationStage.BoundedFormal,
+                material, pin, fakeRun, stageArtifact, CancellationToken.None) is null,
+                "scope mutation invalidates independent stage signature");
+        }
+        finally { File.WriteAllBytes(formalReceipt, validFormalReceipt); }
+        using ECDsa forgedIssuer = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var wrongAuthority = new SignedIndependentVerificationGates(
+            forgedIssuer.ExportSubjectPublicKeyInfoPem(), "p06-fixture-issuer", locations);
+        Check(await wrongAuthority.VerifyAsync(golden, material, binding,
+            CancellationToken.None) is null, "fake signer key must be refused");
+        var validProof = File.ReadAllBytes(formalProof);
+        try
+        {
+            File.WriteAllBytes(formalProof, "PASS"u8.ToArray());
+            Check(await signedGates.VerifyAsync(VerificationStage.BoundedFormal,
+                material, pin, fakeRun, stageArtifact, CancellationToken.None) is null,
+                "tool exit zero plus PASS without independently pinned proof refuses");
+        }
+        finally { File.WriteAllBytes(formalProof, validProof); }
+        Console.WriteLine("CW-INT-12 P06 signed fixture receipts PASS: stage/oracle " +
+            "signature, oracle loaded assembly, forged scope/key and bare PASS refusal; " +
+            "NO native proof.");
+    }
+
     async Task<VerificationLadderResult> Run(VerificationMaterial m,
         IIndependentRtlSimulator? sim = null,
         IIndependentVerificationTool? formalTool = null,

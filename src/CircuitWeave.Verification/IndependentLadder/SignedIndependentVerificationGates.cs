@@ -1,0 +1,230 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using CircuitWeave.Bindings;
+using CircuitWeave.Bindings.Resolution;
+using CircuitWeave.Contracts;
+
+namespace CircuitWeave.Verification.IndependentLadder;
+
+/// <summary>
+/// Externally issued stage/oracle qualification. A signed claim is only admissible
+/// when the independently controlled public key is configured by Core operators.
+/// Private keys and issuer qualification policy never belong to artifact bundles.
+/// </summary>
+public sealed record SignedVerificationAuthorityDocument(
+    string SchemaVersion, string Kind, string AuthorityId,
+    string BindingId, string Stage, string SourceDigest, string SourceSymbolDigest,
+    string LockDigest, string OracleSourceDigest, string HwirDigest,
+    string RtlDigest, string TargetDigest, string ToolDigest,
+    string ToolchainDigest, string ToolVersion, string ExactCommandLine,
+    string ToolOutputDigest, string ArtifactDigest, string Scope, string? Bound,
+    string ProofDigest, string OracleAssemblyDigest, string OracleRuntimeType,
+    string SignatureBase64)
+{
+    public const string Schema = "cw.verification.authority/v1";
+    private static readonly JsonSerializerOptions Strict = new()
+    {
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
+        PropertyNameCaseInsensitive = false
+    };
+
+    public byte[] SigningBytes() => Encoding.UTF8.GetBytes(
+        "CircuitWeave/verification-authority/v1\n" +
+        JsonSerializer.Serialize(this with { SignatureBase64 = "" }, Strict));
+
+    public byte[] CanonicalBytes() => JsonSerializer.SerializeToUtf8Bytes(this, Strict);
+
+    public static SignedVerificationAuthorityDocument? ParseCanonical(byte[] input)
+    {
+        try
+        {
+            var record = JsonSerializer.Deserialize<SignedVerificationAuthorityDocument>(input, Strict);
+            return record is not null && input.AsSpan().SequenceEqual(record.CanonicalBytes())
+                ? record : null;
+        }
+        catch (Exception ex) when (ex is JsonException or ArgumentException or NotSupportedException)
+        {
+            return null;
+        }
+    }
+}
+
+public sealed record VerificationAuthorityFilePair(string ReceiptFile, string ProofFile);
+
+/// <summary>
+/// P06's two independent attestation seams. This is a verifier of externally
+/// signed authority receipts, not a tool runner, compiler, Golden oracle or solver.
+/// A tool output saying "proven" and an artifact hash are never sufficient.
+/// </summary>
+public sealed class SignedIndependentVerificationGates :
+    IIndependentStageAttestationGate, IIndependentOracleProvenanceGate
+{
+    private const string OracleKey = "oracle-provenance";
+    private readonly string publicKeyPem;
+    private readonly string authorityId;
+    private readonly IReadOnlyDictionary<string, VerificationAuthorityFilePair> files;
+
+    public SignedIndependentVerificationGates(string publicKeyPem, string authorityId,
+        IReadOnlyDictionary<string, VerificationAuthorityFilePair> files)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(publicKeyPem);
+        ArgumentException.ThrowIfNullOrWhiteSpace(authorityId);
+        ArgumentNullException.ThrowIfNull(files);
+        using ECDsa key = ECDsa.Create();
+        key.ImportFromPem(publicKeyPem);
+        if (files.Count is 0 or > 16)
+            throw new ArgumentException("Bounded independently owned stage receipt files required.");
+        this.publicKeyPem = publicKeyPem;
+        this.authorityId = authorityId;
+        this.files = files.ToDictionary(x => x.Key, x => x.Value, StringComparer.Ordinal);
+    }
+
+    public Task<QualifiedOracleAttestation?> VerifyAsync(IGoldenHardwareOracle oracle,
+        VerificationMaterial material, HardwareBindingEntry binding,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (oracle is null || binding?.Source is null || material is null)
+            return Task.FromResult<QualifiedOracleAttestation?>(null);
+        try
+        {
+            var document = ReadVerified(OracleKey, cancellationToken);
+            string assemblyPath = oracle.GetType().Assembly.Location;
+            string runtimeType = oracle.GetType().AssemblyQualifiedName ?? "";
+            if (document is null || document.Kind != OracleKey ||
+                !Path.IsPathFullyQualified(assemblyPath) ||
+                !ImmutableVerificationEvidence.IsSha256(document.OracleAssemblyDigest) ||
+                document.OracleAssemblyDigest != ImmutableVerificationEvidence.Sha256(
+                    FileSystemBindingEvidenceArtifactReader.ReadPinnedBytes(
+                        assemblyPath, 256 * 1024 * 1024)) ||
+                document.OracleRuntimeType != runtimeType ||
+                document.ToolDigest != "" || document.ToolVersion != "" ||
+                document.ExactCommandLine != "" ||
+                document.BindingId != binding.BindingId ||
+                document.SourceDigest != ImmutableVerificationEvidence.ReadPinnedFile(material.SourceFile) ||
+                document.SourceSymbolDigest != binding.Source.SymbolDigest ||
+                document.OracleSourceDigest !=
+                    ImmutableVerificationEvidence.ReadPinnedFile(material.OracleSourceFile) ||
+                document.Scope != "exact-golden-method" ||
+                document.Bound is not null ||
+                !SnapshotMatches(document, material))
+                return Task.FromResult<QualifiedOracleAttestation?>(null);
+            return Task.FromResult<QualifiedOracleAttestation?>(new QualifiedOracleAttestation(
+                authorityId, ReceiptDigest(OracleKey), document.OracleSourceDigest,
+                document.BindingId, document.SourceDigest, document.SourceSymbolDigest));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or
+            VerificationRefusal or ArgumentException or CryptographicException or FormatException)
+        {
+            return Task.FromResult<QualifiedOracleAttestation?>(null);
+        }
+    }
+
+    public Task<QualifiedStageAttestation?> VerifyAsync(VerificationStage stage,
+        VerificationMaterial material, VerificationToolPin pin, VerificationToolRun run,
+        string artifactDigest, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (material is null || pin is null || run is null ||
+            !Enum.IsDefined(stage) || !ImmutableVerificationEvidence.IsSha256(artifactDigest))
+            return Task.FromResult<QualifiedStageAttestation?>(null);
+        try
+        {
+            var document = ReadVerified(stage.ToString(), cancellationToken);
+            if (document is null || document.Kind != "stage-attestation" ||
+                document.Stage != stage.ToString() ||
+                document.ArtifactDigest != artifactDigest ||
+                document.ToolDigest != pin.Sha256 ||
+                document.ToolVersion != pin.Version ||
+                document.ExactCommandLine != pin.ExactCommandLine ||
+                document.ExactCommandLine != ImmutableVerificationEvidence.CanonicalCommand(pin) ||
+                document.ToolDigest != ImmutableVerificationEvidence.ReadPinnedFile(pin.ExecutablePath) ||
+                document.ToolOutputDigest != ImmutableVerificationEvidence.Sha256(run.OutputPayload) ||
+                document.ToolOutputDigest != run.OutputSha256 ||
+                document.OracleAssemblyDigest != "" ||
+                document.OracleRuntimeType != "" ||
+                run.ExitCode != 0 || run.ToolVersion != pin.Version ||
+                run.ExactCommandLine != pin.ExactCommandLine ||
+                document.Scope is null or "" ||
+                !SnapshotMatches(document, material))
+                return Task.FromResult<QualifiedStageAttestation?>(null);
+            return Task.FromResult<QualifiedStageAttestation?>(new QualifiedStageAttestation(
+                stage, authorityId, ReceiptDigest(stage.ToString()),
+                document.ToolDigest, document.ToolOutputDigest, document.ArtifactDigest,
+                document.SourceDigest, document.LockDigest, document.OracleSourceDigest,
+                document.HwirDigest, document.RtlDigest, document.TargetDigest,
+                document.Scope, document.Bound));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or
+            VerificationRefusal or ArgumentException or CryptographicException or FormatException)
+        {
+            return Task.FromResult<QualifiedStageAttestation?>(null);
+        }
+    }
+
+    private bool SnapshotMatches(SignedVerificationAuthorityDocument claim,
+        VerificationMaterial material)
+    {
+        if (material.Manifest?.Bindings is null || material.Manifest.Bindings.Count != 1 ||
+            material.Target is null || material.RtlFiles is null ||
+            material.RtlFiles.Count is 0 or > 128 ||
+            material.RtlFiles.Any(x => x is null ||
+                !ImmutableVerificationEvidence.IsSha256(x.Sha256)) ||
+            material.RtlFiles.Select(x => x.RelativePath).Distinct(StringComparer.Ordinal)
+                .Count() != material.RtlFiles.Count ||
+            claim.BindingId != material.Manifest.Bindings.Single().BindingId)
+            return false;
+        string rtlListing = string.Concat(material.RtlFiles
+            .OrderBy(x => x.RelativePath, StringComparer.Ordinal)
+            .Select(x => x.RelativePath + "\0" + x.Sha256 + "\n"));
+        string lockDigest = ImmutableVerificationEvidence.ReadPinnedFile(material.LockFile);
+        HardwareBindingsLock bindingLock = HardwareBindingLockCodec.Parse(
+            ImmutableVerificationEvidence.ReadBoundedUtf8Text(material.LockFile));
+        return claim.SourceDigest == ImmutableVerificationEvidence.ReadPinnedFile(material.SourceFile) &&
+            claim.LockDigest == lockDigest &&
+            claim.OracleSourceDigest ==
+                ImmutableVerificationEvidence.ReadPinnedFile(material.OracleSourceFile) &&
+            claim.HwirDigest == ImmutableVerificationEvidence.ReadPinnedFile(material.HwirFile) &&
+            claim.RtlDigest == ImmutableVerificationEvidence.HashText(rtlListing) &&
+            claim.TargetDigest == BindingResolutionDigests.Target(material.Target) &&
+            claim.TargetDigest == bindingLock.TargetDigest &&
+            claim.ToolchainDigest == bindingLock.ToolchainDigest &&
+            claim.SourceSymbolDigest == material.Manifest.Bindings[0].Source.SymbolDigest;
+    }
+
+    private SignedVerificationAuthorityDocument? ReadVerified(string key,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!files.TryGetValue(key, out var paths))
+            return null;
+        byte[] receipt = FileSystemBindingEvidenceArtifactReader.ReadPinnedBytes(
+            paths.ReceiptFile, 64 * 1024);
+        var claim = SignedVerificationAuthorityDocument.ParseCanonical(receipt);
+        if (claim is null || claim.SchemaVersion != SignedVerificationAuthorityDocument.Schema ||
+            claim.AuthorityId != authorityId || claim.Stage != key ||
+            !ImmutableVerificationEvidence.IsSha256(claim.ProofDigest) ||
+            !ImmutableVerificationEvidence.IsSha256(claim.SourceDigest) ||
+            !ImmutableVerificationEvidence.IsSha256(claim.RtlDigest))
+            return null;
+        byte[] proof = FileSystemBindingEvidenceArtifactReader.ReadPinnedBytes(
+            paths.ProofFile, 16 * 1024 * 1024);
+        if (ImmutableVerificationEvidence.Sha256(proof) != claim.ProofDigest ||
+            proof.AsSpan().SequenceEqual("PASS"u8) ||
+            proof.AsSpan().SequenceEqual("{\"result\":\"PASS\"}"u8))
+            return null;
+        cancellationToken.ThrowIfCancellationRequested();
+        byte[] signature = Convert.FromBase64String(claim.SignatureBase64);
+        using ECDsa publicKey = ECDsa.Create();
+        publicKey.ImportFromPem(publicKeyPem);
+        return publicKey.VerifyData(claim.SigningBytes(), signature,
+            HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation)
+            ? claim : null;
+    }
+
+    private string ReceiptDigest(string key) =>
+        ImmutableVerificationEvidence.Sha256(
+            FileSystemBindingEvidenceArtifactReader.ReadPinnedBytes(files[key].ReceiptFile, 64 * 1024));
+}
