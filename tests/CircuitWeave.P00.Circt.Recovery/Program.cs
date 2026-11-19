@@ -268,6 +268,96 @@ Check(first.MlirSha256 == mlir.ContentDigest &&
     "Pinned CIRCT replay digests");
 Check(first.SystemVerilogText.Contains("module scalar_addw", StringComparison.Ordinal),
     "Actual SystemVerilog emitted from external CIRCT CLI.");
+// CW-INT-08 partial delivery: actual P00 native CIRCT output is sealed
+// into an owned candidate workspace. This does NOT enable production native
+// execution (CW-INT-14 isolation remains required) or promote any RTL.
+var sealedRoot = Path.Combine(args[3], "cw-int08-session");
+Directory.CreateDirectory(sealedRoot);
+var candidateFiles = CirctCandidateWorkspace.Materialize(
+    golden.ValidatedHwir, first, sealedRoot);
+Check(candidateFiles.TrustState == "CandidateOnly" &&
+    candidateFiles.Version == CirctCandidateWorkspace.ContractVersion &&
+    candidateFiles.CandidateRtl.Accepted &&
+    candidateFiles.CandidateRtl.Files.Count == 1 &&
+    candidateFiles.CandidateRtl.Files[0].Path == "scalar_addw.sv" &&
+    candidateFiles.FileListPath == "scalar_addw.f" &&
+    candidateFiles.CandidateRtl.Files[0].Sha256 == first.SystemVerilogSha256,
+    "Native candidate must be materialized with byte-backed RTL and relative filelist");
+CirctCandidateWorkspace.Recheck(candidateFiles, sealedRoot);
+Check(File.ReadAllText(Path.Combine(sealedRoot, "scalar_addw.f")) ==
+    "scalar_addw.sv\\n", "ordered filelist references only the owned SV");
+Refuses(() => CirctCandidateWorkspace.Materialize(
+    golden.ValidatedHwir, first with
+    { CirctExecutableSha256 = new string('f', 64) }, sealedRoot), "HWC0715");
+Refuses(() => CirctCandidateWorkspace.Materialize(
+    golden.ValidatedHwir, first with
+    { ScalarAdmissionSha256 = new string('0', 64) }, sealedRoot), "HWC0715");
+Refuses(() => CirctCandidateWorkspace.Materialize(
+    golden.ValidatedHwir, first with
+    { CirctExportExitCode = 1 }, sealedRoot), "HWC0715");
+string malformedSv = "module scalar_addw(input wire a);\\n";
+var malformed = first with
+{
+    SystemVerilogText = malformedSv,
+    SystemVerilogSha256 = Convert.ToHexString(SHA256.HashData(
+        Encoding.UTF8.GetBytes(malformedSv))).ToLowerInvariant()
+};
+Refuses(() => CirctCandidateWorkspace.Materialize(
+    golden.ValidatedHwir, malformed, sealedRoot), "HWC0715");
+var empty = first with { SystemVerilogText = "", SystemVerilogSha256 = new string('0', 64) };
+Refuses(() => CirctCandidateWorkspace.Materialize(
+    golden.ValidatedHwir, empty, sealedRoot), "HWC0715");
+
+// Mutation tests check LIVE bytes after successful materialization.
+string candidateSv = Path.Combine(sealedRoot, "scalar_addw.sv");
+string candidateList = Path.Combine(sealedRoot, "scalar_addw.f");
+File.AppendAllText(candidateSv, "// forged RTL\\n");
+Refuses(() => CirctCandidateWorkspace.Recheck(candidateFiles, sealedRoot), "HWC0716");
+File.WriteAllText(candidateSv, first.SystemVerilogText, new UTF8Encoding(false));
+CirctCandidateWorkspace.Recheck(candidateFiles, sealedRoot);
+File.AppendAllText(candidateList, "outside.sv\\n");
+Refuses(() => CirctCandidateWorkspace.Recheck(candidateFiles, sealedRoot), "HWC0716");
+File.WriteAllText(candidateList, "scalar_addw.sv\\n", new UTF8Encoding(false));
+CirctCandidateWorkspace.Recheck(candidateFiles, sealedRoot);
+Refuses(() => CirctCandidateWorkspace.Recheck(
+    candidateFiles with { FileListPath = "../outside.f" }, sealedRoot), "HWC0716");
+Refuses(() => CirctCandidateWorkspace.Recheck(
+    candidateFiles with { CandidateRtl = candidateFiles.CandidateRtl with
+    {
+        Files = [candidateFiles.CandidateRtl.Files[0] with
+            { Path = "../outside.sv" }]
+    } }, sealedRoot), "HWC0716");
+Refuses(() => CirctCandidateWorkspace.Recheck(
+    candidateFiles with { CandidateRtl = candidateFiles.CandidateRtl with
+    { LoweringDigest = new string('a', 64) } }, sealedRoot), "HWC0716");
+Refuses(() => CirctCandidateWorkspace.Materialize(
+    golden.ValidatedHwir, first, sealedRoot), "HWC0716"); // overwrite denied
+
+// Independent session replay: bytes/digests must be identical, even though
+// the workspace paths themselves differ.
+var replayRoot = Path.Combine(args[3], "cw-int08-replay");
+Directory.CreateDirectory(replayRoot);
+var replay = CirctCandidateWorkspace.Materialize(
+    golden.ValidatedHwir, repeat, replayRoot);
+CirctCandidateWorkspace.Recheck(replay, replayRoot);
+Check(replay.CandidateRtl.LoweringDigest == candidateFiles.CandidateRtl.LoweringDigest &&
+    replay.FileListSha256 == candidateFiles.FileListSha256 &&
+    replay.CandidateRtl.Files[0].Sha256 == candidateFiles.CandidateRtl.Files[0].Sha256,
+    "byte-identical native replay must produce identical versioned provenance");
+if (OperatingSystem.IsLinux())
+{
+    var link = Path.Combine(args[3], "cw-int08-workspace-link");
+    Directory.CreateSymbolicLink(link, replayRoot);
+    Refuses(() => CirctCandidateWorkspace.Recheck(replay, link), "HWC0716");
+    Directory.Delete(link);
+}
+Check(File.ReadAllBytes(args[0]).AsSpan().SequenceEqual(sourceBytes),
+    "Golden source must remain byte-identical after CIRCT invocation and replay");
+Console.WriteLine($"CW-INT-08 candidate-only files: sv={candidateFiles.CandidateRtl.Files[0].Sha256} " +
+    $"filelist={candidateFiles.FileListSha256} lowering={candidateFiles.CandidateRtl.LoweringDigest} " +
+    $"replay={replay.CandidateRtl.Files[0].Sha256}; CW-INT-14 isolation BLOCKED");
+
+// Legacy P00 file location remains supported for its independent iverilog harness.
 await File.WriteAllTextAsync(Path.Combine(args[3], "scalar_addw.sv"),
     first.SystemVerilogText, new UTF8Encoding(false));
 
