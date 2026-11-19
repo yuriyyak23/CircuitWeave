@@ -8,6 +8,7 @@ using CircuitWeave.Contracts;
 using CircuitWeave.Frontend;
 using CircuitWeave.HWIR;
 using CircuitWeave.Orchestration;
+using CircuitWeave.Orchestration.PassExecution;
 using CircuitWeave.Visualization.Publishing;
 
 static string Sha(byte[] value) =>
@@ -264,6 +265,90 @@ try
     }
     Check(File.ReadAllBytes(receipt.StableManifestPath).SequenceEqual(beforeStaleCas),
         "stale-pointer and linked workspace refusal preserve active manifest");
+
+    // CW-INT-07 → CW-INT-09: pass journals are published by the existing
+    // immutable candidate publisher, not by a second sidecar writer/authority.
+    // This is a synthetic test fixture; no hardware equivalence is inferred.
+    const string passOptions = "{\"fixture\":\"no-op\"}";
+    string projectedDigest = codec.ComputeSha256(design with
+    {
+        TopModule = module.Id, Modules = [module with { Origin = origin }],
+        Evidence = []
+    });
+    var passEntry = new HardwareModulePassExecutionRecord(
+        "fixture-identity", 0, module.Id, false)
+    {
+        PlanOrdinal = 0,
+        Mode = HardwarePassDependencyMode.Serial,
+        Effects = HardwareModulePassEffects.ReadModule,
+        PassVersion = "fixture/v1", ProfileId = "fixture/unqualified",
+        ExactOptions = passOptions, OptionsSha256 = ShaText(passOptions),
+        OriginalCanonicalDigest = projectedDigest,
+        PostCanonicalDigest = projectedDigest,
+        ChildCanonicalDigests = new SortedDictionary<string, string>(StringComparer.Ordinal)
+    };
+    var realJournal = HardwarePassJournalCodec.Seal(codecDigest, codecDigest, [passEntry]);
+    var journalStages = stages.Select(stage =>
+        stage.Stage == CompilationStage.HardwareIrValidation ?
+            stage with { Message = "Candidate HWIR journal " + realJournal.Sha256 } : stage).ToArray();
+    var journalCandidate = candidate with
+    {
+        PassJournal = realJournal,
+        Stages = journalStages
+    };
+    var journalWorkspace = Path.Combine(root, "journal-workspace");
+    Directory.CreateDirectory(journalWorkspace);
+    var journalService = new StudioCompilationPublicationService(
+        new ResearchOnlyCompiler(journalCandidate), new StudioSnapshotPublisher());
+    var journalPublished = await journalService.ResearchAndPublishCandidateAsync(
+        request, "cwint09journal", "CWINT07 journal fixture", "build-journal",
+        journalWorkspace);
+    Check(journalPublished.Publication is { Status: StudioPublicationStatus.CandidateOnly },
+        "versioned P09 journal must be allowed as candidate-only provenance");
+    byte[] passBytes = HardwarePassJournalCodec.Serialize(realJournal);
+    var journalReceipt = journalPublished.Publication!;
+    var passPath = Path.Combine(journalReceipt.SnapshotDirectory, "cw-int07-pass-journal.json");
+    Check(File.Exists(passPath) && File.ReadAllBytes(passPath).SequenceEqual(passBytes),
+        "real journal canonical v1 bytes retained inside immutable CAS snapshot");
+    var parsedPass = HardwarePassJournalCodec.Deserialize(File.ReadAllBytes(passPath));
+    HardwarePassJournalCodec.RequireCandidate(parsedPass, design);
+    byte[] passPointer = File.ReadAllBytes(journalReceipt.StableManifestPath);
+
+    async Task JournalRefused(HardwareCandidateResearchResult changed, string name)
+    {
+        var result = await new StudioCompilationPublicationService(
+            new ResearchOnlyCompiler(changed), new StudioSnapshotPublisher())
+            .ResearchAndPublishCandidateAsync(request,
+                "cwint09journal", "CWINT07 journal fixture", "build-" + name,
+                journalWorkspace);
+        Check(result.Publication is null && result.PublicationRefusal?.Contains(
+                "CWSP0905", StringComparison.Ordinal) == true,
+            name + " must refuse stale/mutated journal");
+        Check(File.ReadAllBytes(journalReceipt.StableManifestPath).SequenceEqual(passPointer),
+            name + " must not modify last committed Studio pointer");
+    }
+    await JournalRefused(journalCandidate with
+    {
+        PassJournal = realJournal with { Sha256 = ShaText("forged-journal-sha") }
+    }, "hash-mutated");
+    await JournalRefused(journalCandidate with
+    {
+        PassJournal = HardwarePassJournalCodec.Seal(codecDigest, ShaText("stale-hwir"), [passEntry])
+    }, "post-hwir-stale");
+    await JournalRefused(journalCandidate with { Stages = stages }, "unbound-stage");
+    await JournalRefused(journalCandidate with
+    {
+        PassJournal = realJournal with { Entries = [passEntry with
+        {
+            ChildCanonicalDigests = new SortedDictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["bogus-child"] = ShaText("stale-child")
+            }
+        }] }
+    }, "child-tampered");
+    Check(File.ReadAllBytes(golden).SequenceEqual(goldenBytes),
+        "journal publication and refusal never mutate synthetic Golden source bytes");
+    Console.WriteLine("CW-INT-07 CAS journal fixture: immutable publish, canonical replay, stale digest/options and pointer rollback.");
 
     // Deliberate on-disk corruption must not repair an immutable snapshot.
     File.AppendAllText(stored, "TAMPER");

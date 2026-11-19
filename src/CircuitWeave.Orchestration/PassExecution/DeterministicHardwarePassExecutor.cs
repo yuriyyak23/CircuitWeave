@@ -336,17 +336,9 @@ public sealed class DeterministicHardwarePassExecutor
             try
             {
                 string post = canonicalizer.ComputeSha256(candidate);
-                string payload = JsonSerializer.Serialize(new
-                {
-                    schemaVersion = "cw-int/pass-journal/v1",
-                    originalDesignCanonicalDigest = originalDesignDigest,
-                    postDesignCanonicalDigest = post,
-                    entries = records
-                });
-                string sha = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(payload)))
-                    .ToLowerInvariant();
-                journal = new HardwarePassExecutionJournal("cw-int/pass-journal/v1",
-                    originalDesignDigest!, post, records.ToArray(), sha);
+                journal = HardwarePassJournalCodec.Seal(originalDesignDigest!, post,
+                    records.ToArray());
+                HardwarePassJournalCodec.RequireCandidate(journal, candidate);
             }
             catch (HwCanonicalException)
             {

@@ -1,0 +1,252 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using CircuitWeave.HWIR;
+
+namespace CircuitWeave.Orchestration.PassExecution;
+
+/// <summary>
+/// Canonical transport for CW-INT-07 pass observations. This is an integrity
+/// check only: no pass equivalence, trusted source, or RTL acceptance is inferred.
+/// </summary>
+public static class HardwarePassJournalCodec
+{
+    public const string Schema = "cw-int/pass-journal/v1";
+    private const int MaxJournalBytes = 16 * 1024 * 1024;
+    private const int MaxEntries = 16_384;
+    private const int MaxExactOptionsBytes = 16 * 1024;
+    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
+    private static readonly JsonSerializerOptions Reader = new()
+    {
+        PropertyNameCaseInsensitive = false,
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
+        MaxDepth = 32
+    };
+
+    /// <summary>Seal ordered records using exactly the original CW-INT-07 v1 bytes.</summary>
+    public static HardwarePassExecutionJournal Seal(
+        string originalDesignDigest, string postDesignDigest,
+        IReadOnlyList<HardwareModulePassExecutionRecord> entries)
+    {
+        ArgumentNullException.ThrowIfNull(entries);
+        HardwareModulePassExecutionRecord[] frozen = entries.ToArray();
+        var candidate = new HardwarePassExecutionJournal(Schema,
+            originalDesignDigest, postDesignDigest, frozen, "");
+        Validate(candidate, checkHash: false);
+        byte[] bytes = BodyBytes(candidate);
+        return candidate with { Sha256 = Hash(bytes) };
+    }
+
+    /// <summary>Serialize a journal only when every declared field and hash agrees.</summary>
+    public static byte[] Serialize(HardwarePassExecutionJournal journal)
+    {
+        // Use the same captured bytes for both hashing and return; never
+        // reserialize mutable caller data after having checked another copy.
+        Validate(journal, checkHash: false);
+        byte[] bytes = BodyBytes(journal);
+        if (!Sha(journal.Sha256) || Hash(bytes) != journal.Sha256)
+            throw Refuse("Journal SHA-256 is absent or differs from its canonical bytes.");
+        return bytes;
+    }
+
+    /// <summary>
+    /// Strict bounded reader: rejects unknown/duplicate fields, noncanonical
+    /// byte order, stale options, altered children and forged SHA-256.
+    /// </summary>
+    public static HardwarePassExecutionJournal Deserialize(ReadOnlySpan<byte> payload)
+    {
+        if (payload.Length is < 16 or > MaxJournalBytes)
+            throw Refuse("Journal payload is empty or exceeds the 16 MiB bound.");
+        try
+        {
+            using JsonDocument doc = JsonDocument.Parse(payload.ToArray(),
+                new JsonDocumentOptions { AllowTrailingCommas = false,
+                    CommentHandling = JsonCommentHandling.Disallow, MaxDepth = 32 });
+            JsonElement root = doc.RootElement;
+            RequireFields(root, "schemaVersion", "originalDesignCanonicalDigest",
+                "postDesignCanonicalDigest", "entries");
+            CheckUniqueProperties(root);
+            string schema = root.GetProperty("schemaVersion").GetString() ?? "";
+            string original = root.GetProperty("originalDesignCanonicalDigest").GetString() ?? "";
+            string post = root.GetProperty("postDesignCanonicalDigest").GetString() ?? "";
+            JsonElement list = root.GetProperty("entries");
+            if (list.ValueKind != JsonValueKind.Array ||
+                list.GetArrayLength() is < 1 or > MaxEntries)
+                throw Refuse("Journal entry count is outside the allowed bound.");
+            HardwareModulePassExecutionRecord[]? entries =
+                JsonSerializer.Deserialize<HardwareModulePassExecutionRecord[]>(
+                    list.GetRawText(), Reader);
+            if (entries is null)
+                throw Refuse("Journal entries could not be decoded.");
+            HardwarePassExecutionJournal decoded = Seal(original, post, entries);
+            if (schema != Schema || !payload.SequenceEqual(BodyBytes(decoded)))
+                throw Refuse("Journal bytes are not the exact canonical v1 encoding.");
+            return decoded;
+        }
+        catch (HardwarePassExecutionException) { throw; }
+        catch (Exception ex) when (ex is JsonException or ArgumentException or
+            InvalidOperationException or NotSupportedException or FormatException)
+        {
+            throw Refuse("Malformed journal (" + ex.GetType().Name + ").");
+        }
+    }
+
+    /// <summary>
+    /// Bind the journal's *post* identity to real serialized HWIR; this never
+    /// supplies a functional equivalence receipt for the original identity.
+    /// </summary>
+    public static void RequireCandidate(HardwarePassExecutionJournal journal,
+        HwDesign candidate)
+    {
+        ArgumentNullException.ThrowIfNull(candidate);
+        Serialize(journal);
+        string actual;
+        try
+        {
+            actual = new CanonicalHwirSerializer().ComputeSha256(
+                candidate with { Evidence = [] });
+        }
+        catch (HwCanonicalException)
+        {
+            throw Refuse("Published candidate HWIR is not canonical.");
+        }
+        if (actual != journal.PostDesignCanonicalDigest)
+            throw Refuse("Journal post-digest does not match the candidate HWIR bytes.");
+    }
+
+    private static byte[] BodyBytes(HardwarePassExecutionJournal journal)
+    {
+        // Preserve the field order/casing of CW-INT-07's original journal v1:
+        // the content digest is NOT embedded in its own content.
+        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            schemaVersion = journal.SchemaVersion,
+            originalDesignCanonicalDigest = journal.OriginalDesignCanonicalDigest,
+            postDesignCanonicalDigest = journal.PostDesignCanonicalDigest,
+            entries = journal.Entries
+        });
+        if (bytes.Length > MaxJournalBytes)
+            throw Refuse("Journal serialization exceeds the 16 MiB bound.");
+        return bytes;
+    }
+
+    private static void Validate(HardwarePassExecutionJournal? journal, bool checkHash)
+    {
+        if (journal is null || journal.SchemaVersion != Schema ||
+            !Sha(journal.OriginalDesignCanonicalDigest) ||
+            !Sha(journal.PostDesignCanonicalDigest) ||
+            journal.Entries is null || journal.Entries.Count is < 1 or > MaxEntries)
+            throw Refuse("Missing schema, canonical digests or ordered entries.");
+        int plan = -1;
+        string? priorModule = null;
+        HardwareModulePassExecutionRecord? group = null;
+        foreach (HardwareModulePassExecutionRecord? entry in journal.Entries)
+        {
+            if (entry is null || string.IsNullOrWhiteSpace(entry.PassId) ||
+                entry.PassId.Length > 128 || string.IsNullOrWhiteSpace(entry.ModuleId) ||
+                entry.ModuleId.Length > 256 || string.IsNullOrWhiteSpace(entry.PassVersion) ||
+                entry.PassVersion.Length > 128 || string.IsNullOrWhiteSpace(entry.ProfileId) ||
+                entry.ProfileId.Length > 128 || entry.ExactOptions is null ||
+                !ExactOptionsMatch(entry.ExactOptions, entry.OptionsSha256) ||
+                !Sha(entry.OriginalCanonicalDigest) || !Sha(entry.PostCanonicalDigest) ||
+                entry.ChildCanonicalDigests is null ||
+                entry.ChildCanonicalDigests.Count > 128 ||
+                entry.ChildCanonicalDigests.Any(k => string.IsNullOrWhiteSpace(k.Key) ||
+                    k.Key.Length > 256 || !Sha(k.Value)) ||
+                !Enum.IsDefined(entry.Mode) ||
+                (entry.Effects & ~(HardwareModulePassEffects.ReadModule |
+                    HardwareModulePassEffects.ReadChildren |
+                    HardwareModulePassEffects.WriteModule |
+                    HardwareModulePassEffects.MutateSharedState)) != 0 ||
+                !entry.Effects.HasFlag(HardwareModulePassEffects.ReadModule) ||
+                (entry.Effects.HasFlag(HardwareModulePassEffects.ReadChildren) &&
+                    entry.Mode != HardwarePassDependencyMode.BottomUp) ||
+                (entry.Mode != HardwarePassDependencyMode.Serial &&
+                    entry.Effects.HasFlag(HardwareModulePassEffects.MutateSharedState)) ||
+                entry.PassId.Any(char.IsControl) ||
+                entry.ModuleId.Any(char.IsControl) ||
+                entry.ProfileId.Any(char.IsControl) ||
+                entry.Wave < 0)
+                throw Refuse("Incomplete or contradictory pass execution entry.");
+
+            if (entry.PlanOrdinal != plan)
+            {
+                if (entry.PlanOrdinal != plan + 1)
+                    throw Refuse("Pass waves must have contiguous plan ordinals.");
+                plan = entry.PlanOrdinal;
+                group = entry;
+                priorModule = null;
+            }
+            else if (group is null || group.PassId != entry.PassId ||
+                group.PassVersion != entry.PassVersion ||
+                group.ProfileId != entry.ProfileId ||
+                group.ExactOptions != entry.ExactOptions ||
+                group.OptionsSha256 != entry.OptionsSha256 ||
+                group.Wave != entry.Wave || group.Mode != entry.Mode ||
+                group.Effects != entry.Effects)
+                throw Refuse("Mixed pass declarations inside one planned wave.");
+
+            if (priorModule is not null &&
+                StringComparer.Ordinal.Compare(priorModule, entry.ModuleId) >= 0)
+                throw Refuse("Module IDs are duplicated or out of journal order.");
+            priorModule = entry.ModuleId;
+            if (!entry.Effects.HasFlag(HardwareModulePassEffects.ReadChildren) &&
+                entry.ChildCanonicalDigests.Count != 0)
+                throw Refuse("Non-child pass cannot declare child hash observations.");
+            if (!entry.ChildCanonicalDigests.Keys.SequenceEqual(
+                entry.ChildCanonicalDigests.Keys.Order(StringComparer.Ordinal),
+                StringComparer.Ordinal))
+                throw Refuse("Child canonical digests must be ordinal sorted.");
+        }
+
+        if (checkHash && (!Sha(journal.Sha256) ||
+            Hash(BodyBytes(journal)) != journal.Sha256))
+            throw Refuse("Journal SHA-256 is absent or differs from its canonical bytes.");
+    }
+
+    private static void RequireFields(JsonElement element, params string[] expected)
+    {
+        if (element.ValueKind != JsonValueKind.Object ||
+            element.EnumerateObject().Select(p => p.Name)
+                .Order(StringComparer.Ordinal)
+                .SequenceEqual(expected.Order(StringComparer.Ordinal),
+                    StringComparer.Ordinal) == false)
+            throw Refuse("Unknown, missing or duplicate journal root property.");
+    }
+
+    private static void CheckUniqueProperties(JsonElement value)
+    {
+        if (value.ValueKind == JsonValueKind.Object)
+        {
+            HashSet<string> seen = new(StringComparer.Ordinal);
+            foreach (JsonProperty property in value.EnumerateObject())
+            {
+                if (!seen.Add(property.Name))
+                    throw Refuse("Duplicate JSON property in journal.");
+                CheckUniqueProperties(property.Value);
+            }
+        }
+        else if (value.ValueKind == JsonValueKind.Array)
+            foreach (JsonElement element in value.EnumerateArray())
+                CheckUniqueProperties(element);
+    }
+
+    private static bool ExactOptionsMatch(string options, string? sha)
+    {
+        if (!Sha(sha)) return false;
+        try
+        {
+            byte[] exact = StrictUtf8.GetBytes(options);
+            return exact.Length <= MaxExactOptionsBytes && Hash(exact) == sha;
+        }
+        catch (EncoderFallbackException) { return false; }
+    }
+
+    private static bool Sha(string? value) => value is { Length: 64 } &&
+        value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
+    private static string Hash(ReadOnlySpan<byte> bytes) =>
+        Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+    private static HardwarePassExecutionException Refuse(string reason) =>
+        new("P09E012", reason);
+}

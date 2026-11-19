@@ -541,6 +541,68 @@ Check(serialJournal.Journal.Entries.Where(r => r.PassId == "bottom" &&
     r.ModuleId == "top").Single().ChildCanonicalDigests!.Count == 2,
     "journal must bind actual child module projections");
 
+// Versioned journal transport must reproduce v1 bytes exactly, without
+// accepting modified metadata as a certificate of hardware equivalence.
+byte[] frozenJournalBytes = HardwarePassJournalCodec.Serialize(serialJournal.Journal);
+var decodedJournal = HardwarePassJournalCodec.Deserialize(frozenJournalBytes);
+Check(decodedJournal.Sha256 == serialJournal.Journal.Sha256 &&
+    HardwarePassJournalCodec.Serialize(decodedJournal)
+        .AsSpan().SequenceEqual(frozenJournalBytes),
+    "strict v1 journal read/write must round-trip byte-identically");
+string legacyV1Body = JsonSerializer.Serialize(new
+{
+    schemaVersion = "cw-int/pass-journal/v1",
+    originalDesignCanonicalDigest = serialJournal.Journal.OriginalDesignCanonicalDigest,
+    postDesignCanonicalDigest = serialJournal.Journal.PostDesignCanonicalDigest,
+    entries = serialJournal.Records
+});
+Check(Encoding.UTF8.GetBytes(legacyV1Body).SequenceEqual(frozenJournalBytes) &&
+    Digest(legacyV1Body) == decodedJournal.Sha256,
+    "codec must preserve the preexisting P09 journal v1 wire bytes and SHA");
+HardwarePassJournalCodec.RequireCandidate(decodedJournal, serialJournal.CandidateDesign);
+await RefusesAsync(() => Task.FromResult(
+    HardwarePassJournalCodec.Deserialize([.. frozenJournalBytes, (byte)' '])),
+    "P09E012", "noncanonical trailing whitespace");
+byte[] changedJournalBytes = frozenJournalBytes.ToArray();
+changedJournalBytes[^2] ^= 1;
+await RefusesAsync(() => Task.FromResult(
+    HardwarePassJournalCodec.Deserialize(changedJournalBytes)),
+    "P09E012", "modified journal bytes without a new identity");
+var duplicateRoot = Encoding.UTF8.GetString(frozenJournalBytes).Replace(
+    "\"schemaVersion\":", "\"schemaVersion\":\"cw-int/pass-journal/v1\",\"schemaVersion\":",
+    StringComparison.Ordinal);
+await RefusesAsync(() => Task.FromResult(
+    HardwarePassJournalCodec.Deserialize(Encoding.UTF8.GetBytes(duplicateRoot))),
+    "P09E012", "duplicate schema key");
+await RefusesAsync(() => Task.FromResult(
+    HardwarePassJournalCodec.Serialize(serialJournal.Journal with
+        { PostDesignCanonicalDigest = Hex('b') })),
+    "P09E012", "unsealed changed post digest");
+await RefusesAsync(() => Task.FromResult(
+    HardwarePassJournalCodec.Seal(serialJournal.Journal.OriginalDesignCanonicalDigest,
+        serialJournal.Journal.PostDesignCanonicalDigest,
+        serialJournal.Journal.Entries.Select((entry, index) => index == 0 ?
+            entry with { OptionsSha256 = Hex('e') } : entry).ToArray())),
+    "P09E012", "stale exact-options digest");
+await RefusesAsync(() => Task.FromResult(
+    HardwarePassJournalCodec.Seal(serialJournal.Journal.OriginalDesignCanonicalDigest,
+        serialJournal.Journal.PostDesignCanonicalDigest,
+        serialJournal.Journal.Entries.Select((entry, index) => index == 0 ?
+            entry with { ExactOptions = "\uD800" } : entry).ToArray())),
+    "P09E012", "invalid unpaired UTF-16 surrogate in exact options");
+await RefusesAsync(() => Task.FromResult(
+    HardwarePassJournalCodec.Seal(serialJournal.Journal.OriginalDesignCanonicalDigest,
+        serialJournal.Journal.PostDesignCanonicalDigest,
+        serialJournal.Journal.Entries.Reverse().ToArray())),
+    "P09E012", "untrusted pass wave order");
+await RefusesAsync(() => Task.Run(() =>
+    HardwarePassJournalCodec.RequireCandidate(decodedJournal,
+        serialJournal.CandidateDesign with
+        { Modules = serialJournal.CandidateDesign.Modules.Select(m => m.Id == "leaf" ?
+            Tagged(m, "post", "changed") : m).ToArray() })),
+    "P09E012", "journal is stale after canonical output mutation");
+Console.WriteLine("CW-INT-07 strict journal codec fixture: round-trip and refusal mutations.");
+
 var journalCacheStore = new BoundedHardwarePassMemoryCache();
 var journalCache = CacheConfig(journalCacheStore, codec);
 var coldJournal = await executor.RunAsync(design, journalPasses,

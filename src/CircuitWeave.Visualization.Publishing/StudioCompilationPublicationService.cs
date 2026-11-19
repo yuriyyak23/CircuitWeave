@@ -3,6 +3,7 @@ using System.Text;
 using CircuitWeave.Backend;
 using CircuitWeave.HWIR;
 using CircuitWeave.Orchestration;
+using CircuitWeave.Orchestration.PassExecution;
 using CircuitWeave.Orchestration.External.Acceptance;
 using CircuitWeave.Visualization;
 
@@ -140,6 +141,26 @@ public sealed class StudioCompilationPublicationService(
             // the Studio structural preview. No proof artifact is synthesized.
             List<StudioSupplementArtifact> supplements = new List<StudioSupplementArtifact>();
             Add("cw-int09-hwir", "cw-int09-canonical-hwir.json", canonical);
+            if (candidate.PassJournal is { } passJournal)
+            {
+                // Validate before writing *any* new snapshot. The journal is an
+                // unqualified pass observation and cannot grant functional proof.
+                byte[] passBytes = HardwarePassJournalCodec.Serialize(passJournal);
+                HardwarePassExecutionJournal frozenPass =
+                    HardwarePassJournalCodec.Deserialize(passBytes);
+                HardwarePassJournalCodec.RequireCandidate(frozenPass, design.Design);
+                if (stages.Length != Enum.GetValues<CompilationStage>().Length)
+                    return new(candidate, null,
+                        "CWSP0905: Pass journal requires a complete ordered compilation stage set.");
+                CompilationStageRecord passStage =
+                    stages[(int)CompilationStage.HardwareIrValidation];
+                if (passStage.Stage != CompilationStage.HardwareIrValidation ||
+                    passStage.Status != CompilationStageStatus.Completed ||
+                    !passStage.Message.Contains(frozenPass.Sha256, StringComparison.Ordinal))
+                    return new(candidate, null,
+                        "CWSP0905: Pass journal digest is not bound to completed HWIR validation stage.");
+                Add("cw-int07-pass-journal", "cw-int07-pass-journal.json", passBytes);
+            }
             Add("cw-int09-journal", "cw-int09-stages.json", StudioVisualizationJson.Serialize(new
             {
                 SchemaVersion = "cw-int-09.stage-journal/v1",
