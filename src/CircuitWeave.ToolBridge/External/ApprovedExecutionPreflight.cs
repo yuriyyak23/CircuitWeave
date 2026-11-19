@@ -43,7 +43,7 @@ internal static class ApprovedExecutionPreflight
             ExternalToolActionPlanner.RequireNoLinks(cwd, path);
             try
             {
-                await using FileStream stream = ExternalLinuxInputFile.OpenRegularRead(path, input.SizeBytes);
+                await using FileStream stream = ExternalLinuxInputFile.OpenRegularRead(cwd, input.RelativePath, input.SizeBytes);
                 string currentSha = Convert.ToHexString(
                     await SHA256.HashDataAsync(stream, token).ConfigureAwait(false))
                     .ToLowerInvariant();
