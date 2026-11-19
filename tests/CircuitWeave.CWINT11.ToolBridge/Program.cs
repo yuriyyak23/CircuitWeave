@@ -3,6 +3,7 @@ using System.Text.Json;
 using CircuitWeave.ToolBridge;
 using CircuitWeave.Verification;
 using CircuitWeave.Verification.IndependentLadder;
+using CircuitWeave.Verification.External.Simulation;
 
 // Transport-contract and refusal tests ONLY. No fake process result is native proof.
 // The native DoD remains NOT RUN until CW-INT-14 isolation and pinned tools exist.
@@ -164,6 +165,49 @@ try
         await Refused("symlinked vector path", wrongPin, "HWV0602", linked);
         Directory.Delete(link);
     }
+
+    // Formal cannot launch without an independently declared bounded proof scope.
+    var formalTools = new Dictionary<VerificationStage, string>(toolIds)
+    {
+        [VerificationStage.BoundedFormal] = "unit-formal"
+    };
+    var formalOutputs = new Dictionary<VerificationStage, IReadOnlyList<string>>(outputs)
+    {
+        [VerificationStage.BoundedFormal] = ["formal-receipt.json"]
+    };
+    var formalAdapter = new ToolBridgeVerificationAdapter(wrongPin, formalTools, formalOutputs);
+    var noScope = Material() with
+    {
+        StageTools = new Dictionary<VerificationStage, VerificationToolPin>
+        {
+            [VerificationStage.BoundedFormal] = pin
+        }
+    };
+    bool scopeBlocked = false;
+    try
+    {
+        _ = await ((IIndependentVerificationTool)formalAdapter).RunAsync(
+            VerificationStage.BoundedFormal, noScope, root, CancellationToken.None);
+    }
+    catch (VerificationRefusal e) when (e.Code == "HWV1105") { scopeBlocked = true; }
+    Check(scopeBlocked && wrongPin.Calls == 0,
+        "wrong formal bound/scope must refuse before invocation");
+    Console.WriteLine("PASS: missing independent formal scope blocks before ToolBridge");
+    passed++;
+
+    // Existing EXT03 provider uses exactly this transport with its own version,
+    // digest and independent vector parser. This fake unit receipt is not a native run.
+    var versionBridge = new FixtureBridge(inv => Task.FromResult(Receipt(inv, "iverilog fixture version")));
+    var extTransport = new ToolBridgeSimulationTransport(versionBridge,
+        new Dictionary<string, string> { ["iverilog"] = pin.Sha256 });
+    var extResult = await extTransport.ExecuteAsync(new ExternalSimulationToolCommand(
+        "iverilog", ["-V"], root, TimeSpan.FromSeconds(3)), CancellationToken.None);
+    Check(versionBridge.Calls == 1 &&
+        extResult.InvocationSha256 is { Length: 64 } &&
+        extResult.ExecutableSha256 == pin.Sha256,
+        "EXT03 transport must retain exact bridge binary/audit identity");
+    Console.WriteLine("PASS: EXT03 Icarus transport delegates to ToolBridge only");
+    passed++;
 
     using (var cts = new CancellationTokenSource())
     {
