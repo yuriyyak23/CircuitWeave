@@ -40,6 +40,24 @@ public interface IIndependentBindingSourceVerifier
         CancellationToken cancellationToken);
 }
 
+/// <summary>
+/// Typed refusal from a Core-owned, independently re-derived source verifier.
+/// The P02 resolver always returns Refused on this exception (no success receipt).
+/// </summary>
+public sealed class IndependentBindingSourceRefusal(string code, string reason)
+    : Exception(code + ": " + reason)
+{
+    public string Code { get; } = code;
+}
+
+public static class IndependentBindingSourceDiagnosticCodes
+{
+    public const string UnpinnedCapture = "HWB0311";
+    public const string PePdbMismatch = "HWB0312";
+    public const string OwnedGraphMismatch = "HWB0313";
+    public const string CscOptionsMismatch = "HWB0314";
+}
+
 public sealed record BindingEvidenceInput(string Name, string Sha256);
 
 /// <summary>

@@ -2,7 +2,14 @@ name: cw-p02-binding-resolution
 on:
   pull_request:
     paths:
+      - 'CircuitWeave.slnx'
       - 'src/CircuitWeave.Bindings/Resolvers.cs'
+      - 'src/CircuitWeave.Bindings/HardwareBindingLockCodec.cs'
+      - 'src/CircuitWeave.Bindings/Resolution/BindingContracts.cs'
+      - 'src/CircuitWeave.Contracts/SourceIdentity.cs'
+      - 'src/CircuitWeave.Frontend.Roslyn/RoslynIndependentBindingSourceVerifier.cs'
+      - 'tests/CircuitWeave.CWINT04.RoslynSource/**'
+      - 'docs/implementation/CW_INT_04_*.md'
       - 'src/CircuitWeave.Bindings/Resolution/**'
       - 'tests/CircuitWeave.P02.BindingResolution/**'
       - '.github/workflows/cw-p02-binding-resolution.yml'
@@ -21,13 +28,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          git fetch origin main
+          git fetch origin master
           echo "HEAD=$(git rev-parse HEAD)"
-          echo "origin/main=$(git rev-parse origin/main)"
-          git diff --name-only origin/main...HEAD | tee /tmp/p02-changed.txt
+          echo "origin/master=$(git rev-parse origin/master)"
+          git diff --name-only origin/master...HEAD | tee /tmp/p02-changed.txt
           while IFS= read -r path; do
             case "$path" in
-              src/CircuitWeave.Bindings/Resolvers.cs|src/CircuitWeave.Bindings/Resolution/*|tests/CircuitWeave.P02.BindingResolution/*|.github/workflows/cw-p02-binding-resolution.yml|docs/implementation/P02_*.md) ;;
+              CircuitWeave.slnx|src/CircuitWeave.Bindings/Resolvers.cs|src/CircuitWeave.Bindings/HardwareBindingLockCodec.cs|src/CircuitWeave.Bindings/Resolution/*|src/CircuitWeave.Contracts/SourceIdentity.cs|src/CircuitWeave.Frontend.Roslyn/RoslynIndependentBindingSourceVerifier.cs|tests/CircuitWeave.P02.BindingResolution/*|tests/CircuitWeave.CWINT04.RoslynSource/*|.github/workflows/cw-p02-binding-resolution.yml|docs/implementation/P02_*.md|docs/implementation/CW_INT_04_*.md) ;;
               *) echo "P02 path ownership violation: $path" >&2; exit 1 ;;
             esac
           done < /tmp/p02-changed.txt
@@ -49,3 +56,11 @@ jobs:
           dotnet restore tests/CircuitWeave.Bindings.Lock.Smoke/CircuitWeave.Bindings.Lock.Smoke.csproj
           dotnet build tests/CircuitWeave.Bindings.Lock.Smoke/CircuitWeave.Bindings.Lock.Smoke.csproj --no-restore -c Release
           dotnet run --project tests/CircuitWeave.Bindings.Lock.Smoke/CircuitWeave.Bindings.Lock.Smoke.csproj --no-build -c Release
+      - name: Restore bounded independent Roslyn source re-emission tests
+        run: dotnet restore tests/CircuitWeave.CWINT04.RoslynSource/CircuitWeave.CWINT04.RoslynSource.csproj
+      - name: Compile bounded independent Roslyn source re-emission tests
+        run: dotnet build tests/CircuitWeave.CWINT04.RoslynSource/CircuitWeave.CWINT04.RoslynSource.csproj -c Release --no-restore
+      - name: Byte-exact PE PDB source lock replay and negative mutations (NOT RTL qualification)
+        run: |
+          dotnet run --no-build -c Release --project tests/CircuitWeave.CWINT04.RoslynSource/CircuitWeave.CWINT04.RoslynSource.csproj
+          dotnet run --no-build -c Release --project tests/CircuitWeave.CWINT04.RoslynSource/CircuitWeave.CWINT04.RoslynSource.csproj

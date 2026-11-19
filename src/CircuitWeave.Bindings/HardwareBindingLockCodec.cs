@@ -125,7 +125,10 @@ public static partial class HardwareBindingLockCodec
                 closure.BodyReferenceDigests is null ||
                 closure.MetadataOnlyReferenceDigests is null ||
                 closure.BodyReferenceDigests.Any(d => !IsDigest(d)) ||
-                closure.MetadataOnlyReferenceDigests.Any(d => !IsDigest(d)))
+                closure.MetadataOnlyReferenceDigests.Any(d => !IsDigest(d)) ||
+                (multi && (!IsDigest(closure.PrimaryPdbDigest) ||
+                    !IsDigest(closure.CompilerInputsDigest) ||
+                    !IsDigest(closure.OwnedBodyGraphDigest))))
                 Fail(HardwareBindingLockDiagnosticCodes.MissingOwnedBody,
                     $"Binding {binding.BindingId}: explicit owned source/assembly closure with SHA-256 is required.");
 
@@ -141,15 +144,32 @@ public static partial class HardwareBindingLockCodec
                 Fail(HardwareBindingLockDiagnosticCodes.MissingOwnedBody,
                     $"Binding {binding.BindingId}: repeated body reference digest.");
 
-            closureRecords.Add(new
-            {
-                binding.BindingId,
-                SourceDigest = result.ResolvedSource.SourceDigest,
-                SymbolDigest = result.ResolvedSource.SymbolDigest,
-                closure.PrimaryAssemblyDigest,
-                BodyReferenceDigests = closure.BodyReferenceDigests.Order(StringComparer.Ordinal).ToArray(),
-                MetadataOnlyReferenceDigests = closure.MetadataOnlyReferenceDigests.Order(StringComparer.Ordinal).ToArray()
-            });
+            // Keep v0.1 bytes and digests unchanged. Only explicit v0.3 multi
+            // binds independently re-derived PE/PDB, Csc options and call graph.
+            // Versioned closure records invalidate every parent, not just a selected ID.
+            if (multi)
+                closureRecords.Add(new
+                {
+                    binding.BindingId,
+                    SourceDigest = result.ResolvedSource.SourceDigest,
+                    SymbolDigest = result.ResolvedSource.SymbolDigest,
+                    closure.PrimaryAssemblyDigest,
+                    BodyReferenceDigests = closure.BodyReferenceDigests.Order(StringComparer.Ordinal).ToArray(),
+                    MetadataOnlyReferenceDigests = closure.MetadataOnlyReferenceDigests.Order(StringComparer.Ordinal).ToArray(),
+                    closure.PrimaryPdbDigest,
+                    closure.CompilerInputsDigest,
+                    closure.OwnedBodyGraphDigest
+                });
+            else
+                closureRecords.Add(new
+                {
+                    binding.BindingId,
+                    SourceDigest = result.ResolvedSource.SourceDigest,
+                    SymbolDigest = result.ResolvedSource.SymbolDigest,
+                    closure.PrimaryAssemblyDigest,
+                    BodyReferenceDigests = closure.BodyReferenceDigests.Order(StringComparer.Ordinal).ToArray(),
+                    MetadataOnlyReferenceDigests = closure.MetadataOnlyReferenceDigests.Order(StringComparer.Ordinal).ToArray()
+                });
 
             // Only the actual resolved symbol digest is locked; no synthetic hash of a selector.
             locks.Add(new LockedBinding(binding.BindingId, result.ResolvedSource.SymbolDigest!,
