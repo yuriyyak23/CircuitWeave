@@ -549,6 +549,16 @@ Check(decodedJournal.Sha256 == serialJournal.Journal.Sha256 &&
     HardwarePassJournalCodec.Serialize(decodedJournal)
         .AsSpan().SequenceEqual(frozenJournalBytes),
     "strict v1 journal read/write must round-trip byte-identically");
+string legacyV1Body = JsonSerializer.Serialize(new
+{
+    schemaVersion = "cw-int/pass-journal/v1",
+    originalDesignCanonicalDigest = serialJournal.Journal.OriginalDesignCanonicalDigest,
+    postDesignCanonicalDigest = serialJournal.Journal.PostDesignCanonicalDigest,
+    entries = serialJournal.Records
+});
+Check(Encoding.UTF8.GetBytes(legacyV1Body).SequenceEqual(frozenJournalBytes) &&
+    Digest(legacyV1Body) == decodedJournal.Sha256,
+    "codec must preserve the preexisting P09 journal v1 wire bytes and SHA");
 HardwarePassJournalCodec.RequireCandidate(decodedJournal, serialJournal.CandidateDesign);
 await RefusesAsync(() => Task.FromResult(
     HardwarePassJournalCodec.Deserialize([.. frozenJournalBytes, (byte)' '])),
@@ -574,6 +584,12 @@ await RefusesAsync(() => Task.FromResult(
         serialJournal.Journal.Entries.Select((entry, index) => index == 0 ?
             entry with { OptionsSha256 = Hex('e') } : entry).ToArray())),
     "P09E012", "stale exact-options digest");
+await RefusesAsync(() => Task.FromResult(
+    HardwarePassJournalCodec.Seal(serialJournal.Journal.OriginalDesignCanonicalDigest,
+        serialJournal.Journal.PostDesignCanonicalDigest,
+        serialJournal.Journal.Entries.Select((entry, index) => index == 0 ?
+            entry with { ExactOptions = "\\uD800" } : entry).ToArray())),
+    "P09E012", "invalid unpaired UTF-16 surrogate in exact options");
 await RefusesAsync(() => Task.FromResult(
     HardwarePassJournalCodec.Seal(serialJournal.Journal.OriginalDesignCanonicalDigest,
         serialJournal.Journal.PostDesignCanonicalDigest,
