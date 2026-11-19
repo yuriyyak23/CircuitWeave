@@ -114,9 +114,9 @@ static class Program
         };
     }
 
-    private static Fixture NewFixture(bool multi = false)
+    private static Fixture NewFixture(bool multi = false, string? sourceText = null)
     {
-        byte[] source = Encoding.UTF8.GetBytes(Code);
+        byte[] source = Encoding.UTF8.GetBytes(sourceText ?? Code);
         byte[] core = File.ReadAllBytes(typeof(object).Assembly.Location);
         var compiled = Compile(source, core);
         string profile = multi
@@ -275,6 +275,64 @@ static class Program
         Refuse(IndependentBindingSourceDiagnosticCodes.CscOptionsMismatch,
             () => new RoslynIndependentBindingSourceVerifier(
                 Capture(single, manifest: genericManifest)).Capture(forgedGeneric));
+
+        // A real same-assembly helper call is checked as part of the owned
+        // IOperation graph, rather than accepting just the selected ID/body.
+        string helperText = Code.Replace("return lhs + rhs;",
+            "return SumHelper(lhs, rhs);").Replace(
+            "public static ulong Add(ulong lhs) { return lhs; }",
+            "private static ulong SumHelper(ulong a, ulong b) { return a + b; }\n" +
+            "    public static ulong Add(ulong lhs) { return lhs; }");
+        Fixture helperFixture = NewFixture(sourceText: helperText);
+        var helperVerifier = new RoslynIndependentBindingSourceVerifier(helperFixture.Capture);
+        IndependentBindingSourceVerification helperMaterial =
+            helperVerifier.Capture(helperFixture.Bindings.Single());
+        Check(helperMaterial.Closure.OwnedBodyGraphDigest != verified.Closure.OwnedBodyGraphDigest,
+            "owned call edge and helper body changes the full source-derived graph digest");
+        Check(new HardwareBindingResolver(helperVerifier)
+            .Resolve(helperFixture.Bindings.Single(), helperMaterial.Closure).Verdict ==
+            HwAdmissionVerdict.Admitted, "source-owned helper must be independently preflighted");
+
+        // True metadata-only dispatch, even with valid reproduced PE/PDB and
+        // a syntactically matching root, is not promoted to an owned body.
+        byte[] externalSource = Encoding.UTF8.GetBytes(Code.Replace(
+            "return lhs + rhs;", "return System.Convert.ToUInt64(lhs);"));
+        var externalCompilation = Compile(externalSource, single.CoreLibrary);
+        IMethodSymbol externalMethod = externalCompilation.Compilation
+            .GetTypeByMetadataName("Fixture.Scalar")!.GetMembers("Add")
+            .OfType<IMethodSymbol>().Single(m => m.Parameters.Length == 2);
+        HardwareBindingSource externalIdentity = add.Source with
+        {
+            SourceDigest = Sha(externalSource)
+        };
+        externalIdentity = externalIdentity with
+        {
+            SymbolDigest = RoslynHardwareSymbolFingerprint.ComputeSymbolDigest(
+                externalMethod, externalIdentity, Sha(externalSource))
+        };
+        HardwareBindingEntry externalBinding = add with { Source = externalIdentity };
+        HardwareBindingsManifest externalManifest = single.Manifest with
+        {
+            Bindings = [externalBinding]
+        };
+        var externalCapture = new RoslynIndependentBindingCapture(
+            externalManifest, single.Target, AssemblyName,
+            [new RoslynBindingCapturedFile(PathName, externalSource)],
+            [new RoslynBindingCapturedFile("ref/System.Private.CoreLib.dll",
+                single.CoreLibrary)], externalCompilation.Pe, externalCompilation.Pdb,
+            RoslynVersion);
+        Refuse(IndependentBindingSourceDiagnosticCodes.OwnedGraphMismatch,
+            () => new RoslynIndependentBindingSourceVerifier(externalCapture)
+                .Capture(externalBinding));
+
+        // Caller-owned mutable arrays cannot change frozen captured bytes
+        // after the independently configured verifier takes its snapshot.
+        byte[] mutableSource = (byte[])single.Source.Clone();
+        var frozenCapture = Capture(single, source: mutableSource);
+        mutableSource[0] ^= 1;
+        Check(new RoslynIndependentBindingSourceVerifier(frozenCapture)
+            .Capture(add).SourceFile.Sha256 == Sha(single.Source),
+            "detached input byte snapshot prevents post-construction drift");
 
         // Metadata-only input can never also be an owned source body.
         Refuse(IndependentBindingSourceDiagnosticCodes.UnpinnedCapture,
