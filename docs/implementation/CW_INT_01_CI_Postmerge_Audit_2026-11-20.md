@@ -32,6 +32,16 @@
 4. **External Bridge-owned blocker:** the live HWIR project still has three unconditional `../../../../../CircuitWeave-main/` project references. Core-owned changes cannot repair that project safely; a separate Bridge owner PR is required. No legacy hardware fixture counts as independent RTL verification.
 5. Other stale `origin/main` commands are found in P00/P05/P09/P10/P12/P13 and several EXT workflows; their owners must repair them in separate scoped PRs. No unrelated workflow was disabled to obtain green status.
 
+## PR head: attempted CI, not executed
+
+At PR #34 head `6ad49a7f554bc04143463e903baf33dd39f7268f`:
+- [cw-int-01-baseline run 44637148862](https://github.com/yuriyyak23/CircuitWeave/actions/runs/44637148862): policy job `135958461151` failure, runner empty, steps 0; managed skipped.
+- [net11-scaffold run 44637149120](https://github.com/yuriyyak23/CircuitWeave/actions/runs/44637149120): architecture `135958461640` failure, runner empty, steps 0.
+- [cw-int-02-portability run 44637148749](https://github.com/yuriyyak23/CircuitWeave/actions/runs/44637148749): core-only `135958460390` failure, runner empty, steps 0.
+- [cw-p04-elaboration run 44637148839](https://github.com/yuriyyak23/CircuitWeave/actions/runs/44637148839): P04 `135958463455` failure, runner empty, steps 0.
+
+All four raw job log downloads returned `BlobNotFound` (404), so no raw SHA-256 or command exit may be cited. Latest PR head incorporates only additional evidence/documentation edits; commands were **NotRun** on the recorded PR attempt.
+
 ## Required reproduction, evidence, and gates
 
 On a fresh Core-only checkout in a writable, isolated CI workspace:
@@ -57,7 +67,7 @@ Capture per-command raw logs, exits, `global.json` SHA, job URL and the actual r
 
 **Status separation:**
 - **Implemented:** source-only changes in this PR; not yet accepted.
-- **Tested in CI:** NotRun on the PR until jobs with actual steps and raw logs finish; original master jobs Failed, root causes undetermined.
+- **Tested in CI:** NotRun on the PR until jobs with actual steps and raw logs finish; original master jobs Failed before any steps, with underlying runner/permission/billing cause unproven.
 - **Blocked (Bridge owner):** opt-in legacy joint HWIR, pending reverse ProjectReference removal and matching SDK/checkout pins.
 - **NotRun (Core owner):** local .NET restore/build/P14; no dotnet executable in the inspection container. GitHub must supply actual logs/steps for acceptance.
 - **NotRun (Golden owner):** original Golden checkout was not accessed: no before/after Golden source hashes and no no-write claim.
