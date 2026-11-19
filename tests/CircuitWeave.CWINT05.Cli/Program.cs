@@ -44,3 +44,74 @@ Check(await CircuitWeave.Cli.Program.Main(["pipeline", "candidate"]) == 2,
 Check(await CircuitWeave.Cli.Program.Main(["pipeline", "accepted"]) == 2,
     "CLI accepted opt-in malformed command must be refused");
 Console.WriteLine("CW-INT-05 real DI + cancellation/refusal: Passed; native/verifier: NotRun");
+
+string ownedParent = Path.Combine(Path.GetTempPath(), "cw-int05-inspect-" + Guid.NewGuid().ToString("N"));
+Directory.CreateDirectory(ownedParent);
+try
+{
+    const string pin1 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const string pin2 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const string pin3 = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+    var toolchain = new HwToolchainIdentity("11.0.100-rc.2.26504.105", "15.0",
+        "hwp-scalar-v1", "circt");
+    var session = new HardwareBuildSessionFactory().Create(ownedParent, toolchain,
+        pin1, pin2, pin3);
+    var stages = Enum.GetValues<CompilationStage>()
+        .Select(stage => new CompilationStageRecord(stage, CompilationStageStatus.NotRun,
+            "No production compile or independent evidence executed.")).ToArray();
+    var receipt = HardwareBuildReceiptCodec.Publish(session, "candidate", stages, false);
+    string currentToolchainFile = Path.Combine(ownedParent, "current-toolchain.json");
+    File.WriteAllBytes(currentToolchainFile,
+        System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(toolchain));
+    byte[] before = File.ReadAllBytes(receipt.Path);
+
+    var args = new[]
+    {
+        "pipeline", "inspect",
+        "--session", session.WorkspaceRoot,
+        "--session-sha256", session.OwnedReceiptSha256!,
+        "--stage-sha256", receipt.ReceiptSha256,
+        "--source-sha256", pin1,
+        "--lock-sha256", pin2,
+        "--target-sha256", pin3,
+        "--toolchain-file", currentToolchainFile
+    };
+    TextWriter original = Console.Out;
+    using var captured = new StringWriter(System.Globalization.CultureInfo.InvariantCulture);
+    int exit;
+    try
+    {
+        Console.SetOut(captured);
+        exit = await CircuitWeave.Cli.Program.Main(args);
+    }
+    finally
+    {
+        Console.SetOut(original);
+    }
+    Check(exit == 2 &&
+        captured.ToString().Contains("\"status\":\"RequiresExecution\"", StringComparison.Ordinal) &&
+        captured.ToString().Contains("\"reusableForExecution\":false", StringComparison.Ordinal) &&
+        File.ReadAllBytes(receipt.Path).AsSpan().SequenceEqual(before),
+        "read-only CLI inspection must not imply a cache hit or mutate stage receipts");
+
+    args[7] = pin2; // Mutate --source-sha256 only.
+    captured.GetStringBuilder().Clear();
+    try
+    {
+        Console.SetOut(captured);
+        exit = await CircuitWeave.Cli.Program.Main(args);
+    }
+    finally
+    {
+        Console.SetOut(original);
+    }
+    Check(exit == 2 &&
+        captured.ToString().Contains("\"status\":\"InputsInvalidated\"", StringComparison.Ordinal) &&
+        captured.ToString().Contains("sourceInputs", StringComparison.Ordinal),
+        "CLI inspection must report changed source pin, never a validated replay");
+    Console.WriteLine("CW-INT-05 pinned CLI inspection: observation/invalidated; no native tools run");
+}
+finally
+{
+    Directory.Delete(ownedParent, recursive: true); // Test-owned temp sandbox only.
+}
