@@ -80,7 +80,7 @@ with tempfile.TemporaryDirectory(prefix='cw-int02-portable-') as work:
     no_git = command('/bin/bash', str(script), str(bridge), bs, cs, SDK_PIN, SDK_PIN, '--preflight-only', env=no_tools)
     refused(no_git, 'CWINT0208', 'typed missing Git/Python prerequisite')
 
-    refused(command('bash', str(script), str(bridge), bs, cs, SDK_PIN, '--preflight-only'),
+    refused(command('bash', str(script), str(bridge), bs, cs, SDK_PIN),
             'CWINT0201', 'missing independently reviewed Bridge SDK pin')
     refused(command('bash', str(script), str(bridge), bs, cs, SDK_PIN, '11.0.100', '--preflight-only'),
             'CWINT0209', 'mismatched joint-build SDK pins')
