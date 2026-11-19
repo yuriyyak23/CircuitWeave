@@ -350,7 +350,8 @@ public static class BridgeSidecarImporterV1
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 string path = OwnedFileReader.Resolve(rootPath, item.Path);
-                OwnedFileReader.Verify(path, item.Hash, item.Bytes, cancellationToken);
+                OwnedFileReader.Verify(path, item.Hash, item.Bytes, cancellationToken,
+                    validateUtf8: item.Role == "source");
                 captured.Add(new(item.Path, item.Role, item.Hash, item.Bytes));
             }
             if (candidate)
@@ -532,9 +533,20 @@ public static class BridgeSidecarImporterV1
             value[0] == '/' || value.Contains('\\') || value.Contains(':') ||
             value.Any(char.IsControl) || value.Split('/').Any(part =>
                 part.Length == 0 || part == "." || part == ".." ||
-                part.StartsWith(' ') || part.EndsWith(' ')))
+                part.StartsWith(' ') || part.EndsWith(' ') ||
+                part.EndsWith('.') || WindowsDeviceName(part)))
             Reject("CWINT03_PATH", "Unsafe noncanonical relative path.");
         return value;
+    }
+
+    private static bool WindowsDeviceName(string segment)
+    {
+        string stem = segment.Split('.')[0].ToUpperInvariant();
+        return stem is "CON" or "PRN" or "AUX" or "NUL" ||
+            stem.Length == 4 &&
+            (stem.StartsWith("COM", StringComparison.Ordinal) ||
+             stem.StartsWith("LPT", StringComparison.Ordinal)) &&
+            stem[3] is >= '1' and <= '9';
     }
 
     internal static string Sha(ReadOnlySpan<byte> bytes) =>
@@ -590,7 +602,7 @@ internal static class OwnedFileReader
     }
 
     public static long Verify(string fullPath, string expectedHash, long expectedLength,
-        CancellationToken cancellationToken, bool isMax = false)
+        CancellationToken cancellationToken, bool isMax = false, bool validateUtf8 = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
         using var fs = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read,
@@ -601,6 +613,8 @@ internal static class OwnedFileReader
                 "Actual file length differs from declared byte budget.");
         using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         byte[] rented = ArrayPool<byte>.Shared.Rent(65_536);
+        char[]? chars = validateUtf8 ? ArrayPool<char>.Shared.Rent(65_536) : null;
+        Decoder? decoder = validateUtf8 ? new UTF8Encoding(false, true).GetDecoder() : null;
         long total = 0;
         try
         {
@@ -613,9 +627,29 @@ internal static class OwnedFileReader
                     BridgeSidecarImporterV1.Reject("CWINT03_STALE_BYTES",
                         "Input grew while it was being read.");
                 sha.AppendData(rented, 0, count);
+                if (decoder is not null)
+                {
+                    try { decoder.GetChars(rented, 0, count, chars!, 0, flush: false); }
+                    catch (DecoderFallbackException)
+                    {
+                        BridgeSidecarImporterV1.Reject("CWINT03_SOURCE_ENCODING", "Source is not strict UTF-8.");
+                    }
+                }
+            }
+            if (decoder is not null)
+            {
+                try { decoder.GetChars(Array.Empty<byte>(), 0, 0, chars!, 0, flush: true); }
+                catch (DecoderFallbackException)
+                {
+                    BridgeSidecarImporterV1.Reject("CWINT03_SOURCE_ENCODING", "Truncated source UTF-8 sequence.");
+                }
             }
         }
-        finally { ArrayPool<byte>.Shared.Return(rented); }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(rented);
+            if (chars is not null) ArrayPool<char>.Shared.Return(chars);
+        }
         if ((!isMax && total != expectedLength) ||
             (isMax && total != fs.Length) ||
             Convert.ToHexString(sha.GetHashAndReset()) != expectedHash)
