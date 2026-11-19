@@ -216,7 +216,7 @@ public sealed class BoundedRoslynHardwareFrontend(PinnedRoslynCandidateInputs in
                 string.IsNullOrWhiteSpace(binding.Hardware.ModuleName))
                 throw new BoundedRoslynCandidateException("HWR0605", "Module/port contract is not exactly scalar.");
             HwSourceOrigin origin = SourceOrigin(source, method, exact.SymbolDigest,
-                declaration.Syntax.GetLocation().GetLineSpan().StartLinePosition);
+                declaration.GetLocation().GetLineSpan().StartLinePosition);
             BoundedScalarOperationLowerer lowerer = new(compilation, source, cancellationToken);
             (IReadOnlyList<HwNode> nodes, string value) = lowerer.Lower(method);
             HwHardwareContract contract = new(binding.Hardware.SemanticId,
