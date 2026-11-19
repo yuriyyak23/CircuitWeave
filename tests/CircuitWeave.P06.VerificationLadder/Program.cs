@@ -238,6 +238,14 @@ try
         Check(await signedGates.VerifyAsync(VerificationStage.BoundedFormal,
             material, pin, fakeRun, stageArtifact, CancellationToken.None) is not null,
             "signed fixture formal stage receipt transport");
+        var checkedStage = await signedGates.VerifyAsync(
+            VerificationStage.BoundedFormal, material, pin, fakeRun,
+            stageArtifact, CancellationToken.None);
+        Check(checkedStage is not null &&
+            checkedStage.AuthorityEvidenceSha256 ==
+                ImmutableVerificationEvidence.Sha256(File.ReadAllBytes(formalReceipt)),
+            "authority receipt digest must pin the actual signature-checked bytes");
+
         var withoutWorkspace = new SignedIndependentVerificationGates(
             issuer.ExportSubjectPublicKeyInfoPem(), "p06-fixture-issuer", locations);
         Check(await withoutWorkspace.VerifyAsync(golden, material, binding,
@@ -260,6 +268,23 @@ try
                 "signed formal stage must refuse mutated RTL parent bytes");
         }
         finally { File.WriteAllBytes(rtlFile, originalRtl); }
+
+        var originalLock = File.ReadAllBytes(lockFile);
+        try
+        {
+            File.WriteAllText(lockFile, "{\"changed\":true}");
+            Check(await signedGates.VerifyAsync(golden, material, binding,
+                CancellationToken.None) is null &&
+                await signedGates.VerifyAsync(VerificationStage.BoundedFormal,
+                    material, pin, fakeRun, stageArtifact, CancellationToken.None) is null,
+                "changed lock bytes invalidate signed oracle and stage proof");
+        }
+        finally { File.WriteAllBytes(lockFile, originalLock); }
+
+        var wrongTarget = material with { Target = target with { Family = "changed" } };
+        Check(await signedGates.VerifyAsync(VerificationStage.BoundedFormal,
+            wrongTarget, pin, fakeRun, stageArtifact, CancellationToken.None) is null,
+            "changed target makes otherwise valid signed stage receipt stale");
 
         var originalStageOutput = File.ReadAllBytes(stageOutput);
         try
