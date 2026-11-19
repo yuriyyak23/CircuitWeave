@@ -149,3 +149,95 @@ The test is not an RTL-equivalence or Golden CPU proof.
 
 This is a **scoped production implementation**, not closure of the entire
 CW-INT-04 DoD or a full Processor/Physical qualification receipt.
+
+
+## 2026-11-20 follow-up: opt-in Csc supported-profile matrix v2 (partial)
+
+**Base:** Core `master@18caf04768df6abf31f5517dbb489e7fea2e1c7e`;
+Bridge `master@797b6dd4fc1c7a44f958ebb22d43e745d0e6938c`.
+This versioned extension is additive to the original narrow fixed profile.
+It is NOT an import of Bridge's claimed method roles or Csc options, an
+authenticated Golden Csc invocation, a managed proof, or a change to P02/P06
+evidence promotion. Existing v0.1 and v0.3 lock formats are unchanged.
+
+| Captured dimension | Legacy implicit v1 | Explicit `circuitweave.roslyn-csc-reemit-profile/v2` | Refusal |
+|---|---|---|---|
+| Source and metadata | Bounded, sorted by relative path | Every source and reference path explicitly listed in actual capture order, with immutable bytes; complete PE+PDB re-emission | Missing/stale/ambiguous/colliding file or changed PE/PDB |
+| Csc argv | Fixed internal `CSharp15;DLL;Release;Deterministic;Safe;Unchecked;NullableDisable;PortablePdb` | Exact *limited* ordered vector: `/target:library`, `/out:<AssemblyName>.dll`, `/langversion:15.0`, `/optimize+`, `/deterministic+`, `/unsafe-`, `/checked-`, `/nullable:enable\|disable`, `/debug:portable`, optional sorted `/define:...`, then `/reference:<relative path>` per image and each source path | Any missing, extra, unsupported, reordered or contradictory switch (HWB0314) |
+| Defines | None | 0..16 distinct sorted ASCII identifiers, each <=64 chars; applied to Roslyn parse | Wrong define with a self-consistent revised argv changes re-emitted PE/PDB (HWB0312); inconsistent argv refused (HWB0314) |
+| Nullable | Disabled | Explicit `enable` or `disable`; applies to Roslyn compilation | Missing/unsupported mode or argv mismatch |
+| Checked arithmetic / unsafe | Unchecked, safe | Explicit `checked-`, `unsafe-` only | Checked, unsafe, generic and external-call bodies refused; no equivalence claim |
+| Language / output | C# 15 preview runtime, release deterministic DLL, portable PDB | Explicit C# `15.0`, release deterministic DLL and portable PDB only | Other LangVersion, `/debug`, `/optimize`, output modes rejected |
+| SDK/Roslyn | Manifest SDK claim + runtime Roslyn version | SDK pin must agree with manifest; Roslyn runtime assembly bytes SHA-256 must match claimed v2 pin and runtime version check | Stale binary/version mismatch; **full SDK/Csc executable origin remains Blocked** |
+| Generators / analyzers | None | Mandatory empty inventories of generators, analyzers and generator-produced source paths | Any such stage/bytes currently Blocked; no treating generated source as original method ownership |
+| Target / locks | Explicit target and scalar port contract; v0.1 single / v0.3 multi | Same exact P02 target/clock/port/method rebind per selected root, each with own graph; all Csc sources still in shared `CompilerInputsDigest` | Wrong helper, source symbol, graph, target, clock, port, lock parent or incomplete closure refused |
+
+`RoslynCscProfileV2` is a frozen Core-owned typed material object, **not a
+transport parser for arbitrary Bridge argv**. Constructor and runtime stages
+bound counts, lengths, paths, and SHA-256 inputs before emitting. It does not
+accept a silent fallback to the legacy profile when a v2 profile is supplied.
+The v2 compiler-input digest uses the separate
+`CircuitWeave/independent-csc-source-closure/v2` domain and preserves the
+declared input order and complete typed option record. `CscArguments` must
+equal the supported canonical sequence, not an uninterpreted argv digest.
+Unknown `/pathmap`, `/features`, `/reference` aliases, resources, custom
+strong name, response files and source generators remain unsupported.
+
+**Independent root rebind:** a source capture may contain independently
+selected roots across separate `.cs` files. Each root's
+`RoslynHardwareSymbolResolver` selection and
+`RoslynOwnedBodyClosureAnalyzer` graph are independently recomputed.
+`BodyReferenceDigests` includes only helper-owned *source files* actually
+reachable from that root, while `CompilerInputsDigest` covers every source
+and metadata reference included in the whole compilation; metadata images
+cannot be promoted to executable body ownership. Extra compilation units
+are neither silently asserted as helpers nor omitted from the compiler input
+parent. `ResolveAll` and v0.3 `RequireCurrent` must separately verify
+every binding and lock parent. No v0.1 downgrade.
+
+**What this tests:** the expanded CW-INT-04 managed console fixture compiles
+three synthetically authored source trees (two distinct source-owned method
+roots plus one independent helper source) using actual Roslyn PE+portable PDB
+emission, freezes those emitted bytes, then independently re-emits per root.
+Mutations cover wrong define and argv, compiler assembly hash, profile and SDK
+pin, wrong source/reference ordering, generator/analyzer/extra Csc inputs,
+checked mode, source/helper modification, PE/PDB mismatch, graph/port/clock/
+target and stale multi-lock parent. It tests a real executable Roslyn compiler
+against **synthetic** source inputs; binaries are frozen in that test run,
+**not externally archived Golden PE/PDB fixtures**.
+
+**CI receipt:** `.github/workflows/cw-p02-binding-resolution.yml` runs the
+existing P02/lock contract tests then two exact invocations of the CW-INT-04
+console harness on the repository's `global.json` SDK pin. The job publishes
+raw stdout/stderr, both process exit codes, SHA-256 digests of raw logs,
+`dotnet --info`, and `git` head/base where available. Results are not Passed
+until the actual run/job logs and artifact hash have been examined.
+
+### Remaining explicit NO-GO gates, with owners
+
+1. **R1 / HardwareBridge, Blocked:** task-time, independently trustworthy
+   full Csc argv, complete source/reference/generator/analyzer/compiler image,
+   PE/PDB and SDK receipts for the actual Golden checkout, including no-write,
+   clean/dirty source pre/post audit. Bridge's
+   `hybridcpu.hardwarebridge.csc-observation/v2` records are unqualified and
+   do not themselves authenticate a Csc execution.
+2. **R2 / HardwareBridge + CW-INT-03 Core importer, Blocked:** validated
+   transported source/metadata roles with independently trusted live source
+   identity and exact external observed input vector; the R2 index crosswalk
+   cannot identify executable body owners on behalf of this verifier.
+3. **CW-INT-04 / Core, Blocked:** arbitrary real Golden argv outside the v2
+   allowlist, emitted-generator execution (not merely provided bytes), real
+   cross-project metadata origin, actual external compiler executable and SDK
+   attestation. Do not approximate unsupported switches or claim multi-project
+   Processor closure.
+4. **P02/P06 / Core, unchanged:** independent evidence receipt, RTL proof
+   and verification ladder are required after *any* admitted C# source;
+   this PR cannot promote to Verified or AcceptedRTL.
+5. **Golden before/after SHA / HardwareBridge QA host, NotRun here:** original
+   worktree and approved isolated Csc/SDK host are not available to the Core
+   authoring environment. This PR does not touch Golden.
+
+**Local authoring execution:** `dotnet`, MSBuild and Csc are absent;
+`dotnet restore/build/run` are **NotRun locally**, not Passed. Native EDA
+and real Golden checkout were neither accessed nor required. CI results must
+be obtained separately from the actual GitHub Actions job.
