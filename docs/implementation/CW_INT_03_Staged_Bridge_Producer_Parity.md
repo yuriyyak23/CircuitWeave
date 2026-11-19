@@ -31,7 +31,7 @@ The test code exercises 1,200 physically staged synthetic sources, exact reviewe
 
 ## Locked actual producer writer smoke (synthetic Csc observations)
 
-The separate CI workflow `.github/workflows/cw-int-03-producer-reader.yml` always attempts the gate, but refuses it with **exit 42/Blocked** unless the repository has `CW_INT_03_BRIDGE_READ_TOKEN` with *contents:read* access to `yuriyyak23/HybridCPU-Compilers`. The default GitHub token is not treated as cross-repo permission. Checkout uses `persist-credentials: false` and exact Bridge commit `797b6dd4fc1c7a44f958ebb22d43e745d0e6938c`. This is a separate gate from the local synthetic Core fixtures.
+The separate CI workflow `.github/workflows/cw-int-03-bridge-import.yml (separate producer-reader job)` always attempts the gate, but refuses it with **exit 42/Blocked** unless the repository has `CW_INT_03_BRIDGE_READ_TOKEN` with *contents:read* access to `yuriyyak23/HybridCPU-Compilers`. The default GitHub token is not treated as cross-repo permission. Checkout uses `persist-credentials: false` and exact Bridge commit `797b6dd4fc1c7a44f958ebb22d43e745d0e6938c`. This is a separate gate from the local synthetic Core fixtures.
 
 On a functioning runner and with that secret the workflow:
 
