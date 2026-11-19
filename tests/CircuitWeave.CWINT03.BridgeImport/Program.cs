@@ -151,7 +151,7 @@ static class Program
     record IndexFixture(byte[] IndexBytes, string ClosureSha, string IndexSha, string FirstChunk);
 
     static IndexFixture V2(string root, int count, bool reorderRows = false,
-        bool caseCollision = false)
+        bool caseCollision = false, bool mixedRoles = false, bool invalidRole = false)
     {
         var rows = new List<string>();
         for (int i = 0; i < count; i++)
@@ -162,7 +162,13 @@ static class Program
             File.WriteAllBytes(Path.Combine(root, path), Bytes(content));
             rows.Add(JsonSerializer.Serialize(new
             {
-                Path = path, Role = "source", Sha256 = Hash(content), Bytes = Bytes(content).Length
+                Path = path,
+                Role = invalidRole && i == 1 ? "invalid-role" :
+                    mixedRoles && i == 1 ? "compiler-pdb" :
+                    mixedRoles && i == 2 ? "compiler-pe" :
+                    mixedRoles && i == 3 ? "metadata-only" :
+                    mixedRoles && i == 4 ? "owned-body" : "source",
+                Sha256 = Hash(content), Bytes = Bytes(content).Length
             }) + "\n");
         }
         var chunkRows = new List<(string Path, string Sha256, long Bytes, int Rows)>();
@@ -384,6 +390,20 @@ static class Program
               v2Passed.IndexSha256 != v2Passed.ClosureSha256,
             "independent index pin binds selectors and chunk table, distinct from file closure");
         StagedV2Tests.Local(root, v2.IndexBytes, v2.IndexSha, v2.ClosureSha);
+        // Test-only role-labelled bytes: no PE/PDB executable authenticity is claimed.
+        // Every path still has real physical bytes and a separately rechecked hash.
+        var roleFixture = V2(root, 1200, mixedRoles: true);
+        var roleResult = ImportV2(root, roleFixture);
+        Expect(roleResult, BridgeImportState.Candidate, "CWINT03_V2_UNQUALIFIED_CLOSURE");
+        Check(roleResult.Inputs is not null &&
+              new[] { "source", "owned-body", "metadata-only", "compiler-pe", "compiler-pdb" }
+                  .All(role => roleResult.Inputs.Any(x => x.Role == role)),
+              "all roles retained as unqualified source/image claims");
+        File.WriteAllBytes(Path.Combine(root, "big/00001.cs"), [0x00, 0x01, 0x02]);
+        Expect(ImportV2(root, roleFixture), BridgeImportState.Rejected, "CWINT03_STALE_BYTES");
+        var wrongRole = V2(root, 1200, invalidRole: true);
+        Expect(ImportV2(root, wrongRole), BridgeImportState.Rejected, "CWINT03_V2_ROLE");
+        v2 = V2(root, 1200);
         Expect(ImportV2(root, v2 with { IndexSha = new string('0', 64) }),
             BridgeImportState.Rejected, "CWINT03_V2_INDEX_SHA");
         Expect(ImportV2(root, v2 with { IndexSha = "" }),
