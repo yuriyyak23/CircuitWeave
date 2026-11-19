@@ -2,6 +2,7 @@ name: cw-p02-binding-resolution
 on:
   pull_request:
     paths:
+      - 'CircuitWeave.slnx'
       - 'src/CircuitWeave.Bindings/Resolvers.cs'
       - 'src/CircuitWeave.Bindings/HardwareBindingLockCodec.cs'
       - 'src/CircuitWeave.Bindings/Resolution/BindingContracts.cs'
@@ -33,7 +34,7 @@ jobs:
           git diff --name-only origin/master...HEAD | tee /tmp/p02-changed.txt
           while IFS= read -r path; do
             case "$path" in
-              src/CircuitWeave.Bindings/Resolvers.cs|src/CircuitWeave.Bindings/HardwareBindingLockCodec.cs|src/CircuitWeave.Bindings/Resolution/*|src/CircuitWeave.Contracts/SourceIdentity.cs|src/CircuitWeave.Frontend.Roslyn/RoslynIndependentBindingSourceVerifier.cs|tests/CircuitWeave.P02.BindingResolution/*|tests/CircuitWeave.CWINT04.RoslynSource/*|.github/workflows/cw-p02-binding-resolution.yml|docs/implementation/P02_*.md|docs/implementation/CW_INT_04_*.md) ;;
+              CircuitWeave.slnx|src/CircuitWeave.Bindings/Resolvers.cs|src/CircuitWeave.Bindings/HardwareBindingLockCodec.cs|src/CircuitWeave.Bindings/Resolution/*|src/CircuitWeave.Contracts/SourceIdentity.cs|src/CircuitWeave.Frontend.Roslyn/RoslynIndependentBindingSourceVerifier.cs|tests/CircuitWeave.P02.BindingResolution/*|tests/CircuitWeave.CWINT04.RoslynSource/*|.github/workflows/cw-p02-binding-resolution.yml|docs/implementation/P02_*.md|docs/implementation/CW_INT_04_*.md) ;;
               *) echo "P02 path ownership violation: $path" >&2; exit 1 ;;
             esac
           done < /tmp/p02-changed.txt
