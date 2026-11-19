@@ -15,6 +15,9 @@ public sealed record HardwareBuildSession(
     string BindingsLockDigest,
     string HardwareTargetDigest)
 {
+    /// <summary>Content SHA-256 of the factory-owned, create-new session receipt; null is a legacy unowned session.</summary>
+    public string? OwnedReceiptSha256 { get; init; }
+
     public void Validate()
     {
         if (string.IsNullOrWhiteSpace(SessionId) ||
@@ -42,6 +45,8 @@ public sealed record HardwareBuildSession(
             if ((item.Attributes & FileAttributes.ReparsePoint) != 0)
                 throw new InvalidOperationException("CWO0803: Workspace symlink is not trusted.");
         }
+        if (OwnedReceiptSha256 is not null)
+            HardwareBuildSessionFactory.Recheck(this);
     }
 
     internal static bool IsSha256(string? text) =>
