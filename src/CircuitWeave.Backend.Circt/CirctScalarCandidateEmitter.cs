@@ -23,6 +23,10 @@ public sealed record CirctScalarCandidateArtifacts(
     public string ModuleName { get; init; } = "";
     public int CirctVersionExitCode { get; init; }
     public int CirctExportExitCode { get; init; }
+    // P10 process observations are descriptive, never independent proof.
+    // Materialization requires these from a real audited ToolBridge.
+    public ToolAuditRecord? VersionToolAudit { get; init; }
+    public ToolAuditRecord? ExportToolAudit { get; init; }
     public string TrustState => "CandidateOnly";
 }
 
@@ -166,7 +170,9 @@ public sealed class CirctScalarCandidateEmitter(IHardwareToolBridge bridge)
                 DeclaredSourceIdentitySha256 = module.Origin!.IdentityDigest,
                 ModuleName = module.Name,
                 CirctVersionExitCode = version.ExitCode,
-                CirctExportExitCode = result.ExitCode
+                CirctExportExitCode = result.ExitCode,
+                VersionToolAudit = version.Audit,
+                ExportToolAudit = result.Audit
             };
         }
         finally
