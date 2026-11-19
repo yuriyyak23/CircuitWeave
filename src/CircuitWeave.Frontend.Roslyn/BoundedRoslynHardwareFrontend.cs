@@ -363,6 +363,54 @@ internal sealed class BoundedScalarOperationLowerer(
                 }
                 return from == to ? value : Emit("bitcast", [value], to, owner, op);
             }
+            case IUnaryOperation unary when !unary.IsChecked &&
+                unary.OperatorMethod is null &&
+                unary.OperatorKind is (UnaryOperatorKind.BitwiseNegation or UnaryOperatorKind.Minus):
+            {
+                HwBitVectorType resultType = BoundedRoslynHardwareFrontend.ScalarType(unary.Type);
+                if (resultType.Width is not (32 or 64) ||
+                    BoundedRoslynHardwareFrontend.ScalarType(unary.Operand.Type) != resultType)
+                    throw new BoundedRoslynCandidateException("HWR0614",
+                        "Unary type/promotion does not have qualified integer HWIR semantics.");
+                string operand = Value(unary.Operand, values, owner);
+                if (unary.OperatorKind == UnaryOperatorKind.BitwiseNegation)
+                    return Emit("not", [operand], resultType, owner, op);
+                string zero = Constant(0, resultType, owner, op);
+                return Emit("sub", [zero, operand], resultType, owner, op);
+            }
+            case IBinaryOperation shift when !shift.IsChecked &&
+                shift.OperatorMethod is null &&
+                shift.OperatorKind is (BinaryOperatorKind.LeftShift or BinaryOperatorKind.RightShift):
+            {
+                HwBitVectorType resultType = BoundedRoslynHardwareFrontend.ScalarType(shift.Type);
+                if (resultType.Width is not (32 or 64) ||
+                    BoundedRoslynHardwareFrontend.ScalarType(shift.LeftOperand.Type) != resultType ||
+                    shift.RightOperand.Type?.SpecialType != SpecialType.System_Int32)
+                    throw new BoundedRoslynCandidateException("HWR0615",
+                        "Only built-in Int32 shift counts and 32/64-bit exact-width operands are allowed.");
+
+                // HWIR's qualified shift operations take unsigned bit patterns.
+                // C# shift counts are Int32 and use low five/six bits (including
+                // negative counts). Sign-extend count for 64 bits BEFORE bitcast,
+                // then bitcast signed data for the operation without losing bits.
+                HwBitVectorType bitsType = new(resultType.Width, HwSignedness.Unsigned);
+                string left = Value(shift.LeftOperand, values, owner);
+                if (resultType.Signedness == HwSignedness.Signed)
+                    left = Emit("bitcast", [left], bitsType, owner, shift.LeftOperand);
+                string right = Value(shift.RightOperand, values, owner);
+                if (resultType.Width == 64)
+                    right = Emit("sext", [right], new HwBitVectorType(64, HwSignedness.Signed),
+                        owner, shift.RightOperand);
+                right = Emit("bitcast", [right], bitsType, owner, shift.RightOperand);
+                string opcode = shift.OperatorKind == BinaryOperatorKind.LeftShift
+                    ? (resultType.Width == 32 ? "shl32_mask5" : "shl64_mask6")
+                    : resultType.Signedness == HwSignedness.Signed
+                        ? (resultType.Width == 32 ? "ashr32_mask5" : "ashr64_mask6")
+                        : (resultType.Width == 32 ? "lshr32_mask5" : "lshr64_mask6");
+                string result = Emit(opcode, [left, right], bitsType, owner, op);
+                return resultType == bitsType ? result :
+                    Emit("bitcast", [result], resultType, owner, op);
+            }
             case IBinaryOperation binary when !binary.IsChecked &&
                 binary.OperatorMethod is null &&
                 binary.OperatorKind is (BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or
