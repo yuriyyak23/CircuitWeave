@@ -94,7 +94,7 @@ try
         File.ReadAllBytes(receipt.Path).AsSpan().SequenceEqual(before),
         "read-only CLI inspection must not imply a cache hit or mutate stage receipts");
 
-    args[7] = pin2; // Mutate --source-sha256 only.
+    args[9] = pin2; // Mutate --source-sha256 only.
     captured.GetStringBuilder().Clear();
     try
     {
