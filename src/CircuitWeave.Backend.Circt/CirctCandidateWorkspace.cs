@@ -129,11 +129,15 @@ public static class CirctCandidateWorkspace
         ArgumentNullException.ThrowIfNull(receipt);
         cancellationToken.ThrowIfCancellationRequested();
         string root = RequireWorkspace(workspaceRoot);
+        HardwareBackendResult candidate = receipt.CandidateRtl ??
+            throw new CirctScalarCandidateException("HWC0716", "Candidate receipt is missing.");
+        if (candidate.Files is null || candidate.Files.Count != 1 ||
+            candidate.Files[0] is null)
+            Refuse("HWC0716", "Candidate receipt has no singular RTL file.");
+        RtlSourceFile rtl = candidate.Files[0];
         if (!ScalarCirctMlirLowerer.SafeName(receipt.ModuleName) ||
             receipt.FileListPath != receipt.ModuleName + ".f" ||
-            receipt.CandidateRtl is not { Accepted: true } candidate ||
-            candidate.Files is null || candidate.Files.Count != 1 ||
-            candidate.Files[0] is not { } rtl ||
+            !candidate.Accepted ||
             rtl.Path != receipt.ModuleName + ".sv" ||
             string.IsNullOrWhiteSpace(rtl.Content) ||
             candidate.LoweringDigest is not { Length: 64 } ||
