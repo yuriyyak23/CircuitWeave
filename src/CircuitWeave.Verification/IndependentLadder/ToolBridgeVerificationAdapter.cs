@@ -88,6 +88,23 @@ public sealed class ToolBridgeVerificationAdapter :
             if (supplied != JsonSerializer.Serialize(material.Vectors))
                 throw new VerificationRefusal("HWV1104", "Vector file is not the exact frozen material.");
             vectorSha = ImmutableVerificationEvidence.HashText(supplied);
+            if (material.ExpectedVectorPayloadSha256 is not null &&
+                vectorSha != material.ExpectedVectorPayloadSha256)
+                throw new VerificationRefusal("HWV1104",
+                    "Vector snapshot differs from the independent material digest.");
+            if (material.FrozenRtlDirectory is not null)
+            {
+                // CW-INT-10 captures an immutable input inventory. Without a
+                // matching frozen snapshot pin, matching a mutable vector list
+                // is insufficient evidence that these are the approved stimuli.
+                if (Path.GetFullPath(rtlDirectory) !=
+                        Path.GetFullPath(material.FrozenRtlDirectory) ||
+                    !material.FrozenInputPins.Any(pin =>
+                        pin.AbsolutePath == Path.GetFullPath(file) &&
+                        pin.Sha256 == vectorSha))
+                    throw new VerificationRefusal("HWV1104",
+                        "Vector input is not in the qualified frozen material inventory.");
+            }
         }
         else if (stage is VerificationStage.BoundedFormal or VerificationStage.RtlEquivalence)
         {

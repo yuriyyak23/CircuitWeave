@@ -52,3 +52,58 @@ dotnet run --project tests/CircuitWeave.EXT03.Simulation/CircuitWeave.EXT03.Simu
 - **Stateful RTL:** clock/reset/stall/latency contract and retire alignment remain separately scoped pending CW-INT-13. This transport deliberately supports a one-RTL-file scalar protocol. No CPU top, no ASIC/FPGA physical signoff.
 - **ToolBridge audit:** validates text-normalized stdout/stderr digests; exact original binary stdout byte retention/OS isolation requires CW-INT-14 follow-up. Do not present these text digests as native byte-for-byte raw output proof.
 - **Source immutability:** no Golden files were read or modified via this PR. Actual before/after Golden source byte hashes require an approved source checkout in CI; absence is **NotRun**, not a claim of equality.
+
+## Post-merge CW-INT-11 ↔ CW-INT-10 S6 handoff (2026-11-19)
+
+**Compatibility fix after merged PR #16.** `FrozenSessionVerificationMaterialProvider`
+(previously) generated only `cw.verification.addword-vectors/v1` metadata at
+`cw-int10-frozen/vectors.v1.json` and populated
+`VerificationMaterial.ExpectedVectorPayloadSha256`. That document contains
+source/selection metadata, so it is **not** the exact vector-array file required
+by `ToolBridgeVerificationAdapter`. Consequently the CW-INT-11 adapter had no
+`VectorFileRelativePath` and refused every real frozen-session handoff with
+`HWV1104`.
+
+It now emits **both** documents, inside the *same owned session*:
+- Existing `cw-int10-frozen/vectors.v1.json`: **unchanged**
+  `cw.verification.addword-vectors/v1` metadata envelope, preserving v1 readers.
+- New `cw-int10-frozen/rtl/golden-vectors.cw-int11.json`: exact strict UTF-8
+  `JsonSerializer.Serialize(material.Vectors)` in ordered scalar vector-array
+  form (`cw-int-11/scalar-v1` consumer input, not a new exporter schema).
+
+The new array file is created only with `FileMode.CreateNew`, hashed, re-read,
+and added to `FrozenInputPins`; the relative path is returned in
+`VectorFileRelativePath`. The existing `VectorSetSha256` remains the
+metadata-envelope digest; `ExpectedVectorPayloadSha256` now reuses the
+independently recorded array-file hash. There are **two distinct hashes**, not a
+self-asserted proof. No Golden file or HardwareBridge exporter is modified.
+
+**Mandatory migration for host registration:** supply exact
+`SimulatorTool.Arguments` that *explicitly name* both
+`candidate.sv` (or the single declared RTL relative path) and
+`golden-vectors.cw-int11.json`, with recalculated
+`ExactCommandLine=ImmutableVerificationEvidence.CanonicalCommand(pin)`.
+The material provider does **not** silently alter the tool argv or invent a
+native executable; it can capture without a simulator registration, leaving
+native execution `NotRun` until an approved isolated host is available.
+
+The CW-INT-11 transport additionally refuses a `FrozenRtlDirectory` mismatch,
+a missing immutable vector-file pin, and any drift from
+`ExpectedVectorPayloadSha256`, even if an attacker makes an in-memory vector
+list agree with changed on-disk bytes. Tests check the new file, source
+immutability, retention of the legacy envelope, mutated frozen file replay
+`HWV1012`, missing/stale file pins, and zero tool invocations on refusal.
+
+### Validation
+
+```bash
+dotnet restore tests/CircuitWeave.P06.VerificationLadder/CircuitWeave.P06.VerificationLadder.csproj
+dotnet run --project tests/CircuitWeave.P06.VerificationLadder/CircuitWeave.P06.VerificationLadder.csproj -c Release
+dotnet restore tests/CircuitWeave.CWINT11.ToolBridge/CircuitWeave.CWINT11.ToolBridge.csproj
+dotnet run --project tests/CircuitWeave.CWINT11.ToolBridge/CircuitWeave.CWINT11.ToolBridge.csproj -c Release
+```
+
+Author environment: `dotnet`, Icarus, Verilator, SBY, EQY and Yosys are
+unavailable. **Compile/tests/native witness: NotRun locally.** GitHub Actions
+results must be assessed independently. This patch closes an input contract gap,
+**not** CW-INT-11's native signed/equivalence/physical acceptance gates.
