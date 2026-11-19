@@ -63,6 +63,80 @@ try
         first.TerminalState == "Blocked", "byte-identical replay must remain blocked");
     Check(Sha(File.ReadAllBytes(first.Path)) == first.ReceiptSha256,
         "receipt SHA equals actual bytes");
+    // CW-INT-05 post-merge: reopening requires the original EXTERNAL marker pin.
+    HardwareBuildSession restored = HardwareBuildSessionFactory.OpenPinned(
+        session.WorkspaceRoot, session.OwnedReceiptSha256!);
+    Check(restored == session, "reopened session must match exact owned pins");
+    Refuses(() => HardwareBuildSessionFactory.OpenPinned(session.WorkspaceRoot, b),
+        "marker hash from untrusted workspace must not be accepted");
+    Refuses(() => HardwareBuildSessionFactory.OpenPinned(
+        Path.Combine(parent, ".."), session.OwnedReceiptSha256!),
+        "noncanonical resume workspace must be rejected");
+
+    HardwareBuildReplayAssessment same = HardwareBuildReplayInspector.Inspect(
+        restored, first.ReceiptSha256, a, b, c, toolchain);
+    Check(same.Status == HardwareBuildReplayStatus.RequiresExecution &&
+        same.InvalidatedInputs.Count == 0 &&
+        same.StagesRequiringExecution.SequenceEqual(Enum.GetValues<CompilationStage>()) &&
+        same.RecordedTerminalState == "Blocked",
+        "matching observations NEVER authorize a cached verification/RTL pass");
+
+    var allChanged = HardwareBuildReplayInspector.Inspect(
+        restored, first.ReceiptSha256, b, c, a,
+        toolchain with { BackendId = "different" });
+    Check(allChanged.Status == HardwareBuildReplayStatus.InputsInvalidated &&
+        allChanged.InvalidatedInputs.SequenceEqual(
+            new[] { "sourceInputs", "bindingsLock", "target", "toolchain" }) &&
+        allChanged.StagesRequiringExecution.Count == Enum.GetValues<CompilationStage>().Length,
+        "source/lock/target/tool mutations must invalidate entire evidence DAG");
+    Check(HardwareBuildReplayInspector.Inspect(restored, first.ReceiptSha256, a, b, c,
+        toolchain with { CirctVersion = "different" }).InvalidatedInputs.SequenceEqual(
+            new[] { "toolchain" }),
+        "native/tool version mutation must invalidate replay");
+    Refuses(() => HardwareBuildReplayInspector.Inspect(restored, b, a, b, c, toolchain),
+        "wrong external stage pin must fail closed");
+    Refuses(() => HardwareBuildReplayInspector.Inspect(restored, first.ReceiptSha256,
+        "invalid", b, c, toolchain), "invalid current digests must fail closed");
+
+    byte[] originalReceipt = File.ReadAllBytes(first.Path);
+    File.WriteAllText(first.Path, "forged\\n");
+    Refuses(() => HardwareBuildReplayInspector.Inspect(restored, first.ReceiptSha256,
+        a, b, c, toolchain), "altered stage bytes must be detected");
+    File.WriteAllBytes(first.Path, originalReceipt);
+    Check(HardwareBuildReplayInspector.Inspect(restored, first.ReceiptSha256,
+        a, b, c, toolchain).Status == HardwareBuildReplayStatus.RequiresExecution,
+        "restored exact stage bytes remain observation only");
+
+    string alteredOrdinal = System.Text.Encoding.UTF8.GetString(originalReceipt)
+        .Replace("\"ordinal\":0", "\"ordinal\":1", StringComparison.Ordinal);
+    Check(alteredOrdinal != System.Text.Encoding.UTF8.GetString(originalReceipt),
+        "stage mutation fixture must change the actual ordinal");
+    string alteredSha = Sha(System.Text.Encoding.UTF8.GetBytes(alteredOrdinal));
+    File.WriteAllText(Path.Combine(session.WorkspaceRoot, "stage-" + alteredSha + ".json"),
+        alteredOrdinal);
+    Refuses(() => HardwareBuildReplayInspector.Inspect(restored, alteredSha,
+        a, b, c, toolchain),
+        "even correctly content-hashed forged stage ordinal must be refused");
+    var excessiveExplanation = stages.Select((stage, i) => i == 0 ?
+        stage with { Message = new string('X', 8193) } : stage).ToArray();
+    Refuses(() => HardwareBuildReceiptCodec.Publish(session, "candidate",
+        excessiveExplanation, false),
+        "writer must refuse oversized messages incompatible with replay inspection");
+
+    // A hostile caller can label all seven stages Completed in an *observation*.
+    // It MUST NOT be accepted as fresh evidence by the replay API.
+    var syntheticStages = Enum.GetValues<CompilationStage>()
+        .Select(s => new CompilationStageRecord(s, CompilationStageStatus.Completed,
+            "Synthetic test metadata only; NO independent tool executed.")).ToArray();
+    var forgedAccepted = HardwareBuildReceiptCodec.Publish(
+        session, "accepted", syntheticStages, true);
+    var untrustedReplay = HardwareBuildReplayInspector.Inspect(
+        restored, forgedAccepted.ReceiptSha256, a, b, c, toolchain);
+    Check(untrustedReplay.RecordedTerminalState == "AcceptedByCoordinator" &&
+        untrustedReplay.Status == HardwareBuildReplayStatus.RequiresExecution &&
+        untrustedReplay.StagesRequiringExecution.Count == 7,
+        "fake Accepted observation must not grant replay/verification authority");
+
     Refuses(() => HardwareBuildReceiptCodec.Publish(session, "candidate", stages, true),
         "fake accepted candidate must fail");
     Refuses(() => HardwareBuildReceiptCodec.Publish(session, "accepted", stages, true),

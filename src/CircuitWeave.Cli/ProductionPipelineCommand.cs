@@ -51,11 +51,13 @@ public static class ProductionPipelineCommand
     // Commands are intentionally opt-in; the historical CandidateCliWorkflow is unchanged.
     public static async Task<int> RunAsync(string[] args)
     {
-        if (args.Length < 2 || args[0] != "pipeline" || args[1] is not ("candidate" or "accepted"))
+        if (args.Length < 2 || args[0] != "pipeline" || args[1] is not ("candidate" or "accepted" or "inspect"))
             return 2;
 
         try
         {
+            if (args[1] == "inspect")
+                return InspectPinnedReceipt(args);
             var opts = new Dictionary<string, string>(StringComparer.Ordinal);
             for (int i = 2; i < args.Length; i += 2)
             {
@@ -159,6 +161,57 @@ public static class ProductionPipelineCommand
                 "): " + ex.Message);
             return 2;
         }
+    }
+
+    // Read-only recovery diagnostic: caller supplies hashes independently from
+    // the mutable owned directory. Never starts or resumes any compiler, verifier,
+    // EDA tool or trust gate. Exit 2 deliberately means reexecution is required.
+    private static int InspectPinnedReceipt(string[] args)
+    {
+        string[] required =
+        [
+            "--session", "--session-sha256", "--stage-sha256", "--source-sha256",
+            "--lock-sha256", "--target-sha256", "--toolchain-file"
+        ];
+        if (args.Length != 2 + required.Length * 2)
+            throw new InvalidDataException("CW-INT-05: inspect requires seven explicitly pinned options.");
+        var options = new Dictionary<string, string>(StringComparer.Ordinal);
+        for (int i = 2; i < args.Length; i += 2)
+        {
+            if (!required.Contains(args[i], StringComparer.Ordinal) ||
+                !options.TryAdd(args[i], args[i + 1]) || options[args[i]].Length == 0)
+                throw new InvalidDataException("CW-INT-05: unknown, duplicate or empty inspect option.");
+        }
+        if (required.Any(key => !options.ContainsKey(key)))
+            throw new InvalidDataException("CW-INT-05: missing required inspect pin.");
+
+        byte[] toolchainBytes = ReadPinned(options["--toolchain-file"], 16 * 1024);
+        var strict = new JsonSerializerOptions
+        {
+            PropertyNameCaseInsensitive = false,
+            UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
+        };
+        CircuitWeave.Contracts.HwToolchainIdentity toolchain =
+            JsonSerializer.Deserialize<CircuitWeave.Contracts.HwToolchainIdentity>(toolchainBytes, strict) ??
+            throw new InvalidDataException("CW-INT-05: missing current toolchain identity.");
+        HardwareBuildSession session = HardwareBuildSessionFactory.OpenPinned(
+            options["--session"], options["--session-sha256"]);
+        HardwareBuildReplayAssessment assessment = HardwareBuildReplayInspector.Inspect(
+            session, options["--stage-sha256"], options["--source-sha256"],
+            options["--lock-sha256"], options["--target-sha256"], toolchain);
+        Console.WriteLine(JsonSerializer.Serialize(new
+        {
+            schemaVersion = assessment.SchemaVersion,
+            status = assessment.Status.ToString(),
+            recordedProfile = assessment.RecordedProfile,
+            recordedTerminalState = assessment.RecordedTerminalState,
+            invalidatedInputs = assessment.InvalidatedInputs,
+            stagesRequiringExecution = assessment.StagesRequiringExecution.Select(s => s.ToString()),
+            reusableForExecution = false,
+            acceptedOrVerified = false,
+            note = "Read-only observation. Re-run Coordinator and independent evidence gates."
+        }));
+        return 2;
     }
 
     private static byte[] ReadPinned(string path, int maxBytes)

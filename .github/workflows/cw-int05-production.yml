@@ -5,6 +5,7 @@ on:
       - 'src/CircuitWeave.Orchestration/BuildSession.cs'
       - 'src/CircuitWeave.Orchestration/HardwareBuildSessionFactory.cs'
       - 'src/CircuitWeave.Orchestration/HardwareBuildReceiptCodec.cs'
+      - 'src/CircuitWeave.Orchestration/HardwareBuildReplayInspector.cs'
       - 'src/CircuitWeave.Cli/**'
       - 'tests/CircuitWeave.CWINT05.*/**'
       - '.github/workflows/cw-int05-production.yml'

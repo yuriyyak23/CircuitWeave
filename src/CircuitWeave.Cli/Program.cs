@@ -25,6 +25,8 @@ public static class Program
             Console.WriteLine("""
                 CircuitWeave Core-only CLI — .NET 11. Legacy source-specific candidate commands require explicit pinned BridgeHwir compatibility.
                 Available:
+                  pipeline inspect --session <owned-absolute-leaf> --session-sha256 <external-sha256> --stage-sha256 <external-sha256> --source-sha256 <current-sha256> --lock-sha256 <current-sha256> --target-sha256 <current-sha256> --toolchain-file <current-toolchain-json>
+                      Read-only pinned receipt assessment: RequiresExecution/InputsInvalidated, always exit 2; never replays evidence.
                   pipeline candidate|accepted --request <absolute-json> --golden-source <absolute-file> --corelib <absolute-file> --sessions-root <existing-owned-canonical-directory> [--timeout-seconds 120]
                       Opt-in real Coordinator; unqualified verifier/native backend remains Blocked.
                       Request JSON must omit Session and use empty VerificationWorkspace.
