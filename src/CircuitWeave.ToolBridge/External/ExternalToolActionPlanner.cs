@@ -90,7 +90,7 @@ public sealed class ExternalToolActionPlanner
             RequireNoLinks(cwd, absolute);
             try
             {
-                await using FileStream stream = ExternalLinuxInputFile.OpenRegularRead(absolute, input.SizeBytes);
+                await using FileStream stream = ExternalLinuxInputFile.OpenRegularRead(cwd, input.RelativePath, input.SizeBytes);
                 string hash = Convert.ToHexString(await SHA256.HashDataAsync(stream, cancellationToken))
                     .ToLowerInvariant();
                 if (stream.Position != input.SizeBytes || stream.Length != input.SizeBytes ||
