@@ -46,6 +46,8 @@ Required for every implementation PR: linked ticket ID, implementation scope and
 
 **Output / exit gate:** R0 clean-baseline receipt и новая матрица CI status; CI not considered proof. All missing prerequisites remain `Blocked` or `NotRun`, not `Passed`. 
 
+**Implementation handoff (2026-11-19, partial / awaiting hosted qualification):** [CW-INT-01 Core R0 instructions](../../implementation/CW_INT_01_CI_Baseline.md) document the `circuitweave.ci.r0-receipt/v1` managed receipt, master triggers, Golden no-write guard, failure/NotRun matrix and native EXT15 No-Go. CLI full-solution portability still depends on CW-INT-02 and HB-INT-01; do not mark CW-INT-01 end-to-end complete until real hosted SDK/command receipts and separate Golden identity are reviewed.
+
 ## CW-INT-02 — Portable HardwareBridge dependency and boundaries
 **Priority:** P0. **Depends on:** CW-INT-01. **Implementation owner:** CircuitWeave consumer + opt-in HardwareBridge producer.
 
