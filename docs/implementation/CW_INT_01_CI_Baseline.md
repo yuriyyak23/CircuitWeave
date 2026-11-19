@@ -4,7 +4,8 @@
 **Owner:** CircuitWeave Core. **Contract:** circuitweave.ci.r0-receipt/v1.
 **Audited baseline:** Core master@555672232e46cb4e8b157e2d1b1db1e873c4194e (PR #1 merged);
 HardwareBridge master@94f59223b36659c9162620224f91349ac79fb896 (2026-11-19).
-**Qualification:** Partial R0 until hosted .NET 11 receipts and portable CLI bridge work.
+**Qualification:** Partial R0 until hosted .NET 11 receipts, real managed results and Golden byte evidence.
+**Follow-up baseline:** Core master@26724fc70a1cb7c403aa50d8e0f41383202a22ac after PR #4 merge; portable Core CLI mode from CW-INT-02 is now default.
 
 ## Trigger and CI class matrix
 
@@ -50,8 +51,16 @@ python3 eng/ci/cw_int_01.py run --root . --out "$HOME/cw-int-01-r0"
 The R0 runner executes dotnet --version, dotnet --info, then restore, build
 (--no-restore -c Release) and run (--no-build --no-restore -c Release) for
 tests/CircuitWeave.Architecture.Smoke/CircuitWeave.Architecture.Smoke.csproj.
-It separately inspects CLI ProjectReferences before attempting CircuitWeave.slnx
-restore/build and P14 smoke. A failed command retains nonzero exit and raw output.
+It asks the **real MSBuild evaluator** for active ProjectReference items via
+dotnet msbuild src/CircuitWeave.Cli/CircuitWeave.Cli.csproj
+-getItem:ProjectReference -verbosity:quiet -property:EnableBridgeHwirCompat=false.
+It refuses malformed output, unknown/unexpanded items, symlinks, missing or
+non-Core paths. Such a refusal makes overall R0 **Blocked (exit 20)** even when
+its already executed architecture smoke is independently recorded as Passed;
+there is no green baseline with a blocked portable CLI prerequisite. The inactive, opt-in HardwareBridge ProjectReference is **not**
+treated as a mandatory dependency. The R0 command host clears inherited BridgeHwirProject/BridgeHwirRevision and fixes EnableBridgeHwirCompat=false for every dotnet call; the captured MSBuild inventory has its own SHA-256. After passing the guard it runs
+CircuitWeave.slnx restore/build, **separate P14 csproj restore/build**, and finally
+P14 --no-build --no-restore smoke (P14 is not in CircuitWeave.slnx). A failed command retains nonzero exit and raw output.
 receipt.v1.json, receipt.v1.sha256 and numbered raw .log files are written **outside
 all source worktrees**. Receipt fields bind commit, root, SDK pinned/observed,
 Python version, global.json/package-props/CLI project SHA-256, argv, exit code,
@@ -70,15 +79,34 @@ Thus even a newly generated bin/obj file fails integrity. Nothing executes in
 the Golden worktree. Hosted CI without a separate Golden checkout reports NotRun;
 synthetic mutation regression is not proof that actual Golden was checked.
 
+
+## Post-merge CI runner diagnostics (2026-11-19)
+
+For Core master@26724fc70a1cb7c403aa50d8e0f41383202a22ac,
+[CW-INT-01 run 44558546212](https://github.com/yuriyyak23/CircuitWeave/actions/runs/44558546212),
+[net11-scaffold 44558546443](https://github.com/yuriyyak23/CircuitWeave/actions/runs/44558546443),
+and [P14 44558546270](https://github.com/yuriyyak23/CircuitWeave/actions/runs/44558546270)
+all report GitHub Actions failure but their job API returns **steps=[]**.
+No managed tests or native commands were executed in these jobs, so the correct
+interpretation is infrastructure/runner **Blocked** with managed tests **NotRun**,
+not a failed dotnet restore/build. Do not reroute CI around this failure, suppress
+required checks or claim R0 Passed without actual hosted command receipts.
+
+Real installed .NET 11 SDK and MSBuild ProjectReference evaluation remain **NotRun**
+on the available authoring host. The new negative/mutation unit tests use
+controlled Python fixtures and do not constitute cross-repo qualification.
+
 ## Contracts, migration and known limitations
 
 CW-INT-01 introduces no HWIR/RTL, sidecar, Bindings or compiler behavior schema.
 HardwareBridge remains hybridcpu.hardwarebridge.sidecar/v1; v2 index is proposal only.
-Core CLI still references a fixed sibling HybridCPU Compilers directory and
-HardwareBridge.Hwir.csproj. This is explicitly **Blocked** on standalone checkout,
-not repaired by silently substituting fixtures. Remove the circular portability
-dependency in CW-INT-02 and HB-INT-01 with independently verified Core consumer
-and opt-in read-only producer; no companion exporter schema change is needed here.
+At current master, CW-INT-02 has already introduced **default Core-only CLI**
+(EnableBridgeHwirCompat=false) and an explicit BridgeHwirProject opt-in. The R0
+preflight must evaluate these MSBuild Conditions in the **same default mode**
+as the subsequent managed build. Legacy opt-in builds still require an exact
+external Bridge project/revision and separately reviewed HB-INT-01 tests.
+CW-INT-01 does not modify either exporter or consumer contract. It does **not**
+claim the Core+Bridge cross-repo release closure has been independently proven.
 
 CW-INT-03/04 (ingest and evidence), CW-INT-05 (production composition),
 CW-INT-08 (native RTL candidate emission), CW-INT-10/11/12 (independent evidence),
