@@ -203,7 +203,7 @@ try
     };
     bool proofMissing = false;
     var proofBridge = new FixtureBridge(inv =>
-        Task.FromResult(Receipt(inv, "{\\\"verdict\\\":\\\"PASS\\\"}")));
+        Task.FromResult(Receipt(inv, JsonSerializer.Serialize(new { verdict = "PASS" }))));
     var proofAdapter = new ToolBridgeVerificationAdapter(proofBridge, formalTools, formalOutputs);
     try
     {
