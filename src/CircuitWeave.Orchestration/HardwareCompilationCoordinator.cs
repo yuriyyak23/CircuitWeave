@@ -7,6 +7,8 @@ using CircuitWeave.Bindings;
 using CircuitWeave.Contracts;
 using CircuitWeave.Frontend;
 using CircuitWeave.HWIR;
+using CircuitWeave.Orchestration.PassExecution;
+using CircuitWeave.Orchestration.PassExecution.External;
 using CircuitWeave.ToolBridge;
 using CircuitWeave.Verification;
 using CircuitWeave.Verification.IndependentLadder;
@@ -36,7 +38,10 @@ public sealed class HardwareCompilationCoordinator(
         return new HardwareCompilationResult(state.Promoted,
             state.Stages.ToArray(), state.Diagnostics.ToArray(),
             state.Promoted ? state.Rtl : null,
-            state.Verification, state.Promoted ? state.Design : null);
+            state.Verification, state.Promoted ? state.Design : null)
+        {
+            PassJournal = state.PassJournal
+        };
     }
 
     public async Task<HardwareCandidateResearchResult> ResearchCandidateAsync(
@@ -54,7 +59,11 @@ public sealed class HardwareCompilationCoordinator(
         return new HardwareCandidateResearchResult(
             candidate ? HardwareCandidateStatus.Candidate : HardwareCandidateStatus.Refused,
             state.Stages.ToArray(), state.Diagnostics.ToArray(),
-            candidate ? state.Rtl : null, candidate ? state.Design : null);
+            candidate ? state.Rtl : null, candidate ? state.Design : null)
+        {
+            PassJournal = candidate ? state.PassJournal : null,
+            ExternalCandidates = candidate ? state.ExternalCandidates : null
+        };
     }
 
     private async Task<State> ExecuteAsync(HardwareCompilationRequest request,
@@ -198,8 +207,111 @@ public sealed class HardwareCompilationCoordinator(
             s.Design = ir.Validated;
             s.Complete(current, "Typed HWIR validator admitted this bounded design; not equivalence evidence.");
 
+            HwValidatedDesign emissionDesign = ir.Validated;
+            HardwarePreEmissionOptimization? optimization = request.PreEmissionOptimization;
+            if (optimization is not null)
+            {
+                if (optimization.Passes is null || optimization.Passes.Count is < 1 or > 64 ||
+                    optimization.RunOptions is null || !optimization.RunOptions.ReplayPurePasses ||
+                    (acceptedPath && optimization.ExternalCandidate is not null))
+                    return s.Refuse(current, OrchestrationDiagnosticCodes.OptimizationRefused,
+                        "An explicit bounded managed pass plan is required; EXT16 is research-only.");
+
+                // The request is untrusted: bind exact options bytes to the
+                // declared SHA before any callback can run.
+                ExecutableHardwareModulePass[] requestedPasses = optimization.Passes.ToArray();
+                foreach (ExecutableHardwareModulePass? pass in requestedPasses)
+                {
+                    if (pass is null || pass.ExactOptions is null ||
+                        pass.Effects.HasFlag(HardwareModulePassEffects.MutateSharedState) ||
+                        Encoding.UTF8.GetByteCount(pass.ExactOptions) > 16_384 ||
+                        !HardwareBuildSession.IsSha256(pass.OptionsSha256) ||
+                        Sha256(pass.ExactOptions) != pass.OptionsSha256 ||
+                        string.IsNullOrWhiteSpace(pass.ProfileId) ||
+                        pass.ProfileId.Length > 128 || pass.ProfileId.Any(char.IsControl))
+                        return s.Refuse(current, OrchestrationDiagnosticCodes.OptimizationRefused,
+                            "The managed pass must declare exact options bytes, profile and matching SHA-256.");
+                }
+
+                CanonicalHwirSerializer canonicalizer = new CanonicalHwirSerializer();
+                // A detached canonical snapshot is the only input to callbacks;
+                // never pass the validator's potentially writable original HWIR.
+                string originalDigest = canonicalizer.ComputeSha256(ir.Validated.Design);
+                if (originalDigest != ir.Validated.CanonicalDigest)
+                    return s.Refuse(current, OrchestrationDiagnosticCodes.OptimizationRefused,
+                        "Validated HWIR digest was stale before optimization.");
+                HwDesign detached = canonicalizer.Deserialize(canonicalizer.Serialize(ir.Validated))
+                    with { Evidence = [] };
+                string normalizedInputDigest = canonicalizer.ComputeSha256(detached);
+                HardwarePassRunOptions runOptions = optimization.RunOptions with
+                {
+                    CaptureCanonicalJournal = true,
+                    SemanticValidator = validator,
+                    // A missing caller timeout must not mean unlimited CPU
+                    // execution inside the production compilation pipeline.
+                    WorkerTimeout = optimization.RunOptions.WorkerTimeout ??
+                        TimeSpan.FromMinutes(2)
+                };
+                HardwarePassRunResult run = await new DeterministicHardwarePassExecutor()
+                    .RunAsync(detached, requestedPasses, runOptions,
+                        optimization.Cache, cancellationToken).ConfigureAwait(false);
+                if (run.Journal is null ||
+                    run.Journal.OriginalDesignCanonicalDigest != normalizedInputDigest ||
+                    canonicalizer.ComputeSha256(detached) != normalizedInputDigest ||
+                    canonicalizer.ComputeSha256(ir.Validated.Design) != originalDigest)
+                    return s.Refuse(current, OrchestrationDiagnosticCodes.OptimizationRefused,
+                        "Pass journal disagrees with the original frozen HWIR.");
+
+                HwValidationResult? post = await managedWork.RunCpuBoundAsync(
+                    ct => validator.Validate(run.CandidateDesign, ct),
+                    cancellationToken).ConfigureAwait(false);
+                if (post is null || !post.Accepted || post.Validated is null ||
+                    post.Diagnostics is null || post.Diagnostics.Any(d =>
+                        d.Severity == HwDiagnosticSeverity.Error) ||
+                    post.Validated.CanonicalDigest != run.Journal.PostDesignCanonicalDigest ||
+                    canonicalizer.ComputeSha256(post.Validated.Design) !=
+                        run.Journal.PostDesignCanonicalDigest ||
+                    canonicalizer.ComputeSha256(run.CandidateDesign) !=
+                        run.Journal.PostDesignCanonicalDigest)
+                    return s.Refuse(current, OrchestrationDiagnosticCodes.OptimizationRefused,
+                        "Post-pass HWIR failed independent semantic revalidation and canonical hashing.");
+                cancellationToken.ThrowIfCancellationRequested();
+                s.PassJournal = run.Journal;
+                emissionDesign = post.Validated;
+                s.Design = emissionDesign;
+
+                // There is no independent pass-equivalence receipt type at this
+                // seam. Even a semantically valid arithmetic rewrite remains a
+                // research candidate, not accepted RTL, until one is added.
+                if (acceptedPath && run.Journal.OriginalDesignCanonicalDigest !=
+                    run.Journal.PostDesignCanonicalDigest)
+                    return s.Refuse(current, OrchestrationDiagnosticCodes.OptimizationUnproven,
+                        "HWIR bytes changed without an independently authorized pass-equivalence receipt.");
+
+                HardwareExternalOptimizationStep? external = optimization.ExternalCandidate;
+                if (external is not null)
+                {
+                    if (external.Executor is null || external.Sources is null ||
+                        external.Pin is null)
+                        return s.Refuse(current, OrchestrationDiagnosticCodes.OptimizationRefused,
+                            "EXT16 source gate, profile pin and candidate executor are required.");
+                    ExternalOptimizationRun observed = await external.Executor.RunAsync(
+                        emissionDesign.Design, external.Sources, external.Pin,
+                        external.EmptyWorkspace, external.Timeout, cancellationToken)
+                        .ConfigureAwait(false);
+                    if (canonicalizer.ComputeSha256(observed.PassRun.CandidateDesign) !=
+                        canonicalizer.ComputeSha256(emissionDesign.Design with { Evidence = [] }))
+                        return s.Refuse(current, OrchestrationDiagnosticCodes.OptimizationRefused,
+                            "EXT16 candidate side channel changed typed HWIR.");
+                    s.ExternalCandidates = observed.Candidates.ToArray();
+                }
+                s.Complete(current,
+                    "Revalidated CW-INT-07 candidate pass journal " + run.Journal.Sha256 +
+                    "; deterministic identity is not equivalence.");
+            }
+
             current = CompilationStage.RtlEmission;
-            HardwareBackendResult? emitted = await backend.EmitAsync(ir.Validated, request.BackendOptions,
+            HardwareBackendResult? emitted = await backend.EmitAsync(emissionDesign, request.BackendOptions,
                 cancellationToken).ConfigureAwait(false);
             if (emitted is null)
                 return s.Refuse(current, OrchestrationDiagnosticCodes.RtlRefused,
@@ -221,7 +333,7 @@ public sealed class HardwareCompilationCoordinator(
                 return s;
 
             current = CompilationStage.IndependentVerification;
-            VerificationLadderResult? verification = await ladder.RunAsync(request.Binding, ir.Validated,
+            VerificationLadderResult? verification = await ladder.RunAsync(request.Binding, emissionDesign,
                 request.Session!.WorkspaceRoot, cancellationToken).ConfigureAwait(false);
             if (verification is null)
                 return s.Refuse(current, OrchestrationDiagnosticCodes.VerificationRefused,
@@ -234,7 +346,7 @@ public sealed class HardwareCompilationCoordinator(
             };
             s.Verification = frozenVerification;
             s.AddDiagnostics(frozenVerification.Diagnostics);
-            if (!ValidateLadder(request, ir.Validated, frozenFiles, frozenVerification) ||
+            if (!ValidateLadder(request, emissionDesign, frozenFiles, frozenVerification) ||
                 !MatchesWorkspace(request.Session!, frozenFiles))
                 return s.Refuse(current, OrchestrationDiagnosticCodes.VerificationRefused,
                     "Mandatory evidence or post-verification RTL snapshot is absent or stale.");
@@ -265,6 +377,16 @@ public sealed class HardwareCompilationCoordinator(
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
+        }
+        catch (HardwarePassExecutionException ex)
+        {
+            return s.Refuse(current, OrchestrationDiagnosticCodes.OptimizationRefused,
+                "Existing P09/EXT16 executor refused: " + ex.Code + "; no candidate promotion.");
+        }
+        catch (HwCanonicalException)
+        {
+            return s.Refuse(current, OrchestrationDiagnosticCodes.OptimizationRefused,
+                "Canonical HWIR boundary refused optimization; no candidate promotion.");
         }
         catch (OperationCanceledException)
         {
@@ -516,6 +638,8 @@ public sealed class HardwareCompilationCoordinator(
         public HardwareBackendResult? Rtl { get; set; }
         public VerificationLadderResult? Verification { get; set; }
         public HwValidatedDesign? Design { get; set; }
+        public HardwarePassExecutionJournal? PassJournal { get; set; }
+        public IReadOnlyList<ExternalOptimizationCandidate>? ExternalCandidates { get; set; }
         public bool Promoted { get; set; }
         public bool HasError => Diagnostics.Any(d => d.Severity == HwDiagnosticSeverity.Error);
 
