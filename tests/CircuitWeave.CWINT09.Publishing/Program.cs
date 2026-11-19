@@ -1,0 +1,355 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using CircuitWeave.Backend;
+using CircuitWeave.Bindings;
+using CircuitWeave.Components;
+using CircuitWeave.Contracts;
+using CircuitWeave.Frontend;
+using CircuitWeave.HWIR;
+using CircuitWeave.Orchestration;
+using CircuitWeave.Visualization.Publishing;
+
+static string Sha(byte[] value) =>
+    Convert.ToHexString(SHA256.HashData(value)).ToLowerInvariant();
+static string ShaText(string value) => Sha(Encoding.UTF8.GetBytes(value));
+static void Check(bool condition, string label)
+{
+    if (!condition) throw new InvalidOperationException("CW-INT-09 FAIL: " + label);
+}
+
+var ctx = new HwBuildContext(new HwBuildCapabilities(false, false, false, 128));
+var module = new ProbeComponent().Describe(ctx);
+var toolchain = new HwToolchainIdentity("11.0.100-rc.2.26504.105",
+    "15", "hwp-scalar-v1", "circt-cli");
+var origin = new HwSourceOrigin(
+    "https://github.com/example/test-only", new string('a', 40),
+    "src/Probe.cs", "Fixture", "ProbeComponent", "Describe",
+    ShaText("declared-only-unqualified-symbol"), HwSourceRole.Primary);
+var design = ctx.CreateCandidate(module, toolchain) with
+{
+    Modules = [module with { Origin = origin }]
+};
+var semantic = new ScalarCombinationalHardwareIrValidator().Validate(design);
+Check(semantic.Accepted && semantic.Validated is not null,
+    "normative scalar semantic validator provides canonical digest");
+var validated = semantic.Validated!;
+var codec = new CanonicalHwirSerializer();
+string codecDigest = codec.ComputeSha256(validated.Design);
+byte[] actualHwir = codec.Serialize(validated with { CanonicalDigest = codecDigest });
+Check(codecDigest != validated.CanonicalDigest,
+    "scalar semantic admission and domain-separated canonical wire identities differ");
+const string sv = "module probe(input logic [7:0] lhs, rhs, output logic [7:0] result); assign result = lhs + rhs; endmodule\n";
+var rtl = new RtlSourceFile("rtl/probe.sv", sv, ShaText(sv));
+var backend = new HardwareBackendResult(true, [rtl], [],
+    "fixture emission only: no CIRCT process executed");
+var stages = Enum.GetValues<CompilationStage>()
+    .Select(s => new CompilationStageRecord(s, s is
+        CompilationStage.BindingAuthorization or CompilationStage.IndependentVerification or
+        CompilationStage.EvidencePromotion ? CompilationStageStatus.NotRun :
+        CompilationStageStatus.Completed,
+        "Deterministic synthetic transport fixture; no native or independent proof."))
+    .ToArray();
+var candidate = new HardwareCandidateResearchResult(HardwareCandidateStatus.Candidate,
+    stages, [], backend, validated);
+var source = new HardwareBindingSource
+{
+    SourceDigest = ShaText("bytes-of-test-source"),
+    SymbolDigest = ShaText("test-only-symbol")
+};
+var request = new HardwareCompilationRequest(
+    new HardwareBindingEntry { Source = source },
+    null,
+    new HardwareSourceRequest(["src/Probe.cs"], [], [], ["Describe"],
+        toolchain, ShaText("owned-input-set")),
+    new HwSourceClosure(ShaText("test-assembly"), [], []),
+    new HwTargetDescription("portable", "generic", "circt-cli",
+        ToolchainDigest: ShaText("toolchain-pin-claim")),
+    new HardwareBackendOptions("circt-cli", "/not-a-real-tool", "generic",
+        new Dictionary<string, string>()),
+    "/not-a-verification-workspace");
+var root = Path.Combine(Path.GetTempPath(), "cw-int09-" + Guid.NewGuid().ToString("N"));
+Directory.CreateDirectory(root);
+try
+{
+    var golden = Path.Combine(root, "golden-source-test-only.cs");
+    byte[] goldenBytes = Encoding.UTF8.GetBytes("class Golden { int Sum(int a, int b) => a + b; }\n");
+    File.WriteAllBytes(golden, goldenBytes);
+    var rawBytes = Encoding.UTF8.GetBytes("{\"status\":\"PASS\",\"note\":\"untrusted external raw\"}");
+    var raw = new StudioCandidateRawReport("tool-stdout", "results/tool.stdout.json",
+        rawBytes, Sha(rawBytes), "circt-report", "unqualified/1",
+        ShaText("claimed-tool-binary"));
+
+    var fake = new ResearchOnlyCompiler(candidate);
+    var service = new StudioCompilationPublicationService(fake, new StudioSnapshotPublisher());
+    var first = await service.ResearchAndPublishCandidateAsync(request,
+        "cwint09fixture", "CWINT09 candidate-only fixture", "build-001", root, [raw]);
+    Check(first.Publication is { Status: StudioPublicationStatus.CandidateOnly },
+        "research result is a published candidate only");
+    Check(first.PublicationRefusal is null && fake.ResearchCalls == 1 &&
+        fake.CompileCalls == 0, "research never falls back to accepted compilation");
+    var receipt = first.Publication!;
+    var active = File.ReadAllBytes(receipt.StableManifestPath);
+    Check(Sha(active) == receipt.ManifestSha256, "stable CAS pointer SHA matches actual bytes");
+    var stored = Path.Combine(receipt.SnapshotDirectory, "cw-int09-canonical-hwir.json");
+    Check(File.ReadAllBytes(stored).SequenceEqual(actualHwir),
+        "actual normative canonical HWIR bytes, not a preview digest");
+    Check(File.ReadAllText(Path.Combine(receipt.SnapshotDirectory, "rtl-000.sv")) == sv,
+        "backend RTL content and original relative path preserved");
+    using (var journal = JsonDocument.Parse(File.ReadAllBytes(
+        Path.Combine(receipt.SnapshotDirectory, "cw-int09-stages.json"))))
+    {
+        Check(journal.RootElement.GetProperty("verification").GetProperty("status")
+            .GetString() == "notRun", "no verification status can become Verified");
+        Check(journal.RootElement.GetProperty("stages")[5].GetProperty("status")
+            .GetString() == "notRun", "independent verification explicitly NotRun");
+    }
+    using (var pins = JsonDocument.Parse(File.ReadAllBytes(
+        Path.Combine(receipt.SnapshotDirectory, "cw-int09-pins.json"))))
+    {
+        Check(pins.RootElement.GetProperty("hwirSemanticAdmissionDigest").GetString() ==
+            validated.CanonicalDigest, "semantic validator identity pinned");
+        Check(pins.RootElement.GetProperty("hwirCodecDigest").GetString() ==
+            codecDigest, "domain-separated canonical wire identity pinned");
+        Check(pins.RootElement.GetProperty("hwirFileSha256").GetString() ==
+            Sha(actualHwir), "actual canonical file SHA pinned separately");
+        Check(pins.RootElement.GetProperty("rtl")[0].GetProperty("originalRelativePath")
+            .GetString() == rtl.Path, "original backend relative path retained");
+    }
+    using (var rawIndex = JsonDocument.Parse(File.ReadAllBytes(
+        Path.Combine(receipt.SnapshotDirectory, "cw-int09-raw-index.json"))))
+    {
+        Check(rawIndex.RootElement.GetProperty("reports")[0]
+            .GetProperty("originalRelativePath").GetString() == raw.OriginalRelativePath,
+            "external original relative path preserved");
+        Check(rawIndex.RootElement.GetProperty("reports")[0]
+            .GetProperty("sha256").GetString() == raw.Sha256,
+            "external raw SHA is exact");
+    }
+    using (var manifest = JsonDocument.Parse(active))
+    {
+        var entries = manifest.RootElement.GetProperty("artifacts").EnumerateArray().ToArray();
+        Check(!entries.Any(e => e.GetProperty("kind").GetString() == "verificationReport"),
+            "untrusted raw status PASS is not indexed as proof");
+        Check(!entries.Any(e => e.GetProperty("relativePath").GetString()!
+            .Contains("cw-int09-raw-", StringComparison.Ordinal)),
+            "raw reports and diagnostic index are unindexed in Studio v1");
+    }
+    Check(File.ReadAllBytes(Path.Combine(receipt.SnapshotDirectory, "cw-int09-raw-000.bin"))
+        .SequenceEqual(rawBytes), "raw report content-addressed in immutable snapshot");
+
+    async Task Refused(HardwareCompilationRequest input,
+        HardwareCandidateResearchResult produced,
+        IReadOnlyList<StudioCandidateRawReport>? reports, string name,
+        string expectedCode)
+    {
+        var refused = await new StudioCompilationPublicationService(
+            new ResearchOnlyCompiler(produced), new StudioSnapshotPublisher())
+            .ResearchAndPublishCandidateAsync(input, "cwint09fixture",
+                "CWINT09 candidate-only fixture", "build-" + name, root, reports);
+        Check(refused.Publication is null &&
+            refused.PublicationRefusal?.Contains(expectedCode, StringComparison.Ordinal) == true,
+            name + " must fail closed with " + expectedCode);
+        Check(File.ReadAllBytes(receipt.StableManifestPath).SequenceEqual(active),
+            name + " cannot change last committed pointer");
+    }
+
+    await Refused(request, candidate with
+    {
+        ValidatedDesign = new HwValidatedDesign(
+            design, Sha(new CircuitWeave.Visualization.Export.StudioHwirPreviewSerializer()
+                .Serialize(design)), [])
+    }, [raw], "synthetic-hwir-preview", "CWSP0905");
+    await Refused(request, candidate with
+    {
+        CandidateRtl = backend with { Files = [rtl with
+        {
+            Content = sv.Replace("lhs + rhs", "lhs - rhs", StringComparison.Ordinal)
+        }] }
+    }, [raw], "rtl-stale-byte-sha", "CWSP0905");
+    await Refused(request, candidate with
+    {
+        Stages = stages.Select(s => s.Stage == CompilationStage.IndependentVerification
+            ? s with { Status = CompilationStageStatus.Completed } : s).ToArray()
+    }, [raw], "fake-verified-stage", "CWEXT1505");
+    await Refused(request, candidate, [raw, raw with { Id = "tool-second" }],
+        "duplicated-original-path", "CWSP0904");
+    await Refused(request, candidate, [raw with { OriginalRelativePath = "../escape.txt" }],
+        "unsafe-original-path", "CWSP0904");
+    await Refused(request, candidate, [raw with
+    {
+        Bytes = Encoding.UTF8.GetBytes("replaced status"), Sha256 = raw.Sha256
+    }], "wrong-raw-sha", "CWSP0904");
+    await Refused(request with
+    {
+        Target = request.Target with { ToolchainDigest = "not-a-digest" }
+    }, candidate, [raw], "bad-toolchain-pin", "CWSP0901");
+    await Refused(request, candidate with { Status = HardwareCandidateStatus.Refused },
+        [raw], "research-refusal", "CWSP0903");
+
+    // A rehashed semantic RTL mutation can be retained ONLY as another
+    // candidate. No publisher or preflight can certify RTL equivalence.
+    string changedSv = sv.Replace("lhs + rhs", "lhs - rhs", StringComparison.Ordinal);
+    var changedRtl = rtl with { Content = changedSv, Sha256 = ShaText(changedSv) };
+    var mutant = candidate with
+    {
+        CandidateRtl = backend with { Files = [changedRtl] }
+    };
+    var mutation = await new StudioCompilationPublicationService(
+        new ResearchOnlyCompiler(mutant), new StudioSnapshotPublisher())
+        .ResearchAndPublishCandidateAsync(request, "cwint09fixture",
+            "CWINT09 candidate-only fixture", "build-mutation", root);
+    Check(mutation.Publication is { Status: StudioPublicationStatus.CandidateOnly } &&
+        mutation.Publication.SnapshotDigest != receipt.SnapshotDigest,
+        "rehash permits diagnostics but never equivalence or acceptance");
+    var mutatedActive = File.ReadAllBytes(receipt.StableManifestPath);
+    Check(!mutatedActive.SequenceEqual(active), "distinct candidate must change CAS pointer");
+    Check(File.ReadAllBytes(golden).SequenceEqual(goldenBytes),
+        "source fixture was not modified by the publisher");
+
+    // Simulate power loss after staging and before stable-manifest replacement.
+    // Next locked publication removes only known GUID staging/temp names.
+    string orphan = Path.Combine(root, ".studio-staging-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(orphan);
+    File.WriteAllText(Path.Combine(orphan, "incomplete.bin"), "UNCOMMITTED");
+    string tempPointer = Path.Combine(root,
+        ".studio-project-" + Guid.NewGuid().ToString("N") + ".tmp");
+    File.WriteAllText(tempPointer, "UNCOMMITTED");
+    var replay = await service.ResearchAndPublishCandidateAsync(request,
+        "cwint09fixture", "CWINT09 candidate-only fixture", "build-001", root, [raw]);
+    Check(replay.Publication is { ReusedSnapshot: true } &&
+        !Directory.Exists(orphan) && !File.Exists(tempPointer),
+        "crash leftovers cleaned with immutable CAS replay");
+    Check(File.ReadAllBytes(golden).SequenceEqual(goldenBytes),
+        "source bytes unchanged across replay and crash recovery");
+    // A stale 'expected no manifest' CAS cannot replace an existing pointer.
+    var beforeStaleCas = File.ReadAllBytes(receipt.StableManifestPath);
+    try
+    {
+        await new StudioSnapshotPublisher().PublishAsync(
+            new StudioCompilerPublicationRequest("cwint09fixture",
+                "CWINT09 candidate-only fixture", "build-cas-race", validated,
+                request.Target, stages, backend, RequireMissingManifest: true), root);
+        throw new InvalidOperationException("Expected missing-manifest CAS refusal.");
+    }
+    catch (StudioVisualizationException ex) when (ex.Message.Contains("CWSP1307", StringComparison.Ordinal)) { }
+    Check(File.ReadAllBytes(receipt.StableManifestPath).SequenceEqual(beforeStaleCas),
+        "missing-pointer race cannot overwrite an existing pointer");
+
+    // When supported by the host, the publication root must not be a symlink.
+    string link = Path.Combine(root, "linked-out");
+    string linkTarget = Path.Combine(root, "link-target");
+    Directory.CreateDirectory(linkTarget);
+    bool linkCreated = false;
+    try
+    {
+        Directory.CreateSymbolicLink(link, linkTarget);
+        linkCreated = true;
+        var linked = await service.ResearchAndPublishCandidateAsync(request,
+            "cwint09fixture", "CWINT09 candidate-only fixture",
+            "build-linked", link, [raw]);
+        Check(linked.Publication is null &&
+            linked.PublicationRefusal?.Contains("CWSP0902", StringComparison.Ordinal) == true,
+            "linked output workspace denied before research or CAS");
+    }
+    catch (Exception ex) when (ex is UnauthorizedAccessException or
+        PlatformNotSupportedException or IOException)
+    {
+        Console.WriteLine("CW-INT-09 symlink-negative NOT RUN: " + ex.GetType().Name);
+    }
+    finally
+    {
+        if (linkCreated)
+            Directory.Delete(link);
+    }
+    Check(File.ReadAllBytes(receipt.StableManifestPath).SequenceEqual(beforeStaleCas),
+        "stale-pointer and linked workspace refusal preserve active manifest");
+
+    // Deliberate on-disk corruption must not repair an immutable snapshot.
+    File.AppendAllText(stored, "TAMPER");
+    var pointerBeforeCorruption = File.ReadAllBytes(receipt.StableManifestPath);
+    var tampered = await service.ResearchAndPublishCandidateAsync(request,
+        "cwint09fixture", "CWINT09 candidate-only fixture", "build-001", root, [raw]);
+    Check(tampered.Publication is null &&
+        tampered.PublicationRefusal?.Contains("CWSP0905", StringComparison.Ordinal) == true,
+        "tampered CAS snapshot refused");
+    Check(File.ReadAllBytes(receipt.StableManifestPath).SequenceEqual(pointerBeforeCorruption),
+        "tampered CAS rollback preserves valid pointer");
+
+    // CompileAsync is not a loophole for structural candidates or fake proof.
+    var legacy = await service.CompileAndPublishAsync(request, "cwint09fixture",
+        "CWINT09 candidate-only fixture", "build-legacy", root);
+    Check(legacy.Publication is null &&
+        legacy.PublicationRefusal?.Contains("CWSP0101", StringComparison.Ordinal) == true,
+        "accepted-path refused result never becomes a candidate publication");
+
+    var acceptedShapeOnly = new ResearchOnlyCompiler(candidate)
+    {
+        CompileReturn = new HardwareCompilationResult(true, stages, [], backend, null, validated)
+    };
+    var acceptedPath = await new StudioCompilationPublicationService(
+        acceptedShapeOnly, new StudioSnapshotPublisher())
+        .CompileAndPublishAsync(request, "cwint09fixture",
+            "CWINT09 candidate-only fixture", "build-fake-accepted", root);
+    Check(acceptedPath.Publication is null &&
+        acceptedPath.PublicationRefusal?.Contains("CWSP0103", StringComparison.Ordinal) == true,
+        "candidate publisher must not impersonate accepted publication");
+
+    using var cts = new CancellationTokenSource();
+    cts.Cancel();
+    try
+    {
+        await service.ResearchAndPublishCandidateAsync(request, "cwint09fixture",
+            "CWINT09 candidate-only fixture", "cancelled", root, null, cts.Token);
+        throw new InvalidOperationException("Cancelled publication unexpectedly completed.");
+    }
+    catch (OperationCanceledException) { }
+    Check(File.ReadAllBytes(receipt.StableManifestPath).SequenceEqual(pointerBeforeCorruption),
+        "cancellation cannot update pointer");
+    Check(File.ReadAllBytes(golden).SequenceEqual(goldenBytes),
+        "source fixture unchanged after refusals and cancellation");
+    Console.WriteLine("CW-INT-09 MANAGED SAFE-SCOPE PASS: canonical HWIR, candidate RTL, stage journal, untrusted raw, stale-pointer/CAS, mutation/refusal/cancel/crash.");
+    Console.WriteLine("CW-INT-09 NATIVE/INDEPENDENT NOT RUN: source fixture and backend are synthetic; CIRCT, ToolBridge binary pins, P02/P06 and Golden CPU qualification not executed.");
+    Console.WriteLine("Snapshot CAS SHA-256: " + receipt.SnapshotDigest);
+    Console.WriteLine("Canonical HWIR file SHA-256: " + Sha(actualHwir));
+}
+finally
+{
+    Directory.Delete(root, recursive: true);
+}
+
+sealed class ResearchOnlyCompiler(HardwareCandidateResearchResult candidate) : IHardwareCompilationCoordinator
+{
+    public int ResearchCalls { get; private set; }
+    public int CompileCalls { get; private set; }
+    public HardwareCompilationResult? CompileReturn { get; set; }
+
+    public Task<HardwareCandidateResearchResult> ResearchCandidateAsync(
+        HardwareCompilationRequest request, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        ResearchCalls++;
+        return Task.FromResult(candidate);
+    }
+
+    public Task<HardwareCompilationResult> CompileAsync(
+        HardwareCompilationRequest request, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        CompileCalls++;
+        return Task.FromResult(CompileReturn ?? new HardwareCompilationResult(
+            false, [], [], null, null));
+    }
+}
+
+sealed class ProbeComponent : HwComponent
+{
+    public override HwModule Describe(IHardwareBuildContext context) =>
+        Hw.Module(context, "ProbeComponent", builder =>
+        {
+            var lhs = builder.Input<U8>("lhs");
+            var rhs = builder.Input<U8>("rhs");
+            var result = builder.Output<U8>("result");
+            builder.Assign(result, Hw.Add(Hw.Read(lhs), Hw.Read(rhs)));
+        });
+}
