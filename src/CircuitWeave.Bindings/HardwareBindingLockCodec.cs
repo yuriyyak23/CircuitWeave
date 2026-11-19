@@ -22,6 +22,8 @@ public static class HardwareBindingLockDiagnosticCodes
     public const string UnpinnedTarget = "HWB0205";
     public const string StaleLock = "HWB0206";
     public const string InvalidLock = "HWB0207";
+    public const string UnsupportedBatchProfile = "HWB0208";
+    public const string DuplicateSourceOrModule = "HWB0209";
 }
 
 /// <summary>
@@ -32,6 +34,10 @@ public static class HardwareBindingLockDiagnosticCodes
 public static partial class HardwareBindingLockCodec
 {
     public const string SchemaVersion = "hwbindings.lock/v0.1";
+    // P01 owns authoring-only lock v0.2; this qualified multi snapshot is v0.3.
+    public const string MultiBindingSchemaVersion = "hwbindings.lock/v0.3";
+    public const string MultiBindingProfile = "hwp-scalar-multi-v1";
+    private const int MaximumMultiBindings = 128;
 
     private static readonly JsonSerializerOptions Options = MakeOptions();
 
@@ -57,6 +63,15 @@ public static partial class HardwareBindingLockCodec
                 "Target must have name/family, matching backend and pinned toolchain SHA-256.");
 
         HardwareBindingEntry[] entries = manifest.Bindings.OrderBy(x => x.BindingId, StringComparer.Ordinal).ToArray();
+        bool multi = manifest.Toolchain.HardwareLanguageProfile == MultiBindingProfile;
+        if (multi ? entries.Length is < 2 or > MaximumMultiBindings : entries.Length != 1)
+            Fail(HardwareBindingLockDiagnosticCodes.UnsupportedBatchProfile,
+                "Legacy lock requires one binding; multi v0.3 requires 2..128 entries under an explicit profile.");
+        if (entries.Select(x => x.BindingId).Distinct(StringComparer.OrdinalIgnoreCase).Count() != entries.Length)
+            Fail(HardwareBindingLockDiagnosticCodes.DuplicateSourceOrModule,
+                "Case-confusable binding IDs are not permitted.");
+        HashSet<string> modules = new(StringComparer.OrdinalIgnoreCase);
+        HashSet<string> symbols = new(StringComparer.Ordinal);
         if (resolved.Count != entries.Length ||
             resolved.GroupBy(x => x.Binding.BindingId, StringComparer.Ordinal).Any(g => g.Count() != 1))
             Fail(HardwareBindingLockDiagnosticCodes.MissingResolution,
@@ -82,6 +97,10 @@ public static partial class HardwareBindingLockCodec
 
             RequireIdentity(binding.Source, result.ResolvedSource, binding.BindingId);
             RequireContract(binding.Hardware, result.Contract, binding.BindingId);
+            if (multi && (!modules.Add(binding.Hardware.ModuleName) ||
+                !symbols.Add(result.ResolvedSource.SymbolDigest!)))
+                Fail(HardwareBindingLockDiagnosticCodes.DuplicateSourceOrModule,
+                    $"Binding {binding.BindingId}: repeated output module or exact source symbol.");
 
             HwSourceClosure? closure = result.OwnedSourceClosure;
             if (closure is null || !IsDigest(closure.PrimaryAssemblyDigest) ||
@@ -96,7 +115,13 @@ public static partial class HardwareBindingLockCodec
 
             // Body reference list must be exact and bounded; no implicit dependency discovery.
             if (closure.BodyReferenceDigests.Distinct(StringComparer.Ordinal).Count() !=
-                closure.BodyReferenceDigests.Count)
+                closure.BodyReferenceDigests.Count ||
+                closure.MetadataOnlyReferenceDigests.Distinct(StringComparer.Ordinal).Count() !=
+                closure.MetadataOnlyReferenceDigests.Count ||
+                closure.BodyReferenceDigests.Intersect(closure.MetadataOnlyReferenceDigests,
+                    StringComparer.Ordinal).Any() ||
+                closure.BodyReferenceDigests.Contains(closure.PrimaryAssemblyDigest, StringComparer.Ordinal) ||
+                closure.MetadataOnlyReferenceDigests.Contains(closure.PrimaryAssemblyDigest, StringComparer.Ordinal))
                 Fail(HardwareBindingLockDiagnosticCodes.MissingOwnedBody,
                     $"Binding {binding.BindingId}: repeated body reference digest.");
 
@@ -120,7 +145,7 @@ public static partial class HardwareBindingLockCodec
                 binding.Status.ToString().ToLowerInvariant()));
         }
 
-        return new HardwareBindingsLock(SchemaVersion, manifestDigest,
+        return new HardwareBindingsLock(multi ? MultiBindingSchemaVersion : SchemaVersion, manifestDigest,
             Hash("source-closure", closureRecords),
             toolchainDigest, Hash("target", target), locks);
     }
@@ -224,7 +249,10 @@ public static partial class HardwareBindingLockCodec
 
     private static void Validate(HardwareBindingsLock lockFile)
     {
-        if (lockFile.SchemaVersion != SchemaVersion ||
+        if ((lockFile.SchemaVersion == SchemaVersion && lockFile.Bindings?.Count != 1) ||
+            (lockFile.SchemaVersion == MultiBindingSchemaVersion &&
+                lockFile.Bindings?.Count is < 2 or > MaximumMultiBindings) ||
+            lockFile.SchemaVersion is not (SchemaVersion or MultiBindingSchemaVersion) ||
             !IsDigest(lockFile.ManifestDigest) ||
             !IsDigest(lockFile.SourceClosureDigest) ||
             !IsDigest(lockFile.ToolchainDigest) ||
@@ -232,10 +260,14 @@ public static partial class HardwareBindingLockCodec
             lockFile.Bindings is null || lockFile.Bindings.Count == 0)
             Fail(HardwareBindingLockDiagnosticCodes.InvalidLock, "Missing, unpinned or unsupported lock fields.");
 
-        HashSet<string> ids = new HashSet<string>(StringComparer.Ordinal);
+        HashSet<string> ids = new(StringComparer.OrdinalIgnoreCase);
+        HashSet<string> symbols = new(StringComparer.Ordinal);
         foreach (LockedBinding? entry in lockFile.Bindings)
             if (entry is null || string.IsNullOrWhiteSpace(entry.BindingId) ||
-                !ids.Add(entry.BindingId) || !IsDigest(entry.SourceSymbolDigest) ||
+                !ids.Add(entry.BindingId) ||
+                (lockFile.SchemaVersion == MultiBindingSchemaVersion &&
+                    !symbols.Add(entry.SourceSymbolDigest)) ||
+                !IsDigest(entry.SourceSymbolDigest) ||
                 !IsDigest(entry.SemanticContractDigest) ||
                 !IsDigest(entry.ImplementationDigest) ||
                 entry.Status is not ("proposed" or "blocked" or "verified"))
