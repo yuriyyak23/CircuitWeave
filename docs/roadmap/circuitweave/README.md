@@ -27,3 +27,11 @@ Original HybridCPU Hardware Compiler P0–P10 plan represented as CircuitWeave-i
 ## External EDA workstream (additive, not a change of proof authority)
 
 The [external-tools-first roadmap](09_External_Tool_Adoption_2026-11-10.md) assigns capabilities to CIRCT, Verilator/cocotb, Yosys/SBY/EQY/MCY, slang/Verible, FuseSoC/Edalize/Bender, PeakRDL/PULP and target tools. It preserves CircuitWeave-owned Roslyn/HWIR/Bindings/provenance and independent verification authority. Provider discovery or an external successful exit is **never** accepted RTL. This is a 2026-11-10 source review at `a7b031f0f4525da898b9df640944574e870ab332`, not a CI PASS.
+
+## 2026-11-19 full compiler automation integration (proposed; not implemented)
+
+- [Golden C# → RTL → Physical Design: owner/seam architecture and release gates](11_Compiler_Pipeline_Automation_Master_Plan.md)
+- [16 dependent CW-INT work packages: exact owners, change points, DoD and negative/mutation tests](12_CW_INT_Execution_Packages.md)
+- [Machine-readable CW-INT dependency register (proposal only)](CW_INT_Backlog.v1.json)
+
+These additions do not grant RTL/Physical acceptance and do not supersede P02/P06 proof authority or the existing P0–P10/P15 traceability.
