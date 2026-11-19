@@ -59,7 +59,7 @@ jobs:
           actual_commit = subprocess.check_output(["git","-C",str(root),"rev-parse","HEAD"],text=True).strip()
           assert actual_commit == lock["BridgeCommit"], "staged producer revision differs"
           file = root / lock["ProducerPath"]
-          actual_blob = subprocess.check_output(["git","-C",str(root),"hash-object",str(file)],text=True).strip()
+          actual_blob = subprocess.check_output(["git","hash-object",str(file)],text=True).strip()
           assert actual_blob == lock["ProducerBlobSha1"], "producer bytes differ"
           assert re.fullmatch(r"[0-9A-F]{64}", lock["ExpectedIndexSha256"])
           assert re.fullmatch(r"[0-9A-F]{64}", lock["ExpectedClosureSha256"])
