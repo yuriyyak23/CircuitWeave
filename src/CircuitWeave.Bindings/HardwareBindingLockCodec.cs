@@ -521,6 +521,7 @@ public static partial class HardwareBindingLockCodec
             return version.GetString() switch
             {
                 SchemaVersion => new(SchemaVersion, Parse(json), null),
+                MultiBindingSchemaVersion => new(MultiBindingSchemaVersion, null, null, Parse(json)),
                 AuthoringLockSchemaVersionV03 => new(AuthoringLockSchemaVersionV03, null, ParseAuthoringV03(json)),
                 _ => throw new HardwareBindingLockException(HardwareBindingLockDiagnosticCodes.InvalidLock,
                     "Unsupported lock schemaVersion.")
