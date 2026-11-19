@@ -24,7 +24,9 @@ Directory.CreateDirectory(temp);
 var file = Path.Combine(temp, "unit.sv");
 var bytes = Encoding.UTF8.GetBytes("module unit; endmodule\n");
 await File.WriteAllBytesAsync(file, bytes);
-var pin = new PinnedTool("fixture", "/usr/bin/printf", new string('a', 64));
+// A real root-owned system tool hash is used for prelaunch pin validation.
+var pin = new PinnedTool("fixture", "/usr/bin/printf",
+    Sha(await File.ReadAllBytesAsync("/usr/bin/printf")));
 var capabilityInputs = new List<string> { "sv" };
 var advertised = new ExternalToolCapability("fixture-provider", "lint", "v1",
     capabilityInputs, new List<string> { "diagnostic-json" }, "linux");
@@ -128,9 +130,68 @@ Check(cancelled.CancellationToken.IsCancellationRequested, "plan cancellation pr
 Check((await Denies<ExternalToolRefusal>(async () =>
     await planner.ExecuteApprovedAsync(plan, new string('0', 64)))).Code ==
     "CW-EXT01-APPROVAL", "approval digest mutation rejected");
+// CW-INT-14: approval is not a license to skip re-reading actual bytes.
+// Every test below asserts refusal; no native EDA process is invoked.
+var golden = Path.Combine(Path.GetTempPath(), "cw-int14-golden-" + Guid.NewGuid().ToString("N"));
+Directory.CreateDirectory(golden);
+var goldenFile = Path.Combine(golden, "Golden.cs");
+var goldenBytes = Encoding.UTF8.GetBytes("public static class Golden { public const int Value = 42; }\\n");
+await File.WriteAllBytesAsync(goldenFile, goldenBytes);
+var goldenBefore = Sha(await File.ReadAllBytesAsync(goldenFile));
+
+await File.WriteAllTextAsync(file, "module changed; endmodule\\n");
 Check((await Denies<ExternalToolRefusal>(async () =>
     await planner.ExecuteApprovedAsync(plan, plan.ActionDigest))).Code ==
-    "CW-EXT01-ISOLATION", "missing CPU/RSS containment denies execution");
+    "CW-EXT01-DRIFT", "post-plan source byte mutation denied before tool launch");
+await File.WriteAllBytesAsync(file, bytes);
+
+var original = Path.Combine(temp, "original.sv");
+File.Move(file, original);
+File.CreateSymbolicLink(file, original);
+Check((await Denies<ExternalToolRefusal>(async () =>
+    await planner.ExecuteApprovedAsync(plan, plan.ActionDigest))).Code ==
+    "CW-EXT01-PATH", "post-plan symlink swap denied before tool launch");
+File.Delete(file);
+File.Move(original, file);
+
+var swapped = temp + "-moved";
+Directory.Move(temp, swapped);
+Directory.CreateSymbolicLink(temp, swapped);
+try
+{
+    Check((await Denies<ExternalToolRefusal>(async () =>
+        await planner.ExecuteApprovedAsync(plan, plan.ActionDigest))).Code ==
+        "CW-EXT01-PATH", "post-plan workspace symlink swap denied");
+}
+finally
+{
+    Directory.Delete(temp);
+    Directory.Move(swapped, temp);
+}
+
+var stalePinPlan = await planner.PlanAsync(
+    MakeProfile(pin with { Sha256 = new string('e', 64) }),
+    "lint-unit", temp, inputs);
+Check((await Denies<ExternalToolRefusal>(async () =>
+    await planner.ExecuteApprovedAsync(stalePinPlan, stalePinPlan.ActionDigest))).Code ==
+    "CW-EXT01-PIN", "post-plan wrong binary pin denied before execution");
+
+var writableExecutable = Path.Combine(temp, "local-tool");
+await File.WriteAllBytesAsync(writableExecutable, Encoding.UTF8.GetBytes("not executable"));
+var untrustedPin = new PinnedTool("fixture", writableExecutable,
+    Sha(await File.ReadAllBytesAsync(writableExecutable)));
+var untrustedPlan = await planner.PlanAsync(MakeProfile(untrustedPin),
+    "lint-unit", temp, inputs);
+Check((await Denies<ExternalToolRefusal>(async () =>
+    await planner.ExecuteApprovedAsync(untrustedPlan, untrustedPlan.ActionDigest))).Code ==
+    "CW-EXT01-PIN", "user-controlled binary rejected even with matching SHA");
+
+Check((await Denies<ExternalToolRefusal>(async () =>
+    await planner.ExecuteApprovedAsync(plan, plan.ActionDigest))).Code ==
+    "CW-EXT01-ISOLATION", "valid rehashed approval still blocked without OS containment");
+Check(Sha(await File.ReadAllBytesAsync(goldenFile)) == goldenBefore,
+    "Golden fixture bytes unchanged across approval and mutation refusals");
+Directory.Delete(golden, recursive: true);
 await Denies<OperationCanceledException>(async () =>
     await planner.ExecuteApprovedAsync(plan, plan.ActionDigest,
         new CancellationToken(true)));
@@ -266,7 +327,7 @@ Check(equalsScript.Code == "CW-EXT01-SCRIPT", "script-mode-equals-flag-denied");
 
 Check(fake.Invocations == 0, "all-postmerge-preflight-regressions-never-launch");
 
-Console.WriteLine("EXT01 PLANNER TESTS PASS (NO EDA PROCESS EXECUTED; NOT HARDWARE PROOF)");
+Console.WriteLine("EXT01 PLANNER TESTS PASS (CW-INT-14 PRELAUNCH NEGATIVE TESTS ONLY; NATIVE ISOLATION NOT RUN)");
 try { Directory.Delete(temp, recursive: true); } catch (IOException) { }
 
 sealed class NeverExecuteBridge : IHardwareToolBridge
