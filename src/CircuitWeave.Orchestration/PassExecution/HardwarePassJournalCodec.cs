@@ -16,6 +16,7 @@ public static class HardwarePassJournalCodec
     private const int MaxJournalBytes = 16 * 1024 * 1024;
     private const int MaxEntries = 16_384;
     private const int MaxExactOptionsBytes = 16 * 1024;
+    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
     private static readonly JsonSerializerOptions Reader = new()
     {
         PropertyNameCaseInsensitive = false,
@@ -40,8 +41,13 @@ public static class HardwarePassJournalCodec
     /// <summary>Serialize a journal only when every declared field and hash agrees.</summary>
     public static byte[] Serialize(HardwarePassExecutionJournal journal)
     {
-        Validate(journal, checkHash: true);
-        return BodyBytes(journal);
+        // Use the same captured bytes for both hashing and return; never
+        // reserialize mutable caller data after having checked another copy.
+        Validate(journal, checkHash: false);
+        byte[] bytes = BodyBytes(journal);
+        if (!Sha(journal.Sha256) || Hash(bytes) != journal.Sha256)
+            throw Refuse("Journal SHA-256 is absent or differs from its canonical bytes.");
+        return bytes;
     }
 
     /// <summary>
@@ -142,9 +148,7 @@ public static class HardwarePassJournalCodec
                 entry.ModuleId.Length > 256 || string.IsNullOrWhiteSpace(entry.PassVersion) ||
                 entry.PassVersion.Length > 128 || string.IsNullOrWhiteSpace(entry.ProfileId) ||
                 entry.ProfileId.Length > 128 || entry.ExactOptions is null ||
-                Encoding.UTF8.GetByteCount(entry.ExactOptions) > MaxExactOptionsBytes ||
-                !Sha(entry.OptionsSha256) ||
-                Hash(Encoding.UTF8.GetBytes(entry.ExactOptions)) != entry.OptionsSha256 ||
+                !ExactOptionsMatch(entry.ExactOptions, entry.OptionsSha256) ||
                 !Sha(entry.OriginalCanonicalDigest) || !Sha(entry.PostCanonicalDigest) ||
                 entry.ChildCanonicalDigests is null ||
                 entry.ChildCanonicalDigests.Count > 128 ||
@@ -156,9 +160,8 @@ public static class HardwarePassJournalCodec
                     HardwareModulePassEffects.WriteModule |
                     HardwareModulePassEffects.MutateSharedState)) != 0 ||
                 !entry.Effects.HasFlag(HardwareModulePassEffects.ReadModule) ||
-                (entry.Effects.HasFlag(HardwareModulePassEffects.ReadChildren) !=
-                    (entry.Mode == HardwarePassDependencyMode.BottomUp)) &&
-                    entry.Effects.HasFlag(HardwareModulePassEffects.ReadChildren) ||
+                (entry.Effects.HasFlag(HardwareModulePassEffects.ReadChildren) &&
+                    entry.Mode != HardwarePassDependencyMode.BottomUp) ||
                 (entry.Mode != HardwarePassDependencyMode.Serial &&
                     entry.Effects.HasFlag(HardwareModulePassEffects.MutateSharedState)) ||
                 entry.PassId.Any(char.IsControl) ||
@@ -227,6 +230,17 @@ public static class HardwarePassJournalCodec
         else if (value.ValueKind == JsonValueKind.Array)
             foreach (JsonElement element in value.EnumerateArray())
                 CheckUniqueProperties(element);
+    }
+
+    private static bool ExactOptionsMatch(string options, string? sha)
+    {
+        if (!Sha(sha)) return false;
+        try
+        {
+            byte[] exact = StrictUtf8.GetBytes(options);
+            return exact.Length <= MaxExactOptionsBytes && Hash(exact) == sha;
+        }
+        catch (EncoderFallbackException) { return false; }
     }
 
     private static bool Sha(string? value) => value is { Length: 64 } &&
