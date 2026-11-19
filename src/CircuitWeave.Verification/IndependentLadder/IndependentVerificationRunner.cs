@@ -33,6 +33,9 @@ public sealed class IndependentVerificationRunner(
         ArgumentNullException.ThrowIfNull(design);
         ct.ThrowIfCancellationRequested();
         Dictionary<VerificationStage, VerificationEvidence> outcomes = new Dictionary<VerificationStage, VerificationEvidence>();
+        // Exact output artifact paths from already qualified tool runs. The
+        // initial digest is insufficient if later stages overwrite these files.
+        Dictionary<VerificationStage, IReadOnlyList<VerificationRtlFile>> completedOutputs = new();
         List<HwDiagnostic> diagnostics = new List<HwDiagnostic>();
         VerificationMaterial? material = null;
         string rtlRoot = rtlDirectory;
@@ -79,6 +82,9 @@ public sealed class IndependentVerificationRunner(
                 .ConfigureAwait(false);
             if (material is null)
                 throw new VerificationRefusal("HWV0600", "No verification material supplied.");
+            // A frozen Core session is not caller-defined test data. Replay its pins
+            // before ANY Golden callback or ToolBridge action, not only at the end.
+            RequireFrozenIntegrity(material, binding, ct);
             rtlRoot = material.FrozenRtlDirectory ?? rtlDirectory;
             foreach (VerificationRequirement requirement in material.Requirements)
             {
@@ -355,6 +361,8 @@ public sealed class IndependentVerificationRunner(
                                     golden = expected[i], rtl = pairs[i].Output
                                 }));
                     }
+                    completedOutputs[VerificationStage.RtlSimulation] =
+                        Array.AsReadOnly(run.OutputArtifacts.ToArray());
                     Put(VerificationStage.RtlSimulation, VerificationDisposition.Passed,
                         artifact: digest, command: run.ExactCommandLine,
                         exit: run.ExitCode, output: run.OutputSha256,
@@ -424,6 +432,7 @@ public sealed class IndependentVerificationRunner(
                     certified.Bound != proof.Bound)
                     throw new VerificationRefusal("HWV0619",
                         "Independent authority attestation did not match tool output and scope.");
+                completedOutputs[stage] = Array.AsReadOnly(run.OutputArtifacts.ToArray());
                 Put(stage, VerificationDisposition.Passed,
                     artifact: digest, command: run.ExactCommandLine,
                     exit: run.ExitCode, output: run.OutputSha256,
@@ -452,19 +461,50 @@ public sealed class IndependentVerificationRunner(
                 new ClockedCycleTraceComparator().Compare(
                     material.GoldenCycles, material.RtlCycles));
 
-        // Replay the on-disk chain at completion. An adversarial adapter that
-        // mutates inputs while a tool runs must not leave stale PASS evidence.
+        // Replay the on-disk chain at completion. Every dependent stage receipt
+        // is invalid if an input changes; blocking only SourceIdentity would leave
+        // a misleading, seemingly usable Passed simulator/formal receipt.
+        List<string> replayFailures = new();
+        // Rehash the exact output manifest of every Passed simulator/formal/
+        // equivalence/target tool after all other adapters have completed.
+        foreach (KeyValuePair<VerificationStage, IReadOnlyList<VerificationRtlFile>> output
+            in completedOutputs)
+        {
+            if (!outcomes.TryGetValue(output.Key, out VerificationEvidence? receipt) ||
+                receipt.Disposition != VerificationDisposition.Passed) continue;
+            try
+            {
+                string actual = ImmutableVerificationEvidence.HashFiles(rtlRoot, output.Value);
+                if (actual != receipt.ArtifactDigest)
+                {
+                    replayFailures.Add("Tool output manifest changed: " + output.Key);
+                    Put(output.Key, VerificationDisposition.Blocked, "HWV0618",
+                        "Previously pinned tool output changed after its stage completed.");
+                }
+            }
+            catch (Exception ex)
+            {
+                replayFailures.Add("Tool output replay refused: " + output.Key +
+                    ": " + ex.Message);
+                Put(output.Key, VerificationDisposition.Blocked, "HWV0618",
+                    "Previously pinned tool output could not be rehashed.");
+            }
+        }
         if (provenanceOk)
         {
             try
             {
                 if (ImmutableVerificationEvidence.ReadPinnedFile(material.SourceFile) != source ||
                     ImmutableVerificationEvidence.ReadPinnedFile(material.LockFile) != lockDigest)
+                {
+                    replayFailures.Add("Source or canonical binding lock changed.");
                     Put(VerificationStage.SourceIdentity, VerificationDisposition.Blocked,
                         "HWV0618", "Source or canonical binding lock changed during verification.");
+                }
             }
             catch (Exception ex)
             {
+                replayFailures.Add("Source/lock replay refused: " + ex.Message);
                 Put(VerificationStage.SourceIdentity, VerificationDisposition.Blocked,
                     "HWV0618", ex.Message);
             }
@@ -474,11 +514,15 @@ public sealed class IndependentVerificationRunner(
             try
             {
                 if (ImmutableVerificationEvidence.ReadPinnedFile(material.HwirFile) != hwir)
+                {
+                    replayFailures.Add("Canonical HWIR changed.");
                     Put(VerificationStage.CanonicalHwir, VerificationDisposition.Blocked,
                         "HWV0618", "Canonical HWIR changed during verification.");
+                }
             }
             catch (Exception ex)
             {
+                replayFailures.Add("HWIR replay refused: " + ex.Message);
                 Put(VerificationStage.CanonicalHwir, VerificationDisposition.Blocked,
                     "HWV0618", ex.Message);
             }
@@ -488,11 +532,15 @@ public sealed class IndependentVerificationRunner(
             try
             {
                 if (ImmutableVerificationEvidence.HashFiles(rtlRoot, material.RtlFiles) != rtl)
+                {
+                    replayFailures.Add("Pinned RTL changed.");
                     Put(VerificationStage.RtlSimulation, VerificationDisposition.Blocked,
                         "HWV0618", "RTL input changed during tool execution.");
+                }
             }
             catch (Exception ex)
             {
+                replayFailures.Add("RTL replay refused: " + ex.Message);
                 Put(VerificationStage.RtlSimulation, VerificationDisposition.Blocked,
                     "HWV0618", ex.Message);
             }
@@ -502,11 +550,15 @@ public sealed class IndependentVerificationRunner(
             try
             {
                 if (ImmutableVerificationEvidence.ReadPinnedFile(material.OracleSourceFile) != oracleDigest)
+                {
+                    replayFailures.Add("Oracle source changed.");
                     Put(VerificationStage.GoldenVectors, VerificationDisposition.Blocked,
                         "HWV0618", "Golden oracle source changed during run.");
+                }
             }
             catch (Exception ex)
             {
+                replayFailures.Add("Oracle source replay refused: " + ex.Message);
                 Put(VerificationStage.GoldenVectors, VerificationDisposition.Blocked,
                     "HWV0618", ex.Message);
             }
@@ -546,10 +598,27 @@ public sealed class IndependentVerificationRunner(
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch (Exception ex)
             {
+                replayFailures.Add("Frozen producer/snapshot replay refused: " + ex.Message);
                 Put(VerificationStage.SourceIdentity, VerificationDisposition.Blocked,
                     "HWV1012", ex.Message);
                 Put(VerificationStage.GoldenVectors, VerificationDisposition.Blocked,
                     "HWV1012", "Frozen verification inputs no longer match captured bytes.");
+            }
+        }
+
+        if (replayFailures.Count != 0)
+        {
+            string reason = string.Join(" | ", replayFailures);
+            foreach (VerificationStage stage in All)
+            {
+                if (outcomes.TryGetValue(stage, out VerificationEvidence? prior) &&
+                    prior.Disposition is VerificationDisposition.Passed or VerificationDisposition.Failed)
+                {
+                    // Preserve native command and hashes only in immutable external
+                    // audit logs; the stage result itself must no longer claim proof.
+                    Put(stage, VerificationDisposition.Blocked, "HWV1014",
+                        "Dependent evidence invalidated by changed inputs: " + reason);
+                }
             }
         }
 
@@ -574,6 +643,108 @@ public sealed class IndependentVerificationRunner(
             }
             Put(stage, baseline.Disposition, baseline.DiagnosticCode,
                 baseline.FailureReason, baseline.ArtifactDigest);
+        }
+    }
+
+    /// <summary>
+    /// A v1 frozen capture has one fixed, externally pinned AddWord vector catalogue.
+    /// Comparing a mutable array to its mutable self-reported digest is insufficient:
+    /// regenerate the exact canonical 22 vectors from the allowlisted source selector.
+    /// Existing non-frozen P06 adapters retain their earlier contract.
+    /// </summary>
+    private static void RequireFrozenIntegrity(VerificationMaterial material,
+        HardwareBindingEntry binding, CancellationToken ct)
+    {
+        if (material.FrozenRtlDirectory is null) return;
+        if (!PinnedAddWordOracle.IsSelectedBinding(binding) ||
+            material.OriginalInputPins is not { Count: > 0 } ||
+            material.FrozenInputPins is not { Count: > 0 } ||
+            material.Manifest is null || material.Resolutions is null ||
+            material.Target is null || material.Vectors is null ||
+            !Path.IsPathFullyQualified(material.FrozenRtlDirectory))
+            throw new VerificationRefusal("HWV1013",
+                "Frozen v1 session requires complete owned AddWord material and file pins.");
+
+        // A caller cannot relabel an arbitrary directory and a one-item pin list
+        // as a complete captured session. Require the exact v1 on-disk inventory.
+        string rtlDirectory = Path.GetFullPath(material.FrozenRtlDirectory);
+        string captureRoot = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(
+            rtlDirectory)) ?? "";
+        string capturedPrefix = Path.TrimEndingDirectorySeparator(captureRoot) +
+            Path.DirectorySeparatorChar;
+        if (Path.GetFileName(captureRoot) != "cw-int10-frozen" ||
+            Path.GetFileName(rtlDirectory) != "rtl" ||
+            !Directory.Exists(rtlDirectory) ||
+            !ImmutableVerificationEvidence.IsSha256(material.VectorSetSha256))
+            throw new VerificationRefusal("HWV1013",
+                "Frozen v1 session layout/manifest digest invalid.");
+
+        bool IsFrozenPinned(string file) =>
+            material.FrozenInputPins.Any(pin => pin is not null &&
+                string.Equals(Path.GetFullPath(pin.AbsolutePath),
+                    Path.GetFullPath(file), StringComparison.Ordinal));
+        string[] mandatoryFiles =
+        [
+            material.SourceFile, material.OracleSourceFile, material.LockFile,
+            material.HwirFile, material.OracleAssemblyFile ?? "",
+            material.OraclePdbFile ?? "",
+            Path.Combine(captureRoot, "vectors.v1.json"),
+            Path.Combine(captureRoot, "manifest.json"),
+            Path.Combine(captureRoot, "resolution.json"),
+            Path.Combine(captureRoot, "target.json"),
+            Path.Combine(captureRoot, "rtl-output-manifest.json")
+        ];
+        if (material.RtlFiles is null || material.RtlFiles.Count is < 1 or > 128 ||
+            mandatoryFiles.Any(file => string.IsNullOrWhiteSpace(file) ||
+                !IsFrozenPinned(file)) ||
+            material.RtlFiles.Any(file => file is null ||
+                !IsFrozenPinned(ImmutableVerificationEvidence.ResolveConfined(
+                    rtlDirectory, file.RelativePath))) ||
+            material.FrozenInputPins.Any(pin => pin is null ||
+                !Path.GetFullPath(pin.AbsolutePath).StartsWith(
+                    capturedPrefix, StringComparison.Ordinal)) ||
+            material.OriginalInputPins.Any(pin => pin is null ||
+                Path.GetFullPath(pin.AbsolutePath).StartsWith(
+                    capturedPrefix, StringComparison.Ordinal)) ||
+            material.FrozenInputPins.Select(pin => Path.GetFullPath(pin.AbsolutePath))
+                .Distinct(StringComparer.Ordinal).Count() != material.FrozenInputPins.Count ||
+            material.FrozenInputPins.SingleOrDefault(pin =>
+                string.Equals(Path.GetFullPath(pin.AbsolutePath),
+                    Path.Combine(captureRoot, "vectors.v1.json"),
+                    StringComparison.Ordinal))?.Sha256 != material.VectorSetSha256)
+            throw new VerificationRefusal("HWV1013",
+                "Incomplete or aliased frozen source, closure, vector or RTL inventory.");
+
+        string expected = JsonSerializer.Serialize(PinnedAddWordOracle.CreateVectors(binding));
+        string received = JsonSerializer.Serialize(material.Vectors);
+        string expectedDigest = ImmutableVerificationEvidence.HashText(expected);
+        if (!string.Equals(expected, received, StringComparison.Ordinal) ||
+            material.ExpectedVectorPayloadSha256 != expectedDigest)
+            throw new VerificationRefusal("HWV1012",
+                "Frozen AddWord vector count, order or values differ from canonical catalogue.");
+
+        if (material.ManifestSnapshotSha256 is null ||
+            material.ResolutionSnapshotSha256 is null ||
+            material.TargetSnapshotSha256 is null ||
+            ImmutableVerificationEvidence.HashText(JsonSerializer.Serialize(material.Manifest)) !=
+                material.ManifestSnapshotSha256 ||
+            ImmutableVerificationEvidence.HashText(JsonSerializer.Serialize(material.Resolutions)) !=
+                material.ResolutionSnapshotSha256 ||
+            ImmutableVerificationEvidence.HashText(JsonSerializer.Serialize(material.Target)) !=
+                material.TargetSnapshotSha256)
+            throw new VerificationRefusal("HWV1012",
+                "Frozen authoring manifest, resolution or target digest missing/stale.");
+
+        foreach (VerificationFilePin pin in material.OriginalInputPins
+            .Concat(material.FrozenInputPins))
+        {
+            ct.ThrowIfCancellationRequested();
+            if (pin is null || !ImmutableVerificationEvidence.IsSha256(pin.Sha256) ||
+                !Path.IsPathFullyQualified(pin.AbsolutePath) ||
+                ImmutableVerificationEvidence.ReadPinnedFile(pin.AbsolutePath,
+                    32 * 1024 * 1024) != pin.Sha256)
+                throw new VerificationRefusal("HWV1012",
+                    "Producer/frozen input changed before verification.");
         }
     }
 
