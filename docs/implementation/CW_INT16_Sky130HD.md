@@ -1,7 +1,7 @@
 # CW-INT-16 — Sky130HD pinned data preflight and physical receipt refusal
 
 **Status (2026-11-19): PARTIAL / native flow BLOCKED / ASIC signoff BLOCKED.**
-This is a Core-owned incremental review slice of [CW-INT-16](../roadmap/circuitweave/12_CW_INT_Execution_Packages.md), not an implemented Sky130HD physical flow. Based on `CircuitWeave/master@555672232e46cb4e8b157e2d1b1db1e873c4194e` (planning PR [#1](https://github.com/yuriyyak23/CircuitWeave/pull/1) merged). Required upstream CW-INT-13, -14, -15 have no confirmed merged implementation in this baseline. P16 still reports incomplete CPU. No Golden C# files or HybridCPU-Compilers files are modified.
+This is a Core-owned incremental review slice of [CW-INT-16](../roadmap/circuitweave/12_CW_INT_Execution_Packages.md), not an implemented Sky130HD physical flow. Based on `CircuitWeave/master@555672232e46cb4e8b157e2d1b1db1e873c4194e` (planning PR [#1](https://github.com/yuriyyak23/CircuitWeave/pull/1) merged). CW-INT-14 PR #5 and CW-INT-15 PR #9 are merged as bounded slices, but isolated native ASIC execution and independent signoff remain unavailable; CW-INT-13 stateful source/RTL acceptance is not established. P16 still reports incomplete CPU. No Golden C# files or HybridCPU-Compilers files are modified.
 
 ## Existing-owner integration and contract versions
 
@@ -76,3 +76,42 @@ Observed *authoring container* prerequisites (not remote CI): `command -v dotnet
 Golden source directory was never mounted, opened for writes, or modified by this package. This provides a scope-level no-write guarantee, **not** a claimed before/after SHA comparison of the actual Golden repository. Such a comparison remains required for a future native-enabled integration test.
 
 **Native execution, independent accepted RTL, multi-corner signoff, DRC/LVS and tapeout are explicitly NOT completed by this PR.**
+
+
+## Follow-up increment — ordered ToolBridge audit and physical artifact lineage
+
+**Contract:** `cw.int16.sky130hd.stage-chain.v1`, implemented by `Sky130HdStageReceiptInspector.Inspect(ext12, profile, report, chain)`. This is a Core target-flow report-integrity check, not an EDA executor, tool registry, source resolver or evidence authority. The earlier `cw.int16.sky130hd.profile.v1`, `cw.ext12.plan.v2`, public request constructors and `ExternalTargetReportImporter.InspectSky130Hd` remain compatible.
+
+The inspector cross-checks **12 ordered stage receipts** with exact report bytes, the EXT12 netlist/constraint hashes, collateral byte hashes, and the named proposed tool pins:
+
+| Stage | Tool | Consumed roles | Produced role |
+|---|---|---|---|
+| synth | yosys | input-netlist, liberty | synth-netlist |
+| floorplan | openroad | synth-netlist, tech-lef, cells-lef, constraints | floorplan-def |
+| place | openroad | floorplan-def, cells-lef | placed-def |
+| cts | openroad | placed-def, constraints | cts-def |
+| route | openroad | cts-def, tech-lef | routed-def |
+| extract | openroad | routed-def, rc-corner | extracted-spef |
+| sta-setup | opensta | routed-def, extracted-spef, liberty, constraints | sta-setup |
+| sta-hold | opensta | routed-def, extracted-spef, liberty, constraints | sta-hold |
+| drc | magic | routed-def, tech-lef, drc-deck | drc |
+| lvs | netgen | routed-def, synth-netlist, cells-spice, lvs-deck | lvs |
+| area | openroad | routed-def | area |
+| power | openroad | routed-def, liberty | power |
+
+The schema requires exact ordered predecessor identity (`PreviousStageDigest`), per-stage input/output SHA-256 maps, deterministic length-prefixed `StageDigest` and final `ChainDigest`. Stage audit DTOs are the **existing** `CircuitWeave.ToolBridge.ToolAuditRecord`. The importer matches tool ID to stage, executable SHA-256 to proposed binary pin, validates audit input/stdout/stderr SHA-256, requires exit code 0, diagnostic `CW-TB-000`, no output truncation and nonnegative elapsed milliseconds. Raw `tool-audit` report bytes must match the canonical `cw.int16.sky130hd.tool-audit-index.v1` text computed from all stage audit digests.
+
+A caller can forge and recompute all of these fields. This is a **data-only integrity check**, not evidence of native execution. Previously an attacker could replace the routed DEF or SPEF *and its untrusted reported hash* yet still receive `ReportOnly`. With an independently frozen stage receipt list kept separately from the mutated report bytes, `Inspect` now returns `Blocked` on that substitution, wrong stage order, tool mismatch, chain break or incomplete audit. **It is not tamper-proof against an attacker who can replace the entire report AND all stage receipts.**
+
+Even a completely self-consistent chain returns `ReportOnly / CW-INT16-REPORT-UNATTESTED`, with `Sky130HdSignoffDisposition` still `Blocked / CW-INT16-INDEPENDENT-SIGNOFF-MISSING`. Both `IsIndependentPhysicalEvidence` and `IsTapeoutReady` are permanently false. It cannot promote Candidate/NotRun to Accepted/Verified or sign off tapeout. Earlier read-only consumers may keep using the original `InspectSky130Hd` without stage lineage, but remain unqualified.
+
+### Migration and Native blockers
+
+1. Preserve the existing EXT12 plan and optional Sky130HD profile. After separate, approved ToolBridge execution becomes available, the Core producer must pass a chain of real per-step `ToolAuditRecord` and *independently frozen* per-output file byte digests; never accept a Studio report as an authority.
+2. The `synth` role here consumes the scoped **gate-level input netlist** rather than an independently Accepted RTL file. The chain models gate-netlist normalization provenance; it neither implements RTL synthesis nor proves equivalence. Full CW-INT-13/14/15 prerequisite completion and mapped-netlist equivalence remain mandatory.
+3. The real tool/PDK dependency pins, symlink/TOCTOU protection, OS isolation, approved workspace, native reports, timing constraints, parasitic RC, SS/FF corners and qualified DRC/LVS remain **Blocked/NotRun**. No scripts, native tools, PDK materials or Golden files are launched/modified.
+4. The first native-enabled increment must use existing `IHardwareToolBridge` and the accepted coordinator; it must produce true file-descriptor hashes, authorized script/argv templates, stage evidence verified outside the raw caller DTO, and separate independent physical signoff. No second runner or evidence gate may be introduced.
+
+### Negative and mutation coverage
+
+`StageChainSmoke.Run` is invoked by the existing executable console smoke and exercises: complete 12-stage synthetic *ReportOnly* chain; missing/reordered stages; altered predecessor, stage and chain digests; wrong ToolBridge binary hash, nonzero exit, timeout, truncated stdout; wrong consumed CTS database; swapped DEF/SPEF with recomputed raw hash; stale EXT12/PDK profile; changed audit-index; DRC failure and contradictory STA reports. No fixture claims a native PASS. Run using the same restore/build/run commands above; if .NET 11 is absent or CI job logs cannot be inspected, mark test outcome `NotRun`, not `Passed`. Golden byte comparison remains `NotRun` until a separate cross-repo test actually captures its source hashes.
