@@ -113,7 +113,14 @@ class ContractTests(unittest.TestCase):
             (root / 'global.json').write_text('{"sdk":{"version":"11.0.100-rc.2.26504.105"}}')
             cli = root / 'src/CircuitWeave.Cli/CircuitWeave.Cli.csproj'; cli.parent.mkdir(parents=True)
             cli.write_text('<Project><ItemGroup><ProjectReference Include="../../../missing/Bridge.csproj" /></ItemGroup></Project>')
-            with mock.patch.object(ci, 'get_command', return_value=(0, b'11.0.100-rc.2.26504.105\n')):
+            def command(argv, cwd):
+                if 'msbuild' in argv:
+                    return 0, json.dumps({'Items': {'ProjectReference': [
+                        {'Identity': '../../../missing/Bridge.csproj'}]}}).encode()
+                if '--version' in argv: return 0, b'11.0.100-rc.2.26504.105\n'
+                if argv[0] == 'git': return 0, b'aaaa\n'
+                return 0, b'info\n'
+            with mock.patch.object(ci, 'get_command', side_effect=command):
                 self.assertEqual(0, ci.execute(root, Path(td) / 'receipts'))
             r = json.loads((Path(td) / 'receipts/receipt.v1.json').read_text())
             self.assertEqual('Passed', r['matrix']['mandatoryManaged'])
@@ -177,6 +184,109 @@ class ContractTests(unittest.TestCase):
             rc, raw = ci.get_command(['dotnet', 'build'], Path('.'))
         self.assertEqual(124, rc)
         self.assertIn(b'TIMEOUT', raw)
+
+
+    def test_real_msbuild_evaluation_distinguishes_optional_reference(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            own = root / 'src/CircuitWeave.Bindings/CircuitWeave.Bindings.csproj'
+            own.parent.mkdir(parents=True)
+            own.write_text('<Project/>')
+            ok = json.dumps({'Items': {'ProjectReference': [
+                {'Identity': '../CircuitWeave.Bindings/CircuitWeave.Bindings.csproj'}]}}).encode()
+            self.assertEqual([], ci.check_evaluated_refs(root, ok))
+            self.assertEqual([], ci.check_evaluated_refs(root, b'{"Items":{"ProjectReference":[]}}'))
+            broken = b'{"Items":{"ProjectReference":[{"Identity":"../../../sibling/Bridge.csproj"}]}}'
+            self.assertEqual(['../../../sibling/Bridge.csproj'], ci.check_evaluated_refs(root, broken))
+
+    def test_invalid_msbuild_output_fail_closed(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            for raw in (b'', b'ignored', b'{"Items":{}}', b'{"Items":{"ProjectReference":null}}',
+                        b'{"Items":{"ProjectReference":[{"Identity":"$(BridgeHwirProject)"}]}}'):
+                with self.subTest(raw=raw), self.assertRaises(ValueError):
+                    ci.check_evaluated_refs(root, raw)
+
+    def test_eval_projectreference_rejects_symlink(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            source = root / 'src/CircuitWeave.Bindings/CircuitWeave.Bindings.csproj'
+            source.parent.mkdir(parents=True)
+            source.write_text('<Project/>')
+            linked = root / 'src/linked.csproj'
+            try:
+                linked.symlink_to(source)
+            except (OSError, NotImplementedError):
+                self.skipTest('symlink creation unavailable')
+            inventory = b'{"Items":{"ProjectReference":[{"Identity":"../linked.csproj"}]}}'
+            self.assertEqual(['symlinked ProjectReference: ../linked.csproj'],
+                             ci.check_evaluated_refs(root, inventory))
+
+    def test_clean_portable_core_executes_cli_and_p14_in_order(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / 'core'; root.mkdir()
+            (root / 'global.json').write_text('{"sdk":{"version":"11.0.100-rc.2.26504.105"}}')
+            actions = []
+            def command(argv, cwd):
+                actions.append(argv)
+                if argv[0] == 'git': return 0, b'abc123\n'
+                if '--version' in argv: return 0, b'11.0.100-rc.2.26504.105\n'
+                if 'msbuild' in argv: return 0, b'{"Items":{"ProjectReference":[]}}'
+                return 0, b'actual managed test harness exit 0\n'
+            with mock.patch.object(ci, 'get_command', side_effect=command):
+                self.assertEqual(0, ci.execute(root, Path(td) / 'receipt'))
+            r = json.loads((Path(td) / 'receipt/receipt.v1.json').read_text())
+            self.assertEqual('Passed', r['matrix']['mandatoryManaged'])
+            self.assertEqual('Passed', r['matrix']['conditionalCli'])
+            p14 = 'tests/CircuitWeave.P14.Cli/CircuitWeave.P14.Cli.csproj'
+            p14_actions = [(i, a) for i, a in enumerate(actions) if p14 in a]
+            self.assertEqual(['restore', 'build', 'run'], [a[1] for _, a in p14_actions])
+            self.assertEqual(sorted(i for i, _ in p14_actions), [i for i, _ in p14_actions])
+            self.assertIn('conditionalCliPreflight', [a['group'] for a in r['commands']])
+            self.assertEqual('Blocked', r['matrix']['documentedNativeNoGo'])
+            for entry in r['commands']:
+                raw = (Path(td) / 'receipt' / entry['log']).read_bytes()
+                self.assertEqual(ci.digest(raw), entry['logSha256'])
+
+    def test_real_p14_restore_failure_is_not_fixture_pass(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / 'core'; root.mkdir()
+            (root / 'global.json').write_text('{"sdk":{"version":"11.0.100-rc.2.26504.105"}}')
+            p14 = 'tests/CircuitWeave.P14.Cli/CircuitWeave.P14.Cli.csproj'
+            actions = []
+            def command(argv, cwd):
+                actions.append(argv)
+                if argv[0] == 'git': return 0, b'abc123\n'
+                if '--version' in argv: return 0, b'11.0.100-rc.2.26504.105\n'
+                if 'msbuild' in argv: return 0, b'{"Items":{"ProjectReference":[]}}'
+                if len(argv) > 2 and argv[1:3] == ['restore', p14]:
+                    return 17, b'NU1301 actual restore blocked\n'
+                return 0, b'ok\n'
+            with mock.patch.object(ci, 'get_command', side_effect=command):
+                self.assertEqual(20, ci.execute(root, Path(td) / 'receipt'))
+            r = json.loads((Path(td) / 'receipt/receipt.v1.json').read_text())
+            self.assertEqual('Failed', r['matrix']['conditionalCli'])
+            self.assertEqual('Failed', r['result'])
+            self.assertNotIn('run', [a[1] for a in actions if p14 in a])
+            self.assertEqual(17, next(x['exitCode'] for x in r['commands']
+                                      if x['argv'][1:3] == ['restore', p14]))
+
+    def test_malformed_evaluated_inventory_blocks_cli_without_false_pass(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / 'core'; root.mkdir()
+            (root / 'global.json').write_text('{"sdk":{"version":"11.0.100-rc.2.26504.105"}}')
+            def command(argv, cwd):
+                if argv[0] == 'git': return 0, b'abc123\n'
+                if '--version' in argv: return 0, b'11.0.100-rc.2.26504.105\n'
+                if 'msbuild' in argv: return 0, b'not-JSON'
+                return 0, b'ok\n'
+            with mock.patch.object(ci, 'get_command', side_effect=command):
+                self.assertEqual(0, ci.execute(root, Path(td) / 'receipt'))
+            r = json.loads((Path(td) / 'receipt/receipt.v1.json').read_text())
+            self.assertEqual('Passed', r['matrix']['mandatoryManaged'])
+            self.assertEqual('Blocked', r['matrix']['conditionalCli'])
+            self.assertIn('MSBuild ProjectReference inventory invalid', r['cliBlocker'])
+            self.assertEqual('Passed', r['result']) # managed-only exit remains scoped
 
 
 if __name__ == '__main__':
