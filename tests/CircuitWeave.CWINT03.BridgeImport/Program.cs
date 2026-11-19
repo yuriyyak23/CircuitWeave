@@ -148,7 +148,7 @@ static class Program
         BridgeSidecarImporterV1.Import(new(data.Bytes, root, data.Digest,
             ["ref/metadata.dll"], pe, pdb), cancellation);
 
-    record IndexFixture(byte[] IndexBytes, string ClosureSha, string FirstChunk);
+    record IndexFixture(byte[] IndexBytes, string ClosureSha, string IndexSha, string FirstChunk);
 
     static IndexFixture V2(string root, int count, bool reorderRows = false,
         bool caseCollision = false)
@@ -194,13 +194,58 @@ static class Program
             Schema = BridgeSegmentIndexImporterV2.Schema, Roots = roots, Chunks = chunks,
             ClosureSha256 = closure
         });
-        return new(index, closure, firstChunk);
+        return new(index, closure, Hash(index), firstChunk);
+    }
+
+
+    // Valid self-hashed index: source row aliases the NEXT chunk, not a prior one.
+    // The old streaming loop only checked encountered chunks and accepted this alias.
+    static IndexFixture V2FutureChunkAlias(string root)
+    {
+        string secondSource = "src/second.cs";
+        File.WriteAllBytes(Path.Combine(root, secondSource), Bytes("// second source\n"));
+        byte[] secondChunk = Bytes(JsonSerializer.Serialize(new
+        {
+            Path = secondSource, Role = "source",
+            Sha256 = Hash(File.ReadAllBytes(Path.Combine(root, secondSource))),
+            Bytes = new FileInfo(Path.Combine(root, secondSource)).Length
+        }) + "\n");
+        string nextChunkPath = "chunks/0001.jsonl";
+        File.WriteAllBytes(Path.Combine(root, nextChunkPath), secondChunk);
+        byte[] firstChunk = Bytes(JsonSerializer.Serialize(new
+        {
+            Path = nextChunkPath, Role = "source",
+            Sha256 = Hash(secondChunk), Bytes = secondChunk.Length
+        }) + "\n");
+        string firstPath = "chunks/0000.jsonl";
+        File.WriteAllBytes(Path.Combine(root, firstPath), firstChunk);
+        byte[] concatenated = firstChunk.Concat(secondChunk).ToArray();
+        string closure = Hash(concatenated);
+        byte[] index = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            Schema = BridgeSegmentIndexImporterV2.Schema,
+            Roots = new[] { new
+            {
+                TypeName = "Processor", MethodName = "Tick",
+                MetadataToken = (int?)100663298,
+                TypeArguments = Array.Empty<string>(), MethodArguments = Array.Empty<string>()
+            }},
+            Chunks = new[]
+            {
+                new { Path = firstPath, Sha256 = Hash(firstChunk),
+                      Bytes = (long)firstChunk.Length, Rows = 1 },
+                new { Path = nextChunkPath, Sha256 = Hash(secondChunk),
+                      Bytes = (long)secondChunk.Length, Rows = 1 }
+            },
+            ClosureSha256 = closure
+        });
+        return new(index, closure, Hash(index), firstPath);
     }
 
     static BridgeV2IndexResult ImportV2(string root, IndexFixture index,
         CancellationToken cancellation = default) =>
-        BridgeSegmentIndexImporterV2.Import(new(index.IndexBytes, root, index.ClosureSha),
-            cancellation);
+        BridgeSegmentIndexImporterV2.Import(new(index.IndexBytes, root, index.ClosureSha,
+            index.IndexSha), cancellation);
 
     static void Run(string root)
     {
@@ -335,6 +380,39 @@ static class Program
         Expect(v2Passed, BridgeImportState.Candidate, "CWINT03_V2_UNQUALIFIED_CLOSURE");
         Check(v2Passed.Inputs?.Count == 1200, "1200 actual unique source file reads");
         Check(v2Passed.ClosureSha256 == v2.ClosureSha, "full closure digest was recomputed");
+        Check(v2Passed.IndexSha256 == v2.IndexSha &&
+              v2Passed.IndexSha256 != v2Passed.ClosureSha256,
+            "independent index pin binds selectors and chunk table, distinct from file closure");
+        Expect(ImportV2(root, v2 with { IndexSha = new string('0', 64) }),
+            BridgeImportState.Rejected, "CWINT03_V2_INDEX_SHA");
+        Expect(ImportV2(root, v2 with { IndexSha = "" }),
+            BridgeImportState.Rejected, "CWINT03_V2_INDEX_PIN");
+        // Keep all input chunks and source hashes unchanged; only mutate root selector.
+        // Prior importer accepted this because ClosureSha256 omitted Roots.
+        using (JsonDocument index = JsonDocument.Parse(v2.IndexBytes))
+        {
+            JsonElement original = index.RootElement;
+            byte[] hijackedIndex = JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                Schema = BridgeSegmentIndexImporterV2.Schema,
+                Roots = new[] { new
+                {
+                    TypeName = "UnrelatedProcessor", MethodName = "UnsafeRoot",
+                    MetadataToken = (int?)100663299, TypeArguments = Array.Empty<string>(),
+                    MethodArguments = Array.Empty<string>()
+                }},
+                Chunks = original.GetProperty("Chunks"), ClosureSha256 = v2.ClosureSha
+            });
+            Expect(ImportV2(root, v2 with { IndexBytes = hijackedIndex }),
+                BridgeImportState.Rejected, "CWINT03_V2_INDEX_SHA");
+        }
+        Expect(BridgeSegmentIndexImporterV2.Import(new(v2.IndexBytes, root,
+            v2.ClosureSha, v2.IndexSha, ReportedGitHead: "forged")),
+            BridgeImportState.Rejected, "CWINT03_V2_GIT");
+        var chunkAlias = V2FutureChunkAlias(root);
+        Expect(ImportV2(root, chunkAlias),
+            BridgeImportState.Rejected, "CWINT03_V2_COLLISION");
+        v2 = V2(root, 1200);
 
         byte[] badIndex = (byte[])v2.IndexBytes.Clone();
         badIndex[^3] ^= 1;
@@ -370,12 +448,12 @@ static class Program
                 Chunks = e.GetProperty("Chunks").EnumerateArray().Reverse().Select(x => x.Clone()).ToArray(),
                 ClosureSha256 = v2.ClosureSha
             });
-            Expect(ImportV2(root, v2 with { IndexBytes = reversed }),
+            Expect(ImportV2(root, v2 with { IndexBytes = reversed, IndexSha = Hash(reversed) }),
                 BridgeImportState.Rejected, "CWINT03_V2_CHUNK_ORDER");
         }
         byte[] traversalIndex = Bytes(Utf8.GetString(v2.IndexBytes).Replace(
             "chunks/0000.jsonl", "../chunks/0000.jsonl", StringComparison.Ordinal));
-        Expect(ImportV2(root, v2 with { IndexBytes = traversalIndex }),
+        Expect(ImportV2(root, v2 with { IndexBytes = traversalIndex, IndexSha = Hash(traversalIndex) }),
             BridgeImportState.Rejected, "CWINT03_PATH");
         var collision = V2(root, 1200, caseCollision: true);
         Expect(ImportV2(root, collision),
