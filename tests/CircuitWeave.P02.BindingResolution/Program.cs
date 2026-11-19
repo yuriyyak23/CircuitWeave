@@ -358,6 +358,14 @@ RefuseEvidence(BindingEvidenceDiagnosticCodes.UnsupportedLadderStage,
     () => gate.EvaluateDetailed(binding with { Policy = binding.Policy with
     { RequiredLadder = [null!, .. binding.Policy.RequiredLadder.Skip(1)] } },
         bindingLock, references));
+RefuseEvidence(BindingEvidenceDiagnosticCodes.MissingLadderStage,
+    () => gate.EvaluateDetailed(binding with { Policy = binding.Policy with
+    { RequiredLadder = ["SourceIdentity", "GoldenVectors", "RtlSimulation"] } },
+        bindingLock, references));
+RefuseEvidence(BindingEvidenceDiagnosticCodes.UnsupportedLadderStage,
+    () => gate.EvaluateDetailed(binding with { Policy = binding.Policy with
+    { RequiredLadder = ["exact-identity", "golden-vectors", "rtl-simulation",
+        "negative-refusal", "BoundedFormal"] } }, bindingLock, references));
 RefuseEvidence(BindingEvidenceDiagnosticCodes.DuplicateOrMissingEvidence,
     () => gate.EvaluateDetailed(binding, bindingLock,
         [references[0] with { EvidenceId = "" }, .. references[1..]]));
@@ -537,6 +545,25 @@ try
         "target mutation after verification must refuse");
     MustRefuseChangedFile(firstLocation.LockFile, "{}"u8.ToArray(),
         "lock mutation after verification must refuse");
+
+    if (OperatingSystem.IsLinux())
+    {
+        string originalPath = firstLocation.SourceFile;
+        string savedPath = originalPath + ".unlinked";
+        File.Move(originalPath, savedPath);
+        try
+        {
+            File.CreateSymbolicLink(originalPath, savedPath);
+            Check(signedGate.EvaluateDetailed(binding, bindingLock, references).Verdict ==
+                HwAdmissionVerdict.Refused,
+                "linked Golden source parent must be refused, even when bytes/hash match");
+        }
+        finally
+        {
+            File.Delete(originalPath);
+            File.Move(savedPath, originalPath);
+        }
+    }
 
     var firstAuthority = authorityFiles[references[0].EvidenceId];
     var secondAuthority = authorityFiles[references[1].EvidenceId];
