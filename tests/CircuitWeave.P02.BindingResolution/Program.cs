@@ -511,6 +511,15 @@ try
         HwAdmissionVerdict.Admitted,
         "external fixture signature binds all exact parent bytes and source/target/tool scope");
     var originalSourceDigest = BindingResolutionDigests.Sha256(sourceBytes.Bytes.Span);
+    bool refusedSourceTreeReplay = false;
+    try
+    {
+        diskReader.ReplaySnapshot(references[0],
+            Path.Combine(Path.GetDirectoryName(locations[references[0].EvidenceId]
+                .Files.SourceFile)!, "unsafe-replay"));
+    }
+    catch (IOException) { refusedSourceTreeReplay = true; }
+    Check(refusedSourceTreeReplay, "replay cannot create outputs in pinned source tree");
     var replay1 = diskReader.ReplaySnapshot(references[0],
         Path.Combine(evidenceRoot, "replay-1"));
     var replay2 = diskReader.ReplaySnapshot(references[0],
