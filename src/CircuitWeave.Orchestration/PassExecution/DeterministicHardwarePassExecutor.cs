@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using CircuitWeave.Contracts;
 using CircuitWeave.HWIR;
 
 namespace CircuitWeave.Orchestration.PassExecution;
