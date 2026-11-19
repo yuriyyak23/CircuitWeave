@@ -389,6 +389,19 @@ static class Program
         Check(v2Passed.IndexSha256 == v2.IndexSha &&
               v2Passed.IndexSha256 != v2Passed.ClosureSha256,
             "independent index pin binds selectors and chunk table, distinct from file closure");
+        // Keep chunk/source SHA bytes valid while changing only indexed wire keys.
+        byte[] unexpectedField = Bytes(Utf8.GetString(v2.IndexBytes).Replace(
+            "\"ClosureSha256\":", "\"Unexpected\":true,\"ClosureSha256\":",
+            StringComparison.Ordinal));
+        Expect(ImportV2(root, v2 with { IndexBytes = unexpectedField,
+            IndexSha = Hash(unexpectedField) }), BridgeImportState.Rejected,
+            "CWINT03_V2_SCHEMA");
+        byte[] duplicateField = Bytes(Utf8.GetString(v2.IndexBytes).Replace(
+            "\"Roots\":", "\"Schema\":\"circuitweave.bridge-source-closure-index/v2\",\"Roots\":",
+            StringComparison.Ordinal));
+        Expect(ImportV2(root, v2 with { IndexBytes = duplicateField,
+            IndexSha = Hash(duplicateField) }), BridgeImportState.Rejected,
+            "CWINT03_V2_SCHEMA");
         StagedV2Tests.Local(root, v2.IndexBytes, v2.IndexSha, v2.ClosureSha);
         // Test-only role-labelled bytes: no PE/PDB executable authenticity is claimed.
         // Every path still has real physical bytes and a separately rechecked hash.
