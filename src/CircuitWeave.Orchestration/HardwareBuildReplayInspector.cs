@@ -140,7 +140,7 @@ public static class HardwareBuildReplayInspector
                 throw new InvalidOperationException("CWO0815: Invalid artifact record.");
             string path = artifact.GetProperty("Path").GetString() ?? "";
             string sha = artifact.GetProperty("Sha256").GetString() ?? "";
-            if (string.IsNullOrWhiteSpace(path) || path.Contains('\\') ||
+            if (string.IsNullOrWhiteSpace(path) || path.Length > 2048 || path.Contains('\\') ||
                 Path.IsPathRooted(path) || !path.EndsWith(".sv", StringComparison.Ordinal) ||
                 path.Split('/').Any(segment => segment is "" or "." or "..") ||
                 !HardwareBuildSession.IsSha256(sha) || !uniquePaths.Add(path))
