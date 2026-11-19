@@ -167,7 +167,7 @@ internal static class PassContentCache
         }
         void AddString(string value) => Add(Encoding.UTF8.GetBytes(value));
 
-        AddString("CircuitWeave/P09/module-pass-cache/v1");
+        AddString("CircuitWeave/P09/module-pass-cache/v2");
         AddString(config.Codec.SchemaId);
         AddString(config.Codec.QualificationSha256);
         AddString(design.SchemaVersion);
@@ -177,6 +177,10 @@ internal static class PassContentCache
         AddString(pass.Definition.Id);
         AddString(pass.Version);
         AddString(pass.OptionsSha256);
+        // CW-INT-07: profile and exact options are executable inputs, not
+        // just reporting labels. A profile/argv mutation must invalidate cache.
+        AddString(pass.ProfileId ?? "");
+        AddString(pass.ExactOptions ?? "");
         AddString(config.ToolchainSha256);
         AddString(config.TargetSha256);
         // Actual design toolchain supplements, rather than trusts, the pins.
