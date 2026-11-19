@@ -123,6 +123,38 @@ def validate_step_record(record):
         raise ValueError('false green: skipped native tool presented as Passed')
 
 
+def check_evaluated_refs(root, raw):
+    """Fail-closed parser for the real dotnet msbuild -getItem:ProjectReference JSON.
+
+    MSBuild owns all conditional reference evaluation; no imitation of its DSL.
+    Empty ProjectReference is valid for portable Core-only CLI.
+    """
+    try:
+        payload = json.loads(raw.decode('utf-8'))
+    except (ValueError, UnicodeError) as exc:
+        raise ValueError('MSBuild did not return a strict JSON ProjectReference inventory') from exc
+    if not isinstance(payload, dict) or not isinstance(payload.get('Items'), dict):
+        raise ValueError('missing MSBuild Items object')
+    items = payload['Items'].get('ProjectReference')
+    if not isinstance(items, list):
+        raise ValueError('missing MSBuild ProjectReference array')
+    cli_dir = root / 'src/CircuitWeave.Cli'
+    invalid = []
+    for item in items:
+        if not isinstance(item, dict) or not isinstance(item.get('Identity'), str):
+            raise ValueError('malformed ProjectReference item')
+        identity = item['Identity']
+        if not identity.strip() or '$(' in identity or '*' in identity or '?' in identity:
+            raise ValueError('unexpanded or ambiguous ProjectReference identity')
+        project = (cli_dir / identity.replace('\\', '/')).absolute()
+        # Detect symlink components before resolve() can hide a linked source.
+        if any(part.is_symlink() for part in (project, *project.parents)):
+            invalid.append('symlinked ProjectReference: ' + identity)
+        elif not under(project, root) or not project.is_file():
+            invalid.append(identity)
+    return invalid
+
+
 def get_command(argv, cwd):
     try:
         proc = subprocess.run(argv, cwd=cwd, capture_output=True, timeout=600, check=False)
@@ -191,23 +223,42 @@ def execute(root, output, golden=None):
                         break
                 report['matrix']['mandatoryManaged'] = status
                 if status == 'Passed':
-                    cli = root / 'src/CircuitWeave.Cli/CircuitWeave.Cli.csproj'
-                    import xml.etree.ElementTree as ET
-                    external = []
-                    for e in ET.parse(cli).iter('ProjectReference'):
-                        ref = (cli.parent / e.attrib['Include'].replace('\\', '/')).resolve()
-                        if not under(ref, root) or not ref.is_file():
-                            external.append(str(ref))
-                    if external:
-                        report['matrix']['conditionalCli'] = 'Blocked'
-                        report['cliBlocker'] = 'Unresolved external ProjectReference(s): ' + '; '.join(external)
+                    # Query evaluated MSBuild items, not raw XML: default Core CLI
+                    # excludes the opt-in Bridge ProjectReference via ItemGroup Condition.
+                    # Real MSBuild is the sole owner of condition/property evaluation.
+                    eval_argv = ['dotnet', 'msbuild', 'src/CircuitWeave.Cli/CircuitWeave.Cli.csproj',
+                                 '-getItem:ProjectReference', '-verbosity:quiet',
+                                 '-property:EnableBridgeHwirCompat=false']
+                    eval_rc, eval_raw = run(eval_argv, 'conditionalCliPreflight')
+                    if eval_rc != 0:
+                        report['matrix']['conditionalCli'] = 'Failed'
+                        report['cliBlocker'] = 'MSBuild ProjectReference evaluation failed (see command log)'
                     else:
-                        for argv in (['dotnet', 'restore', 'CircuitWeave.slnx'],
-                                     ['dotnet', 'build', 'CircuitWeave.slnx', '--no-restore', '-c', 'Release'],
-                                     ['dotnet', 'run', '--project', 'tests/CircuitWeave.P14.Cli/CircuitWeave.P14.Cli.csproj', '--no-build', '--no-restore', '-c', 'Release']):
-                            if run(argv, 'conditionalCli')[0] != 0:
-                                break
-                        report['matrix']['conditionalCli'] = status
+                        try:
+                            external = check_evaluated_refs(root, eval_raw)
+                        except ValueError as exc:
+                            external = None
+                            report['matrix']['conditionalCli'] = 'Blocked'
+                            report['cliBlocker'] = 'MSBuild ProjectReference inventory invalid: ' + str(exc)
+                        if external is not None:
+                            if external:
+                                report['matrix']['conditionalCli'] = 'Blocked'
+                                report['cliBlocker'] = 'Nonportable or unresolved evaluated ProjectReference(s): ' + '; '.join(external)
+                            else:
+                                # P14 is not in CircuitWeave.slnx; it needs its own
+                                # restore/build before a --no-build --no-restore run.
+                                commands = (
+                                    ['dotnet', 'restore', 'CircuitWeave.slnx'],
+                                    ['dotnet', 'build', 'CircuitWeave.slnx', '--no-restore', '-c', 'Release'],
+                                    ['dotnet', 'restore', 'tests/CircuitWeave.P14.Cli/CircuitWeave.P14.Cli.csproj'],
+                                    ['dotnet', 'build', 'tests/CircuitWeave.P14.Cli/CircuitWeave.P14.Cli.csproj',
+                                     '--no-restore', '-c', 'Release'],
+                                    ['dotnet', 'run', '--project', 'tests/CircuitWeave.P14.Cli/CircuitWeave.P14.Cli.csproj',
+                                     '--no-build', '--no-restore', '-c', 'Release'])
+                                for argv in commands:
+                                    if run(argv, 'conditionalCli')[0] != 0:
+                                        break
+                                report['matrix']['conditionalCli'] = status
     except Exception as exc:
         status = 'Failed'
         report['blocker'] = f'R0 managed preflight/execution failure: {type(exc).__name__}: {exc}'
