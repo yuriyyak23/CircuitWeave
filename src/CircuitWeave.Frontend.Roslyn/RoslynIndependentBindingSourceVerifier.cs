@@ -39,7 +39,7 @@ public sealed record RoslynCscProfileV2(
             AnalyzerPaths.Count > 0 || GeneratorPaths.Count > 0 ||
             GeneratedSourcePaths.Count > 0 ||
             CscArguments.Any(a => a is null || a.Length is < 1 or > 2048 ||
-                a.IndexOfAny(['\\r', '\\n', '\\0']) >= 0) ||
+                a.IndexOfAny(['\r', '\n', '\0']) >= 0) ||
             CscArguments.Sum(a => (long)a.Length) > 128 * 1024)
             Reject("Missing, unsupported or unbounded Csc input inventory.");
         return this with
