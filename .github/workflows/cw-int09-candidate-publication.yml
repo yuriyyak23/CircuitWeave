@@ -1,0 +1,61 @@
+name: cw-int09-candidate-publication
+on:
+  pull_request:
+    branches: [master]
+    paths:
+      - 'src/CircuitWeave.Visualization.Publishing/**'
+      - 'src/CircuitWeave.Orchestration/External/Acceptance/**'
+      - 'tests/CircuitWeave.CWINT09.Publishing/**'
+      - 'tests/CircuitWeave.StudioPublication.Smoke/**'
+      - 'docs/implementation/CW_INT_09_*.md'
+      - '.github/workflows/cw-int09-candidate-publication.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  managed-candidate-cas:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Exact SDK pin and identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet --info
+          test "$(dotnet --version)" = '11.0.100-rc.2.26504.105'
+      - name: Managed positive, negative, mutation and rollback regression
+        shell: bash
+        run: |
+          set -euo pipefail
+          for project in             tests/CircuitWeave.CWINT09.Publishing             tests/CircuitWeave.StudioPublication.Smoke             tests/CircuitWeave.P13.StudioPublisher             tests/CircuitWeave.EXT15.EndToEnd
+          do
+            name="$(basename "$project")"
+            csproj="$project/$name.csproj"
+            echo "::group::$name"
+            dotnet restore "$csproj"
+            dotnet build "$csproj" -c Release --no-restore
+            log="$RUNNER_TEMP/$name.log"
+            dotnet run --project "$csproj" -c Release --no-build --no-restore 2>&1 | tee "$log"
+            echo "exit_code=0 output_sha256=$(sha256sum "$log" | cut -d' ' -f1) project=$name"
+            echo "::endgroup::"
+          done
+      - name: Explicit scope and native NO-GO
+        shell: bash
+        run: |
+          {
+            echo '### CW-INT-09 managed evidence'
+            echo 'See actual restore/build/run commands, exit codes and stdout SHA-256 in job log.'
+            echo 'The test-only backend and declared source origin are unqualified fixtures.'
+            echo 'Native CIRCT/ToolBridge execution: NOT RUN. P02/P06 source/proof acceptance: NOT RUN.'
+            echo 'No Golden HybridCPU-v2 checkout or source bytes were accessed.'
+            echo 'Published candidate CAS digest is file integrity only; not Verified/Physical signoff.'
+          } | tee -a "$GITHUB_STEP_SUMMARY"

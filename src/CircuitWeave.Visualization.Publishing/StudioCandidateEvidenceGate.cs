@@ -39,6 +39,27 @@ internal static class StudioCandidateEvidenceGate
         }
         if (stages.Any(s => s.Status == CompilationStageStatus.Refused))
             return StudioPublicationStatus.Refused;
+        // An exact ResearchCandidateAsync stage tuple is a candidate, not
+        // Blocked merely because the research API does not authorize bindings,
+        // run independent verification or promote evidence. The explicit
+        // NotRun stage entries are preserved verbatim in studio-build-state.
+        CompilationStageStatus[] research =
+        [
+            CompilationStageStatus.NotRun,
+            CompilationStageStatus.Completed,
+            CompilationStageStatus.Completed,
+            CompilationStageStatus.Completed,
+            CompilationStageStatus.Completed,
+            CompilationStageStatus.NotRun,
+            CompilationStageStatus.NotRun
+        ];
+        CompilationStage[] order = Enum.GetValues<CompilationStage>();
+        if (stages.Count == order.Length &&
+            stages.OrderBy(s => (int)s.Stage).Select(s => s.Stage)
+                .SequenceEqual(order) &&
+            stages.OrderBy(s => (int)s.Stage).Select(s => s.Status)
+                .SequenceEqual(research))
+            return StudioPublicationStatus.CandidateOnly;
         // A caller with an unqualified or missing HWIR-validation stage cannot
         // advertise a complete candidate pipeline based only on other stages.
         if (!stages.Any(s => s.Stage == CompilationStage.HardwareIrValidation &&

@@ -132,6 +132,8 @@ public sealed class StudioSnapshotPublisher(
                     throw Refuse("Supplement is unsafe, duplicated, unrecognized or hash-mismatched.");
                 if (item.Kind == StudioArtifactKind.VerificationReport)
                     throw Refuse("CWSP1302: Caller-supplied verification reports cannot assert proof.");
+                if (item.Unindexed && item.Kind != StudioArtifactKind.CandidateRunProvenance)
+                    throw Refuse("CWSP1302: Only unqualified raw candidate provenance may remain unindexed.");
                 bool cycleTrace = StudioCandidateEvidenceGate.TraceSupplement(item);
                 AddPayload(item.FileName, item.Bytes);
                 byte[] frozenBytes = payloads[item.FileName];
@@ -140,7 +142,7 @@ public sealed class StudioSnapshotPublisher(
                 // Cycle schema has no artifact enum value in Studio v1. Reusing
                 // RetireTrace in the root manifest would mislead a v1 consumer.
                 // Keep cycle JSONL content-addressed but unindexed until schema parity.
-                if (!cycleTrace)
+                if (!cycleTrace && !item.Unindexed)
                     artifacts.Add(Reference(item.Id, item.Kind, item.FileName,
                         ContentType(item.Kind), frozenBytes));
             }
@@ -211,8 +213,9 @@ public sealed class StudioSnapshotPublisher(
             !Directory.Exists(workspaceRoot))
             throw Refuse("Publisher needs an existing absolute workspace root.");
         DirectoryInfo root = new DirectoryInfo(Path.GetFullPath(workspaceRoot));
-        if ((root.Attributes & FileAttributes.ReparsePoint) != 0)
-            throw Refuse("A linked workspace root is forbidden.");
+        for (DirectoryInfo? parent = root; parent is not null; parent = parent.Parent)
+            if ((parent.Attributes & FileAttributes.ReparsePoint) != 0)
+                throw Refuse("A linked workspace root or ancestor is forbidden.");
         string snapshotsRoot = Path.Combine(root.FullName, "snapshots");
         if (Directory.Exists(snapshotsRoot) &&
             (File.GetAttributes(snapshotsRoot) & FileAttributes.ReparsePoint) != 0)
@@ -225,8 +228,16 @@ public sealed class StudioSnapshotPublisher(
         string? temporaryManifest = null;
         try
         {
-            publishLock = new FileStream(lockPath, FileMode.CreateNew,
-                FileAccess.Write, FileShare.None);
+            // OpenOrCreate + an exclusive OS handle survives a prior process
+            // crash: stale lock-file bytes do not permanently deny publication.
+            // Keep this inode in place (never unlink a lock that another
+            // process may already have opened).
+            if (File.Exists(lockPath) &&
+                (File.GetAttributes(lockPath) & FileAttributes.ReparsePoint) != 0)
+                throw Refuse("A linked publisher lock file is forbidden.");
+            publishLock = new FileStream(lockPath, FileMode.OpenOrCreate,
+                FileAccess.ReadWrite, FileShare.None);
+            CleanupAbandonedStaging(root.FullName);
             string current = Path.Combine(root.FullName, "studio.project.json");
             if (File.Exists(current))
             {
@@ -256,6 +267,10 @@ public sealed class StudioSnapshotPublisher(
             }
             if (!File.Exists(current) && request.ExpectedManifestSha256 is not null)
                 throw Refuse("CWSP1307: Expected manifest is absent.");
+            if (request.RequireMissingManifest && File.Exists(current))
+                throw Refuse("CWSP1307: A concurrent publisher created the previously absent pointer.");
+            if (request.RequireMissingManifest && request.ExpectedManifestSha256 is not null)
+                throw Refuse("CWSP1307: Contradictory present/absent pointer CAS pins.");
             string finalSnapshot = Path.Combine(snapshotsRoot, snapshotDigest);
             bool reused;
             if (Directory.Exists(finalSnapshot))
@@ -285,6 +300,9 @@ public sealed class StudioSnapshotPublisher(
                 stagingDirectory = null;
                 reused = false;
             }
+            // Includes newly staged snapshots: reject a damaged file before
+            // any stable manifest replace. No repair of an existing snapshot.
+            await VerifyExistingAsync(finalSnapshot, payloads, cancellationToken);
             temporaryManifest = Path.Combine(root.FullName,
                 ".studio-project-" + Guid.NewGuid().ToString("N") + ".tmp");
             await using (FileStream output = new FileStream(temporaryManifest, FileMode.CreateNew,
@@ -308,8 +326,7 @@ public sealed class StudioSnapshotPublisher(
                 Directory.Delete(stagingDirectory, recursive: true);
             if (temporaryManifest is not null && File.Exists(temporaryManifest))
                 File.Delete(temporaryManifest);
-            if (publishLock is not null && File.Exists(lockPath))
-                File.Delete(lockPath);
+            // The persistent path prevents unlink/open races between publishers.
         }
 
         void AddPayload(string name, byte[] bytes)
@@ -319,6 +336,31 @@ public sealed class StudioSnapshotPublisher(
                 throw Refuse("Invalid, duplicate, empty or oversized payload: " + name);
             // Do not retain caller-owned mutable arrays across CAS/hash/staging.
             payloads.Add(name, (byte[])bytes.Clone());
+        }
+    }
+
+    private static void CleanupAbandonedStaging(string root)
+    {
+        foreach (string path in Directory.EnumerateFileSystemEntries(root)
+            .Where(p =>
+            {
+                string name = Path.GetFileName(p);
+                string? id = null;
+                if (name.StartsWith(".studio-staging-", StringComparison.Ordinal))
+                    id = name[".studio-staging-".Length..];
+                else if (name.StartsWith(".studio-project-", StringComparison.Ordinal) &&
+                    name.EndsWith(".tmp", StringComparison.Ordinal))
+                    id = name[".studio-project-".Length..^".tmp".Length];
+                return id is { Length: 32 } &&
+                    id.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
+            }))
+        {
+            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                throw Refuse("Abandoned publisher staging path is a symlink.");
+            if (Directory.Exists(path))
+                Directory.Delete(path, recursive: true);
+            else if (File.Exists(path))
+                File.Delete(path);
         }
     }
 
