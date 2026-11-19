@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using CircuitWeave.Backend;
 using CircuitWeave.HWIR;
+using CircuitWeave.ToolBridge;
 
 namespace CircuitWeave.Backend.Circt;
 
@@ -13,7 +14,7 @@ namespace CircuitWeave.Backend.Circt;
 /// </summary>
 public static class CirctCandidateWorkspace
 {
-    public const string ContractVersion = "cw-int08-scalar-files/v1";
+    public const string ContractVersion = "cw-int08-scalar-files/v2";
     private const int MaxRtlBytes = 1_048_576;
 
     public sealed record Receipt(
@@ -26,6 +27,10 @@ public static class CirctCandidateWorkspace
         string CirctExecutableSha256,
         string ModuleName)
     {
+        // Raw P10 observations are retained for audit/recheck. They describe
+        // processes, not a trusted isolation certificate or RTL proof.
+        public ToolAuditRecord? VersionToolAudit { get; init; }
+        public ToolAuditRecord? ExportToolAudit { get; init; }
         public string TrustState => "CandidateOnly";
         public string Version => ContractVersion;
     }
@@ -63,6 +68,10 @@ public static class CirctCandidateWorkspace
                 StringComparison.Ordinal) ||
             string.IsNullOrWhiteSpace(emitted.SystemVerilogText))
             Refuse("HWC0715", "Unqualified or stale CIRCT scalar candidate.");
+
+        if (!ValidAudits(emitted.VersionToolAudit, emitted.ExportToolAudit,
+                emitted.SystemVerilogText, emitted.ToolStderr))
+            Refuse("HWC0715", "Missing or contradictory P10 version/export process audit.");
 
         byte[] svBytes = Encoding.UTF8.GetBytes(emitted.SystemVerilogText);
         if (svBytes.Length is 0 or > MaxRtlBytes ||
@@ -108,6 +117,8 @@ public static class CirctCandidateWorkspace
         string lowering = Hash(Encoding.UTF8.GetBytes(string.Join("\n",
             ContractVersion, canonical, design.CanonicalDigest,
             lowered.ContentDigest, emitted.CirctExecutableSha256,
+            emitted.VersionToolAudit!.ToolId,
+            emitted.VersionToolAudit.StdoutSha256!,
             svName, svHash, listName, listHash) + "\n"));
 
         // HardwareBackendResult.Accepted is the historical SPI emission bit;
@@ -117,8 +128,12 @@ public static class CirctCandidateWorkspace
             [], lowering);
         Receipt receipt = new(candidate, listName, listHash,
             canonical, design.CanonicalDigest, lowered.ContentDigest,
-            emitted.CirctExecutableSha256, module.Name);
-        Recheck(receipt, root, cancellationToken);
+            emitted.CirctExecutableSha256, module.Name)
+        {
+            VersionToolAudit = emitted.VersionToolAudit,
+            ExportToolAudit = emitted.ExportToolAudit
+        };
+        RecheckAgainstDesign(design, receipt, root, cancellationToken);
         return receipt;
     }
 
@@ -145,8 +160,10 @@ public static class CirctCandidateWorkspace
             receipt.ScalarAdmissionSha256 is not { Length: 64 } ||
             receipt.MlirSha256 is not { Length: 64 } ||
             receipt.CirctExecutableSha256 !=
-                CirctScalarCandidateEmitter.QualifiedExecutableSha256)
-            Refuse("HWC0716", "Invalid candidate receipt or filelist contract.");
+                CirctScalarCandidateEmitter.QualifiedExecutableSha256 ||
+            !ValidAudits(receipt.VersionToolAudit, receipt.ExportToolAudit,
+                rtl.Content, null))
+            Refuse("HWC0716", "Invalid candidate receipt, tool audit or filelist contract.");
 
         byte[] sv = ReadChecked(root, rtl.Path, MaxRtlBytes, cancellationToken);
         byte[] filelist = ReadChecked(root, receipt.FileListPath, 4096, cancellationToken);
@@ -156,14 +173,76 @@ public static class CirctCandidateWorkspace
             !filelist.AsSpan().SequenceEqual(Encoding.UTF8.GetBytes(rtl.Path + "\n")) ||
             !OneCompleteModule(rtl.Content, receipt.ModuleName))
             Refuse("HWC0716", "Candidate RTL or ordered relative filelist changed.");
-        string expectedLowering = Hash(Encoding.UTF8.GetBytes(string.Join("\\n",
+        // Exactly the same canonical LF framing as the producer. The merged
+        // v1 used literal backslash+n here, so ALL correct candidates failed.
+        string expectedLowering = Hash(Encoding.UTF8.GetBytes(string.Join("\n",
             ContractVersion, receipt.CanonicalHwirSha256,
             receipt.ScalarAdmissionSha256, receipt.MlirSha256,
-            receipt.CirctExecutableSha256, rtl.Path, rtl.Sha256,
-            receipt.FileListPath, receipt.FileListSha256) + "\\n"));
+            receipt.CirctExecutableSha256,
+            receipt.VersionToolAudit!.ToolId,
+            receipt.VersionToolAudit.StdoutSha256!,
+            rtl.Path, rtl.Sha256,
+            receipt.FileListPath, receipt.FileListSha256) + "\n"));
         if (candidate.LoweringDigest != expectedLowering)
             Refuse("HWC0716", "Candidate lowering provenance digest changed.");
     }
+
+    /// <summary>
+    /// Independently repeat scalar HWIR admission and compare the current design
+    /// against a sealed candidate. This is provenance freshness, NOT equivalence
+    /// or proof that the source repository is unchanged.
+    /// </summary>
+    public static void RecheckAgainstDesign(HwValidatedDesign design, Receipt receipt,
+        string workspaceRoot, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(design);
+        ArgumentNullException.ThrowIfNull(receipt);
+        cancellationToken.ThrowIfCancellationRequested();
+        try
+        {
+            HardwareMlirModule lowered = new ScalarCirctMlirLowerer().LowerToMlir(
+                design, new HardwareBackendOptions("circt-cli", "", null,
+                    new Dictionary<string, string>()), cancellationToken);
+            string canonical = new CanonicalHwirSerializer().ComputeSha256(design.Design);
+            if (receipt.CanonicalHwirSha256 != canonical ||
+                receipt.ScalarAdmissionSha256 != design.CanonicalDigest ||
+                receipt.MlirSha256 != lowered.ContentDigest ||
+                design.Design.Modules.Count != 1 ||
+                receipt.ModuleName != design.Design.Modules[0].Name)
+                Refuse("HWC0716", "Current validated HWIR identity or module changed.");
+        }
+        catch (Exception ex) when (ex is CirctScalarCandidateException or HwCanonicalException)
+        {
+            throw new CirctScalarCandidateException("HWC0716",
+                "Current HWIR semantics or provenance could not be revalidated.");
+        }
+        Recheck(receipt, workspaceRoot, cancellationToken);
+    }
+
+    // ToolBridge audit records are *observations*, not a signature or
+    // trusted isolation gate. Require both actual invocation records to
+    // match the emitted candidate, including exit, stdout and stderr hash.
+    private static bool ValidAudits(ToolAuditRecord? version, ToolAuditRecord? export,
+        string sv, string? stderr)
+    {
+        if (version is null || export is null) return false;
+        static bool Good(ToolAuditRecord record) =>
+            record.ExitCode == 0 && !record.OutputTruncated &&
+            record.DiagnosticCode == ToolBridgeDiagnosticCodes.Success &&
+            record.ExecutableSha256 == CirctScalarCandidateEmitter.QualifiedExecutableSha256 &&
+            IsSha256(record.InputSha256) && IsSha256(record.StdoutSha256) &&
+            IsSha256(record.StderrSha256) &&
+            !string.IsNullOrWhiteSpace(record.ToolId) &&
+            record.ToolId.Length <= 128 &&
+            record.ToolId.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.');
+        return Good(version) && Good(export) &&
+            version.ToolId == export.ToolId &&
+            export.StdoutSha256 == Hash(Encoding.UTF8.GetBytes(sv)) &&
+            (stderr is null || export.StderrSha256 == Hash(Encoding.UTF8.GetBytes(stderr)));
+    }
+
+    private static bool IsSha256(string? value) =>
+        value is { Length: 64 } && value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
 
     private static void WriteNew(string path, byte[] bytes, CancellationToken token)
     {
@@ -230,16 +309,22 @@ public static class CirctCandidateWorkspace
     // A pinned native lint is still mandatory for CW-INT-08 completion.
     private static bool OneCompleteModule(string sv, string name)
     {
-        if (sv.IndexOf('\0') >= 0 || sv.Contains('`') ||
-            sv.Contains("endmodule", StringComparison.Ordinal) is false)
+        if (sv.IndexOf('\0') >= 0 || sv.Contains('`') || sv.Length == 0)
             return false;
-        MatchCollection headers = Regex.Matches(sv,
+        // Ignore comments when counting structural module tokens; a missing
+        // endmodule cannot be supplied by a comment or trailing injection.
+        string visible = Regex.Replace(sv, @"/\*[\s\S]*?\*/|//[^\r\n]*",
+            match => new string(match.Value.Select(c =>
+                c is '\r' or '\n' ? c : ' ').ToArray()),
+            RegexOptions.CultureInvariant);
+        MatchCollection headers = Regex.Matches(visible,
             @"(?m)^[ \t]*module[ \t]+([A-Za-z_][A-Za-z0-9_$]*)[ \t]*\(",
             RegexOptions.CultureInvariant);
-        MatchCollection endings = Regex.Matches(sv,
+        MatchCollection endings = Regex.Matches(visible,
             @"(?m)^[ \t]*endmodule\b", RegexOptions.CultureInvariant);
         return headers.Count == 1 && headers[0].Groups[1].Value == name &&
-            endings.Count == 1 && endings[0].Index > headers[0].Index;
+            endings.Count == 1 && endings[0].Index > headers[0].Index &&
+            string.IsNullOrWhiteSpace(visible[(endings[0].Index + endings[0].Length)..]);
     }
 
     private static string Hash(byte[] bytes) =>
