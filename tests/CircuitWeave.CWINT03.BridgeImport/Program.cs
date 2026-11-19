@@ -1,0 +1,349 @@
+// Real-file contract, negative and mutation tests. No Golden repository or native EDA execution.
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using CircuitWeave.Frontend.Roslyn.Bridge;
+
+static class Program
+{
+    private static readonly UTF8Encoding Utf8 = new(false, true);
+    private static int checks;
+
+    static void Check(bool condition, string message)
+    {
+        checks++;
+        if (!condition) throw new InvalidOperationException("FAIL " + message);
+    }
+
+    static void Expect(BridgeImportResult result, BridgeImportState state, string code)
+    {
+        Check(result.State == state && result.Diagnostic.Code == code,
+            $"expected {state}/{code}, got {result.State}/{result.Diagnostic.Code}: {result.Diagnostic.Message}");
+        Console.WriteLine($"PASS v1 {state}/{code}");
+    }
+
+    static void Expect(BridgeV2IndexResult result, BridgeImportState state, string code)
+    {
+        Check(result.State == state && result.Diagnostic.Code == code,
+            $"expected {state}/{code}, got {result.State}/{result.Diagnostic.Code}: {result.Diagnostic.Message}");
+        Console.WriteLine($"PASS v2 {state}/{code}");
+    }
+
+    static byte[] Bytes(string s) => Utf8.GetBytes(s);
+    static string Hash(byte[] data) => Convert.ToHexString(SHA256.HashData(data));
+    static string Hash(string data) => Hash(Bytes(data));
+
+    static (byte[] Bytes, string Digest) V1(string workspace, bool candidate,
+        bool duplicateRoots = false, bool genericUntokened = false, bool metadataClaimsBody = false)
+    {
+        byte[] sourceBytes = File.ReadAllBytes(Path.Combine(workspace, "src/Fixture.cs"));
+        byte[] referenceBytes = File.ReadAllBytes(Path.Combine(workspace, "ref/metadata.dll"));
+        byte[] pe = File.ReadAllBytes(Path.Combine(workspace, "bin/compiled.dll"));
+        byte[] pdb = File.ReadAllBytes(Path.Combine(workspace, "bin/compiled.pdb"));
+        var documents = new[] { new
+        {
+            VirtualPath = "src/Fixture.cs", Sha256 = Hash(sourceBytes), Utf8Bytes = sourceBytes.Length
+        }};
+        var references = new[] { new
+        {
+            Index = 0, Sha256 = Hash(referenceBytes), Bytes = referenceBytes.Length, Role = "metadata-only"
+        }};
+        var roots = Enumerable.Range(0, duplicateRoots ? 2 : 1).Select(_ => new
+        {
+            TypeName = "Fixture", MethodName = "AddWord", MetadataToken = (int?)null,
+            TypeArguments = genericUntokened ? new[] { "System.Int32" } : Array.Empty<string>(),
+            MethodArguments = Array.Empty<string>()
+        }).ToArray();
+        var prefix = new
+        {
+            Schema = "hybridcpu.hardwarebridge.source-snapshot/v1",
+            AssemblyName = "BridgeExample", LanguageHostMode = "CSharp13",
+            AdmissionPolicy = "companion-noheap-admission/v14",
+            CompilerVersion = "fixture", RoslynVersion = "fixture",
+            Documents = documents, References = references, Roots = roots,
+            BodyReferenceIndices = Array.Empty<int>(), MetadataReferenceIndices = new[] { 0 }
+        };
+        string digest = Hash(JsonSerializer.SerializeToUtf8Bytes(prefix));
+        var source = new
+        {
+            prefix.Schema, prefix.AssemblyName, prefix.LanguageHostMode, prefix.AdmissionPolicy,
+            prefix.CompilerVersion, prefix.RoslynVersion, prefix.Documents, prefix.References,
+            prefix.Roots, prefix.BodyReferenceIndices, prefix.MetadataReferenceIndices,
+            SnapshotDigest = digest
+        };
+        string methodPe = metadataClaimsBody ? Hash(referenceBytes) : Hash(pe);
+        object facts;
+        if (candidate)
+        {
+            facts = new
+            {
+                Schema = "hybridcpu.hardwarebridge.compiler-facts/v1",
+                Status = "Candidate", SnapshotDigest = digest,
+                SourceInputDigest = Hash("distinct companion input"),
+                ArtifactSchema = "companion-candidate/v1",
+                PeSha256 = methodPe, PdbSha256 = Hash(pdb),
+                GraphDigest = Hash("graph"), GraphContractDigest = Hash("graph-contract"),
+                ImportStatus = "Success", RootIdentities = new[] { "Fixture.AddWord" },
+                Methods = new[] { new
+                {
+                    StableIdentity = "Fixture::AddWord", AssemblyIdentity = "BridgeExample",
+                    ModuleName = "BridgeExample", DeclaringType = "Fixture",
+                    MethodName = "AddWord", CanonicalSignature = "static System.UInt64(System.UInt64,System.UInt64)",
+                    MetadataToken = 100663297, IdentityDigest = Hash("method"),
+                    PeSha256 = methodPe, ImportStatus = "Success",
+                    DirectCallees = Array.Empty<string>()
+                }},
+                Edges = Array.Empty<object>(), SourceMaps = Array.Empty<object>(),
+                Diagnostics = Array.Empty<object>()
+            };
+        }
+        else
+        {
+            facts = new
+            {
+                Schema = "hybridcpu.hardwarebridge.compiler-facts/v1",
+                Status = "Rejected", SnapshotDigest = digest,
+                SourceInputDigest = (string?)null, ArtifactSchema = (string?)null,
+                PeSha256 = (string?)null, PdbSha256 = (string?)null,
+                GraphDigest = (string?)null, GraphContractDigest = (string?)null,
+                ImportStatus = (string?)null, RootIdentities = Array.Empty<string>(),
+                Methods = Array.Empty<object>(), Edges = Array.Empty<object>(),
+                SourceMaps = Array.Empty<object>(), Diagnostics = new[] { new
+                {
+                    Layer = "HardwareBridge", Code = "HBEXAMPLE", Severity = "Error",
+                    Message = "No Companion compilation", Source = (string?)null,
+                    Start = (int?)null, Length = (int?)null
+                }}
+            };
+        }
+        byte[] payload = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            Schema = BridgeSidecarImporterV1.Schema, Source = source,
+            Facts = facts, GoldenOracle = (object?)null
+        });
+        var envelope = new
+        {
+            Schema = BridgeSidecarImporterV1.Schema, PayloadSha256 = Hash(payload),
+            Payload = JsonDocument.Parse(payload).RootElement
+        };
+        return (JsonSerializer.SerializeToUtf8Bytes(envelope), digest);
+    }
+
+    // Re-hashes raw payload after malicious mutation; tests cannot rely on stale envelope SHA.
+    static byte[] MutatePayload(byte[] original, Func<string, string> edit)
+    {
+        using JsonDocument doc = JsonDocument.Parse(original);
+        string raw = doc.RootElement.GetProperty("Payload").GetRawText();
+        raw = edit(raw);
+        string hash = Hash(raw);
+        return Bytes("{\"Schema\":\"hybridcpu.hardwarebridge.sidecar/v1\",\"PayloadSha256\":\"" +
+                     hash + "\",\"Payload\":" + raw + "}");
+    }
+
+    static BridgeImportResult ImportV1(string root, (byte[] Bytes, string Digest) data,
+        string? pe = "bin/compiled.dll", string? pdb = "bin/compiled.pdb",
+        CancellationToken cancellation = default) =>
+        BridgeSidecarImporterV1.Import(new(data.Bytes, root, data.Digest,
+            ["ref/metadata.dll"], pe, pdb), cancellation);
+
+    record IndexFixture(byte[] IndexBytes, string ClosureSha, string FirstChunk);
+
+    static IndexFixture V2(string root, int count, bool reorderRows = false)
+    {
+        var rows = new List<string>();
+        for (int i = 0; i < count; i++)
+        {
+            string path = $"big/{i:D5}.cs";
+            string content = $"// software source {i:D5}\n";
+            File.WriteAllBytes(Path.Combine(root, path), Bytes(content));
+            rows.Add(JsonSerializer.Serialize(new
+            {
+                Path = path, Role = "source", Sha256 = Hash(content), Bytes = Bytes(content).Length
+            }) + "\n");
+        }
+        var chunkRows = new List<(string Path, string Sha256, long Bytes, int Rows)>();
+        using var combined = new MemoryStream();
+        string firstChunk = "";
+        for (int i = 0; i < count; i += 600)
+        {
+            List<string> section = rows.Skip(i).Take(600).ToList();
+            if (reorderRows && i == 0) (section[0], section[1]) = (section[1], section[0]);
+            byte[] chunk = Bytes(string.Concat(section));
+            string path = $"chunks/{i / 600:D4}.jsonl";
+            if (i == 0) firstChunk = path;
+            File.WriteAllBytes(Path.Combine(root, path), chunk);
+            combined.Write(chunk);
+            chunkRows.Add((path, Hash(chunk), chunk.Length, section.Count));
+        }
+        var chunks = chunkRows.Select(c => new
+        {
+            c.Path, c.Sha256, c.Bytes, c.Rows
+        }).ToArray();
+        var roots = new[] { new
+        {
+            TypeName = "Processor", MethodName = "Tick", MetadataToken = (int?)100663298,
+            TypeArguments = Array.Empty<string>(), MethodArguments = Array.Empty<string>()
+        }};
+        string closure = Hash(combined.ToArray());
+        byte[] index = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            Schema = BridgeSegmentIndexImporterV2.Schema, Roots = roots, Chunks = chunks,
+            ClosureSha256 = closure
+        });
+        return new(index, closure, firstChunk);
+    }
+
+    static BridgeV2IndexResult ImportV2(string root, IndexFixture index,
+        CancellationToken cancellation = default) =>
+        BridgeSegmentIndexImporterV2.Import(new(index.IndexBytes, root, index.ClosureSha),
+            cancellation);
+
+    static void Run(string root)
+    {
+        Directory.CreateDirectory(Path.Combine(root, "src"));
+        Directory.CreateDirectory(Path.Combine(root, "ref"));
+        Directory.CreateDirectory(Path.Combine(root, "bin"));
+        Directory.CreateDirectory(Path.Combine(root, "big"));
+        Directory.CreateDirectory(Path.Combine(root, "chunks"));
+        string sourcePath = Path.Combine(root, "src/Fixture.cs");
+        string referencePath = Path.Combine(root, "ref/metadata.dll");
+        File.WriteAllBytes(sourcePath, Bytes("public static class Fixture { public static ulong AddWord(ulong a, ulong b) => a+b; }\n"));
+        File.WriteAllBytes(referencePath, [1, 2, 3]);
+        File.WriteAllBytes(Path.Combine(root, "bin/compiled.dll"), [4, 5, 6]);
+        File.WriteAllBytes(Path.Combine(root, "bin/compiled.pdb"), [7, 8, 9]);
+        string originalSource = Hash(File.ReadAllBytes(sourcePath));
+        string originalReference = Hash(File.ReadAllBytes(referencePath));
+
+        var v1Candidate = V1(root, true);
+        var passed = ImportV1(root, v1Candidate);
+        Expect(passed, BridgeImportState.Candidate, "CWINT03_UNQUALIFIED_CANDIDATE");
+        Check(passed.Closure is not null, "candidate must carry byte-captured closure");
+        Check(passed.Closure!.BridgeSnapshotDigest != passed.Closure.CompanionSourceInputDigest,
+            "bridge/companion digests are distinct");
+        Check(passed.Closure.CompilerPeSha256 != passed.Closure.CompilerPdbSha256,
+            "PE/PDB digests are distinct");
+        Check(passed.Closure.Inputs.Count == 4, "source + metadata-only + PE + PDB actual inputs");
+        Check(passed.Closure.Inputs.Single(i => i.Role == "metadata-only").Sha256 == originalReference,
+            "read-only reference role retained");
+        var v1Rejected = V1(root, false);
+        Expect(ImportV1(root, v1Rejected), BridgeImportState.Rejected, "CWINT03_COMPILER_REJECTED");
+        Check(ImportV1(root, v1Rejected).Closure is not null,
+            "rejected Bridge fixture is still importable as unqualified facts");
+
+        var duplicate = MutatePayload(v1Candidate.Bytes,
+            s => s.Replace("\"AssemblyName\":", "\"Schema\":\"forged\",\"AssemblyName\":",
+                StringComparison.Ordinal));
+        Expect(ImportV1(root, (duplicate, v1Candidate.Digest)),
+            BridgeImportState.Rejected, "CWINT03_SCHEMA");
+        var payloadCorruption = (byte[])v1Candidate.Bytes.Clone();
+        payloadCorruption[^3] ^= 1;
+        Check(ImportV1(root, (payloadCorruption, v1Candidate.Digest)).State ==
+              BridgeImportState.Rejected, "altered raw payload refused");
+        Expect(ImportV1(root, (v1Candidate.Bytes, Hash("wrong source"))),
+            BridgeImportState.Rejected, "CWINT03_STALE");
+        Expect(ImportV1(root, V1(root, true, duplicateRoots: true)),
+            BridgeImportState.Rejected, "CWINT03_DUPLICATE_ROOT");
+        Expect(ImportV1(root, V1(root, true, genericUntokened: true)),
+            BridgeImportState.Rejected, "CWINT03_AMBIGUOUS_ROOT");
+        Expect(ImportV1(root, V1(root, true, metadataClaimsBody: true)),
+            BridgeImportState.Rejected, "CWINT03_UNOWNED_BODY");
+        Check(ImportV1(root, (Bytes(" " + Utf8.GetString(v1Candidate.Bytes)),
+            v1Candidate.Digest)).State == BridgeImportState.Rejected,
+            "noncanonical whitespace refused");
+        Check(ImportV1(root, (new byte[BridgeSidecarImporterV1.MaxSidecarBytes + 1],
+            v1Candidate.Digest)).State == BridgeImportState.Rejected,
+            "over-budget sidecar refused");
+        Check(ImportV1(root, (Bytes(Utf8.GetString(v1Candidate.Bytes).Replace(
+            "hybridcpu.hardwarebridge.sidecar/v1", "hybridcpu.hardwarebridge.sidecar/v9",
+            StringComparison.Ordinal)), v1Candidate.Digest)).State == BridgeImportState.Rejected,
+            "unsupported schema refused");
+        Expect(ImportV1(root, v1Candidate, cancellation: new CancellationToken(true)),
+            BridgeImportState.Blocked, "CWINT03_CANCELLED");
+
+        File.WriteAllText(sourcePath, "changed content", Utf8);
+        Expect(ImportV1(root, v1Candidate), BridgeImportState.Rejected, "CWINT03_STALE_BYTES");
+        File.WriteAllBytes(sourcePath, Bytes("public static class Fixture { public static ulong AddWord(ulong a, ulong b) => a+b; }\n"));
+        File.WriteAllBytes(referencePath, [1, 2, 4]);
+        Expect(ImportV1(root, v1Candidate), BridgeImportState.Rejected, "CWINT03_STALE_BYTES");
+        File.WriteAllBytes(referencePath, [1, 2, 3]);
+        File.Move(referencePath, referencePath + ".moved");
+        Expect(ImportV1(root, v1Candidate), BridgeImportState.Blocked, "CWINT03_IO");
+        File.Move(referencePath + ".moved", referencePath);
+        if (!OperatingSystem.IsWindows())
+        {
+            File.Move(referencePath, referencePath + ".real");
+            try
+            {
+                File.CreateSymbolicLink(referencePath, referencePath + ".real");
+                Expect(ImportV1(root, v1Candidate), BridgeImportState.Blocked, "CWINT03_IO");
+            }
+            finally
+            {
+                if (File.Exists(referencePath)) File.Delete(referencePath);
+                File.Move(referencePath + ".real", referencePath);
+            }
+        }
+        else Console.WriteLine("NOTRUN v1 symlink creation (Windows runner privilege dependent)");
+
+        var v2 = V2(root, 1200);
+        var v2Passed = ImportV2(root, v2);
+        Expect(v2Passed, BridgeImportState.Candidate, "CWINT03_V2_UNQUALIFIED_CLOSURE");
+        Check(v2Passed.Inputs?.Count == 1200, "1200 actual unique source file reads");
+        Check(v2Passed.ClosureSha256 == v2.ClosureSha, "full closure digest was recomputed");
+
+        byte[] badIndex = (byte[])v2.IndexBytes.Clone();
+        badIndex[^3] ^= 1;
+        Check(ImportV2(root, v2 with { IndexBytes = badIndex }).State ==
+            BridgeImportState.Rejected, "v2 corrupted index refused");
+        Expect(ImportV2(root, v2 with { IndexBytes = new byte[BridgeSegmentIndexImporterV2.MaxIndexBytes + 1] }),
+            BridgeImportState.Rejected, "CWINT03_V2_INDEX_SIZE");
+        Expect(ImportV2(root, v2, new CancellationToken(true)),
+            BridgeImportState.Blocked, "CWINT03_V2_CANCELLED");
+
+        string firstChunk = Path.Combine(root, v2.FirstChunk);
+        byte[] originalChunk = File.ReadAllBytes(firstChunk);
+        File.WriteAllBytes(firstChunk, originalChunk[..^1]);
+        Expect(ImportV2(root, v2), BridgeImportState.Rejected, "CWINT03_V2_TRUNCATED");
+        File.WriteAllBytes(firstChunk, originalChunk);
+        byte[] corruption = (byte[])originalChunk.Clone();
+        corruption[20] ^= 1;
+        File.WriteAllBytes(firstChunk, corruption);
+        Expect(ImportV2(root, v2), BridgeImportState.Rejected, "CWINT03_V2_CHUNK_SHA");
+        File.WriteAllBytes(firstChunk, originalChunk);
+        File.Move(firstChunk, firstChunk + ".moved");
+        Expect(ImportV2(root, v2), BridgeImportState.Blocked, "CWINT03_V2_IO");
+        File.Move(firstChunk + ".moved", firstChunk);
+        var wrongOrder = V2(root, 1200, reorderRows: true);
+        Expect(ImportV2(root, wrongOrder), BridgeImportState.Rejected, "CWINT03_V2_ROW_ORDER");
+        v2 = V2(root, 1200);
+        File.WriteAllText(Path.Combine(root, "big/01199.cs"), "changed", Utf8);
+        Expect(ImportV2(root, v2), BridgeImportState.Rejected, "CWINT03_STALE_BYTES");
+        v2 = V2(root, 1200);
+
+        // The workspace was generated solely under temp; no external Golden inputs were touched.
+        Check(Hash(File.ReadAllBytes(sourcePath)) == originalSource, "Golden fixture source unchanged");
+        Check(Hash(File.ReadAllBytes(referencePath)) == originalReference, "reference restored after mutation");
+        Console.WriteLine($"PASS {checks} assertions; actual v2 closure={v2.ClosureSha}");
+        Console.WriteLine($"PASS v2 actual capture={ImportV2(root, v2).WorkspaceCaptureSha256}");
+    }
+
+    static int Main()
+    {
+        string temp = Path.Combine(Path.GetTempPath(), "cw-int-03-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(temp);
+        try
+        {
+            Run(temp);
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine(ex);
+            return 1;
+        }
+        finally
+        {
+            Directory.Delete(temp, recursive: true);
+        }
+    }
+}
