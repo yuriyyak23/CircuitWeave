@@ -1,0 +1,457 @@
+{
+  "schema": "circuitweave.compiler-pipeline-backlog/v1",
+  "status": "proposal-only",
+  "baseline": {
+    "CircuitWeave": "58a7c44c3353a9c95108192224b5ea190f96464b",
+    "HybridCPU_Compilers": "c66d2ec2bb8a06e29ced1d884c98a055054b4a26"
+  },
+  "goldenSourceMutable": false,
+  "owners": {
+    "compiler": "CircuitWeave",
+    "softwareFacts": "HardwareBridge",
+    "nativeExecution": "CircuitWeave.ToolBridge",
+    "verificationAuthority": "independent gate",
+    "publication": "CircuitWeave.Visualization.Publishing"
+  },
+  "seams": [
+    "S1-cross-repo-dependency",
+    "S2-bridge-source-verification",
+    "S3-multi-binding-orchestration",
+    "S4-general-source-hwir",
+    "S5-pass-circt-rtl",
+    "S6-independent-proof",
+    "S7-native-eda-isolation",
+    "S8-rtl-physical",
+    "S9-artifact-publication"
+  ],
+  "packages": [
+    {
+      "id": "CW-INT-01",
+      "title": "Build, branches and CI baseline",
+      "priority": "P0",
+      "dependsOn": [],
+      "candidateFiles": [
+        ".github/workflows/net11-scaffold.yml",
+        ".github/workflows/ext-cw15-e2e.yml",
+        ".github/workflows/cw-p14-cli.yml",
+        "eng/build.ps1",
+        "eng/build.sh"
+      ],
+      "implementation": [
+        "Сверить все triggers с default master, убрать historical main/feature-only mandatory checks; отделить managed harness jobs от native qualification jobs; официальный clean-root restore/build, различение required/conditional/NotRun.",
+        "Добавить versioned CI capability inventory; пререквизиты SDK 11, cross-repo pins, доступность toolchains, nonzero/empty job steps, гвард source no-write."
+      ],
+      "acceptance": [
+        "Clean checkout master действительно запускает обязательные jobs; typed blocked native is not green release qualification; branch-only workflows не оставляют master без проверки."
+      ],
+      "refusalMutationTests": [
+        "Неверная ветка, missing SDK, bad bridge path, skipped native, zero-step CI, changed Golden bytes, bad runner logs."
+      ],
+      "expectedOutput": "R0 clean-baseline receipt и новая матрица CI status; CI not considered proof",
+      "status": "NotStarted"
+    },
+    {
+      "id": "CW-INT-02",
+      "title": "Portable HardwareBridge dependency and boundaries",
+      "priority": "P0",
+      "dependsOn": [
+        "CW-INT-01"
+      ],
+      "candidateFiles": [
+        "src/CircuitWeave.Cli/CircuitWeave.Cli.csproj",
+        "src/CircuitWeave.Cli/CandidateCliWorkflow.cs",
+        "Compilers/HybridCPU_Compiler/HardwareBridge/HWIR/HardwareBridge.Hwir.csproj (other repo)"
+      ],
+      "implementation": [
+        "Устранить обязательные ProjectReference с путями 'HybridCPU Compilers'/'CircuitWeave-main' из обычного Core CLI/bridge build; отделить source-only interchange от HWIR-specific tests; внедрить pinned external input/opt-in adapter вместо copy/paste source.",
+        "Обеспечить отсутствие циклического build graph и неизменность Golden проектных файлов; совместимость старых P14 command fixtures через explicit test host."
+      ],
+      "acceptance": [
+        "Оба проекта собираются из разных путей на чистой машине; Core может стартовать без второго репозитория и выдаёт typed missing-bridge; pinned integration действительно импортирует bytes."
+      ],
+      "refusalMutationTests": [
+        "Wrong repo SHA, checkout moved, no bridge available, malformed package, reversed dependency, unowned file writes."
+      ],
+      "expectedOutput": "Portable ingest boundary и detached bridge fixture",
+      "status": "NotStarted"
+    },
+    {
+      "id": "CW-INT-03",
+      "title": "Read-only bridge ingestion and large closure transport",
+      "priority": "P0",
+      "dependsOn": [
+        "CW-INT-02"
+      ],
+      "candidateFiles": [
+        "src/CircuitWeave.Frontend.Roslyn/ (new isolated bridge reader)",
+        "src/CircuitWeave.Cli/CandidateCliWorkflow.cs",
+        "src/CircuitWeave.Frontend.Abstractions/HardwareFrontend.cs"
+      ],
+      "implementation": [
+        "Прочитать hybridcpu.hardwarebridge.sidecar/v1 как unqualified software facts: strict schema, 16MiB bound, expected live source digest, PE/PDB/refs, roots, body/metadata roles; различить BridgeSnapshotDigest от Companion SourceInputDigest.",
+        "Для 1k+ файлов ввести versioned bounded index/chunks с per-chunk hashes + root closure; без подмены Bridge v1 и без new compiler in HardwareBridge."
+      ],
+      "acceptance": [
+        "Входной artifact имеет проверенные реальные bytes и current root; metadata-only не становится body owner; большой Processor capture проходит потоково и не требует огромного единичного JSON."
+      ],
+      "refusalMutationTests": [
+        "Duplicate property/roots, stale payload hash, missing chunk, truncated source, changed reference, unowned body, oversize, malicious path."
+      ],
+      "expectedOutput": "Captured immutable input index + typed diagnostic import",
+      "status": "NotStarted"
+    },
+    {
+      "id": "CW-INT-04",
+      "title": "Independent source verifier, bindings and multi-lock",
+      "priority": "P0",
+      "dependsOn": [
+        "CW-INT-03"
+      ],
+      "candidateFiles": [
+        "src/CircuitWeave.Bindings/Resolution/BindingContracts.cs",
+        "src/CircuitWeave.Bindings/Resolvers.cs",
+        "src/CircuitWeave.Bindings/HardwareBindingLockCodec.cs",
+        "src/CircuitWeave.Orchestration/HardwareCompilationCoordinator.cs"
+      ],
+      "implementation": [
+        "Реализовать защищённый IIndependentBindingSourceVerifier, который re-derives Roslyn owned body and compiler source/assembly closure; провести verifier через existing resolver and lock; target/clock/port/memory intent выносить во внешний manifest.",
+        "Ввести проверяемый multi-binding resolution/lock path без ослабления прежнего singleton admission, контроль всех graph edges, version/profile migration и независимую semantic contract проверку."
+      ],
+      "acceptance": [
+        "Production resolver возвращает admitted только при полном source+assembly+target+policy identity; 2+ bindings в согласованном замке без локальной подмены Verify."
+      ],
+      "refusalMutationTests": [
+        "Manifest has extra binding, forged source hash, stale lock, duplicate overload, wrong SDK, unknown HW role, changed target."
+      ],
+      "expectedOutput": "Authoritative current binding closure и multi-binding lock",
+      "status": "NotStarted"
+    },
+    {
+      "id": "CW-INT-05",
+      "title": "Single production composition root and build sessions",
+      "priority": "P0",
+      "dependsOn": [
+        "CW-INT-04"
+      ],
+      "candidateFiles": [
+        "src/CircuitWeave.Orchestration/BuildSession.cs",
+        "src/CircuitWeave.Orchestration/HardwareCompilationCoordinator.cs",
+        "src/CircuitWeave.Cli/Program.cs",
+        "src/CircuitWeave.Cli/CandidateCliWorkflow.cs"
+      ],
+      "implementation": [
+        "Единый DI composition root связывает существующие IHardwareBindingResolver, IHardwareFrontend, IHardwareIrValidator, IHardwareBackend, IHardwareVerificationLadder, evidence gate, IManagedWorkScheduler и IHardwareBuildSessionFactory.",
+        "Owned session creation/recheck, frozen ordered stage/artifact receipts и guarded policy profiles; no second workflow runtime; сохранить historical scalar fixtures и case-independent diagnostics."
+      ],
+      "acceptance": [
+        "CLI создаёт session и реально вызывает Core Coordinator для candidate; absence independent verifier/tool означает typed Blocked; immutable existing workspace and no fake accepted output."
+      ],
+      "refusalMutationTests": [
+        "Missing backend, malformed policy, wrong session root, symlink workspace, cancel, timeout, stage enum ordering regression."
+      ],
+      "expectedOutput": "Single injectable Core-owned composition root and session receipt",
+      "status": "NotStarted"
+    },
+    {
+      "id": "CW-INT-06",
+      "title": "General bounded C# semantic frontend and HWIR",
+      "priority": "P0",
+      "dependsOn": [
+        "CW-INT-03",
+        "CW-INT-04",
+        "CW-INT-05"
+      ],
+      "candidateFiles": [
+        "src/CircuitWeave.Frontend.Roslyn/RoslynAdmission.cs",
+        "src/CircuitWeave.Frontend.Roslyn/RoslynOwnedBodyClosureAnalyzer.cs",
+        "src/CircuitWeave.HWIR/BoundedHwirSemanticValidator.cs",
+        "src/CircuitWeave.HWIR/Modules.cs"
+      ],
+      "implementation": [
+        "Вынести hardcoded AddWord exact root в compatibility adapter; general exact-symbol IOperation/CFG dispatch допускает только versioned supported constructs: scalar arithmetic/bit patterns/branches after proof; расширить signedness, side effects, provenance.",
+        "Выделить чистые typed lowering rules Core-owned; unsupported heap/async/EH/native/uncertain loops отказ. Bridge-specific projections пока остаются regression fixtures."
+      ],
+      "acceptance": [
+        "Два разных source-owned Golden метода проходят один frontend без отдельных классов-имен; semantic HWIR equals independent Golden oracle on positive/edge vectors."
+      ],
+      "refusalMutationTests": [
+        "Bad sign extension, checked overflow, recursion, unowned helper, constant-folding bug, unsupported side effect, ambiguous root."
+      ],
+      "expectedOutput": "Supported-profile capability matrix + deterministic canonical HWIR",
+      "status": "NotStarted"
+    },
+    {
+      "id": "CW-INT-07",
+      "title": "Deterministic pass integration and equivalence obligation",
+      "priority": "P1",
+      "dependsOn": [
+        "CW-INT-06"
+      ],
+      "candidateFiles": [
+        "src/CircuitWeave.Orchestration/PassExecution/DeterministicHardwarePassExecutor.cs",
+        "src/CircuitWeave.Orchestration/PassExecution/External/ExternalOptimizationCandidateExecutor.cs",
+        "src/CircuitWeave.Orchestration/HardwareCompilationCoordinator.cs"
+      ],
+      "implementation": [
+        "Добавить optional pre-emission hook Existing Executor с actual module snapshots; revalidate outputs, record per-pass before/after digests and cache; semantics-changing passes remain unproven until independent check.",
+        "Убрать опасность overwrite in-place; journal merged into existing stage receipt; script/optimizer policy only via existing bridge."
+      ],
+      "acceptance": [
+        "Serial/parallel determinism, cache replay, failed pass rollback, changed semantic pass must not become verified."
+      ],
+      "refusalMutationTests": [
+        "Nondeterministic pass, mutable shared module, stale cache, wrong child digest, optimizer wrong RTL, cancellation after partial result."
+      ],
+      "expectedOutput": "Versioned pass execution journal + revalidated design",
+      "status": "NotStarted"
+    },
+    {
+      "id": "CW-INT-08",
+      "title": "Native CIRCT backend emission through existing SPI",
+      "priority": "P0",
+      "dependsOn": [
+        "CW-INT-05",
+        "CW-INT-06",
+        "CW-INT-14"
+      ],
+      "candidateFiles": [
+        "src/CircuitWeave.Backend.Circt/CirctBackend.cs",
+        "src/CircuitWeave.Backend.Circt/CirctScalarCandidateEmitter.cs",
+        "src/CircuitWeave.Backend.Circt/HierarchicalCirctMlirLowerer.cs",
+        "src/CircuitWeave.Orchestration/HardwareCompilationCoordinator.cs"
+      ],
+      "implementation": [
+        "Реализовать approved IHardwareBackend.Em itAsync (фактический EmitAsync) через существующий candidate emitter и ToolBridge для admitted profiles; freeze RTL files within owned session, SHA digests, exact flags, failed-tool diagnostics.",
+        "Развести EmissionSucceeded vs independently AcceptedHardware на новой версии DTO, без изменения текущего доказательного gate; разработать multi-module hw/comb/seq lowering постепенно."
+      ],
+      "acceptance": [
+        "CLI/Coordinator производит фактический pinned .sv, синтаксический lint, повторный byte-identical run; до verifier status remains candidate."
+      ],
+      "refusalMutationTests": [
+        "Wrong binary hash, unsupported state/memory, malformed .sv, post-run tampering, missing tool, stdout truncation."
+      ],
+      "expectedOutput": "Owned candidate RTL file set + real CIRCT run receipt",
+      "status": "NotStarted"
+    },
+    {
+      "id": "CW-INT-09",
+      "title": "Candidate artifact lifecycle and publisher integration",
+      "priority": "P0",
+      "dependsOn": [
+        "CW-INT-05",
+        "CW-INT-08"
+      ],
+      "candidateFiles": [
+        "src/CircuitWeave.Orchestration/External/Acceptance/Ext15CandidatePublicationPreflight.cs",
+        "src/CircuitWeave.Visualization.Publishing/StudioCompilationPublicationService.cs",
+        "src/CircuitWeave.Visualization.Publishing/StudioSnapshotPublisher.cs"
+      ],
+      "implementation": [
+        "Публиковать только revalidated HWIR+candidate RTL из ResearchCandidateAsync и даже после дальнейшей verification failure; пройти Ext15 candidate preflight, CAS publication via existing StudioSnapshotPublisher.",
+        "Сохранить отдельные statuses stage result/verification; copy raw proof/physical as supplementary untrusted facts; no fake Accepted or synthetic preview digest."
+      ],
+      "acceptance": [
+        "Real candidate publishes one immutable bundle on success; refusal does not update stable manifest; signed source/target/circt hashes linked."
+      ],
+      "refusalMutationTests": [
+        "Stale HWIR, mutated RTL same name, fake proof PASS, duplicate supplement, output crash during staging, mutable file."
+      ],
+      "expectedOutput": "Candidate-only build history and live project pointer",
+      "status": "NotStarted"
+    },
+    {
+      "id": "CW-INT-10",
+      "title": "Independent verification inputs and Golden oracle attestation",
+      "priority": "P0",
+      "dependsOn": [
+        "CW-INT-03",
+        "CW-INT-04",
+        "CW-INT-05"
+      ],
+      "candidateFiles": [
+        "src/CircuitWeave.Verification/IndependentLadder/VerificationInputs.cs",
+        "src/CircuitWeave.Verification/VerificationContracts.cs",
+        "src/CircuitWeave.Verification/IndependentLadder/IndependentVerificationRunner.cs"
+      ],
+      "implementation": [
+        "Реальные frozen VerificationMaterial provider и independently qualified oracle for supported Golden scalar method; external source/assembly attestation links to current binding and chosen inputs.",
+        "Golden runtime sandbox/replay policy для stateful source, separate environment. Bridge Observed delegate не принимается автоматически как independently trusted."
+      ],
+      "acceptance": [
+        "Golden oracle and exact input vectors read from immutable session; provenance gate verifies source/assembly+symbol; mismatch blocks."
+      ],
+      "refusalMutationTests": [
+        "Different oracle assembly, in-process arbitrary delegate, changed vector list, stale PDB, invalid source digest, timeout."
+      ],
+      "expectedOutput": "Qualified oracle materials and scope-specific attestation",
+      "status": "NotStarted"
+    },
+    {
+      "id": "CW-INT-11",
+      "title": "Real native RTL simulation and formal/equivalence adapters",
+      "priority": "P0",
+      "dependsOn": [
+        "CW-INT-08",
+        "CW-INT-10",
+        "CW-INT-14"
+      ],
+      "candidateFiles": [
+        "src/CircuitWeave.Verification/External/Simulation/IcarusVectorSimulationProvider.cs",
+        "src/CircuitWeave.Verification/External/Sby/SbyFormalProofProvider.cs",
+        "src/CircuitWeave.Verification/External/Eqy/EqyRtlEquivalenceProvider.cs",
+        "src/CircuitWeave.Verification/IndependentLadder/PinnedProcessVerificationAdapter.cs"
+      ],
+      "implementation": [
+        "Соединить existing Icarus/Verilator transport, SBY and EQY raw adapters с approved native tool host, record actual source/RTL/target/stimulus paths, output hashes, witness/property scope.",
+        "Поставить independent attestation verifier, проверяющий сами результаты в заявленном scope; temporal proofs отдельны от scalar proof."
+      ],
+      "acceptance": [
+        "Golden↔RTL native simulation + wrong-sign/latency/width mutation detected; qualified formal witness validates independently, unknown/timeout remain blocked."
+      ],
+      "refusalMutationTests": [
+        "Missing proof file, text PASS forgery, no actual solver, changed RTL after check, expected mismatch, censored trace."
+      ],
+      "expectedOutput": "Native simulator/formal receipts with independent scope",
+      "status": "NotStarted"
+    },
+    {
+      "id": "CW-INT-12",
+      "title": "Evidence authority, immutable replay and acceptance",
+      "priority": "P0",
+      "dependsOn": [
+        "CW-INT-04",
+        "CW-INT-09",
+        "CW-INT-10",
+        "CW-INT-11"
+      ],
+      "candidateFiles": [
+        "src/CircuitWeave.Bindings/Resolution/BindingContracts.cs",
+        "src/CircuitWeave.Bindings/Resolution/BindingEvidenceRules.cs",
+        "src/CircuitWeave.Verification/IndependentLadder/IndependentVerificationRunner.cs",
+        "src/CircuitWeave.Orchestration/HardwareCompilationCoordinator.cs"
+      ],
+      "implementation": [
+        "Реальные IBindingEvidenceArtifactReader, IIndependentBindingEvidenceVerifier и stage attestation authority, accepted policy by scalar/stateful scope; prevent self-certification.",
+        "Стабильный evidence DAG, one binding→many proofs, re-read current source+target+tool before promotion and before publication."
+      ],
+      "acceptance": [
+        "Only fully independently checked required stages promote; read-only new workspace replay compares tool/artifact digests; forced mutation demotes."
+      ],
+      "refusalMutationTests": [
+        "Forged receipt, changed lock, optional NotRun promoted, mismatched target, replaced executable, replay data missing."
+      ],
+      "expectedOutput": "Scoped Accepted RTL with evidence package (not CPU universal Verified)",
+      "status": "NotStarted"
+    },
+    {
+      "id": "CW-INT-13",
+      "title": "Stateful hardware and HybridCPU CPU composition",
+      "priority": "P0/P1",
+      "dependsOn": [
+        "CW-INT-04",
+        "CW-INT-06",
+        "CW-INT-08",
+        "CW-INT-10",
+        "CW-INT-11"
+      ],
+      "candidateFiles": [
+        "src/CircuitWeave.HWIR/Nodes.cs",
+        "src/CircuitWeave.HWIR/Modules.cs",
+        "src/CircuitWeave.HybridCPU/HybridCpuComponents.cs",
+        "docs/roadmap/circuitweave/07_HybridCPU_Porting_Matrix.md"
+      ],
+      "implementation": [
+        "Versioned clock/reset/enable, next-state, RAM ports/latency/collision, ready-valid, SMT/lane, pipeline/retire/replay, traps; modular elaboration and source-bound qualified stateful lowering.",
+        "Rank4 4-way scheduler, HardPinned lane6 и memory arbitration остаются Blocked до авторитетного контракта; modules compose gradually to CPU top."
+      ],
+      "acceptance": [
+        "First counter/reset and RAM slice show independent multicycle Golden↔RTL traces; sub-systems registered in one hierarchy; CPU accepted only after full proofs."
+      ],
+      "refusalMutationTests": [
+        "Wrong clock edge, reset polarity, stale count, rank4 guess, memory alias, stall/replay duplication, retire ordering."
+      ],
+      "expectedOutput": "Stateful profile + verified subsystem composition; entire CPU No-Go until end",
+      "status": "NotStarted"
+    },
+    {
+      "id": "CW-INT-14",
+      "title": "Approved external EDA execution and isolation",
+      "priority": "P0",
+      "dependsOn": [
+        "CW-INT-01",
+        "CW-INT-05"
+      ],
+      "candidateFiles": [
+        "src/CircuitWeave.ToolBridge/PinnedProcessToolBridge.cs",
+        "src/CircuitWeave.ToolBridge/External/ExternalToolActionPlanner.cs",
+        "src/CircuitWeave.Orchestration/External/IsolatedFlows/OfflineEdamFlowPlanner.cs"
+      ],
+      "implementation": [
+        "Существующий ToolBridge retains process identity/argv/audit; attach reviewed OS-specific isolation driver for Windows and Linux: CPU/RSS/descendants/wall-clock/output/file race, immutable mounts/roots and no network.",
+        "Replace unconditional CW-EXT01-ISOLATION refusal only when runtime can attest required budgets; no plain arbitrary shell/Python/PATH; safe rollback and child-tree termination."
+      ],
+      "acceptance": [
+        "Approved local native fixture executes inside bounded host and reports actual isolation; hostile fixture cannot escape budgets, touch Golden or create untracked outputs."
+      ],
+      "refusalMutationTests": [
+        "CPU/RSS runaway, child spawn, symlink TOCTOU, network egress, PATH injection, DLL preload, cancellation, locked output."
+      ],
+      "expectedOutput": "Reviewable isolated native execution capability via one existing ToolBridge",
+      "status": "NotStarted"
+    },
+    {
+      "id": "CW-INT-15",
+      "title": "Automated FPGA synthesis/P&R/STA vertical slice",
+      "priority": "P1",
+      "dependsOn": [
+        "CW-INT-08",
+        "CW-INT-12",
+        "CW-INT-14"
+      ],
+      "candidateFiles": [
+        "src/CircuitWeave.Orchestration/External/TargetFlows/ExternalTargetDescriptorAdapter.cs",
+        "src/CircuitWeave.Orchestration/External/TargetImplementationContracts.cs",
+        "src/CircuitWeave.Orchestration/External/TargetFlows/ExternalTargetReportImporter.cs"
+      ],
+      "implementation": [
+        "Один approved iCE40 HX8K CT256 flow: accepted RTL+exact filelist+pins → Yosys synth → mapped netlist equivalence → nextpnr P&R → timing analysis, budgets and tool audit.",
+        "Raw reports remain ReportOnly until independent target observation qualifier validates source/target/constraints/input report provenance; no auto-programming."
+      ],
+      "acceptance": [
+        "Actual FPGA native run and frozen netlist/PCF/timing receipts tied to accepted RTL; no fabricated WNS; rerun same input and compare outputs/declared nondeterminism."
+      ],
+      "refusalMutationTests": [
+        "Wrong part, unconstrained clock, mismatched pin, changed P&R result, source candidate not accepted, incomplete report."
+      ],
+      "expectedOutput": "Reproducible target-specific FPGA implementation receipt",
+      "status": "NotStarted"
+    },
+    {
+      "id": "CW-INT-16",
+      "title": "ASIC target flow and signoff separation",
+      "priority": "P1/P2",
+      "dependsOn": [
+        "CW-INT-13",
+        "CW-INT-14",
+        "CW-INT-15"
+      ],
+      "candidateFiles": [
+        "src/CircuitWeave.Orchestration/External/TargetFlows/ExternalTargetDescriptorAdapter.cs",
+        "src/CircuitWeave.Orchestration/External/TargetImplementationContracts.cs",
+        "docs/implementation/EXT12_Targets.md"
+      ],
+      "implementation": [
+        "Separate approved Sky130HD OpenROAD/OpenSTA/PDK flow: library/corner/license pins, synth, floorplan, placement, CTS, routing, extraction, STA and required DRC/LVS checks.",
+        "Physical signoff remains independent third-party/target-specific gate; report import cannot infer ASIC verified from WNS or success code."
+      ],
+      "acceptance": [
+        "Real routed database and per-corner constraints/STA/DRC/LVS output independently checked; negative library/corner/DRC failures block signoff."
+      ],
+      "refusalMutationTests": [
+        "Wrong PDK cell, missing parasitics, unconstrained endpoint, LVS mismatch, stale tech LEF, tool exit-only PASS."
+      ],
+      "expectedOutput": "Qualified ASIC target report bundle; no automatic tapeout",
+      "status": "NotStarted"
+    }
+  ]
+}
