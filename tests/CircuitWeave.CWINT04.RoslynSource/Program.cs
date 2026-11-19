@@ -66,16 +66,18 @@ static class Program
         RoslynIndependentBindingCapture Capture, IReadOnlyList<HardwareBindingEntry> Bindings);
 
     private static HardwareBindingEntry MakeBinding(CSharpCompilation compilation,
-        byte[] source, string name, string module, string bindingId, string profile)
+        byte[] source, string name, string module, string bindingId, string profile,
+        IReadOnlyDictionary<string, string>? capturedSourcePins = null)
     {
         IMethodSymbol method = compilation.GetTypeByMetadataName("Fixture.Scalar")!
             .GetMembers(name).OfType<IMethodSymbol>()
             .Single(x => x.Parameters.Length == 2);
         string digest = Sha(source);
+        string selectedPath = method.DeclaringSyntaxReferences.Single().SyntaxTree.FilePath;
         HardwareBindingSource selected = new()
         {
             Repository = "https://github.com/fixtures/Synthetic",
-            Commit = GitCommit, Path = PathName, Assembly = AssemblyName,
+            Commit = GitCommit, Path = selectedPath, Assembly = AssemblyName,
             Type = "Fixture.Scalar", Member = name, MemberKind = "method",
             ParameterTypes = ["System.UInt64", "System.UInt64"],
             ReturnType = "System.UInt64", GenericArity = 0,
@@ -88,8 +90,10 @@ static class Program
         };
         Dictionary<string, string> treePins = new(StringComparer.Ordinal)
         {
-            [PathName] = digest
+            [selectedPath] = digest
         };
+        if (capturedSourcePins is not null)
+            treePins = new Dictionary<string, string>(capturedSourcePins, StringComparer.Ordinal);
         string graph = new RoslynOwnedBodyClosureAnalyzer()
             .Analyze(compilation, method, treePins).CanonicalDigest;
         return new HardwareBindingEntry
@@ -183,6 +187,236 @@ static class Program
             [new RoslynBindingCapturedFile(PathName, source ?? f.Source)],
             [new RoslynBindingCapturedFile("ref/System.Private.CoreLib.dll", core ?? f.CoreLibrary)],
             pe ?? f.Pe, pdb ?? f.Pdb, roslynVersion ?? RoslynVersion);
+
+    // Two independent source roots, a third source-owned helper and full
+    // in-memory PE/PDB emission from explicit v2 Csc options. Each root is
+    // independently selected, rebound and checked against a v0.3 multi-lock.
+    // These are local test compilation bytes, NOT Golden task-time Csc receipts.
+    private static void RunV2ProfileMatrix()
+    {
+        const string subPath = "src/Sub.cs";
+        const string helperPath = "src/Helpers.cs";
+        byte[] sourceA = Encoding.UTF8.GetBytes("""
+            namespace Fixture;
+            public static partial class Scalar
+            {
+            #if FEATURE
+                public static ulong Add(ulong lhs, ulong rhs) { return Helpers.Sum(lhs, rhs); }
+            #else
+                public static ulong Add(ulong lhs, ulong rhs) { return lhs ^ rhs; }
+            #endif
+            }
+            """);
+        byte[] sourceB = Encoding.UTF8.GetBytes("""
+            namespace Fixture;
+            public static partial class Scalar
+            {
+                public static ulong Sub(ulong lhs, ulong rhs) { return lhs - rhs; }
+            }
+            """);
+        byte[] helperSource = Encoding.UTF8.GetBytes("""
+            namespace Fixture;
+            public static class Helpers
+            {
+                public static ulong Sum(ulong lhs, ulong rhs) { return lhs + rhs; }
+            }
+            """);
+        byte[] core = File.ReadAllBytes(typeof(object).Assembly.Location);
+        string[] sourcePaths = [PathName, subPath, helperPath];
+        byte[][] contents = [sourceA, sourceB, helperSource];
+        CSharpParseOptions parse = new(LanguageVersion.Preview, DocumentationMode.Parse,
+            SourceCodeKind.Regular, preprocessorSymbols: ["FEATURE"]);
+        SyntaxTree[] trees = sourcePaths.Select((p, i) =>
+            CSharpSyntaxTree.ParseText(
+                new UTF8Encoding(false, true).GetString(contents[i]), parse, p, Encoding.UTF8))
+            .ToArray();
+        CSharpCompilation compiled = CSharpCompilation.Create(AssemblyName, trees,
+            [MetadataReference.CreateFromImage(core)],
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary,
+                optimizationLevel: OptimizationLevel.Release, checkOverflow: false,
+                allowUnsafe: false, deterministic: true,
+                nullableContextOptions: NullableContextOptions.Enable));
+        using MemoryStream peStream = new();
+        using MemoryStream pdbStream = new();
+        var emit = compiled.Emit(peStream, pdbStream,
+            options: new EmitOptions(debugInformationFormat: DebugInformationFormat.PortablePdb));
+        Check(emit.Success, "v2 real PE/PDB multi-source Roslyn emission: " +
+            string.Join(";", emit.Diagnostics));
+        byte[] frozenPe = peStream.ToArray();
+        byte[] frozenPdb = pdbStream.ToArray();
+        var pins = sourcePaths.Select((p, i) => (p, hash: Sha(contents[i])))
+            .ToDictionary(x => x.p, x => x.hash, StringComparer.Ordinal);
+        string languageProfile = HardwareBindingLockCodec.MultiBindingProfile;
+        HardwareBindingEntry add = MakeBinding(compiled, sourceA, "Add",
+            "v2_add", "fixture.v2.add", languageProfile, pins);
+        HardwareBindingEntry sub = MakeBinding(compiled, sourceB, "Sub",
+            "v2_sub", "fixture.v2.sub", languageProfile, pins);
+        HardwareBindingsManifest manifest = new()
+        {
+            GeneratorTargetFramework = "net11.0",
+            Toolchain = new HardwareBindingsToolchain
+            {
+                SdkPin = "11.0.100-rc.2.26504.105", LanguageVersion = "15.0",
+                HardwareLanguageProfile = languageProfile, Backend = "circt"
+            },
+            Bindings = [add, sub]
+        };
+        HwTargetDescription target = new("portable", "generic", "circt",
+            ToolchainDigest: HardwareBindingLockCodec.ComputeToolchainDigest(manifest));
+        var args = new List<string>
+        {
+            "/target:library", "/out:" + AssemblyName + ".dll", "/langversion:15.0",
+            "/optimize+", "/deterministic+", "/unsafe-", "/checked-",
+            "/nullable:enable", "/debug:portable", "/define:FEATURE",
+            "/reference:ref/System.Private.CoreLib.dll"
+        };
+        args.AddRange(sourcePaths);
+        var profile = new RoslynCscProfileV2(
+            RoslynCscProfileV2.SchemaId, "15.0", "enable", false,
+            ["FEATURE"], sourcePaths, ["ref/System.Private.CoreLib.dll"], args,
+            [], [], [], manifest.Toolchain.SdkPin,
+            Sha(File.ReadAllBytes(typeof(CSharpCompilation).Assembly.Location)));
+        RoslynBindingCapturedFile[] capturedSources =
+        [
+            new(PathName, sourceA), new(subPath, sourceB), new(helperPath, helperSource)
+        ];
+        RoslynBindingCapturedFile[] references =
+        [
+            new("ref/System.Private.CoreLib.dll", core)
+        ];
+        RoslynIndependentBindingCapture NewCapture(
+            RoslynCscProfileV2? chosen = null,
+            HardwareBindingsManifest? m = null,
+            byte[]? pe = null, byte[]? pdb = null,
+            RoslynBindingCapturedFile[]? sources = null)
+            => new(m ?? manifest, target, AssemblyName, sources ?? capturedSources,
+                references, pe ?? frozenPe, pdb ?? frozenPdb,
+                RoslynVersion, chosen ?? profile);
+
+        var verifier = new RoslynIndependentBindingSourceVerifier(NewCapture());
+        var a = verifier.Capture(add);
+        var b = verifier.Capture(sub);
+        Check(a.PrimaryAssembly.Sha256 == Sha(frozenPe) &&
+            b.Closure.PrimaryPdbDigest == Sha(frozenPdb),
+            "two independently rebound roots reproduce exact frozen PE/PDB");
+        Check(a.OwnedBodyReferences.Count == 1 &&
+            a.OwnedBodyReferences.Single().Sha256 == Sha(helperSource) &&
+            b.OwnedBodyReferences.Count == 0,
+            "selected root A owns helper source while root B has independent closure");
+        Check(a.Closure.CompilerInputsDigest == b.Closure.CompilerInputsDigest &&
+            a.Closure.OwnedBodyGraphDigest != b.Closure.OwnedBodyGraphDigest,
+            "same ordered Csc inputs but independent source-owned method graphs");
+        var resolver = new HardwareBindingResolver(verifier);
+        var resolved = resolver.ResolveAll(manifest,
+            new Dictionary<string, HwSourceClosure>(StringComparer.Ordinal)
+            {
+                [add.BindingId] = a.Closure,
+                [sub.BindingId] = b.Closure
+            });
+        Check(resolved.Count == 2 &&
+            resolved.All(x => x.Verdict == HwAdmissionVerdict.Admitted),
+            "two v2 profile roots independently admitted under existing P02");
+        HardwareBindingsLock locked = new HardwareBindingLockWriter()
+            .CreateLock(manifest, resolved, target);
+        Check(locked.SchemaVersion == HardwareBindingLockCodec.MultiBindingSchemaVersion,
+            "v2 Csc profile remains strict v0.3 multi-lock, no v0.1 downgrade");
+        HardwareBindingLockCodec.RequireCurrent(locked, manifest, resolved, target);
+
+        // Misstated observed argv/flags are rejected before compilation.
+        Refuse(IndependentBindingSourceDiagnosticCodes.CscOptionsMismatch,
+            () => NewCapture(profile with
+            {
+                CscArguments = [..args, "/warnaserror+"]
+            }));
+        Refuse(IndependentBindingSourceDiagnosticCodes.CscOptionsMismatch,
+            () => NewCapture(profile with { SourcePaths = [PathName, helperPath, subPath] }));
+        Refuse(IndependentBindingSourceDiagnosticCodes.CscOptionsMismatch,
+            () => NewCapture(profile with { GeneratorPaths = ["generator.dll"] }));
+        Refuse(IndependentBindingSourceDiagnosticCodes.CscOptionsMismatch,
+            () => NewCapture(profile with { AnalyzerPaths = ["analyzer.dll"] }));
+        Refuse(IndependentBindingSourceDiagnosticCodes.CscOptionsMismatch,
+            () => NewCapture(profile with { GeneratedSourcePaths = ["generated/G.cs"] }));
+        Refuse(IndependentBindingSourceDiagnosticCodes.CscOptionsMismatch,
+            () => NewCapture(profile with { CheckOverflow = true }));
+        Refuse(IndependentBindingSourceDiagnosticCodes.CscOptionsMismatch,
+            () => NewCapture(profile with { LanguageVersion = "14.0" }));
+        Refuse(IndependentBindingSourceDiagnosticCodes.CscOptionsMismatch,
+            () => NewCapture(profile with { SdkPin = "11.0.unpinned" }));
+        Refuse(IndependentBindingSourceDiagnosticCodes.CscOptionsMismatch,
+            () => NewCapture(profile with { RoslynAssemblySha256 = new string('f', 64) })
+                is var stale ? new RoslynIndependentBindingSourceVerifier(stale).Capture(add) : throw new Exception());
+
+        // Correctly restated but incorrect -define changes the compiled binary.
+        List<string> alternateArgs = args.Select(x =>
+            x == "/define:FEATURE" ? "/define:OTHER" : x).ToList();
+        var alternate = profile with
+        {
+            Defines = ["OTHER"], CscArguments = alternateArgs
+        };
+        Refuse(IndependentBindingSourceDiagnosticCodes.PePdbMismatch,
+            () => new RoslynIndependentBindingSourceVerifier(NewCapture(alternate)).Capture(add));
+
+        byte[] alteredPdb = (byte[])frozenPdb.Clone();
+        alteredPdb[^1] ^= 1;
+        Refuse(IndependentBindingSourceDiagnosticCodes.PePdbMismatch,
+            () => new RoslynIndependentBindingSourceVerifier(
+                NewCapture(pdb: alteredPdb)).Capture(add));
+        byte[] alteredHelper = Encoding.UTF8.GetBytes(
+            Encoding.UTF8.GetString(helperSource).Replace("lhs + rhs", "lhs ^ rhs"));
+        Refuse(IndependentBindingSourceDiagnosticCodes.PePdbMismatch,
+            () => new RoslynIndependentBindingSourceVerifier(NewCapture(sources:
+            [
+                capturedSources[0], capturedSources[1], new(helperPath, alteredHelper)
+            ])).Capture(add));
+        Refuse(IndependentBindingSourceDiagnosticCodes.CscOptionsMismatch,
+            () => NewCapture(sources: [capturedSources[0], capturedSources[1]]));
+
+        var wrongHelper = add with
+        {
+            Hardware = add.Hardware with
+            {
+                SemanticId = RoslynIndependentBindingSourceVerifier.SemanticPrefix +
+                    new string('0', 64)
+            }
+        };
+        var wrongHelperManifest = manifest with { Bindings = [wrongHelper, sub] };
+        Refuse(IndependentBindingSourceDiagnosticCodes.OwnedGraphMismatch,
+            () => new RoslynIndependentBindingSourceVerifier(
+                NewCapture(m: wrongHelperManifest)).Capture(wrongHelper));
+        var wrongPort = add with
+        {
+            Hardware = add.Hardware with { ResultWidth = 32 }
+        };
+        Refuse(IndependentBindingSourceDiagnosticCodes.OwnedGraphMismatch,
+            () => new RoslynIndependentBindingSourceVerifier(
+                NewCapture(m: manifest with { Bindings = [wrongPort, sub] }))
+                .Capture(wrongPort));
+        var wrongClock = add with
+        {
+            Hardware = add.Hardware with { Clock = "clk" }
+        };
+        Refuse(IndependentBindingSourceDiagnosticCodes.CscOptionsMismatch,
+            () => new RoslynIndependentBindingSourceVerifier(
+                NewCapture(m: manifest with { Bindings = [wrongClock, sub] }))
+                .Capture(wrongClock));
+        var wrongTarget = add with
+        {
+            Policy = add.Policy with { Target = "other" }
+        };
+        Refuse(IndependentBindingSourceDiagnosticCodes.CscOptionsMismatch,
+            () => new RoslynIndependentBindingSourceVerifier(
+                NewCapture(m: manifest with { Bindings = [wrongTarget, sub] }))
+                .Capture(wrongTarget));
+        var staleRef = resolved[1] with
+        {
+            OwnedSourceClosure = resolved[1].OwnedSourceClosure! with
+            { CompilerInputsDigest = new string('e', 64) }
+        };
+        LockStale(() => HardwareBindingLockCodec.RequireCurrent(locked,
+            manifest, [resolved[0], staleRef], target));
+        Console.WriteLine("CW-INT-04 v2 explicit options / two-root Roslyn matrix: PASS; " +
+            "synthetic source, actual runtime PE/PDB, NOT original Golden.");
+    }
 
     public static void Main()
     {
@@ -432,6 +666,7 @@ static class Program
             }
             catch (OperationCanceledException) { }
         }
+        RunV2ProfileMatrix();
         Console.WriteLine("CW-INT-04 Roslyn source re-emission / multi-parent refusal checks: " +
             checks + " checks; NO RTL PROOF or Git commit attestation.");
     }
