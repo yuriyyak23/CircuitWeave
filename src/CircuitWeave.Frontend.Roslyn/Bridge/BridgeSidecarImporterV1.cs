@@ -172,6 +172,7 @@ public static class BridgeSidecarImporterV1
             }
             var referenceHashes = new HashSet<string>(StringComparer.Ordinal);
             var metadataHashes = new HashSet<string>(StringComparer.Ordinal);
+            var ownedBodyHashes = new HashSet<string>(StringComparer.Ordinal);
             for (int i = 0; i < references.GetArrayLength(); i++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -190,6 +191,7 @@ public static class BridgeSidecarImporterV1
                     metadata.Contains(i) ? "metadata-only" : "unselected";
                 RequireString(item, "Role", role);
                 if (role == "metadata-only") metadataHashes.Add(hash);
+                if (role == "owned-body") ownedBodyHashes.Add(hash);
                 string path = SafeRelativePath(request.ReferenceImagePaths[i]);
                 if (!seen.Add(path))
                     Reject("CWINT03_PATH_COLLISION", "Source/reference path alias or case collision.");
@@ -214,7 +216,11 @@ public static class BridgeSidecarImporterV1
                 string[] methodArgs = Arguments(root.GetProperty("MethodArguments"));
                 if (token is null && (typeArgs.Length > 0 || methodArgs.Length > 0))
                     Reject("CWINT03_AMBIGUOUS_ROOT", "Generic root requires exact metadata token.");
-                string identity = root.GetRawText();
+                string identity = JsonSerializer.Serialize(new
+                {
+                    TypeName = type, MethodName = method, MetadataToken = token,
+                    TypeArguments = typeArgs, MethodArguments = methodArgs
+                });
                 if (!keys.Add(identity))
                     Reject("CWINT03_DUPLICATE_ROOT", "Duplicate exact root selector.");
                 if (token is null && !selectorsWithoutToken.Add(type + "\n" + method))
@@ -254,22 +260,64 @@ public static class BridgeSidecarImporterV1
                     if (value.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(value.GetString()))
                         Reject("CWINT03_FACTS", "Invalid root identity.");
                 var methodKeys = new HashSet<string>(StringComparer.Ordinal);
+                var methodRows = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
                 foreach (JsonElement m in methods.EnumerateArray())
                 {
                     Shape(m, MethodKeys);
                     string identity = NonEmpty(m, "StableIdentity", 2048);
                     if (!methodKeys.Add(identity)) Reject("CWINT03_FACTS", "Duplicate method identity.");
+                    methodRows.Add(identity, m);
                     string methodPe = RequiredHash(m, "PeSha256");
                     if (metadataHashes.Contains(methodPe))
                         Reject("CWINT03_UNOWNED_BODY", "Compiler method claims metadata-only image as executable body.");
+                    if (methodPe != peHash && !ownedBodyHashes.Contains(methodPe))
+                        Reject("CWINT03_UNBOUND_METHOD_PE", "Executable method PE is neither primary nor owned-body.");
+                    if (NonEmpty(m, "ImportStatus", 32) != "Success")
+                        Reject("CWINT03_FACTS", "Imported method is not a successful software candidate.");
                     Count(m.GetProperty("DirectCallees"), 0, 8192, "direct callees");
                 }
-                foreach (JsonElement edge in edges.EnumerateArray()) Shape(edge, EdgeKeys);
+                if (candidate || status == "Candidate")
+                {
+                    var rootIds = rootIdentities.EnumerateArray()
+                        .Select(x => x.GetString()!).ToArray();
+                    if (rootIds.Distinct(StringComparer.Ordinal).Count() != rootIds.Length ||
+                        rootIds.Any(id => !methodRows.ContainsKey(id)))
+                        Reject("CWINT03_ROOT_FACTS", "Compiler roots are not in its imported method inventory.");
+                    foreach (BridgeRootSelection selection in roots)
+                    {
+                        int matches = rootIds.Count(id =>
+                        {
+                            JsonElement row = methodRows[id];
+                            return row.GetProperty("DeclaringType").GetString() == selection.TypeName &&
+                                row.GetProperty("MethodName").GetString() == selection.MethodName &&
+                                (selection.MetadataToken is null ||
+                                 row.GetProperty("MetadataToken").GetInt32() == selection.MetadataToken);
+                        });
+                        if (matches != 1)
+                            Reject("CWINT03_ROOT_FACTS", "Selected source root does not uniquely match imported compiler method.");
+                    }
+                    if (methodRows.Values.Any(row => row.GetProperty("DirectCallees")
+                        .EnumerateArray().Any(x => !methodRows.ContainsKey(x.GetString() ?? ""))))
+                        Reject("CWINT03_UNOWNED_BODY", "Imported method claims callee without owned executable body.");
+                }
+                foreach (JsonElement edge in edges.EnumerateArray())
+                {
+                    Shape(edge, EdgeKeys);
+                    if (status == "Candidate" &&
+                        (!methodRows.ContainsKey(NonEmpty(edge, "Caller", 2048)) ||
+                         !methodRows.ContainsKey(NonEmpty(edge, "Callee", 2048))))
+                        Reject("CWINT03_UNOWNED_BODY", "Unclosed compiler call edge.");
+                }
                 foreach (JsonElement map in maps.EnumerateArray())
                 {
                     Shape(map, MapKeys);
-                    if (metadataHashes.Contains(RequiredHash(map, "PeSha256")))
+                    string mapPe = RequiredHash(map, "PeSha256");
+                    if (metadataHashes.Contains(mapPe))
                         Reject("CWINT03_UNOWNED_BODY", "Source map claims a metadata-only assembly.");
+                    if (status == "Candidate" &&
+                        (mapPe != peHash || RequiredHash(map, "PdbSha256") != pdbHash ||
+                         !methodRows.ContainsKey(NonEmpty(map, "MethodIdentity", 2048))))
+                        Reject("CWINT03_MAP", "Primary PDB source map is bound to the wrong PE/PDB/method.");
                     // PDB source checksum algorithm/length is not fixed by the sidecar contract.
                     JsonElement checksum = map.GetProperty("Checksum");
                     if (checksum.ValueKind is not (JsonValueKind.Null or JsonValueKind.String) ||
