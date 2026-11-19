@@ -233,5 +233,7 @@ Check(cancelPropagated, "cancellation propagated without native start");
 Check(Sha(descriptor.Inputs["netlist"]) == netlistBefore,
     "fixture source bytes unchanged before/after");
 
+checks += StageChainSmoke.Run(ExternalTargetDescriptorAdapter.Plan(request), plan, raw);
+
 Console.WriteLine($"CW-INT16 CONTRACT SMOKE: {checks} data-only assertions completed; " +
     "native synth/P&R/STA/DRC/LVS NOT RUN; Golden source NOT MOUNTED; ASIC signoff BLOCKED.");
