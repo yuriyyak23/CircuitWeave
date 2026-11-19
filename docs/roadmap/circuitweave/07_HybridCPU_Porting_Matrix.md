@@ -1,4 +1,6 @@
 # HybridCPU Processor: матрица портирования
+> **CW-INT-13 (2026-11-19, partial/Blocked):** Core now has an optional, versioned [stateful intent preflight](../../implementation/CW_INT_13_Sequential_Intent_Preflight.md) for canonical HWIR digest, 1R/1W memory geometry, clock/reset/enable, ready-valid wiring and 4 SMT / 8 typed lanes / HardPinned 6 / rank4 refusal. This is a structural gate only: no new source-proved subsystem, independent multicycle RTL receipt, native memory implementation, or CPU top has been obtained. All subsystems listed below keep their existing evidence scope; Processor remains **INCOMPLETE**.
+
 
 Интеграция не завершена. Статус и ограничения доказательств приведены в [состоянии интеграции](../../implementation/P16_Processor_Traceability_20261114.md). Коммит модели и захваченные байты рабочего дерева необходимо различать.
 

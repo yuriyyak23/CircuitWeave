@@ -19,14 +19,24 @@ public sealed record StudioCompilerPublicationRequest(
     string? SourceDigest = null,
     string? BindingsLockDigest = null,
     StudioRtlMappingCandidateSet? MappingCandidates = null,
-    string? ExpectedManifestSha256 = null);
+    string? ExpectedManifestSha256 = null,
+    bool RequireMissingManifest = false);
 
 /// <summary>
 /// Artifact bytes supplied by an *already run* external tool or verification stage.
 /// A user-controlled file or tool exit code does not establish independent proof.
 /// </summary>
 public sealed record StudioSupplementArtifact(
-    string Id, StudioArtifactKind Kind, string FileName, byte[] Bytes, string Sha256);
+    string Id, StudioArtifactKind Kind, string FileName, byte[] Bytes, string Sha256,
+    bool Unindexed = false);
+
+/// <summary>
+ /// Raw, already captured report bytes. Tool claims are recorded as untrusted facts,
+ /// never executed or accepted as proof; original paths are relative source identities.
+ /// </summary>
+public sealed record StudioCandidateRawReport(
+    string Id, string OriginalRelativePath, byte[] Bytes, string Sha256,
+    string ToolId, string ToolVersion, string ToolBinarySha256);
 
 public enum StudioPublicationStatus { CandidateOnly, Blocked, Refused }
 
@@ -60,7 +70,20 @@ public interface IStudioCompilationPublicationService
     Task<StudioCompilationPublicationResult> CompileAndPublishAsync(
         HardwareCompilationRequest request, string projectId, string title,
         string buildId, string workspaceRoot, CancellationToken cancellationToken = default);
+
+    /// <summary>Research path only: no binding promotion, verification or accepted RTL.</summary>
+    Task<StudioCandidatePublicationResult> ResearchAndPublishCandidateAsync(
+        HardwareCompilationRequest request, string projectId, string title,
+        string buildId, string workspaceRoot,
+        IReadOnlyList<StudioCandidateRawReport>? rawReports = null,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult(new StudioCandidatePublicationResult(null, null,
+            "CWSP0104: This publication service does not support candidate research."));
 }
+
+public sealed record StudioCandidatePublicationResult(
+    HardwareCandidateResearchResult? Research, StudioPublicationReceipt? Publication,
+    string? PublicationRefusal);
 
 public sealed record StudioCompilationPublicationResult(
     HardwareCompilationResult Compilation, StudioPublicationReceipt? Publication,

@@ -35,6 +35,7 @@ public sealed class IndependentVerificationRunner(
         Dictionary<VerificationStage, VerificationEvidence> outcomes = new Dictionary<VerificationStage, VerificationEvidence>();
         List<HwDiagnostic> diagnostics = new List<HwDiagnostic>();
         VerificationMaterial? material = null;
+        string rtlRoot = rtlDirectory;
         string source = ""; string hwir = ""; string rtl = "";
         string lockDigest = ""; string toolchain = ""; string target = ""; string oracleDigest = "";
         string inputDigest = "";
@@ -78,6 +79,7 @@ public sealed class IndependentVerificationRunner(
                 .ConfigureAwait(false);
             if (material is null)
                 throw new VerificationRefusal("HWV0600", "No verification material supplied.");
+            rtlRoot = material.FrozenRtlDirectory ?? rtlDirectory;
             foreach (VerificationRequirement requirement in material.Requirements)
             {
                 if (!Enum.IsDefined(requirement.Stage))
@@ -238,7 +240,7 @@ public sealed class IndependentVerificationRunner(
         {
             try
             {
-                rtl = ImmutableVerificationEvidence.HashFiles(rtlDirectory, material.RtlFiles);
+                rtl = ImmutableVerificationEvidence.HashFiles(rtlRoot, material.RtlFiles);
                 rtlOk = true;
             }
             catch (Exception ex)
@@ -257,6 +259,11 @@ public sealed class IndependentVerificationRunner(
                 if (oracleDigest != material.OracleSourceSha256 || oracle is null ||
                     material.Vectors.Count is 0 or > 4096)
                     throw new VerificationRefusal("HWV0607", "Pinned independent Golden oracle/vectors unavailable.");
+                if (material.ExpectedVectorPayloadSha256 is not null &&
+                    ImmutableVerificationEvidence.HashText(JsonSerializer.Serialize(material.Vectors)) !=
+                        material.ExpectedVectorPayloadSha256)
+                    throw new VerificationRefusal("HWV1012",
+                        "Frozen vector list was reordered, shortened or mutated.");
                 if (oracleProvenanceGate is null)
                     throw new VerificationRefusal("HWV0620",
                         "No independent authority tying the injected oracle to Golden source.");
@@ -328,9 +335,9 @@ public sealed class IndependentVerificationRunner(
                     if (pin.Sha256 == oracleDigest)
                         throw new VerificationRefusal("HWV0608",
                             "Oracle and simulator must have distinct provenances.");
-                    VerificationToolRun run = await simulator.RunAsync(material, rtlDirectory, ct)
+                    VerificationToolRun run = await simulator.RunAsync(material, rtlRoot, ct)
                         .ConfigureAwait(false);
-                    string digest = CheckToolRun(run, pin, rtlDirectory, material.RtlFiles);
+                    string digest = CheckToolRun(run, pin, rtlRoot, material.RtlFiles);
                     List<VerificationVectorPair>? pairs = JsonSerializer.Deserialize<List<VerificationVectorPair>>(run.OutputPayload);
                     if (pairs is null || pairs.Count != expected.Count)
                         throw new VerificationRefusal("HWV0610", "Simulation lacks complete paired vectors.");
@@ -342,7 +349,11 @@ public sealed class IndependentVerificationRunner(
                             !ImmutableVerificationEvidence.SameMap(pairs[i].Output.Outputs,
                                 expected[i].Outputs))
                             throw new VerificationRefusal("HWV0611",
-                                $"First RTL/Golden vector mismatch at index {i}.");
+                                "RTL/Golden witness: " + JsonSerializer.Serialize(new
+                                {
+                                    index = i, input = material.Vectors[i],
+                                    golden = expected[i], rtl = pairs[i].Output
+                                }));
                     }
                     Put(VerificationStage.RtlSimulation, VerificationDisposition.Passed,
                         artifact: digest, command: run.ExactCommandLine,
@@ -370,9 +381,9 @@ public sealed class IndependentVerificationRunner(
             try
             {
                 ValidateToolPin(pin);
-                VerificationToolRun run = await tools.RunAsync(stage, material, rtlDirectory, ct)
+                VerificationToolRun run = await tools.RunAsync(stage, material, rtlRoot, ct)
                     .ConfigureAwait(false);
-                string digest = CheckToolRun(run, pin, rtlDirectory, material.RtlFiles);
+                string digest = CheckToolRun(run, pin, rtlRoot, material.RtlFiles);
                 VerificationToolClaim? proof = JsonSerializer.Deserialize<VerificationToolClaim>(run.OutputPayload);
                 string requiredVerdict = stage is VerificationStage.BoundedFormal or
                     VerificationStage.RtlEquivalence ? "proven" : "completed";
@@ -476,7 +487,7 @@ public sealed class IndependentVerificationRunner(
         {
             try
             {
-                if (ImmutableVerificationEvidence.HashFiles(rtlDirectory, material.RtlFiles) != rtl)
+                if (ImmutableVerificationEvidence.HashFiles(rtlRoot, material.RtlFiles) != rtl)
                     Put(VerificationStage.RtlSimulation, VerificationDisposition.Blocked,
                         "HWV0618", "RTL input changed during tool execution.");
             }
@@ -498,6 +509,47 @@ public sealed class IndependentVerificationRunner(
             {
                 Put(VerificationStage.GoldenVectors, VerificationDisposition.Blocked,
                     "HWV0618", ex.Message);
+            }
+        }
+
+        // Recheck both the captured artifacts and their still-live producer inputs.
+        // A tool that rewrites original files after snapshotting cannot preserve PASS.
+        if (material.OriginalInputPins.Count != 0 || material.FrozenInputPins.Count != 0)
+        {
+            try
+            {
+                foreach (VerificationFilePin pin in material.OriginalInputPins
+                    .Concat(material.FrozenInputPins))
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (!ImmutableVerificationEvidence.IsSha256(pin.Sha256) ||
+                        ImmutableVerificationEvidence.ReadPinnedFile(
+                            pin.AbsolutePath, 32 * 1024 * 1024) != pin.Sha256)
+                        throw new VerificationRefusal("HWV1012",
+                            "Original or frozen material mutated: " + pin.AbsolutePath);
+                }
+                if (inputDigest.Length != 0 && inputDigest !=
+                    ImmutableVerificationEvidence.HashText(JsonSerializer.Serialize(material.Vectors)))
+                    throw new VerificationRefusal("HWV1012", "Frozen vector order or content changed.");
+                if ((material.ManifestSnapshotSha256 is not null &&
+                    ImmutableVerificationEvidence.HashText(JsonSerializer.Serialize(material.Manifest)) !=
+                        material.ManifestSnapshotSha256) ||
+                    (material.ResolutionSnapshotSha256 is not null &&
+                    ImmutableVerificationEvidence.HashText(JsonSerializer.Serialize(material.Resolutions)) !=
+                        material.ResolutionSnapshotSha256) ||
+                    (material.TargetSnapshotSha256 is not null &&
+                    ImmutableVerificationEvidence.HashText(JsonSerializer.Serialize(material.Target)) !=
+                        material.TargetSnapshotSha256))
+                    throw new VerificationRefusal("HWV1012",
+                        "Mutable session manifest, resolution or target changed.");
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (Exception ex)
+            {
+                Put(VerificationStage.SourceIdentity, VerificationDisposition.Blocked,
+                    "HWV1012", ex.Message);
+                Put(VerificationStage.GoldenVectors, VerificationDisposition.Blocked,
+                    "HWV1012", "Frozen verification inputs no longer match captured bytes.");
             }
         }
 
