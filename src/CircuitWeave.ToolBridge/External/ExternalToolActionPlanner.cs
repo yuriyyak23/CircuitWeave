@@ -87,7 +87,6 @@ public sealed class ExternalToolActionPlanner
             string absolute = Path.GetFullPath(Path.Combine(cwd, input.RelativePath));
             if (!IsUnder(cwd, absolute))
                 throw new ExternalToolRefusal("CW-EXT01-INPUT", "Input leaves closed workspace.");
-            RequireNoLinks(cwd, absolute);
             try
             {
                 await using FileStream stream = ExternalLinuxInputFile.OpenRegularRead(cwd, input.RelativePath, input.SizeBytes);
