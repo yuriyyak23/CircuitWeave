@@ -108,8 +108,7 @@ HwPortContract[] memoryPorts =
 var ram = new HwMemoryContract(16, 8, 1, 1, 1,
     HwReadDuringWrite.OldData, "clk", false);
 var memModule = new HwModule("ram_slice", "ram_slice", memoryPorts,
-    [new HwMemoryNode("mem", ram, origin),
-     new HwOutputDriveNode("fixture_drive", "rdata", "wdata", origin)], [],
+    [new HwMemoryNode("mem", ram, origin)], [],
     new HwHardwareContract("fixture.ram.v1", HwModuleKind.Clocked, memoryPorts,
         new HwTimingContract(1, 1, "clk"), Memory: ram),
     origin, ClockDomains: [new HwClockDomain("clk", HwClockEdge.Rising, null)]);
@@ -127,19 +126,101 @@ Expect(memDesign, memIntent with { Memories = [memBinding with { WriteAddressPor
     HwSequentialIntentStatus.Refused, "CW-INT13-013");
 var wrongLatency = MakeDesign(memModule with
 {
-    Nodes = [new HwMemoryNode("mem", ram with { ReadLatency = 0 }, origin),
-        memModule.Nodes[1]]
+    Nodes = [new HwMemoryNode("mem", ram with { ReadLatency = 0 }, origin)]
 });
 Expect(wrongLatency, RePin(wrongLatency, memIntent),
     HwSequentialIntentStatus.Refused, "CW-INT13-013");
 var undefinedCollision = MakeDesign(memModule with
 {
     Nodes = [new HwMemoryNode("mem",
-        ram with { ReadDuringWrite = HwReadDuringWrite.Undefined }, origin),
-        memModule.Nodes[1]]
+        ram with { ReadDuringWrite = HwReadDuringWrite.Undefined }, origin)]
 });
 Expect(undefinedCollision, RePin(undefinedCollision, memIntent),
     HwSequentialIntentStatus.Refused, "CW-INT13-013");
+
+// Without a memory-read-result node, a direct write-data bypass to the
+// read-data output must never be mistaken for a RAM data path.
+var fakeRam = MakeDesign(memModule with
+{
+    Nodes = [memModule.Nodes[0],
+        new HwOutputDriveNode("fake_memory_data", "rdata", "wdata", origin)]
+});
+Expect(fakeRam, RePin(fakeRam, memIntent), HwSequentialIntentStatus.Refused, "CW-INT13-021");
+var mismatchedMemory = MakeDesign(memModule with
+{
+    Contract = memModule.Contract! with
+    {
+        Memory = ram with { ReadLatency = 2 }
+    }
+});
+Expect(mismatchedMemory, RePin(mismatchedMemory, memIntent),
+    HwSequentialIntentStatus.Refused, "CW-INT13-019");
+var portMismatch = MakeDesign(counterModule with
+{
+    Contract = counterModule.Contract! with { Ports = counterPorts.Skip(1).ToArray() }
+});
+Expect(portMismatch, RePin(portMismatch, counterIntent),
+    HwSequentialIntentStatus.Refused, "CW-INT13-018");
+var missingOrigin = MakeDesign(counterModule with { Origin = null });
+Expect(missingOrigin, RePin(missingOrigin, counterIntent),
+    HwSequentialIntentStatus.Refused, "CW-INT13-023");
+var illegalNext = MakeDesign(counterModule with
+{
+    Nodes = [counterNodes[0] is HwRegisterNode q ? q with { NextValue = "out" } : counterNodes[0],
+        counterNodes[1]]
+});
+Expect(illegalNext, RePin(illegalNext, counterIntent),
+    HwSequentialIntentStatus.Refused, "CW-INT13-011");
+
+// One canonical design may contain a combinational wrapper and a clocked child.
+// Width matching alone is insufficient: the child clock and reset must remain
+// actual parent clock/reset inputs, not arbitrary data wires.
+HwPortContract[] wrapperPorts =
+[
+    .. counterPorts,
+    new("rogue_clk", HwPortDirection.Input, one),
+    new("rogue_rst", HwPortDirection.Input, one)
+];
+var instanceConnections = new Dictionary<string, string>(StringComparer.Ordinal)
+{
+    ["clk"] = "clk", ["rst"] = "rst", ["en"] = "en",
+    ["din"] = "din", ["out"] = "out"
+};
+var childInstance = new HwInstanceNode("u_counter", "counter", instanceConnections,
+    new Dictionary<string, string>(), Origin: origin);
+var wrapper = new HwModule("wrapper", "wrapper", wrapperPorts, [],
+    [childInstance], new HwHardwareContract("fixture.wrapper.v1",
+        HwModuleKind.Combinational, wrapperPorts, new HwTimingContract(0, 1)), origin);
+HwDesign Hierarchy(HwModule top) => new("hwir/v0.1", top.Id,
+    [top, counterModule], new HwToolchainIdentity("11.0.100", "15.0",
+        "hwp-components-structural-v1", "none"), []);
+HwSequentialIntentV1 HierarchyIntent(HwDesign graph) => counterIntent with
+{
+    CanonicalHwirSha256 = Pin(graph)
+};
+var completeHierarchy = Hierarchy(wrapper);
+Expect(completeHierarchy, HierarchyIntent(completeHierarchy),
+    HwSequentialIntentStatus.Blocked, "CW-INT13-017");
+HwDesign Rewire(string childPort, string parentSignal)
+{
+    var altered = new Dictionary<string, string>(instanceConnections, StringComparer.Ordinal)
+    {
+        [childPort] = parentSignal
+    };
+    return Hierarchy(wrapper with
+    {
+        Instances = [childInstance with { PortConnections = altered }]
+    });
+}
+var wrongClockMapping = Rewire("clk", "rogue_clk");
+Expect(wrongClockMapping, HierarchyIntent(wrongClockMapping),
+    HwSequentialIntentStatus.Refused, "CW-INT13-020");
+var wrongResetMapping = Rewire("rst", "rogue_rst");
+Expect(wrongResetMapping, HierarchyIntent(wrongResetMapping),
+    HwSequentialIntentStatus.Refused, "CW-INT13-020");
+var outputToInput = Rewire("out", "din");
+Expect(outputToInput, HierarchyIntent(outputToInput),
+    HwSequentialIntentStatus.Refused, "CW-INT13-020");
 
 // Channel contract makes backpressure semantics explicit, not proven.
 HwPortContract[] channelPorts =
