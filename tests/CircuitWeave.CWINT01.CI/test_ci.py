@@ -121,5 +121,63 @@ class ContractTests(unittest.TestCase):
             self.assertEqual('Blocked: independent RTL acceptance, native signoff and full Processor CPU', r['downstream'])
 
 
+    def test_new_build_output_in_golden_is_detected(self):
+        with tempfile.TemporaryDirectory() as td:
+            golden = Path(td) / 'golden'; golden.mkdir()
+            (golden / 'Cpu.cs').write_bytes(b'class Cpu {}')
+            a = ci.source_snapshot(golden)
+            output = golden / 'obj'; output.mkdir()
+            (output / 'leak.dll').write_bytes(b'forbidden')
+            b = ci.source_snapshot(golden)
+            self.assertEqual(a['treeSha256'], b['treeSha256'])
+            self.assertNotEqual(a['worktreeSha256'], b['worktreeSha256'])
+
+    def test_failed_restore_is_failed_not_blocked_or_passed(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / 'core'; root.mkdir()
+            (root / 'global.json').write_text('{"sdk":{"version":"11.0.100-rc.2.26504.105"}}')
+            def command(argv, cwd):
+                if argv[0] == 'git': return 0, b'aaaa\n'
+                if 'restore' in argv: return 1, b'NU1301: unreachable NuGet\n'
+                if '--version' in argv: return 0, b'11.0.100-rc.2.26504.105\n'
+                return 0, b'.NET info\n'
+            with mock.patch.object(ci, 'get_command', side_effect=command):
+                self.assertEqual(20, ci.execute(root, Path(td) / 'logs'))
+            r = json.loads((Path(td) / 'logs/receipt.v1.json').read_text())
+            self.assertEqual('Failed', r['result'])
+            self.assertEqual('Failed', r['matrix']['mandatoryManaged'])
+            failed = [x for x in r['commands'] if x['exitCode'] != 0]
+            self.assertEqual(1, len(failed))
+            raw = (Path(td) / 'logs' / failed[0]['log']).read_bytes()
+            self.assertEqual(ci.digest(raw), failed[0]['logSha256'])
+
+    def test_mutation_during_managed_run_marks_receipt_failed(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / 'core'; root.mkdir()
+            golden = Path(td) / 'golden'; golden.mkdir()
+            source = golden / 'Golden.cs'; source.write_bytes(b'class Golden {}')
+            (root / 'global.json').write_text('{"sdk":{"version":"11.0.100-rc.2.26504.105"}}')
+            cli = root / 'src/CircuitWeave.Cli/CircuitWeave.Cli.csproj'; cli.parent.mkdir(parents=True)
+            cli.write_text('<Project><ItemGroup><ProjectReference Include="../../../missing/bridge.csproj"/></ItemGroup></Project>')
+            def command(argv, cwd):
+                if argv[0] == 'git': return 0, b'aaaa\n'
+                if '--version' in argv: return 0, b'11.0.100-rc.2.26504.105\n'
+                if 'run' in argv:
+                    source.write_bytes(b'class Golden { /* MUTATION */ }')
+                return 0, b'ok\n'
+            with mock.patch.object(ci, 'get_command', side_effect=command):
+                self.assertEqual(20, ci.execute(root, Path(td) / 'logs', golden))
+            r = json.loads((Path(td) / 'logs/receipt.v1.json').read_text())
+            self.assertEqual('Failed', r['goldenSource']['status'])
+            self.assertEqual('Failed', r['result'])
+
+    def test_cancelled_or_timed_out_subprocess_never_passes(self):
+        import subprocess
+        with mock.patch.object(ci.subprocess, 'run', side_effect=subprocess.TimeoutExpired(['dotnet','build'], 600, b'partial')):
+            rc, raw = ci.get_command(['dotnet', 'build'], Path('.'))
+        self.assertEqual(124, rc)
+        self.assertIn(b'TIMEOUT', raw)
+
+
 if __name__ == '__main__':
     unittest.main()
