@@ -40,8 +40,27 @@ internal static class BindingEvidenceRules
             ["state-transition-contract"] = HwProofLevel.CycleAccurate,
             ["cycle-differential"] = HwProofLevel.CycleAccurate,
             ["formal-equivalence"] = HwProofLevel.Functional,
-            ["architectural-retire"] = HwProofLevel.Architectural
+            ["architectural-retire"] = HwProofLevel.Architectural,
+            // Explicit P06 v2 stage spellings. Legacy v0.2 labels remain supported;
+            // mixing the profiles cannot reduce the mandatory independent ladder.
+            ["SourceIdentity"] = HwProofLevel.SyntaxOnly,
+            ["HardwareAdmission"] = HwProofLevel.SyntaxOnly,
+            ["CanonicalHwir"] = HwProofLevel.SyntaxOnly,
+            ["GoldenVectors"] = HwProofLevel.Functional,
+            ["RtlSimulation"] = HwProofLevel.Functional,
+            ["BoundedFormal"] = HwProofLevel.Functional,
+            ["RtlEquivalence"] = HwProofLevel.Functional,
+            ["CycleEquivalence"] = HwProofLevel.CycleAccurate,
+            ["RetireTraceEquivalence"] = HwProofLevel.Architectural,
+            ["Synthesis"] = HwProofLevel.Functional,
+            ["TimingAndArea"] = HwProofLevel.Functional
         };
+
+    private static readonly string[] P06Mandatory =
+    [
+        "SourceIdentity", "HardwareAdmission", "CanonicalHwir", "GoldenVectors",
+        "RtlSimulation", "BoundedFormal", "RtlEquivalence"
+    ];
 
     public static BindingEvidenceGateResult Evaluate(
         HardwareBindingEntry binding, HardwareBindingsLock bindingLock,
@@ -119,12 +138,19 @@ internal static class BindingEvidenceRules
                 !Stages.ContainsKey(stage)))
             return Refuse(BindingEvidenceDiagnosticCodes.UnsupportedLadderStage,
                 "Required ladder contains duplicate or unrecognized stage; INT-05 qualification required.");
-        // A manifest cannot weaken the minimum combinational acceptance ladder to shape-only.
-        string[] mandatory = new[] { "exact-identity", "golden-vectors",
-            "rtl-simulation", "negative-refusal" };
+        // Both profiles are recognized, but an unchecked mixed-profile set is
+        // not a route around negative refusal or the formal/EQY P06 obligations.
+        bool p06Profile = required.Any(stage => P06Mandatory.Contains(stage, StringComparer.Ordinal));
+        bool legacyProfile = required.Any(stage => stage is
+            "exact-identity" or "golden-vectors" or "rtl-simulation" or "negative-refusal");
+        if (p06Profile && legacyProfile)
+            return Refuse(BindingEvidenceDiagnosticCodes.UnsupportedLadderStage,
+                "Mixed legacy/P06 stage names are not an accepted evidence profile.");
+        string[] mandatory = p06Profile ? P06Mandatory :
+            ["exact-identity", "golden-vectors", "rtl-simulation", "negative-refusal"];
         if (mandatory.Any(stage => !required.Contains(stage, StringComparer.Ordinal)))
             return Refuse(BindingEvidenceDiagnosticCodes.MissingLadderStage,
-                "Scalar combinational binding is missing an independent functional/refusal stage.");
+                "Scalar evidence profile omits a mandatory independent verification stage.");
 
         if (evidence.Count != required.Count || binding.Evidence is null ||
             binding.Evidence.Count != evidence.Count ||
