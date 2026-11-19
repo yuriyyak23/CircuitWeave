@@ -192,4 +192,5 @@ public sealed record HardwareBindingsContractLockV03(
     IReadOnlyList<LockedBindingContractV03> Bindings);
 public sealed record LockedBindingContractV03(string BindingId, int Revision, string HardwareDigest);
 public sealed record VersionedHardwareBindingsLock(
-    string SchemaVersion, HardwareBindingsLock? V01, HardwareBindingsContractLockV03? V02);
+    string SchemaVersion, HardwareBindingsLock? V01, HardwareBindingsContractLockV03? V02,
+    HardwareBindingsLock? V03 = null);
