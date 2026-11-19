@@ -16,8 +16,11 @@ public sealed class CirctCliBackend : IHardwareBackend
 {
     public string BackendId => "circt-cli";
 
-    // Candidate emission must be invoked explicitly through CirctScalarCandidateEmitter.
-    // This acceptance-facing interface cannot be satisfied by a compiler invocation.
+    // CW-INT-08 has a candidate file sealer (CirctCandidateWorkspace), but
+    // CW-INT-14 has not supplied qualified native isolation. Neither a
+    // candidate blob nor an unisolated ToolBridge invocation can authorize
+    // production EmitAsync. Keep the historical SPI refusal until the
+    // existing isolation owner is integrated and independently tested.
     public Task<HardwareBackendResult> EmitAsync(HwValidatedDesign design,
         HardwareBackendOptions options, CancellationToken cancellationToken = default)
     {
