@@ -1,0 +1,45 @@
+name: cw-int13-sequential-intent-structural-only
+
+on:
+  pull_request:
+    paths:
+      - 'src/CircuitWeave.HWIR/SequentialIntentPreflight.cs'
+      - 'tests/CircuitWeave.CWINT13.SequentialIntent.Smoke/**'
+      - '.github/workflows/cw-int13-sequential-intent.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  structural-preflight-not-proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout exact PR source
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Use pinned SDK from repository
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          global-json-file: global.json
+      - name: Actual SDK
+        run: dotnet --info
+      - name: Restore standalone contract regression only
+        run: dotnet restore tests/CircuitWeave.CWINT13.SequentialIntent.Smoke/CircuitWeave.CWINT13.SequentialIntent.Smoke.csproj
+      - name: Build standalone contract regression only
+        run: dotnet build tests/CircuitWeave.CWINT13.SequentialIntent.Smoke/CircuitWeave.CWINT13.SequentialIntent.Smoke.csproj --no-restore -c Release
+      - name: Run positive/negative/mutation cases and report actual raw log digest
+        shell: bash
+        run: |
+          set -o pipefail
+          dotnet run --project tests/CircuitWeave.CWINT13.SequentialIntent.Smoke/CircuitWeave.CWINT13.SequentialIntent.Smoke.csproj --no-build -c Release 2>&1 | tee cw-int13-structural.log
+          result=$?
+          printf 'structural fixture exit=%s\n' "$result"
+          sha256sum cw-int13-structural.log
+          exit "$result"
+      - name: Explicitly distinguish native receipts from fixture tests
+        shell: bash
+        run: |
+          echo "CW-INT-13 native Golden multicycle vs RTL: NotRun"
+          echo "CW-INT-13 CPU temporal qualification: Blocked"
+          echo "CW-INT-13 accepted RTL / target observation / Physical signoff: Blocked"

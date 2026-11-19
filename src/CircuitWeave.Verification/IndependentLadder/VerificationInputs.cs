@@ -29,7 +29,23 @@ public sealed record VerificationMaterial
     public IReadOnlyList<RetireTraceEvent>? RtlRetire { get; init; }
     public IReadOnlyList<CycleTraceEvent>? GoldenCycles { get; init; }
     public IReadOnlyList<CycleTraceEvent>? RtlCycles { get; init; }
+    /// <summary>Owned frozen RTL workspace; null for legacy DI fixtures.</summary>
+    public string? FrozenRtlDirectory { get; init; }
+    /// <summary>Source, closure, vector manifest and tool inputs rehashed after execution.</summary>
+    public IReadOnlyList<VerificationFilePin> OriginalInputPins { get; init; } = [];
+    public IReadOnlyList<VerificationFilePin> FrozenInputPins { get; init; } = [];
+    public string? OracleAssemblyFile { get; init; }
+    public string? OraclePdbFile { get; init; }
+    public string? OracleAssemblySha256 { get; init; }
+    public string? OraclePdbSha256 { get; init; }
+    public string? VectorSetSha256 { get; init; }
+    public string? ExpectedVectorPayloadSha256 { get; init; }
+    public string? ManifestSnapshotSha256 { get; init; }
+    public string? ResolutionSnapshotSha256 { get; init; }
+    public string? TargetSnapshotSha256 { get; init; }
 }
+
+public sealed record VerificationFilePin(string AbsolutePath, string Sha256);
 
 public sealed record VerificationRtlFile(string RelativePath, string Sha256);
 public sealed record VerificationToolPin(string ExecutablePath, string Sha256,

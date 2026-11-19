@@ -83,7 +83,8 @@ public static class ProductionPipelineCommand
                 throw new InvalidDataException("CW-INT-05: empty request.");
             if (request.Session is not null || !string.IsNullOrEmpty(request.VerificationWorkspace) ||
                 request.Source?.Toolchain is null || request.Binding is null ||
-                request.Target is null || request.BackendOptions is null)
+                request.Target is null || request.BackendOptions is null ||
+                request.PreEmissionOptimization is not null)
                 throw new InvalidDataException("CW-INT-05: request must not supply a mutable session or output path.");
 
             // Pin original bytes (never write them), and distinguish worktree bytes

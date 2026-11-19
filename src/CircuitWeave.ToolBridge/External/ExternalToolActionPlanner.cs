@@ -152,9 +152,9 @@ public sealed class ExternalToolActionPlanner
     }
 
     /// <summary>
-    /// Explicit approved-launch boundary. Current PinnedProcessToolBridge has no CPU/RSS
-    /// containment, so ALL EDA process launches are refused here. This is intentional,
-    /// not a fake or partially enforced budget. Re-review on a separate runner PR.
+    /// Explicit approved-launch boundary. Revalidates frozen source bytes and the Linux
+    /// executable pin AFTER approval, then refuses until a reviewed OS isolation driver
+    /// can enforce every mandatory limit. Preflight alone is not an execution permit.
     /// </summary>
     public async Task<ExternalToolObservation> ExecuteApprovedAsync(ExternalPlannedAction plan,
         string approvedActionDigest, CancellationToken cancellationToken = default)
@@ -163,11 +163,14 @@ public sealed class ExternalToolActionPlanner
         cancellationToken.ThrowIfCancellationRequested();
         if (!string.Equals(plan.ActionDigest, approvedActionDigest, StringComparison.Ordinal))
             throw new ExternalToolRefusal("CW-EXT01-APPROVAL", "Approved digest does not match exact plan.");
-        // The bridge enforces elapsed time and bounded captured output, but not CPU/RSS.
-        // Do not invoke _bridge (including on a seemingly trusted or local workspace).
-        await Task.CompletedTask;
+        // Check actual bytes at the last possible approval boundary. These checks are
+        // NOT atomic with an eventual exec and cannot replace fd-backed read-only mounts.
+        await ApprovedExecutionPreflight.RevalidateAsync(plan, cancellationToken)
+            .ConfigureAwait(false);
+        // Do not invoke _bridge until an OS-specific driver has proven process-tree,
+        // CPU/RSS, no-network, read-only mounts, output-file bounds and kill semantics.
         throw new ExternalToolRefusal("CW-EXT01-ISOLATION",
-            "CPU/RSS budgets and workspace-file TOCTOU cannot be enforced by current bridge.");
+            "OS-enforced CPU/RSS, descendants, no-network and immutable input mounts are not attested.");
     }
 
     /// <summary>Verify runner audit and return only an untrusted raw process observation.</summary>
@@ -218,7 +221,7 @@ public sealed class ExternalToolActionPlanner
         return builder.ToImmutable();
     }
 
-    private static string RequireCanonicalDirectory(string directory)
+    internal static string RequireCanonicalDirectory(string directory)
     {
         try
         {
@@ -249,10 +252,10 @@ public sealed class ExternalToolActionPlanner
         !path.StartsWith('/') && !path.Contains("//", StringComparison.Ordinal) &&
         path.Split('/').All(part => part is not ("" or "." or ".."));
 
-    private static bool IsUnder(string directory, string file) =>
+    internal static bool IsUnder(string directory, string file) =>
         file.StartsWith(directory.TrimEnd('/') + "/", StringComparison.Ordinal);
 
-    private static void RequireNoLinks(string root, string file)
+    internal static void RequireNoLinks(string root, string file)
     {
         try
         {

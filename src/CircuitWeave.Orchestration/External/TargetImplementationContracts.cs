@@ -1,4 +1,5 @@
-// EXT12: target-specific raw reports only. Independent verification remains the sole evidence authority.
+// EXT12 / CW-INT-15: target-specific raw reports only.
+// Independent verification remains the sole evidence authority.
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -11,6 +12,8 @@ public sealed record ExternalTargetImplementationRequest(string TargetDescriptor
 {
     /// <summary>Explicit in-memory snapshot for data-only target flow planning.</summary>
     public ExternalTargetFlowDescriptor? Descriptor { get; init; }
+    /// <summary>Optional CW-INT-16 nominal Sky130HD physical collateral (never execution approval).</summary>
+    public Sky130HdPhysicalProfile? Sky130HdProfile { get; init; }
 }
 
 public enum ExternalTargetImplementationStatus
@@ -30,11 +33,13 @@ public sealed record ExternalTargetImplementationObservation(string? TimingRepor
     public string? DiagnosticCode { get; init; }
     public string? TargetPart { get; init; }
     public string? PlanDigest { get; init; }
-    /// <summary>EXT12 cannot grant verification or timing-closure authority.</summary>
+    /// <summary>Optional immutable preflight INPUT identities; never native output receipts.</summary>
+    public Ice40PreflightSnapshot? Ice40Preflight { get; init; }
+    /// <summary>EXT12/CW-INT-15 cannot grant verification or timing-closure authority.</summary>
     public bool IsQualifiedPpa => false;
 }
 
-/// <summary>Data-only interface. A native executor requires separate tool/runtime approval.</summary>
+/// <summary>Existing SPI; native execution needs a separately approved ToolBridge.</summary>
 public interface IExternalTargetImplementationProvider
 {
     Task<ExternalTargetImplementationObservation> ImplementAsync(

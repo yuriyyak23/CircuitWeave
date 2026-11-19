@@ -1,4 +1,6 @@
 using System.Text;
+using System.Security.Cryptography;
+using CircuitWeave.Bindings.Resolution;
 using System.Text.Json;
 using CircuitWeave.Bindings;
 using CircuitWeave.Contracts;
@@ -156,6 +158,118 @@ try
         IReadOnlyList<string>> { [VerificationStage.RtlSimulation]=["sim-output.json"] });
     var golden = new TestOracle();
     var material = Material();
+
+    // CW-INT-12: separately signed fixture attestations test the P06 receipt
+    // adapters. This fixture key and fake proof are NEVER native oracle/formal proof.
+    using (ECDsa issuer = ECDsa.Create(ECCurve.NamedCurves.nistP256))
+    {
+        var authRoot = Path.Combine(root, "independent-authority-fixtures");
+        Directory.CreateDirectory(authRoot);
+        var body = Encoding.UTF8.GetBytes("fixture independent proof bytes; no native solver invoked");
+        var proofSha = ImmutableVerificationEvidence.Sha256(body);
+        string Save(string filename, byte[] bytes)
+        {
+            var path = Path.Combine(authRoot, filename);
+            File.WriteAllBytes(path, bytes);
+            return path;
+        }
+        string Signed(string name, SignedVerificationAuthorityDocument unsigned)
+        {
+            var signature = issuer.SignData(unsigned.SigningBytes(), HashAlgorithmName.SHA256,
+                DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+            return Save(name, (unsigned with
+            { SignatureBase64 = Convert.ToBase64String(signature) }).CanonicalBytes());
+        }
+
+        var sourceSha = ImmutableVerificationEvidence.Sha256(File.ReadAllBytes(sourceFile));
+        var lockSha = ImmutableVerificationEvidence.Sha256(File.ReadAllBytes(lockFile));
+        var oracleSha = ImmutableVerificationEvidence.Sha256(File.ReadAllBytes(oracleFile));
+        var hwirSha = ImmutableVerificationEvidence.Sha256(File.ReadAllBytes(hwirFile));
+        var rtlSet = Sha(string.Concat(material.RtlFiles.OrderBy(x => x.RelativePath,
+            StringComparer.Ordinal).Select(x => x.RelativePath + "\0" + x.Sha256 + "\n")));
+        var targetSha = BindingResolutionDigests.Target(target);
+        var oracleAssembly = golden.GetType().Assembly.Location;
+        var oracleDocument = new SignedVerificationAuthorityDocument(
+            SignedVerificationAuthorityDocument.Schema, "oracle-provenance",
+            "p06-fixture-issuer", binding.BindingId, "oracle-provenance",
+            sourceSha, binding.Source.SymbolDigest!, lockSha, oracleSha,
+            hwirSha, rtlSet, targetSha, "", locked.ToolchainDigest,
+            "", "", "", "", "exact-golden-method",
+            null, proofSha,
+            ImmutableVerificationEvidence.Sha256(File.ReadAllBytes(oracleAssembly)),
+            golden.GetType().AssemblyQualifiedName!, "");
+        var pin = material.SimulatorTool!;
+        var claimedOutput = Encoding.UTF8.GetBytes("fixture unsigned stage tool output");
+        var fakeRun = new VerificationToolRun(pin.Sha256, pin.Version,
+            pin.ExactCommandLine, 0, claimedOutput,
+            ImmutableVerificationEvidence.Sha256(claimedOutput), []);
+        var stageArtifact = Sha("fixture formal artifact listing only");
+        var formalDocument = new SignedVerificationAuthorityDocument(
+            SignedVerificationAuthorityDocument.Schema, "stage-attestation",
+            "p06-fixture-issuer", binding.BindingId, "BoundedFormal",
+            sourceSha, binding.Source.SymbolDigest!, lockSha, oracleSha,
+            hwirSha, rtlSet, targetSha, pin.Sha256, locked.ToolchainDigest,
+            pin.Version, pin.ExactCommandLine, fakeRun.OutputSha256,
+            stageArtifact, "all-outputs", "exhaustive", proofSha, "", "", "");
+
+        var oracleReceipt = Signed("oracle-receipt.json", oracleDocument);
+        var formalReceipt = Signed("formal-receipt.json", formalDocument);
+        var oracleProof = Save("oracle-proof.bin", body);
+        var formalProof = Save("formal-proof.bin", body);
+        var locations = new Dictionary<string, VerificationAuthorityFilePair>
+        {
+            ["oracle-provenance"] = new(oracleReceipt, oracleProof),
+            ["BoundedFormal"] = new(formalReceipt, formalProof)
+        };
+        var signedGates = new SignedIndependentVerificationGates(
+            issuer.ExportSubjectPublicKeyInfoPem(), "p06-fixture-issuer", locations);
+        Check(await signedGates.VerifyAsync(golden, material, binding,
+            CancellationToken.None) is not null,
+            "signed fixture oracle receipt matches loaded assembly and symbol");
+        Check(await signedGates.VerifyAsync(VerificationStage.BoundedFormal,
+            material, pin, fakeRun, stageArtifact, CancellationToken.None) is not null,
+            "signed fixture formal stage receipt transport");
+        var validOracleReceipt = File.ReadAllBytes(oracleReceipt);
+        try
+        {
+            var forged = SignedVerificationAuthorityDocument.ParseCanonical(
+                validOracleReceipt)! with { OracleAssemblyDigest = new string('f',64) };
+            File.WriteAllBytes(oracleReceipt, forged.CanonicalBytes());
+            Check(await signedGates.VerifyAsync(golden, material, binding,
+                CancellationToken.None) is null,
+                "modified loaded oracle assembly identity invalidates signature");
+        }
+        finally { File.WriteAllBytes(oracleReceipt, validOracleReceipt); }
+        var validFormalReceipt = File.ReadAllBytes(formalReceipt);
+        try
+        {
+            var forged = SignedVerificationAuthorityDocument.ParseCanonical(
+                validFormalReceipt)! with { Scope = "wrong-target-scope" };
+            File.WriteAllBytes(formalReceipt, forged.CanonicalBytes());
+            Check(await signedGates.VerifyAsync(VerificationStage.BoundedFormal,
+                material, pin, fakeRun, stageArtifact, CancellationToken.None) is null,
+                "scope mutation invalidates independent stage signature");
+        }
+        finally { File.WriteAllBytes(formalReceipt, validFormalReceipt); }
+        using ECDsa forgedIssuer = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var wrongAuthority = new SignedIndependentVerificationGates(
+            forgedIssuer.ExportSubjectPublicKeyInfoPem(), "p06-fixture-issuer", locations);
+        Check(await wrongAuthority.VerifyAsync(golden, material, binding,
+            CancellationToken.None) is null, "fake signer key must be refused");
+        var validProof = File.ReadAllBytes(formalProof);
+        try
+        {
+            File.WriteAllBytes(formalProof, "PASS"u8.ToArray());
+            Check(await signedGates.VerifyAsync(VerificationStage.BoundedFormal,
+                material, pin, fakeRun, stageArtifact, CancellationToken.None) is null,
+                "tool exit zero plus PASS without independently pinned proof refuses");
+        }
+        finally { File.WriteAllBytes(formalProof, validProof); }
+        Console.WriteLine("CW-INT-12 P06 signed fixture receipts PASS: stage/oracle " +
+            "signature, oracle loaded assembly, forged scope/key and bare PASS refusal; " +
+            "NO native proof.");
+    }
+
     async Task<VerificationLadderResult> Run(VerificationMaterial m,
         IIndependentRtlSimulator? sim = null,
         IIndependentVerificationTool? formalTool = null,
@@ -410,6 +524,161 @@ try
         VerificationDisposition.Blocked &&
         Stage(refusedCycles,VerificationStage.CycleEquivalence).DiagnosticCode ==
             "HWV0617", "injected false cycle PASS must refuse");
+    // CW-INT-10: actual session-owned byte capture; no Golden/RTL proof fixtures are
+    // promoted by the new provider. Fake PE/PDB must never qualify an oracle.
+    var fakePdb = Path.Combine(root, "oracle-fake.pdb");
+    Write(fakePdb, "not a portable PDB; MUST NOT be accepted as source proof");
+    string FileSha(string file) =>
+        ImmutableVerificationEvidence.Sha256(File.ReadAllBytes(file));
+    var realClosure = new HwSourceClosure(FileSha(oracleFile),
+        [FileSha(sourceFile)], [FileSha(hwirFile)]);
+    var capturedResolution = resolution with { OwnedSourceClosure = realClosure };
+    var currentLock = Path.Combine(root, "cw-int10.binding.lock.json");
+    Write(currentLock, HardwareBindingLockCodec.CanonicalJson(
+        HardwareBindingLockCodec.Create(manifest, [capturedResolution], target)));
+    var captureDescription = new VerificationSessionCapture
+    {
+        WorkspaceRoot = root,
+        Manifest = manifest,
+        Resolutions = [capturedResolution],
+        Target = target,
+        SourceFile = sourceFile,
+        LockFile = currentLock,
+        HwirFile = hwirFile,
+        OracleSourceFile = sourceFile,
+        OraclePdbFile = fakePdb,
+        RtlRelativePaths = ["candidate.sv"],
+        ClosureFilesBySha256 = new Dictionary<string,string>
+        {
+            [FileSha(oracleFile)] = oracleFile,
+            [FileSha(sourceFile)] = sourceFile,
+            [FileSha(hwirFile)] = hwirFile
+        },
+        SimulatorTool = Pin()
+    };
+    var sessionProvider = new FrozenSessionVerificationMaterialProvider(captureDescription);
+    var captured = (await sessionProvider.CaptureAsync(binding, admission.Validated!, root,
+        CancellationToken.None))!;
+    Check(captured.OriginalInputPins.Count >= 6 && captured.FrozenInputPins.Count >= 9 &&
+        captured.Vectors.Count == 22 && captured.FrozenRtlDirectory is not null &&
+        captured.ExpectedVectorPayloadSha256 ==
+            ImmutableVerificationEvidence.HashText(JsonSerializer.Serialize(captured.Vectors)),
+        "CW-INT-10 frozen source/lock/HWIR/closure/PDB/RTL/vector/tool byte captures");
+    Check(captured.Vectors[4].Inputs["lhs"] == "0x000000007fffffff" &&
+        captured.Vectors[4].Inputs["rhs"] == "0x0000000000000001",
+        "CW-INT-10 independent sign overflow edge retained");
+    var addOracle = new PinnedAddWordOracle();
+    var wrap = await addOracle.EvaluateAsync(binding, captured.Vectors[4]);
+    Check(wrap.Outputs["result"] == "0xffffffff80000000",
+        "CW-INT-10 wrap32 and sign extension independent reference");
+    var ignoredHigh = await addOracle.EvaluateAsync(binding, captured.Vectors[9]);
+    Check(ignoredHigh.Outputs["result"] == "0x0000000000000001",
+        "CW-INT-10 high half ignored by 32-bit AddWord");
+    var badSelector = binding with { Source = binding.Source with
+        { ParameterTypes = ["System.Int64", "System.UInt64"] } };
+    bool invalidSelected = false;
+    try { await addOracle.EvaluateAsync(badSelector, captured.Vectors[0]); }
+    catch (VerificationRefusal ex) when (ex.Code == "HWV1011") { invalidSelected = true; }
+    Check(invalidSelected, "CW-INT-10 wrong selected overload refused");
+
+    var secureGate = new PinnedAddWordOracleProvenanceGate();
+    Check(await secureGate.VerifyAsync(addOracle,captured,binding,CancellationToken.None) is null,
+        "CW-INT-10 invalid PE/PDB cannot grant source-mapped oracle");
+    Check(await secureGate.VerifyAsync(new TestOracle(),captured,binding,
+        CancellationToken.None) is null,
+        "CW-INT-10 arbitrary in-process delegate cannot acquire attestation");
+    var hostileOracle = new UntrustedGoldenOracleTripwire();
+    Check(await secureGate.VerifyAsync(hostileOracle,captured,binding,CancellationToken.None)
+        is null && hostileOracle.EvaluationCount == 0,
+        "CW-INT-10 unsafe in-process oracle refused without executing delegate");
+
+    // On platforms that allow symbolic-link creation, a linked Golden input is
+    // refused even though it resolves to an existing byte-identical target.
+    string linkedSource = Path.Combine(root, "cw-int10-linked-source.cs");
+    try
+    {
+        File.CreateSymbolicLink(linkedSource, sourceFile);
+        bool linkedRefused = false;
+        try
+        {
+            await new FrozenSessionVerificationMaterialProvider(captureDescription with
+            { SourceFile = linkedSource })
+                .CaptureAsync(binding, admission.Validated!, root, CancellationToken.None);
+        }
+        catch (VerificationRefusal ex) when (ex.Code == "HWV1002")
+        { linkedRefused = true; }
+        Check(linkedRefused, "CW-INT-10 symbolic-link source refused");
+    }
+    catch (UnauthorizedAccessException)
+    {
+        Console.WriteLine("CW-INT-10 symlink negative NOT RUN: OS privilege denied.");
+    }
+    catch (PlatformNotSupportedException)
+    {
+        Console.WriteLine("CW-INT-10 symlink negative NOT RUN: unsupported filesystem.");
+    }
+    finally { if (File.Exists(linkedSource)) File.Delete(linkedSource); }
+
+
+    var badVectors = captured with { Vectors = captured.Vectors.Take(2).ToArray() };
+    var cutResult = await new HardwareVerificationLadder(
+        new FixedMaterialProvider(badVectors), addOracle,
+        oracleProvenanceGate:secureGate)
+        .RunAsync(binding, admission.Validated!, root);
+    Check(Stage(cutResult,VerificationStage.GoldenVectors).DiagnosticCode == "HWV1012",
+        "CW-INT-10 shortened vector selection refused");
+    var reversed = captured with { Vectors = captured.Vectors.Reverse().ToArray() };
+    var reorderResult = await new HardwareVerificationLadder(
+        new FixedMaterialProvider(reversed), addOracle,
+        oracleProvenanceGate:secureGate)
+        .RunAsync(binding, admission.Validated!, root);
+    Check(Stage(reorderResult,VerificationStage.GoldenVectors).DiagnosticCode == "HWV1012",
+        "CW-INT-10 nondeterministic vector ordering refused");
+
+    var snapshotResult = await new HardwareVerificationLadder(
+        new FixedMaterialProvider(captured), addOracle,
+        oracleProvenanceGate:secureGate)
+        .RunAsync(binding, admission.Validated!, root);
+    Check(Stage(snapshotResult,VerificationStage.SourceIdentity).Disposition ==
+        VerificationDisposition.Passed &&
+        Stage(snapshotResult,VerificationStage.GoldenVectors).Disposition ==
+        VerificationDisposition.Blocked && snapshotResult.Disposition ==
+        VerificationDisposition.Blocked,
+        "CW-INT-10 real frozen inputs do not invent independent Golden runtime proof");
+    string originalBytes = File.ReadAllText(sourceFile);
+    File.AppendAllText(sourceFile, "// source mutation after frozen capture");
+    var mutatedOriginal = await new HardwareVerificationLadder(
+        new FixedMaterialProvider(captured), addOracle,
+        oracleProvenanceGate:secureGate)
+        .RunAsync(binding, admission.Validated!, root);
+    Check(Stage(mutatedOriginal,VerificationStage.SourceIdentity).DiagnosticCode ==
+        "HWV1012", "CW-INT-10 changed original Golden bytes invalidate replay");
+    Write(sourceFile,originalBytes);
+    Check(FileSha(sourceFile) == binding.Source.SourceDigest,
+        "CW-INT-10 fixture source restored byte-for-byte");
+
+    var staleSessionLock = Path.Combine(root, "cw-int10-stale-lock.json");
+    Write(staleSessionLock, "{}");
+    bool blockedStaleLock = false;
+    try
+    {
+        await new FrozenSessionVerificationMaterialProvider(captureDescription with
+        { LockFile = staleSessionLock })
+            .CaptureAsync(binding, admission.Validated!, root, CancellationToken.None);
+    }
+    catch (Exception) { blockedStaleLock = true; }
+    Check(blockedStaleLock, "CW-INT-10 stale/invalid lock refused before capture");
+
+    using (var alreadyCancelled = new CancellationTokenSource())
+    {
+        alreadyCancelled.Cancel();
+        bool cancelled = false;
+        try { await addOracle.EvaluateAsync(binding, captured.Vectors[0],
+            alreadyCancelled.Token); }
+        catch (OperationCanceledException) { cancelled = true; }
+        Check(cancelled, "CW-INT-10 oracle cancellation propagates");
+    }
+    // Actual Golden runtime, native simulator/formal, physical signoff: NOT RUN.
     Check(Stage(await new HardwareVerificationLadder().RunAsync(binding,
         admission.Validated!,root),VerificationStage.BoundedFormal).Disposition==
         VerificationDisposition.Blocked,"parameterless ladder never succeeds");
@@ -420,6 +689,19 @@ try
 finally
 {
     Directory.Delete(root,recursive:true);
+}
+
+sealed class UntrustedGoldenOracleTripwire : IGoldenHardwareOracle
+{
+    public int EvaluationCount { get; private set; }
+
+    public Task<GoldenOutputVector> EvaluateAsync(HardwareBindingEntry binding,
+        GoldenInputVector vector, CancellationToken ct)
+    {
+        EvaluationCount++;
+        throw new InvalidOperationException(
+            "Tripwire: untrusted injected delegate must never execute.");
+    }
 }
 
 sealed class FixedMaterialProvider(VerificationMaterial value) : IVerificationMaterialProvider

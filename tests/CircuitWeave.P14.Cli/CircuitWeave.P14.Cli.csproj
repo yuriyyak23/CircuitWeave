@@ -2,6 +2,12 @@
   <PropertyGroup>
     <OutputType>Exe</OutputType>
   </PropertyGroup>
+  <ItemGroup Condition="'$(EnableBridgeHwirCompat)' != 'true'">
+    <Compile Remove="Program.cs" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(EnableBridgeHwirCompat)' == 'true'">
+    <Compile Remove="PortableBoundarySmoke.cs" />
+  </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/CircuitWeave.Cli/CircuitWeave.Cli.csproj" />
     <None Update="fixtures/**" CopyToOutputDirectory="PreserveNewest" />

@@ -198,8 +198,11 @@ try
     StudioCompilationPublicationService service2 = new StudioCompilationPublicationService(new FakeCompiler(partial), publisher);
     StudioCompilationPublicationResult partialOutput = await service2.CompileAndPublishAsync(
         compileRequest, "hybridcpu-demo", "Demo", "partial", root);
-    Check(partialOutput.Publication is not null && partialOutput.PublicationRefusal is null,
-        "actual compiler result with validated IR may publish structural candidate");
+    Check(partialOutput.Publication is null &&
+        partialOutput.PublicationRefusal?.StartsWith("CWSP0101", StringComparison.Ordinal) == true,
+        "a refused CompileAsync result with claimed HWIR cannot enter the candidate lifecycle");
+    Check((await File.ReadAllBytesAsync(result3.StableManifestPath)).SequenceEqual(latest),
+        "refused accepted-path compilation preserves the last project pointer");
 
     // The total snapshot cap is 128 MiB; each supplemental payload remains capped at 32 MiB.
     string budgetRoot = Path.Combine(root, "over-total-budget");

@@ -15,18 +15,21 @@ public static class Program
     {
         if (args.Length > 0 && args[0] == "pipeline")
             return await ProductionPipelineCommand.RunAsync(args).ConfigureAwait(false);
+        if (args.Length >= 2 && args[0] == "bridge" && args[1] == "inspect")
+            return BridgeSidecarImportCli.Run(args);
         if (args.Length > 0 && (args[0] is "candidate" or "hwir" ||
             args.Length >= 2 && args[0] == "studio" && args[1] is "publish-addword" or "publish-subword" or "publish-multiplyword" or "publish-working-addword" or "publish-working-subword" or "publish-working-multiplyword" or "publish-working-word-dispatch" or "publish-scheduler-prefix" or "publish-scheduler-cycle-counter" or "publish-scheduler-outer-gate-refresh" or "publish-csr-access"))
             return await CandidateCliWorkflow.RunAsync(args).ConfigureAwait(false);
         if (args.Length == 1 && args[0] is "--help" or "-h" or "help")
         {
             Console.WriteLine("""
-                CircuitWeave bounded candidate CLI — .NET 11
+                CircuitWeave Core-only CLI — .NET 11. Legacy source-specific candidate commands require explicit pinned BridgeHwir compatibility.
                 Available:
                   pipeline candidate|accepted --request <absolute-json> --golden-source <absolute-file> --corelib <absolute-file> --sessions-root <existing-owned-canonical-directory> [--timeout-seconds 120]
-                      Opt-in real IHardwareCompilationCoordinator; creates new owned session, never uses test fake services.
-                      CW-INT-04 source verifier and CW-INT-08 CIRCT backend/independent attestation currently missing; Blocked is expected.
-                      JSON request is HardwareCompilationRequest without Session and with empty VerificationWorkspace.
+                      Opt-in real Coordinator; unqualified verifier/native backend remains Blocked.
+                      Request JSON must omit Session and use empty VerificationWorkspace.
+                  bridge inspect --index <absolute-import-index> --expected-revision <40-hex> --expected-sha256 <64-hex> --expected-snapshot <64-hex>
+                      Bounded sidecar/v1 software-facts import; never hardware acceptance.
                   manifest validate <path>   Strict v0.2 authoring validation + canonical SHA-256
                   candidate addword --golden-source <absolute-file> --manifest <absolute-file> --output <existing-absolute-workspace>
                       Exact pinned Golden AddWord AST projection -> validated scalar HWIR candidate only.

@@ -45,13 +45,11 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           global-json-file: global.json
-      - name: Check existing CW-INT-02 sibling dependency
+      - name: Assert CW-INT-02 Core-only compatibility remains intact
         shell: bash
         run: |
-          if [ ! -f '../HybridCPU Compilers/Compilers/HybridCPU_Compiler/HardwareBridge/HWIR/HardwareBridge.Hwir.csproj' ]; then
-            echo 'BLOCKED: CLI still requires private sibling HardwareBridge project (CW-INT-02).'
-            exit 1
-          fi
+          ! grep -Fq '../../../HybridCPU Compilers/' src/CircuitWeave.Cli/CircuitWeave.Cli.csproj
+          grep -Fq 'EnableBridgeHwirCompat' src/CircuitWeave.Cli/CircuitWeave.Cli.csproj
       - name: Restore/build actual CLI production composition
         run: |
           dotnet restore tests/CircuitWeave.CWINT05.Cli/CircuitWeave.CWINT05.Cli.csproj

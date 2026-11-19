@@ -1,8 +1,8 @@
 # CW-INT-05 — opt-in production Coordinator composition and owned sessions
 
-**Status:** bounded implementation slice; **full CW-INT-05: Blocked** by CW-INT-04, CW-INT-02 and CW-INT-08. No full CPU, native RTL, proof, FPGA/ASIC or signoff claim.
+**Status:** bounded implementation slice; **full CW-INT-05: Blocked** by independently qualified verifier/native backend and evidence prerequisites. CW-INT-02 (#2), CW-INT-04 (#7) and CW-INT-08 (#8) have merged, but merges alone are not execution evidence. No full CPU, native RTL, proof, FPGA/ASIC or signoff claim.
 
-**Baseline inspected 2026-11-19:** CircuitWeave `master@555672232e46cb4e8b157e2d1b1db1e873c4194e` (plan PR #1 merged; previous baseline `58a7c44c3353a9c95108192224b5ea190f96464b`). CW-INT-04 has no merged production independent source verifier in this baseline. The P05 frontend requires `BackendId=circt` while the acceptance-facing P00 `CirctCliBackend` reports `circt-cli` and deliberately refuses `EmitAsync`. Do **not** change these pins to manufacture a success.
+**Baseline inspected 2026-11-19:** CircuitWeave `master@555672232e46cb4e8b157e2d1b1db1e873c4194e` (plan PR #1 merged; previous baseline `58a7c44c3353a9c95108192224b5ea190f96464b`). CW-INT-04 introduced guarded multi-binding resolution; a qualified independent source verifier is not automatically installed by this merge. The P05 frontend requires `BackendId=circt` while the acceptance-facing P00 `CirctCliBackend` reports `circt-cli` and deliberately refuses `EmitAsync`. Do **not** change these pins to manufacture a success.
 
 ## Implementation ownership
 
@@ -16,8 +16,8 @@
 
 ```powershell
 dotnet --info
-# .NET SDK 11 with required pinned Roslyn dependency, and the sibling
-# HardwareBridge project path from existing CircuitWeave.Cli.csproj, must exist.
+# .NET SDK 11 and pinned Roslyn required; default CLI is Core-only.
+# BridgeHwir compatibility is separately opt-in via EnableBridgeHwirCompat.
 dotnet run --project src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -- pipeline candidate --request C:\pinned\request.json --golden-source C:\golden-read-only\source.cs --corelib C:\runtime\System.Private.CoreLib.dll --sessions-root C:\cw-owned-sessions --timeout-seconds 120
 dotnet run --project src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -- pipeline accepted --request C:\pinned\request.json --golden-source C:\golden-read-only\source.cs --corelib C:\runtime\System.Private.CoreLib.dll --sessions-root C:\cw-owned-sessions --timeout-seconds 120
 ```
@@ -42,10 +42,10 @@ These tests are committed, but **NotRun in the authoring environment**: `dotnet 
 
 | Gate | Current status | Necessary external work |
 |---|---|---|
-| CW-INT-02 portable CLI/HardwareBridge dependency | **Blocked** | Remove existing circular/out-of-tree project reference; no modification in this package |
-| CW-INT-04 independent symbol/closure verification and multi-binding lock | **Blocked** | Provide independently re-derived source/semantic ownership; no fake resolver |
+| CW-INT-02 portable CLI/HardwareBridge dependency | **Merged** | Preserve the default Core-only CLI and explicit opt-in BridgeHwir compatibility |
+| CW-INT-04 guarded multi-binding lock | **Merged; qualified source verifier Blocked** | Connect independent source/semantic ownership; no fake resolver |
 | CW-INT-06 general frontend | **Blocked** | Replace exact AddWord-only subset in separately owned change |
-| CW-INT-08 native accepted-path CIRCT backend | **Blocked** | Qualify pinned tool/RTL emission and identity; currently `CirctCliBackend.EmitAsync` refuses |
+| CW-INT-08 candidate workspace sealing | **Merged; production emission Blocked** | Qualify native isolation and pinned tool/RTL emission; currently `CirctCliBackend.EmitAsync` refuses |
 | Independent verification + P02 evidence gate | **Blocked** | Real material/oracle/simulator/formal/equivalence/attestation and evidence verifier |
 | CW-INT-09 immutable Studio publication | **NotRun** | Only stage receipt is created here; Studio remains read-only |
 | Target observation, Physical signoff, complete Processor | **NotRun/Blocked** | CW-INT-10…16 and P16 closure; no implication from a stage hash |

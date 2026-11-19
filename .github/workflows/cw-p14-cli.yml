@@ -7,8 +7,7 @@ on:
       - '.github/workflows/cw-p14-cli.yml'
       - 'docs/implementation/P14_*.md'
   push:
-    branches:
-      - 'feat/cw-p14-cli-candidate-workflows'
+    branches: [master]
   workflow_dispatch:
 
 permissions:
@@ -31,14 +30,15 @@ jobs:
           dotnet --info
           sha256sum tests/CircuitWeave.P14.Cli/fixtures/ScalarAluOps.golden.txt
           sha256sum tests/CircuitWeave.P14.Cli/fixtures/bindings.v0.2.json
-      - name: Verify P14 exclusive file ownership
+      - name: Verify P14 exclusive ownership only on P14 feature pull requests
+        if: ${{ github.event_name == 'pull_request' && (startsWith(github.head_ref, 'feat/cw-p14-') || startsWith(github.head_ref, 'fix/cw-p14-')) }}
         shell: bash
         run: |
-          git fetch origin main
+          git fetch --no-tags origin master
           python3 - <<'PY'
           import subprocess
           files = subprocess.check_output(
-              ['git','diff','--name-only','origin/main...HEAD'],text=True
+              ['git','diff','--name-only','origin/master...HEAD'],text=True
           ).splitlines()
           assert files, 'Empty P14 change set'
           assert all(

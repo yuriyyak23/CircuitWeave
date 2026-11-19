@@ -1,0 +1,294 @@
+using System.Collections.ObjectModel;
+using System.Text;
+using System.Text.Json;
+using CircuitWeave.Bindings;
+using CircuitWeave.Contracts;
+using CircuitWeave.HWIR;
+
+namespace CircuitWeave.Verification.IndependentLadder;
+
+/// <summary>
+/// Inputs supplied by the Core-owned build session. Paths are not authority:
+/// every byte is reread, bounded and checked against binding/lock/closure pins.
+/// Golden source may be outside WorkspaceRoot; only snapshots are written there.
+/// </summary>
+public sealed record VerificationSessionCapture
+{
+    public required string WorkspaceRoot { get; init; }
+    public required HardwareBindingsManifest Manifest { get; init; }
+    public required IReadOnlyList<BindingResolutionResult> Resolutions { get; init; }
+    public required HwTargetDescription Target { get; init; }
+    public required string SourceFile { get; init; }
+    public required string LockFile { get; init; }
+    public required string HwirFile { get; init; }
+    public required string OracleSourceFile { get; init; }
+    public required IReadOnlyList<string> RtlRelativePaths { get; init; }
+    /// <summary>Every primary assembly, body and metadata digest must have an actual file.</summary>
+    public required IReadOnlyDictionary<string, string> ClosureFilesBySha256 { get; init; }
+    public string? OraclePdbFile { get; init; }
+    public VerificationToolPin? SimulatorTool { get; init; }
+    public IReadOnlyDictionary<VerificationStage, VerificationToolPin> StageTools { get; init; } =
+        new Dictionary<VerificationStage, VerificationToolPin>();
+    public IReadOnlyList<VerificationRequirement> Requirements { get; init; } = [];
+}
+
+/// <summary>
+/// Creates one immutable-by-content snapshot from an existing owned session. Never
+/// starts tools, accepts Bridge Observed, resolves arbitrary delegates or promotes RTL.
+/// Every source/closure/tool file stays tracked at its original path for final replay.
+/// </summary>
+public sealed class FrozenSessionVerificationMaterialProvider(VerificationSessionCapture session)
+    : IVerificationMaterialProvider
+{
+    public const string VectorSchema = "cw.verification.addword-vectors/v1";
+    public const ulong VectorSeed = 0x4c3a9d0217f6b805UL;
+
+    public Task<VerificationMaterial?> CaptureAsync(HardwareBindingEntry binding,
+        HwValidatedDesign design, string rtlDirectory, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        ArgumentNullException.ThrowIfNull(binding);
+        ArgumentNullException.ThrowIfNull(design);
+        if (binding.Source is null || binding.Hardware is null || binding.Policy is null ||
+            !PinnedAddWordOracle.IsSelectedBinding(binding) ||
+            session.Manifest is null || session.Target is null ||
+            session.Resolutions is null || session.RtlRelativePaths is null ||
+            session.ClosureFilesBySha256 is null)
+            throw new VerificationRefusal("HWV1001",
+                "Only exact, externally bound combinational Golden AddWord is supported.");
+
+        string workspace = Path.GetFullPath(session.WorkspaceRoot);
+        CheckNoLinks(workspace, directory: true);
+        string rtlRoot = Path.GetFullPath(rtlDirectory);
+        CheckNoLinks(rtlRoot, directory: true);
+        if (!rtlRoot.StartsWith(workspace.TrimEnd(Path.DirectorySeparatorChar) +
+            Path.DirectorySeparatorChar, StringComparison.Ordinal) && rtlRoot != workspace)
+            throw new VerificationRefusal("HWV1002", "RTL is not in the owned session workspace.");
+        if (session.Manifest.Bindings.Count(x => x.BindingId == binding.BindingId) != 1)
+            throw new VerificationRefusal("HWV1003", "Binding is not unique in session manifest.");
+
+        string sourceSha = ReadChecked(session.SourceFile);
+        if (sourceSha != binding.Source.SourceDigest ||
+            !ImmutableVerificationEvidence.IsSha256(binding.Source.SymbolDigest))
+            throw new VerificationRefusal("HWV1003", "Selected source bytes or symbol pin stale.");
+        string lockText = ImmutableVerificationEvidence.ReadBoundedUtf8Text(session.LockFile);
+        HardwareBindingsLock parsedLock = HardwareBindingLockCodec.Parse(lockText);
+        if (lockText != HardwareBindingLockCodec.CanonicalJson(parsedLock))
+            throw new VerificationRefusal("HWV1003", "Session lock not canonical.");
+        HardwareBindingLockCodec.RequireCurrent(parsedLock, session.Manifest,
+            session.Resolutions, session.Target);
+        if (parsedLock.Bindings.Count(x => x.BindingId == binding.BindingId) != 1 ||
+            parsedLock.Bindings.Single(x => x.BindingId == binding.BindingId)
+                .SourceSymbolDigest != binding.Source.SymbolDigest)
+            throw new VerificationRefusal("HWV1003", "Exact selected lock binding is stale.");
+        if (ReadChecked(session.HwirFile) != design.CanonicalDigest)
+            throw new VerificationRefusal("HWV1004", "Current canonical HWIR digest changed.");
+
+        BindingResolutionResult resolved = session.Resolutions.SingleOrDefault(x =>
+            x.Binding.BindingId == binding.BindingId) ??
+            throw new VerificationRefusal("HWV1003", "Missing owned resolution.");
+        HwSourceClosure closure = resolved.OwnedSourceClosure ??
+            throw new VerificationRefusal("HWV1005", "Owned source closure unavailable.");
+        string[] expectedClosure = new[] { closure.PrimaryAssemblyDigest }
+            .Concat(closure.BodyReferenceDigests)
+            .Concat(closure.MetadataOnlyReferenceDigests)
+            .Distinct(StringComparer.Ordinal).ToArray();
+        if (expectedClosure.Length == 0 || expectedClosure.Length > 128 ||
+            session.ClosureFilesBySha256.Count != expectedClosure.Length ||
+            expectedClosure.Any(d => !ImmutableVerificationEvidence.IsSha256(d) ||
+                !session.ClosureFilesBySha256.ContainsKey(d)))
+            throw new VerificationRefusal("HWV1005", "Missing exact bounded assembly/reference closure.");
+        foreach (string digest in expectedClosure)
+            if (ReadChecked(session.ClosureFilesBySha256[digest]) != digest)
+                throw new VerificationRefusal("HWV1005", "Stale closure file: " + digest);
+        if (session.OraclePdbFile is null)
+            throw new VerificationRefusal("HWV1006", "Golden PDB/source-map prerequisite unavailable.");
+        string pdbSha = ReadChecked(session.OraclePdbFile);
+        string oracleSha = ReadChecked(session.OracleSourceFile);
+        if (oracleSha != sourceSha)
+            throw new VerificationRefusal("HWV1006", "Oracle and selected Golden source are different.");
+        if (session.RtlRelativePaths.Count is < 1 or > 128 ||
+            session.RtlRelativePaths.Distinct(StringComparer.Ordinal).Count() !=
+                session.RtlRelativePaths.Count)
+            throw new VerificationRefusal("HWV1007", "RTL file list missing, duplicate or oversized.");
+
+        var original = new List<VerificationFilePin>();
+        var frozen = new List<VerificationFilePin>();
+        void Track(string file, string sha, bool isOriginal) =>
+            (isOriginal ? original : frozen).Add(new VerificationFilePin(
+                Path.GetFullPath(file), sha));
+        void TrackOriginal(string file, string sha) => Track(file, sha, true);
+
+        // No overwrite: a second capture needs a fresh owned workspace/session.
+        string capture = Path.Combine(workspace, "cw-int10-frozen");
+        if (Directory.Exists(capture) || File.Exists(capture))
+            throw new VerificationRefusal("HWV1008", "Frozen session already exists; refusing overwrite.");
+        Directory.CreateDirectory(capture);
+        string snapshotRtl = Path.Combine(capture, "rtl");
+        Directory.CreateDirectory(snapshotRtl);
+        string Copy(string originalFile, string relative, string expectedSha)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            string srcSha = ReadChecked(originalFile);
+            if (srcSha != expectedSha)
+                throw new VerificationRefusal("HWV1009", "Input changed during frozen capture.");
+            string destination = ImmutableVerificationEvidence.ResolveConfined(capture, relative);
+            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+            byte[] bytes = ReadBytes(originalFile);
+            if (ImmutableVerificationEvidence.Sha256(bytes) != srcSha)
+                throw new VerificationRefusal("HWV1009", "Input changed while reading snapshot.");
+            using (FileStream file = new(destination, FileMode.CreateNew, FileAccess.Write,
+                FileShare.None, 4096, FileOptions.WriteThrough))
+            {
+                file.Write(bytes);
+                file.Flush(flushToDisk: true);
+            }
+            if (ReadChecked(destination) != expectedSha || ReadChecked(originalFile) != srcSha)
+                throw new VerificationRefusal("HWV1009", "Snapshot/source digest replay failed.");
+            TrackOriginal(originalFile, srcSha);
+            Track(destination, expectedSha, false);
+            return destination;
+        }
+
+        string source = Copy(session.SourceFile, "golden/source.cs", sourceSha);
+        string oracle = Copy(session.OracleSourceFile, "golden/oracle.cs", sourceSha);
+        string locked = Copy(session.LockFile, "binding.lock.json",
+            ImmutableVerificationEvidence.HashText(lockText));
+        string hwir = Copy(session.HwirFile, "design.hwir.json", design.CanonicalDigest);
+        string pe = Copy(session.ClosureFilesBySha256[closure.PrimaryAssemblyDigest],
+            "oracle/source.dll", closure.PrimaryAssemblyDigest);
+        string pdb = Copy(session.OraclePdbFile, "oracle/source.pdb", pdbSha);
+        foreach (string digest in expectedClosure.Where(x => x != closure.PrimaryAssemblyDigest))
+            Copy(session.ClosureFilesBySha256[digest], "closure/" + digest + ".bin", digest);
+
+        var rtl = new List<VerificationRtlFile>();
+        foreach (string relative in session.RtlRelativePaths.Order(StringComparer.Ordinal))
+        {
+            string full = ImmutableVerificationEvidence.ResolveConfined(rtlRoot, relative);
+            string sha = ReadChecked(full);
+            Copy(full, "rtl/" + relative.Replace('\\', '/'), sha);
+            rtl.Add(new VerificationRtlFile(relative, sha));
+        }
+
+        IReadOnlyList<GoldenInputVector> vectors = PinnedAddWordOracle.CreateVectors(binding);
+        string vectorJson = JsonSerializer.Serialize(new
+        {
+            schemaVersion = VectorSchema, bindingId = binding.BindingId,
+            sourceSha256 = sourceSha, symbolSha256 = binding.Source.SymbolDigest,
+            seed = VectorSeed.ToString("x16"), selection = "edge-v1+splitmix64-v1",
+            coverage = new[] { "zero", "one", "sign-boundary", "wrap32", "high-half-ignored",
+                "negative-sign-extension", "deterministic-seed" }, vectors
+        });
+        string WriteGenerated(string name, string value)
+        {
+            string destination = ImmutableVerificationEvidence.ResolveConfined(capture, name);
+            byte[] bytes = Encoding.UTF8.GetBytes(value);
+            if (bytes.Length is < 1 or > 4 * 1024 * 1024)
+                throw new VerificationRefusal("HWV1009", "Session manifest exceeds 4 MiB budget.");
+            using (FileStream stream = new(destination, FileMode.CreateNew, FileAccess.Write,
+                FileShare.None, 4096, FileOptions.WriteThrough))
+            {
+                stream.Write(bytes);
+                stream.Flush(flushToDisk: true);
+            }
+            string sha = ImmutableVerificationEvidence.Sha256(bytes);
+            if (ReadChecked(destination) != sha)
+                throw new VerificationRefusal("HWV1009", "Generated frozen manifest changed.");
+            Track(destination, sha, false);
+            return sha;
+        }
+        string vectorSha = WriteGenerated("vectors.v1.json", vectorJson);
+        string manifestJson = JsonSerializer.Serialize(session.Manifest);
+        string resolutionJson = JsonSerializer.Serialize(session.Resolutions);
+        string targetJson = JsonSerializer.Serialize(session.Target);
+        string manifestSha = WriteGenerated("manifest.json", manifestJson);
+        string resolutionSha = WriteGenerated("resolution.json", resolutionJson);
+        string targetSha = WriteGenerated("target.json", targetJson);
+        // No mutable caller-owned manifest, resolution or target collection is shared
+        // with simulator / attestation DI consumers after capture.
+        HardwareBindingsManifest frozenManifest =
+            JsonSerializer.Deserialize<HardwareBindingsManifest>(manifestJson)!;
+        BindingResolutionResult[] frozenResolutions =
+            JsonSerializer.Deserialize<BindingResolutionResult[]>(resolutionJson)!;
+        HwTargetDescription frozenTarget =
+            JsonSerializer.Deserialize<HwTargetDescription>(targetJson)!;
+        WriteGenerated("rtl-output-manifest.json", JsonSerializer.Serialize(rtl));
+
+        void PinTool(VerificationToolPin? pin)
+        {
+            if (pin is null) return;
+            if (pin.ExactCommandLine != ImmutableVerificationEvidence.CanonicalCommand(pin) ||
+                string.IsNullOrWhiteSpace(pin.Version) ||
+                ReadChecked(pin.ExecutablePath) != pin.Sha256)
+                throw new VerificationRefusal("HWV1010", "Invalid pinned tool version/command/hash.");
+            TrackOriginal(pin.ExecutablePath, pin.Sha256);
+        }
+        PinTool(session.SimulatorTool);
+        foreach (VerificationToolPin pin in session.StageTools.Values) PinTool(pin);
+        foreach (VerificationFilePin pin in original)
+            if (ReadChecked(pin.AbsolutePath) != pin.Sha256)
+                throw new VerificationRefusal("HWV1009", "Session input changed during capture.");
+
+        var material = new VerificationMaterial
+        {
+            Manifest = frozenManifest,
+            Resolutions = Array.AsReadOnly(frozenResolutions),
+            Target = frozenTarget, SourceFile = source, LockFile = locked,
+            HwirFile = hwir, OracleSourceFile = oracle, OracleSourceSha256 = sourceSha,
+            OracleAssemblyFile = pe, OracleAssemblySha256 = closure.PrimaryAssemblyDigest,
+            OraclePdbFile = pdb, OraclePdbSha256 = pdbSha,
+            FrozenRtlDirectory = snapshotRtl,
+            OriginalInputPins = Array.AsReadOnly(original.ToArray()),
+            FrozenInputPins = Array.AsReadOnly(frozen.ToArray()),
+            VectorSetSha256 = vectorSha,
+            ManifestSnapshotSha256 = manifestSha,
+            ResolutionSnapshotSha256 = resolutionSha,
+            TargetSnapshotSha256 = targetSha,
+            ExpectedVectorPayloadSha256 = ImmutableVerificationEvidence.HashText(
+                JsonSerializer.Serialize(vectors)),
+            RtlFiles = Array.AsReadOnly(rtl.ToArray()),
+            Vectors = vectors, Requirements = Array.AsReadOnly(session.Requirements.ToArray()),
+            SimulatorTool = session.SimulatorTool is null ? null : session.SimulatorTool with
+            { Arguments = Array.AsReadOnly(session.SimulatorTool.Arguments.ToArray()) },
+            StageTools = new ReadOnlyDictionary<VerificationStage, VerificationToolPin>(
+                session.StageTools.ToDictionary(x => x.Key, x => x.Value with
+                { Arguments = Array.AsReadOnly(x.Value.Arguments.ToArray()) }))
+        };
+        return Task.FromResult<VerificationMaterial?>(material);
+    }
+
+    private static string ReadChecked(string path)
+    {
+        CheckNoLinks(path, directory: false);
+        return ImmutableVerificationEvidence.ReadPinnedFile(path, 32 * 1024 * 1024);
+    }
+
+    private static byte[] ReadBytes(string path)
+    {
+        CheckNoLinks(path, directory: false);
+        using FileStream stream = new(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        if (stream.Length is <= 0 or > 32 * 1024 * 1024)
+            throw new VerificationRefusal("HWV1009", "Artifact exceeds 32 MiB snapshot budget.");
+        using MemoryStream output = new();
+        stream.CopyTo(output);
+        if (output.Length != stream.Length)
+            throw new VerificationRefusal("HWV1009", "Artifact length changed during snapshot.");
+        return output.ToArray();
+    }
+
+    private static void CheckNoLinks(string path, bool directory)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path) ||
+            !(directory ? Directory.Exists(path) : File.Exists(path)))
+            throw new VerificationRefusal("HWV1002", "Missing absolute session artifact.");
+        for (FileSystemInfo? entry = directory ?
+                new DirectoryInfo(Path.GetFullPath(path)) : new FileInfo(Path.GetFullPath(path));
+             entry is not null;
+             entry = entry is DirectoryInfo info ? info.Parent :
+                new FileInfo(entry.FullName).Directory)
+        {
+            if ((entry.Attributes & FileAttributes.ReparsePoint) != 0)
+                throw new VerificationRefusal("HWV1002", "Symlink in artifact ancestry.");
+        }
+    }
+}

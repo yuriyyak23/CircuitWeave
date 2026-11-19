@@ -1,0 +1,76 @@
+name: cw-int-12-evidence-authority
+on:
+  pull_request:
+    paths:
+      - 'src/CircuitWeave.Bindings/Resolution/**'
+      - 'src/CircuitWeave.Verification/IndependentLadder/**'
+      - 'src/CircuitWeave.Orchestration/HardwareCompilationCoordinator.cs'
+      - 'tests/CircuitWeave.P02.BindingResolution/**'
+      - 'tests/CircuitWeave.P06.VerificationLadder/**'
+      - 'tests/CircuitWeave.P08.Orchestration/**'
+      - 'docs/implementation/CW_INT_12_EvidenceAuthority.md'
+      - '.github/workflows/cw-int-12-evidence-authority.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scoped-evidence-consumer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Record actual toolchain and exact changed paths
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin master
+          echo "HEAD=$(git rev-parse HEAD)"
+          echo "origin/master=$(git rev-parse origin/master)"
+          dotnet --info
+          git diff --check
+          git diff --name-only origin/master...HEAD
+      - name: Capture tracked sample and Core source bytes
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha256sum samples/HybridCPU/bindings.v0.2.json | tee /tmp/cw-int-12-input-sha-before
+          git ls-files -z src | xargs -0 sha256sum | sha256sum | tee /tmp/cw-int-12-core-sha-before
+      - name: P02 signed receipt and mutation fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet restore tests/CircuitWeave.P02.BindingResolution/CircuitWeave.P02.BindingResolution.csproj
+          dotnet build tests/CircuitWeave.P02.BindingResolution/CircuitWeave.P02.BindingResolution.csproj --no-restore -c Release
+          dotnet run --project tests/CircuitWeave.P02.BindingResolution/CircuitWeave.P02.BindingResolution.csproj --no-build -c Release | tee /tmp/cw-int-12-p02.log
+          dotnet run --project tests/CircuitWeave.P02.BindingResolution/CircuitWeave.P02.BindingResolution.csproj --no-build -c Release | tee /tmp/cw-int-12-p02-repeat.log
+          sha256sum /tmp/cw-int-12-p02*.log
+      - name: P06 independent ladder and refused attestation fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet restore tests/CircuitWeave.P06.VerificationLadder/CircuitWeave.P06.VerificationLadder.csproj
+          dotnet run --project tests/CircuitWeave.P06.VerificationLadder/CircuitWeave.P06.VerificationLadder.csproj -c Release | tee /tmp/cw-int-12-p06.log
+          sha256sum /tmp/cw-int-12-p06.log
+      - name: P08 no-promotion and mandatory signed-receipt regression
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet restore tests/CircuitWeave.P08.Orchestration/CircuitWeave.P08.Orchestration.csproj
+          dotnet run --project tests/CircuitWeave.P08.Orchestration/CircuitWeave.P08.Orchestration.csproj -c Release | tee /tmp/cw-int-12-p08.log
+          sha256sum /tmp/cw-int-12-p08.log
+      - name: Assert tracked source and sample byte immutability
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha256sum samples/HybridCPU/bindings.v0.2.json | tee /tmp/cw-int-12-input-sha-after
+          git ls-files -z src | xargs -0 sha256sum | sha256sum | tee /tmp/cw-int-12-core-sha-after
+          diff -u /tmp/cw-int-12-input-sha-before /tmp/cw-int-12-input-sha-after
+          diff -u /tmp/cw-int-12-core-sha-before /tmp/cw-int-12-core-sha-after

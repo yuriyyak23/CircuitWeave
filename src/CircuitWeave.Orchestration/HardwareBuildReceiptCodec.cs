@@ -29,7 +29,7 @@ public static class HardwareBuildReceiptCodec
     {
         if (!Enum.GetValues<CompilationStage>().SequenceEqual(OrderedStages) ||
             OrderedStages.Where((stage, index) => (int)stage != index).Any())
-            throw new InvalidOperationException("CWO0813: CompilationStage ordinal/index regression.");
+            throw new InvalidOperationException("CWO0815: CompilationStage ordinal/index regression.");
     }
 
     public static HardwareBuildReceipt Publish(HardwareBuildSession session, string profile,
@@ -49,7 +49,7 @@ public static class HardwareBuildReceiptCodec
                 stages[(int)CompilationStage.IndependentVerification].Status != CompilationStageStatus.Completed ||
                 stages[(int)CompilationStage.EvidencePromotion].Status != CompilationStageStatus.Completed) ||
             profile == "candidate" && stages[(int)CompilationStage.EvidencePromotion].Status != CompilationStageStatus.NotRun)
-            throw new InvalidOperationException("CWO0813: Invalid stage ordering or unjustified terminal state.");
+            throw new InvalidOperationException("CWO0815: Invalid stage ordering or unjustified terminal state.");
 
         var artifacts = (rtlFiles ?? []).OrderBy(f => f.Path, StringComparer.Ordinal)
             .Select(f =>
@@ -59,12 +59,12 @@ public static class HardwareBuildReceiptCodec
                     f.Path.Split('/').Any(x => x is "" or "." or "..") ||
                     !f.Path.EndsWith(".sv", StringComparison.Ordinal) ||
                     f.Content is null || f.Sha256 != Hash(Encoding.UTF8.GetBytes(f.Content)))
-                    throw new InvalidOperationException("CWO0813: Invalid artifact content hash/path.");
+                    throw new InvalidOperationException("CWO0815: Invalid artifact content hash/path.");
                 return new { f.Path, f.Sha256 };
             }).ToArray();
         if (artifacts.Length > 128 ||
             artifacts.Select(x => x.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count() != artifacts.Length)
-            throw new InvalidOperationException("CWO0813: Duplicate or unbounded artifacts.");
+            throw new InvalidOperationException("CWO0815: Duplicate or unbounded artifacts.");
 
         string toolchain = Hash(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(session.Toolchain)));
         string terminal = independentlyAccepted ? "AcceptedByCoordinator" :
@@ -96,7 +96,7 @@ public static class HardwareBuildReceiptCodec
         {
             if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0 ||
                 !File.ReadAllBytes(path).AsSpan().SequenceEqual(bytes))
-                throw new InvalidOperationException("CWO0813: Existing receipt mutated.");
+                throw new InvalidOperationException("CWO0815: Existing receipt mutated.");
         }
         else
         {
@@ -111,7 +111,7 @@ public static class HardwareBuildReceiptCodec
             {
                 if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0 ||
                     !File.ReadAllBytes(path).AsSpan().SequenceEqual(bytes))
-                    throw new InvalidOperationException("CWO0813: Concurrent receipt mutation.");
+                    throw new InvalidOperationException("CWO0815: Concurrent receipt mutation.");
             }
         }
         HardwareBuildSessionFactory.Recheck(session);

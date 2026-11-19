@@ -1,5 +1,24 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup><OutputType>Exe</OutputType></PropertyGroup>
+  <!-- Default production/Core-only mode contains no project edge to HardwareBridge. -->
+  <PropertyGroup>
+    <EnableBridgeHwirCompat Condition="'$(EnableBridgeHwirCompat)' == ''">false</EnableBridgeHwirCompat>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(EnableBridgeHwirCompat)' != 'true'">
+    <Compile Remove="CandidateCliWorkflow.cs" />
+    <Compile Remove="InventoryEvidenceValidator.cs" />
+    <Compile Remove="CapturedWordContext.cs" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(EnableBridgeHwirCompat)' == 'true'">
+    <Compile Remove="CandidateCliWorkflow.Portable.cs" />
+    <ProjectReference Include="$(BridgeHwirProject)" Condition="'$(BridgeHwirProject)' != ''" />
+  </ItemGroup>
+  <Target Name="CheckExplicitBridgeHwirCompat" BeforeTargets="PrepareForBuild" Condition="'$(EnableBridgeHwirCompat)' == 'true'">
+    <Error Condition="'$(BridgeHwirProject)' == '' or '$(BridgeHwirRevision)' == ''"
+           Text="CWINT0201 MissingBridge: explicit BridgeHwirProject and BridgeHwirRevision pins are required for legacy fixture builds." />
+    <Error Condition="'$(BridgeHwirProject)' != '' and !Exists('$(BridgeHwirProject)')"
+           Text="CWINT0201 MissingBridge: requested opt-in BridgeHwirProject is unavailable." />
+  </Target>
   <ItemGroup>
     <PackageReference Include="Microsoft.CodeAnalysis" />
   </ItemGroup>
@@ -8,7 +27,6 @@
     <ProjectReference Include="../CircuitWeave.Orchestration/CircuitWeave.Orchestration.csproj" />
     <ProjectReference Include="../CircuitWeave.Backend.Circt/CircuitWeave.Backend.Circt.csproj" />
     <ProjectReference Include="../CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj" />
-    <ProjectReference Include="../../../HybridCPU Compilers/Compilers/HybridCPU_Compiler/HardwareBridge/HWIR/HardwareBridge.Hwir.csproj" />
     <ProjectReference Include="../CircuitWeave.IP/CircuitWeave.IP.csproj" />
     <ProjectReference Include="../CircuitWeave.Verification/CircuitWeave.Verification.csproj" />
     <ProjectReference Include="../CircuitWeave.HybridCPU/CircuitWeave.HybridCPU.csproj" />
