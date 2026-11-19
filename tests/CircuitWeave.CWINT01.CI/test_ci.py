@@ -121,10 +121,11 @@ class ContractTests(unittest.TestCase):
                 if argv[0] == 'git': return 0, b'aaaa\n'
                 return 0, b'info\n'
             with mock.patch.object(ci, 'get_command', side_effect=command):
-                self.assertEqual(0, ci.execute(root, Path(td) / 'receipts'))
+                self.assertEqual(20, ci.execute(root, Path(td) / 'receipts'))
             r = json.loads((Path(td) / 'receipts/receipt.v1.json').read_text())
             self.assertEqual('Passed', r['matrix']['mandatoryManaged'])
             self.assertEqual('Blocked', r['matrix']['conditionalCli'])
+            self.assertEqual('Blocked', r['result'])
             self.assertEqual('Blocked: independent RTL acceptance, native signoff and full Processor CPU', r['downstream'])
 
 
@@ -283,12 +284,12 @@ class ContractTests(unittest.TestCase):
                 if 'msbuild' in argv: return 0, b'not-JSON'
                 return 0, b'ok\n'
             with mock.patch.object(ci, 'get_command', side_effect=command):
-                self.assertEqual(0, ci.execute(root, Path(td) / 'receipt'))
+                self.assertEqual(20, ci.execute(root, Path(td) / 'receipt'))
             r = json.loads((Path(td) / 'receipt/receipt.v1.json').read_text())
             self.assertEqual('Passed', r['matrix']['mandatoryManaged'])
             self.assertEqual('Blocked', r['matrix']['conditionalCli'])
             self.assertIn('MSBuild ProjectReference inventory invalid', r['cliBlocker'])
-            self.assertEqual('Passed', r['result']) # managed-only exit remains scoped
+            self.assertEqual('Blocked', r['result']) # managed smoke Passed; R0 is not green
 
 
     def test_ambient_bridge_opt_in_cannot_mutate_default_r0(self):
