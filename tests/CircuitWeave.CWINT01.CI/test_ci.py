@@ -291,5 +291,24 @@ class ContractTests(unittest.TestCase):
             self.assertEqual('Passed', r['result']) # managed-only exit remains scoped
 
 
+    def test_ambient_bridge_opt_in_cannot_mutate_default_r0(self):
+        import os, subprocess
+        with mock.patch.dict(os.environ, {
+            'EnableBridgeHwirCompat': 'true',
+            'BridgeHwirProject': '/untrusted/Bridge.csproj',
+            'BridgeHwirRevision': 'f' * 40
+        }), mock.patch.object(ci.subprocess, 'run',
+                              return_value=subprocess.CompletedProcess(['dotnet','--version'], 0,
+                                                                      stdout=b'11.0.100-rc.2.26504.105\n',
+                                                                      stderr=b'')) as process:
+            rc, raw = ci.get_command(['dotnet', '--version'], Path('.'))
+            self.assertEqual(0, rc)
+            self.assertIn(b'11.0.100', raw)
+            env = process.call_args.kwargs['env']
+            self.assertEqual('false', env['EnableBridgeHwirCompat'])
+            self.assertNotIn('BridgeHwirProject', env)
+            self.assertNotIn('BridgeHwirRevision', env)
+
+
 if __name__ == '__main__':
     unittest.main()
