@@ -101,6 +101,33 @@ try
         Material() with { VectorFileRelativePath = null });
     Check(wrongPin.Calls == 0, "missing vectors must not invoke a tool");
 
+    // CW-INT-10 -> CW-INT-11 frozen session handshake. The same bytes must
+    // appear in the approved snapshot inventory, not just a mutable vector list.
+    var frozenScope = Material() with
+    {
+        FrozenRtlDirectory = root,
+        FrozenInputPins =
+        [
+            new VerificationFilePin(Path.GetFullPath(vectorPath), Sha(vectorPath))
+        ],
+        ExpectedVectorPayloadSha256 = Sha(vectorPath)
+    };
+    await Refused("frozen input omitted from pins", wrongPin, "HWV1104",
+        frozenScope with { FrozenInputPins = [] });
+    await Refused("frozen input SHA differs", wrongPin, "HWV1104",
+        frozenScope with
+        {
+            FrozenInputPins = [new VerificationFilePin(
+                Path.GetFullPath(vectorPath), new string('f', 64))]
+        });
+    await Refused("frozen expected vector SHA differs", wrongPin, "HWV1104",
+        frozenScope with { ExpectedVectorPayloadSha256 = new string('0', 64) });
+    await Refused("frozen root redirected", wrongPin, "HWV1104",
+        frozenScope with { FrozenRtlDirectory = Path.GetTempPath() });
+    Check(wrongPin.Calls == 0,
+        "invalid frozen-session input may not enter approved ToolBridge");
+
+
     var forgedAudit = new FixtureBridge(inv =>
         Task.FromResult(Receipt(inv, "PASS") with { Audit = null }));
     await Refused("zero tool-audit receipt", forgedAudit, "HWV1108");
@@ -265,7 +292,7 @@ try
         Write(output, trace);
         return Task.FromResult(Receipt(inv));
     });
-    VerificationToolRun raw = await Run(recorded);
+    VerificationToolRun raw = await Run(recorded, frozenScope);
     Check(raw.ExitCode == 0 &&
         raw.OutputSha256 == ImmutableVerificationEvidence.Sha256(raw.OutputPayload) &&
         raw.TransportAuditSha256 is { Length: 64 } &&
