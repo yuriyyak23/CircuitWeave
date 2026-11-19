@@ -381,7 +381,7 @@ public sealed class DescriptorOnlyTargetImplementationProvider : IExternalTarget
             });
         }
         ExternalTargetFlowPlan plan = ExternalTargetDescriptorAdapter.Plan(request);
-        return Task.FromResult(new ExternalTargetImplementationObservation(null, null, null, null)
+        return Task.FromResult(new ExternalTargetImplementationObservation(null, null, null, null, null)
         {
             Status = plan.DescriptorAccepted ? ExternalTargetImplementationStatus.NotRun :
                 ExternalTargetImplementationStatus.Blocked,
