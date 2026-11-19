@@ -41,6 +41,9 @@ public sealed class FrozenSessionVerificationMaterialProvider(VerificationSessio
     : IVerificationMaterialProvider
 {
     public const string VectorSchema = "cw.verification.addword-vectors/v1";
+    // CW-INT-11 scalar transport consumes the exact vector array, not the
+    // metadata envelope above. Keep both immutable snapshots with distinct roles.
+    public const string ScalarTransportVectorsPath = "golden-vectors.cw-int11.json";
     public const ulong VectorSeed = 0x4c3a9d0217f6b805UL;
 
     public Task<VerificationMaterial?> CaptureAsync(HardwareBindingEntry binding,
@@ -198,6 +201,15 @@ public sealed class FrozenSessionVerificationMaterialProvider(VerificationSessio
             return sha;
         }
         string vectorSha = WriteGenerated("vectors.v1.json", vectorJson);
+        // The legacy envelope contains source/selection metadata, whereas the
+        // verification adapter requires precisely JsonSerializer.Serialize(Vectors).
+        // Emit this second input under the owned frozen RTL root. The helper
+        // records its SHA-256 among FrozenInputPins for P06 final replay.
+        string scalarTransportJson = JsonSerializer.Serialize(vectors);
+        string scalarTransportSha = WriteGenerated(
+            "rtl/" + ScalarTransportVectorsPath, scalarTransportJson);
+        if (scalarTransportSha != ImmutableVerificationEvidence.HashText(scalarTransportJson))
+            throw new VerificationRefusal("HWV1009", "Scalar transport vectors were not frozen.");
         string manifestJson = JsonSerializer.Serialize(session.Manifest);
         string resolutionJson = JsonSerializer.Serialize(session.Resolutions);
         string targetJson = JsonSerializer.Serialize(session.Target);
@@ -244,8 +256,8 @@ public sealed class FrozenSessionVerificationMaterialProvider(VerificationSessio
             ManifestSnapshotSha256 = manifestSha,
             ResolutionSnapshotSha256 = resolutionSha,
             TargetSnapshotSha256 = targetSha,
-            ExpectedVectorPayloadSha256 = ImmutableVerificationEvidence.HashText(
-                JsonSerializer.Serialize(vectors)),
+            ExpectedVectorPayloadSha256 = scalarTransportSha,
+            VectorFileRelativePath = ScalarTransportVectorsPath,
             RtlFiles = Array.AsReadOnly(rtl.ToArray()),
             Vectors = vectors, Requirements = Array.AsReadOnly(session.Requirements.ToArray()),
             SimulatorTool = session.SimulatorTool is null ? null : session.SimulatorTool with
