@@ -36,7 +36,11 @@ HardwareBridge `master@94f59223b36659c9162620224f91349ac79fb896`
   `TopModule = module.Id`, `Modules = [module]`, `Evidence = []`, retaining
   full HWIR schema/toolchain. These are content identities, **not** standalone
   independently proved module semantics or equivalence receipts. Distinguish
-  them from whole-design digests and `P09/module-pass-cache/v1` keys.
+  them from whole-design digests and P09 cache keys. CW-INT-07 introduces
+  `CircuitWeave/P09/module-pass-cache/v2`: it includes exact options bytes and
+  executed profile in addition to the original pinned identity fields.
+  Existing v1 in-memory keys must be invalidated/recomputed; no migration of
+  old cached bytes into v2 is authorized.
 - The versioned journal is returned as a structured in-memory artifact for
   research/consumers. No unqualified disk writer, Golden source write or new
   artifact publication authority is installed. Persistence/signature for release
