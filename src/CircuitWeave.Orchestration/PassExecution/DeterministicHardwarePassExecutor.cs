@@ -26,18 +26,52 @@ public sealed record ExecutableHardwareModulePass(
     string Version,
     string OptionsSha256,
     HardwareModulePassEffects Effects,
-    Func<HardwareModulePassContext, CancellationToken, Task<HwModule>> ExecuteAsync);
+    Func<HardwareModulePassContext, CancellationToken, Task<HwModule>> ExecuteAsync)
+{
+    // Explicit authoring metadata for CW-INT-07. A digest without its exact
+    // options bytes is not sufficient for coordinator admission.
+    public string? ExactOptions { get; init; }
+    public string ProfileId { get; init; } = "p09/unqualified";
+}
 
 public sealed record HardwarePassRunOptions(
     int MaxConcurrency = 1,
     bool ReplayPurePasses = true,
-    TimeSpan? WorkerTimeout = null);
+    TimeSpan? WorkerTimeout = null)
+{
+    // Only the integrating Core Coordinator enables this per-wave semantic
+    // validation and canonical journal. Old P09 research callers are unchanged.
+    public bool CaptureCanonicalJournal { get; init; }
+    public IHardwareIrValidator? SemanticValidator { get; init; }
+}
 
 public sealed record HardwareModulePassExecutionRecord(
-    string PassId, int Wave, string ModuleId, bool CacheHit);
+    string PassId, int Wave, string ModuleId, bool CacheHit)
+{
+    public int PlanOrdinal { get; init; }
+    public HardwarePassDependencyMode Mode { get; init; }
+    public HardwareModulePassEffects Effects { get; init; }
+    public string? PassVersion { get; init; }
+    public string? ProfileId { get; init; }
+    public string? ExactOptions { get; init; }
+    public string? OptionsSha256 { get; init; }
+    // Canonical single-module design projections include module, schema and
+    // toolchain; they are identities, NEVER functional equivalence receipts.
+    public string? OriginalCanonicalDigest { get; init; }
+    public string? PostCanonicalDigest { get; init; }
+    public IReadOnlyDictionary<string, string>? ChildCanonicalDigests { get; init; }
+}
+
+public sealed record HardwarePassExecutionJournal(
+    string SchemaVersion, string OriginalDesignCanonicalDigest,
+    string PostDesignCanonicalDigest,
+    IReadOnlyList<HardwareModulePassExecutionRecord> Entries, string Sha256);
 
 public sealed record HardwarePassRunResult(
-    HwDesign CandidateDesign, IReadOnlyList<HardwareModulePassExecutionRecord> Records);
+    HwDesign CandidateDesign, IReadOnlyList<HardwareModulePassExecutionRecord> Records)
+{
+    public HardwarePassExecutionJournal? Journal { get; init; }
+}
 
 public sealed class HardwarePassExecutionException : InvalidOperationException
 {
@@ -73,6 +107,8 @@ public sealed class DeterministicHardwarePassExecutor
             options.WorkerTimeout is { } duration &&
             (duration <= TimeSpan.Zero || duration > TimeSpan.FromHours(1)))
             throw Refuse("P09E001", "Concurrency must be 1..64 and worker timeout must be positive and at most one hour.");
+        if (options.CaptureCanonicalJournal && options.SemanticValidator is null)
+            throw Refuse("P09E011", "Canonical journal requires the Core-owned semantic HWIR validator.");
 
         // Freeze the descriptor sequence before any planning or worker scheduling.
         ExecutableHardwareModulePass[] runPasses = passes.ToArray();
@@ -109,6 +145,18 @@ public sealed class DeterministicHardwarePassExecutor
             Evidence = []
         };
 
+        CanonicalHwirSerializer? canonicalizer = options.CaptureCanonicalJournal
+            ? new CanonicalHwirSerializer() : null;
+        string? originalDesignDigest = null;
+        if (canonicalizer is not null)
+        {
+            try { originalDesignDigest = canonicalizer.ComputeSha256(frozenInput); }
+            catch (HwCanonicalException)
+            {
+                throw Refuse("P09E011", "Input failed canonical HWIR serialization.");
+            }
+        }
+
         HardwarePassPlan plan;
         try
         {
@@ -138,6 +186,8 @@ public sealed class DeterministicHardwarePassExecutor
 
         Dictionary<string, HwModule> current = frozenModules.ToDictionary(m => m.Id, Clone, StringComparer.Ordinal);
         List<HardwareModulePassExecutionRecord> records = new List<HardwareModulePassExecutionRecord>();
+        List<(string Key, HardwarePassCacheEntry Entry)> deferredCache = [];
+        int planOrdinal = 0;
         Dictionary<string, ExecutableHardwareModulePass> knownPasses = runPasses.ToDictionary(p => p.Definition.Id, StringComparer.Ordinal);
 
         foreach (HardwarePassWave wave in plan.Waves)
@@ -213,22 +263,132 @@ public sealed class DeterministicHardwarePassExecutor
                 }
             }
 
-            // Cache writes are delayed until ALL workers in the wave succeed.
-            // A failed wave publishes neither output modules nor cache entries.
-            if (cache is not null)
-                foreach ((string Key, HardwarePassCacheEntry Entry) item in stagedCache.OrderBy(k => k.Key, StringComparer.Ordinal))
-                    cache.Store.Put(item.Key, item.Entry);
-            foreach (string? id in staged.Keys.OrderBy(k => k, StringComparer.Ordinal))
-                current[id] = staged[id];
+            // Stage the entire wave in private storage. A semantic refusal or
+            // cancellation publishes neither modules nor this wave's cache.
+            Dictionary<string, HwModule> next = new(current, StringComparer.Ordinal);
+            foreach (string id in staged.Keys.OrderBy(k => k, StringComparer.Ordinal))
+                next[id] = staged[id];
+            if (canonicalizer is not null)
+            {
+                HwDesign proposed = DesignFromModules(frozenInput, next);
+                try
+                {
+                    string expected = canonicalizer.ComputeSha256(proposed);
+                    HwValidationResult? checkedResult = options.SemanticValidator!.Validate(
+                        proposed, cancellationToken);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (checkedResult is null || !checkedResult.Accepted ||
+                        checkedResult.Validated is null ||
+                        checkedResult.Diagnostics is null ||
+                        checkedResult.Diagnostics.Any(d => d.Severity == HwDiagnosticSeverity.Error) ||
+                        checkedResult.Validated.CanonicalDigest != expected ||
+                        canonicalizer.ComputeSha256(checkedResult.Validated.Design) != expected ||
+                        canonicalizer.ComputeSha256(proposed) != expected)
+                        throw Refuse("P09E011", "Semantic HWIR revalidation refused a completed pass wave.");
+                }
+                catch (HwCanonicalException)
+                {
+                    throw Refuse("P09E011", "Pass wave produced noncanonical HWIR.");
+                }
+
+                stagedRecords = stagedRecords.Select(record =>
+                {
+                    HwModule before = current[record.ModuleId];
+                    SortedDictionary<string, string> children = new(StringComparer.Ordinal);
+                    if (pass.Effects.HasFlag(HardwareModulePassEffects.ReadChildren))
+                        foreach (string child in before.Instances.Concat(
+                            before.Nodes.OfType<HwInstanceNode>())
+                            .Select(i => i.ModuleReference).Distinct(StringComparer.Ordinal)
+                            .OrderBy(id => id, StringComparer.Ordinal))
+                            if (current.TryGetValue(child, out HwModule? module))
+                                children.Add(child, ProjectionDigest(canonicalizer, frozenInput, module));
+                    return record with
+                    {
+                        PlanOrdinal = planOrdinal,
+                        Mode = pass.Definition.Mode,
+                        Effects = pass.Effects,
+                        PassVersion = pass.Version,
+                        ProfileId = pass.ProfileId,
+                        ExactOptions = pass.ExactOptions,
+                        OptionsSha256 = pass.OptionsSha256,
+                        OriginalCanonicalDigest = ProjectionDigest(canonicalizer, frozenInput, before),
+                        PostCanonicalDigest = ProjectionDigest(canonicalizer, frozenInput, staged[record.ModuleId]),
+                        ChildCanonicalDigests = new ReadOnlyDictionary<string, string>(children)
+                    };
+                }).ToList();
+            }
+            cancellationToken.ThrowIfCancellationRequested();
+            current = next;
+            deferredCache.AddRange(stagedCache);
             records.AddRange(stagedRecords.OrderBy(r => r.ModuleId, StringComparer.Ordinal));
+            planOrdinal++;
         }
 
         cancellationToken.ThrowIfCancellationRequested();
         HwModule[] modules = current.Values.OrderBy(m => m.Id, StringComparer.Ordinal)
             .Select(Clone).ToArray();
         // Pass transformations invalidate any input HWIR evidence provenance.
-        return new HardwarePassRunResult(frozenInput with { Modules = Array.AsReadOnly(modules), Evidence = [] },
-            records.AsReadOnly());
+        HwDesign candidate = frozenInput with { Modules = Array.AsReadOnly(modules), Evidence = [] };
+        HardwarePassExecutionJournal? journal = null;
+        if (canonicalizer is not null)
+        {
+            try
+            {
+                string post = canonicalizer.ComputeSha256(candidate);
+                string payload = JsonSerializer.Serialize(new
+                {
+                    schemaVersion = "cw-int/pass-journal/v1",
+                    originalDesignCanonicalDigest = originalDesignDigest,
+                    postDesignCanonicalDigest = post,
+                    entries = records
+                });
+                string sha = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(payload)))
+                    .ToLowerInvariant();
+                journal = new HardwarePassExecutionJournal("cw-int/pass-journal/v1",
+                    originalDesignDigest!, post, records.ToArray(), sha);
+            }
+            catch (HwCanonicalException)
+            {
+                throw Refuse("P09E011", "Final candidate failed canonical HWIR hashing.");
+            }
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+        // Do not persist cache entries from earlier waves if a later wave failed.
+        // Qualified stores still own their atomic Put contract.
+        if (cache is not null)
+            foreach ((string Key, HardwarePassCacheEntry Entry) item in deferredCache
+                .OrderBy(x => x.Key, StringComparer.Ordinal))
+                cache.Store.Put(item.Key, item.Entry);
+        return new HardwarePassRunResult(candidate, records.AsReadOnly())
+        {
+            Journal = journal
+        };
+    }
+
+    private static HwDesign DesignFromModules(HwDesign template,
+        IReadOnlyDictionary<string, HwModule> modules) => template with
+    {
+        Modules = Array.AsReadOnly(modules.Values.OrderBy(m => m.Id, StringComparer.Ordinal)
+            .Select(Clone).ToArray()),
+        Evidence = []
+    };
+
+    private static string ProjectionDigest(CanonicalHwirSerializer canonicalizer,
+        HwDesign template, HwModule module)
+    {
+        try
+        {
+            return canonicalizer.ComputeSha256(template with
+            {
+                TopModule = module.Id,
+                Modules = [Clone(module)],
+                Evidence = []
+            });
+        }
+        catch (HwCanonicalException)
+        {
+            throw Refuse("P09E011", "Module failed canonical projection hashing.");
+        }
     }
 
     private static bool EquivalentPlan(HardwarePassPlan expected, HardwarePassPlan? actual)
