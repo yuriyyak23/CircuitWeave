@@ -195,6 +195,44 @@ try
     Console.WriteLine("PASS: missing independent formal scope blocks before ToolBridge");
     passed++;
 
+    // Fake formal PASS with no witness/artifact is never a scoped proof.
+    var formalClaim = noScope with
+    {
+        Requirements = [new VerificationRequirement(
+            VerificationStage.BoundedFormal, true, "bmc-depth-4", "all-outputs")]
+    };
+    bool proofMissing = false;
+    var proofBridge = new FixtureBridge(inv =>
+        Task.FromResult(Receipt(inv, "{\\\"verdict\\\":\\\"PASS\\\"}")));
+    var proofAdapter = new ToolBridgeVerificationAdapter(proofBridge, formalTools, formalOutputs);
+    try
+    {
+        _ = await ((IIndependentVerificationTool)proofAdapter).RunAsync(
+            VerificationStage.BoundedFormal, formalClaim, root, CancellationToken.None);
+    }
+    catch (VerificationRefusal) { proofMissing = true; }
+    Check(proofMissing && proofBridge.Calls == 1,
+        "fake formal PASS without proof file must refuse");
+    Console.WriteLine("PASS: fake formal PASS and missing witness/proof artifact");
+    passed++;
+
+    // Old direct Process constructor no longer runs anything, even when output
+    // paths and a perfectly forged unit-only executable pin are supplied.
+#pragma warning disable CS0618
+    var oldAdapter = new PinnedProcessVerificationAdapter(outputs);
+#pragma warning restore CS0618
+    bool legacyBlocked = false;
+    try
+    {
+        _ = await ((IIndependentRtlSimulator)oldAdapter).RunAsync(
+            Material(), root, CancellationToken.None);
+    }
+    catch (VerificationRefusal e) when (e.Code == "HWV1100")
+    { legacyBlocked = true; }
+    Check(legacyBlocked, "legacy direct process adapter must fail closed");
+    Console.WriteLine("PASS: historical direct subprocess path disabled");
+    passed++;
+
     // Existing EXT03 provider uses exactly this transport with its own version,
     // digest and independent vector parser. This fake unit receipt is not a native run.
     var versionBridge = new FixtureBridge(inv => Task.FromResult(Receipt(inv, "iverilog fixture version")));
