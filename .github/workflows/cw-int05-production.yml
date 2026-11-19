@@ -1,0 +1,64 @@
+name: cw-int05-production-composition
+on:
+  pull_request:
+    paths:
+      - 'src/CircuitWeave.Orchestration/BuildSession.cs'
+      - 'src/CircuitWeave.Orchestration/HardwareBuildSessionFactory.cs'
+      - 'src/CircuitWeave.Orchestration/HardwareBuildReceiptCodec.cs'
+      - 'src/CircuitWeave.Cli/**'
+      - 'tests/CircuitWeave.CWINT05.*/**'
+      - '.github/workflows/cw-int05-production.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  owned-sessions-and-receipts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Toolchain and baseline
+        run: |
+          git rev-parse HEAD
+          dotnet --info
+      - name: Restore and build bounded Core-only session regression
+        run: |
+          dotnet restore tests/CircuitWeave.CWINT05.Composition/CircuitWeave.CWINT05.Composition.csproj
+          dotnet build tests/CircuitWeave.CWINT05.Composition/CircuitWeave.CWINT05.Composition.csproj --no-restore -c Release
+      - name: Real filesystem positive/negative/mutation/replay
+        shell: bash
+        run: |
+          set -o pipefail
+          dotnet run --project tests/CircuitWeave.CWINT05.Composition/CircuitWeave.CWINT05.Composition.csproj --no-build -c Release 2>&1 | tee cw-int05-sessions-run.log
+          sha256sum cw-int05-sessions-run.log
+
+  real-cli-composition:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Check existing CW-INT-02 sibling dependency
+        shell: bash
+        run: |
+          if [ ! -f '../HybridCPU Compilers/Compilers/HybridCPU_Compiler/HardwareBridge/HWIR/HardwareBridge.Hwir.csproj' ]; then
+            echo 'BLOCKED: CLI still requires private sibling HardwareBridge project (CW-INT-02).'
+            exit 1
+          fi
+      - name: Restore/build actual CLI production composition
+        run: |
+          dotnet restore tests/CircuitWeave.CWINT05.Cli/CircuitWeave.CWINT05.Cli.csproj
+          dotnet build tests/CircuitWeave.CWINT05.Cli/CircuitWeave.CWINT05.Cli.csproj --no-restore -c Release
+      - name: Real DI missing-authority/cancellation negative test
+        shell: bash
+        run: |
+          set -o pipefail
+          dotnet run --project tests/CircuitWeave.CWINT05.Cli/CircuitWeave.CWINT05.Cli.csproj --no-build -c Release 2>&1 | tee cw-int05-cli-run.log
+          sha256sum cw-int05-cli-run.log
