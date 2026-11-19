@@ -588,7 +588,7 @@ await RefusesAsync(() => Task.FromResult(
     HardwarePassJournalCodec.Seal(serialJournal.Journal.OriginalDesignCanonicalDigest,
         serialJournal.Journal.PostDesignCanonicalDigest,
         serialJournal.Journal.Entries.Select((entry, index) => index == 0 ?
-            entry with { ExactOptions = "\\uD800" } : entry).ToArray())),
+            entry with { ExactOptions = "\uD800" } : entry).ToArray())),
     "P09E012", "invalid unpaired UTF-16 surrogate in exact options");
 await RefusesAsync(() => Task.FromResult(
     HardwarePassJournalCodec.Seal(serialJournal.Journal.OriginalDesignCanonicalDigest,
