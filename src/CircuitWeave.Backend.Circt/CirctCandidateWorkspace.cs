@@ -31,6 +31,10 @@ public static class CirctCandidateWorkspace
         // processes, not a trusted isolation certificate or RTL proof.
         public ToolAuditRecord? VersionToolAudit { get; init; }
         public ToolAuditRecord? ExportToolAudit { get; init; }
+        // Audit digests are workspace-scoped observations, deliberately
+        // separate from portable lowering identity.
+        public string VersionAuditSha256 { get; init; } = "";
+        public string ExportAuditSha256 { get; init; } = "";
         public string TrustState => "CandidateOnly";
         public string Version => ContractVersion;
     }
@@ -131,7 +135,9 @@ public static class CirctCandidateWorkspace
             emitted.CirctExecutableSha256, module.Name)
         {
             VersionToolAudit = emitted.VersionToolAudit,
-            ExportToolAudit = emitted.ExportToolAudit
+            ExportToolAudit = emitted.ExportToolAudit,
+            VersionAuditSha256 = emitted.VersionToolAudit!.DeterministicDigest,
+            ExportAuditSha256 = emitted.ExportToolAudit!.DeterministicDigest
         };
         RecheckAgainstDesign(design, receipt, root, cancellationToken);
         return receipt;
@@ -162,7 +168,9 @@ public static class CirctCandidateWorkspace
             receipt.CirctExecutableSha256 !=
                 CirctScalarCandidateEmitter.QualifiedExecutableSha256 ||
             !ValidAudits(receipt.VersionToolAudit, receipt.ExportToolAudit,
-                rtl.Content, null))
+                rtl.Content, null) ||
+            receipt.VersionAuditSha256 != receipt.VersionToolAudit!.DeterministicDigest ||
+            receipt.ExportAuditSha256 != receipt.ExportToolAudit!.DeterministicDigest)
             Refuse("HWC0716", "Invalid candidate receipt, tool audit or filelist contract.");
 
         byte[] sv = ReadChecked(root, rtl.Path, MaxRtlBytes, cancellationToken);
