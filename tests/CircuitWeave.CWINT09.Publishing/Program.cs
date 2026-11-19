@@ -9,6 +9,7 @@ using CircuitWeave.Frontend;
 using CircuitWeave.HWIR;
 using CircuitWeave.Orchestration;
 using CircuitWeave.Orchestration.PassExecution;
+using CircuitWeave.Visualization;
 using CircuitWeave.Visualization.Publishing;
 
 static string Sha(byte[] value) =>
@@ -138,6 +139,106 @@ try
     }
     Check(File.ReadAllBytes(Path.Combine(receipt.SnapshotDirectory, "cw-int09-raw-000.bin"))
         .SequenceEqual(rawBytes), "raw report content-addressed in immutable snapshot");
+
+    // CW-INT-09 post-merge S9: validate the *current* content-addressed
+    // snapshot, not only a caller-pinned hash of its stable pointer.
+    // Use a separate history project so mutation tests do not taint the
+    // candidate research fixture or its last valid pointer.
+    string historyRoot = Path.Combine(root, "history-cas");
+    Directory.CreateDirectory(historyRoot);
+    var historyPublisher = new StudioSnapshotPublisher();
+    var historyRequest = new StudioCompilerPublicationRequest(
+        "cwint09history", "Integrity candidate fixture", "history-001",
+        validated, request.Target, stages, backend,
+        [new StudioSupplementArtifact("unindexed-raw", StudioArtifactKind.CandidateRunProvenance,
+            "unindexed-raw.json", rawBytes, Sha(rawBytes), Unindexed: true)]);
+    var historyFirst = await historyPublisher.PublishAsync(historyRequest, historyRoot);
+    var historySecond = await historyPublisher.PublishAsync(historyRequest with
+    {
+        BuildId = "history-002", ExpectedManifestSha256 = historyFirst.ManifestSha256
+    }, historyRoot);
+    Check(historyFirst.Status == StudioPublicationStatus.CandidateOnly &&
+        historySecond.Status == StudioPublicationStatus.CandidateOnly &&
+        historySecond.SnapshotDigest != historyFirst.SnapshotDigest,
+        "valid previous CAS allows an atomic next candidate publication");
+    byte[] historyPointer = File.ReadAllBytes(historySecond.StableManifestPath);
+
+    async Task RefuseCurrentCas(string label,
+        StudioCompilerPublicationRequest proposed, string errorCode)
+    {
+        try
+        {
+            await historyPublisher.PublishAsync(proposed, historyRoot);
+            throw new InvalidOperationException(label + ": invalid current CAS was accepted.");
+        }
+        catch (StudioVisualizationException ex)
+        {
+            Check(ex.Message.Contains(errorCode, StringComparison.Ordinal),
+                label + ": expected " + errorCode + ", actual " + ex.Message);
+        }
+    }
+    var historyNext = historyRequest with
+    {
+        BuildId = "history-003",
+        ExpectedManifestSha256 = historySecond.ManifestSha256
+    };
+    var unindexedPath = Path.Combine(historySecond.SnapshotDirectory, "unindexed-raw.json");
+    byte[] tamperedRaw = (byte[])rawBytes.Clone();
+    tamperedRaw[0] ^= 1; // same byte length, changed content only
+    File.WriteAllBytes(unindexedPath, tamperedRaw);
+    await RefuseCurrentCas("same-length unindexed raw mutation",
+        historyNext, "CWSP1309");
+    Check(File.ReadAllBytes(historySecond.StableManifestPath).SequenceEqual(historyPointer),
+        "unindexed raw mutation cannot replace the last pointer");
+    File.WriteAllBytes(unindexedPath, rawBytes);
+
+    string internalManifest = Path.Combine(historySecond.SnapshotDirectory,
+        "studio.project.json");
+    byte[] intactInternal = File.ReadAllBytes(internalManifest);
+    byte[] changedInternal = (byte[])intactInternal.Clone();
+    changedInternal[^2] ^= 1;
+    File.WriteAllBytes(internalManifest, changedInternal);
+    await RefuseCurrentCas("self-contained CAS manifest mutation",
+        historyNext, "CWSP1309");
+    Check(File.ReadAllBytes(historySecond.StableManifestPath).SequenceEqual(historyPointer),
+        "self-contained manifest mutation cannot replace the pointer");
+    File.WriteAllBytes(internalManifest, intactInternal);
+
+    // Even with a freshly recalculated expected SHA, a reworded current
+    // pointer is not the exact pointer derived from the snapshot's manifest.
+    string pointerText = Encoding.UTF8.GetString(historyPointer);
+    string changedPointerText = pointerText.Replace("Integrity candidate fixture",
+        "INTEGRITY candidate fixture", StringComparison.Ordinal);
+    Check(changedPointerText != pointerText, "pointer mutation fixture matches title");
+    byte[] changedPointer = Encoding.UTF8.GetBytes(changedPointerText);
+    File.WriteAllBytes(historySecond.StableManifestPath, changedPointer);
+    await RefuseCurrentCas("rehash forged stable pointer",
+        historyNext with { ExpectedManifestSha256 = Sha(changedPointer) }, "CWSP1309");
+    Check(File.ReadAllBytes(historySecond.StableManifestPath).SequenceEqual(changedPointer),
+        "publisher did not repair or overwrite forged current pointer");
+    File.WriteAllBytes(historySecond.StableManifestPath, historyPointer);
+
+    // Stage journals may not report successful RTL emission without bytes
+    // or report NotRun while an accepted-by-backend candidate is provided.
+    await RefuseCurrentCas("missing RTL despite Completed emission",
+        historyNext with { Backend = null }, "CWSP1310");
+    await RefuseCurrentCas("RTL present despite NotRun emission",
+        historyNext with
+        {
+            Stages = stages.Select(stage =>
+                stage.Stage == CompilationStage.RtlEmission
+                    ? stage with { Status = CompilationStageStatus.NotRun }
+                    : stage).ToArray()
+        }, "CWSP1310");
+    Check(File.ReadAllBytes(historySecond.StableManifestPath).SequenceEqual(historyPointer),
+        "contradictory RTL stage status cannot change current pointer");
+
+    // After negative mutations were repaired *by the test owner*, a new
+    // candidate may commit. The publisher itself never repairs damaged CAS.
+    var historyThird = await historyPublisher.PublishAsync(historyNext, historyRoot);
+    Check(historyThird.Status == StudioPublicationStatus.CandidateOnly &&
+        historyThird.SnapshotDigest != historySecond.SnapshotDigest,
+        "valid CAS chain remains forward-progress capable without proof promotion");
 
     async Task Refused(HardwareCompilationRequest input,
         HardwareCandidateResearchResult produced,

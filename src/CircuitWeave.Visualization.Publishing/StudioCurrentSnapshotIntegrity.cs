@@ -1,0 +1,164 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using CircuitWeave.Visualization;
+
+namespace CircuitWeave.Visualization.Publishing;
+
+/// <summary>
+/// Read-only validation of the *currently selected* Studio CAS bundle before
+/// moving its stable pointer. This is file integrity only: neither a proof
+/// verifier nor a replacement for the owned coordinator or EXT15 preflight.
+/// </summary>
+internal static class StudioCurrentSnapshotIntegrity
+{
+    private const int MaxFiles = 128;
+    private const long MaxArtifactBytes = 32L * 1024 * 1024;
+    private const long MaxTotalBytes = 128L * 1024 * 1024;
+    private const int MaxManifestBytes = 4 * 1024 * 1024;
+
+    public static async Task VerifyAsync(string workspaceRoot,
+        StudioProjectManifest current, byte[] pointerBytes,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (current.Artifacts is null || current.Artifacts.Count is < 1 or > MaxFiles ||
+            current.DefaultGraphArtifactId is null)
+            throw Refuse("Current project pointer has no bounded artifact inventory.");
+
+        string? folderHash = null;
+        HashSet<string> ids = new(StringComparer.Ordinal);
+        HashSet<string> names = new(StringComparer.OrdinalIgnoreCase);
+        foreach (StudioArtifactReference? item in current.Artifacts)
+        {
+            if (item is null || !ValidName(item.Id) || !ids.Add(item.Id) ||
+                item.Sha256 is null || !Digest(item.Sha256) ||
+                item.ByteLength is null or < 1 or > MaxArtifactBytes ||
+                !Enum.IsDefined(item.Kind))
+                throw Refuse("Current project pointer has malformed or duplicated artifact identities.");
+            string? relative = item.RelativePath;
+            string[] parts = relative?.Split('/') ?? [];
+            if (parts.Length != 3 || parts[0] != "snapshots" ||
+                !Digest(parts[1]) || !ValidFileName(parts[2]) ||
+                !names.Add(parts[2]) || parts[2] == "studio.project.json")
+                throw Refuse("Current project pointer has unsafe, inconsistent or duplicated CAS paths.");
+            if (folderHash is null)
+                folderHash = parts[1];
+            if (folderHash != parts[1])
+                throw Refuse("Current project pointer mixes different snapshots.");
+        }
+
+        string snapshot = Path.Combine(workspaceRoot, "snapshots", folderHash!);
+        if (!Directory.Exists(snapshot) ||
+            (File.GetAttributes(snapshot) & FileAttributes.ReparsePoint) != 0)
+            throw Refuse("Current CAS snapshot is absent or linked.");
+
+        // A snapshot includes unindexed supplementary bytes. Hash the COMPLETE
+        // directory, not only references visible to Studio, so a changed raw
+        // report or sidecar cannot be hidden behind an intact visible manifest.
+        string[] actual = Directory.EnumerateFileSystemEntries(snapshot).ToArray();
+        if (actual.Length is < 2 or > MaxFiles)
+            throw Refuse("Current CAS snapshot has an unexpected file count.");
+
+        SortedDictionary<string, (long Length, string Sha256)> found =
+            new(StringComparer.Ordinal);
+        byte[]? originalManifest = null;
+        long totalBytes = 0;
+        foreach (string path in actual)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            string name = Path.GetFileName(path);
+            if (!ValidFileName(name) || !File.Exists(path) ||
+                (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                throw Refuse("Current CAS snapshot contains unsafe, linked or nonfile payload.");
+
+            FileInfo info = new(path);
+            if (info.Length is < 1 or > MaxArtifactBytes ||
+                totalBytes > MaxTotalBytes - info.Length)
+                throw Refuse("Current CAS snapshot exceeds the bounded payload budget.");
+            totalBytes += info.Length;
+
+            string sha;
+            if (name == "studio.project.json")
+            {
+                if (info.Length > MaxManifestBytes)
+                    throw Refuse("Current CAS manifest is oversized.");
+                originalManifest = await File.ReadAllBytesAsync(path, cancellationToken)
+                    .ConfigureAwait(false);
+                sha = Sha(originalManifest);
+            }
+            else
+            {
+                await using FileStream stream = new(path, FileMode.Open, FileAccess.Read,
+                    FileShare.Read, 81920, FileOptions.Asynchronous);
+                sha = Convert.ToHexString(
+                    await SHA256.HashDataAsync(stream, cancellationToken)).ToLowerInvariant();
+            }
+            if (!found.TryAdd(name, (info.Length, sha)))
+                throw Refuse("Current CAS snapshot contains duplicate filenames.");
+        }
+        if (originalManifest is null)
+            throw Refuse("Current CAS snapshot has no self-contained manifest.");
+
+        StringBuilder address = new("CircuitWeave/StudioSnapshot/v2\n");
+        foreach (KeyValuePair<string, (long Length, string Sha256)> entry in found)
+            address.Append(entry.Key).Append(':').Append(entry.Value.Length)
+                .Append(':').Append(entry.Value.Sha256).Append('\n');
+        string reconstructed = Sha(Encoding.UTF8.GetBytes(address.ToString()));
+        if (reconstructed != folderHash)
+            throw Refuse("Current CAS directory bytes do not match the content address.");
+
+        foreach (StudioArtifactReference item in current.Artifacts)
+        {
+            string name = item.RelativePath.Split('/')[2];
+            if (!found.TryGetValue(name, out var actualFile) ||
+                actualFile.Length != item.ByteLength ||
+                actualFile.Sha256 != item.Sha256)
+                throw Refuse("Current CAS artifact does not match the Studio pointer.");
+        }
+
+        try
+        {
+            StudioProjectManifest? detached = JsonSerializer.Deserialize<StudioProjectManifest>(
+                originalManifest, StudioVisualizationJson.Options);
+            if (detached is null || detached.SchemaVersion != StudioVisualizationSchemas.Project ||
+                detached.ProjectId != current.ProjectId ||
+                detached.Artifacts is null || detached.Artifacts.Count != current.Artifacts.Count ||
+                detached.Artifacts.Any(a => a is null || !ValidFileName(a.RelativePath)))
+                throw Refuse("Current snapshot's self-contained manifest is invalid.");
+
+            string prefix = "snapshots/" + folderHash + "/";
+            StudioProjectManifest reconstructedPointer = detached with
+            {
+                Artifacts = detached.Artifacts.Select(a =>
+                    a with { RelativePath = prefix + a.RelativePath }).ToArray()
+            };
+            if (!StudioVisualizationJson.Serialize(reconstructedPointer).AsSpan()
+                .SequenceEqual(pointerBytes))
+                throw Refuse("Current stable pointer is not the manifest of its CAS snapshot.");
+        }
+        catch (JsonException)
+        {
+            throw Refuse("Current snapshot's internal manifest is malformed.");
+        }
+    }
+
+    private static bool ValidName(string? name) =>
+        name is { Length: >= 1 and <= 64 } &&
+        name.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_');
+
+    private static bool ValidFileName(string? name) =>
+        name is { Length: >= 1 and <= 120 } &&
+        !name.StartsWith('.') && !name.EndsWith('.') &&
+        name.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-' or '.');
+
+    private static bool Digest(string? value) =>
+        value is { Length: 64 } &&
+        value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
+
+    private static string Sha(byte[] bytes) =>
+        Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+
+    private static StudioVisualizationException Refuse(string message) =>
+        new("CWSP1309: " + message);
+}
