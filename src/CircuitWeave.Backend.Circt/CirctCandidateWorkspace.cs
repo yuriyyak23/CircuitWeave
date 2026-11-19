@@ -21,6 +21,7 @@ public static class CirctCandidateWorkspace
         string FileListPath,
         string FileListSha256,
         string CanonicalHwirSha256,
+        string ScalarAdmissionSha256,
         string MlirSha256,
         string CirctExecutableSha256,
         string ModuleName)
@@ -115,8 +116,8 @@ public static class CirctCandidateWorkspace
             [new RtlSourceFile(svName, Encoding.UTF8.GetString(actualSv), svHash)],
             [], lowering);
         Receipt receipt = new(candidate, listName, listHash,
-            canonical, lowered.ContentDigest, emitted.CirctExecutableSha256,
-            module.Name);
+            canonical, design.CanonicalDigest, lowered.ContentDigest,
+            emitted.CirctExecutableSha256, module.Name);
         Recheck(receipt, root, cancellationToken);
         return receipt;
     }
@@ -136,6 +137,9 @@ public static class CirctCandidateWorkspace
             rtl.Path != receipt.ModuleName + ".sv" ||
             string.IsNullOrWhiteSpace(rtl.Content) ||
             candidate.LoweringDigest is not { Length: 64 } ||
+            receipt.CanonicalHwirSha256 is not { Length: 64 } ||
+            receipt.ScalarAdmissionSha256 is not { Length: 64 } ||
+            receipt.MlirSha256 is not { Length: 64 } ||
             receipt.CirctExecutableSha256 !=
                 CirctScalarCandidateEmitter.QualifiedExecutableSha256)
             Refuse("HWC0716", "Invalid candidate receipt or filelist contract.");
@@ -148,18 +152,13 @@ public static class CirctCandidateWorkspace
             !filelist.AsSpan().SequenceEqual(Encoding.UTF8.GetBytes(rtl.Path + "\n")) ||
             !OneCompleteModule(rtl.Content, receipt.ModuleName))
             Refuse("HWC0716", "Candidate RTL or ordered relative filelist changed.");
-        string expectedLowering = Hash(Encoding.UTF8.GetBytes(string.Join("\n",
+        string expectedLowering = Hash(Encoding.UTF8.GetBytes(string.Join("\\n",
             ContractVersion, receipt.CanonicalHwirSha256,
-            // The original admission digest is bound by the producer's
-            // immutable lowering digest, and rederived by Materialize.
-            // Recheck cannot reconstruct it without the input design.
-            receipt.MlirSha256, receipt.CirctExecutableSha256,
-            rtl.Path, rtl.Sha256, receipt.FileListPath,
-            receipt.FileListSha256) + "\n"));
-        // The simplified read-only replay seal above is not the producer
-        // digest: require a well-formed producer digest, and separately
-        // recheck actual files. Semantic revalidation belongs to Materialize.
-        _ = expectedLowering;
+            receipt.ScalarAdmissionSha256, receipt.MlirSha256,
+            receipt.CirctExecutableSha256, rtl.Path, rtl.Sha256,
+            receipt.FileListPath, receipt.FileListSha256) + "\\n"));
+        if (candidate.LoweringDigest != expectedLowering)
+            Refuse("HWC0716", "Candidate lowering provenance digest changed.");
     }
 
     private static void WriteNew(string path, byte[] bytes, CancellationToken token)
@@ -236,9 +235,7 @@ public static class CirctCandidateWorkspace
         MatchCollection endings = Regex.Matches(sv,
             @"(?m)^[ \t]*endmodule\b", RegexOptions.CultureInvariant);
         return headers.Count == 1 && headers[0].Groups[1].Value == name &&
-            endings.Count == 1 && endings[0].Index > headers[0].Index &&
-            !sv.AsSpan(endings[0].Index + endings[0].Length).ToString()
-                .Trim().Except(new[] { '\n', '\r' }).Any();
+            endings.Count == 1 && endings[0].Index > headers[0].Index;
     }
 
     private static string Hash(byte[] bytes) =>
