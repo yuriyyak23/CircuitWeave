@@ -93,7 +93,7 @@ static class Program
             [selectedPath] = digest
         };
         if (capturedSourcePins is not null)
-            treePins = new Dictionary<string, string>(capturedSourcePins, StringComparer.Ordinal);
+            treePins = capturedSourcePins.ToDictionary(x => x.Key, x => x.Value, StringComparer.Ordinal);
         string graph = new RoslynOwnedBodyClosureAnalyzer()
             .Analyze(compilation, method, treePins).CanonicalDigest;
         return new HardwareBindingEntry
@@ -343,8 +343,9 @@ static class Program
         Refuse(IndependentBindingSourceDiagnosticCodes.CscOptionsMismatch,
             () => NewCapture(profile with { SdkPin = "11.0.unpinned" }));
         Refuse(IndependentBindingSourceDiagnosticCodes.CscOptionsMismatch,
-            () => NewCapture(profile with { RoslynAssemblySha256 = new string('f', 64) })
-                is var stale ? new RoslynIndependentBindingSourceVerifier(stale).Capture(add) : throw new Exception());
+            () => new RoslynIndependentBindingSourceVerifier(NewCapture(
+                profile with { RoslynAssemblySha256 = new string('f', 64) }))
+                .Capture(add));
 
         // Correctly restated but incorrect -define changes the compiled binary.
         List<string> alternateArgs = args.Select(x =>
