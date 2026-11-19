@@ -212,7 +212,7 @@ public static class Sky130HdStageReceiptInspector
                         StringComparer.Ordinal))
             }).ToArray();
         }
-        catch (ArgumentException)
+        catch (Exception error) when (error is ArgumentException or InvalidOperationException)
         {
             return Refuse(ExternalTargetImplementationStatus.Blocked,
                 "CW-INT16-STAGE-RECEIPT-INVALID");
