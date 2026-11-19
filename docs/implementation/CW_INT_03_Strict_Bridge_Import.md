@@ -6,8 +6,8 @@
 
 - Audit baseline 2026-11-19: CircuitWeave master `58a7c44c3353a9c95108192224b5ea190f96464b`; HardwareBridge master `c66d2ec2bb8a06e29ced1d884c98a055054b4a26`.
 - Fresh before-write refs: CircuitWeave master `555672232e46cb4e8b157e2d1b1db1e873c4194e`; HardwareBridge master `94f59223b36659c9162620224f91349ac79fb896`.
-- Plans: [Core #1](https://github.com/yuriyyak23/CircuitWeave/pull/1), [HardwareBridge #4](https://github.com/yuriyyak23/HybridCPU-Compilers/pull/4) are **merged documentation**, not implementation qualification. Core backlog records CW-INT-02 as NotStarted; Core CLI still has a hard-coded `../../../HybridCPU Compilers/.../HardwareBridge.Hwir.csproj` ProjectReference.
-- No changes to that dependency graph in this PR. Therefore CW-INT-02 portable-build gate and general CLI integration are **Blocked**. Consumers must explicitly opt in after CW-INT-02.
+- Plans: [Core #1](https://github.com/yuriyyak23/CircuitWeave/pull/1), [HardwareBridge #4](https://github.com/yuriyyak23/HybridCPU-Compilers/pull/4) are merged **documentation**, not proof of pipeline completion. The machine-readable backlog still says CW-INT-02/03 `NotStarted`, although bounded implementations have now landed; treat those backlog statuses as stale until independently reconciled.
+- Post-merge Core audit base `master@26724fc70a1cb7c403aa50d8e0f41383202a22ac`: the default `CircuitWeave.Cli.csproj` **no longer has a mandatory sibling HardwareBridge ProjectReference**. The historical P14 adapter requires opt-in `EnableBridgeHwirCompat=true`, explicit `BridgeHwirProject`/`BridgeHwirRevision` and separate checkout. See [CW-INT-02 portable boundary](CW_INT_02_Portable_Bridge.md). This CW-INT-03 hardening does not change the build graph; full pinned cross-repo qualification and source-admission integration remain **Blocked**.
 - .NET pin from `global.json`: `11.0.100-rc.2.26504.105` (allowPrerelease); no native tool pins are changed.
 
 ## v1 compatibility — strict independent importer
