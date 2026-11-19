@@ -4,6 +4,7 @@ using System.Text.Json;
 using CircuitWeave.Backend;
 using CircuitWeave.Bindings;
 using CircuitWeave.Contracts;
+using CircuitWeave.Cli;
 using CircuitWeave.Frontend.Roslyn;
 using CircuitWeave.Frontend.Roslyn.Bridge;
 using CircuitWeave.HWIR;
