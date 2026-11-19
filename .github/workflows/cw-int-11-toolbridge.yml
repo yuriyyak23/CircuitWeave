@@ -1,0 +1,43 @@
+name: cw-int-11-toolbridge
+on:
+  pull_request:
+    paths:
+      - 'src/CircuitWeave.Verification/**'
+      - 'tests/CircuitWeave.CWINT11.ToolBridge/**'
+      - 'tests/CircuitWeave.P06.VerificationLadder/**'
+      - 'docs/implementation/CW_INT_11_*.md'
+      - '.github/workflows/cw-int-11-toolbridge.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unit-only:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Print pinned .NET SDK
+        run: dotnet --info
+      - name: Restore CW-INT-11 unit smoke
+        run: dotnet restore tests/CircuitWeave.CWINT11.ToolBridge/CircuitWeave.CWINT11.ToolBridge.csproj
+      - name: Build CW-INT-11 unit smoke
+        run: dotnet build tests/CircuitWeave.CWINT11.ToolBridge/CircuitWeave.CWINT11.ToolBridge.csproj -c Release --no-restore
+      - name: Unit refusals and transport contract (NOT native proof)
+        run: dotnet run --project tests/CircuitWeave.CWINT11.ToolBridge/CircuitWeave.CWINT11.ToolBridge.csproj -c Release --no-build --no-restore
+      - name: P06 backwards-compatible independent ladder tests (inert fixtures)
+        run: dotnet run --project tests/CircuitWeave.P06.VerificationLadder/CircuitWeave.P06.VerificationLadder.csproj -c Release
+      - name: EXT03 protocol unit tests (NOT native)
+        run: dotnet run --project tests/CircuitWeave.EXT03.Simulation/CircuitWeave.EXT03.Simulation.csproj -c Release -- --unit
+      - name: Explicit native signoff status
+        if: always()
+        shell: bash
+        run: |
+          echo 'CW-INT-11 native Icarus/Verilator/SBY/EQY: NOT RUN (no CW-INT-14 isolation or verified tool pins)' >> "$GITHUB_STEP_SUMMARY"
+          echo 'No fixture unit result is an independent Golden↔RTL or formal proof.' >> "$GITHUB_STEP_SUMMARY"

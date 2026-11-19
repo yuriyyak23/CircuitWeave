@@ -154,8 +154,9 @@ try
         OracleSourceSha256=ImmutableVerificationEvidence.Sha256(File.ReadAllBytes(oracleFile)),
         RtlFiles=pins,Vectors=vectors,SimulatorTool=tool??Pin()
     };
-    var adapter = new PinnedProcessVerificationAdapter(new Dictionary<VerificationStage,
-        IReadOnlyList<string>> { [VerificationStage.RtlSimulation]=["sim-output.json"] });
+    // Only a deterministic in-memory fixture. It never launches shell/native tools
+    // and cannot qualify RTL; native execution now requires CW-INT-11 ToolBridge.
+    IIndependentRtlSimulator adapter = new ScriptFixtureSimulator(simFile);
     var golden = new TestOracle();
     var material = Material();
 
@@ -307,7 +308,7 @@ try
     Check(Stage(first,VerificationStage.GoldenVectors).Disposition==VerificationDisposition.Passed,
         "genuine Golden fixture evaluation");
     Check(Stage(first,VerificationStage.RtlSimulation).Disposition==VerificationDisposition.Passed,
-        "executed independent simulator fixture with exact matching paired input: " +
+        "unit-only simulator fixture with exact paired input: " +
         JsonSerializer.Serialize(Stage(first,VerificationStage.RtlSimulation)));
     Check(Stage(first,VerificationStage.BoundedFormal).Disposition==VerificationDisposition.Blocked &&
         Stage(first,VerificationStage.RtlEquivalence).Disposition==VerificationDisposition.Blocked &&
@@ -468,6 +469,34 @@ try
     Check(Stage(wrongSign,VerificationStage.RtlSimulation).Disposition==
         VerificationDisposition.Failed && wrongSign.Disposition==VerificationDisposition.Failed,
         "injected sign-extension error must fail terminal outcome");
+
+    // Scalar INT-11 synthetic trace mutations (NOT native tool receipts).
+    // These exercise the P06 independent ordered comparator and fail-closed scope.
+    async Task AssertVectorMutation(string name, string payload,
+        VerificationDisposition disposition)
+    {
+        MakeScript(payload);
+        var result = await Run(Material());
+        Check(Stage(result,VerificationStage.RtlSimulation).Disposition==disposition &&
+            result.Disposition!=VerificationDisposition.Passed,
+            "unit-only " + name + " mutation must be rejected");
+    }
+    await AssertVectorMutation("width", expectedPayload.Replace(
+        "0xffffffff80000000", "0x80000000", StringComparison.Ordinal),
+        VerificationDisposition.Failed);
+    await AssertVectorMutation("overflow", expectedPayload.Replace(
+        "0xffffffff80000000", "0xffffffff7fffffff", StringComparison.Ordinal),
+        VerificationDisposition.Failed);
+    await AssertVectorMutation("latency/index", JsonSerializer.Serialize(new[]
+    {
+        new VerificationVectorPair(vectors[0],Output("0x0000000000000001")),
+        new VerificationVectorPair(vectors[1],Output("0xffffffff80000000"))
+    }), VerificationDisposition.Failed);
+    await AssertVectorMutation("missing vector", JsonSerializer.Serialize(new[] { pairs[0] }),
+        VerificationDisposition.Blocked);
+    await AssertVectorMutation("fake PASS JSON", "{\"verdict\":\"PASS\"}",
+        VerificationDisposition.Blocked);
+
 
     var effects = new[] { new RetireMemoryEffect(0,"write","0x1000",32,"0x0000007f") };
     RetireTraceEvent Retire(long seq,int ctx,int lane) => new(seq,ctx,0x100,0x13,
@@ -682,9 +711,9 @@ try
     Check(Stage(await new HardwareVerificationLadder().RunAsync(binding,
         admission.Validated!,root),VerificationStage.BoundedFormal).Disposition==
         VerificationDisposition.Blocked,"parameterless ladder never succeeds");
-    Console.WriteLine("P06 PASS: source/lock/HWIR fixture, process/tool/hash pairing, replay, " +
+    Console.WriteLine("P06 UNIT PASS: source/lock/HWIR fixture, raw/hash pairing, replay, " +
         "stale/mutated provenance, sign-extension, ordered SMT/memory retire, cycles; " +
-        "MANDATORY FORMAL NOT RUN => BLOCKED. Not independent RTL qualification.");
+        "NATIVE/FORMAL NOT RUN => BLOCKED. Not independent RTL qualification.");
 }
 finally
 {
@@ -701,6 +730,41 @@ sealed class UntrustedGoldenOracleTripwire : IGoldenHardwareOracle
         EvaluationCount++;
         throw new InvalidOperationException(
             "Tripwire: untrusted injected delegate must never execute.");
+    }
+}
+
+
+ // Fixture-only parser for the P06 unit suite. It reads the old script's embedded
+ // JSON payload as inert data, NEVER executes the shell, and pins fresh test output.
+ // The independent P06 ladder still compares every payload vector and source digest.
+sealed class ScriptFixtureSimulator(string fixturePath) : IIndependentRtlSimulator
+{
+    public Task<VerificationToolRun> RunAsync(VerificationMaterial material,
+        string root, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        string text = File.ReadAllText(fixturePath);
+        if (text.Contains("exit 7", StringComparison.Ordinal))
+            throw new VerificationRefusal("HWV0608", "Pinned tool exited 7: ééé");
+        const string startTag = "CW_P06_PAYLOAD'\n";
+        int from = text.IndexOf(startTag, StringComparison.Ordinal);
+        if (from < 0)
+            throw new VerificationRefusal("HWV0608", "Fixture-only output missing.");
+        from += startTag.Length;
+        int end = text.IndexOf("\nCW_P06_PAYLOAD", from, StringComparison.Ordinal);
+        if (end < 0)
+            throw new VerificationRefusal("HWV0608", "Fixture-only payload censored.");
+        string payload = text[from..end] + "\n";
+        string output = Path.Combine(root, "sim-output.json");
+        if (File.Exists(output)) File.Delete(output); // fixture only; NOT native execution
+        File.WriteAllText(output, payload, new UTF8Encoding(false));
+        byte[] bytes = Encoding.UTF8.GetBytes(payload);
+        VerificationToolPin pin = material.SimulatorTool!;
+        return Task.FromResult(new VerificationToolRun(pin.Sha256, pin.Version,
+            pin.ExactCommandLine, 0, bytes,
+            ImmutableVerificationEvidence.Sha256(bytes),
+            [new VerificationRtlFile("sim-output.json",
+                ImmutableVerificationEvidence.Sha256(File.ReadAllBytes(output)))]));
     }
 }
 

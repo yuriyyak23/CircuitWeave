@@ -25,6 +25,9 @@ public sealed record VerificationMaterial
     public IReadOnlyList<GoldenInputVector> Vectors { get; init; } = [];
     public IReadOnlyList<VerificationRequirement> Requirements { get; init; } = [];
     public VerificationToolPin? SimulatorTool { get; init; }
+    /// <summary>cw-int-11/scalar-v1: a pre-existing, exact JSON serialization of Vectors
+    /// confined to the RTL work directory, and explicitly named in the tool argv.</summary>
+    public string? VectorFileRelativePath { get; init; }
     public IReadOnlyList<RetireTraceEvent>? GoldenRetire { get; init; }
     public IReadOnlyList<RetireTraceEvent>? RtlRetire { get; init; }
     public IReadOnlyList<CycleTraceEvent>? GoldenCycles { get; init; }
@@ -59,7 +62,13 @@ public sealed record VerificationVectorPair(GoldenInputVector Input, GoldenOutpu
 /// </summary>
 public sealed record VerificationToolRun(string ToolSha256, string ToolVersion,
     string ExactCommandLine, int ExitCode, byte[] OutputPayload,
-    string OutputSha256, IReadOnlyList<VerificationRtlFile> OutputArtifacts);
+    string OutputSha256, IReadOnlyList<VerificationRtlFile> OutputArtifacts)
+{
+    /// <summary>Transport receipt only; neither audit hashes nor tool output are proof.</summary>
+    public string? TransportAuditSha256 { get; init; }
+    public string? StandardErrorSha256 { get; init; }
+    public string? StimulusSha256 { get; init; }
+}
 
 public interface IVerificationMaterialProvider
 {
