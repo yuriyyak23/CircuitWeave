@@ -473,6 +473,38 @@ try
     Check(await secureGate.VerifyAsync(new TestOracle(),captured,binding,
         CancellationToken.None) is null,
         "CW-INT-10 arbitrary in-process delegate cannot acquire attestation");
+    var hostileOracle = new UntrustedGoldenOracleTripwire();
+    Check(await secureGate.VerifyAsync(hostileOracle,captured,binding,CancellationToken.None)
+        is null && hostileOracle.EvaluationCount == 0,
+        "CW-INT-10 unsafe in-process oracle refused without executing delegate");
+
+    // On platforms that allow symbolic-link creation, a linked Golden input is
+    // refused even though it resolves to an existing byte-identical target.
+    string linkedSource = Path.Combine(root, "cw-int10-linked-source.cs");
+    try
+    {
+        File.CreateSymbolicLink(linkedSource, sourceFile);
+        bool linkedRefused = false;
+        try
+        {
+            await new FrozenSessionVerificationMaterialProvider(captureDescription with
+            { SourceFile = linkedSource })
+                .CaptureAsync(binding, admission.Validated!, root, CancellationToken.None);
+        }
+        catch (VerificationRefusal ex) when (ex.Code == "HWV1002")
+        { linkedRefused = true; }
+        Check(linkedRefused, "CW-INT-10 symbolic-link source refused");
+    }
+    catch (UnauthorizedAccessException)
+    {
+        Console.WriteLine("CW-INT-10 symlink negative NOT RUN: OS privilege denied.");
+    }
+    catch (PlatformNotSupportedException)
+    {
+        Console.WriteLine("CW-INT-10 symlink negative NOT RUN: unsupported filesystem.");
+    }
+    finally { if (File.Exists(linkedSource)) File.Delete(linkedSource); }
+
 
     var badVectors = captured with { Vectors = captured.Vectors.Take(2).ToArray() };
     var cutResult = await new HardwareVerificationLadder(
@@ -543,6 +575,19 @@ try
 finally
 {
     Directory.Delete(root,recursive:true);
+}
+
+sealed class UntrustedGoldenOracleTripwire : IGoldenHardwareOracle
+{
+    public int EvaluationCount { get; private set; }
+
+    public Task<GoldenOutputVector> EvaluateAsync(HardwareBindingEntry binding,
+        GoldenInputVector vector, CancellationToken ct)
+    {
+        EvaluationCount++;
+        throw new InvalidOperationException(
+            "Tripwire: untrusted injected delegate must never execute.");
+    }
 }
 
 sealed class FixedMaterialProvider(VerificationMaterial value) : IVerificationMaterialProvider
