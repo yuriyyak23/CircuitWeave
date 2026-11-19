@@ -62,6 +62,50 @@ public sealed class HardwareBindingResolver : IHardwareBindingResolver
     public BindingResolutionResult Resolve(HardwareBindingEntry binding, HwSourceClosure closure,
         CancellationToken cancellationToken = default) =>
         BindingResolutionRules.Resolve(binding, closure, _verifier, cancellationToken);
+
+    /// <summary>
+    /// Batch entry point into the SAME P02 resolver. Missing or extra closure keys
+    /// are refusals rather than implicitly ignored modules. Every result still
+    /// requires independent source admission before the lock writer will accept it.
+    /// </summary>
+    public IReadOnlyList<BindingResolutionResult> ResolveAll(
+        HardwareBindingsManifest manifest,
+        IReadOnlyDictionary<string, HwSourceClosure> closures,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(manifest);
+        ArgumentNullException.ThrowIfNull(closures);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (manifest.Toolchain?.HardwareLanguageProfile !=
+                HardwareBindingLockCodec.MultiBindingProfile ||
+            manifest.Bindings is null || manifest.Bindings.Count is < 2 or > 128 ||
+            manifest.Bindings.Any(x => x is null || string.IsNullOrWhiteSpace(x.BindingId)) ||
+            manifest.Bindings.Select(x => x.BindingId)
+                .Distinct(StringComparer.OrdinalIgnoreCase).Count() != manifest.Bindings.Count)
+            throw new HardwareBindingLockException(
+                HardwareBindingLockDiagnosticCodes.UnsupportedBatchProfile,
+                "Batch resolution requires a complete 2..128-entry explicit scalar-multi manifest.");
+        if (closures.Count != manifest.Bindings.Count ||
+            closures.Keys.Any(k => !manifest.Bindings.Any(b =>
+                string.Equals(k, b.BindingId, StringComparison.Ordinal))))
+            throw new HardwareBindingLockException(
+                HardwareBindingLockDiagnosticCodes.MissingResolution,
+                "Every manifest binding, and no other key, requires a pinned owned source closure.");
+
+        List<BindingResolutionResult> results = new(manifest.Bindings.Count);
+        foreach (HardwareBindingEntry binding in manifest.Bindings
+            .OrderBy(b => b.BindingId, StringComparer.Ordinal))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!closures.TryGetValue(binding.BindingId, out HwSourceClosure? closure) ||
+                closure is null)
+                throw new HardwareBindingLockException(
+                    HardwareBindingLockDiagnosticCodes.MissingResolution,
+                    $"Missing owned closure for binding {binding.BindingId}.");
+            results.Add(Resolve(binding, closure, cancellationToken));
+        }
+        return Array.AsReadOnly(results.ToArray());
+    }
 }
 
 public sealed class HardwareBindingLockWriter : IHardwareBindingLockWriter
