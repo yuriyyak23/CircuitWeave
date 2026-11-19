@@ -32,8 +32,16 @@ public sealed record RoslynCscProfileV2(
     {
         if (Defines is null || SourcePaths is null || ReferencePaths is null ||
             CscArguments is null || AnalyzerPaths is null || GeneratorPaths is null ||
-            GeneratedSourcePaths is null)
-            Reject("Missing explicit option or input inventory.");
+            GeneratedSourcePaths is null ||
+            Defines.Count > 16 || SourcePaths.Count is < 1 or > 128 ||
+            ReferencePaths.Count is < 1 or > 128 ||
+            CscArguments.Count is < 10 or > 512 ||
+            AnalyzerPaths.Count > 0 || GeneratorPaths.Count > 0 ||
+            GeneratedSourcePaths.Count > 0 ||
+            CscArguments.Any(a => a is null || a.Length is < 1 or > 2048 ||
+                a.IndexOfAny(['\\r', '\\n', '\\0']) >= 0) ||
+            CscArguments.Sum(a => (long)a.Length) > 128 * 1024)
+            Reject("Missing, unsupported or unbounded Csc input inventory.");
         return this with
         {
             Defines = Defines.ToArray(),
