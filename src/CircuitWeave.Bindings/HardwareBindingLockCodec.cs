@@ -64,6 +64,10 @@ public static partial class HardwareBindingLockCodec
 
         HardwareBindingEntry[] entries = manifest.Bindings.OrderBy(x => x.BindingId, StringComparer.Ordinal).ToArray();
         bool multi = manifest.Toolchain.HardwareLanguageProfile == MultiBindingProfile;
+        if (!multi && manifest.Toolchain.HardwareLanguageProfile !=
+                CircuitWeaveContractVersions.HardwareProfileScalar)
+            Fail(HardwareBindingLockDiagnosticCodes.UnsupportedBatchProfile,
+                "Only legacy scalar and explicitly versioned scalar-multi profiles can produce a semantic lock.");
         if (multi ? entries.Length is < 2 or > MaximumMultiBindings : entries.Length != 1)
             Fail(HardwareBindingLockDiagnosticCodes.UnsupportedBatchProfile,
                 "Legacy lock requires one binding; multi v0.3 requires 2..128 entries under an explicit profile.");
@@ -97,6 +101,18 @@ public static partial class HardwareBindingLockCodec
 
             RequireIdentity(binding.Source, result.ResolvedSource, binding.BindingId);
             RequireContract(binding.Hardware, result.Contract, binding.BindingId);
+            if (multi && (binding.Status == HwBindingStatus.Blocked ||
+                binding.Source.MemberKind != "method" || binding.Source.GenericArity != 0 ||
+                binding.Hardware.Kind != "combinational" ||
+                binding.Hardware.Clock is not null || binding.Hardware.Reset is not null ||
+                binding.Hardware.LatencyCycles != 0 || binding.Hardware.InitiationInterval != 1 ||
+                binding.Implementation.Kind != "extracted" ||
+                binding.Implementation.ProviderId is not null ||
+                binding.Implementation.ProviderVersion is not null ||
+                result.Contract.Kind != HwModuleKind.Combinational ||
+                result.Contract.Memory is not null || result.Contract.Reset is not null))
+                Fail(HardwareBindingLockDiagnosticCodes.UnsupportedBatchProfile,
+                    $"Binding {binding.BindingId}: scalar-multi forbids state, memory, generic or external IP.");
             if (multi && (!modules.Add(binding.Hardware.ModuleName) ||
                 !symbols.Add(result.ResolvedSource.SymbolDigest!)))
                 Fail(HardwareBindingLockDiagnosticCodes.DuplicateSourceOrModule,
