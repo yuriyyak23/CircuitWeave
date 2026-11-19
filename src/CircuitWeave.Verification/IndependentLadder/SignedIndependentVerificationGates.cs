@@ -19,7 +19,8 @@ public sealed record SignedVerificationAuthorityDocument(
     string LockDigest, string OracleSourceDigest, string HwirDigest,
     string RtlDigest, string TargetDigest, string ToolDigest,
     string ToolOutputDigest, string ArtifactDigest, string Scope, string? Bound,
-    string ProofDigest, string SignatureBase64)
+    string ProofDigest, string OracleAssemblyDigest, string OracleRuntimeType,
+    string SignatureBase64)
 {
     public const string Schema = "cw.verification.authority/v1";
     private static readonly JsonSerializerOptions Strict = new()
@@ -89,7 +90,15 @@ public sealed class SignedIndependentVerificationGates :
         try
         {
             var document = ReadVerified(OracleKey, cancellationToken);
+            string assemblyPath = oracle.GetType().Assembly.Location;
+            string runtimeType = oracle.GetType().AssemblyQualifiedName ?? "";
             if (document is null || document.Kind != OracleKey ||
+                !Path.IsPathFullyQualified(assemblyPath) ||
+                !ImmutableVerificationEvidence.IsSha256(document.OracleAssemblyDigest) ||
+                document.OracleAssemblyDigest != ImmutableVerificationEvidence.Sha256(
+                    FileSystemBindingEvidenceArtifactReader.ReadPinnedBytes(
+                        assemblyPath, 256 * 1024 * 1024)) ||
+                document.OracleRuntimeType != runtimeType ||
                 document.BindingId != binding.BindingId ||
                 document.SourceDigest != ImmutableVerificationEvidence.ReadPinnedFile(material.SourceFile) ||
                 document.SourceSymbolDigest != binding.Source.SymbolDigest ||
@@ -104,7 +113,7 @@ public sealed class SignedIndependentVerificationGates :
                 document.BindingId, document.SourceDigest, document.SourceSymbolDigest));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or
-            VerificationRefusal or ArgumentException or CryptographicException)
+            VerificationRefusal or ArgumentException or CryptographicException or FormatException)
         {
             return Task.FromResult<QualifiedOracleAttestation?>(null);
         }
@@ -128,6 +137,8 @@ public sealed class SignedIndependentVerificationGates :
                 document.ToolDigest != ImmutableVerificationEvidence.ReadPinnedFile(pin.ExecutablePath) ||
                 document.ToolOutputDigest != ImmutableVerificationEvidence.Sha256(run.OutputPayload) ||
                 document.ToolOutputDigest != run.OutputSha256 ||
+                document.OracleAssemblyDigest != "" ||
+                document.OracleRuntimeType != "" ||
                 run.ExitCode != 0 || run.ToolVersion != pin.Version ||
                 run.ExactCommandLine != pin.ExactCommandLine ||
                 document.Scope is null or "" ||
@@ -141,7 +152,7 @@ public sealed class SignedIndependentVerificationGates :
                 document.Scope, document.Bound));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or
-            VerificationRefusal or ArgumentException or CryptographicException)
+            VerificationRefusal or ArgumentException or CryptographicException or FormatException)
         {
             return Task.FromResult<QualifiedStageAttestation?>(null);
         }
