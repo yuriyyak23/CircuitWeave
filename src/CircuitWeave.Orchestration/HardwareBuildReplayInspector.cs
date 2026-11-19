@@ -160,6 +160,11 @@ public static class HardwareBuildReplayInspector
         if (!string.Equals(ToolchainDigest(pinnedSession.Toolchain), ToolchainDigest(currentToolchain),
                 StringComparison.Ordinal))
             invalidated.Add("toolchain");
+        // Detect concurrent stage-file mutation before returning any observation.
+        if (!File.Exists(receiptFile) ||
+            (File.GetAttributes(receiptFile) & FileAttributes.ReparsePoint) != 0 ||
+            !File.ReadAllBytes(receiptFile).AsSpan().SequenceEqual(observed))
+            throw new InvalidOperationException("CWO0815: Stage receipt changed during inspection.");
         HardwareBuildSessionFactory.Recheck(pinnedSession);
         return new HardwareBuildReplayAssessment(
             HardwareBuildReplayAssessment.Schema,
