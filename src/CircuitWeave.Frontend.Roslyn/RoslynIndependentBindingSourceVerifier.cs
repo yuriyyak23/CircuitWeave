@@ -53,7 +53,7 @@ public sealed record RoslynCscProfileV2(
         // Deliberately narrow, separately versioned subset, not a general
         // replacement for true task-time Csc observation or SDK provenance.
         if (Schema != SchemaId || LanguageVersion != "15.0" ||
-            NullableMode is not ("enable" or "disable") ||
+            NullableMode is not ("enable" or "disable") || CheckOverflow ||
             !string.Equals(SdkPin, sdk, StringComparison.Ordinal) ||
             !RoslynHardwareSymbolFingerprint.IsSha256(RoslynAssemblySha256) ||
             AnalyzerPaths.Count != 0 || GeneratorPaths.Count != 0 ||
