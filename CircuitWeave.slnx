@@ -23,6 +23,7 @@
     <Project Path="tests/CircuitWeave.Architecture.Smoke/CircuitWeave.Architecture.Smoke.csproj" />
     <Project Path="tests/CircuitWeave.Roslyn.Identity.Smoke/CircuitWeave.Roslyn.Identity.Smoke.csproj" />
     <Project Path="tests/CircuitWeave.Roslyn.Closure.Smoke/CircuitWeave.Roslyn.Closure.Smoke.csproj" />
+    <Project Path="tests/CircuitWeave.CWINT04.RoslynSource/CircuitWeave.CWINT04.RoslynSource.csproj" />
     <Project Path="tests/CircuitWeave.Bindings.Lock.Smoke/CircuitWeave.Bindings.Lock.Smoke.csproj" />
     <Project Path="tests/CircuitWeave.ToolBridge.Smoke/CircuitWeave.ToolBridge.Smoke.csproj" />
     <Project Path="tests/CircuitWeave.PassPlanning.Smoke/CircuitWeave.PassPlanning.Smoke.csproj" />
