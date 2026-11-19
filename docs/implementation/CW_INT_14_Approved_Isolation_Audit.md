@@ -1,6 +1,6 @@
 # CW-INT-14 — approved native EDA launch security review (partial, fail-closed)
 
-**Date:** 2026-11-19. **Owner:** CircuitWeave ToolBridge / EXT01. **Backlog:** [CW-INT-14](../roadmap/circuitweave/12_CW_INT_Execution_Packages.md). **Baseline checked:** `master@555672232e46cb4e8b157e2d1b1db1e873c4194e` (newer than audit `58a7c44...`). **Related plan:** [CircuitWeave PR #1](https://github.com/yuriyyak23/CircuitWeave/pull/1). **Dependency:** CW-INT-01, CW-INT-05 (not independently established as completed at review).
+**Date:** 2026-11-19. **Owner:** CircuitWeave ToolBridge / EXT01. **Backlog:** [CW-INT-14](../roadmap/circuitweave/12_CW_INT_Execution_Packages.md). **Initial baseline:** `master@555672232e46cb4e8b157e2d1b1db1e873c4194e`; **follow-up baseline:** `master@26724fc70a1cb7c403aa50d8e0f41383202a22ac`. **Related plan:** [CircuitWeave PR #1](https://github.com/yuriyyak23/CircuitWeave/pull/1). **Dependencies:** CW-INT-01 [PR #4](https://github.com/yuriyyak23/CircuitWeave/pull/4) and CW-INT-05 [PR #10](https://github.com/yuriyyak23/CircuitWeave/pull/10) are merged, but OS isolation remains unqualified.
 
 ## Implemented in this bounded slice
 
@@ -113,3 +113,14 @@ intermediate symlink pointing outside the workspace with identical bytes.
 CI must execute `dotnet run --project tests/CircuitWeave.EXT01.ToolProfile -c Release`
 and the P10 regression tests to establish managed behavior, plus independently
 review a future actual sandbox fixture. Golden C# sources were not modified.
+
+### PR #21 CI status (2026-11-19)
+
+For feature-head `d766911a9a827b06638012cb58bfe42cc15c4eaf`,
+all nine GitHub Actions workflows returned `completed/failure`,
+including `ext-cw01-toolbridge`, `cw-p10-toolbridge` and `cw-int-01-baseline`.
+Selected jobs (`linux-profile-planner`, `r0-ci-policy`) exposed no steps
+and no retrievable job log. This is **Failed / untriaged**, not an assertion
+about a particular C# compilation or test failure. Local .NET and actual
+EDA sandbox validation remain **NotRun / Blocked**. Investigate runner
+availability/action policy and re-run before accepting the PR.
