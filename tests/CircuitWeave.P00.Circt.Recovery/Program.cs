@@ -207,6 +207,22 @@ await RefusesAsync(() => new CirctScalarCandidateEmitter(bridge)
     .EmitCandidateAsync(golden.ValidatedHwir, args[3], "circt-opt",
         new Dictionary<string, string> { ["LD_LIBRARY_PATH"] = "/tmp" }),
     "HWC0706");
+await RefusesAsync(() => new CirctScalarCandidateEmitter(bridge)
+    .EmitCandidateAsync(golden.ValidatedHwir, args[3], "circt-opt",
+        new Dictionary<string, string> { ["PATH"] = "/tmp/untrusted" }),
+    "HWC0706");
+using (var cancelled = new CancellationTokenSource())
+{
+    cancelled.Cancel();
+    try
+    {
+        await new CirctScalarCandidateEmitter(bridge).EmitCandidateAsync(
+            golden.ValidatedHwir, args[3], "circt-opt",
+            cancellationToken: cancelled.Token);
+        throw new Exception("Precancelled native candidate must not run.");
+    }
+    catch (OperationCanceledException) { }
+}
 await RefusesAsync(() => new CirctScalarCandidateEmitter(
         new PinnedProcessToolBridge([new PinnedTool("circt-opt", tool,
             new string('0', 64))])).EmitCandidateAsync(
@@ -312,6 +328,10 @@ Refuses(() => CirctCandidateWorkspace.Materialize(
 string candidateSv = Path.Combine(sealedRoot, "scalar_addw.sv");
 string candidateList = Path.Combine(sealedRoot, "scalar_addw.f");
 File.AppendAllText(candidateSv, "// forged RTL\n");
+Refuses(() => CirctCandidateWorkspace.Recheck(candidateFiles, sealedRoot), "HWC0716");
+File.WriteAllText(candidateSv, first.SystemVerilogText, new UTF8Encoding(false));
+CirctCandidateWorkspace.Recheck(candidateFiles, sealedRoot);
+File.WriteAllBytes(candidateSv, []);
 Refuses(() => CirctCandidateWorkspace.Recheck(candidateFiles, sealedRoot), "HWC0716");
 File.WriteAllText(candidateSv, first.SystemVerilogText, new UTF8Encoding(false));
 CirctCandidateWorkspace.Recheck(candidateFiles, sealedRoot);
