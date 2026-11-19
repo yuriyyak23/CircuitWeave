@@ -125,7 +125,8 @@ public sealed class SignedIndependentVerificationGates :
                 document.BindingId, document.SourceDigest, document.SourceSymbolDigest));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or
-            VerificationRefusal or ArgumentException or CryptographicException or FormatException)
+            VerificationRefusal or HardwareBindingLockException or HardwareManifestException or
+            ArgumentException or CryptographicException or FormatException)
         {
             return Task.FromResult<QualifiedOracleAttestation?>(null);
         }
@@ -150,7 +151,9 @@ public sealed class SignedIndependentVerificationGates :
                 document.ToolVersion != pin.Version ||
                 document.ExactCommandLine != pin.ExactCommandLine ||
                 document.ExactCommandLine != ImmutableVerificationEvidence.CanonicalCommand(pin) ||
-                document.ToolDigest != ImmutableVerificationEvidence.ReadPinnedFile(pin.ExecutablePath) ||
+                document.ToolDigest != ImmutableVerificationEvidence.Sha256(
+                    FileSystemBindingEvidenceArtifactReader.ReadPinnedBytes(
+                        pin.ExecutablePath, 16 * 1024 * 1024)) ||
                 document.ToolOutputDigest != ImmutableVerificationEvidence.Sha256(run.OutputPayload) ||
                 document.ToolOutputDigest != run.OutputSha256 ||
                 document.OracleAssemblyDigest != "" ||
@@ -163,7 +166,11 @@ public sealed class SignedIndependentVerificationGates :
                 return Task.FromResult<QualifiedStageAttestation?>(null);
             cancellationToken.ThrowIfCancellationRequested();
             if (!OutputArtifactsMatch(run, material, artifactDigest) ||
-                !SnapshotMatches(document, material))
+                !SnapshotMatches(document, material) ||
+                document.ToolOutputDigest != ImmutableVerificationEvidence.Sha256(run.OutputPayload) ||
+                document.ToolDigest != ImmutableVerificationEvidence.Sha256(
+                    FileSystemBindingEvidenceArtifactReader.ReadPinnedBytes(
+                        pin.ExecutablePath, 16 * 1024 * 1024)))
                 return Task.FromResult<QualifiedStageAttestation?>(null);
             return Task.FromResult<QualifiedStageAttestation?>(new QualifiedStageAttestation(
                 stage, authorityId, signed!.ReceiptSha256,
@@ -184,6 +191,8 @@ public sealed class SignedIndependentVerificationGates :
     {
         if (string.IsNullOrWhiteSpace(rtlWorkspaceRoot) ||
             !Path.IsPathFullyQualified(rtlWorkspaceRoot) ||
+            !Directory.Exists(rtlWorkspaceRoot) ||
+            material.Resolutions is null ||
             material.Manifest?.Bindings is null || material.Manifest.Bindings.Count != 1 ||
             material.Target is null || material.RtlFiles is null ||
             material.RtlFiles.Count is 0 or > 128 ||
@@ -193,13 +202,23 @@ public sealed class SignedIndependentVerificationGates :
                 .Count() != material.RtlFiles.Count ||
             claim.BindingId != material.Manifest.Bindings.Single().BindingId)
             return false;
+        // Reject workspace ancestor reparse points as well as leaf/directory
+        // symlinks; HashFiles verifies each RTL parent within the root.
+        for (string? ancestor = Path.GetFullPath(rtlWorkspaceRoot);
+            ancestor is not null; ancestor = Path.GetDirectoryName(ancestor))
+            if ((File.GetAttributes(ancestor) & FileAttributes.ReparsePoint) != 0)
+                return false;
         // P06 already owns the bounded read/ordinal path and symlink verifier.
         // Do not certify a caller-provided list without re-reading on-disk RTL.
         string currentRtlSet = ImmutableVerificationEvidence.HashFiles(
             rtlWorkspaceRoot, material.RtlFiles);
+        string lockJson = ImmutableVerificationEvidence.ReadBoundedUtf8Text(material.LockFile);
+        HardwareBindingsLock bindingLock = HardwareBindingLockCodec.Parse(lockJson);
+        if (lockJson != HardwareBindingLockCodec.CanonicalJson(bindingLock))
+            return false;
+        HardwareBindingLockCodec.RequireCurrent(bindingLock,
+            material.Manifest, material.Resolutions, material.Target);
         string lockDigest = ImmutableVerificationEvidence.ReadPinnedFile(material.LockFile);
-        HardwareBindingsLock bindingLock = HardwareBindingLockCodec.Parse(
-            ImmutableVerificationEvidence.ReadBoundedUtf8Text(material.LockFile));
         return claim.SourceDigest == ImmutableVerificationEvidence.ReadPinnedFile(material.SourceFile) &&
             claim.LockDigest == lockDigest &&
             claim.OracleSourceDigest ==
@@ -216,7 +235,7 @@ public sealed class SignedIndependentVerificationGates :
         VerificationMaterial material, string artifactDigest)
     {
         if (string.IsNullOrWhiteSpace(rtlWorkspaceRoot) ||
-            run.OutputArtifacts is null || run.OutputArtifacts.Count is 0 or > 128 ||
+            material.RtlFiles is null || run.OutputArtifacts is null || run.OutputArtifacts.Count is 0 or > 128 ||
             run.OutputArtifacts.Any(output => output is null ||
                 material.RtlFiles.Any(input =>
                     input.RelativePath == output.RelativePath ||
