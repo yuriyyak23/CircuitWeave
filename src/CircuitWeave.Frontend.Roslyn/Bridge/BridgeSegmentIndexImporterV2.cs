@@ -97,7 +97,8 @@ public static class BridgeSegmentIndexImporterV2
                 if (token is null && roots.Any(other =>
                     other.TypeName == type && other.MethodName == method))
                     Refuse("CWINT03_V2_ROOT", "Ambiguous root overload.");
-                roots.Add(new(type, method, token, typeArgs, methodArgs));
+                roots.Add(new(type, method, token,
+                    Array.AsReadOnly(typeArgs), Array.AsReadOnly(methodArgs)));
             }
             foreach (var r in roots.Where(r => r.MetadataToken is null))
                 if (roots.Count(x => x.TypeName == r.TypeName && x.MethodName == r.MethodName) != 1)
