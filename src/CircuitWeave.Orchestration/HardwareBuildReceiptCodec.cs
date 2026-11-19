@@ -44,7 +44,7 @@ public static class HardwareBuildReceiptCodec
             stages.Count != OrderedStages.Length ||
             stages.Where((stage, i) => stage is null ||
                 stage.Stage != OrderedStages[i] ||
-                string.IsNullOrWhiteSpace(stage.Message)).Any() ||
+                string.IsNullOrWhiteSpace(stage.Message) || stage.Message.Length > 8192).Any() ||
             independentlyAccepted && (profile != "accepted" ||
                 stages[(int)CompilationStage.IndependentVerification].Status != CompilationStageStatus.Completed ||
                 stages[(int)CompilationStage.EvidencePromotion].Status != CompilationStageStatus.Completed) ||
@@ -54,7 +54,7 @@ public static class HardwareBuildReceiptCodec
         var artifacts = (rtlFiles ?? []).OrderBy(f => f.Path, StringComparer.Ordinal)
             .Select(f =>
             {
-                if (f is null || string.IsNullOrWhiteSpace(f.Path) ||
+                if (f is null || string.IsNullOrWhiteSpace(f.Path) || f.Path.Length > 2048 ||
                     f.Path.Contains('\\') || Path.IsPathRooted(f.Path) ||
                     f.Path.Split('/').Any(x => x is "" or "." or "..") ||
                     !f.Path.EndsWith(".sv", StringComparison.Ordinal) ||
@@ -90,6 +90,8 @@ public static class HardwareBuildReceiptCodec
             artifacts,
             trust = "Stage observation; independent evidence must be checked separately."
         }));
+        if (bytes.Length > 256 * 1024)
+            throw new InvalidOperationException("CWO0815: Stage receipt exceeds bounded replay format.");
         string sha = Hash(bytes);
         string path = System.IO.Path.Combine(session.WorkspaceRoot, "stage-" + sha + ".json");
         if (File.Exists(path))
