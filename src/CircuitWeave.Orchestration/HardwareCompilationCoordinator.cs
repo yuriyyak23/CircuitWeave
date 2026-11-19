@@ -212,7 +212,7 @@ public sealed class HardwareCompilationCoordinator(
             if (optimization is not null)
             {
                 if (optimization.Passes is null || optimization.Passes.Count is < 1 or > 64 ||
-                    optimization.RunOptions is null ||
+                    optimization.RunOptions is null || !optimization.RunOptions.ReplayPurePasses ||
                     (acceptedPath && optimization.ExternalCandidate is not null))
                     return s.Refuse(current, OrchestrationDiagnosticCodes.OptimizationRefused,
                         "An explicit bounded managed pass plan is required; EXT16 is research-only.");
@@ -223,6 +223,7 @@ public sealed class HardwareCompilationCoordinator(
                 foreach (ExecutableHardwareModulePass? pass in requestedPasses)
                 {
                     if (pass is null || pass.ExactOptions is null ||
+                        pass.Effects.HasFlag(HardwareModulePassEffects.MutateSharedState) ||
                         Encoding.UTF8.GetByteCount(pass.ExactOptions) > 16_384 ||
                         !HardwareBuildSession.IsSha256(pass.OptionsSha256) ||
                         Sha256(pass.ExactOptions) != pass.OptionsSha256 ||
@@ -245,7 +246,11 @@ public sealed class HardwareCompilationCoordinator(
                 HardwarePassRunOptions runOptions = optimization.RunOptions with
                 {
                     CaptureCanonicalJournal = true,
-                    SemanticValidator = validator
+                    SemanticValidator = validator,
+                    // A missing caller timeout must not mean unlimited CPU
+                    // execution inside the production compilation pipeline.
+                    WorkerTimeout = optimization.RunOptions.WorkerTimeout ??
+                        TimeSpan.FromMinutes(2)
                 };
                 HardwarePassRunResult run = await new DeterministicHardwarePassExecutor()
                     .RunAsync(detached, requestedPasses, runOptions,
