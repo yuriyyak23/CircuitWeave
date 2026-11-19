@@ -181,6 +181,25 @@ try
     };
     Refused(await fixture.Coordinator.CompileAsync(fixture.Request),
         OrchestrationDiagnosticCodes.VerificationRefused, CompilationStage.IndependentVerification);
+    fixture.Ladder.Result = fixture.GoodLadder with
+    {
+        Evidence = fixture.GoodLadder.Evidence.Select(e =>
+            e.Stage == VerificationStage.BoundedFormal
+                ? Reseal(e with { AuthorityEvidenceSha256 = null }) : e).ToArray()
+    };
+    Refused(await fixture.Coordinator.CompileAsync(fixture.Request),
+        OrchestrationDiagnosticCodes.VerificationRefused, CompilationStage.IndependentVerification);
+    fixture.Ladder.Result = fixture.GoodLadder with
+    {
+        Evidence = fixture.GoodLadder.Evidence.Select(e =>
+            e.Stage == VerificationStage.GoldenVectors
+                ? Reseal(e with { OracleAuthorityId = null }) : e).ToArray()
+    };
+    Refused(await fixture.Coordinator.CompileAsync(fixture.Request),
+        OrchestrationDiagnosticCodes.VerificationRefused, CompilationStage.IndependentVerification);
+    fixture.Ladder.Result = fixture.GoodLadder with { RequiredStages = [] };
+    Refused(await fixture.Coordinator.CompileAsync(fixture.Request),
+        OrchestrationDiagnosticCodes.VerificationRefused, CompilationStage.IndependentVerification);
     fixture.Ladder.Result = fixture.GoodLadder;
     Check(fixture.GoodLadder.Evidence.Count == Enum.GetValues<VerificationStage>().Length &&
         fixture.GoodLadder.Evidence.Any(e => e.Disposition == VerificationDisposition.NotRun),
@@ -438,11 +457,24 @@ sealed class Fixture : IDisposable
                     InputSha256 = new string('2', 64),
                     OutputSha256 = external ? new string('3', 64) : "",
                     ToolBinarySha256 = external ? new string('4', 64) : "",
-                    ToolVersion = external ? "fixture-tool/1" : null
+                    ToolVersion = external ? "fixture-tool/1" : null,
+                    AuthorityId = stage is VerificationStage.BoundedFormal or
+                        VerificationStage.RtlEquivalence ? "p08-independent-fixture-only" : null,
+                    AuthorityEvidenceSha256 = stage is VerificationStage.BoundedFormal or
+                        VerificationStage.RtlEquivalence ? new string('5', 64) : null,
+                    OracleAuthorityId = stage == VerificationStage.GoldenVectors
+                        ? "p08-independent-golden-fixture-only" : null,
+                    OracleAuthorityEvidenceSha256 = stage == VerificationStage.GoldenVectors
+                        ? new string('6', 64) : null
                 };
                 return evidence with
                     { EvidenceId = ImmutableVerificationEvidence.ComputeId(evidence) };
-            }).ToArray(), []);
+            }).ToArray(), [])
+        {
+            RequiredStages = binding.Policy.RequiredLadder
+                .Select(name => Enum.Parse<VerificationStage>(name, ignoreCase: true))
+                .Order().ToArray()
+        };
         _root = Path.Combine(Path.GetTempPath(), "cw-p08-sessions-" + Guid.NewGuid().ToString("N"));
         var sessionId = "session-" + Guid.NewGuid().ToString("N");
         var workspace = Path.Combine(_root, sessionId);
