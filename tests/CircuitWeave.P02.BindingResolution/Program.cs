@@ -1,4 +1,6 @@
 using System.Text;
+using System.Security.Cryptography;
+using System.Text.Json;
 using CircuitWeave.Bindings;
 using CircuitWeave.Bindings.Resolution;
 using CircuitWeave.Contracts;
@@ -440,6 +442,137 @@ RefuseEvidence(BindingEvidenceDiagnosticCodes.IndependentVerificationFailed,
 RefuseEvidence(BindingEvidenceDiagnosticCodes.ReaderOrVerifierFailure,
     () => new HardwareBindingEvidenceGate(new ThrowingReader(), attestor)
         .EvaluateDetailed(binding, bindingLock, references));
+
+
+// CW-INT-12: signed-receipt transport tests use only a test-generated signing key.
+// A fixture signature validates scope/byte integrity, NOT actual native equivalence.
+var evidenceRoot = Path.Combine(Path.GetTempPath(), "cw-int-12-evidence-" +
+    Guid.NewGuid().ToString("N"));
+Directory.CreateDirectory(evidenceRoot);
+try
+{
+    using ECDsa issuer = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+    var publicPem = issuer.ExportSubjectPublicKeyInfoPem();
+    var locations = new Dictionary<string, BindingEvidenceArtifactRegistration>(StringComparer.Ordinal);
+    var authorityFiles = new Dictionary<string, BindingEvidenceAuthorityFiles>(StringComparer.Ordinal);
+    foreach (var reference in references)
+    {
+        var packet = packets[reference.EvidenceId];
+        var folder = Path.Combine(evidenceRoot, reference.EvidenceId);
+        var addressDir = Path.Combine(folder, "evidence", "sha256");
+        Directory.CreateDirectory(addressDir);
+        string Save(string name, ReadOnlySpan<byte> bytes)
+        {
+            string path = Path.Combine(folder, name);
+            File.WriteAllBytes(path, bytes.ToArray());
+            return path;
+        }
+        var payloadFile = Path.Combine(addressDir, reference.Digest);
+        File.WriteAllBytes(payloadFile, packet.Payload.ToArray());
+        var files = new BindingEvidenceFileSet(
+            payloadFile, Save("source.bin", packet.SourceFile.Bytes.Span),
+            Save("hwir.bin", packet.HwirArtifact.Bytes.Span),
+            Save("rtl.bin", packet.RtlArtifact.Bytes.Span),
+            Save("tool.bin", packet.ToolBinary.Bytes.Span),
+            Save("manifest.json", packet.CanonicalManifestBytes.Span),
+            Save("lock.json", packet.CanonicalLockBytes.Span),
+            Save("target.json", Encoding.UTF8.GetBytes(JsonSerializer.Serialize(packet.Target))));
+        locations.Add(reference.EvidenceId, new BindingEvidenceArtifactRegistration(packet, files));
+        var proof = Encoding.UTF8.GetBytes("INDEPENDENT FIXTURE PROOF DATA " +
+            reference.EvidenceId + "; not a native-run proof");
+        var proofFile = Save("independent-proof.bin", proof);
+        var certificate = SignedBindingEvidenceAuthorityReceipt.Unsigned(packet,
+            "p02-test-independent-authority", "fixture/isolated-signing-test",
+            BindingResolutionDigests.Sha256(proof), "scalar-combinational");
+        certificate = certificate with
+        {
+            SignatureBase64 = Convert.ToBase64String(issuer.SignData(
+                certificate.SigningBytes(), HashAlgorithmName.SHA256,
+                DSASignatureFormat.IeeeP1363FixedFieldConcatenation))
+        };
+        authorityFiles.Add(reference.EvidenceId, new BindingEvidenceAuthorityFiles(
+            Save("signed-authority.json", certificate.CanonicalBytes()), proofFile));
+    }
+
+    var diskReader = new FileSystemBindingEvidenceArtifactReader(locations);
+    var signedVerifier = new SignedBindingEvidenceVerifier(diskReader,
+        publicPem, "p02-test-independent-authority",
+        "fixture/isolated-signing-test", authorityFiles);
+    var signedGate = new HardwareBindingEvidenceGate(diskReader, signedVerifier);
+    Check(signedGate.EvaluateDetailed(binding, bindingLock, references).Verdict ==
+        HwAdmissionVerdict.Admitted,
+        "external fixture signature binds all exact parent bytes and source/target/tool scope");
+    var originalSourceDigest = BindingResolutionDigests.Sha256(sourceBytes.Bytes.Span);
+    var replay1 = diskReader.ReplaySnapshot(references[0],
+        Path.Combine(evidenceRoot, "replay-1"));
+    var replay2 = diskReader.ReplaySnapshot(references[0],
+        Path.Combine(evidenceRoot, "replay-2"));
+    Check(replay1.ByteIdentical && replay2.ByteIdentical &&
+        replay1.InputDagDigest == replay2.InputDagDigest &&
+        BindingResolutionDigests.Sha256(sourceBytes.Bytes.Span) == originalSourceDigest,
+        "new owned workspaces must replay exact byte DAG without mutating source");
+
+    void MustRefuseChangedFile(string path, byte[] altered, string reason)
+    {
+        byte[] saved = File.ReadAllBytes(path);
+        try
+        {
+            File.WriteAllBytes(path, altered);
+            Check(signedGate.EvaluateDetailed(binding, bindingLock, references).Verdict ==
+                HwAdmissionVerdict.Refused, reason);
+        }
+        finally { File.WriteAllBytes(path, saved); }
+    }
+
+    var firstLocation = locations[references[0].EvidenceId].Files;
+    MustRefuseChangedFile(firstLocation.SourceFile, "changed source body"u8.ToArray(),
+        "source mutation after verification must refuse");
+    MustRefuseChangedFile(firstLocation.HwirFile, "changed hwir"u8.ToArray(),
+        "hwir mutation after verification must refuse");
+    MustRefuseChangedFile(firstLocation.RtlFile, "changed RTL"u8.ToArray(),
+        "rtl mutation after verification must refuse");
+    MustRefuseChangedFile(firstLocation.ToolFile, "exit 0 but changed executable"u8.ToArray(),
+        "changed executable after pin must refuse");
+    MustRefuseChangedFile(firstLocation.TargetFile, "{}"u8.ToArray(),
+        "target mutation after verification must refuse");
+    MustRefuseChangedFile(firstLocation.LockFile, "{}"u8.ToArray(),
+        "lock mutation after verification must refuse");
+
+    var firstAuthority = authorityFiles[references[0].EvidenceId];
+    var secondAuthority = authorityFiles[references[1].EvidenceId];
+    MustRefuseChangedFile(firstAuthority.ReceiptFile,
+        File.ReadAllBytes(secondAuthority.ReceiptFile),
+        "receipt replay for different stage must refuse");
+    MustRefuseChangedFile(firstAuthority.ProofFile, "PASS"u8.ToArray(),
+        "bare PASS and missing independent proof bytes must refuse");
+    var receiptBytes = File.ReadAllBytes(firstAuthority.ReceiptFile);
+    var originalCertificate = SignedBindingEvidenceAuthorityReceipt.ParseCanonical(receiptBytes)!;
+    Check(originalCertificate is not null, "fixture authority receipt canonical parsing");
+    MustRefuseChangedFile(firstAuthority.ReceiptFile,
+        (originalCertificate with { Scope = "different-target-scope" }).CanonicalBytes(),
+        "signed receipt with changed scope must refuse");
+    MustRefuseChangedFile(firstAuthority.ReceiptFile,
+        (originalCertificate with { SignatureBase64 =
+            Convert.ToBase64String(new byte[64]) }).CanonicalBytes(),
+        "forged signature must refuse");
+    using ECDsa impostor = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+    var fake = new SignedBindingEvidenceVerifier(diskReader,
+        impostor.ExportSubjectPublicKeyInfoPem(),
+        "p02-test-independent-authority", "fixture/isolated-signing-test", authorityFiles);
+    Check(new HardwareBindingEvidenceGate(diskReader, fake)
+        .EvaluateDetailed(binding, bindingLock, references).Verdict == HwAdmissionVerdict.Refused,
+        "untrusted signer cannot issue a valid independent receipt");
+
+    Check(signedGate.EvaluateDetailed(binding, bindingLock, references).Verdict ==
+        HwAdmissionVerdict.Admitted, "restored immutable fixture evidence regression");
+    Console.WriteLine("CW-INT-12 P02 signed evidence fixture PASS: disk reads, scope signature, " +
+        "two byte-snapshot replays, source/hwir/rtl/tool/target/lock drift, forged receipt, " +
+        "cross-stage reuse and bare PASS refusals; NO native proof.");
+}
+finally
+{
+    Directory.Delete(evidenceRoot, recursive: true);
+}
 
 Console.WriteLine("P02 PASS: resolution positive=1 deterministic=3 negative=31; " +
     "evidence positive=1 deterministic=4 negative/mutation=33. " +
