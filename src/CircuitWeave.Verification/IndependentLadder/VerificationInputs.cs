@@ -229,9 +229,7 @@ public static class ImmutableVerificationEvidence
     {
         if (string.IsNullOrWhiteSpace(file) || !File.Exists(file))
             throw new VerificationRefusal("HWV0601", "Missing pinned file.");
-        FileInfo info = new FileInfo(file);
-        if (info.Attributes.HasFlag(FileAttributes.ReparsePoint))
-            throw new VerificationRefusal("HWV0601", "Linked pinned file refused.");
+        CheckPinnedPathAncestry(file);
         // Stream through a strict byte limit: FileInfo.Length is not an atomic
         // guarantee against a writer growing a file after the stat call.
         using FileStream stream = new FileStream(file, FileMode.Open, FileAccess.Read,
@@ -255,11 +253,30 @@ public static class ImmutableVerificationEvidence
         return Convert.ToHexString(sha.GetHashAndReset()).ToLowerInvariant();
     }
 
+    /// <summary>
+    /// Fail closed on symlinked ancestors as well as the leaf. A stable leaf SHA
+    /// cannot establish workspace confinement if a parent directory is redirected.
+    /// This is a path preflight, not a substitute for the OS-isolation/TOCTOU
+    /// guarantees required from the approved CW-INT-14 tool host.
+    /// </summary>
+    private static void CheckPinnedPathAncestry(string file)
+    {
+        FileInfo leaf = new(Path.GetFullPath(file));
+        if ((leaf.Attributes & FileAttributes.ReparsePoint) != 0 ||
+            leaf.LinkTarget is not null)
+            throw new VerificationRefusal("HWV0601", "Linked pinned file refused.");
+        for (DirectoryInfo? parent = leaf.Directory; parent is not null; parent = parent.Parent)
+            if ((parent.Attributes & FileAttributes.ReparsePoint) != 0 ||
+                parent.LinkTarget is not null)
+                throw new VerificationRefusal("HWV0601",
+                    "Symlinked ancestor of pinned input refused.");
+    }
+
     internal static string ReadBoundedUtf8Text(string file, int maxBytes = 4 * 1024 * 1024)
     {
-        if (string.IsNullOrWhiteSpace(file) || !File.Exists(file) ||
-            new FileInfo(file).Attributes.HasFlag(FileAttributes.ReparsePoint))
-            throw new VerificationRefusal("HWV0601", "Missing or linked UTF-8 snapshot.");
+        if (string.IsNullOrWhiteSpace(file) || !File.Exists(file))
+            throw new VerificationRefusal("HWV0601", "Missing UTF-8 snapshot.");
+        CheckPinnedPathAncestry(file);
         using FileStream stream = new FileStream(file, FileMode.Open, FileAccess.Read,
             FileShare.Read, 4096, FileOptions.SequentialScan);
         if (stream.Length is <= 0 || stream.Length > maxBytes)

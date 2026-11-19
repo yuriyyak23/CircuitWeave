@@ -357,6 +357,13 @@ try
         VerificationDisposition.Blocked &&
         Stage(racy,VerificationStage.SourceIdentity).DiagnosticCode=="HWV0618",
         "source mutation during tool execution must invalidate provenance");
+    Check(Stage(racy,VerificationStage.RtlSimulation).Disposition ==
+        VerificationDisposition.Blocked &&
+        Stage(racy,VerificationStage.RtlSimulation).DiagnosticCode == "HWV1014" &&
+        Stage(racy,VerificationStage.GoldenVectors).Disposition ==
+        VerificationDisposition.Blocked &&
+        racy.Evidence.All(e => e.Disposition != VerificationDisposition.Passed),
+        "mutated source must revoke simulator and Golden PASS, not only SourceIdentity");
     Write(sourceFile,originalSource);
     Check(!string.IsNullOrEmpty(Stage(first,VerificationStage.RtlSimulation).InputSha256) &&
         !string.IsNullOrEmpty(Stage(first,VerificationStage.RtlSimulation).OutputSha256) &&
@@ -648,6 +655,40 @@ try
     }
     finally { if (File.Exists(linkedSource)) File.Delete(linkedSource); }
 
+    // Regression: the leaf is an ordinary file, but a parent directory is a
+    // symlink to another location. Matching hashes cannot authorize this path.
+    string trueParent = Path.Combine(root, "cw-int10-parent-real");
+    string linkedParent = Path.Combine(root, "cw-int10-parent-link");
+    Directory.CreateDirectory(trueParent);
+    File.Copy(sourceFile, Path.Combine(trueParent, "frozen.cs"));
+    try
+    {
+        Directory.CreateSymbolicLink(linkedParent, trueParent);
+        var linkedAncestorMaterial = Material() with
+        {
+            SourceFile = Path.Combine(linkedParent, "frozen.cs")
+        };
+        var linkedAncestorResult = await Run(linkedAncestorMaterial);
+        Check(Stage(linkedAncestorResult,VerificationStage.SourceIdentity).Disposition ==
+            VerificationDisposition.Blocked &&
+            Stage(linkedAncestorResult,VerificationStage.SourceIdentity).DiagnosticCode ==
+                "HWV0603",
+            "CW-INT-10 linked ancestor refused even with matching file SHA");
+    }
+    catch (UnauthorizedAccessException)
+    {
+        Console.WriteLine("CW-INT-10 symlink ancestor NOT RUN: OS privilege denied.");
+    }
+    catch (PlatformNotSupportedException)
+    {
+        Console.WriteLine("CW-INT-10 symlink ancestor NOT RUN: unsupported filesystem.");
+    }
+    finally
+    {
+        if (Directory.Exists(linkedParent)) Directory.Delete(linkedParent);
+        Directory.Delete(trueParent, recursive:true);
+    }
+
 
     var badVectors = captured with { Vectors = captured.Vectors.Take(2).ToArray() };
     var cutResult = await new HardwareVerificationLadder(
@@ -663,6 +704,89 @@ try
         .RunAsync(binding, admission.Validated!, root);
     Check(Stage(reorderResult,VerificationStage.GoldenVectors).DiagnosticCode == "HWV1012",
         "CW-INT-10 nondeterministic vector ordering refused");
+    // Even if a malicious DTO supplies a new self-consistent SHA for shortened
+    // stimuli, the frozen v1 catalogue must be independently regenerated.
+    var forgedDigest = badVectors with
+    {
+        ExpectedVectorPayloadSha256 = ImmutableVerificationEvidence.HashText(
+            JsonSerializer.Serialize(badVectors.Vectors))
+    };
+    var forgedSetResult = await new HardwareVerificationLadder(
+        new FixedMaterialProvider(forgedDigest), addOracle,
+        oracleProvenanceGate:secureGate)
+        .RunAsync(binding, admission.Validated!, root);
+    Check(Stage(forgedSetResult,VerificationStage.GoldenVectors).DiagnosticCode == "HWV1012",
+        "CW-INT-10 self-consistent forged shortened vector SHA refused");
+    var missingSnapshotPin = captured with
+    {
+        FrozenInputPins = captured.FrozenInputPins.Where(pin =>
+            pin.AbsolutePath != captured.HwirFile).ToArray()
+    };
+    var missingPinResult = await new HardwareVerificationLadder(
+        new FixedMaterialProvider(missingSnapshotPin), addOracle,
+        oracleProvenanceGate:secureGate)
+        .RunAsync(binding, admission.Validated!, root);
+    Check(Stage(missingPinResult,VerificationStage.SourceIdentity).DiagnosticCode ==
+        "HWV1013",
+        "CW-INT-10 captured HWIR must appear in complete frozen pin inventory");
+
+    var sourceAsOriginal = captured with
+    {
+        OriginalInputPins = captured.FrozenInputPins
+    };
+    var spoofedInputResult = await new HardwareVerificationLadder(
+        new FixedMaterialProvider(sourceAsOriginal), addOracle,
+        oracleProvenanceGate:secureGate)
+        .RunAsync(binding, admission.Validated!, root);
+    Check(Stage(spoofedInputResult,VerificationStage.SourceIdentity).DiagnosticCode ==
+        "HWV1013",
+        "CW-INT-10 caller cannot alias original inputs into frozen workspace");
+
+
+    // Fixture-only replay: generate exact 22 paired outputs, then modify the
+    // ORIGINAL source during simulator transport. No native EDA is invoked.
+    var frozenMutationSimulator = new FrozenMutationFixtureSimulator(binding, sourceFile);
+    var frozenRacy = await new HardwareVerificationLadder(
+        new FixedMaterialProvider(captured), golden, frozenMutationSimulator,
+        oracleProvenanceGate:new FixtureOracleGate(valid:true))
+        .RunAsync(binding, admission.Validated!, root);
+    Check(frozenMutationSimulator.CallCount == 1 &&
+        Stage(frozenRacy,VerificationStage.RtlSimulation).Disposition ==
+            VerificationDisposition.Blocked &&
+        Stage(frozenRacy,VerificationStage.RtlSimulation).DiagnosticCode == "HWV1014" &&
+        Stage(frozenRacy,VerificationStage.HardwareAdmission).Disposition ==
+            VerificationDisposition.Blocked &&
+        frozenRacy.Evidence.All(e => e.Disposition != VerificationDisposition.Passed),
+        "CW-INT-10 post-run source mutation revokes all dependent fixture stage receipts");
+    Write(sourceFile,File.ReadAllText(captured.SourceFile));
+    Check(FileSha(sourceFile) == binding.Source.SourceDigest,
+        "CW-INT-10 original source byte hash restored after race fixture");
+    // The source stays untouched, but a later trace comparer modifies the
+    // previously captured simulator output. Its PASS receipt must be revoked.
+    var neutralSim = new FrozenMutationFixtureSimulator(binding, null);
+    string priorOutput = Path.Combine(captured.FrozenRtlDirectory!,
+        "cw-int10-mutation-fixture.json");
+    var cycleForReplay = new CycleTraceEvent(0, "clk",
+        new Dictionary<string,string> { ["enable"] = "1", ["q"] = "0" });
+    var outputRaceMaterial = captured with
+    {
+        GoldenCycles = [cycleForReplay], RtlCycles = [cycleForReplay]
+    };
+    var tamperedOutput = await new HardwareVerificationLadder(
+        new FixedMaterialProvider(outputRaceMaterial), golden, neutralSim,
+        cycleComparator:new OutputTamperingCycleComparator(priorOutput),
+        oracleProvenanceGate:new FixtureOracleGate(valid:true))
+        .RunAsync(binding, admission.Validated!, root);
+    Check(neutralSim.CallCount == 1 &&
+        Stage(tamperedOutput,VerificationStage.RtlSimulation).Disposition ==
+            VerificationDisposition.Blocked &&
+        Stage(tamperedOutput,VerificationStage.RtlSimulation).DiagnosticCode ==
+            "HWV0618" &&
+        Stage(tamperedOutput,VerificationStage.CycleEquivalence).Disposition ==
+            VerificationDisposition.Blocked &&
+        tamperedOutput.Evidence.All(e => e.Disposition != VerificationDisposition.Passed),
+        "CW-INT-10 modified tool output invalidates simulation and downstream receipts");
+
 
     var snapshotResult = await new HardwareVerificationLadder(
         new FixedMaterialProvider(captured), addOracle,
@@ -718,6 +842,45 @@ try
 finally
 {
     Directory.Delete(root,recursive:true);
+}
+
+/// <summary>Fixture-only transport; no native simulator or proof authority.</summary>
+sealed class FrozenMutationFixtureSimulator(HardwareBindingEntry binding, string? originalSource)
+    : IIndependentRtlSimulator
+{
+    public int CallCount { get; private set; }
+
+    public async Task<VerificationToolRun> RunAsync(VerificationMaterial material,
+        string rtlRoot, CancellationToken ct)
+    {
+        CallCount++;
+        var oracle = new TestOracle();
+        var pairs = new List<VerificationVectorPair>();
+        foreach (GoldenInputVector vector in material.Vectors)
+            pairs.Add(new VerificationVectorPair(vector,
+                await oracle.EvaluateAsync(binding, vector, ct)));
+        byte[] payload = JsonSerializer.SerializeToUtf8Bytes(pairs);
+        string output = "cw-int10-mutation-fixture.json";
+        string file = Path.Combine(rtlRoot, output);
+        File.WriteAllBytes(file, payload);
+        string sha = ImmutableVerificationEvidence.Sha256(payload);
+        if (originalSource is not null)
+            File.AppendAllText(originalSource, "// mutated by fixture simulator");
+        VerificationToolPin pin = material.SimulatorTool!;
+        return new VerificationToolRun(pin.Sha256, pin.Version, pin.ExactCommandLine,
+            0, payload, sha, [new VerificationRtlFile(output, sha)]);
+    }
+}
+
+/// <summary>Fixture-only side effect after simulator output was digested.</summary>
+sealed class OutputTamperingCycleComparator(string path) : IHardwareCycleTraceComparator
+{
+    public VerificationEvidence Compare(IReadOnlyList<CycleTraceEvent> golden,
+        IReadOnlyList<CycleTraceEvent> rtl)
+    {
+        File.AppendAllText(path, "tampered after simulator evidence");
+        return new ClockedCycleTraceComparator().Compare(golden, rtl);
+    }
 }
 
 sealed class UntrustedGoldenOracleTripwire : IGoldenHardwareOracle
