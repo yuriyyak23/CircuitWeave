@@ -239,7 +239,7 @@ public static class ExternalTargetDescriptorAdapter
         value is { Length: > 0 and <= 64 } &&
         Regex.IsMatch(value, @"\A[A-Za-z_][A-Za-z0-9_]*\z", RegexOptions.CultureInvariant);
 
-    private static bool IsPinnedAbsolutePath(string? path)
+    internal static bool IsPinnedAbsolutePath(string? path)
     {
         if (path is not { Length: >= 2 and <= 512 } || path[0] != '/' ||
             path.Split('/').Skip(1).Any(x => x is "" or "." or ".."))
@@ -367,8 +367,21 @@ public sealed class DescriptorOnlyTargetImplementationProvider : IExternalTarget
         ExternalTargetImplementationRequest request, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        if (request.Sky130HdProfile is not null)
+        {
+            Sky130HdProfilePlan physical = Sky130HdPhysicalPreflight.Plan(request);
+            return Task.FromResult(new ExternalTargetImplementationObservation(null, null, null, null, null)
+            {
+                Status = physical.AcceptedAsData ? ExternalTargetImplementationStatus.NotRun :
+                    ExternalTargetImplementationStatus.Blocked,
+                DiagnosticCode = physical.AcceptedAsData ? "CW-INT16-ISOLATION-NOT-APPROVED" :
+                    physical.DiagnosticCode,
+                TargetPart = request.Descriptor?.Part,
+                PlanDigest = physical.Digest
+            });
+        }
         ExternalTargetFlowPlan plan = ExternalTargetDescriptorAdapter.Plan(request);
-        return Task.FromResult(new ExternalTargetImplementationObservation(null, null, null, null, null)
+        return Task.FromResult(new ExternalTargetImplementationObservation(null, null, null, null)
         {
             Status = plan.DescriptorAccepted ? ExternalTargetImplementationStatus.NotRun :
                 ExternalTargetImplementationStatus.Blocked,
