@@ -251,10 +251,12 @@ def execute(root, output, golden=None):
                             external = None
                             report['matrix']['conditionalCli'] = 'Blocked'
                             report['cliBlocker'] = 'MSBuild ProjectReference inventory invalid: ' + str(exc)
+                            status = 'Blocked'
                         if external is not None:
                             if external:
                                 report['matrix']['conditionalCli'] = 'Blocked'
                                 report['cliBlocker'] = 'Nonportable or unresolved evaluated ProjectReference(s): ' + '; '.join(external)
+                                status = 'Blocked'
                             else:
                                 # P14 is not in CircuitWeave.slnx; it needs its own
                                 # restore/build before a --no-build --no-restore run.
