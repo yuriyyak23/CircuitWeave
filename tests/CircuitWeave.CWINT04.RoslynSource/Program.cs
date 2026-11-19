@@ -259,6 +259,17 @@ static class Program
                     {
                         ToolchainDigest = HardwareBindingLockCodec.ComputeToolchainDigest(forgedManifest)
                     })).Capture(forgedAssembly));
+        // Even if the caller also changes the manifest, a forged source hash
+        // cannot pass the real Roslyn source-tree digest or exact method pin.
+        var forgedHash = add with
+        {
+            Source = add.Source with { SourceDigest = new string('f', 64) }
+        };
+        var hashManifest = single.Manifest with { Bindings = [forgedHash] };
+        Refuse(IndependentBindingSourceDiagnosticCodes.OwnedGraphMismatch,
+            () => new RoslynIndependentBindingSourceVerifier(
+                Capture(single, manifest: hashManifest)).Capture(forgedHash));
+
         var forgedOverload = add with
         {
             Source = add.Source with { ParameterTypes = ["System.UInt64"] }
@@ -391,6 +402,9 @@ static class Program
         };
         LockStale(() => HardwareBindingLockCodec.RequireCurrent(
             multiLock, multi.Manifest, [results[0], driftedGraph], multi.Target));
+        LockStale(() => HardwareBindingLockCodec.RequireCurrent(
+            multiLock, multi.Manifest, results, multi.Target with
+            { Family = "wrong-target-family" }));
         var sdkChange = multi.Manifest with
         {
             Toolchain = multi.Manifest.Toolchain with { SdkPin = "11.0.999" }
