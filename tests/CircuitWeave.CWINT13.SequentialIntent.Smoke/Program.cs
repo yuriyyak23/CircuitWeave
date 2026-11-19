@@ -221,6 +221,12 @@ Expect(wrongResetMapping, HierarchyIntent(wrongResetMapping),
 var outputToInput = Rewire("out", "din");
 Expect(outputToInput, HierarchyIntent(outputToInput),
     HwSequentialIntentStatus.Refused, "CW-INT13-020");
+var duplicateDrivers = Hierarchy(wrapper with
+{
+    Instances = [childInstance, childInstance with { Id = "u_counter_again" }]
+});
+Expect(duplicateDrivers, HierarchyIntent(duplicateDrivers),
+    HwSequentialIntentStatus.Refused, "CW-INT13-020");
 
 // Channel contract makes backpressure semantics explicit, not proven.
 HwPortContract[] channelPorts =
