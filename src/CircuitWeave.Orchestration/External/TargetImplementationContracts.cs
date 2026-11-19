@@ -12,6 +12,8 @@ public sealed record ExternalTargetImplementationRequest(string TargetDescriptor
 {
     /// <summary>Explicit in-memory snapshot for data-only target flow planning.</summary>
     public ExternalTargetFlowDescriptor? Descriptor { get; init; }
+    /// <summary>Optional CW-INT-16 nominal Sky130HD physical collateral (never execution approval).</summary>
+    public Sky130HdPhysicalProfile? Sky130HdProfile { get; init; }
 }
 
 public enum ExternalTargetImplementationStatus
