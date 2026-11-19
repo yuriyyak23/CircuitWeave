@@ -11,6 +11,7 @@ on:
       - '.github/workflows/cw-p06-verification.yml'
       - 'docs/implementation/P06_*.md'
       - 'docs/implementation/CW_INT_10_*.md'
+      - 'docs/implementation/CW_INT_12_*.md'
   workflow_dispatch:
 
 jobs:
@@ -34,13 +35,13 @@ jobs:
         run: dotnet build tests/CircuitWeave.P06.VerificationLadder/CircuitWeave.P06.VerificationLadder.csproj --no-restore -c Release
       - name: Positive, negative, mutation, deterministic replay (fixture NOT RTL qualification)
         run: dotnet run --project tests/CircuitWeave.P06.VerificationLadder/CircuitWeave.P06.VerificationLadder.csproj --no-build --no-restore -c Release
-      - name: Enforce P06 ownership from main merge base
+      - name: Enforce P06 and CW-INT-12 ownership from master merge base
         shell: bash
         run: |
           git fetch origin master
           git diff --name-only origin/master...HEAD | while IFS= read -r file; do
             case "$file" in
-              src/CircuitWeave.Verification/VerificationContracts.cs|src/CircuitWeave.Verification/IndependentLadder/*|tests/CircuitWeave.P06.VerificationLadder/*|.github/workflows/cw-p06-verification.yml|docs/implementation/P06_*.md|docs/implementation/CW_INT_10_*.md) ;;
+              src/CircuitWeave.Verification/VerificationContracts.cs|src/CircuitWeave.Verification/IndependentLadder/*|tests/CircuitWeave.P06.VerificationLadder/*|.github/workflows/cw-p06-verification.yml|docs/implementation/P06_*.md|docs/implementation/CW_INT_10_*.md|docs/implementation/CW_INT_12_*.md) ;;
               *) echo "P06 forbidden changed path: $file"; exit 1 ;;
             esac
           done
