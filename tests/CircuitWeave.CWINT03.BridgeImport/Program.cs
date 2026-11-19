@@ -34,16 +34,18 @@ static class Program
     static string Hash(string data) => Hash(Bytes(data));
 
     static (byte[] Bytes, string Digest) V1(string workspace, bool candidate,
-        bool duplicateRoots = false, bool genericUntokened = false, bool metadataClaimsBody = false)
+        bool duplicateRoots = false, bool genericUntokened = false, bool metadataClaimsBody = false,
+        bool caseCollision = false, string virtualPath = "src/Fixture.cs")
     {
         byte[] sourceBytes = File.ReadAllBytes(Path.Combine(workspace, "src/Fixture.cs"));
         byte[] referenceBytes = File.ReadAllBytes(Path.Combine(workspace, "ref/metadata.dll"));
         byte[] pe = File.ReadAllBytes(Path.Combine(workspace, "bin/compiled.dll"));
         byte[] pdb = File.ReadAllBytes(Path.Combine(workspace, "bin/compiled.pdb"));
-        var documents = new[] { new
+        var documents = Enumerable.Range(0, caseCollision ? 2 : 1).Select(i => new
         {
-            VirtualPath = "src/Fixture.cs", Sha256 = Hash(sourceBytes), Utf8Bytes = sourceBytes.Length
-        }};
+            VirtualPath = i == 0 ? virtualPath : "src/fixture.cs",
+            Sha256 = Hash(sourceBytes), Utf8Bytes = sourceBytes.Length
+        }).ToArray();
         var references = new[] { new
         {
             Index = 0, Sha256 = Hash(referenceBytes), Bytes = referenceBytes.Length, Role = "metadata-only"
@@ -148,12 +150,14 @@ static class Program
 
     record IndexFixture(byte[] IndexBytes, string ClosureSha, string FirstChunk);
 
-    static IndexFixture V2(string root, int count, bool reorderRows = false)
+    static IndexFixture V2(string root, int count, bool reorderRows = false,
+        bool caseCollision = false)
     {
         var rows = new List<string>();
         for (int i = 0; i < count; i++)
         {
-            string path = $"big/{i:D5}.cs";
+            string path = caseCollision && i == 0 ? "big/00000.CS" :
+                caseCollision && i == 1 ? "big/00000.cs" : $"big/{i:D5}.cs";
             string content = $"// software source {i:D5}\n";
             File.WriteAllBytes(Path.Combine(root, path), Bytes(content));
             rows.Add(JsonSerializer.Serialize(new
@@ -214,6 +218,20 @@ static class Program
         string originalSource = Hash(File.ReadAllBytes(sourcePath));
         string originalReference = Hash(File.ReadAllBytes(referencePath));
 
+        // Pin real producer's 1,772-byte v1 fixture, including its untrusted Golden observation.
+        string pinnedRoot = Path.Combine(root, "pinned");
+        Directory.CreateDirectory(Path.Combine(pinnedRoot, "src"));
+        File.WriteAllBytes(Path.Combine(pinnedRoot, "src/Fixture.cs"), Bytes(
+            "public static class Fixture { public static int AddWord(int a,int b) => unchecked(a+b); }"));
+        byte[] pinned = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory,
+            "Fixtures", "bridge-v1-example.json"));
+        const string pinnedSnapshot = "DD7203C2F3F9D3E0522274919CFDC8945101CD6E3C1D2742D0E097B704F41841";
+        var pinnedResult = BridgeSidecarImporterV1.Import(new(
+            pinned, pinnedRoot, pinnedSnapshot, Array.Empty<string>()));
+        Expect(pinnedResult, BridgeImportState.Rejected, "CWINT03_COMPILER_REJECTED");
+        Check(pinnedResult.Closure?.Inputs.Count == 1, "real HB v1 fixture current source bytes");
+        Console.WriteLine($"PASS pinned v1 producer fixture SHA256={Hash(pinned)}");
+
         var v1Candidate = V1(root, true);
         var passed = ImportV1(root, v1Candidate);
         Expect(passed, BridgeImportState.Candidate, "CWINT03_UNQUALIFIED_CANDIDATE");
@@ -247,6 +265,14 @@ static class Program
             BridgeImportState.Rejected, "CWINT03_AMBIGUOUS_ROOT");
         Expect(ImportV1(root, V1(root, true, metadataClaimsBody: true)),
             BridgeImportState.Rejected, "CWINT03_UNOWNED_BODY");
+        Expect(ImportV1(root, V1(root, true, caseCollision: true)),
+            BridgeImportState.Rejected, "CWINT03_PATH_COLLISION");
+        Expect(ImportV1(root, V1(root, true, virtualPath: "../escape.cs")),
+            BridgeImportState.Rejected, "CWINT03_PATH");
+        var aliasedReferences = BridgeSidecarImporterV1.Import(new(
+            v1Candidate.Bytes, root, v1Candidate.Digest, ["src/Fixture.cs"],
+            "bin/compiled.dll", "bin/compiled.pdb"));
+        Expect(aliasedReferences, BridgeImportState.Rejected, "CWINT03_PATH_COLLISION");
         Check(ImportV1(root, (Bytes(" " + Utf8.GetString(v1Candidate.Bytes)),
             v1Candidate.Digest)).State == BridgeImportState.Rejected,
             "noncanonical whitespace refused");
@@ -259,6 +285,14 @@ static class Program
             "unsupported schema refused");
         Expect(ImportV1(root, v1Candidate, cancellation: new CancellationToken(true)),
             BridgeImportState.Blocked, "CWINT03_CANCELLED");
+        using (JsonDocument e = JsonDocument.Parse(v1Candidate.Bytes))
+        {
+            string correctHash = e.RootElement.GetProperty("PayloadSha256").GetString()!;
+            byte[] invalidDigest = Bytes(Utf8.GetString(v1Candidate.Bytes).Replace(
+                correctHash, new string('0', 64), StringComparison.Ordinal));
+            Expect(ImportV1(root, (invalidDigest, v1Candidate.Digest)),
+                BridgeImportState.Rejected, "CWINT03_PAYLOAD_SHA");
+        }
 
         File.WriteAllText(sourcePath, "changed content", Utf8);
         Expect(ImportV1(root, v1Candidate), BridgeImportState.Rejected, "CWINT03_STALE_BYTES");
@@ -266,6 +300,14 @@ static class Program
         File.WriteAllBytes(referencePath, [1, 2, 4]);
         Expect(ImportV1(root, v1Candidate), BridgeImportState.Rejected, "CWINT03_STALE_BYTES");
         File.WriteAllBytes(referencePath, [1, 2, 3]);
+        string pePath = Path.Combine(root, "bin/compiled.dll");
+        string pdbPath = Path.Combine(root, "bin/compiled.pdb");
+        File.WriteAllBytes(pePath, [4, 5, 7]);
+        Expect(ImportV1(root, v1Candidate), BridgeImportState.Rejected, "CWINT03_STALE_BYTES");
+        File.WriteAllBytes(pePath, [4, 5, 6]);
+        File.WriteAllBytes(pdbPath, [7, 8, 0]);
+        Expect(ImportV1(root, v1Candidate), BridgeImportState.Rejected, "CWINT03_STALE_BYTES");
+        File.WriteAllBytes(pdbPath, [7, 8, 9]);
         File.Move(referencePath, referencePath + ".moved");
         Expect(ImportV1(root, v1Candidate), BridgeImportState.Blocked, "CWINT03_IO");
         File.Move(referencePath + ".moved", referencePath);
@@ -313,6 +355,28 @@ static class Program
         File.Move(firstChunk, firstChunk + ".moved");
         Expect(ImportV2(root, v2), BridgeImportState.Blocked, "CWINT03_V2_IO");
         File.Move(firstChunk + ".moved", firstChunk);
+        // Deliberately reverse the index chunk order while keeping a self-consistent
+        // external hash. The importer still must refuse canonical ordering.
+        using (JsonDocument d = JsonDocument.Parse(v2.IndexBytes))
+        {
+            JsonElement e = d.RootElement;
+            byte[] reversed = JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                Schema = BridgeSegmentIndexImporterV2.Schema,
+                Roots = e.GetProperty("Roots"),
+                Chunks = e.GetProperty("Chunks").EnumerateArray().Reverse().Select(x => x.Clone()).ToArray(),
+                ClosureSha256 = v2.ClosureSha
+            });
+            Expect(ImportV2(root, v2 with { IndexBytes = reversed }),
+                BridgeImportState.Rejected, "CWINT03_V2_CHUNK_ORDER");
+        }
+        byte[] traversalIndex = Bytes(Utf8.GetString(v2.IndexBytes).Replace(
+            "chunks/0000.jsonl", "../chunks/0000.jsonl", StringComparison.Ordinal));
+        Expect(ImportV2(root, v2 with { IndexBytes = traversalIndex }),
+            BridgeImportState.Rejected, "CWINT03_PATH");
+        var collision = V2(root, 1200, caseCollision: true);
+        Expect(ImportV2(root, collision),
+            BridgeImportState.Rejected, "CWINT03_V2_COLLISION");
         var wrongOrder = V2(root, 1200, reorderRows: true);
         Expect(ImportV2(root, wrongOrder), BridgeImportState.Rejected, "CWINT03_V2_ROW_ORDER");
         v2 = V2(root, 1200);
