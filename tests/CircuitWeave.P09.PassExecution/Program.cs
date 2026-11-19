@@ -10,6 +10,9 @@ static void Check(bool predicate, string reason)
     if (!predicate) throw new InvalidOperationException("P09 smoke assertion failed: " + reason);
 }
 static string Hex(char digit) => new(digit, 64);
+static string Digest(string value) => Convert.ToHexString(
+    System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(value)))
+    .ToLowerInvariant();
 static HwModule Module(string id, params string[] children) =>
     new(id, id, [], [], children.Select((child, n) =>
         new HwInstanceNode("inst-" + n, child,
@@ -499,8 +502,115 @@ await RefusesAsync(() => executor.RunAsync(design, Pipeline(),
     new HardwarePassRunOptions(MaxConcurrency: 65)),
     "P09E001", "unbounded concurrency request");
 
+// CW-INT-07 tests use a named synthetic validator only to exercise the
+// per-wave revalidation boundary. This is not independent semantic proof.
+const string exactOptions = "{\"mode\":\"fixture-safe\"}";
+var journalPasses = Pipeline().Select(p => p with
+{
+    ExactOptions = exactOptions,
+    OptionsSha256 = Digest(exactOptions),
+    ProfileId = "cw-int07/managed-fixture/v1"
+}).ToArray();
+var serialJournal = await executor.RunAsync(design, journalPasses,
+    new HardwarePassRunOptions(MaxConcurrency: 1)
+    {
+        CaptureCanonicalJournal = true,
+        SemanticValidator = new JournalFixtureValidator()
+    });
+var parallelJournal = await executor.RunAsync(design, journalPasses,
+    new HardwarePassRunOptions(MaxConcurrency: 4)
+    {
+        CaptureCanonicalJournal = true,
+        SemanticValidator = new JournalFixtureValidator()
+    });
+Check(serialJournal.Journal is not null && parallelJournal.Journal is not null &&
+    serialJournal.Journal.Sha256 == parallelJournal.Journal.Sha256 &&
+    serialJournal.Journal.PostDesignCanonicalDigest ==
+        parallelJournal.Journal.PostDesignCanonicalDigest,
+    "canonical journal must be identical for serial and parallel workers");
+Check(serialJournal.Journal!.Entries.Count == 12 &&
+    serialJournal.Journal.Entries.All(r =>
+        r.PlanOrdinal is >= 0 and <= 2 && r.PassVersion == "v1" &&
+        r.ProfileId == "cw-int07/managed-fixture/v1" &&
+        r.ExactOptions == exactOptions && r.OptionsSha256 == Digest(exactOptions) &&
+        r.OriginalCanonicalDigest is { Length: 64 } &&
+        r.PostCanonicalDigest is { Length: 64 } &&
+        r.ChildCanonicalDigests is not null && !r.CacheHit),
+    "journal must bind exact profile/options, order, effects and per-module digests");
+Check(serialJournal.Journal.Entries.Where(r => r.PassId == "bottom" &&
+    r.ModuleId == "top").Single().ChildCanonicalDigests!.Count == 2,
+    "journal must bind actual child module projections");
+
+var journalCacheStore = new BoundedHardwarePassMemoryCache();
+var journalCache = CacheConfig(journalCacheStore, codec);
+var coldJournal = await executor.RunAsync(design, journalPasses,
+    new HardwarePassRunOptions(MaxConcurrency: 2)
+    {
+        CaptureCanonicalJournal = true,
+        SemanticValidator = new JournalFixtureValidator()
+    }, journalCache);
+var warmJournal = await executor.RunAsync(design, journalPasses,
+    new HardwarePassRunOptions(MaxConcurrency: 4)
+    {
+        CaptureCanonicalJournal = true,
+        SemanticValidator = new JournalFixtureValidator()
+    }, journalCache);
+Check(coldJournal.Records.All(r => !r.CacheHit) &&
+    warmJournal.Journal is not null &&
+    warmJournal.Journal.Entries.All(r => r.CacheHit),
+    "journal cache-hit metadata must distinguish cold and warm runs");
+
+var rejectTag = MakePass("reject-semantics", HardwarePassDependencyMode.FullyParallel,
+    HardwareModulePassEffects.ReadModule | HardwareModulePassEffects.WriteModule,
+    (ctx, _) => Task.FromResult(Tagged(ctx.Module, "reject", "yes")));
+var waveCache = new BoundedHardwarePassMemoryCache();
+await RefusesAsync(() => executor.RunAsync(design, [journalPasses[0], rejectTag],
+    new HardwarePassRunOptions(MaxConcurrency: 4)
+    {
+        CaptureCanonicalJournal = true,
+        SemanticValidator = new JournalFixtureValidator()
+    }, CacheConfig(waveCache, codec)), "P09E011",
+    "a failed semantic wave refuses all intermediate output");
+Check(waveCache.Count == 0 &&
+    design.Modules.All(m => Tag(m, "stamp") == "" && Tag(m, "reject") == ""),
+    "failed second wave must not publish first wave cache or mutate original design");
+
+var secondWaveFault = MakePass("second-wave-fault", HardwarePassDependencyMode.Serial,
+    HardwareModulePassEffects.ReadModule | HardwareModulePassEffects.WriteModule,
+    (ctx, _) => ctx.ModuleId == "right" ?
+        throw new InvalidOperationException("fault after first wave") :
+        Task.FromResult(ctx.Module));
+var failureCache = new BoundedHardwarePassMemoryCache();
+await RefusesAsync(() => executor.RunAsync(design,
+    [journalPasses[0], secondWaveFault],
+    new HardwarePassRunOptions(MaxConcurrency: 3),
+    CacheConfig(failureCache, codec)),
+    "P09E006", "later-wave failure rolls back all pending cache writes");
+Check(failureCache.Count == 0, "no earlier successful wave cache entries survive failure");
+
+await RefusesAsync(() => executor.RunAsync(design, journalPasses,
+    new HardwarePassRunOptions { CaptureCanonicalJournal = true }),
+    "P09E011", "canonical journal must require semantic validator");
+
+Console.WriteLine("CW-INT-07 P09 journal fixture checks: serial/parallel, cache, semantic refusal and rollback.");
 Console.WriteLine("P09 module-pass executor ALL SMOKE PASS; fixture checks do not prove RTL equivalence.");
 
+sealed class JournalFixtureValidator : IHardwareIrValidator
+{
+    public HwValidationResult Validate(HwDesign design,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (design.Modules.Any(m => m.ArchitecturalTags is not null &&
+            m.ArchitecturalTags.ContainsKey("reject")))
+            return new HwValidationResult(false, null,
+                [new HwDiagnostic("CWINT07FIXTURE", HwDiagnosticSeverity.Error,
+                    "Synthetic semantic mutation refused.")]);
+        var digest = new CanonicalHwirSerializer().ComputeSha256(design);
+        return new HwValidationResult(true,
+            new HwValidatedDesign(design, digest, []), []);
+    }
+}
 sealed class FixtureOnlyModuleCodec : IQualifiedHardwareModuleCanonicalCodec
 {
     public string SchemaId => "P09-test-fixture-no-nodes/v1";
