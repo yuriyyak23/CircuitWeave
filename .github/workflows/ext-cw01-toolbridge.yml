@@ -1,7 +1,7 @@
 name: ext-cw01-toolbridge
 on:
   push:
-    branches: [main]
+    branches: [master]
     paths:
       - 'src/CircuitWeave.ToolBridge/External/**'
       - 'tests/CircuitWeave.EXT01.ToolProfile/**'

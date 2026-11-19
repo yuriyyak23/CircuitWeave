@@ -19,7 +19,7 @@ on:
       - 'tests/CircuitWeave.EXT05.Sby/**'
       - 'tests/CircuitWeave.EXT14.Publication/**'
   push:
-    branches: [main]
+    branches: [master]
     paths:
       - 'src/CircuitWeave.Orchestration/External/Acceptance/**'
       - 'tests/CircuitWeave.EXT15.EndToEnd/**'

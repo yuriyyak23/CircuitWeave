@@ -1,0 +1,61 @@
+name: cw-int-02-portability
+on:
+  pull_request:
+    paths:
+      - 'src/CircuitWeave.Cli/**'
+      - 'tests/CircuitWeave.INT02.Portability/**'
+      - 'tests/CircuitWeave.P14.Cli/**'
+      - 'eng/cw-int-02-bridge-compat.sh'
+      - '.github/workflows/cw-int-02-portability.yml'
+      - 'docs/implementation/CW_INT_02_Portable_Bridge.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  core-only:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: arbitrary-renamed-core-checkout
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: arbitrary-renamed-core-checkout/global.json
+      - name: Actual SDK, HEAD and Core-only dependency graph
+        working-directory: arbitrary-renamed-core-checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          dotnet --info
+          if grep -E 'CircuitWeave-main|HybridCPU Compilers' src/CircuitWeave.Cli/CircuitWeave.Cli.csproj; then
+            echo "ERROR: implicit sibling project path in production Core project"; exit 1
+          fi
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          root=ET.parse('src/CircuitWeave.Cli/CircuitWeave.Cli.csproj').getroot()
+          for ref in root.iter('ProjectReference'):
+              p=ref.attrib['Include']
+              assert not p.startswith('../.. /') and ('HardwareBridge' not in p), p
+          print('PASS production ProjectReference graph has no Bridge hard path')
+          PY
+      - name: Restore/build clean Core-only CLI and portable P14 harness
+        working-directory: arbitrary-renamed-core-checkout
+        run: |
+          set -euo pipefail
+          dotnet restore src/CircuitWeave.Cli/CircuitWeave.Cli.csproj
+          dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Release --no-restore
+          dotnet run --project tests/CircuitWeave.P14.Cli/CircuitWeave.P14.Cli.csproj -c Release
+      - name: Positive, negative, mutation, source-immutability and cancellation managed tests
+        working-directory: arbitrary-renamed-core-checkout
+        run: |
+          set -euo pipefail
+          dotnet run --project tests/CircuitWeave.INT02.Portability/CircuitWeave.INT02.Portability.csproj -c Release | tee /tmp/cw-int02.log
+          test "${PIPESTATUS[0]}" = "0"
+          sha256sum /tmp/cw-int02.log
+      - name: Native/Golden provenance gates are NOT qualified
+        run: |
+          echo 'NotRun: no Golden real source closure, native EDA, target observation or physical signoff in CW-INT-02.'

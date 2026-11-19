@@ -103,6 +103,180 @@ Refuses(() => HardwareBindingLockCodec.Parse(canonical.Replace(
     new string('b', 64), "not-a-digest")),
     HardwareBindingLockDiagnosticCodes.InvalidLock);
 
+// CW-INT-04: multi-lock snapshot tests exercise the writer, NOT independent Golden admission.
+// All inputs below are deliberately synthetic, and no verified status is manufactured.
+const string multiProfile = HardwareBindingLockCodec.MultiBindingProfile;
+HardwareBindingEntry multiA = binding with
+{
+    Policy = binding.Policy with { LanguageProfile = multiProfile }
+};
+HardwareBindingSource multiSourceB = binding.Source with
+{
+    Member = "AddWordSecond",
+    SymbolDigest = new string('7', 64)
+};
+HardwareBindingEntry multiB = multiA with
+{
+    BindingId = "hybridcpu.scalar.addword.second.v1",
+    Source = multiSourceB,
+    Hardware = binding.Hardware with { ModuleName = "scalar_addw_second" }
+};
+HardwareBindingsManifest multiManifest = manifest with
+{
+    Toolchain = manifest.Toolchain with { HardwareLanguageProfile = multiProfile },
+    Bindings = [multiA, multiB]
+};
+HwTargetDescription multiTarget = target with
+{
+    ToolchainDigest = HardwareBindingLockCodec.ComputeToolchainDigest(multiManifest)
+};
+HwSourceSymbolIdentity multiSymbolB = source with
+{
+    Member = multiSourceB.Member,
+    SymbolDigest = multiSourceB.SymbolDigest
+};
+BindingResolutionResult multiResultA = Admit(multiA, source, contract);
+BindingResolutionResult multiResultB = Admit(multiB, multiSymbolB, contract);
+HardwareBindingsLock multiLock = lockWriter.CreateLock(multiManifest,
+    [multiResultB, multiResultA], multiTarget);
+Check(multiLock.SchemaVersion == HardwareBindingLockCodec.MultiBindingSchemaVersion &&
+    multiLock.Bindings.Count == 2, "explicit multi-lock version and complete binding count");
+HardwareBindingLockCodec.RequireCurrent(multiLock, multiManifest,
+    [multiResultA, multiResultB], multiTarget);
+Check(HardwareBindingLockCodec.Sha256(multiLock) ==
+    HardwareBindingLockCodec.Sha256(HardwareBindingLockCodec.Parse(
+        HardwareBindingLockCodec.CanonicalJson(multiLock))), "multi-lock canonical replay");
+VersionedHardwareBindingsLock versionedMulti = HardwareBindingLockCodec.ParseVersioned(
+    HardwareBindingLockCodec.CanonicalJson(multiLock));
+Check(versionedMulti.SchemaVersion == HardwareBindingLockCodec.MultiBindingSchemaVersion &&
+    versionedMulti.V03 is not null && versionedMulti.V01 is null &&
+    versionedMulti.V02 is null, "qualified multi-lock is not the P01 authoring lock");
+Check(HardwareBindingLockCodec.ParseVersioned(canonical).V01 is not null &&
+    HardwareBindingLockCodec.ParseVersioned(canonical).V03 is null,
+    "legacy scalar lock continues to use the original versioned reader");
+Check(multiLock.Bindings[0].BindingId == multiA.BindingId &&
+    multiLock.Bindings[1].BindingId == multiB.BindingId, "multi-lock deterministic ordering");
+
+// Hidden entries cannot be ignored by a selected-ID check.
+HardwareBindingEntry hidden = multiB with
+{
+    BindingId = "hybridcpu.scalar.hidden.v1",
+    Source = multiSourceB with { Member = "Hidden" },
+    Hardware = multiB.Hardware with { ModuleName = "hidden_module" }
+};
+Refuses(() => lockWriter.CreateLock(multiManifest with
+    { Bindings = [multiA, multiB, hidden] },
+    [multiResultA, multiResultB], multiTarget),
+    HardwareBindingLockDiagnosticCodes.MissingResolution);
+Refuses(() => lockWriter.CreateLock(multiManifest,
+    [multiResultA], multiTarget),
+    HardwareBindingLockDiagnosticCodes.MissingResolution);
+Refuses(() => lockWriter.CreateLock(multiManifest,
+    [multiResultA, multiResultA], multiTarget),
+    HardwareBindingLockDiagnosticCodes.MissingResolution);
+
+// Duplicate module, exact source symbol, and case-confusable IDs are rejected.
+HardwareBindingEntry duplicateModule = multiB with
+    { Hardware = multiB.Hardware with { ModuleName = multiA.Hardware.ModuleName } };
+Refuses(() => lockWriter.CreateLock(multiManifest with
+    { Bindings = [multiA, duplicateModule] },
+    [multiResultA, multiResultB with { Binding = duplicateModule }], multiTarget),
+    HardwareBindingLockDiagnosticCodes.DuplicateSourceOrModule);
+HardwareBindingEntry repeatedSymbol = multiB with
+    { Source = multiA.Source };
+Refuses(() => lockWriter.CreateLock(multiManifest with
+    { Bindings = [multiA, repeatedSymbol] },
+    [multiResultA, multiResultB with { Binding = repeatedSymbol, ResolvedSource = source }],
+    multiTarget), HardwareBindingLockDiagnosticCodes.DuplicateSourceOrModule);
+HardwareBindingEntry caseAlias = multiB with { BindingId = multiA.BindingId.ToUpperInvariant() };
+Refuses(() => lockWriter.CreateLock(multiManifest with { Bindings = [multiA, caseAlias] },
+    [multiResultA, multiResultB with { Binding = caseAlias }], multiTarget),
+    HardwareBindingLockDiagnosticCodes.DuplicateSourceOrModule);
+
+// Unknown hardware roles cannot reach the semantic multi-lock writer.
+try
+{
+    HardwareBindingEntry unknownKind = multiB with
+        { Hardware = multiB.Hardware with { Kind = "unsupported-native-kind" } };
+    lockWriter.CreateLock(multiManifest with { Bindings = [multiA, unknownKind] },
+        [multiResultA, multiResultB with { Binding = unknownKind }], multiTarget);
+    throw new Exception("Unknown hardware kind was accepted.");
+}
+catch (HardwareManifestException ex)
+{
+    Check(ex.Code == HardwareManifestDiagnosticCodes.InvalidValue,
+        "Unknown hardware kind must fail strict manifest validation.");
+}
+
+// Legacy scalar profile has no multi-resolution promotion path.
+HardwareBindingEntry legacyB = multiB with { Policy = binding.Policy };
+Refuses(() => lockWriter.CreateLock(manifest with { Bindings = [binding, legacyB] },
+    [result, multiResultB with { Binding = legacyB }], target),
+    HardwareBindingLockDiagnosticCodes.UnsupportedBatchProfile);
+Refuses(() => HardwareBindingLockCodec.Parse(
+    HardwareBindingLockCodec.CanonicalJson(multiLock).Replace(
+        HardwareBindingLockCodec.MultiBindingSchemaVersion,
+        HardwareBindingLockCodec.SchemaVersion)),
+    HardwareBindingLockDiagnosticCodes.InvalidLock);
+
+// Cross-role/primary assembly reclassification, target, SDK, source and policy drift.
+Refuses(() => lockWriter.CreateLock(multiManifest,
+    [multiResultA with { OwnedSourceClosure = new HwSourceClosure(
+        closure.PrimaryAssemblyDigest, [], [closure.PrimaryAssemblyDigest]) },
+        multiResultB], multiTarget),
+    HardwareBindingLockDiagnosticCodes.MissingOwnedBody);
+Refuses(() => HardwareBindingLockCodec.RequireCurrent(multiLock, multiManifest,
+    [multiResultA, multiResultB with { ResolvedSource = multiSymbolB with
+        { SourceDigest = new string('f', 64) } }], multiTarget),
+    HardwareBindingLockDiagnosticCodes.StaleLock);
+Refuses(() => HardwareBindingLockCodec.RequireCurrent(multiLock, multiManifest,
+    [multiResultA, multiResultB], multiTarget with { Name = "changed-target" }),
+    HardwareBindingLockDiagnosticCodes.StaleLock);
+HardwareBindingsManifest driftSdk = multiManifest with
+    { Toolchain = multiManifest.Toolchain with { SdkPin = "11.0.changed" } };
+Refuses(() => HardwareBindingLockCodec.RequireCurrent(multiLock, driftSdk,
+    [multiResultA, multiResultB], multiTarget with
+        { ToolchainDigest = HardwareBindingLockCodec.ComputeToolchainDigest(driftSdk) }),
+    HardwareBindingLockDiagnosticCodes.StaleLock);
+Refuses(() => HardwareBindingLockCodec.RequireCurrent(multiLock, multiManifest with
+    { Bindings = [multiA, multiB with { Source = multiB.Source with { GenericArity = 1 } }] },
+    [multiResultA, multiResultB], multiTarget),
+    HardwareBindingLockDiagnosticCodes.StaleLock);
+
+// ResolveAll is just a batch call into the same independent P02 verifier.
+// An unconfigured resolver returns refusal per binding, never admitted results.
+var withoutVerifier = new HardwareBindingResolver();
+var batch = withoutVerifier.ResolveAll(multiManifest,
+    new Dictionary<string, HwSourceClosure>(StringComparer.Ordinal)
+    {
+        [multiA.BindingId] = closure,
+        [multiB.BindingId] = closure
+    });
+Check(batch.Count == 2 && batch.All(x => x.Verdict == HwAdmissionVerdict.Refused),
+    "No independent verifier means no admitted batch");
+Refuses(() => lockWriter.CreateLock(multiManifest, batch, multiTarget),
+    HardwareBindingLockDiagnosticCodes.MissingResolution);
+Refuses(() => withoutVerifier.ResolveAll(multiManifest,
+    new Dictionary<string, HwSourceClosure> { [multiA.BindingId] = closure }),
+    HardwareBindingLockDiagnosticCodes.MissingResolution);
+Refuses(() => withoutVerifier.ResolveAll(multiManifest,
+    new Dictionary<string, HwSourceClosure>
+    {
+        [multiA.BindingId] = closure, [multiB.BindingId] = closure,
+        ["unlisted.binding"] = closure
+    }), HardwareBindingLockDiagnosticCodes.MissingResolution);
+using (var cancelBatch = new CancellationTokenSource())
+{
+    cancelBatch.Cancel();
+    try
+    {
+        withoutVerifier.ResolveAll(multiManifest, new Dictionary<string, HwSourceClosure>(),
+            cancelBatch.Token);
+        throw new Exception("Cancelled batch was not cancelled");
+    }
+    catch (OperationCanceledException) { }
+}
+
 // Resolving current Golden bodies and validating evidence remain explicit unimplemented gates.
 Check(new HardwareBindingEvidenceGate() is IHardwareBindingEvidenceGate,
     "evidence gate remains independent of lock serialization");
