@@ -13,6 +13,8 @@ public static class Program
 {
     public static async Task<int> Main(string[] args)
     {
+        if (args.Length > 0 && args[0] == "pipeline")
+            return await ProductionPipelineCommand.RunAsync(args).ConfigureAwait(false);
         if (args.Length >= 2 && args[0] == "bridge" && args[1] == "inspect")
             return BridgeSidecarImportCli.Run(args);
         if (args.Length > 0 && (args[0] is "candidate" or "hwir" ||
@@ -23,6 +25,9 @@ public static class Program
             Console.WriteLine("""
                 CircuitWeave Core-only CLI — .NET 11. Legacy source-specific candidate commands require explicit pinned BridgeHwir compatibility.
                 Available:
+                  pipeline candidate|accepted --request <absolute-json> --golden-source <absolute-file> --corelib <absolute-file> --sessions-root <existing-owned-canonical-directory> [--timeout-seconds 120]
+                      Opt-in real Coordinator; unqualified verifier/native backend remains Blocked.
+                      Request JSON must omit Session and use empty VerificationWorkspace.
                   bridge inspect --index <absolute-import-index> --expected-revision <40-hex> --expected-sha256 <64-hex> --expected-snapshot <64-hex>
                       Bounded sidecar/v1 software-facts import; never hardware acceptance.
                   manifest validate <path>   Strict v0.2 authoring validation + canonical SHA-256
