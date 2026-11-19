@@ -1,8 +1,8 @@
 # CW-INT-08 — candidate workspace sealing (partial implementation)
 
-**Scope:** CircuitWeave Core-owned S5, bounded 2-state scalar `hw/comb` only.  
-**Status:** **PARTIAL / BLOCKED**, not a completed CW-INT-08 and not independently accepted RTL.  
-**Baseline reviewed:** `master@555672232e46cb4e8b157e2d1b1db1e873c4194e` (2026-11-19, after planning PR #1).  
+**Scope:** CircuitWeave Core-owned S5, bounded 2-state scalar `hw/comb` only.
+**Status:** **PARTIAL / BLOCKED**, not a completed CW-INT-08 and not independently accepted RTL.
+**Baseline reviewed:** `master@555672232e46cb4e8b157e2d1b1db1e873c4194e` (2026-11-19, after planning PR #1).
 **SDK contract:** `global.json` — `11.0.100-rc.2.26504.105`; this host has no `dotnet`.
 
 ## Change / production boundary
