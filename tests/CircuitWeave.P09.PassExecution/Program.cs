@@ -559,6 +559,29 @@ Check(coldJournal.Records.All(r => !r.CacheHit) &&
     warmJournal.Journal is not null &&
     warmJournal.Journal.Entries.All(r => r.CacheHit),
     "journal cache-hit metadata must distinguish cold and warm runs");
+var changedProfile = journalPasses.ToArray();
+changedProfile[0] = changedProfile[0] with { ProfileId = "cw-int07/changed-profile/v2" };
+var isolatedProfile = await executor.RunAsync(design, changedProfile,
+    new HardwarePassRunOptions(MaxConcurrency: 2)
+    {
+        CaptureCanonicalJournal = true,
+        SemanticValidator = new JournalFixtureValidator()
+    }, journalCache);
+Check(isolatedProfile.Records.Where(r => r.PassId == "stamp").All(r => !r.CacheHit),
+    "profile mutation invalidates every P09 module-local cache key");
+var changedExactOptions = journalPasses.ToArray();
+changedExactOptions[0] = changedExactOptions[0] with
+{
+    ExactOptions = "{\"mode\":\"changed-script\"}"
+};
+var isolatedOptions = await executor.RunAsync(design, changedExactOptions,
+    new HardwarePassRunOptions(MaxConcurrency: 2)
+    {
+        CaptureCanonicalJournal = true,
+        SemanticValidator = new JournalFixtureValidator()
+    }, journalCache);
+Check(isolatedOptions.Records.Where(r => r.PassId == "stamp").All(r => !r.CacheHit),
+    "exact options bytes invalidate cache even if a non-coordinator P09 caller reuses SHA");
 
 var rejectTag = MakePass("reject-semantics", HardwarePassDependencyMode.FullyParallel,
     HardwareModulePassEffects.ReadModule | HardwareModulePassEffects.WriteModule,
