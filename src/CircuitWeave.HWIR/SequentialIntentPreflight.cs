@@ -268,7 +268,8 @@ public sealed class HwSequentialIntentPreflight
                 if (c.Depth is < 2 or > 4096 || c.WordWidth is < 1 or > 256 ||
                     c.ReadPorts != 1 || c.WritePorts != 1 || c.ReadLatency != 1 ||
                     c.ByteEnable || c.ClockDomain != clock.ClockPort ||
-                    c.ReadDuringWrite == HwReadDuringWrite.Undefined ||
+                    c.ReadDuringWrite is not (HwReadDuringWrite.OldData or
+                        HwReadDuringWrite.NewData or HwReadDuringWrite.NoChange) ||
                     !Input(module, b.ReadAddressPort, addressWidth, HwSignalKind.Data) ||
                     !Output(module, b.ReadDataPort, c.WordWidth) ||
                     !Input(module, b.ReadEnablePort, 1, HwSignalKind.Data) ||
