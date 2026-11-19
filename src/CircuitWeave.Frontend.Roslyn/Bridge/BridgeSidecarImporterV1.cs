@@ -428,13 +428,26 @@ public static class BridgeSidecarImporterV1
                 Reject("CWINT03_ORACLE", "Unknown case status.");
             bool observed = caseStatus == "Observed";
             anyBlocked |= !observed;
+            JsonElement a = c.GetProperty("A");
+            JsonElement b = c.GetProperty("B");
+            JsonElement output = c.GetProperty("Output");
+            Shape(a, ["Width", "Signed", "Bits"]);
+            Shape(b, ["Width", "Signed", "Bits"]);
+            if (output.ValueKind != JsonValueKind.Null)
+                Shape(output, ["Width", "Signed", "Bits"]);
+            JsonElement diagnostic = c.GetProperty("Diagnostic");
+            if (diagnostic.ValueKind is not (JsonValueKind.Null or JsonValueKind.String))
+                Reject("CWINT03_ORACLE", "Invalid observation diagnostic.");
             if (observed)
             {
-                Vector(c.GetProperty("A"));
-                Vector(c.GetProperty("B"));
-                Vector(c.GetProperty("Output"));
+                Vector(a);
+                Vector(b);
+                Vector(output);
+                if (a.GetProperty("Signed").GetBoolean() != b.GetProperty("Signed").GetBoolean() ||
+                    a.GetProperty("Signed").GetBoolean() != output.GetProperty("Signed").GetBoolean())
+                    Reject("CWINT03_ORACLE", "Observed vector signedness mismatch.");
             }
-            else if (c.GetProperty("Output").ValueKind != JsonValueKind.Null)
+            else if (output.ValueKind != JsonValueKind.Null)
                 Reject("CWINT03_ORACLE", "Blocked observation has fabricated output.");
         }
         if (status == "Observed" && anyBlocked || status == "Blocked" && !anyBlocked)
