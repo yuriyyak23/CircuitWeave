@@ -74,7 +74,12 @@ public static class BridgeSegmentIndexImporterV2
                 string[] methodArgs = Strings(r.GetProperty("MethodArguments"), 8);
                 if (token is null && (typeArgs.Length != 0 || methodArgs.Length != 0))
                     Refuse("CWINT03_V2_ROOT", "Untokened generic root is ambiguous.");
-                if (!rootKeys.Add(r.GetRawText()))
+                string rootIdentity = JsonSerializer.Serialize(new
+                {
+                    TypeName = type, MethodName = method, MetadataToken = token,
+                    TypeArguments = typeArgs, MethodArguments = methodArgs
+                });
+                if (!rootKeys.Add(rootIdentity))
                     Refuse("CWINT03_V2_ROOT", "Duplicate exact root selector.");
                 if (token is null && roots.Any(other =>
                     other.TypeName == type && other.MethodName == method))
