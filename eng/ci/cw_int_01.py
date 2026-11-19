@@ -156,8 +156,17 @@ def check_evaluated_refs(root, raw):
 
 
 def get_command(argv, cwd):
+    # Default R0 is Core-only. Prevent an inherited MSBuild property from
+    # silently turning a clean build into an opt-in Bridge compatibility build.
+    # This does not affect dedicated pinned cross-repo compatibility jobs.
+    environment = os.environ.copy()
+    if argv and argv[0] == 'dotnet':
+        environment['EnableBridgeHwirCompat'] = 'false'
+        environment.pop('BridgeHwirProject', None)
+        environment.pop('BridgeHwirRevision', None)
     try:
-        proc = subprocess.run(argv, cwd=cwd, capture_output=True, timeout=600, check=False)
+        proc = subprocess.run(argv, cwd=cwd, capture_output=True, timeout=600,
+                              check=False, env=environment)
         return proc.returncode, proc.stdout + proc.stderr
     except FileNotFoundError as exc:
         return 127, str(exc).encode()
@@ -175,6 +184,7 @@ def execute(root, output, golden=None):
               'root': str(root.resolve()), 'commit': commit_data.decode(errors='replace').strip() if commit_rc == 0 else None,
               'toolchain': {'sdkPin': sdk_pin, 'globalJsonSha256': digest((root / 'global.json').read_bytes()),
                             'python': sys.version.split()[0],
+                            'bridgeCompatMode': 'CoreOnly/EnableBridgeHwirCompat=false',
                             'packagesSha256': digest((root / 'Directory.Packages.props').read_bytes()) if (root / 'Directory.Packages.props').is_file() else None,
                             'cliProjectSha256': digest((root / 'src/CircuitWeave.Cli/CircuitWeave.Cli.csproj').read_bytes()) if (root / 'src/CircuitWeave.Cli/CircuitWeave.Cli.csproj').is_file() else None},
               'commands': [], 'goldenSource': {'before': before},
@@ -230,6 +240,7 @@ def execute(root, output, golden=None):
                                  '-getItem:ProjectReference', '-verbosity:quiet',
                                  '-property:EnableBridgeHwirCompat=false']
                     eval_rc, eval_raw = run(eval_argv, 'conditionalCliPreflight')
+                    report['toolchain']['projectReferenceEvaluationSha256'] = digest(eval_raw)
                     if eval_rc != 0:
                         report['matrix']['conditionalCli'] = 'Failed'
                         report['cliBlocker'] = 'MSBuild ProjectReference evaluation failed (see command log)'
