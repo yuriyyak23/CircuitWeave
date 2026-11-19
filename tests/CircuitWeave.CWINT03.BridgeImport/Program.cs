@@ -212,9 +212,9 @@ static class Program
         string sourcePath = Path.Combine(root, "src/Fixture.cs");
         string referencePath = Path.Combine(root, "ref/metadata.dll");
         File.WriteAllBytes(sourcePath, Bytes("public static class Fixture { public static ulong AddWord(ulong a, ulong b) => a+b; }\n"));
-        File.WriteAllBytes(referencePath, [1, 2, 3]);
-        File.WriteAllBytes(Path.Combine(root, "bin/compiled.dll"), [4, 5, 6]);
-        File.WriteAllBytes(Path.Combine(root, "bin/compiled.pdb"), [7, 8, 9]);
+        File.WriteAllBytes(referencePath, new byte[] { 1, 2, 3 });
+        File.WriteAllBytes(Path.Combine(root, "bin/compiled.dll"), new byte[] { 4, 5, 6 });
+        File.WriteAllBytes(Path.Combine(root, "bin/compiled.pdb"), new byte[] { 7, 8, 9 });
         string originalSource = Hash(File.ReadAllBytes(sourcePath));
         string originalReference = Hash(File.ReadAllBytes(referencePath));
 
@@ -294,23 +294,23 @@ static class Program
                 BridgeImportState.Rejected, "CWINT03_PAYLOAD_SHA");
         }
 
-        File.WriteAllBytes(sourcePath, [0xC3, 0x28]);
+        File.WriteAllBytes(sourcePath, new byte[] { 0xC3, 0x28 });
         Expect(ImportV1(root, V1(root, true)),
             BridgeImportState.Rejected, "CWINT03_SOURCE_ENCODING");
         File.WriteAllText(sourcePath, "changed content", Utf8);
         Expect(ImportV1(root, v1Candidate), BridgeImportState.Rejected, "CWINT03_STALE_BYTES");
         File.WriteAllBytes(sourcePath, Bytes("public static class Fixture { public static ulong AddWord(ulong a, ulong b) => a+b; }\n"));
-        File.WriteAllBytes(referencePath, [1, 2, 4]);
+        File.WriteAllBytes(referencePath, new byte[] { 1, 2, 4 });
         Expect(ImportV1(root, v1Candidate), BridgeImportState.Rejected, "CWINT03_STALE_BYTES");
-        File.WriteAllBytes(referencePath, [1, 2, 3]);
+        File.WriteAllBytes(referencePath, new byte[] { 1, 2, 3 });
         string pePath = Path.Combine(root, "bin/compiled.dll");
         string pdbPath = Path.Combine(root, "bin/compiled.pdb");
-        File.WriteAllBytes(pePath, [4, 5, 7]);
+        File.WriteAllBytes(pePath, new byte[] { 4, 5, 7 });
         Expect(ImportV1(root, v1Candidate), BridgeImportState.Rejected, "CWINT03_STALE_BYTES");
-        File.WriteAllBytes(pePath, [4, 5, 6]);
-        File.WriteAllBytes(pdbPath, [7, 8, 0]);
+        File.WriteAllBytes(pePath, new byte[] { 4, 5, 6 });
+        File.WriteAllBytes(pdbPath, new byte[] { 7, 8, 0 });
         Expect(ImportV1(root, v1Candidate), BridgeImportState.Rejected, "CWINT03_STALE_BYTES");
-        File.WriteAllBytes(pdbPath, [7, 8, 9]);
+        File.WriteAllBytes(pdbPath, new byte[] { 7, 8, 9 });
         File.Move(referencePath, referencePath + ".moved");
         Expect(ImportV1(root, v1Candidate), BridgeImportState.Blocked, "CWINT03_IO");
         File.Move(referencePath + ".moved", referencePath);
