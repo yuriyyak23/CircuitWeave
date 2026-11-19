@@ -107,6 +107,22 @@ try
         a, b, c, toolchain).Status == HardwareBuildReplayStatus.RequiresExecution,
         "restored exact stage bytes remain observation only");
 
+    string alteredOrdinal = System.Text.Encoding.UTF8.GetString(originalReceipt)
+        .Replace("\"ordinal\":0", "\"ordinal\":1", StringComparison.Ordinal);
+    Check(alteredOrdinal != System.Text.Encoding.UTF8.GetString(originalReceipt),
+        "stage mutation fixture must change the actual ordinal");
+    string alteredSha = Sha(System.Text.Encoding.UTF8.GetBytes(alteredOrdinal));
+    File.WriteAllText(Path.Combine(session.WorkspaceRoot, "stage-" + alteredSha + ".json"),
+        alteredOrdinal);
+    Refuses(() => HardwareBuildReplayInspector.Inspect(restored, alteredSha,
+        a, b, c, toolchain),
+        "even correctly content-hashed forged stage ordinal must be refused");
+    var excessiveExplanation = stages.Select((stage, i) => i == 0 ?
+        stage with { Message = new string('X', 8193) } : stage).ToArray();
+    Refuses(() => HardwareBuildReceiptCodec.Publish(session, "candidate",
+        excessiveExplanation, false),
+        "writer must refuse oversized messages incompatible with replay inspection");
+
     // A hostile caller can label all seven stages Completed in an *observation*.
     // It MUST NOT be accepted as fresh evidence by the replay API.
     var syntheticStages = Enum.GetValues<CompilationStage>()
