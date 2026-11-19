@@ -285,7 +285,7 @@ Check(candidateFiles.TrustState == "CandidateOnly" &&
     "Native candidate must be materialized with byte-backed RTL and relative filelist");
 CirctCandidateWorkspace.Recheck(candidateFiles, sealedRoot);
 Check(File.ReadAllText(Path.Combine(sealedRoot, "scalar_addw.f")) ==
-    "scalar_addw.sv\\n", "ordered filelist references only the owned SV");
+    "scalar_addw.sv\n", "ordered filelist references only the owned SV");
 Refuses(() => CirctCandidateWorkspace.Materialize(
     golden.ValidatedHwir, first with
     { CirctExecutableSha256 = new string('f', 64) }, sealedRoot), "HWC0715");
@@ -295,7 +295,7 @@ Refuses(() => CirctCandidateWorkspace.Materialize(
 Refuses(() => CirctCandidateWorkspace.Materialize(
     golden.ValidatedHwir, first with
     { CirctExportExitCode = 1 }, sealedRoot), "HWC0715");
-string malformedSv = "module scalar_addw(input wire a);\\n";
+string malformedSv = "module scalar_addw(input wire a);\n";
 var malformed = first with
 {
     SystemVerilogText = malformedSv,
@@ -311,13 +311,13 @@ Refuses(() => CirctCandidateWorkspace.Materialize(
 // Mutation tests check LIVE bytes after successful materialization.
 string candidateSv = Path.Combine(sealedRoot, "scalar_addw.sv");
 string candidateList = Path.Combine(sealedRoot, "scalar_addw.f");
-File.AppendAllText(candidateSv, "// forged RTL\\n");
+File.AppendAllText(candidateSv, "// forged RTL\n");
 Refuses(() => CirctCandidateWorkspace.Recheck(candidateFiles, sealedRoot), "HWC0716");
 File.WriteAllText(candidateSv, first.SystemVerilogText, new UTF8Encoding(false));
 CirctCandidateWorkspace.Recheck(candidateFiles, sealedRoot);
-File.AppendAllText(candidateList, "outside.sv\\n");
+File.AppendAllText(candidateList, "outside.sv\n");
 Refuses(() => CirctCandidateWorkspace.Recheck(candidateFiles, sealedRoot), "HWC0716");
-File.WriteAllText(candidateList, "scalar_addw.sv\\n", new UTF8Encoding(false));
+File.WriteAllText(candidateList, "scalar_addw.sv\n", new UTF8Encoding(false));
 CirctCandidateWorkspace.Recheck(candidateFiles, sealedRoot);
 Refuses(() => CirctCandidateWorkspace.Recheck(
     candidateFiles with { FileListPath = "../outside.f" }, sealedRoot), "HWC0716");
