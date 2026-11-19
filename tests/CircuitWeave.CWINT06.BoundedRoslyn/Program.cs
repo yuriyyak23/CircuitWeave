@@ -35,6 +35,14 @@ const string Original = """
             }
             public static ulong SignExtendWord(uint word) =>
                 unchecked((ulong)(long)(int)word);
+            public static uint ShiftLeft32(uint value, int count) => value << count;
+            public static int ShiftSigned32(int value, int count) =>
+                SignedShiftHelper(value, count);
+            private static int SignedShiftHelper(int value, int count) => value >> count;
+            public static ulong ShiftUnsigned64(ulong value, int count) => value >> count;
+            public static long ShiftSigned64(long value, int count) => value << count;
+            public static int Not32(int value) => ~value;
+            public static long Negate64(long value) => unchecked(-value);
         }
     }
     """;
@@ -98,7 +106,20 @@ HardwareBindingEntry sext = Binding(input, "SignExtendWord",
 HardwareFrontendResult addition = Extract(input, add, pins);
 HardwareFrontendResult subtraction = Extract(input, sub, pins);
 HardwareFrontendResult signExtension = Extract(input, sext, pins);
-foreach (HardwareFrontendResult r in new[] { addition, subtraction, signExtension })
+var extraSpecs = new (string Name, string[] Parameters, string ReturnType, int Width, string Sign)[]
+{
+    ("ShiftLeft32", ["System.UInt32", "System.Int32"], "System.UInt32", 32, "unsigned"),
+    ("ShiftSigned32", ["System.Int32", "System.Int32"], "System.Int32", 32, "signed"),
+    ("ShiftUnsigned64", ["System.UInt64", "System.Int32"], "System.UInt64", 64, "unsigned"),
+    ("ShiftSigned64", ["System.Int64", "System.Int32"], "System.Int64", 64, "signed"),
+    ("Not32", ["System.Int32"], "System.Int32", 32, "signed"),
+    ("Negate64", ["System.Int64"], "System.Int64", 64, "signed")
+};
+Dictionary<string, HardwareFrontendResult> extras = extraSpecs.ToDictionary(s => s.Name,
+    s => Extract(input, Binding(input, s.Name, s.Parameters, s.ReturnType,
+        s.Width, s.Sign), pins), StringComparer.Ordinal);
+foreach (HardwareFrontendResult r in new[] { addition, subtraction, signExtension }
+    .Concat(extras.Values))
 {
     Check(r.Admission.Verdict == HwAdmissionVerdict.Admitted && r.CandidateDesign is not null,
         "Safe source-owned method refused: " +
@@ -148,8 +169,18 @@ static BigInteger Evaluate(HwDesign design, params BigInteger[] args)
     Check(inputs.Length == args.Length, "Bad test interpreter input arity");
     for (int i = 0; i < inputs.Length; ++i)
     {
-        values.Add(inputs[i].Name, args[i]);
+        // HWIR operands are two-state bit patterns, even for signed input ports.
+        // Never pass a negative BigInteger directly to a bitcast/extension.
+        values.Add(inputs[i].Name,
+            args[i] & ((BigInteger.One << inputs[i].Type.Width) - BigInteger.One));
         types.Add(inputs[i].Name, inputs[i].Type);
+    }
+    static BigInteger Signed(BigInteger bits, int width)
+    {
+        BigInteger mask = (BigInteger.One << width) - 1;
+        bits &= mask;
+        return (bits & (BigInteger.One << (width - 1))) != BigInteger.Zero
+            ? bits - (BigInteger.One << width) : bits;
     }
     foreach (HwNode node in module.Nodes)
     {
@@ -171,6 +202,14 @@ static BigInteger Evaluate(HwDesign design, params BigInteger[] args)
                     "and" => operands[0] & operands[1],
                     "or" => operands[0] | operands[1],
                     "xor" => operands[0] ^ operands[1],
+                    "not" => ~operands[0],
+                    "shl32_mask5" or "shl64_mask6" =>
+                        operands[0] << (int)(operands[1] & (op.ResultType.Width - 1)),
+                    "lshr32_mask5" or "lshr64_mask6" =>
+                        operands[0] >> (int)(operands[1] & (op.ResultType.Width - 1)),
+                    "ashr32_mask5" or "ashr64_mask6" =>
+                        Signed(operands[0], op.ResultType.Width) >>
+                            (int)(operands[1] & (op.ResultType.Width - 1)),
                     "bitcast" or "trunc" or "zext" => operands[0],
                     "sext" => (operands[0] & (BigInteger.One <<
                         (types[op.Operands[0]].Width - 1))) != BigInteger.Zero
@@ -205,6 +244,84 @@ foreach (uint x in edges)
         (ulong)Golden("SignExtendWord", x), "Signed extension changed bit pattern");
     vectors++;
 }
+// The shift reference is compiled from the exact, test-owned C# methods;
+ // mask count semantics cover negative, width, width+1 and maximum values.
+int[] counts = [-65, -33, -1, 0, 1, 5, 31, 32, 33, 63, 64, 65, 255];
+uint[] word32 = [0u, 1u, 3u, 0x7fffffffu, 0x80000000u, 0xffffffffu];
+ulong[] word64 = [0UL, 1UL, 3UL, 0x7fffffffffffffffUL,
+    0x8000000000000000UL, 0xffffffffffffffffUL];
+foreach (uint u in word32)
+foreach (int count in counts)
+{
+    int signed = unchecked((int)u);
+    Check((uint)Evaluate(extras["ShiftLeft32"].CandidateDesign!, u, count) ==
+        (uint)Golden("ShiftLeft32", u, count), "C# masked UInt32 left shift mismatch");
+    Check((uint)Evaluate(extras["ShiftSigned32"].CandidateDesign!, signed, count) ==
+        unchecked((uint)(int)Golden("ShiftSigned32", signed, count)),
+        "C# masked signed right shift mismatch");
+    vectors += 2;
+}
+foreach (ulong u in word64)
+foreach (int count in counts)
+{
+    long signed = unchecked((long)u);
+    Check((ulong)Evaluate(extras["ShiftUnsigned64"].CandidateDesign!, u, count) ==
+        (ulong)Golden("ShiftUnsigned64", u, count),
+        "C# masked UInt64 logical right shift mismatch");
+    Check((ulong)Evaluate(extras["ShiftSigned64"].CandidateDesign!, signed, count) ==
+        unchecked((ulong)(long)Golden("ShiftSigned64", signed, count)),
+        "C# masked Int64 left shift mismatch");
+    vectors += 2;
+}
+foreach (uint u in word32)
+{
+    int value = unchecked((int)u);
+    Check((uint)Evaluate(extras["Not32"].CandidateDesign!, value) ==
+        unchecked((uint)(int)Golden("Not32", value)), "C# unary complement mismatch");
+    vectors++;
+}
+foreach (ulong u in word64)
+{
+    long value = unchecked((long)u);
+    Check((ulong)Evaluate(extras["Negate64"].CandidateDesign!, value) ==
+        unchecked((ulong)(long)Golden("Negate64", value)),
+        "C# unchecked unary minus mismatch");
+    vectors++;
+}
+foreach (var spec in extraSpecs)
+{
+    HardwareBindingEntry b = Binding(input, spec.Name, spec.Parameters,
+        spec.ReturnType, spec.Width, spec.Sign);
+    Check(extras[spec.Name].Admission.TypedBodyDigest ==
+        Extract(input, b, pins).Admission.TypedBodyDigest,
+        "Generic shift/unary canonical digest not stable: " + spec.Name);
+}
+// An arithmetically wrong but validator-admitted shift must fail the IL differential.
+HwDesign signedShift = extras["ShiftSigned32"].CandidateDesign!;
+HwModule signedModule = signedShift.Modules.Single();
+HwNode[] wrongSignNodes = signedModule.Nodes.Select(n => n is HwOperationNode o &&
+    o.Opcode == "ashr32_mask5" ? o with { Opcode = "lshr32_mask5" } : n).ToArray();
+HwDesign wrongSign = signedShift with
+{
+    Modules = [signedModule with { Nodes = wrongSignNodes }]
+};
+Check(new FailClosedHardwareIrValidator().Validate(wrongSign).Accepted,
+    "Sign-shift mutation fixture must remain valid HWIR");
+Check((uint)Evaluate(wrongSign, unchecked((int)0x80000000), 1) !=
+    unchecked((uint)(int)Golden("ShiftSigned32", int.MinValue, 1)),
+    "Arithmetic/logical right-shift mutation escaped Golden differential");
+HwNode[] wrongCountNodes = signedModule.Nodes.Select(n => n is HwOperationNode o &&
+    o.Opcode == "ashr32_mask5" ? o with { Operands = [o.Operands[0], o.Operands[0]] } : n).ToArray();
+HwDesign wrongCount = signedShift with
+{
+    Modules = [signedModule with { Nodes = wrongCountNodes }]
+};
+Check(new FailClosedHardwareIrValidator().Validate(wrongCount).Accepted,
+    "Shift-count mutation fixture must remain valid HWIR");
+Check((uint)Evaluate(wrongCount, int.MinValue, 1) !=
+    unchecked((uint)(int)Golden("ShiftSigned32", int.MinValue, 1)),
+    "Shift count/input mixup evaded Golden differential");
+
 // Mutation: the HWIR type validator cannot prove arithmetic equivalence.
 // A semantic mutation must be detected by independent software differential.
 HwDesign clean = addition.CandidateDesign!;
@@ -279,6 +396,18 @@ Refuses("Run", "namespace GoldenShape { public static class Words { " +
     "public static uint Run(uint a) => unchecked((uint)(object)a); } }",
     ["System.UInt32"], "System.UInt32", 32);
 
+// Negative semantics: reject checked negation, promoted/narrowing shifts and
+// unsupported unsigned-right-shift operator (no qualified HWIR semantics).
+Refuses("Run", "namespace GoldenShape { public static class Words { " +
+    "public static int Run(int a) => checked(-a); } }",
+    ["System.Int32"], "System.Int32", 32);
+Refuses("Run", "namespace GoldenShape { public static class Words { " +
+    "public static long Run(short a, int b) => a << b; } }",
+    ["System.Int16", "System.Int32"], "System.Int64", 64);
+Refuses("Run", "namespace GoldenShape { public static class Words { " +
+    "public static uint Run(uint a, int b) => a >>> b; } }",
+    ["System.UInt32", "System.Int32"], "System.UInt32", 32);
+
 // The caller buffer is never modified or consulted after capture.
 Check(immutableDigest.SequenceEqual(SHA256.HashData(initial)), "Golden-shaped source bytes were written");
 initial[0] ^= 1;
@@ -289,4 +418,7 @@ Console.WriteLine("CW-INT-06 test-only Golden-shaped IL differential: " + vector
 Console.WriteLine("CANDIDATE ADD HWIR SHA256=" + addition.Admission.TypedBodyDigest);
 Console.WriteLine("CANDIDATE SUB HWIR SHA256=" + subtraction.Admission.TypedBodyDigest);
 Console.WriteLine("CANDIDATE SEXT HWIR SHA256=" + signExtension.Admission.TypedBodyDigest);
+foreach (var spec in extraSpecs)
+    Console.WriteLine("CANDIDATE " + spec.Name + " HWIR SHA256=" +
+        extras[spec.Name].Admission.TypedBodyDigest);
 Console.WriteLine("SOURCE TEST BYTES SHA256=" + Convert.ToHexString(immutableDigest).ToLowerInvariant());
