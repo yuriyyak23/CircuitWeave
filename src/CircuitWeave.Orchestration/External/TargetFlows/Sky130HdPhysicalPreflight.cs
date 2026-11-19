@@ -99,6 +99,7 @@ public static class Sky130HdPhysicalPreflight
             return Deny("CW-INT16-COLLATERAL");
 
         Sky130HdPinnedCollateral[] files = profile.Collateral
+            .Select(file => file with { Bytes = file.Bytes.ToArray() })
             .OrderBy(file => file.Role, StringComparer.Ordinal).ToArray();
         if (!files.Select(file => file.Role)
                 .SequenceEqual(Roles, StringComparer.Ordinal) ||
@@ -136,7 +137,10 @@ public static class Sky130HdPhysicalPreflight
         {
             // Lexical, deliberately negative-only cell-family screen. Never assume that
             // LEF/Liberty/Spice are semantically consistent from these text matches.
-            string netlist = StrictUtf8.GetString(request.Descriptor.Inputs["netlist"]);
+            byte[] netlistSnapshot = request.Descriptor.Inputs["netlist"].ToArray();
+            if (ExternalTargetDescriptorAdapter.Sha256(netlistSnapshot) != basePlan.NetlistDigest)
+                return Deny("CW-INT16-INPUT-MUTATED");
+            string netlist = StrictUtf8.GetString(netlistSnapshot);
             string liberty = StrictUtf8.GetString(files.Single(f => f.Role == "liberty").Bytes);
             string lef = StrictUtf8.GetString(files.Single(f => f.Role == "cells-lef").Bytes);
             HashSet<string> used = Matches(netlist,
