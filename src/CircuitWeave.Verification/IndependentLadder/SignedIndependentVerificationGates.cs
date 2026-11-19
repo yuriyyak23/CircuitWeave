@@ -180,7 +180,8 @@ public sealed class SignedIndependentVerificationGates :
                 document.Scope, document.Bound));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or
-            VerificationRefusal or ArgumentException or CryptographicException or FormatException)
+            VerificationRefusal or HardwareBindingLockException or HardwareManifestException or
+            ArgumentException or CryptographicException or FormatException)
         {
             return Task.FromResult<QualifiedStageAttestation?>(null);
         }
