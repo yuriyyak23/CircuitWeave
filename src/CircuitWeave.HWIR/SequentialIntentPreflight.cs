@@ -123,6 +123,63 @@ public sealed class HwSequentialIntentPreflight
                 Fail("CW-INT13-005", "Disconnected modules cannot masquerade as one canonical CPU hierarchy.");
         }
 
+        // v1 instance mappings carry widths, not temporal domain ownership.
+        // Check clock/reset signal kinds and prevent output-to-input or multi-driver
+        // promotion before downstream tools interpret the graph.
+        foreach (HwModule parent in design.Modules)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (parent.Contract?.Ports is not { } declared ||
+                declared.Count != parent.Ports.Count ||
+                !declared.OrderBy(p => p.Name, StringComparer.Ordinal)
+                    .SequenceEqual(parent.Ports.OrderBy(p => p.Name, StringComparer.Ordinal)))
+                Fail("CW-INT13-018", "Module contract and declared ports differ: " + parent.Id);
+
+            HwMemoryNode[] ownedMemories = parent.Nodes.OfType<HwMemoryNode>().ToArray();
+            if (ownedMemories.Length > 1 ||
+                (ownedMemories.Length == 1 &&
+                 parent.Contract?.Memory != ownedMemories[0].Contract) ||
+                (ownedMemories.Length == 0 && parent.Contract?.Memory is not null))
+                Fail("CW-INT13-019", "Memory node and module memory contract differ: " + parent.Id);
+
+            HashSet<string> outputsDriven = new(StringComparer.Ordinal);
+            foreach (HwOutputDriveNode drive in parent.Nodes.OfType<HwOutputDriveNode>())
+                if (!outputsDriven.Add(drive.OutputPort))
+                    Fail("CW-INT13-020", "Multiple output drivers at " + parent.Id + "." + drive.OutputPort);
+
+            foreach (HwInstanceNode instance in parent.Instances)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                HwModule child = modules[instance.ModuleReference]; // resolved in structural preflight
+                foreach (HwPortContract remote in child.Ports)
+                {
+                    string localName = instance.PortConnections[remote.Name];
+                    HwPortContract? localPort = parent.Ports.FirstOrDefault(p => p.Name == localName);
+                    if (remote.Kind is HwSignalKind.Clock or HwSignalKind.Reset)
+                    {
+                        if (remote.Direction != HwPortDirection.Input ||
+                            localPort is null || localPort.Direction != HwPortDirection.Input ||
+                            localPort.Kind != remote.Kind || localPort.Type != remote.Type)
+                            Fail("CW-INT13-020", "Instance clock/reset is not a parent clock/reset input: " +
+                                parent.Id + "." + instance.Id + "." + remote.Name);
+                    }
+                    if (remote.Direction == HwPortDirection.Output)
+                    {
+                        bool parentOutput = localPort is { Direction: HwPortDirection.Output } &&
+                            localPort.Kind is not (HwSignalKind.Clock or HwSignalKind.Reset);
+                        bool internalWire = localPort is null &&
+                            parent.Nodes.OfType<HwWireNode>().Any(w => w.Id == localName);
+                        if (!parentOutput && !internalWire)
+                            Fail("CW-INT13-020", "Instance output cannot drive a parent input/clock/reset: " +
+                                parent.Id + "." + instance.Id + "." + remote.Name);
+                        if (!outputsDriven.Add(localName))
+                            Fail("CW-INT13-020", "Multiple instance output drivers at " +
+                                parent.Id + "." + localName);
+                    }
+                }
+            }
+        }
+
         var clocks = new Dictionary<string, HwSequentialClockIntent>(StringComparer.Ordinal);
         foreach (var item in intent.Clocks)
         {
@@ -170,8 +227,13 @@ public sealed class HwSequentialIntentPreflight
                 Fail("CW-INT13-009", "Register enable is missing or not a one-bit input.");
             if (clock.StallPort is not null &&
                 (!Input(module, clock.StallPort, 1, HwSignalKind.Data) ||
-                 clock.StallPort == clock.EnablePort))
+                 clock.EnablePort is null || clock.StallPort == clock.EnablePort))
                 Fail("CW-INT13-010", "Stall must be independent and explicitly declared; hold semantics remain unproved.");
+            if (module.Origin is null ||
+                registers.Any(r => r.Origin is null) ||
+                memories.Any(m => m.Origin is null) ||
+                channels.Any(c => c.Origin is null))
+                Fail("CW-INT13-023", "Stateful module/node requires source-origin metadata (not source-byte proof).");
             foreach (var register in registers)
             {
                 if (register.Clock != clock.ClockPort ||
@@ -182,7 +244,11 @@ public sealed class HwSequentialIntentPreflight
                         (!Bits(clock.Reset.Value, register.Type.Width) ||
                          register.InitialValue is not null)) ||
                     (clock.EnablePort is not null && clock.Reset is not null &&
-                     register.EnablePolicy != HwRegisterEnablePolicy.ResetDominatesHold))
+                     register.EnablePolicy != HwRegisterEnablePolicy.ResetDominatesHold) ||
+                    ((clock.EnablePort is null || clock.Reset is null) &&
+                     register.EnablePolicy is not null) ||
+                    module.Ports.Any(p => p.Name == register.NextValue &&
+                        p.Direction != HwPortDirection.Input))
                     Fail("CW-INT13-011", "Register " + register.Id +
                         " has a mismatched next-state clock/reset/enable/initialization policy.");
             }
@@ -202,16 +268,28 @@ public sealed class HwSequentialIntentPreflight
                 if (c.Depth is < 2 or > 4096 || c.WordWidth is < 1 or > 256 ||
                     c.ReadPorts != 1 || c.WritePorts != 1 || c.ReadLatency != 1 ||
                     c.ByteEnable || c.ClockDomain != clock.ClockPort ||
-                    c.ReadDuringWrite == HwReadDuringWrite.Undefined ||
+                    c.ReadDuringWrite is not (HwReadDuringWrite.OldData or
+                        HwReadDuringWrite.NewData or HwReadDuringWrite.NoChange) ||
                     !Input(module, b.ReadAddressPort, addressWidth, HwSignalKind.Data) ||
                     !Output(module, b.ReadDataPort, c.WordWidth) ||
                     !Input(module, b.ReadEnablePort, 1, HwSignalKind.Data) ||
                     !Input(module, b.WriteAddressPort, addressWidth, HwSignalKind.Data) ||
                     !Input(module, b.WriteDataPort, c.WordWidth, HwSignalKind.Data) ||
                     !Input(module, b.WriteEnablePort, 1, HwSignalKind.Data) ||
-                    b.ReadAddressPort == b.WriteAddressPort ||
-                    b.ReadEnablePort == b.WriteEnablePort)
+                    new[] { b.ReadAddressPort, b.ReadDataPort, b.ReadEnablePort,
+                        b.WriteAddressPort, b.WriteDataPort, b.WriteEnablePort }
+                        .Distinct(StringComparer.Ordinal).Count() != 6)
                     Fail("CW-INT13-013", "Memory geometry/latency/collision or wiring is ambiguous; no implicit RAM/alias arbitration.");
+                // hwir/v0.1 has no memory-read-result node. An unrelated output
+                // drive is a bypass, NOT a connected RAM read.
+                if (module.Nodes.OfType<HwOutputDriveNode>()
+                        .Any(d => d.OutputPort == b.ReadDataPort) ||
+                    module.Instances.Any(i =>
+                        modules.TryGetValue(i.ModuleReference, out HwModule? child) &&
+                        child.Ports.Any(p => p.Direction == HwPortDirection.Output &&
+                            i.PortConnections.TryGetValue(p.Name, out string? mapped) &&
+                            mapped == b.ReadDataPort)))
+                    Fail("CW-INT13-021", "RAM read output is bypass-driven; hwir/v0.1 lacks an explicit memory read-result node.");
             }
             foreach (var channel in channels)
             {
