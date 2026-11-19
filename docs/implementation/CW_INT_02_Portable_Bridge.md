@@ -87,10 +87,10 @@ Opt-in P14 with a **reviewed** external Bridge revision and its sibling-free
 HB-INT-01 fixed HWIR project:
 
 ```bash
-bash eng/cw-int-02-bridge-compat.sh /absolute/other/name/bridge-checkout <exact-40-hex-commit>
+bash eng/cw-int-02-bridge-compat.sh /absolute/other/name/bridge-checkout <bridge-40-hex> <core-40-hex>
 ```
 
-This launcher refuses wrong checkout HEAD and passes explicit absolute Core
+This launcher refuses wrong Bridge AND Core checkout HEAD and passes explicit absolute Core
 Roslyn project, Bridge HWIR .csproj and revision pins to MSBuild. It is regression
 only, not a production dependency; the P14 vector suite remains candidate-only.
 
