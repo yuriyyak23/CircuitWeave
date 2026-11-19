@@ -185,6 +185,21 @@ Refuses(() => lockWriter.CreateLock(multiManifest with { Bindings = [multiA, cas
     [multiResultA, multiResultB with { Binding = caseAlias }], multiTarget),
     HardwareBindingLockDiagnosticCodes.DuplicateSourceOrModule);
 
+// Unknown hardware roles cannot reach the semantic multi-lock writer.
+try
+{
+    HardwareBindingEntry unknownKind = multiB with
+        { Hardware = multiB.Hardware with { Kind = "unsupported-native-kind" } };
+    lockWriter.CreateLock(multiManifest with { Bindings = [multiA, unknownKind] },
+        [multiResultA, multiResultB with { Binding = unknownKind }], multiTarget);
+    throw new Exception("Unknown hardware kind was accepted.");
+}
+catch (HardwareManifestException ex)
+{
+    Check(ex.Code == HardwareManifestDiagnosticCodes.InvalidValue,
+        "Unknown hardware kind must fail strict manifest validation.");
+}
+
 // Legacy scalar profile has no multi-resolution promotion path.
 HardwareBindingEntry legacyB = multiB with { Policy = binding.Policy };
 Refuses(() => lockWriter.CreateLock(manifest with { Bindings = [binding, legacyB] },
