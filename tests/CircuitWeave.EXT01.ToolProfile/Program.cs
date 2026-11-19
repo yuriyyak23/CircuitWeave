@@ -120,6 +120,46 @@ Check((await Denies<ExternalToolRefusal>(async () =>
         [identity with { RelativePath = "link.sv" }]))).Code ==
     "CW-EXT01-PATH", "symlink input denied");
 
+// CW-INT-14 openat2: nested relative inputs must be read via a workspace fd.
+// A symlink in an intermediate component must not be traversed, even when
+// it points to a matching byte sequence outside the owned workspace.
+var nestedDirectory = Path.Combine(temp, "nested");
+Directory.CreateDirectory(nestedDirectory);
+var nestedFile = Path.Combine(nestedDirectory, "input.sv");
+await File.WriteAllBytesAsync(nestedFile, bytes);
+var nestedIdentity = identity with { RelativePath = "nested/input.sv" };
+var nestedPlan = await planner.PlanAsync(profile, "lint-unit", temp, [nestedIdentity]);
+Check(nestedPlan.Invocation.Arguments[1] == nestedFile,
+    "nested regular source admitted with exact canonical argv");
+Check((await Denies<ExternalToolRefusal>(async () =>
+    await planner.ExecuteApprovedAsync(nestedPlan, nestedPlan.ActionDigest))).Code ==
+    "CW-EXT01-ISOLATION", "descriptor-anchored nested source still cannot launch EDA");
+
+var externalNested = Path.Combine(Path.GetTempPath(),
+    "cw-ext01-external-" + Guid.NewGuid().ToString("N"));
+Directory.CreateDirectory(externalNested);
+await File.WriteAllBytesAsync(Path.Combine(externalNested, "input.sv"), bytes);
+var oldNestedDirectory = Path.Combine(temp, "nested-old");
+Directory.Move(nestedDirectory, oldNestedDirectory);
+Directory.CreateSymbolicLink(nestedDirectory, externalNested);
+try
+{
+    Check((await Denies<ExternalToolRefusal>(async () =>
+        await planner.PlanAsync(profile, "lint-unit", temp, [nestedIdentity])).Code ==
+        "CW-EXT01-PATH", "openat2 denies intermediate symlink to matching external bytes");
+    Check((await Denies<ExternalToolRefusal>(async () =>
+        await planner.ExecuteApprovedAsync(nestedPlan, nestedPlan.ActionDigest))).Code ==
+        "CW-EXT01-PATH", "approval preflight denies post-plan intermediate symlink");
+}
+finally
+{
+    Directory.Delete(nestedDirectory);
+    Directory.Move(oldNestedDirectory, nestedDirectory);
+    Directory.Delete(externalNested, recursive: true);
+}
+Check(fake.Invocations == 0, "openat2 input checks never invoke native tools");
+
+
 var invalidBudget = await Denies<ExternalToolRefusal>(() => Task.Run(() =>
     MakeProfile(pin, budget with { WallTime = TimeSpan.Zero })));
 Check(invalidBudget.Code == "CW-EXT01-BUDGET", "invalid timeout budget refused");
