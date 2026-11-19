@@ -68,8 +68,6 @@ jobs:
     timeout-minutes: 25
     env:
       PYTHONDONTWRITEBYTECODE: '1'
-      NUGET_PACKAGES: ${{ runner.temp }}/cw-int-03-nuget
-      DOTNET_CLI_HOME: ${{ runner.temp }}/cw-int-03-dotnet-home
     steps:
       - name: Core-only checkout without stored credentials
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
