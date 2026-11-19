@@ -284,6 +284,11 @@ Check(first.MlirSha256 == mlir.ContentDigest &&
     "Pinned CIRCT replay digests");
 Check(first.SystemVerilogText.Contains("module scalar_addw", StringComparison.Ordinal),
     "Actual SystemVerilog emitted from external CIRCT CLI.");
+Check(first.VersionToolAudit is not null && first.ExportToolAudit is not null &&
+    first.VersionToolAudit.ExitCode == 0 && first.ExportToolAudit.ExitCode == 0 &&
+    first.ExportToolAudit.StdoutSha256 == first.SystemVerilogSha256 &&
+    first.VersionToolAudit.ToolId == first.ExportToolAudit.ToolId,
+    "Positive native P10 ToolBridge must return both matching process audits.");
 // CW-INT-08 partial delivery: actual P00 native CIRCT output is sealed
 // into an owned candidate workspace. This does NOT enable production native
 // execution (CW-INT-14 isolation remains required) or promote any RTL.
@@ -300,6 +305,12 @@ Check(candidateFiles.TrustState == "CandidateOnly" &&
     candidateFiles.CandidateRtl.Files[0].Sha256 == first.SystemVerilogSha256,
     "Native candidate must be materialized with byte-backed RTL and relative filelist");
 CirctCandidateWorkspace.Recheck(candidateFiles, sealedRoot);
+CirctCandidateWorkspace.RecheckAgainstDesign(golden.ValidatedHwir,
+    candidateFiles, sealedRoot);
+Check(candidateFiles.VersionAuditSha256 == first.VersionToolAudit!.DeterministicDigest &&
+    candidateFiles.ExportAuditSha256 == first.ExportToolAudit!.DeterministicDigest &&
+    candidateFiles.CandidateRtl.LoweringDigest is { Length: 64 },
+    "v2 receipt must preserve both P10 audits separately from lowering identity");
 Check(File.ReadAllText(Path.Combine(sealedRoot, "scalar_addw.f")) ==
     "scalar_addw.sv\n", "ordered filelist references only the owned SV");
 Refuses(() => CirctCandidateWorkspace.Materialize(
@@ -311,15 +322,57 @@ Refuses(() => CirctCandidateWorkspace.Materialize(
 Refuses(() => CirctCandidateWorkspace.Materialize(
     golden.ValidatedHwir, first with
     { CirctExportExitCode = 1 }, sealedRoot), "HWC0715");
-string malformedSv = "module scalar_addw(input wire a);\n";
-var malformed = first with
+// This deliberately forges the *negative test* audit hash along with
+// malformed content, so the structural preflight is exercised, not only the
+// earlier correct audit mismatch refusal. Never used for positive emission.
+static CirctScalarCandidateArtifacts NegativeMalformedOutput(
+    CirctScalarCandidateArtifacts original, string text)
 {
-    SystemVerilogText = malformedSv,
-    SystemVerilogSha256 = Convert.ToHexString(SHA256.HashData(
-        Encoding.UTF8.GetBytes(malformedSv))).ToLowerInvariant()
-};
+    string sha = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)))
+        .ToLowerInvariant();
+    return original with
+    {
+        SystemVerilogText = text,
+        SystemVerilogSha256 = sha,
+        ExportToolAudit = original.ExportToolAudit! with { StdoutSha256 = sha }
+    };
+}
 Refuses(() => CirctCandidateWorkspace.Materialize(
-    golden.ValidatedHwir, malformed, sealedRoot), "HWC0715");
+    golden.ValidatedHwir,
+    NegativeMalformedOutput(first, "module scalar_addw(input wire a);\n"),
+    sealedRoot), "HWC0715");
+Refuses(() => CirctCandidateWorkspace.Materialize(
+    golden.ValidatedHwir,
+    NegativeMalformedOutput(first,
+        "module scalar_addw(input wire a);\n/* endmodule */\n"),
+    sealedRoot), "HWC0715");
+Refuses(() => CirctCandidateWorkspace.Materialize(
+    golden.ValidatedHwir,
+    NegativeMalformedOutput(first,
+        first.SystemVerilogText + "\nassign injected = 1'b1;\n"),
+    sealedRoot), "HWC0715");
+Refuses(() => CirctCandidateWorkspace.Materialize(
+    golden.ValidatedHwir, first with { VersionToolAudit = null },
+    sealedRoot), "HWC0715");
+Refuses(() => CirctCandidateWorkspace.Materialize(
+    golden.ValidatedHwir, first with { ExportToolAudit = null },
+    sealedRoot), "HWC0715");
+Refuses(() => CirctCandidateWorkspace.Materialize(
+    golden.ValidatedHwir, first with
+    {
+        ExportToolAudit = first.ExportToolAudit! with
+            { InputSha256 = new string('z', 64) }
+    }, sealedRoot), "HWC0715");
+Refuses(() => CirctCandidateWorkspace.Materialize(
+    golden.ValidatedHwir, first with
+    {
+        ExportToolAudit = first.ExportToolAudit! with { ExitCode = 9 }
+    }, sealedRoot), "HWC0715");
+Refuses(() => CirctCandidateWorkspace.Materialize(
+    golden.ValidatedHwir, first with
+    {
+        VersionToolAudit = first.VersionToolAudit! with { ToolId = "wrong-tool" }
+    }, sealedRoot), "HWC0715");
 var empty = first with { SystemVerilogText = "", SystemVerilogSha256 = new string('0', 64) };
 Refuses(() => CirctCandidateWorkspace.Materialize(
     golden.ValidatedHwir, empty, sealedRoot), "HWC0715");
@@ -350,6 +403,20 @@ Refuses(() => CirctCandidateWorkspace.Recheck(
 Refuses(() => CirctCandidateWorkspace.Recheck(
     candidateFiles with { CandidateRtl = candidateFiles.CandidateRtl with
     { LoweringDigest = new string('a', 64) } }, sealedRoot), "HWC0716");
+Refuses(() => CirctCandidateWorkspace.Recheck(
+    candidateFiles with { VersionAuditSha256 = new string('f', 64) },
+    sealedRoot), "HWC0716");
+Refuses(() => CirctCandidateWorkspace.Recheck(
+    candidateFiles with { ExportToolAudit = first.ExportToolAudit! with
+        { InputSha256 = new string('a', 64) } },
+    sealedRoot), "HWC0716");
+Refuses(() => CirctCandidateWorkspace.RecheckAgainstDesign(
+    golden.ValidatedHwir with { CanonicalDigest = new string('0', 64) },
+    candidateFiles, sealedRoot), "HWC0716");
+Refuses(() => CirctCandidateWorkspace.RecheckAgainstDesign(
+    invalidOpcode, candidateFiles, sealedRoot), "HWC0716");
+Refuses(() => CirctCandidateWorkspace.RecheckAgainstDesign(
+    unclockedRegister, candidateFiles, sealedRoot), "HWC0716");
 Refuses(() => CirctCandidateWorkspace.Materialize(
     golden.ValidatedHwir, first, sealedRoot), "HWC0716"); // overwrite denied
 
@@ -360,6 +427,8 @@ Directory.CreateDirectory(replayRoot);
 var replay = CirctCandidateWorkspace.Materialize(
     golden.ValidatedHwir, repeat, replayRoot);
 CirctCandidateWorkspace.Recheck(replay, replayRoot);
+CirctCandidateWorkspace.RecheckAgainstDesign(golden.ValidatedHwir,
+    replay, replayRoot);
 Check(replay.CandidateRtl.LoweringDigest == candidateFiles.CandidateRtl.LoweringDigest &&
     replay.FileListSha256 == candidateFiles.FileListSha256 &&
     replay.CandidateRtl.Files[0].Sha256 == candidateFiles.CandidateRtl.Files[0].Sha256,
