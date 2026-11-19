@@ -84,6 +84,7 @@ public static class ExternalTargetReportImporter
             return Deny(ExternalTargetImplementationStatus.Blocked, "CW-INT16-REPORT-STALE");
 
         Sky130HdRawArtifact[] artifacts = report.Artifacts
+            .Select(a => a with { Bytes = a.Bytes.ToArray() })
             .OrderBy(a => a.Role, StringComparer.Ordinal).ToArray();
         if (!artifacts.Select(a => a.Role).SequenceEqual(PhysicalRoles,
                 StringComparer.Ordinal) ||
