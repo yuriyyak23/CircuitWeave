@@ -356,6 +356,34 @@ try
         VerificationDisposition.Failed && wrongSign.Disposition==VerificationDisposition.Failed,
         "injected sign-extension error must fail terminal outcome");
 
+    // Scalar INT-11 synthetic trace mutations (NOT native tool receipts).
+    // These exercise the P06 independent ordered comparator and fail-closed scope.
+    async Task AssertVectorMutation(string name, string payload,
+        VerificationDisposition disposition)
+    {
+        MakeScript(payload);
+        var result = await Run(Material());
+        Check(Stage(result,VerificationStage.RtlSimulation).Disposition==disposition &&
+            result.Disposition!=VerificationDisposition.Passed,
+            "unit-only " + name + " mutation must be rejected");
+    }
+    await AssertVectorMutation("width", expectedPayload.Replace(
+        "0xffffffff80000000", "0x80000000", StringComparison.Ordinal),
+        VerificationDisposition.Failed);
+    await AssertVectorMutation("overflow", expectedPayload.Replace(
+        "0xffffffff80000000", "0xffffffff7fffffff", StringComparison.Ordinal),
+        VerificationDisposition.Failed);
+    await AssertVectorMutation("latency/index", JsonSerializer.Serialize(new[]
+    {
+        new VerificationVectorPair(vectors[0],Output("0x0000000000000001")),
+        new VerificationVectorPair(vectors[1],Output("0xffffffff80000000"))
+    }), VerificationDisposition.Failed);
+    await AssertVectorMutation("missing vector", JsonSerializer.Serialize(new[] { pairs[0] }),
+        VerificationDisposition.Blocked);
+    await AssertVectorMutation("fake PASS JSON", "{\"verdict\":\"PASS\"}",
+        VerificationDisposition.Blocked);
+
+
     var effects = new[] { new RetireMemoryEffect(0,"write","0x1000",32,"0x0000007f") };
     RetireTraceEvent Retire(long seq,int ctx,int lane) => new(seq,ctx,0x100,0x13,
         "scalar","x1=0x7f","write[0x1000]=0x7f","none")
