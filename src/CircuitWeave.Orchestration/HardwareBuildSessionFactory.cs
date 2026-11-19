@@ -82,6 +82,69 @@ public sealed class HardwareBuildSessionFactory : IHardwareBuildSessionFactory
     }
 
     /// <summary>
+    /// Read a previously created session without inventing fresh authority. The caller
+    /// MUST supply the marker SHA-256 from a separately preserved trusted reference;
+    /// a digest discovered from the same mutable directory would be self-asserted.
+    /// Neither an intact marker nor this method qualifies hardware or proof.
+    /// </summary>
+    public static HardwareBuildSession OpenPinned(string ownedWorkspaceRoot, string expectedMarkerSha256)
+    {
+        if (!HardwareBuildSession.IsSha256(expectedMarkerSha256))
+            throw new InvalidOperationException("CWO0803: External pinned marker SHA-256 is required.");
+        string workspace = RequireCanonicalDirectory(ownedWorkspaceRoot);
+        string marker = Path.Combine(workspace, Marker);
+        if (!File.Exists(marker) || (File.GetAttributes(marker) & FileAttributes.ReparsePoint) != 0)
+            throw new InvalidOperationException("CWO0803: Pinned session marker missing or linked.");
+        var size = new FileInfo(marker).Length;
+        if (size is <= 0 or > 8192)
+            throw new InvalidOperationException("CWO0803: Pinned marker size is out of bounds.");
+        byte[] bytes = File.ReadAllBytes(marker);
+        if (bytes.Length is <= 0 or > 8192 ||
+            !string.Equals(Hash(bytes), expectedMarkerSha256, StringComparison.Ordinal))
+            throw new InvalidOperationException("CWO0803: Session marker does not match external pin.");
+        using JsonDocument document = JsonDocument.Parse(bytes, new JsonDocumentOptions
+        {
+            AllowTrailingCommas = false,
+            CommentHandling = JsonCommentHandling.Disallow,
+            MaxDepth = 8
+        });
+        JsonElement root = document.RootElement;
+        string[] expectedProperties =
+        [
+            "schema", "SessionId", "WorkspaceRoot", "Toolchain",
+            "SourceInputsDigest", "BindingsLockDigest", "HardwareTargetDigest"
+        ];
+        if (root.ValueKind != JsonValueKind.Object ||
+            !root.EnumerateObject().Select(p => p.Name).SequenceEqual(expectedProperties) ||
+            root.GetProperty("schema").GetString() != Schema)
+            throw new InvalidOperationException("CWO0803: Unsupported/noncanonical owned session receipt.");
+        HwToolchainIdentity toolchain = root.GetProperty("Toolchain")
+            .Deserialize<HwToolchainIdentity>() ??
+            throw new InvalidOperationException("CWO0803: Missing pinned toolchain identity.");
+        var session = new HardwareBuildSession(
+            root.GetProperty("SessionId").GetString() ??
+                throw new InvalidOperationException("CWO0803: Missing session ID."),
+            root.GetProperty("WorkspaceRoot").GetString() ??
+                throw new InvalidOperationException("CWO0803: Missing owned workspace."),
+            toolchain,
+            root.GetProperty("SourceInputsDigest").GetString() ??
+                throw new InvalidOperationException("CWO0803: Missing source pin."),
+            root.GetProperty("BindingsLockDigest").GetString() ??
+                throw new InvalidOperationException("CWO0803: Missing lock pin."),
+            root.GetProperty("HardwareTargetDigest").GetString() ??
+                throw new InvalidOperationException("CWO0803: Missing target pin."))
+        {
+            OwnedReceiptSha256 = expectedMarkerSha256
+        };
+        if (!string.Equals(session.WorkspaceRoot, workspace,
+                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+            throw new InvalidOperationException("CWO0803: Pinned marker points to another workspace.");
+        // Also checks the exact original serialization, toolchain fields, path and all ancestors.
+        session.Validate();
+        return session;
+    }
+
+    /// <summary>
     /// Cleanup only an idle, byte-matched receipt-only session. Refuse all
     /// unexpected artifacts (including linked entries) instead of recursive deletion.
     /// </summary>
