@@ -21,6 +21,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           path: arbitrary-renamed-core-checkout
+      - name: Real Git/Bash pinned-checkout preflight regression (no .NET or native tools)
+        working-directory: arbitrary-renamed-core-checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tests/CircuitWeave.INT02.Portability/BridgeCompatPreflight.Tests.py | tee /tmp/cw-int02-bridge-preflight.log
+          test "${PIPESTATUS[0]}" = "0"
+          sha256sum /tmp/cw-int02-bridge-preflight.log
       - uses: actions/setup-dotnet@v4
         with:
           global-json-file: arbitrary-renamed-core-checkout/global.json
