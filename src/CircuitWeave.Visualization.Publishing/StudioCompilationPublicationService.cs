@@ -149,6 +149,9 @@ public sealed class StudioCompilationPublicationService(
                 HardwarePassExecutionJournal frozenPass =
                     HardwarePassJournalCodec.Deserialize(passBytes);
                 HardwarePassJournalCodec.RequireCandidate(frozenPass, design.Design);
+                if (stages.Length != Enum.GetValues<CompilationStage>().Length)
+                    return new(candidate, null,
+                        "CWSP0905: Pass journal requires a complete ordered compilation stage set.");
                 CompilationStageRecord passStage =
                     stages[(int)CompilationStage.HardwareIrValidation];
                 if (passStage.Stage != CompilationStage.HardwareIrValidation ||
