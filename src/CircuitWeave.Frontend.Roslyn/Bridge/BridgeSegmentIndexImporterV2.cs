@@ -160,7 +160,7 @@ public static class BridgeSegmentIndexImporterV2
                         Refuse("CWINT03_V2_BUDGET", "Aggregate indexed input exceeds 512 MiB.");
                     string hash = Hash(value, "Sha256");
                     OwnedFileReader.Verify(OwnedFileReader.Resolve(root, path), hash, fileSize,
-                        cancellationToken);
+                        cancellationToken, validateUtf8: role == "source");
                     captured.Add(new(path, role, hash, fileSize));
                     if (role == "source") sourceCount++;
                     rowCount++;
