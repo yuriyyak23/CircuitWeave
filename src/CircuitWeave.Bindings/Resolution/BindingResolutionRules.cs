@@ -55,9 +55,11 @@ internal static class BindingResolutionRules
             !string.IsNullOrEmpty(binding.Implementation.ProviderVersion))
             return Refuse(binding, BindingResolutionDiagnosticCodes.UnqualifiedProvider,
                 "v0.2 has no independently pinned provider implementation digest; external IP requires INT-02.");
-        if (!ValidClosure(closure))
+        if (!ValidClosure(closure) ||
+            (binding.Policy.LanguageProfile == HardwareBindingLockCodec.MultiBindingProfile &&
+             !CompleteCompilerParents(closure)))
             return Refuse(binding, BindingResolutionDiagnosticCodes.MissingOwnedBody,
-                "Primary assembly and unique owned/metadata closure SHA-256 pins are mandatory.");
+                "Independent primary assembly, optional or multi-required PDB/Csc/graph and disjoint owned/metadata parents are mandatory.");
         HwSourceClosure ownedClosure = FreezeClosure(closure);
 
         IndependentBindingSourceVerification? verified;
@@ -68,6 +70,16 @@ internal static class BindingResolutionRules
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
+        }
+        catch (IndependentBindingSourceRefusal ex)
+        {
+            return Refuse(binding,
+                ex.Code is IndependentBindingSourceDiagnosticCodes.UnpinnedCapture or
+                    IndependentBindingSourceDiagnosticCodes.PePdbMismatch or
+                    IndependentBindingSourceDiagnosticCodes.OwnedGraphMismatch or
+                    IndependentBindingSourceDiagnosticCodes.CscOptionsMismatch
+                    ? ex.Code : BindingResolutionDiagnosticCodes.VerifierFailure,
+                "Independent source verification refused: " + ex.Message);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
@@ -172,6 +184,9 @@ internal static class BindingResolutionRules
             verified.PrimaryAssembly.Sha256 != ownedClosure.PrimaryAssemblyDigest ||
             !SameDigests(verified.Closure.BodyReferenceDigests, ownedClosure.BodyReferenceDigests) ||
             !SameDigests(verified.Closure.MetadataOnlyReferenceDigests, ownedClosure.MetadataOnlyReferenceDigests) ||
+            verified.Closure.PrimaryPdbDigest != ownedClosure.PrimaryPdbDigest ||
+            verified.Closure.CompilerInputsDigest != ownedClosure.CompilerInputsDigest ||
+            verified.Closure.OwnedBodyGraphDigest != ownedClosure.OwnedBodyGraphDigest ||
             !MatchArtifacts(verified.OwnedBodyReferences, ownedClosure.BodyReferenceDigests) ||
             !MatchArtifacts(verified.MetadataReferences, ownedClosure.MetadataOnlyReferenceDigests))
             return Refuse(binding, BindingResolutionDiagnosticCodes.MissingOwnedBody,
@@ -335,6 +350,9 @@ internal static class BindingResolutionRules
     private static bool ValidClosure(HwSourceClosure? closure) =>
         closure is not null &&
         BindingResolutionDigests.IsSha256(closure.PrimaryAssemblyDigest) &&
+        (closure.PrimaryPdbDigest is null || BindingResolutionDigests.IsSha256(closure.PrimaryPdbDigest)) &&
+        (closure.CompilerInputsDigest is null || BindingResolutionDigests.IsSha256(closure.CompilerInputsDigest)) &&
+        (closure.OwnedBodyGraphDigest is null || BindingResolutionDigests.IsSha256(closure.OwnedBodyGraphDigest)) &&
         closure.BodyReferenceDigests is not null &&
         closure.MetadataOnlyReferenceDigests is not null &&
         closure.BodyReferenceDigests.Count <= 256 &&
@@ -351,6 +369,11 @@ internal static class BindingResolutionRules
             closure.MetadataOnlyReferenceDigests.Count &&
         !closure.BodyReferenceDigests.Intersect(closure.MetadataOnlyReferenceDigests,
             StringComparer.Ordinal).Any();
+
+    private static bool CompleteCompilerParents(HwSourceClosure closure) =>
+        BindingResolutionDigests.IsSha256(closure.PrimaryPdbDigest) &&
+        BindingResolutionDigests.IsSha256(closure.CompilerInputsDigest) &&
+        BindingResolutionDigests.IsSha256(closure.OwnedBodyGraphDigest);
 
     private static BindingResolutionResult Refuse(HardwareBindingEntry binding, string code,
         string message) => new(HwAdmissionVerdict.Refused, binding, null, null,
