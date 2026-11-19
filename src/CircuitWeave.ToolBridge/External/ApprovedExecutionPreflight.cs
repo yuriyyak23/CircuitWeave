@@ -40,7 +40,6 @@ internal static class ApprovedExecutionPreflight
             string path = Path.GetFullPath(Path.Combine(cwd, input.RelativePath));
             if (!ExternalToolActionPlanner.IsUnder(cwd, path))
                 throw new ExternalToolRefusal("CW-EXT01-PATH", "Input left approved workspace.");
-            ExternalToolActionPlanner.RequireNoLinks(cwd, path);
             try
             {
                 await using FileStream stream = ExternalLinuxInputFile.OpenRegularRead(cwd, input.RelativePath, input.SizeBytes);
@@ -57,9 +56,8 @@ internal static class ApprovedExecutionPreflight
                 throw new ExternalToolRefusal("CW-EXT01-INPUT",
                     "Approved source is no longer readable as a regular file.");
             }
-            // Useful late mutation detection, not an atomic pin. No native execution is
-            // authorized without a separately reviewed kernel isolation driver.
-            ExternalToolActionPlanner.RequireNoLinks(cwd, path);
+            // openat2 authenticated exactly the descriptor we hashed, but the pathname
+            // itself is NOT bound to a future native exec or read-only mount.
         }
 
         token.ThrowIfCancellationRequested();
