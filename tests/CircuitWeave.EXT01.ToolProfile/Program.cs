@@ -139,7 +139,9 @@ var goldenBytes = Encoding.UTF8.GetBytes("public static class Golden { public co
 await File.WriteAllBytesAsync(goldenFile, goldenBytes);
 var goldenBefore = Sha(await File.ReadAllBytesAsync(goldenFile));
 
-await File.WriteAllTextAsync(file, "module changed; endmodule\\n");
+var mutatedBytes = (byte[])bytes.Clone();
+mutatedBytes[0] ^= 1; // Same file size: exercise SHA drift, not a size refusal.
+await File.WriteAllBytesAsync(file, mutatedBytes);
 Check((await Denies<ExternalToolRefusal>(async () =>
     await planner.ExecuteApprovedAsync(plan, plan.ActionDigest))).Code ==
     "CW-EXT01-DRIFT", "post-plan source byte mutation denied before tool launch");
