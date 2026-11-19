@@ -401,6 +401,32 @@ try
     }), OrchestrationDiagnosticCodes.OptimizationRefused,
         CompilationStage.HardwareIrValidation);
 
+    // The accepted path never executes external candidate optimizers: they
+    // have no independent positive equivalence authority at this boundary.
+    Refused(await fixture.Coordinator.CompileAsync(optioned with
+    {
+        PreEmissionOptimization = optioned.PreEmissionOptimization! with
+        {
+            ExternalCandidate = new HardwareExternalOptimizationStep(
+                null!, [], null!, "", TimeSpan.Zero)
+        }
+    }), OrchestrationDiagnosticCodes.OptimizationRefused,
+        CompilationStage.HardwareIrValidation);
+
+    var sharedMutation = identityPass with
+    {
+        Definition = new HardwarePassDefinition("cw-int07-shared",
+            HardwarePassDependencyMode.Serial, MutatesSharedState: true),
+        Effects = HardwareModulePassEffects.ReadModule |
+            HardwareModulePassEffects.MutateSharedState
+    };
+    Refused(await fixture.Coordinator.CompileAsync(optioned with
+    {
+        PreEmissionOptimization = new HardwarePreEmissionOptimization(
+            [sharedMutation], new HardwarePassRunOptions(ReplayPurePasses: false))
+    }), OrchestrationDiagnosticCodes.OptimizationRefused,
+        CompilationStage.HardwareIrValidation);
+
     var timedPass = new ExecutableHardwareModulePass(
         new HardwarePassDefinition("cw-int07-timeout", HardwarePassDependencyMode.Serial),
         "v1", Hash(exactOptions), HardwareModulePassEffects.ReadModule,
@@ -441,7 +467,7 @@ try
         catch (OperationCanceledException) { }
     }
     Check(fixture.Frontend.CandidateDesignNodesContainAdd(),
-        "failed/canceled optimization preserves original HWIR source bytes");
+        "failed/canceled optimization preserves the original synthetic frontend HWIR");
 
     Console.WriteLine("CW-INT-07 coordinator fixture checks: identity, arithmetic mutation refusal, research, exact options, timeout/cancel.");
     Console.WriteLine("P08 orchestration smoke PASS: candidate unqualified; accepted only by strict synthetic gate.");
