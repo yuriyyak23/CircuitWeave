@@ -64,10 +64,14 @@ public sealed class SignedIndependentVerificationGates :
     private const string OracleKey = "oracle-provenance";
     private readonly string publicKeyPem;
     private readonly string authorityId;
+    private readonly string? rtlWorkspaceRoot;
     private readonly IReadOnlyDictionary<string, VerificationAuthorityFilePair> files;
 
+    // A missing trusted workspace root is fail-closed, not an implicit trust in
+    // metadata-only RTL hashes. Kept optional for existing consumer ABI.
     public SignedIndependentVerificationGates(string publicKeyPem, string authorityId,
-        IReadOnlyDictionary<string, VerificationAuthorityFilePair> files)
+        IReadOnlyDictionary<string, VerificationAuthorityFilePair> files,
+        string? rtlWorkspaceRoot = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(publicKeyPem);
         ArgumentException.ThrowIfNullOrWhiteSpace(authorityId);
@@ -78,6 +82,7 @@ public sealed class SignedIndependentVerificationGates :
             throw new ArgumentException("Bounded independently owned stage receipt files required.");
         this.publicKeyPem = publicKeyPem;
         this.authorityId = authorityId;
+        this.rtlWorkspaceRoot = rtlWorkspaceRoot;
         this.files = files.ToDictionary(x => x.Key, x => x.Value, StringComparer.Ordinal);
     }
 
@@ -90,7 +95,8 @@ public sealed class SignedIndependentVerificationGates :
             return Task.FromResult<QualifiedOracleAttestation?>(null);
         try
         {
-            var document = ReadVerified(OracleKey, cancellationToken);
+            var signed = ReadVerified(OracleKey, cancellationToken);
+            var document = signed?.Claim;
             string assemblyPath = oracle.GetType().Assembly.Location;
             string runtimeType = oracle.GetType().AssemblyQualifiedName ?? "";
             if (document is null || document.Kind != OracleKey ||
@@ -111,8 +117,11 @@ public sealed class SignedIndependentVerificationGates :
                 document.Bound is not null ||
                 !SnapshotMatches(document, material))
                 return Task.FromResult<QualifiedOracleAttestation?>(null);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!SnapshotMatches(document, material))
+                return Task.FromResult<QualifiedOracleAttestation?>(null);
             return Task.FromResult<QualifiedOracleAttestation?>(new QualifiedOracleAttestation(
-                authorityId, ReceiptDigest(OracleKey), document.OracleSourceDigest,
+                authorityId, signed!.ReceiptSha256, document.OracleSourceDigest,
                 document.BindingId, document.SourceDigest, document.SourceSymbolDigest));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or
@@ -132,7 +141,8 @@ public sealed class SignedIndependentVerificationGates :
             return Task.FromResult<QualifiedStageAttestation?>(null);
         try
         {
-            var document = ReadVerified(stage.ToString(), cancellationToken);
+            var signed = ReadVerified(stage.ToString(), cancellationToken);
+            var document = signed?.Claim;
             if (document is null || document.Kind != "stage-attestation" ||
                 document.Stage != stage.ToString() ||
                 document.ArtifactDigest != artifactDigest ||
@@ -148,10 +158,15 @@ public sealed class SignedIndependentVerificationGates :
                 run.ExitCode != 0 || run.ToolVersion != pin.Version ||
                 run.ExactCommandLine != pin.ExactCommandLine ||
                 document.Scope is null or "" ||
+                !OutputArtifactsMatch(run, material, artifactDigest) ||
+                !SnapshotMatches(document, material))
+                return Task.FromResult<QualifiedStageAttestation?>(null);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!OutputArtifactsMatch(run, material, artifactDigest) ||
                 !SnapshotMatches(document, material))
                 return Task.FromResult<QualifiedStageAttestation?>(null);
             return Task.FromResult<QualifiedStageAttestation?>(new QualifiedStageAttestation(
-                stage, authorityId, ReceiptDigest(stage.ToString()),
+                stage, authorityId, signed!.ReceiptSha256,
                 document.ToolDigest, document.ToolOutputDigest, document.ArtifactDigest,
                 document.SourceDigest, document.LockDigest, document.OracleSourceDigest,
                 document.HwirDigest, document.RtlDigest, document.TargetDigest,
@@ -167,7 +182,9 @@ public sealed class SignedIndependentVerificationGates :
     private bool SnapshotMatches(SignedVerificationAuthorityDocument claim,
         VerificationMaterial material)
     {
-        if (material.Manifest?.Bindings is null || material.Manifest.Bindings.Count != 1 ||
+        if (string.IsNullOrWhiteSpace(rtlWorkspaceRoot) ||
+            !Path.IsPathFullyQualified(rtlWorkspaceRoot) ||
+            material.Manifest?.Bindings is null || material.Manifest.Bindings.Count != 1 ||
             material.Target is null || material.RtlFiles is null ||
             material.RtlFiles.Count is 0 or > 128 ||
             material.RtlFiles.Any(x => x is null ||
@@ -176,9 +193,10 @@ public sealed class SignedIndependentVerificationGates :
                 .Count() != material.RtlFiles.Count ||
             claim.BindingId != material.Manifest.Bindings.Single().BindingId)
             return false;
-        string rtlListing = string.Concat(material.RtlFiles
-            .OrderBy(x => x.RelativePath, StringComparer.Ordinal)
-            .Select(x => x.RelativePath + "\0" + x.Sha256 + "\n"));
+        // P06 already owns the bounded read/ordinal path and symlink verifier.
+        // Do not certify a caller-provided list without re-reading on-disk RTL.
+        string currentRtlSet = ImmutableVerificationEvidence.HashFiles(
+            rtlWorkspaceRoot, material.RtlFiles);
         string lockDigest = ImmutableVerificationEvidence.ReadPinnedFile(material.LockFile);
         HardwareBindingsLock bindingLock = HardwareBindingLockCodec.Parse(
             ImmutableVerificationEvidence.ReadBoundedUtf8Text(material.LockFile));
@@ -187,14 +205,33 @@ public sealed class SignedIndependentVerificationGates :
             claim.OracleSourceDigest ==
                 ImmutableVerificationEvidence.ReadPinnedFile(material.OracleSourceFile) &&
             claim.HwirDigest == ImmutableVerificationEvidence.ReadPinnedFile(material.HwirFile) &&
-            claim.RtlDigest == ImmutableVerificationEvidence.HashText(rtlListing) &&
+            claim.RtlDigest == currentRtlSet &&
             claim.TargetDigest == BindingResolutionDigests.Target(material.Target) &&
             claim.TargetDigest == bindingLock.TargetDigest &&
             claim.ToolchainDigest == bindingLock.ToolchainDigest &&
             claim.SourceSymbolDigest == material.Manifest.Bindings[0].Source.SymbolDigest;
     }
 
-    private SignedVerificationAuthorityDocument? ReadVerified(string key,
+    private bool OutputArtifactsMatch(VerificationToolRun run,
+        VerificationMaterial material, string artifactDigest)
+    {
+        if (string.IsNullOrWhiteSpace(rtlWorkspaceRoot) ||
+            run.OutputArtifacts is null || run.OutputArtifacts.Count is 0 or > 128 ||
+            run.OutputArtifacts.Any(output => output is null ||
+                material.RtlFiles.Any(input =>
+                    input.RelativePath == output.RelativePath ||
+                    input.Sha256 == output.Sha256)))
+            return false;
+        // Re-hash every independent output from the trusted owned workspace,
+        // not the asserted SHA in an untrusted VerificationToolRun.
+        return ImmutableVerificationEvidence.HashFiles(rtlWorkspaceRoot, run.OutputArtifacts)
+            == artifactDigest;
+    }
+
+    private sealed record CheckedReceipt(
+        SignedVerificationAuthorityDocument Claim, string ReceiptSha256);
+
+    private CheckedReceipt? ReadVerified(string key,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -221,10 +258,7 @@ public sealed class SignedIndependentVerificationGates :
         publicKey.ImportFromPem(publicKeyPem);
         return publicKey.VerifyData(claim.SigningBytes(), signature,
             HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation)
-            ? claim : null;
+            ? new CheckedReceipt(claim, ImmutableVerificationEvidence.Sha256(receipt))
+            : null;
     }
-
-    private string ReceiptDigest(string key) =>
-        ImmutableVerificationEvidence.Sha256(
-            FileSystemBindingEvidenceArtifactReader.ReadPinnedBytes(files[key].ReceiptFile, 64 * 1024));
 }
