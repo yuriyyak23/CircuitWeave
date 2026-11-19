@@ -1,0 +1,67 @@
+name: cw-r3-qualified-bridge-candidate
+on:
+  pull_request:
+    paths:
+      - 'src/CircuitWeave.Cli/QualifiedBridgeCandidatePipeline.cs'
+      - 'src/CircuitWeave.Cli/ProductionPipelineCommand.cs'
+      - 'tests/CircuitWeave.CWR3.QualifiedCandidate/**'
+      - '.github/workflows/cw-r3-qualified-bridge-candidate.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  core-owned-qualified-candidate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Core-only CI toolchain and source SHA
+        shell: bash
+        run: |
+          git rev-parse HEAD
+          dotnet --info
+          ! grep -Fq '../../../HybridCPU Compilers/' src/CircuitWeave.Cli/CircuitWeave.Cli.csproj
+          grep -Fq 'EnableBridgeHwirCompat' src/CircuitWeave.Cli/CircuitWeave.Cli.csproj
+      - name: Core-only restored build, real Roslyn tests and historical CLI guards
+        id: tests
+        shell: bash
+        run: |
+          set -uo pipefail
+          status=0
+          run_checked() {
+            local label="$1"
+            shift
+            set +e
+            "$@" > "cw-r3-${label}.log" 2>&1
+            local raw_exit=$?
+            set -e
+            echo "${label} raw_exit=${raw_exit}"
+            sha256sum "cw-r3-${label}.log"
+            tail -n 35 "cw-r3-${label}.log"
+            if [ "${raw_exit}" -ne 0 ]; then status=1; fi
+          }
+          run_checked restore dotnet restore tests/CircuitWeave.CWR3.QualifiedCandidate/CircuitWeave.CWR3.QualifiedCandidate.csproj
+          run_checked build dotnet build tests/CircuitWeave.CWR3.QualifiedCandidate/CircuitWeave.CWR3.QualifiedCandidate.csproj -c Release --no-restore
+          if [ "${status}" -eq 0 ]; then
+            run_checked qualified dotnet run --project tests/CircuitWeave.CWR3.QualifiedCandidate/CircuitWeave.CWR3.QualifiedCandidate.csproj -c Release --no-build
+          else
+            echo "qualified raw_exit=NotRun (restore/build failed)" | tee cw-r3-qualified.log
+            sha256sum cw-r3-qualified.log
+          fi
+          run_checked cw-int05 dotnet run --project tests/CircuitWeave.CWINT05.Cli/CircuitWeave.CWINT05.Cli.csproj -c Release
+          run_checked cw-int04 dotnet run --project tests/CircuitWeave.CWINT04.RoslynSource/CircuitWeave.CWINT04.RoslynSource.csproj -c Release
+          run_checked p14 dotnet run --project tests/CircuitWeave.P14.Cli/CircuitWeave.P14.Cli.csproj -c Release
+          echo "CW-R3 aggregate raw_exit=${status}"
+          exit "${status}"
+      - name: Preserve raw Core CI logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cw-r3-core-raw-logs
+          path: cw-r3-*.log
+          if-no-files-found: warn
