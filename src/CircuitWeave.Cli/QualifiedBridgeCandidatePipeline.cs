@@ -53,6 +53,11 @@ public static class QualifiedBridgeCandidatePipeline
                 throw new InvalidDataException("CW-R3: timeout outside 1..3600 seconds.");
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(timeout));
             HardwareBuildReceipt receipt = await ExecuteAsync(options, cts.Token).ConfigureAwait(false);
+            byte[] stageBytes = File.ReadAllBytes(receipt.Path);
+            if (Convert.ToHexString(SHA256.HashData(stageBytes)).ToLowerInvariant() != receipt.ReceiptSha256)
+                throw new InvalidDataException("CW-R3: published stage bytes drifted before reporting.");
+            using JsonDocument stageDoc = JsonDocument.Parse(stageBytes);
+            JsonElement stageStatuses = stageDoc.RootElement.GetProperty("stages").Clone();
             Console.WriteLine(JsonSerializer.Serialize(new
             {
                 schemaVersion = receipt.SchemaVersion,
@@ -61,6 +66,7 @@ public static class QualifiedBridgeCandidatePipeline
                 receipt = receipt.Path,
                 sha256 = receipt.ReceiptSha256,
                 accepted = false,
+                stages = stageStatuses,
                 note = "Core/P02 source qualification is not RTL proof. Native backend/evidence NotRun or Blocked."
             }));
             return receipt.TerminalState == "UnqualifiedCandidate" ? 0 : 2;
@@ -90,6 +96,11 @@ public static class QualifiedBridgeCandidatePipeline
         byte[] lockBytes = Pinned(options["--lock"], MaxRequest, options["--lock-sha256"]);
         byte[] indexBytes = Pinned(options["--index"], BridgeSegmentIndexImporterV2.MaxIndexBytes,
             options["--index-sha256"]);
+        using (JsonDocument requestDocument = JsonDocument.Parse(requestBytes, new JsonDocumentOptions
+        {
+            AllowTrailingCommas = false, CommentHandling = JsonCommentHandling.Disallow, MaxDepth = 64
+        }))
+            RejectDuplicateFields(requestDocument.RootElement);
         HardwareCompilationRequest untrustedRequest = JsonSerializer.Deserialize<HardwareCompilationRequest>(
             requestBytes, StrictJson) ?? throw new InvalidDataException("CW-R3: missing request.");
         if (untrustedRequest.Session is not null ||
@@ -225,6 +236,23 @@ public static class QualifiedBridgeCandidatePipeline
         CheckLive();
         HardwareBuildSessionFactory.Recheck(session);
         return receipt;
+    }
+
+    private static void RejectDuplicateFields(JsonElement node)
+    {
+        if (node.ValueKind == JsonValueKind.Object)
+        {
+            var names = new HashSet<string>(StringComparer.Ordinal);
+            foreach (JsonProperty property in node.EnumerateObject())
+            {
+                if (!names.Add(property.Name))
+                    throw new InvalidDataException("CW-R3: duplicate request JSON field.");
+                RejectDuplicateFields(property.Value);
+            }
+        }
+        else if (node.ValueKind == JsonValueKind.Array)
+            foreach (JsonElement item in node.EnumerateArray())
+                RejectDuplicateFields(item);
     }
 
     private static BridgeCapturedInput One(IReadOnlyList<BridgeCapturedInput> inputs, string role)
