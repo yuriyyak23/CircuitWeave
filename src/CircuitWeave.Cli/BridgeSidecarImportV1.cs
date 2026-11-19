@@ -190,10 +190,12 @@ public static class BridgeSidecarImportV1
             i++;
         }
         if (total > 67108864) Refuse("CWINT0205", "Aggregate source size budget exceeded.");
+        var rootKeys = new HashSet<string>(StringComparer.Ordinal);
         foreach (JsonElement r in roots.EnumerateArray())
         {
             Exact(r, "TypeName", "MethodName", "MetadataToken", "TypeArguments", "MethodArguments");
-            if (string.IsNullOrWhiteSpace(Text(r, "TypeName")) ||
+            if (!rootKeys.Add(r.GetRawText()) ||
+                string.IsNullOrWhiteSpace(Text(r, "TypeName")) ||
                 string.IsNullOrWhiteSpace(Text(r, "MethodName")) ||
                 Array(r, "TypeArguments", 8).EnumerateArray().Any(x => x.ValueKind != JsonValueKind.String) ||
                 Array(r, "MethodArguments", 8).EnumerateArray().Any(x => x.ValueKind != JsonValueKind.String))
@@ -234,6 +236,7 @@ public static class BridgeSidecarImportV1
         int width = Number(word, "Width");
         if (width is not (8 or 16 or 32 or 64) ||
             word.GetProperty("Signed").ValueKind is not (JsonValueKind.True or JsonValueKind.False) ||
+            word.GetProperty("Bits").ValueKind != JsonValueKind.Number ||
             !word.GetProperty("Bits").TryGetUInt64(out ulong bits) ||
             width != 64 && bits >> width != 0)
             Refuse("CWINT0205", "Noncanonical observed scalar word.");
@@ -243,7 +246,8 @@ public static class BridgeSidecarImportV1
     {
         var result = new HashSet<int>();
         foreach (JsonElement x in items.EnumerateArray())
-            if (!x.TryGetInt32(out int i) || i < 0 || i >= count || !result.Add(i))
+            if (x.ValueKind != JsonValueKind.Number ||
+                !x.TryGetInt32(out int i) || i < 0 || i >= count || !result.Add(i))
                 Refuse("CWINT0205", "Invalid or duplicate reference index.");
         return result;
     }
@@ -309,7 +313,8 @@ public static class BridgeSidecarImportV1
     }
     private static int Number(JsonElement item, string name)
     {
-        if (!item.TryGetProperty(name, out JsonElement x) || !x.TryGetInt32(out int value))
+        if (!item.TryGetProperty(name, out JsonElement x) ||
+            x.ValueKind != JsonValueKind.Number || !x.TryGetInt32(out int value))
             Refuse("CWINT0205", "Missing integer field: " + name);
         return value;
     }
@@ -322,7 +327,8 @@ public static class BridgeSidecarImportV1
         !string.IsNullOrEmpty(path) && path.Length <= 512 &&
         !path.StartsWith('/') && !path.Contains('\\') && !path.Contains(':') &&
         !path.Any(char.IsControl) &&
-        path.Split('/').All(x => x.Length > 0 && x is not ("." or ".."));
+        path.Split('/').All(x => x.Length > 0 && x is not ("." or "..") &&
+            !x.StartsWith(' ') && !x.EndsWith(' '));
 
     private static string AbsoluteExistingFile(string path, int max)
     {
