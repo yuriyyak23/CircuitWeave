@@ -294,6 +294,9 @@ static class Program
                 BridgeImportState.Rejected, "CWINT03_PAYLOAD_SHA");
         }
 
+        File.WriteAllBytes(sourcePath, [0xC3, 0x28]);
+        Expect(ImportV1(root, V1(root, true)),
+            BridgeImportState.Rejected, "CWINT03_SOURCE_ENCODING");
         File.WriteAllText(sourcePath, "changed content", Utf8);
         Expect(ImportV1(root, v1Candidate), BridgeImportState.Rejected, "CWINT03_STALE_BYTES");
         File.WriteAllBytes(sourcePath, Bytes("public static class Fixture { public static ulong AddWord(ulong a, ulong b) => a+b; }\n"));
