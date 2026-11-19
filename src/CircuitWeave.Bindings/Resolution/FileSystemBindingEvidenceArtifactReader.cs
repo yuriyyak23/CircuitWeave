@@ -103,13 +103,23 @@ public sealed class FileSystemBindingEvidenceArtifactReader : IBindingEvidenceAr
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(newOwnedWorkspace);
         string root = Path.GetFullPath(newOwnedWorkspace);
-        if (Directory.Exists(root) || File.Exists(root) ||
-            (Directory.GetParent(root) is { } parent &&
-                (parent.Attributes & FileAttributes.ReparsePoint) != 0))
-            throw new IOException("Replay workspace must be a new owned directory, not a link.");
+        if (!registrations.TryGetValue(reference.EvidenceId, out var entry))
+            throw new IOException("Replay evidence is not registered.");
+        string sourceDirectory = Path.GetDirectoryName(Path.GetFullPath(entry.Files.SourceFile))!;
+        StringComparison comparison = OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        if (root.Equals(sourceDirectory, comparison) ||
+            root.StartsWith(Path.TrimEndingDirectorySeparator(sourceDirectory) +
+                Path.DirectorySeparatorChar, comparison))
+            throw new IOException("Replay must never write into the pinned source tree.");
+        if (Directory.Exists(root) || File.Exists(root))
+            throw new IOException("Replay must use a new empty owned workspace.");
+        for (string? parent = Path.GetDirectoryName(root); parent is not null;
+             parent = Path.GetDirectoryName(parent))
+            if ((File.GetAttributes(parent) & FileAttributes.ReparsePoint) != 0)
+                throw new IOException("Symlinked replay workspace ancestor refused.");
         IndependentBindingEvidence original = Read(reference) ??
             throw new IOException("Missing original pinned evidence.");
-        BindingEvidenceArtifactRegistration entry = registrations[reference.EvidenceId];
         Directory.CreateDirectory(Path.Combine(root, "evidence", "sha256"));
         string payload = Path.Combine(root, "evidence", "sha256", reference.Digest);
         string[] names = ["source.bin", "hwir.bin", "rtl.bin", "tool.bin",
