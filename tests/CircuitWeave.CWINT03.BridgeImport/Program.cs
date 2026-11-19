@@ -385,6 +385,10 @@ static class Program
         var v2Passed = ImportV2(root, v2);
         Expect(v2Passed, BridgeImportState.Candidate, "CWINT03_V2_UNQUALIFIED_CLOSURE");
         Check(v2Passed.Inputs?.Count == 1200, "1200 actual unique source file reads");
+        Check(v2Passed.Roots is { Count: 1 } &&
+              v2Passed.Roots[0].TypeArguments is not string[] &&
+              v2Passed.Roots[0].MethodArguments is not string[],
+            "returned unqualified root generic arguments cannot be mutated as arrays");
         Check(v2Passed.ClosureSha256 == v2.ClosureSha, "full closure digest was recomputed");
         Check(v2Passed.IndexSha256 == v2.IndexSha &&
               v2Passed.IndexSha256 != v2Passed.ClosureSha256,
