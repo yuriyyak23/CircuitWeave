@@ -270,7 +270,12 @@ public static class BridgeSidecarImporterV1
                     Shape(map, MapKeys);
                     if (metadataHashes.Contains(RequiredHash(map, "PeSha256")))
                         Reject("CWINT03_UNOWNED_BODY", "Source map claims a metadata-only assembly.");
-                    OptionalHash(map, "Checksum"); // nullable PDB source checksum is not a new identity
+                    // PDB source checksum algorithm/length is not fixed by the sidecar contract.
+                    JsonElement checksum = map.GetProperty("Checksum");
+                    if (checksum.ValueKind is not (JsonValueKind.Null or JsonValueKind.String) ||
+                        checksum.ValueKind == JsonValueKind.String &&
+                        (checksum.GetString()?.Length ?? 0) > 256)
+                        Reject("CWINT03_MAP", "Invalid primary PDB map checksum.");
                 }
                 foreach (JsonElement diagnostic in diagnostics.EnumerateArray())
                     Shape(diagnostic, DiagnosticKeys);
@@ -493,7 +498,7 @@ public static class BridgeSidecarImporterV1
         throw new BridgeImportRefusal(BridgeImportState.Blocked, code, message);
 
     private sealed class BridgeImportRefusal(BridgeImportState state, string code, string message)
-        : Exception(message)
+        : ArgumentException(message)
     {
         public BridgeImportState State { get; } = state;
         public string Code { get; } = code;
@@ -544,7 +549,8 @@ internal static class OwnedFileReader
             bufferSize: 65_536, options: FileOptions.SequentialScan);
         if ((!isMax && fs.Length != expectedLength) ||
             (isMax && (fs.Length == 0 || fs.Length > expectedLength)))
-            throw new IOException("Actual file length differs from declared byte budget.");
+            BridgeSidecarImporterV1.Reject("CWINT03_STALE_BYTES",
+                "Actual file length differs from declared byte budget.");
         using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         byte[] rented = ArrayPool<byte>.Shared.Rent(65_536);
         long total = 0;
@@ -556,16 +562,19 @@ internal static class OwnedFileReader
                 cancellationToken.ThrowIfCancellationRequested();
                 total = checked(total + count);
                 if (total > (isMax ? expectedLength : fs.Length))
-                    throw new IOException("Input grew while it was being read.");
+                    BridgeSidecarImporterV1.Reject("CWINT03_STALE_BYTES",
+                        "Input grew while it was being read.");
                 sha.AppendData(rented, 0, count);
             }
         }
         finally { ArrayPool<byte>.Shared.Return(rented); }
         if ((!isMax && total != expectedLength) ||
             (isMax && total != fs.Length) ||
-            Convert.ToHexString(sha.GetHashAndReset()) != expectedHash ||
-            (File.GetAttributes(fullPath) & FileAttributes.ReparsePoint) != 0)
-            throw new IOException("Actual source/reference/PE/PDB bytes or identity are stale.");
+            Convert.ToHexString(sha.GetHashAndReset()) != expectedHash)
+            BridgeSidecarImporterV1.Reject("CWINT03_STALE_BYTES",
+                "Actual source/reference/PE/PDB bytes or identity are stale.");
+        if ((File.GetAttributes(fullPath) & FileAttributes.ReparsePoint) != 0)
+            throw new IOException("Input became a symlink/reparse point.");
         return total;
     }
 }
