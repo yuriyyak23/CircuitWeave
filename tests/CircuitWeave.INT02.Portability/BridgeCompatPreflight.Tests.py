@@ -73,6 +73,11 @@ with tempfile.TemporaryDirectory(prefix='cw-int02-portable-') as work:
     check(one.stdout == two.stdout, 'preflight deterministically records both exact Git trees')
     print('SHA256 deterministic preflight output:', hashlib.sha256(one.stdout.encode()).hexdigest())
 
+    no_tools = dict(os.environ)
+    no_tools['PATH'] = '/nonexistent-cw-int02-tools'
+    no_git = command('/bin/bash', str(script), str(bridge), bs, cs, '--preflight-only', env=no_tools)
+    refused(no_git, 'CWINT0208', 'typed missing Git/Python prerequisite')
+
     refused(invocation(script, bridge, '0' * 40, bs, '--preflight-only'), 'CWINT0203', 'wrong Core SHA')
     refused(invocation(script, bridge, cs, '0' * 40, '--preflight-only'), 'CWINT0203', 'wrong Bridge SHA')
     refused(invocation(script, bridge / 'missing', cs, bs, '--preflight-only'), 'CWINT0201', 'missing Bridge checkout')
