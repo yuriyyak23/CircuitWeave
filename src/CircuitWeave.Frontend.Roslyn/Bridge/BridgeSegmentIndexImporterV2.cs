@@ -183,6 +183,10 @@ public static class BridgeSegmentIndexImporterV2
         {
             return new(new(BridgeImportState.Rejected, ex.Code, ex.Message));
         }
+        catch (BridgeSidecarImporterV1.BridgeImportRefusal ex)
+        {
+            return new(new(ex.State, ex.Code, ex.Message));
+        }
         catch (OperationCanceledException)
         {
             return new(new(BridgeImportState.Blocked, "CWINT03_V2_CANCELLED", "Index import cancelled."));
