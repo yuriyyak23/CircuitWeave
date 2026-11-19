@@ -1,8 +1,7 @@
 name: cw-p06-verification
 on:
   push:
-    branches:
-      - feat/cw-p06-verification-ladder
+    branches: [master]
   pull_request:
     paths:
       - 'src/CircuitWeave.Verification/VerificationContracts.cs'

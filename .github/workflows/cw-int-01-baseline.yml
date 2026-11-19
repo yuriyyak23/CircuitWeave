@@ -1,0 +1,74 @@
+name: cw-int-01-baseline
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  r0-ci-policy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: CW-INT-01 policy, negative and mutation tests (not RTL proof)
+        run: python3 -m unittest discover -s tests/CircuitWeave.CWINT01.CI -p 'test_*.py' -v
+      - name: All workflow branch and zero-step static audit
+        run: python3 eng/ci/cw_int_01.py audit --root . > "$RUNNER_TEMP/cw-int-01-workflows.json"
+      - name: Upload workflow inventory
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cw-int-01-workflow-audit
+          path: ${{ runner.temp }}/cw-int-01-workflows.json
+          if-no-files-found: warn
+
+  r0-managed:
+    needs: r0-ci-policy
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Execute pinned R0 managed smoke and record receipt
+        shell: bash
+        run: |
+          set +e
+          python3 eng/ci/cw_int_01.py run --root "$GITHUB_WORKSPACE" --out "$RUNNER_TEMP/cw-int-01"
+          rc=$?
+          set -e
+          if test -s "$RUNNER_TEMP/cw-int-01/receipt.v1.json"; then
+            python3 - "$RUNNER_TEMP/cw-int-01/receipt.v1.json" <<'PY'
+          import json, sys
+          r = json.load(open(sys.argv[1], encoding='utf-8'))
+          print('R0 result:', r['result'], 'managed:', r['matrix']['mandatoryManaged'],
+                'CLI:', r['matrix']['conditionalCli'], 'native:', r['matrix']['documentedNativeNoGo'])
+          with open(__import__('os').environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as out:
+              out.write(f"### CW-INT-01 R0: {r['result']}\n")
+              out.write(f"Managed architecture: {r['matrix']['mandatoryManaged']}; CLI: {r['matrix']['conditionalCli']}; native: NotRun/Blocked.\n")
+              out.write("Golden bytes: " + r['goldenSource']['status'] + " (no optional Golden checkout in managed CI).\n")
+              out.write("Neither compile nor exit code is independent RTL acceptance or physical signoff.\n")
+          PY
+            (cd "$RUNNER_TEMP/cw-int-01" && sha256sum --check receipt.v1.sha256)
+          fi
+          exit "$rc"
+      - name: Preserve R0 receipt, raw command outputs, and SHA-256 checksum
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cw-int-01-r0-receipt
+          path: ${{ runner.temp }}/cw-int-01/
+          if-no-files-found: warn
+          retention-days: 30
+
+# Native EXT15 release qualification remains a separate intentional No-Go job;
+# no continue-on-error, fixtures, or skipped steps can turn it into signoff.

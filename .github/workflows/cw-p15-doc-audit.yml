@@ -2,9 +2,7 @@ name: P15 normative traceability and doc-audit
 on:
   push:
     branches:
-      - main
-      - 'feat/cw-p15-*'
-      - 'fix/cw-p15-*'
+      - master
   pull_request:
     paths:
       - 'docs/whitebook/**'
@@ -22,8 +20,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Fetch actual main revision
-        run: git fetch --no-tags origin main
+      - name: Fetch actual master revision
+        run: git fetch --no-tags origin master
       - name: Run 12 positive, negative, mutation and deterministic tests
         run: python3 -m unittest discover -s tests/CircuitWeave.P15.DocAudit -p 'test_*.py' -v
       - name: Verify pinned source/test blobs and parallel write ownership
