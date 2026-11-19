@@ -37,9 +37,9 @@ def ensure_workspace(root, golden, output):
 def source_snapshot(golden):
     if golden is None:
         return {'status': 'NotRun', 'reason': 'Golden checkout not provided; no source-integrity claim'}
-    files = []
+    files, sources = [], []
     for base, dirs, names in os.walk(golden, followlinks=False):
-        dirs[:] = sorted(d for d in dirs if d not in ('.git', 'bin', 'obj'))
+        dirs[:] = sorted(d for d in dirs if d != '.git')
         for d in dirs:
             if (Path(base) / d).is_symlink():
                 raise ValueError('Golden source directory symlink refused')
@@ -47,14 +47,17 @@ def source_snapshot(golden):
             path = Path(base) / name
             if path.is_symlink():
                 raise ValueError('Golden file symlink refused')
+            relative = path.relative_to(golden).as_posix()
+            record = (relative, digest(path.read_bytes()))
+            files.append(record)
             if path.suffix.lower() == '.cs':
-                relative = path.relative_to(golden).as_posix()
-                files.append((relative, digest(path.read_bytes())))
-    if not files:
+                sources.append(record)
+    if not sources:
         raise ValueError('Golden checkout contains no C# source files')
-    return {'status': 'Observed', 'fileCount': len(files),
-            'treeSha256': digest(json.dumps(files, separators=(',', ':'), ensure_ascii=False).encode()),
-            'fileHashes': dict(files)}
+    canonical = lambda rows: json.dumps(rows, separators=(',', ':'), ensure_ascii=False).encode()
+    return {'status': 'Observed', 'fileCount': len(sources),
+            'treeSha256': digest(canonical(sources)), 'fileHashes': dict(sources),
+            'worktreeFileCount': len(files), 'worktreeSha256': digest(canonical(files))}
 
 
 def push_branches(content):
@@ -139,7 +142,9 @@ def execute(root, output, golden=None):
     report = {'schema': SCHEMA, 'scope': 'CW-INT-01/R0 managed build only',
               'root': str(root.resolve()), 'commit': commit_data.decode(errors='replace').strip() if commit_rc == 0 else None,
               'toolchain': {'sdkPin': sdk_pin, 'globalJsonSha256': digest((root / 'global.json').read_bytes()),
-                            'python': sys.version.split()[0]},
+                            'python': sys.version.split()[0],
+                            'packagesSha256': digest((root / 'Directory.Packages.props').read_bytes()) if (root / 'Directory.Packages.props').is_file() else None,
+                            'cliProjectSha256': digest((root / 'src/CircuitWeave.Cli/CircuitWeave.Cli.csproj').read_bytes()) if (root / 'src/CircuitWeave.Cli/CircuitWeave.Cli.csproj').is_file() else None},
               'commands': [], 'goldenSource': {'before': before},
               'matrix': {'mandatoryManaged': 'NotRun', 'conditionalCli': 'NotRun',
                          'conditionalNative': 'NotRun', 'documentedNativeNoGo': 'Blocked'},
@@ -174,6 +179,9 @@ def execute(root, output, golden=None):
                 status = 'Blocked'
                 report['blocker'] = f'SDK mismatch: expected {sdk_pin}, observed {observed}'
             else:
+                info_rc, _ = run(['dotnet', '--info'], 'sdk')
+                if info_rc != 0:
+                    raise ValueError('dotnet --info failed; no managed qualification')
                 checks = [['dotnet', 'restore', SMOKE],
                           ['dotnet', 'build', SMOKE, '--no-restore', '-c', 'Release'],
                           ['dotnet', 'run', '--project', SMOKE, '--no-build', '--no-restore', '-c', 'Release']]
@@ -200,8 +208,15 @@ def execute(root, output, golden=None):
                             if run(argv, 'conditionalCli')[0] != 0:
                                 break
                         report['matrix']['conditionalCli'] = status
+    except Exception as exc:
+        status = 'Failed'
+        report['blocker'] = f'R0 managed preflight/execution failure: {type(exc).__name__}: {exc}'
     finally:
-        after = source_snapshot(golden)
+        try:
+            after = source_snapshot(golden)
+        except (ValueError, OSError) as exc:
+            after = {'status': 'Failed', 'reason': str(exc)}
+            status = 'Failed'
         report['goldenSource']['after'] = after
         if golden and before != after:
             status = 'Failed'
