@@ -47,9 +47,10 @@ internal static class BindingResolutionRules
         if (binding.Status == HwBindingStatus.Blocked ||
             binding.Source.MemberKind != "method" || binding.Hardware.Kind != "combinational" ||
             binding.Implementation.Kind != "extracted" ||
-            binding.Policy.LanguageProfile != CircuitWeaveContractVersions.HardwareProfileScalar)
+            (binding.Policy.LanguageProfile != CircuitWeaveContractVersions.HardwareProfileScalar &&
+             binding.Policy.LanguageProfile != HardwareBindingLockCodec.MultiBindingProfile))
             return Refuse(binding, BindingResolutionDiagnosticCodes.UnsupportedProfile,
-                "Only source-owned extracted scalar combinational methods in hwp-scalar-v1 are supported.");
+                "Only source-owned extracted scalar combinational methods in hwp-scalar-v1 or hwp-scalar-multi-v1 are supported.");
         if (!string.IsNullOrEmpty(binding.Implementation.ProviderId) ||
             !string.IsNullOrEmpty(binding.Implementation.ProviderVersion))
             return Refuse(binding, BindingResolutionDiagnosticCodes.UnqualifiedProvider,
@@ -342,6 +343,10 @@ internal static class BindingResolutionRules
         closure.MetadataOnlyReferenceDigests.All(BindingResolutionDigests.IsSha256) &&
         closure.BodyReferenceDigests.Distinct(StringComparer.Ordinal).Count() ==
             closure.BodyReferenceDigests.Count &&
+        !closure.BodyReferenceDigests.Contains(closure.PrimaryAssemblyDigest,
+            StringComparer.Ordinal) &&
+        !closure.MetadataOnlyReferenceDigests.Contains(closure.PrimaryAssemblyDigest,
+            StringComparer.Ordinal) &&
         closure.MetadataOnlyReferenceDigests.Distinct(StringComparer.Ordinal).Count() ==
             closure.MetadataOnlyReferenceDigests.Count &&
         !closure.BodyReferenceDigests.Intersect(closure.MetadataOnlyReferenceDigests,
