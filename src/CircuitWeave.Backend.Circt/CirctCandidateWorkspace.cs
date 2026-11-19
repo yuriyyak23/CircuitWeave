@@ -121,12 +121,10 @@ public static class CirctCandidateWorkspace
             Refuse("HWC0716", "Candidate changed during workspace materialization.");
         string svHash = Hash(actualSv);
         string listHash = Hash(actualList);
-        string lowering = Hash(Encoding.UTF8.GetBytes(string.Join("\n",
-            ContractVersion, canonical, design.CanonicalDigest,
+        string lowering = ComputeLoweringDigest(canonical, design.CanonicalDigest,
             lowered.ContentDigest, emitted.CirctExecutableSha256,
-            emitted.VersionToolAudit!.ToolId,
-            emitted.VersionToolAudit.StdoutSha256!,
-            svName, svHash, listName, listHash) + "\n"));
+            emitted.VersionToolAudit!.ToolId, emitted.VersionToolAudit.StdoutSha256!,
+            svName, svHash, listName, listHash);
 
         // HardwareBackendResult.Accepted is the historical SPI emission bit;
         // it does not mean independently accepted RTL or Verified binding.
@@ -184,16 +182,13 @@ public static class CirctCandidateWorkspace
             !filelist.AsSpan().SequenceEqual(Encoding.UTF8.GetBytes(rtl.Path + "\n")) ||
             !OneCompleteModule(rtl.Content, receipt.ModuleName))
             Refuse("HWC0716", "Candidate RTL or ordered relative filelist changed.");
-        // Exactly the same canonical LF framing as the producer. The merged
-        // v1 used literal backslash+n here, so ALL correct candidates failed.
-        string expectedLowering = Hash(Encoding.UTF8.GetBytes(string.Join("\n",
-            ContractVersion, receipt.CanonicalHwirSha256,
+        // Producer and consumer share the one canonical LF framing routine.
+        // Merged v1 had a drifted literal-backslash+n consumer and always refused.
+        string expectedLowering = ComputeLoweringDigest(receipt.CanonicalHwirSha256,
             receipt.ScalarAdmissionSha256, receipt.MlirSha256,
-            receipt.CirctExecutableSha256,
-            receipt.VersionToolAudit!.ToolId,
-            receipt.VersionToolAudit.StdoutSha256!,
-            rtl.Path, rtl.Sha256,
-            receipt.FileListPath, receipt.FileListSha256) + "\n"));
+            receipt.CirctExecutableSha256, receipt.VersionToolAudit!.ToolId,
+            receipt.VersionToolAudit.StdoutSha256!, rtl.Path, rtl.Sha256,
+            receipt.FileListPath, receipt.FileListSha256);
         if (candidate.LoweringDigest != expectedLowering)
             Refuse("HWC0716", "Candidate lowering provenance digest changed.");
     }
@@ -251,6 +246,14 @@ public static class CirctCandidateWorkspace
             export.StdoutSha256 == Hash(Encoding.UTF8.GetBytes(sv)) &&
             (stderr is null || export.StderrSha256 == Hash(Encoding.UTF8.GetBytes(stderr)));
     }
+
+    private static string ComputeLoweringDigest(string canonical, string admission,
+        string mlir, string binary, string toolId, string versionStdoutSha256,
+        string rtlPath, string rtlSha256, string fileListPath, string fileListSha256) =>
+        Hash(Encoding.UTF8.GetBytes(string.Join("\n",
+            ContractVersion, canonical, admission, mlir, binary,
+            toolId, versionStdoutSha256, rtlPath, rtlSha256,
+            fileListPath, fileListSha256) + "\n"));
 
     private static bool IsSha256(string? value) =>
         value is { Length: 64 } && value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
