@@ -35,6 +35,8 @@ public sealed record ExternalTargetImplementationObservation(string? TimingRepor
     public string? PlanDigest { get; init; }
     /// <summary>Optional immutable preflight INPUT identities; never native output receipts.</summary>
     public Ice40PreflightSnapshot? Ice40Preflight { get; init; }
+    /// <summary>Optional untrusted nextpnr/ASC raw output receipt; never physical signoff.</summary>
+    public Ice40RawReportReceipt? Ice40RawReport { get; init; }
     /// <summary>EXT12/CW-INT-15 cannot grant verification or timing-closure authority.</summary>
     public bool IsQualifiedPpa => false;
 }
