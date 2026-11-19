@@ -193,7 +193,8 @@ try
             SignedVerificationAuthorityDocument.Schema, "oracle-provenance",
             "p06-fixture-issuer", binding.BindingId, "oracle-provenance",
             sourceSha, binding.Source.SymbolDigest!, lockSha, oracleSha,
-            hwirSha, rtlSet, targetSha, "", "", "", "exact-golden-method",
+            hwirSha, rtlSet, targetSha, "", locked.ToolchainDigest,
+            "", "", "", "", "exact-golden-method",
             null, proofSha,
             ImmutableVerificationEvidence.Sha256(File.ReadAllBytes(oracleAssembly)),
             golden.GetType().AssemblyQualifiedName!, "");
@@ -207,7 +208,8 @@ try
             SignedVerificationAuthorityDocument.Schema, "stage-attestation",
             "p06-fixture-issuer", binding.BindingId, "BoundedFormal",
             sourceSha, binding.Source.SymbolDigest!, lockSha, oracleSha,
-            hwirSha, rtlSet, targetSha, pin.Sha256, fakeRun.OutputSha256,
+            hwirSha, rtlSet, targetSha, pin.Sha256, locked.ToolchainDigest,
+            pin.Version, pin.ExactCommandLine, fakeRun.OutputSha256,
             stageArtifact, "all-outputs", "exhaustive", proofSha, "", "", "");
 
         var oracleReceipt = Signed("oracle-receipt.json", oracleDocument);
