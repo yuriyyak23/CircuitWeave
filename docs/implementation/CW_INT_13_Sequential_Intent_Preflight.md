@@ -42,3 +42,34 @@ Execution in the authoring environment: **NotRun** for .NET 11 (`dotnet` is abse
 - **Physical targets:** target observation, FPGA/ASIC signoff not attempted; structural metadata is never Physical signoff.
 
 Related: [master plan](../roadmap/circuitweave/11_Compiler_Pipeline_Automation_Master_Plan.md), [CW-INT packages](../roadmap/circuitweave/12_CW_INT_Execution_Packages.md), [P16 incomplete](P16_Processor_Traceability_20261114.md), [HardwareBridge plan PR #4](https://github.com/yuriyyak23/HybridCPU-Compilers/pull/4).
+
+
+## Follow-up after merged #6 — hierarchical port and RAM path hardening
+
+**Base for this follow-up:** Core `master@26724fc70a1cb7c403aa50d8e0f41383202a22ac`. No Golden/Bridge/Studio changes.
+
+The existing `cw-sequential-intent/v1` and `hwir/v0.1` wire contracts are **unchanged**. The optional Core preflight is tightened monotonically: a malformed design which previously returned `Blocked` now returns `Refused`. Neither outcome authorizes RTL lowering or an evidence promotion.
+
+New bounded diagnostics:
+
+| Code | New refusal |
+|---|---|
+| `CW-INT13-018` | Declared module ports drift from its hardware contract. |
+| `CW-INT13-019` | `HwMemoryNode.Contract` disagrees with the module's single RAM contract; multiple RAM nodes remain unsupported by the v1 module contract. |
+| `CW-INT13-020` | Child clock/reset is wired into parent data rather than parent clock/reset; instance output drives an input/clock/reset or has a duplicate driver. |
+| `CW-INT13-021` | RAM read data is bypass-driven from a normal operation/instance output, not a modeled RAM read-result node. |
+| `CW-INT13-023` | Stateful module or node lacks explicit source-origin metadata. The metadata is **not** byte attestation. |
+
+Additional conservative preflight requirements: a stall declaration must have a distinct enable port; register next-state cannot be supplied by an output port, and enable-policy cannot be inferred when reset or enable is absent. All six 1R/1W RAM port identities must be distinct. Cross-module clock/reset mapping and driver ownership are checked through the already existing `HwInstanceNode` mapping, without introducing a second elaborator.
+
+### Why the RAM fixture changed
+
+The previous synthetic fixture used `HwOutputDriveNode("fixture_drive", "rdata", "wdata")`. This is a direct write-data bypass, not memory read semantics. The **baseline fixture now leaves the read-data output unimplemented** and reports `Blocked` (by design). The former bypass is retained as an explicit negative mutation, which now must return `Refused/CW-INT13-021`.
+
+The new two-module wrapper fixture is a canonical **candidate graph only**: a combinational top wraps an enabled, synchronous-reset child register, and port mappings are tested for correct kinds, swapped data/clock, swapped data/reset, input output-mapping, and double drivers. Even the unmutated case returns `Blocked`; no cross-module sequential admission has been added to `BoundedHwirSemanticValidator`.
+
+### Validation status
+
+The source patch and mutation tests are committed, but actual .NET/native execution remains **NotRun** in the authoring environment (no installed `dotnet`, `iverilog`, `verilator` or CIRCT). A real CI run must record actual command, exit status, stderr/stdout SHA-256 and repeatable source identity. These tests only validate preflight refusal behavior; they do not replace CW-INT-08/10/11 independent multicycle receipts.
+
+The [P16 incomplete status](P16_Processor_Traceability_20261114.md), rank4 unknown, HardPinned lane6 legality, store/replay and trap ordering, per-cycle RAM and physical signoff **remain Blocked**. Full CPU top remains **INCOMPLETE**.
