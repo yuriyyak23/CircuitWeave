@@ -151,7 +151,7 @@ public static class ProductionPipelineCommand
             Console.Error.WriteLine("CWO0811: Pipeline cancelled or timed out; all unobserved stages NotRun.");
             return 3;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or
             ArgumentException or InvalidOperationException or JsonException or FormatException or OverflowException)
         {
             Console.Error.WriteLine("CWO0803: Production pipeline refused (" + ex.GetType().Name +
