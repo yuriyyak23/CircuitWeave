@@ -85,7 +85,7 @@ static class Program
                 ArtifactSchema = "companion-candidate/v1",
                 PeSha256 = methodPe, PdbSha256 = Hash(pdb),
                 GraphDigest = Hash("graph"), GraphContractDigest = Hash("graph-contract"),
-                ImportStatus = "Success", RootIdentities = new[] { "Fixture.AddWord" },
+                ImportStatus = "Success", RootIdentities = new[] { "Fixture::AddWord" },
                 Methods = new[] { new
                 {
                     StableIdentity = "Fixture::AddWord", AssemblyIdentity = "BridgeExample",
