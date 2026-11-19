@@ -1,0 +1,62 @@
+name: cw-int-03-strict-bridge-import
+on:
+  pull_request:
+    paths:
+      - 'src/CircuitWeave.Frontend.Roslyn/Bridge/**'
+      - 'tests/CircuitWeave.CWINT03.BridgeImport/**'
+      - 'docs/implementation/CW_INT_03_*.md'
+      - '.github/workflows/cw-int-03-bridge-import.yml'
+  push:
+    branches: [master, feat/cw-int-03-strict-bridge-import-v2-index]
+    paths:
+      - 'src/CircuitWeave.Frontend.Roslyn/Bridge/**'
+      - 'tests/CircuitWeave.CWINT03.BridgeImport/**'
+      - '.github/workflows/cw-int-03-bridge-import.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  strict-bridge-contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Record actual repository and SDK identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          git status --porcelain
+          dotnet --info
+          sha256sum global.json
+      - name: Restore isolated bridge contract harness
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet restore tests/CircuitWeave.CWINT03.BridgeImport/CircuitWeave.CWINT03.BridgeImport.csproj 2>&1 | tee "$RUNNER_TEMP/cw-int-03-restore.log"
+          sha256sum "$RUNNER_TEMP/cw-int-03-restore.log"
+      - name: Build isolated bridge contract harness
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet build tests/CircuitWeave.CWINT03.BridgeImport/CircuitWeave.CWINT03.BridgeImport.csproj --no-restore -c Release 2>&1 | tee "$RUNNER_TEMP/cw-int-03-build.log"
+          sha256sum "$RUNNER_TEMP/cw-int-03-build.log"
+      - name: Verify 1200 actual files, canonical v1, v2 and mutation refusals
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet run --project tests/CircuitWeave.CWINT03.BridgeImport/CircuitWeave.CWINT03.BridgeImport.csproj --no-build -c Release 2>&1 | tee "$RUNNER_TEMP/cw-int-03-test.log"
+          sha256sum "$RUNNER_TEMP/cw-int-03-test.log"
+      - name: Verify source-only checkout was not modified
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --exit-code -- src/
+          test -z "$(git ls-files --others --exclude-standard -- src/)"
