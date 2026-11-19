@@ -130,3 +130,59 @@ evidence authority, CW-INT-13/14 physical target observation/signoff.
 CW-INT-09 does not turn exit 0, checksum, preview or a raw report into proof.
 No cross-repo PR is required for the scoped Core consumer; a new HardwareBridge
 sidecar version must be planned separately and approved if required later.
+
+
+## Post-merge S9 hardening — predecessor CAS integrity (follow-up)
+
+The original CW-INT-09 integration checked the *new* snapshot and the SHA-256
+of the preceding stable pointer, but not the bytes of the **currently
+referenced** snapshot before replacing that pointer. A caller that rehashed
+a manually changed stable manifest, or silently corrupted an unindexed raw
+report in an old snapshot, could otherwise advance the history.
+
+`StudioCurrentSnapshotIntegrity.VerifyAsync` is invoked by the same
+`StudioSnapshotPublisher` **under the existing exclusive workspace lock**
+before any staging/last-pointer move. For a pre-existing project, it:
+
+1. Validates one unique, flat, bounded `snapshots/<64-lowercase-hex>/<file>`
+   directory identity across all manifest artifacts and rejects duplicate
+   IDs or ambiguous case-insensitive filenames.
+2. Rehashes **every** file in that directory, including unindexed raw
+   reports, canonical HWIR, diagnostics, journal and self-contained manifest.
+   Recomputes the established `CircuitWeave/StudioSnapshot/v2` digest and
+   compares it to the snapshot folder name. Missing, linked, oversize,
+   additional and changed entries fail closed.
+3. Checks all Studio artifact digests and byte lengths against those disk
+   files. Rebuilds the stable pointer from the **snapshot's own** manifest
+   with the same v1 serializer and checks byte equality with the current
+   `studio.project.json`. A rehashed but forged pointer is refused.
+4. Keeps previous pointer bytes unchanged on failed validation. The publisher
+   does not repair a damaged old snapshot or elevate any proof/target status.
+
+This introduces no schema migration: Studio project v1, build-state v1,
+producer provenance v1 and snapshot address v2 remain byte compatible for
+snapshots emitted by the existing publisher. A **legacy manually authored or
+partially migrated pointer** not reproducible from a valid snapshot is now
+explicitly blocked with `CWSP1309` instead of overwritten. Such a workspace
+requires an explicit operator-controlled migration/import into a new empty
+publisher workspace; never silently rewrite the old pointer.
+
+The existing standalone P13 publisher also rejects `RtlEmission=Completed`
+with no emitted backend files and `RtlEmission=NotRun` with accepted emitted
+RTL (`CWSP1310`). Structural-only callers that omit `RtlEmission` retain
+their original v1 compatibility behavior.
+
+**New mutation regression:** real publisher replays a valid two-snapshot
+history, changes an *unindexed* raw file without changing its byte length,
+changes the snapshot-internal manifest, changes and rehashes the stable
+pointer, and supplies contradictory RTL stage status. Each must refuse and
+leave the pointer unchanged; a later valid publish must still advance.
+The harness is managed and synthetic for source/RTL semantics; these are CAS
+integrity tests, **not** native CIRCT or independent proof.
+
+**Residual limits:** OS-level process/isolation and hostile concurrent
+filesystem writers remain external security responsibilities. Source/GPU/CPU
+hardware equivalence cannot be inferred from a file SHA. In-flight
+uncoordinated modification after the final checksum and before the filesystem
+replace is not ruled out by an advisory workspace lock; do not use this as a
+multi-process hostile-storage attestation or Physical signoff.

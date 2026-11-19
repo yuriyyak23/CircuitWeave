@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using CircuitWeave.Backend;
+using CircuitWeave.Orchestration;
 using CircuitWeave.Visualization;
 using CircuitWeave.Visualization.Export;
 
@@ -58,6 +59,17 @@ public sealed class StudioSnapshotPublisher(
             throw Refuse("Too many artifacts for a bounded Studio publication.");
 
         StudioPublicationStatus publicationStatus = StudioCandidateEvidenceGate.Stages(request.Stages);
+        // A status journal may describe RTL emission only if its exact output
+        // bytes accompany the publication. Standalone structural-only callers
+        // may omit this stage for v1 compatibility, but an explicit Completed
+        // or NotRun journal cannot contradict the supplied backend files.
+        CompilationStageRecord? emission = request.Stages.SingleOrDefault(s =>
+            s.Stage == CircuitWeave.Orchestration.CompilationStage.RtlEmission);
+        if (emission is not null &&
+            (emission.Status == CircuitWeave.Orchestration.CompilationStageStatus.Completed
+             ? request.Backend is not { Accepted: true, Files.Count: > 0 }
+             : request.Backend is { Accepted: true, Files.Count: > 0 }))
+            throw Refuse("CWSP1310: RTL stage status contradicts emitted backend bytes.");
         StudioCandidateEvidenceGate.StructuralIdentity(request.ValidatedDesign);
         StudioExportBundle bundle = _exporter.Export(request.ValidatedDesign.Design,
             new StudioExportOptions(request.ProjectId, request.Title), cancellationToken);
@@ -259,6 +271,20 @@ public sealed class StudioSnapshotPublisher(
                     if (previous?.SchemaVersion != StudioVisualizationSchemas.Project ||
                         previous.ProjectId != request.ProjectId)
                         throw Refuse("Existing workspace belongs to a different Studio project.");
+                    // The expected manifest SHA alone only protects against a
+                    // concurrent pointer change. Reconstruct the entire current
+                    // CAS directory, including unindexed raw diagnostic files,
+                    // before this pointer can be replaced.
+                    try
+                    {
+                        await StudioCurrentSnapshotIntegrity.VerifyAsync(root.FullName,
+                            previous, bytes, cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        throw Refuse("CWSP1309: Unable to read current CAS snapshot safely (" +
+                            ex.GetType().Name + ").");
+                    }
                 }
                 catch (JsonException)
                 {
