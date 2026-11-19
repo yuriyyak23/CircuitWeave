@@ -34,11 +34,25 @@ locals/parameters/final return; primitive sbyte, byte, short, ushort, int,
 uint, long, ulong, bool; unchecked + - * & | ^, integer literals and
 Roslyn constant values, explicit width-preserving bitcast, truncation,
 signed extension and zero extension (intermediate sign bitcast preserved).
+The follow-up CW-INT-06/S4 scalar extension also admits primitive 32/64-bit
+`<<` and `>>` (Roslyn LeftShift/RightShift), built-in `~` and unchecked
+unary `-` only when the primitive operand/result types agree exactly.
+The right operand of shifts must have Roslyn type System.Int32: shift count
+is reduced modulo 32 or 64 by pre-qualified HWIR `shl32_mask5`,
+`lshr32_mask5`, `ashr32_mask5`, `shl64_mask6`, `lshr64_mask6`,
+`ashr64_mask6` opcodes. Signed left operands are bitcast to unsigned
+two-state patterns, signed right-shifts choose ashr, and the shift count
+is sign-extended before unsigned 64-bit bitcast. This preserves negative
+shift counts, C# sign extension, and unchecked two's-complement wrap.
+No new HWIR opcode/schema or backend/verification authority is introduced;
+the existing hwp-scalar-v1 accepted opcode subset is reused.
 HWIR max 64 nodes, source max 8 MB, PE max 32 MB; at most 32 sorted Csc
 defines. Overflow wrap, no faults, latency 0, II 1, no clock/reset.
 
-Refused: checked conversions/arithmetic, unsupported implicit promotions,
-user-defined operator or overload, non-owned helper, recursion, dynamic
+Refused: checked conversions/arithmetic/negation, unsupported implicit promotions,
+user-defined operator or overload, short/ushort shift promotion, C# `>>>`
+(unsigned-right-shift; no separately qualified lowering), non-owned helper,
+recursion, dynamic
 dispatch, heap/array/alias, assignment after initialization, fields, pointer,
 native/unsafe, async/await, throw/EH, branch/loop/switch/phi, unknown
 effects, X/Z/four-state, state/memory/IP/timing, unsupported shifts or
@@ -71,12 +85,22 @@ Clean-host commands (run twice to compare actual log SHA):
 
 The test-owned Golden-shaped AddWord, SubWord and SignExtendWord methods
 compile to independent C# IL; a separate test-only bitvector evaluator checks
-136 edge vectors. Negative/regression tests cover checked overflow, source
+136 baseline edge vectors plus added signed/unsigned
+shift and unary differential vectors using a separate test-owned IL
+reference, including shift counts -65/-33/-1/0/1/31/32/33/63/64/65/255
+and 32/64-bit sign boundaries. Mutations of ashr→lshr and shift-count
+operands remain structurally HWIR-valid but must disagree with the
+independent C# reference. Negative/regression tests cover checked overflow, source
 identity/define mutation, wrong symbol pin, recursion, external helper,
 heap, exception, unknown CFG, loop, cancellation, wrong compiler pin and
 immutable caller bytes. A mutation of a structurally-valid add to xor must
 be caught by differential against IL. These are NOT actual HybridCPU-v2
 Golden source bytes, RTL simulation, formal proof, or real CPU top.
+
+This S4 follow-up changes only frontend lowering, effect preflight, tests,
+and this implementation note; no changes to Golden/Bridge/Studio/Coordinator.
+Because this is candidate emission only, a structurally admitted shift or
+unary operation is not independently Verified until P06 and P02 receipts.
 
 At preparation time this execution environment lacks dotnet and DNS access
 for direct Git cloning. Therefore local build/test execution and actual
