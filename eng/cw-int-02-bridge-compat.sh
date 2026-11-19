@@ -22,6 +22,12 @@ if [[ "/$bridge_arg/" == *'/../'* || "/$bridge_arg/" == *'/./'* ]]; then
   echo 'CWINT0206 Traversing or noncanonical Bridge checkout path' >&2
   exit 2
 fi
+for tool in git python3; do
+  if ! command -v "$tool" >/dev/null 2>&1; then
+    echo "CWINT0208 MissingPrerequisite: required $tool command unavailable" >&2
+    exit 3
+  fi
+done
 core_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 if [[ ! -d "$bridge_arg" ]]; then
   echo 'CWINT0201 MissingBridge: explicit checkout directory unavailable' >&2
@@ -112,6 +118,10 @@ if [[ "$preflight" == 1 ]]; then
   exit 0
 fi
 
+if ! command -v dotnet >/dev/null 2>&1; then
+  echo 'CWINT0208 MissingPrerequisite: .NET 11 SDK command unavailable; P14 NotRun' >&2
+  exit 3
+fi
 echo 'CWINT02 Executing opt-in P14 regression host (candidate-only; no trust promotion)'
 dotnet run --project "$core_root/tests/CircuitWeave.P14.Cli/CircuitWeave.P14.Cli.csproj" \
   -p:EnableBridgeHwirCompat=true \
