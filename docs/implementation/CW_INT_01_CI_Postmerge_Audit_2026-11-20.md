@@ -1,6 +1,6 @@
 # CW-INT-01 / Portable Core-only CI: live audit (2026-11-20)
 
-**Status:** Implemented CI-source remediation (subject to CI); .NET 11 build **NotRun locally**; GitHub master jobs **Failed** but raw logs unavailable. This is not an RTL / Golden / EDA qualification.
+**Status:** Implemented CI-source remediation (subject to CI); .NET 11 build **NotRun locally**; GitHub master jobs **Failed before job steps**; raw logs unavailable. This is not an RTL / Golden / EDA qualification.
 
 ## Immutable inputs actually inspected
 
@@ -14,7 +14,7 @@
 
 | Workflow | Run / job ID | Observed conclusion | Root-cause evidence |
 | --- | --- | --- | --- |
-| [cw-int-01-baseline](https://github.com/yuriyyak23/CircuitWeave/actions/runs/44627763218) | 44627763218 / 135926009598 | policy: Failed; managed job 135926036248: Skipped | Job steps null; job log HTTP 404 BlobNotFound |
+| [cw-int-01-baseline](https://github.com/yuriyyak23/CircuitWeave/actions/runs/44627763218) | 44627763218 / 135926009598 | policy: Failed; managed job 135926036248: Skipped | Job steps []; runner empty; job log HTTP 404 BlobNotFound |
 | [net11-scaffold](https://github.com/yuriyyak23/CircuitWeave/actions/runs/44627763437) | 44627763437 / 135926010663 | Failed | Job steps null; job log HTTP 404 BlobNotFound |
 | [cw-p14-cli](https://github.com/yuriyyak23/CircuitWeave/actions/runs/44627763305) | 44627763305 / 135926009984 | Failed | Job steps null; job log HTTP 404 BlobNotFound |
 | [cw-p04-elaboration](https://github.com/yuriyyak23/CircuitWeave/actions/runs/44627763310) | 44627763310 / 135926009427 | Failed | Job steps null; job log HTTP 404 BlobNotFound |
@@ -22,7 +22,7 @@
 | [cw-int-02-portability](https://github.com/yuriyyak23/CircuitWeave/actions/runs/44627763343) | 44627763343 / 135926009661 | Failed | Job steps null; job log HTTP 404 BlobNotFound |
 | [EXT-CW03](https://github.com/yuriyyak23/CircuitWeave/actions/runs/44627757586) | 44627757586 / no jobs returned | Failed run; no jobs | Cannot classify without run diagnostics |
 
-**Do not infer** SDK failure, NuGet failure, C# compile errors, runner exhaustion, billing, or permissions from these results alone. No raw job log bytes or SHA-256 are available for these runs. A source-level defective command is *not proof* that an unavailable job ran that command.
+**Pre-step failure confirmed from raw jobs REST metadata.** For all six failed jobs above, `runner_name` is empty, `steps` is `[]`, and each recorded interval from `started_at` to `completed_at` is just 2–3 seconds. This excludes a *reached* SDK/restore/build/test step in those specific runs. The proximate category is **pre-runner / pre-step failure**, with its infrastructure/administrative cause still unknown. Do not infer runner exhaustion, billing or permissions without a GitHub diagnostic. No raw job log bytes or SHA-256 are available for these runs. A source-level defective command is *not proof* that an unavailable job ran that command.
 
 ## Source-level defects and changes in this PR
 
