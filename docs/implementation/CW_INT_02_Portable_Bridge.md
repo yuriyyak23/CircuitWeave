@@ -104,3 +104,72 @@ cancellation and fixture Golden SHA pre/post. GitHub CI job
 Local execution where .NET 11 is unavailable is `NotRun`, not Passed.
 Native pinned CIRCT/ToolBridge, external Golden source byte identity, verified RTL,
 target observation and physical signoff are **NotRun/Blocked** in this package.
+
+
+## Post-merge S1 hardening: exact-checkout opt-in preflight
+
+The legacy P14 compatibility launcher now refuses unsafe inputs *before* launching
+MSBuild. An explicit Git HEAD pin alone is insufficient: a dirty worktree can
+contain different compiler bytes even while the pinned commit is unchanged.
+The launcher checks both Core and Bridge repositories independently, using
+their actual HEAD and Git tree IDs, clean tracked/staged/untracked state, tracked
+project locations, ignored build-affecting `*.cs`, `*.csproj`, `*.props`,
+`*.targets`, `*.rsp` and `*.dll` files outside ignored output directories,
+and symlinked checkout/project ancestors. No implicit sibling directory is used.
+
+For a dry, *non-executing* check of two already-reviewed Git checkout revisions
+(use any canonical absolute directory names, including spaces):
+
+```bash
+bash eng/cw-int-02-bridge-compat.sh \
+  /absolute/path/to/bridge-checkout \
+  <reviewed-bridge-40-hex-HEAD> <reviewed-core-40-hex-HEAD> --preflight-only
+```
+
+A successful dry preflight prints both actual tree hashes and
+`PreflightOnly`, followed by explicit `NotRun` for dotnet/Golden/RTL/physical.
+It means **only** that the selected Git trees and checked paths meet the local
+regression host's input policy; it is not a source signature or independent
+hardware evidence. Without `--preflight-only` the existing opt-in P14 test
+host is started, unchanged, only after the same checks.
+
+The refusal contract is: `CWINT0201` missing checkout/project (exit 3),
+`CWINT0202` malformed input (exit 2), `CWINT0203` wrong revision
+(exit 2), `CWINT0206` symlink/traversal/nested checkout (exit 2), and
+`CWINT0207` dirty/untracked/ignored build-affecting input (exit 2),
+and `CWINT0208` missing Git/Python/.NET prerequisite (exit 3).
+Strict clean checkouts are intentional; legitimate local development changes
+must be committed and explicitly re-pinned before this compatibility run.
+
+Run the OS-level positive/negative/mutation harness without .NET:
+
+```bash
+python3 tests/CircuitWeave.INT02.Portability/BridgeCompatPreflight.Tests.py
+```
+
+This harness makes disposable minimal Core/Bridge Git fixture repositories under
+TEMP, never inside Golden/Studio, and executes the **real** Bash launcher in
+`--preflight-only` mode. It covers renamed checkouts, correct pins, wrong
+Core/Bridge SHA, missing/relative/traversal paths, changed tracked project bytes,
+untracked and ignored MSBuild import, symlinked project where permitted, output
+determinism and a separate synthetic Golden SHA before/after. Passing the
+preflight suite cannot be used as a fake .NET/native tool success. Native tool
+pins, exact source closure, unrelated ignored runtime dependencies, TOCTOU
+outside the sampled checks, cross-platform Windows Git Bash behavior and real
+Golden source immutability still need their respective independent evidence.
+The CW-INT-03 reader remains the owner of typed source/facts interchange;
+this change creates no parallel importer, coordinator or verifier.
+
+**Captured local preflight result (isolated fixtures, not original Golden):**
+`bash -n eng/cw-int-02-bridge-compat.sh` exit 0;
+`python3 -m py_compile tests/CircuitWeave.INT02.Portability/BridgeCompatPreflight.Tests.py` exit 0;
+`python3 tests/CircuitWeave.INT02.Portability/BridgeCompatPreflight.Tests.py` exit 0,
+18/18 checks; captured stdout SHA-256
+`1fde05134f29a8358d50e8e6a2f66043be898a75fd74acce85f3d8341e0eb279`.
+Exact checked source blobs: launcher Git SHA-1
+`986028ac17ae07fb11d0be9339fd2bce1aadc8fd`, Python test Git SHA-1
+`633f8164b54b281434320cf6a0b93058244026b4`. The synthetic Golden
+sentinel was unchanged at SHA-256
+`2804b4248973e6b4adc13f15f1e816f36eba9d9b31899a69aa57df7e96a25276`.
+Runtime .NET11, original HybridCPU Golden, target observation and downstream
+verification remain **NotRun/Blocked**; the local machine has no `dotnet`.
