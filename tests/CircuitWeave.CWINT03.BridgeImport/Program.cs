@@ -383,6 +383,7 @@ static class Program
         Check(v2Passed.IndexSha256 == v2.IndexSha &&
               v2Passed.IndexSha256 != v2Passed.ClosureSha256,
             "independent index pin binds selectors and chunk table, distinct from file closure");
+        StagedV2Tests.Local(root, v2.IndexBytes, v2.IndexSha, v2.ClosureSha);
         Expect(ImportV2(root, v2 with { IndexSha = new string('0', 64) }),
             BridgeImportState.Rejected, "CWINT03_V2_INDEX_SHA");
         Expect(ImportV2(root, v2 with { IndexSha = "" }),
@@ -472,8 +473,9 @@ static class Program
         Console.WriteLine($"PASS v2 actual capture={ImportV2(root, v2).WorkspaceCaptureSha256}");
     }
 
-    static int Main()
+    static int Main(string[] args)
     {
+        if (args.Length != 0) return StagedV2Tests.External(args);
         string temp = Path.Combine(Path.GetTempPath(), "cw-int-03-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(temp);
         try
