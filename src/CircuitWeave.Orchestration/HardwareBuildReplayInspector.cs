@@ -65,7 +65,7 @@ public static class HardwareBuildReplayInspector
         if (length is <= 0 or > MaxReceiptBytes)
             throw new InvalidOperationException("CWO0815: Stage receipt size is out of bounds.");
         byte[] observed = File.ReadAllBytes(receiptFile);
-        if (observed.Length is <= 0 or > MaxReceiptBytes ||
+        if (observed.Length is <= 0 or > (int)MaxReceiptBytes ||
             !string.Equals(Hash(observed), expectedStageReceiptSha256, StringComparison.Ordinal))
             throw new InvalidOperationException("CWO0815: Stage receipt mutated since the external pin.");
 

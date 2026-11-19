@@ -40,7 +40,7 @@ static class Program
     {
         string text = new UTF8Encoding(false, true).GetString(source);
         SyntaxTree syntax = CSharpSyntaxTree.ParseText(text,
-            new CSharpParseOptions(LanguageVersion.CSharp15, DocumentationMode.Parse,
+            new CSharpParseOptions(LanguageVersion.Preview, DocumentationMode.Parse,
                 SourceCodeKind.Regular), PathName, Encoding.UTF8);
         CSharpCompilation compiled = CSharpCompilation.Create(AssemblyName, [syntax],
             [MetadataReference.CreateFromImage(reference)],

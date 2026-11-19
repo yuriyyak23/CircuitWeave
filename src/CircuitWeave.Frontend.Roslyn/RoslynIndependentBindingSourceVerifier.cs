@@ -175,7 +175,7 @@ public sealed class RoslynIndependentBindingSourceVerifier(
         {
             // All sources are parsed as exactly the captured UTF-8 bytes. Never
             // reconstruct a body from a Bridge method name or a metadata-only ref.
-            CSharpParseOptions parse = new(LanguageVersion.CSharp15, DocumentationMode.Parse,
+            CSharpParseOptions parse = new(LanguageVersion.Preview, DocumentationMode.Parse,
                 SourceCodeKind.Regular);
             SyntaxTree[] trees = capture.Sources.OrderBy(x => x.RelativePath, StringComparer.Ordinal)
                 .Select(f => CSharpSyntaxTree.ParseText(
@@ -251,7 +251,8 @@ public sealed class RoslynIndependentBindingSourceVerifier(
                 foreach (InvocationExpressionSyntax invocation in body.DescendantNodesAndSelf()
                     .OfType<InvocationExpressionSyntax>())
                 {
-                    if (model.GetSymbolInfo(invocation, cancellationToken).Symbol is not IMethodSymbol called)
+                    IMethodSymbol? called = model.GetSymbolInfo(invocation, cancellationToken).Symbol as IMethodSymbol;
+                    if (called is null)
                         Refuse(IndependentBindingSourceDiagnosticCodes.OwnedGraphMismatch,
                             "Unresolved method call in source-owned graph.");
                     Visit(called.OriginalDefinition);

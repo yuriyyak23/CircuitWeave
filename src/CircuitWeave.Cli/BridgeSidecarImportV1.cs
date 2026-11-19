@@ -313,8 +313,9 @@ public static class BridgeSidecarImportV1
     }
     private static int Number(JsonElement item, string name)
     {
+        int value = 0;
         if (!item.TryGetProperty(name, out JsonElement x) ||
-            x.ValueKind != JsonValueKind.Number || !x.TryGetInt32(out int value))
+            x.ValueKind != JsonValueKind.Number || !x.TryGetInt32(out value))
             Refuse("CWINT0205", "Missing integer field: " + name);
         return value;
     }
