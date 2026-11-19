@@ -1,0 +1,62 @@
+name: cw-int-16-sky130hd-data-gates
+
+on:
+  pull_request:
+    paths:
+      - 'src/CircuitWeave.Orchestration/External/TargetImplementationContracts.cs'
+      - 'src/CircuitWeave.Orchestration/External/TargetFlows/**'
+      - 'tests/CircuitWeave.CWINT16.Sky130Hd/**'
+      - '.github/workflows/cw-int-16-sky130hd.yml'
+      - 'docs/implementation/CW_INT16_Sky130HD.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pinned-profile-and-raw-report-negative-gates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Pin base and changed-file scope
+        if: github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin '+refs/heads/master:refs/remotes/origin/master'
+          git diff --name-only origin/master...HEAD | tee /tmp/cw-int-16-changed-files.txt
+          if grep -Ev '^(src/CircuitWeave\.Orchestration/External/TargetImplementationContracts\.cs$|src/CircuitWeave\.Orchestration/External/TargetFlows/|tests/CircuitWeave\.CWINT16\.Sky130Hd/|\.github/workflows/cw-int-16-sky130hd\.yml$|docs/implementation/CW_INT16_Sky130HD\.md$)' /tmp/cw-int-16-changed-files.txt; then
+            echo 'CW-INT-16 scoped-path violation'; exit 1
+          fi
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Environment inventory (do not execute EDA)
+        shell: bash
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          dotnet --info
+          for tool in yosys openroad opensta sta magic netgen; do
+            if command -v "$tool" >/dev/null 2>&1; then
+              echo "PRESENT BUT NOT QUALIFIED/NOT EXECUTED: $tool"
+            else
+              echo "ABSENT/NOT RUN: $tool"
+            fi
+          done
+          echo 'Golden/HWBridge not checked out: Golden source immutable by scope.'
+      - name: Restore
+        run: dotnet restore tests/CircuitWeave.CWINT16.Sky130Hd/CircuitWeave.CWINT16.Sky130Hd.csproj
+      - name: Build
+        run: dotnet build tests/CircuitWeave.CWINT16.Sky130Hd/CircuitWeave.CWINT16.Sky130Hd.csproj -c Release --no-restore
+      - name: Execute data-only negative and mutation smoke
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet run --project tests/CircuitWeave.CWINT16.Sky130Hd/CircuitWeave.CWINT16.Sky130Hd.csproj -c Release --no-build | tee /tmp/cw-int-16-contract-gates.log
+          sha256sum /tmp/cw-int-16-contract-gates.log
+          echo 'Native synthesis, floorplan, CTS, routing, extraction, STA, DRC and LVS: NOT RUN.'
+          echo 'Independent physical signoff: BLOCKED. No tapeout qualification.'
