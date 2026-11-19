@@ -108,7 +108,9 @@ regression controls, not a certificate of native tool runs.
 must pass on a clean .NET 11 runner before this PR is eligible for merge.
 There is no fake green substitute for a missing prerequisite.
 
-**Related open implementation work:** [CW-INT-02 PR #2](https://github.com/yuriyyak23/CircuitWeave/pull/2)
-(portable Bridge dependency); CW-INT-03 is required before independent source
-qualification. [HardwareBridge plan PR #4](https://github.com/yuriyyak23/HybridCPU-Compilers/pull/4)
+**Related open implementation work:** [CW-INT-01 PR #4](https://github.com/yuriyyak23/CircuitWeave/pull/4)
+(CI baseline), [CW-INT-02 PR #2](https://github.com/yuriyyak23/CircuitWeave/pull/2)
+(portable Bridge dependency), [CW-INT-03 PR #3](https://github.com/yuriyyak23/CircuitWeave/pull/3)
+(strict Bridge ingest). These are open PRs, not merged proof or current
+production source qualification. [HardwareBridge plan PR #4](https://github.com/yuriyyak23/HybridCPU-Compilers/pull/4)
 is planning only and does not qualify a source capture.
