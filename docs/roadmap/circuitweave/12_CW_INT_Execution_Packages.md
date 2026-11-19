@@ -179,7 +179,7 @@ Required for every implementation PR: linked ticket ID, implementation scope and
 - src/CircuitWeave.Orchestration/HardwareCompilationCoordinator.cs
 
 **Implementation steps:**
-- Реализовать approved IHardwareBackend.Em itAsync (фактический EmitAsync) через существующий candidate emitter и ToolBridge для admitted profiles; freeze RTL files within owned session, SHA digests, exact flags, failed-tool diagnostics.
+- Реализовать approved IHardwareBackend.EmitAsync (фактический EmitAsync) через существующий candidate emitter и ToolBridge для admitted profiles; freeze RTL files within owned session, SHA digests, exact flags, failed-tool diagnostics.
 - Развести EmissionSucceeded vs independently AcceptedHardware на новой версии DTO, без изменения текущего доказательного gate; разработать multi-module hw/comb/seq lowering постепенно.
 
 **Acceptance:**
