@@ -85,13 +85,14 @@ public sealed class PinnedRoslynCandidateInputs
             ParameterTypes = parameters, ReturnType = returnType,
             GenericArity = 0
         };
-        IMethodSymbol? method = compilation.GetTypeByMetadataName(type)?
-            .GetMembers(member).OfType<IMethodSymbol>().SingleOrDefault(m =>
+        IMethodSymbol[] methods = compilation.GetTypeByMetadataName(type)?
+            .GetMembers(member).OfType<IMethodSymbol>().Where(m =>
                 m.Parameters.Select(p => RoslynHardwareSymbolFingerprint.CanonicalType(p.Type))
                     .SequenceEqual(parameters, StringComparer.Ordinal) &&
-                RoslynHardwareSymbolFingerprint.CanonicalType(m.ReturnType) == returnType);
-        if (method is null || compilation.GetDiagnostics().Any(d => d.Severity == DiagnosticSeverity.Error))
-            throw new ArgumentException("Requested method is not an exact compilable source-owned symbol.");
+                RoslynHardwareSymbolFingerprint.CanonicalType(m.ReturnType) == returnType).Take(2).ToArray() ?? [];
+        if (methods.Length != 1 || compilation.GetDiagnostics().Any(d => d.Severity == DiagnosticSeverity.Error))
+            throw new ArgumentException("Requested method is not a uniquely compilable source-owned symbol.");
+        IMethodSymbol method = methods[0];
         string textHash = RoslynHardwareSymbolFingerprint.ComputeSourceDigest(compilation.SyntaxTrees.Single());
         return identity with
         {
@@ -337,10 +338,10 @@ internal sealed class BoundedScalarOperationLowerer(
             throw new BoundedRoslynCandidateException("HWR0610", "HWIR 64-node budget exceeded.");
         switch (op)
         {
-            case IParameterReferenceOperation p when values.TryGetValue(p.Parameter, out string? id):
-                return id;
-            case ILocalReferenceOperation l when values.TryGetValue(l.Local, out string? id):
-                return id;
+            case IParameterReferenceOperation p when values.TryGetValue(p.Parameter, out string? parameterValue):
+                return parameterValue;
+            case ILocalReferenceOperation l when values.TryGetValue(l.Local, out string? localValue):
+                return localValue;
             case IParenthesizedOperation parenthesis:
                 return Value(parenthesis.Operand, values, owner);
             case ILiteralOperation literal when literal.ConstantValue.HasValue:
