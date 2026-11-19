@@ -1,5 +1,14 @@
 name: cw-int-02-portability
 on:
+  push:
+    branches: [master]
+    paths:
+      - 'src/CircuitWeave.Cli/**'
+      - 'tests/CircuitWeave.INT02.Portability/**'
+      - 'tests/CircuitWeave.P14.Cli/**'
+      - 'eng/cw-int-02-bridge-compat.sh'
+      - '.github/workflows/cw-int-02-portability.yml'
+      - 'docs/implementation/CW_INT_02_Portable_Bridge.md'
   pull_request:
     paths:
       - 'src/CircuitWeave.Cli/**'
