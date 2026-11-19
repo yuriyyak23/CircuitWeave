@@ -193,3 +193,12 @@ sentinel was unchanged at SHA-256
 `2804b4248973e6b4adc13f15f1e816f36eba9d9b31899a69aa57df7e96a25276`.
 Runtime .NET11, original HybridCPU Golden, target observation and downstream
 verification remain **NotRun/Blocked**; the local machine has no `dotnet`.
+
+
+### CI follow-up for SDK-pin hardening (2026-11-20)
+
+The 18/18 check result and SHA digests quoted above describe the **historical
+pre-SDK-pin launcher**, not this PR's changed script. The added SDK-pin mutations
+are **Implemented, NotRun locally, NotRun in CI** until a job actually executes
+those steps. Do not reuse the historical output SHA as proof for the current
+launcher. At this audit the relevant PR job had no assigned runner and zero steps.
