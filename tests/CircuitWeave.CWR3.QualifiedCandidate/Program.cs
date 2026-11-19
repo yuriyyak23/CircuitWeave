@@ -280,6 +280,26 @@ try
         new string('a', 64))) == 2, "changed request/backend/target pin refused");
     Check(await CircuitWeave.Cli.Program.Main(Replaced(args, "--lock-sha256",
         new string('a', 64))) == 2, "stale parent lock pin refused");
+    // A fresh user-supplied hash for a mutated request is still NOT permission
+    // to change the externally approved target/compiler/backend identity.
+    string requestFile = args[Array.IndexOf(args, "--request") + 1];
+    byte[] originalRequest = File.ReadAllBytes(requestFile);
+    byte[] staleTargetRequest = JsonSerializer.SerializeToUtf8Bytes(single.Request with
+    {
+        Target = single.Target with { Name = "stale-target" }
+    });
+    File.WriteAllBytes(requestFile, staleTargetRequest);
+    Check(await CircuitWeave.Cli.Program.Main(Replaced(args, "--request-sha256",
+        Hash(staleTargetRequest))) == 2, "freshly hashed but unapproved target refused");
+
+    // Correctly rehashed duplicate JSON fields are rejected before DTO construction.
+    string duplicateJson = Encoding.UTF8.GetString(originalRequest)
+        .Insert(1, "\\\"Binding\\\":null,");
+    byte[] duplicate = Encoding.UTF8.GetBytes(duplicateJson);
+    File.WriteAllBytes(requestFile, duplicate);
+    Check(await CircuitWeave.Cli.Program.Main(Replaced(args, "--request-sha256",
+        Hash(duplicate))) == 2, "rehashed duplicate request field refused");
+    File.WriteAllBytes(requestFile, originalRequest);
     WriteFile(bridgeRoot, "src/Scalar.cs",
         Encoding.UTF8.GetBytes(Source.Replace("lhs + rhs", "lhs ^ rhs", StringComparison.Ordinal)));
     Check(await CircuitWeave.Cli.Program.Main(args) == 2,
