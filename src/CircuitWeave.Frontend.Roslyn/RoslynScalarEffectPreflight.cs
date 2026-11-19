@@ -92,15 +92,29 @@ public sealed class RoslynScalarEffectPreflight
                         conversion.IsChecked)
                         Error("HWR0404", "Checked, non-scalar or user-defined conversion refused.", operation);
                     break;
+                case IUnaryOperation unary:
+                    // Only primitive width-preserving integer unary semantics; checked
+                    // negation and user-defined operators have no qualified fault model.
+                    if (unary.OperatorKind is not (UnaryOperatorKind.Minus or UnaryOperatorKind.BitwiseNegation) ||
+                        unary.OperatorMethod is not null || unary.IsChecked ||
+                        !Word32Or64(unary.Operand.Type) ||
+                        !SymbolEqualityComparer.Default.Equals(unary.Operand.Type, unary.Type))
+                        Error("HWR0408", "Unsupported, checked or width-changing unary operation.", operation);
+                    break;
                 case IBinaryOperation binary:
-                    if (binary.OperatorKind is not (BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or BinaryOperatorKind.Multiply
-                        or BinaryOperatorKind.And or BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr) ||
-                        binary.OperatorMethod is not null || binary.IsChecked ||
+                    bool isShift = binary.OperatorKind is BinaryOperatorKind.LeftShift or BinaryOperatorKind.RightShift;
+                    bool allowedArithmetic = binary.OperatorKind is (BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or BinaryOperatorKind.Multiply
+                        or BinaryOperatorKind.And or BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr);
+                    if (binary.OperatorMethod is not null || binary.IsChecked ||
                         !Scalar(binary.LeftOperand.Type) || !Scalar(binary.RightOperand.Type) ||
                         !Scalar(binary.Type) ||
                         !SymbolEqualityComparer.Default.Equals(binary.LeftOperand.Type, binary.Type) ||
-                        !SymbolEqualityComparer.Default.Equals(binary.RightOperand.Type, binary.Type))
-                        Error("HWR0405", "Unsupported, checked, overloaded or width-changing binary operation.", operation);
+                        (isShift
+                            ? !Word32Or64(binary.Type) ||
+                                binary.RightOperand.Type?.SpecialType != SpecialType.System_Int32
+                            : !allowedArithmetic ||
+                                !SymbolEqualityComparer.Default.Equals(binary.RightOperand.Type, binary.Type)))
+                        Error("HWR0405", "Unsupported, checked, overloaded or width-changing binary/shift operation.", operation);
                     break;
                 case ILocalReferenceOperation local:
                     if (!Scalar(local.Type))
@@ -124,6 +138,10 @@ public sealed class RoslynScalarEffectPreflight
         Visit(body);
         return new(errors.Count == 0, errors.ToArray(), calls.ToArray());
     }
+
+    private static bool Word32Or64(ITypeSymbol? type) =>
+        type?.SpecialType is SpecialType.System_Int32 or SpecialType.System_UInt32
+            or SpecialType.System_Int64 or SpecialType.System_UInt64;
 
     private static bool Scalar(ITypeSymbol? symbol) =>
         symbol?.SpecialType is SpecialType.System_UInt32 or SpecialType.System_Int32
