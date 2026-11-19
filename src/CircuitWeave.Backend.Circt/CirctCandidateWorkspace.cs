@@ -73,6 +73,9 @@ public static class CirctCandidateWorkspace
             string.IsNullOrWhiteSpace(emitted.SystemVerilogText))
             Refuse("HWC0715", "Unqualified or stale CIRCT scalar candidate.");
 
+        if (string.IsNullOrWhiteSpace(emitted.SystemVerilogText) ||
+            emitted.ToolStderr is null)
+            Refuse("HWC0715", "Native emission output is missing.");
         if (!ValidAudits(emitted.VersionToolAudit, emitted.ExportToolAudit,
                 emitted.SystemVerilogText, emitted.ToolStderr))
             Refuse("HWC0715", "Missing or contradictory P10 version/export process audit.");
