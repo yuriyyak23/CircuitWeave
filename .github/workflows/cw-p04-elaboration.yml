@@ -7,9 +7,7 @@ on:
       - '.github/workflows/cw-p04-elaboration.yml'
       - 'docs/implementation/P04_*.md'
   push:
-    branches:
-      - 'feat/cw-p04-component-elaboration'
-      - 'fix/cw-p04-*'
+    branches: [master]
   workflow_dispatch:
 
 permissions:
