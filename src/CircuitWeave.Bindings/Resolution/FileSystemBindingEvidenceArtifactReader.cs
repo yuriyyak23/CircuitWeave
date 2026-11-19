@@ -183,7 +183,7 @@ public sealed class FileSystemBindingEvidenceArtifactReader : IBindingEvidenceAr
     /// and rechecks the same file after reading to catch ordinary concurrent drift.
     /// An OS-level immutable/open-by-handle snapshot requires CW-INT-14 isolation.
     /// </summary>
-    internal static byte[] ReadPinnedBytes(string path, int maxBytes)
+    public static byte[] ReadPinnedBytes(string path, int maxBytes)
     {
         if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path))
             throw new IOException("Evidence file path must be absolute and explicitly pinned.");
