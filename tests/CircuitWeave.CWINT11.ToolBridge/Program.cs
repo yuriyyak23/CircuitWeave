@@ -155,7 +155,11 @@ try
     {
         string link = Path.Combine(root, "indirect");
         Directory.CreateSymbolicLink(link, root);
-        var linked = Material() with { VectorFileRelativePath = "indirect/vectors.json" };
+        var linkedArgs = new[] { "candidate.sv", "indirect/vectors.json" };
+        var linkedPin = pin with { Arguments = linkedArgs,
+            ExactCommandLine = JsonSerializer.Serialize(new[] { exe }.Concat(linkedArgs)) };
+        var linked = Material() with { VectorFileRelativePath = "indirect/vectors.json",
+            SimulatorTool = linkedPin };
         await Refused("symlinked vector path", wrongPin, "HWV0602", linked);
         Directory.Delete(link);
     }
