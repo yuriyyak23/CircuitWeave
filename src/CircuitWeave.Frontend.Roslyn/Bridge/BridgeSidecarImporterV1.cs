@@ -497,7 +497,7 @@ public static class BridgeSidecarImporterV1
     internal static void Block(string code, string message) =>
         throw new BridgeImportRefusal(BridgeImportState.Blocked, code, message);
 
-    private sealed class BridgeImportRefusal(BridgeImportState state, string code, string message)
+    internal sealed class BridgeImportRefusal(BridgeImportState state, string code, string message)
         : ArgumentException(message)
     {
         public BridgeImportState State { get; } = state;
