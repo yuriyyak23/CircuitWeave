@@ -52,8 +52,12 @@ jobs:
         run: dotnet restore tests/CircuitWeave.INT15.Ice40/CircuitWeave.INT15.Ice40.csproj
       - name: Build
         run: dotnet build tests/CircuitWeave.INT15.Ice40/CircuitWeave.INT15.Ice40.csproj -c Release --no-restore
-      - name: Preflight positive/negative/mutation tests (no native)
-        run: dotnet run --project tests/CircuitWeave.INT15.Ice40/CircuitWeave.INT15.Ice40.csproj -c Release --no-build
+      - name: Preflight and raw-output import mutation tests (no native)
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet run --project tests/CircuitWeave.INT15.Ice40/CircuitWeave.INT15.Ice40.csproj -c Release --no-build | tee /tmp/cw-int15-fixture.stdout
+          sha256sum /tmp/cw-int15-fixture.stdout
       - name: Explicit native gate
         run: |
           echo 'NOT RUN: Yosys/nextpnr/STA, independent mapped equivalence, physical publication'
