@@ -410,6 +410,129 @@ try
         VerificationDisposition.Blocked &&
         Stage(refusedCycles,VerificationStage.CycleEquivalence).DiagnosticCode ==
             "HWV0617", "injected false cycle PASS must refuse");
+    // CW-INT-10: actual session-owned byte capture; no Golden/RTL proof fixtures are
+    // promoted by the new provider. Fake PE/PDB must never qualify an oracle.
+    var fakePdb = Path.Combine(root, "oracle-fake.pdb");
+    Write(fakePdb, "not a portable PDB; MUST NOT be accepted as source proof");
+    string FileSha(string file) =>
+        ImmutableVerificationEvidence.Sha256(File.ReadAllBytes(file));
+    var realClosure = new HwSourceClosure(FileSha(oracleFile),
+        [FileSha(sourceFile)], [FileSha(hwirFile)]);
+    var capturedResolution = resolution with { OwnedSourceClosure = realClosure };
+    var currentLock = Path.Combine(root, "cw-int10.binding.lock.json");
+    Write(currentLock, HardwareBindingLockCodec.CanonicalJson(
+        HardwareBindingLockCodec.Create(manifest, [capturedResolution], target)));
+    var captureDescription = new VerificationSessionCapture
+    {
+        WorkspaceRoot = root,
+        Manifest = manifest,
+        Resolutions = [capturedResolution],
+        Target = target,
+        SourceFile = sourceFile,
+        LockFile = currentLock,
+        HwirFile = hwirFile,
+        OracleSourceFile = sourceFile,
+        OraclePdbFile = fakePdb,
+        RtlRelativePaths = ["candidate.sv"],
+        ClosureFilesBySha256 = new Dictionary<string,string>
+        {
+            [FileSha(oracleFile)] = oracleFile,
+            [FileSha(sourceFile)] = sourceFile,
+            [FileSha(hwirFile)] = hwirFile
+        },
+        SimulatorTool = Pin()
+    };
+    var sessionProvider = new FrozenSessionVerificationMaterialProvider(captureDescription);
+    var captured = (await sessionProvider.CaptureAsync(binding, admission.Validated!, root,
+        CancellationToken.None))!;
+    Check(captured.OriginalInputPins.Count >= 6 && captured.FrozenInputPins.Count >= 9 &&
+        captured.Vectors.Count == 22 && captured.FrozenRtlDirectory is not null &&
+        captured.ExpectedVectorPayloadSha256 ==
+            ImmutableVerificationEvidence.HashText(JsonSerializer.Serialize(captured.Vectors)),
+        "CW-INT-10 frozen source/lock/HWIR/closure/PDB/RTL/vector/tool byte captures");
+    Check(captured.Vectors[4].Inputs["lhs"] == "0x000000007fffffff" &&
+        captured.Vectors[4].Inputs["rhs"] == "0x0000000000000001",
+        "CW-INT-10 independent sign overflow edge retained");
+    var addOracle = new PinnedAddWordOracle();
+    var wrap = await addOracle.EvaluateAsync(binding, captured.Vectors[4]);
+    Check(wrap.Outputs["result"] == "0xffffffff80000000",
+        "CW-INT-10 wrap32 and sign extension independent reference");
+    var ignoredHigh = await addOracle.EvaluateAsync(binding, captured.Vectors[9]);
+    Check(ignoredHigh.Outputs["result"] == "0x0000000000000001",
+        "CW-INT-10 high half ignored by 32-bit AddWord");
+    var badSelector = binding with { Source = binding.Source with
+        { ParameterTypes = ["System.Int64", "System.UInt64"] } };
+    bool invalidSelected = false;
+    try { await addOracle.EvaluateAsync(badSelector, captured.Vectors[0]); }
+    catch (VerificationRefusal ex) when (ex.Code == "HWV1011") { invalidSelected = true; }
+    Check(invalidSelected, "CW-INT-10 wrong selected overload refused");
+
+    var secureGate = new PinnedAddWordOracleProvenanceGate();
+    Check(await secureGate.VerifyAsync(addOracle,captured,binding,CancellationToken.None) is null,
+        "CW-INT-10 invalid PE/PDB cannot grant source-mapped oracle");
+    Check(await secureGate.VerifyAsync(new TestOracle(),captured,binding,
+        CancellationToken.None) is null,
+        "CW-INT-10 arbitrary in-process delegate cannot acquire attestation");
+
+    var badVectors = captured with { Vectors = captured.Vectors.Take(2).ToArray() };
+    var cutResult = await new HardwareVerificationLadder(
+        new FixedMaterialProvider(badVectors), addOracle,
+        oracleProvenanceGate:secureGate)
+        .RunAsync(binding, admission.Validated!, root);
+    Check(Stage(cutResult,VerificationStage.GoldenVectors).DiagnosticCode == "HWV1012",
+        "CW-INT-10 shortened vector selection refused");
+    var reversed = captured with { Vectors = captured.Vectors.Reverse().ToArray() };
+    var reorderResult = await new HardwareVerificationLadder(
+        new FixedMaterialProvider(reversed), addOracle,
+        oracleProvenanceGate:secureGate)
+        .RunAsync(binding, admission.Validated!, root);
+    Check(Stage(reorderResult,VerificationStage.GoldenVectors).DiagnosticCode == "HWV1012",
+        "CW-INT-10 nondeterministic vector ordering refused");
+
+    var snapshotResult = await new HardwareVerificationLadder(
+        new FixedMaterialProvider(captured), addOracle,
+        oracleProvenanceGate:secureGate)
+        .RunAsync(binding, admission.Validated!, root);
+    Check(Stage(snapshotResult,VerificationStage.SourceIdentity).Disposition ==
+        VerificationDisposition.Passed &&
+        Stage(snapshotResult,VerificationStage.GoldenVectors).Disposition ==
+        VerificationDisposition.Blocked && snapshotResult.Disposition ==
+        VerificationDisposition.Blocked,
+        "CW-INT-10 real frozen inputs do not invent independent Golden runtime proof");
+    string originalBytes = File.ReadAllText(sourceFile);
+    File.AppendAllText(sourceFile, "// source mutation after frozen capture");
+    var mutatedOriginal = await new HardwareVerificationLadder(
+        new FixedMaterialProvider(captured), addOracle,
+        oracleProvenanceGate:secureGate)
+        .RunAsync(binding, admission.Validated!, root);
+    Check(Stage(mutatedOriginal,VerificationStage.SourceIdentity).DiagnosticCode ==
+        "HWV1012", "CW-INT-10 changed original Golden bytes invalidate replay");
+    Write(sourceFile,originalBytes);
+    Check(FileSha(sourceFile) == binding.Source.SourceDigest,
+        "CW-INT-10 fixture source restored byte-for-byte");
+
+    var staleSessionLock = Path.Combine(root, "cw-int10-stale-lock.json");
+    Write(staleSessionLock, "{}");
+    bool blockedStaleLock = false;
+    try
+    {
+        await new FrozenSessionVerificationMaterialProvider(captureDescription with
+        { LockFile = staleSessionLock })
+            .CaptureAsync(binding, admission.Validated!, root, CancellationToken.None);
+    }
+    catch (Exception) { blockedStaleLock = true; }
+    Check(blockedStaleLock, "CW-INT-10 stale/invalid lock refused before capture");
+
+    using (var alreadyCancelled = new CancellationTokenSource())
+    {
+        alreadyCancelled.Cancel();
+        bool cancelled = false;
+        try { await addOracle.EvaluateAsync(binding, captured.Vectors[0],
+            alreadyCancelled.Token); }
+        catch (OperationCanceledException) { cancelled = true; }
+        Check(cancelled, "CW-INT-10 oracle cancellation propagates");
+    }
+    // Actual Golden runtime, native simulator/formal, physical signoff: NOT RUN.
     Check(Stage(await new HardwareVerificationLadder().RunAsync(binding,
         admission.Validated!,root),VerificationStage.BoundedFormal).Disposition==
         VerificationDisposition.Blocked,"parameterless ladder never succeeds");
