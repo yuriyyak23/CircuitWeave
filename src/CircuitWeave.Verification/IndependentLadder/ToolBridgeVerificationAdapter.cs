@@ -108,8 +108,10 @@ public sealed class ToolBridgeVerificationAdapter :
                 relative == material.VectorFileRelativePath)
                 throw new VerificationRefusal("HWV1106", "Output aliases pinned input.");
             string file = ImmutableVerificationEvidence.ResolveConfined(rtlDirectory, relative);
-            if (File.Exists(file) || Directory.Exists(file))
-                throw new VerificationRefusal("HWV1106", "Output already exists before invocation.");
+            if (File.Exists(file) || Directory.Exists(file) ||
+                new FileInfo(file).LinkTarget is not null ||
+                new DirectoryInfo(file).LinkTarget is not null)
+                throw new VerificationRefusal("HWV1106", "Output already exists or is linked before invocation.");
         }
 
         // ToolBridge is the ONLY process owner, enforcing its own versioned pins,
@@ -149,7 +151,7 @@ public sealed class ToolBridgeVerificationAdapter :
             result.ExitCode != 0 || result.OutputTruncated ||
             string.IsNullOrEmpty(result.StandardOutput) ||
             result.StandardOutput.Length > 262_144 ||
-            result.StandardError is null ||
+            result.StandardError is null || result.StandardError.Length > 262_144 ||
             result.Audit.ToolId != toolId ||
             result.Audit.ExecutableSha256 != pin.Sha256 ||
             result.Audit.ExitCode != result.ExitCode ||
