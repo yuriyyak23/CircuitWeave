@@ -12,11 +12,13 @@ namespace CircuitWeave.Frontend.Roslyn.Bridge;
 /// </summary>
 public sealed record BridgeV2IndexRequest(
     ReadOnlyMemory<byte> IndexBytes, string OwnedWorkspace,
-    string ExpectedLiveClosureSha256, string? ReportedGitHead = null);
+    string ExpectedLiveClosureSha256, string ExpectedIndexSha256,
+    string? ReportedGitHead = null);
 
 public sealed record BridgeV2IndexResult(
     BridgeImportDiagnostic Diagnostic, string? ClosureSha256 = null,
-    string? WorkspaceCaptureSha256 = null, string? ReportedGitHead = null,
+    string? IndexSha256 = null, string? WorkspaceCaptureSha256 = null,
+    string? ReportedGitHead = null,
     IReadOnlyList<BridgeCapturedInput>? Inputs = null,
     IReadOnlyList<BridgeRootSelection>? Roots = null)
 {
@@ -49,6 +51,17 @@ public static class BridgeSegmentIndexImporterV2
                 Refuse("CWINT03_V2_INDEX_SIZE", "Empty or oversized v2 index.");
             if (!HashToken(request.ExpectedLiveClosureSha256))
                 Refuse("CWINT03_V2_EXPECTED", "External expected live closure hash is required.");
+            if (!HashToken(request.ExpectedIndexSha256))
+                Refuse("CWINT03_V2_INDEX_PIN", "Independent full index SHA-256 pin is required.");
+            // ClosureSha256 covers raw chunk bytes, NOT selected roots, chunk metadata or
+            // policies. An independent pin of the entire canonical index binds those fields.
+            string actualIndexSha = BridgeSidecarImporterV1.Sha(request.IndexBytes.Span);
+            if (actualIndexSha != request.ExpectedIndexSha256)
+                Refuse("CWINT03_V2_INDEX_SHA", "Actual index bytes differ from caller-owned index pin.");
+            if (request.ReportedGitHead is not null &&
+                (request.ReportedGitHead.Length != 40 ||
+                 !request.ReportedGitHead.All(Uri.IsHexDigit)))
+                Refuse("CWINT03_V2_GIT", "Untrusted Git HEAD label has invalid syntax.");
             using JsonDocument doc = JsonDocument.Parse(request.IndexBytes, new JsonDocumentOptions
             {
                 MaxDepth = 16, CommentHandling = JsonCommentHandling.Disallow,
@@ -92,6 +105,22 @@ public static class BridgeSegmentIndexImporterV2
 
             JsonElement chunks = index.GetProperty("Chunks");
             ArrayCount(chunks, 1, MaxChunks);
+            // Reserve the ENTIRE ordered chunk namespace before any source row is
+            // processed. Otherwise a row can alias a *later* chunk that has not yet
+            // been encountered by the streaming loop.
+            var allChunkPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            string? priorDeclaredChunk = null;
+            foreach (JsonElement descriptor in chunks.EnumerateArray())
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                Shape(descriptor, ["Path", "Sha256", "Bytes", "Rows"]);
+                string name = BridgeSidecarImporterV1.SafeRelativePath(Id(descriptor, "Path"));
+                if (!allChunkPaths.Add(name) ||
+                    priorDeclaredChunk is not null &&
+                    string.CompareOrdinal(priorDeclaredChunk, name) >= 0)
+                    Refuse("CWINT03_V2_CHUNK_ORDER", "Chunk paths not strictly sorted or unique.");
+                priorDeclaredChunk = name;
+            }
             string expectedClosure = Hash(index, "ClosureSha256");
             if (expectedClosure != request.ExpectedLiveClosureSha256)
                 Refuse("CWINT03_V2_STALE", "Current externally expected closure differs from index.");
@@ -144,8 +173,8 @@ public static class BridgeSegmentIndexImporterV2
                     string path = BridgeSidecarImporterV1.SafeRelativePath(Id(value, "Path"));
                     if (priorRow is not null && string.CompareOrdinal(priorRow, path) >= 0)
                         Refuse("CWINT03_V2_ROW_ORDER", "Full index path order is not canonical.");
-                    if (!seenPaths.Add(path) || seenChunks.Contains(path))
-                        Refuse("CWINT03_V2_COLLISION", "Case-collision or path overlap.");
+                    if (!seenPaths.Add(path) || allChunkPaths.Contains(path))
+                        Refuse("CWINT03_V2_COLLISION", "Source/reference path overlaps any chunk, including later chunks.");
                     priorRow = path;
                     string role = Id(value, "Role");
                     if (role is not ("source" or "owned-body" or "metadata-only" or
@@ -182,7 +211,8 @@ public static class BridgeSegmentIndexImporterV2
                                      "\t" + x.Sha256)) + "\n"));
             return new(new(BridgeImportState.Candidate, "CWINT03_V2_UNQUALIFIED_CLOSURE",
                 "Indexed current source bytes captured; no compiler/body semantics or binding qualified."),
-                actualClosure, receipt, request.ReportedGitHead, captured.AsReadOnly(), roots.AsReadOnly());
+                actualClosure, actualIndexSha, receipt, request.ReportedGitHead,
+                captured.AsReadOnly(), roots.AsReadOnly());
         }
         catch (V2Refusal ex)
         {
