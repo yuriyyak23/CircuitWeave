@@ -201,10 +201,18 @@ try
             golden.GetType().AssemblyQualifiedName!, "");
         var pin = material.SimulatorTool!;
         var claimedOutput = Encoding.UTF8.GetBytes("fixture unsigned stage tool output");
+        // The signed stage must reference an actual on-disk output file,
+        // never an output-set digest created from a metadata-only claim.
+        const string stageOutputName = "fixture-stage-proof.out";
+        var stageOutput = Path.Combine(root, stageOutputName);
+        var stageOutputBytes = Encoding.UTF8.GetBytes("fixture output; not a solver proof");
+        File.WriteAllBytes(stageOutput, stageOutputBytes);
+        var stageOutputSha = ImmutableVerificationEvidence.Sha256(stageOutputBytes);
+        var stageArtifact = Sha(stageOutputName + "\0" + stageOutputSha + "\n");
         var fakeRun = new VerificationToolRun(pin.Sha256, pin.Version,
             pin.ExactCommandLine, 0, claimedOutput,
-            ImmutableVerificationEvidence.Sha256(claimedOutput), []);
-        var stageArtifact = Sha("fixture formal artifact listing only");
+            ImmutableVerificationEvidence.Sha256(claimedOutput),
+            [new VerificationRtlFile(stageOutputName, stageOutputSha)]);
         var formalDocument = new SignedVerificationAuthorityDocument(
             SignedVerificationAuthorityDocument.Schema, "stage-attestation",
             "p06-fixture-issuer", binding.BindingId, "BoundedFormal",
@@ -223,13 +231,124 @@ try
             ["BoundedFormal"] = new(formalReceipt, formalProof)
         };
         var signedGates = new SignedIndependentVerificationGates(
-            issuer.ExportSubjectPublicKeyInfoPem(), "p06-fixture-issuer", locations);
+            issuer.ExportSubjectPublicKeyInfoPem(), "p06-fixture-issuer", locations, root);
         Check(await signedGates.VerifyAsync(golden, material, binding,
             CancellationToken.None) is not null,
             "signed fixture oracle receipt matches loaded assembly and symbol");
         Check(await signedGates.VerifyAsync(VerificationStage.BoundedFormal,
             material, pin, fakeRun, stageArtifact, CancellationToken.None) is not null,
             "signed fixture formal stage receipt transport");
+        var checkedStage = await signedGates.VerifyAsync(
+            VerificationStage.BoundedFormal, material, pin, fakeRun,
+            stageArtifact, CancellationToken.None);
+        Check(checkedStage is not null &&
+            checkedStage.AuthorityEvidenceSha256 ==
+                ImmutableVerificationEvidence.Sha256(File.ReadAllBytes(formalReceipt)),
+            "authority receipt digest must pin the actual signature-checked bytes");
+
+        var withoutWorkspace = new SignedIndependentVerificationGates(
+            issuer.ExportSubjectPublicKeyInfoPem(), "p06-fixture-issuer", locations);
+        Check(await withoutWorkspace.VerifyAsync(golden, material, binding,
+            CancellationToken.None) is null &&
+            await withoutWorkspace.VerifyAsync(VerificationStage.BoundedFormal,
+                material, pin, fakeRun, stageArtifact, CancellationToken.None) is null,
+            "missing trusted workspace must block signed oracle and stage claims");
+
+        // Exact RTL bytes must be checked, even when a valid signature, lock,
+        // manifest and stale RTL file list still all match.
+        var originalRtl = File.ReadAllBytes(rtlFile);
+        try
+        {
+            File.WriteAllText(rtlFile, "tampered RTL after independently signed receipt");
+            Check(await signedGates.VerifyAsync(golden, material, binding,
+                CancellationToken.None) is null,
+                "signed oracle must refuse mutated RTL parent bytes");
+            Check(await signedGates.VerifyAsync(VerificationStage.BoundedFormal,
+                material, pin, fakeRun, stageArtifact, CancellationToken.None) is null,
+                "signed formal stage must refuse mutated RTL parent bytes");
+        }
+        finally { File.WriteAllBytes(rtlFile, originalRtl); }
+
+        var originalLock = File.ReadAllBytes(lockFile);
+        try
+        {
+            File.WriteAllText(lockFile, "{\"changed\":true}");
+            Check(await signedGates.VerifyAsync(golden, material, binding,
+                CancellationToken.None) is null &&
+                await signedGates.VerifyAsync(VerificationStage.BoundedFormal,
+                    material, pin, fakeRun, stageArtifact, CancellationToken.None) is null,
+                "changed lock bytes invalidate signed oracle and stage proof");
+        }
+        finally { File.WriteAllBytes(lockFile, originalLock); }
+
+        var wrongTarget = material with { Target = target with { Family = "changed" } };
+        Check(await signedGates.VerifyAsync(VerificationStage.BoundedFormal,
+            wrongTarget, pin, fakeRun, stageArtifact, CancellationToken.None) is null,
+            "changed target makes otherwise valid signed stage receipt stale");
+
+        var originalStageOutput = File.ReadAllBytes(stageOutput);
+        try
+        {
+            File.WriteAllText(stageOutput, "mutated output after independent signature");
+            Check(await signedGates.VerifyAsync(VerificationStage.BoundedFormal,
+                material, pin, fakeRun, stageArtifact, CancellationToken.None) is null,
+                "signed formal stage must refuse changed output artifact bytes");
+        }
+        finally { File.WriteAllBytes(stageOutput, originalStageOutput); }
+
+        var missingOutput = fakeRun with { OutputArtifacts = [] };
+        Check(await signedGates.VerifyAsync(VerificationStage.BoundedFormal,
+            material, pin, missingOutput, stageArtifact, CancellationToken.None) is null,
+            "exit zero plus signed output SHA without actual files cannot attest");
+        var reusedRtl = fakeRun with { OutputArtifacts = material.RtlFiles };
+        Check(await signedGates.VerifyAsync(VerificationStage.BoundedFormal,
+            material, pin, reusedRtl, stageArtifact, CancellationToken.None) is null,
+            "reused RTL input is not an independent tool output");
+
+        var toolBefore = File.ReadAllBytes(simFile);
+        try
+        {
+            File.WriteAllText(simFile, "changed executable after pinning");
+            Check(await signedGates.VerifyAsync(VerificationStage.BoundedFormal,
+                material, pin, fakeRun, stageArtifact, CancellationToken.None) is null,
+                "signed formal receipt refuses executable changed after tool pin");
+        }
+        finally { File.WriteAllBytes(simFile, toolBefore); }
+
+        if (OperatingSystem.IsLinux())
+        {
+            var movedRtl = rtlFile + ".original";
+            File.Move(rtlFile, movedRtl);
+            try
+            {
+                File.CreateSymbolicLink(rtlFile, movedRtl);
+                Check(await signedGates.VerifyAsync(VerificationStage.BoundedFormal,
+                    material, pin, fakeRun, stageArtifact, CancellationToken.None) is null,
+                    "signed attestation refuses symlinked RTL even with identical bytes");
+            }
+            finally
+            {
+                File.Delete(rtlFile);
+                File.Move(movedRtl, rtlFile);
+            }
+        }
+        using (var canceledReceipt = new CancellationTokenSource())
+        {
+            canceledReceipt.Cancel();
+            bool threw = false;
+            try
+            {
+                await signedGates.VerifyAsync(VerificationStage.BoundedFormal,
+                    material, pin, fakeRun, stageArtifact, canceledReceipt.Token);
+            }
+            catch (OperationCanceledException) { threw = true; }
+            Check(threw, "independent receipt verification respects cancellation");
+        }
+
+        Check(await signedGates.VerifyAsync(VerificationStage.BoundedFormal,
+            material, pin, fakeRun, stageArtifact, CancellationToken.None) is not null,
+            "restored exact on-disk inputs remain compatible with signed fixture");
+
         var validOracleReceipt = File.ReadAllBytes(oracleReceipt);
         try
         {
@@ -254,7 +373,7 @@ try
         finally { File.WriteAllBytes(formalReceipt, validFormalReceipt); }
         using ECDsa forgedIssuer = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         var wrongAuthority = new SignedIndependentVerificationGates(
-            forgedIssuer.ExportSubjectPublicKeyInfoPem(), "p06-fixture-issuer", locations);
+            forgedIssuer.ExportSubjectPublicKeyInfoPem(), "p06-fixture-issuer", locations, root);
         Check(await wrongAuthority.VerifyAsync(golden, material, binding,
             CancellationToken.None) is null, "fake signer key must be refused");
         var validProof = File.ReadAllBytes(formalProof);
@@ -266,9 +385,9 @@ try
                 "tool exit zero plus PASS without independently pinned proof refuses");
         }
         finally { File.WriteAllBytes(formalProof, validProof); }
-        Console.WriteLine("CW-INT-12 P06 signed fixture receipts PASS: stage/oracle " +
-            "signature, oracle loaded assembly, forged scope/key and bare PASS refusal; " +
-            "NO native proof.");
+        Console.WriteLine("CW-INT-12 P06 signed fixture receipts PASS: actual RTL/output " +
+            "SHA replay, signature, oracle assembly, missing root, source/tool mutation, " +
+            "fake key and bare PASS refusals; NO native solver proof.");
     }
 
     async Task<VerificationLadderResult> Run(VerificationMaterial m,

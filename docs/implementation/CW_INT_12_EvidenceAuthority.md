@@ -47,3 +47,35 @@ Source immutability: only Core-owned paths in this PR; no HybridCPU-v2, Hardware
 - Dedicated [GitHub Actions CW-INT-12 run](https://github.com/yuriyyak23/CircuitWeave/actions/runs/44554763227): status **failure**; job API returned no steps, logs endpoint returned `404 BlobNotFound` for preceding run. There is **no observed .NET test command exit code or result**; code tests are `NotRun` (not Passed). This is a CI availability/observability blocker; do not infer a compiler failure from the run's status.
 - Static PR patch inspection: no trailing whitespace in added lines. This is **not a build or proof check**.
 - Latest recheck: `master@21706d19ede6a1ff87230fa2e41071f4f32d72a7` merges [CW-INT-04 #7](https://github.com/yuriyyak23/CircuitWeave/pull/7), but its merged code still requires independent qualification before a Verified claim. [CW-INT-09 #11](https://github.com/yuriyyak23/CircuitWeave/pull/11), [CW-INT-10 #17](https://github.com/yuriyyak23/CircuitWeave/pull/17), [CW-INT-11 #16](https://github.com/yuriyyak23/CircuitWeave/pull/16) remain open/draft. Do not promote based on a merged code PR alone.
+
+## Post-merge hardening: actual P06 signed-stage input/output byte revalidation
+
+**Base:** `CircuitWeave/master@26724fc70a1cb7c403aa50d8e0f41383202a22ac`; PR #15 / CW-INT-09 #11 / CW-INT-10 #17 / CW-INT-11 #16 have merged. Merged code does not qualify actual Golden→RTL proof. Scope of this incremental fix: P06 `SignedIndependentVerificationGates`, its test fixtures and P06 CI allowlist only. No changes to P02's authority, coordinator promotion policy, Golden, HardwareBridge or Studio.
+
+### Consumer migration / API
+
+`SignedIndependentVerificationGates(publicKeyPem, authorityId, files, rtlWorkspaceRoot)` now accepts an explicitly trusted, **absolute** owned verification workspace root (new optional fourth constructor argument). Existing three-argument constructors continue to compile but **fail closed** (return null), because a signed file-list checksum cannot substitute for the bytes on disk. This change does **not** grant new proof authority.
+
+Before either signed Golden-oracle or stage receipt can be returned, P06:
+
+1. Revalidates the canonical bindings lock against the injected manifest, resolutions and exact target using the existing `HardwareBindingLockCodec.RequireCurrent`.
+2. Recomputes all pinned RTL SHA-256 values from actual files using existing `ImmutableVerificationEvidence.HashFiles(workspace, rtlFiles)`; this rejects missing files, changed bytes, duplicate/escaping paths and symlinks.
+3. For stage reports, requires a nonempty distinct output-artifact set; re-reads every actual output file and compares its deterministic digest to the externally signed `ArtifactDigest`. Duplicate/reused RTL inputs cannot be reported as new outputs.
+4. Re-reads the executable tool from its absolute path with ancestor symlink refusal, verifies exact version, `CanonicalCommand`, tool output SHA, stage/scope and original source/lock/HWIR/target/toolchain pins. Before producing the return receipt, both input and output sets are rechecked.
+5. Returns the digest of the **exact same signature-verified receipt bytes** captured at the start of the operation, not a second filesystem read that might refer to a substituted receipt.
+
+The receipt schema **remains** `cw.verification.authority/v1`; no issuer keys or trust policy are invented. This fix only tightens consumption of externally qualified attestations. OS-level open-by-handle race control, execution isolation, actual native rerun and independent property/witness qualification remain separate CW-INT-11/14 blockers. Exit 0, signatures with fixture authorities, and publication do not imply accepted RTL.
+
+### Scoped regression
+
+```bash
+dotnet --info
+dotnet restore tests/CircuitWeave.P06.VerificationLadder/CircuitWeave.P06.VerificationLadder.csproj
+dotnet build tests/CircuitWeave.P06.VerificationLadder/CircuitWeave.P06.VerificationLadder.csproj --no-restore -c Release
+dotnet run --project tests/CircuitWeave.P06.VerificationLadder/CircuitWeave.P06.VerificationLadder.csproj --no-build --no-restore -c Release
+git diff --check master...HEAD
+```
+
+Tests create **fixture-only** signed P06 oracle/stage receipts and actual byte-backed fixture tool output in a temporary owned workspace, assert canonical receipt SHA, then refuse stale RTL, output, lock, target, executable, missing root, symlinked RTL, invalid signature, PASS-only text, input/output aliasing and cancellation. Restoring exact bytes allows only the fixture handshake, not a Golden↔RTL or formal proof.
+
+The current execution host lacks `dotnet` and cannot access the private GitHub repository via `git`; all .NET/native test executions are **NotRun** until a real build host reports exit codes and raw logs. GitHub Actions workflow is configured for P06 and CW-INT-12. Full Accepted RTL, publisher authority receipt and Physical signoff stay **Blocked**.
