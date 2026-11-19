@@ -294,7 +294,7 @@ try
 
     // Correctly rehashed duplicate JSON fields are rejected before DTO construction.
     string duplicateJson = Encoding.UTF8.GetString(originalRequest)
-        .Insert(1, "\\\"Binding\\\":null,");
+        .Insert(1, "\"Binding\":null,");
     byte[] duplicate = Encoding.UTF8.GetBytes(duplicateJson);
     File.WriteAllBytes(requestFile, duplicate);
     Check(await CircuitWeave.Cli.Program.Main(Replaced(args, "--request-sha256",
