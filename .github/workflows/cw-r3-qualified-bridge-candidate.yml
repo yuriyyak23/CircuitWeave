@@ -54,6 +54,8 @@ jobs:
             sha256sum cw-r3-qualified.log
           fi
           run_checked cw-int05 dotnet run --project tests/CircuitWeave.CWINT05.Cli/CircuitWeave.CWINT05.Cli.csproj -c Release
+          run_checked cw-int05-sessions dotnet run --project tests/CircuitWeave.CWINT05.Composition/CircuitWeave.CWINT05.Composition.csproj -c Release
+          run_checked p02 dotnet run --project tests/CircuitWeave.P02.BindingResolution/CircuitWeave.P02.BindingResolution.csproj -c Release
           run_checked cw-int04 dotnet run --project tests/CircuitWeave.CWINT04.RoslynSource/CircuitWeave.CWINT04.RoslynSource.csproj -c Release
           run_checked p14 dotnet run --project tests/CircuitWeave.P14.Cli/CircuitWeave.P14.Cli.csproj -c Release
           echo "CW-R3 aggregate raw_exit=${status}"
