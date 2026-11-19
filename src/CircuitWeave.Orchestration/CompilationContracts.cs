@@ -3,6 +3,8 @@ using CircuitWeave.Bindings;
 using CircuitWeave.Contracts;
 using CircuitWeave.Frontend;
 using CircuitWeave.HWIR;
+using CircuitWeave.Orchestration.PassExecution;
+using CircuitWeave.Orchestration.PassExecution.External;
 using CircuitWeave.Verification;
 
 namespace CircuitWeave.Orchestration;
@@ -39,7 +41,30 @@ public sealed record HardwareCompilationRequest(
     HardwareBackendOptions BackendOptions,
     string VerificationWorkspace,
     HardwareBindingsManifest? Manifest = null,
-    HardwareBuildSession? Session = null);
+    HardwareBuildSession? Session = null)
+{
+    // Opt-in only. No second pass scheduler is introduced; the existing P09
+    // executor is invoked inside the Core Coordinator at pre-emission S5.
+    public HardwarePreEmissionOptimization? PreEmissionOptimization { get; init; }
+}
+
+/// <summary>A candidate-only external tool profile, never an accepted HWIR producer.</summary>
+public sealed record HardwareExternalOptimizationStep(
+    ExternalOptimizationCandidateExecutor Executor,
+    IReadOnlyList<ExternalOptimizationSource> Sources,
+    ExternalOptimizerPin Pin,
+    string EmptyWorkspace,
+    TimeSpan Timeout);
+
+/// <summary>
+/// Exact managed pass declarations and optional EXT16 candidate observation.
+/// Pass options must carry bytes AND their SHA-256, not merely a declared hash.
+/// </summary>
+public sealed record HardwarePreEmissionOptimization(
+    IReadOnlyList<ExecutableHardwareModulePass> Passes,
+    HardwarePassRunOptions RunOptions,
+    HardwarePassCacheConfiguration? Cache = null,
+    HardwareExternalOptimizationStep? ExternalCandidate = null);
 
 /// <summary>
 /// Accepted is only true after externally attested RTL and the independent evidence
@@ -51,7 +76,11 @@ public sealed record HardwareCompilationResult(
     IReadOnlyList<HwDiagnostic> Diagnostics,
     HardwareBackendResult? CandidateRtl,
     VerificationLadderResult? Verification,
-    HwValidatedDesign? ValidatedDesign = null);
+    HwValidatedDesign? ValidatedDesign = null)
+{
+    // Diagnostic identity only; never evidence of functional equivalence.
+    public HardwarePassExecutionJournal? PassJournal { get; init; }
+}
 
 public enum HardwareCandidateStatus { Candidate, Refused }
 
@@ -64,7 +93,11 @@ public sealed record HardwareCandidateResearchResult(
     IReadOnlyList<CompilationStageRecord> Stages,
     IReadOnlyList<HwDiagnostic> Diagnostics,
     HardwareBackendResult? CandidateRtl,
-    HwValidatedDesign? ValidatedDesign);
+    HwValidatedDesign? ValidatedDesign)
+{
+    public HardwarePassExecutionJournal? PassJournal { get; init; }
+    public IReadOnlyList<ExternalOptimizationCandidate>? ExternalCandidates { get; init; }
+}
 
 public static class OrchestrationDiagnosticCodes
 {
@@ -81,6 +114,8 @@ public static class OrchestrationDiagnosticCodes
     public const string StageException = "CWO0810";
     public const string ToolTimeout = "CWO0811";
     public const string UnsupportedPolicy = "CWO0812";
+    public const string OptimizationRefused = "CWO0813";
+    public const string OptimizationUnproven = "CWO0814";
 }
 
 public interface IHardwareCompilationCoordinator
