@@ -56,7 +56,7 @@ dotnet msbuild src/CircuitWeave.Cli/CircuitWeave.Cli.csproj
 -getItem:ProjectReference -verbosity:quiet -property:EnableBridgeHwirCompat=false.
 It refuses malformed output, unknown/unexpanded items, symlinks, missing or
 non-Core paths. The inactive, opt-in HardwareBridge ProjectReference is **not**
-treated as a mandatory dependency. After passing the guard it runs
+treated as a mandatory dependency. The R0 command host clears inherited BridgeHwirProject/BridgeHwirRevision and fixes EnableBridgeHwirCompat=false for every dotnet call; the captured MSBuild inventory has its own SHA-256. After passing the guard it runs
 CircuitWeave.slnx restore/build, **separate P14 csproj restore/build**, and finally
 P14 --no-build --no-restore smoke (P14 is not in CircuitWeave.slnx). A failed command retains nonzero exit and raw output.
 receipt.v1.json, receipt.v1.sha256 and numbered raw .log files are written **outside
