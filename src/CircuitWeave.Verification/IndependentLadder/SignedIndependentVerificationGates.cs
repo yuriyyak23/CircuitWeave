@@ -18,6 +18,7 @@ public sealed record SignedVerificationAuthorityDocument(
     string BindingId, string Stage, string SourceDigest, string SourceSymbolDigest,
     string LockDigest, string OracleSourceDigest, string HwirDigest,
     string RtlDigest, string TargetDigest, string ToolDigest,
+    string ToolchainDigest, string ToolVersion, string ExactCommandLine,
     string ToolOutputDigest, string ArtifactDigest, string Scope, string? Bound,
     string ProofDigest, string OracleAssemblyDigest, string OracleRuntimeType,
     string SignatureBase64)
@@ -99,6 +100,8 @@ public sealed class SignedIndependentVerificationGates :
                     FileSystemBindingEvidenceArtifactReader.ReadPinnedBytes(
                         assemblyPath, 256 * 1024 * 1024)) ||
                 document.OracleRuntimeType != runtimeType ||
+                document.ToolDigest != "" || document.ToolVersion != "" ||
+                document.ExactCommandLine != "" ||
                 document.BindingId != binding.BindingId ||
                 document.SourceDigest != ImmutableVerificationEvidence.ReadPinnedFile(material.SourceFile) ||
                 document.SourceSymbolDigest != binding.Source.SymbolDigest ||
@@ -134,6 +137,9 @@ public sealed class SignedIndependentVerificationGates :
                 document.Stage != stage.ToString() ||
                 document.ArtifactDigest != artifactDigest ||
                 document.ToolDigest != pin.Sha256 ||
+                document.ToolVersion != pin.Version ||
+                document.ExactCommandLine != pin.ExactCommandLine ||
+                document.ExactCommandLine != ImmutableVerificationEvidence.CanonicalCommand(pin) ||
                 document.ToolDigest != ImmutableVerificationEvidence.ReadPinnedFile(pin.ExecutablePath) ||
                 document.ToolOutputDigest != ImmutableVerificationEvidence.Sha256(run.OutputPayload) ||
                 document.ToolOutputDigest != run.OutputSha256 ||
@@ -184,6 +190,7 @@ public sealed class SignedIndependentVerificationGates :
             claim.RtlDigest == ImmutableVerificationEvidence.HashText(rtlListing) &&
             claim.TargetDigest == BindingResolutionDigests.Target(material.Target) &&
             claim.TargetDigest == bindingLock.TargetDigest &&
+            claim.ToolchainDigest == bindingLock.ToolchainDigest &&
             claim.SourceSymbolDigest == material.Manifest.Bindings[0].Source.SymbolDigest;
     }
 
