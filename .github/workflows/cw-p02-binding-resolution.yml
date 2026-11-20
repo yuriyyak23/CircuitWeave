@@ -60,7 +60,33 @@ jobs:
         run: dotnet restore tests/CircuitWeave.CWINT04.RoslynSource/CircuitWeave.CWINT04.RoslynSource.csproj
       - name: Compile bounded independent Roslyn source re-emission tests
         run: dotnet build tests/CircuitWeave.CWINT04.RoslynSource/CircuitWeave.CWINT04.RoslynSource.csproj -c Release --no-restore
-      - name: Byte-exact PE PDB source lock replay and negative mutations (NOT RTL qualification)
+      - name: Byte-exact PE PDB v2 matrix and raw exit/SHA receipt (NOT RTL qualification)
+        shell: bash
         run: |
-          dotnet run --no-build -c Release --project tests/CircuitWeave.CWINT04.RoslynSource/CircuitWeave.CWINT04.RoslynSource.csproj
-          dotnet run --no-build -c Release --project tests/CircuitWeave.CWINT04.RoslynSource/CircuitWeave.CWINT04.RoslynSource.csproj
+          set -uo pipefail
+          receipt="${RUNNER_TEMP}/cw-int04-receipt"
+          mkdir -p "$receipt"
+          printf 'HEAD=%s\n' "$(git rev-parse HEAD)" > "$receipt/commits.txt"
+          printf 'origin/master=%s\n' "$(git rev-parse origin/master)" >> "$receipt/commits.txt"
+          dotnet --info > "$receipt/dotnet-info.log" 2>&1
+          sdk_exit=$?
+          printf 'dotnet-info-exit=%s\n' "$sdk_exit" > "$receipt/exits.txt"
+          failed="$sdk_exit"
+          for i in 1 2; do
+            dotnet run --no-build -c Release --project tests/CircuitWeave.CWINT04.RoslynSource/CircuitWeave.CWINT04.RoslynSource.csproj > "$receipt/matrix-$i.log" 2>&1
+            status=$?
+            printf 'matrix-%s-exit=%s\n' "$i" "$status" >> "$receipt/exits.txt"
+            if [ "$status" -ne 0 ]; then failed=1; fi
+          done
+          sha256sum "$receipt"/*.log > "$receipt/raw-log-sha256.txt"
+          cat "$receipt/exits.txt" "$receipt/raw-log-sha256.txt"
+          cat "$receipt/matrix-1.log"
+          exit "$failed"
+      - name: Upload v2 source qualification raw CI receipt (including failures)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cw-int04-profile-v2-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cw-int04-receipt/
+          if-no-files-found: warn
+          retention-days: 30
