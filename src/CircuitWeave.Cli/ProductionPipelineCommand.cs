@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using CircuitWeave.Backend;
 using CircuitWeave.Backend.Circt;
 using CircuitWeave.Bindings;
 using CircuitWeave.Frontend.Roslyn;
@@ -38,10 +39,37 @@ public sealed class ProductionCompilerComposition : IDisposable
             _scheduler);
     }
 
+    // A separate opt-in composition of the SAME coordinator and P02 resolver. The
+    // narrow production backend still refuses unapproved/native emission; neither
+    // the supplied verifier nor a candidate backend can bypass P06 evidence gates.
+    private ProductionCompilerComposition(PinnedRoslynCandidateInputs inputs,
+        RoslynIndependentBindingSourceVerifier verifier, IHardwareBackend? candidateBackend)
+    {
+        ArgumentNullException.ThrowIfNull(inputs);
+        ArgumentNullException.ThrowIfNull(verifier);
+        _scheduler = new BoundedManagedWorkScheduler(1);
+        SessionFactory = new HardwareBuildSessionFactory();
+        Coordinator = new HardwareCompilationCoordinator(
+            new HardwareBindingResolver(verifier),
+            new BoundedRoslynHardwareFrontend(inputs),
+            new ScalarCombinationalHardwareIrValidator(),
+            candidateBackend ?? new CirctCliBackend(),
+            new HardwareVerificationLadder(),
+            new HardwareBindingEvidenceGate(),
+            _scheduler);
+    }
+
     public IHardwareCompilationCoordinator Coordinator { get; }
     public IHardwareBuildSessionFactory SessionFactory { get; }
 
     public static ProductionCompilerComposition Create(PinnedGoldenRoslynInputs inputs) => new(inputs);
+
+    /// <summary>Candidate-only source qualification, never an Accepted RTL shortcut.
+    /// Optional candidateBackend is for bounded integration/contract fixtures only;
+    /// it does not install a native ToolBridge or P02/P06 evidence authority.</summary>
+    public static ProductionCompilerComposition CreateQualified(
+        PinnedRoslynCandidateInputs inputs, RoslynIndependentBindingSourceVerifier verifier,
+        IHardwareBackend? candidateBackend = null) => new(inputs, verifier, candidateBackend);
 
     public void Dispose() => _scheduler.Dispose();
 }
@@ -51,13 +79,15 @@ public static class ProductionPipelineCommand
     // Commands are intentionally opt-in; the historical CandidateCliWorkflow is unchanged.
     public static async Task<int> RunAsync(string[] args)
     {
-        if (args.Length < 2 || args[0] != "pipeline" || args[1] is not ("candidate" or "accepted" or "inspect"))
+        if (args.Length < 2 || args[0] != "pipeline" || args[1] is not ("candidate" or "accepted" or "inspect" or "qualified-candidate"))
             return 2;
 
         try
         {
             if (args[1] == "inspect")
                 return InspectPinnedReceipt(args);
+            if (args[1] == "qualified-candidate")
+                return await QualifiedBridgeCandidatePipeline.RunAsync(args).ConfigureAwait(false);
             var opts = new Dictionary<string, string>(StringComparer.Ordinal);
             for (int i = 2; i < args.Length; i += 2)
             {

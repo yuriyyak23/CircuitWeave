@@ -27,6 +27,8 @@ public static class Program
                 Available:
                   pipeline inspect --session <owned-absolute-leaf> --session-sha256 <external-sha256> --stage-sha256 <external-sha256> --source-sha256 <current-sha256> --lock-sha256 <current-sha256> --target-sha256 <current-sha256> --toolchain-file <current-toolchain-json>
                       Read-only pinned receipt assessment: RequiresExecution/InputsInvalidated, always exit 2; never replays evidence.
+                  pipeline qualified-candidate --request <absolute-json> --request-sha256 <external-pin> --manifest <approved-json> --approved-manifest-sha256 <external-pin> --lock <qualified-v03-or-single-json> --lock-sha256 <external-pin> --index <bridge-v2-index-json> --index-sha256 <external-pin> --closure-sha256 <external-live-pin> --bridge-workspace <readonly-canonical-directory> --assembly-name <exact-csc-assembly> --binding-id <approved-id> --sessions-root <core-owned-canonical-directory> [--timeout-seconds 120]
+                      Core-only opt-in Bridge-v2 data transport -> independent Roslyn/P02 -> same candidate Coordinator. Does NOT grant native RTL proof or acceptance.
                   pipeline candidate|accepted --request <absolute-json> --golden-source <absolute-file> --corelib <absolute-file> --sessions-root <existing-owned-canonical-directory> [--timeout-seconds 120]
                       Opt-in real Coordinator; unqualified verifier/native backend remains Blocked.
                       Request JSON must omit Session and use empty VerificationWorkspace.
