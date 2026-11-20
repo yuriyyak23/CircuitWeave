@@ -3,15 +3,29 @@
 # Does not compile Golden or attest RTL. Never modifies either source checkout.
 set -euo pipefail
 
-if [[ $# -lt 3 || $# -gt 4 || ( $# -eq 4 && "$4" != "--preflight-only" ) ]]; then
-  echo "CWINT0201 MissingBridge: usage $0 <absolute-bridge-checkout> <40-hex-bridge-commit> <40-hex-core-commit> [--preflight-only]" >&2
+if [[ $# -lt 5 || $# -gt 6 || ( $# -eq 6 && "$6" != "--preflight-only" ) ]]; then
+  echo "CWINT0201 MissingBridge: usage $0 <absolute-bridge-checkout> <40-hex-bridge-commit> <40-hex-core-commit> <reviewed-core-sdk-version> <reviewed-bridge-sdk-version> [--preflight-only]" >&2
   exit 3
 fi
 bridge_arg="$1"
 bridge_pin="$2"
 core_pin="$3"
+core_sdk_pin="$4"
+bridge_sdk_pin="$5"
 preflight=0
-[[ $# -eq 4 ]] && preflight=1
+[[ $# -eq 6 ]] && preflight=1
+
+if [[ ! "$core_sdk_pin" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$ ||
+      ! "$bridge_sdk_pin" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$ ]]; then
+  echo 'CWINT0209 WrongSdk: both independently reviewed SDK versions must be explicit' >&2
+  exit 2
+fi
+# A single MSBuild invocation loads both sets of projects under one host SDK.
+# Different independently reviewed pins must be rejected, not silently unified.
+if [[ "$core_sdk_pin" != "$bridge_sdk_pin" ]]; then
+  echo 'CWINT0209 WrongSdk: opt-in joint build requires identical Core and Bridge SDK pins' >&2
+  exit 2
+fi
 
 if [[ "$bridge_arg" != /* || ! "$bridge_pin" =~ ^[0-9a-f]{40}$ || ! "$core_pin" =~ ^[0-9a-f]{40}$ ]]; then
   echo 'CWINT0202 Invalid absolute Bridge root or full revision pins' >&2
@@ -29,6 +43,29 @@ for tool in git python3; do
   fi
 done
 core_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+# global.json controls the Core host, but an opt-in caller also supplies the
+# Bridge SDK expectation independently. Neither is inferred from a sibling.
+python3 - "$core_root/global.json" "$core_sdk_pin" <<'PY'
+import json, pathlib, sys
+p = pathlib.Path(sys.argv[1])
+def unique(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError('duplicate global.json field: ' + key)
+        result[key] = value
+    return result
+try:
+    if not p.is_file() or p.is_symlink() or p.stat().st_size > 16384:
+        raise ValueError('missing, linked or oversized Core global.json')
+    model = json.loads(p.read_text(encoding='utf-8'), object_pairs_hook=unique)
+    sdk = model.get('sdk')
+    if not isinstance(sdk, dict) or sdk.get('version') != sys.argv[2]:
+        raise ValueError('Core global.json SDK disagrees with the reviewed pin')
+except (OSError, UnicodeError, ValueError, AttributeError) as exc:
+    print('CWINT0209 WrongSdk: ' + str(exc), file=sys.stderr)
+    sys.exit(2)
+PY
 if [[ ! -d "$bridge_arg" ]]; then
   echo 'CWINT0201 MissingBridge: explicit checkout directory unavailable' >&2
   exit 3
@@ -112,7 +149,7 @@ check_checkout "$bridge_root" "$bridge_pin" "$hwir"
 # Source hashes below are Git tree identities, not PE/PDB evidence or proof.
 core_tree="$(git -C "$core_root" rev-parse HEAD^{tree})"
 bridge_tree="$(git -C "$bridge_root" rev-parse HEAD^{tree})"
-echo "CWINT02 PreflightOnly CoreHead=$core_pin CoreTree=$core_tree BridgeHead=$bridge_pin BridgeTree=$bridge_tree"
+echo "CWINT02 PreflightOnly CoreHead=$core_pin CoreTree=$core_tree BridgeHead=$bridge_pin BridgeTree=$bridge_tree CoreSdkPin=$core_sdk_pin BridgeSdkPin=$bridge_sdk_pin"
 if [[ "$preflight" == 1 ]]; then
   echo 'CWINT02 PreflightOnly: dotnet, Golden, RTL, independent verification and physical signoff NotRun'
   exit 0
@@ -122,10 +159,21 @@ if ! command -v dotnet >/dev/null 2>&1; then
   echo 'CWINT0208 MissingPrerequisite: .NET 11 SDK command unavailable; P14 NotRun' >&2
   exit 3
 fi
+observed_sdk="$(cd "$core_root" && dotnet --version 2>&1)" || {
+  echo 'CWINT0209 WrongSdk: dotnet --version failed; P14 NotRun' >&2
+  exit 2
+}
+if [[ "$observed_sdk" != "$core_sdk_pin" ]]; then
+  echo "CWINT0209 WrongSdk: expected $core_sdk_pin, observed $observed_sdk; P14 NotRun" >&2
+  exit 2
+fi
 echo 'CWINT02 Executing opt-in P14 regression host (candidate-only; no trust promotion)'
 dotnet run --project "$core_root/tests/CircuitWeave.P14.Cli/CircuitWeave.P14.Cli.csproj" \
   -p:EnableBridgeHwirCompat=true \
   -p:BridgeHwirProject="$hwir" \
   -p:BridgeHwirRevision="$bridge_pin" \
+  -p:CircuitWeaveRepoRoot="$core_root" \
+  -p:CircuitWeaveExpectedHeadSha="$core_pin" \
+  -p:BridgeExpectedSdkVersion="$bridge_sdk_pin" \
   -p:CircuitWeaveFrontendRoslynProject="$frontend" \
   --configuration Release

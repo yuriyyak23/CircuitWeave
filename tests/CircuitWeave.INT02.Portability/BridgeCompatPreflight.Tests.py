@@ -15,6 +15,7 @@ import tempfile
 SCRIPT = (Path(__file__).resolve().parents[2] / 'eng/cw-int-02-bridge-compat.sh')
 assert SCRIPT.exists(), SCRIPT
 checks = 0
+SDK_PIN = '11.0.100-rc.2.26504.105'  # isolated fixture only; real pin comes from reviewed call arguments
 
 def command(*args, env=None):
     return subprocess.run(args, capture_output=True, text=True, env=env, check=False)
@@ -33,7 +34,7 @@ def check(ok, name):
     print(f'PASS [{checks}] {name}')
 
 def invocation(script, bridge, core_sha, bridge_sha, *flags):
-    return command('bash', str(script), str(bridge), bridge_sha, core_sha, *flags)
+    return command('bash', str(script), str(bridge), bridge_sha, core_sha, SDK_PIN, SDK_PIN, *flags)
 
 def refused(result, code, name):
     check(result.returncode != 0 and code in result.stderr,
@@ -51,6 +52,7 @@ with tempfile.TemporaryDirectory(prefix='cw-int02-portable-') as work:
     source.write_text('<Project Sdk="Microsoft.NET.Sdk" />\n', encoding='utf-8')
     hwir.write_text('<Project Sdk="Microsoft.NET.Sdk" />\n', encoding='utf-8')
     shutil.copy2(SCRIPT, script)
+    (core / 'global.json').write_text('{"sdk":{"version":"' + SDK_PIN + '"}}\n', encoding='utf-8')
     (core / '.gitignore').write_text('obj/\nbin/\n*.evil-targets\n', encoding='utf-8')
     (bridge / '.gitignore').write_text('obj/\nbin/\n*.evil-targets\n', encoding='utf-8')
     for root in (core, bridge):
@@ -75,9 +77,17 @@ with tempfile.TemporaryDirectory(prefix='cw-int02-portable-') as work:
 
     no_tools = dict(os.environ)
     no_tools['PATH'] = '/nonexistent-cw-int02-tools'
-    no_git = command('/bin/bash', str(script), str(bridge), bs, cs, '--preflight-only', env=no_tools)
+    no_git = command('/bin/bash', str(script), str(bridge), bs, cs, SDK_PIN, SDK_PIN, '--preflight-only', env=no_tools)
     refused(no_git, 'CWINT0208', 'typed missing Git/Python prerequisite')
 
+    refused(command('bash', str(script), str(bridge), bs, cs, SDK_PIN),
+            'CWINT0201', 'missing independently reviewed Bridge SDK pin')
+    refused(command('bash', str(script), str(bridge), bs, cs, SDK_PIN, '11.0.100', '--preflight-only'),
+            'CWINT0209', 'mismatched joint-build SDK pins')
+    refused(command('bash', str(script), str(bridge), bs, cs, '11.0.100', '11.0.100', '--preflight-only'),
+            'CWINT0209', 'SDK pins mismatch Core global.json')
+    refused(command('bash', str(script), str(bridge), bs, cs, SDK_PIN, 'not-a-version', '--preflight-only'),
+            'CWINT0209', 'malformed SDK pin')
     refused(invocation(script, bridge, '0' * 40, bs, '--preflight-only'), 'CWINT0203', 'wrong Core SHA')
     refused(invocation(script, bridge, cs, '0' * 40, '--preflight-only'), 'CWINT0203', 'wrong Bridge SHA')
     refused(invocation(script, bridge / 'missing', cs, bs, '--preflight-only'), 'CWINT0201', 'missing Bridge checkout')

@@ -87,7 +87,9 @@ Opt-in P14 with a **reviewed** external Bridge revision and its sibling-free
 HB-INT-01 fixed HWIR project:
 
 ```bash
-bash eng/cw-int-02-bridge-compat.sh /absolute/other/name/bridge-checkout <bridge-40-hex> <core-40-hex>
+bash eng/cw-int-02-bridge-compat.sh /absolute/other/name/bridge-checkout \
+  <reviewed-bridge-40-hex> <reviewed-core-40-hex> \
+  <reviewed-core-sdk-version> <reviewed-bridge-sdk-version>
 ```
 
 This launcher refuses wrong Bridge AND Core checkout HEAD and passes explicit absolute Core
@@ -123,7 +125,8 @@ For a dry, *non-executing* check of two already-reviewed Git checkout revisions
 ```bash
 bash eng/cw-int-02-bridge-compat.sh \
   /absolute/path/to/bridge-checkout \
-  <reviewed-bridge-40-hex-HEAD> <reviewed-core-40-hex-HEAD> --preflight-only
+  <reviewed-bridge-40-hex-HEAD> <reviewed-core-40-hex-HEAD> \
+  <reviewed-core-sdk-version> <reviewed-bridge-sdk-version> --preflight-only
 ```
 
 A successful dry preflight prints both actual tree hashes and
@@ -138,6 +141,23 @@ The refusal contract is: `CWINT0201` missing checkout/project (exit 3),
 (exit 2), `CWINT0206` symlink/traversal/nested checkout (exit 2), and
 `CWINT0207` dirty/untracked/ignored build-affecting input (exit 2),
 and `CWINT0208` missing Git/Python/.NET prerequisite (exit 3).
+`CWINT0209` refuses malformed, mismatched or incorrect SDK pins (exit 2).
+The caller must explicitly review and supply **both** Core and Bridge SDK versions;
+the joint MSBuild graph requires identical versions, and Core `global.json`
+must match. A successful `--preflight-only` validates declared pins and
+Git input trees but does **not** claim an installed SDK; actual mode compares
+`dotnet --version` with the reviewed version before executing tests.
+The launcher now passes `CircuitWeaveRepoRoot`, `CircuitWeaveExpectedHeadSha`,
+and `BridgeExpectedSdkVersion` into the opt-in HWIR project.
+
+**Separate Bridge-owned blocker (not silently fixed in Core):**
+at HybridCPU-Compilers `master@797b6dd4fc1c7a44f958ebb22d43e745d0e6938c`,
+`Compilers/HybridCPU_Compiler/HardwareBridge/HWIR/HardwareBridge.Hwir.csproj`
+still unconditionally includes three `../../../../../CircuitWeave-main/...`
+`ProjectReference` entries. These are not portable across renamed checkouts.
+The Bridge owner must remove/parameterize these reverse references under
+independently pinned Core paths, with CI validation, before the joint
+opt-in P14 build can be claimed Passed. Legacy fixtures are not RTL proof.
 Strict clean checkouts are intentional; legitimate local development changes
 must be committed and explicitly re-pinned before this compatibility run.
 
@@ -173,3 +193,12 @@ sentinel was unchanged at SHA-256
 `2804b4248973e6b4adc13f15f1e816f36eba9d9b31899a69aa57df7e96a25276`.
 Runtime .NET11, original HybridCPU Golden, target observation and downstream
 verification remain **NotRun/Blocked**; the local machine has no `dotnet`.
+
+
+### CI follow-up for SDK-pin hardening (2026-11-20)
+
+The 18/18 check result and SHA digests quoted above describe the **historical
+pre-SDK-pin launcher**, not this PR's changed script. The added SDK-pin mutations
+are **Implemented, NotRun locally, NotRun in CI** until a job actually executes
+those steps. Do not reuse the historical output SHA as proof for the current
+launcher. At this audit the relevant PR job had no assigned runner and zero steps.

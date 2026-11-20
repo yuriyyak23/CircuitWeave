@@ -19,7 +19,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0 # required by origin/main...HEAD ownership gate
+          fetch-depth: 0 # required for PR ownership diff against origin/master
       - uses: actions/setup-dotnet@v4
         with:
           global-json-file: global.json
@@ -36,14 +36,20 @@ jobs:
           dotnet run --project tests/CircuitWeave.P04.Elaboration/CircuitWeave.P04.Elaboration.csproj -c Release --no-build | tee /tmp/cw-p04-1.log
           dotnet run --project tests/CircuitWeave.P04.Elaboration/CircuitWeave.P04.Elaboration.csproj -c Release --no-build | tee /tmp/cw-p04-2.log
           cmp /tmp/cw-p04-1.log /tmp/cw-p04-2.log
-      - name: Exclusive ownership regression guard
+      - name: Exclusive P04 ownership guard on P04 feature pull requests
+        if: ${{ github.event_name == 'pull_request' && (startsWith(github.head_ref, 'feat/cw-p04-') || startsWith(github.head_ref, 'fix/cw-p04-')) }}
         shell: bash
         run: |
           set -euo pipefail
-          git fetch --no-tags origin main
-          git diff --name-only origin/main...HEAD | while IFS= read -r path; do
+          git fetch --no-tags origin master
+          changed="$(git diff --name-only origin/master...HEAD)"
+          if [[ -z "$changed" ]]; then
+            echo 'P04 ownership guard: empty change set' >&2
+            exit 1
+          fi
+          while IFS= read -r path; do
             case "$path" in
               src/CircuitWeave.Components/*|tests/CircuitWeave.P04.Elaboration/*|.github/workflows/cw-p04-elaboration.yml|docs/implementation/P04_*.md) ;;
               *) echo "P04 path ownership violation: $path" >&2; exit 1 ;;
             esac
-          done
+          done <<< "$changed"
