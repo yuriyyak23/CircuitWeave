@@ -1,0 +1,13 @@
+{
+  "Schema": "circuitweave.cwint03.bridge-producer-fixture-lock/v1",
+  "Disposition": "unqualified-synthetic-producer-fixture",
+  "BridgeRepository": "yuriyyak23/HybridCPU-Compilers",
+  "BridgeCommit": "797b6dd4fc1c7a44f958ebb22d43e745d0e6938c",
+  "ProducerPath": "Compilers/HybridCPU_Compiler/HardwareBridge/Tests/CscCoreV2Parity/emit_fixture.py",
+  "ProducerBlobSha1": "c2a5321d4657fa6f9621be606aa45d5cf201afad",
+  "ExpectedIndexSha256": "8F4B195CE064F06DC24C67383BD57A3497A5FBCCE959BB64360605AF18F50E7E",
+  "ExpectedClosureSha256": "8107F7A9B676F2A39558A3FF333FABE9E547E63A45F1E57EF4104AC679A83520",
+  "ExpectedRoot": {"TypeName": "Fixture", "MethodName": "F", "MetadataToken": null, "TypeArguments": [], "MethodArguments": []},
+  "HistoricalProducerCi": "https://github.com/yuriyyak23/HybridCPU-Compilers/actions/runs/44570684887",
+  "Scope": "Exact HB production encoder, synthetic Csc observation fixture, not Golden/real Csc/PE/PDB"
+}

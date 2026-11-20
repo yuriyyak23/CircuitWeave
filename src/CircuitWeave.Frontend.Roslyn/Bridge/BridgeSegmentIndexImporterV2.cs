@@ -97,7 +97,8 @@ public static class BridgeSegmentIndexImporterV2
                 if (token is null && roots.Any(other =>
                     other.TypeName == type && other.MethodName == method))
                     Refuse("CWINT03_V2_ROOT", "Ambiguous root overload.");
-                roots.Add(new(type, method, token, typeArgs, methodArgs));
+                roots.Add(new(type, method, token,
+                    Array.AsReadOnly(typeArgs), Array.AsReadOnly(methodArgs)));
             }
             foreach (var r in roots.Where(r => r.MetadataToken is null))
                 if (roots.Count(x => x.TypeName == r.TypeName && x.MethodName == r.MethodName) != 1)
@@ -206,6 +207,27 @@ public static class BridgeSegmentIndexImporterV2
             string actualClosure = Convert.ToHexString(closureHasher.GetHashAndReset());
             if (actualClosure != expectedClosure)
                 Refuse("CWINT03_V2_CLOSURE_SHA", "Ordered full closure digest differs.");
+            // Double-read all physical inputs after the full ordered import. A file or
+            // manifest chunk changed after its first successful read must not yield a
+            // receipt. This detects drift, but is NOT an atomic filesystem snapshot:
+            // CW-INT-04 must still freeze/recheck before trusting executable bodies.
+            foreach (JsonElement descriptor in chunks.EnumerateArray())
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                string chunkPath = Id(descriptor, "Path");
+                OwnedFileReader.Verify(
+                    OwnedFileReader.Resolve(root, chunkPath),
+                    Hash(descriptor, "Sha256"),
+                    descriptor.GetProperty("Bytes").GetInt64(), cancellationToken);
+            }
+            foreach (BridgeCapturedInput input in captured)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                OwnedFileReader.Verify(
+                    OwnedFileReader.Resolve(root, input.RelativePath),
+                    input.Sha256, input.Bytes, cancellationToken,
+                    validateUtf8: input.Role == "source");
+            }
             string receipt = BridgeSidecarImporterV1.Sha(Utf8.GetBytes(string.Join("\n",
                 captured.Select(x => x.Role + "\t" + x.RelativePath + "\t" + x.Bytes +
                                      "\t" + x.Sha256)) + "\n"));

@@ -151,7 +151,7 @@ static class Program
     record IndexFixture(byte[] IndexBytes, string ClosureSha, string IndexSha, string FirstChunk);
 
     static IndexFixture V2(string root, int count, bool reorderRows = false,
-        bool caseCollision = false)
+        bool caseCollision = false, bool mixedRoles = false, bool invalidRole = false)
     {
         var rows = new List<string>();
         for (int i = 0; i < count; i++)
@@ -162,7 +162,13 @@ static class Program
             File.WriteAllBytes(Path.Combine(root, path), Bytes(content));
             rows.Add(JsonSerializer.Serialize(new
             {
-                Path = path, Role = "source", Sha256 = Hash(content), Bytes = Bytes(content).Length
+                Path = path,
+                Role = invalidRole && i == 1 ? "invalid-role" :
+                    mixedRoles && i == 1 ? "compiler-pdb" :
+                    mixedRoles && i == 2 ? "compiler-pe" :
+                    mixedRoles && i == 3 ? "metadata-only" :
+                    mixedRoles && i == 4 ? "owned-body" : "source",
+                Sha256 = Hash(content), Bytes = Bytes(content).Length
             }) + "\n");
         }
         var chunkRows = new List<(string Path, string Sha256, long Bytes, int Rows)>();
@@ -379,10 +385,42 @@ static class Program
         var v2Passed = ImportV2(root, v2);
         Expect(v2Passed, BridgeImportState.Candidate, "CWINT03_V2_UNQUALIFIED_CLOSURE");
         Check(v2Passed.Inputs?.Count == 1200, "1200 actual unique source file reads");
+        Check(v2Passed.Roots is { Count: 1 } &&
+              v2Passed.Roots[0].TypeArguments is not string[] &&
+              v2Passed.Roots[0].MethodArguments is not string[],
+            "returned unqualified root generic arguments cannot be mutated as arrays");
         Check(v2Passed.ClosureSha256 == v2.ClosureSha, "full closure digest was recomputed");
         Check(v2Passed.IndexSha256 == v2.IndexSha &&
               v2Passed.IndexSha256 != v2Passed.ClosureSha256,
             "independent index pin binds selectors and chunk table, distinct from file closure");
+        // Keep chunk/source SHA bytes valid while changing only indexed wire keys.
+        byte[] unexpectedField = Bytes(Utf8.GetString(v2.IndexBytes).Replace(
+            "\"ClosureSha256\":", "\"Unexpected\":true,\"ClosureSha256\":",
+            StringComparison.Ordinal));
+        Expect(ImportV2(root, v2 with { IndexBytes = unexpectedField,
+            IndexSha = Hash(unexpectedField) }), BridgeImportState.Rejected,
+            "CWINT03_V2_SCHEMA");
+        byte[] duplicateField = Bytes(Utf8.GetString(v2.IndexBytes).Replace(
+            "\"Roots\":", "\"Schema\":\"circuitweave.bridge-source-closure-index/v2\",\"Roots\":",
+            StringComparison.Ordinal));
+        Expect(ImportV2(root, v2 with { IndexBytes = duplicateField,
+            IndexSha = Hash(duplicateField) }), BridgeImportState.Rejected,
+            "CWINT03_V2_SCHEMA");
+        StagedV2Tests.Local(root, v2.IndexBytes, v2.IndexSha, v2.ClosureSha);
+        // Test-only role-labelled bytes: no PE/PDB executable authenticity is claimed.
+        // Every path still has real physical bytes and a separately rechecked hash.
+        var roleFixture = V2(root, 1200, mixedRoles: true);
+        var roleResult = ImportV2(root, roleFixture);
+        Expect(roleResult, BridgeImportState.Candidate, "CWINT03_V2_UNQUALIFIED_CLOSURE");
+        Check(roleResult.Inputs is not null &&
+              new[] { "source", "owned-body", "metadata-only", "compiler-pe", "compiler-pdb" }
+                  .All(role => roleResult.Inputs.Any(x => x.Role == role)),
+              "all roles retained as unqualified source/image claims");
+        File.WriteAllBytes(Path.Combine(root, "big/00001.cs"), [0x00, 0x01, 0x02]);
+        Expect(ImportV2(root, roleFixture), BridgeImportState.Rejected, "CWINT03_STALE_BYTES");
+        var wrongRole = V2(root, 1200, invalidRole: true);
+        Expect(ImportV2(root, wrongRole), BridgeImportState.Rejected, "CWINT03_V2_ROLE");
+        v2 = V2(root, 1200);
         Expect(ImportV2(root, v2 with { IndexSha = new string('0', 64) }),
             BridgeImportState.Rejected, "CWINT03_V2_INDEX_SHA");
         Expect(ImportV2(root, v2 with { IndexSha = "" }),
@@ -472,8 +510,9 @@ static class Program
         Console.WriteLine($"PASS v2 actual capture={ImportV2(root, v2).WorkspaceCaptureSha256}");
     }
 
-    static int Main()
+    static int Main(string[] args)
     {
+        if (args.Length != 0) return StagedV2Tests.External(args);
         string temp = Path.Combine(Path.GetTempPath(), "cw-int-03-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(temp);
         try
