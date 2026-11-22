@@ -7,6 +7,27 @@
     "matrix": "../../../artifacts/processor-20261114/integration-20261121/integration-matrix.json",
     "report": "../../../artifacts/processor-20261114/integration-20261121/README.md",
     "hostedCIRecheck": "../../../artifacts/processor-20261114/hosted-ci-recheck-20261122/runs.json",
+    "currentRepositorySnapshot": {
+      "date": "2026-11-22",
+      "core": {
+        "localHead": "90df71728ba84fe008f3755cf6e64aa818914202",
+        "remoteMaster": "90df71728ba84fe008f3755cf6e64aa818914202",
+        "parent": "5431e4f7748b897d09b99c2952de689f20547ae7",
+        "worktree": "Dirty: CWINT-03/CWINT-04/roadmap/backlog documents and CWINT-04 test output line.",
+        "actionsApi": "HTTP 404; current hosted Core runs could not be queried. Git ls-remote did verify the branch head."
+      },
+      "bridge": {
+        "localHead": "e0fdfdebd537ecfbd67b5fd853940f061a5c41ae",
+        "remoteMaster": "0d18ae1acc34a582cc8c3b93d01394bc68f598b1",
+        "worktree": "Dirty in the authorized HardwareBridge subtree; pre-existing edits preserved.",
+        "remoteDelta": "One commit removes TempEnv only; no local update was taken because those paths are outside authorized scope."
+      },
+      "golden": {
+        "pinnedCommit": "6946ccab9d888f7dae0a4d8e18480f436138acd9",
+        "captureTrackedTree": "243a67c8ef462c1da2d1f06df9bee2c31508cb40",
+        "captureSource": "Clean isolated pinned checkout; before/after tracked state unchanged."
+      }
+    },
     "hostedStatus": "Latest relevant hosted runs failed on historical Bridge SHA e0fdfde; local dirty changes are unhosted; current remote master is 0d18ae1 but has no run",
     "hostedEvidenceRecheck": {
       "bridgeRemote": "https://github.com/yuriyyak23/HybridCPU-Compilers",
@@ -38,7 +59,7 @@
         }
       ],
       "runLogs": "GitHub job log endpoints returned HTTP 403; step conclusions are available, failure details are not independently confirmed from logs.",
-      "coreRemoteActionsApi": "HTTP 404 for the configured CircuitWeave origin; remote head and hosted Core jobs unavailable from this unauthenticated check."
+      "coreRemoteActionsApi": "Git ls-remote verified CircuitWeave master at 90df71728ba84fe008f3755cf6e64aa818914202; GitHub Actions API returned HTTP 404, so current hosted Core run evidence remains unavailable."
     },
     "scope": "Local working bytes and bounded tests. Hosted trusted handoff and Processor acceptance remain open.",
     "latestLocalObservation": {
