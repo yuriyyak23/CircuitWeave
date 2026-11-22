@@ -52,3 +52,93 @@ On a functioning runner and with that secret the workflow:
 - **P02/P06/P08 and ToolBridge owners:** independently qualified bindings, verification and accepted RTL gates. **Blocked/NotRun**, outside this PR.
 
 No symlink/reparse or TOCTOU mitigation here constitutes an OS-level atomic openat-style tree pin. Future accepted-binding transport needs immutable file descriptor/snapshot semantics plus independent live provenance, not a self-consistent Bridge index.
+
+## Local recheck, 2026-11-21
+
+The exact RC2 SDK ran the production Bridge encoder byte parity on Windows and WSL. The independent Core staged reader consumed the resulting five-input synthetic package, matched the frozen index and closure digests above, and refused modified bytes. The expanded producer matrix checks 1, 64, 65 and 1,001 rows with 23 paired Python/.NET refusals. The separate CW-R3 fixture checks a pinned Csc profile, MethodDef and independently reproduced PE/PDB through scalar HWIR validation. Its native RTL stage refuses the unavailable approved backend.
+
+### 2026-11-22 follow-up: Csc closure sidecar
+
+The Bridge stage producer now emits the candidate Csc closure profile alongside the V2 index. The disposable independent Core host invokes `CscClosureProfileV1.Audit` using explicit index, closure and profile SHA pins after the raw V2 importer returns Candidate. Local synthetic fixture result: `CandidateOnly`, 1 command, 5 files, 1 generated file; appending a byte to the sidecar while keeping the reviewed SHA is rejected. Exact run pins and source hashes: `artifacts/processor-20261114/csc-profile-sidecar-fixture-20261122/receipt.json`.
+
+This closes only local transport parsing/crosswalk coverage. The reader is not yet connected to CW-R3 composition; the fixture is synthetic, worktrees were dirty, and no hosted trusted handoff or Golden execution was performed. Hosted clean-pin CI and rehashed semantic sidecar mutations remain open.
+
+### CW-R3 composition follow-up — 2026-11-22
+
+The preceding status records the earlier local checkpoint. `QualifiedBridgeCandidatePipeline` now requires `--csc-closure-profile` plus an external SHA-256, invokes the independent sidecar reader against the imported V2 index/live workspace, and repeats that audit inside the live drift guard before stage publication. The CLI result reports the sidecar SHA/index/closure pins and preserves `CandidateOnly`, `NotEstablished`, `NotEstablished`, `NotAdmitted` claims. CWR3's synthetic composition fixture confirms missing sidecar rejection and rejects a false `Execution=Observed` claim even when its outer SHA is recomputed. Exact local pins/results: `artifacts/processor-20261114/cwr3-closure-sidecar-20261122/receipt.json`.
+
+The separate `RoslynCscProfileV2` still drives the bounded independent source re-emit; closure sidecar audit is an additional crosswalk gate and does not replace or broaden that profile's supported input scope. This is not Golden/hosted evidence, and native RTL, independent equivalence, trust, and Processor acceptance remain open.
+
+The synthetic producer pin and current trusted cross-repository pin serve different gates. The trusted dispatch requires protected Bridge master, clean approved Core and Bridge SHA, scoped read access and a positive paired receipt. [Local results and hosted run summaries](../../artifacts/processor-20261114/integration-20261121/README.md).
+
+Body audit дополнительно указывает `captureLinkage=NotEstablished` и `sourceMapIrMapping=NotEstablished`: SHA capture не доказывает связи с PE/PDB, а проверка PDB-координат не реконструирует IR-index mapping. [Контрольные случаи](../../artifacts/processor-20261114/body-linkage-audit-20261122/receipt.json). Нужен независимый versioned verifier; candidate не повышается до admission.
+
+Core byte-preflight versioned inventory локально проверил 1 352 staging-копии captured Golden bytes и десять отказов ([receipt](../../artifacts/processor-20261114/full-csc-inventory-20261122/receipt.json)). Manifest получен из capture, не извне одобрен; response не разобран, completeness, execution, ownership и независимый re-emit остаются NotEstablished.
+
+Отдельный SDK Roslyn harness сопоставил сохранённый Golden RSP (1 323 args) и упорядоченные группы captured paths; девять отрицательных проверок в [receipt](../../artifacts/processor-20261114/rsp-inventory-20261122/receipt.json). Штатный Core использует иные Roslyn binaries и отклоняет C# 15 с CS1617. Mapping не утверждён извне; исполнение, полная семантика argv, ownership и независимый re-emit не доказаны.
+
+Изолированный Core-owned SDK response tool локально прошёл Golden и десять отказов ([receipt](../../artifacts/processor-20261114/csc-response-tool-20261122/receipt.json)); он не подключён к основному CLI. Регистрозависимое сравнение отклоняет подмену mapping; одобрение pins, execution и re-emit остаются открыты.
+
+Локальный Core CLI candidate-only response preflight вызвал отдельный SDK tool на Golden capture; [receipt](../../artifacts/processor-20261114/csc-response-cli-integration-20261122/receipt.json). В тесте CLI runtimeconfig временно переключён на RC2; stable runtime, output paths, input completeness, ownership и trusted handoff не квалифицированы.
+
+Обновление response audit: пути PE/PDB и generated directory сопоставлены с локальным capture-derived mapping; 50 индексированных generated paths находятся внутри каталога. `/refout`, полнота/фактическая эмиссия и происхождение generated bytes не установлены. [Receipt](../../artifacts/processor-20261114/csc-response-tool-20261122/receipt.json). Предыдущее OutputPaths=NotCompared относится к старой версии.
+
+Локальный V2 inventory проверил связь parsed `/refout` с capture-derived path и SHA staged reference assembly ([receipt](../../artifacts/processor-20261114/csc-response-tool-20261122/v2-refout-receipt.json)); execution и provenance не установлены. Текущая проверка generated каталога нашла 50 matching файлов без лишних ([evidence](../../artifacts/processor-20261114/integration-20261121/generated-availability-20261122.json)), не атомарный snapshot.
+
+Свежий изолированный Csc replay: 1 299 captured inputs проверены в клоне, refout и 50 generated outputs совпали, PE/PDB имеют другие SHA; причина не изолирована. [Receipt](../../artifacts/processor-20261114/integration-20261121/golden-release/isolated-replay-20261122.json). Первоначальные file reads и generator side effects не трассированы; trusted handoff остаётся открытым.
+
+Повторный изолированный helper replay проверил 1 296 уникальных inputs, в том числе 191 внешний; refout и 50 generated совпали, PE/PDB отличаются. [Qualification](../../artifacts/processor-20261114/integration-20261121/golden-release/isolated-helper-replay-qualification-20261122.json), [структурное сравнение](../../artifacts/processor-20261114/integration-20261121/golden-release/PE_PDB_STRUCTURAL_DIFF_20261122.md). Все 30 561 IL hashes совпали, но metadata/MVID/PDB и пути различаются; причинный эксперимент не выполнен.
+
+Локальный generated snapshot checker проверил 50 файлов против pinned inventory без утверждения execution/provenance ([результат](../../artifacts/processor-20261114/generated-output-set-20261122d/final-check.json)). Контроль при одинаковом cwd и изменении трёх output paths дал различия PE/PDB при совпадающих refout/generated ([receipt](../../artifacts/processor-20261114/integration-20261121/golden-release/output-path-control-20261122/receipt.json)); отдельное влияние cwd не установлено.
+
+При фиксированном cwd отдельное изменение `/out` изменило PE, `/refout` не изменило измеренные outputs, `/generatedfilesout` изменило PE/PDB; 50 generated outputs совпали. [Контроль](../../artifacts/processor-20261114/integration-20261121/golden-release/output-switch-isolation-20261122/output-switch-isolation.json). Причина полного расхождения captured PE/PDB остаётся открытой.
+
+Core candidate composition сопоставил response/inventory и 50 generated файлов по ordinal, hash и origin-relative path ([evidence](../../artifacts/processor-20261114/generated-output-preflight-golden-v1/positive.log)); pins локальные, execution/ownership/admission не установлены. Controlled replay изолировал эффекты трёх output switches ([report](../../artifacts/processor-20261114/integration-20261121/golden-release/output-switch-isolation-20261122/output-switch-isolation.json)); captured PE/PDB parity остаётся открытой.
+
+Контроль только `/pathmap` изменил PE/PDB при совпадающих refout и generated outputs; captured PE/PDB parity не достигнута ([report](../../artifacts/processor-20261114/integration-20261121/golden-release/PATHMAP_ONLY_CONTROL_20261122.md)). Это ограниченный локальный replay, не trusted handoff.
+
+Локальный machine-bound Core replay verifier перепроверил доступные declared bytes и output set ([результат](../../artifacts/processor-20261114/csc-replay-verifier-20261122/positive.json)); исходные file reads, provenance и атомарность не установлены, production portability не заявлена.
+
+Локальный candidate join связывает claims preflight и replay по 50 generated rows ([result](../../artifacts/processor-20261114/csc-full-closure-candidate-20261122/positive.json)), не перечитывая underlying bytes и не устанавливая execution, completeness или admission.
+
+Коррекция byte-level join: старая версия перечисляла sealed generated paths без rehash их contents; исправленная версия проверяет bytes в трёх деревьях, altered sealed copy отвергнута ([tests](../../artifacts/processor-20261114/csc-full-closure-candidate-20261122/negative-cases.json)). Это не доказывает execution/provenance.
+
+### 2026-11-22 — capture root separation and repeat replay
+
+The candidate full-closure join previously accepted the same directory for capture and replay and counted its bytes twice. It now rejects equal or lexically nested sealed, raw and replay roots, including a drive root; linked path components are rejected separately. The final targeted build and positive/14 negative cases are in Core `artifacts/processor-20261114/csc-full-closure-roots-20261122-final/negative-cases.json`. Root separation does not establish physical independence, execution, provenance, atomicity or admission.
+
+An isolated replay followed by the same Csc invocation at the same cwd, response and output paths produced matching PE, PDB, refout and all 50 generated files; `artifacts/processor-20261114/replay-cause-20261122/repeat-comparison.json` records the comparison. This does not identify the cause of the captured PE/PDB mismatch. The V2 Csc profile is passed through composition in the current sources, but currently rejects analyzers, generators and generated sources and bounds source/reference counts to 128; the captured Golden closure exceeds these limits. Full independent handoff remains open.
+
+### Pinned Golden task observation, 2026-11-22
+
+A clean TEMP clone at the fixed Golden commit built successfully with the pinned RC2 SDK. Five live MSBuild Csc task events were captured; the main project event carried 1,104 source arguments, 180 reference switches and 10 analyzer switches. [Receipt](../../artifacts/processor-20261114/golden-pinned-csc-task-capture-20261122/receipt.json). The task-level command is useful inventory evidence but is not an OS process witness, compile-time byte closure, generator-completeness proof, independent Core import or trusted admission. R1-01 has not been qualified for Golden use.
+
+### Windows task-command projection, 2026-11-22
+
+Bridge added a Windows-only, pinned task-event projector using CommandLineToArgvW. It preserves ordered command tokens, refuses response files, and records cwd as unknown. On the fixed Golden event set, the main project projects 1,104 source arguments, 180 references, 10 analyzers, 2 analyzer configs and 3 embedded inputs. [Projection receipt](../../artifacts/processor-20261114/golden-pinned-csc-task-capture-20261122/projection-receipt.json). Stale-pin and @rsp refusal checks passed. This is task-command inventory, not OS argv or file-read evidence; input hashing/staging and independent Core import remain open.
+
+### 2026-11-22 — pinned Golden response-file capture
+
+A separate clean TEMP clone of Golden commit `6946ccab9d888f7dae0a4d8e18480f436138acd9` was rebuilt on Ubuntu WSL with SDK `11.0.100-rc.2.26504.105` (Core HEAD `b5c44685197a40df99a4d48891120b12475c6ca5`; Bridge HEAD `e0fdfdebd537ecfbd67b5fd853940f061a5c41ae`; neither identifier claims these dirty working bytes are committed). The separate Windows PowerShell VMX lineage verifier succeeded, then only that Windows-shell MSBuild target was disabled in the Linux invocation. Exit 0, five successful task events, five captured response files, and clean tracked status before/after.
+
+The main `HybridCPU_ISE.csproj` Csc task is cross-linked to Csc PID 676 by the exact response path in task interval/OS exec. Its response bytes are 124,246 bytes, SHA-256 `0c4cae5ac1aca2cdb6b6df1c7e7ab55fe98a773927760b568c563db3d0d17b74`; compiler exited 0. [Immutable task events, all five response files, main process trace, and hashes](../../artifacts/processor-20261114/golden-linux-csc-rsp-observation-20261122/receipt.json).
+
+This remains an unqualified Linux observation: it does not prove Windows production execution, source/reference/analyzer bytes read by Csc, generator output closure, provenance admission, or hardware equivalence. The full 1,104-source Golden task remains outside RoslynCscProfileV2's supported subset.
+
+### 2026-11-22 — Core compiler-source inventory vs binding roots
+
+CW-R3 now permits a profile-bound `source` row to be a compiler-required source that is not itself an approved binding root. The main selected root remains checked against the approved manifest; `owned-body` rows still require independent call-graph ownership; `unselected` remains refused. The synthetic fixture includes `src/AdditionalCompilerInput.cs` as a compiler source outside the binding roots and passes the freshly rehashed `unselected`-role refusal plus existing fail-closed cases. [Build/run receipt](../../artifacts/processor-20261114/cwr3-additional-source-20261122-final/receipt.json), Core local HEAD `b5c44685197a40df99a4d48891120b12475c6ca5`.
+
+This fixes composition semantics for multi-file compiler closures only. It does not lift production scale bounds or implement analyzer/source-generator replay; V2 still refuses the Golden analyzer/generator profile and independent closure remains unadmitted.
+
+### 2026-11-22 — Csc source bytes reconstructed from process reads
+
+The exact main response file names 1,104 distinct `.cs` inputs. A bounded audit of the Csc process/thread tree (`PID 676`, 67 trace files) reconstructed complete `read`/`pread64` buffers for all 1,104 paths: 8,978,960 bytes total. Each reconstructed digest matches the corresponding post-build byte in the clean pinned clone. The normalized response-file source path set equals the captured manifest set (1,104/1,104); the source archive and 67-thread trace archive were independently rechecked. [Receipt, source manifest, raw traces, reconstructed source archive, and validation](../../artifacts/processor-20261114/golden-linux-csc-source-read-observation-20261122/receipt.json).
+
+This is still unqualified Linux evidence. It does not capture/reference-hash the 180 references, analyzers/configs, embedded inputs, or in-memory analyzer/generator outputs, and it is not a Core independent admission or trusted handoff. Windows production execution and all hardware/Processor gates remain open.
+
+### 2026-11-22 — Windows task observation and cross-runtime source/IL comparison
+
+On a clean isolated clone at pinned Golden `6946ccab9d888f7dae0a4d8e18480f436138acd9`, Windows Release build succeeded under SDK `11.0.100-rc.2.26504.105`; five MSBuild Csc task events succeeded and tracked tree `243a67c8ef462c1da2d1f06df9bee2c31508cb40` remained unchanged. The main task projection enumerates 1,104 source, 180 reference, 10 analyzer, 2 analyzer-config and 3 embedded arguments; it contains no `@response` token. The Windows task source tokens were resolved against the build invocation project directory for a post-build current-file snapshot; the logger does not record Csc cwd or read buffers. That source path set equals the Linux main-response manifest. Across 1,104 archived C# inputs, 1,102 byte hashes match; two generated files differ only in CRLF/LF and all normalized source text matches. A Linux rebuild of the same pinned clone then passed. [Windows task/source/PE receipt](../../artifacts/processor-20261114/golden-windows-csc-task-observation-20261122/attempt-03/receipt.json).
+
+An independent `PEReader` comparison found all 30,561 method definitions present on both sides with zero differences in method keys, raw signature blobs, IL byte streams, or `MethodAttributes`/`MethodImplAttributes` flags between the Linux and Windows PE outputs. PE/PDB hashes differ, and the two SDK installations' `csc.dll` bytes also differ despite the same version label. This is bounded software parity only: Windows OS process/read buffers and Csc cwd were not observed; references/analyzers/config/embedded bytes were not archived in this package; full PE/PDB/source-map, analyzer side effects, independent Core admission, trust and hardware equivalence remain open.

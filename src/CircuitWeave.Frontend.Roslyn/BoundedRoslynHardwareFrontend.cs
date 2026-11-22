@@ -2,6 +2,7 @@ using System.Numerics;
 using System.Security.Cryptography;
 using System.Text;
 using CircuitWeave.Bindings;
+using CircuitWeave.Bindings.Resolution;
 using CircuitWeave.Contracts;
 using CircuitWeave.Frontend;
 using CircuitWeave.HWIR;
@@ -13,7 +14,7 @@ using Microsoft.CodeAnalysis.Operations;
 namespace CircuitWeave.Frontend.Roslyn;
 
 /// <summary>
-/// Immutable, single-source byte snapshot for the bounded candidate-only semantic frontend.
+/// Immutable compiler input byte snapshot for the bounded candidate-only semantic frontend.
 /// This is NOT an independent P02/CW-INT-04 source verifier or a HardwareBridge sidecar reader.
 /// The caller must independently qualify all compiler/assembly provenance before acceptance.
 /// </summary>
@@ -22,6 +23,26 @@ public sealed class PinnedRoslynCandidateInputs
     private readonly byte[] _source;
     private readonly byte[] _coreLibrary;
     private readonly string[] _defines;
+    private readonly RoslynIndependentBindingCapture? _profiledCapture;
+    private readonly string? _profileDigest;
+
+    public PinnedRoslynCandidateInputs(RoslynIndependentBindingCapture capture, string primarySourcePath)
+    {
+        ArgumentNullException.ThrowIfNull(capture);
+        if (capture.CscProfile is null)
+            throw new ArgumentException("An explicit Csc v2 profile is required.", nameof(capture));
+        RoslynBindingCapturedFile primary = capture.Sources.Single(f => f.RelativePath == primarySourcePath);
+        _profiledCapture = capture;
+        _profileDigest = RoslynIndependentBindingSourceVerifier.ComputeCompilerInputsDigest(capture,
+            Hash(capture.Pe), Hash(capture.Pdb));
+        _source = primary.Bytes.ToArray();
+        _coreLibrary = [];
+        _defines = [];
+        SourcePath = primary.RelativePath;
+        AssemblyName = capture.AssemblyName;
+        SourceByteSha256 = Hash(_source);
+        CoreLibrarySha256 = "";
+    }
 
     public PinnedRoslynCandidateInputs(string sourcePath, string assemblyName,
         byte[] sourceBytes, byte[] coreLibraryImage, IEnumerable<string>? defines = null)
@@ -58,6 +79,12 @@ public sealed class PinnedRoslynCandidateInputs
     public string ComputeInputsDigest(HwToolchainIdentity toolchain)
     {
         ArgumentNullException.ThrowIfNull(toolchain);
+        if (_profileDigest is not null)
+            return Hash(Encoding.UTF8.GetBytes(System.Text.Json.JsonSerializer.Serialize(new
+            {
+                Schema = "CircuitWeave/roslyn-bounded-candidate-inputs/v2",
+                SourcePath, AssemblyName, CompilerInputsDigest = _profileDigest, Toolchain = toolchain
+            })));
         return Hash(Encoding.UTF8.GetBytes(string.Join("\n", new[]
         {
             "CircuitWeave/roslyn-bounded-candidate-inputs/v1",
@@ -69,9 +96,25 @@ public sealed class PinnedRoslynCandidateInputs
     }
 
     public HardwareSourceRequest CreateRequest(HwToolchainIdentity toolchain,
-        string exactRootSelector) => new([SourcePath], [exactRootSelector],
-            ["sha256:" + CoreLibrarySha256], [exactRootSelector],
-            toolchain, ComputeInputsDigest(toolchain));
+        string exactRootSelector) => new(
+            _profiledCapture?.Sources.Select(f => f.RelativePath).ToArray() ?? [SourcePath],
+            [exactRootSelector],
+            _profiledCapture?.Metadata.Select(f => "sha256:" +
+                Convert.ToHexString(SHA256.HashData(f.Bytes.Span)).ToLowerInvariant()).ToArray() ??
+                ["sha256:" + CoreLibrarySha256],
+            [exactRootSelector], toolchain, ComputeInputsDigest(toolchain));
+
+    internal Dictionary<string, string> SourcePins() =>
+        _profiledCapture?.Sources.ToDictionary(f => f.RelativePath,
+            f => Convert.ToHexString(SHA256.HashData(f.Bytes.Span)).ToLowerInvariant(),
+            StringComparer.Ordinal) ?? new(StringComparer.Ordinal) { [SourcePath] = SourceByteSha256 };
+
+    internal bool MatchesSdk(string sdk) =>
+        _profiledCapture?.CscProfile?.SdkPin is not string pinned || pinned == sdk;
+
+    internal bool MetadataMatchesLegacyRuntime() => _profiledCapture is not null ||
+        CryptographicOperations.FixedTimeEquals(SHA256.HashData(File.ReadAllBytes(typeof(object).Assembly.Location)),
+            Convert.FromHexString(CoreLibrarySha256));
 
     /// <summary>Only a test/authoring convenience. This derived hash is NOT source qualification.</summary>
     public HardwareBindingSource DescribeSource(string repository, string commit,
@@ -87,13 +130,15 @@ public sealed class PinnedRoslynCandidateInputs
         };
         IMethodSymbol[] methods = compilation.GetTypeByMetadataName(type)?
             .GetMembers(member).OfType<IMethodSymbol>().Where(m =>
+                m.DeclaringSyntaxReferences is [var declaration] && declaration.SyntaxTree.FilePath == SourcePath &&
                 m.Parameters.Select(p => RoslynHardwareSymbolFingerprint.CanonicalType(p.Type))
                     .SequenceEqual(parameters, StringComparer.Ordinal) &&
                 RoslynHardwareSymbolFingerprint.CanonicalType(m.ReturnType) == returnType).Take(2).ToArray() ?? [];
         if (methods.Length != 1 || compilation.GetDiagnostics().Any(d => d.Severity == DiagnosticSeverity.Error))
             throw new ArgumentException("Requested method is not a uniquely compilable source-owned symbol.");
         IMethodSymbol method = methods[0];
-        string textHash = RoslynHardwareSymbolFingerprint.ComputeSourceDigest(compilation.SyntaxTrees.Single());
+        string textHash = RoslynHardwareSymbolFingerprint.ComputeSourceDigest(
+            method.DeclaringSyntaxReferences.Single().SyntaxTree);
         return identity with
         {
             SourceDigest = textHash,
@@ -101,8 +146,10 @@ public sealed class PinnedRoslynCandidateInputs
         };
     }
 
-    internal CSharpCompilation Compile()
+    internal CSharpCompilation Compile(CancellationToken cancellationToken = default)
     {
+        if (_profiledCapture is not null)
+            return RoslynIndependentBindingSourceVerifier.Compile(_profiledCapture, cancellationToken);
         string text = new UTF8Encoding(false, true).GetString(_source);
         CSharpParseOptions parse = new(LanguageVersion.Preview,
             DocumentationMode.Parse, SourceCodeKind.Regular, preprocessorSymbols: _defines);
@@ -125,7 +172,7 @@ public sealed class BoundedRoslynCandidateException(string code, string message)
 }
 
 /// <summary>
-/// Exact-symbol, single-file, straight-line scalar IOperation -> canonical HWIR candidate.
+/// Exact-symbol, straight-line scalar IOperation -> canonical HWIR candidate.
 /// Does not read source paths, invoke BridgeHwir compilers, or grant verification authority.
 /// hwp-scalar-v1 remains the deliberately narrow admitted HWIR profile.
 /// </summary>
@@ -152,16 +199,18 @@ public sealed class BoundedRoslynHardwareFrontend(PinnedRoslynCandidateInputs in
         string selector = source.Type + "." + source.Member + "(" +
             string.Join(",", source.ParameterTypes ?? []) + "):" + source.ReturnType;
         HwToolchainIdentity toolchain = request.Toolchain;
+        HardwareSourceRequest expected = inputs.CreateRequest(toolchain, selector);
         if (toolchain.HardwareLanguageProfile != "hwp-scalar-v1" ||
             binding.Policy.LanguageProfile != "hwp-scalar-v1" ||
             toolchain.LanguageVersion != "15.0" ||
             string.IsNullOrWhiteSpace(toolchain.SdkVersion) ||
+            !inputs.MatchesSdk(toolchain.SdkVersion) ||
             toolchain.RoslynVersion != typeof(CSharpCompilation).Assembly.GetName().Version?.ToString() ||
-            !request.SourcePaths.SequenceEqual([inputs.SourcePath]) ||
-            !request.OwnedBodyReferences.SequenceEqual([selector]) ||
-            !request.RootSelectors.SequenceEqual([selector]) ||
-            !request.MetadataOnlyReferences.SequenceEqual(["sha256:" + inputs.CoreLibrarySha256]) ||
-            request.SourceInputsDigest != inputs.ComputeInputsDigest(toolchain) ||
+            !request.SourcePaths.SequenceEqual(expected.SourcePaths) ||
+            !request.OwnedBodyReferences.SequenceEqual(expected.OwnedBodyReferences) ||
+            !request.RootSelectors.SequenceEqual(expected.RootSelectors) ||
+            !request.MetadataOnlyReferences.SequenceEqual(expected.MetadataOnlyReferences) ||
+            request.SourceInputsDigest != expected.SourceInputsDigest ||
             source.Assembly != inputs.AssemblyName || source.Path != inputs.SourcePath ||
             binding.Hardware.Kind != "combinational" ||
             binding.Hardware.Clock is not null || binding.Hardware.Reset is not null ||
@@ -173,22 +222,17 @@ public sealed class BoundedRoslynHardwareFrontend(PinnedRoslynCandidateInputs in
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
-            byte[] currentCore = File.ReadAllBytes(typeof(object).Assembly.Location);
-            if (!CryptographicOperations.FixedTimeEquals(SHA256.HashData(currentCore),
-                Convert.FromHexString(inputs.CoreLibrarySha256)))
+            if (!inputs.MetadataMatchesLegacyRuntime())
                 throw new BoundedRoslynCandidateException("HWR0602", "Metadata image is not the loaded core library.");
-            CSharpCompilation compilation = inputs.Compile();
+            CSharpCompilation compilation = inputs.Compile(cancellationToken);
             if (compilation.GetDiagnostics(cancellationToken)
                 .Any(d => d.Severity == DiagnosticSeverity.Error))
                 throw new BoundedRoslynCandidateException("HWR0603", "Pinned Csc compilation has diagnostics.");
             ExactRoslynMethodResolution exact =
                 new RoslynHardwareSymbolResolver().ResolveWithEvidence(compilation, source);
             IMethodSymbol method = exact.Method;
-            SyntaxTree tree = compilation.SyntaxTrees.Single();
-            Dictionary<string, string> pins = new(StringComparer.Ordinal)
-            {
-                [inputs.SourcePath] = exact.SourceDigest
-            };
+            SyntaxTree tree = method.DeclaringSyntaxReferences.Single().SyntaxTree;
+            Dictionary<string, string> pins = inputs.SourcePins();
             RoslynOwnedBodyClosure closure = new RoslynOwnedBodyClosureAnalyzer()
                 .Analyze(compilation, method, pins, maxMethods: 16, cancellationToken: cancellationToken);
             MethodDeclarationSyntax declaration = (MethodDeclarationSyntax)method.DeclaringSyntaxReferences
@@ -245,6 +289,7 @@ public sealed class BoundedRoslynHardwareFrontend(PinnedRoslynCandidateInputs in
         catch (BoundedRoslynCandidateException ex) { return Refuse(ex.Code, ex.Message); }
         catch (RoslynHardwareResolutionException ex) { return Refuse(ex.Code, ex.Message); }
         catch (RoslynOwnedClosureException ex) { return Refuse(ex.Code, ex.Message); }
+        catch (IndependentBindingSourceRefusal ex) { return Refuse(ex.Code, ex.Message); }
         catch (BadImageFormatException ex) { return Refuse("HWR0602", ex.Message); }
         catch (IOException ex) { return Refuse("HWR0602", ex.Message); }
         catch (UnauthorizedAccessException ex) { return Refuse("HWR0602", ex.Message); }
@@ -252,9 +297,10 @@ public sealed class BoundedRoslynHardwareFrontend(PinnedRoslynCandidateInputs in
     }
 
     internal static HwSourceOrigin SourceOrigin(HardwareBindingSource source, IMethodSymbol method,
-        string symbolDigest, Microsoft.CodeAnalysis.Text.LinePosition location) =>
+        string symbolDigest, Microsoft.CodeAnalysis.Text.LinePosition location,
+        HwSourceRole role = HwSourceRole.Primary) =>
         new(source.Repository, source.Commit, source.Path, source.Assembly!,
-            source.Type, method.Name, symbolDigest, HwSourceRole.Primary,
+            source.Type, method.Name, symbolDigest, role,
             location.Line + 1, location.Character + 1);
 
     internal static HwBitVectorType ScalarType(ITypeSymbol? type) => type?.SpecialType switch
@@ -338,6 +384,22 @@ internal sealed class BoundedScalarOperationLowerer(
             throw new BoundedRoslynCandidateException("HWR0610", "HWIR 64-node budget exceeded.");
         switch (op)
         {
+            case IConditionalOperation conditional when conditional.WhenFalse is not null &&
+                conditional.Condition is IBinaryOperation { OperatorKind: BinaryOperatorKind.Equals } equality &&
+                equality.OperatorMethod is null && !equality.IsChecked &&
+                equality.Type?.SpecialType == SpecialType.System_Boolean &&
+                SymbolEqualityComparer.Default.Equals(equality.LeftOperand.Type, equality.RightOperand.Type) &&
+                SymbolEqualityComparer.Default.Equals(conditional.WhenTrue.Type, conditional.Type) &&
+                SymbolEqualityComparer.Default.Equals(conditional.WhenFalse.Type, conditional.Type):
+            {
+                string left = Value(equality.LeftOperand, values, owner);
+                string right = Value(equality.RightOperand, values, owner);
+                string condition = Emit("eq", [left, right], new HwBitVectorType(1), owner, equality);
+                string whenTrue = Value(conditional.WhenTrue, values, owner);
+                string whenFalse = Value(conditional.WhenFalse, values, owner);
+                return Emit("mux", [condition, whenTrue, whenFalse],
+                    BoundedRoslynHardwareFrontend.ScalarType(conditional.Type), owner, op);
+            }
             case IParameterReferenceOperation p when values.TryGetValue(p.Parameter, out string? parameterValue):
                 return parameterValue;
             case ILocalReferenceOperation l when values.TryGetValue(l.Local, out string? localValue):
@@ -410,6 +472,16 @@ internal sealed class BoundedScalarOperationLowerer(
                 string result = Emit(opcode, [left, right], bitsType, owner, op);
                 return resultType == bitsType ? result :
                     Emit("bitcast", [result], resultType, owner, op);
+            }
+            case IBinaryOperation binary when !binary.IsChecked &&
+                binary.OperatorMethod is null &&
+                binary.OperatorKind == BinaryOperatorKind.Equals &&
+                binary.Type?.SpecialType == SpecialType.System_Boolean &&
+                SymbolEqualityComparer.Default.Equals(binary.LeftOperand.Type, binary.RightOperand.Type):
+            {
+                string left = Value(binary.LeftOperand, values, owner);
+                string right = Value(binary.RightOperand, values, owner);
+                return Emit("eq", [left, right], new HwBitVectorType(1), owner, op);
             }
             case IBinaryOperation binary when !binary.IsChecked &&
                 binary.OperatorMethod is null &&
@@ -493,6 +565,9 @@ internal sealed class BoundedScalarOperationLowerer(
     {
         HardwareBindingSource identity = source with
         {
+            Path = operation.Syntax.SyntaxTree.FilePath,
+            Type = owner.ContainingType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)
+                .Replace("global::", "", StringComparison.Ordinal),
             Member = owner.Name,
             ParameterTypes = owner.Parameters.Select(p =>
                 RoslynHardwareSymbolFingerprint.CanonicalType(p.Type)).ToArray(),
@@ -500,7 +575,10 @@ internal sealed class BoundedScalarOperationLowerer(
         };
         string digest = RoslynHardwareSymbolFingerprint.ComputeSymbolDigest(
             owner, identity, RoslynHardwareSymbolFingerprint.ComputeSourceDigest(owner.Locations[0].SourceTree!));
+        HwSourceRole role = identity.Path == source.Path && identity.Type == source.Type &&
+            identity.Member == source.Member && digest == source.SymbolDigest
+            ? HwSourceRole.Primary : HwSourceRole.DependencyBody;
         return BoundedRoslynHardwareFrontend.SourceOrigin(identity, owner, digest,
-            operation.Syntax.GetLocation().GetLineSpan().StartLinePosition);
+            operation.Syntax.GetLocation().GetLineSpan().StartLinePosition, role);
     }
 }

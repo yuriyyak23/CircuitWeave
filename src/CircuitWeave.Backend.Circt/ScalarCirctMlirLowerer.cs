@@ -49,15 +49,16 @@ public sealed class ScalarCirctMlirLowerer : IHardwareMlirLowerer
         if (module.Ports.Count > 16 || module.Nodes.Count > 257 ||
             module.Instances.Count != 0 || module.ClockDomains is { Count: > 0 } ||
             module.Nodes.Any(n =>
-                n is not HwOperationNode and not HwOutputDriveNode) ||
+                n is not HwOperationNode and not HwConstantNode and not HwOutputDriveNode) ||
             module.Ports.Count(p => p.Direction == HwPortDirection.Output) != 1 ||
             module.Ports.Any(p => p.Type.Width > 64) ||
             module.Nodes.OfType<HwOperationNode>().Any(o => o.ResultType.Width > 64) ||
+            module.Nodes.OfType<HwConstantNode>().Any(c => c.Type.Width > 64) ||
             !SafeName(module.Name) ||
             module.Ports.Any(p => !SafeName(p.Name)) ||
             module.Nodes.Any(n => !SafeName(n.Id)))
             Refuse("HWC0702",
-                "Only <=64-bit, safe-named, two-state combinational hw/comb is supported; no seq, clock domains, memory, instances or constants.");
+                "Only <=64-bit, safe-named, two-state combinational hw/comb is supported; no seq, clock domains, memory or instances.");
 
         // Scalar admission hashes ports in ordinal-name order. Emit the exact same
         // stable ABI order, independent of the original HWIR list ordering.
@@ -77,6 +78,10 @@ public sealed class ScalarCirctMlirLowerer : IHardwareMlirLowerer
             types[p.Name] = p.Type;
             ids[p.Name] = "%" + p.Name;
         }
+        HwConstantNode[] constants = module.Nodes.OfType<HwConstantNode>()
+            .OrderBy(c => c.Id, StringComparer.Ordinal).ToArray();
+        foreach (HwConstantNode constant in constants)
+            types.Add(constant.Id, constant.Type);
         Dictionary<string, HwOperationNode> operations = module.Nodes.OfType<HwOperationNode>()
             .ToDictionary(o => o.Id, StringComparer.Ordinal);
         foreach (HwOperationNode? operation in operations.Values)
@@ -136,6 +141,14 @@ public sealed class ScalarCirctMlirLowerer : IHardwareMlirLowerer
             .Concat([$"out {outputPort.Name} : i{outputPort.Type.Width}"]);
         text.AppendLine($"  hw.module @{module.Name}({string.Join(", ", portList)}) {{");
 
+        foreach (HwConstantNode constant in constants)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            ulong bits = Convert.ToUInt64(constant.BitPattern, 2);
+            text.AppendLine($"    %{constant.Id} = hw.constant {bits.ToString(System.Globalization.CultureInfo.InvariantCulture)} : i{constant.Type.Width}");
+            ids.Add(constant.Id, "%" + constant.Id);
+        }
+
         foreach (HwOperationNode operation in sorted)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -156,6 +169,13 @@ public sealed class ScalarCirctMlirLowerer : IHardwareMlirLowerer
                 case "mux":
                     text.AppendLine($"    {id} = comb.mux bin {args[0]}, {args[1]}, {args[2]} : i{width}");
                     break;
+                case "not":
+                {
+                    string ones = Helper(operation.Id + "_ones");
+                    text.AppendLine($"    {ones} = hw.constant -1 : i{width}");
+                    text.AppendLine($"    {id} = comb.xor bin {args[0]}, {ones} : i{width}");
+                    break;
+                }
                 case "trunc":
                     text.AppendLine($"    {id} = comb.extract {args[0]} from 0 : (i{types[operation.Operands[0]].Width}) -> i{width}");
                     break;

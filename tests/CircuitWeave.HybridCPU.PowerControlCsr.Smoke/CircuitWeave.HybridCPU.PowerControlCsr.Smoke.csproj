@@ -6,7 +6,8 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../../../HybridCPU Compilers/Compilers/HybridCPU_Compiler/HardwareBridge/HWIR/HardwareBridge.Hwir.csproj" />
+    <ProjectReference Include="../../../HybridCPU Compilers/Compilers/HybridCPU_Compiler/HardwareBridge/HWIR/HardwareBridge.Hwir.csproj"
+                      AdditionalProperties="EnableBridgeHwirLegacyFixtures=true" />
     <ProjectReference Include="../../src/CircuitWeave.Backend.Circt/CircuitWeave.Backend.Circt.csproj" />
     <ProjectReference Include="../../src/CircuitWeave.Visualization.Publishing/CircuitWeave.Visualization.Publishing.csproj" />
   </ItemGroup>

@@ -528,9 +528,19 @@ Check(serialJournal.Journal is not null && parallelJournal.Journal is not null &
     serialJournal.Journal.PostDesignCanonicalDigest ==
         parallelJournal.Journal.PostDesignCanonicalDigest,
     "canonical journal must be identical for serial and parallel workers");
+var journalPlan = new DeterministicHardwarePassPlanner().Build(design,
+    journalPasses.Select(pass => pass.Definition).ToArray());
+var declaredPasses = journalPasses.ToDictionary(pass => pass.Definition.Id, StringComparer.Ordinal);
+var expectedJournalSchedule = journalPlan.Waves.SelectMany((wave, ordinal) =>
+    wave.ModuleIds.Order(StringComparer.Ordinal).Select(moduleId =>
+        (wave.PassId, wave.Wave, ModuleId: moduleId, PlanOrdinal: ordinal)));
 Check(serialJournal.Journal!.Entries.Count == 12 &&
+    serialJournal.Journal.Entries.Select(r => (r.PassId, r.Wave, r.ModuleId, r.PlanOrdinal))
+        .SequenceEqual(expectedJournalSchedule) &&
     serialJournal.Journal.Entries.All(r =>
-        r.PlanOrdinal is >= 0 and <= 2 && r.PassVersion == "v1" &&
+        r.PassVersion == declaredPasses[r.PassId].Version &&
+        r.Mode == declaredPasses[r.PassId].Definition.Mode &&
+        r.Effects == declaredPasses[r.PassId].Effects &&
         r.ProfileId == "cw-int07/managed-fixture/v1" &&
         r.ExactOptions == exactOptions && r.OptionsSha256 == Digest(exactOptions) &&
         r.OriginalCanonicalDigest is { Length: 64 } &&
@@ -636,14 +646,16 @@ changedExactOptions[0] = changedExactOptions[0] with
 {
     ExactOptions = "{\"mode\":\"changed-script\"}"
 };
-var isolatedOptions = await executor.RunAsync(design, changedExactOptions,
+await RefusesAsync(() => executor.RunAsync(design, changedExactOptions,
     new HardwarePassRunOptions(MaxConcurrency: 2)
     {
         CaptureCanonicalJournal = true,
         SemanticValidator = new JournalFixtureValidator()
-    }, journalCache);
+    }, journalCache), "P09E012", "stale exact-options SHA cannot enter the canonical journal");
+var isolatedOptions = await executor.RunAsync(design, changedExactOptions,
+    new HardwarePassRunOptions(MaxConcurrency: 2), journalCache);
 Check(isolatedOptions.Records.Where(r => r.PassId == "stamp").All(r => !r.CacheHit),
-    "exact options bytes invalidate cache even if a non-coordinator P09 caller reuses SHA");
+    "unqualified cache keys bind exact options bytes even when the caller reuses a SHA");
 
 var rejectTag = MakePass("reject-semantics", HardwarePassDependencyMode.FullyParallel,
     HardwareModulePassEffects.ReadModule | HardwareModulePassEffects.WriteModule,

@@ -241,3 +241,7 @@ until the actual run/job logs and artifact hash have been examined.
 `dotnet restore/build/run` are **NotRun locally**, not Passed. Native EDA
 and real Golden checkout were neither accessed nor required. CI results must
 be obtained separately from the actual GitHub Actions job.
+
+### 2026-11-22 local profile-capacity follow-up
+
+The bounded V2 source/reference profile ceiling is now 2,048 rows per role and 4,096 ordered Csc arguments, while existing aggregate byte budgets and option allowlists remain enforced. On SDK `11.0.100`, the CW-INT-04 executable passed 187 checks and independently re-emitted exact PE/PDB bytes for two roots from a synthetic 129-source/129-reference Csc profile; P02 resolution and locking passed, and reordered reference paths were refused. Receipt: `artifacts/processor-20261114/core-csc-profile-capacity-20261122/receipt.json` (SHA-256 `c04372044f8baca6dfc3f41b19493300ffb240282a8a7411d34d037ed5bc082e`). Analyzer, generator and generated-source inputs remain refused; the full Golden Csc input set still cannot be independently replayed or admitted. This local result does not supersede the historical authoring-host note above or establish hosted CI, provenance, trust, RTL or Processor acceptance.

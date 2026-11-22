@@ -43,6 +43,8 @@ Check(await CircuitWeave.Cli.Program.Main(["pipeline", "candidate"]) == 2,
     "CLI pipeline opt-in malformed command must be refused");
 Check(await CircuitWeave.Cli.Program.Main(["pipeline", "accepted"]) == 2,
     "CLI accepted opt-in malformed command must be refused");
+Check(await CircuitWeave.Cli.Program.Main(["bridge", "audit-csc-response"]) == 2,
+    "Csc response preflight requires all external tool and input pins");
 Console.WriteLine("CW-INT-05 real DI + cancellation/refusal: Passed; native/verifier: NotRun");
 
 string ownedParent = Path.Combine(Path.GetTempPath(), "cw-int05-inspect-" + Guid.NewGuid().ToString("N"));
@@ -65,7 +67,7 @@ try
         System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(toolchain));
     byte[] before = File.ReadAllBytes(receipt.Path);
 
-    var args = new[]
+    var inspectArgs = new[]
     {
         "pipeline", "inspect",
         "--session", session.WorkspaceRoot,
@@ -82,7 +84,7 @@ try
     try
     {
         Console.SetOut(captured);
-        exit = await CircuitWeave.Cli.Program.Main(args);
+        exit = await CircuitWeave.Cli.Program.Main(inspectArgs);
     }
     finally
     {
@@ -94,12 +96,12 @@ try
         File.ReadAllBytes(receipt.Path).AsSpan().SequenceEqual(before),
         "read-only CLI inspection must not imply a cache hit or mutate stage receipts");
 
-    args[9] = pin2; // Mutate --source-sha256 only.
+    inspectArgs[9] = pin2; // Mutate --source-sha256 only.
     captured.GetStringBuilder().Clear();
     try
     {
         Console.SetOut(captured);
-        exit = await CircuitWeave.Cli.Program.Main(args);
+        exit = await CircuitWeave.Cli.Program.Main(inspectArgs);
     }
     finally
     {

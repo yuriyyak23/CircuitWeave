@@ -375,8 +375,7 @@ var explicitDomainDesign = design with
 var explicitDomainValidated = Validate(explicitDomainDesign);
 ExpectRefusal(() => lowerer.LowerToMlir(explicitDomainValidated, options), "HWC0702");
 
-// Semantic admission is broader than the CIRCT lowering subset. Both shapes
-// below are valid scalar HWIR yet this backend must refuse to emit them.
+// Bitwise complement preserves the admitted width through an all-ones XOR.
 var validNot = Validate(design with
 {
     Modules = [module with
@@ -387,7 +386,35 @@ var validNot = Validate(design with
         ]
     }]
 });
-ExpectRefusal(() => lowerer.LowerToMlir(validNot, options), "HWC0704");
+var notMlir = lowerer.LowerToMlir(validNot, options);
+Check(notMlir.Text.Contains("hw.constant -1 : i16", StringComparison.Ordinal) &&
+    notMlir.Text.Contains("comb.xor bin %mask, %invert_ones : i16", StringComparison.Ordinal),
+    "bitwise complement lowers to a same-width all-ones XOR");
+var collisionNot = Validate(design with
+{
+    Modules = [module with
+    {
+        Nodes = [
+            new HwOperationNode("invert_ones", "not", ["mask"], unsigned16),
+            new HwOperationNode("invert", "not", ["mask"], unsigned16),
+            new HwOutputDriveNode("drive_result", "result", "invert")
+        ]
+    }]
+});
+Check(lowerer.LowerToMlir(collisionNot, options).Text.Contains(
+    "%invert_ones_ = hw.constant -1 : i16", StringComparison.Ordinal),
+    "complement helper avoids collision with another HWIR node");
+ExpectSemanticRefusal(design with
+{
+    Modules = [module with
+    {
+        Nodes = [
+            new HwOperationNode("invert", "not", ["signed_byte"], unsigned16),
+            new HwOutputDriveNode("drive_result", "result", "invert")
+        ]
+    }]
+}, "HWI0205");
+// Scalar constants preserve their exact two-state bit patterns.
 var validConstant = Validate(design with
 {
     Modules = [module with
@@ -395,7 +422,46 @@ var validConstant = Validate(design with
         Nodes = [..nodes, new HwConstantNode("zero", unsigned16, new string('0', 16))]
     }]
 });
-ExpectRefusal(() => lowerer.LowerToMlir(validConstant, options), "HWC0702");
+Check(lowerer.LowerToMlir(validConstant, options).Text.Contains("%zero = hw.constant 0 : i16", StringComparison.Ordinal),
+    "scalar constant is emitted with its validated width");
+var allOnesConstant = Validate(design with
+{
+    Modules = [module with
+    {
+        Nodes = [..nodes, new HwConstantNode("ones", unsigned16, new string('1', 16))]
+    }]
+});
+Check(lowerer.LowerToMlir(allOnesConstant, options).Text.Contains("%ones = hw.constant 65535 : i16", StringComparison.Ordinal),
+    "constant lowering preserves high-bit-set patterns");
+var constantDriven = Validate(design with
+{
+    Modules = [module with
+    {
+        Nodes = [
+            new HwConstantNode("ones64", new HwBitVectorType(64, HwSignedness.Unsigned), new string('1', 64)),
+            new HwConstantNode("signed_min64", new HwBitVectorType(64, HwSignedness.Signed), "1" + new string('0', 63)),
+            new HwConstantNode("result_constant", unsigned16, new string('1', 16)),
+            new HwOutputDriveNode("drive_result", "result", "result_constant")
+        ]
+    }]
+});
+var constantDrivenMlir = lowerer.LowerToMlir(constantDriven, options).Text;
+Check(constantDrivenMlir.Contains("%ones64 = hw.constant 18446744073709551615 : i64", StringComparison.Ordinal) &&
+    constantDrivenMlir.Contains("%signed_min64 = hw.constant 9223372036854775808 : i64", StringComparison.Ordinal) &&
+    constantDrivenMlir.Contains("hw.output %result_constant : i16", StringComparison.Ordinal),
+    "64-bit signed and unsigned constant boundaries and constant output retain bit patterns");
+if (Environment.GetEnvironmentVariable("CW_EXT02_CONSTANT_MLIR") is { Length: > 0 } constantMlirPath)
+    File.WriteAllText(constantMlirPath, constantDrivenMlir);
+ExpectSemanticRefusal(design with
+{
+    Modules = [module with { Nodes = [..nodes, new HwConstantNode("bad_bits", unsigned16, "2")] }]
+}, "HWI0104");
+var tooWideConstant = Validate(design with
+{
+    Modules = [module with { Nodes = [..nodes,
+        new HwConstantNode("too_wide", new HwBitVectorType(65), new string('0', 65))] }]
+});
+ExpectRefusal(() => lowerer.LowerToMlir(tooWideConstant, options), "HWC0702");
 ExpectRefusal(() => lowerer.LowerToMlir(ChangeModule(m => m with
 {
     Name = "module"

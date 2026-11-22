@@ -33,9 +33,9 @@ public sealed record RoslynCscProfileV2(
         if (Defines is null || SourcePaths is null || ReferencePaths is null ||
             CscArguments is null || AnalyzerPaths is null || GeneratorPaths is null ||
             GeneratedSourcePaths is null ||
-            Defines.Count > 16 || SourcePaths.Count is < 1 or > 128 ||
-            ReferencePaths.Count is < 1 or > 128 ||
-            CscArguments.Count is < 10 or > 512 ||
+            Defines.Count > 16 || SourcePaths.Count is < 1 or > 2048 ||
+            ReferencePaths.Count is < 1 or > 2048 ||
+            CscArguments.Count is < 10 or > 4096 ||
             AnalyzerPaths.Count > 0 || GeneratorPaths.Count > 0 ||
             GeneratedSourcePaths.Count > 0 ||
             CscArguments.Any(a => a is null || a.Length is < 1 or > 2048 ||
@@ -141,14 +141,14 @@ public sealed class RoslynIndependentBindingCapture
         Pdb = portablePdb.ToArray();
 
         if (string.IsNullOrWhiteSpace(assemblyName) || assemblyName.Length > 128 ||
-            Sources.Length is < 1 or > 128 || Metadata.Length is < 1 or > 128 ||
+            Sources.Length is < 1 or > 2048 || Metadata.Length is < 1 or > 2048 ||
             Pe.Length is < 1 or > 256 * 1024 * 1024 ||
             Pdb.Length is < 1 or > 32 * 1024 * 1024 ||
             Sources.Sum(f => (long)f.Bytes.Length) > 16 * 1024 * 1024 ||
             Metadata.Sum(f => (long)f.Bytes.Length) > 128 * 1024 * 1024 ||
             Sources.Any(f => f.Bytes.Length is < 1 or > 4 * 1024 * 1024 ||
                 !SafePath(f.RelativePath) || HasBom(f.Bytes.Span)) ||
-            Metadata.Any(f => f.Bytes.Length is < 1 or > 16 * 1024 * 1024 ||
+            Metadata.Any(f => f.Bytes.Length is < 1 or > 32 * 1024 * 1024 ||
                 !SafePath(f.RelativePath)) ||
             Sources.Concat(Metadata).Select(f => f.RelativePath)
                 .Distinct(StringComparer.OrdinalIgnoreCase).Count() != Sources.Length + Metadata.Length ||
@@ -263,40 +263,7 @@ public sealed class RoslynIndependentBindingSourceVerifier(
         try
         {
             RoslynCscProfileV2? profile = capture.CscProfile;
-            if (profile is not null)
-            {
-                // Read ONLY the Roslyn binary already loaded by this Core process.
-                // A version string or a Bridge-supplied SHA alone is not an SDK pin.
-                string location = typeof(CSharpCompilation).Assembly.Location;
-                if (string.IsNullOrWhiteSpace(location) || !File.Exists(location) ||
-                    new FileInfo(location).Length is < 1 or > 64 * 1024 * 1024 ||
-                    Hash(File.ReadAllBytes(location)) != profile.RoslynAssemblySha256)
-                    Refuse(IndependentBindingSourceDiagnosticCodes.CscOptionsMismatch,
-                        "Loaded Roslyn compiler image differs from the frozen profile.");
-            }
-            // All sources are parsed as exactly the captured UTF-8 bytes. Never
-            // reconstruct a body from a Bridge method name or a metadata-only ref.
-            CSharpParseOptions parse = new(LanguageVersion.Preview, DocumentationMode.Parse,
-                SourceCodeKind.Regular, preprocessorSymbols: profile?.Defines);
-            IEnumerable<RoslynBindingCapturedFile> sourceOrder = profile is null
-                ? capture.Sources.OrderBy(x => x.RelativePath, StringComparer.Ordinal)
-                : capture.Sources;
-            IEnumerable<RoslynBindingCapturedFile> referenceOrder = profile is null
-                ? capture.Metadata.OrderBy(x => x.RelativePath, StringComparer.Ordinal)
-                : capture.Metadata;
-            SyntaxTree[] trees = sourceOrder
-                .Select(f => CSharpSyntaxTree.ParseText(
-                    new UTF8Encoding(false, true).GetString(f.Bytes.Span),
-                    parse, f.RelativePath, Encoding.UTF8, cancellationToken)).ToArray();
-            MetadataReference[] refs = referenceOrder
-                .Select(f => MetadataReference.CreateFromImage(f.Bytes.ToArray())).ToArray();
-            CSharpCompilation compilation = CSharpCompilation.Create(capture.AssemblyName, trees,
-                refs, new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary,
-                    optimizationLevel: OptimizationLevel.Release,
-                    checkOverflow: profile?.CheckOverflow ?? false,
-                    allowUnsafe: false, deterministic: true,
-                    nullableContextOptions: profile?.NullableMode == "enable"
-                        ? NullableContextOptions.Enable : NullableContextOptions.Disable));
+            CSharpCompilation compilation = Compile(capture, cancellationToken);
             if (compilation.GetDiagnostics(cancellationToken)
                 .Any(d => d.Severity == DiagnosticSeverity.Error))
                 Refuse(IndependentBindingSourceDiagnosticCodes.CscOptionsMismatch,
@@ -477,7 +444,47 @@ public sealed class RoslynIndependentBindingSourceVerifier(
         a is not null && b is not null && a.Count == b.Count &&
         a.Order(StringComparer.Ordinal).SequenceEqual(b.Order(StringComparer.Ordinal));
 
-    private static string ComputeCompilerInputsDigest(RoslynIndependentBindingCapture data,
+    internal static CSharpCompilation Compile(RoslynIndependentBindingCapture capture,
+        CancellationToken cancellationToken)
+    {
+        RoslynCscProfileV2? profile = capture.CscProfile;
+        if (profile is not null)
+        {
+            // Read ONLY the Roslyn binary already loaded by this Core process.
+            // A version string or a Bridge-supplied SHA alone is not an SDK pin.
+            string location = typeof(CSharpCompilation).Assembly.Location;
+            if (string.IsNullOrWhiteSpace(location) || !File.Exists(location) ||
+                new FileInfo(location).Length is < 1 or > 64 * 1024 * 1024 ||
+                Hash(File.ReadAllBytes(location)) != profile.RoslynAssemblySha256)
+                Refuse(IndependentBindingSourceDiagnosticCodes.CscOptionsMismatch,
+                    "Loaded Roslyn compiler image differs from the frozen profile.");
+        }
+        // All sources are parsed as exactly the captured UTF-8 bytes. Never
+        // reconstruct a body from a Bridge method name or a metadata-only ref.
+        CSharpParseOptions parse = new(LanguageVersion.Preview, DocumentationMode.Parse,
+            SourceCodeKind.Regular, preprocessorSymbols: profile?.Defines);
+        IEnumerable<RoslynBindingCapturedFile> sourceOrder = profile is null
+            ? capture.Sources.OrderBy(x => x.RelativePath, StringComparer.Ordinal)
+            : capture.Sources;
+        IEnumerable<RoslynBindingCapturedFile> referenceOrder = profile is null
+            ? capture.Metadata.OrderBy(x => x.RelativePath, StringComparer.Ordinal)
+            : capture.Metadata;
+        SyntaxTree[] trees = sourceOrder
+            .Select(f => CSharpSyntaxTree.ParseText(
+                new UTF8Encoding(false, true).GetString(f.Bytes.Span),
+                parse, f.RelativePath, Encoding.UTF8, cancellationToken)).ToArray();
+        MetadataReference[] refs = referenceOrder
+            .Select(f => MetadataReference.CreateFromImage(f.Bytes.ToArray())).ToArray();
+        return CSharpCompilation.Create(capture.AssemblyName, trees,
+            refs, new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary,
+                optimizationLevel: OptimizationLevel.Release,
+                checkOverflow: profile?.CheckOverflow ?? false,
+                allowUnsafe: false, deterministic: true,
+                nullableContextOptions: profile?.NullableMode == "enable"
+                    ? NullableContextOptions.Enable : NullableContextOptions.Disable));
+    }
+
+    internal static string ComputeCompilerInputsDigest(RoslynIndependentBindingCapture data,
         string peDigest, string pdbDigest)
     {
         RoslynCscProfileV2? profile = data.CscProfile;
@@ -486,7 +493,7 @@ public sealed class RoslynIndependentBindingSourceVerifier(
             : "CircuitWeave/independent-csc-source-closure/v2\\n");
         builder.Append(data.AssemblyName).Append('\n')
             .Append(profile is null ? LegacyCscProfile : JsonSerializer.Serialize(profile))
-            .Append('\\n')
+            .Append('\n')
             .Append(data.Manifest.Toolchain.SdkPin).Append('\n')
             .Append(data.Manifest.Toolchain.LanguageVersion).Append('\n')
             .Append(data.Manifest.Toolchain.HardwareLanguageProfile).Append('\n')

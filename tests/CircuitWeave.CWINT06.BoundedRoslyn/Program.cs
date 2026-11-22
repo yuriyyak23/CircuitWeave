@@ -35,6 +35,8 @@ const string Original = """
             }
             public static ulong SignExtendWord(uint word) =>
                 unchecked((ulong)(long)(int)word);
+            public static ulong ConditionalZeroIfEqualZero(ulong op1, ulong op2) =>
+                op2 == 0 ? 0UL : op1;
             public static uint ShiftLeft32(uint value, int count) => value << count;
             public static int ShiftSigned32(int value, int count) =>
                 SignedShiftHelper(value, count);
@@ -113,7 +115,8 @@ var extraSpecs = new (string Name, string[] Parameters, string ReturnType, int W
     ("ShiftUnsigned64", ["System.UInt64", "System.Int32"], "System.UInt64", 64, "unsigned"),
     ("ShiftSigned64", ["System.Int64", "System.Int32"], "System.Int64", 64, "signed"),
     ("Not32", ["System.Int32"], "System.Int32", 32, "signed"),
-    ("Negate64", ["System.Int64"], "System.Int64", 64, "signed")
+    ("Negate64", ["System.Int64"], "System.Int64", 64, "signed"),
+    ("ConditionalZeroIfEqualZero", ["System.UInt64", "System.UInt64"], "System.UInt64", 64, "unsigned")
 };
 Dictionary<string, HardwareFrontendResult> extras = extraSpecs.ToDictionary(s => s.Name,
     s => Extract(input, Binding(input, s.Name, s.Parameters, s.ReturnType,
@@ -202,6 +205,8 @@ static BigInteger Evaluate(HwDesign design, params BigInteger[] args)
                     "and" => operands[0] & operands[1],
                     "or" => operands[0] | operands[1],
                     "xor" => operands[0] ^ operands[1],
+                    "eq" => operands[0] == operands[1] ? BigInteger.One : BigInteger.Zero,
+                    "mux" => operands[0] != BigInteger.Zero ? operands[1] : operands[2],
                     "not" => ~operands[0],
                     "shl32_mask5" or "shl64_mask6" =>
                         operands[0] << (int)(operands[1] & (op.ResultType.Width - 1)),
@@ -286,6 +291,14 @@ foreach (ulong u in word64)
     Check((ulong)Evaluate(extras["Negate64"].CandidateDesign!, value) ==
         unchecked((ulong)(long)Golden("Negate64", value)),
         "C# unchecked unary minus mismatch");
+    vectors++;
+}
+foreach (ulong a in word64)
+foreach (ulong b in word64)
+{
+    Check((ulong)Evaluate(extras["ConditionalZeroIfEqualZero"].CandidateDesign!, a, b) ==
+        (ulong)Golden("ConditionalZeroIfEqualZero", a, b),
+        "Conditional zero equality and mux changed Golden bit pattern");
     vectors++;
 }
 foreach (var spec in extraSpecs)

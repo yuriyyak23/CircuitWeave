@@ -251,7 +251,7 @@ try
                 "CWINT09 candidate-only fixture", "build-" + name, root, reports);
         Check(refused.Publication is null &&
             refused.PublicationRefusal?.Contains(expectedCode, StringComparison.Ordinal) == true,
-            name + " must fail closed with " + expectedCode);
+            name + " must fail closed with " + expectedCode + "; observed " + refused.PublicationRefusal);
         Check(File.ReadAllBytes(receipt.StableManifestPath).SequenceEqual(active),
             name + " cannot change last committed pointer");
     }
@@ -261,7 +261,7 @@ try
         ValidatedDesign = new HwValidatedDesign(
             design, Sha(new CircuitWeave.Visualization.Export.StudioHwirPreviewSerializer()
                 .Serialize(design)), [])
-    }, [raw], "synthetic-hwir-preview", "CWSP0905");
+    }, [raw], "synthetic-hwir-preview", "CWEXT1510");
     await Refused(request, candidate with
     {
         CandidateRtl = backend with { Files = [rtl with

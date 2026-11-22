@@ -145,7 +145,7 @@ Directory.CreateSymbolicLink(nestedDirectory, externalNested);
 try
 {
     Check((await Denies<ExternalToolRefusal>(async () =>
-        await planner.PlanAsync(profile, "lint-unit", temp, [nestedIdentity])).Code ==
+        await planner.PlanAsync(profile, "lint-unit", temp, [nestedIdentity]))).Code ==
         "CW-EXT01-PATH", "openat2 denies intermediate symlink to matching external bytes");
     Check((await Denies<ExternalToolRefusal>(async () =>
         await planner.ExecuteApprovedAsync(nestedPlan, nestedPlan.ActionDigest))).Code ==

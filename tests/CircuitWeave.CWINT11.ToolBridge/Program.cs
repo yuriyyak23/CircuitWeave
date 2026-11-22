@@ -166,7 +166,8 @@ try
     });
     var frozen = Material();
     await Refused("RTL mutated between transport and attestation", mutatedRtl,
-        "HWV1109", frozen);
+        "HWV0602", frozen);
+    Check(mutatedRtl.Calls == 1, "RTL drift is detected after the fixture tool runs");
     Write(rtl, "module scalar_add(input [7:0] a, output [7:0] b); assign b=a; endmodule\n");
     File.Delete(output);
 

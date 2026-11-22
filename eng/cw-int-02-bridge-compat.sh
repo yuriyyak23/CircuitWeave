@@ -170,6 +170,7 @@ fi
 echo 'CWINT02 Executing opt-in P14 regression host (candidate-only; no trust promotion)'
 dotnet run --project "$core_root/tests/CircuitWeave.P14.Cli/CircuitWeave.P14.Cli.csproj" \
   -p:EnableBridgeHwirCompat=true \
+  -p:EnableBridgeHwirLegacyFixtures=true \
   -p:BridgeHwirProject="$hwir" \
   -p:BridgeHwirRevision="$bridge_pin" \
   -p:CircuitWeaveRepoRoot="$core_root" \

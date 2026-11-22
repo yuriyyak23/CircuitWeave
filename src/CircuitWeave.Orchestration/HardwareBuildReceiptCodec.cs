@@ -35,6 +35,24 @@ public static class HardwareBuildReceiptCodec
     public static HardwareBuildReceipt Publish(HardwareBuildSession session, string profile,
         IReadOnlyList<CompilationStageRecord> stages, bool independentlyAccepted,
         IReadOnlyList<RtlSourceFile>? rtlFiles = null)
+        => PublishCore(session, profile, stages, independentlyAccepted, rtlFiles, null);
+
+    /// <summary>
+    /// Stage receipt bytes privately, then run the caller's live-input check before
+    /// atomically making the receipt visible. The guard does not make external
+    /// input files an atomic snapshot and must not be treated as an attestation.
+    /// </summary>
+    public static HardwareBuildReceipt PublishGuarded(HardwareBuildSession session, string profile,
+        IReadOnlyList<CompilationStageRecord> stages, bool independentlyAccepted,
+        IReadOnlyList<RtlSourceFile>? rtlFiles, Action finalInputCheck)
+    {
+        ArgumentNullException.ThrowIfNull(finalInputCheck);
+        return PublishCore(session, profile, stages, independentlyAccepted, rtlFiles, finalInputCheck);
+    }
+
+    private static HardwareBuildReceipt PublishCore(HardwareBuildSession session, string profile,
+        IReadOnlyList<CompilationStageRecord> stages, bool independentlyAccepted,
+        IReadOnlyList<RtlSourceFile>? rtlFiles, Action? finalInputCheck)
     {
         ArgumentNullException.ThrowIfNull(session);
         ArgumentNullException.ThrowIfNull(stages);
@@ -94,32 +112,80 @@ public static class HardwareBuildReceiptCodec
             throw new InvalidOperationException("CWO0815: Stage receipt exceeds bounded replay format.");
         string sha = Hash(bytes);
         string path = System.IO.Path.Combine(session.WorkspaceRoot, "stage-" + sha + ".json");
-        if (File.Exists(path))
+        if (finalInputCheck is null)
         {
-            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0 ||
-                !File.ReadAllBytes(path).AsSpan().SequenceEqual(bytes))
-                throw new InvalidOperationException("CWO0815: Existing receipt mutated.");
-        }
-        else
-        {
-            try
-            {
-                using var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write,
-                    FileShare.None, 4096, FileOptions.WriteThrough);
-                stream.Write(bytes);
-                stream.Flush(flushToDisk: true);
-            }
-            catch (IOException) when (File.Exists(path))
+            // Keep the established, unguarded API semantics for existing callers.
+            if (File.Exists(path))
             {
                 if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0 ||
                     !File.ReadAllBytes(path).AsSpan().SequenceEqual(bytes))
-                    throw new InvalidOperationException("CWO0815: Concurrent receipt mutation.");
+                    throw new InvalidOperationException("CWO0815: Existing receipt mutated.");
+            }
+            else
+            {
+                try
+                {
+                    using var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write,
+                        FileShare.None, 4096, FileOptions.WriteThrough);
+                    stream.Write(bytes);
+                    stream.Flush(flushToDisk: true);
+                }
+                catch (IOException) when (File.Exists(path))
+                {
+                    if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0 ||
+                        !File.ReadAllBytes(path).AsSpan().SequenceEqual(bytes))
+                        throw new InvalidOperationException("CWO0815: Concurrent receipt mutation.");
+                }
+            }
+            HardwareBuildSessionFactory.Recheck(session);
+        }
+        else
+        {
+            // An unsuccessful guard leaves an inert temp file in this unique session.
+            // Never delete a path that another actor could have replaced.
+            string staged = System.IO.Path.Combine(session.WorkspaceRoot,
+                ".cw-stage-" + Guid.NewGuid().ToString("N") + ".tmp");
+            using (var stream = new FileStream(staged, FileMode.CreateNew, FileAccess.Write,
+                FileShare.None, 4096, FileOptions.WriteThrough))
+            {
+                stream.Write(bytes);
+                stream.Flush(flushToDisk: true);
+            }
+            finalInputCheck();
+            HardwareBuildSessionFactory.Recheck(session);
+            if (!MatchesExpectedFile(staged, bytes))
+                throw new InvalidOperationException("CWO0815: Staged receipt changed.");
+            // The unique session is caller-owned, not a filesystem snapshot. The
+            // external guard and path checks cannot prevent a concurrent replacement
+            // between this check and move on every supported filesystem.
+            try
+            {
+                File.Move(staged, path, overwrite: false);
+            }
+            catch (IOException) when (File.Exists(path))
+            {
+                // An exact existing receipt is an idempotent retry, but only after
+                // the guard has run. Retain the unused staged file rather than
+                // deleting a path which could have been replaced concurrently.
+                if (!MatchesExpectedFile(path, bytes))
+                    throw new InvalidOperationException("CWO0815: Existing receipt mutated.");
             }
         }
-        HardwareBuildSessionFactory.Recheck(session);
         return new HardwareBuildReceipt(Schema, profile, session.SourceInputsDigest,
             session.BindingsLockDigest, session.HardwareTargetDigest,
             toolchain, terminal, sha, path);
+    }
+
+    private static bool MatchesExpectedFile(string path, byte[] expected)
+    {
+        if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+            return false;
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None);
+        if (stream.Length != expected.Length)
+            return false;
+        byte[] actual = new byte[expected.Length];
+        stream.ReadExactly(actual);
+        return stream.ReadByte() == -1 && actual.AsSpan().SequenceEqual(expected);
     }
 
     private static string Hash(byte[] bytes) =>

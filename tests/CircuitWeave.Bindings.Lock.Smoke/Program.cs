@@ -135,8 +135,15 @@ HwSourceSymbolIdentity multiSymbolB = source with
     Member = multiSourceB.Member,
     SymbolDigest = multiSourceB.SymbolDigest
 };
-BindingResolutionResult multiResultA = Admit(multiA, source, contract);
-BindingResolutionResult multiResultB = Admit(multiB, multiSymbolB, contract);
+HwSourceClosure multiClosure = closure with
+{
+    PrimaryPdbDigest = new string('1', 64),
+    CompilerInputsDigest = new string('2', 64),
+    OwnedBodyGraphDigest = new string('3', 64)
+};
+BindingResolutionResult multiResultA = Admit(multiA, source, contract, multiClosure);
+BindingResolutionResult multiResultB = Admit(multiB, multiSymbolB, contract,
+    multiClosure with { OwnedBodyGraphDigest = new string('4', 64) });
 HardwareBindingsLock multiLock = lockWriter.CreateLock(multiManifest,
     [multiResultB, multiResultA], multiTarget);
 Check(multiLock.SchemaVersion == HardwareBindingLockCodec.MultiBindingSchemaVersion &&
@@ -154,8 +161,9 @@ Check(versionedMulti.SchemaVersion == HardwareBindingLockCodec.MultiBindingSchem
 Check(HardwareBindingLockCodec.ParseVersioned(canonical).V01 is not null &&
     HardwareBindingLockCodec.ParseVersioned(canonical).V03 is null,
     "legacy scalar lock continues to use the original versioned reader");
-Check(multiLock.Bindings[0].BindingId == multiA.BindingId &&
-    multiLock.Bindings[1].BindingId == multiB.BindingId, "multi-lock deterministic ordering");
+Check(multiLock.Bindings.Select(b => b.BindingId).SequenceEqual(
+    new[] { multiA.BindingId, multiB.BindingId }.Order(StringComparer.Ordinal)),
+    "multi-lock deterministic ordinal binding ID ordering");
 
 // Hidden entries cannot be ignored by a selected-ID check.
 HardwareBindingEntry hidden = multiB with
@@ -221,8 +229,8 @@ Refuses(() => HardwareBindingLockCodec.Parse(
 
 // Cross-role/primary assembly reclassification, target, SDK, source and policy drift.
 Refuses(() => lockWriter.CreateLock(multiManifest,
-    [multiResultA with { OwnedSourceClosure = new HwSourceClosure(
-        closure.PrimaryAssemblyDigest, [], [closure.PrimaryAssemblyDigest]) },
+    [multiResultA with { OwnedSourceClosure = multiClosure with
+        { MetadataOnlyReferenceDigests = [multiClosure.PrimaryAssemblyDigest] } },
         multiResultB], multiTarget),
     HardwareBindingLockDiagnosticCodes.MissingOwnedBody);
 Refuses(() => HardwareBindingLockCodec.RequireCurrent(multiLock, multiManifest,

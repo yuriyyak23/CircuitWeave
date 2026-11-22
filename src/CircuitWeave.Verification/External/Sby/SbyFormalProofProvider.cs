@@ -342,10 +342,11 @@ public sealed class SbyFormalProofProvider(ISbyApprovedRunner? runner)
     // SBY currently composes an internal shell command for engine children.
     // Only simple canonical POSIX paths are safe to pass into that surface.
     // Non-POSIX native use must be separately reviewed, never assumed supported.
+    // These pins name executables in the approved runner's POSIX environment.
+    // The managed host only parses this portable data contract.
     private static bool SafeExecutablePath(string? path) =>
         path is { Length: > 1 and <= 512 } &&
         path.StartsWith("/", StringComparison.Ordinal) &&
-        Path.IsPathFullyQualified(path) &&
         path.Split('/').Skip(1).All(segment =>
             segment.Length is > 0 and <= 96 && segment is not ("." or "..") &&
             segment.All(c => c is >= 'a' and <= 'z' or >= 'A' and <= 'Z'

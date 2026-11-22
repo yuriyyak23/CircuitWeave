@@ -475,19 +475,18 @@ try
     Directory.CreateDirectory(integrationRoot);
     var result = await service.CompileAndPublishAsync(compilerRequest, batch.ProjectId,
         "EXT14 synthetic fixture", batch.BuildId, integrationRoot);
-    Check(result.Publication is { Status: StudioPublicationStatus.CandidateOnly } &&
-        result.PublicationRefusal is null &&
-        File.Exists(Path.Combine(result.Publication.SnapshotDirectory,
-            "ext14-artifact-projection.json")),
-        "actual StudioCompilationPublicationService publishes the same raw closure");
-    var deniedCompiler = new FakeCompiler(fakeCompilation with { ValidatedDesign = null });
+    Check(result.Publication is null &&
+        result.PublicationRefusal?.StartsWith("CWSP0101", StringComparison.Ordinal) == true,
+        "CompileAsync cannot turn an unaccepted result into a published candidate");
+    var deniedCompiler = new FakeCompiler(fakeCompilation with { Accepted = true });
     var deniedService = ExternalToolPublicationProjection.CreateCompilationService(
         deniedCompiler, batch);
     var denied = await deniedService.CompileAndPublishAsync(compilerRequest,
         batch.ProjectId, "no HWIR", batch.BuildId, integrationRoot);
     Check(denied.Publication is null &&
-        denied.PublicationRefusal?.StartsWith("CWSP0101", StringComparison.Ordinal) == true,
-        "compiler refusal cannot publish a candidate bundle");
+        denied.PublicationRefusal?.StartsWith("CWSP0103", StringComparison.Ordinal) == true &&
+        !Directory.EnumerateFileSystemEntries(integrationRoot).Any(),
+        "candidate-only EXT14 publishing cannot repackage an accepted result");
 }
 finally
 {

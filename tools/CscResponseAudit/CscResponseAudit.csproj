@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <!-- Keep the SDK compiler isolated from Core's distinct NuGet Roslyn binding. -->
+  <ItemGroup>
+    <Compile Include="../../src/CircuitWeave.Frontend.Roslyn/Bridge/CscExecutionInventoryV1.cs" Link="CscExecutionInventoryV1.cs" />
+    <Compile Include="../../src/CircuitWeave.Frontend.Roslyn/Bridge/CscResponseInventoryAuditV1.cs" Link="CscResponseInventoryAuditV1.cs" />
+    <Compile Include="../../src/CircuitWeave.Frontend.Roslyn/Bridge/GeneratedOutputSetV1.cs" Link="GeneratedOutputSetV1.cs" />
+    <Reference Include="Microsoft.CodeAnalysis" HintPath="$(MSBuildSDKsPath)/../Roslyn/bincore/Microsoft.CodeAnalysis.dll" Private="true" />
+    <Reference Include="Microsoft.CodeAnalysis.CSharp" HintPath="$(MSBuildSDKsPath)/../Roslyn/bincore/Microsoft.CodeAnalysis.CSharp.dll" Private="true" />
+  </ItemGroup>
+  <Target Name="RequireAuditedSdk" BeforeTargets="PrepareForBuild">
+    <Error Condition="'$(NETCoreSdkVersion)' != '11.0.100-rc.2.26504.105'" Text="CscResponseAudit requires the exact audited SDK 11.0.100-rc.2.26504.105." />
+  </Target>
+</Project>

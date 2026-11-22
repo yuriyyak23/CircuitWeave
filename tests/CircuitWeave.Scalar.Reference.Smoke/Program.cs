@@ -62,6 +62,27 @@ for (var i = 0; i < 4096; i++)
 }
 Check(Eval("sub",u32,V(u32,0),V(u32,1)).Bits == uint.MaxValue,
     "wrap 32-bit subtraction");
+foreach (ulong lhs in edges)
+foreach (ulong rhs in edges)
+{
+    var left = Eval("trunc", u32, V(u64, lhs));
+    var right = Eval("trunc", u32, V(u64, rhs));
+    var product = Eval("mul", u32, left, right);
+    var signedProduct = Eval("bitcast", s32, product);
+    var extended = Eval("sext", s64, signedProduct);
+    ulong expected = unchecked((ulong)(long)(int)((uint)lhs * (uint)rhs));
+    Check(Eval("bitcast", u64, extended).Bits == expected,
+        $"MultiplyWord-shaped edge mismatch ({lhs:x},{rhs:x}).");
+}
+Check(Eval("mul", s32, V(s32, uint.MaxValue), V(s32, 3)).Bits == 0xfffffffdu,
+    "signed multiply retains the low two's-complement product bits");
+Check(Eval("mul", u64, V(u64, ulong.MaxValue), V(u64, ulong.MaxValue)).Bits == BigInteger.One,
+    "unsigned 64-bit multiply wraps after a full-width product");
+Refuses("HWV0502", () => Eval("mul", u64, V(u32, 1), V(u64, 2)));
+Refuses("HWV0502", () => Eval("mul", s32, V(u32, 1), V(s32, 2)));
+Refuses("HWV0500", () => HwScalarReferenceEvaluator.Evaluate(
+    new HwOperationNode("op","mul",["a","b"],u32,HwOverflowMode.CheckedTrap),
+    [V(u32,1),V(u32,2)]));
 Check(Eval("not",u32,V(u32,0)).Bits == uint.MaxValue,
     "complement masks to width");
 Check(Eval("zext",u64,V(u32,uint.MaxValue)).Bits == uint.MaxValue,
@@ -77,4 +98,4 @@ Refuses("HWV0500", () => HwScalarReferenceEvaluator.Evaluate(
     new HwOperationNode("op","add",["a","b"],u32,HwOverflowMode.CheckedTrap),
     [V(u32,1),V(u32,2)]));
 Refuses("HWV0500", () => Eval("not",new HwBitVectorType(32,FourState:true),V(u32,1)));
-Console.WriteLine("Scalar reference evaluator PASS: 100 edge pairs + 4096 deterministic random AddWord-shaped tests; NOT RTL equivalence.");
+Console.WriteLine("Scalar reference evaluator PASS: 100 edge pairs each for AddWord and MultiplyWord, 4096 deterministic random AddWord tests, and multiply width/sign/overflow refusals.");

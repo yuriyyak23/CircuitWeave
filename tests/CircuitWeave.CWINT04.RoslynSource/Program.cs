@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Collections.Immutable;
 using CircuitWeave.Bindings;
 using CircuitWeave.Bindings.Resolution;
 using CircuitWeave.Contracts;
@@ -222,16 +223,47 @@ static class Program
             }
             """);
         byte[] core = File.ReadAllBytes(typeof(object).Assembly.Location);
-        string[] sourcePaths = [PathName, subPath, helperPath];
-        byte[][] contents = [sourceA, sourceB, helperSource];
+        string[] scalePaths = Enumerable.Range(0, 126)
+            .Select(i => $"src/Scale{i:D3}.cs").ToArray();
+        byte[][] scaleContents = Enumerable.Range(0, 126)
+            .Select(i => Encoding.UTF8.GetBytes(
+                $"namespace Fixture; internal static class Scale{i:D3} {{ internal const int Value = {i}; }}"))
+            .ToArray();
+        string[] sourcePaths = [PathName, subPath, helperPath, .. scalePaths];
+        byte[][] contents = [sourceA, sourceB, helperSource, .. scaleContents];
         CSharpParseOptions parse = new(LanguageVersion.Preview, DocumentationMode.Parse,
             SourceCodeKind.Regular, preprocessorSymbols: ["FEATURE"]);
         SyntaxTree[] trees = sourcePaths.Select((p, i) =>
             CSharpSyntaxTree.ParseText(
                 new UTF8Encoding(false, true).GetString(contents[i]), parse, p, Encoding.UTF8))
             .ToArray();
+        List<RoslynBindingCapturedFile> referenceFiles =
+        [new("ref/System.Private.CoreLib.dll", core)];
+        for (int i = 0; i < 128; i++)
+        {
+            string name = $"Fixture.ScaleReference{i:D3}";
+            string path = $"ref/ScaleReference{i:D3}.dll";
+            byte[] referenceSource = Encoding.UTF8.GetBytes(
+                $"namespace ScaleReference{i:D3}; public sealed class Marker {{ }}");
+            SyntaxTree referenceTree = CSharpSyntaxTree.ParseText(
+                new UTF8Encoding(false, true).GetString(referenceSource),
+                new CSharpParseOptions(LanguageVersion.Preview),
+                $"src/ScaleReference{i:D3}.cs", Encoding.UTF8);
+            CSharpCompilation referenceCompilation = CSharpCompilation.Create(name,
+                [referenceTree], [MetadataReference.CreateFromImage(core)],
+                new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary,
+                    optimizationLevel: OptimizationLevel.Release, deterministic: true));
+            using MemoryStream referencePe = new();
+            var referenceEmit = referenceCompilation.Emit(referencePe);
+            Check(referenceEmit.Success, $"scale metadata reference {i} emits: " +
+                string.Join(";", referenceEmit.Diagnostics.Select(d => d.ToString())));
+            referenceFiles.Add(new(path, referencePe.ToArray()));
+        }
+        MetadataReference[] metadata = referenceFiles.Select(reference =>
+            MetadataReference.CreateFromImage(ImmutableArray.CreateRange(reference.Bytes.ToArray())))
+            .ToArray();
         CSharpCompilation compiled = CSharpCompilation.Create(AssemblyName, trees,
-            [MetadataReference.CreateFromImage(core)],
+            metadata,
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary,
                 optimizationLevel: OptimizationLevel.Release, checkOverflow: false,
                 allowUnsafe: false, deterministic: true,
@@ -267,23 +299,20 @@ static class Program
         {
             "/target:library", "/out:" + AssemblyName + ".dll", "/langversion:15.0",
             "/optimize+", "/deterministic+", "/unsafe-", "/checked-",
-            "/nullable:enable", "/debug:portable", "/define:FEATURE",
-            "/reference:ref/System.Private.CoreLib.dll"
+            "/nullable:enable", "/debug:portable", "/define:FEATURE"
         };
+        args.AddRange(referenceFiles.Select(reference => "/reference:" + reference.RelativePath));
         args.AddRange(sourcePaths);
+        string[] referencePaths = referenceFiles.Select(reference => reference.RelativePath).ToArray();
         var profile = new RoslynCscProfileV2(
             RoslynCscProfileV2.SchemaId, "15.0", "enable", false,
-            ["FEATURE"], sourcePaths, ["ref/System.Private.CoreLib.dll"], args,
+            ["FEATURE"], sourcePaths, referencePaths, args,
             [], [], [], manifest.Toolchain.SdkPin,
             Sha(File.ReadAllBytes(typeof(CSharpCompilation).Assembly.Location)));
-        RoslynBindingCapturedFile[] capturedSources =
-        [
-            new(PathName, sourceA), new(subPath, sourceB), new(helperPath, helperSource)
-        ];
-        RoslynBindingCapturedFile[] references =
-        [
-            new("ref/System.Private.CoreLib.dll", core)
-        ];
+        RoslynBindingCapturedFile[] capturedSources = sourcePaths
+            .Select((path, index) => new RoslynBindingCapturedFile(path, contents[index]))
+            .ToArray();
+        RoslynBindingCapturedFile[] references = referenceFiles.ToArray();
         RoslynIndependentBindingCapture NewCapture(
             RoslynCscProfileV2? chosen = null,
             HardwareBindingsManifest? m = null,
@@ -298,7 +327,7 @@ static class Program
         var b = verifier.Capture(sub);
         Check(a.PrimaryAssembly.Sha256 == Sha(frozenPe) &&
             b.Closure.PrimaryPdbDigest == Sha(frozenPdb),
-            "two independently rebound roots reproduce exact frozen PE/PDB");
+            "two independent roots re-emit exact PE/PDB from a 129-source/129-reference profile");
         Check(a.OwnedBodyReferences.Count == 1 &&
             a.OwnedBodyReferences.Single().Sha256 == Sha(helperSource) &&
             b.OwnedBodyReferences.Count == 0,
@@ -331,6 +360,8 @@ static class Program
         Refuse(IndependentBindingSourceDiagnosticCodes.CscOptionsMismatch,
             () => NewCapture(profile with { SourcePaths = [PathName, helperPath, subPath] }));
         Refuse(IndependentBindingSourceDiagnosticCodes.CscOptionsMismatch,
+            () => NewCapture(profile with { ReferencePaths = referencePaths.Reverse().ToArray() }));
+        Refuse(IndependentBindingSourceDiagnosticCodes.CscOptionsMismatch,
             () => NewCapture(profile with { GeneratorPaths = ["generator.dll"] }));
         Refuse(IndependentBindingSourceDiagnosticCodes.CscOptionsMismatch,
             () => NewCapture(profile with { AnalyzerPaths = ["analyzer.dll"] }));
@@ -342,6 +373,7 @@ static class Program
             () => NewCapture(profile with { LanguageVersion = "14.0" }));
         Refuse(IndependentBindingSourceDiagnosticCodes.CscOptionsMismatch,
             () => NewCapture(profile with { SdkPin = "11.0.unpinned" }));
+
         Refuse(IndependentBindingSourceDiagnosticCodes.CscOptionsMismatch,
             () => new RoslynIndependentBindingSourceVerifier(NewCapture(
                 profile with { RoslynAssemblySha256 = new string('f', 64) }))
@@ -364,11 +396,14 @@ static class Program
                 NewCapture(pdb: alteredPdb)).Capture(add));
         byte[] alteredHelper = Encoding.UTF8.GetBytes(
             Encoding.UTF8.GetString(helperSource).Replace("lhs + rhs", "lhs ^ rhs"));
+        RoslynBindingCapturedFile[] alteredHelperSources = capturedSources
+            .Select((file, index) => index == 2
+                ? new RoslynBindingCapturedFile(helperPath, alteredHelper)
+                : file)
+            .ToArray();
         Refuse(IndependentBindingSourceDiagnosticCodes.PePdbMismatch,
             () => new RoslynIndependentBindingSourceVerifier(NewCapture(sources:
-            [
-                capturedSources[0], capturedSources[1], new(helperPath, alteredHelper)
-            ])).Capture(add));
+                alteredHelperSources)).Capture(add));
         Refuse(IndependentBindingSourceDiagnosticCodes.CscOptionsMismatch,
             () => NewCapture(sources: [capturedSources[0], capturedSources[1]]));
 
@@ -438,7 +473,8 @@ static class Program
         BindingResolutionResult resolved = resolver.Resolve(add, verified.Closure);
         Check(resolved.Verdict == HwAdmissionVerdict.Admitted &&
             resolved.ResolvedSource!.SymbolDigest == add.Source.SymbolDigest,
-            "actual exact method from independently compiled assembly is admitted under existing P02");
+            "actual exact method from independently compiled assembly is admitted under existing P02: " +
+            string.Join(", ", resolved.Diagnostics.Select(d => d.Code + " " + d.Message)));
         HardwareBindingsLock locked = new HardwareBindingLockWriter()
             .CreateLock(single.Manifest, [resolved], single.Target);
         Check(locked.SchemaVersion == HardwareBindingLockCodec.SchemaVersion &&

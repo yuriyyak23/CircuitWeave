@@ -61,3 +61,4 @@
 #*.PDF   diff=astextplain
 #*.rtf   diff=astextplain
 #*.RTF   diff=astextplain
+tests/CircuitWeave.CWINT03.BridgeImport/Fixtures/bridge-v1-example.json text eol=lf

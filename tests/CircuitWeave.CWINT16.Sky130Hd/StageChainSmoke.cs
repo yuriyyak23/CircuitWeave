@@ -40,10 +40,10 @@ internal static class StageChainSmoke
                 ToolBridgeDiagnosticCodes.Success, false, 1);
             var consumed = spec.Consumes.ToDictionary(role => role, role => known[role],
                 StringComparer.Ordinal);
-            var raw = rawInput.Artifacts.Single(a => a.Role == spec.Produces);
+            var producedArtifact = rawInput.Artifacts.Single(a => a.Role == spec.Produces);
             var produced = new Dictionary<string, string>(StringComparer.Ordinal)
             {
-                [spec.Produces] = raw.Sha256
+                [spec.Produces] = producedArtifact.Sha256
             };
             Sky130HdStageReceipt receipt = new(spec.StageId, audit, consumed,
                 produced, previous, FakeSha('0'));
@@ -54,7 +54,7 @@ internal static class StageChainSmoke
             };
             receipts.Add(receipt);
             previous = receipt.StageDigest;
-            known.Add(spec.Produces, raw.Sha256);
+            known.Add(spec.Produces, producedArtifact.Sha256);
         }
 
         Sky130HdStageChain chain = new(

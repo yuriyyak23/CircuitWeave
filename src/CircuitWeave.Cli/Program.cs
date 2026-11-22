@@ -15,6 +15,10 @@ public static class Program
     {
         if (args.Length > 0 && args[0] == "pipeline")
             return await ProductionPipelineCommand.RunAsync(args).ConfigureAwait(false);
+        if (args.Length >= 2 && args[0] == "bridge" && args[1] == "audit-body-facts")
+            return ObservedBodyFactsAudit.Run(args);
+        if (args.Length >= 2 && args[0] == "bridge" && args[1] == "audit-csc-response")
+            return await CscResponseAuditCli.RunAsync(args).ConfigureAwait(false);
         if (args.Length >= 2 && args[0] == "bridge" && args[1] == "inspect")
             return BridgeSidecarImportCli.Run(args);
         if (args.Length > 0 && (args[0] is "candidate" or "hwir" ||
@@ -27,11 +31,15 @@ public static class Program
                 Available:
                   pipeline inspect --session <owned-absolute-leaf> --session-sha256 <external-sha256> --stage-sha256 <external-sha256> --source-sha256 <current-sha256> --lock-sha256 <current-sha256> --target-sha256 <current-sha256> --toolchain-file <current-toolchain-json>
                       Read-only pinned receipt assessment: RequiresExecution/InputsInvalidated, always exit 2; never replays evidence.
-                  pipeline qualified-candidate --request <absolute-json> --request-sha256 <external-pin> --manifest <approved-json> --approved-manifest-sha256 <external-pin> --lock <qualified-v03-or-single-json> --lock-sha256 <external-pin> --index <bridge-v2-index-json> --index-sha256 <external-pin> --closure-sha256 <external-live-pin> --bridge-workspace <readonly-canonical-directory> --assembly-name <exact-csc-assembly> --binding-id <approved-id> --sessions-root <core-owned-canonical-directory> [--timeout-seconds 120]
+                  pipeline qualified-candidate --request <absolute-json> --request-sha256 <external-pin> --manifest <approved-json> --approved-manifest-sha256 <external-pin> --lock <qualified-v03-or-single-json> --lock-sha256 <external-pin> --index <bridge-v2-index-json> --index-sha256 <external-pin> --closure-sha256 <external-live-pin> --csc-closure-profile <absolute-sidecar> --csc-closure-profile-sha256 <external-pin> --bridge-workspace <readonly-canonical-directory> --assembly-name <exact-csc-assembly> --binding-id <approved-id> --sessions-root <core-owned-canonical-directory> [--csc-profile <independent-roslyn-profile> --csc-profile-sha256 <external-pin>] [--timeout-seconds 120]
                       Core-only opt-in Bridge-v2 data transport -> independent Roslyn/P02 -> same candidate Coordinator. Does NOT grant native RTL proof or acceptance.
                   pipeline candidate|accepted --request <absolute-json> --golden-source <absolute-file> --corelib <absolute-file> --sessions-root <existing-owned-canonical-directory> [--timeout-seconds 120]
                       Opt-in real Coordinator; unqualified verifier/native backend remains Blocked.
                       Request JSON must omit Session and use empty VerificationWorkspace.
+                  bridge audit-body-facts <absolute-policy> <external-policy-sha256> <facts> <capture> <pe> <pdb> <source>
+                      Read-only independent metadata/PDB/IL corroboration, candidate-only.
+                  bridge audit-csc-response --workspace <absolute-dir> --manifest <absolute-json> --manifest-sha256 <external-pin> --origin-map <absolute-json> --origin-map-sha256 <external-pin> --tool <absolute-CscResponseAudit.dll> --tool-sha256 <external-pin> --dotnet <absolute-sdk-dotnet-host> --dotnet-sha256 <external-pin> --roslyn-sha256 <external-pin> --csharp-sha256 <external-pin> --execution-manifest <absolute-json> --execution-manifest-sha256 <external-pin>
+                      Launch a caller-approved, externally pinned SDK Roslyn runtime bundle for a candidate-only response preflight. Does not attest Csc execution, compare PE/PDB/generated outputs, or grant source admission.
                   bridge inspect --index <absolute-import-index> --expected-revision <40-hex> --expected-sha256 <64-hex> --expected-snapshot <64-hex>
                       Bounded sidecar/v1 software-facts import; never hardware acceptance.
                   manifest validate <path>   Strict v0.2 authoring validation + canonical SHA-256

@@ -1,6 +1,8 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using CircuitWeave.Backend;
 using CircuitWeave.Bindings;
 using CircuitWeave.Contracts;
@@ -17,10 +19,20 @@ static void Check(bool ok, string why)
 {
     if (!ok) throw new InvalidOperationException("CW-R3 fixture: " + why);
 }
+static async Task<(int ExitCode, string Output)> RunCliCaptured(string[] args)
+{
+    TextWriter prior = Console.Out;
+    using var capture = new StringWriter();
+    Console.SetOut(capture);
+    try { return (await CircuitWeave.Cli.Program.Main(args), capture.ToString()); }
+    finally { Console.SetOut(prior); }
+}
 static string Hash(byte[] bytes) =>
     Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
 
 const string SourceFile = "src/Scalar.cs";
+const string HelperFile = "src/Hélper.cs";
+const string CoreFile = "ref/System.Private.CoreLib.dll";
 const string AssemblyName = "Fixture.ScalarAssembly";
 const string GitCommit = "0123456789abcdef0123456789abcdef01234567";
 const string Source = """
@@ -31,23 +43,60 @@ const string Source = """
         public static ulong Sub(ulong lhs, ulong rhs) { return lhs - rhs; }
     }
     """;
-static CSharpCompilation Compile(byte[] source, byte[] core)
+static CSharpCompilation Compile(IReadOnlyList<RoslynBindingCapturedFile> sources,
+    IReadOnlyList<RoslynBindingCapturedFile> references, RoslynCscProfileV2? profile)
 {
-    SyntaxTree tree = CSharpSyntaxTree.ParseText(new UTF8Encoding(false, true).GetString(source),
+    SyntaxTree[] trees = sources.Select(f => CSharpSyntaxTree.ParseText(
+        new UTF8Encoding(false, true).GetString(f.Bytes.Span),
         new CSharpParseOptions(LanguageVersion.Preview, DocumentationMode.Parse,
-            SourceCodeKind.Regular), SourceFile, Encoding.UTF8);
-    return CSharpCompilation.Create(AssemblyName, [tree],
-        [MetadataReference.CreateFromImage(core)],
+            SourceCodeKind.Regular, preprocessorSymbols: profile?.Defines), f.RelativePath, Encoding.UTF8)).ToArray();
+    return CSharpCompilation.Create(AssemblyName, trees,
+        references.Select(f => MetadataReference.CreateFromImage(f.Bytes.ToArray())),
         new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary,
             optimizationLevel: OptimizationLevel.Release, checkOverflow: false,
             allowUnsafe: false, deterministic: true,
-            nullableContextOptions: NullableContextOptions.Disable));
+            nullableContextOptions: profile is null ? NullableContextOptions.Disable : NullableContextOptions.Enable));
 }
-static Fixture MakeFixture(bool multi = false)
+static Fixture MakeFixture(bool multi = false, bool profiled = false)
 {
-    byte[] source = Encoding.UTF8.GetBytes(Source);
+    byte[] source = Encoding.UTF8.GetBytes(profiled
+        ? Source.Replace("return lhs + rhs;", "return Helper.Sum(lhs, rhs);", StringComparison.Ordinal)
+        : Source);
     byte[] core = File.ReadAllBytes(typeof(object).Assembly.Location);
-    CSharpCompilation csc = Compile(source, core);
+    var primary = new RoslynBindingCapturedFile(SourceFile, source);
+    RoslynBindingCapturedFile[] sources = profiled
+        ? [primary, new(HelperFile, Encoding.UTF8.GetBytes("""
+            namespace Fixture;
+            static class Helper
+            {
+            #if FIXTURE
+                public static ulong Sum(ulong a, ulong b) { return a + b; }
+            #endif
+            }
+            """)), new("src/AdditionalCompilerInput.cs", Encoding.UTF8.GetBytes("""
+            namespace Fixture;
+            internal static class AdditionalCompilerInput
+            {
+                internal static ulong Preserve(ulong value) => value;
+            }
+            """))]
+        : [primary];
+    var coreReference = new RoslynBindingCapturedFile(CoreFile, core);
+    RoslynBindingCapturedFile[] references = profiled
+        ? [coreReference, new("ref/System.Runtime.dll",
+            File.ReadAllBytes(Path.Combine(Path.GetDirectoryName(typeof(object).Assembly.Location)!, "System.Runtime.dll")))]
+        : [coreReference];
+    RoslynCscProfileV2? cscProfile = profiled
+        ? new(RoslynCscProfileV2.SchemaId, "15.0", "enable", false, ["FIXTURE"],
+            sources.Select(f => f.RelativePath).ToArray(), references.Select(f => f.RelativePath).ToArray(),
+            ["/target:library", "/out:" + AssemblyName + ".dll", "/langversion:15.0",
+                "/optimize+", "/deterministic+", "/unsafe-", "/checked-", "/nullable:enable",
+                "/debug:portable", "/define:FIXTURE",
+                .. references.Select(f => "/reference:" + f.RelativePath), .. sources.Select(f => f.RelativePath)],
+            [], [], [], "11.0.100-rc.2.26504.105",
+            Hash(File.ReadAllBytes(typeof(CSharpCompilation).Assembly.Location)))
+        : null;
+    CSharpCompilation csc = Compile(sources, references, cscProfile);
     using MemoryStream pe = new();
     using MemoryStream pdb = new();
     var emit = csc.Emit(pe, pdb,
@@ -73,7 +122,7 @@ static Fixture MakeFixture(bool multi = false)
                 identity, identity.SourceDigest!)
         };
         string graph = new RoslynOwnedBodyClosureAnalyzer().Analyze(csc, method,
-            new Dictionary<string, string> { [SourceFile] = Hash(source) }).CanonicalDigest;
+            sources.ToDictionary(f => f.RelativePath, f => Hash(f.Bytes.ToArray()), StringComparer.Ordinal)).CanonicalDigest;
         return new HardwareBindingEntry
         {
             BindingId = id, Revision = 1, Status = HwBindingStatus.Proposed,
@@ -102,17 +151,15 @@ static Fixture MakeFixture(bool multi = false)
         Toolchain = new HardwareBindingsToolchain
         {
             SdkPin = "11.0.100-rc.2.26504.105",
-            LanguageVersion = "15.0", HardwareLanguageProfile = profile, Backend = "circt"
+            LanguageVersion = "15.0", HardwareLanguageProfile = profile, Backend = "circt-cli"
         },
         Bindings = multi ? [add, sub] : [add]
     };
-    HwTargetDescription target = new("portable", "generic", "circt",
+    HwTargetDescription target = new("portable", "generic", "circt-cli",
         ToolchainDigest: HardwareBindingLockCodec.ComputeToolchainDigest(manifest));
     string roslyn = typeof(CSharpCompilation).Assembly.GetName().Version!.ToString();
     var captured = new RoslynIndependentBindingCapture(manifest, target, AssemblyName,
-        [new RoslynBindingCapturedFile(SourceFile, source)],
-        [new RoslynBindingCapturedFile("ref/System.Private.CoreLib.dll", core)],
-        pe.ToArray(), pdb.ToArray(), roslyn);
+        sources, references, pe.ToArray(), pdb.ToArray(), roslyn, cscProfile);
     var verifier = new RoslynIndependentBindingSourceVerifier(captured);
     var resolver = new HardwareBindingResolver(verifier);
     var closures = manifest.Bindings.ToDictionary(x => x.BindingId,
@@ -122,20 +169,23 @@ static Fixture MakeFixture(bool multi = false)
         : [resolver.Resolve(add, closures[add.BindingId])];
     Check(resolutions.Count == manifest.Bindings.Count &&
         resolutions.All(x => x.Verdict == HwAdmissionVerdict.Admitted),
-        "every selected method/owned graph independently admitted by Roslyn/P02");
+        "every selected method/owned graph independently admitted by Roslyn/P02: " +
+        string.Join(", ", resolutions.SelectMany(r => r.Diagnostics).Select(d => d.Code + " " + d.Message)));
     HardwareBindingsLock locked = new HardwareBindingLockWriter()
         .CreateLock(manifest, resolutions, target);
     HardwareBindingLockCodec.RequireCurrent(locked, manifest, resolutions, target);
-    HwToolchainIdentity pins = new(manifest.Toolchain.SdkPin, "15.0", profile, "circt", roslyn);
-    var bounded = new PinnedRoslynCandidateInputs(SourceFile, AssemblyName, source, core);
+    HwToolchainIdentity pins = new(manifest.Toolchain.SdkPin, "15.0", profile, "circt-cli", roslyn);
+    var bounded = cscProfile is null
+        ? new PinnedRoslynCandidateInputs(SourceFile, AssemblyName, source, core)
+        : new PinnedRoslynCandidateInputs(captured, SourceFile);
     string selector = add.Source.Type + "." + add.Source.Member + "(" +
         string.Join(",", add.Source.ParameterTypes) + "):" + add.Source.ReturnType;
     HardwareCompilationRequest request = new(add, null,
         bounded.CreateRequest(pins, selector), closures[add.BindingId], target,
-        new HardwareBackendOptions("circt", "no-approved-native-tool",
+        new HardwareBackendOptions("circt-cli", "no-approved-native-tool",
             "generic", new Dictionary<string, string>()), "");
     return new(manifest, target, source, core, pe.ToArray(), pdb.ToArray(),
-        verifier, bounded, locked, resolutions, request);
+        verifier, bounded, locked, resolutions, request, sources, references, cscProfile);
 }
 static void WriteFile(string root, string relative, byte[] content)
 {
@@ -149,19 +199,26 @@ static (string Path, string Sha) WritePinned(string parent, string name, byte[] 
     File.WriteAllBytes(path, bytes);
     return (path, Hash(bytes));
 }
-static string[] CliArgs(Fixture f, string parent, string bridge, string sessions)
+static string[] CliArgs(Fixture f, string parent, string bridge, string sessions,
+    int? metadataToken = null, byte[]? indexedPe = null, byte[]? indexedPdb = null)
 {
-    WriteFile(bridge, "src/Scalar.cs", f.Source);
-    WriteFile(bridge, "ref/System.Private.CoreLib.dll", f.Core);
-    WriteFile(bridge, "compiler/output.pe", f.Pe);
-    WriteFile(bridge, "compiler/output.pdb", f.Pdb);
-    var rows = new (string Path, string Role, byte[] Bytes)[]
-    {
-        ("src/Scalar.cs", "source", f.Source),
-        ("ref/System.Private.CoreLib.dll", "metadata-only", f.Core),
-        ("compiler/output.pe", "compiler-pe", f.Pe),
-        ("compiler/output.pdb", "compiler-pdb", f.Pdb)
-    }.OrderBy(x => x.Path, StringComparer.Ordinal).ToArray();
+    foreach (RoslynBindingCapturedFile file in f.Sources.Concat(f.References))
+        WriteFile(bridge, file.RelativePath, file.Bytes.ToArray());
+    byte[] pe = indexedPe ?? f.Pe;
+    byte[] pdb = indexedPdb ?? f.Pdb;
+    WriteFile(bridge, "compiler/output.pe", pe);
+    WriteFile(bridge, "compiler/output.pdb", pdb);
+    (string Path, string Role, byte[] Bytes)[] files =
+    [
+        .. f.Sources.Select(s => (s.RelativePath,
+            s.RelativePath is SourceFile or "src/AdditionalCompilerInput.cs" ? "source" : "owned-body",
+            s.Bytes.ToArray())),
+        .. f.References.Select(r => (r.RelativePath, "metadata-only", r.Bytes.ToArray())),
+        ("compiler/output.pe", "compiler-pe", pe),
+        ("compiler/output.pdb", "compiler-pdb", pdb)
+    ];
+    var orderedFiles = files.OrderBy(x => x.Path, StringComparer.Ordinal).ToArray();
+    var rows = orderedFiles;
     byte[] chunk = Encoding.UTF8.GetBytes(string.Concat(rows.Select(x =>
         JsonSerializer.Serialize(new
         {
@@ -175,13 +232,13 @@ static string[] CliArgs(Fixture f, string parent, string bridge, string sessions
         Roots = f.Manifest.Bindings.Select(b => new
         {
             TypeName = b.Source.Type, MethodName = b.Source.Member,
-            MetadataToken = (int?)null, TypeArguments = Array.Empty<string>(),
+            MetadataToken = metadataToken, TypeArguments = Array.Empty<string>(),
             MethodArguments = Array.Empty<string>()
         }).ToArray(),
         Chunks = new[]
         {
             new { Path = "segments/0001.jsonl", Sha256 = Hash(chunk).ToUpperInvariant(),
-                Bytes = chunk.Length, Rows = rows.Length }
+                Bytes = chunk.Length, Rows = files.Length }
         },
         ClosureSha256 = Hash(chunk).ToUpperInvariant()
     });
@@ -192,7 +249,51 @@ static string[] CliArgs(Fixture f, string parent, string bridge, string sessions
     var locked = WritePinned(parent, "lock.json",
         Encoding.UTF8.GetBytes(HardwareBindingLockCodec.CanonicalJson(f.Lock)));
     var indexFile = WritePinned(parent, "bridge-index.json", index);
-    return
+    string nodeId = "Fixture|Synthetic";
+    string workdir = Path.GetFullPath(bridge);
+    var closureFiles = orderedFiles.Select((file, ordinal) => new CscClosureProfileV1.FileEntry(
+        ordinal, nodeId,
+        file.Role switch
+        {
+            "source" or "owned-body" => "csc-source",
+            "metadata-only" => "reference",
+            "compiler-pe" => "compiler-pe",
+            "compiler-pdb" => "compiler-pdb",
+            _ => throw new InvalidOperationException("Unexpected synthetic row role.")
+        }, file.Role, file.Path,
+        Path.GetFullPath(Path.Combine(bridge, file.Path)), file.Path,
+        file.Role switch
+        {
+            "compiler-pe" => "pe-output",
+            "compiler-pdb" => "pdb-output",
+            _ => file.Role
+        }, file.Bytes.Length, Hash(file.Bytes))).ToArray();
+    var commandTokens = new List<CscClosureProfileV1.CommandToken>
+    {
+        new(0, "/target:library", "option", null),
+        new(1, "/deterministic+", "option", null)
+    };
+    foreach (int ordinal in Enumerable.Range(0, orderedFiles.Length))
+    {
+        var file = orderedFiles[ordinal];
+        if (file.Role == "metadata-only")
+            commandTokens.Add(new(commandTokens.Count, "/reference:" + file.Path, "reference", ordinal));
+        else if (file.Role is "source" or "owned-body")
+            commandTokens.Add(new(commandTokens.Count, file.Path, "source", ordinal));
+    }
+    string[] argv = commandTokens.Select(token => token.Token).ToArray();
+    string compilerSha = Hash(File.ReadAllBytes(typeof(CSharpCompilation).Assembly.Location));
+    var closureProfile = new CscClosureProfileV1.Profile(
+        CscClosureProfileV1.Schema, "candidate-only", Hash(chunk), Hash(index), Hash(index), Hash(chunk),
+        [new(nodeId, "primary", workdir, null,
+            Hash(JsonSerializer.SerializeToUtf8Bytes(argv,
+                new JsonSerializerOptions { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping })),
+            commandTokens.ToArray())],
+        closureFiles, [], [new(nodeId, compilerSha, Hash(Encoding.UTF8.GetBytes("synthetic-fixture-project")), null)],
+        new("NotEstablished", "NotEstablished", "NotAdmitted"));
+    var closureProfileFile = WritePinned(parent, "csc-closure-profile.json",
+        JsonSerializer.SerializeToUtf8Bytes(closureProfile));
+    string[] cli =
     [
         "pipeline", "qualified-candidate",
         "--request", request.Path, "--request-sha256", request.Sha,
@@ -201,8 +302,14 @@ static string[] CliArgs(Fixture f, string parent, string bridge, string sessions
         "--index", indexFile.Path, "--index-sha256", indexFile.Sha,
         "--closure-sha256", Hash(chunk),
         "--bridge-workspace", bridge, "--assembly-name", AssemblyName,
-        "--binding-id", f.Request.Binding.BindingId, "--sessions-root", sessions
+        "--binding-id", f.Request.Binding.BindingId, "--sessions-root", sessions,
+        "--csc-closure-profile", closureProfileFile.Path,
+        "--csc-closure-profile-sha256", closureProfileFile.Sha
     ];
+    if (f.CscProfile is null)
+        return cli;
+    var csc = WritePinned(parent, "csc-profile.json", JsonSerializer.SerializeToUtf8Bytes(f.CscProfile));
+    return [.. cli, "--csc-profile", csc.Path, "--csc-profile-sha256", csc.Sha];
 }
 static string[] Replaced(string[] args, string key, string value)
 {
@@ -211,6 +318,13 @@ static string[] Replaced(string[] args, string key, string value)
     Check(pos >= 0, "test CLI option exists: " + key);
     updated[pos + 1] = value;
     return updated;
+}
+static string[] WithoutPair(string[] args, string key)
+{
+    string[] updated = (string[])args.Clone();
+    int pos = Array.IndexOf(updated, key);
+    Check(pos >= 0 && pos + 1 < updated.Length, "test CLI option pair exists: " + key);
+    return [.. updated[..pos], .. updated[(pos + 2)..]];
 }
 
 string root = Path.Combine(Path.GetTempPath(), "cw-r3-" + Guid.NewGuid().ToString("N"));
@@ -246,14 +360,98 @@ try
             produced.CandidateRtl?.Accepted == true &&
             produced.Stages[(int)CompilationStage.RtlEmission].Status == CompilationStageStatus.Completed &&
             produced.Stages[(int)CompilationStage.EvidencePromotion].Status == CompilationStageStatus.NotRun,
-            "real P02/Roslyn/frontend/validator + fixture backend yields candidate only");
+            "real P02/Roslyn/frontend/validator + fixture backend yields candidate only: " +
+            string.Join(", ", produced.Diagnostics.Select(d => d.Code + " " + d.Message)));
         HardwareBuildReceipt receipt = HardwareBuildReceiptCodec.Publish(session, "candidate",
-            produced.Stages, false, produced.CandidateRtl.Files);
+            produced.Stages, false, produced.CandidateRtl!.Files);
         Check(receipt.TerminalState == "UnqualifiedCandidate" &&
             Hash(File.ReadAllBytes(receipt.Path)) == receipt.ReceiptSha256 &&
             HardwareBuildReceiptCodec.Publish(session, "candidate",
                 produced.Stages, false, produced.CandidateRtl.Files).ReceiptSha256 ==
                 receipt.ReceiptSha256, "immutable, exactly repeatable candidate observation");
+        // Simulate source drift at the actual publication boundary. The callback
+        // observes the private staged bytes, then the live source pin check fails.
+        var guardedSession = host.SessionFactory.Create(sessionsRoot,
+            single.Request.Source.Toolchain, sourceSha,
+            HardwareBindingLockCodec.Sha256(single.Lock), single.Lock.TargetDigest);
+        string liveSource = Path.Combine(root, "guarded-source.cs");
+        File.WriteAllBytes(liveSource, single.Source);
+        string sourcePin = Hash(single.Source);
+        bool sawStaged = false, guardRefused = false;
+        try
+        {
+            HardwareBuildReceiptCodec.PublishGuarded(guardedSession, "candidate", produced.Stages,
+                false, produced.CandidateRtl.Files, () =>
+                {
+                    sawStaged = Directory.EnumerateFiles(guardedSession.WorkspaceRoot, ".cw-stage-*.tmp").Any();
+                    File.AppendAllText(liveSource, "// drift");
+                    if (Hash(File.ReadAllBytes(liveSource)) != sourcePin)
+                        throw new InvalidDataException("simulated live source drift");
+                });
+        }
+        catch (InvalidDataException) { guardRefused = true; }
+        Check(sawStaged && guardRefused &&
+            !Directory.EnumerateFiles(guardedSession.WorkspaceRoot, "stage-*.json").Any() &&
+            Directory.EnumerateFiles(guardedSession.WorkspaceRoot, ".cw-stage-*.tmp").Count() == 1 &&
+            File.Exists(receipt.Path) && Hash(File.ReadAllBytes(receipt.Path)) == receipt.ReceiptSha256,
+            "post-staging source drift publishes no receipt, preserves temp and unrelated session");
+        File.WriteAllBytes(liveSource, single.Source);
+        HardwareBuildReceipt guardedReceipt = HardwareBuildReceiptCodec.PublishGuarded(
+            guardedSession, "candidate", produced.Stages, false, produced.CandidateRtl.Files, () =>
+            {
+                if (Hash(File.ReadAllBytes(liveSource)) != sourcePin)
+                    throw new InvalidDataException("live source drift");
+            });
+        Check(File.Exists(guardedReceipt.Path), "stable guarded publication succeeds");
+        int repeatedGuardChecks = 0;
+        HardwareBuildReceipt repeatedReceipt = HardwareBuildReceiptCodec.PublishGuarded(
+            guardedSession, "candidate", produced.Stages, false, produced.CandidateRtl.Files, () =>
+            {
+                repeatedGuardChecks++;
+                if (Hash(File.ReadAllBytes(liveSource)) != sourcePin)
+                    throw new InvalidDataException("live source drift");
+            });
+        Check(repeatedGuardChecks == 1 && repeatedReceipt.Path == guardedReceipt.Path &&
+            repeatedReceipt.ReceiptSha256 == guardedReceipt.ReceiptSha256,
+            "repeated guarded publication revalidates inputs and preserves identical immutable receipt");
+        bool retryDriftRefused = false;
+        try
+        {
+            HardwareBuildReceiptCodec.PublishGuarded(guardedSession, "candidate", produced.Stages,
+                false, produced.CandidateRtl.Files, () => throw new InvalidDataException("live source drift"));
+        }
+        catch (InvalidDataException) { retryDriftRefused = true; }
+        Check(retryDriftRefused && Hash(File.ReadAllBytes(guardedReceipt.Path)) == guardedReceipt.ReceiptSha256,
+            "an existing receipt does not bypass the live-input guard");
+        File.WriteAllText(guardedReceipt.Path, "foreign receipt bytes");
+        bool mutatedReceiptRefused = false;
+        try
+        {
+            HardwareBuildReceiptCodec.PublishGuarded(guardedSession, "candidate", produced.Stages,
+                false, produced.CandidateRtl.Files, () => { });
+        }
+        catch (InvalidOperationException) { mutatedReceiptRefused = true; }
+        Check(mutatedReceiptRefused && File.ReadAllText(guardedReceipt.Path) == "foreign receipt bytes",
+            "repeated guarded publication refuses and preserves a mutated existing receipt");
+        var replacedSession = host.SessionFactory.Create(sessionsRoot,
+            single.Request.Source.Toolchain, sourceSha,
+            HardwareBindingLockCodec.Sha256(single.Lock), single.Lock.TargetDigest);
+        string? replacedStage = null;
+        bool replacementRefused = false;
+        try
+        {
+            HardwareBuildReceiptCodec.PublishGuarded(replacedSession, "candidate", produced.Stages,
+                false, produced.CandidateRtl.Files, () =>
+                {
+                    replacedStage = Directory.EnumerateFiles(replacedSession.WorkspaceRoot, ".cw-stage-*.tmp").Single();
+                    File.WriteAllText(replacedStage, "foreign bytes");
+                });
+        }
+        catch (InvalidOperationException) { replacementRefused = true; }
+        Check(replacementRefused && replacedStage is not null &&
+            File.ReadAllText(replacedStage) == "foreign bytes" &&
+            !Directory.EnumerateFiles(replacedSession.WorkspaceRoot, "stage-*.json").Any(),
+            "modified temporary receipt refused and left untouched");
         var accepted = await host.Coordinator.CompileAsync(input);
         Check(!accepted.Accepted && accepted.CandidateRtl is null &&
             accepted.Stages[(int)CompilationStage.BindingAuthorization].Status ==
@@ -267,29 +465,29 @@ try
         Check(canceled, "cancellation never creates receipt/evidence");
     }
 
-    string[] args = CliArgs(single, root, bridgeRoot, sessionsRoot);
-    Check(await CircuitWeave.Cli.Program.Main(args) == 2,
+    string[] cliArgs = CliArgs(single, root, bridgeRoot, sessionsRoot);
+    Check(await CircuitWeave.Cli.Program.Main(cliArgs) == 2,
         "production CLI requires approved native backend/tool pins and refuses fabricated RTL");
     Check(Directory.EnumerateFiles(sessionsRoot, "stage-*.json", SearchOption.AllDirectories).Any(),
         "unavailable backend still produces bounded immutable seven-stage Blocked receipt");
-    Check(await CircuitWeave.Cli.Program.Main(Replaced(args, "--approved-manifest-sha256",
+    Check(await CircuitWeave.Cli.Program.Main(Replaced(cliArgs, "--approved-manifest-sha256",
         new string('a', 64))) == 2, "no external manifest approval = refusal");
-    Check(await CircuitWeave.Cli.Program.Main(Replaced(args, "--closure-sha256",
+    Check(await CircuitWeave.Cli.Program.Main(Replaced(cliArgs, "--closure-sha256",
         new string('a', 64))) == 2, "stale independently expected source closure refused");
-    Check(await CircuitWeave.Cli.Program.Main(Replaced(args, "--request-sha256",
+    Check(await CircuitWeave.Cli.Program.Main(Replaced(cliArgs, "--request-sha256",
         new string('a', 64))) == 2, "changed request/backend/target pin refused");
-    Check(await CircuitWeave.Cli.Program.Main(Replaced(args, "--lock-sha256",
+    Check(await CircuitWeave.Cli.Program.Main(Replaced(cliArgs, "--lock-sha256",
         new string('a', 64))) == 2, "stale parent lock pin refused");
     // A fresh user-supplied hash for a mutated request is still NOT permission
     // to change the externally approved target/compiler/backend identity.
-    string requestFile = args[Array.IndexOf(args, "--request") + 1];
+    string requestFile = cliArgs[Array.IndexOf(cliArgs, "--request") + 1];
     byte[] originalRequest = File.ReadAllBytes(requestFile);
     byte[] staleTargetRequest = JsonSerializer.SerializeToUtf8Bytes(single.Request with
     {
         Target = single.Target with { Name = "stale-target" }
     });
     File.WriteAllBytes(requestFile, staleTargetRequest);
-    Check(await CircuitWeave.Cli.Program.Main(Replaced(args, "--request-sha256",
+    Check(await CircuitWeave.Cli.Program.Main(Replaced(cliArgs, "--request-sha256",
         Hash(staleTargetRequest))) == 2, "freshly hashed but unapproved target refused");
 
     // Correctly rehashed duplicate JSON fields are rejected before DTO construction.
@@ -297,16 +495,16 @@ try
         .Insert(1, "\"Binding\":null,");
     byte[] duplicate = Encoding.UTF8.GetBytes(duplicateJson);
     File.WriteAllBytes(requestFile, duplicate);
-    Check(await CircuitWeave.Cli.Program.Main(Replaced(args, "--request-sha256",
+    Check(await CircuitWeave.Cli.Program.Main(Replaced(cliArgs, "--request-sha256",
         Hash(duplicate))) == 2, "rehashed duplicate request field refused");
     File.WriteAllBytes(requestFile, originalRequest);
     WriteFile(bridgeRoot, "src/Scalar.cs",
         Encoding.UTF8.GetBytes(Source.Replace("lhs + rhs", "lhs ^ rhs", StringComparison.Ordinal)));
-    Check(await CircuitWeave.Cli.Program.Main(args) == 2,
+    Check(await CircuitWeave.Cli.Program.Main(cliArgs) == 2,
         "source drift with intact self-hashed Bridge JSON refused");
     WriteFile(bridgeRoot, "src/Scalar.cs", single.Source);
     File.Delete(Path.Combine(bridgeRoot, "compiler", "output.pe"));
-    Check(await CircuitWeave.Cli.Program.Main(args) == 2,
+    Check(await CircuitWeave.Cli.Program.Main(cliArgs) == 2,
         "missing compiled PE cannot be replaced by Bridge Candidate status");
 
     Fixture multi = MakeFixture(multi: true);
@@ -338,6 +536,88 @@ try
     string[] multiArgs = CliArgs(multi, root, multibridge, sessionsRoot);
     Check(await CircuitWeave.Cli.Program.Main(multiArgs) == 2,
         "multi-lock fully revalidated, unqualified frontend/native emission remains Blocked");
+    Fixture profiled = MakeFixture(profiled: true);
+    var profiledFrontend = new BoundedRoslynHardwareFrontend(profiled.Bounded)
+        .Extract(profiled.Request.Source, profiled.Request.Binding);
+    Check(profiledFrontend.Admission.Verdict == HwAdmissionVerdict.Admitted &&
+        profiledFrontend.SourceMaps.Any(origin =>
+            origin.Path == HelperFile && origin.Role == HwSourceRole.DependencyBody),
+        "cross-file HWIR records the actual owned dependency body origin");
+    string v2Bridge = Path.Combine(root, "profiled-bridge");
+    string v2Sessions = Path.Combine(root, "profiled-sessions");
+    Directory.CreateDirectory(v2Bridge);
+    Directory.CreateDirectory(v2Sessions);
+    string[] v2Args = CliArgs(profiled, root, v2Bridge, v2Sessions, metadataToken: 0x06000001);
+    Check(await CircuitWeave.Cli.Program.Main(WithoutPair(v2Args, "--csc-closure-profile")) == 2 &&
+        !Directory.EnumerateFiles(v2Sessions, "stage-*.json", SearchOption.AllDirectories).Any(),
+        "missing independent Csc closure sidecar pin blocks composition before stage publication");
+    var composed = await RunCliCaptured(v2Args);
+    Check(composed.ExitCode == 2, "qualified CLI never grants RTL acceptance");
+    using (JsonDocument compositionReceipt = JsonDocument.Parse(composed.Output))
+    {
+        JsonElement sidecarAudit = compositionReceipt.RootElement.GetProperty("cscClosureProfile");
+        Check(sidecarAudit.GetProperty("status").GetString() == "CandidateOnly" &&
+            sidecarAudit.GetProperty("coreIndexSha256").GetString() ==
+                v2Args[Array.IndexOf(v2Args, "--index-sha256") + 1] &&
+            sidecarAudit.GetProperty("execution").GetString() == "NotEstablished" &&
+            sidecarAudit.GetProperty("provenance").GetString() == "NotEstablished" &&
+            sidecarAudit.GetProperty("admission").GetString() == "NotAdmitted",
+            "CW-R3 receipt reports sidecar audit pin and preserves non-admission claims");
+    }
+    string stagePath = Directory.EnumerateFiles(v2Sessions, "stage-*.json", SearchOption.AllDirectories).Single();
+    using (JsonDocument stageReceipt = JsonDocument.Parse(File.ReadAllBytes(stagePath)))
+    {
+        JsonElement stages = stageReceipt.RootElement.GetProperty("stages");
+        Check(stages[(int)CompilationStage.HardwareIrValidation].GetProperty("status").GetString() == "Completed" &&
+            stages[(int)CompilationStage.RtlEmission].GetProperty("status").GetString() == "Refused" &&
+            stages[(int)CompilationStage.EvidencePromotion].GetProperty("status").GetString() == "NotRun",
+            "pinned Csc v2 cross-file helper and two exact references reach the native backend refusal");
+    }
+    foreach (RoslynBindingCapturedFile file in profiled.Sources.Concat(profiled.References))
+        Console.WriteLine($"CW-R3 v2 fixture {file.RelativePath} sha256={Hash(file.Bytes.ToArray())}");
+    Console.WriteLine($"CW-R3 v2 fixture PE sha256={Hash(profiled.Pe)}; PDB sha256={Hash(profiled.Pdb)}");
+    foreach (string pin in new[] { "--index-sha256", "--closure-sha256", "--request-sha256",
+                 "--approved-manifest-sha256", "--lock-sha256", "--csc-profile-sha256",
+                 "--csc-closure-profile-sha256" })
+        Console.WriteLine($"CW-R3 v2 fixture {pin} {v2Args[Array.IndexOf(v2Args, pin) + 1]}");
+    string closureProfilePath = v2Args[Array.IndexOf(v2Args, "--csc-closure-profile") + 1];
+    byte[] closureProfileOriginal = File.ReadAllBytes(closureProfilePath);
+    byte[] alteredClosureProfile = Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(closureProfileOriginal)
+        .Replace("\"Execution\":\"NotEstablished\"", "\"Execution\":\"Observed\"", StringComparison.Ordinal));
+    Check(!closureProfileOriginal.AsSpan().SequenceEqual(alteredClosureProfile),
+        "synthetic closure sidecar mutation changed the execution claim");
+    File.WriteAllBytes(closureProfilePath, alteredClosureProfile);
+    Check(await CircuitWeave.Cli.Program.Main(Replaced(v2Args, "--csc-closure-profile-sha256",
+            Hash(alteredClosureProfile))) == 2 &&
+        Directory.EnumerateFiles(v2Sessions, "stage-*.json", SearchOption.AllDirectories).Count() == 1,
+        "freshly rehashed false execution claim is rejected by sidecar reader before composition");
+    File.WriteAllBytes(closureProfilePath, closureProfileOriginal);
+    JsonObject changedRoleProfile = JsonNode.Parse(closureProfileOriginal)!.AsObject();
+    changedRoleProfile["Files"]!.AsArray()[0]!["Role"] = "unselected";
+    byte[] unselectedRoleProfile = JsonSerializer.SerializeToUtf8Bytes(changedRoleProfile);
+    File.WriteAllBytes(closureProfilePath, unselectedRoleProfile);
+    Check(await CircuitWeave.Cli.Program.Main(Replaced(v2Args, "--csc-closure-profile-sha256",
+            Hash(unselectedRoleProfile))) == 2 &&
+        Directory.EnumerateFiles(v2Sessions, "stage-*.json", SearchOption.AllDirectories).Count() == 1,
+        "freshly rehashed unselected compiler input role is refused before composition");
+    File.WriteAllBytes(closureProfilePath, closureProfileOriginal);
+    string profileFile = v2Args[Array.IndexOf(v2Args, "--csc-profile") + 1];
+    RoslynCscProfileV2 reordered = profiled.CscProfile! with
+    { SourcePaths = profiled.CscProfile!.SourcePaths.Reverse().ToArray() };
+    byte[] staleProfile = JsonSerializer.SerializeToUtf8Bytes(reordered);
+    File.WriteAllBytes(profileFile, staleProfile);
+    Check(await CircuitWeave.Cli.Program.Main(v2Args) == 2 &&
+        await CircuitWeave.Cli.Program.Main(Replaced(v2Args, "--csc-profile-sha256", Hash(staleProfile))) == 2 &&
+        Directory.EnumerateFiles(v2Sessions, "stage-*.json", SearchOption.AllDirectories).Count() == 1,
+        "altered profile and freshly rehashed reordered Csc inputs create no new staged receipt");
+    Check(await CircuitWeave.Cli.Program.Main(CliArgs(profiled, root, v2Bridge, v2Sessions,
+        metadataToken: 0x06000002)) == 2, "wrong MethodDef with fresh index pin is refused");
+    Check(await CircuitWeave.Cli.Program.Main(CliArgs(profiled, root, v2Bridge, v2Sessions,
+        indexedPe: [.. profiled.Pe, 0])) == 2, "altered PE with fresh closure pins is refused");
+    Check(await CircuitWeave.Cli.Program.Main(CliArgs(profiled, root, v2Bridge, v2Sessions,
+        indexedPdb: [.. profiled.Pdb, 0])) == 2, "altered PDB with fresh closure pins is refused");
+    Check(Directory.EnumerateFiles(v2Sessions, "stage-*.json", SearchOption.AllDirectories).Count() == 1,
+        "altered MethodDef/PE/PDB create no new staged receipt");
     Console.WriteLine("CW-R3: real Roslyn PE/PDB + P02 multi-lock + Core CLI staged receipt fixture checks completed");
     Console.WriteLine("native CIRCT/Golden attestation/P06 acceptance: NotRun (fixture backend is synthetic)");
 }
@@ -350,11 +630,12 @@ sealed record Fixture(HardwareBindingsManifest Manifest, HwTargetDescription Tar
     byte[] Source, byte[] Core, byte[] Pe, byte[] Pdb,
     RoslynIndependentBindingSourceVerifier Verifier, PinnedRoslynCandidateInputs Bounded,
     HardwareBindingsLock Lock, IReadOnlyList<BindingResolutionResult> Resolutions,
-    HardwareCompilationRequest Request);
+    HardwareCompilationRequest Request, IReadOnlyList<RoslynBindingCapturedFile> Sources,
+    IReadOnlyList<RoslynBindingCapturedFile> References, RoslynCscProfileV2? CscProfile);
 
 sealed class TestCandidateBackend : IHardwareBackend
 {
-    public string BackendId => "circt";
+    public string BackendId => "circt-cli";
     public Task<HardwareBackendResult> EmitAsync(HwValidatedDesign design,
         HardwareBackendOptions options, CancellationToken cancellationToken = default)
     {

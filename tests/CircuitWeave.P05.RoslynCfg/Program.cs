@@ -71,6 +71,7 @@ const string goldenShape = """
 Admits(goldenShape);
 Admits(goldenShape, "SignExtendWord");
 Admits("public static uint Run(uint a, uint b) { return unchecked(a + b); }");
+Admits("public static ulong Run(ulong op1, ulong op2) => op2 == 0 ? 0UL : op1;");
 
 // Post-merge regression: an arbitrary INNER block was previously accepted as
 // the method body. The unchecked-looking return below hides a checked addition
@@ -101,6 +102,9 @@ Refuses("HWR0405", """
 
 Refuses("HWR0403", "public static long Run(long x) { return System.Math.Abs(x); }");
 Refuses("HWR0405", "public static uint Run(uint a, uint b) { return checked(a + b); }");
+Refuses("HWR0407", "public static ulong Run(ulong op1, ulong op2) => op2 != 0 ? 0UL : op1;");
+Refuses("HWR0505", "public static ulong Run(ulong op1, ulong op2) => op2 == 0 ? (op1 == 0 ? 0UL : op1) : op1;");
+Refuses("HWR0407", "public static ulong Run(ulong op1, ulong op2) { if (op2 == 0) return 0; return op1; }");
 Refuses("HWR0404", "public static ulong Run(long x) { return checked((ulong)x); }");
 Refuses("HWR0407", "public static ulong Run(ulong x) { var a = new ulong[4]; return x; }");
 Refuses("HWR0407", "public static ulong Run(ulong x) { if (x == 0) return 1; return x; }");

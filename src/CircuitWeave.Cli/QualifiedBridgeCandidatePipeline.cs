@@ -1,3 +1,6 @@
+using System.Reflection.Metadata;
+using System.Reflection.Metadata.Ecma335;
+using System.Reflection.PortableExecutable;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -5,6 +8,7 @@ using System.Text.Json.Serialization;
 using CircuitWeave.Backend;
 using CircuitWeave.Bindings;
 using CircuitWeave.Bindings.Resolution;
+using CircuitWeave.Contracts;
 using CircuitWeave.Frontend.Roslyn;
 using CircuitWeave.Frontend.Roslyn.Bridge;
 using CircuitWeave.Orchestration;
@@ -26,6 +30,11 @@ public static class QualifiedBridgeCandidatePipeline
         PropertyNameCaseInsensitive = false
     };
 
+    private static readonly JsonSerializerOptions StrictProfileJson = new(StrictJson)
+    {
+        RespectRequiredConstructorParameters = true
+    };
+
     public static async Task<int> RunAsync(string[] args)
     {
         try
@@ -37,22 +46,26 @@ public static class QualifiedBridgeCandidatePipeline
                 "--request", "--request-sha256", "--manifest", "--approved-manifest-sha256",
                 "--lock", "--lock-sha256", "--index", "--index-sha256",
                 "--closure-sha256", "--bridge-workspace", "--assembly-name",
-                "--binding-id", "--sessions-root"
+                "--binding-id", "--sessions-root", "--csc-closure-profile",
+                "--csc-closure-profile-sha256"
             ];
             var options = new Dictionary<string, string>(StringComparer.Ordinal);
             for (int i = 2; i < args.Length; i += 2)
                 if (i + 1 >= args.Length || !required.Contains(args[i], StringComparer.Ordinal) &&
-                        args[i] != "--timeout-seconds" ||
+                        args[i] is not ("--timeout-seconds" or "--csc-profile" or "--csc-profile-sha256") ||
                     !options.TryAdd(args[i], args[i + 1]) || string.IsNullOrWhiteSpace(args[i + 1]))
                     throw new InvalidDataException("CW-R3: unknown, empty or repeated option.");
             if (required.Any(key => !options.ContainsKey(key)))
                 throw new InvalidDataException("CW-R3: all externally pinned options are required.");
+            if (options.ContainsKey("--csc-profile") != options.ContainsKey("--csc-profile-sha256"))
+                throw new InvalidDataException("CW-R3: Csc profile path and external SHA-256 are required together.");
             int timeout = options.TryGetValue("--timeout-seconds", out string? seconds)
                 ? int.Parse(seconds, System.Globalization.CultureInfo.InvariantCulture) : 120;
             if (timeout is < 1 or > 3600)
                 throw new InvalidDataException("CW-R3: timeout outside 1..3600 seconds.");
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(timeout));
-            HardwareBuildReceipt receipt = await ExecuteAsync(options, cts.Token).ConfigureAwait(false);
+            (HardwareBuildReceipt receipt, CscClosureProfileV1.Result closureProfileAudit) =
+                await ExecuteAsync(options, cts.Token).ConfigureAwait(false);
             byte[] stageBytes = File.ReadAllBytes(receipt.Path);
             if (Convert.ToHexString(SHA256.HashData(stageBytes)).ToLowerInvariant() != receipt.ReceiptSha256)
                 throw new InvalidDataException("CW-R3: published stage bytes drifted before reporting.");
@@ -67,6 +80,19 @@ public static class QualifiedBridgeCandidatePipeline
                 sha256 = receipt.ReceiptSha256,
                 accepted = false,
                 stages = stageStatuses,
+                cscClosureProfile = new
+                {
+                    status = closureProfileAudit.Status,
+                    profileSha256 = closureProfileAudit.ProfileSha256,
+                    coreIndexSha256 = closureProfileAudit.CoreIndexSha256,
+                    coreClosureSha256 = closureProfileAudit.CoreClosureSha256,
+                    commands = closureProfileAudit.Commands,
+                    files = closureProfileAudit.Files,
+                    generatedFiles = closureProfileAudit.GeneratedFiles,
+                    execution = closureProfileAudit.Execution,
+                    provenance = closureProfileAudit.Provenance,
+                    admission = closureProfileAudit.Admission
+                },
                 note = "Core/P02 source qualification is not RTL proof. Native backend/evidence NotRun or Blocked."
             }));
             return receipt.TerminalState == "UnqualifiedCandidate" ? 0 : 2;
@@ -78,7 +104,7 @@ public static class QualifiedBridgeCandidatePipeline
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException
             or ArgumentException or InvalidOperationException or JsonException or FormatException
-            or OverflowException or HardwareBindingLockException or HardwareManifestException
+            or OverflowException or BadImageFormatException or HardwareBindingLockException or HardwareManifestException
             or IndependentBindingSourceRefusal)
         {
             Console.Error.WriteLine("CW-R3: fail-closed (" + ex.GetType().Name + "): " + ex.Message);
@@ -86,7 +112,7 @@ public static class QualifiedBridgeCandidatePipeline
         }
     }
 
-    private static async Task<HardwareBuildReceipt> ExecuteAsync(
+    private static async Task<(HardwareBuildReceipt Receipt, CscClosureProfileV1.Result ClosureProfileAudit)> ExecuteAsync(
         IReadOnlyDictionary<string, string> options, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -140,49 +166,81 @@ public static class QualifiedBridgeCandidatePipeline
             imported.Roots is null || imported.Inputs.Count == 0)
             throw new InvalidDataException("CW-R3: Bridge-v2 indexed facts rejected: " +
                 imported.Diagnostic.Code + " " + imported.Diagnostic.Message);
+        byte[] cscClosureProfileBytes = Pinned(options["--csc-closure-profile"], CscClosureProfileV1.MaxProfileBytes,
+            options["--csc-closure-profile-sha256"]);
+        CscClosureProfileV1.Result cscClosureProfileAudit = CscClosureProfileV1.Audit(workspace,
+            cscClosureProfileBytes, options["--csc-closure-profile-sha256"], indexBytes,
+            options["--index-sha256"], options["--closure-sha256"], cancellationToken);
+        if (cscClosureProfileAudit.Status != "CandidateOnly" ||
+            cscClosureProfileAudit.CoreIndexSha256 != CanonicalSha(options["--index-sha256"]) ||
+            cscClosureProfileAudit.CoreClosureSha256 != CanonicalSha(options["--closure-sha256"]))
+            throw new InvalidDataException("CW-R3: Csc closure profile did not bind to the imported Core index and closure.");
         if (imported.Roots.Count != manifest.Bindings.Count ||
             manifest.Bindings.Any(binding => !imported.Roots.Any(root =>
                 root.TypeName == binding.Source.Type &&
                 root.MethodName == binding.Source.Member)))
             throw new InvalidDataException("CW-R3: Bridge root set does not match approved binding selection.");
 
-        // v1 integration scope: one source-owned document, one exact metadata image and
-        // one actual compiler PE/PDB. Larger captures are explicitly Blocked, never dropped.
-        BridgeCapturedInput source = One(imported.Inputs, "source");
-        if (imported.Inputs.Any(x => x.Role is "owned-body" or "unselected"))
-            throw new InvalidDataException("CW-R3: multi-document Csc frontend is not qualified.");
-        BridgeCapturedInput metadata = One(imported.Inputs, "metadata-only");
-        BridgeCapturedInput pe = One(imported.Inputs, "compiler-pe");
-        BridgeCapturedInput pdb = One(imported.Inputs, "compiler-pdb");
-        byte[] sourceBytes = Child(workspace, source);
-        byte[] metadataBytes = Child(workspace, metadata);
-        byte[] peBytes = Child(workspace, pe);
-        byte[] pdbBytes = Child(workspace, pdb);
-        string assembly = options["--assembly-name"];
-        if (assembly.Length is < 1 or > 128 ||
-            manifest.Bindings.Any(b => b.Source.Assembly != assembly || b.Source.Path != source.RelativePath))
-            throw new InvalidDataException("CW-R3: independent Csc assembly/source identity disagrees.");
+        RoslynCscProfileV2? profile = null;
+        if (options.TryGetValue("--csc-profile", out string? profilePath))
+        {
+            byte[] profileBytes = Pinned(profilePath, MaxRequest, options["--csc-profile-sha256"]);
+            using JsonDocument profileDocument = JsonDocument.Parse(profileBytes);
+            RejectDuplicateFields(profileDocument.RootElement);
+            profile = JsonSerializer.Deserialize<RoslynCscProfileV2>(profileBytes, StrictProfileJson) ??
+                throw new InvalidDataException("CW-R3: missing Csc profile.");
+        }
 
+        string assembly = options["--assembly-name"];
+        var sourceRows = imported.Inputs.Where(x => x.Role is "source" or "owned-body").ToArray();
+        var referenceRows = imported.Inputs.Where(x => x.Role == "metadata-only").ToArray();
+        if (assembly.Length is < 1 or > 128 || manifest.Bindings.Any(b =>
+                b.Source.Assembly != assembly ||
+                !sourceRows.Any(x => x.Role == "source" && x.RelativePath == b.Source.Path)))
+            throw new InvalidDataException("CW-R3: independent Csc assembly/source identity disagrees.");
+        if (imported.Inputs.Any(x => x.Role == "unselected"))
+            throw new InvalidDataException("CW-R3: unsupported unselected input role.");
+        if (profile is null &&
+            (sourceRows.Length != 1 || referenceRows.Length != 1 || sourceRows[0].Role != "source"))
+            throw new InvalidDataException("CW-R3: multi-input Csc requires an externally pinned v2 profile.");
+
+        if (sourceRows.Sum(row => row.Bytes) > 16 * 1024 * 1024 ||
+            sourceRows.Any(row => row.Bytes > 4 * 1024 * 1024) ||
+            referenceRows.Sum(row => row.Bytes) > 128 * 1024 * 1024)
+            throw new InvalidDataException("CW-R3: indexed Csc input byte budget exceeded.");
+        RoslynBindingCapturedFile[] sources = ReadCompilerInputs(workspace, sourceRows,
+            profile?.SourcePaths, profile is not null);
+        RoslynBindingCapturedFile[] references = ReadCompilerInputs(workspace, referenceRows,
+            profile?.ReferencePaths, profile is not null);
+        byte[] peBytes = Child(workspace, One(imported.Inputs, "compiler-pe"));
+        byte[] pdbBytes = Child(workspace, One(imported.Inputs, "compiler-pdb"));
+        RequireMethodDefs(imported.Roots, peBytes);
         var capture = new RoslynIndependentBindingCapture(manifest, untrustedRequest.Target,
-            assembly, [new RoslynBindingCapturedFile(source.RelativePath, sourceBytes)],
-            [new RoslynBindingCapturedFile(metadata.RelativePath, metadataBytes)],
-            peBytes, pdbBytes, untrustedRequest.Source.Toolchain.RoslynVersion ?? "");
+            assembly, sources, references, peBytes, pdbBytes,
+            untrustedRequest.Source.Toolchain.RoslynVersion ?? "", profile);
         var verifier = new RoslynIndependentBindingSourceVerifier(capture);
         var resolver = new HardwareBindingResolver(verifier);
-        var actualClosures = new Dictionary<string, CircuitWeave.Contracts.HwSourceClosure>(StringComparer.Ordinal);
+        var actualClosures = new Dictionary<string, HwSourceClosure>(StringComparer.Ordinal);
+        var ownedDigests = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (HardwareBindingEntry b in manifest.Bindings)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            actualClosures.Add(b.BindingId, verifier.Capture(b, cancellationToken).Closure);
+            var verified = verifier.Capture(b, cancellationToken);
+            actualClosures.Add(b.BindingId, verified.Closure);
+            ownedDigests.UnionWith(verified.OwnedBodyReferences.Select(a => a.Sha256));
         }
+        if (sourceRows.Any(row => row.Role == "owned-body" && !ownedDigests.Contains(row.Sha256)))
+            throw new InvalidDataException("CW-R3: indexed owned-body role lacks independent call graph ownership.");
         IReadOnlyList<BindingResolutionResult> resolutions =
             manifest.Bindings.Count > 1
                 ? resolver.ResolveAll(manifest, actualClosures, cancellationToken)
                 : [resolver.Resolve(selected, actualClosures[selected.BindingId], cancellationToken)];
         HardwareBindingLockCodec.RequireCurrent(locked, manifest, resolutions, untrustedRequest.Target);
 
-        var inputs = new PinnedRoslynCandidateInputs(source.RelativePath, assembly,
-            sourceBytes, metadataBytes);
+        var inputs = profile is null
+            ? new PinnedRoslynCandidateInputs(sources[0].RelativePath, assembly,
+                sources[0].Bytes.ToArray(), references[0].Bytes.ToArray())
+            : new PinnedRoslynCandidateInputs(capture, selected.Source.Path);
         string selector = selected.Source.Type + "." + selected.Source.Member + "(" +
             string.Join(",", selected.Source.ParameterTypes) + "):" + selected.Source.ReturnType;
         var sourceRequest = inputs.CreateRequest(untrustedRequest.Source.Toolchain, selector);
@@ -201,6 +259,15 @@ public static class QualifiedBridgeCandidatePipeline
             _ = Pinned(options["--lock"], MaxRequest, options["--lock-sha256"]);
             _ = Pinned(options["--index"], BridgeSegmentIndexImporterV2.MaxIndexBytes,
                 options["--index-sha256"]);
+            byte[] liveClosureProfileBytes = Pinned(options["--csc-closure-profile"], CscClosureProfileV1.MaxProfileBytes,
+                options["--csc-closure-profile-sha256"]);
+            CscClosureProfileV1.Result liveClosureProfileAudit = CscClosureProfileV1.Audit(workspace,
+                liveClosureProfileBytes, options["--csc-closure-profile-sha256"], indexBytes,
+                options["--index-sha256"], options["--closure-sha256"], cancellationToken);
+            if (liveClosureProfileAudit.ProfileSha256 != cscClosureProfileAudit.ProfileSha256)
+                throw new InvalidDataException("CW-R3: live Csc closure profile drift.");
+            if (profilePath is not null)
+                _ = Pinned(profilePath, MaxRequest, options["--csc-profile-sha256"]);
             BridgeV2IndexResult live = BridgeSegmentIndexImporterV2.Import(bridge, cancellationToken);
             if (live.State != BridgeImportState.Candidate ||
                 live.WorkspaceCaptureSha256 != imported.WorkspaceCaptureSha256 ||
@@ -231,11 +298,11 @@ public static class QualifiedBridgeCandidatePipeline
             await host.Coordinator.ResearchCandidateAsync(request, cancellationToken).ConfigureAwait(false);
         CheckLive();
         HardwareBuildSessionFactory.Recheck(session);
-        HardwareBuildReceipt receipt = HardwareBuildReceiptCodec.Publish(session, "candidate",
-            result.Stages, false, result.CandidateRtl?.Files);
-        CheckLive();
-        HardwareBuildSessionFactory.Recheck(session);
-        return receipt;
+        // The last live check runs after staging receipt bytes and before their
+        // atomic publication. This is a drift check, not an atomic source snapshot.
+        HardwareBuildReceipt receipt = HardwareBuildReceiptCodec.PublishGuarded(session, "candidate",
+            result.Stages, false, result.CandidateRtl?.Files, CheckLive);
+        return (receipt, cscClosureProfileAudit);
     }
 
     private static void RejectDuplicateFields(JsonElement node)
@@ -253,6 +320,68 @@ public static class QualifiedBridgeCandidatePipeline
         else if (node.ValueKind == JsonValueKind.Array)
             foreach (JsonElement item in node.EnumerateArray())
                 RejectDuplicateFields(item);
+    }
+
+    private static RoslynBindingCapturedFile[] ReadCompilerInputs(string workspace,
+        BridgeCapturedInput[] rows, IReadOnlyList<string>? orderedPaths, bool profiled)
+    {
+        if (rows.Length is < 1 or > 128)
+            throw new InvalidDataException("CW-R3: indexed Csc input count is out of bounds.");
+        if (!profiled)
+            return rows.Select(row => new RoslynBindingCapturedFile(row.RelativePath, Child(workspace, row))).ToArray();
+
+        var byPath = rows.ToDictionary(row => row.RelativePath, StringComparer.Ordinal);
+        if (orderedPaths is null || orderedPaths.Count != rows.Length ||
+            orderedPaths.Any(path => path is null || !byPath.ContainsKey(path)) ||
+            orderedPaths.Distinct(StringComparer.Ordinal).Count() != rows.Length)
+            throw new InvalidDataException("CW-R3: Csc profile paths differ from indexed compiler inputs.");
+        return orderedPaths.Select(path => new RoslynBindingCapturedFile(path, Child(workspace, byPath[path])))
+            .ToArray();
+    }
+
+    private static void RequireMethodDefs(IReadOnlyList<BridgeRootSelection> roots, byte[] pe)
+    {
+        if (roots.Any(root => root.TypeArguments.Count != 0 || root.MethodArguments.Count != 0))
+            throw new InvalidDataException("CW-R3: generic roots are outside the scalar profile.");
+        using var image = new PEReader(new MemoryStream(pe, writable: false));
+        MetadataReader metadata = image.GetMetadataReader();
+        string TypeName(TypeDefinitionHandle handle)
+        {
+            TypeDefinition type = metadata.GetTypeDefinition(handle);
+            string name = metadata.GetString(type.Name);
+            TypeDefinitionHandle declaring = type.GetDeclaringType();
+            if (!declaring.IsNil)
+            {
+                // Bound nested type traversal even for malformed or cyclic metadata.
+                var nested = new List<string> { name };
+                while (!declaring.IsNil)
+                {
+                    if (nested.Count > 32)
+                        throw new InvalidDataException("CW-R3: root type nesting exceeds bounds.");
+                    type = metadata.GetTypeDefinition(declaring);
+                    nested.Add(metadata.GetString(type.Name));
+                    declaring = type.GetDeclaringType();
+                }
+                nested.Reverse();
+                name = string.Join(".", nested);
+            }
+            string ns = metadata.GetString(type.Namespace);
+            return ns.Length == 0 ? name : ns + "." + name;
+        }
+
+        foreach (BridgeRootSelection root in roots)
+        {
+            // This scalar path requires a uniquely named method. The independent
+            // Roslyn verifier separately matches the manifest's complete signature.
+            MethodDefinitionHandle[] matches = metadata.TypeDefinitions
+                .Where(handle => TypeName(handle) == root.TypeName)
+                .SelectMany(handle => metadata.GetTypeDefinition(handle).GetMethods())
+                .Where(handle => metadata.GetString(metadata.GetMethodDefinition(handle).Name) == root.MethodName)
+                .Take(2).ToArray();
+            if (matches.Length != 1 || root.MetadataToken is int token &&
+                MetadataTokens.GetToken(matches[0]) != token)
+                throw new InvalidDataException("CW-R3: Bridge root does not identify the exact compiled MethodDef.");
+        }
     }
 
     private static BridgeCapturedInput One(IReadOnlyList<BridgeCapturedInput> inputs, string role)
@@ -303,12 +432,8 @@ public static class QualifiedBridgeCandidatePipeline
             throw new InvalidDataException("CW-R3: indexed path escapes owned workspace.");
         if (!File.Exists(path)) throw new FileNotFoundException("CW-R3: indexed input missing.", path);
         RejectLinks(path);
-        if (entry.Bytes is < 1 or > 32 * 1024 * 1024 ||
-            new FileInfo(path).Length != entry.Bytes)
-            throw new InvalidDataException("CW-R3: indexed input size drift.");
-        byte[] bytes = File.ReadAllBytes(path);
-        if (bytes.LongLength != entry.Bytes ||
-            !string.Equals(Convert.ToHexString(SHA256.HashData(bytes)), entry.Sha256,
+        byte[] bytes = ReadBounded(path, 32 * 1024 * 1024, entry.Bytes);
+        if (!string.Equals(Convert.ToHexString(SHA256.HashData(bytes)), entry.Sha256,
                 StringComparison.Ordinal))
             throw new InvalidDataException("CW-R3: indexed input hash drift.");
         return bytes;
@@ -323,12 +448,23 @@ public static class QualifiedBridgeCandidatePipeline
             !File.Exists(path))
             throw new InvalidDataException("CW-R3: existing canonical absolute pin file required.");
         RejectLinks(path);
-        if (new FileInfo(path).Length is < 1 || new FileInfo(path).Length > max)
-            throw new InvalidDataException("CW-R3: pinned input size out of bounds.");
-        byte[] bytes = File.ReadAllBytes(path);
-        if (bytes.Length is < 1 || bytes.Length > max ||
-            Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant() != expected)
+        byte[] bytes = ReadBounded(path, max);
+        if (Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant() != expected)
             throw new InvalidDataException("CW-R3: external pinned input SHA mismatch.");
+        return bytes;
+    }
+
+    private static byte[] ReadBounded(string path, int maximumBytes, long? exactBytes = null)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
+            65_536, FileOptions.SequentialScan);
+        long size = stream.Length;
+        if (size < 1 || size > maximumBytes || exactBytes is long exact && size != exact)
+            throw new InvalidDataException("CW-R3: pinned or indexed input size out of bounds.");
+        byte[] bytes = new byte[(int)size];
+        stream.ReadExactly(bytes);
+        if (stream.ReadByte() != -1)
+            throw new InvalidDataException("CW-R3: input grew while being read.");
         return bytes;
     }
 }

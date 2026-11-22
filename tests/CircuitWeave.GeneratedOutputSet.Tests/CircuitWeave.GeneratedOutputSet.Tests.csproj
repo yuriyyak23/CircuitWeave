@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../src/CircuitWeave.Frontend.Roslyn/Bridge/CscExecutionInventoryV1.cs" Link="CscExecutionInventoryV1.cs" />
+    <Compile Include="../../src/CircuitWeave.Frontend.Roslyn/Bridge/GeneratedOutputSetV1.cs" Link="GeneratedOutputSetV1.cs" />
+  </ItemGroup>
+</Project>

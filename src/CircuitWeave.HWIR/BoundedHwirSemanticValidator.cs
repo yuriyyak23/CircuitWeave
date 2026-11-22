@@ -78,8 +78,12 @@ internal sealed class BoundedHwirSemanticValidator : IHardwareIrValidator
 
     private static bool IsHex(char c) => c is >= '0' and <= '9' or >= 'a' and <= 'f';
 
-    private static bool ValidOrigin(HwSourceOrigin? origin) =>
-        origin is { Role: HwSourceRole.Primary } &&
+    private static bool ValidOrigin(HwSourceOrigin? origin, HwSourceOrigin? moduleOrigin = null) =>
+        origin is not null &&
+        (origin.Role == HwSourceRole.Primary ||
+            origin.Role == HwSourceRole.DependencyBody && moduleOrigin is not null &&
+            origin.Repository == moduleOrigin.Repository && origin.Commit == moduleOrigin.Commit &&
+            origin.Assembly == moduleOrigin.Assembly) &&
         !string.IsNullOrWhiteSpace(origin.Repository) &&
         origin.Commit is { Length: 40 } && origin.Commit.All(IsHex) &&
         !string.IsNullOrWhiteSpace(origin.Path) &&
@@ -190,7 +194,7 @@ internal sealed class BoundedHwirSemanticValidator : IHardwareIrValidator
             // A composed module may contain nodes projected from multiple exact
             // source declarations. Bind each node origin independently rather
             // than forcing it to equal the module's primary origin.
-            if (n.Origin is not null && !ValidOrigin(n.Origin))
+            if (n.Origin is not null && !ValidOrigin(n.Origin, m.Origin))
                 Error("HWI0301", $"Node '{n.Id}' has an invalid/unbound source origin.");
             HwBitVectorType? type = n switch
             {

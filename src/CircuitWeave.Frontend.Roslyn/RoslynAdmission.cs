@@ -258,11 +258,20 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
             int returns = reached.Count(b =>
                 b.FallThroughSuccessor?.Semantics == ControlFlowBranchSemantics.Return ||
                 b.ConditionalSuccessor?.Semantics == ControlFlowBranchSemantics.Return);
-            if (returns != 1 || reached.Any(b => b.ConditionKind != ControlFlowConditionKind.None) ||
+            IConditionalOperation? conditionalReturn = body switch
+            {
+                IMethodBodyOperation { ExpressionBody: IBlockOperation { Operations.Length: 1, Operations: [IReturnOperation { ReturnedValue: IConditionalOperation expression }] } } => expression,
+                IBlockOperation { Operations.Length: 1, Operations: [IReturnOperation { ReturnedValue: IConditionalOperation expression }] } => expression,
+                _ => null
+            };
+            bool straightLine = returns == 1 && reached.All(b => b.ConditionKind == ControlFlowConditionKind.None) &&
                 reached.Any(b => b.FallThroughSuccessor?.Destination is { } next &&
-                    next.Ordinal <= b.Ordinal && next.Kind != BasicBlockKind.Exit))
+                    next.Ordinal <= b.Ordinal && next.Kind != BasicBlockKind.Exit) == false;
+            bool conditionalDiamond = conditionalReturn is not null && returns == 1 &&
+                IsSingleConditionalDiamond(graph.Blocks, conditionalReturn);
+            if (!straightLine && !conditionalDiamond)
                 Error(RoslynCfgDiagnosticCodes.UnprovenControlFlow,
-                    "Only one reachable unconditional return, without branches or loops, is admitted.");
+                    "Only straight-line returns or one exact scalar conditional-expression diamond are admitted.");
 
             if (declaration.Body is not null)
             {
@@ -277,6 +286,45 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
             }
         }
         return Report(errors, binding);
+    }
+
+    private static bool IsSingleConditionalDiamond(IReadOnlyList<BasicBlock> blocks, IConditionalOperation conditional)
+    {
+        if (blocks.Count != 6 || blocks.Any(b => !b.IsReachable) ||
+            conditional.WhenFalse is null || conditional.Condition is not IBinaryOperation
+            { OperatorKind: BinaryOperatorKind.Equals, OperatorMethod: null } equality ||
+            !SymbolEqualityComparer.Default.Equals(equality.LeftOperand.Type, equality.RightOperand.Type))
+            return false;
+
+        static BasicBlock? Destination(ControlFlowBranch? branch, ControlFlowBranchSemantics semantics) =>
+            branch?.Semantics == semantics ? branch.Destination : null;
+        static bool IsFlowCaptureFor(BasicBlock block, IOperation value) =>
+            block.Operations.Length == 1 && block.Operations[0] is IFlowCaptureOperation capture &&
+            capture.Value.Syntax.SyntaxTree == value.Syntax.SyntaxTree && capture.Value.Syntax.Span == value.Syntax.Span &&
+            block.BranchValue is null && block.ConditionalSuccessor is null;
+
+        BasicBlock entry = blocks[0], test = blocks[1], whenTrue = blocks[2], whenFalse = blocks[3],
+            merge = blocks[4], exit = blocks[5];
+        if (entry.Kind != BasicBlockKind.Entry || entry.Operations.Length != 0 || entry.BranchValue is not null ||
+            Destination(entry.FallThroughSuccessor, ControlFlowBranchSemantics.Regular) != test ||
+            test.Kind != BasicBlockKind.Block || test.ConditionKind != ControlFlowConditionKind.WhenFalse ||
+            test.BranchValue?.Syntax.SyntaxTree != conditional.Condition.Syntax.SyntaxTree ||
+            test.BranchValue.Syntax.Span != conditional.Condition.Syntax.Span || test.Operations.Length != 0 ||
+            Destination(test.FallThroughSuccessor, ControlFlowBranchSemantics.Regular) != whenTrue ||
+            Destination(test.ConditionalSuccessor, ControlFlowBranchSemantics.Regular) != whenFalse ||
+            !IsFlowCaptureFor(whenTrue, conditional.WhenTrue) || !IsFlowCaptureFor(whenFalse, conditional.WhenFalse) ||
+            Destination(whenTrue.FallThroughSuccessor, ControlFlowBranchSemantics.Regular) != merge ||
+            Destination(whenFalse.FallThroughSuccessor, ControlFlowBranchSemantics.Regular) != merge ||
+            merge.Kind != BasicBlockKind.Block || merge.Operations.Length != 0 ||
+            merge.BranchValue is not IFlowCaptureReferenceOperation result || merge.ConditionalSuccessor is not null ||
+            Destination(merge.FallThroughSuccessor, ControlFlowBranchSemantics.Return) != exit ||
+            exit.Kind != BasicBlockKind.Exit || exit.Operations.Length != 0 || exit.BranchValue is not null)
+            return false;
+
+        object trueCapture = ((IFlowCaptureOperation)whenTrue.Operations[0]).Id;
+        object falseCapture = ((IFlowCaptureOperation)whenFalse.Operations[0]).Id;
+        return Equals(trueCapture, falseCapture) &&
+            Equals(result.Id, trueCapture);
     }
 
     private static HardwareAdmissionReport Report(List<HwDiagnostic> errors,

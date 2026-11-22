@@ -42,7 +42,7 @@ public static class HwScalarReferenceEvaluator
             arguments[0].Type.Signedness == operation.ResultType.Signedness;
         bool valid = operation.Opcode switch
         {
-            "add" or "sub" or "and" or "or" or "xor" => BinaryEqual(),
+            "add" or "sub" or "mul" or "and" or "or" or "xor" => BinaryEqual(),
             "not" => Unary() && arguments[0].Type == operation.ResultType,
             "trunc" => SameSignedness() &&
                 arguments[0].Type.Width > operation.ResultType.Width,
@@ -63,6 +63,7 @@ public static class HwScalarReferenceEvaluator
         {
             "add" => arguments[0].Bits + arguments[1].Bits,
             "sub" => arguments[0].Bits - arguments[1].Bits,
+            "mul" => arguments[0].Bits * arguments[1].Bits,
             "and" => arguments[0].Bits & arguments[1].Bits,
             "or" => arguments[0].Bits | arguments[1].Bits,
             "xor" => arguments[0].Bits ^ arguments[1].Bits,

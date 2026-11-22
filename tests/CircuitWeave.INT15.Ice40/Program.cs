@@ -168,7 +168,7 @@ const string asc = ".device 8k\n.comment synthetic-only\n.io_tile 1 2\n";
 
 Ice40RawReportBundle Bundle(string timing, string ascBytes = asc, string netlist = json,
     string invocation = "") =>
-    new(fpgaPlan.PlanDigest!, snapshot.FileListDigest, snapshot.AcceptedRtlSetDigest,
+    new(plan.PlanDigest!, snapshot.FileListDigest, snapshot.AcceptedRtlSetDigest,
         invocation == "" ? H('f') : invocation,
         [
             new Ice40RawArtifact("nextpnr-report", Utf8(timing), Hash(Utf8(timing))),

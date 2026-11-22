@@ -52,7 +52,7 @@ public sealed class ProductionCompilerComposition : IDisposable
         Coordinator = new HardwareCompilationCoordinator(
             new HardwareBindingResolver(verifier),
             new BoundedRoslynHardwareFrontend(inputs),
-            new ScalarCombinationalHardwareIrValidator(),
+            new FailClosedHardwareIrValidator(),
             candidateBackend ?? new CirctCliBackend(),
             new HardwareVerificationLadder(),
             new HardwareBindingEvidenceGate(),

@@ -158,7 +158,7 @@ static class Program
         {
             string path = caseCollision && i == 0 ? "big/00000.CS" :
                 caseCollision && i == 1 ? "big/00000.cs" : $"big/{i:D5}.cs";
-            string content = $"// software source {i:D5}\n";
+            string content = $"// software source {(caseCollision && i == 1 ? 0 : i):D5}\n";
             File.WriteAllBytes(Path.Combine(root, path), Bytes(content));
             rows.Add(JsonSerializer.Serialize(new
             {
@@ -277,8 +277,12 @@ static class Program
         byte[] pinned = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory,
             "Fixtures", "bridge-v1-example.json"));
         const string pinnedSnapshot = "DD7203C2F3F9D3E0522274919CFDC8945101CD6E3C1D2742D0E097B704F41841";
+        Check(pinned[^1] == (byte)'\n', "tracked example preserves its historical trailing LF");
+        Expect(BridgeSidecarImporterV1.Import(new(
+            pinned, pinnedRoot, pinnedSnapshot, Array.Empty<string>())),
+            BridgeImportState.Rejected, "CWINT03_CANONICAL");
         var pinnedResult = BridgeSidecarImporterV1.Import(new(
-            pinned, pinnedRoot, pinnedSnapshot, Array.Empty<string>()));
+            pinned.AsMemory(0, pinned.Length - 1), pinnedRoot, pinnedSnapshot, Array.Empty<string>()));
         Expect(pinnedResult, BridgeImportState.Rejected, "CWINT03_COMPILER_REJECTED");
         Check(pinnedResult.Closure?.Inputs.Count == 1, "real HB v1 fixture current source bytes");
         Console.WriteLine($"PASS pinned v1 producer fixture SHA256={Hash(pinned)}");

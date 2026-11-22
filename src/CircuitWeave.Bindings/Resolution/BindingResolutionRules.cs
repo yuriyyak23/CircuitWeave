@@ -21,7 +21,8 @@ internal static class BindingResolutionRules
     private const int MaxSourceBytes = 4 * 1024 * 1024;
     private const int MaxAssemblyBytes = 256 * 1024 * 1024;
     private const int MaxBodyBytes = 4 * 1024 * 1024;
-    private const int MaxReferenceBytes = 16 * 1024 * 1024;
+    private const int MaxOwnedReferenceBytes = 16 * 1024 * 1024;
+    private const int MaxMetadataReferenceBytes = 32 * 1024 * 1024;
 
     public static BindingResolutionResult Resolve(
         HardwareBindingEntry binding, HwSourceClosure closure,
@@ -111,8 +112,8 @@ internal static class BindingResolutionRules
             verified.OwnedBodyReferences is null || verified.MetadataReferences is null ||
             verified.OwnedBodyReferences.Count != ownedClosure.BodyReferenceDigests.Count ||
             verified.MetadataReferences.Count != ownedClosure.MetadataOnlyReferenceDigests.Count ||
-            verified.OwnedBodyReferences.Any(a => !Within(a, MaxReferenceBytes)) ||
-            verified.MetadataReferences.Any(a => !Within(a, MaxReferenceBytes)))
+            verified.OwnedBodyReferences.Any(a => !Within(a, MaxOwnedReferenceBytes)) ||
+            verified.MetadataReferences.Any(a => !Within(a, MaxMetadataReferenceBytes)))
             return Refuse(binding, BindingResolutionDiagnosticCodes.MissingOwnedBody,
                 "External body/metadata closure contains missing or unbounded raw bytes.");
 
@@ -187,8 +188,8 @@ internal static class BindingResolutionRules
             verified.Closure.PrimaryPdbDigest != ownedClosure.PrimaryPdbDigest ||
             verified.Closure.CompilerInputsDigest != ownedClosure.CompilerInputsDigest ||
             verified.Closure.OwnedBodyGraphDigest != ownedClosure.OwnedBodyGraphDigest ||
-            !MatchArtifacts(verified.OwnedBodyReferences, ownedClosure.BodyReferenceDigests) ||
-            !MatchArtifacts(verified.MetadataReferences, ownedClosure.MetadataOnlyReferenceDigests))
+            !MatchArtifacts(verified.OwnedBodyReferences, ownedClosure.BodyReferenceDigests, MaxOwnedReferenceBytes) ||
+            !MatchArtifacts(verified.MetadataReferences, ownedClosure.MetadataOnlyReferenceDigests, MaxMetadataReferenceBytes))
             return Refuse(binding, BindingResolutionDiagnosticCodes.MissingOwnedBody,
                 "Missing or mismatched owned method body, compiled assembly or reference closure bytes.");
 
@@ -334,10 +335,10 @@ internal static class BindingResolutionRules
         artifact.Bytes.Length <= maximumBytes;
 
     private static bool MatchArtifacts(
-        IReadOnlyList<VerifiedBindingArtifact>? artifacts, IReadOnlyList<string> expected)
+        IReadOnlyList<VerifiedBindingArtifact>? artifacts, IReadOnlyList<string> expected, int maximumBytes)
     {
         return artifacts is not null && artifacts.Count == expected.Count &&
-            artifacts.All(a => Within(a, MaxReferenceBytes) &&
+            artifacts.All(a => Within(a, maximumBytes) &&
                 BindingResolutionDigests.Matches(a)) &&
             SameDigests(artifacts.Select(a => a.Sha256).ToArray(), expected);
     }

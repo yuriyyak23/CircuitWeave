@@ -68,6 +68,18 @@ public sealed class RoslynScalarEffectPreflight
                 case IExpressionStatementOperation:
                 case IParenthesizedOperation:
                     break;
+                case IConditionalOperation conditional:
+                    if (conditional.WhenFalse is null ||
+                        conditional.Condition is not IBinaryOperation { OperatorKind: BinaryOperatorKind.Equals } equality ||
+                        equality.OperatorMethod is not null || equality.IsChecked ||
+                        equality.Type?.SpecialType != SpecialType.System_Boolean ||
+                        !Scalar(equality.LeftOperand.Type) ||
+                        !SymbolEqualityComparer.Default.Equals(equality.LeftOperand.Type, equality.RightOperand.Type) ||
+                        !Scalar(conditional.Type) ||
+                        !SymbolEqualityComparer.Default.Equals(conditional.WhenTrue.Type, conditional.Type) ||
+                        !SymbolEqualityComparer.Default.Equals(conditional.WhenFalse.Type, conditional.Type))
+                        Error("HWR0407", "Only scalar conditional expressions selected by built-in equal-width primitive equality are supported.", operation);
+                    break;
                 case IVariableDeclaratorOperation variable:
                     if (variable.Initializer is null || !Scalar(variable.Symbol.Type) ||
                         variable.Symbol.IsConst || variable.Symbol.RefKind != RefKind.None)
@@ -102,6 +114,15 @@ public sealed class RoslynScalarEffectPreflight
                         Error("HWR0408", "Unsupported, checked or width-changing unary operation.", operation);
                     break;
                 case IBinaryOperation binary:
+                    if (binary.OperatorKind == BinaryOperatorKind.Equals)
+                    {
+                        if (binary.OperatorMethod is not null || binary.IsChecked ||
+                            binary.Type?.SpecialType != SpecialType.System_Boolean ||
+                            !Scalar(binary.LeftOperand.Type) ||
+                            !SymbolEqualityComparer.Default.Equals(binary.LeftOperand.Type, binary.RightOperand.Type))
+                            Error("HWR0405", "Only built-in equality between equal-width scalar operands is supported.", operation);
+                        break;
+                    }
                     bool isShift = binary.OperatorKind is BinaryOperatorKind.LeftShift or BinaryOperatorKind.RightShift;
                     bool allowedArithmetic = binary.OperatorKind is (BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or BinaryOperatorKind.Multiply
                         or BinaryOperatorKind.And or BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr);

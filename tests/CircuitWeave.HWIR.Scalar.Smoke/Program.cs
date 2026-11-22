@@ -49,6 +49,20 @@ void Refuses(HwDesign candidate, string expected)
 }
 HwDesign With(HwModule modified) => design with { Modules = [modified] };
 Refuses(With(module with { Origin = null }), "HWI0201");
+var locatedNodes = nodes.Select(n => n is HwOperationNode op
+    ? op with { Origin = origin with { Line = 25, Column = 12 } }
+    : n).ToArray();
+Check(validator.Validate(With(module with { Nodes = locatedNodes })).Accepted,
+    "exact primary origin may carry operation coordinates");
+Refuses(With(module with { Nodes = nodes.Select(n => n is HwOperationNode op && op.Id == "sum"
+    ? op with { Origin = origin with { IdentityDigest = new string('b', 64), Line = 25, Column = 12 } }
+    : n).ToArray() }), "HWI0201");
+Refuses(With(module with { Nodes = nodes.Select(n => n is HwOperationNode op && op.Id == "sum"
+    ? op with { Origin = origin with { Role = HwSourceRole.DependencyBody, Line = 25, Column = 12 } }
+    : n).ToArray() }), "HWI0201");
+Refuses(With(module with { Nodes = nodes.Select(n => n is HwOperationNode op && op.Id == "sum"
+    ? op with { Origin = origin with { Line = 25, Column = null } }
+    : n).ToArray() }), "HWI0201");
 Refuses(With(module with { Contract = null }), "HWI0203");
 Refuses(With(module with { Nodes = nodes.Where(n => n is not HwOutputDriveNode).ToArray() }), "HWI0206");
 Refuses(With(module with { Nodes = [..nodes, new HwOutputDriveNode("driver2", "result", "wideUnsigned")] }),

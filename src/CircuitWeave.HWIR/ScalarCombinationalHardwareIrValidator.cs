@@ -88,7 +88,11 @@ public sealed class ScalarCombinationalHardwareIrValidator : IHardwareIrValidato
 
         foreach (HwNode? node in module.Nodes.OrderBy(n => n.Id, StringComparer.Ordinal))
         {
-            if (node.Origin is not null && node.Origin != module.Origin)
+            if (node.Origin is { } nodeOrigin &&
+                (module.Origin is null ||
+                 nodeOrigin with { Line = module.Origin.Line, Column = module.Origin.Column } != module.Origin ||
+                 !((nodeOrigin.Line is null && nodeOrigin.Column is null) ||
+                   (nodeOrigin.Line is > 0 && nodeOrigin.Column is > 0))))
                 Error("HWI0201", $"Node '{node.Id}' has an unbound source origin.");
             switch (node)
             {

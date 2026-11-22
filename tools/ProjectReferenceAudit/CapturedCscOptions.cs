@@ -94,7 +94,8 @@ internal static class CapturedCscOptions
         var options = document.RootElement;
         var parse = CreateParseOptions(options);
         var compilation = CreateCompilationOptions(options);
-        if (parse.LanguageVersion != LanguageVersion.Preview ||
+        if (!LanguageVersionFacts.TryParse("15.0", out var expectedLanguage) ||
+            parse.LanguageVersion != expectedLanguage ||
             !parse.PreprocessorSymbolNames.ToHashSet(StringComparer.Ordinal).SetEquals(["TRACE", "DEBUG", "TESTING"]) ||
             compilation.OutputKind != OutputKind.DynamicallyLinkedLibrary ||
             compilation.OptimizationLevel != OptimizationLevel.Release ||
