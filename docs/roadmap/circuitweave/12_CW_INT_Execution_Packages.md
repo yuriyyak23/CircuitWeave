@@ -433,7 +433,7 @@ The current dirty Core bytes passed `CircuitWeave.CWINT03.BridgeImport` on SDK `
 
 The candidate full-closure join previously accepted the same directory for capture and replay and counted its bytes twice. It now rejects equal or lexically nested sealed, raw and replay roots, including a drive root; linked path components are rejected separately. The final targeted build and positive/14 negative cases are in Core `artifacts/processor-20261114/csc-full-closure-roots-20261122-final/negative-cases.json`. Root separation does not establish physical independence, execution, provenance, atomicity or admission.
 
-An isolated replay followed by the same Csc invocation at the same cwd, response and output paths produced matching PE, PDB, refout and all 50 generated files; `artifacts/processor-20261114/replay-cause-20261122/repeat-comparison.json` records the comparison. This does not identify the cause of the captured PE/PDB mismatch. The V2 Csc profile is passed through composition in the current sources, but currently rejects analyzers, generators and generated sources and bounds source/reference counts to 128; the captured Golden closure exceeds these limits. Full independent handoff remains open.
+An isolated replay followed by the same Csc invocation at the same cwd, response and output paths produced matching PE, PDB, refout and all 50 generated files; `artifacts/processor-20261114/replay-cause-20261122/repeat-comparison.json` records the comparison. This does not identify the cause of the captured PE/PDB mismatch. The V2 Csc profile is passed through composition in the current sources and accepts up to 2048 source paths and 2048 reference paths; the captured closure's 1191 Csc sources and 887 references are within those count limits. The profile still rejects analyzer paths, generator paths and generated-source paths, so the captured compiler invocation cannot yet be independently re-emitted through this profile. Full independent handoff remains open.
 
 ### 2026-11-22 worktree follow-up — CW-INT-03 → CW-R3
 
@@ -441,7 +441,7 @@ CW-R3 now requires an externally pinned Csc closure sidecar; Core independently 
 
 ### 2026-11-22 — pinned Golden Csc observation
 
-A clean TEMP clone at the fixed Golden commit built successfully with SDK 11.0.100-rc.2.26504.105; five live MSBuild Csc events were recorded. Evidence: rtifacts/processor-20261114/golden-pinned-csc-task-capture-20261122/receipt.json. Classify as unqualified software observation only. It does not satisfy CW-INT-03/04 independent closure, trust, hardware verification or Processor acceptance.
+A clean TEMP clone at the fixed Golden commit built successfully with SDK 11.0.100-rc.2.26504.105; five live MSBuild Csc events were recorded. Evidence: artifacts/processor-20261114/golden-pinned-csc-task-capture-20261122/receipt.json. Classify as unqualified software observation only. It does not satisfy CW-INT-03/04 independent closure, trust, hardware verification or Processor acceptance.
 
 ### 2026-11-22 — Windows task-command projection
 
@@ -451,7 +451,15 @@ Bridge preserves the ordered tokens from the externally pinned Golden task event
 
 The Bridge HWIR portable Release Rebuild passed with zero warnings/errors on the pinned RC2 SDK. An opt-in build with an empty expected SDK was refused (HBINT0104 WrongSdk, exit 1). [Evidence](../../artifacts/processor-20261114/hb-p0-portable-sdkguard-20261122/receipt.json). Local check only; hosted matrix and full P0 integration acceptance remain open.
 
+Additional positive opt-in check: legacy Release Rebuild passed against clean TEMP Core clone `714e5c939bb1817481cf4970e3e343aa92bfa23b` on available SDK `11.0.100` (exit 0, 1,021 warnings, 0 errors); wrong SDK pin was rejected as `HBINT0104 WrongSdk`. [Receipt/logs](../../artifacts/processor-20261114/bridge-optin-current-core-20261122/receipt.json). This is not the pinned RC2 SDK or hosted acceptance; the dirty Bridge tree and R0 Companion gap remain open.
+
 ### 2026-11-22 — hosted run status
+
+2026-11-23 refresh: the remote Bridge `master` is `0d18ae1acc34a582cc8c3b93d01394bc68f598b1`, and GitHub reports the branch unprotected. Its newest three visible workflow runs are historical failures on `e0fdfde` and `66e7455`; no run on the observed remote tip was returned. Core Actions API returned 404; current Core remote is unconfirmed. [Exact REST snapshot](../../artifacts/processor-20261114/hosted-ci-recheck-20261123/runs.json), SHA-256 `47b2ed64061ad615d3660865d29c03529e10b41708424ee8b8596e7e2c8c1627`. Logs were not fetched; no local uncommitted state is treated as hosted evidence.
+
+R0-01 owner dependency revalidated locally: exact Bridge HEAD `e0fdfdebd537ecfbd67b5fd853940f061a5c41ae` tracked export contains no `Core/IR/Artifacts` contracts and `.gitignore:64` ignores `artifacts/`. Clean Companion Debug and Release each fail with 20 compiler errors on SDK `11.0.100`, including the missing IR.Artifacts namespace and contract types. [Receipt/logs](../../artifacts/processor-20261114/bridge-r0-complete-deps-probe-20261122/receipt.json), receipt SHA-256 `350bd9f3d87bee1032259407101e82698fdb140334e02939bd3d2ac80e3eb374`. This is a clean local tracked-source reproduction, not hosted RC2 acceptance. Exit condition: software compiler owner publishes authentic tracked contracts outside the ignored path and the clean RC2 Companion jobs pass with no-write evidence.
+
+2026-11-23 targeted current-Core checks: clean local clone `714e5c939bb1817481cf4970e3e343aa92bfa23b`, SDK `11.0.100`. CW-INT-04 synthetic Roslyn Csc profile test passed 187 checks over 129 sources/129 references/two roots; CW-R3 qualified-candidate synthetic composition/refusal project exited 0. [Receipt/logs](../../artifacts/processor-20261114/core-current-csc-cwr3-20261123/receipt.json), SHA-256 `3203806b41c2e6e89ed6ae1bea7a0aa84af5382714e87cbdc80f1e84039fd3f7`. Native CIRCT, Golden attestation, P06 and RTL verification remain NotRun/NotVerified.
 
 The latest visible Bridge workflow evidence is not green on the relevant checks: run 44896587044 on exact Bridge HEAD e0fdfde… failed the Windows Companion Debug/Release job; run 44896579817 on 66e7455… failed Core import preflight (UnprotectedMasterRef) and surfaced missing Core compiler contract types. Detailed logs required sign-in. [Recorded metadata](../../artifacts/processor-20261114/hosted-ci-recheck-20261122/runs.json). These historical runs do not validate today's local changes.
 
@@ -511,4 +519,55 @@ Verifier `verify-closure-capture.ps1` passed 207 checks over pinned identity, re
 
 A fresh clean pinned Golden Linux Release build succeeded (commit `6946ccab9d888f7dae0a4d8e18480f436138acd9`, tracked tree `243a67c8ef462c1da2d1f06df9bee2c31508cb40`, Ubuntu WSL SDK `11.0.100-rc.2.26504.105`); five Csc task events succeeded, with tracked state unchanged. The 196 paths in the retained-response/current-task crosswalk were all observed opened. Read buffers for 186 inputs / 6,802,994 bytes matched pinned post-build bytes: 180 references, three embedded inputs, two analyzer configs, SourceLink. All 10 analyzers have successful full-length offset-zero `PROT_READ` mappings, which do not establish mapped contents or page faults; analyzer read-buffer reconstruction remains zero. [Receipt and detailed capture](../../../artifacts/processor-20261114/golden-linux-csc-input-mmap-observation-20261122/receipt.json), SHA-256 `a2a995888080e1351e44fed6102d38f4d7eb06f2bdd6c819fe415c576d3200d9`; verifier passed 218 checks.
 
-The current temporary response bytes were not captured; current expanded task arguments match the retained prior response in order, supporting the crosswalk without claiming current response-byte evidence. This is an unqualified Linux observation only. Analyzer/generator side effects, Windows read parity, independent admission, trusted handoff and hardware/Processor verification remain open.
+At the initial packaging stage, the current temporary response bytes were not separately captured. A follow-up reconstructed the original response from 33 `pread64` buffers in the same PID 705 trace: 124,246 bytes, SHA-256 `0c4cae5ac1aca2cdb6b6df1c7e7ab55fe98a773927760b568c563db3d0d17b74`; bytes match the successful current task's ordered expanded arguments and exact opened-path set. The verifier passed seven checks. [Current response capture](../../../artifacts/processor-20261114/golden-linux-csc-response-read-capture-20261122/receipt.json), SHA-256 `611ef88544589e016dd7a2ae00a7fcf592ff62c08a7ce7516fb122b36fe8c10a`. This remains Linux-only unqualified evidence. Analyzer/generator side effects, Windows read parity, independent admission, trusted handoff and hardware/Processor verification remain open.
+
+### 2026-11-22 — analyzer image snapshot
+
+Ten full analyzer DLL images totaling 8,579,080 bytes were copied from the paths recorded in the pinned Linux Csc PID 705 mmap report. The verifier pins the parent receipt and report and cross-checks each row's exact path, order, length, and SHA; it passed 10/10 ([receipt](../../../artifacts/processor-20261114/golden-linux-csc-analyzer-images-20261122/receipt.json), SHA-256 `c3b4a3527b24cd686d560a7a665e8fc08f8d4cad884b31e6efe2e68af95fe859`). mmap does not prove page faults or consumed contents. Analyzer output/side effects, trust and hardware verification remain open.
+
+
+### HB-INT-02 local fixture regression update — 2026-11-22
+
+Bridge command `python -m unittest discover -s HWIR/EvaluatedProjectGraph -p 'test_*.py' -v` passed 148 tests with 6 symlink-dependent skips, exit 0 on HEAD `e0fdfdebd537ecfbd67b5fd853940f061a5c41ae`. Evidence: [log](../../../artifacts/processor-20261114/bridge-hbint02-regression-20261122/unittest.log), SHA-256 `4ad9b67fe605abe068becb431fc1df2de405962ee1cde54507f33a7969682ca4`; [receipt](../../../artifacts/processor-20261114/bridge-hbint02-regression-20261122/receipt.json), SHA-256 `d7c868f28cd78065af230066975d03bdfdd5f8741d0a9117f1035a8399cb24c3`. Windows attempt-05 task/process/response crosswalk is 5/5/5 with ordered argument matches, but WMI sampling and copied response bytes do not establish complete process/read observation. No Golden→Core admission or hardware proof is implied. A versioned Windows RSP-bundle adapter is the next Bridge transport slice.
+
+
+### CW-INT-01 local regression update — 2026-11-22
+
+Local command `python -m unittest discover -s tests/CircuitWeave.CWINT01.CI -p 'test_*.py' -v` passed 24 tests, skipped two symlink cases, exit 0 (Python 3.15.2; Core local HEAD `714e5c939bb1817481cf4970e3e343aa92bfa23b`). This is a contract harness result, not hosted CI or branch-protection evidence.
+
+
+### Windows task/RSP candidate transport — 2026-11-22
+
+The Windows attempt-05 bundle was independently revalidated into five unqualified command records. [`bundle receipt`](../../../artifacts/processor-20261114/windows-csc-task-rsp-bundle-20261122/receipt.json) SHA-256 `49e2a25351a8c68e25364352afd6f2cb20373ad8464c50fda492618a536700cf` pins 10 actual evidence inputs and three adapter code files. It leaves response consumption, cwd, Core admission, trust and hardware verification unestablished. The updated standard Bridge suite includes its 14 mutation tests and passed 162/162 discovered cases with 6 symlink-dependent skips; [suite receipt](../../../artifacts/processor-20261114/bridge-hbint02-adapter-discovery-20261122/receipt.json) SHA-256 `f98174ccbb5f91e3889b720492d09f7e12f8a8bdf5a751850e29253b0d11b199`. This does not import the bundle into Core.
+
+
+### Exact Windows candidate staging gate — 2026-11-22
+
+The bundle is not yet a reviewed HB-INT-02 capture accepted by `stage_core_v2.py`: that producer requires a same-invocation `workingDirectory`, evaluated Compile item completeness, exact source-map closure, project graph/root pins and generator-output directory identity. This bundle intentionally reports cwd NotRecorded and contains task/process/response crosswalk only. Do not infer cwd from the project path or launcher. Required evidence before staging: capture cwd directly for each Csc invocation, bind the corresponding evaluated project graph/Compile inventory and generated-output closure to task/PID/response pins, archive current source/reference/analyzer/config/embed bytes, then run Bridge staging and independent Core V2 verifier with external pins.
+
+
+### 2026-11-22 — Windows instrumented Csc launch and full compiler-input snapshot
+
+A new clean pinned source clone and a separate isolated execution clone both used Golden commit `6946ccab9d888f7dae0a4d8e18480f436138acd9`, tree `243a67c8ef462c1da2d1f06df9bee2c31508cb40`, SDK `11.0.100-rc.2.26504.105`, Release. A disposable `CscToolExe` shim recorded its launch-time working directory, exact response argument, child PID and exit; it held each response file read-only while the pinned Csc child ran and copied raw response bytes. Five task events matched five shim/child records and parsed response arguments exactly; all children exited 0. Same-build `CoreCompile` target facts reported 1,191 Compile items, exactly matching the 1,191 Csc source arguments. Of those, 1,176 source hashes match pinned Golden tracked files; 15 are MSBuild-generated `obj` inputs. An opt-in emitted-source pass captured 50 generator outputs. Tracked C# path/byte/hash inventory stayed identical across the run (3,265 files).
+
+Bridge HB-INT-02 captured a 2,218-row, 86,594,404-byte software-input closure with root `0046f8dde1a242beb95e2c587c4f7d96e54ee20b17d2b33ae9d9415bddc271dc`, index SHA-256 `6cb4dc2e4fb15cebb8a3a629ec6521c5535423c9970ea88fe34f7fccdfda6f4e`. It contains Csc sources, generator outputs, references, analyzers, analyzer configs, embedded inputs, assets, projects and Csc binaries. The copied persistent bundle reverified against the same root/index pins. A direct Csc build on the same isolated clone produced exact equality for all 44 PE/PDB files (zero changed hashes); 1,027 recorded file-input/source/generated rows rehashed unchanged after that direct build. [Capture bundle](../../../artifacts/processor-20261114/golden-windows-csc-capture-20261122/capture-v2), [crosswalk and task/response evidence](../../../artifacts/processor-20261114/golden-windows-csc-cwd-observation-20261122/retry-11-short-gen-path/csc-execution-crosswalk.json), [direct build comparison](../../../artifacts/processor-20261114/golden-windows-csc-cwd-observation-20261122/retry-12-direct-short-gen/comparison.json).
+
+This remains local and unqualified. The launch shim is an instrumented launch path; parity establishes output equality for these two builds, not Csc response/source/analyzer read buffers. Generated source files and input files are post-build snapshots; analyzer execution side effects are not closed. Core staging/import was not attempted because no separately approved Processor root-selector manifest was available. No owned-method graph, Companion facts, HWIR/RTL, simulation, independent Core admission, trusted receipt or Studio publication is established.
+
+
+The post-slice Bridge discovery run passed: `python -m unittest discover -v`, 177 tests, 12 platform-dependent skips, exit 0, Bridge HEAD `e0fdfdebd537ecfbd67b5fd853940f061a5c41ae`. [Receipt](../../../artifacts/processor-20261114/bridge-hbint02-discovery-windows-capture-20261122.receipt.json), log SHA-256 `0de90f4d2357d1c2c3540bf548662904ade03b90eeac7ad699fe4739cc3b096c`. This is local producer regression evidence only; hosted CI, independent Core admission and hardware qualification remain open.
+
+
+**Graph provenance correction:** the pinned graph manifest uses values captured by an injected `BeforeTargets=CoreCompile` target in the observed build; this was not a separate MSBuild `ProjectGraph` evaluation. `compileFiles` contains 1,176 Golden-origin inputs. The other 15 Csc source operands are build-generated `obj` files marked separately as `msbuild-generated`; the crosswalk verifies all 1,191 target Compile items against the response-derived Csc source set. Fixture test success, same-build target evidence and instrumented OS child execution remain separate evidence classes.
+
+### 2026-11-23 local opt-in update
+
+The exact pinned .NET SDK `11.0.100-rc.2.26504.105` positive Bridge opt-in build passed locally against the clean Core `714e5c939bb1817481cf4970e3e343aa92bfa23b` clone: 0 errors, 1,021 warnings. Receipt: `artifacts/processor-20261114/bridge-optin-rc2-20261123/receipt.json`. This does not close clean Companion, hosted trust, Core import or hardware packages.
+
+### Pinned Core regression evidence — 2026-11-23
+
+With the exact RC2 SDK, local CW-INT-03/04 and CW-R3 fixture commands all returned 0 (61 assertions, 187 checks, synthetic composition). Full logs and input project hashes: `artifacts/processor-20261114/core-handoff-recheck-20261123/rc2/receipt.json`. This closes no Golden, hosted trust, RTL or stateful simulation gate.
+
+### Golden input gap characterization — 2026-11-23
+
+The retained Windows capture's chunks and argv digests now have a separate Core-side read-only rehash report. It confirms the active profile gap is not source/reference count capacity: the primary Csc has 1,104 source and 180 reference operands, within the current count bounds. Actual blocker is unsupported full argv/analyzer/generator/generated-source handling (plus missing owner-approved root selectors). Details and 110 analyzer/config/generated-input SHA rows are in `artifacts/processor-20261114/golden-csc-inputs-recheck-20261123/report.json`; audit receipt SHA-256 `4e7ac0546516e738cd4238c834cacb1077922054282be462899ed0e5c0b88e73`.

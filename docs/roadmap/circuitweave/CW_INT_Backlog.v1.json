@@ -5,20 +5,27 @@
   "currentExecutionEvidence": {
     "status": "INCOMPLETE",
     "matrix": "../../../artifacts/processor-20261114/integration-20261121/integration-matrix.json",
+    "matrixSha256": "046bd8466aa43578f2ed94ea8fe1493161a577e623a541c299e68c5dbd677c7f",
     "report": "../../../artifacts/processor-20261114/integration-20261121/README.md",
-    "hostedCIRecheck": "../../../artifacts/processor-20261114/hosted-ci-recheck-20261122/runs.json",
+    "hostedCIRecheck": "../../../artifacts/processor-20261114/hosted-ci-recheck-20261123/runs.json",
     "currentRepositorySnapshot": {
-      "date": "2026-11-22",
+      "date": "2026-11-23",
       "core": {
-        "localHead": "90df71728ba84fe008f3755cf6e64aa818914202",
-        "remoteMaster": "90df71728ba84fe008f3755cf6e64aa818914202",
-        "parent": "5431e4f7748b897d09b99c2952de689f20547ae7",
-        "worktree": "Dirty: CWINT-03/CWINT-04/roadmap/backlog documents and CWINT-04 test output line.",
-        "actionsApi": "HTTP 404; current hosted Core runs could not be queried. Git ls-remote did verify the branch head."
+        "localHead": "714e5c939bb1817481cf4970e3e343aa92bfa23b",
+        "parent": "0fff6850b83991fa423f72b0616f67804e41130e",
+        "localBranchRelationToLastObservedRemote": "Ahead by two commits",
+        "lastObservedRemoteMaster": "90df71728ba84fe008f3755cf6e64aa818914202",
+        "remoteRefresh": "2026-11-23 git ls-remote produced no stdout/exit code within 30.2s; Actions REST returned HTTP 404. Remote master remains unconfirmed; last successful ref observation is historical.",
+        "worktree": "Dirty: current backlog and master-plan documents.",
+        "actionsApi": "HTTP 404; current hosted Core runs could not be queried."
       },
       "bridge": {
         "localHead": "e0fdfdebd537ecfbd67b5fd853940f061a5c41ae",
         "remoteMaster": "0d18ae1acc34a582cc8c3b93d01394bc68f598b1",
+        "remoteBranchProtected": false,
+        "remoteCommitParent": "e0fdfdebd537ecfbd67b5fd853940f061a5c41ae",
+        "remoteCommitChangedFiles": 142,
+        "remoteCommitChangedPath": "TempEnv only",
         "worktree": "Dirty in the authorized HardwareBridge subtree; pre-existing edits preserved.",
         "remoteDelta": "One commit removes TempEnv only; no local update was taken because those paths are outside authorized scope."
       },
@@ -28,8 +35,11 @@
         "captureSource": "Clean isolated pinned checkout; before/after tracked state unchanged."
       }
     },
-    "hostedStatus": "Latest relevant hosted runs failed on historical Bridge SHA e0fdfde; local dirty changes are unhosted; current remote master is 0d18ae1 but has no run",
+    "hostedStatus": "2026-11-23 REST recheck: newest three visible Bridge runs are failures on historical SHAs e0fdfde and 66e7455; none targets observed remote master 0d18ae1. Core Actions REST returned 404 and Core remote master remains unconfirmed. Dirty local Bridge/Core changes are unhosted.",
     "hostedEvidenceRecheck": {
+      "recheckedDate": "2026-11-23",
+      "latestSnapshotArtifact": "../../../artifacts/processor-20261114/hosted-ci-recheck-20261123/runs.json",
+      "latestSnapshotSha256": "47b2ed64061ad615d3660865d29c03529e10b41708424ee8b8596e7e2c8c1627",
       "bridgeRemote": "https://github.com/yuriyyak23/HybridCPU-Compilers",
       "bridgeRemoteMaster": "0d18ae1acc34a582cc8c3b93d01394bc68f598b1",
       "bridgeLocalHead": "e0fdfdebd537ecfbd67b5fd853940f061a5c41ae",
@@ -54,12 +64,14 @@
           "event": "push",
           "sha": "e0fdfdebd537ecfbd67b5fd853940f061a5c41ae",
           "conclusion": "failure",
-          "jobs": ["Windows real Core-CIL-Roslyn-Companion Debug and Release: failure at production graph/build/PE/source-immutability step."],
+          "jobs": [
+            "Windows real Core-CIL-Roslyn-Companion Debug and Release: failure at production graph/build/PE/source-immutability step."
+          ],
           "url": "https://github.com/yuriyyak23/HybridCPU-Compilers/actions/runs/44896587044"
         }
       ],
       "runLogs": "GitHub job log endpoints returned HTTP 403; step conclusions are available, failure details are not independently confirmed from logs.",
-      "coreRemoteActionsApi": "Git ls-remote verified CircuitWeave master at 90df71728ba84fe008f3755cf6e64aa818914202; GitHub Actions API returned HTTP 404, so current hosted Core run evidence remains unavailable."
+      "coreRemoteActionsApi": "Last successful git ls-remote observed CircuitWeave master at 90df71728ba84fe008f3755cf6e64aa818914202, before local commits 0fff6850b83991fa423f72b0616f67804e41130e and 714e5c939bb1817481cf4970e3e343aa92bfa23b; refresh hung and was interrupted. GitHub Actions API returned HTTP 404, so current remote Core head/run evidence is unconfirmed."
     },
     "scope": "Local working bytes and bounded tests. Hosted trusted handoff and Processor acceptance remain open.",
     "latestLocalObservation": {
@@ -71,6 +83,51 @@
       "bridgePortableP0Check": "../../../artifacts/processor-20261114/hb-p0-portable-sdkguard-20261122/receipt.json",
       "bridgePortableDefault": "Passed",
       "bridgeEmptySdkPinOptIn": "Refused: HBINT0104 WrongSdk",
+      "bridgeLegacyOptInCurrentCore": {
+        "status": "LocalBuildPassedNonPinnedSdk",
+        "artifact": "../../../artifacts/processor-20261114/bridge-optin-current-core-20261122/receipt.json",
+        "receiptSha256": "79f77bc890c385db9228468d8c0ed0cc222eafbd3db5a4c7af5a9a6f5cca4780",
+        "bridgeHead": "e0fdfdebd537ecfbd67b5fd853940f061a5c41ae",
+        "coreHead": "714e5c939bb1817481cf4970e3e343aa92bfa23b",
+        "sdk": "11.0.100",
+        "positiveExitCode": 0,
+        "warnings": 1021,
+        "wrongSdkPinExitCode": 1,
+        "wrongSdkDiagnostic": "HBINT0104 WrongSdk",
+        "limitations": "Local dirty-Bridge working bytes and a clean TEMP clone of the stated Core commit; SDK 11.0.100 is not pinned RC2, and this is not hosted acceptance, R0 Companion qualification or hardware evidence."
+      },
+      "bridgeR0CleanCompanion": {
+        "status": "BlockedMissingTrackedCompilerContracts",
+        "artifact": "../../../artifacts/processor-20261114/bridge-r0-complete-deps-probe-20261122/receipt.json",
+        "receiptSha256": "350bd9f3d87bee1032259407101e82698fdb140334e02939bd3d2ac80e3eb374",
+        "bridgeHead": "e0fdfdebd537ecfbd67b5fd853940f061a5c41ae",
+        "sourceArchiveSha256": "cd289fb8fe2ada9344448583dbe85597e7a23930e0f9c9abbd01415866b2aab0",
+        "trackedCoreIrArtifactsFiles": 0,
+        "ignoreRule": ".gitignore:64:artifacts/",
+        "sdk": "11.0.100",
+        "debugExitCode": 1,
+        "debugCompilerErrors": 20,
+        "releaseExitCode": 1,
+        "releaseCompilerErrors": 20,
+        "ownerCondition": "Software compiler owner publishes authentic tracked compiler contracts and fixes their excluded publication path; rerun clean Debug/Release with pinned RC2 SDK and no-write receipts.",
+        "limitations": "Clean local tracked-source export only; available SDK is not pinned RC2 and hosted CI is not inferred."
+      },
+      "coreCurrentCscCwr3Regression": {
+        "status": "LocalSyntheticChecksPassed",
+        "artifact": "../../../artifacts/processor-20261114/core-current-csc-cwr3-20261123/receipt.json",
+        "receiptSha256": "3203806b41c2e6e89ed6ae1bea7a0aa84af5382714e87cbdc80f1e84039fd3f7",
+        "coreHead": "714e5c939bb1817481cf4970e3e343aa92bfa23b",
+        "sdk": "11.0.100",
+        "cwInt04ExitCode": 0,
+        "cwInt04Checks": 187,
+        "cwInt04Sources": 129,
+        "cwInt04References": 129,
+        "cwr3ExitCode": 0,
+        "cwr3Rtl": "Refused/NotVerified",
+        "nativeCIRCT": "NotRun",
+        "goldenAttestation": "NotRun",
+        "limitations": "Synthetic local profile and composition fixtures only; not Golden closure admission, trusted handoff, native RTL or Processor verification."
+      },
       "roslynProfileCapacity": {
         "status": "LocalSyntheticBoundedIndependentReemission",
         "artifact": "../../../artifacts/processor-20261114/core-csc-profile-capacity-20261122/receipt.json",
@@ -96,6 +153,8 @@
         "artifact": "../../../artifacts/processor-20261114/core-cwr3-composition-regression-20261122/receipt.json",
         "receiptSha256": "bce8ad66e9e014aeaae19eecc332acd468d46d8fb72993f92fdf82a2add1f6f4",
         "coreHead": "b5c44685197a40df99a4d48891120b12475c6ca5",
+        "currentCoreHead": "90df71728ba84fe008f3755cf6e64aa818914202",
+        "capturedVerifierAndFixtureHashesMatchCurrentBytes": true,
         "sdk": "11.0.100",
         "exitCode": 0,
         "cscClosureProfile": "CandidateOnly",
@@ -229,7 +288,8 @@
           "capturedBytes": 6802994,
           "analyzersMappedFullLengthOffsetZero": 10,
           "analyzerReadBuffersComplete": 0,
-          "currentResponseBytesCaptured": false,
+          "currentResponseBytesCaptured": true,
+          "currentResponseCaptureArtifact": "../../../artifacts/processor-20261114/golden-linux-csc-response-read-capture-20261122/receipt.json",
           "verificationChecksPassed": 218,
           "exactResponseToObservedOpenPathSet": true,
           "referencesComplete": 180,
@@ -237,9 +297,217 @@
           "analyzerConfigsComplete": 2,
           "sourceLinkComplete": 1,
           "analyzersComplete": 0,
-          "limitations": "The 10 analyzer DLLs have successful full-length offset-zero PROT_READ mmap observations, which do not establish mapped contents or page faults; their read-buffer reconstruction remains incomplete. Current build response bytes were not captured; ordered expanded task arguments match the retained prior response. Does not establish Windows read parity, analyzer/generator side-effect closure, independent admission, trusted handoff or hardware verification."
+          "limitations": "The 10 analyzer DLLs have successful full-length offset-zero PROT_READ mmap observations, which do not establish mapped contents or page faults; their read-buffer reconstruction remains incomplete. Current response bytes are reconstructed in a separate trace-read artifact and crosswalk to the current successful task and exact input path set. Does not establish Windows read parity, analyzer/generator side-effect closure, independent admission, trusted handoff or hardware verification."
+        },
+        "linuxCscAnalyzerImageSnapshot": {
+          "status": "PostBuildMappedPathImageSnapshot",
+          "artifact": "../../../artifacts/processor-20261114/golden-linux-csc-analyzer-images-20261122/receipt.json",
+          "receiptSha256": "c3b4a3527b24cd686d560a7a665e8fc08f8d4cad884b31e6efe2e68af95fe859",
+          "manifestSha256": "5398b5f92b7ef7d607ac7ee932161cd6bfc01b7e30b336b44e65746f1b7c5980",
+          "parentMmapReceiptSha256": "a2a995888080e1351e44fed6102d38f4d7eb06f2bdd6c819fe415c576d3200d9",
+          "filesCaptured": 10,
+          "capturedBytes": 8579080,
+          "fileImagesMatchPostBuildHashes": true,
+          "mappedFullLengthOffsetZero": 10,
+          "readBuffersComplete": 0,
+          "limitations": "Copied current on-disk analyzer images match the post-build SHA values in the Csc PID 705 mapping report. mmap does not prove page faults or consumed page contents; analyzer outputs and side effects remain unobserved."
+        },
+        "linuxCscCurrentResponseReadCapture": {
+          "status": "TraceReadBufferReconstruction",
+          "artifact": "../../../artifacts/processor-20261114/golden-linux-csc-response-read-capture-20261122/receipt.json",
+          "receiptSha256": "611ef88544589e016dd7a2ae00a7fcf592ff62c08a7ce7516fb122b36fe8c10a",
+          "goldenCommit": "6946ccab9d888f7dae0a4d8e18480f436138acd9",
+          "goldenTrackedTree": "243a67c8ef462c1da2d1f06df9bee2c31508cb40",
+          "cscPid": 705,
+          "readSystemCallsReconstructed": 33,
+          "responseBytes": 124246,
+          "responseSha256": "0c4cae5ac1aca2cdb6b6df1c7e7ab55fe98a773927760b568c563db3d0d17b74",
+          "orderedTaskArgumentMatch": true,
+          "openedInputPathSetExact": true,
+          "parentMmapReceiptSha256": "a2a995888080e1351e44fed6102d38f4d7eb06f2bdd6c819fe415c576d3200d9",
+          "limitations": "Response bytes reconstructed from read buffers in the raw trace, exact-byte-matched to the current successful task argument crosswalk and 196-path audit. Linux only; no Windows parity, independent admission, trusted handoff or hardware proof."
         }
+      },
+      "bridgeHbint02Regression": {
+        "status": "LocalFixtureRegressionPassed",
+        "artifact": "../../../artifacts/processor-20261114/bridge-hbint02-adapter-discovery-20261122/receipt.json",
+        "receiptSha256": "f98174ccbb5f91e3889b720492d09f7e12f8a8bdf5a751850e29253b0d11b199",
+        "logSha256": "b54598237652e8c04390812e6aa825ff39c118a8ff2763edf505f235ac4a47be",
+        "bridgeHead": "e0fdfdebd537ecfbd67b5fd853940f061a5c41ae",
+        "command": "python -m unittest discover -s HWIR/EvaluatedProjectGraph -p 'test_*.py' -v",
+        "tests": 162,
+        "skipped": 6,
+        "exitCode": 0,
+        "adapterMutationTestsIncluded": 14,
+        "limitations": "Synthetic/adversarial fixtures only. No Golden Csc replay, Core admission, trusted handoff or hardware verification."
+      },
+      "cwint01CiRegression": {
+        "status": "LocalRegressionPassed",
+        "command": "python -m unittest discover -s tests/CircuitWeave.CWINT01.CI -p 'test_*.py' -v",
+        "python": "3.15.2",
+        "result": "24 tests; 22 passed; 2 symlink-dependent skipped; exit 0",
+        "limitations": "Local source/contract harness only; does not establish hosted master protection, hosted CI, or trusted cross-repository handoff."
+      },
+      "windowsCscTaskRspBundle": {
+        "status": "ProjectedUnqualified",
+        "artifact": "../../../artifacts/processor-20261114/windows-csc-task-rsp-bundle-20261122/receipt.json",
+        "receiptSha256": "49e2a25351a8c68e25364352afd6f2cb20373ad8464c50fda492618a536700cf",
+        "bundleSha256": "b7d3e55a25c205931b65be22bb8d46761843da93435908b73a9ed9f7831525d0",
+        "goldenCommit": "6946ccab9d888f7dae0a4d8e18480f436138acd9",
+        "goldenTrackedTree": "243a67c8ef462c1da2d1f06df9bee2c31508cb40",
+        "taskProcessResponseCount": 5,
+        "orderedArgCounts": [
+          233,
+          247,
+          246,
+          225,
+          1323
+        ],
+        "responseBytesConsumed": "NotEstablished",
+        "workingDirectory": "NotRecorded",
+        "independentCoreAdmission": "NotAdmitted",
+        "hardwareVerification": "NotRun",
+        "limitations": "WMI is sampled, CommandLineToArgvW equality is not Roslyn RSP grammar parity, and response copies are not read-buffer proof. Candidate bundle is not staged/imported into Core.",
+        "nextGate": "The bundle is not yet a reviewed HB-INT-02 capture accepted by `stage_core_v2.py`: that producer requires a same-invocation `workingDirectory`, evaluated Compile item completeness, exact source-map closure, project graph/root pins and generator-output directory identity. This bundle intentionally reports cwd NotRecorded and contains task/process/response crosswalk only. Do not infer cwd from the project path or launcher. Required evidence before staging: capture cwd directly for each Csc invocation, bind the corresponding evaluated project graph/Compile inventory and generated-output closure to task/PID/response pins, archive current source/reference/analyzer/config/embed bytes, then run Bridge staging and independent Core V2 verifier with external pins."
+      },
+      "windowsCscInstrumentedLaunchCapture": {
+        "status": "ObservedLocalUnqualified",
+        "goldenCommit": "6946ccab9d888f7dae0a4d8e18480f436138acd9",
+        "goldenTree": "243a67c8ef462c1da2d1f06df9bee2c31508cb40",
+        "sdk": "11.0.100-rc.2.26504.105",
+        "cscSha256": "8b7a54762bc5a16ff87027dce03d1b30f2b080fd0357249cf9448489912c7643",
+        "bridgeHead": "e0fdfdebd537ecfbd67b5fd853940f061a5c41ae",
+        "coreHead": "714e5c939bb1817481cf4970e3e343aa92bfa23b",
+        "configuration": "Release",
+        "projectCount": 5,
+        "successfulTaskEvents": 5,
+        "instrumentedCscChildren": 5,
+        "childExitCodes": [
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "responseCopies": 5,
+        "responseBytesStableAndHeldReadOnlyThroughChild": 5,
+        "taskExpandedArgsExactlyMatchParsedResponseArgs": 5,
+        "compileItems": 1191,
+        "cscSourceArguments": 1191,
+        "compileCscSourceSetsEqual": true,
+        "trackedSourcesMatchingPinnedGoldenBytes": 1176,
+        "msbuildGeneratedCompileSources": 15,
+        "sourceGeneratorOutputFiles": 50,
+        "closure": {
+          "artifact": "../../../artifacts/processor-20261114/golden-windows-csc-capture-20261122/capture-v2",
+          "sha256": "0046f8dde1a242beb95e2c587c4f7d96e54ee20b17d2b33ae9d9415bddc271dc",
+          "indexSha256": "6cb4dc2e4fb15cebb8a3a629ec6521c5535423c9970ea88fe34f7fccdfda6f4e",
+          "indexBytes": 1957380,
+          "rows": 2218,
+          "capturedBytes": 86594404,
+          "kinds": {
+            "csc-source": 1191,
+            "generator-source": 50,
+            "reference": 887,
+            "analyzer": 50,
+            "analyzer-config": 10,
+            "embedded": 15,
+            "assets": 5,
+            "project": 5,
+            "csc-binary": 5
+          }
+        },
+        "crosswalk": {
+          "artifact": "../../../artifacts/processor-20261114/golden-windows-csc-cwd-observation-20261122/retry-11-short-gen-path/csc-execution-crosswalk.json",
+          "sha256": "e850b9b63a1e542dd028fba1f1941534ffd995f08b12d19e7b86be47de134e93"
+        },
+        "graphSha256": "69d0b052c3b6be9e9e909527ac554b8065539ee8fdb1411d5b01b07c044c3c2b",
+        "observationSha256": "17a5b8153fc15b5a4e9f7668a7e414c851ed3c81c0fc6ee36dc749bf6626e5e9",
+        "directOutputComparison": {
+          "artifact": "../../../artifacts/processor-20261114/golden-windows-csc-cwd-observation-20261122/retry-12-direct-short-gen/comparison.json",
+          "sha256": "91b79d9852bf03c7a144e2ef403a392767fb8335386d6bd90b84eddd91f2732f",
+          "instrumentedPePdbOutputs": 44,
+          "directPePdbOutputs": 44,
+          "differentHashes": 0
+        },
+        "trackedCSharpInventory": {
+          "beforeArtifact": "../../../artifacts/processor-20261114/golden-windows-csc-cwd-observation-20261122/source-inventory-before.json",
+          "beforeSha256": "0549e51da1b5015a99355a2016d5f37768963a30ad39337fa1e673e6df53f65a",
+          "afterArtifact": "../../../artifacts/processor-20261114/golden-windows-csc-cwd-observation-20261122/source-inventory-after.json",
+          "afterSha256": "8421b08a127dd50a1506a11421686d9db827f1487bf6c769edc3baae876403d0",
+          "fileCount": 3265,
+          "exactPathByteShaEquality": true
+        },
+        "stages": {
+          "inventory": "Observed and captured, unqualified",
+          "hwir": "No source-scope mapping produced",
+          "rtl": "Not emitted",
+          "simulation": "Not run",
+          "independentCoreVerification": "Not run",
+          "trustedHandoff": "Not established",
+          "studio": "Not published"
+        },
+        "rootManifest": "Rechecked 2026-11-23 across current Bridge/Core documentation and artifacts/processor-20261114: no separately owner-approved Processor root manifest was found; the checked-in root selectors are synthetic fixtures and not policy authority. Core V2 staging/import remains unattempted. Required input: owner-approved canonical selector list (TypeName, MethodName, MetadataToken, generic arguments) pinned to the exact PE.",
+        "claims": {
+          "actualPinnedCscBinaryObservedAsChild": true,
+          "cwdObservedAtInstrumentedShim": true,
+          "childCwdSetToObservedShimCwd": true,
+          "responseConsumptionProven": false,
+          "sourceAnalyzerReadBuffersProven": false,
+          "analyzerExecutionSideEffectsClosed": false,
+          "independentCoreAdmission": false,
+          "hardwareVerification": false
+        },
+        "limitations": "The MSBuild graph/Compile facts were captured by a same-build injected target and exact Compile/source set comparison. A disposable CscToolExe shim launched the pinned SDK Csc; exact output parity was checked against a direct Csc rebuild in the same isolated clone. Stable response-file path bytes during child runtime do not prove Csc consumed them. Source/generator bytes are post-build snapshots; analyzer side effects are not observed. The per-component lstat resolver is non-atomic against concurrent path replacement and assumes a sealed, non-mutating snapshot.",
+        "sourceGraphClarification": "compileFiles contains 1,176 Golden-origin source items; 15 target-generated obj inputs are separately classified msbuild-generated in Csc observation, and all 1,191 were compared against Csc operands.",
+        "graphEvaluation": "Injected BeforeTargets=CoreCompile same-build fact target; independent MSBuild ProjectGraph evaluation not run",
+        "validationReceipt": "../../../artifacts/processor-20261114/golden-windows-csc-capture-20261122/validation-v2.json",
+        "validationReceiptSha256": "92957dd3509d4898022ea94b69f3ceb6b839643dd7c4a5655139b6319b3c83bc",
+        "graphArtifact": "../../../artifacts/processor-20261114/golden-windows-csc-cwd-observation-20261122/retry-11-short-gen-path/same-build-source-graph.json"
+      },
+      "windowsBridgePythonSuite": {
+        "status": "Passed",
+        "artifact": "../../../artifacts/processor-20261114/bridge-hbint02-discovery-windows-capture-20261122.receipt.json",
+        "receiptSha256": "b268c5524cc9039164147c6e2a69f87100557e31bbc5a16cb8ec795b0f6f61e3",
+        "logArtifact": "../../../artifacts/processor-20261114/bridge-hbint02-discovery-windows-capture-20261122.log",
+        "logSha256": "0de90f4d2357d1c2c3540bf548662904ade03b90eeac7ad699fe4739cc3b096c",
+        "bridgeHead": "e0fdfdebd537ecfbd67b5fd853940f061a5c41ae",
+        "command": "python -m unittest discover -v",
+        "testsRun": 177,
+        "skips": 12,
+        "exitCode": 0,
+        "limitations": "Local Python discovery only; does not establish hosted workflow, independent Core admission, trusted handoff or hardware verification."
       }
+    },
+    "bridgeOptInRc2": {
+      "status": "PassedLocalOptIn",
+      "receipt": "../../../artifacts/processor-20261114/bridge-optin-rc2-20261123/receipt.json",
+      "receiptSha256": "b3233082bddb429c705820cea781e206760d9d5b02621bffd6302ac5dcc9fe67",
+      "sdk": "11.0.100-rc.2.26504.105",
+      "bridgeHead": "e0fdfdebd537ecfbd67b5fd853940f061a5c41ae",
+      "coreHead": "714e5c939bb1817481cf4970e3e343aa92bfa23b",
+      "limitations": "Local dirty Bridge only; R0, hosted trust, producer-to-Core admission, hardware remain open."
+    },
+    "coreHandoffRecheckRc2": {
+      "status": "PassedSyntheticRegression",
+      "receipt": "../../../artifacts/processor-20261114/core-handoff-recheck-20261123/rc2/receipt.json",
+      "receiptSha256": "5550d2b144851db236d96e2a75492f66ba5ec732a490b44fb89fb6c89517c6fe",
+      "sdk": "11.0.100-rc.2.26504.105",
+      "tests": "CW-INT-04 187; CW-INT-03 61; CW-R3 synthetic composition",
+      "limits": "No real Golden import/trust/hardware evidence."
+    },
+    "goldenCaptureByteRecheck": {
+      "status": "ByteConsistencyRecheckedUnqualified",
+      "receipt": "../../../artifacts/processor-20261114/golden-csc-inputs-recheck-20261123/receipt.json",
+      "receiptSha256": "4e7ac0546516e738cd4238c834cacb1077922054282be462899ed0e5c0b88e73",
+      "analyzerFiles": 50,
+      "analyzerBytes": 42682720,
+      "analyzerConfigFiles": 10,
+      "generatorSourceSnapshots": 50,
+      "primaryArguments": 1323,
+      "primarySources": 1104,
+      "profileBlock": "Current RoslynCscProfileV2 refuses analyzer/generator/generated-source paths and unenumerated compiler switches.",
+      "rootManifest": "Missing; actual Core V2 staging/import was not run."
     }
   },
   "baseline": {
