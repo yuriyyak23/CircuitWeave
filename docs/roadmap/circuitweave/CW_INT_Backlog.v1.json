@@ -5,19 +5,20 @@
   "currentExecutionEvidence": {
     "status": "INCOMPLETE",
     "matrix": "../../../artifacts/processor-20261114/integration-20261121/integration-matrix.json",
-    "matrixSha256": "046bd8466aa43578f2ed94ea8fe1493161a577e623a541c299e68c5dbd677c7f",
+    "matrixSha256": "4899aed0d1a9653553cd2d27f9189061f635b5e2aab830950add316f1d995af9",
     "report": "../../../artifacts/processor-20261114/integration-20261121/README.md",
     "hostedCIRecheck": "../../../artifacts/processor-20261114/hosted-ci-recheck-20261123/runs.json",
     "currentRepositorySnapshot": {
       "date": "2026-11-23",
       "core": {
-        "localHead": "714e5c939bb1817481cf4970e3e343aa92bfa23b",
+        "localHead": "65c3b961c084039f43b5dc1a9df158d99d2b5844",
         "parent": "0fff6850b83991fa423f72b0616f67804e41130e",
-        "localBranchRelationToLastObservedRemote": "Ahead by two commits",
+        "localBranchRelationToLastObservedRemote": "HEAD equals local origin/master tracking ref; remote refresh unconfirmed, last confirmed external ref remains historical.",
         "lastObservedRemoteMaster": "90df71728ba84fe008f3755cf6e64aa818914202",
         "remoteRefresh": "2026-11-23 git ls-remote produced no stdout/exit code within 30.2s; Actions REST returned HTTP 404. Remote master remains unconfirmed; last successful ref observation is historical.",
-        "worktree": "Dirty: current backlog and master-plan documents.",
-        "actionsApi": "HTTP 404; current hosted Core runs could not be queried."
+        "worktree": "Dirty: authorized documentation/backlog edits only; source/project tree clean.",
+        "actionsApi": "HTTP 404; current hosted Core runs could not be queried.",
+        "sourceDeltaSinceTestedHead": "Compared 714e5c939bb1817481cf4970e3e343aa92bfa23b..65c3b961c084039f43b5dc1a9df158d99d2b5844: only docs/implementation and docs/roadmap files changed; no source/project changes."
       },
       "bridge": {
         "localHead": "e0fdfdebd537ecfbd67b5fd853940f061a5c41ae",
@@ -499,7 +500,7 @@
     "goldenCaptureByteRecheck": {
       "status": "ByteConsistencyRecheckedUnqualified",
       "receipt": "../../../artifacts/processor-20261114/golden-csc-inputs-recheck-20261123/receipt.json",
-      "receiptSha256": "4e7ac0546516e738cd4238c834cacb1077922054282be462899ed0e5c0b88e73",
+      "receiptSha256": "6cad8b8f60279680a3c4d1b866df0968d93c07fc54e71d8a20bebcde9589c03a",
       "analyzerFiles": 50,
       "analyzerBytes": 42682720,
       "analyzerConfigFiles": 10,
@@ -508,6 +509,37 @@
       "primarySources": 1104,
       "profileBlock": "Current RoslynCscProfileV2 refuses analyzer/generator/generated-source paths and unenumerated compiler switches.",
       "rootManifest": "Missing; actual Core V2 staging/import was not run."
+    },
+    "goldenSourceTextApiProbe": {
+      "status": "ApiPreconditionPassed_ReplayNotQualified",
+      "artifact": "../../../artifacts/processor-20261114/golden-csc-inputs-recheck-20261123/sourcetext-embedded-api-probe.log",
+      "sha256": "d6a536a372825c3f0aa8bb147478b30b842649502a30b4581998e75df5bee78a",
+      "embeddedRows": 15,
+      "embeddedBytes": 7733,
+      "badRows": 0,
+      "integration": "INCOMPLETE"
+    },
+    "bridgeProducerSuite20261123": {
+      "status": "PassedLocalPythonSuiteOnly",
+      "receipt": "../../../artifacts/processor-20261114/bridge-producer-suite-20261123.receipt.json",
+      "receiptSha256": "070ca3cbc4b17d9453f565a07f6ee47c6081ac4a284b0e13a93011c2fdd121eb",
+      "logSha256": "f61a2e568dcf94c807b6c533eb4a8afd6ce4bc749e4619666baa11fad05ec318",
+      "testsRun": 177,
+      "skipped": 12,
+      "bridgeHead": "e0fdfdebd537ecfbd67b5fd853940f061a5c41ae",
+      "scope": "Bridge Python producer and synthetic fixtures; no production Golden Csc execution, Core trust admission, hosted CI, RTL, simulation, or Processor verification."
+    },
+    "bridgePinnedBuildRecheck20261123": {
+      "status": "PassedPortableDefaultAndPinnedOptIn_WrongPinRefused",
+      "receipt": "../../../artifacts/processor-20261114/bridge-build-recheck-20261123/receipt.json",
+      "receiptSha256": "95f33e41f39aede16e2894d2cf70ff3e83f6d619b79f6f090d79f220e7f9f98a",
+      "bridgeHead": "e0fdfdebd537ecfbd67b5fd853940f061a5c41ae",
+      "coreExpectedHead": "65c3b961c084039f43b5dc1a9df158d99d2b5844",
+      "sdk": "11.0.100-rc.2.26504.105",
+      "portableDefault": "0 errors, 0 warnings, zero ProjectReference items",
+      "pinnedOptIn": "0 errors, 1,021 documentation warnings",
+      "negativePin": "HBINT0103 WrongCoreRevision; exit 1",
+      "integration": "INCOMPLETE"
     }
   },
   "baseline": {
