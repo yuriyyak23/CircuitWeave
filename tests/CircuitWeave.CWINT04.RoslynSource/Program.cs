@@ -328,6 +328,7 @@ static class Program
         Check(a.PrimaryAssembly.Sha256 == Sha(frozenPe) &&
             b.Closure.PrimaryPdbDigest == Sha(frozenPdb),
             "two independent roots re-emit exact PE/PDB from a 129-source/129-reference profile");
+        Console.WriteLine($"CW-INT-04 bounded profile: sources={sourcePaths.Length}; references={referencePaths.Length}; roots=2; PE={Sha(frozenPe)}; PDB={Sha(frozenPdb)}");
         Check(a.OwnedBodyReferences.Count == 1 &&
             a.OwnedBodyReferences.Single().Sha256 == Sha(helperSource) &&
             b.OwnedBodyReferences.Count == 0,

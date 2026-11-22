@@ -53,7 +53,7 @@
       "roslynProfileCapacity": {
         "status": "LocalSyntheticBoundedIndependentReemission",
         "artifact": "../../../artifacts/processor-20261114/core-csc-profile-capacity-20261122/receipt.json",
-        "receiptSha256": "c04372044f8baca6dfc3f41b19493300ffb240282a8a7411d34d037ed5bc082e",
+        "receiptSha256": "5417b3b2b390118c006da0658467c9d5d0cbee1d3b8085daebe0fc896363ec70",
         "coreHead": "b5c44685197a40df99a4d48891120b12475c6ca5",
         "sdk": "11.0.100",
         "exitCode": 0,
@@ -82,6 +82,20 @@
         "independentVerification": "NotRun",
         "evidencePromotion": "NotRun",
         "limitations": "Synthetic fixture and backend only; demonstrates composition and negative fail-closed behavior, not native RTL, independent verification, Golden provenance, trust or Processor acceptance."
+      },
+      "cwInt03FixtureRegression": {
+        "status": "LocalSyntheticAndTemporaryTreeRegression",
+        "artifact": "../../../artifacts/processor-20261114/core-cwint03-fixture-regression-20261122/receipt.json",
+        "receiptSha256": "3d3e134af0b15b25b033d56a574626a66a794d27d7211a8bdce1a0643409dd95",
+        "coreHead": "b5c44685197a40df99a4d48891120b12475c6ca5",
+        "sdk": "11.0.100",
+        "exitCode": 0,
+        "assertions": 61,
+        "temporarySourceFilesRead": 1200,
+        "canonicalV1Fixture": "Passed",
+        "stagedV2PositiveAndNegativeFixtures": "Passed",
+        "symlinkCase": "NotRun; Windows privilege dependent",
+        "limitations": "Local fixture and temp-tree transport only; does not establish current trusted Bridge/Core pins, hosted gate, compiler semantic admission, Golden execution or hardware verification."
       },
       "projectedMainInputs": {
         "sources": 1104,

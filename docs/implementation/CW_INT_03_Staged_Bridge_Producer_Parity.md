@@ -69,6 +69,10 @@ The preceding status records the earlier local checkpoint. `QualifiedBridgeCandi
 
 The separate `RoslynCscProfileV2` still drives the bounded independent source re-emit; closure sidecar audit is an additional crosswalk gate and does not replace or broaden that profile's supported input scope. This is not Golden/hosted evidence, and native RTL, independent equivalence, trust, and Processor acceptance remain open.
 
+### 2026-11-22 local fixture refresh
+
+The current working bytes of `CircuitWeave.CWINT03.BridgeImport` pass 61 assertions on SDK `11.0.100`, including canonical V1 bytes, staged V2 pins/order/role/alteration negatives and a read-only 1,200-file temporary source tree. Receipt: `artifacts/processor-20261114/core-cwint03-fixture-regression-20261122/receipt.json`, SHA-256 `3d3e134af0b15b25b033d56a574626a66a794d27d7211a8bdce1a0643409dd95`. The Windows symlink case is skipped; inputs are synthetic/temp and no hosted trust or semantic admission is established.
+
 The synthetic producer pin and current trusted cross-repository pin serve different gates. The trusted dispatch requires protected Bridge master, clean approved Core and Bridge SHA, scoped read access and a positive paired receipt. [Local results and hosted run summaries](../../artifacts/processor-20261114/integration-20261121/README.md).
 
 Body audit дополнительно указывает `captureLinkage=NotEstablished` и `sourceMapIrMapping=NotEstablished`: SHA capture не доказывает связи с PE/PDB, а проверка PDB-координат не реконструирует IR-index mapping. [Контрольные случаи](../../artifacts/processor-20261114/body-linkage-audit-20261122/receipt.json). Нужен независимый versioned verifier; candidate не повышается до admission.
