@@ -95,8 +95,7 @@ public static class CscClosureProfileV1
                 !row.Sha256.Equals(rows[i].Sha256, StringComparison.OrdinalIgnoreCase) || row.Bytes != rows[i].Bytes ||
                 !corePaths.Add(row.CorePath) || !ValidToken(row.NodeId) || !ValidToken(row.Kind) ||
                 !ValidToken(row.SourceRole) || !ValidPath(row.LogicalPath) || !ValidPath(row.CorePath) ||
-                !ValidToken(row.Role) || !Path.IsPathFullyQualified(row.ObservedPath) ||
-                Path.GetFullPath(row.ObservedPath) != row.ObservedPath)
+                !ValidToken(row.Role) || !IsAbsoluteObservedPath(row.ObservedPath))
                 throw new InvalidDataException("Profile file row order, ordinal, path or bytes differ from imported Core closure.");
             if (!RoleConsistent(row.Role, rows[i].Role, row.Kind))
                 throw new InvalidDataException("Profile semantic file role disagrees with Core V2 role.");
@@ -118,9 +117,9 @@ public static class CscClosureProfileV1
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (!ValidToken(command.NodeId) || command.ProjectRole is not ("primary" or "owned-body" or "metadata-only") ||
-                !Path.IsPathFullyQualified(command.WorkingDirectory) ||
+                !IsAbsoluteObservedPath(command.WorkingDirectory) ||
                 command.GeneratorOutputDirectory is not null &&
-                    !Path.IsPathFullyQualified(command.GeneratorOutputDirectory) ||
+                    !IsAbsoluteObservedPath(command.GeneratorOutputDirectory) ||
                 !IsSha(command.ArgvSha256) || command.Argv is not { Length: >= 1 and <= 20000 } ||
                 command.Argv.Any(x => x is null) ||
                 command.Argv.Select(x => x.Ordinal).Where((n, i) => n != i).Any())
@@ -186,10 +185,11 @@ public static class CscClosureProfileV1
         core switch
         {
             // Core v2 collapses producer primary/generated ownership into the
-            // transport role "source". Preserve the original Csc source kind in
-            // the profile and distinguish generated rows through Generated ordinals.
-            "source" => semantic == "source" && kind is "csc-source" or "generator-source",
-            "owned-body" => semantic == "owned-body" && kind is "csc-source" or "generator-source",
+            // transport role plus an explicit generated-source role. Keep the actual
+            // Csc operands distinct from GeneratorDriver outputs in the Core index.
+            "source" => semantic == "source" && kind == "csc-source",
+            "generated-source" => semantic == "generated-source" && kind == "generator-source",
+            "owned-body" => semantic == "owned-body" && kind == "csc-source",
             "metadata-only" => semantic == "metadata-only" && kind is not ("csc-source" or "generator-source"),
             "compiler-pe" => semantic == "pe-output" && kind == "compiler-pe",
             "compiler-pdb" => semantic == "pdb-output" && kind == "compiler-pdb",
@@ -212,15 +212,85 @@ public static class CscClosureProfileV1
     private static bool TokenPathMatches(string token, string kind, string workingDirectory, string observedPath)
     {
         string candidate = token;
-        if (kind is "reference" or "analyzer" or "analyzer-config" or "additional" or "embedded")
+        if (kind is "reference" or "analyzer" or "analyzer-config" or "additional" or "embedded" or "source-link" or "app-config")
         {
             int colon = token.IndexOf(':');
-            if (colon < 0 || !token[..colon].Equals(kind switch
-                { "reference" => "/reference", "analyzer" => "/analyzer", "analyzer-config" => "/analyzerconfig", "additional" => "/additionalfile", _ => "/embed" }, StringComparison.OrdinalIgnoreCase)) return false;
+            string[] prefixes = kind switch
+            {
+                "reference" => ["/reference", "/r"],
+                "analyzer" => ["/analyzer"],
+                "analyzer-config" => ["/analyzerconfig"],
+                "additional" => ["/additionalfile"],
+                "embedded" => ["/embed"],
+                "source-link" => ["/sourcelink"],
+                _ => ["/appconfig"]
+            };
+            if (colon < 0 || !prefixes.Contains(token[..colon], StringComparer.OrdinalIgnoreCase)) return false;
             candidate = token[(colon + 1)..];
         }
-        if (!Path.IsPathFullyQualified(candidate)) candidate = Path.Combine(workingDirectory, candidate);
-        return string.Equals(Path.GetFullPath(candidate), observedPath, StringComparison.OrdinalIgnoreCase);
+        return string.Equals(NormalizeObservedPath(candidate, workingDirectory),
+            NormalizeObservedPath(observedPath, workingDirectory), StringComparison.Ordinal);
+    }
+
+    private static bool IsAbsoluteObservedPath(string value)
+    {
+        if (Path.IsPathFullyQualified(value)) return true;
+        if (!IsWindowsAbsolutePath(value)) return false;
+        try { _ = NormalizeWindowsAbsolutePath(value); return true; }
+        catch (InvalidDataException) { return false; }
+    }
+
+    private static string NormalizeObservedPath(string path, string workingDirectory)
+    {
+        if (IsWindowsAbsolutePath(workingDirectory))
+        {
+            if (!IsWindowsAbsolutePath(path) && path.Contains(':', StringComparison.Ordinal))
+                throw new InvalidDataException("Drive-relative Csc profile path is unsupported.");
+            string combined = IsWindowsAbsolutePath(path) ? path :
+                workingDirectory.TrimEnd('\\', '/') + "/" + path;
+            return NormalizeWindowsAbsolutePath(combined);
+        }
+        string full = Path.IsPathFullyQualified(path) ? path : Path.Combine(workingDirectory, path);
+        return Path.TrimEndingDirectorySeparator(Path.GetFullPath(full));
+    }
+
+    private static bool IsWindowsAbsolutePath(string path) =>
+        path.Length >= 3 && char.IsAsciiLetter(path[0]) && path[1] == ':' && path[2] is '\\' or '/' ||
+        path.StartsWith("\\\\", StringComparison.Ordinal) || path.StartsWith("//", StringComparison.Ordinal);
+
+    private static string NormalizeWindowsAbsolutePath(string path)
+    {
+        string slashPath = path.Replace('\\', '/');
+        string root;
+        string remainder;
+        if (slashPath.Length >= 3 && char.IsAsciiLetter(slashPath[0]) && slashPath[1] == ':' && slashPath[2] == '/')
+        {
+            root = char.ToUpperInvariant(slashPath[0]) + ":/";
+            remainder = slashPath[3..];
+        }
+        else if (slashPath.StartsWith("//", StringComparison.Ordinal))
+        {
+            string[] unc = slashPath[2..].Split('/', StringSplitOptions.RemoveEmptyEntries);
+            if (unc.Length < 2 || unc[0] is "." or ".." || unc[1] is "." or "..")
+                throw new InvalidDataException("Malformed UNC path in Csc profile.");
+            root = "//" + unc[0] + "/" + unc[1];
+            remainder = string.Join('/', unc.Skip(2));
+        }
+        else throw new InvalidDataException("Malformed Windows absolute path in Csc profile.");
+
+        var segments = new List<string>();
+        foreach (string segment in remainder.Split('/', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (segment == ".") continue;
+            if (segment == "..")
+            {
+                if (segments.Count == 0) throw new InvalidDataException("Windows Csc profile path escapes its root.");
+                segments.RemoveAt(segments.Count - 1);
+            }
+            else segments.Add(segment);
+        }
+        return (root + (root.EndsWith('/') || segments.Count == 0 ? "" : "/") + string.Join('/', segments))
+            .ToUpperInvariant();
     }
 
     private static bool ValidPath(string? value) => !string.IsNullOrWhiteSpace(value) && value.Length <= 2048 &&

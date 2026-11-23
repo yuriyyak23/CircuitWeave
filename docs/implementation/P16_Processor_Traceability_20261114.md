@@ -564,3 +564,45 @@ A Core verifier rehashed 1,296 declared inputs, 1,299 clone paths and 191 extern
 A clean pinned-Golden Windows Release build produced five successful MSBuild Csc task events with unchanged tracked tree. The main task projection reports 1,104 sources, 180 references, 10 analyzers, 2 analyzer configs, 3 embedded inputs and no response-file token. Windows task source tokens were resolved against the build invocation project directory for a post-build current-file snapshot, not a Csc read-buffer capture. Its source paths equal the Linux response manifest; 1,102 source byte hashes match, with two generated files differing only by CRLF/LF and all normalized text equal. Linux rebuild passed. PEReader found 30,561 matching method keys, raw signature blobs, raw IL byte streams, and MethodAttributes/MethodImplAttributes flags across outputs. It does not compare custom attributes, body headers, local signatures, exception regions, type/assembly metadata, or full PE/PDB semantics. [Receipt and bounded artifacts](../../artifacts/processor-20261114/golden-windows-csc-task-observation-20261122/attempt-03/receipt.json).
 
 PE/PDB and SDK `csc.dll` bytes differ across platforms/installations. Windows process/read buffers and cwd were not directly observed; references/analyzers/config/embedded byte archive, analyzer side-effect trace, trust and hardware verification remain open.
+
+### Processor root candidate review (2026-11-23)
+
+A configuration-bound candidate record is retained at `../../artifacts/processor-20261114/processor-root-candidate-review-20261123/candidate-review.json` (SHA-256 `9e44adb21e129de02cfda57242ae84043e3973615560a9f0c2b6a17f4a9891ab`). It records only `ScalarAluOps.AddWord` from pinned Golden source SHA-256 `f1726c298722496f1218aeee41de7c8f75c79c26a36c0e606cae7e8b5123c5fe`, with its bounded Debug PE/PDB pins and MethodDef `0x06001837`. The source signature is `(UInt64, UInt64) -> UInt64`. A separate Release PE has a distinct token (`0x06001834`), so selectors cannot be moved between builds. At the time of this 2026-11-23 note, the full-replay PE/PDB token had not yet been revalidated; see the 2026-11-24 correction below.
+
+This record is `CandidateOnly`, not an approved root manifest. It is not a complete Processor root set and confers no independent source admission. The owner/compiler must select one exact PE/PDB pair, approve all selector identities and intended source scope, and provide a sealed capture for independent Core validation. Processor integration remains INCOMPLETE.
+
+
+### 2026-11-24 — Raw capture to Core staged V2 transport
+
+Core now has `HardwareBridgeRawCaptureStagerV2`, an explicit adapter between the raw `hybridcpu.hardwarebridge.csc-closure-index/v2` byte importer and the distinct `circuitweave.bridge-source-closure-index/v2` reader. It first reimports raw pins, then copies and rehashes every row/chunk into a fresh sibling workspace, emits a deterministic Core V2 index and a separate raw-path crosswalk, independently verifies the staged closure through both Core reader layers, and atomically publishes only to an absent destination. The exact capture passed ten positive/negative fixture checks on Windows and Ubuntu 26.04.1 WSL2 with identical staged index, closure and map hashes. Receipt: `../../artifacts/processor-20261114/csc-capture-core-stage-20261124/receipt.json` (SHA-256 `8d7fa612fc1ce0e88b86c152c964f1c7686719828713696295535c1dbb4f10ad`).
+
+The output remains `CandidateOnly` / `NotAdmitted`: test roots are mechanics inputs, not owner approval, and the stage receipt itself does not establish PE/PDB identity; subsequent PEReader candidate review v2 now binds AddWord to the full-replay pair, but does not establish owner approval or complete Processor scope. It does not create the unsupported Roslyn Csc profile or run CWR3 composition; analyzers/generators/generated-source execution still needs a separate isolated profile. It also does not establish an atomic snapshot of mutable raw inputs, production Csc read/execution, trusted handoff, HWIR/RTL, simulation, or Processor equivalence. Integration remains INCOMPLETE.
+
+
+### 2026-11-24 — Full-replay AddWord selector identity
+
+A pinned metadata-only PEReader probe verifies `YAKSys_Hybrid_CPU.Core.ScalarAluOps.AddWord` as MethodDef `0x06001834` in the byte-identical full-replay PE/PDB pair (`1ed303674a94b65276ae56e57d877647d7e28400ac8c9b4d7ea6a4371d7b2859` / `164f6a911f94715ead588e843c6fcb2a6c77ebc5ae920fbedafa32fb80af718a`; MVID `ff458091-35ad-4db1-8458-a00fa367ffce`). See candidate review v2 at `../../artifacts/processor-20261114/processor-root-candidate-review-20261124/candidate-review.json` (SHA-256 `7701ac986c0f2d4613befa3d11c02667592d1fe8a9ac86f88d8bcf0dbf073b1e`) and its reproducible metadata probe. This corrects the prior note that this replay token had not been inspected.
+
+Only this individual method identity is now bound to the exact replay output. It is still not owner-approved and does not define the complete Processor scope. The candidate root used for transport mechanics is not a source-admission receipt. Owner approval, full roots, CWR3 profile compatibility, trusted handoff, and Processor verification remain open; integration remains INCOMPLETE.
+
+
+### 2026-11-24 — Raw Csc closure-profile sidecar
+
+The raw-to-staged Core adapter now emits and independently audits `CscClosureProfileV1` alongside Core V2. The candidate sidecar binds five commands, all 2,218 file rows, 2,153 file-valued argv operands, per-command compiler/project/assets hashes, and all 50 captured generated-source rows to the raw capture and staged Core index/closure. The exact same staged index, transport map and profile hashes were produced on Windows and Ubuntu 26.04.1 WSL2. Eleven checks passed, including wrong raw pins, altered schema/chunk, argv mismatch, wrong external root and wrong profile pin. [Receipt](../../artifacts/processor-20261114/csc-capture-core-stage-20261124/receipt-profile-v2.json), SHA-256 `507902222f749b250e651cad7c01b0be7cecd0d829693768a8d067a5d9bc1da1`.
+
+This profile records closure/path/ordinal facts only (`CandidateOnly`, `NotAdmitted`; execution and provenance `NotEstablished`). It is distinct from Roslyn re-emission profile V2, which still refuses the captured analyzer/generator/generated-source pipeline. No CWR3 source composition, owner-approved Processor source admission, trusted handoff, or hardware verification is claimed. Overall integration remains INCOMPLETE.
+
+### 2026-11-24 source-byte join correction
+
+The AddWord metadata token remains resolved against the exact replay PE/PDB, but its candidate-review source SHA (`f1726c…c5fe`) does not equal the Csc-captured `ScalarAluOps.cs` SHA (`b104f5…ceed`) that is independently bound in the staged Csc closure profile. See the mismatch receipt at `artifacts/processor-20261114/processor-root-source-capture-join-20261124/receipt.json` (SHA-256 `04bc1b1e9c8dbb2c4da07058de94035c319c55a3812b1c286c8d405fab819ab0`). Candidate stays unadmitted pending exact-source reconciliation and owner-approved complete roots.
+
+### Correction to the AddWord source join
+
+The initial exact-hash check reported a mismatch; a follow-up byte-level comparison explains it entirely by Windows line endings. The captured source is 23,877 bytes with 543 CRLF pairs; replacing only CRLF with LF produces the pinned source SHA `f1726c298722496f1218aeee41de7c8f75c79c26a36c0e606cae7e8b5123c5fe and 23,334 bytes. The capture profile binds the original CRLF byte hash. [Corrected source join receipt](../../artifacts/processor-20261114/processor-root-source-capture-join-20261124/receipt-v2.json), SHA-256 `afa4c3e4565fb91330fe3fd1a83c8e7474bd76e9fe5f87eacfca8b807221379f. This is newline-normalized content equality only; the root remains unadmitted until complete owner-approved Processor selectors and trust gates pass.
+
+
+### 2026-11-23 generated-source role and CWR3 refusal regression
+
+Core V2 staging now preserves 50 `generator-source` rows separately from the 1,191 Csc source operands. `CscGeneratedSourceOrderV1` independently binds captured paths/hints/order/bytes and full actual PDB path inventory (1,154 documents), with four mutation refusals. The CWR3 synthetic fixture now carries a well-formed generated-source row/profile entry and verifies the explicit generated-source gate rejects before stage publication. Windows/WSL staging fixture: 13 checks; CWR3 fixture exited 0. [Receipt and full logs](../../artifacts/processor-20261114/golden-generated-order-audit-20261123/receipt.json), receipt SHA-256 `bdd339ab27240b4383e1a23c078e81b899f8f09c668795516e576112315ee468`.
+
+These checks establish captured byte/order/PDB-path consistency and a synthetic fail-closed CWR3 gate only. GeneratorDriver production execution/provenance, owner-approved roots, independent CWR3 composition for this capture, trusted handoff and all hardware verification remain open; integration remains INCOMPLETE.

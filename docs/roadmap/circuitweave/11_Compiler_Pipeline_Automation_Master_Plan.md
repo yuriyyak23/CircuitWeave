@@ -345,3 +345,149 @@ On dirty Bridge worktree at `e0fdfdebd537ecfbd67b5fd853940f061a5c41ae`, `python 
 ### Portable default and current pinned opt-in build — 2026-11-23
 
 With SDK `11.0.100-rc.2.26504.105`, the default `HardwareBridge.Hwir.csproj` Release build passed with zero warnings/errors; evaluated `ProjectReference` items were empty. Explicit legacy-fixture opt-in rebuilt successfully against a clean TEMP clone of current Core `65c3b961c084039f43b5dc1a9df158d99d2b5844` (zero errors, 1,021 XML documentation warnings). A deliberately wrong Core SHA was refused with `HBINT0103 WrongCoreRevision` (exit 1). [Receipt and logs](../../../artifacts/processor-20261114/bridge-build-recheck-20261123/receipt.json), receipt SHA-256 `95f33e41f39aede16e2894d2cf70ff3e83f6d619b79f6f090d79f220e7f9f98a`. This validates local build isolation and pin guard behavior only; companion compiler contracts, trusted Core admission and Processor hardware remain open.
+
+### R0 Companion tracked-contract recheck — exact pinned SDK, 2026-11-23
+
+A clean TEMP clone of the tracked parent repository at `e0fdfdebd537ecfbd67b5fd853940f061a5c41ae` was checked with SDK `11.0.100-rc.2.26504.105`. `git ls-files Compilers/HybridCPU_Compiler/Core/IR/Artifacts/**` returned zero files; `git check-ignore -v` attributes `CompilerEmissionPackage.cs` to root `.gitignore:64` (`artifacts/`). `HardwareBridge.Companion.csproj` failed Debug and Release with 20 compiler errors in each configuration for missing `HybridCPU.Compiler.Core.IR.Artifacts` and associated contracts. [Proof, logs, and receipt](../../../artifacts/processor-20261114/bridge-r0-current-tracked-recheck-20261123/receipt.json), SHA-256 `2c5d3a60454a5ebfbe3847379a2b00820d5a9b7e2f088a5a9f0b39de5300a26c`. Resolution owner: Core compiler owner must publish the complete compatible artifact/sideband/descriptor/typed-slot/evidence contract set as tracked files in an allowed Core-owned location. Then rerun clean pinned Companion Debug/Release and independent handoff. This is an owner blocker; no ignored file was copied into the clone and no out-of-scope path was edited.
+
+### Full Golden Roslyn replay differential — 2026-11-23
+
+An isolated Core-side Roslyn API replay consumed the pinned capture rows: 1,104 source operands, 180 reference byte images and 50 generated-source snapshots. Direct byte `SourceText` construction reproduced all 1,154 PDB document paths and SHA-256 values; adding captured generator snapshots as embedded text reproduced all 53 decompressed EmbeddedSource payloads. The captured logical generator-row order does not match PDB document order. A diagnostic variant used actual Golden PDB ordering, and a second diagnostic injected VERSIONINFO `.res` extracted from the actual PE. Neither variant matched full PE/PDB hashes. With the output-derived resource the `.rsrc` section matched exactly, while `.text` still differed; method IL bodies matched, but the native PDB id/hash still differed. These two oracle-guided inputs make the runs diagnostic only. [Receipt/report/harness and logs](../../../artifacts/processor-20261114/golden-full-replay-diagnostic-v4-20261123/receipt.json), receipt SHA-256 `2ddd023fa84f47adc6b8174f70f92faa900da545c71ace8adca190d22ad79290`. Resolved local substep: an independent generator-driver witness now derives and byte/order-checks all 50 outputs and their order. Remaining: bind MSBuild-generated VERSIONINFO/native-resource bytes to the actual Csc task or postprocessor and close the full PDB serialization comparison. No profile widening or PE/PDB equivalence is claimed; integration remains INCOMPLETE.
+
+
+### Independent Roslyn generator-driver witness — 2026-11-23
+
+Executed all 10 generators from the captured primary Csc analyzer binaries using the pinned RC2 Roslyn APIs, 1,104 captured source operands, 180 metadata images and two analyzer configs. The driver emitted 50 sources without load or generator diagnostics; each captured text matched exactly after stripping only the captured UTF-8 BOM, and the independently produced order matched the 50 Golden PDB document paths. The PDB was read only as a comparison oracle; no PDB ordering was fed into the driver. [Harness, log and receipt](../../../artifacts/processor-20261114/golden-generator-driver-witness-20261123/receipt.json), receipt SHA-256 `ed855b014a1b964fd50a4215e389af1180d780edda672e78b2ec8fa8ffb47703`. This closes the local generator-output/order witness only. It does not prove production Csc execution, capture completeness/ownership, trusted Core admission, or full PE/PDB equivalence. Next: bind the actual VERSIONINFO/native resource bytes to the observed Csc task/postprocessor, then continue the PE/PDB differential and independent handoff. Integration remains INCOMPLETE.
+
+
+### Historical generator-derived-order differential (superseded below) — 2026-11-23
+
+The full replay was rerun with all 50 generated-source rows ordered from the independent pinned-analyzer GeneratorDriver manifest, without feeding PDB order into that mode. The emitted PDB document order matched all 1,154 Golden document paths, and PE/PDB hashes matched the separate PDB-guided diagnostic output (`861292cb…` / `1319ba65…`) byte-for-byte. Against Golden PE/PDB, hashes still differ (`1ed30367…` / `164f6a91…`). This run supplied no Win32 VERSIONINFO resource and remains diagnostic. [Harness, manifest, log and receipt](../../../artifacts/processor-20261114/golden-generator-order-replay-20261123/receipt.json), receipt SHA-256 `21bb9bf5f1a5fa9f5d67eb6a487fe6e6f0726dfb8b3bc2d5094ab5db3adcb95d`. Next: capture and bind the exact resource bytes to observed MSBuild/Csc execution, then continue PE/PDB differential and independent Core admission. Integration remains INCOMPLETE.
+
+
+### Historical captured-metadata VERSIONINFO differential (superseded below) — 2026-11-23
+
+Historical replay-delta analysis (superseded 2026-11-23): pinned Roslyn synthesized VERSIONINFO from captured compilation metadata. The original differential and semantic comparison remain linked in the execution package; the exact replay below resolves the generated document-checksum mismatch.
+
+### Exact local Roslyn replay update — 2026-11-23
+
+Pinned Roslyn GeneratorDriver independently emitted the 50 generated sources/order from captured analyzers. Applying the captured `/checksumalgorithm:SHA256` to each generated `SourceText` produced exact Golden PE/PDB bytes from the retained input capture. See `artifacts/processor-20261114/golden-generator-direct-source-checksum-replay-20261123/receipt.json`. This closes local deterministic replay parity only. Original Csc reads, capture completeness, Core import/admission, hosted trust and Processor RTL/cycle qualification remain open; integration is INCOMPLETE.
+# 2026-11-23 exact captured Roslyn replay update
+
+The CW-INT-04 local replay now matches the pinned Golden PE/PDB byte-for-byte from the retained capture using pinned Roslyn `11.0.100-rc.2.26504.105`. The captured analyzer generators independently derive all 50 generated texts/order; applying the captured primary Csc SHA-256 source-checksum option resolves the final PDB document/EmbeddedSource delta. Evidence: `artifacts/processor-20261114/golden-generator-direct-source-checksum-replay-20261123/receipt.json`. This updates the local replay milestone only. Original Csc read attestation, owner-approved roots, complete tracked compiler contracts, protected trusted handoff, hosted no-write, independent Core admission, and Processor RTL/cycle qualification remain open; overall integration is INCOMPLETE.
+
+### Processor combinational helper scope — SignExtendWord
+
+Pinned Golden MethodDef `0x0600180d` matched the candidate RTL's sign-extension expression over all `2^32` UInt32 inputs (zero mismatches); at `0x80000000` the zero-extension alternative differs. The candidate was produced at Core HEAD `b5c44685197a40df99a4d48891120b12475c6ca5`. [Evidence](../../artifacts/processor-20261114/integration-20261121/sign-extend-full-domain-20261123/receipt.json), SHA-256 `96356ace545662e1816b2fd72d25909ea091e7d1d302bc47a12a420408055280`. Existing native RTL comparison remains 196,608 finite cases and contains the actual RTL mutant result. Source admission, Studio load, all-domain RTL execution and Processor/stateful scope remain open.
+
+The bounded projection was rerun on current Core HEAD `9d0b4b9f50ab30bba3bea5eb2d59a4509cf0f435` and remained `Admitted`; HWIR/MLIR/vector outputs match the older projection byte-for-byte. [Receipt](../../artifacts/processor-20261114/integration-20261121/sign-extend-generic-current-core-20261123/receipt.json), SHA-256 `2a303689fe98b25e4657f099b3bc5c0e44b74bb2e90a663f886ad13928cc6d2f`. CIRCT was not rerun, and this method projection is not full Bridge/Csc source admission.
+
+### Current Bridge build recheck against current Core — 2026-11-23
+
+A fresh clean clone of Core HEAD `9d0b4b9f50ab30bba3bea5eb2d59a4509cf0f435` passed Release build for Frontend.Roslyn and the current dirty Bridge HWIR working bytes passed both portable-default and explicit pinned opt-in builds on SDK `11.0.100`. Evaluated portable default has zero ProjectReferences; wrong SDK pin `9.0.321` is refused as `HBINT0104 WrongSdk`. Receipt: `artifacts/processor-20261114/bridge-build-current-core-20261123/receipt.json`, SHA-256 `9dd5363e27957dcdf048a26ddc341e49ef2b1d1387294d91985cd574890f1f2a`. This is local qualification only. The Bridge HEAD is not a published reviewed pin, and hosted CI/trusted import remain unconfirmed; R0 and overall integration remain open.
+
+
+### CW-INT-14 local Linux isolation mechanism — 2026-11-23
+
+Ubuntu 26.04 WSL2 probe with bubblewrap 0.11.1 passed a Python adversarial fixture in user/PID/network/IPC/UTS/mount namespaces, UID 65534, zero effective capabilities, closed host mounts, read-only input, and declared output-only persistence. cgroup v2 CPU (20%), memory (128 MiB), and PID (12) limits were observed; a 512 MiB allocation was killed and a fork probe stopped at nine children. Evidence: `../../../artifacts/processor-20261114/cw-int14-bwrap-probe-20261123/receipt.json` (SHA-256 `e422608eef895b861fd011c6326ae6c3dc771fae6bcefbb54421abe291eaf30c`). This is mechanism-only evidence: no Core ToolBridge integration, Roslyn generator, Windows isolation, or hosted run. CW-INT-14 remains Open.
+
+
+### CW-INT-14 Roslyn generator sandbox fixture — 2026-11-23
+
+The local WSL2 isolation probe now runs an actual Roslyn `GeneratorDriver` and a hostile C# generator under bubblewrap plus cgroup v2. The exact generator byte array is SHA-256 checked against the fixture pin and passed to `Assembly.Load(byte[])`; two positive runs produced byte-identical output. Wrong/altered generator pins and altered AdditionalText refuse; managed memory, CPU-timeout and process-limit attacks are contained. Receipt: `../../../artifacts/processor-20261114/roslyn-generator-isolation-20261123/receipt.json` (SHA-256 `451a55035e5132687bd798993e1eb394e3080e1a97eda429c93930b847f9b17e`). This remains fixture-level evidence: Core ToolBridge is not integrated, and no production Csc profile, Bridge package, Windows/hosted run or trusted Core receipt was exercised. CW-INT-14 remains Open; overall integration remains INCOMPLETE.
+
+Follow-up source audit found no safe direct launch seam for generators in Core.
+EXT01 binds absolute workspace paths and still refuses after approved
+preflight; `IHardwareToolBridge` has no sandbox contract or isolation receipt.
+Keep the refusal. The next code slice is a separate Core-owned Roslyn replay
+contract over frozen bytes and exact toolchain/runtime pins, backed by an
+OS-specific sandbox host, bounded outputs, and validated isolation receipt.
+Required controls and negative cases are in
+`docs/implementation/CW_INT_14_Approved_Isolation_Audit.md`. Fixture evidence
+does not close CW-INT-14, Core admission, or R0-R3.
+
+The immutable request/result API is now implemented in
+`src/CircuitWeave.RoslynSandbox` and its 22-assertion contract suite passed on
+Windows and WSL2; receipt:
+`artifacts/processor-20261114/roslyn-sandbox-contract-20261123/receipt.json`,
+SHA-256 `2e1c3c754891063881ef3cd8e91807863c9fb3920109cefe119e55de55c64849`.
+The follow-on Core-owned Linux process host passed root-WSL containment checks,
+including cancellation cleanup. An adversarial fixture then forged a valid
+worker-output frame and exited before `GeneratorDriver` completed; the current
+host accepted the frame. Evidence and pins:
+`artifacts/processor-20261114/roslyn-sandbox-linux-host-20261123/receipt.json`.
+The receipt cannot attest execution. The host remains unintegrated with
+EXT01/Csc composition and unqualified on unprivileged/hosted/Windows hosts;
+generator output is not admitted. Keep CW-INT-14 and CW-INT-03 open.
+
+### 2026-11-23 — exact raw Bridge Csc capture byte import
+
+Core's `HardwareBridgeCscCaptureImporterV2` independently consumed the exact
+Golden raw capture (index SHA-256
+`6cb4dc2e4fb15cebb8a3a629ec6521c5535423c9970ea88fe34f7fccdfda6f4e`, capture
+root `0046f8dde1a242beb95e2c587c4f7d96e54ee20b17d2b33ae9d9415bddc271dc`). It
+recomputed five command argv hashes and all 2,241 chunk / 2,218 input hashes,
+then rechecked current bytes. Four negative pin/schema/chunk cases refused.
+Receipt:
+`artifacts/processor-20261114/csc-capture-core-import-20261123/receipt.json`
+(SHA-256 `ff84e8c7f41f5a613e2f6d6cd911d10361b5db87683e7c2b8773c3370d5d6dba`).
+This is `UnqualifiedByteInventory` only. It supplies no owner-approved
+Processor roots, source admission, production execution truth, HWIR, RTL or
+Studio publication. Keep CW-INT-03/06/14 open and integration INCOMPLETE.
+
+
+### 2026-11-23 — Processor selector remains owner-gated
+
+One bounded scalar root candidate is now documented against an exact Debug PE/PDB pair. The named method resolves to different MethodDef tokens in a separate Release PE, and at the time of this 2026-11-23 note the current full-replay PE/PDB token had not yet been inspected; see the 2026-11-24 correction below. No selector set is owner approved or complete for Processor; the candidate record is `CandidateOnly`. Required owner action: choose one exact PE/PDB pair and approve the complete selector list plus intended source/contract scope. Then Core can independently revalidate selectors and attempt sealed-capture V2 admission. Raw Csc byte inventory and bounded replay do not close this gate. Global integration remains INCOMPLETE.
+
+### 2026-11-24 — Raw capture to Core staged V2 transport
+
+Core now has `HardwareBridgeRawCaptureStagerV2`, an explicit adapter between the raw `hybridcpu.hardwarebridge.csc-closure-index/v2` byte importer and the distinct `circuitweave.bridge-source-closure-index/v2` reader. It first reimports raw pins, then copies and rehashes every row/chunk into a fresh sibling workspace, emits a deterministic Core V2 index and a separate raw-path crosswalk, independently verifies the staged closure through both Core reader layers, and atomically publishes only to an absent destination. The exact capture passed ten positive/negative fixture checks on Windows and Ubuntu 26.04.1 WSL2 with identical staged index, closure and map hashes. Receipt: `../../artifacts/processor-20261114/csc-capture-core-stage-20261124/receipt.json` (SHA-256 `8d7fa612fc1ce0e88b86c152c964f1c7686719828713696295535c1dbb4f10ad`).
+
+The output remains `CandidateOnly` / `NotAdmitted`: test roots are mechanics inputs, not owner approval, and the stage receipt itself does not establish PE/PDB identity; subsequent PEReader candidate review v2 now binds AddWord to the full-replay pair, but does not establish owner approval or complete Processor scope. It does not create the unsupported Roslyn Csc profile or run CWR3 composition; analyzers/generators/generated-source execution still needs a separate isolated profile. It also does not establish an atomic snapshot of mutable raw inputs, production Csc read/execution, trusted handoff, HWIR/RTL, simulation, or Processor equivalence. Integration remains INCOMPLETE.
+
+
+### 2026-11-24 — Full-replay AddWord selector identity
+
+A pinned metadata-only PEReader probe verifies `YAKSys_Hybrid_CPU.Core.ScalarAluOps.AddWord` as MethodDef `0x06001834` in the byte-identical full-replay PE/PDB pair (`1ed303674a94b65276ae56e57d877647d7e28400ac8c9b4d7ea6a4371d7b2859` / `164f6a911f94715ead588e843c6fcb2a6c77ebc5ae920fbedafa32fb80af718a`; MVID `ff458091-35ad-4db1-8458-a00fa367ffce`). See candidate review v2 at `../../artifacts/processor-20261114/processor-root-candidate-review-20261124/candidate-review.json` (SHA-256 `7701ac986c0f2d4613befa3d11c02667592d1fe8a9ac86f88d8bcf0dbf073b1e`) and its reproducible metadata probe. This corrects the prior note that this replay token had not been inspected.
+
+Only this individual method identity is now bound to the exact replay output. It is still not owner-approved and does not define the complete Processor scope. The candidate root used for transport mechanics is not a source-admission receipt. Owner approval, full roots, CWR3 profile compatibility, trusted handoff, and Processor verification remain open; integration remains INCOMPLETE.
+
+
+### 2026-11-24 — Raw Csc closure-profile sidecar
+
+The raw-to-staged Core adapter now emits and independently audits `CscClosureProfileV1` alongside Core V2. The candidate sidecar binds five commands, all 2,218 file rows, 2,153 file-valued argv operands, per-command compiler/project/assets hashes, and all 50 captured generated-source rows to the raw capture and staged Core index/closure. The exact same staged index, transport map and profile hashes were produced on Windows and Ubuntu 26.04.1 WSL2. Eleven checks passed, including wrong raw pins, altered schema/chunk, argv mismatch, wrong external root and wrong profile pin. [Receipt](../../artifacts/processor-20261114/csc-capture-core-stage-20261124/receipt-profile-v2.json), SHA-256 `507902222f749b250e651cad7c01b0be7cecd0d829693768a8d067a5d9bc1da1`.
+
+This profile records closure/path/ordinal facts only (`CandidateOnly`, `NotAdmitted`; execution and provenance `NotEstablished`). It is distinct from Roslyn re-emission profile V2, which still refuses the captured analyzer/generator/generated-source pipeline. No CWR3 source composition, owner-approved Processor source admission, trusted handoff, or hardware verification is claimed. Overall integration remains INCOMPLETE.
+
+### 2026-11-24 source-join correction
+
+The AddWord candidate's pinned source SHA was reconciled with the Core-staged Csc row: the raw hashes differ because the captured Windows source has 543 CRLF pairs; CRLF-to-LF normalization alone yields the exact pinned source SHA. See `artifacts/processor-20261114/processor-root-source-capture-join-20261124/receipt-v2.json (SHA-256 `afa4c3e4565fb91330fe3fd1a83c8e7474bd76e9fe5f87eacfca8b807221379f). This corrects the initial raw-hash mismatch report; owner-approved complete roots and source admission remain open.
+
+
+### Core generated-source order audit — 2026-11-23
+
+The staged Core V2 contract now keeps `generator-source` rows distinct from Csc `source` operands. A separately pinned Core audit joins all 50 captured generated rows to GeneratorDriver output ordinals using full syntax-tree paths/hints, verifies captured bytes and BOM-aware SourceText hashes, and compares all 1,154 document paths in the actual pinned primary PDB; the 50 generated paths match driver order. Four fail-closed mutations (wrong PDB pin, row reorder, altered byte hash, missing row) were refused. The CWR3 synthetic fixture also confirms a generated-source row with a valid sidecar is rejected at the explicit guard before stage publication. The fixture passed 13 checks on Windows and Ubuntu 26.04.1 WSL2 with identical staged hashes. Core CLI Release build: 0 errors, 2,865 existing CS1591 warnings. [Receipt](../golden-generated-order-audit-20261123/receipt.json) (SHA-256 `bdd339ab27240b4383e1a23c078e81b899f8f09c668795516e576112315ee468`); [updated evidence matrix](integration-matrix.json) (SHA-256 `f3017c3e9c4f4abeb0b60533e1d24eb5a2744885b5e5d6b5578803b770e41023`).
+
+This is a byte/order/PDB-path consistency audit only. It does not establish production GeneratorDriver execution, provenance, source admission, PE/PDB CWR3 composition, trusted handoff, owner-approved Processor roots, HWIR/RTL/simulation, or Processor equivalence. Integration remains INCOMPLETE.
+
+
+### HB-INT-01 current portable/pin recheck — 2026-11-23
+
+Current Bridge bytes preserve portable HWIR as source-snapshot-only with no default ProjectReference. Fresh .NET 11.0.100 Release default build passed with zero warnings/errors; `PortableDependencyBoundary.Tests.py` and `HWIR/Tests/test_parity_guard.py` passed. Empty and mismatched SDK pins refuse with `HBINT0104`; missing Core root/frontend refuses with `HBINT0101`. Positive pinned opt-in is carried by the existing current-Core build receipt: the clean Core clone is HEAD `9d0b4b9f50ab30bba3bea5eb2d59a4509cf0f435`, and the current project/pin-test bytes match the recorded Bridge input inventory. [Recheck receipt/logs](C:/Users/Yuriy/Desktop/CircuitWeave-main/artifacts/processor-20261114/bridge-portable-gate-20261123/receipt.json), SHA-256 `7dc52b9f4b8abd439fe46de27bf2e860b641dda62be126847b85f6e0c65c9299`.
+
+This closes local portable/pinned build mechanics only. Hosted CI, protected branch/trusted handoff, Golden execution, CWR3 complete Processor scope, RTL/simulation, and Processor equivalence remain open.
+
+
+### Supplemental PE/PDB candidate closure — 2026-11-23
+
+A new Core V2 candidate workspace now appends the exact recorded isolated-capture PE/PDB bytes to the 2,218-row staged input package as `compiler-pe` and `compiler-pdb`, preserving the original raw capture and old immutable stage. Core independently imported and audited the resulting 2,220 rows, output-role/profile joins, 50 generated-source entries, and all 1,154 actual PDB document paths; four malformed order/pin mutations were refused. Index SHA-256 `1c12a236664a283486cfd550c2d82b254e8b69bb9897fad17df8a04faabea4b2`, closure `cdd75ea5d434649976599d85323ada86bfe99899fa6cade5fc8b46ee9581b7c1`, closure profile `3af238e6fa6c9b2ed2d975c8f92cf596d21bf2890aa59aba1b93917be8a5ec02`. [Receipt and retained pair](../../artifacts/processor-20261114/csc-output-pair-stage-20261123/receipt-v1/receipt.json), SHA-256 `368d5538245a540b08a2fed4299149d86274641bba85901c62b3e7cdec639da3`.
+
+This closes candidate output-byte availability only. Producer execution/provenance remain unestablished, the recorded independent Roslyn replay remains `UnqualifiedReplayMismatch`, and generated-source CWR3 composition, trusted handoff, owner-approved roots and all hardware/Processor verification remain open.
+
+
+### Follow-up: staged Core V2 independent GeneratorDriver-order replay — 2026-11-23
+
+The replay was repeated from the output-inclusive staged V2 closure, with 50 generated rows ordered only by the separately captured GeneratorDriver ordinals and generated document paths rooted at the separately observed driver output location. It emitted successfully with 0 parser diagnostics; its 1,154 PDB document paths and order match the captured Golden PDB, and its PDB SHA-256 `1319ba65368953d0d82c248de87dd21f9e1a8fda5d1ba8d069ea785d639475b6` matches the earlier independent-order replay. The PE does **not** match that earlier replay: `72ae3e4d9415e2707fd24707a10a5904642ab5848ed38b87adb0c468357dc7e2` vs `861292cb9d8d61aa977cd9f57cc30f344d979a87484c6ba1b55b083a9721730b`; neither matches captured Golden PE `1ed303674a94b65276ae56e57d877647d7e28400ac8c9b4d7ea6a4371d7b2859`. This inconsistent PE result despite an identical replay PDB is unresolved and supersedes the earlier statement that both PE and PDB matched the separate diagnostic replay. No Win32 resource was supplied. [Receipt, harness and output](../../../../../CircuitWeave-main/artifacts/processor-20261114/golden-driver-order-replay-20261123/receipt.json); receipt SHA-256 `1e0833a810686397dce10cbfb67fbd47d5b5b4879aeb7694580b3f6cba0cc39e`.
+
+Follow-up: compare the exact effective staged inputs and emit options between the two independent-order runs, then bind task-time VERSIONINFO/native-resource bytes to observed MSBuild/Csc execution. This remains a diagnostic ordering/path consistency result only; execution, provenance, PE/PDB equivalence, Core admission, trusted handoff and hardware verification remain open. Integration remains INCOMPLETE.

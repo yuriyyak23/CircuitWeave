@@ -178,11 +178,12 @@ public static class BridgeSegmentIndexImporterV2
                         Refuse("CWINT03_V2_COLLISION", "Source/reference path overlaps any chunk, including later chunks.");
                     priorRow = path;
                     string role = Id(value, "Role");
-                    if (role is not ("source" or "owned-body" or "metadata-only" or
+                    if (role is not ("source" or "generated-source" or "owned-body" or "metadata-only" or
                                     "unselected" or "compiler-pe" or "compiler-pdb"))
                         Refuse("CWINT03_V2_ROLE", "Unknown input role.");
                     long fileSize = value.GetProperty("Bytes").GetInt64();
-                    long max = role == "source" ? 2_097_152 : 33_554_432;
+                    bool sourceText = role is "source" or "generated-source";
+                    long max = sourceText ? 2_097_152 : 33_554_432;
                     if (fileSize < (role == "source" ? 0 : 1) || fileSize > max)
                         Refuse("CWINT03_V2_BUDGET", "Individual source/image budget exceeded.");
                     budget = checked(budget + fileSize);
@@ -190,7 +191,7 @@ public static class BridgeSegmentIndexImporterV2
                         Refuse("CWINT03_V2_BUDGET", "Aggregate indexed input exceeds 512 MiB.");
                     string hash = Hash(value, "Sha256");
                     OwnedFileReader.Verify(OwnedFileReader.Resolve(root, path), hash, fileSize,
-                        cancellationToken, validateUtf8: role == "source");
+                        cancellationToken, validateUtf8: sourceText);
                     captured.Add(new(path, role, hash, fileSize));
                     if (role == "source") sourceCount++;
                     rowCount++;
@@ -226,7 +227,7 @@ public static class BridgeSegmentIndexImporterV2
                 OwnedFileReader.Verify(
                     OwnedFileReader.Resolve(root, input.RelativePath),
                     input.Sha256, input.Bytes, cancellationToken,
-                    validateUtf8: input.Role == "source");
+                    validateUtf8: input.Role is "source" or "generated-source");
             }
             string receipt = BridgeSidecarImporterV1.Sha(Utf8.GetBytes(string.Join("\n",
                 captured.Select(x => x.Role + "\t" + x.RelativePath + "\t" + x.Bytes +

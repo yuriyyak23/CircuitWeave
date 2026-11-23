@@ -175,6 +175,8 @@ public static class QualifiedBridgeCandidatePipeline
             cscClosureProfileAudit.CoreIndexSha256 != CanonicalSha(options["--index-sha256"]) ||
             cscClosureProfileAudit.CoreClosureSha256 != CanonicalSha(options["--closure-sha256"]))
             throw new InvalidDataException("CW-R3: Csc closure profile did not bind to the imported Core index and closure.");
+        if (imported.Inputs.Any(x => x.Role == "generated-source"))
+            throw new InvalidDataException("CW-R3: captured GeneratorDriver outputs require the separately pinned generated-source order and compiler re-emission profile.");
         if (imported.Roots.Count != manifest.Bindings.Count ||
             manifest.Bindings.Any(binding => !imported.Roots.Any(root =>
                 root.TypeName == binding.Source.Type &&

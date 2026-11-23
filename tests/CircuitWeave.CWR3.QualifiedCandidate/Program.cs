@@ -22,10 +22,12 @@ static void Check(bool ok, string why)
 static async Task<(int ExitCode, string Output)> RunCliCaptured(string[] args)
 {
     TextWriter prior = Console.Out;
+    TextWriter priorError = Console.Error;
     using var capture = new StringWriter();
     Console.SetOut(capture);
+    Console.SetError(capture);
     try { return (await CircuitWeave.Cli.Program.Main(args), capture.ToString()); }
-    finally { Console.SetOut(prior); }
+    finally { Console.SetOut(prior); Console.SetError(priorError); }
 }
 static string Hash(byte[] bytes) =>
     Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
@@ -200,7 +202,8 @@ static (string Path, string Sha) WritePinned(string parent, string name, byte[] 
     return (path, Hash(bytes));
 }
 static string[] CliArgs(Fixture f, string parent, string bridge, string sessions,
-    int? metadataToken = null, byte[]? indexedPe = null, byte[]? indexedPdb = null)
+    int? metadataToken = null, byte[]? indexedPe = null, byte[]? indexedPdb = null,
+    bool includeGeneratedSource = false)
 {
     foreach (RoslynBindingCapturedFile file in f.Sources.Concat(f.References))
         WriteFile(bridge, file.RelativePath, file.Bytes.ToArray());
@@ -208,12 +211,19 @@ static string[] CliArgs(Fixture f, string parent, string bridge, string sessions
     byte[] pdb = indexedPdb ?? f.Pdb;
     WriteFile(bridge, "compiler/output.pe", pe);
     WriteFile(bridge, "compiler/output.pdb", pdb);
+    if (includeGeneratedSource)
+        WriteFile(bridge, "generated/FixtureGenerator/Additional.g.cs",
+            Encoding.UTF8.GetBytes("namespace Fixture; internal static class GeneratedMarker { }"));
     (string Path, string Role, byte[] Bytes)[] files =
     [
         .. f.Sources.Select(s => (s.RelativePath,
             s.RelativePath is SourceFile or "src/AdditionalCompilerInput.cs" ? "source" : "owned-body",
             s.Bytes.ToArray())),
         .. f.References.Select(r => (r.RelativePath, "metadata-only", r.Bytes.ToArray())),
+        .. (includeGeneratedSource
+            ? [("generated/FixtureGenerator/Additional.g.cs", "generated-source",
+                Encoding.UTF8.GetBytes("namespace Fixture; internal static class GeneratedMarker { }"))]
+            : Array.Empty<(string, string, byte[])>()),
         ("compiler/output.pe", "compiler-pe", pe),
         ("compiler/output.pdb", "compiler-pdb", pdb)
     ];
@@ -256,6 +266,7 @@ static string[] CliArgs(Fixture f, string parent, string bridge, string sessions
         file.Role switch
         {
             "source" or "owned-body" => "csc-source",
+            "generated-source" => "generator-source",
             "metadata-only" => "reference",
             "compiler-pe" => "compiler-pe",
             "compiler-pdb" => "compiler-pdb",
@@ -289,7 +300,12 @@ static string[] CliArgs(Fixture f, string parent, string bridge, string sessions
             Hash(JsonSerializer.SerializeToUtf8Bytes(argv,
                 new JsonSerializerOptions { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping })),
             commandTokens.ToArray())],
-        closureFiles, [], [new(nodeId, compilerSha, Hash(Encoding.UTF8.GetBytes("synthetic-fixture-project")), null)],
+        closureFiles,
+        orderedFiles.Select((file, ordinal) => (file, ordinal))
+            .Where(x => x.file.Role == "generated-source")
+            .Select(x => new CscClosureProfileV1.GeneratedEntry(nodeId, x.ordinal,
+                x.file.Path, x.file.Path, x.file.Bytes.Length, Hash(x.file.Bytes))).ToArray(),
+        [new(nodeId, compilerSha, Hash(Encoding.UTF8.GetBytes("synthetic-fixture-project")), null)],
         new("NotEstablished", "NotEstablished", "NotAdmitted"));
     var closureProfileFile = WritePinned(parent, "csc-closure-profile.json",
         JsonSerializer.SerializeToUtf8Bytes(closureProfile));
@@ -564,6 +580,18 @@ try
             sidecarAudit.GetProperty("admission").GetString() == "NotAdmitted",
             "CW-R3 receipt reports sidecar audit pin and preserves non-admission claims");
     }
+    string generatedBridge = Path.Combine(root, "generated-bridge");
+    string generatedSessions = Path.Combine(root, "generated-sessions");
+    Directory.CreateDirectory(generatedBridge);
+    Directory.CreateDirectory(generatedSessions);
+    string[] generatedArgs = CliArgs(profiled, root, generatedBridge, generatedSessions,
+        metadataToken: 0x06000001, includeGeneratedSource: true);
+    var generatedRefusal = await RunCliCaptured(generatedArgs);
+    Check(generatedRefusal.ExitCode == 2 &&
+        generatedRefusal.Output.Contains("captured GeneratorDriver outputs require the separately pinned generated-source order and compiler re-emission profile", StringComparison.Ordinal) &&
+        !Directory.EnumerateFiles(generatedSessions, "stage-*.json", SearchOption.AllDirectories).Any(),
+        "staged generated-source role fails closed before CWR3 composition and stage publication: " +
+        generatedRefusal.ExitCode + " " + generatedRefusal.Output);
     string stagePath = Directory.EnumerateFiles(v2Sessions, "stage-*.json", SearchOption.AllDirectories).Single();
     using (JsonDocument stageReceipt = JsonDocument.Parse(File.ReadAllBytes(stagePath)))
     {

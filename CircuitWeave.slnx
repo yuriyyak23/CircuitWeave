@@ -9,6 +9,8 @@
     <Project Path="src/CircuitWeave.Backend.Abstractions/CircuitWeave.Backend.Abstractions.csproj" />
     <Project Path="src/CircuitWeave.Backend.Circt/CircuitWeave.Backend.Circt.csproj" />
     <Project Path="src/CircuitWeave.ToolBridge/CircuitWeave.ToolBridge.csproj" />
+    <Project Path="src/CircuitWeave.RoslynSandbox/CircuitWeave.RoslynSandbox.csproj" />
+    <Project Path="src/CircuitWeave.RoslynSandbox.Linux/CircuitWeave.RoslynSandbox.Linux.csproj" />
     <Project Path="src/CircuitWeave.Orchestration/CircuitWeave.Orchestration.csproj" />
     <Project Path="src/CircuitWeave.IP/CircuitWeave.IP.csproj" />
     <Project Path="src/CircuitWeave.Verification/CircuitWeave.Verification.csproj" />
@@ -20,6 +22,10 @@
     <Project Path="src/CircuitWeave.Cli/CircuitWeave.Cli.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/CircuitWeave.HardwareBridge.CaptureImport/CircuitWeave.HardwareBridge.CaptureImport.csproj" />
+    <Project Path="tests/CircuitWeave.CscGeneratedOrderAudit/CircuitWeave.CscGeneratedOrderAudit.csproj" />
+    <Project Path="tests/CircuitWeave.RoslynSandbox.Linux.Tests/CircuitWeave.RoslynSandbox.Linux.Tests.csproj" />
+    <Project Path="tests/CircuitWeave.RoslynSandbox.Contracts/CircuitWeave.RoslynSandbox.Contracts.csproj" />
     <Project Path="tests/CircuitWeave.Architecture.Smoke/CircuitWeave.Architecture.Smoke.csproj" />
     <Project Path="tests/CircuitWeave.Roslyn.Identity.Smoke/CircuitWeave.Roslyn.Identity.Smoke.csproj" />
     <Project Path="tests/CircuitWeave.Roslyn.Closure.Smoke/CircuitWeave.Roslyn.Closure.Smoke.csproj" />
