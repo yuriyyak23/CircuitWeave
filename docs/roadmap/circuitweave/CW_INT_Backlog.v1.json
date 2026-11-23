@@ -5,7 +5,7 @@
   "currentExecutionEvidence": {
     "status": "INCOMPLETE",
     "matrix": "../../../artifacts/processor-20261114/integration-20261121/integration-matrix.json",
-    "matrixSha256": "d2ec2b2891724ff94d7dab789217d03b1ccc6a847ff444f88d1bc8c2d543dd3b",
+    "matrixSha256": "b2d48eff5daec2876f9fd3168f5232ac29c50811f75d2e17d23e8639c5d8e1d5",
     "report": "../../../artifacts/processor-20261114/integration-20261121/README.md",
     "hostedCIRecheck": "../../../artifacts/processor-20261114/hosted-ci-recheck-20261123/runs.json",
     "currentRepositorySnapshot": {
@@ -763,8 +763,8 @@
   },
   "cscReplayFollowUp20261123": {
     "status": "DiagnosticOnly-UnqualifiedReplayMismatch",
-    "receipt": "../../../artifacts/processor-20261114/golden-driver-order-replay-20261123/receipt.json",
-    "receiptSha256": "1e0833a810686397dce10cbfb67fbd47d5b5b4879aeb7694580b3f6cba0cc39e",
+    "receipt": "../../../artifacts/processor-20261114/golden-driver-order-replay-20261123/receipt-v3.json",
+    "receiptSha256": "dfb4586473a2b7fa3b6e73dc2f6cf1ef6390738c13d371c694d72a2eba89923a",
     "generatedSourceRows": 50,
     "actualPdbDocumentPaths": 1154,
     "pdbDocumentOrderMatches": true,
@@ -774,6 +774,29 @@
     "priorReplayPeSha256": "861292cb9d8d61aa977cd9f57cc30f344d979a87484c6ba1b55b083a9721730b",
     "goldenPeSha256": "1ed303674a94b65276ae56e57d877647d7e28400ac8c9b4d7ea6a4371d7b2859",
     "goldenPdbSha256": "164f6a911f94715ead588e843c6fcb2a6c77ebc5ae920fbedafa32fb80af718a",
-    "unresolved": "Same PDB hash but different PE across independent-order replay variants; exact effective-input/emit-option delta not isolated. No execution, provenance, admission, trusted handoff or hardware equivalence claimed."
+    "unresolved": "Same PDB hash but different PE across independent-order replay variants; exact effective-input/emit-option delta not isolated. No execution, provenance, admission, trusted handoff or hardware equivalence claimed.",
+    "nonOutputRowsCompared": 1352,
+    "sameInputBytesAndArgv": true,
+    "replayStableAcrossRepeat": true,
+    "previousPeReproducedFromRetainedStages": false,
+    "methodDefinitionsCompared": 30315,
+    "methodILDifferences": 0,
+    "peRootCause": "Unknown; MVID differs and prior replay input bundle was not retained with its receipt.",
+    "customAttributesCompared": 35147,
+    "customAttributeSemanticDifferences": 0,
+    "metadataStreamsEqual": [
+      "#Strings",
+      "#US",
+      "#Blob"
+    ],
+    "metadataTableStreamChangedBytes": 38,
+    "mvidStreamChangedBytes": 16,
+    "remaining": "Map affected #~ rows and explain PE identity delta; fully retain and pin original replay package/runtime.",
+    "fieldRvaRows": 33,
+    "uniformFieldRvaDelta": -40,
+    "fieldRvaOwners": "<PrivateImplementationDetails>",
+    "methodRvaDifferences": 0,
+    "staticFieldDataWindowBytesEqualAfterRelocation": 536,
+    "fieldRvaLayoutCause": "Unresolved"
   }
 }
