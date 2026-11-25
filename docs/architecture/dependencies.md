@@ -1,5 +1,7 @@
 # Project graph and ownership
 
+The table is an allowed dependency policy, not a resolved MSBuild graph. The Roslyn frontend additionally declares Bindings and RoslynSandbox project references and mixed SDK/NuGet Roslyn references. See [toolchain](toolchain.md). HardwareBridge is a data producer, Studio a read-only consumer; neither may own HWIR semantics or acceptance. Actual whole-solution project graph remains NOT RUN.
+
 | Assembly | May depend on | Must not depend on |
 |---|---|---|
 | Contracts | BCL only | CIRCT, ISE, FPGA SDK |

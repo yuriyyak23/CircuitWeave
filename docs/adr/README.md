@@ -1,5 +1,7 @@
 # Architecture Decision Records
 
+Each ADR retains its own explicit status and date. A proposed decision is not approved by implementation presence or inclusion in this index. The [current status](../current/STATUS.md) records observed implementation, not automatic ADR approval; [P15 normative gap](../architecture/NORMATIVE_GAP_P15.md) remains open.
+
 - [ADR-0001: Two authoring modes](ADR-0001.md)
 - [ADR-0002: Portable versioned HWIR](ADR-0002.md)
 - [ADR-0003: Reactor-inspired mapping](ADR-0003.md)

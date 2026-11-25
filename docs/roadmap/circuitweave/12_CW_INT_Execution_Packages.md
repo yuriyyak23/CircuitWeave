@@ -1,5 +1,7 @@
 # CW-INT-01…16 — исполнения, зависимости и тесты
 
+Current status: [STATUS](../../current/STATUS.md) and [COMPATIBILITY](../../current/COMPATIBILITY.md). This document retains its dated baseline, target dependencies and historical receipts; it does not establish current qualification or supersede approved contracts.
+
 Runtime constraint: CircuitWeave application and integration surfaces are .NET/C# first for Windows. Python and Linux are permitted only as narrowly required wrappers to launch CircuitWeave under Windows; Java is not an application runtime or dependency. Existing Python capture/observer utilities and Linux-only sandbox/replay hosts are migration or supporting-test paths, not required product runtime boundaries and cannot satisfy Windows acceptance. Each temporary exception must identify its boundary, owner, and Windows replacement criterion. See the master plan's Runtime orientation note.
 
 The current CIRCT/native hardware tool path still has Linux-specific dependencies. Keep it behind a Windows-launched isolated helper (such as WSL) or replace it with a supported Windows backend before claiming Windows hardware acceptance; Linux remains a tool wrapper, never the CircuitWeave application host.

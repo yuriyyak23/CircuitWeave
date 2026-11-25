@@ -1,5 +1,7 @@
 # CircuitWeave — полная автоматизация Golden C# → RTL → Physical Design
 
+Current status: [STATUS](../../current/STATUS.md) and [COMPATIBILITY](../../current/COMPATIBILITY.md). This document retains its dated baseline, target dependencies and historical receipts; it does not establish current qualification or supersede approved contracts.
+
 **Статус (2026-11-22):** реализация отдельных CW-INT пакетов продолжается. Production handoff HardwareBridge → Core заблокирован.
 
 **Baseline:** `CircuitWeave/master@58a7c44c3353a9c95108192224b5ea190f96464b`, `HybridCPU-Compilers/master@c66d2ec2bb8a06e29ced1d884c98a055054b4a26`, проверено 2026-11-19.  

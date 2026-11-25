@@ -1,5 +1,7 @@
 # CW-INT-03: Core-owned staged Bridge v2 import (R2-01 consumer boundary)
 
+Current status: [STATUS](../current/STATUS.md) and [COMPATIBILITY](../current/COMPATIBILITY.md). This document retains its dated baseline, target dependencies and historical receipts; it does not establish current qualification or supersede approved contracts.
+
 **Status: implemented code, managed execution and producer→reader CI pending.** This is an additive Core-only import path, not binding admission. Base: CircuitWeave `master@18caf04768df6abf31f5517dbb489e7fea2e1c7e` (2026-11-20); observed HardwareBridge `master@797b6dd4fc1c7a44f958ebb22d43e745d0e6938c`. No Bridge repository or Golden checkout is edited by this PR.
 
 ## Existing wire contract — unchanged

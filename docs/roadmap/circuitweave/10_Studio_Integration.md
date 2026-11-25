@@ -1,5 +1,7 @@
 # Studio interoperability roadmap (producer, independent of CPU compile)
 
+Current status: [STATUS](../../current/STATUS.md) and [COMPATIBILITY](../../current/COMPATIBILITY.md). This document retains its dated baseline, target dependencies and historical receipts; it does not establish current qualification or supersede approved contracts.
+
 | Gate | Increment | Acceptance / failure mode |
 |---|---|---|
 | VIS-0 | Data-only DTOs + exporter + Writer + demo CLI | Studio v1 project, HWIR preview and graph parse; stable SHA; fail on bad IDs, schema, paths; **structural only** |
