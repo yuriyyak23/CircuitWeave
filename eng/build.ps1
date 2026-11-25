@@ -1,25 +1,19 @@
-# R0 Core-owned managed build. Never independent RTL or physical signoff.
+param(
+    [string]$ReceiptOut,
+    [string]$GoldenRoot
+)
+
+# Windows R0 entrypoint. The observer and receipt contract run in managed C#.
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 Set-Location $root
-$runner = Get-Command python3 -ErrorAction SilentlyContinue
-$prefix = @()
-if (-not $runner) {
-    $runner = Get-Command py -ErrorAction SilentlyContinue
-    if ($runner) { $prefix = @('-3') }
-}
-if (-not $runner) {
-    $runner = Get-Command python -ErrorAction SilentlyContinue
-}
-if (-not $runner) {
-    Write-Error 'CW-INT-01 NotRun: Python 3 is required for a typed build receipt'
-    exit 20
-}
-$out = if ($env:CW_INT01_RECEIPT_OUT) { $env:CW_INT01_RECEIPT_OUT } else {
+$out = if ($ReceiptOut) { $ReceiptOut } elseif ($env:CW_INT01_RECEIPT_OUT) { $env:CW_INT01_RECEIPT_OUT } else {
     Join-Path ([IO.Path]::GetTempPath()) ("cw-int-01-" + [Guid]::NewGuid().ToString('N'))
 }
-$args = @('eng/ci/cw_int_01.py', 'run', '--root', $root, '--out', $out)
-if ($env:CW_INT01_GOLDEN_ROOT) { $args += @('--golden-root', $env:CW_INT01_GOLDEN_ROOT) }
-Write-Host "CW-INT-01 R0 receipt directory: $out"
-& $runner.Source @prefix @args
+$runnerArgs = @('run', '--project', 'eng/CircuitWeave.R0Receipt/CircuitWeave.R0Receipt.csproj',
+    '--configuration', 'Release', '--', 'run', '--root', $root, '--out', $out)
+$golden = if ($GoldenRoot) { $GoldenRoot } else { $env:CW_INT01_GOLDEN_ROOT }
+if ($golden) { $runnerArgs += @('--golden-root', $golden) }
+Write-Host "CW-INT-01 R0 .NET receipt directory: $out"
+& dotnet @runnerArgs
 exit $LASTEXITCODE

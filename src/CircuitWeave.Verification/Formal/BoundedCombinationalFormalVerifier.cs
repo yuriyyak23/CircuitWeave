@@ -422,6 +422,12 @@ public sealed class BoundedCombinationalFormalVerifier(
             {
                 "add" => $"({args[0]} + {args[1]})",
                 "sub" => $"({args[0]} - {args[1]})",
+                "divw32_trunc0" =>
+                    $"({args[1]} == 32'h00000000 ? 32'hffffffff : " +
+                    $"(({args[0]} == 32'h80000000 && {args[1]} == 32'hffffffff) ? " +
+                    $"32'h80000000 : ($signed({args[0]}) / $signed({args[1]}))))",
+                "divuw32_divzero_ones" =>
+                    $"({args[1]} == 32'h00000000 ? 32'hffffffff : ({args[0]} / {args[1]}))",
                 "and" => $"({args[0]} & {args[1]})",
                 "or" => $"({args[0]} | {args[1]})",
                 "xor" => $"({args[0]} ^ {args[1]})",
@@ -463,6 +469,7 @@ public sealed class BoundedCombinationalFormalVerifier(
         HashSet<string> acceptedCells = new HashSet<string>(StringComparer.Ordinal)
         {
             "$add", "$sub", "$and", "$or", "$xor", "$not", "$pos",
+            "$div", "$logic_and",
             "$mux", "$neg", "$eq", "$ne", "$logic_not", "$reduce_or",
             "$reduce_and", "$reduce_xor", "$shl", "$shr", "$sshr",
             "$_AND_", "$_OR_", "$_XOR_", "$_NOT_", "$_MUX_"

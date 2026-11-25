@@ -4,8 +4,47 @@ on:
     branches: [master]
   pull_request:
   workflow_dispatch:
+    inputs:
+      run_linux_support:
+        description: Build the Linux-only Roslyn sandbox support solution
+        required: false
+        type: boolean
+        default: false
 
 jobs:
+  windows-application:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: SDK info
+        run: dotnet --info
+      - name: Restore Windows default solution
+        run: dotnet restore CircuitWeave.slnx
+      - name: Build Windows default solution
+        run: dotnet build CircuitWeave.slnx --no-restore --configuration Release
+      - name: Launch Core CLI on Windows (.NET only)
+        shell: pwsh
+        run: dotnet run --no-restore --configuration Release --project src/CircuitWeave.Cli -- --help
+      - name: Windows AppContainer replay-host isolation probe (candidate only)
+        shell: pwsh
+        run: dotnet run --no-restore --configuration Release --project tests/CircuitWeave.WindowsAppContainerHost.Tests/CircuitWeave.WindowsAppContainerHost.Tests.csproj
+
+  linux-tooling-support:
+    if: ${{ inputs.run_linux_support == true }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Optional Linux Roslyn sandbox support (not Windows app acceptance)
+        run: |
+          dotnet restore CircuitWeave.LinuxTooling.slnx
+          dotnet build CircuitWeave.LinuxTooling.slnx --no-restore --configuration Release
+
   architecture:
     runs-on: ubuntu-latest
     steps:

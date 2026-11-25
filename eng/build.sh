@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
-# R0 Core-owned managed build; never hardware/RTL qualification.
+# WSL interop wrapper for the Windows R0 entrypoint; Linux is not the app host.
 set -euo pipefail
 root="$(cd -- "$(dirname -- "$0")/.." && pwd -P)"
-cd "$root"
-if ! command -v python3 >/dev/null 2>&1; then
-  echo 'CW-INT-01 NotRun: python3 required to preserve typed build receipts' >&2
+if ! command -v powershell.exe >/dev/null 2>&1 || ! command -v wslpath >/dev/null 2>&1; then
+  echo 'CW-INT-01 NotRun: eng/build.sh requires WSL interop to invoke the Windows .NET runner' >&2
   exit 20
 fi
-out="${CW_INT01_RECEIPT_OUT:-$(mktemp -d)}"
-args=(run --root "$root" --out "$out")
-if [[ -n "${CW_INT01_GOLDEN_ROOT:-}" ]]; then
-  args+=(--golden-root "$CW_INT01_GOLDEN_ROOT")
+root_win="$(wslpath -w "$root")"
+args=(-NoProfile -ExecutionPolicy Bypass -File "$root_win\\eng\\build.ps1")
+if [[ -n "${CW_INT01_RECEIPT_OUT:-}" ]]; then
+  args+=(-ReceiptOut "$(wslpath -w "$CW_INT01_RECEIPT_OUT")")
 fi
-echo "CW-INT-01 R0 receipt directory: $out"
-exec python3 "$root/eng/ci/cw_int_01.py" "${args[@]}"
+if [[ -n "${CW_INT01_GOLDEN_ROOT:-}" ]]; then
+  args+=(-GoldenRoot "$(wslpath -w "$CW_INT01_GOLDEN_ROOT")")
+fi
+echo "CW-INT-01 R0 Windows .NET wrapper: $root_win"
+exec powershell.exe "${args[@]}"

@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType></PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../eng/CircuitWeave.R0Receipt/CircuitWeave.R0Receipt.csproj" />
+  </ItemGroup>
+</Project>

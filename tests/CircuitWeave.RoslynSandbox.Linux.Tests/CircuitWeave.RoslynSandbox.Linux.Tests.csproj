@@ -4,6 +4,9 @@
     <AssemblyName>CircuitWeave.RoslynSandbox.Linux.Tests</AssemblyName>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="../../src/CircuitWeave.RoslynSandbox/CircuitWeave.RoslynSandbox.csproj" />
     <ProjectReference Include="../../src/CircuitWeave.RoslynSandbox.Linux/CircuitWeave.RoslynSandbox.Linux.csproj" />
   </ItemGroup>

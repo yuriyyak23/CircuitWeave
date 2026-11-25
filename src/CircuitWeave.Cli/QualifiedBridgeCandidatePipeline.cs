@@ -49,21 +49,68 @@ public static class QualifiedBridgeCandidatePipeline
                 "--binding-id", "--sessions-root", "--csc-closure-profile",
                 "--csc-closure-profile-sha256"
             ];
+            string[] v3Options =
+            [
+                "--bridge-v3-output-index", "--bridge-v3-output-index-sha256",
+                "--bridge-v3-output-closure-sha256", "--bridge-v3-task-output-witness",
+                "--bridge-v3-task-output-witness-sha256", "--csc-captured-generated-output-profile",
+                "--csc-captured-generated-output-profile-sha256", "--generated-source-order",
+                "--generated-source-order-sha256"
+            ];
+            string[] v3SpecificOptions = v3Options.Where(option =>
+                option is not ("--generated-source-order" or "--generated-source-order-sha256")).ToArray();
+            string[] v4Options =
+            [
+                "--bridge-v4-output-index", "--bridge-v4-output-index-sha256",
+                "--bridge-v4-output-closure-sha256", "--bridge-v4-task-output-witness",
+                "--bridge-v4-task-output-witness-sha256", "--csc-captured-compiler-output-profile",
+                "--csc-captured-compiler-output-profile-sha256", "--generated-source-order",
+                "--generated-source-order-sha256"
+            ];
+            string[] v4SpecificOptions = v4Options.Where(option =>
+                option is not ("--generated-source-order" or "--generated-source-order-sha256")).ToArray();
+            string[] optional =
+            [
+                "--timeout-seconds", "--csc-profile", "--csc-profile-sha256", .. v3Options, .. v4SpecificOptions
+            ];
             var options = new Dictionary<string, string>(StringComparer.Ordinal);
             for (int i = 2; i < args.Length; i += 2)
                 if (i + 1 >= args.Length || !required.Contains(args[i], StringComparer.Ordinal) &&
-                        args[i] is not ("--timeout-seconds" or "--csc-profile" or "--csc-profile-sha256") ||
+                        !optional.Contains(args[i], StringComparer.Ordinal) ||
                     !options.TryAdd(args[i], args[i + 1]) || string.IsNullOrWhiteSpace(args[i + 1]))
                     throw new InvalidDataException("CW-R3: unknown, empty or repeated option.");
+            string[] suppliedV3SpecificOptions = v3SpecificOptions.Where(options.ContainsKey).ToArray();
+            string[] suppliedV4SpecificOptions = v4SpecificOptions.Where(options.ContainsKey).ToArray();
+            string[] suppliedV3Options = v3Options.Where(options.ContainsKey).ToArray();
+            string[] suppliedV4Options = v4Options.Where(options.ContainsKey).ToArray();
+            bool hasGeneratedOrderOptions = options.ContainsKey("--generated-source-order") ||
+                options.ContainsKey("--generated-source-order-sha256");
+            if (hasGeneratedOrderOptions && suppliedV3SpecificOptions.Length == 0 &&
+                suppliedV4SpecificOptions.Length == 0)
+                throw new InvalidDataException("CW-R3: generated-source order pins require a complete V3 or V4 output transport group.");
+            if (suppliedV3SpecificOptions.Length is > 0 && suppliedV3Options.Length != v3Options.Length)
+                throw new InvalidDataException("CW-R3-V3: all output-index, output-closure, task-witness, V3-profile and generated-order pins are required together.");
+            if (suppliedV4SpecificOptions.Length is > 0 && suppliedV4Options.Length != v4Options.Length)
+                throw new InvalidDataException("CW-R3-V4: all output-index, output-closure, task-witness, V4-profile and generated-order pins are required together.");
+            if (suppliedV3SpecificOptions.Length > 0 && suppliedV4SpecificOptions.Length > 0)
+                throw new InvalidDataException("CW-R3: V3 and V4 output transport groups cannot be combined.");
             if (required.Any(key => !options.ContainsKey(key)))
                 throw new InvalidDataException("CW-R3: all externally pinned options are required.");
             if (options.ContainsKey("--csc-profile") != options.ContainsKey("--csc-profile-sha256"))
                 throw new InvalidDataException("CW-R3: Csc profile path and external SHA-256 are required together.");
+            if (suppliedV3Options.Length > 0 && options.ContainsKey("--csc-profile"))
+                throw new InvalidDataException("CW-R3-V3: the V2 RoslynCscProfileV2 cannot stand in for the generated-output V3 profile.");
+            if (suppliedV4Options.Length > 0 && options.ContainsKey("--csc-profile"))
+                throw new InvalidDataException("CW-R3-V4: the V2 RoslynCscProfileV2 cannot stand in for the captured compiler-output V4 profile.");
             int timeout = options.TryGetValue("--timeout-seconds", out string? seconds)
                 ? int.Parse(seconds, System.Globalization.CultureInfo.InvariantCulture) : 120;
             if (timeout is < 1 or > 3600)
                 throw new InvalidDataException("CW-R3: timeout outside 1..3600 seconds.");
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(timeout));
+            if (suppliedV4SpecificOptions.Length > 0)
+                return AuditV4TransportAndRefuse(options, cts.Token);
+            if (suppliedV3SpecificOptions.Length > 0)
+                return AuditV3TransportAndRefuse(options, cts.Token);
             (HardwareBuildReceipt receipt, CscClosureProfileV1.Result closureProfileAudit) =
                 await ExecuteAsync(options, cts.Token).ConfigureAwait(false);
             byte[] stageBytes = File.ReadAllBytes(receipt.Path);
@@ -110,6 +157,338 @@ public static class QualifiedBridgeCandidatePipeline
             Console.Error.WriteLine("CW-R3: fail-closed (" + ex.GetType().Name + "): " + ex.Message);
             return 2;
         }
+    }
+
+    /// <summary>
+    /// Independently reimports both V2 and V3 byte packages and validates their source,
+    /// generated-order and output-role joins. This path intentionally stops before CWR3:
+    /// the structural task witness is not authenticated and V3 does not independently
+    /// re-emit Csc outputs.
+    /// </summary>
+    private static int AuditV3TransportAndRefuse(IReadOnlyDictionary<string, string> options,
+        CancellationToken cancellationToken)
+    {
+        byte[] baseIndexBytes = Pinned(options["--index"], BridgeSegmentIndexImporterV2.MaxIndexBytes,
+            options["--index-sha256"]);
+        byte[] outputIndexBytes = Pinned(options["--bridge-v3-output-index"],
+            BridgeSegmentIndexImporterV3.MaxIndexBytes, options["--bridge-v3-output-index-sha256"]);
+        byte[] taskWitnessBytes = Pinned(options["--bridge-v3-task-output-witness"],
+            BridgeSegmentIndexImporterV3.MaxIndexBytes, options["--bridge-v3-task-output-witness-sha256"]);
+        byte[] closureProfileBytes = Pinned(options["--csc-closure-profile"],
+            CscClosureProfileV1.MaxProfileBytes, options["--csc-closure-profile-sha256"]);
+        byte[] generatedOrderBytes = Pinned(options["--generated-source-order"],
+            CscCapturedGeneratedOutputProfileV3.MaxProfileBytes,
+            options["--generated-source-order-sha256"]);
+        byte[] outputProfileBytes = Pinned(options["--csc-captured-generated-output-profile"],
+            CscCapturedGeneratedOutputProfileV3.MaxProfileBytes,
+            options["--csc-captured-generated-output-profile-sha256"]);
+        string workspace = CanonicalDirectory(options["--bridge-workspace"]);
+        string baseIndexSha = CanonicalSha(options["--index-sha256"]);
+        string baseClosureSha = CanonicalSha(options["--closure-sha256"]);
+        string outputIndexSha = CanonicalSha(options["--bridge-v3-output-index-sha256"]);
+        string outputClosureSha = CanonicalSha(options["--bridge-v3-output-closure-sha256"]);
+        string taskWitnessSha = CanonicalSha(options["--bridge-v3-task-output-witness-sha256"]);
+        string closureProfileSha = CanonicalSha(options["--csc-closure-profile-sha256"]);
+        string generatedOrderSha = CanonicalSha(options["--generated-source-order-sha256"]);
+        string outputProfileSha = CanonicalSha(options["--csc-captured-generated-output-profile-sha256"]);
+
+        BridgeV2IndexRequest baseRequest = new(baseIndexBytes, workspace,
+            baseClosureSha.ToUpperInvariant(), baseIndexSha.ToUpperInvariant());
+        BridgeV2IndexResult baseImport = BridgeSegmentIndexImporterV2.Import(baseRequest, cancellationToken);
+        RequireV3BaseCandidate(baseImport);
+        BridgeV3OutputIndexRequest outputRequest = new(baseIndexBytes,
+            baseClosureSha.ToUpperInvariant(), baseIndexSha.ToUpperInvariant(), workspace,
+            outputIndexBytes, outputClosureSha.ToUpperInvariant(), outputIndexSha.ToUpperInvariant(),
+            taskWitnessBytes, taskWitnessSha.ToUpperInvariant());
+        BridgeV3OutputIndexResult outputImport = BridgeSegmentIndexImporterV3.Import(outputRequest,
+            cancellationToken);
+        RequireV3OutputCandidate(outputImport);
+        CscClosureProfileV1.Result closureAudit = AuditV3Closure(workspace, closureProfileBytes,
+            closureProfileSha, baseIndexBytes, baseIndexSha, baseClosureSha, cancellationToken);
+        CscGeneratedSourceOrderV1.Result generatedAudit = AuditV3GeneratedOrder(workspace,
+            closureProfileBytes, closureProfileSha, baseIndexBytes, baseIndexSha, baseClosureSha,
+            generatedOrderBytes, generatedOrderSha, baseImport, cancellationToken);
+        CscCapturedGeneratedOutputProfileV3.Result outputProfileAudit =
+            CscCapturedGeneratedOutputProfileV3.AuditBindingsV3(outputProfileBytes,
+                outputProfileSha, closureProfileBytes, closureProfileSha, generatedOrderBytes,
+                generatedOrderSha, baseImport, outputImport);
+        if (closureAudit.Status != "CandidateOnly" || generatedAudit.Status != "CandidateOnly" ||
+            outputProfileAudit.Status != "CandidateOnly" ||
+            outputProfileAudit.Execution != "NotEstablished" ||
+            outputProfileAudit.Provenance != "NotEstablished" ||
+            outputProfileAudit.Admission != "NotAdmitted" ||
+            outputProfileAudit.IndependentReplay != "NotRun")
+            throw new InvalidDataException("CW-R3-V3: imported V3 linkage did not remain a non-authoritative candidate.");
+
+        void CheckLiveV3()
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (CanonicalDirectory(options["--bridge-workspace"]) != workspace)
+                throw new InvalidDataException("CW-R3-V3: canonical V2/V3 workspace identity drifted.");
+            byte[] liveBaseIndex = Pinned(options["--index"], BridgeSegmentIndexImporterV2.MaxIndexBytes,
+                options["--index-sha256"]);
+            byte[] liveOutputIndex = Pinned(options["--bridge-v3-output-index"],
+                BridgeSegmentIndexImporterV3.MaxIndexBytes, options["--bridge-v3-output-index-sha256"]);
+            byte[] liveWitness = Pinned(options["--bridge-v3-task-output-witness"],
+                BridgeSegmentIndexImporterV3.MaxIndexBytes, options["--bridge-v3-task-output-witness-sha256"]);
+            byte[] liveClosureProfile = Pinned(options["--csc-closure-profile"],
+                CscClosureProfileV1.MaxProfileBytes, options["--csc-closure-profile-sha256"]);
+            byte[] liveGeneratedOrder = Pinned(options["--generated-source-order"],
+                CscCapturedGeneratedOutputProfileV3.MaxProfileBytes,
+                options["--generated-source-order-sha256"]);
+            byte[] liveOutputProfile = Pinned(options["--csc-captured-generated-output-profile"],
+                CscCapturedGeneratedOutputProfileV3.MaxProfileBytes,
+                options["--csc-captured-generated-output-profile-sha256"]);
+            BridgeV2IndexResult liveBase = BridgeSegmentIndexImporterV2.Import(new(liveBaseIndex,
+                workspace, baseClosureSha.ToUpperInvariant(), baseIndexSha.ToUpperInvariant()), cancellationToken);
+            RequireV3BaseCandidate(liveBase);
+            BridgeV3OutputIndexResult liveOutputs = BridgeSegmentIndexImporterV3.Import(new(liveBaseIndex,
+                baseClosureSha.ToUpperInvariant(), baseIndexSha.ToUpperInvariant(), workspace,
+                liveOutputIndex, outputClosureSha.ToUpperInvariant(), outputIndexSha.ToUpperInvariant(),
+                liveWitness, taskWitnessSha.ToUpperInvariant()), cancellationToken);
+            RequireV3OutputCandidate(liveOutputs);
+            CscClosureProfileV1.Result liveClosureAudit = AuditV3Closure(workspace, liveClosureProfile,
+                closureProfileSha, liveBaseIndex, baseIndexSha, baseClosureSha, cancellationToken);
+            CscGeneratedSourceOrderV1.Result liveGeneratedAudit = AuditV3GeneratedOrder(workspace,
+                liveClosureProfile, closureProfileSha, liveBaseIndex, baseIndexSha, baseClosureSha,
+                liveGeneratedOrder, generatedOrderSha, liveBase, cancellationToken);
+            CscCapturedGeneratedOutputProfileV3.Result liveOutputProfileAudit =
+                CscCapturedGeneratedOutputProfileV3.AuditBindingsV3(liveOutputProfile,
+                    outputProfileSha, liveClosureProfile, closureProfileSha, liveGeneratedOrder,
+                    generatedOrderSha, liveBase, liveOutputs);
+            if (liveBase.WorkspaceCaptureSha256 != baseImport.WorkspaceCaptureSha256 ||
+                liveOutputs.WorkspaceCaptureSha256 != outputImport.WorkspaceCaptureSha256 ||
+                liveClosureAudit.ProfileSha256 != closureAudit.ProfileSha256 ||
+                liveGeneratedAudit.ManifestSha256 != generatedAudit.ManifestSha256 ||
+                liveOutputProfileAudit.ProfileSha256 != outputProfileAudit.ProfileSha256)
+                throw new InvalidDataException("CW-R3-V3: live V2/V3 bytes or profile closure drifted.");
+        }
+
+        CheckLiveV3();
+        Console.WriteLine(JsonSerializer.Serialize(new
+        {
+            schema = "circuitweave.cwr3-v3-output-transport-audit/v1",
+            status = "CandidateOnly",
+            cwr3Composition = "NotRun",
+            independentReplay = outputProfileAudit.IndependentReplay,
+            execution = outputProfileAudit.Execution,
+            provenance = outputProfileAudit.Provenance,
+            taskWitness = outputImport.TaskWitness,
+            admission = outputProfileAudit.Admission,
+            v2 = new { baseImport.IndexSha256, baseImport.ClosureSha256, closureAudit.Status },
+            generatedOrder = new { generatedAudit.ManifestSha256, generatedAudit.GeneratedSources,
+                generatedAudit.PdbGeneratedDocuments },
+            v3 = new { outputImport.OutputIndexSha256, outputImport.OutputClosureSha256,
+                outputImport.TaskOutputWitnessSha256, outputProfileAudit.CompilerOutputs },
+            note = "V3 bytes and ordering are linked, but the structural witness is unauthenticated and no independent Csc re-emission profile exists. CWR3 composition and stage publication were not entered."
+        }));
+        Console.Error.WriteLine("CW-R3-V3: refused before CWR3 composition; V3 linkage is CandidateOnly, task provenance is NotEstablished, and independent Csc re-emission is NotRun.");
+        return 2;
+    }
+
+    private static void RequireV3BaseCandidate(BridgeV2IndexResult imported)
+    {
+        if (imported.State != BridgeImportState.Candidate || imported.Inputs is null ||
+            imported.Roots is null || imported.Inputs.Count == 0)
+            throw new InvalidDataException("CW-R3-V3: Bridge-v2 base rejected: " +
+                imported.Diagnostic.Code + " " + imported.Diagnostic.Message);
+    }
+
+    private static void RequireV3OutputCandidate(BridgeV3OutputIndexResult imported)
+    {
+        if (imported.State != BridgeImportState.Candidate || imported.Outputs is null ||
+            imported.BaseImport?.State != BridgeImportState.Candidate ||
+            imported.Execution != "NotEstablished" || imported.Provenance != "NotEstablished" ||
+            imported.TaskWitness != "NotEstablished" || imported.Admission != "NotAdmitted")
+            throw new InvalidDataException("CW-R3-V3: Bridge-v3 output supplement rejected: " +
+                imported.Diagnostic.Code + " " + imported.Diagnostic.Message);
+    }
+
+    /// <summary>
+    /// Independently reimports the V2 inputs and V4 compiler-output bundle, and joins
+    /// the closure and generated-source order profiles. This path remains transport-only:
+    /// no Core-owned Csc replay has been performed, so CWR3 stage/session creation is refused.
+    /// </summary>
+    private static int AuditV4TransportAndRefuse(IReadOnlyDictionary<string, string> options,
+        CancellationToken cancellationToken)
+    {
+        byte[] baseIndexBytes = Pinned(options["--index"], BridgeSegmentIndexImporterV2.MaxIndexBytes,
+            options["--index-sha256"]);
+        byte[] outputIndexBytes = Pinned(options["--bridge-v4-output-index"],
+            BridgeSegmentIndexImporterV4.MaxIndexBytes, options["--bridge-v4-output-index-sha256"]);
+        byte[] taskWitnessBytes = Pinned(options["--bridge-v4-task-output-witness"],
+            BridgeSegmentIndexImporterV4.MaxIndexBytes, options["--bridge-v4-task-output-witness-sha256"]);
+        byte[] closureProfileBytes = Pinned(options["--csc-closure-profile"],
+            CscClosureProfileV1.MaxProfileBytes, options["--csc-closure-profile-sha256"]);
+        byte[] generatedOrderBytes = Pinned(options["--generated-source-order"],
+            CscGeneratedSourceOrderV1.MaxManifestBytes, options["--generated-source-order-sha256"]);
+        byte[] outputProfileBytes = Pinned(options["--csc-captured-compiler-output-profile"],
+            CscCapturedCompilerOutputProfileV4.MaxProfileBytes,
+            options["--csc-captured-compiler-output-profile-sha256"]);
+        string workspace = CanonicalDirectory(options["--bridge-workspace"]);
+        string baseIndexSha = CanonicalSha(options["--index-sha256"]);
+        string baseClosureSha = CanonicalSha(options["--closure-sha256"]);
+        string outputIndexSha = CanonicalSha(options["--bridge-v4-output-index-sha256"]);
+        string outputClosureSha = CanonicalSha(options["--bridge-v4-output-closure-sha256"]);
+        string taskWitnessSha = CanonicalSha(options["--bridge-v4-task-output-witness-sha256"]);
+        string closureProfileSha = CanonicalSha(options["--csc-closure-profile-sha256"]);
+        string generatedOrderSha = CanonicalSha(options["--generated-source-order-sha256"]);
+        string outputProfileSha = CanonicalSha(options["--csc-captured-compiler-output-profile-sha256"]);
+
+        BridgeV2IndexResult baseImport = BridgeSegmentIndexImporterV2.Import(new(baseIndexBytes,
+            workspace, baseClosureSha.ToUpperInvariant(), baseIndexSha.ToUpperInvariant()), cancellationToken);
+        RequireV3BaseCandidate(baseImport);
+        CscClosureProfileV1.Result closureAudit = AuditV3Closure(workspace, closureProfileBytes,
+            closureProfileSha, baseIndexBytes, baseIndexSha, baseClosureSha, cancellationToken);
+        using JsonDocument closureDoc = JsonDocument.Parse(closureProfileBytes);
+        JsonElement closureRoot = closureDoc.RootElement;
+        string captureRootSha = CanonicalSha(closureRoot.GetProperty("HbClosureRootSha256").GetString()!);
+        string captureIndexSha = CanonicalSha(closureRoot.GetProperty("HbIndexSha256").GetString()!);
+        BridgeV4OutputIndexResult outputImport = BridgeSegmentIndexImporterV4.Import(
+            new BridgeV4OutputIndexRequest(baseIndexBytes, baseClosureSha.ToUpperInvariant(),
+                baseIndexSha.ToUpperInvariant(), captureRootSha.ToUpperInvariant(),
+                captureIndexSha.ToUpperInvariant(), closureProfileBytes, closureProfileSha.ToUpperInvariant(),
+                workspace, outputIndexBytes, outputClosureSha.ToUpperInvariant(),
+                outputIndexSha.ToUpperInvariant(), taskWitnessBytes, taskWitnessSha.ToUpperInvariant()),
+            cancellationToken);
+        RequireV4OutputCandidate(outputImport);
+        CscGeneratedSourceOrderV1.Result generatedAudit = AuditV4GeneratedOrder(workspace,
+            closureProfileBytes, closureProfileSha, baseIndexBytes, baseIndexSha, baseClosureSha,
+            generatedOrderBytes, generatedOrderSha, baseImport, outputImport, cancellationToken);
+        CscCapturedCompilerOutputProfileV4.Result outputProfileAudit =
+            CscCapturedCompilerOutputProfileV4.AuditBindings(outputProfileBytes, outputProfileSha,
+                closureProfileBytes, closureProfileSha, baseIndexBytes, baseIndexSha, baseClosureSha,
+                captureIndexSha, captureRootSha, generatedOrderBytes, generatedOrderSha,
+                workspace, baseImport, outputImport);
+        if (closureAudit.Status != "CandidateOnly" || generatedAudit.Status != "CandidateOnly" ||
+            outputProfileAudit.Status != "CandidateOnly" ||
+            outputProfileAudit.Execution != "NotEstablished" ||
+            outputProfileAudit.Provenance != "NotEstablished" ||
+            outputProfileAudit.Admission != "NotAdmitted" ||
+            outputProfileAudit.IndependentReplay != "NotRun")
+            throw new InvalidDataException("CW-R3-V4: imported V4 linkage carried unexpected authority or replay claims.");
+
+        void CheckLiveV4()
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (CanonicalDirectory(options["--bridge-workspace"]) != workspace)
+                throw new InvalidDataException("CW-R3-V4: canonical V2/V4 workspace identity drifted.");
+            byte[] liveBaseIndex = Pinned(options["--index"], BridgeSegmentIndexImporterV2.MaxIndexBytes,
+                options["--index-sha256"]);
+            byte[] liveOutputIndex = Pinned(options["--bridge-v4-output-index"],
+                BridgeSegmentIndexImporterV4.MaxIndexBytes, options["--bridge-v4-output-index-sha256"]);
+            byte[] liveWitness = Pinned(options["--bridge-v4-task-output-witness"],
+                BridgeSegmentIndexImporterV4.MaxIndexBytes, options["--bridge-v4-task-output-witness-sha256"]);
+            byte[] liveClosureProfile = Pinned(options["--csc-closure-profile"],
+                CscClosureProfileV1.MaxProfileBytes, options["--csc-closure-profile-sha256"]);
+            byte[] liveGeneratedOrder = Pinned(options["--generated-source-order"],
+                CscGeneratedSourceOrderV1.MaxManifestBytes, options["--generated-source-order-sha256"]);
+            byte[] liveOutputProfile = Pinned(options["--csc-captured-compiler-output-profile"],
+                CscCapturedCompilerOutputProfileV4.MaxProfileBytes,
+                options["--csc-captured-compiler-output-profile-sha256"]);
+            BridgeV2IndexResult liveBase = BridgeSegmentIndexImporterV2.Import(new(liveBaseIndex,
+                workspace, baseClosureSha.ToUpperInvariant(), baseIndexSha.ToUpperInvariant()), cancellationToken);
+            RequireV3BaseCandidate(liveBase);
+            CscClosureProfileV1.Result liveClosureAudit = AuditV3Closure(workspace, liveClosureProfile,
+                closureProfileSha, liveBaseIndex, baseIndexSha, baseClosureSha, cancellationToken);
+            BridgeV4OutputIndexResult liveOutputs = BridgeSegmentIndexImporterV4.Import(
+                new BridgeV4OutputIndexRequest(liveBaseIndex, baseClosureSha.ToUpperInvariant(),
+                    baseIndexSha.ToUpperInvariant(), captureRootSha.ToUpperInvariant(),
+                    captureIndexSha.ToUpperInvariant(), liveClosureProfile, closureProfileSha.ToUpperInvariant(),
+                    workspace, liveOutputIndex, outputClosureSha.ToUpperInvariant(),
+                    outputIndexSha.ToUpperInvariant(), liveWitness, taskWitnessSha.ToUpperInvariant()),
+                cancellationToken);
+            RequireV4OutputCandidate(liveOutputs);
+            CscGeneratedSourceOrderV1.Result liveGeneratedAudit = AuditV4GeneratedOrder(workspace,
+                liveClosureProfile, closureProfileSha, liveBaseIndex, baseIndexSha, baseClosureSha,
+                liveGeneratedOrder, generatedOrderSha, liveBase, liveOutputs, cancellationToken);
+            CscCapturedCompilerOutputProfileV4.Result liveOutputProfileAudit =
+                CscCapturedCompilerOutputProfileV4.AuditBindings(liveOutputProfile, outputProfileSha,
+                    liveClosureProfile, closureProfileSha, liveBaseIndex, baseIndexSha, baseClosureSha,
+                    captureIndexSha, captureRootSha, liveGeneratedOrder, generatedOrderSha,
+                    workspace, liveBase, liveOutputs);
+            if (liveBase.WorkspaceCaptureSha256 != baseImport.WorkspaceCaptureSha256 ||
+                liveOutputs.WorkspaceCaptureSha256 != outputImport.WorkspaceCaptureSha256 ||
+                liveClosureAudit.ProfileSha256 != closureAudit.ProfileSha256 ||
+                liveGeneratedAudit.ManifestSha256 != generatedAudit.ManifestSha256 ||
+                liveOutputProfileAudit.ProfileSha256 != outputProfileAudit.ProfileSha256)
+                throw new InvalidDataException("CW-R3-V4: live V2/V4 bytes or profile closure drifted.");
+        }
+
+        CheckLiveV4();
+        Console.WriteLine(JsonSerializer.Serialize(new
+        {
+            schema = "circuitweave.cwr3-v4-output-transport-audit/v1",
+            status = "CandidateOnly",
+            cwr3Composition = "NotRun",
+            independentReplay = outputProfileAudit.IndependentReplay,
+            execution = outputProfileAudit.Execution,
+            provenance = outputProfileAudit.Provenance,
+            taskWitness = outputImport.TaskWitness,
+            admission = outputProfileAudit.Admission,
+            v2 = new { baseImport.IndexSha256, baseImport.ClosureSha256, closureAudit.Status },
+            generatedOrder = new { generatedAudit.ManifestSha256, generatedAudit.GeneratedSources,
+                generatedAudit.PdbGeneratedDocuments },
+            v4 = new { outputImport.OutputIndexSha256, outputImport.OutputClosureSha256,
+                outputImport.TaskOutputWitnessSha256, outputProfileAudit.CompilerOutputs },
+            note = "V4 output bytes, input closure and generated-source order are linked as a non-authoritative candidate. The external standalone replay is not a Core-owned independent replay; CWR3 composition and stage publication were not entered."
+        }));
+        Console.Error.WriteLine("CW-R3-V4: refused before CWR3 composition; V4 linkage is CandidateOnly, task execution/provenance are NotEstablished, and Core independent replay is NotRun.");
+        return 2;
+    }
+
+    private static void RequireV4OutputCandidate(BridgeV4OutputIndexResult imported)
+    {
+        if (imported.State != BridgeImportState.Candidate || imported.Outputs is null ||
+            imported.BaseImport?.State != BridgeImportState.Candidate ||
+            imported.Execution != "NotEstablished" || imported.Provenance != "NotEstablished" ||
+            imported.TaskWitness != "NotEstablished" || imported.Admission != "NotAdmitted")
+            throw new InvalidDataException("CW-R3-V4: Bridge-v4 output supplement rejected: " +
+                imported.Diagnostic.Code + " " + imported.Diagnostic.Message);
+    }
+
+    private static CscGeneratedSourceOrderV1.Result AuditV4GeneratedOrder(string workspace,
+        byte[] closureProfileBytes, string closureProfileSha, byte[] baseIndexBytes,
+        string baseIndexSha, string baseClosureSha, byte[] generatedOrderBytes,
+        string generatedOrderSha, BridgeV2IndexResult baseImport,
+        BridgeV4OutputIndexResult outputImport, CancellationToken cancellationToken)
+    {
+        BridgeCapturedInput pdb = One(outputImport.Outputs!, "compiler-pdb");
+        CscGeneratedSourceOrderV1.Result audit = CscGeneratedSourceOrderV1.Audit(workspace,
+            closureProfileBytes, closureProfileSha, baseIndexBytes, baseIndexSha,
+            baseClosureSha, generatedOrderBytes, generatedOrderSha, Child(workspace, pdb),
+            pdb.Sha256, cancellationToken);
+        if (audit.Status != "CandidateOnly")
+            throw new InvalidDataException("CW-R3-V4: generated-source order audit did not remain a candidate.");
+        return audit;
+    }
+
+    private static CscClosureProfileV1.Result AuditV3Closure(string workspace,
+        byte[] closureProfileBytes, string closureProfileSha, byte[] baseIndexBytes,
+        string baseIndexSha, string baseClosureSha, CancellationToken cancellationToken)
+    {
+        CscClosureProfileV1.Result audit = CscClosureProfileV1.Audit(workspace,
+            closureProfileBytes, closureProfileSha, baseIndexBytes, baseIndexSha,
+            baseClosureSha, cancellationToken);
+        if (audit.Status != "CandidateOnly" || audit.CoreIndexSha256 != baseIndexSha ||
+            audit.CoreClosureSha256 != baseClosureSha)
+            throw new InvalidDataException("CW-R3-V3: Csc closure profile did not bind to the imported V2 base.");
+        return audit;
+    }
+
+    private static CscGeneratedSourceOrderV1.Result AuditV3GeneratedOrder(string workspace,
+        byte[] closureProfileBytes, string closureProfileSha, byte[] baseIndexBytes,
+        string baseIndexSha, string baseClosureSha, byte[] generatedOrderBytes,
+        string generatedOrderSha, BridgeV2IndexResult baseImport, CancellationToken cancellationToken)
+    {
+        BridgeCapturedInput pdb = One(baseImport.Inputs!, "compiler-pdb");
+        CscGeneratedSourceOrderV1.Result audit = CscGeneratedSourceOrderV1.Audit(workspace,
+            closureProfileBytes, closureProfileSha, baseIndexBytes, baseIndexSha,
+            baseClosureSha, generatedOrderBytes, generatedOrderSha, Child(workspace, pdb),
+            pdb.Sha256, cancellationToken);
+        if (audit.Status != "CandidateOnly")
+            throw new InvalidDataException("CW-R3-V3: generated-source order audit did not remain a candidate.");
+        return audit;
     }
 
     private static async Task<(HardwareBuildReceipt Receipt, CscClosureProfileV1.Result ClosureProfileAudit)> ExecuteAsync(

@@ -7,7 +7,7 @@ on:
       - 'docs/implementation/CW_INT_03_*.md'
       - '.github/workflows/cw-int-03-bridge-import.yml'
   push:
-    branches: [master, feat/cw-int-03-strict-bridge-import-v2-index]
+    branches: [master]
     paths:
       - 'src/CircuitWeave.Frontend.Roslyn/Bridge/**'
       - 'tests/CircuitWeave.CWINT03.BridgeImport/**'

@@ -20,7 +20,9 @@ public sealed record LinuxRoslynSandboxHostOptions(
     string PrivateStagingRoot,
     RoslynSandboxPin ExpectedRoslyn,
     RoslynSandboxPin ExpectedRuntime,
-    RoslynSandboxPin ExpectedDriver);
+    RoslynSandboxPin ExpectedDriver,
+    string? HostBudgetAttestationPath = null,
+    string? HostBudgetAttestationSha256 = null);
 
 /// <summary>
 /// Linux-only fixed-purpose Roslyn GeneratorDriver host. It refuses absent delegated cgroup-v2
@@ -70,7 +72,14 @@ public sealed class LinuxRoslynGeneratorSandboxHost : IRoslynGeneratorSandboxHos
             !PinMatches(driverPin, _options.ExpectedDriver) || !PinMatches(driverPin, request.Driver))
             throw Refuse("CW-ROS-SANDBOX-PIN", "Configured component bytes differ from the pinned request.");
 
-        ValidateCgroupParent(_options.DelegatedCgroupRoot);
+        CgroupV2HierarchyPathResolution hierarchy = ValidateCgroupParent(_options.DelegatedCgroupRoot);
+        (CgroupV2HostBudgetAttestation hostBudget, string hostBudgetSha256) =
+            CgroupV2HostBudgetAttestationLoader.LoadPinned(
+                _options.HostBudgetAttestationPath ?? string.Empty,
+                _options.HostBudgetAttestationSha256 ?? string.Empty,
+                hierarchy, _options.DelegatedCgroupRoot, Environment.MachineName,
+                CgroupV2HostBudgetAttestationLoader.ReadCgroupNamespace(), DateTimeOffset.UtcNow,
+                TimeSpan.FromMilliseconds(request.Limits.MaxWallTimeMilliseconds + 10_000L));
         string cgroupPath = Path.Combine(_options.DelegatedCgroupRoot, "cw-roslyn-" + Guid.NewGuid().ToString("N"));
         string stagePath = Path.Combine(_options.PrivateStagingRoot, "cw-roslyn-" + Guid.NewGuid().ToString("N"));
         bool cgroupCreated = false;
@@ -83,6 +92,8 @@ public sealed class LinuxRoslynGeneratorSandboxHost : IRoslynGeneratorSandboxHos
             Directory.CreateDirectory(stagePath);
             SetDirectoryMode(stagePath, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
             PrepareCgroup(cgroupPath, request.Limits);
+            CgroupBudgetSnapshot budgetBefore = ReadCgroupBudgetSnapshot(
+                cgroupPath, hierarchy.Mount!.MountPoint, hostBudget, hostBudgetSha256);
             (string inputRoot, SandboxWireManifest manifest) = StageInputs(stagePath, request);
             capture = new BoundedCapture(request.Limits.MaxOutputBytes);
             int outputOverflow = 0;
@@ -119,21 +130,36 @@ public sealed class LinuxRoslynGeneratorSandboxHost : IRoslynGeneratorSandboxHos
             bool descendantsReaped = await WaitForCgroupEmptyAsync(cgroupPath, TimeSpan.FromSeconds(5))
                 .ConfigureAwait(false);
             CgroupActual actual = ReadActualCgroup(cgroupPath);
+            CgroupBudgetSnapshot budgetAfter = ReadCgroupBudgetSnapshot(
+                cgroupPath, hierarchy.Mount!.MountPoint, hostBudget, hostBudgetSha256);
+            var revalidatedAttestation = CgroupV2HostBudgetAttestationLoader.LoadPinned(
+                _options.HostBudgetAttestationPath ?? string.Empty,
+                _options.HostBudgetAttestationSha256 ?? string.Empty,
+                hierarchy, _options.DelegatedCgroupRoot, Environment.MachineName,
+                CgroupV2HostBudgetAttestationLoader.ReadCgroupNamespace(), DateTimeOffset.UtcNow,
+                TimeSpan.Zero);
+            bool budgetStable = budgetBefore.Effective.HierarchySha256 == budgetAfter.Effective.HierarchySha256 &&
+                revalidatedAttestation.Sha256 == hostBudgetSha256 &&
+                budgetBefore.OomKillEvents == budgetAfter.OomKillEvents &&
+                budgetAfter.MemoryCurrentBytes <= budgetAfter.Effective.MemoryMaxBytes;
             bool attached = capture.StandardOutput.StartsWith(AttachMarker, StringComparison.Ordinal);
             int exitCode = supervisor.HasExited ? supervisor.ExitCode : -1;
             byte[] stdout = capture.StandardOutputBytes;
             byte[] stderr = capture.StandardErrorBytes;
             string stdoutSha = Sha(stdout);
             string stderrSha = Sha(stderr);
+            string? workerDiagnostic = ExtractWorkerDiagnostic(stderr);
+            int? sandboxChildExitCode = ExtractSandboxChildExitCode(stdout);
             SandboxWireOutput? wireOutput = null;
             ImmutableArray<RoslynGeneratedSource> generated = [];
             bool outputVerified = Volatile.Read(ref outputOverflow) == 0 && TryReadWorkerOutput(stdout, request, out wireOutput, out generated);
             bool completedSuccessfully = attached && Volatile.Read(ref outputOverflow) == 0 && !timedOut && !cancelled &&
-                exitCode == 0 && descendantsReaped && outputVerified;
-            RoslynSandboxIsolationReceipt receipt = CreateReceipt(request, actual, elapsed.ElapsedMilliseconds,
-                stdout.Length + (long)stderr.Length, attached, descendantsReaped, outputVerified, completedSuccessfully);
+                exitCode == 0 && descendantsReaped && outputVerified && budgetStable;
+            RoslynSandboxIsolationReceipt receipt = CreateReceipt(request, actual, budgetBefore, budgetAfter,
+                hostBudgetSha256, budgetStable, elapsed.ElapsedMilliseconds, stdout.Length + (long)stderr.Length,
+                attached, descendantsReaped, outputVerified, completedSuccessfully);
             return new RoslynGeneratorSandboxResult(request.RequestDigest, exitCode, timedOut, cancelled,
-                stdoutSha, stderrSha, generated, receipt);
+                stdoutSha, stderrSha, generated, receipt, workerDiagnostic, sandboxChildExitCode);
         }
         finally
         {
@@ -177,6 +203,9 @@ public sealed class LinuxRoslynGeneratorSandboxHost : IRoslynGeneratorSandboxHos
             "--setenv", "DOTNET_ROOT", runtime, "--setenv", "DOTNET_CLI_HOME", "/tmp/dotnet-home",
             "--setenv", "HOME", "/tmp", "--setenv", "DOTNET_NOLOGO", "1",
             "--setenv", "DOTNET_CLI_TELEMETRY_OPTOUT", "1", "--setenv", "DOTNET_SKIP_FIRST_TIME_EXPERIENCE", "1",
+            // Captured Windows SDK analyzer inputs can contain a ReadyToRun native header.
+            // Disable loading that platform-specific image so the pinned IL is used cross-runtime.
+            "--setenv", "COMPlus_ReadyToRun", "0",
             "--setenv", "CW_ROSLYN_PIN", request.Roslyn.Sha256,
             "--setenv", "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT", "1",
             "--proc", "/proc", "--dev", "/dev", "--size", PrivateTmpBytes.ToString(System.Globalization.CultureInfo.InvariantCulture),
@@ -234,10 +263,14 @@ public sealed class LinuxRoslynGeneratorSandboxHost : IRoslynGeneratorSandboxHos
         WriteFiles(request.References);
         WriteFiles(request.Analyzers);
         WriteFiles(request.AdditionalFiles);
+        WriteFiles(request.AnalyzerConfigs);
+        WriteFiles(request.EmbeddedFiles);
         var manifest = new SandboxWireManifest(SandboxWireSchemas.Manifest, request.RequestDigest,
             request.Profile.SandboxRelativePath, request.Profile.Sha256,
             request.Sources.Select(ToWire).ToArray(), request.References.Select(ToWire).ToArray(),
             request.Analyzers.Select(ToWire).ToArray(), request.AdditionalFiles.Select(ToWire).ToArray(),
+            request.AnalyzerConfigs.Select(ToWire).ToArray(),
+            request.EmbeddedFiles.Select(ToWire).ToArray(),
             request.Limits.MaxGeneratedSourceBytes, request.Limits.MaxGeneratedSourceCount);
         byte[] manifestBytes = JsonSerializer.SerializeToUtf8Bytes(manifest);
         if (manifestBytes.Length > 16 * 1024 * 1024)
@@ -248,7 +281,7 @@ public sealed class LinuxRoslynGeneratorSandboxHost : IRoslynGeneratorSandboxHos
         SetTreeReadOnly(inputRoot);
         return (inputRoot, manifest);
 
-        SandboxWireInput ToWire(RoslynSandboxBlob blob) => new(blob.SandboxRelativePath, blob.Sha256);
+        SandboxWireInput ToWire(RoslynSandboxBlob blob) => new(blob.SandboxRelativePath, blob.Sha256, blob.VirtualPath);
         void WriteFiles(IEnumerable<RoslynSandboxBlob> files)
         {
             foreach (RoslynSandboxBlob blob in files) WriteBlob(blob);
@@ -261,26 +294,38 @@ public sealed class LinuxRoslynGeneratorSandboxHost : IRoslynGeneratorSandboxHos
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             if (File.Exists(path) || Directory.Exists(path))
                 throw Refuse("CW-ROS-SANDBOX-PATH", "Duplicate staged input path.");
-            byte[] bytes = blob.Bytes;
-            if (!string.Equals(Sha(bytes), blob.Sha256, StringComparison.Ordinal))
-                throw Refuse("CW-ROS-SANDBOX-DRIFT", "Frozen input SHA changed during staging.");
-            File.WriteAllBytes(path, bytes);
+            using (var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                blob.WriteTo(stream);
             SetFileMode(path, UnixFileMode.UserRead | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
             inputRows.Add(ToWire(blob));
         }
     }
 
     private RoslynSandboxIsolationReceipt CreateReceipt(RoslynGeneratorSandboxRequest request,
-        CgroupActual actual, long wallTimeMs, long outputBytes, bool attached, bool reaped,
-        bool outputVerified, bool completed) => new(
-        RoslynSandboxReceiptVerifier.ReceiptSchema, request.RequestDigest,
-        request.Roslyn.Sha256, request.Runtime.Sha256, request.Driver.Sha256,
-        Environment.MachineName, ReadKernelRelease(),
-        true, true, true, true, true, true, true, true, true, true, true,
-        actual.ControllersVerified, attached, reaped, reaped,
-        actual.CpuQuota, actual.CpuPeriod, actual.MemoryMax, actual.PidsMax,
-        Math.Max(0, wallTimeMs), Math.Max(0, outputBytes),
-        outputBytes <= request.Limits.MaxOutputBytes, outputVerified, completed);
+        CgroupActual actual, CgroupBudgetSnapshot before, CgroupBudgetSnapshot after,
+        string hostBudgetSha256, bool hierarchyStable, long wallTimeMs, long outputBytes,
+        bool attached, bool reaped, bool outputVerified, bool completed) =>
+        new RoslynSandboxIsolationReceipt(
+            RoslynSandboxReceiptVerifier.ReceiptSchema, request.RequestDigest,
+            request.Roslyn.Sha256, request.Runtime.Sha256, request.Driver.Sha256,
+            Environment.MachineName, ReadKernelRelease(),
+            true, true, true, true, true, true, true, true, true, true, true,
+            actual.ControllersVerified, attached, reaped, reaped,
+            actual.CpuQuota, actual.CpuPeriod, actual.MemoryMax, actual.PidsMax,
+            Math.Max(0, wallTimeMs), Math.Max(0, outputBytes),
+            outputBytes <= request.Limits.MaxOutputBytes, outputVerified, completed)
+        {
+            CgroupHierarchyComplete = hierarchyStable,
+            CgroupHierarchySha256 = after.Effective.HierarchySha256,
+            HostBudgetAttestationSha256 = hostBudgetSha256,
+            EffectiveCpuQuotaMicros = after.Effective.CpuQuotaMicros,
+            EffectiveCpuPeriodMicros = after.Effective.CpuPeriodMicros,
+            EffectiveMemoryMaxBytes = after.Effective.MemoryMaxBytes,
+            EffectivePidsMax = after.Effective.PidsMax,
+            MemoryCurrentBytes = after.MemoryCurrentBytes,
+            MemoryOomKillEventsBefore = before.OomKillEvents,
+            MemoryOomKillEventsAfter = after.OomKillEvents
+        };
 
     private void RequireRequestPins(RoslynGeneratorSandboxRequest request)
     {
@@ -309,7 +354,7 @@ public sealed class LinuxRoslynGeneratorSandboxHost : IRoslynGeneratorSandboxHos
         ValidateTrustedExecutable(options.BubblewrapPath);
     }
 
-    private static void ValidateCgroupParent(string root)
+    private static CgroupV2HierarchyPathResolution ValidateCgroupParent(string root)
     {
         string filesystem = "/sys/fs/cgroup";
         string controllersPath = Path.Combine(root, "cgroup.controllers");
@@ -326,6 +371,152 @@ public sealed class LinuxRoslynGeneratorSandboxHost : IRoslynGeneratorSandboxHos
         if (!File.Exists(Path.Combine(root, "cgroup.kill")) ||
             (File.GetUnixFileMode(root) & (UnixFileMode.UserWrite | UnixFileMode.GroupWrite | UnixFileMode.OtherWrite)) == 0)
             throw Refuse("CW-ROS-SANDBOX-CGROUP", "Cgroup subtree is not writable or lacks cgroup.kill.");
+
+        CgroupV2HierarchyPathResolution hierarchy;
+        try
+        {
+            hierarchy = CgroupV2HierarchyPathResolver.Resolve(
+                File.ReadAllText("/proc/self/cgroup"), File.ReadAllText("/proc/self/mountinfo"));
+        }
+        catch (IOException) { throw Refuse("CW-ROS-SANDBOX-CGROUP", "Cannot read cgroup membership and mountinfo."); }
+        if (!hierarchy.Resolved || hierarchy.Mount is null || hierarchy.VisibleLeafPath is null)
+            throw Refuse("CW-ROS-SANDBOX-CGROUP", "Cgroup membership cannot be mapped to exactly one visible cgroup2 mount: " + hierarchy.Error);
+        string mountPoint = Path.GetFullPath(hierarchy.Mount.MountPoint);
+        string delegated = Path.GetFullPath(root);
+        string relative = Path.GetRelativePath(mountPoint, delegated);
+        if (relative == ".." || relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal) ||
+            Path.IsPathRooted(relative))
+            throw Refuse("CW-ROS-SANDBOX-CGROUP", "Delegated cgroup root is outside the resolved cgroup2 mount.");
+        RequireNoCgroupSymlinkAncestors(delegated, mountPoint);
+        return hierarchy;
+    }
+
+    private static CgroupBudgetSnapshot ReadCgroupBudgetSnapshot(string childCgroup,
+        string mountPoint, CgroupV2HostBudgetAttestation hostBudget, string attestationSha256)
+    {
+        string child = Path.GetFullPath(childCgroup);
+        string mount = Path.GetFullPath(mountPoint);
+        string relative = Path.GetRelativePath(mount, child);
+        if (relative == ".." || relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal) ||
+            Path.IsPathRooted(relative))
+            throw Refuse("CW-ROS-SANDBOX-CGROUP", "Created cgroup escaped its resolved cgroup2 mount.");
+        RequireNoCgroupSymlinkAncestors(child, mount);
+
+        var visibleLeafToRoot = new List<CgroupV2LimitSample>();
+        for (string path = child;;)
+        {
+            visibleLeafToRoot.Add(ReadCgroupLimitSample(path));
+            if (string.Equals(path, mount, StringComparison.Ordinal)) break;
+            string? parent = Path.GetDirectoryName(path);
+            if (parent is null || parent == path)
+                throw Refuse("CW-ROS-SANDBOX-CGROUP", "Cgroup ancestor walk failed before reaching the mount root.");
+            path = parent;
+        }
+        visibleLeafToRoot.Reverse();
+        var samples = new List<CgroupV2LimitSample>(visibleLeafToRoot.Count + 1)
+        {
+            new("/host-attested/" + attestationSha256,
+                hostBudget.EffectiveCpuQuotaMicros, hostBudget.EffectiveCpuPeriodMicros,
+                hostBudget.EffectiveMemoryMaxBytes, hostBudget.EffectivePidsMax)
+        };
+        samples.AddRange(visibleLeafToRoot);
+        CgroupV2EffectiveLimitResult effective = CgroupV2EffectiveLimits.Reduce(samples);
+        long current = ReadNonNegativeLong(Path.Combine(child, "memory.current"), "memory.current");
+        long oomKillEvents = 0;
+        try
+        {
+            foreach (CgroupV2LimitSample visible in visibleLeafToRoot)
+                oomKillEvents = checked(oomKillEvents + ReadMemoryOomKillEvents(Path.Combine(visible.Path, "memory.events")));
+        }
+        catch (OverflowException) { throw Refuse("CW-ROS-SANDBOX-CGROUP", "Ancestor memory.events counter sum overflowed."); }
+
+        using IncrementalHash hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        hash.AppendData(Convert.FromHexString(effective.HierarchySha256));
+        AppendHash(hash, CgroupV2HostBudgetAttestationLoader.ReadCgroupNamespace());
+        AppendHash(hash, hostBudget.HostId);
+        AppendHash(hash, hostBudget.MountRoot);
+        AppendHash(hash, hostBudget.MountPoint);
+        AppendHash(hash, hostBudget.DelegatedCgroupRoot);
+        string hierarchySha = Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
+        effective = effective with { HierarchySha256 = hierarchySha };
+        return new CgroupBudgetSnapshot(effective, current, oomKillEvents);
+    }
+
+    private static CgroupV2LimitSample ReadCgroupLimitSample(string path)
+    {
+        try
+        {
+            string[] cpu = File.ReadAllText(Path.Combine(path, "cpu.max"))
+                .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+            if (cpu.Length != 2) throw Refuse("CW-ROS-SANDBOX-CGROUP", "Malformed ancestor cpu.max.");
+            long cpuQuota = ParseLimit(cpu[0], "cpu.max", CgroupV2LimitSample.Unlimited);
+            long cpuPeriod = long.Parse(cpu[1], System.Globalization.CultureInfo.InvariantCulture);
+            long memory = ParseLimit(File.ReadAllText(Path.Combine(path, "memory.max")).Trim(),
+                "memory.max", CgroupV2LimitSample.Unlimited);
+            long pids = ParseLimit(File.ReadAllText(Path.Combine(path, "pids.max")).Trim(),
+                "pids.max", CgroupV2LimitSample.UnlimitedPids);
+            if (pids > int.MaxValue) throw Refuse("CW-ROS-SANDBOX-CGROUP", "pids.max exceeds supported range.");
+            return new CgroupV2LimitSample(path, cpuQuota, cpuPeriod, memory, (int)pids);
+        }
+        catch (InvalidOperationException) { throw; }
+        catch (Exception error) when (error is IOException or FormatException or OverflowException or IndexOutOfRangeException)
+        { throw Refuse("CW-ROS-SANDBOX-CGROUP", "Failed to read an ancestor cgroup controller limit."); }
+    }
+
+    private static long ParseLimit(string value, string controller, long unlimited) =>
+        value == "max" ? unlimited : long.Parse(value, System.Globalization.CultureInfo.InvariantCulture);
+
+    private static long ReadNonNegativeLong(string path, string controller)
+    {
+        try
+        {
+            long value = long.Parse(File.ReadAllText(path).Trim(), System.Globalization.CultureInfo.InvariantCulture);
+            if (value < 0) throw Refuse("CW-ROS-SANDBOX-CGROUP", $"Invalid {controller} value.");
+            return value;
+        }
+        catch (InvalidOperationException) { throw; }
+        catch (Exception error) when (error is IOException or FormatException or OverflowException)
+        { throw Refuse("CW-ROS-SANDBOX-CGROUP", $"Failed to read {controller}."); }
+    }
+
+    private static long ReadMemoryOomKillEvents(string path)
+    {
+        try
+        {
+            string? row = File.ReadLines(path).SingleOrDefault(line =>
+                line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() == "oom_kill");
+            string[] fields = row?.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries) ?? [];
+            if (fields.Length != 2) throw Refuse("CW-ROS-SANDBOX-CGROUP", "memory.events lacks a unique oom_kill counter.");
+            return long.Parse(fields[1], System.Globalization.CultureInfo.InvariantCulture);
+        }
+        catch (InvalidOperationException error) when (!error.Message.StartsWith("CW-ROS-SANDBOX-CGROUP:", StringComparison.Ordinal))
+        { throw Refuse("CW-ROS-SANDBOX-CGROUP", "memory.events contains duplicate oom_kill rows."); }
+        catch (Exception error) when (error is IOException or FormatException or OverflowException)
+        { throw Refuse("CW-ROS-SANDBOX-CGROUP", "Failed to read memory.events oom_kill counter."); }
+    }
+
+    private static void RequireNoCgroupSymlinkAncestors(string path, string mountPoint)
+    {
+        string current = Path.GetFullPath(path);
+        string mount = Path.GetFullPath(mountPoint);
+        while (true)
+        {
+            DirectoryInfo info = new(current);
+            if (info.LinkTarget is not null)
+                throw Refuse("CW-ROS-SANDBOX-CGROUP", "Linked cgroup ancestor is forbidden.");
+            if (string.Equals(current, mount, StringComparison.Ordinal)) return;
+            string? parent = Path.GetDirectoryName(current);
+            if (parent is null || parent == current)
+                throw Refuse("CW-ROS-SANDBOX-CGROUP", "Cgroup ancestor walk did not reach mount point.");
+            current = parent;
+        }
+    }
+
+    private static void AppendHash(IncrementalHash hash, string value)
+    {
+        byte[] bytes = Encoding.UTF8.GetBytes(value);
+        hash.AppendData(BitConverter.GetBytes(bytes.Length));
+        hash.AppendData(bytes);
     }
 
     private static void PrepareCgroup(string cgroup, RoslynSandboxLimits limits)
@@ -586,8 +777,39 @@ public sealed class LinuxRoslynGeneratorSandboxHost : IRoslynGeneratorSandboxHos
     }
 
     private static string Sha(ReadOnlySpan<byte> bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+    private static string? ExtractWorkerDiagnostic(ReadOnlySpan<byte> stderr)
+    {
+        const string diagnosticPrefix = "CW-ROS-SANDBOX-WORKER-DIAG:";
+        const string stagePrefix = "CW-ROS-SANDBOX-WORKER-STAGE:";
+        string text = Encoding.UTF8.GetString(stderr[..Math.Min(stderr.Length, 16 * 1024)]);
+        string[] lines = text.Split('\n').Select(value => value.Trim()).ToArray();
+        string? line = lines.FirstOrDefault(value => value.StartsWith(diagnosticPrefix, StringComparison.Ordinal));
+        string prefix = diagnosticPrefix;
+        if (line is null)
+        {
+            line = lines.LastOrDefault(value => value.StartsWith(stagePrefix, StringComparison.Ordinal));
+            prefix = stagePrefix;
+        }
+        if (line is null) return null;
+        string token = line[prefix.Length..];
+        // Diagnostic dependency names are reduced to assembly simple names in the worker;
+        // normalize any unexpected bytes as well so the bounded marker remains observable.
+        if (token.Length > 256) return "oversize-diagnostic-marker";
+        return new string(token.Select(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.' or ':' or '=' or ';' ? c : '_').ToArray());
+    }
+    private static int? ExtractSandboxChildExitCode(ReadOnlySpan<byte> stdout)
+    {
+        const string prefix = "CW-ROS-SUPERVISOR-BWRAP-EXIT:";
+        string text = Encoding.UTF8.GetString(stdout[..Math.Min(stdout.Length, 16 * 1024)]);
+        string? line = text.Split('\n').Select(value => value.Trim()).FirstOrDefault(value => value.StartsWith(prefix, StringComparison.Ordinal));
+        if (line is null) return null;
+        return int.TryParse(line.AsSpan(prefix.Length), System.Globalization.NumberStyles.None,
+            System.Globalization.CultureInfo.InvariantCulture, out int code) && code is >= 0 and <= 255 ? code : null;
+    }
     private static InvalidOperationException Refuse(string code, string message) => new(code + ": " + message);
     private sealed record CgroupActual(bool ControllersVerified, long CpuQuota, long CpuPeriod, long MemoryMax, int PidsMax);
+    private sealed record CgroupBudgetSnapshot(CgroupV2EffectiveLimitResult Effective,
+        long MemoryCurrentBytes, long OomKillEvents);
 
     private sealed class BoundedCapture(long maximumBytes)
     {

@@ -148,7 +148,10 @@ internal static class InventoryEvidenceValidator
             if (!hasRootProjectIdentity) throw new InvalidDataException("Import evidence requires captured root project identity.");
             byte[] importBytes = Read(importsPath, MaxMetadata);
             using JsonDocument importDoc = JsonDocument.Parse(importBytes);
-            int CheckImportEvaluation(JsonElement imports, string projectPath, JsonElement props, HashSet<string> expectedSources, bool isRoot)
+            JsonElement evidence = importDoc.RootElement;
+            string importsSchema = evidence.GetProperty("schema").GetString()!;
+            bool captureBoundProperties = importsSchema == "hardwarebridge.msbuild-import-graph/v2";
+            int CheckImportEvaluation(JsonElement imports, string projectPath, JsonElement props, JsonElement expectedFiles, bool isRoot)
             {
                 if (imports.GetProperty("schema").GetString() != "hardwarebridge.msbuild-import-inventory/v1" ||
                     imports.GetProperty("disposition").GetString() != "evaluation-only-unqualified" ||
@@ -158,11 +161,42 @@ internal static class InventoryEvidenceValidator
                     ("defineConstants", "DefineConstants"), ("langVersion", "LangVersion") })
                     if (imports.GetProperty(left).GetString() != props.GetProperty(right).GetString())
                         throw new InvalidDataException("MSBuild import evaluation properties differ from capture: " + right);
-                if (isRoot && imports.GetProperty("enableInternalTestHooks").GetString() != props.GetProperty("EnableInternalTestHooks").GetString())
-                    throw new InvalidDataException("MSBuild root test-hook property differs from capture.");
+                if (isRoot)
+                {
+                    string capturedHooks = props.TryGetProperty("EnableInternalTestHooks", out JsonElement hooks)
+                        ? hooks.GetString() ?? string.Empty : string.Empty;
+                    if (imports.GetProperty("enableInternalTestHooks").GetString() != capturedHooks)
+                        throw new InvalidDataException("MSBuild root test-hook property differs from capture.");
+                }
+                Dictionary<string, JsonElement> expectedByPath = expectedFiles.EnumerateArray().ToDictionary(
+                    x => Path.GetFullPath(x.GetProperty("path").GetString()!), x => x, StringComparer.OrdinalIgnoreCase);
+                if (expectedByPath.Count != expectedFiles.GetArrayLength())
+                    throw new InvalidDataException("Duplicate source path in captured Csc input list.");
+                HashSet<string> expectedSources = expectedByPath.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase);
                 string[] compilePaths = imports.GetProperty("compileFiles").EnumerateArray().Select(x => Path.GetFullPath(x.GetString()!)).ToArray();
-                if (compilePaths.Length != expectedSources.Count || compilePaths.Distinct(StringComparer.OrdinalIgnoreCase).Count() != compilePaths.Length ||
-                    !expectedSources.SetEquals(compilePaths))
+                HashSet<string> evaluatedSources = compilePaths.ToHashSet(StringComparer.OrdinalIgnoreCase);
+                if (compilePaths.Length != evaluatedSources.Count || !evaluatedSources.IsSubsetOf(expectedSources))
+                    throw new InvalidDataException("MSBuild import evaluation Compile list contains duplicate or uncaptured sources.");
+                if (captureBoundProperties)
+                {
+                    JsonElement generatedCscInputs = imports.GetProperty("cscGeneratedInputs");
+                    if (generatedCscInputs.ValueKind != JsonValueKind.Array)
+                        throw new InvalidDataException("Capture-bound import graph omits Csc inputs introduced by targets.");
+                    HashSet<string> reportedGenerated = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (JsonElement generated in generatedCscInputs.EnumerateArray())
+                    {
+                        string path = Path.GetFullPath(generated.GetProperty("path").GetString()!);
+                        if (!reportedGenerated.Add(path) || evaluatedSources.Contains(path) || !expectedByPath.TryGetValue(path, out JsonElement expected) ||
+                            generated.GetProperty("length").GetInt64() != expected.GetProperty("length").GetInt64() ||
+                            generated.GetProperty("sha256").GetString() != expected.GetProperty("sha256").GetString() ||
+                            generated.GetProperty("reason").GetString() != "captured-csc-input-not-present-in-target-free-evaluation")
+                            throw new InvalidDataException("Target-produced Csc input identity differs from the matched capture.");
+                        CheckFile(path, generated.GetProperty("sha256").GetString()!, generated.GetProperty("length").GetInt64());
+                    }
+                    if (!reportedGenerated.SetEquals(expectedSources.Except(evaluatedSources, StringComparer.OrdinalIgnoreCase)))
+                        throw new InvalidDataException("Target-produced Csc inputs do not close the captured source set.");
+                }
+                else if (compilePaths.Length != expectedSources.Count || !expectedSources.SetEquals(evaluatedSources))
                     throw new InvalidDataException("MSBuild import evaluation Compile list differs from capture.");
                 JsonElement importFiles = imports.GetProperty("files");
                 if (importFiles.ValueKind != JsonValueKind.Array || importFiles.GetArrayLength() is < 1 or > 4096)
@@ -177,13 +211,15 @@ internal static class InventoryEvidenceValidator
                 if (!importPaths.Contains(Path.GetFullPath(projectPath))) throw new InvalidDataException("MSBuild import inventory omits project.");
                 return importFiles.GetArrayLength();
             }
-            JsonElement evidence = importDoc.RootElement;
-            if (evidence.GetProperty("schema").GetString() == "hardwarebridge.msbuild-import-graph/v1")
+            if (importsSchema is "hardwarebridge.msbuild-import-graph/v1" or "hardwarebridge.msbuild-import-graph/v2")
             {
-                if (evidence.GetProperty("disposition").GetString() != "independent-evaluations-unqualified" ||
-                    evidence.GetProperty("projectGraphSha256").GetString() != Sha(graphBytes))
+                if (evidence.GetProperty("disposition").GetString() != (captureBoundProperties
+                        ? "evaluation-with-captured-csc-properties-unqualified"
+                        : "independent-evaluations-unqualified") ||
+                    evidence.GetProperty("projectGraphSha256").GetString() != Sha(graphBytes) ||
+                    captureBoundProperties && evidence.GetProperty("sourceCaptureSha256").GetString() != Sha(captureBytes))
                     throw new InvalidDataException("MSBuild import graph identity differs from project graph.");
-                importsChecked = CheckImportEvaluation(evidence.GetProperty("root"), c.GetProperty("project").GetString()!, c.GetProperty("properties"), rootSourcePaths, true);
+                importsChecked = CheckImportEvaluation(evidence.GetProperty("root"), c.GetProperty("project").GetString()!, c.GetProperty("properties"), c.GetProperty("files"), true);
                 Dictionary<string, JsonElement> expectedProjects = g.GetProperty("projects").EnumerateArray().ToDictionary(
                     p => Path.GetFullPath(p.GetProperty("project").GetString()!), p => p, StringComparer.OrdinalIgnoreCase);
                 JsonElement referenced = evidence.GetProperty("projects");
@@ -196,15 +232,12 @@ internal static class InventoryEvidenceValidator
                     string path = Path.GetFullPath(reference.GetProperty("project").GetString()!);
                     if (!seen.Add(path) || !expectedProjects.TryGetValue(path, out JsonElement baseline))
                         throw new InvalidDataException("Unknown or duplicate evaluated project imports.");
-                    HashSet<string> expectedSources = baseline.GetProperty("files").EnumerateArray().Select(x => Path.GetFullPath(x.GetProperty("path").GetString()!)).ToHashSet(StringComparer.OrdinalIgnoreCase);
-                    if (expectedSources.Count != baseline.GetProperty("files").GetArrayLength())
-                        throw new InvalidDataException("Duplicate source path in reference graph.");
-                    total += CheckImportEvaluation(reference, path, baseline.GetProperty("properties"), expectedSources, false);
+                    total += CheckImportEvaluation(reference, path, baseline.GetProperty("properties"), baseline.GetProperty("files"), false);
                 }
                 importProjectsChecked = seen.Count + 1;
                 importFileOccurrences = total;
             }
-            else importsChecked = CheckImportEvaluation(evidence, c.GetProperty("project").GetString()!, c.GetProperty("properties"), rootSourcePaths, true);
+            else importsChecked = CheckImportEvaluation(evidence, c.GetProperty("project").GetString()!, c.GetProperty("properties"), c.GetProperty("files"), true);
             importsDigest = Sha(importBytes);
             importsReportBytes = importBytes;
         }

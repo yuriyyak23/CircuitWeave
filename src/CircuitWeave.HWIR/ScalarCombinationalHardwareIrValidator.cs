@@ -135,14 +135,24 @@ public sealed class ScalarCombinationalHardwareIrValidator : IHardwareIrValidato
             {
                 "add" or "sub" or "mul" or "and" or "or" or "xor" =>
                     operands.Length == 2 && operands.All(x => x == op.ResultType),
+                // Exact, total 32-bit signed quotient semantics used by the
+                // pinned Golden DivideWord method. This does not admit 64-bit
+                // or generic signed division.
+                "divw32_trunc0" => op.ResultType == new HwBitVectorType(32) &&
+                    operands.Length == 2 && operands.All(x => x == new HwBitVectorType(32)),
+                "divuw32_divzero_ones" => op.ResultType == new HwBitVectorType(32) &&
+                    operands.Length == 2 && operands.All(x => x == new HwBitVectorType(32)),
+                "shl32_mask5" or "lshr32_mask5" or "ashr32_mask5" => op.ResultType == new HwBitVectorType(32) &&
+                    operands.Length == 2 && operands.All(x => x == op.ResultType),
                 "eq" => operands.Length == 2 && operands[0] == operands[1] &&
                     op.ResultType == new HwBitVectorType(1),
                 "mux" => operands.Length == 3 && operands[0] == new HwBitVectorType(1) &&
                     operands[1] == op.ResultType && operands[2] == op.ResultType,
                 "not" => operands.Length == 1 && operands[0] == op.ResultType,
+                // Truncation preserves the low bits; the destination type owns
+                // their interpretation, so unchecked casts may also change signedness.
                 "trunc" => operands.Length == 1 &&
-                    operands[0].Width > op.ResultType.Width &&
-                    operands[0].Signedness == op.ResultType.Signedness,
+                    operands[0].Width > op.ResultType.Width,
                 "sext" => operands.Length == 1 &&
                     operands[0].Width < op.ResultType.Width &&
                     operands[0].Signedness == HwSignedness.Signed &&

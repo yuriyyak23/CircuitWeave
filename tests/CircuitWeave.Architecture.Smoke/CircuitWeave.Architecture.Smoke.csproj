@@ -1,8 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup><OutputType>Exe</OutputType></PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../../src/CircuitWeave.Contracts/CircuitWeave.Contracts.csproj"/>
-    <ProjectReference Include="../../src/CircuitWeave.HWIR/CircuitWeave.HWIR.csproj"/>
-    <ProjectReference Include="../../src/CircuitWeave.Bindings/CircuitWeave.Bindings.csproj"/>
+    <PackageReference Include="Microsoft.CodeAnalysis" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/CircuitWeave.Contracts/CircuitWeave.Contracts.csproj" />
+    <ProjectReference Include="../../src/CircuitWeave.HWIR/CircuitWeave.HWIR.csproj" />
+    <ProjectReference Include="../../src/CircuitWeave.Bindings/CircuitWeave.Bindings.csproj" />
   </ItemGroup>
 </Project>

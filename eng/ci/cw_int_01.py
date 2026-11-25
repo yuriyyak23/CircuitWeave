@@ -244,6 +244,7 @@ def execute(root, output, golden=None):
                     if eval_rc != 0:
                         report['matrix']['conditionalCli'] = 'Failed'
                         report['cliBlocker'] = 'MSBuild ProjectReference evaluation failed (see command log)'
+                        status = 'Failed'
                     else:
                         try:
                             external = check_evaluated_refs(root, eval_raw)

@@ -291,6 +291,22 @@ class ContractTests(unittest.TestCase):
             self.assertIn('MSBuild ProjectReference inventory invalid', r['cliBlocker'])
             self.assertEqual('Blocked', r['result']) # managed smoke Passed; R0 is not green
 
+    def test_failed_msbuild_evaluation_cannot_leave_result_passed(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / 'core'; root.mkdir()
+            (root / 'global.json').write_text('{"sdk":{"version":"11.0.100-rc.2.26504.105"}}')
+            def command(argv, cwd):
+                if argv[0] == 'git': return 0, b'abc123\n'
+                if '--version' in argv: return 0, b'11.0.100-rc.2.26504.105\n'
+                if 'msbuild' in argv: return 19, b'MSBuild evaluation failed\n'
+                return 0, b'ok\n'
+            with mock.patch.object(ci, 'get_command', side_effect=command):
+                self.assertEqual(20, ci.execute(root, Path(td) / 'receipt'))
+            receipt = json.loads((Path(td) / 'receipt/receipt.v1.json').read_text())
+            self.assertEqual('Passed', receipt['matrix']['mandatoryManaged'])
+            self.assertEqual('Failed', receipt['matrix']['conditionalCli'])
+            self.assertEqual('Failed', receipt['result'])
+
 
     def test_ambient_bridge_opt_in_cannot_mutate_default_r0(self):
         import os, subprocess

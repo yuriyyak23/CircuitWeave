@@ -270,6 +270,14 @@ internal sealed class BoundedHwirSemanticValidator : IHardwareIrValidator
                     {
                         "add" or "sub" or "mul" or "and" or "or" or "xor" =>
                             operands.Length == 2 && operands.All(x => x == op.ResultType),
+                        // Golden DivideWord's total signed-32 contract is kept
+                        // separate from generic arithmetic and all wider divides.
+                        "divw32_trunc0" => op.ResultType == new HwBitVectorType(32) &&
+                            operands.Length == 2 && operands.All(x => x == new HwBitVectorType(32)),
+                        // Golden DivideUnsignedWord uses low-u32 unsigned division,
+                        // an all-ones divisor-zero result, then explicit sign extension.
+                        "divuw32_divzero_ones" => op.ResultType == new HwBitVectorType(32) &&
+                            operands.Length == 2 && operands.All(x => x == new HwBitVectorType(32)),
                         // Exact 32-bit bit-pattern shifts. The low five bits of the
                         // unsigned second operand determine the shift; ashr treats bit 31 as sign.
                         "shl32_mask5" or "lshr32_mask5" or "ashr32_mask5" =>
@@ -286,9 +294,10 @@ internal sealed class BoundedHwirSemanticValidator : IHardwareIrValidator
                         "mux" => operands.Length == 3 && operands[0] == new HwBitVectorType(1) &&
                             operands[1] == op.ResultType && operands[2] == op.ResultType,
                         "not" => operands.Length == 1 && operands[0] == op.ResultType,
+                        // Truncation preserves the low bits; signedness of the
+                        // destination determines their interpretation.
                         "trunc" => operands.Length == 1 &&
-                            operands[0].Width > op.ResultType.Width &&
-                            operands[0].Signedness == op.ResultType.Signedness,
+                            operands[0].Width > op.ResultType.Width,
                         "sext" => operands.Length == 1 &&
                             operands[0].Width < op.ResultType.Width &&
                             operands[0].Signedness == HwSignedness.Signed &&

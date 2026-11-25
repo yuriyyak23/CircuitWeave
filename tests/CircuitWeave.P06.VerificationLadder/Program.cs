@@ -139,8 +139,6 @@ try
         // Output produced afresh by the independent subprocess adapter.
         Write(simFile,"#!/bin/sh\ncat >/dev/null\ncat > sim-output.json <<'CW_P06_PAYLOAD'\n" +
             json + "\nCW_P06_PAYLOAD\ncat sim-output.json\n");
-        File.SetUnixFileMode(simFile,UnixFileMode.UserRead|UnixFileMode.UserWrite|
-            UnixFileMode.UserExecute|UnixFileMode.GroupRead|UnixFileMode.GroupExecute);
     }
     VerificationToolPin Pin() => new(simFile,
         ImmutableVerificationEvidence.Sha256(File.ReadAllBytes(simFile)),
@@ -527,8 +525,6 @@ try
         .Disposition==VerificationDisposition.Blocked,"tool mutation");
     var oldScript = File.ReadAllText(simFile);
     Write(simFile, "#!/bin/sh\ncat >/dev/null\nprintf 'ééé' >&2\nexit 7\n");
-    File.SetUnixFileMode(simFile,UnixFileMode.UserRead|UnixFileMode.UserWrite|
-        UnixFileMode.UserExecute|UnixFileMode.GroupRead|UnixFileMode.GroupExecute);
     var unicodeFailure = await Run(Material());
     Check(Stage(unicodeFailure,VerificationStage.RtlSimulation).Disposition ==
         VerificationDisposition.Blocked &&
@@ -536,8 +532,6 @@ try
         message.Contains("exited 7: ééé", StringComparison.Ordinal),
         "UTF-8 stderr tool failure must preserve diagnostic, not slice by bytes");
     Write(simFile,oldScript);
-    File.SetUnixFileMode(simFile,UnixFileMode.UserRead|UnixFileMode.UserWrite|
-        UnixFileMode.UserExecute|UnixFileMode.GroupRead|UnixFileMode.GroupExecute);
     var reusedRtlOutput = await Run(material,new InputReplaySimulator(expectedPayload));
     Check(Stage(reusedRtlOutput,VerificationStage.RtlSimulation).Disposition ==
         VerificationDisposition.Blocked &&
@@ -798,6 +792,10 @@ try
     {
         Console.WriteLine("CW-INT-10 symlink negative NOT RUN: unsupported filesystem.");
     }
+    catch (IOException)
+    {
+        Console.WriteLine("CW-INT-10 symlink negative NOT RUN: OS denied or filesystem refused link creation.");
+    }
     finally { if (File.Exists(linkedSource)) File.Delete(linkedSource); }
 
     // Regression: the leaf is an ordinary file, but a parent directory is a
@@ -827,6 +825,10 @@ try
     catch (PlatformNotSupportedException)
     {
         Console.WriteLine("CW-INT-10 symlink ancestor NOT RUN: unsupported filesystem.");
+    }
+    catch (IOException)
+    {
+        Console.WriteLine("CW-INT-10 symlink ancestor NOT RUN: OS denied or filesystem refused link creation.");
     }
     finally
     {

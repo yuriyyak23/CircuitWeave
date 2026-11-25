@@ -23,14 +23,15 @@ RoslynGeneratorSandboxRequest Request(
     IEnumerable<RoslynSandboxBlob>? references = null,
     IEnumerable<RoslynSandboxBlob>? analyzers = null,
     IEnumerable<RoslynSandboxBlob>? additional = null,
-    RoslynSandboxLimits? limits = null) => new(
+    RoslynSandboxLimits? limits = null,
+    IEnumerable<RoslynSandboxBlob>? embeddedFiles = null) => new(
         profile ?? Blob("profile/csc.json", "{}"),
         sources ?? [Blob("sources/a.cs", "class A {}")],
         references ?? [Blob("references/System.Runtime.dll", "reference-bytes")],
         analyzers ?? [Blob("analyzers/generator.dll", "generator-bytes")],
         additional ?? [Blob("additional/input.txt", "additional")],
         new("roslyn", Sha("roslyn"u8)), new("runtime", Sha("runtime"u8)),
-        new("driver", Sha("driver"u8)), limits ?? Limits());
+        new("driver", Sha("driver"u8)), limits ?? Limits(), embeddedFiles: embeddedFiles);
 
 RoslynGeneratorSandboxRequest original = Request();
 Check(original.RequestDigest.Length == 64, "request has canonical SHA-256 digest");
@@ -41,10 +42,41 @@ Check(Encoding.UTF8.GetString(frozen.Bytes) == "class A {}", "blob copies input 
 byte[] escaped = frozen.Bytes;
 escaped[0] = 0;
 Check(Encoding.UTF8.GetString(frozen.Bytes) == "class A {}", "blob getter returns a copy");
+using (var copiedToStream = new MemoryStream())
+{
+    frozen.WriteTo(copiedToStream);
+    Check(Encoding.UTF8.GetString(copiedToStream.ToArray()) == "class A {}", "blob writes frozen bytes without exposing mutable backing storage");
+}
+byte[] emptyBytes = [];
+RoslynSandboxBlob emptySource = new("sources/empty.cs", emptyBytes, Sha(emptyBytes));
+RoslynGeneratorSandboxRequest emptySourceRequest = Request(sources: [emptySource]);
+Check(emptySource.Length == 0 && emptySource.Bytes.Length == 0 &&
+    emptySourceRequest.Sources[0].Sha256 == Sha(ReadOnlySpan<byte>.Empty),
+    "zero-byte source remains a pinned input blob");
 Check(Request(limits: Limits() with { MaxProcesses = 63 }).RequestDigest != original.RequestDigest,
     "resource limits participate in request digest");
 Check(Request(additional: [Blob("additional/changed.txt", "changed")]).RequestDigest != original.RequestDigest,
     "additional file bytes participate in request digest");
+Check(Request(embeddedFiles: [Blob("embedded/source.cs", "embedded-one")]).RequestDigest !=
+    Request(embeddedFiles: [Blob("embedded/source.cs", "embedded-two")]).RequestDigest,
+    "embedded-source payload bytes participate in request digest");
+RoslynSandboxBlob globalConfig = new("analyzer-configs/build.globalconfig",
+    "is_global = true\nbuild_property.FeatureFlag = enabled\n"u8, Sha("is_global = true\nbuild_property.FeatureFlag = enabled\n"u8),
+    @"C:\work\obj\Build.globalconfig");
+RoslynGeneratorSandboxRequest configured = new(original.Profile, original.Sources, original.References,
+    original.Analyzers, original.AdditionalFiles, original.Roslyn, original.Runtime, original.Driver,
+    original.Limits, [globalConfig]);
+Check(configured.AnalyzerConfigs.Single().VirtualPath == @"C:\work\obj\Build.globalconfig" &&
+    configured.RequestDigest != original.RequestDigest,
+    "analyzer-config bytes and original virtual path participate in frozen v3 request");
+Check(Request(sources: [new RoslynSandboxBlob("sources/a.cs", "class A {}"u8, Sha("class A {}"u8), @"C:\work\src\A.cs")]).Sources[0].VirtualPath == @"C:\work\src\A.cs",
+    "source virtual path survives request freezing");
+Check(Request(profile: Blob("profile/csc.json", "{\"AssemblyName\":\"Fixture.One\"}" )).RequestDigest !=
+    Request(profile: Blob("profile/csc.json", "{\"AssemblyName\":\"Fixture.Two\"}" )).RequestDigest,
+    "compiler assembly identity participates in frozen request digest");
+Check(Request(profile: Blob("profile/csc.json", "{\"Features\":[\"X=one\"]}" )).RequestDigest !=
+    Request(profile: Blob("profile/csc.json", "{\"Features\":[\"X=two\"]}" )).RequestDigest,
+    "Csc parse feature profile bytes participate in frozen request digest");
 
 Refuse(() => new RoslynSandboxBlob("../outside.cs", "x"u8, Sha("x"u8)), "path traversal refused");
 Refuse(() => new RoslynSandboxBlob("sources/a.cs", "x"u8, Sha("y"u8)), "altered input hash refused");
@@ -62,6 +94,9 @@ RoslynGeneratorSandboxResult valid = Result(original, [generated]);
 RoslynSandboxValidation validation = RoslynSandboxReceiptVerifier.Validate(original, valid);
 Check(validation.StructurallyConsistent && validation.Diagnostics.Contains("ReceiptStructureValidButIssuerAndExecutionUnverified"),
     "receipt only reports structural consistency and keeps trust caveat");
+Check(validation.EvidenceLevel == "StructuralOnly" && validation.Execution == "NotEstablished" &&
+    validation.Admission == "NotAdmitted",
+    "structurally valid worker output has explicit non-authoritative execution/admission state");
 Check(RoslynSandboxReceiptVerifier.Validate(original,
     Result(original, [generated], receipt: valid.Receipt with { NetworkDenied = false })).Refused,
     "network control missing refuses receipt");
@@ -74,6 +109,33 @@ Check(RoslynSandboxReceiptVerifier.Validate(original,
 Check(RoslynSandboxReceiptVerifier.Validate(original,
     Result(original, [generated], receipt: valid.Receipt with { MemoryMaxBytes = original.Limits.MaxMemoryBytes + 1 })).Refused,
     "resource limit exceeding request refuses receipt");
+Check(RoslynSandboxReceiptVerifier.Validate(original,
+    Result(original, [generated], receipt: valid.Receipt with { CgroupHierarchyComplete = false })).Refused,
+    "incomplete cgroup hierarchy refuses receipt");
+Check(RoslynSandboxReceiptVerifier.Validate(original,
+    Result(original, [generated], receipt: valid.Receipt with { CgroupHierarchySha256 = "bad" })).Refused,
+    "missing/invalid cgroup hierarchy digest refuses receipt");
+Check(RoslynSandboxReceiptVerifier.Validate(original,
+    Result(original, [generated], receipt: valid.Receipt with { HostBudgetAttestationSha256 = "bad" })).Refused,
+    "missing/invalid host budget attestation digest refuses receipt");
+Check(RoslynSandboxReceiptVerifier.Validate(original,
+    Result(original, [generated], receipt: valid.Receipt with { EffectiveCpuQuotaMicros = original.Limits.MaxCpuQuotaMicros + 1 })).Refused,
+    "effective CPU budget exceeding child/request refuses receipt");
+Check(RoslynSandboxReceiptVerifier.Validate(original,
+    Result(original, [generated], receipt: valid.Receipt with { EffectiveCpuPeriodMicros = 0 })).Refused,
+    "invalid effective CPU period refuses receipt");
+Check(RoslynSandboxReceiptVerifier.Validate(original,
+    Result(original, [generated], receipt: valid.Receipt with { EffectiveMemoryMaxBytes = original.Limits.MaxMemoryBytes + 1 })).Refused,
+    "effective memory budget exceeding child/request refuses receipt");
+Check(RoslynSandboxReceiptVerifier.Validate(original,
+    Result(original, [generated], receipt: valid.Receipt with { EffectivePidsMax = original.Limits.MaxProcesses + 1 })).Refused,
+    "effective PID budget exceeding child/request refuses receipt");
+Check(RoslynSandboxReceiptVerifier.Validate(original,
+    Result(original, [generated], receipt: valid.Receipt with { MemoryCurrentBytes = valid.Receipt.EffectiveMemoryMaxBytes + 1 })).Refused,
+    "memory.current above effective ceiling refuses receipt");
+Check(RoslynSandboxReceiptVerifier.Validate(original,
+    Result(original, [generated], receipt: valid.Receipt with { MemoryOomKillEventsAfter = 1 })).Refused,
+    "child cgroup OOM-kill event drift refuses receipt");
 Check(RoslynSandboxReceiptVerifier.Validate(original,
     Result(original, [generated], receipt: valid.Receipt with { CpuQuotaMicros = long.MaxValue, CpuPeriodMicros = long.MaxValue })).Refused,
     "overflowing CPU receipt values refuse safely");
@@ -114,4 +176,16 @@ RoslynSandboxIsolationReceipt Receipt(RoslynGeneratorSandboxRequest request) => 
     true, true, true, true, true, true, true, true, true,
     request.Limits.MaxCpuQuotaMicros, request.Limits.MaxCpuPeriodMicros,
     request.Limits.MaxMemoryBytes, request.Limits.MaxProcesses,
-    request.Limits.MaxWallTimeMilliseconds, 100, true, true, true);
+    request.Limits.MaxWallTimeMilliseconds, 100, true, true, true)
+{
+    CgroupHierarchyComplete = true,
+    CgroupHierarchySha256 = Sha("visible-cgroup-chain"u8),
+    HostBudgetAttestationSha256 = Sha("trusted-host-budget-attestation"u8),
+    EffectiveCpuQuotaMicros = request.Limits.MaxCpuQuotaMicros,
+    EffectiveCpuPeriodMicros = request.Limits.MaxCpuPeriodMicros,
+    EffectiveMemoryMaxBytes = request.Limits.MaxMemoryBytes,
+    EffectivePidsMax = request.Limits.MaxProcesses,
+    MemoryCurrentBytes = 100,
+    MemoryOomKillEventsBefore = 0,
+    MemoryOomKillEventsAfter = 0
+};

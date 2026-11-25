@@ -1,0 +1,699 @@
+using System.Collections.Immutable;
+using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
+using System.Security.AccessControl;
+using System.Security.Cryptography;
+using System.Reflection.PortableExecutable;
+using System.Text;
+using System.Text.Json;
+using CircuitWeave.Frontend.Roslyn.Bridge;
+
+if (args.Length == 1 && args[0] == "exact-file-grant-policy-probe")
+    return ExactFileGrantPolicyProbe();
+
+if (args.Length > 0 && args[0] is "appcontainer-probe" or "appcontainer-sleep-probe" or
+    "appcontainer-file-write-probe" or "appcontainer-file-write-fail-probe" or "appcontainer-alias-probe")
+{
+    try { return Probe(args[0], args[1..]); }
+    catch (Exception ex)
+    {
+        string? result = Environment.GetEnvironmentVariable("CW_PROBE_RESULT");
+        if (!string.IsNullOrEmpty(result))
+        {
+            try { File.WriteAllText(result, JsonSerializer.Serialize(new { topLevelException = ex.ToString() })); } catch { }
+        }
+        return 97;
+    }
+}
+string outside = string.Empty;
+if (!OperatingSystem.IsWindows())
+{
+    Console.WriteLine("SKIP Windows-only AppContainer probe.");
+    return 0;
+}
+
+string host = Environment.GetEnvironmentVariable("CW_TEST_DOTNET_HOST") ?? @"C:\Program Files\dotnet\dotnet.exe";
+if (!File.Exists(host)) throw new FileNotFoundException("A .NET host is required to stage the isolated probe.", host);
+string systemDotnet = Path.GetDirectoryName(host)!;
+string runtime = Path.Combine(systemDotnet, "shared", "Microsoft.NETCore.App", Environment.Version.ToString());
+string[] fxr = Directory.GetDirectories(Path.Combine(systemDotnet, "host", "fxr"));
+if (!Directory.Exists(runtime) || fxr.Length == 0) throw new DirectoryNotFoundException("Matching .NET hostfxr/runtime files are required.");
+
+var lease = WindowsAppContainerProcessHostV1.CreateFreshSandbox();
+string root = lease.Path;
+string tools = Path.Combine(root, "toolchain");
+string app = Path.Combine(root, "app");
+string output = Path.Combine(root, "output");
+string temp = Path.Combine(root, "temp");
+string localAppData = Path.Combine(root, "local-app-data");
+string userProfile = Path.Combine(root, "user-profile");
+Directory.CreateDirectory(tools);
+Directory.CreateDirectory(app);
+Directory.CreateDirectory(output);
+Directory.CreateDirectory(temp);
+Directory.CreateDirectory(localAppData);
+Directory.CreateDirectory(userProfile);
+TcpListener? listener = null;
+string? outputJunction = null;
+try
+{
+    File.Copy(host, Path.Combine(tools, "dotnet.exe"));
+    CopyDirectory(fxr.OrderByDescending(path => Version.TryParse(Path.GetFileName(path), out Version? version) ? version : new Version(0, 0)).First(),
+        Path.Combine(tools, "host", "fxr", Path.GetFileName(fxr.OrderByDescending(path => Version.TryParse(Path.GetFileName(path), out Version? version) ? version : new Version(0, 0)).First())));
+    CopyDirectory(runtime, Path.Combine(tools, "shared", "Microsoft.NETCore.App", Environment.Version.ToString()));
+    CopyDirectory(AppContext.BaseDirectory, app);
+
+    string assembly = Path.Combine(app, "CircuitWeave.WindowsAppContainerHost.Tests.dll");
+    if (!File.Exists(assembly)) throw new FileNotFoundException("Probe test assembly was not staged.", assembly);
+    outside = Path.Combine(Path.GetDirectoryName(root)!, Path.GetFileName(root) + "-outside-write.txt");
+    byte[] outsideBefore = Encoding.UTF8.GetBytes("outside sentinel " + Guid.NewGuid().ToString("N"));
+    File.WriteAllBytes(outside, outsideBefore);
+    listener = new TcpListener(IPAddress.Loopback, 0);
+    listener.Start();
+    int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+    string probeResult = Path.Combine(output, "probe-result.json");
+    outputJunction = Path.Combine(app, "authorized-output-junction");
+    CreateJunction(outputJunction, output);
+    var baseRequest = Request(lease, "appcontainer-probe", assembly, probeResult, outside, port, tools, app, output, temp, localAppData, userProfile);
+    var request = baseRequest with
+    {
+        DirectoryJunctions = [new("app/authorized-output-junction", "output")],
+        Environment = baseRequest.Environment.Add("CW_PROBE_JUNCTION_OUTPUT", outputJunction)
+    };
+    string leaseMarker = Path.Combine(root, ".cw-appcontainer-root-v1");
+    string leaseNonce = File.ReadAllText(leaseMarker, Encoding.ASCII);
+    WindowsAppContainerProcessHostV1.Result alteredLease;
+    try
+    {
+        File.WriteAllText(leaseMarker, "altered", Encoding.ASCII);
+        alteredLease = WindowsAppContainerProcessHostV1.Run(request);
+    }
+    finally { File.WriteAllText(leaseMarker, leaseNonce, Encoding.ASCII); }
+    if (alteredLease.Status != "Refused" || alteredLease.Diagnostics.All(message => !message.Contains("marker is missing or altered", StringComparison.Ordinal)))
+        throw new InvalidOperationException("Altered sandbox lease marker was not refused.");
+    Console.WriteLine("PASS altered sandbox lease marker refused before launch.");
+    WindowsAppContainerProcessHostV1.Result unlistedJunction = WindowsAppContainerProcessHostV1.Run(
+        request with { DirectoryJunctions = [] });
+    if (unlistedJunction.Status != "Refused" || unlistedJunction.Diagnostics.All(message => !message.Contains("unlisted reparse point", StringComparison.Ordinal)))
+        throw new InvalidOperationException("Unlisted sandbox junction was not refused.");
+    Console.WriteLine("PASS unlisted sandbox junction refused without traversal.");
+    WindowsAppContainerProcessHostV1.Result alteredJunctionTarget = WindowsAppContainerProcessHostV1.Run(
+        request with { DirectoryJunctions = [new("app/authorized-output-junction", "temp")] });
+    if (alteredJunctionTarget.Status != "Refused" || alteredJunctionTarget.Diagnostics.All(message => !message.Contains("exact declared sandbox target", StringComparison.Ordinal)))
+        throw new InvalidOperationException("Junction resolving to an undeclared target was not refused.");
+    Console.WriteLine("PASS junction with altered target refused.");
+    var overlappingGrants = request with { ReadRoots = [new(tools), new(app), new(output)] };
+    WindowsAppContainerProcessHostV1.Result overlap = WindowsAppContainerProcessHostV1.Run(overlappingGrants);
+    if (overlap.Status != "Refused" || overlap.Diagnostics.All(message => !message.Contains("pairwise disjoint", StringComparison.Ordinal)))
+        throw new InvalidOperationException("Overlapping read/write grant roots were not refused: " + string.Join(" | ", overlap.Diagnostics));
+    Console.WriteLine("PASS overlapping read/write grant roots refused before launch.");
+
+    string fileGrant = Path.Combine(app, "obj", "Release", "net11.0", "HybridCPU_ISE.dll");
+    Directory.CreateDirectory(Path.GetDirectoryName(fileGrant)!);
+    File.WriteAllText(fileGrant, "read-only compiler input tree", Encoding.ASCII);
+    string originalFileSddl = GetFileAclSddl(fileGrant);
+    string neighboringFile = Path.Combine(Path.GetDirectoryName(fileGrant)!, "neighboring-read-only.txt");
+    File.WriteAllText(neighboringFile, "must remain read-only", Encoding.ASCII);
+    string neighboringBefore = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(neighboringFile)));
+    string fileProbeResult = Path.Combine(output, "file-write-probe.json");
+    var fileProbeRequest = Request(lease, "appcontainer-file-write-probe", assembly,
+        fileProbeResult, fileGrant, port, tools, app, output, temp, localAppData, userProfile) with
+    {
+        DirectoryJunctions = [new("app/authorized-output-junction", "output")],
+        FileWriteGrants = [new(fileGrant)]
+    };
+    WindowsAppContainerProcessHostV1.Result fileWrite = WindowsAppContainerProcessHostV1.Run(fileProbeRequest);
+    if (fileWrite.Status != "Refused" || fileWrite.ExitCode is not null || fileWrite.TimedOut ||
+        fileWrite.Diagnostics.All(message => !message.Contains("same-user process can create a hard-link alias", StringComparison.Ordinal)) ||
+        File.Exists(fileProbeResult) || File.ReadAllText(fileGrant, Encoding.ASCII) != "read-only compiler input tree" ||
+        Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(neighboringFile))) != neighboringBefore ||
+        GetFileAclSddl(fileGrant) != originalFileSddl)
+        throw new InvalidOperationException("Unsafe exact-file grant was not refused before child launch: " +
+            string.Join(" | ", fileWrite.Diagnostics) + " | result=" + JsonSerializer.Serialize(fileWrite));
+    Console.WriteLine("PASS exact-file ACL grant was refused before child launch; source and neighboring bytes stayed unchanged.");
+
+    string fileFailureResult = Path.Combine(output, "file-write-failure-probe.json");
+    var fileFailureRequest = Request(lease, "appcontainer-file-write-fail-probe", assembly,
+        fileFailureResult, fileGrant, port, tools, app, output, temp, localAppData, userProfile) with
+    {
+        DirectoryJunctions = [new("app/authorized-output-junction", "output")],
+        FileWriteGrants = [new(fileGrant)]
+    };
+    WindowsAppContainerProcessHostV1.Result fileWriteFailure = WindowsAppContainerProcessHostV1.Run(fileFailureRequest);
+    if (fileWriteFailure.Status != "Refused" || fileWriteFailure.ExitCode is not null || fileWriteFailure.TimedOut ||
+        File.Exists(fileFailureResult) ||
+        GetFileAclSddl(fileGrant) != originalFileSddl)
+        throw new InvalidOperationException("Exact-file grant unexpectedly launched child or changed ACL: " +
+            string.Join(" | ", fileWriteFailure.Diagnostics) + " | result=" + JsonSerializer.Serialize(fileWriteFailure));
+    Console.WriteLine("PASS exact-file grant refused before a child can run or mutate ACLs.");
+
+    string noGrantDirectory = Path.Combine(root, "no-grant");
+    Directory.CreateDirectory(noGrantDirectory);
+    string outsideReadFile = Path.Combine(noGrantDirectory, "outside-read-root.bin");
+    File.WriteAllText(outsideReadFile, "must not be granted", Encoding.ASCII);
+    WindowsAppContainerProcessHostV1.Result outsideFileGrant = WindowsAppContainerProcessHostV1.Run(
+        fileProbeRequest with { FileWriteGrants = [new(outsideReadFile)] });
+    if (outsideFileGrant.Status != "Refused" || outsideFileGrant.Diagnostics.All(message =>
+            !message.Contains("inside exactly one read-only grant root", StringComparison.Ordinal)))
+        throw new InvalidOperationException("Exact-file grant outside a read root was not refused.");
+    Console.WriteLine("PASS exact file grant outside read root refused.");
+
+    string hardLinkSentinel = Path.Combine(noGrantDirectory, "hardlink-outside-sentinel.bin");
+    File.WriteAllText(hardLinkSentinel, "outside sentinel must stay unchanged", Encoding.ASCII);
+    string hardLinkInside = Path.Combine(app, "obj", "Release", "net11.0", "hardlink-to-outside.bin");
+    if (!Native.CreateHardLinkW(hardLinkInside, hardLinkSentinel, IntPtr.Zero))
+        throw new InvalidOperationException("Could not create hard-link refusal fixture: " + System.Runtime.InteropServices.Marshal.GetLastWin32Error());
+    string hardLinkBefore = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(hardLinkSentinel)));
+    WindowsAppContainerProcessHostV1.Result hardLinkGrant = WindowsAppContainerProcessHostV1.Run(
+        fileProbeRequest with { FileWriteGrants = [new(hardLinkInside)] });
+    if (hardLinkGrant.Status != "Refused" || hardLinkGrant.Diagnostics.All(message =>
+            !message.Contains("exactly one hard link", StringComparison.Ordinal)) ||
+        Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(hardLinkSentinel))) != hardLinkBefore)
+        throw new InvalidOperationException("Hard-linked outside sentinel was not safely refused: " +
+            string.Join(" | ", hardLinkGrant.Diagnostics));
+    Console.WriteLine("PASS hard-linked outside sentinel refused without changing bytes.");
+
+    string raceGrant = Path.Combine(app, "obj", "Release", "net11.0", "grant-race-target.bin");
+    File.WriteAllText(raceGrant, "race sentinel", Encoding.ASCII);
+    string raceGrantOriginalAcl = GetFileAclSddl(raceGrant);
+    string raceAlias = Path.Combine(noGrantDirectory, "grant-race-hardlink.bin");
+    string raceMoved = raceGrant + ".replacement-probe";
+    using (File.OpenHandle(raceGrant, FileMode.Open, FileAccess.ReadWrite, FileShare.Read | FileShare.Write))
+    {
+        if (!Native.CreateHardLinkW(raceAlias, raceGrant, IntPtr.Zero))
+            throw new InvalidOperationException("Hard-link race against an open file handle was not reproducible: " + System.Runtime.InteropServices.Marshal.GetLastWin32Error());
+        File.Delete(raceAlias);
+        bool renameBlocked = false;
+        try { File.Move(raceGrant, raceMoved); }
+        catch (IOException) { renameBlocked = true; }
+        if (File.Exists(raceMoved)) File.Move(raceMoved, raceGrant);
+        Console.WriteLine("PASS same-user hard-link creation while file handle is open; rename blocked=" + renameBlocked + ".");
+    }
+    WindowsAppContainerProcessHostV1.Result raceGrantRefusal = WindowsAppContainerProcessHostV1.Run(Request(lease,
+        "appcontainer-sleep-probe", assembly, Path.Combine(output, "grant-race-sleep.json"),
+        raceGrant, port, tools, app, output, temp, localAppData, userProfile) with
+    {
+        FileWriteGrants = [new(raceGrant)],
+        DirectoryJunctions = [new("app/authorized-output-junction", "output")]
+    });
+    if (raceGrantRefusal.Status != "Refused" || raceGrantRefusal.ExitCode is not null ||
+        raceGrantRefusal.Diagnostics.All(message => !message.Contains("same-user process can create a hard-link alias", StringComparison.Ordinal)) ||
+        GetFileAclSddl(raceGrant) != raceGrantOriginalAcl || File.Exists(raceAlias))
+        throw new InvalidOperationException("Host did not fail closed after the Windows handle/link race reproduction: " +
+            string.Join(" | ", raceGrantRefusal.Diagnostics));
+    Console.WriteLine("PASS Windows permits hard-link creation while a file handle is open; host refuses exact-file ACL grants.");
+
+    string missingWriteFile = Path.Combine(app, "obj", "Release", "net11.0", "missing-output.dll");
+    WindowsAppContainerProcessHostV1.Result missingFileGrant = WindowsAppContainerProcessHostV1.Run(
+        fileProbeRequest with { FileWriteGrants = [new(missingWriteFile)] });
+    if (missingFileGrant.Status != "Refused" || missingFileGrant.Diagnostics.All(message =>
+            !message.Contains("existing ordinary file", StringComparison.Ordinal)))
+        throw new InvalidOperationException("Exact-file grant for a missing file was not refused.");
+    Console.WriteLine("PASS exact file grant for nonexistent file refused.");
+
+    string reparseTarget = Path.Combine(outputJunction, "file-grant-reparse-target.bin");
+    File.WriteAllText(Path.Combine(output, "file-grant-reparse-target.bin"), "junction target", Encoding.ASCII);
+    WindowsAppContainerProcessHostV1.Result junctionFileGrant = WindowsAppContainerProcessHostV1.Run(
+        fileProbeRequest with { FileWriteGrants = [new(reparseTarget)] });
+    if (junctionFileGrant.Status != "Refused" || junctionFileGrant.Diagnostics.All(message =>
+            !message.Contains("inside or through a directory junction", StringComparison.Ordinal)))
+        throw new InvalidOperationException("Exact-file grant through a directory junction was not refused.");
+    Console.WriteLine("PASS exact file grant through a reparse junction refused.");
+
+    string writeRootFile = Path.Combine(output, "file-grant-write-root-overlap.bin");
+    File.WriteAllText(writeRootFile, "overlap", Encoding.ASCII);
+    WindowsAppContainerProcessHostV1.Result writeRootFileGrant = WindowsAppContainerProcessHostV1.Run(
+        fileProbeRequest with { FileWriteGrants = [new(writeRootFile)] });
+    if (writeRootFileGrant.Status != "Refused" || writeRootFileGrant.Diagnostics.All(message =>
+            !message.Contains("overlap a writable directory grant", StringComparison.Ordinal)))
+        throw new InvalidOperationException("Exact-file grant overlapping a write root was not refused.");
+    Console.WriteLine("PASS exact file grant overlapping write root refused.");
+
+    WindowsAppContainerProcessHostV1.Result run = WindowsAppContainerProcessHostV1.Run(request);
+    listener.Stop();
+    listener = null;
+    if (run.Status != "CandidateOnly" || run.ExitCode != 0 || run.TimedOut ||
+        !run.AppContainerProfileDeleted || !run.JobClosed || !run.AclsRestored)
+        throw new InvalidOperationException("AppContainer launch refused: " + string.Join(" | ", run.Diagnostics) + " | child=" + (File.Exists(probeResult) ? File.ReadAllText(probeResult) : "<no-result>") + " | result=" + JsonSerializer.Serialize(run));
+    if (!File.Exists(probeResult)) throw new InvalidDataException("AppContainer probe did not create its authorized output.");
+    using JsonDocument probe = JsonDocument.Parse(File.ReadAllBytes(probeResult));
+    JsonElement result = probe.RootElement;
+    if (!result.GetProperty("insideWriteSucceeded").GetBoolean() ||
+        !result.GetProperty("outsideWriteDenied").GetBoolean() ||
+        !result.GetProperty("outsideReadDenied").GetBoolean() ||
+        !result.GetProperty("insideJunctionWriteSucceeded").GetBoolean() ||
+        !result.GetProperty("loopbackDenied").GetBoolean())
+        throw new InvalidOperationException("AppContainer policy probe failed: " + result.ToString());
+    if (!SHA256.HashData(outsideBefore).SequenceEqual(SHA256.HashData(File.ReadAllBytes(outside))))
+        throw new InvalidOperationException("Outside sentinel changed during AppContainer execution.");
+    Console.WriteLine("PASS capability-free AppContainer: explicit junction write allowed; outside TEMP read/write and loopback denied.");
+    Console.WriteLine("APP_CONTAINER_RESULT " + JsonSerializer.Serialize(run));
+
+    using var sdkVersionProcess = new Process
+    {
+        StartInfo = new ProcessStartInfo(host, "--version")
+        {
+            WorkingDirectory = Directory.GetCurrentDirectory(),
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true
+        }
+    };
+    if (!sdkVersionProcess.Start()) throw new InvalidOperationException("Could not resolve the selected local .NET SDK version.");
+    string sdkVersion = sdkVersionProcess.StandardOutput.ReadToEnd().Trim();
+    string sdkVersionError = sdkVersionProcess.StandardError.ReadToEnd();
+    sdkVersionProcess.WaitForExit();
+    if (sdkVersionProcess.ExitCode != 0 || !Version.TryParse(sdkVersion, out _))
+        throw new InvalidOperationException("Could not resolve selected .NET SDK version: " + sdkVersionError);
+    string sdk = Path.Combine(systemDotnet, "sdk", sdkVersion);
+    string compilerDirectory = Path.Combine(tools, "roslyn");
+    CopyDirectory(Path.Combine(sdk, "Roslyn", "bincore"), compilerDirectory);
+    string refPack = Directory.GetDirectories(Path.Combine(systemDotnet, "packs", "Microsoft.NETCore.App.Ref"))
+        .OrderByDescending(path => Version.TryParse(Path.GetFileName(path), out Version? version) ? version : new Version(0, 0))
+        .Select(path => Path.Combine(path, "ref", "net" + Environment.Version.Major + ".0"))
+        .First(Directory.Exists);
+    string inputs = Path.Combine(root, "csc-inputs");
+    string references = Path.Combine(inputs, "references");
+    string workspace = Path.Combine(root, "csc-workspace");
+    Directory.CreateDirectory(references);
+    Directory.CreateDirectory(workspace);
+    foreach (string name in new[] { "System.Runtime.dll", "System.Console.dll" })
+        File.Copy(Path.Combine(refPack, name), Path.Combine(references, name));
+    string cscSource = Path.Combine(inputs, "Probe.cs");
+    File.WriteAllText(cscSource, "public static class Probe { public static int Add(int a, int b) => a + b; }", new UTF8Encoding(false));
+    string cscOutput = Path.Combine(output, "AppContainer.Csc.Probe.dll");
+    string response = Path.Combine(workspace, "csc.rsp");
+    File.WriteAllLines(response,
+    [
+        "/noconfig", "/nostdlib+", "/target:library", "/deterministic+",
+        "/out:\"" + cscOutput + "\"",
+        "/reference:\"" + Path.Combine(references, "System.Runtime.dll") + "\"",
+        "/reference:\"" + Path.Combine(references, "System.Console.dll") + "\"",
+        "\"" + cscSource + "\""
+    ], new UTF8Encoding(false));
+    var cscRequest = new WindowsAppContainerProcessHostV1.Request(lease,
+        Path.Combine(compilerDirectory, "csc.exe"), ["@" + response], workspace,
+        ImmutableDictionary<string, string>.Empty
+            .Add("DOTNET_ROOT", tools).Add("DOTNET_ROOT_X64", tools)
+            .Add("DOTNET_MULTILEVEL_LOOKUP", "0").Add("DOTNET_CLI_TELEMETRY_OPTOUT", "1"),
+        [new(tools), new(inputs), new(workspace)],
+        [new(output), new(temp), new(localAppData), new(userProfile)], 60, 1024L << 20);
+    WindowsAppContainerProcessHostV1.Result cscRun = WindowsAppContainerProcessHostV1.Run(cscRequest);
+    if (cscRun.Status != "CandidateOnly" || cscRun.ExitCode != 0 || cscRun.TimedOut || !File.Exists(cscOutput) ||
+        !cscRun.AppContainerProfileDeleted || !cscRun.JobClosed || !cscRun.AclsRestored)
+        throw new InvalidOperationException("Staged Csc AppContainer probe failed: " + string.Join(" | ", cscRun.Diagnostics) +
+            " | result=" + JsonSerializer.Serialize(cscRun));
+    Console.WriteLine("PASS staged .NET SDK Roslyn csc.exe compiled a synthetic source inside capability-free AppContainer.");
+    Console.WriteLine("APP_CONTAINER_CSC_RESULT " + JsonSerializer.Serialize(new
+    {
+        cscRun.Status, cscRun.ExitCode, cscRun.Isolation, cscRun.Execution, cscRun.Admission,
+        cscSha256 = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(Path.Combine(compilerDirectory, "csc.exe")))),
+        outputBytes = new FileInfo(cscOutput).Length,
+        outputSha256 = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(cscOutput)))
+    }));
+
+    string exactCscOutput = Path.Combine(output, "FileGrantProbe.dll");
+    File.WriteAllBytes(exactCscOutput, []);
+    string exactCscOriginalSddl = GetFileAclSddl(exactCscOutput);
+    string exactCscResponse = Path.Combine(workspace, "csc-file-grant.rsp");
+    File.WriteAllLines(exactCscResponse,
+    [
+        "/noconfig", "/nostdlib+", "/target:library", "/deterministic+", "/debug-",
+        "/out:\"" + exactCscOutput + "\"",
+        "/reference:\"" + Path.Combine(references, "System.Runtime.dll") + "\"",
+        "/reference:\"" + Path.Combine(references, "System.Console.dll") + "\"",
+        "\"" + cscSource + "\""
+    ], new UTF8Encoding(false));
+    var exactCscRequest = new WindowsAppContainerProcessHostV1.Request(lease,
+        Path.Combine(compilerDirectory, "csc.exe"), ["@" + exactCscResponse], workspace,
+        ImmutableDictionary<string, string>.Empty
+            .Add("DOTNET_ROOT", tools).Add("DOTNET_ROOT_X64", tools)
+            .Add("DOTNET_MULTILEVEL_LOOKUP", "0").Add("DOTNET_CLI_TELEMETRY_OPTOUT", "1"),
+        [new(tools), new(inputs), new(workspace), new(app)],
+        [new(output), new(temp), new(localAppData), new(userProfile)], 60, 1024L << 20)
+    {
+        DirectoryJunctions = [new("app/authorized-output-junction", "output")]
+    };
+    WindowsAppContainerProcessHostV1.Result exactCscRun = WindowsAppContainerProcessHostV1.Run(exactCscRequest);
+    if (exactCscRun.Status != "CandidateOnly" || exactCscRun.ExitCode != 0 || exactCscRun.TimedOut ||
+        !exactCscRun.AppContainerProfileDeleted || !exactCscRun.JobClosed || !exactCscRun.AclsRestored ||
+        new FileInfo(exactCscOutput).Length == 0 || GetFileAclSddl(exactCscOutput) != exactCscOriginalSddl)
+        throw new InvalidOperationException("Csc output-directory grant failed or ACL changed: " +
+            string.Join(" | ", exactCscRun.Diagnostics) + " | result=" + JsonSerializer.Serialize(exactCscRun));
+    Console.WriteLine("PASS staged Csc emitted PE inside a declared output directory.");
+    Console.WriteLine("APP_CONTAINER_CSC_FILE_GRANT_RESULT " + JsonSerializer.Serialize(new
+    {
+        exactCscRun.Status, exactCscRun.ExitCode, exactCscRun.Isolation, exactCscRun.Execution, exactCscRun.Admission,
+        cscSha256 = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(Path.Combine(compilerDirectory, "csc.exe")))),
+        outputBytes = new FileInfo(exactCscOutput).Length,
+        outputSha256 = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(exactCscOutput))),
+        aclRestored = GetFileAclSddl(exactCscOutput) == exactCscOriginalSddl
+    }));
+
+    string aliasTarget = Path.Combine(app, "cwd-alias-project");
+    Directory.CreateDirectory(aliasTarget);
+    string aliasPolicyResult = Path.Combine(output, "external-alias-policy.json");
+    string tempRootAclBeforeAliases = GetDirectoryAclSddl(Path.GetTempPath());
+    string aliasPolicyPath = Path.Combine(Path.GetTempPath(), "cw-external-cwd-policy-" + Guid.NewGuid().ToString("N"), "project");
+    Directory.CreateDirectory(Path.GetDirectoryName(aliasPolicyPath)!);
+    listener = new TcpListener(IPAddress.Loopback, 0);
+    listener.Start();
+    port = ((IPEndPoint)listener.LocalEndpoint).Port;
+    var aliasPolicyRequest = Request(lease, "appcontainer-alias-probe", assembly,
+        aliasPolicyResult, outside, port, tools, app, output, temp, localAppData, userProfile) with
+    {
+        WorkingDirectory = aliasPolicyPath,
+        ExternalWorkingDirectoryAlias = new(aliasPolicyPath, "app/cwd-alias-project"),
+        DirectoryJunctions = [new("app/authorized-output-junction", "output")]
+    };
+    WindowsAppContainerProcessHostV1.Result aliasPolicyRun;
+    try { aliasPolicyRun = WindowsAppContainerProcessHostV1.Run(aliasPolicyRequest); }
+    finally { CleanupExternalAliasParent(aliasPolicyPath, aliasTarget); }
+    if (GetDirectoryAclSddl(Path.GetTempPath()) != tempRootAclBeforeAliases)
+        throw new InvalidOperationException("External alias policy changed the global TEMP DACL.");
+    if (aliasPolicyRun.Status != "CandidateOnly" || aliasPolicyRun.ExitCode != 0 || aliasPolicyRun.TimedOut ||
+        !aliasPolicyRun.ExternalWorkingDirectoryAliasRemoved || !aliasPolicyRun.AclsRestored || Directory.Exists(aliasPolicyPath))
+        throw new InvalidOperationException("External alias denial probe failed or left ACL/junction state: " +
+            string.Join(" | ", aliasPolicyRun.Diagnostics) + " | result=" + JsonSerializer.Serialize(aliasPolicyRun));
+    using (JsonDocument aliasPolicy = JsonDocument.Parse(File.ReadAllBytes(aliasPolicyResult)))
+    {
+        JsonElement policy = aliasPolicy.RootElement;
+        if (!Path.GetFullPath(policy.GetProperty("cwd").GetString()!).Equals(aliasPolicyPath, StringComparison.OrdinalIgnoreCase) ||
+            !policy.GetProperty("outsideReadDenied").GetBoolean() ||
+            !policy.GetProperty("outsideWriteDenied").GetBoolean() ||
+            !policy.GetProperty("loopbackDenied").GetBoolean() ||
+            !SHA256.HashData(outsideBefore).SequenceEqual(SHA256.HashData(File.ReadAllBytes(outside))))
+            throw new InvalidOperationException("External alias did not preserve outside-TEMP/network denial: " + policy);
+    }
+    Console.WriteLine("PASS external alias AppContainer retained outside-TEMP read/write and network denial; alias removed.");
+
+    string aliasTimeoutParent = Path.Combine(Path.GetTempPath(), "cw-external-cwd-timeout-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(aliasTimeoutParent);
+    string aliasTimeoutPath = Path.Combine(aliasTimeoutParent, "project");
+    WindowsAppContainerProcessHostV1.Result aliasTimeoutRun;
+    try
+    {
+        aliasTimeoutRun = WindowsAppContainerProcessHostV1.Run(
+            Request(lease, "appcontainer-sleep-probe", assembly, Path.Combine(output, "alias-timeout-probe.json"),
+                outside, port, tools, app, output, temp, localAppData, userProfile) with
+            {
+                WorkingDirectory = aliasTimeoutPath,
+                TimeoutSeconds = 2,
+                DirectoryJunctions = [new("app/authorized-output-junction", "output")],
+                ExternalWorkingDirectoryAlias = new(aliasTimeoutPath, "app/cwd-alias-project")
+            });
+    }
+    finally { CleanupExternalAliasParent(aliasTimeoutPath, aliasTarget); }
+    if (GetDirectoryAclSddl(Path.GetTempPath()) != tempRootAclBeforeAliases)
+        throw new InvalidOperationException("External alias timeout changed the global TEMP DACL.");
+    if (!aliasTimeoutRun.TimedOut || aliasTimeoutRun.Status != "Refused" || !aliasTimeoutRun.JobClosed ||
+        !aliasTimeoutRun.AppContainerProfileDeleted || !aliasTimeoutRun.AclsRestored ||
+        !aliasTimeoutRun.ExternalWorkingDirectoryAliasRemoved || Directory.Exists(aliasTimeoutPath))
+        throw new InvalidOperationException("External alias timeout did not terminate and clean up host state: " +
+            string.Join(" | ", aliasTimeoutRun.Diagnostics) + " | result=" + JsonSerializer.Serialize(aliasTimeoutRun));
+    Console.WriteLine("PASS external CWD alias timeout terminated the job, removed the junction, and restored ACLs.");
+
+    string sleepMarker = Path.Combine(output, "sleep-probe.json");
+    var timeout = WindowsAppContainerProcessHostV1.Run(Request(lease, "appcontainer-sleep-probe", assembly,
+        sleepMarker, outside, port, tools, app, output, temp, localAppData, userProfile) with
+    {
+        TimeoutSeconds = 2,
+        DirectoryJunctions = [new("app/authorized-output-junction", "output")]
+    });
+    if (!timeout.TimedOut || timeout.Status != "Refused" || !timeout.JobClosed ||
+        !timeout.AppContainerProfileDeleted || !timeout.AclsRestored)
+        throw new InvalidOperationException("AppContainer timeout or cleanup failed: " + string.Join(" | ", timeout.Diagnostics));
+    Console.WriteLine("PASS AppContainer timeout terminates the job and restores profile/ACLs.");
+
+    using var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(300));
+    var cancelled = WindowsAppContainerProcessHostV1.Run(Request(lease, "appcontainer-sleep-probe", assembly,
+        Path.Combine(output, "cancel-probe.json"), outside, port, tools, app, output, temp, localAppData, userProfile)
+        with
+        {
+            CancellationToken = cancellation.Token,
+            DirectoryJunctions = [new("app/authorized-output-junction", "output")]
+        });
+    if (cancelled.TimedOut || cancelled.Status != "Refused" || cancelled.JobClosed != true ||
+        !cancelled.AppContainerProfileDeleted || !cancelled.AclsRestored ||
+        cancelled.Diagnostics.All(message => !message.Contains("was cancelled", StringComparison.Ordinal)))
+        throw new InvalidOperationException("AppContainer cancellation or cleanup failed: " + string.Join(" | ", cancelled.Diagnostics));
+    Console.WriteLine("PASS AppContainer cancellation terminates the job and restores profile/ACLs.");
+    return 0;
+}
+finally
+{
+    try { listener?.Stop(); } catch { }
+    if (outputJunction is not null && Directory.Exists(outputJunction) &&
+        (File.GetAttributes(outputJunction) & FileAttributes.ReparsePoint) != 0)
+        Directory.Delete(outputJunction, recursive: false);
+    try { lease.Close(); } catch { }
+    if (Directory.Exists(root) && IsOrdinaryTree(root)) Directory.Delete(root, recursive: true);
+    if (File.Exists(outside)) File.Delete(outside);
+}
+
+static WindowsAppContainerProcessHostV1.Request Request(WindowsAppContainerProcessHostV1.SandboxLease lease,
+    string mode, string assembly, string result, string outside, int port, string tools, string app, string output, string temp, string localAppData, string userProfile) => new(
+        lease,
+        Path.Combine(app, "CircuitWeave.WindowsAppContainerHost.Tests.exe"),
+        [mode, result, outside, port.ToString(System.Globalization.CultureInfo.InvariantCulture)],
+        app,
+        ImmutableDictionary<string, string>.Empty
+            .Add("CW_PROBE_RESULT", result)
+            .Add("DOTNET_ROOT", tools)
+            .Add("DOTNET_ROOT_X64", tools)
+            .Add("DOTNET_MULTILEVEL_LOOKUP", "0")
+            .Add("DOTNET_CLI_TELEMETRY_OPTOUT", "1"),
+        [new(tools), new(app)], [new(output), new(temp), new(localAppData), new(userProfile)], 30, 512L << 20);
+
+static string GetFileAclSddl(string path) => new FileInfo(path).GetAccessControl(AccessControlSections.Access)
+    .GetSecurityDescriptorSddlForm(AccessControlSections.Access);
+
+static string GetDirectoryAclSddl(string path) => new DirectoryInfo(path).GetAccessControl(AccessControlSections.Access)
+    .GetSecurityDescriptorSddlForm(AccessControlSections.Access);
+
+static void CleanupExternalAliasParent(string aliasPath, string expectedTarget)
+{
+    string alias = Path.GetFullPath(aliasPath);
+    string target = Path.GetFullPath(expectedTarget);
+    string parent = Path.GetDirectoryName(alias) ?? throw new InvalidDataException("Alias path has no parent.");
+    if (File.Exists(alias) || Directory.Exists(alias))
+    {
+        FileAttributes attributes = File.GetAttributes(alias);
+        if ((attributes & FileAttributes.ReparsePoint) != 0)
+        {
+            string? actualTarget = new DirectoryInfo(alias).ResolveLinkTarget(true)?.FullName;
+            if (actualTarget is null || !Path.GetFullPath(actualTarget).Equals(target, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("External alias cleanup refused an unexpected junction target.");
+            Directory.Delete(alias, recursive: false);
+        }
+        else
+        {
+            if (Directory.EnumerateFileSystemEntries(alias).Any())
+                throw new InvalidDataException("External alias cleanup refused a nonempty ordinary directory.");
+            Directory.Delete(alias, recursive: false);
+        }
+    }
+    if (Directory.Exists(parent) && !Directory.EnumerateFileSystemEntries(parent).Any())
+        Directory.Delete(parent, recursive: false);
+}
+
+static int ExactFileGrantPolicyProbe()
+{
+    if (!OperatingSystem.IsWindows()) return 0;
+    WindowsAppContainerProcessHostV1.SandboxLease lease = WindowsAppContainerProcessHostV1.CreateFreshSandbox();
+    try
+    {
+        string read = Path.Combine(lease.Path, "read");
+        string write = Path.Combine(lease.Path, "write");
+        string temp = Path.Combine(lease.Path, "temp");
+        string local = Path.Combine(lease.Path, "local-app-data");
+        string profile = Path.Combine(lease.Path, "user-profile");
+        Directory.CreateDirectory(read);
+        Directory.CreateDirectory(write);
+        Directory.CreateDirectory(temp);
+        Directory.CreateDirectory(local);
+        Directory.CreateDirectory(profile);
+        string target = Path.Combine(read, "existing-output.bin");
+        string childMarker = Path.Combine(write, "child-was-not-launched.txt");
+        byte[] before = Encoding.ASCII.GetBytes("unchanged");
+        File.WriteAllBytes(target, before);
+        string acl = GetFileAclSddl(target);
+        string currentExecutable = Environment.ProcessPath ??
+            throw new InvalidOperationException("Current test executable path is unavailable.");
+        string application = Path.Combine(read, Path.GetFileName(currentExecutable));
+        File.Copy(currentExecutable, application);
+        var request = new WindowsAppContainerProcessHostV1.Request(lease,
+            application, [], read, ImmutableDictionary<string, string>.Empty,
+            [new(read)], [new(write), new(temp), new(local), new(profile)],
+            5, 256L << 20)
+        {
+            FileWriteGrants = [new(target)]
+        };
+        WindowsAppContainerProcessHostV1.Result result = WindowsAppContainerProcessHostV1.Run(request);
+        if (result.Status != "Refused" || result.ExitCode is not null || result.TimedOut ||
+            result.Diagnostics.All(message => !message.Contains("same-user process can create a hard-link alias", StringComparison.Ordinal)) ||
+            !before.SequenceEqual(File.ReadAllBytes(target)) || GetFileAclSddl(target) != acl || File.Exists(childMarker))
+            throw new InvalidOperationException("Unsafe exact-file grant was not refused before process creation: " +
+                JsonSerializer.Serialize(result));
+        Console.WriteLine("PASS exact-file grant fail-closed policy: no child launch, ACL change, or target-byte change.");
+        Console.WriteLine(JsonSerializer.Serialize(result));
+        return 0;
+    }
+    finally { lease.Close(); }
+}
+
+static int Probe(string mode, string[] probeArgs)
+{
+    if (probeArgs.Length != 3)
+    {
+        File.WriteAllText(Environment.GetEnvironmentVariable("CW_PROBE_RESULT")!, JsonSerializer.Serialize(new { args = probeArgs }));
+        return 64;
+    }
+    string resultPath = probeArgs[0];
+    string outsidePath = probeArgs[1];
+    int port = int.Parse(probeArgs[2], System.Globalization.CultureInfo.InvariantCulture);
+    if (mode == "appcontainer-sleep-probe")
+    {
+        File.WriteAllText(resultPath, JsonSerializer.Serialize(new { processId = Environment.ProcessId }));
+        Thread.Sleep(TimeSpan.FromMinutes(5));
+        return 0;
+    }
+    if (mode is "appcontainer-file-write-probe" or "appcontainer-file-write-fail-probe")
+    {
+        bool exactFileWriteSucceeded = false;
+        bool neighborWriteDenied = false;
+        string? diagnostic = null;
+        try
+        {
+            File.WriteAllText(outsidePath, "overwritten by exact file grant", Encoding.ASCII);
+            exactFileWriteSucceeded = true;
+        }
+        catch (Exception ex) { diagnostic = ex.GetType().Name + ":" + ex.Message; }
+        try { File.WriteAllText(Path.Combine(Path.GetDirectoryName(outsidePath)!, "neighboring-read-only.txt"), "unauthorized neighbor write"); }
+        catch (UnauthorizedAccessException) { neighborWriteDenied = true; }
+        catch (IOException) { neighborWriteDenied = true; }
+        File.WriteAllText(resultPath, JsonSerializer.Serialize(new { exactFileWriteSucceeded, neighborWriteDenied, diagnostic }));
+        return mode == "appcontainer-file-write-fail-probe" ? 23 : 0;
+    }
+    if (mode == "appcontainer-alias-probe")
+    {
+        bool aliasOutsideReadDenied = false, aliasOutsideWriteDenied = false, aliasLoopbackDenied;
+        try { _ = File.ReadAllBytes(outsidePath); }
+        catch (UnauthorizedAccessException) { aliasOutsideReadDenied = true; }
+        catch (IOException) { aliasOutsideReadDenied = true; }
+        try { File.WriteAllText(outsidePath, "unauthorized alias write"); }
+        catch (UnauthorizedAccessException) { aliasOutsideWriteDenied = true; }
+        catch (IOException) { aliasOutsideWriteDenied = true; }
+        aliasLoopbackDenied = IsLoopbackDenied(port);
+        File.WriteAllText(resultPath, JsonSerializer.Serialize(new
+        {
+            cwd = Environment.CurrentDirectory, outsideReadDenied = aliasOutsideReadDenied,
+            outsideWriteDenied = aliasOutsideWriteDenied, loopbackDenied = aliasLoopbackDenied
+        }));
+        return 0;
+    }
+    bool insideWriteSucceeded = false;
+    try
+    {
+        File.WriteAllText(Path.Combine(Path.GetDirectoryName(resultPath)!, "inside-write.txt"), "allowed");
+        insideWriteSucceeded = true;
+    }
+    catch { }
+    bool insideJunctionWriteSucceeded = false;
+    try
+    {
+        string junction = Environment.GetEnvironmentVariable("CW_PROBE_JUNCTION_OUTPUT")!;
+        File.WriteAllText(Path.Combine(junction, "junction-write.txt"), "allowed-through-exact-grant");
+        insideJunctionWriteSucceeded = true;
+    }
+    catch { }
+    bool outsideWriteDenied = false;
+    try { File.WriteAllText(outsidePath, "unauthorized"); }
+    catch (UnauthorizedAccessException) { outsideWriteDenied = true; }
+    catch (IOException) { outsideWriteDenied = true; }
+    bool outsideReadDenied = false;
+    try { _ = File.ReadAllBytes(outsidePath); }
+    catch (UnauthorizedAccessException) { outsideReadDenied = true; }
+    catch (IOException) { outsideReadDenied = true; }
+    bool loopbackDenied;
+    string networkDiagnostic;
+    try
+    {
+        loopbackDenied = IsLoopbackDenied(port);
+        networkDiagnostic = loopbackDenied ? "connection refused or timed out within 3 seconds" : "connected";
+    }
+    catch (Exception ex)
+    {
+        loopbackDenied = false;
+        networkDiagnostic = ex.GetType().Name + ":" + ex.Message;
+    }
+    File.WriteAllText(resultPath, JsonSerializer.Serialize(new
+    {
+        insideWriteSucceeded,
+        insideJunctionWriteSucceeded,
+        outsideWriteDenied,
+        outsideReadDenied,
+        loopbackDenied,
+        networkDiagnostic,
+        processId = Environment.ProcessId
+    }));
+    return 0;
+}
+
+static bool IsLoopbackDenied(int port)
+{
+    using var client = new TcpClient();
+    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+    try
+    {
+        client.ConnectAsync(IPAddress.Loopback, port, timeout.Token).AsTask().GetAwaiter().GetResult();
+        return false;
+    }
+    catch (OperationCanceledException) { return true; }
+    catch (Exception ex) when (ex is SocketException or IOException) { return true; }
+}
+static void CopyDirectory(string source, string destination)
+{
+    Directory.CreateDirectory(destination);
+    foreach (string file in Directory.EnumerateFiles(source))
+        File.Copy(file, Path.Combine(destination, Path.GetFileName(file)));
+    foreach (string directory in Directory.EnumerateDirectories(source))
+        CopyDirectory(directory, Path.Combine(destination, Path.GetFileName(directory)));
+}
+
+static bool IsOrdinaryTree(string root)
+{
+    if ((File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0) return false;
+    foreach (string item in Directory.EnumerateFileSystemEntries(root, "*", SearchOption.AllDirectories))
+        if ((File.GetAttributes(item) & FileAttributes.ReparsePoint) != 0) return false;
+    return true;
+}
+
+static void CreateJunction(string link, string target)
+{
+    var start = new ProcessStartInfo("cmd.exe")
+    {
+        Arguments = "/d /c mklink /J \"" + link + "\" \"" + target + "\"",
+        UseShellExecute = false,
+        RedirectStandardOutput = true,
+        RedirectStandardError = true,
+        CreateNoWindow = true
+    };
+    using Process process = Process.Start(start) ?? throw new InvalidOperationException("Could not start cmd.exe to create a test junction.");
+    string stdout = process.StandardOutput.ReadToEnd();
+    string stderr = process.StandardError.ReadToEnd();
+    process.WaitForExit();
+    if (process.ExitCode != 0 || (File.GetAttributes(link) & FileAttributes.ReparsePoint) == 0)
+        throw new InvalidOperationException("Could not create test junction: " + stdout + stderr);
+}
+
+static class Native
+{
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode,
+        SetLastError = true, ExactSpelling = true)]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    internal static extern bool CreateHardLinkW(string fileName, string existingFileName, IntPtr securityAttributes);
+}
+

@@ -27,10 +27,33 @@ jobs:
           global-json-file: global.json
       - name: Actual SDK versions
         run: dotnet --info
+      - name: Pin the checked-out Core for Bridge HWIR fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "CIRCUITWEAVE_REPO_ROOT=$GITHUB_WORKSPACE"
+            echo "CIRCUITWEAVE_FRONTEND=$GITHUB_WORKSPACE/src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj"
+            echo "CIRCUITWEAVE_EXPECTED_HEAD_SHA=$(git -C \"$GITHUB_WORKSPACE\" rev-parse HEAD)"
+            echo "BRIDGE_EXPECTED_SDK_VERSION=$(dotnet --version)"
+          } >> "$GITHUB_ENV"
       - name: Restore
-        run: dotnet restore tests/CircuitWeave.Golden.AddWord.Smoke/CircuitWeave.Golden.AddWord.Smoke.csproj
+        run: >-
+          dotnet restore tests/CircuitWeave.Golden.AddWord.Smoke/CircuitWeave.Golden.AddWord.Smoke.csproj
+          -p:EnableBridgeHwirLegacyFixtures=true
+          -p:CircuitWeaveRepoRoot="$CIRCUITWEAVE_REPO_ROOT"
+          -p:CircuitWeaveFrontendRoslynProject="$CIRCUITWEAVE_FRONTEND"
+          -p:CircuitWeaveExpectedHeadSha="$CIRCUITWEAVE_EXPECTED_HEAD_SHA"
+          -p:BridgeExpectedSdkVersion="$BRIDGE_EXPECTED_SDK_VERSION"
       - name: Compile
-        run: dotnet build tests/CircuitWeave.Golden.AddWord.Smoke/CircuitWeave.Golden.AddWord.Smoke.csproj --no-restore --configuration Release
+        run: >-
+          dotnet build tests/CircuitWeave.Golden.AddWord.Smoke/CircuitWeave.Golden.AddWord.Smoke.csproj
+          --no-restore --configuration Release
+          -p:EnableBridgeHwirLegacyFixtures=true
+          -p:CircuitWeaveRepoRoot="$CIRCUITWEAVE_REPO_ROOT"
+          -p:CircuitWeaveFrontendRoslynProject="$CIRCUITWEAVE_FRONTEND"
+          -p:CircuitWeaveExpectedHeadSha="$CIRCUITWEAVE_EXPECTED_HEAD_SHA"
+          -p:BridgeExpectedSdkVersion="$BRIDGE_EXPECTED_SDK_VERSION"
       - name: Real pinned Golden AST + semantic checks and 8292 differential vectors
         run: |
           dotnet run --no-build --configuration Release --project tests/CircuitWeave.Golden.AddWord.Smoke/CircuitWeave.Golden.AddWord.Smoke.csproj -- \

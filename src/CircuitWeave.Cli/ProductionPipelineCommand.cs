@@ -10,6 +10,7 @@ using CircuitWeave.HWIR;
 using CircuitWeave.Orchestration;
 using CircuitWeave.ToolBridge;
 using CircuitWeave.Verification;
+using CircuitWeave.Verification.IndependentLadder;
 
 namespace CircuitWeave.Cli;
 
@@ -54,7 +55,10 @@ public sealed class ProductionCompilerComposition : IDisposable
             new BoundedRoslynHardwareFrontend(inputs),
             new FailClosedHardwareIrValidator(),
             candidateBackend ?? new CirctCliBackend(),
-            new HardwareVerificationLadder(),
+            // Reuse the exact P02 verifier for the pinned AddWord oracle provenance gate.
+            // Missing session material/oracle/tool authorities still leave P06 Blocked.
+            new HardwareVerificationLadder(oracleProvenanceGate:
+                new PinnedAddWordOracleProvenanceGate(verifier)),
             new HardwareBindingEvidenceGate(),
             _scheduler);
     }

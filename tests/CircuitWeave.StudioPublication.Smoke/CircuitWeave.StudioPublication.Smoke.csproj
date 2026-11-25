@@ -1,6 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup><OutputType>Exe</OutputType></PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="../../src/CircuitWeave.Visualization.Publishing/CircuitWeave.Visualization.Publishing.csproj" />
   </ItemGroup>
 </Project>

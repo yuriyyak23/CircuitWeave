@@ -43,8 +43,16 @@ public static class HwScalarReferenceEvaluator
         bool valid = operation.Opcode switch
         {
             "add" or "sub" or "mul" or "and" or "or" or "xor" => BinaryEqual(),
+            "divw32_trunc0" => operation.ResultType == new HwBitVectorType(32) &&
+                arguments.Count == 2 && arguments.All(x => x.Type == new HwBitVectorType(32)),
+            "divuw32_divzero_ones" => operation.ResultType == new HwBitVectorType(32) &&
+                arguments.Count == 2 && arguments.All(x => x.Type == new HwBitVectorType(32)),
+            "shl32_mask5" or "lshr32_mask5" or "ashr32_mask5" => operation.ResultType == new HwBitVectorType(32) &&
+                arguments.Count == 2 && arguments.All(x => x.Type == operation.ResultType),
             "not" => Unary() && arguments[0].Type == operation.ResultType,
-            "trunc" => SameSignedness() &&
+            // A narrowing unchecked conversion copies low bits even when the
+            // destination changes signed interpretation (for example ulong to int).
+            "trunc" => Unary() &&
                 arguments[0].Type.Width > operation.ResultType.Width,
             "zext" => SameSignedness() &&
                 arguments[0].Type.Signedness == HwSignedness.Unsigned &&
@@ -64,9 +72,14 @@ public static class HwScalarReferenceEvaluator
             "add" => arguments[0].Bits + arguments[1].Bits,
             "sub" => arguments[0].Bits - arguments[1].Bits,
             "mul" => arguments[0].Bits * arguments[1].Bits,
+            "divw32_trunc0" => DivideWord32(arguments[0].Bits, arguments[1].Bits),
+            "divuw32_divzero_ones" => DivideUnsignedWord32(arguments[0].Bits, arguments[1].Bits),
             "and" => arguments[0].Bits & arguments[1].Bits,
             "or" => arguments[0].Bits | arguments[1].Bits,
             "xor" => arguments[0].Bits ^ arguments[1].Bits,
+            "shl32_mask5" => arguments[0].Bits << (int)(arguments[1].Bits & 31),
+            "lshr32_mask5" => arguments[0].Bits >> (int)(arguments[1].Bits & 31),
+            "ashr32_mask5" => SignExtend(arguments[0]) >> (int)(arguments[1].Bits & 31),
             "not" => ~arguments[0].Bits,
             "trunc" or "zext" or "bitcast" => arguments[0].Bits,
             "sext" => SignExtend(arguments[0]),
@@ -81,6 +94,30 @@ public static class HwScalarReferenceEvaluator
         return (source.Bits & signBit) == BigInteger.Zero
             ? source.Bits
             : source.Bits - (BigInteger.One << source.Type.Width);
+    }
+
+    private static BigInteger DivideWord32(BigInteger dividendBits, BigInteger divisorBits)
+    {
+        BigInteger mask = (BigInteger.One << 32) - BigInteger.One;
+        BigInteger signBit = BigInteger.One << 31;
+        BigInteger dividend = (dividendBits & signBit) == BigInteger.Zero
+            ? dividendBits
+            : dividendBits - (BigInteger.One << 32);
+        BigInteger divisor = (divisorBits & signBit) == BigInteger.Zero
+            ? divisorBits
+            : divisorBits - (BigInteger.One << 32);
+        if (divisor.IsZero) return mask;
+        // BigInteger division truncates toward zero. The overflow case wraps to
+        // the same low 32-bit pattern as the pinned Golden special case.
+        return (dividend / divisor) & mask;
+    }
+
+    private static BigInteger DivideUnsignedWord32(BigInteger dividendBits, BigInteger divisorBits)
+    {
+        BigInteger mask = (BigInteger.One << 32) - BigInteger.One;
+        BigInteger dividend = dividendBits & mask;
+        BigInteger divisor = divisorBits & mask;
+        return divisor.IsZero ? mask : dividend / divisor;
     }
 
     private static bool ValidType(HwBitVectorType? type) =>

@@ -163,6 +163,68 @@ public sealed class ScalarCirctMlirLowerer : IHardwareMlirLowerer
                 case "add" or "sub" or "mul" or "and" or "or" or "xor":
                     text.AppendLine($"    {id} = comb.{operation.Opcode} bin {string.Join(", ", args)} : i{width}");
                     break;
+                case "divw32_trunc0":
+                {
+                    // Golden DivideWord is a total 32-bit operation. Guard the
+                    // two source-defined corner cases around CIRCT's signed
+                    // division primitive; the unused quotient on those paths
+                    // cannot affect the selected result.
+                    string zero = Helper(operation.Id + "_div_zero");
+                    string minimum = Helper(operation.Id + "_div_min");
+                    string negativeOne = Helper(operation.Id + "_div_negative_one");
+                    string allOnes = Helper(operation.Id + "_div_all_ones");
+                    string isZero = Helper(operation.Id + "_div_is_zero");
+                    string isMinimum = Helper(operation.Id + "_div_is_minimum");
+                    string isNegativeOne = Helper(operation.Id + "_div_is_negative_one");
+                    string isOverflow = Helper(operation.Id + "_div_is_overflow");
+                    string quotient = Helper(operation.Id + "_div_quotient");
+                    string overflowResult = Helper(operation.Id + "_div_overflow_result");
+                    text.AppendLine($"    {zero} = hw.constant 0 : i32");
+                    text.AppendLine($"    {minimum} = hw.constant 2147483648 : i32");
+                    text.AppendLine($"    {negativeOne} = hw.constant -1 : i32");
+                    text.AppendLine($"    {allOnes} = hw.constant -1 : i32");
+                    text.AppendLine($"    {isZero} = comb.icmp bin eq {args[1]}, {zero} : i32");
+                    text.AppendLine($"    {isMinimum} = comb.icmp bin eq {args[0]}, {minimum} : i32");
+                    text.AppendLine($"    {isNegativeOne} = comb.icmp bin eq {args[1]}, {negativeOne} : i32");
+                    text.AppendLine($"    {isOverflow} = comb.and bin {isMinimum}, {isNegativeOne} : i1");
+                    text.AppendLine($"    {quotient} = comb.divs bin {args[0]}, {args[1]} : i32");
+                    text.AppendLine($"    {overflowResult} = comb.mux bin {isOverflow}, {minimum}, {quotient} : i32");
+                    text.AppendLine($"    {id} = comb.mux bin {isZero}, {allOnes}, {overflowResult} : i32");
+                    break;
+                }
+                case "divuw32_divzero_ones":
+                {
+                    // The Golden DIVUW uses only each operand's low word. Its
+                    // all-ones zero-divisor quotient is explicit because the
+                    // CIRCT unsigned division primitive is not total there.
+                    string zero = Helper(operation.Id + "_divu_zero");
+                    string allOnes = Helper(operation.Id + "_divu_all_ones");
+                    string isZero = Helper(operation.Id + "_divu_is_zero");
+                    string quotient = Helper(operation.Id + "_divu_quotient");
+                    text.AppendLine($"    {zero} = hw.constant 0 : i32");
+                    text.AppendLine($"    {allOnes} = hw.constant -1 : i32");
+                    text.AppendLine($"    {isZero} = comb.icmp bin eq {args[1]}, {zero} : i32");
+                    text.AppendLine($"    {quotient} = comb.divu bin {args[0]}, {args[1]} : i32");
+                    text.AppendLine($"    {id} = comb.mux bin {isZero}, {allOnes}, {quotient} : i32");
+                    break;
+                }
+                case "shl32_mask5" or "lshr32_mask5" or "ashr32_mask5":
+                {
+                    string low = Helper(operation.Id + "_amount_low");
+                    string zero = Helper(operation.Id + "_amount_zero");
+                    string masked = Helper(operation.Id + "_amount");
+                    text.AppendLine($"    {low} = comb.extract {args[1]} from 0 : (i32) -> i5");
+                    text.AppendLine($"    {zero} = hw.constant 0 : i27");
+                    text.AppendLine($"    {masked} = comb.concat {zero}, {low} : i27, i5");
+                    string shiftOpcode = operation.Opcode switch
+                    {
+                        "shl32_mask5" => "shl",
+                        "lshr32_mask5" => "shru",
+                        _ => "shrs"
+                    };
+                    text.AppendLine($"    {id} = comb.{shiftOpcode} bin {args[0]}, {masked} : i32");
+                    break;
+                }
                 case "eq":
                     text.AppendLine($"    {id} = comb.icmp bin eq {args[0]}, {args[1]} : i{types[operation.Operands[0]].Width}");
                     break;

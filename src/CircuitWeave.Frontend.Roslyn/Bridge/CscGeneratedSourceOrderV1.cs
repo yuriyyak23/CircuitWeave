@@ -288,9 +288,32 @@ public static class CscGeneratedSourceOrderV1
     private static bool ValidHexChecksum(string value) => value is { Length: 40 or 64 } &&
         value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f' or >= 'A' and <= 'F');
 
-    private static string NormalizeObservedPath(string value)
+    /// <summary>
+    /// Normalizes Windows observed paths for portable-PDB comparison. Windows may
+    /// serialize a DOS volume path with the extended <c>\\?\</c> prefix; only that
+    /// exact form is folded to its equivalent drive-absolute path. Device and UNC
+    /// namespaces are rejected because they do not identify the captured DOS path.
+    /// </summary>
+    public static string NormalizeObservedPath(string value)
     {
+        if (string.IsNullOrEmpty(value) || value.IndexOfAny(['\0', '\r', '\n']) >= 0)
+            throw new InvalidDataException("Observed PDB path is empty or contains a forbidden character.");
         string path = value.Replace('\\', '/');
+        if (path.StartsWith("/??/", StringComparison.Ordinal) ||
+            path.StartsWith("/Device/", StringComparison.OrdinalIgnoreCase) ||
+            path.StartsWith("/GLOBALROOT/", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("NT device namespace PDB paths are not supported.");
+        if (path.StartsWith("//?", StringComparison.Ordinal) || path.StartsWith("//.", StringComparison.Ordinal))
+        {
+            if (!path.StartsWith("//?/", StringComparison.Ordinal) || path.Length < 7 ||
+                !char.IsAsciiLetter(path[4]) || path[5] != ':' || path[6] != '/')
+                throw new InvalidDataException("Only an extended DOS drive-absolute PDB path is supported.");
+            path = path[4..];
+        }
+        else if (path.StartsWith("//", StringComparison.Ordinal))
+        {
+            throw new InvalidDataException("UNC PDB document paths are outside the captured DOS-volume contract.");
+        }
         if (path.Length >= 3 && char.IsAsciiLetter(path[0]) && path[1] == ':' && path[2] == '/')
             return char.ToUpperInvariant(path[0]) + path[1..];
         return path;

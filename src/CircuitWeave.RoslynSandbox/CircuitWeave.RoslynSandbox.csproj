@@ -3,4 +3,7 @@
     <AssemblyName>CircuitWeave.RoslynSandbox</AssemblyName>
     <RootNamespace>CircuitWeave.RoslynSandbox</RootNamespace>
   </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis" />
+  </ItemGroup>
 </Project>

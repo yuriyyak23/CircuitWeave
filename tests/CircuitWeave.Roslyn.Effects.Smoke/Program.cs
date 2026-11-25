@@ -14,7 +14,8 @@ static RoslynScalarEffectResult CheckBody(string declaration, string methodName 
         .First(x => x.Identifier.ValueText == methodName);
     var model = compilation.GetSemanticModel(tree);
     var method = (IMethodSymbol)model.GetDeclaredSymbol(syntax)!;
-    var body = model.GetOperation(syntax.Body!)!;
+    var body = syntax.Body is not null ? model.GetOperation(syntax.Body)! :
+        (model.GetOperation(syntax) as Microsoft.CodeAnalysis.Operations.IMethodBodyOperation)?.ExpressionBody!;
     return new RoslynScalarEffectPreflight().Analyze(method, body);
 }
 static void Require(bool condition, string reason)
@@ -43,6 +44,10 @@ Require(accepted.SafeSubset, string.Join("; ", accepted.Diagnostics.Select(x => 
 Require(accepted.DirectCalls.Count == 1 &&
     accepted.DirectCalls[0].Contains("SignExtendWord", StringComparison.Ordinal), "exact helper call");
 Require(CheckBody(goldenShape).DirectCalls.SequenceEqual(accepted.DirectCalls), "call inventory replay");
+
+var constMask = CheckBody("public const ulong Mask = 31; public static ulong Run(ulong x) { return x & Mask; }");
+Require(constMask.SafeSubset, "Source-owned compile-time scalar constants are inert operands.");
+Refuses("HWR0407", "public static ulong Run(ulong x) { return x & System.UInt64.MaxValue; }");
 
 Refuses("HWR0403", "public static long Run(long x) { return System.Math.Abs(x); }");
 Refuses("HWR0405", "public static uint Run(uint x, uint y) { return checked(x + y); }");

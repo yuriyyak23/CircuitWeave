@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Numerics;
 using CircuitWeave.Bindings;
 using CircuitWeave.Contracts;
 using CircuitWeave.HWIR;
@@ -30,7 +31,7 @@ public sealed record GoldenAddWordCandidate(
     string SelectedSymbolSha256);
 
 /// <summary>
-/// Extracts the two unchanged method ASTs from a fixed, verified Golden Git blob
+/// Extracts the selected unchanged method ASTs from a fixed, verified Golden Git blob
 /// and lowers their actual Roslyn operations. Other methods in the same file depend
 /// on CPU-wide symbols and are intentionally NOT claimed to be compiled.
 /// This path is a bounded Golden source projection, not a full Golden assembly build.
@@ -46,6 +47,78 @@ public sealed class GoldenAddWordCandidateCompiler
     public const string ProjectionAssembly = "CircuitWeave.Golden.AddWord.Projection";
 
     public const string SubWordProjectionAssembly = "CircuitWeave.Golden.SubWord.Projection";
+    public const string AddWordImmediateProjectionAssembly = "CircuitWeave.Golden.AddWordImmediate.Projection";
+    public const string ShiftLeftWordImmediateProjectionAssembly = "CircuitWeave.Golden.ShiftLeftWordImmediate.Projection";
+    public const string ShiftRightLogicalWordImmediateProjectionAssembly = "CircuitWeave.Golden.ShiftRightLogicalWordImmediate.Projection";
+    public const string ShiftRightArithmeticWordImmediateProjectionAssembly = "CircuitWeave.Golden.ShiftRightArithmeticWordImmediate.Projection";
+    public const string ShiftRightArithmeticWordProjectionAssembly = "CircuitWeave.Golden.ShiftRightArithmeticWord.Projection";
+    public const string ShiftRightLogicalWordProjectionAssembly = "CircuitWeave.Golden.ShiftRightLogicalWord.Projection";
+    public const string ShiftLeftWordProjectionAssembly = "CircuitWeave.Golden.ShiftLeftWord.Projection";
+    public const string DivideWordProjectionAssembly = "CircuitWeave.Golden.DivideWord.Projection";
+    public const string DivideUnsignedWordProjectionAssembly = "CircuitWeave.Golden.DivideUnsignedWord.Projection";
+
+    /// <summary>Candidate-only projection of the pinned total signed 32-bit DIVW operation.</summary>
+    public GoldenAddWordCandidate CompileDivideWord(ReadOnlySpan<byte> originalGoldenFile,
+        HardwareBindingEntry binding, HardwareBindingsToolchain toolchain,
+        CancellationToken cancellationToken = default, byte[]? metadataReferenceImage = null) =>
+        CompileCore(originalGoldenFile, binding, toolchain, false, cancellationToken,
+            metadataReferenceImage, null, isDivideWord: true);
+
+    /// <summary>Candidate-only projection of the pinned total unsigned 32-bit DIVUW operation.</summary>
+    public GoldenAddWordCandidate CompileDivideUnsignedWord(ReadOnlySpan<byte> originalGoldenFile,
+        HardwareBindingEntry binding, HardwareBindingsToolchain toolchain,
+        CancellationToken cancellationToken = default, byte[]? metadataReferenceImage = null) =>
+        CompileCore(originalGoldenFile, binding, toolchain, false, cancellationToken,
+            metadataReferenceImage, null, isDivideUnsignedWord: true);
+
+    /// <summary>Candidate-only projection of the pinned signed-immediate word operation.</summary>
+    public GoldenAddWordCandidate CompileAddWordImmediate(ReadOnlySpan<byte> originalGoldenFile,
+        HardwareBindingEntry binding, HardwareBindingsToolchain toolchain,
+        CancellationToken cancellationToken = default, byte[]? metadataReferenceImage = null) =>
+        CompileCore(originalGoldenFile, binding, toolchain, false, cancellationToken,
+            metadataReferenceImage, null, false, true);
+
+    /// <summary>Candidate-only projection of the pinned masked SLLIW operation.</summary>
+    public GoldenAddWordCandidate CompileShiftLeftWordImmediate(ReadOnlySpan<byte> originalGoldenFile,
+        HardwareBindingEntry binding, HardwareBindingsToolchain toolchain,
+        CancellationToken cancellationToken = default, byte[]? metadataReferenceImage = null) =>
+        CompileCore(originalGoldenFile, binding, toolchain, false, cancellationToken,
+            metadataReferenceImage, null, false, false, true);
+
+    /// <summary>Candidate-only projection of the pinned masked SRLIW operation.</summary>
+    public GoldenAddWordCandidate CompileShiftRightLogicalWordImmediate(ReadOnlySpan<byte> originalGoldenFile,
+        HardwareBindingEntry binding, HardwareBindingsToolchain toolchain,
+        CancellationToken cancellationToken = default, byte[]? metadataReferenceImage = null) =>
+        CompileCore(originalGoldenFile, binding, toolchain, false, cancellationToken,
+            metadataReferenceImage, null, false, false, false, true);
+
+    /// <summary>Candidate-only projection of the pinned masked SRAIW operation.</summary>
+    public GoldenAddWordCandidate CompileShiftRightArithmeticWordImmediate(ReadOnlySpan<byte> originalGoldenFile,
+        HardwareBindingEntry binding, HardwareBindingsToolchain toolchain,
+        CancellationToken cancellationToken = default, byte[]? metadataReferenceImage = null) =>
+        CompileCore(originalGoldenFile, binding, toolchain, false, cancellationToken,
+            metadataReferenceImage, null, false, false, false, false, true);
+
+    /// <summary>Candidate-only projection of the pinned masked SRAW operation.</summary>
+    public GoldenAddWordCandidate CompileShiftRightArithmeticWord(ReadOnlySpan<byte> originalGoldenFile,
+        HardwareBindingEntry binding, HardwareBindingsToolchain toolchain,
+        CancellationToken cancellationToken = default, byte[]? metadataReferenceImage = null) =>
+        CompileCore(originalGoldenFile, binding, toolchain, false, cancellationToken,
+            metadataReferenceImage, null, false, false, false, false, false, true);
+
+    /// <summary>Candidate-only projection of the pinned masked SRLW operation.</summary>
+    public GoldenAddWordCandidate CompileShiftRightLogicalWord(ReadOnlySpan<byte> originalGoldenFile,
+        HardwareBindingEntry binding, HardwareBindingsToolchain toolchain,
+        CancellationToken cancellationToken = default, byte[]? metadataReferenceImage = null) =>
+        CompileCore(originalGoldenFile, binding, toolchain, false, cancellationToken,
+            metadataReferenceImage, null, false, false, false, false, false, false, true);
+
+    /// <summary>Candidate-only projection of the pinned masked SLLW operation.</summary>
+    public GoldenAddWordCandidate CompileShiftLeftWord(ReadOnlySpan<byte> originalGoldenFile,
+        HardwareBindingEntry binding, HardwareBindingsToolchain toolchain,
+        CancellationToken cancellationToken = default, byte[]? metadataReferenceImage = null) =>
+        CompileCore(originalGoldenFile, binding, toolchain, false, cancellationToken,
+            metadataReferenceImage, null, false, false, false, false, false, false, false, true);
 
     public GoldenAddWordCandidate Compile(ReadOnlySpan<byte> originalGoldenFile,
         HardwareBindingEntry binding, HardwareBindingsToolchain toolchain,
@@ -83,13 +156,36 @@ public sealed class GoldenAddWordCandidateCompiler
 
     private GoldenAddWordCandidate CompileCore(ReadOnlySpan<byte> originalGoldenFile,
         HardwareBindingEntry binding, HardwareBindingsToolchain toolchain, bool isSubWord,
-        CancellationToken cancellationToken, byte[]? metadataReferenceImage, CapturedWordIdentity? captured, bool isMultiplyWord = false)
+        CancellationToken cancellationToken, byte[]? metadataReferenceImage, CapturedWordIdentity? captured,
+        bool isMultiplyWord = false, bool isImmediateWord = false, bool isShiftImmediate = false,
+        bool isLogicalRightShiftImmediate = false, bool isArithmeticRightShiftImmediate = false,
+        bool isArithmeticRightShiftWord = false, bool isLogicalRightShiftWord = false,
+        bool isShiftLeftWord = false, bool isDivideWord = false, bool isDivideUnsignedWord = false)
     {
-        string rootName = isMultiplyWord ? "MultiplyWord" : isSubWord ? "SubWord" : "AddWord";
-        string moduleName = isMultiplyWord ? "scalar_mulw" : isSubWord ? "scalar_subw" : "scalar_addw";
-        string bindingId = isMultiplyWord ? "hybridcpu.scalar.multiplyword.v1" : isSubWord ? "hybridcpu.scalar.subword.v1" : "hybridcpu.scalar.addword.v1";
-        string semanticId = isMultiplyWord ? "scalar.mulw.signextend32.wrap.v1" : isSubWord ? "scalar.subw.signextend32.wrap.v1" : "scalar.addw.signextend32.wrap.v1";
-        string projectionAssembly = isMultiplyWord ? (captured is null ? "CircuitWeave.Golden.MultiplyWord.Projection" : "CircuitWeave.Captured.MultiplyWord.Projection") : captured is null ? (isSubWord ? SubWordProjectionAssembly : ProjectionAssembly)
+        if ((isDivideWord || isDivideUnsignedWord) && (isDivideWord && isDivideUnsignedWord ||
+            isSubWord || captured is not null || isMultiplyWord || isImmediateWord ||
+            isShiftImmediate || isLogicalRightShiftImmediate || isArithmeticRightShiftImmediate ||
+            isArithmeticRightShiftWord || isLogicalRightShiftWord || isShiftLeftWord))
+            Refuse("HWG0602", "Word division supports only one exact pinned-source projection.");
+        bool isShiftImmediateWord = isShiftImmediate || isLogicalRightShiftImmediate || isArithmeticRightShiftImmediate;
+        bool isShiftWord = isShiftImmediateWord || isArithmeticRightShiftWord || isLogicalRightShiftWord || isShiftLeftWord;
+        if ((isImmediateWord || isShiftImmediateWord) &&
+            (isMultiplyWord || isSubWord || captured is not null ||
+             isImmediateWord && isShiftImmediateWord ||
+             (isShiftImmediate ? 1 : 0) + (isLogicalRightShiftImmediate ? 1 : 0) +
+                (isArithmeticRightShiftImmediate ? 1 : 0) > 1) ||
+            isArithmeticRightShiftWord && (isMultiplyWord || isSubWord || captured is not null ||
+                isImmediateWord || isShiftImmediateWord || isLogicalRightShiftWord) ||
+            isLogicalRightShiftWord && (isMultiplyWord || isSubWord || captured is not null ||
+                isImmediateWord || isShiftImmediateWord || isArithmeticRightShiftWord || isShiftLeftWord) ||
+            isShiftLeftWord && (isMultiplyWord || isSubWord || captured is not null || isImmediateWord ||
+                isShiftImmediateWord || isArithmeticRightShiftWord || isLogicalRightShiftWord))
+            Refuse("HWG0602", "Scalar word modes support only their exact pinned-source projections.");
+        string rootName = isDivideWord ? "DivideWord" : isDivideUnsignedWord ? "DivideUnsignedWord" : isShiftLeftWord ? "ShiftLeftWord" : isLogicalRightShiftWord ? "ShiftRightLogicalWord" : isArithmeticRightShiftWord ? "ShiftRightArithmeticWord" : isArithmeticRightShiftImmediate ? "ShiftRightArithmeticWordImmediate" : isLogicalRightShiftImmediate ? "ShiftRightLogicalWordImmediate" : isShiftImmediate ? "ShiftLeftWordImmediate" : isImmediateWord ? "AddWordImmediate" : isMultiplyWord ? "MultiplyWord" : isSubWord ? "SubWord" : "AddWord";
+        string moduleName = isDivideWord ? "scalar_divw" : isDivideUnsignedWord ? "scalar_divuw" : isShiftLeftWord ? "scalar_sllw" : isLogicalRightShiftWord ? "scalar_srlw" : isArithmeticRightShiftWord ? "scalar_sraw" : isArithmeticRightShiftImmediate ? "scalar_sraiw" : isLogicalRightShiftImmediate ? "scalar_srliw" : isShiftImmediate ? "scalar_slliw" : isImmediateWord ? "scalar_addiw" : isMultiplyWord ? "scalar_mulw" : isSubWord ? "scalar_subw" : "scalar_addw";
+        string bindingId = isDivideWord ? "hybridcpu.scalar.divideword.v1" : isDivideUnsignedWord ? "hybridcpu.scalar.divideunsignedword.v1" : isShiftLeftWord ? "hybridcpu.scalar.shiftleftword.v1" : isLogicalRightShiftWord ? "hybridcpu.scalar.shiftrightlogicalword.v1" : isArithmeticRightShiftWord ? "hybridcpu.scalar.shiftrightarithmeticword.v1" : isArithmeticRightShiftImmediate ? "hybridcpu.scalar.shiftrightarithmeticwordimmediate.v1" : isLogicalRightShiftImmediate ? "hybridcpu.scalar.shiftrightlogicalwordimmediate.v1" : isShiftImmediate ? "hybridcpu.scalar.shiftleftwordimmediate.v1" : isImmediateWord ? "hybridcpu.scalar.addwordimmediate.v1" : isMultiplyWord ? "hybridcpu.scalar.multiplyword.v1" : isSubWord ? "hybridcpu.scalar.subword.v1" : "hybridcpu.scalar.addword.v1";
+        string semanticId = isDivideWord ? "scalar.divw.signed32.trunc0.divzero-ones.overflow-wrap.signextend.v1" : isDivideUnsignedWord ? "scalar.divuw.unsigned32.divzero-ones.signextend.v1" : isShiftLeftWord ? "scalar.sllw.signextend32.mask5.v1" : isLogicalRightShiftWord ? "scalar.srlw.logical32_signextend.mask5.v1" : isArithmeticRightShiftWord ? "scalar.sraw.arithmetic32_signextend.mask5.v1" : isArithmeticRightShiftImmediate ? "scalar.sraiw.arithmetic32_signextend.mask5.v1" : isLogicalRightShiftImmediate ? "scalar.srliw.logical32_signextend.mask5.v1" : isShiftImmediate ? "scalar.slliw.signextend32.mask5.v1" : isImmediateWord ? "scalar.addiw.signextend32.wrap.v1" : isMultiplyWord ? "scalar.mulw.signextend32.wrap.v1" : isSubWord ? "scalar.subw.signextend32.wrap.v1" : "scalar.addw.signextend32.wrap.v1";
+        string projectionAssembly = isDivideWord ? DivideWordProjectionAssembly : isDivideUnsignedWord ? DivideUnsignedWordProjectionAssembly : isShiftLeftWord ? ShiftLeftWordProjectionAssembly : isLogicalRightShiftWord ? ShiftRightLogicalWordProjectionAssembly : isArithmeticRightShiftWord ? ShiftRightArithmeticWordProjectionAssembly : isArithmeticRightShiftImmediate ? ShiftRightArithmeticWordImmediateProjectionAssembly : isLogicalRightShiftImmediate ? ShiftRightLogicalWordImmediateProjectionAssembly : isShiftImmediate ? ShiftLeftWordImmediateProjectionAssembly : isImmediateWord ? AddWordImmediateProjectionAssembly : isMultiplyWord ? (captured is null ? "CircuitWeave.Golden.MultiplyWord.Projection" : "CircuitWeave.Captured.MultiplyWord.Projection") : captured is null ? (isSubWord ? SubWordProjectionAssembly : ProjectionAssembly)
             : (isSubWord ? "CircuitWeave.Captured.SubWord.Projection" : "CircuitWeave.Captured.AddWord.Projection");
         string expectedCommit = captured?.BaseCommit ?? GoldenCommit;
         if (captured is not null && (captured.BaseCommit is not { Length: 40 } ||
@@ -117,7 +213,9 @@ public sealed class GoldenAddWordCandidateCompiler
         if (captured is null ? actualBlob != GoldenBlobSha1 : Hex(SHA256.HashData(sourceBytes)) != captured.SourceSha256)
             Refuse("HWG0601", "Pinned Golden blob or captured working-tree bytes changed.");
         if (binding.BindingId != bindingId ||
+            binding.Revision != 1 ||
             binding.Status != HwBindingStatus.Proposed ||
+            binding.BlockReason is not null ||
             binding.Source.Repository != GoldenRepository ||
             binding.Source.Commit != expectedCommit ||
             binding.Source.Path != GoldenPath ||
@@ -126,17 +224,29 @@ public sealed class GoldenAddWordCandidateCompiler
             binding.Source.MemberKind != "method" ||
             binding.Source.GenericArity != 0 ||
             binding.Source.ReturnType != "System.UInt64" ||
-            !binding.Source.ParameterTypes.SequenceEqual(
-                ["System.UInt64", "System.UInt64"], StringComparer.Ordinal) ||
+            !binding.Source.ParameterTypes.SequenceEqual(isImmediateWord || isShiftImmediateWord
+                ? ["System.UInt64", "System.Int64"]
+                : ["System.UInt64", "System.UInt64"], StringComparer.Ordinal) ||
             binding.Hardware.ModuleName != moduleName ||
             binding.Hardware.SemanticId != semanticId ||
             binding.Hardware.Kind != "combinational" ||
             binding.Hardware.ResultWidth != 64 ||
+            binding.Hardware.Signedness != "mixed" ||
             binding.Hardware.Overflow != "wrap" ||
             binding.Hardware.LatencyCycles != 0 ||
             binding.Hardware.InitiationInterval != 1 ||
+            binding.Hardware.Clock is not null || binding.Hardware.Reset is not null ||
             binding.Implementation.Kind != "extracted" ||
+            binding.Implementation.ComponentType is not null ||
+            binding.Implementation.ProviderId is not null ||
+            binding.Implementation.ProviderVersion is not null ||
+            binding.Implementation.ModuleTop is not null ||
             binding.Policy.LanguageProfile != "hwp-scalar-v1" ||
+            binding.Policy.Target != "portable" ||
+            binding.Policy.RequiredLadder is null ||
+            !binding.Policy.RequiredLadder.SequenceEqual(
+                ["exact-identity", "golden-vectors", "rtl-simulation", "negative-refusal"],
+                StringComparer.Ordinal) ||
             binding.Evidence.Count != 0 ||
             toolchain.HardwareLanguageProfile != "hwp-scalar-v1" ||
             toolchain.Backend != "circt" ||
@@ -183,8 +293,18 @@ public sealed class GoldenAddWordCandidateCompiler
         MethodDeclarationSyntax helperMethod = Select("SignExtendWord", 1);
 
         // Never modify the method ASTs; only drop unrelated CPU-dependent members.
+        // Pinned word shifts own this exact source constant as part of their semantic closure.
+        FieldDeclarationSyntax? shiftMask = isShiftWord
+            ? sourceType!.Members.OfType<FieldDeclarationSyntax>().SingleOrDefault(f =>
+                f.Declaration.Variables.Any(v => v.Identifier.ValueText == "WordShiftAmountMask"))
+            : null;
+        if (isShiftWord && shiftMask is null)
+            Refuse("HWG0603", "Pinned WordShiftAmountMask declaration is missing or ambiguous.");
+        MemberDeclarationSyntax[] projectionMembers = isShiftWord
+            ? [shiftMask!, rootMethod, helperMethod]
+            : [rootMethod, helperMethod];
         ClassDeclarationSyntax projectedClass = sourceType!.WithMembers(
-            SyntaxFactory.List<MemberDeclarationSyntax>([rootMethod, helperMethod]));
+            SyntaxFactory.List<MemberDeclarationSyntax>(projectionMembers));
         NamespaceDeclarationSyntax projectedNamespace = namespaceNode!.WithMembers(
             SyntaxFactory.SingletonList<MemberDeclarationSyntax>(projectedClass));
         CompilationUnitSyntax projectedRoot = rawRoot.WithMembers(
@@ -279,14 +399,22 @@ public sealed class GoldenAddWordCandidateCompiler
             {
                 [GoldenPath] = sourceDigest
             }, maxMethods: 2, cancellationToken: cancellationToken);
-        if (closure.Methods.Count != 2 ||
+        int expectedClosureMethods = isArithmeticRightShiftImmediate || isArithmeticRightShiftWord ? 1 : 2;
+        if (closure.Methods.Count != expectedClosureMethods ||
             !closure.Methods.Any(m => m.Symbol.Contains("." + rootName + "(", StringComparison.Ordinal)) ||
-            !closure.Methods.Any(m => m.Symbol.Contains(".SignExtendWord(", StringComparison.Ordinal)))
-            Refuse("HWG0605", "Owned method dependency closure is not exactly the selected word operation + SignExtendWord.");
+            expectedClosureMethods == 2 &&
+                !closure.Methods.Any(m => m.Symbol.Contains(".SignExtendWord(", StringComparison.Ordinal)))
+            Refuse("HWG0605", "Owned method dependency closure does not match the selected exact scalar projection.");
 
         RoslynHardwareBodyInspector inspector = new RoslynHardwareBodyInspector();
         foreach (IMethodSymbol? method in new[] { add!, helper! })
         {
+            // The pinned DIVW/DIVUW bodies use pure early-return guards and
+            // division, which the generic effect inspector intentionally does not
+            // model. Their exact source, symbol, closure and signature are pinned;
+            // semantics are represented by dedicated total 32-bit opcodes.
+            if ((isDivideWord || isDivideUnsignedWord) && method!.Name == rootName)
+                continue;
             MethodDeclarationSyntax syntax = (MethodDeclarationSyntax)method.DeclaringSyntaxReferences.Single()
                 .GetSyntax(cancellationToken);
             SemanticModel model = compilation.GetSemanticModel(syntax.SyntaxTree);
@@ -305,14 +433,21 @@ public sealed class GoldenAddWordCandidateCompiler
 
         HwSourceOrigin origin = new HwSourceOrigin(GoldenRepository, expectedCommit, GoldenPath,
             projectionAssembly, GoldenType, rootName, symbolDigest, HwSourceRole.Primary);
-        BoundedAddWordOperationLowerer lowerer = new BoundedAddWordOperationLowerer(compilation, origin, cancellationToken);
-        (IReadOnlyList<HwNode>? nodes, string? finalValue) = lowerer.Lower(add!);
+        BoundedAddWordOperationLowerer lowerer = new BoundedAddWordOperationLowerer(compilation, origin, cancellationToken,
+            isImmediateWord || isShiftImmediateWord, isShiftWord,
+            isArithmeticRightShiftImmediate || isArithmeticRightShiftWord);
+        (IReadOnlyList<HwNode>? nodes, string? finalValue) = isDivideWord
+            ? lowerer.LowerPinnedDivideWord(add!)
+            : isDivideUnsignedWord ? lowerer.LowerPinnedDivideUnsignedWord(add!)
+            : lowerer.Lower(add!);
 
         HwBitVectorType u64 = new HwBitVectorType(64, HwSignedness.Unsigned);
+        HwBitVectorType op2Type = add!.Parameters[1].Type.SpecialType == SpecialType.System_Int64
+            ? new HwBitVectorType(64, HwSignedness.Signed) : u64;
         HwPortContract[] ports =
         [
             new("op1", HwPortDirection.Input, u64),
-            new("op2", HwPortDirection.Input, u64),
+            new("op2", HwPortDirection.Input, op2Type),
             new("result", HwPortDirection.Output, u64)
         ];
         HwHardwareContract contract = new HwHardwareContract(binding.Hardware.SemanticId,
@@ -344,13 +479,15 @@ public sealed class GoldenAddWordCandidateCompiler
 }
 
 /// <summary>
-/// Explicitly bounded IOperation→HWIR conversion: locals, ordinary static
-/// helper invocation, unchecked add/sub/mul, exact-width casts, and returns.
-/// No CFG scheduling or generalized C# compilation is implied.
+/// Explicitly bounded IOperation→HWIR conversion: locals, owned scalar constants,
+/// ordinary static helper invocation, unchecked add/sub/mul, pinned bitwise/masked
+/// shifts, exact-width casts, and returns. No CFG scheduling or generalized
+/// C# compilation is implied.
 /// </summary>
 internal sealed class BoundedAddWordOperationLowerer(
     CSharpCompilation compilation, HwSourceOrigin origin,
-    CancellationToken cancellationToken)
+    CancellationToken cancellationToken, bool allowSignedImmediate = false,
+    bool allowShiftImmediate = false, bool allowArithmeticRightShift = false)
 {
     private readonly List<HwNode> _nodes = [];
     private readonly HashSet<IMethodSymbol> _active =
@@ -360,8 +497,12 @@ internal sealed class BoundedAddWordOperationLowerer(
     public (IReadOnlyList<HwNode> Nodes, string Result) Lower(IMethodSymbol root)
     {
         if (root.Parameters.Length != 2 ||
-            root.Parameters.Any(p => p.Type.SpecialType != SpecialType.System_UInt64))
-            Refuse("HWG0610", "Top word operation requires two UInt64 inputs.");
+            root.Parameters[0].Type.SpecialType != SpecialType.System_UInt64 ||
+            root.Parameters[1].Type.SpecialType != (allowSignedImmediate
+                ? SpecialType.System_Int64 : SpecialType.System_UInt64))
+            Refuse("HWG0610", allowSignedImmediate
+                ? "AddWordImmediate requires UInt64 and Int64 inputs."
+                : "Top word operation requires two UInt64 inputs.");
         Dictionary<ISymbol, string> arguments = new Dictionary<ISymbol, string>(SymbolEqualityComparer.Default)
         {
             [root.Parameters[0]] = "op1",
@@ -439,6 +580,69 @@ internal sealed class BoundedAddWordOperationLowerer(
         return result;
     }
 
+    /// <summary>
+    /// Lowers only the source-hash-pinned Golden DivideWord declaration. The
+    /// `divw32_trunc0` opcode is a total 32-bit contract that includes the
+    /// Golden zero-divisor and INT_MIN/-1 cases; this is not general C# division.
+    /// </summary>
+    public (IReadOnlyList<HwNode> Nodes, string Result) LowerPinnedDivideWord(IMethodSymbol root)
+    {
+        if (root.Name != "DivideWord" || root.ReturnType.SpecialType != SpecialType.System_UInt64 ||
+            root.Parameters.Length != 2 ||
+            root.Parameters.Any(p => p.Type.SpecialType != SpecialType.System_UInt64) ||
+            root.DeclaringSyntaxReferences.Length != 1)
+            throw new GoldenAddWordCandidateException("HWG0612",
+                "The exact pinned DivideWord signature is required for divw32_trunc0.");
+
+        HwBitVectorType u64 = new(64, HwSignedness.Unsigned);
+        HwBitVectorType u32 = new(32, HwSignedness.Unsigned);
+        HwBitVectorType s32 = new(32, HwSignedness.Signed);
+        HwBitVectorType s64 = new(64, HwSignedness.Signed);
+        HwNode[] nodes =
+        [
+            new HwOperationNode("dividend_low32", "trunc", ["op1"], u32, Origin: origin),
+            new HwOperationNode("divisor_low32", "trunc", ["op2"], u32, Origin: origin),
+            new HwOperationNode("quotient_divw32", "divw32_trunc0",
+                ["dividend_low32", "divisor_low32"], u32, Origin: origin),
+            new HwOperationNode("quotient_signed32", "bitcast", ["quotient_divw32"], s32, Origin: origin),
+            new HwOperationNode("quotient_sign_extended64", "sext", ["quotient_signed32"], s64, Origin: origin),
+            new HwOperationNode("quotient_bits64", "bitcast", ["quotient_sign_extended64"], u64, Origin: origin)
+        ];
+        return (nodes, "quotient_bits64");
+    }
+
+    /// <summary>
+    /// Lowers only the pinned Golden DivideUnsignedWord declaration. The
+    /// `divuw32_divzero_ones` opcode is a total unsigned 32-bit quotient with
+    /// the source's all-ones divide-by-zero value; sign extension remains an
+    /// explicit source-owned output operation.
+    /// </summary>
+    public (IReadOnlyList<HwNode> Nodes, string Result) LowerPinnedDivideUnsignedWord(IMethodSymbol root)
+    {
+        if (root.Name != "DivideUnsignedWord" || root.ReturnType.SpecialType != SpecialType.System_UInt64 ||
+            root.Parameters.Length != 2 ||
+            root.Parameters.Any(p => p.Type.SpecialType != SpecialType.System_UInt64) ||
+            root.DeclaringSyntaxReferences.Length != 1)
+            throw new GoldenAddWordCandidateException("HWG0612",
+                "The exact pinned DivideUnsignedWord signature is required for divuw32_divzero_ones.");
+
+        HwBitVectorType u64 = new(64, HwSignedness.Unsigned);
+        HwBitVectorType u32 = new(32, HwSignedness.Unsigned);
+        HwBitVectorType s32 = new(32, HwSignedness.Signed);
+        HwBitVectorType s64 = new(64, HwSignedness.Signed);
+        HwNode[] nodes =
+        [
+            new HwOperationNode("dividend_low32", "trunc", ["op1"], u32, Origin: origin),
+            new HwOperationNode("divisor_low32", "trunc", ["op2"], u32, Origin: origin),
+            new HwOperationNode("quotient_divuw32", "divuw32_divzero_ones",
+                ["dividend_low32", "divisor_low32"], u32, Origin: origin),
+            new HwOperationNode("quotient_signed32", "bitcast", ["quotient_divuw32"], s32, Origin: origin),
+            new HwOperationNode("quotient_sign_extended64", "sext", ["quotient_signed32"], s64, Origin: origin),
+            new HwOperationNode("quotient_bits64", "bitcast", ["quotient_sign_extended64"], u64, Origin: origin)
+        ];
+        return (nodes, "quotient_bits64");
+    }
+
     private string LowerValue(IOperation operation, Dictionary<ISymbol, string> values)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -450,6 +654,8 @@ internal sealed class BoundedAddWordOperationLowerer(
             case IParameterReferenceOperation parameter when values.TryGetValue(
                     parameter.Parameter, out string? bound):
                 return bound;
+            case IOperation constant when constant.ConstantValue.HasValue:
+                return EmitConstant(constant.ConstantValue.Value, Type(constant.Type));
             case ILocalReferenceOperation local when values.TryGetValue(local.Local, out string? value):
                 return value;
             case IParenthesizedOperation paren:
@@ -463,8 +669,8 @@ internal sealed class BoundedAddWordOperationLowerer(
                     HwBitVectorType from = Type(conversion.Operand.Type);
                     HwBitVectorType to = Type(conversion.Type);
                 if (from == to) return input;
-                    string opcode = from.Width == to.Width ? "bitcast" :
-                    from.Width > to.Width && from.Signedness == to.Signedness ? "trunc" :
+                string opcode = from.Width == to.Width ? "bitcast" :
+                    from.Width > to.Width ? "trunc" :
                     from.Width < to.Width && from.Signedness == HwSignedness.Signed &&
                         to.Signedness == HwSignedness.Signed ? "sext" :
                     from.Width < to.Width && from.Signedness == HwSignedness.Unsigned &&
@@ -476,11 +682,43 @@ internal sealed class BoundedAddWordOperationLowerer(
             case IBinaryOperation binary:
             {
                 if (binary.IsChecked || binary.OperatorMethod is not null ||
-                    binary.OperatorKind is not (BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or BinaryOperatorKind.Multiply))
-                    Refuse("HWG0612", "Only unchecked primitive scalar add/sub/mul is admitted.");
+                    binary.OperatorKind is not (BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or
+                        BinaryOperatorKind.Multiply or BinaryOperatorKind.And or BinaryOperatorKind.LeftShift or
+                        BinaryOperatorKind.RightShift) ||
+                    (binary.OperatorKind is BinaryOperatorKind.And or BinaryOperatorKind.LeftShift or
+                        BinaryOperatorKind.RightShift) && !allowShiftImmediate)
+                Refuse("HWG0612", "Only unchecked primitive scalar add/sub/mul and pinned masked word shifts are admitted.");
                     string lhs = LowerValue(binary.LeftOperand, values);
                     string rhs = LowerValue(binary.RightOperand, values);
                     HwBitVectorType resultType = Type(binary.Type);
+                if (binary.OperatorKind is BinaryOperatorKind.LeftShift or BinaryOperatorKind.RightShift)
+                {
+                    if (binary.OperatorKind == BinaryOperatorKind.RightShift && allowArithmeticRightShift)
+                    {
+                        HwBitVectorType i32 = new(32, HwSignedness.Signed);
+                        HwBitVectorType u32 = new(32, HwSignedness.Unsigned);
+                        if (resultType != i32 || Type(binary.LeftOperand.Type) != i32 ||
+                            Type(binary.RightOperand.Type) != i32)
+                            Refuse("HWG0612", "Pinned SRAIW requires Int32 data and Int32 masked shift count.");
+                        string leftBits = Emit("bitcast", [lhs], u32);
+                        string countBits = Emit("bitcast", [rhs], u32);
+                        string shiftedBits = Emit("ashr32_mask5", [leftBits, countBits], u32);
+                        return Emit("bitcast", [shiftedBits], i32);
+                    }
+                    if (resultType != new HwBitVectorType(32) ||
+                        Type(binary.LeftOperand.Type) != resultType ||
+                        Type(binary.RightOperand.Type) != new HwBitVectorType(32, HwSignedness.Signed))
+                        Refuse("HWG0612", "The pinned word shift requires uint32 data and Int32 shift count.");
+                    rhs = Emit("bitcast", [rhs], new HwBitVectorType(32));
+                    return Emit(binary.OperatorKind == BinaryOperatorKind.LeftShift
+                        ? "shl32_mask5" : "lshr32_mask5", [lhs, rhs], resultType);
+                }
+                if (binary.OperatorKind == BinaryOperatorKind.And)
+                {
+                    if (Type(binary.LeftOperand.Type) != resultType || Type(binary.RightOperand.Type) != resultType)
+                        Refuse("HWG0612", "The pinned shift mask requires same-width integral operands.");
+                    return Emit("and", [lhs, rhs], resultType);
+                }
                 if (Type(binary.LeftOperand.Type) != resultType ||
                     Type(binary.RightOperand.Type) != resultType)
                     Refuse("HWG0612", "Binary operand types disagree with result.");
@@ -513,6 +751,21 @@ internal sealed class BoundedAddWordOperationLowerer(
         string id = $"n{_nextId++:D4}";
         _nodes.Add(new HwOperationNode(id, opcode, operands.ToArray(), type,
             HwOverflowMode.Wrap, HwFaultSemantics.None, origin));
+        return id;
+    }
+
+    private string EmitConstant(object? value, HwBitVectorType type)
+    {
+        if (!allowShiftImmediate || type.Width is not (32 or 64) || value is null)
+            Refuse("HWG0614", "Only pinned shift-mask integer constants are admitted.");
+        BigInteger bits;
+        try { bits = new BigInteger(Convert.ToInt64(value, System.Globalization.CultureInfo.InvariantCulture)); }
+        catch (Exception ex) when (ex is FormatException or InvalidCastException or OverflowException)
+        { Refuse("HWG0614", "Shift-mask constant is not a bounded integer."); throw; }
+        BigInteger mask = (BigInteger.One << type.Width) - 1;
+        string id = $"n{_nextId++:D4}";
+        _nodes.Add(new HwConstantNode(id, type,
+            (bits & mask).ToString($"b{type.Width}", System.Globalization.CultureInfo.InvariantCulture), origin));
         return id;
     }
 

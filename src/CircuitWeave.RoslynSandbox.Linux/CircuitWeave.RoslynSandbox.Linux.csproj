@@ -5,6 +5,9 @@
     <RootNamespace>CircuitWeave.RoslynSandbox.Linux</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="../CircuitWeave.RoslynSandbox/CircuitWeave.RoslynSandbox.csproj" />
   </ItemGroup>
   <ItemGroup>

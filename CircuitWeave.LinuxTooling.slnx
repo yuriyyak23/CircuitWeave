@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/support/">
+    <Project Path="src/CircuitWeave.RoslynSandbox.Linux/CircuitWeave.RoslynSandbox.Linux.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/CircuitWeave.RoslynSandbox.Linux.Tests/CircuitWeave.RoslynSandbox.Linux.Tests.csproj" />
+  </Folder>
+</Solution>

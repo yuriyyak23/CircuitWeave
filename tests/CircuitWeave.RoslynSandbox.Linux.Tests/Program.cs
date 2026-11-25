@@ -16,6 +16,14 @@ if (Environment.GetEnvironmentVariable("CW_ROSLYN_SANDBOX_RUN_NATIVE") != "1")
     return 0;
 }
 
+string? hostBudgetAttestationPath = Environment.GetEnvironmentVariable("CW_ROSLYN_SANDBOX_HOST_BUDGET_ATTESTATION_PATH");
+string? hostBudgetAttestationSha256 = Environment.GetEnvironmentVariable("CW_ROSLYN_SANDBOX_HOST_BUDGET_ATTESTATION_SHA256");
+if (string.IsNullOrWhiteSpace(hostBudgetAttestationPath) || string.IsNullOrWhiteSpace(hostBudgetAttestationSha256))
+{
+    Console.WriteLine("NOT RUN: trusted host-budget attestation path and externally pinned SHA-256 are required.");
+    return 0;
+}
+
 int assertions = 0;
 void Check(bool condition, string name)
 {
@@ -25,8 +33,6 @@ void Check(bool condition, string name)
 }
 string Sha(ReadOnlySpan<byte> data) => Convert.ToHexString(SHA256.HashData(data)).ToLowerInvariant();
 RoslynSandboxBlob Blob(string path, byte[] bytes) => new(path, bytes, Sha(bytes));
-RoslynSandboxBlob Text(string path, string value) => Blob(path, Encoding.UTF8.GetBytes(value));
-
 string runtimeRoot = Required("CW_ROSLYN_SANDBOX_RUNTIME_ROOT");
 string driverRoot = Required("CW_ROSLYN_SANDBOX_DRIVER_ROOT");
 string generatorPath = Required("CW_ROSLYN_SANDBOX_GENERATOR_PATH");
@@ -38,7 +44,7 @@ File.SetUnixFileMode(stagingRoot, UnixFileMode.UserRead | UnixFileMode.UserWrite
 var seedOptions = new LinuxRoslynSandboxHostOptions(runtimeRoot, driverRoot,
     "CircuitWeave.RoslynSandbox.Linux.dll", "/usr/bin/bwrap", cgroupRoot, stagingRoot,
     new("roslyn", new string('0', 64)), new("runtime", new string('0', 64)),
-    new("driver", new string('0', 64)));
+    new("driver", new string('0', 64)), hostBudgetAttestationPath, hostBudgetAttestationSha256);
 (string roslynSha, string runtimeSha, string driverSha) = LinuxRoslynGeneratorSandboxHost.ComputeConfiguredPins(seedOptions);
 var options = seedOptions with
 {
@@ -54,17 +60,26 @@ string[] tpa = ((string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES"))?
     throw new InvalidOperationException("Trusted platform reference inventory absent.");
 RoslynSandboxBlob[] references = tpa.Select((path, index) => Blob(
     $"references/{index:D4}-{Path.GetFileName(path)}", File.ReadAllBytes(path))).ToArray();
-byte[] profile = JsonSerializer.SerializeToUtf8Bytes(new SandboxProfile(
-    "circuitweave.roslyn-generator-profile/v1", "15.0", "enable", false, []));
+SandboxProfile compilerProfile = new(
+    "circuitweave.roslyn-generator-profile/v3", "Fixture.TargetAssembly", "dynamically-linked-library",
+    "release", true, false, "15.0", "parse", "regular", "utf-8", "enable", false, [], []);
+byte[] profile = JsonSerializer.SerializeToUtf8Bytes(compilerProfile);
 
-RoslynGeneratorSandboxRequest BuildRequest(string additionalText, RoslynSandboxLimits? limits = null) => new(
-    Blob("profile/csc.json", profile),
-    [Text("sources/Input.cs", "namespace Input; public static class Seed { public const int Value = 1; }")],
+RoslynGeneratorSandboxRequest BuildRequest(string additionalText, RoslynSandboxLimits? limits = null,
+    byte[]? compilerProfileBytes = null, bool emptySource = false, byte[]? analyzerConfig = null,
+    string? sourceVirtualPath = null, string? additionalVirtualPath = null, byte[]? embeddedPayload = null) => new(
+    Blob("profile/csc.json", compilerProfileBytes ?? profile),
+    [new RoslynSandboxBlob(emptySource ? "sources/Empty.cs" : "sources/Input.cs",
+        emptySource ? [] : Encoding.UTF8.GetBytes("namespace Input; public static class Seed { public const int Value = 1; }"),
+        Sha(emptySource ? [] : Encoding.UTF8.GetBytes("namespace Input; public static class Seed { public const int Value = 1; }")),
+        sourceVirtualPath ?? (emptySource ? "sources/Empty.cs" : "sources/Input.cs"))],
     references,
     [Blob("analyzers/HostileGenerator.dll", generator)],
-    [Text("additional/data.txt", additionalText)],
+    [new RoslynSandboxBlob("additional/data.txt", Encoding.UTF8.GetBytes(additionalText), Sha(Encoding.UTF8.GetBytes(additionalText)), additionalVirtualPath ?? "additional/data.txt")],
     options.ExpectedRoslyn, options.ExpectedRuntime, options.ExpectedDriver,
-    limits ?? new RoslynSandboxLimits(50_000, 100_000, 1L << 30, 64, 30_000, 16, 1L << 20, 4L << 20));
+    limits ?? new RoslynSandboxLimits(50_000, 100_000, 1L << 30, 64, 30_000, 16, 1L << 20, 4L << 20),
+    analyzerConfig is null ? [] : [Blob("analyzer-configs/build.globalconfig", analyzerConfig)],
+    embeddedPayload is null ? [] : [Blob("embedded/source.cs", embeddedPayload)]);
 
 RoslynGeneratorSandboxRequest positiveRequest = BuildRequest("pinned-input-bytes");
 RoslynGeneratorSandboxResult positive = await host.ExecuteAsync(positiveRequest);
@@ -74,6 +89,61 @@ Check(!positiveValidation.Refused && positive.ExitCode == 0 && positive.Generate
 Check(positive.Receipt.CgroupAttachedBeforeExec && positive.Receipt.DescendantsReaped &&
     positive.Receipt.NetworkDenied && positive.Receipt.InputsReadOnly && positive.Receipt.HostFilesystemsHidden,
     "supervisor reports enforced namespaces, mount policy, cgroup placement and cleanup");
+RoslynGeneratorSandboxRequest emptySourceRequest = BuildRequest("pinned-input-bytes", emptySource: true);
+RoslynGeneratorSandboxResult emptySourceResult = await host.ExecuteAsync(emptySourceRequest);
+Check(emptySourceResult.ExitCode == 0 && emptySourceResult.GeneratedSources.Length == 1 &&
+    !RoslynSandboxReceiptVerifier.Validate(emptySourceRequest, emptySourceResult).Refused,
+    "native worker reads a zero-byte source under its empty-content SHA-256 pin");
+byte[] globalConfigBytes = Encoding.UTF8.GetBytes("is_global = true\nbuild_property.FeatureFlag = enabled\n");
+RoslynGeneratorSandboxRequest analyzerConfigRequest = BuildRequest("analyzer-config-probe", analyzerConfig: globalConfigBytes,
+    sourceVirtualPath: @"C:\golden\src\VirtualInput.cs", additionalVirtualPath: @"C:\golden\config\data.txt");
+RoslynGeneratorSandboxResult analyzerConfigResult = await host.ExecuteAsync(analyzerConfigRequest);
+string analyzerConfigGenerated = analyzerConfigResult.GeneratedSources.Length == 1
+    ? Encoding.UTF8.GetString(analyzerConfigResult.GeneratedSources[0].Bytes) : string.Empty;
+Check(analyzerConfigResult.ExitCode == 0 && analyzerConfigGenerated.Contains("enabled", StringComparison.Ordinal) &&
+    analyzerConfigGenerated.Contains(JsonSerializer.Serialize(@"C:\golden\src\VirtualInput.cs"), StringComparison.Ordinal) &&
+    analyzerConfigGenerated.Contains(JsonSerializer.Serialize(@"C:\golden\config\data.txt"), StringComparison.Ordinal),
+    "native generator receives pinned global analyzer-config option and original source/additional virtual paths");
+SandboxProfile featureProfile = compilerProfile with
+{
+    Features = ["InterceptorsNamespaces=;Microsoft.Extensions.Validation.Generated"]
+};
+RoslynGeneratorSandboxRequest featureRequest = BuildRequest("feature-options-probe",
+    compilerProfileBytes: JsonSerializer.SerializeToUtf8Bytes(featureProfile));
+RoslynGeneratorSandboxResult featureResult = await host.ExecuteAsync(featureRequest);
+string featureGenerated = featureResult.GeneratedSources.Length == 1
+    ? Encoding.UTF8.GetString(featureResult.GeneratedSources[0].Bytes) : string.Empty;
+Check(featureResult.ExitCode == 0 && featureGenerated.Contains(";Microsoft.Extensions.Validation.Generated", StringComparison.Ordinal),
+    "native GeneratorDriver observes captured Csc parse feature key/value through CSharpParseOptions");
+RoslynGeneratorSandboxRequest malformedAnalyzerConfigRequest = BuildRequest("pinned-input-bytes",
+    analyzerConfig: Encoding.UTF8.GetBytes("is_global = true\n[*.cs]\nbuild_property.X = y\n"));
+RoslynGeneratorSandboxResult malformedAnalyzerConfigResult = await host.ExecuteAsync(malformedAnalyzerConfigRequest);
+Check(malformedAnalyzerConfigResult.ExitCode != 0 && malformedAnalyzerConfigResult.GeneratedSources.Length == 0 &&
+    RoslynSandboxReceiptVerifier.Validate(malformedAnalyzerConfigRequest, malformedAnalyzerConfigResult).Refused,
+    "unsupported section-based analyzer config refuses before generator execution");
+RoslynGeneratorSandboxRequest embeddedRequest = BuildRequest("pinned-input-bytes",
+    embeddedPayload: Encoding.UTF8.GetBytes("embedded source payload"));
+RoslynGeneratorSandboxResult embeddedResult = await host.ExecuteAsync(embeddedRequest);
+Check(embeddedRequest.EmbeddedFiles.Length == 1 && embeddedResult.ExitCode == 0 &&
+    embeddedResult.GeneratedSources.Length == 1 &&
+    RoslynSandboxReceiptVerifier.Validate(embeddedRequest, embeddedResult).EvidenceLevel == "StructuralOnly",
+    "native v3 worker reads and pins embedded-source payload while keeping it outside GeneratorDriver inputs");
+byte[] legacyProfile = JsonSerializer.SerializeToUtf8Bytes(compilerProfile with
+{ Schema = "circuitweave.roslyn-generator-profile/v1" });
+RoslynGeneratorSandboxRequest legacyProfileRequest = BuildRequest("pinned-input-bytes",
+    compilerProfileBytes: legacyProfile);
+RoslynGeneratorSandboxResult legacyProfileResult = await host.ExecuteAsync(legacyProfileRequest);
+Check(legacyProfileResult.ExitCode != 0 && legacyProfileResult.GeneratedSources.Length == 0 &&
+    RoslynSandboxReceiptVerifier.Validate(legacyProfileRequest, legacyProfileResult).Refused,
+    "legacy generator profile schema refuses before candidate output");
+byte[] unsupportedOptionsProfile = JsonSerializer.SerializeToUtf8Bytes(compilerProfile with
+{ OptimizationLevel = "debug" });
+RoslynGeneratorSandboxRequest unsupportedOptionsRequest = BuildRequest("pinned-input-bytes",
+    compilerProfileBytes: unsupportedOptionsProfile);
+RoslynGeneratorSandboxResult unsupportedOptionsResult = await host.ExecuteAsync(unsupportedOptionsRequest);
+Check(unsupportedOptionsResult.ExitCode != 0 && unsupportedOptionsResult.GeneratedSources.Length == 0 &&
+    RoslynSandboxReceiptVerifier.Validate(unsupportedOptionsRequest, unsupportedOptionsResult).Refused,
+    "unsupported optimization mode refuses before candidate output");
 Check(positive.GeneratedSources[0].HintName == "Generated.g.cs" &&
     Encoding.UTF8.GetString(positive.GeneratedSources[0].Bytes).Contains("pinned-input-bytes", StringComparison.Ordinal),
     "generated bytes and hint name returned through bounded protocol");
@@ -87,13 +157,21 @@ RoslynGeneratorSandboxRequest forgedRequest = BuildRequest("forged-frame");
 RoslynGeneratorSandboxResult forged = await host.ExecuteAsync(forgedRequest);
 RoslynSandboxValidation forgedValidation = RoslynSandboxReceiptVerifier.Validate(forgedRequest, forged);
 Check(forged.ExitCode == 0 && forged.GeneratedSources.Length == 1 &&
-    forged.GeneratedSources[0].HintName == "Forged.g.cs" && !forgedValidation.Refused,
-    "hostile generator can forge the worker output frame; structural receipt does not prove GeneratorDriver completion");
+    forged.GeneratedSources[0].HintName == "Forged.g.cs" && !forgedValidation.Refused &&
+    forgedValidation.EvidenceLevel == "StructuralOnly" &&
+    forgedValidation.Execution == "NotEstablished" && forgedValidation.Admission == "NotAdmitted",
+    "forged worker frame can pass structural checks but remains explicitly non-executed and not admitted");
 RoslynGeneratorSandboxResult alteredReceipt = new(positive.RequestDigest, positive.ExitCode,
     positive.TimedOut, positive.Cancelled, positive.StandardOutputSha256, positive.StandardErrorSha256,
     positive.GeneratedSources, positive.Receipt with { NetworkDenied = false });
 Check(RoslynSandboxReceiptVerifier.Validate(positiveRequest, alteredReceipt).Refused,
     "independent structural verifier refuses altered isolation receipt controls");
+
+RoslynGeneratorSandboxRequest compileErrorRequest = BuildRequest("compile-error");
+RoslynGeneratorSandboxResult compileError = await host.ExecuteAsync(compileErrorRequest);
+Check(compileError.ExitCode != 0 && compileError.GeneratedSources.Length == 0 &&
+    RoslynSandboxReceiptVerifier.Validate(compileErrorRequest, compileError).Refused,
+    "generated compilation errors refuse before candidate outputs are returned");
 
 RoslynGeneratorSandboxRequest pidsRequest = BuildRequest("pids-probe", new RoslynSandboxLimits(
     50_000, 100_000, 1L << 30, 32, 30_000, 16, 1L << 20, 4L << 20));
@@ -167,5 +245,7 @@ return 0;
 static string Required(string name) => Environment.GetEnvironmentVariable(name) is { Length: > 0 } value
     ? value : throw new InvalidOperationException("Missing required test host setting: " + name);
 
-sealed record SandboxProfile(string Schema, string LanguageVersion, string NullableMode,
-    bool CheckOverflow, string[] Defines);
+sealed record SandboxProfile(string Schema, string AssemblyName, string OutputKind, string OptimizationLevel,
+    bool Deterministic, bool AllowUnsafe, string LanguageVersion, string DocumentationMode,
+    string SourceKind, string SourceEncoding, string NullableMode, bool CheckOverflow, string[] Defines,
+    string[] Features);

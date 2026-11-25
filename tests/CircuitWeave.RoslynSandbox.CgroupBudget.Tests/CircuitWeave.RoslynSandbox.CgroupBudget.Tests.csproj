@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>CircuitWeave.RoslynSandbox.CgroupBudget.Tests</AssemblyName>
+    <RootNamespace>CircuitWeave.RoslynSandbox.CgroupBudget.Tests</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/CircuitWeave.RoslynSandbox.Linux/CircuitWeave.RoslynSandbox.Linux.csproj" />
+  </ItemGroup>
+</Project>

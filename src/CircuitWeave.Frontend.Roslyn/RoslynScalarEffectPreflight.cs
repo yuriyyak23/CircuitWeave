@@ -145,6 +145,13 @@ public sealed class RoslynScalarEffectPreflight
                     if (!Scalar(parameter.Type))
                         Error("HWR0400", "Non-scalar parameter reference.", operation);
                     break;
+                case IFieldReferenceOperation field:
+                    if (!field.Field.IsConst || !field.Field.HasConstantValue ||
+                        field.Instance is not null || !Scalar(field.Type) ||
+                        !SymbolEqualityComparer.Default.Equals(field.Field.ContainingAssembly,
+                            method.ContainingAssembly) || field.Field.DeclaringSyntaxReferences.Length != 1)
+                        Error("HWR0407", "Only source-owned static scalar constants are supported.", operation);
+                    break;
                 case ILiteralOperation literal:
                     if (!Scalar(literal.Type))
                         Error("HWR0406", "Non-scalar literal.", operation);

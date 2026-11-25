@@ -5,6 +5,7 @@
   <ItemGroup>
     <ProjectReference Include="../CircuitWeave.Frontend.Abstractions/CircuitWeave.Frontend.Abstractions.csproj" />
     <ProjectReference Include="../CircuitWeave.Bindings/CircuitWeave.Bindings.csproj" />
+    <ProjectReference Include="../CircuitWeave.RoslynSandbox/CircuitWeave.RoslynSandbox.csproj" />
   </ItemGroup>
   <!-- SDK-provided Roslyn for compile-time skeleton; replace with a pinned NuGet package after qualification. -->
   <ItemGroup>
