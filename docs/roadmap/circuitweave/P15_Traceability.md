@@ -1,5 +1,7 @@
 # P15 — Post-merge versioned requirement-to-method traceability
 
+Current status: [STATUS](../../current/STATUS.md) and [COMPATIBILITY](../../current/COMPATIBILITY.md). This document retains its dated baseline, target dependencies and historical receipts; it does not establish current qualification or supersede approved contracts.
+
 **Source snapshot:** `85c45bea27eb79acb1a3bcd1c6e2753e175b6e8e` (2026-11-10); original normative ZIP not supplied, coverage `UNVERIFIED_MISSING_SOURCE`. [Normative gap](../../architecture/NORMATIVE_GAP_P15.md).
 
 Roadmap P0–P10 milestones and independent P00–P17 pools use distinct IDs. G0–G8 are remediation gates. Per-row pinned Git blob IDs are stored in [JSON matrix](P15_Traceability.v1.json). Unrelated main commits after a P15 docs-only merge do not invalidate identical source; modifying any traced code/test does.

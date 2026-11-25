@@ -8,11 +8,11 @@ Target .NET 11 and C# 15 for compiler tooling and component authoring. Host may 
 
 ## Non-negotiable invariants
 
-Do not treat all C#15 constructs as hardware. Current repo SDK version is pinned to an explicit RC2 build; upgrading requires compatibility qualification. Build success not RTL equivalence.
+Do not treat all C#15 constructs as hardware. CW host pins stable 11.0.100 (roll-forward/prerelease disabled). Golden reference RC2 is a separate comparison lane; upgrades require scoped qualification. SDK Roslyn references coexist with centrally pinned NuGet Microsoft.CodeAnalysis 5.12.0; resolved graph NOT RUN. Build success not RTL equivalence.
 
 ## Initial work
 
-Avoid external dependencies in scaffold until a compatible pinned NuGet package is approved.
+Review resolved assembly identities and runtime loading before changing pins. See [toolchain](../architecture/toolchain.md). Original Whitebook parity remains UNVERIFIED_MISSING_SOURCE.
 
 ## Related sources
 

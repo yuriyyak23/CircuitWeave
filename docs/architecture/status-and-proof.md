@@ -16,4 +16,6 @@ Do not return success for:
 - incompatible external IP latency/protocol/license;
 - missing independent C#↔RTL evidence.
 
-Current scaffold is deliberately NotImplementedException for semantic work, so none of these paths can return accepted RTL.
+Current bounded implementations include source resolution/re-emission, structural elaboration, canonical HWIR and semantic validation, pass execution and candidate transport. None alone establishes acceptance. Production CIRCT EmitAsync returns HWC0709; experimental native adapters may throw NotImplementedException. See [current matrix](../current/STATUS.md).
+
+Bridge Candidate/Rejected/Blocked is a transport disposition, not manifest Verified. Checksum binds bytes, not issuer or semantics. A signature binds issuer and scope; independent proof still must be checked. P02 raw evidence payload, P06 artifact-set digest and P08 references are distinct domains; do not substitute one for another.

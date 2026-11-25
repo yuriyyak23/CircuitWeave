@@ -1,0 +1,86 @@
+{
+  "reviewDate": "2026-11-26",
+  "base": "66ffa4af96c3a8dbb1fb65f8cb8b31b1c3acae2c",
+  "review": "PARTIAL",
+  "execution": "NOT RUN",
+  "owners": {
+    "hardware": "CircuitWeave",
+    "softwareFacts": "HardwareBridge",
+    "oracle": "HybridCPU-v2",
+    "consumer": "CircuitWeave.Studio"
+  },
+  "revisions": {
+    "hardwareBridge": "8749de2c1c5cefbae82c22ab7d418f57d640bd71",
+    "goldenReference": "6946ccab9d888f7dae0a4d8e18480f436138acd9",
+    "studio": "6aaff761421b8c66e432d8618f5cfd5685e9fa1f"
+  },
+  "contracts": [
+    {
+      "id": "sidecar/v1",
+      "qualification": "NOT RUN",
+      "paired": "BLOCKED"
+    },
+    {
+      "id": "compiler-facts/v1",
+      "qualification": "NOT RUN",
+      "paired": "BLOCKED"
+    },
+    {
+      "id": "source-snapshot/v1",
+      "qualification": "NOT RUN",
+      "paired": "BLOCKED"
+    },
+    {
+      "id": "source-closure-index/v2",
+      "qualification": "NOT RUN",
+      "paired": "BLOCKED"
+    },
+    {
+      "id": "provenance-index/v2",
+      "qualification": "NOT RUN",
+      "paired": "BLOCKED"
+    },
+    {
+      "id": "executed-csc-link/v1",
+      "qualification": "NOT RUN",
+      "paired": "BLOCKED"
+    },
+    {
+      "id": "staged-v2",
+      "qualification": "NOT RUN",
+      "paired": "BLOCKED"
+    },
+    {
+      "id": "csc-closure-index/v2",
+      "qualification": "NOT RUN",
+      "paired": "BLOCKED"
+    },
+    {
+      "id": "compiler-output-supplement/v3",
+      "qualification": "NOT RUN",
+      "paired": "BLOCKED"
+    },
+    {
+      "id": "compiler-output-supplement/v4",
+      "qualification": "NOT RUN",
+      "paired": "BLOCKED"
+    }
+  ],
+  "blockers": [
+    "DOC-01",
+    "TC-01",
+    "HB-01",
+    "HB-02",
+    "HB-03",
+    "SEM-01",
+    "R3-01",
+    "EDA-01",
+    "STUDIO-01",
+    "P15-01"
+  ],
+  "details": [
+    "STATUS.md",
+    "COMPATIBILITY.md",
+    "INVENTORY.md"
+  ]
+}

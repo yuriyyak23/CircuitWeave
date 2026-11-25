@@ -1,5 +1,7 @@
 # Tool Bridge and Compiler Orchestration (.NET 11)
 
+Current boundary (2026-11-26): [PinnedProcessToolBridge](../../src/CircuitWeave.ToolBridge/PinnedProcessToolBridge.cs) is a bounded trusted-local Linux process adapter, not a sandbox. Executable path hashing and argv/environment pinning do not eliminate path-to-exec races or hostile descendants. Production CIRCT EmitAsync still refuses HWC0709. Candidate bytes, external invocation, independently verified proof, authority receipt and accepted RTL are different stages. [CW-INT-14 security history](../implementation/CW_INT_14_Approved_Isolation_Audit.md) and [current gates](../current/STATUS.md) distinguish approved OS isolation from trusted-host execution. No native invocation was performed in this review.
+
 ## Reason for the extension
 
 `Task.Run(Action)` and `Task.Run(Func<T>)` enqueue synchronous C# work on ThreadPool. They are useful (with bounded concurrency) for CPU-bound Roslyn and internal analysis, **not** to run CIRCT, Verilator, Yosys, FuseSoC or FPGA programs. External tools are native processes and require explicit executable identity, argv, working directory, environment, stdout/stderr, cancellation and tool provenance. File and process I/O should remain asynchronous, without fake `Task.Run(() => process.WaitForExit())`.

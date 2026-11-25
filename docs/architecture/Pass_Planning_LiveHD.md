@@ -1,5 +1,7 @@
 # LiveHD-informed pass scheduling without replacing CircuitWeave
 
+Current qualification note (2026-11-26): [planner](../../src/CircuitWeave.Orchestration/HardwarePassPlanning.cs) produces logical ordering; [DeterministicHardwarePassExecutor.RunAsync](../../src/CircuitWeave.Orchestration/PassExecution/DeterministicHardwarePassExecutor.cs) is a separate bounded implementation with declared effects and execution journal. The original design below is retained; future-contract wording is historical where implementation now exists. Declared effects are not equivalence; arbitrary host Describe(), external tools and unrestricted concurrency are not guaranteed deterministic. Execution tests and cache/ordering parity NOT RUN in this review.
+
 Reference: Wang et al., **A Multi-threaded Fast Hardware Compiler for HDLs**, ACM CC 2023, DOI [10.1145/3578360.3580254](https://doi.org/10.1145/3578360.3580254), especially §§3.2, 4.1–4.2, Figure 2 and Table 1. The authors distinguish **HIR** (source-friendly, preserving structured control flow) from **LIR** (lower-level hardware graph), and **fully parallel** from **bottom-up dependency-aware** module passes. They also group locality-sensitive transformations. Their reported performance was measured on their own benchmarks/hardware in 2023 and must not be assigned to CircuitWeave.
 
 ## Scope of adoption

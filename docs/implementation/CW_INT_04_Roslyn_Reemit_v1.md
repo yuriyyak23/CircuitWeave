@@ -1,5 +1,7 @@
 # CW-INT-04 — independent Roslyn source re-emission slice (partial; NO-GO)
 
+Current status: [STATUS](../current/STATUS.md) and [COMPATIBILITY](../current/COMPATIBILITY.md). This document retains its dated baseline, target dependencies and historical receipts; it does not establish current qualification or supersede approved contracts.
+
 **2026-11-19.** Core-owned `master` baseline:
 `26724fc70a1cb7c403aa50d8e0f41383202a22ac` (post-merge of PR #7,
 #2, #3 and #4). [Architecture master plan](../roadmap/circuitweave/11_Compiler_Pipeline_Automation_Master_Plan.md),

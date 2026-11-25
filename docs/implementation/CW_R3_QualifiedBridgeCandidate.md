@@ -1,5 +1,7 @@
 # CW-R3 — qualified Bridge-v2 candidate-only Core composition
 
+Current status: [STATUS](../current/STATUS.md) and [COMPATIBILITY](../current/COMPATIBILITY.md). This document retains its dated baseline, target dependencies and historical receipts; it does not establish current qualification or supersede approved contracts.
+
 **Scope:** CircuitWeave Core, opt-in. The existing seven `CompilationStage` ordinals and
 `cw.build-stage-receipt/v1` are unchanged. HardwareBridge only supplies read-only
 software facts; its `Candidate` state is **never** trusted as verified C# source or

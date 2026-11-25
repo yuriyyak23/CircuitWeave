@@ -1,5 +1,9 @@
 # Документация CircuitWeave
 
+- [Current status and blockers](current/STATUS.md)
+- [Bridge compatibility](current/COMPATIBILITY.md)
+- [Document inventory](current/INVENTORY.md)
+
 Исходники, вычисленный проект и результаты текущих проверок имеют приоритет над документами. Датированные отчёты в `implementation/` и документы в дорожных картах фиксируют состояние на момент создания; не считайте их текущим подтверждением реализации или CI.
 
 - [Архитектура и протокол Studio](architecture/Studio_Interchange.md)

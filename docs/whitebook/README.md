@@ -1,5 +1,7 @@
 # Whitebook v0.2 — CircuitWeave architecture adaptation
 
+Current code/qualification status is maintained in [STATUS](../current/STATUS.md); the adaptation does not supersede approved wire contracts or independent evidence rules. Proposed ADRs are not approved by being listed.
+
 This folder tracks the v0.2 design decision set originally prepared for the HybridCPU hardware-compiler effort, now translated into independent CircuitWeave library contracts.
 
 Normative rule: **Attributes = intent; Bindings Manifest = checkable source/implementation mapping; HwComponent = structural elaboration; HWIR = hardware semantics; Verification = acceptance authority.**
