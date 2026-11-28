@@ -20,7 +20,8 @@ public sealed record HardwareAdmissionReport(
 public sealed record HardwareFrontendResult(
     HardwareAdmissionReport Admission,
     HwDesign? CandidateDesign,
-    IReadOnlyList<HwSourceOrigin> SourceMaps);
+    IReadOnlyList<HwSourceOrigin> SourceMaps,
+    IReadOnlyList<string>? OwnedBodySourcePaths = null);
 
 public interface IHardwareFrontend
 {

@@ -50,6 +50,12 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
     public HardwareAdmissionReport AnalyzeBody(IMethodSymbol method, IOperation body,
         ControlFlowGraph? cfg, HardwareBindingEntry binding,
         CancellationToken cancellationToken = default)
+        => AnalyzeBodyWithProjectGraph(method, body, cfg, binding, null, cancellationToken);
+
+    public HardwareAdmissionReport AnalyzeBodyWithProjectGraph(IMethodSymbol method, IOperation body,
+        ControlFlowGraph? cfg, HardwareBindingEntry binding,
+        IReadOnlyList<RoslynProjectCompilationNode>? projectGraph,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(method);
         ArgumentNullException.ThrowIfNull(body);
@@ -120,7 +126,28 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
         // Preserve effect-specific HWR040x diagnostics even when structural
         // method ownership has already failed. Neither check can make the
         // result Admitted unless both independently succeed.
-        RoslynScalarEffectResult effects = new RoslynScalarEffectPreflight().Analyze(method, body, cancellationToken);
+        IMethodSymbol? ResolveProjectSource(IMethodSymbol referenced)
+        {
+            if (projectGraph is null)
+                return SymbolEqualityComparer.Default.Equals(referenced.ContainingAssembly, method.ContainingAssembly)
+                    ? referenced : null;
+            string assembly = referenced.ContainingAssembly.Identity.ToString();
+            RoslynProjectCompilationNode? ownerNode = projectGraph.SingleOrDefault(node =>
+                node.Compilation.Assembly.Identity.ToString() == assembly);
+            if (ownerNode is null) return null;
+            string? declarationId = DocumentationCommentId.CreateDeclarationId(referenced.OriginalDefinition);
+            IMethodSymbol[] matches = declarationId is null ? [] :
+                DocumentationCommentId.GetSymbolsForDeclarationId(declarationId, ownerNode.Compilation)
+                    .OfType<IMethodSymbol>().Where(candidate =>
+                        candidate.ContainingAssembly.Identity.ToString() == assembly &&
+                        candidate.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) ==
+                        referenced.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat))
+                    .Distinct<IMethodSymbol>(SymbolEqualityComparer.Default).ToArray();
+            return matches.Length == 1 ? matches[0].OriginalDefinition : null;
+        }
+
+        RoslynScalarEffectResult effects = new RoslynScalarEffectPreflight()
+            .Analyze(method, body, cancellationToken, ResolveProjectSource);
         errors.AddRange(effects.Diagnostics);
         if (errors.Count != 0)
             return Report(errors, binding);
@@ -148,27 +175,28 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
         // to semantic analysis; external provenance is still checked by Extract.
         if (errors.Count == 0)
         {
-            SyntaxTree[] trees = model.Compilation.SyntaxTrees.ToArray();
-            string[] paths = trees.Select(t => t.FilePath.Replace('\\', '/')).ToArray();
-            if (paths.Distinct(StringComparer.Ordinal).Count() != paths.Length)
-                Error(RoslynCfgDiagnosticCodes.UnownedBody,
-                    "Duplicate source tree paths prevent unambiguous owned-body closure.");
-            else
+            try
             {
-                Dictionary<string, string> pins = trees.ToDictionary(t => t.FilePath.Replace('\\', '/'),
-                    RoslynHardwareSymbolFingerprint.ComputeSourceDigest,
-                    StringComparer.Ordinal);
-                try
+                if (projectGraph is not null)
+                    new RoslynProjectGraphOwnedClosureAnalyzer().Analyze(model.Compilation, method,
+                        projectGraph, maxMethods: 16, cancellationToken: cancellationToken);
+                else
                 {
-                    new RoslynOwnedBodyClosureAnalyzer().Analyze(
-                        model.Compilation, method, pins, maxMethods: 16,
-                        cancellationToken: cancellationToken);
-                }
-                catch (RoslynOwnedClosureException ex)
-                {
-                    Error(ex.Code, ex.Message);
+                    SyntaxTree[] trees = model.Compilation.SyntaxTrees.ToArray();
+                    string[] paths = trees.Select(t => t.FilePath.Replace('\\', '/')).ToArray();
+                    if (paths.Distinct(StringComparer.Ordinal).Count() != paths.Length)
+                        Error(RoslynCfgDiagnosticCodes.UnownedBody,
+                            "Duplicate source tree paths prevent unambiguous owned-body closure.");
+                    else
+                    {
+                        Dictionary<string, string> pins = trees.ToDictionary(t => t.FilePath.Replace('\\', '/'),
+                            RoslynHardwareSymbolFingerprint.ComputeSourceDigest, StringComparer.Ordinal);
+                        new RoslynOwnedBodyClosureAnalyzer().Analyze(model.Compilation, method, pins,
+                            maxMethods: 16, cancellationToken: cancellationToken);
+                    }
                 }
             }
+            catch (RoslynOwnedClosureException ex) { Error(ex.Code, ex.Message); }
 
             if (errors.Count == 0)
             {
@@ -178,7 +206,14 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
                 while (pending.Count > 0)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    IMethodSymbol current = pending.Dequeue().OriginalDefinition;
+                    IMethodSymbol? ownedCurrent = ResolveProjectSource(pending.Dequeue());
+                    if (ownedCurrent is null)
+                    {
+                        Error(RoslynOwnedClosureDiagnosticCodes.ExternalCall,
+                            "Helper call is outside the captured project graph.");
+                        break;
+                    }
+                    IMethodSymbol current = ownedCurrent.OriginalDefinition;
                     if (!visited.Add(current)) continue;
                     if (visited.Count > 16)
                     {
@@ -188,7 +223,10 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
                     MethodDeclarationSyntax declarationOfCall = current.DeclaringSyntaxReferences
                         .Select(x => x.GetSyntax(cancellationToken))
                         .OfType<MethodDeclarationSyntax>().Single();
-                    SemanticModel helperModel = model.Compilation.GetSemanticModel(declarationOfCall.SyntaxTree);
+                    CSharpCompilation helperCompilation = projectGraph?.SingleOrDefault(node =>
+                        node.Compilation.Assembly.Identity.Equals(current.ContainingAssembly.Identity))?.Compilation as CSharpCompilation
+                        ?? (CSharpCompilation)model.Compilation;
+                    SemanticModel helperModel = helperCompilation.GetSemanticModel(declarationOfCall.SyntaxTree);
                     IOperation? helperBody = declarationOfCall.Body is not null
                         ? helperModel.GetOperation(declarationOfCall.Body, cancellationToken)
                         : (helperModel.GetOperation(declarationOfCall, cancellationToken)
@@ -201,7 +239,7 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
                     if (!SymbolEqualityComparer.Default.Equals(current, method))
                     {
                         RoslynScalarEffectResult helperEffects = new RoslynScalarEffectPreflight()
-                            .Analyze(current, helperBody, cancellationToken);
+                            .Analyze(current, helperBody, cancellationToken, ResolveProjectSource);
                         errors.AddRange(helperEffects.Diagnostics);
                     }
                     void VisitCalls(IOperation operation)
@@ -292,7 +330,7 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
     {
         if (blocks.Count != 6 || blocks.Any(b => !b.IsReachable) ||
             conditional.WhenFalse is null || conditional.Condition is not IBinaryOperation
-            { OperatorKind: BinaryOperatorKind.Equals, OperatorMethod: null } equality ||
+            { OperatorKind: BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals or BinaryOperatorKind.LessThan or BinaryOperatorKind.GreaterThan or BinaryOperatorKind.LessThanOrEqual or BinaryOperatorKind.GreaterThanOrEqual, OperatorMethod: null } equality ||
             !SymbolEqualityComparer.Default.Equals(equality.LeftOperand.Type, equality.RightOperand.Type))
             return false;
 

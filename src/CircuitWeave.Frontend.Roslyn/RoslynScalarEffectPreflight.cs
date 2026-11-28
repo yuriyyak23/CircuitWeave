@@ -18,7 +18,8 @@ public sealed record RoslynScalarEffectResult(bool SafeSubset,
 public sealed class RoslynScalarEffectPreflight
 {
     public RoslynScalarEffectResult Analyze(IMethodSymbol method, IOperation body,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Func<IMethodSymbol, IMethodSymbol?>? projectSourceResolver = null)
     {
         ArgumentNullException.ThrowIfNull(method);
         ArgumentNullException.ThrowIfNull(body);
@@ -70,7 +71,7 @@ public sealed class RoslynScalarEffectPreflight
                     break;
                 case IConditionalOperation conditional:
                     if (conditional.WhenFalse is null ||
-                        conditional.Condition is not IBinaryOperation { OperatorKind: BinaryOperatorKind.Equals } equality ||
+                        conditional.Condition is not IBinaryOperation { OperatorKind: BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals or BinaryOperatorKind.LessThan or BinaryOperatorKind.GreaterThan or BinaryOperatorKind.LessThanOrEqual or BinaryOperatorKind.GreaterThanOrEqual } equality ||
                         equality.OperatorMethod is not null || equality.IsChecked ||
                         equality.Type?.SpecialType != SpecialType.System_Boolean ||
                         !Scalar(equality.LeftOperand.Type) ||
@@ -78,7 +79,7 @@ public sealed class RoslynScalarEffectPreflight
                         !Scalar(conditional.Type) ||
                         !SymbolEqualityComparer.Default.Equals(conditional.WhenTrue.Type, conditional.Type) ||
                         !SymbolEqualityComparer.Default.Equals(conditional.WhenFalse.Type, conditional.Type))
-                        Error("HWR0407", "Only scalar conditional expressions selected by built-in equal-width primitive equality are supported.", operation);
+                        Error("HWR0407", "Only scalar conditional expressions selected by built-in equality or relational comparisons are supported.", operation);
                     break;
                 case IVariableDeclaratorOperation variable:
                     if (variable.Initializer is null || !Scalar(variable.Symbol.Type) ||
@@ -86,11 +87,12 @@ public sealed class RoslynScalarEffectPreflight
                         Error("HWR0402", "Only initialized scalar locals are supported.", operation);
                     break;
                 case IInvocationOperation invocation:
-                    IMethodSymbol target = invocation.TargetMethod;
-                    if (!target.IsStatic || target.IsVirtual || target.IsAbstract ||
+                    IMethodSymbol referencedTarget = invocation.TargetMethod;
+                    IMethodSymbol? target = SymbolEqualityComparer.Default.Equals(
+                        referencedTarget.ContainingAssembly, method.ContainingAssembly)
+                        ? referencedTarget : projectSourceResolver?.Invoke(referencedTarget);
+                    if (target is null || !target.IsStatic || target.IsVirtual || target.IsAbstract ||
                         target.IsGenericMethod || target.IsExtern ||
-                        !SymbolEqualityComparer.Default.Equals(target.ContainingAssembly,
-                            method.ContainingAssembly) ||
                         target.DeclaringSyntaxReferences.Length != 1 ||
                         !Scalar(target.ReturnType) ||
                         target.Parameters.Any(p => !Scalar(p.Type) || p.RefKind != RefKind.None))
@@ -105,22 +107,25 @@ public sealed class RoslynScalarEffectPreflight
                         Error("HWR0404", "Checked, non-scalar or user-defined conversion refused.", operation);
                     break;
                 case IUnaryOperation unary:
-                    // Only primitive width-preserving integer unary semantics; checked
-                    // negation and user-defined operators have no qualified fault model.
-                    if (unary.OperatorKind is not (UnaryOperatorKind.Minus or UnaryOperatorKind.BitwiseNegation) ||
-                        unary.OperatorMethod is not null || unary.IsChecked ||
-                        !Word32Or64(unary.Operand.Type) ||
+                    // Only primitive width-preserving integer unary semantics and
+                    // built-in bool negation; user-defined operators have no qualified fault model.
+                    bool integerUnary = unary.OperatorKind is (UnaryOperatorKind.Minus or UnaryOperatorKind.BitwiseNegation) &&
+                        Word32Or64(unary.Operand.Type);
+                    bool booleanNot = unary.OperatorKind == UnaryOperatorKind.Not &&
+                        unary.Operand.Type?.SpecialType == SpecialType.System_Boolean &&
+                        unary.Type?.SpecialType == SpecialType.System_Boolean;
+                    if ((!integerUnary && !booleanNot) || unary.OperatorMethod is not null || unary.IsChecked ||
                         !SymbolEqualityComparer.Default.Equals(unary.Operand.Type, unary.Type))
                         Error("HWR0408", "Unsupported, checked or width-changing unary operation.", operation);
                     break;
                 case IBinaryOperation binary:
-                    if (binary.OperatorKind == BinaryOperatorKind.Equals)
+                    if (binary.OperatorKind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals or BinaryOperatorKind.LessThan or BinaryOperatorKind.GreaterThan or BinaryOperatorKind.LessThanOrEqual or BinaryOperatorKind.GreaterThanOrEqual)
                     {
                         if (binary.OperatorMethod is not null || binary.IsChecked ||
                             binary.Type?.SpecialType != SpecialType.System_Boolean ||
                             !Scalar(binary.LeftOperand.Type) ||
                             !SymbolEqualityComparer.Default.Equals(binary.LeftOperand.Type, binary.RightOperand.Type))
-                            Error("HWR0405", "Only built-in equality between equal-width scalar operands is supported.", operation);
+                            Error("HWR0405", "Only built-in equality or relational comparison between equal-width scalar operands is supported.", operation);
                         break;
                     }
                     bool isShift = binary.OperatorKind is BinaryOperatorKind.LeftShift or BinaryOperatorKind.RightShift;

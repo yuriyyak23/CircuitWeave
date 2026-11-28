@@ -23,10 +23,14 @@
     <PackageReference Include="Microsoft.CodeAnalysis" />
   </ItemGroup>
   <ItemGroup>
+    <AssemblyMetadata Include="CircuitWeaveBuildSdkVersion" Value="$(NETCoreSdkVersion)" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="../CircuitWeave.Bindings/CircuitWeave.Bindings.csproj" />
     <ProjectReference Include="../CircuitWeave.Orchestration/CircuitWeave.Orchestration.csproj" />
     <ProjectReference Include="../CircuitWeave.Backend.Circt/CircuitWeave.Backend.Circt.csproj" />
     <ProjectReference Include="../CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj" />
+    <ProjectReference Include="../CircuitWeave.RoslynSandbox/CircuitWeave.RoslynSandbox.csproj" />
     <ProjectReference Include="../CircuitWeave.IP/CircuitWeave.IP.csproj" />
     <ProjectReference Include="../CircuitWeave.Verification/CircuitWeave.Verification.csproj" />
     <ProjectReference Include="../CircuitWeave.HybridCPU/CircuitWeave.HybridCPU.csproj" />

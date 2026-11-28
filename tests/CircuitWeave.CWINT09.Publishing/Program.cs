@@ -233,6 +233,28 @@ try
     Check(File.ReadAllBytes(historySecond.StableManifestPath).SequenceEqual(historyPointer),
         "contradictory RTL stage status cannot change current pointer");
 
+    // A mixed multi-root publication may have no RTL for the selected default
+    // backend while a different independently indexed root emitted candidate RTL.
+    string supplementOnlyRoot = Path.Combine(root, "rtl-supplement-only");
+    Directory.CreateDirectory(supplementOnlyRoot);
+    byte[] supplementaryRtlBytes = Encoding.UTF8.GetBytes(
+        "module independent_root(output logic ready); assign ready = 1'b1; endmodule\n");
+    var supplementOnly = await historyPublisher.PublishAsync(historyRequest with
+    {
+        BuildId = "supplement-only-rtl",
+        Backend = null,
+        Supplements = historyRequest.Supplements!.Append(new StudioSupplementArtifact(
+            "independent-root-rtl", StudioArtifactKind.SystemVerilog,
+            "independent-root.sv", supplementaryRtlBytes, Sha(supplementaryRtlBytes))).ToArray()
+    }, supplementOnlyRoot);
+    using (var supplementManifest = JsonDocument.Parse(File.ReadAllBytes(supplementOnly.StableManifestPath)))
+        Check(supplementOnly.Status == StudioPublicationStatus.CandidateOnly &&
+              supplementManifest.RootElement.GetProperty("artifacts").EnumerateArray().Any(a =>
+                  a.GetProperty("id").GetString() == "independent-root-rtl" &&
+                  a.GetProperty("kind").GetString() == "systemVerilog" &&
+                  a.GetProperty("sha256").GetString() == Sha(supplementaryRtlBytes)),
+            "Completed RTL stage accepts an independently emitted, hash-bound SystemVerilog supplement without labeling it as default backend output");
+
     // After negative mutations were repaired *by the test owner*, a new
     // candidate may commit. The publisher itself never repairs damaged CAS.
     var historyThird = await historyPublisher.PublishAsync(historyNext, historyRoot);

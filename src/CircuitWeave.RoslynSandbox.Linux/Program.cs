@@ -240,7 +240,8 @@ internal static class SandboxWorker
             Assembly assembly = analyzerAssemblies[analyzerIndex];
             SetStage($"generator-types-{analyzerIndex:D3}");
             Type[] types = assembly.GetTypes();
-            foreach (Type type in types.Where(t => !t.IsAbstract && !t.IsInterface))
+            foreach (Type type in types.Where(t => !t.IsAbstract && !t.IsInterface)
+                .OrderBy(t => t.FullName, StringComparer.Ordinal))
             {
                 if (typeof(ISourceGenerator).IsAssignableFrom(type))
                     generators.Add(new TrackingSourceGenerator((ISourceGenerator)(Activator.CreateInstance(type) ?? throw new InvalidDataException("Generator construction failed.")), generatorOrdinal++, analyzerIndex));
@@ -283,14 +284,22 @@ internal static class SandboxWorker
 
         SetStage("output-frame");
         long total = 0;
-        var generated = run.Results.SelectMany(x => x.GeneratedSources).Select(item =>
+        var generated = run.Results.SelectMany(generatorResult =>
         {
-            byte[] bytes = new UTF8Encoding(false).GetBytes(item.SourceText.ToString());
-            total += bytes.Length;
-            if (total > manifest.MaxGeneratedSourceBytes)
-                throw new InvalidDataException("Generated source byte limit exceeded.");
-            return new SandboxWireGenerated(item.HintName,
-                Convert.ToBase64String(bytes), Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant());
+            if (generatorResult.Generator is not TrackingSourceGenerator tracking ||
+                (uint)tracking.AnalyzerIndex >= (uint)manifest.Analyzers.Length)
+                throw new InvalidDataException("Generator output has no captured analyzer lineage.");
+            SandboxWireInput analyzer = manifest.Analyzers[tracking.AnalyzerIndex];
+            return generatorResult.GeneratedSources.Select(item =>
+            {
+                byte[] bytes = new UTF8Encoding(false).GetBytes(item.SourceText.ToString());
+                total += bytes.Length;
+                if (total > manifest.MaxGeneratedSourceBytes)
+                    throw new InvalidDataException("Generated source byte limit exceeded.");
+                return new SandboxWireGenerated(item.HintName,
+                    Convert.ToBase64String(bytes), Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant(),
+                    tracking.GeneratorTypeIdentity, analyzer.Path, analyzer.Sha256);
+            });
         }).ToArray();
         if (generated.Length > manifest.MaxGeneratedSourceCount)
             throw new InvalidDataException("Generated source count limit exceeded.");
@@ -445,6 +454,9 @@ internal static class SandboxWorker
 #pragma warning disable CS0618 // The sandbox must decorate legacy generators to preserve captured input semantics.
     private sealed class TrackingSourceGenerator(ISourceGenerator inner, int ordinal, int analyzerIndex) : ISourceGenerator
     {
+        public int AnalyzerIndex => analyzerIndex;
+        public string GeneratorTypeIdentity => (inner.GetType().Assembly.GetName().Name ?? "") + "::" +
+            (inner.GetType().FullName ?? inner.GetType().Name);
         public void Initialize(GeneratorInitializationContext context)
         {
             SetStage($"generator-init-{ordinal:D3}-analyzer-{analyzerIndex:D3}-start");

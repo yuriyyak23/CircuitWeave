@@ -68,7 +68,7 @@ public static class CirctCandidateWorkspace
             emitted.CirctVersionExitCode != 0 ||
             emitted.CirctExportExitCode != 0 ||
             !string.Equals(emitted.CirctExecutableSha256,
-                CirctScalarCandidateEmitter.QualifiedExecutableSha256,
+                QualifiedExecutableSha256(emitted.VersionToolAudit?.ToolId),
                 StringComparison.Ordinal) ||
             string.IsNullOrWhiteSpace(emitted.SystemVerilogText))
             Refuse("HWC0715", "Unqualified or stale CIRCT scalar candidate.");
@@ -167,7 +167,7 @@ public static class CirctCandidateWorkspace
             receipt.ScalarAdmissionSha256 is not { Length: 64 } ||
             receipt.MlirSha256 is not { Length: 64 } ||
             receipt.CirctExecutableSha256 !=
-                CirctScalarCandidateEmitter.QualifiedExecutableSha256 ||
+                QualifiedExecutableSha256(receipt.VersionToolAudit?.ToolId) ||
             !ValidAudits(receipt.VersionToolAudit, receipt.ExportToolAudit,
                 rtl.Content, null) ||
             receipt.VersionAuditSha256 != receipt.VersionToolAudit!.DeterministicDigest ||
@@ -235,7 +235,7 @@ public static class CirctCandidateWorkspace
         static bool Good(ToolAuditRecord record) =>
             record.ExitCode == 0 && !record.OutputTruncated &&
             record.DiagnosticCode == ToolBridgeDiagnosticCodes.Success &&
-            record.ExecutableSha256 == CirctScalarCandidateEmitter.QualifiedExecutableSha256 &&
+            record.ExecutableSha256 == QualifiedExecutableSha256(record.ToolId) &&
             IsSha256(record.InputSha256) && IsSha256(record.StdoutSha256) &&
             IsSha256(record.StderrSha256) &&
             !string.IsNullOrWhiteSpace(record.ToolId) &&
@@ -246,6 +246,13 @@ public static class CirctCandidateWorkspace
             export.StdoutSha256 == Hash(Encoding.UTF8.GetBytes(sv)) &&
             (stderr is null || export.StderrSha256 == Hash(Encoding.UTF8.GetBytes(stderr)));
     }
+
+    private static string? QualifiedExecutableSha256(string? toolId) => toolId switch
+    {
+        "firtool" => CirctScalarCandidateEmitter.QualifiedExecutableSha256,
+        "circt-opt" => CirctScalarCandidateEmitter.QualifiedCirctOptExecutableSha256,
+        _ => null
+    };
 
     private static string ComputeLoweringDigest(string canonical, string admission,
         string mlir, string binary, string toolId, string versionStdoutSha256,

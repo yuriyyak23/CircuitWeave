@@ -3,6 +3,8 @@
     <OutputType>Exe</OutputType>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="../../src/CircuitWeave.Backend.Abstractions/CircuitWeave.Backend.Abstractions.csproj" />
+    <ProjectReference Include="../../src/CircuitWeave.Backend.Circt/CircuitWeave.Backend.Circt.csproj" />
     <ProjectReference Include="../../src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj" />
     <Reference Include="Microsoft.CodeAnalysis">
       <HintPath>$(MSBuildSDKsPath)/../Roslyn/bincore/Microsoft.CodeAnalysis.dll</HintPath>

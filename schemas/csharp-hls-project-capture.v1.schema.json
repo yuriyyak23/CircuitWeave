@@ -1,0 +1,290 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://circuitweave.dev/schemas/csharp-hls-project-capture.v1.schema.json",
+  "title": "CircuitWeave evaluated C# project capture v1",
+  "description": "Bounded SDK evaluation result. Generator inputs are separate from compiler snapshot sources and metadata references.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "status",
+    "coverage",
+    "targetFramework",
+    "configuration",
+    "sdkVersion",
+    "projectSha256",
+    "snapshot"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "circuitweave.csharp-hls-sdk-project-capture/v1"
+    },
+    "status": {
+      "const": "CapturedSdkEvaluatedCompileItems"
+    },
+    "coverage": {
+      "const": "ProjectEvaluated"
+    },
+    "targetFramework": {
+      "enum": [
+        "net10.0",
+        "net11.0"
+      ]
+    },
+    "configuration": {
+      "enum": [
+        "Debug",
+        "Release"
+      ]
+    },
+    "sdkVersion": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "projectSha256": {
+      "$ref": "#/$defs/digest"
+    },
+    "snapshot": {
+      "$ref": "#/$defs/captureSnapshot"
+    }
+  },
+  "$defs": {
+    "digest": {
+      "type": "string",
+      "pattern": "^[A-Fa-f0-9]{64}$"
+    },
+    "snapshotFile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "sha256",
+        "base64"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "sha256": {
+          "$ref": "#/$defs/digest"
+        },
+        "base64": {
+          "type": "string",
+          "contentEncoding": "base64"
+        }
+      }
+    },
+    "captureSnapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "coverage",
+        "assemblyName",
+        "primarySourcePath",
+        "sources",
+        "metadataReferences",
+        "defines",
+        "sourceRoot",
+        "targetFramework",
+        "projectSha256",
+        "compileItemMode"
+      ],
+      "properties": {
+        "coverage": {
+          "const": "ProjectEvaluated"
+        },
+        "assemblyName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "primarySourcePath": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "sources": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 2048,
+          "items": {
+            "$ref": "#/$defs/snapshotFile"
+          }
+        },
+        "metadataReferences": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 2048,
+          "items": {
+            "$ref": "#/$defs/snapshotFile"
+          }
+        },
+        "defines": {
+          "type": "array",
+          "maxItems": 2048,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        },
+        "sourceRoot": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "targetFramework": {
+          "enum": [
+            "net10.0",
+            "net11.0"
+          ]
+        },
+        "projectSha256": {
+          "$ref": "#/$defs/digest"
+        },
+        "compileItemMode": {
+          "enum": [
+            "ExplicitIncludes",
+            "SdkDefaults"
+          ]
+        },
+        "projectReferences": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "csharp-hls-request.v3.schema.json#/$defs/projectNode"
+          }
+        },
+        "generatorInputs": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "properties": {
+                "analyzerConfigs": {
+                  "items": {
+                    "$ref": "#/$defs/analyzerConfig"
+                  },
+                  "maxItems": 256,
+                  "type": "array"
+                },
+                "embeddedFiles": {
+                  "items": {
+                    "$ref": "#/$defs/embedded"
+                  },
+                  "maxItems": 256,
+                  "type": "array"
+                },
+                "analyzers": {
+                  "items": {
+                    "$ref": "#/$defs/analyzer"
+                  },
+                  "maxItems": 256,
+                  "type": "array"
+                },
+                "additionalFiles": {
+                  "items": {
+                    "$ref": "#/$defs/additional"
+                  },
+                  "maxItems": 2048,
+                  "type": "array"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "analyzers",
+                "additionalFiles",
+                "analyzerConfigs",
+                "embeddedFiles"
+              ],
+              "type": "object"
+            }
+          ]
+        }
+      }
+    },
+    "file": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "sha256",
+        "base64"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 4096
+        },
+        "sha256": {
+          "$ref": "#/$defs/digest"
+        },
+        "base64": {
+          "type": "string",
+          "contentEncoding": "base64"
+        }
+      }
+    },
+    "analyzer": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/file"
+        },
+        {
+          "properties": {
+            "path": {
+              "pattern": "^analyzers/"
+            }
+          }
+        }
+      ]
+    },
+    "additional": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/file"
+        },
+        {
+          "properties": {
+            "path": {
+              "pattern": "^additional/"
+            }
+          }
+        }
+      ]
+    },
+    "analyzerConfig": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/file"
+        },
+        {
+          "properties": {
+            "path": {
+              "pattern": "^analyzer-configs/"
+            }
+          }
+        }
+      ]
+    },
+    "embedded": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/file"
+        },
+        {
+          "properties": {
+            "path": {
+              "pattern": "^embedded/"
+            }
+          }
+        }
+      ]
+    }
+  }
+}

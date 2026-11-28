@@ -1,0 +1,110 @@
+using System.Security.Cryptography;
+using System.Text;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+
+namespace CircuitWeave.Frontend.Roslyn;
+
+public sealed record PinnedRoslynProjectFileV1(string Path, byte[] Bytes, string Sha256);
+public sealed record PinnedRoslynGeneratedSourceV1(string Path, string HintName,
+    string GeneratorTypeIdentity, string AnalyzerPath, string AnalyzerSha256, string Sha256,
+    string InputSnapshotSha256, string SandboxRequestSha256, string Evidence, string Execution);
+public sealed record PinnedRoslynProjectGraphCompilationV1(CSharpCompilation Root,
+    IReadOnlyList<RoslynProjectCompilationNode> Nodes);
+
+/// <summary>Exact source/compiler inputs for one distinct project assembly in a project-reference graph.</summary>
+public sealed class PinnedRoslynProjectNodeV1
+{
+    public PinnedRoslynProjectNodeV1(string projectId, string assemblyName,
+        IReadOnlyList<PinnedRoslynProjectFileV1> sources,
+        IReadOnlyList<PinnedRoslynProjectFileV1> metadataReferences,
+        IEnumerable<string>? defines = null,
+        IReadOnlyList<PinnedRoslynProjectNodeV1>? projectReferences = null,
+        string? projectSha256 = null, string targetFramework = "unspecified",
+        string configuration = "ExplicitFilesOnly",
+        IReadOnlyList<PinnedRoslynGeneratedSourceV1>? generatedSources = null)
+    {
+        ProjectId = projectId;
+        AssemblyName = assemblyName;
+        Defines = (defines ?? []).Order(StringComparer.Ordinal).ToArray();
+        Sources = Freeze(sources, source: true);
+        MetadataReferences = Freeze(metadataReferences, source: false);
+        ProjectReferences = (projectReferences ?? []).ToArray();
+        GeneratedSources = ValidateGeneratedSources(generatedSources ?? [], Sources);
+        ProjectSha256 = projectSha256?.ToLowerInvariant();
+        TargetFramework = targetFramework;
+        Configuration = configuration;
+        if (!SafeId(ProjectId) || string.IsNullOrWhiteSpace(AssemblyName) || AssemblyName.Length > 128 ||
+            Sources.Count is < 1 or > 2048 || MetadataReferences.Count is < 1 or > 2048 ||
+            Sources.Sum(f => (long)f.Bytes.Length) > 16 * 1024 * 1024 ||
+            MetadataReferences.Sum(f => (long)f.Bytes.Length) > 128 * 1024 * 1024 ||
+            ProjectReferences.Count > 64 || Defines.Count > 32 ||
+            (ProjectSha256 is not null && !IsDigest(ProjectSha256)) ||
+            TargetFramework is not ("unspecified" or "net10.0" or "net11.0") ||
+            Configuration is not ("ExplicitFilesOnly" or "Debug" or "Release") ||
+            (TargetFramework != "unspecified" && (ProjectSha256 is null || Configuration == "ExplicitFilesOnly")) ||
+            Defines.Any(d => !SyntaxFacts.IsValidIdentifier(d)) || Defines.Distinct(StringComparer.Ordinal).Count() != Defines.Count ||
+            Sources.Concat(MetadataReferences).Select(f => f.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count() !=
+                Sources.Count + MetadataReferences.Count)
+            throw new ArgumentException("Project graph node violates identity, input count or byte bounds.");
+    }
+
+    public string ProjectId { get; }
+    public string AssemblyName { get; }
+    public IReadOnlyList<string> Defines { get; }
+    public IReadOnlyList<PinnedRoslynProjectFileV1> Sources { get; }
+    public IReadOnlyList<PinnedRoslynProjectFileV1> MetadataReferences { get; }
+    public IReadOnlyList<PinnedRoslynProjectNodeV1> ProjectReferences { get; }
+    public IReadOnlyList<PinnedRoslynGeneratedSourceV1> GeneratedSources { get; }
+    public string? ProjectSha256 { get; }
+    public string TargetFramework { get; }
+    public string Configuration { get; }
+
+    private static PinnedRoslynProjectFileV1[] Freeze(IReadOnlyList<PinnedRoslynProjectFileV1> files, bool source)
+    {
+        ArgumentNullException.ThrowIfNull(files);
+        return files.Select(file =>
+        {
+            if (file is null || !SafePath(file.Path) || file.Bytes is null || file.Bytes.Length is < 1 ||
+                file.Bytes.Length > (source ? 4 : 32) * 1024 * 1024 || !Digest(file.Sha256, file.Bytes))
+                throw new ArgumentException("Project graph file path, size or SHA pin is invalid.");
+            byte[] bytes = (byte[])file.Bytes.Clone();
+            if (source) _ = PinnedRoslynCandidateInputs.DecodeUtf8Source(bytes);
+            return new PinnedRoslynProjectFileV1(file.Path, bytes, file.Sha256.ToLowerInvariant());
+        }).ToArray();
+    }
+
+    internal static PinnedRoslynGeneratedSourceV1[] ValidateGeneratedSources(
+        IReadOnlyList<PinnedRoslynGeneratedSourceV1> generatedSources,
+        IReadOnlyList<PinnedRoslynProjectFileV1> sources)
+    {
+        if (generatedSources.Count > 2048) throw new ArgumentException("Generated source count exceeds its cap.");
+        Dictionary<string, string> sourceHashes = sources.ToDictionary(file => file.Path, file => file.Sha256,
+            StringComparer.OrdinalIgnoreCase);
+        string? previous = null;
+        foreach (PinnedRoslynGeneratedSourceV1 generated in generatedSources)
+        {
+            if (generated is null || !SafePath(generated.Path) ||
+                !generated.Path.StartsWith("generated/", StringComparison.Ordinal) ||
+                generated.HintName.Length is < 1 or > 1024 || generated.HintName.Any(char.IsControl) ||
+                generated.GeneratorTypeIdentity.Length is < 1 or > 1024 || generated.GeneratorTypeIdentity.Any(char.IsControl) ||
+                !SafePath(generated.AnalyzerPath) || !IsDigest(generated.AnalyzerSha256) || !IsDigest(generated.Sha256) ||
+                !IsDigest(generated.InputSnapshotSha256) || !IsDigest(generated.SandboxRequestSha256) ||
+                generated.Evidence != "StructuralOnly" || generated.Execution != "NotEstablished" ||
+                !sourceHashes.TryGetValue(generated.Path, out string? sourceSha) || sourceSha != generated.Sha256 ||
+                (previous is not null && StringComparer.Ordinal.Compare(previous, generated.Path) >= 0))
+                throw new ArgumentException("Generated source lineage must be sorted and bind a captured source path and SHA.");
+            previous = generated.Path;
+        }
+        return generatedSources.ToArray();
+    }
+
+    private static bool SafePath(string path) => !string.IsNullOrWhiteSpace(path) && path.Length <= 4096 &&
+        path.IsNormalized(NormalizationForm.FormC) && !path.StartsWith('/') && !path.Contains('\\') &&
+        !path.Contains(':') && path.Split('/').All(part => part is not ("" or "." or ".."));
+    private static bool SafeId(string id) => !string.IsNullOrWhiteSpace(id) && id.Length <= 128 &&
+        id.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_');
+    private static bool IsDigest(string value) => value.Length == 64 && value.All(Uri.IsHexDigit);
+    private static bool Digest(string expected, byte[] bytes) => expected is { Length: 64 } &&
+        expected.All(Uri.IsHexDigit) && Convert.ToHexString(SHA256.HashData(bytes)).Equals(expected, StringComparison.OrdinalIgnoreCase);
+}

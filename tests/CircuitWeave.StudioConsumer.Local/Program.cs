@@ -102,6 +102,13 @@ try
         if (session.SourceMap is { } map)
             excerpts = map.Mappings.Count(m => CapturedNodeSource.Excerpt(session, m.Source) is not null);
         int sourceCount = session.SourceInventory?.Symbols.Count ?? 0;
+        if (session.Project.ProjectId.StartsWith("csharp-hls-", StringComparison.Ordinal))
+        {
+            Check(session.SourceInventory is not null && sourceCount > 0 &&
+                  (session.SourceInventory.CapturedSourceFiles?.Count ?? 0) > 0 &&
+                  (session.CapturedSourceTexts?.Count ?? 0) > 0,
+                "C# HLS publications must expose their captured source inventory and bytes through the current Studio loader.");
+        }
         bool translationFaultSourceTransition = false;
         bool packetOwnerSourceTransition = false;
         bool memoryConflictSourceTransition = false;
@@ -126,13 +133,18 @@ try
             int expectedCapturedTextCount = (inventory.CapturedSourceFiles?.Count ?? 0) + (inventory.GeneratedSourceFiles?.Count ?? 0);
             Check(session.CapturedSourceTexts?.Count == expectedCapturedTextCount,
                 $"Studio did not load every captured project/generated source: expected={expectedCapturedTextCount}, actual={session.CapturedSourceTexts?.Count ?? 0}.");
-            var dependencyProjectType = inventory.Symbols.SingleOrDefault(s => s.Symbol == "global::HybridCPU.ManagedRuntime.HybridCpuManagedActiveAllocationV1");
-            Check(dependencyProjectType is not null && dependencyProjectType.Declarations.Count > 0,
-                "Release dependency-project symbol is absent from source inventory.");
-            string dependencySourcePath = dependencyProjectType!.Declarations[0].File;
-            Check(session.CapturedSourceTexts!.TryGetValue(dependencySourcePath, out string? dependencySourceText) &&
-                  dependencySourceText.Contains("HybridCpuManagedActiveAllocationV1", StringComparison.Ordinal),
-                "Release dependency-project captured source bytes cannot be retrieved.");
+            // This assertion belongs to the fixed HybridCPU release fixture only.
+            // Generic C# HLS publications carry their own captured types/sources.
+            if (!session.Project.ProjectId.StartsWith("csharp-hls-", StringComparison.Ordinal))
+            {
+                var dependencyProjectType = inventory.Symbols.SingleOrDefault(s => s.Symbol == "global::HybridCPU.ManagedRuntime.HybridCpuManagedActiveAllocationV1");
+                Check(dependencyProjectType is not null && dependencyProjectType.Declarations.Count > 0,
+                    "Release dependency-project symbol is absent from source inventory.");
+                string dependencySourcePath = dependencyProjectType!.Declarations[0].File;
+                Check(session.CapturedSourceTexts!.TryGetValue(dependencySourcePath, out string? dependencySourceText) &&
+                      dependencySourceText.Contains("HybridCpuManagedActiveAllocationV1", StringComparison.Ordinal),
+                    "Release dependency-project captured source bytes cannot be retrieved.");
+            }
             var all = SourceInventorySearch.Find(inventory.Symbols, "");
             Check(all.Count == sourceCount, "Source search lost symbols.");
             bool consumedSlotCandidate = session.Project.ProjectId == "hybridcpu-consumed-decoded-bundle-slots-v1";

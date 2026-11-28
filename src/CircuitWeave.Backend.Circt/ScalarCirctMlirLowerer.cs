@@ -228,6 +228,9 @@ public sealed class ScalarCirctMlirLowerer : IHardwareMlirLowerer
                 case "eq":
                     text.AppendLine($"    {id} = comb.icmp bin eq {args[0]}, {args[1]} : i{types[operation.Operands[0]].Width}");
                     break;
+                case "lt_signed" or "lt_unsigned":
+                    text.AppendLine($"    {id} = comb.icmp bin {(operation.Opcode == "lt_signed" ? "slt" : "ult")} {args[0]}, {args[1]} : i{types[operation.Operands[0]].Width}");
+                    break;
                 case "mux":
                     text.AppendLine($"    {id} = comb.mux bin {args[0]}, {args[1]}, {args[2]} : i{width}");
                     break;

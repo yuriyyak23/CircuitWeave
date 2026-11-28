@@ -605,7 +605,8 @@ public sealed class LinuxRoslynGeneratorSandboxHost : IRoslynGeneratorSandboxHos
                 total += bytes.Length;
                 if (total > request.Limits.MaxGeneratedSourceBytes || !string.Equals(Sha(bytes), item.Sha256, StringComparison.Ordinal))
                     return false;
-                result.Add(new RoslynGeneratedSource(item.HintName, bytes, item.Sha256));
+                result.Add(new RoslynGeneratedSource(item.HintName, bytes, item.Sha256,
+                    item.GeneratorTypeIdentity, item.AnalyzerPath, item.AnalyzerSha256));
             }
             sources = result.ToImmutable();
             return true;

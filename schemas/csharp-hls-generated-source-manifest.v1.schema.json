@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://circuitweave.dev/schemas/csharp-hls-generated-source-manifest.v1.schema.json",
+  "title": "CircuitWeave C# generated source manifest v1",
+  "description": "Snapshot-bound generated source bytes with a structural analyzer/generator crosswalk. It does not attest generator execution.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "inputSnapshotSha256", "sandboxRequestSha256", "evidence", "execution", "sources"],
+  "properties": {
+    "schema": { "const": "circuitweave.csharp-hls-generated-source-manifest/v1" },
+    "inputSnapshotSha256": { "$ref": "#/$defs/digest" },
+    "sandboxRequestSha256": { "$ref": "#/$defs/digest" },
+    "evidence": { "const": "StructuralOnly" },
+    "execution": { "const": "NotEstablished" },
+    "sources": {
+      "type": "array",
+      "maxItems": 2048,
+      "items": { "$ref": "#/$defs/source" }
+    }
+  },
+  "$defs": {
+    "digest": { "type": "string", "pattern": "^[A-Fa-f0-9]{64}$" },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "hintName", "generatorTypeIdentity", "analyzerPath", "analyzerSha256", "sha256", "base64"],
+      "properties": {
+        "path": { "type": "string", "pattern": "^generated/", "maxLength": 4096 },
+        "hintName": { "type": "string", "minLength": 1, "maxLength": 1024 },
+        "generatorTypeIdentity": { "type": "string", "minLength": 1, "maxLength": 1024 },
+        "analyzerPath": { "type": "string", "pattern": "^analyzers/", "maxLength": 1024 },
+        "analyzerSha256": { "$ref": "#/$defs/digest" },
+        "sha256": { "$ref": "#/$defs/digest" },
+        "base64": { "type": "string", "minLength": 4, "maxLength": 2796204 }
+      }
+    }
+  }
+}

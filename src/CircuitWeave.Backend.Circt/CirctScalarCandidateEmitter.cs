@@ -39,6 +39,8 @@ public sealed class CirctScalarCandidateEmitter(IHardwareToolBridge bridge)
 {
     public const string QualifiedRelease = "firtool-1.160.0";
     public const string QualifiedExecutableSha256 =
+        "bf8e606a0bae8d059a369f4dd3047e490143f0803deb0baf55af08368e6ee8b2";
+    public const string QualifiedCirctOptExecutableSha256 =
         "187c0c0f0f1464a58997a3e99ca96560cc002b97276cc38c12c28addf0112c4e";
 
     public async Task<CirctScalarCandidateArtifacts> EmitCandidateAsync(
@@ -50,6 +52,13 @@ public sealed class CirctScalarCandidateEmitter(IHardwareToolBridge bridge)
         ArgumentException.ThrowIfNullOrWhiteSpace(workspace);
         ArgumentException.ThrowIfNullOrWhiteSpace(circtToolId);
         cancellationToken.ThrowIfCancellationRequested();
+        string expectedExecutableSha256 = circtToolId switch
+        {
+            "firtool" => QualifiedExecutableSha256,
+            "circt-opt" => QualifiedCirctOptExecutableSha256,
+            _ => throw new CirctScalarCandidateException("HWC0708",
+                "Only explicitly qualified firtool or circt-opt tool IDs are supported.")
+        };
         if (!OperatingSystem.IsLinux() || !Path.IsPathFullyQualified(workspace) ||
             !Directory.Exists(workspace))
             throw new CirctScalarCandidateException("HWC0705",
@@ -105,11 +114,11 @@ public sealed class CirctScalarCandidateEmitter(IHardwareToolBridge bridge)
         if (!version.Succeeded || version.ToolId != circtToolId ||
             !version.StandardOutput.Split('\n').Any(line =>
                 line.TrimEnd('\r') == "CIRCT " + QualifiedRelease) ||
-            !string.Equals(version.ExecutableSha256, QualifiedExecutableSha256,
+            !string.Equals(version.ExecutableSha256, expectedExecutableSha256,
                 StringComparison.OrdinalIgnoreCase))
             throw new CirctScalarCandidateException("HWC0708",
                 $"Unqualified CIRCT version/hash (expected {QualifiedRelease} " +
-                $"{QualifiedExecutableSha256}; observed hash {version.ExecutableSha256}; " +
+                $"{expectedExecutableSha256}; observed hash {version.ExecutableSha256}; " +
                 $"exit {version.ExitCode}; truncated {version.OutputTruncated}).");
 
         string fileName = "cw_" + mlir.ContentDigest + ".mlir";
@@ -136,10 +145,12 @@ public sealed class CirctScalarCandidateEmitter(IHardwareToolBridge bridge)
                     "Cannot create/write exclusive candidate MLIR file: " + ex.Message);
             }
 
-            ToolInvocationResult result = await InvokeAsync(
-                ["--export-verilog", fileName, "-o", "/dev/null"],
+            IReadOnlyList<string> exportArguments = circtToolId == "firtool"
+                ? ["--format=mlir", "--verilog", fileName, "-o", "-"]
+                : ["--export-verilog", fileName, "-o", "/dev/null"];
+            ToolInvocationResult result = await InvokeAsync(exportArguments,
                 1_048_576).ConfigureAwait(false);
-            if (!string.Equals(result.ExecutableSha256, QualifiedExecutableSha256,
+            if (!string.Equals(result.ExecutableSha256, expectedExecutableSha256,
                     StringComparison.OrdinalIgnoreCase) ||
                 result.ToolId != circtToolId)
                 throw new CirctScalarCandidateException("HWC0708",

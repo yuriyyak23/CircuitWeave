@@ -23,13 +23,14 @@ public sealed class StudioSnapshotPublisher(
         exporter ?? new StudioArtifactBundleExporter();
     private static readonly HashSet<StudioArtifactKind> SupplementalKinds =
     [
-        StudioArtifactKind.HardwareBindings, StudioArtifactKind.SourceInventory, StudioArtifactKind.BridgeProvenance, StudioArtifactKind.CapturedSources, StudioArtifactKind.SourceDependencies, StudioArtifactKind.CandidateRunProvenance, StudioArtifactKind.Mlir,
+        StudioArtifactKind.HardwareIr, StudioArtifactKind.HardwareBindings, StudioArtifactKind.SourceInventory, StudioArtifactKind.BridgeProvenance, StudioArtifactKind.CapturedSources, StudioArtifactKind.SourceDependencies, StudioArtifactKind.CandidateRunProvenance, StudioArtifactKind.Mlir,
         StudioArtifactKind.SystemVerilog, StudioArtifactKind.VcdWaveform,
         StudioArtifactKind.FstWaveform, StudioArtifactKind.RetireTrace,
         StudioArtifactKind.VerificationReport, StudioArtifactKind.ToolchainLock
     ];
     private const int MaxArtifact = 32 * 1024 * 1024;
     private const int MaxTotal = 128 * 1024 * 1024;
+    private const int MaxSupplements = 128;
 
     public async Task<StudioPublicationReceipt> PublishAsync(
         StudioCompilerPublicationRequest request, string workspaceRoot,
@@ -55,21 +56,20 @@ public sealed class StudioSnapshotPublisher(
             throw Refuse("A rejected backend result cannot publish partial RTL.");
         if (request.Backend is { Accepted: true, Files.Count: 0 })
             throw Refuse("Backend reported success but generated no RTL files.");
-        if (request.Backend?.Files.Count > 16 || request.Supplements?.Count > 64)
+        if (request.Backend?.Files.Count > 16 || request.Supplements?.Count > MaxSupplements)
             throw Refuse("Too many artifacts for a bounded Studio publication.");
 
         StudioPublicationStatus publicationStatus = StudioCandidateEvidenceGate.Stages(request.Stages);
-        // A status journal may describe RTL emission only if its exact output
-        // bytes accompany the publication. Standalone structural-only callers
-        // may omit this stage for v1 compatibility, but an explicit Completed
-        // or NotRun journal cannot contradict the supplied backend files.
+        // A status journal may describe RTL emission only if exact output bytes
+        // accompany the publication, either as backend files or indexed
+        // SystemVerilog supplements for independently emitted roots.
         CompilationStageRecord? emission = request.Stages.SingleOrDefault(s =>
             s.Stage == CircuitWeave.Orchestration.CompilationStage.RtlEmission);
+        bool hasRtlOutput = request.Backend is { Accepted: true, Files.Count: > 0 } ||
+            request.Supplements?.Any(a => a?.Kind == StudioArtifactKind.SystemVerilog) == true;
         if (emission is not null &&
-            (emission.Status == CircuitWeave.Orchestration.CompilationStageStatus.Completed
-             ? request.Backend is not { Accepted: true, Files.Count: > 0 }
-             : request.Backend is { Accepted: true, Files.Count: > 0 }))
-            throw Refuse("CWSP1310: RTL stage status contradicts emitted backend bytes.");
+            (emission.Status == CircuitWeave.Orchestration.CompilationStageStatus.Completed) != hasRtlOutput)
+            throw Refuse("CWSP1310: RTL stage status contradicts emitted candidate bytes.");
         StudioCandidateEvidenceGate.StructuralIdentity(request.ValidatedDesign);
         StudioExportBundle bundle = _exporter.Export(request.ValidatedDesign.Design,
             new StudioExportOptions(request.ProjectId, request.Title), cancellationToken);

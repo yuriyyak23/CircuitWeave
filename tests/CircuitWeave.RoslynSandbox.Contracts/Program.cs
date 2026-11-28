@@ -69,6 +69,38 @@ RoslynGeneratorSandboxRequest configured = new(original.Profile, original.Source
 Check(configured.AnalyzerConfigs.Single().VirtualPath == @"C:\work\obj\Build.globalconfig" &&
     configured.RequestDigest != original.RequestDigest,
     "analyzer-config bytes and original virtual path participate in frozen v3 request");
+RoslynGeneratorSandboxRequest transportRequest = new(configured.Profile, configured.Sources,
+    configured.References, configured.Analyzers, configured.AdditionalFiles, configured.Roslyn,
+    configured.Runtime, configured.Driver, configured.Limits, configured.AnalyzerConfigs,
+    [Blob("embedded/source.cs", "class Embedded {}")]);
+byte[] transportDocument = RoslynGeneratorSandboxRequestJsonV1.SerializeCanonical(transportRequest);
+RoslynGeneratorSandboxRequest decodedTransport = RoslynGeneratorSandboxRequestJsonV1.Read(
+    transportDocument, Sha(transportDocument));
+Check(decodedTransport.RequestDigest == transportRequest.RequestDigest &&
+      decodedTransport.AnalyzerConfigs.Single().VirtualPath == @"C:\work\obj\Build.globalconfig" &&
+      decodedTransport.EmbeddedFiles.Single().Sha256 == transportRequest.EmbeddedFiles.Single().Sha256,
+    "canonical request document round-trips every frozen category, original virtual path, limits and request digest");
+var recordingHost = new RecordingSandboxHost();
+bool requestReachedHost = false;
+try { _ = await recordingHost.ExecuteDocumentAsync(transportDocument, Sha(transportDocument)); }
+catch (NotSupportedException) { requestReachedHost = true; }
+Check(requestReachedHost && recordingHost.Request?.RequestDigest == transportRequest.RequestDigest,
+    "host document adapter must pass only a decoded, digest-verified immutable request to the configured sandbox host");
+bool rejectedTamperedTransport = false;
+try
+{
+    System.Text.Json.Nodes.JsonObject tamperedTransport = System.Text.Json.Nodes.JsonNode.Parse(transportDocument)!.AsObject();
+    tamperedTransport["requestDigest"] = new string('0', 64);
+    byte[] tamperedBytes = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(tamperedTransport);
+    _ = RoslynGeneratorSandboxRequestJsonV1.Read(tamperedBytes, Sha(tamperedBytes));
+}
+catch (InvalidDataException) { rejectedTamperedTransport = true; }
+Check(rejectedTamperedTransport,
+    "request document must refuse modified content even when a caller supplies a matching outer SHA");
+bool rejectedTransportOuterSha = false;
+try { _ = RoslynGeneratorSandboxRequestJsonV1.Read(transportDocument, new string('0', 64)); }
+catch (InvalidDataException) { rejectedTransportOuterSha = true; }
+Check(rejectedTransportOuterSha, "request document must enforce an independent external SHA pin");
 Check(Request(sources: [new RoslynSandboxBlob("sources/a.cs", "class A {}"u8, Sha("class A {}"u8), @"C:\work\src\A.cs")]).Sources[0].VirtualPath == @"C:\work\src\A.cs",
     "source virtual path survives request freezing");
 Check(Request(profile: Blob("profile/csc.json", "{\"AssemblyName\":\"Fixture.One\"}" )).RequestDigest !=
@@ -89,7 +121,9 @@ Refuse(() => Request(limits: Limits() with { MaxCpuQuotaMicros = 100_001 }), "in
 Refuse(() => Request(limits: Limits() with { MaxOutputBytes = 0 }), "missing output bound refused");
 Refuse(() => Request(sources: RepeatOneSource(2049)), "unbounded source enumerator is count-limited");
 
-RoslynGeneratedSource generated = new("Generated.g.cs", "namespace G;"u8, Sha("namespace G;"u8));
+RoslynSandboxBlob analyzer = original.Analyzers.Single();
+RoslynGeneratedSource generated = new("Generated.g.cs", "namespace G;"u8, Sha("namespace G;"u8),
+    "Fixture.Generator::Fixture.Generator", analyzer.SandboxRelativePath, analyzer.Sha256);
 RoslynGeneratorSandboxResult valid = Result(original, [generated]);
 RoslynSandboxValidation validation = RoslynSandboxReceiptVerifier.Validate(original, valid);
 Check(validation.StructurallyConsistent && validation.Diagnostics.Contains("ReceiptStructureValidButIssuerAndExecutionUnverified"),
@@ -97,6 +131,10 @@ Check(validation.StructurallyConsistent && validation.Diagnostics.Contains("Rece
 Check(validation.EvidenceLevel == "StructuralOnly" && validation.Execution == "NotEstablished" &&
     validation.Admission == "NotAdmitted",
     "structurally valid worker output has explicit non-authoritative execution/admission state");
+Check(RoslynSandboxReceiptVerifier.Validate(original,
+    Result(original, [new RoslynGeneratedSource("Generated.g.cs", "namespace G;"u8, Sha("namespace G;"u8),
+        "Fixture.Other::Fixture.Generator", analyzer.SandboxRelativePath, Sha("wrong analyzer"u8))])).Refused,
+    "generated-source lineage must refer to the exact analyzer bytes in the frozen request");
 Check(RoslynSandboxReceiptVerifier.Validate(original,
     Result(original, [generated], receipt: valid.Receipt with { NetworkDenied = false })).Refused,
     "network control missing refuses receipt");
@@ -189,3 +227,14 @@ RoslynSandboxIsolationReceipt Receipt(RoslynGeneratorSandboxRequest request) => 
     MemoryOomKillEventsBefore = 0,
     MemoryOomKillEventsAfter = 0
 };
+
+sealed class RecordingSandboxHost : IRoslynGeneratorSandboxHost
+{
+    public RoslynGeneratorSandboxRequest? Request { get; private set; }
+    public Task<RoslynGeneratorSandboxResult> ExecuteAsync(RoslynGeneratorSandboxRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        Request = request;
+        return Task.FromException<RoslynGeneratorSandboxResult>(new NotSupportedException());
+    }
+}

@@ -13,6 +13,12 @@ using Microsoft.CodeAnalysis.Operations;
 
 namespace CircuitWeave.Frontend.Roslyn;
 
+public sealed record PinnedRoslynTypeDeclarationV1(string Symbol, string Kind,
+    string RelativePath, int StartLine, int StartColumn, string AssemblyName = "");
+public sealed record PinnedRoslynMethodDeclarationV1(string ContainingType, string MemberId,
+    string RelativePath, int StartLine, int StartColumn, string Kind, string Accessibility, bool IsStatic,
+    string AssemblyName = "");
+
 /// <summary>
 /// Immutable compiler input byte snapshot for the bounded candidate-only semantic frontend.
 /// This is NOT an independent P02/CW-INT-04 source verifier or a HardwareBridge sidecar reader.
@@ -20,11 +26,29 @@ namespace CircuitWeave.Frontend.Roslyn;
 /// </summary>
 public sealed class PinnedRoslynCandidateInputs
 {
+    /// <summary>Decodes captured UTF-8 bytes, treating an initial BOM as an encoding signature.</summary>
+    public static string DecodeUtf8Source(ReadOnlySpan<byte> bytes)
+    {
+        if (bytes.Length >= 3 && bytes[0] == 0xef && bytes[1] == 0xbb && bytes[2] == 0xbf)
+            bytes = bytes[3..];
+        return new UTF8Encoding(false, true).GetString(bytes);
+    }
+
     private readonly byte[] _source;
     private readonly byte[] _coreLibrary;
     private readonly string[] _defines;
     private readonly RoslynIndependentBindingCapture? _profiledCapture;
     private readonly string? _profileDigest;
+    private readonly RoslynBindingCapturedFile[]? _explicitSources;
+    private readonly RoslynBindingCapturedFile[]? _explicitMetadata;
+    private readonly string _configuration = "ExplicitFilesOnly";
+    private readonly string _targetFramework = "unspecified";
+    private readonly string? _projectSha256;
+    private readonly string _captureCoverage = "ExplicitFilesOnly";
+    private readonly string? _compileItemMode;
+    private readonly IReadOnlyList<PinnedRoslynProjectNodeV1> _projectReferences = [];
+    private readonly IReadOnlyList<PinnedRoslynGeneratedSourceV1> _generatedSources = [];
+    private readonly string? _generatorInputsDigest;
 
     public PinnedRoslynCandidateInputs(RoslynIndependentBindingCapture capture, string primarySourcePath)
     {
@@ -58,27 +82,181 @@ public sealed class PinnedRoslynCandidateInputs
         _defines = (defines ?? []).ToArray();
         if (_source.Length is < 1 or > 8_000_000 ||
             _coreLibrary.Length is < 1 or > 32_000_000 ||
-            (_source.Length >= 3 && _source[0] == 0xef && _source[1] == 0xbb && _source[2] == 0xbf) ||
             _defines.Length > 32 || _defines.Any(d => !Microsoft.CodeAnalysis.CSharp.SyntaxFacts.IsValidIdentifier(d)) ||
             !_defines.SequenceEqual(_defines.OrderBy(x => x, StringComparer.Ordinal), StringComparer.Ordinal) ||
             _defines.Distinct(StringComparer.Ordinal).Count() != _defines.Length)
             throw new ArgumentException("Source/reference/defines budget or canonical encoding violated.");
         // Strict UTF-8: never silently replace malformed bytes before semantic binding.
-        _ = new UTF8Encoding(false, true).GetString(_source);
+        _ = DecodeUtf8Source(_source);
         SourcePath = sourcePath;
         AssemblyName = assemblyName;
         SourceByteSha256 = Hash(_source);
         CoreLibrarySha256 = Hash(_coreLibrary);
     }
 
+    /// <summary>Exact explicit compiler inputs; this does not claim MSBuild project coverage or independent qualification.</summary>
+    public PinnedRoslynCandidateInputs(string primarySourcePath, string assemblyName,
+        IReadOnlyList<(string Path, byte[] Bytes, string Sha256)> sources,
+        IReadOnlyList<(string Path, byte[] Bytes, string Sha256)> metadataReferences,
+        IEnumerable<string>? defines = null, string configuration = "ExplicitFilesOnly",
+        string targetFramework = "unspecified", string? projectSha256 = null,
+        string captureCoverage = "ExplicitFilesOnly", string? compileItemMode = null,
+        IReadOnlyList<PinnedRoslynProjectNodeV1>? projectReferences = null,
+        IReadOnlyList<PinnedRoslynGeneratedSourceV1>? generatedSources = null,
+        string? generatorInputsDigest = null)
+    {
+        ArgumentNullException.ThrowIfNull(sources);
+        ArgumentNullException.ThrowIfNull(metadataReferences);
+        static bool Safe(string p) => !string.IsNullOrWhiteSpace(p) && p.Length <= 1024 &&
+            p.IsNormalized(NormalizationForm.FormC) && !p.StartsWith('/') &&
+            !p.Contains('\\') && !p.Contains(':') &&
+            p.Split('/').All(x => x is not ("" or "." or ".."));
+        static RoslynBindingCapturedFile[] Freeze(IReadOnlyList<(string Path, byte[] Bytes, string Sha256)> rows, int maxBytes) =>
+            rows.Select(r =>
+            {
+                if (!Safe(r.Path) || r.Bytes is null || r.Bytes.Length < 1 || r.Bytes.Length > maxBytes)
+                    throw new ArgumentException("Invalid path or byte limit in explicit capture.");
+                byte[] bytes = (byte[])r.Bytes.Clone();
+                if (r.Sha256 != Hash(bytes))
+                    throw new ArgumentException("SHA-256 pin mismatch in explicit capture.");
+                return new RoslynBindingCapturedFile(r.Path, bytes);
+            }).ToArray();
+        if (string.IsNullOrWhiteSpace(assemblyName) || assemblyName.Length > 128 ||
+            sources.Count is < 1 or > 2048 || metadataReferences.Count is < 1 or > 2048)
+            throw new ArgumentException("Invalid assembly or explicit capture count.");
+        _explicitSources = Freeze(sources, 4 * 1024 * 1024);
+        _explicitMetadata = Freeze(metadataReferences, 32 * 1024 * 1024);
+        if (_explicitSources.Sum(f => (long)f.Bytes.Length) > 16 * 1024 * 1024 ||
+            _explicitMetadata.Sum(f => (long)f.Bytes.Length) > 128 * 1024 * 1024 ||
+            _explicitSources.Concat(_explicitMetadata).Select(f => f.RelativePath)
+                .Distinct(StringComparer.OrdinalIgnoreCase).Count() != sources.Count + metadataReferences.Count)
+            throw new ArgumentException("Duplicate path or explicit capture byte budget exceeded.");
+        foreach (var f in _explicitSources)
+        {
+            var bytes = f.Bytes.Span;
+            _ = DecodeUtf8Source(bytes);
+        }
+        _defines = (defines ?? []).ToArray();
+        if (configuration is not ("ExplicitFilesOnly" or "Debug" or "Release") ||
+            targetFramework is not ("unspecified" or "net10.0" or "net11.0") ||
+            (projectSha256 is not null && projectSha256 is not { Length: 64 }) ||
+            (projectSha256 is not null && projectSha256.Any(c => !Uri.IsHexDigit(c))) ||
+            (targetFramework != "unspecified" && projectSha256 is null) ||
+            captureCoverage is not ("ExplicitFilesOnly" or "ProjectEvaluated") ||
+            (captureCoverage == "ExplicitFilesOnly" && (projectSha256 is not null || compileItemMode is not null)) ||
+            (captureCoverage == "ProjectEvaluated" && (targetFramework == "unspecified" ||
+                compileItemMode is not ("ExplicitIncludes" or "SdkDefaults"))) ||
+            (generatorInputsDigest is not null && (generatorInputsDigest.Length != 64 || generatorInputsDigest.Any(c => !Uri.IsHexDigit(c)))) )
+            throw new ArgumentException("Compilation configuration identity is invalid or incomplete.");
+        _configuration = configuration;
+        _targetFramework = targetFramework;
+        _projectSha256 = projectSha256?.ToLowerInvariant();
+        _captureCoverage = captureCoverage;
+        _compileItemMode = compileItemMode;
+        _projectReferences = projectReferences?.ToArray() ?? [];
+        _generatedSources = ValidateGeneratedSources(generatedSources ?? [], _explicitSources);
+        _generatorInputsDigest = generatorInputsDigest?.ToLowerInvariant();
+        ValidateProjectGraph(_projectReferences, assemblyName);
+        if (_defines.Length > 32 || _defines.Any(d => !SyntaxFacts.IsValidIdentifier(d)) ||
+            !_defines.SequenceEqual(_defines.OrderBy(x => x, StringComparer.Ordinal), StringComparer.Ordinal) ||
+            _defines.Distinct(StringComparer.Ordinal).Count() != _defines.Length)
+            throw new ArgumentException("Defines must be unique, sorted identifiers.");
+        var primary = _explicitSources.SingleOrDefault(f => f.RelativePath == primarySourcePath)
+            ?? throw new ArgumentException("Primary source must be present in the explicit capture.");
+        _source = primary.Bytes.ToArray();
+        _coreLibrary = [];
+        SourcePath = primarySourcePath;
+        AssemblyName = assemblyName;
+        SourceByteSha256 = Hash(_source);
+        CoreLibrarySha256 = "";
+    }
+
     public string SourcePath { get; }
     public string AssemblyName { get; }
+    public bool HasProjectReferences => _projectReferences.Count > 0;
     public string SourceByteSha256 { get; }
     public string CoreLibrarySha256 { get; }
 
     public string ComputeInputsDigest(HwToolchainIdentity toolchain)
     {
         ArgumentNullException.ThrowIfNull(toolchain);
+        if (_explicitSources is not null && _generatorInputsDigest is not null && _generatedSources.Count > 0)
+        {
+            if (_projectReferences.Any(ProjectNodeHasGeneratedSources))
+                throw new InvalidDataException("Request v5 generated-source provenance requires root-project observer coverage.");
+            HashSet<string> generatedPaths = _generatedSources.Select(row => row.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var inputSources = _explicitSources.Where(file => !generatedPaths.Contains(file.RelativePath))
+                .Select(file => (file.RelativePath, file.Bytes.ToArray(), Hash(file.Bytes.ToArray()))).ToArray();
+            var baseInputs = new PinnedRoslynCandidateInputs(SourcePath, AssemblyName, inputSources,
+                _explicitMetadata!.Select(file => (file.RelativePath, file.Bytes.ToArray(), Hash(file.Bytes.ToArray()))).ToArray(),
+                _defines, _configuration, _targetFramework, _projectSha256, _captureCoverage,
+                _compileItemMode, _projectReferences, generatorInputsDigest: _generatorInputsDigest);
+            string inputSnapshotSha256 = baseInputs.ComputeInputsDigest(toolchain);
+            if (_generatedSources.Any(row => row.InputSnapshotSha256 != inputSnapshotSha256))
+                throw new InvalidDataException("Generated-source observer input snapshot SHA does not match the captured pre-generator compiler inputs.");
+            return Hash(Encoding.UTF8.GetBytes(System.Text.Json.JsonSerializer.Serialize(new
+            {
+                Schema = "CircuitWeave/roslyn-compiler-inputs/v5", InputSnapshotSha256 = inputSnapshotSha256,
+                SourcePath, AssemblyName,
+                Sources = _explicitSources.Select(f => new { f.RelativePath, Sha256 = Hash(f.Bytes.ToArray()) }),
+                Metadata = _explicitMetadata!.Select(f => new { f.RelativePath, Sha256 = Hash(f.Bytes.ToArray()) }),
+                Defines = _defines, Configuration = _configuration, TargetFramework = _targetFramework,
+                ProjectSha256 = _projectSha256, CaptureCoverage = _captureCoverage, CompileItemMode = _compileItemMode,
+                ProjectGraph = _projectReferences.Select(ProjectNodeDigestShape),
+                GeneratedSources = GeneratedDigestShape(_generatedSources), GeneratorInputsSha256 = _generatorInputsDigest,
+                CompilerOptions = CompilerOptionsFor(_configuration), Toolchain = toolchain
+            })));
+        }
+        if (_explicitSources is not null && (_generatedSources.Count > 0 || _projectReferences.Any(ProjectNodeHasGeneratedSources)))
+        {
+            if (_projectReferences.Any(ProjectNodeHasGeneratedSources))
+                throw new InvalidDataException("Request v4 generated-source provenance currently requires the observer to cover the root project compilation as one unit.");
+            HashSet<string> generatedPaths = _generatedSources.Select(row => row.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var inputSources = _explicitSources.Where(file => !generatedPaths.Contains(file.RelativePath))
+                .Select(file => (file.RelativePath, file.Bytes.ToArray(), Hash(file.Bytes.ToArray()))).ToArray();
+            var baseInputs = new PinnedRoslynCandidateInputs(SourcePath, AssemblyName,
+                inputSources, _explicitMetadata!.Select(file =>
+                    (file.RelativePath, file.Bytes.ToArray(), Hash(file.Bytes.ToArray()))).ToArray(),
+                _defines, _configuration, _targetFramework, _projectSha256, _captureCoverage,
+                _compileItemMode, _projectReferences);
+            string inputSnapshotSha256 = baseInputs.ComputeInputsDigest(toolchain);
+            if (_generatedSources.Any(row => row.InputSnapshotSha256 != inputSnapshotSha256))
+                throw new InvalidDataException("Generated-source observer input snapshot SHA does not match the captured pre-generator compiler inputs.");
+            return Hash(Encoding.UTF8.GetBytes(System.Text.Json.JsonSerializer.Serialize(new
+            {
+                Schema = "CircuitWeave/roslyn-compiler-inputs/v4", InputSnapshotSha256 = inputSnapshotSha256,
+                SourcePath, AssemblyName,
+                Sources = _explicitSources.Select(f => new { f.RelativePath, Sha256 = Hash(f.Bytes.ToArray()) }),
+                Metadata = _explicitMetadata!.Select(f => new { f.RelativePath, Sha256 = Hash(f.Bytes.ToArray()) }),
+                Defines = _defines, Configuration = _configuration, TargetFramework = _targetFramework,
+                ProjectSha256 = _projectSha256, CaptureCoverage = _captureCoverage, CompileItemMode = _compileItemMode,
+                ProjectGraph = _projectReferences.Select(ProjectNodeDigestShape),
+                GeneratedSources = GeneratedDigestShape(_generatedSources),
+                CompilerOptions = CompilerOptionsFor(_configuration), Toolchain = toolchain
+            })));
+        }
+        if (_explicitSources is not null && _generatorInputsDigest is not null)
+            return Hash(Encoding.UTF8.GetBytes(System.Text.Json.JsonSerializer.Serialize(new
+            {
+                Schema = "CircuitWeave/roslyn-compiler-inputs/v4", SourcePath, AssemblyName,
+                Sources = _explicitSources.Select(f => new { f.RelativePath, Sha256 = Hash(f.Bytes.ToArray()) }),
+                Metadata = _explicitMetadata!.Select(f => new { f.RelativePath, Sha256 = Hash(f.Bytes.ToArray()) }),
+                Defines = _defines, Configuration = _configuration, TargetFramework = _targetFramework,
+                ProjectSha256 = _projectSha256, CaptureCoverage = _captureCoverage, CompileItemMode = _compileItemMode,
+                ProjectGraph = _projectReferences.Select(ProjectNodeDigestShape), GeneratorInputsSha256 = _generatorInputsDigest,
+                CompilerOptions = CompilerOptionsFor(_configuration), Toolchain = toolchain
+            })));
+        if (_explicitSources is not null)
+            return Hash(Encoding.UTF8.GetBytes(System.Text.Json.JsonSerializer.Serialize(new
+            {
+                Schema = "CircuitWeave/roslyn-compiler-inputs/v3", SourcePath, AssemblyName,
+                Sources = _explicitSources.Select(f => new { f.RelativePath, Sha256 = Hash(f.Bytes.ToArray()) }),
+                Metadata = _explicitMetadata!.Select(f => new { f.RelativePath, Sha256 = Hash(f.Bytes.ToArray()) }),
+                Defines = _defines, Configuration = _configuration, TargetFramework = _targetFramework,
+                ProjectSha256 = _projectSha256, CaptureCoverage = _captureCoverage, CompileItemMode = _compileItemMode,
+                ProjectGraph = _projectReferences.Select(ProjectNodeDigestShape),
+                CompilerOptions = CompilerOptionsFor(_configuration), Toolchain = toolchain
+            })));
         if (_profileDigest is not null)
             return Hash(Encoding.UTF8.GetBytes(System.Text.Json.JsonSerializer.Serialize(new
             {
@@ -89,30 +267,124 @@ public sealed class PinnedRoslynCandidateInputs
         {
             "CircuitWeave/roslyn-bounded-candidate-inputs/v1",
             SourcePath, AssemblyName, SourceByteSha256, CoreLibrarySha256,
-            "Csc:Release;deterministic;safe;unchecked;DLL;CSharp15-preview",
+            "Csc:" + CompilerOptionsFor(_configuration),
             string.Join(",", _defines), toolchain.SdkVersion, toolchain.LanguageVersion,
             toolchain.RoslynVersion ?? "", toolchain.HardwareLanguageProfile, toolchain.BackendId, ""
         })));
     }
 
+    private static bool ProjectNodeHasGeneratedSources(PinnedRoslynProjectNodeV1 node) =>
+        node.GeneratedSources.Count > 0 || node.ProjectReferences.Any(ProjectNodeHasGeneratedSources);
+
+    private static object GeneratedDigestShape(IReadOnlyList<PinnedRoslynGeneratedSourceV1> generatedSources) =>
+        generatedSources.Select(row => new { row.Path, row.HintName, row.GeneratorTypeIdentity,
+            row.AnalyzerPath, row.AnalyzerSha256, row.Sha256, row.InputSnapshotSha256,
+            row.SandboxRequestSha256, row.Evidence, row.Execution }).ToArray();
+
+    private static object ProjectNodeDigestShape(PinnedRoslynProjectNodeV1 node) => node.GeneratedSources.Count == 0
+        ? new
+        {
+            node.ProjectId, node.AssemblyName, node.ProjectSha256, node.TargetFramework, node.Configuration,
+            node.Defines,
+            Sources = node.Sources.Select(file => new { file.Path, file.Sha256 }),
+            MetadataReferences = node.MetadataReferences.Select(file => new { file.Path, file.Sha256 }),
+            ProjectReferences = node.ProjectReferences.Select(ProjectNodeDigestShape)
+        }
+        : new
+        {
+            node.ProjectId, node.AssemblyName, node.ProjectSha256, node.TargetFramework, node.Configuration,
+            node.Defines,
+            Sources = node.Sources.Select(file => new { file.Path, file.Sha256 }),
+            MetadataReferences = node.MetadataReferences.Select(file => new { file.Path, file.Sha256 }),
+            ProjectReferences = node.ProjectReferences.Select(ProjectNodeDigestShape),
+            GeneratedSources = GeneratedDigestShape(node.GeneratedSources)
+        };
+
+    private static PinnedRoslynGeneratedSourceV1[] ValidateGeneratedSources(
+        IReadOnlyList<PinnedRoslynGeneratedSourceV1> generatedSources,
+        IReadOnlyList<RoslynBindingCapturedFile>? sources)
+    {
+        if (generatedSources.Count > 2048) throw new ArgumentException("Generated source count exceeds its cap.");
+        Dictionary<string, string> sourceHashes = (sources ?? []).ToDictionary(file => file.RelativePath,
+            file => Hash(file.Bytes.ToArray()), StringComparer.OrdinalIgnoreCase);
+        string? previous = null;
+        foreach (PinnedRoslynGeneratedSourceV1 generated in generatedSources)
+        {
+            if (generated is null || string.IsNullOrWhiteSpace(generated.Path) ||
+                !generated.Path.StartsWith("generated/", StringComparison.Ordinal) ||
+                generated.Path.Contains('\\') || generated.Path.Contains(':') || generated.Path.Split('/')
+                    .Any(part => part is ("" or "." or "..")) ||
+                generated.HintName.Length is < 1 or > 1024 || generated.HintName.Any(char.IsControl) ||
+                generated.GeneratorTypeIdentity.Length is < 1 or > 1024 || generated.GeneratorTypeIdentity.Any(char.IsControl) ||
+                string.IsNullOrWhiteSpace(generated.AnalyzerPath) || generated.AnalyzerPath.Contains('\\') ||
+                generated.AnalyzerPath.Contains(':') || generated.AnalyzerPath.Split('/').Any(part => part is ("" or "." or "..")) ||
+                generated.AnalyzerSha256.Length != 64 || generated.Sha256.Length != 64 ||
+                generated.InputSnapshotSha256.Length != 64 || generated.SandboxRequestSha256.Length != 64 ||
+                generated.Evidence != "StructuralOnly" || generated.Execution != "NotEstablished" ||
+                !sourceHashes.TryGetValue(generated.Path, out string? sourceSha) || sourceSha != generated.Sha256 ||
+                (previous is not null && StringComparer.Ordinal.Compare(previous, generated.Path) >= 0))
+                throw new ArgumentException("Generated source lineage must be sorted and bind a captured source path and SHA.");
+            previous = generated.Path;
+        }
+        return generatedSources.ToArray();
+    }
+
     public HardwareSourceRequest CreateRequest(HwToolchainIdentity toolchain,
         string exactRootSelector) => new(
-            _profiledCapture?.Sources.Select(f => f.RelativePath).ToArray() ?? [SourcePath],
+            _profiledCapture?.Sources.Select(f => f.RelativePath).ToArray() ?? _explicitSources?.Select(f => f.RelativePath).ToArray() ?? [SourcePath],
             [exactRootSelector],
-            _profiledCapture?.Metadata.Select(f => "sha256:" +
+            (_profiledCapture?.Metadata ?? _explicitMetadata)?.Select(f => "sha256:" +
                 Convert.ToHexString(SHA256.HashData(f.Bytes.Span)).ToLowerInvariant()).ToArray() ??
                 ["sha256:" + CoreLibrarySha256],
             [exactRootSelector], toolchain, ComputeInputsDigest(toolchain));
 
-    internal Dictionary<string, string> SourcePins() =>
-        _profiledCapture?.Sources.ToDictionary(f => f.RelativePath,
+    internal Dictionary<string, string> SourcePins()
+    {
+        Dictionary<string, string> pins = (_profiledCapture?.Sources ?? _explicitSources)?.ToDictionary(f => f.RelativePath,
             f => Convert.ToHexString(SHA256.HashData(f.Bytes.Span)).ToLowerInvariant(),
             StringComparer.Ordinal) ?? new(StringComparer.Ordinal) { [SourcePath] = SourceByteSha256 };
+        AddProjectSourcePins(_projectReferences, pins, null);
+        return pins;
+    }
+
+    internal Dictionary<string, string> SourceAssemblyPins()
+    {
+        Dictionary<string, string> assemblies = (_profiledCapture?.Sources ?? _explicitSources)?.ToDictionary(f => f.RelativePath,
+            _ => AssemblyName, StringComparer.Ordinal) ?? new(StringComparer.Ordinal) { [SourcePath] = AssemblyName };
+        AddProjectSourcePins(_projectReferences, null, assemblies);
+        return assemblies;
+    }
+
+    private static void AddProjectSourcePins(IReadOnlyList<PinnedRoslynProjectNodeV1> nodes,
+        Dictionary<string, string>? hashes, Dictionary<string, string>? assemblies)
+    {
+        foreach (PinnedRoslynProjectNodeV1 node in nodes)
+        {
+            string prefix = "project/" + node.ProjectId + "/";
+            foreach (PinnedRoslynProjectFileV1 source in node.Sources)
+            {
+                string path = prefix + source.Path;
+                if (hashes is not null && !hashes.TryAdd(path, source.Sha256))
+                    throw new ArgumentException("Project graph source path aliases another captured source: " + path);
+                if (assemblies is not null && !assemblies.TryAdd(path, node.AssemblyName))
+                    throw new ArgumentException("Project graph source path aliases another captured source: " + path);
+            }
+            AddProjectSourcePins(node.ProjectReferences, hashes, assemblies);
+        }
+    }
+
+    internal Dictionary<string, string> SourceTreePins() =>
+        (_profiledCapture?.Sources ?? _explicitSources)?.ToDictionary(f => f.RelativePath,
+            f => SemanticSourceDigest(f.Bytes.Span), StringComparer.Ordinal) ??
+        new(StringComparer.Ordinal) { [SourcePath] = SemanticSourceDigest(_source) };
+
+    private static string SemanticSourceDigest(ReadOnlySpan<byte> bytes) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(DecodeUtf8Source(bytes)))).ToLowerInvariant();
 
     internal bool MatchesSdk(string sdk) =>
         _profiledCapture?.CscProfile?.SdkPin is not string pinned || pinned == sdk;
 
-    internal bool MetadataMatchesLegacyRuntime() => _profiledCapture is not null ||
+    internal bool MetadataMatchesLegacyRuntime() => _profiledCapture is not null || _explicitSources is not null ||
         CryptographicOperations.FixedTimeEquals(SHA256.HashData(File.ReadAllBytes(typeof(object).Assembly.Location)),
             Convert.FromHexString(CoreLibrarySha256));
 
@@ -121,22 +393,31 @@ public sealed class PinnedRoslynCandidateInputs
         string type, string member, IReadOnlyList<string> parameters, string returnType)
     {
         CSharpCompilation compilation = Compile();
+        return DescribeSource(compilation, AssemblyName, SourcePath, repository, commit,
+            type, member, parameters, returnType);
+    }
+
+    internal HardwareBindingSource DescribeSource(CSharpCompilation compilation, string assemblyName,
+        string sourcePath, string repository, string commit, string type, string member,
+        IReadOnlyList<string> parameters, string returnType)
+    {
         var identity = new HardwareBindingSource
         {
-            Repository = repository, Commit = commit, Path = SourcePath, Assembly = AssemblyName,
+            Repository = repository, Commit = commit, Path = sourcePath, Assembly = assemblyName,
             Type = type, Member = member, MemberKind = "method",
             ParameterTypes = parameters, ReturnType = returnType,
             GenericArity = 0
         };
         IMethodSymbol[] methods = compilation.GetTypeByMetadataName(type)?
             .GetMembers(member).OfType<IMethodSymbol>().Where(m =>
-                m.DeclaringSyntaxReferences is [var declaration] && declaration.SyntaxTree.FilePath == SourcePath &&
+                m.DeclaringSyntaxReferences is [var declaration] &&
                 m.Parameters.Select(p => RoslynHardwareSymbolFingerprint.CanonicalType(p.Type))
                     .SequenceEqual(parameters, StringComparer.Ordinal) &&
                 RoslynHardwareSymbolFingerprint.CanonicalType(m.ReturnType) == returnType).Take(2).ToArray() ?? [];
         if (methods.Length != 1 || compilation.GetDiagnostics().Any(d => d.Severity == DiagnosticSeverity.Error))
             throw new ArgumentException("Requested method is not a uniquely compilable source-owned symbol.");
         IMethodSymbol method = methods[0];
+        identity = identity with { Path = method.DeclaringSyntaxReferences.Single().SyntaxTree.FilePath };
         string textHash = RoslynHardwareSymbolFingerprint.ComputeSourceDigest(
             method.DeclaringSyntaxReferences.Single().SyntaxTree);
         return identity with
@@ -150,7 +431,21 @@ public sealed class PinnedRoslynCandidateInputs
     {
         if (_profiledCapture is not null)
             return RoslynIndependentBindingSourceVerifier.Compile(_profiledCapture, cancellationToken);
-        string text = new UTF8Encoding(false, true).GetString(_source);
+        if (_explicitSources is not null)
+        {
+            if (_projectReferences.Count > 0)
+                return CompileProjectGraph(cancellationToken).Root;
+            CSharpParseOptions options = new(LanguageVersion.Preview, DocumentationMode.Parse,
+                SourceCodeKind.Regular, preprocessorSymbols: _defines);
+            var trees = _explicitSources.Select(f => CSharpSyntaxTree.ParseText(
+                DecodeUtf8Source(f.Bytes.Span), options, f.RelativePath, Encoding.UTF8));
+            var references = _explicitMetadata!.Select(f => MetadataReference.CreateFromImage(f.Bytes.ToArray()));
+            return CSharpCompilation.Create(AssemblyName, trees, references,
+                new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary,
+                    optimizationLevel: OptimizationFor(_configuration), checkOverflow: false,
+                    allowUnsafe: false, deterministic: true));
+        }
+        string text = DecodeUtf8Source(_source);
         CSharpParseOptions parse = new(LanguageVersion.Preview,
             DocumentationMode.Parse, SourceCodeKind.Regular, preprocessorSymbols: _defines);
         SyntaxTree tree = CSharpSyntaxTree.ParseText(text, parse, SourcePath, Encoding.UTF8);
@@ -161,14 +456,202 @@ public sealed class PinnedRoslynCandidateInputs
                 allowUnsafe: false, deterministic: true));
     }
 
+    internal IReadOnlyList<RoslynProjectCompilationNode> CompileSourceNodes(CancellationToken cancellationToken = default)
+    {
+        if (HasProjectReferences) return CompileProjectGraph(cancellationToken).Nodes;
+        CSharpCompilation compilation = Compile(cancellationToken);
+        return [new(compilation, SourcePins())];
+    }
+
+    public PinnedRoslynProjectGraphCompilationV1 CompileProjectGraph(CancellationToken cancellationToken = default)
+    {
+        if (_explicitSources is null || _explicitMetadata is null)
+            throw new InvalidOperationException("Project graph compilation requires explicit immutable source and metadata inputs.");
+        Dictionary<PinnedRoslynProjectNodeV1, (CSharpCompilation Compilation, byte[] Image)> compiled = [];
+        HashSet<string> ids = new(StringComparer.Ordinal);
+        List<RoslynProjectCompilationNode> nodes = [];
+        long outputBytes = 0;
+        int nodeCount = 0;
+
+        byte[] BuildNode(PinnedRoslynProjectNodeV1 node, HashSet<PinnedRoslynProjectNodeV1> active)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (compiled.TryGetValue(node, out var cached)) return cached.Image;
+            if (!active.Add(node) || !ids.Add(node.ProjectId) || ++nodeCount > RoslynProjectGraphOwnedClosureAnalyzer.MaxProjectNodes)
+                throw new ArgumentException("Project graph contains a cycle, duplicate project ID or too many nodes.");
+            List<MetadataReference> references = node.MetadataReferences
+                .Select(file => (MetadataReference)MetadataReference.CreateFromImage(file.Bytes)).ToList();
+            foreach (PinnedRoslynProjectNodeV1 dependency in node.ProjectReferences)
+                references.Add(MetadataReference.CreateFromImage(BuildNode(dependency, active)));
+            string projectPrefix = "project/" + node.ProjectId + "/";
+            CSharpParseOptions parse = new(LanguageVersion.Preview, DocumentationMode.Parse,
+                SourceCodeKind.Regular, preprocessorSymbols: node.Defines);
+            SyntaxTree[] trees = node.Sources.Select(file => CSharpSyntaxTree.ParseText(
+                DecodeUtf8Source(file.Bytes), parse, projectPrefix + file.Path, Encoding.UTF8)).ToArray();
+            CSharpCompilation compilation = CSharpCompilation.Create(node.AssemblyName, trees, references,
+                new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary,
+                    optimizationLevel: OptimizationFor(node.Configuration), checkOverflow: false,
+                    allowUnsafe: false, deterministic: true));
+            if (compilation.GetDiagnostics(cancellationToken).Any(d => d.Severity == DiagnosticSeverity.Error))
+                throw new BoundedRoslynCandidateException("HWR0617", "Pinned referenced project compilation contains errors: " + node.ProjectId);
+            using MemoryStream image = new();
+            if (!compilation.Emit(image, cancellationToken: cancellationToken).Success)
+                throw new BoundedRoslynCandidateException("HWR0617", "Pinned referenced project could not emit a deterministic metadata image: " + node.ProjectId);
+            byte[] bytes = image.ToArray();
+            outputBytes += bytes.Length;
+            if (bytes.Length is < 1 or > 32 * 1024 * 1024 || outputBytes > 128 * 1024 * 1024)
+                throw new ArgumentException("Project graph metadata output exceeds its bounded byte budget.");
+            Dictionary<string, string> pins = node.Sources.ToDictionary(file => projectPrefix + file.Path,
+                file => SemanticSourceDigest(file.Bytes), StringComparer.Ordinal);
+            nodes.Add(new(compilation, pins));
+            compiled.Add(node, (compilation, bytes));
+            active.Remove(node);
+            return bytes;
+        }
+
+        HashSet<PinnedRoslynProjectNodeV1> active = new(ReferenceEqualityComparer.Instance);
+        List<MetadataReference> rootReferences = _explicitMetadata!
+            .Select(file => (MetadataReference)MetadataReference.CreateFromImage(file.Bytes.ToArray())).ToList();
+        foreach (PinnedRoslynProjectNodeV1 node in _projectReferences)
+            rootReferences.Add(MetadataReference.CreateFromImage(BuildNode(node, active)));
+        CSharpParseOptions rootParse = new(LanguageVersion.Preview, DocumentationMode.Parse,
+            SourceCodeKind.Regular, preprocessorSymbols: _defines);
+        SyntaxTree[] rootTrees = _explicitSources!.Select(file => CSharpSyntaxTree.ParseText(
+            DecodeUtf8Source(file.Bytes.Span), rootParse, file.RelativePath, Encoding.UTF8)).ToArray();
+        CSharpCompilation root = CSharpCompilation.Create(AssemblyName, rootTrees, rootReferences,
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary,
+                optimizationLevel: OptimizationFor(_configuration), checkOverflow: false,
+                allowUnsafe: false, deterministic: true));
+        nodes.Add(new(root, _explicitSources.ToDictionary(file => file.RelativePath,
+            file => Hash(file.Bytes.ToArray()), StringComparer.Ordinal)));
+        if (root.GetDiagnostics(cancellationToken).Any(d => d.Severity == DiagnosticSeverity.Error))
+            throw new BoundedRoslynCandidateException("HWR0603", "Pinned project graph root compilation has diagnostics.");
+        return new(root, nodes);
+    }
+
+    private static void ValidateProjectGraph(IReadOnlyList<PinnedRoslynProjectNodeV1> references, string rootAssembly)
+    {
+        HashSet<string> ids = new(StringComparer.Ordinal);
+        HashSet<string> assemblies = new(StringComparer.Ordinal);
+        long sourceBytes = 0;
+        long metadataBytes = 0;
+        int sourceCount = 0;
+        int nodeCount = 0;
+        void Visit(PinnedRoslynProjectNodeV1 node, int depth)
+        {
+            if (depth > RoslynProjectGraphOwnedClosureAnalyzer.MaxProjectNodes ||
+                ++nodeCount > RoslynProjectGraphOwnedClosureAnalyzer.MaxProjectNodes ||
+                node is null || !ids.Add(node.ProjectId) || node.AssemblyName == rootAssembly || !assemblies.Add(node.AssemblyName))
+                throw new ArgumentException("Project graph has duplicate node identity or assembly name.");
+            sourceCount += node.Sources.Count;
+            sourceBytes += node.Sources.Sum(file => (long)file.Bytes.Length);
+            metadataBytes += node.MetadataReferences.Sum(file => (long)file.Bytes.Length);
+            if (sourceCount > 2048 || sourceBytes > 16 * 1024 * 1024 || metadataBytes > 128 * 1024 * 1024)
+                throw new ArgumentException("Project graph source/reference bounds exceeded.");
+            foreach (PinnedRoslynProjectNodeV1 dependency in node.ProjectReferences) Visit(dependency, depth + 1);
+        }
+        foreach (PinnedRoslynProjectNodeV1 node in references) Visit(node, 1);
+    }
+
+    /// <summary>Returns bounded source type locations for an unqualified Studio inventory; no member semantics are asserted.</summary>
+    public IReadOnlyList<PinnedRoslynTypeDeclarationV1> GetSourceTypeDeclarations(
+        CancellationToken cancellationToken = default)
+    {
+        List<PinnedRoslynTypeDeclarationV1> declarations = [];
+        foreach (RoslynProjectCompilationNode sourceNode in CompileSourceNodes(cancellationToken))
+        {
+            CSharpCompilation compilation = (CSharpCompilation)sourceNode.Compilation;
+            foreach (SyntaxTree tree in compilation.SyntaxTrees)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                SemanticModel model = compilation.GetSemanticModel(tree);
+                foreach (MemberDeclarationSyntax syntax in tree.GetRoot(cancellationToken)
+                    .DescendantNodes().OfType<MemberDeclarationSyntax>())
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    INamedTypeSymbol? type = syntax switch
+                    {
+                        BaseTypeDeclarationSyntax declaration => model.GetDeclaredSymbol(declaration, cancellationToken),
+                        DelegateDeclarationSyntax declaration => model.GetDeclaredSymbol(declaration, cancellationToken),
+                        _ => null
+                    };
+                    if (type is null || !SymbolEqualityComparer.Default.Equals(type.ContainingAssembly, compilation.Assembly))
+                        continue;
+                    SyntaxToken identifier = syntax switch
+                    {
+                        BaseTypeDeclarationSyntax declaration => declaration.Identifier,
+                        DelegateDeclarationSyntax declaration => declaration.Identifier,
+                        _ => default
+                    };
+                    FileLinePositionSpan location = identifier.GetLocation().GetLineSpan();
+                    declarations.Add(new(type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+                        type.TypeKind.ToString().ToLowerInvariant(), tree.FilePath,
+                        location.StartLinePosition.Line + 1, location.StartLinePosition.Character + 1,
+                        compilation.AssemblyName));
+                    if (declarations.Count > 100_000)
+                        throw new InvalidDataException("Source type inventory exceeds 100,000 declarations.");
+                }
+            }
+        }
+        return declarations.OrderBy(d => d.Symbol, StringComparer.Ordinal)
+            .ThenBy(d => d.RelativePath, StringComparer.Ordinal).ThenBy(d => d.StartLine)
+            .ThenBy(d => d.StartColumn).ToArray();
+    }
+
+    /// <summary>Returns exact declared method identities and identifier locations for bounded source navigation.</summary>
+    public IReadOnlyList<PinnedRoslynMethodDeclarationV1> GetSourceMethodDeclarations(
+        CancellationToken cancellationToken = default)
+    {
+        List<PinnedRoslynMethodDeclarationV1> methods = [];
+        foreach (RoslynProjectCompilationNode sourceNode in CompileSourceNodes(cancellationToken))
+        {
+            CSharpCompilation compilation = (CSharpCompilation)sourceNode.Compilation;
+            foreach (SyntaxTree tree in compilation.SyntaxTrees)
+            {
+                SemanticModel model = compilation.GetSemanticModel(tree);
+                foreach (MethodDeclarationSyntax syntax in tree.GetRoot(cancellationToken).DescendantNodes().OfType<MethodDeclarationSyntax>())
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (model.GetDeclaredSymbol(syntax, cancellationToken) is not IMethodSymbol method ||
+                        !SymbolEqualityComparer.Default.Equals(method.ContainingAssembly, compilation.Assembly)) continue;
+                    string? memberId = method.GetDocumentationCommentId();
+                    if (memberId is null || !memberId.StartsWith("M:", StringComparison.Ordinal)) continue;
+                    FileLinePositionSpan location = syntax.Identifier.GetLocation().GetLineSpan();
+                    methods.Add(new(method.ContainingType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat), memberId,
+                        tree.FilePath, location.StartLinePosition.Line + 1, location.StartLinePosition.Character + 1,
+                        "method", method.DeclaredAccessibility.ToString().ToLowerInvariant(), method.IsStatic,
+                        compilation.AssemblyName));
+                    if (methods.Count > 100_000) throw new InvalidDataException("Source method inventory exceeds 100,000 declarations.");
+                }
+            }
+        }
+        return methods.OrderBy(m => m.ContainingType, StringComparer.Ordinal).ThenBy(m => m.MemberId, StringComparer.Ordinal)
+            .ThenBy(m => m.RelativePath, StringComparer.Ordinal).ThenBy(m => m.StartLine).ToArray();
+    }
+
+    private static OptimizationLevel OptimizationFor(string configuration) => configuration switch
+    {
+        "Debug" => OptimizationLevel.Debug,
+        "Release" or "ExplicitFilesOnly" => OptimizationLevel.Release,
+        _ => throw new InvalidDataException("Unsupported captured compilation configuration.")
+    };
+
+    private static string CompilerOptionsFor(string configuration) =>
+        (OptimizationFor(configuration) == OptimizationLevel.Debug ? "Debug" : "Release") +
+        ";deterministic;safe;unchecked;DLL;CSharp15-preview";
+
     internal byte[] CoreImage() => (byte[])_coreLibrary.Clone();
     private static string Hash(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
 }
 
-public sealed class BoundedRoslynCandidateException(string code, string message)
+public sealed class BoundedRoslynCandidateException(string code, string message,
+    string? sourcePath = null, int? start = null, int? length = null)
     : Exception(code + ": " + message)
 {
     public string Code { get; } = code;
+    public string? SourcePath { get; } = sourcePath;
+    public int? Start { get; } = start;
+    public int? Length { get; } = length;
 }
 
 /// <summary>
@@ -184,10 +667,12 @@ public sealed class BoundedRoslynHardwareFrontend(PinnedRoslynCandidateInputs in
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(binding);
         cancellationToken.ThrowIfCancellationRequested();
-        HardwareFrontendResult Refuse(string code, string message) =>
+        string[] closureSourcePaths = [];
+        HardwareFrontendResult Refuse(string code, string message,
+            string? sourcePath = null, int? start = null, int? length = null) =>
             new(new HardwareAdmissionReport(HwAdmissionVerdict.Refused,
-                [new HwDiagnostic(code, HwDiagnosticSeverity.Error, message)],
-                null, binding.Policy?.LanguageProfile ?? ""), null, []);
+                [new HwDiagnostic(code, HwDiagnosticSeverity.Error, message, sourcePath, start, length)],
+                null, binding.Policy?.LanguageProfile ?? ""), null, [], closureSourcePaths);
 
         if (binding.Source is null || binding.Hardware is null ||
             binding.Policy is null || binding.Implementation is null || binding.Evidence is null ||
@@ -200,6 +685,7 @@ public sealed class BoundedRoslynHardwareFrontend(PinnedRoslynCandidateInputs in
             string.Join(",", source.ParameterTypes ?? []) + "):" + source.ReturnType;
         HwToolchainIdentity toolchain = request.Toolchain;
         HardwareSourceRequest expected = inputs.CreateRequest(toolchain, selector);
+        Dictionary<string, string> sourceAssemblies = inputs.SourceAssemblyPins();
         if (toolchain.HardwareLanguageProfile != "hwp-scalar-v1" ||
             binding.Policy.LanguageProfile != "hwp-scalar-v1" ||
             toolchain.LanguageVersion != "15.0" ||
@@ -211,7 +697,8 @@ public sealed class BoundedRoslynHardwareFrontend(PinnedRoslynCandidateInputs in
             !request.RootSelectors.SequenceEqual(expected.RootSelectors) ||
             !request.MetadataOnlyReferences.SequenceEqual(expected.MetadataOnlyReferences) ||
             request.SourceInputsDigest != expected.SourceInputsDigest ||
-            source.Assembly != inputs.AssemblyName || source.Path != inputs.SourcePath ||
+            source.Assembly is null || !sourceAssemblies.TryGetValue(source.Path, out string? capturedAssembly) ||
+            source.Assembly != capturedAssembly || !inputs.SourcePins().ContainsKey(source.Path) ||
             binding.Hardware.Kind != "combinational" ||
             binding.Hardware.Clock is not null || binding.Hardware.Reset is not null ||
             binding.Hardware.Overflow is not null and not "wrap" ||
@@ -224,7 +711,14 @@ public sealed class BoundedRoslynHardwareFrontend(PinnedRoslynCandidateInputs in
             cancellationToken.ThrowIfCancellationRequested();
             if (!inputs.MetadataMatchesLegacyRuntime())
                 throw new BoundedRoslynCandidateException("HWR0602", "Metadata image is not the loaded core library.");
-            CSharpCompilation compilation = inputs.Compile(cancellationToken);
+            PinnedRoslynProjectGraphCompilationV1? projectGraph = inputs.HasProjectReferences
+                ? inputs.CompileProjectGraph(cancellationToken) : null;
+            CSharpCompilation compilation = projectGraph is null
+                ? inputs.Compile(cancellationToken)
+                : projectGraph.Nodes.SingleOrDefault(node => node.Compilation.AssemblyName == source.Assembly &&
+                    node.PinnedTrees.ContainsKey(source.Path))?.Compilation as CSharpCompilation ??
+                    throw new BoundedRoslynCandidateException("HWR0601",
+                        "Bound source assembly/path does not identify one pinned project compilation.", source.Path);
             if (compilation.GetDiagnostics(cancellationToken)
                 .Any(d => d.Severity == DiagnosticSeverity.Error))
                 throw new BoundedRoslynCandidateException("HWR0603", "Pinned Csc compilation has diagnostics.");
@@ -232,9 +726,16 @@ public sealed class BoundedRoslynHardwareFrontend(PinnedRoslynCandidateInputs in
                 new RoslynHardwareSymbolResolver().ResolveWithEvidence(compilation, source);
             IMethodSymbol method = exact.Method;
             SyntaxTree tree = method.DeclaringSyntaxReferences.Single().SyntaxTree;
-            Dictionary<string, string> pins = inputs.SourcePins();
-            RoslynOwnedBodyClosure closure = new RoslynOwnedBodyClosureAnalyzer()
-                .Analyze(compilation, method, pins, maxMethods: 16, cancellationToken: cancellationToken);
+            Dictionary<string, string> pins = inputs.SourceTreePins();
+            RoslynProjectOwnedBodyClosure? projectClosure = projectGraph is null ? null :
+                new RoslynProjectGraphOwnedClosureAnalyzer().Analyze(compilation, method, projectGraph.Nodes,
+                    maxMethods: 16, cancellationToken: cancellationToken);
+            RoslynOwnedBodyClosure? closure = projectGraph is null
+                ? new RoslynOwnedBodyClosureAnalyzer().Analyze(compilation, method, pins,
+                    maxMethods: 16, cancellationToken: cancellationToken) : null;
+            closureSourcePaths = (projectClosure?.Methods.Select(m => m.SourcePath) ??
+                closure!.Methods.Select(m => m.SourcePath.Replace('\\', '/')))
+                .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
             MethodDeclarationSyntax declaration = (MethodDeclarationSyntax)method.DeclaringSyntaxReferences
                 .Single().GetSyntax(cancellationToken);
             SemanticModel model = compilation.GetSemanticModel(tree);
@@ -244,9 +745,9 @@ public sealed class BoundedRoslynHardwareFrontend(PinnedRoslynCandidateInputs in
             if (body is null)
                 throw new BoundedRoslynCandidateException("HWR0604", "No owned IOperation method body.");
             HardwareAdmissionReport report = new RoslynHardwareBodyInspector()
-                .AnalyzeBody(method, body, null, binding, cancellationToken);
+                .AnalyzeBodyWithProjectGraph(method, body, null, binding, projectGraph?.Nodes, cancellationToken);
             if (report.Verdict != HwAdmissionVerdict.Admitted)
-                return new(report, null, []);
+                return new(report, null, [], closureSourcePaths);
 
             HwBitVectorType resultType = ScalarType(method.ReturnType);
             HwPortContract[] ports = method.Parameters.Select(p =>
@@ -262,7 +763,7 @@ public sealed class BoundedRoslynHardwareFrontend(PinnedRoslynCandidateInputs in
                 throw new BoundedRoslynCandidateException("HWR0605", "Module/port contract is not exactly scalar.");
             HwSourceOrigin origin = SourceOrigin(source, method, exact.SymbolDigest,
                 declaration.GetLocation().GetLineSpan().StartLinePosition);
-            BoundedScalarOperationLowerer lowerer = new(compilation, source, cancellationToken);
+            BoundedScalarOperationLowerer lowerer = new(compilation, source, cancellationToken, projectGraph?.Nodes);
             (IReadOnlyList<HwNode> nodes, string value) = lowerer.Lower(method);
             HwHardwareContract contract = new(binding.Hardware.SemanticId,
                 HwModuleKind.Combinational, ports, new HwTimingContract(0, 1));
@@ -275,7 +776,7 @@ public sealed class BoundedRoslynHardwareFrontend(PinnedRoslynCandidateInputs in
                 throw new BoundedRoslynCandidateException("HWR0606", "HWIR semantic validation refused: " +
                     string.Join("; ", validation.Diagnostics.Select(d => d.Code + ": " + d.Message)));
             HwSourceSymbolIdentity identity = new(source.Repository, source.Commit, source.Path,
-                inputs.AssemblyName, source.Type, source.Member, source.MemberKind,
+                source.Assembly ?? inputs.AssemblyName, source.Type, source.Member, source.MemberKind,
                 source.ParameterTypes, source.ReturnType, source.GenericArity,
                 exact.SourceDigest, exact.SymbolDigest);
             HardwareAdmissionReport admitted = new(HwAdmissionVerdict.Admitted, [],
@@ -283,10 +784,10 @@ public sealed class BoundedRoslynHardwareFrontend(PinnedRoslynCandidateInputs in
             // Source-node line and column live on node.Origin; these mappings are advisory.
             HwSourceOrigin[] maps = module.Nodes.Where(n => n.Origin is not null)
                 .Select(n => n.Origin!).Prepend(origin).Distinct().ToArray();
-            _ = closure.CanonicalDigest; // A necessary call graph preflight, not independent evidence.
-            return new(admitted, design, maps);
+            _ = projectClosure?.CanonicalDigest ?? closure!.CanonicalDigest; // Necessary closure preflight, not independent evidence.
+            return new(admitted, design, maps, closureSourcePaths);
         }
-        catch (BoundedRoslynCandidateException ex) { return Refuse(ex.Code, ex.Message); }
+        catch (BoundedRoslynCandidateException ex) { return Refuse(ex.Code, ex.Message, ex.SourcePath, ex.Start, ex.Length); }
         catch (RoslynHardwareResolutionException ex) { return Refuse(ex.Code, ex.Message); }
         catch (RoslynOwnedClosureException ex) { return Refuse(ex.Code, ex.Message); }
         catch (IndependentBindingSourceRefusal ex) { return Refuse(ex.Code, ex.Message); }
@@ -298,10 +799,14 @@ public sealed class BoundedRoslynHardwareFrontend(PinnedRoslynCandidateInputs in
 
     internal static HwSourceOrigin SourceOrigin(HardwareBindingSource source, IMethodSymbol method,
         string symbolDigest, Microsoft.CodeAnalysis.Text.LinePosition location,
-        HwSourceRole role = HwSourceRole.Primary) =>
-        new(source.Repository, source.Commit, source.Path, source.Assembly!,
+        HwSourceRole role = HwSourceRole.Primary, int? spanStart = null, int? spanLength = null)
+    {
+        Microsoft.CodeAnalysis.Text.TextSpan declarationSpan = method.DeclaringSyntaxReferences.Single().Span;
+        return new(source.Repository, source.Commit, source.Path, source.Assembly!,
             source.Type, method.Name, symbolDigest, role,
-            location.Line + 1, location.Character + 1);
+            location.Line + 1, location.Character + 1,
+            spanStart ?? declarationSpan.Start, spanLength ?? declarationSpan.Length);
+    }
 
     internal static HwBitVectorType ScalarType(ITypeSymbol? type) => type?.SpecialType switch
     {
@@ -316,15 +821,30 @@ public sealed class BoundedRoslynHardwareFrontend(PinnedRoslynCandidateInputs in
         SpecialType.System_Boolean => new(1),
         _ => throw new BoundedRoslynCandidateException("HWR0607", "Unsupported C# type.")
     };
+
 }
 
-internal sealed class BoundedScalarOperationLowerer(
-    CSharpCompilation compilation, HardwareBindingSource source,
-    CancellationToken cancellationToken)
+internal sealed class BoundedScalarOperationLowerer
 {
+    private readonly CSharpCompilation compilation;
+    private readonly HardwareBindingSource source;
+    private readonly CancellationToken cancellationToken;
+    private readonly Dictionary<string, CSharpCompilation> _compilations;
     private readonly List<HwNode> _nodes = [];
     private readonly HashSet<IMethodSymbol> _active = new(SymbolEqualityComparer.Default);
     private int _serial;
+
+    public BoundedScalarOperationLowerer(CSharpCompilation compilation, HardwareBindingSource source,
+        CancellationToken cancellationToken, IReadOnlyList<RoslynProjectCompilationNode>? projectGraph = null)
+    {
+        this.compilation = compilation;
+        this.source = source;
+        this.cancellationToken = cancellationToken;
+        _compilations = (projectGraph ?? [new RoslynProjectCompilationNode(compilation,
+            new Dictionary<string, string>())]).ToDictionary(
+                node => node.Compilation.Assembly.Identity.ToString(), node => (CSharpCompilation)node.Compilation,
+                StringComparer.Ordinal);
+    }
 
     public (IReadOnlyList<HwNode>, string) Lower(IMethodSymbol root)
     {
@@ -337,13 +857,15 @@ internal sealed class BoundedScalarOperationLowerer(
     private string Method(IMethodSymbol method, Dictionary<ISymbol, string> values)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        method = ResolveSourceMethod(method);
         if (!_active.Add(method) || _active.Count > 16)
             throw new BoundedRoslynCandidateException("HWR0608", "Recursive/oversized source call graph.");
         try
         {
             MethodDeclarationSyntax declaration = method.DeclaringSyntaxReferences
                 .Select(x => x.GetSyntax(cancellationToken)).OfType<MethodDeclarationSyntax>().Single();
-            SemanticModel model = compilation.GetSemanticModel(declaration.SyntaxTree);
+            SemanticModel model = _compilations[method.ContainingAssembly.Identity.ToString()]
+                .GetSemanticModel(declaration.SyntaxTree);
             IOperation? body = declaration.Body is not null
                 ? model.GetOperation(declaration.Body, cancellationToken)
                 : (model.GetOperation(declaration, cancellationToken) as IMethodBodyOperation)?.ExpressionBody;
@@ -385,16 +907,32 @@ internal sealed class BoundedScalarOperationLowerer(
         switch (op)
         {
             case IConditionalOperation conditional when conditional.WhenFalse is not null &&
-                conditional.Condition is IBinaryOperation { OperatorKind: BinaryOperatorKind.Equals } equality &&
+                conditional.Condition is IBinaryOperation { OperatorKind: BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals or BinaryOperatorKind.LessThan or BinaryOperatorKind.GreaterThan or BinaryOperatorKind.LessThanOrEqual or BinaryOperatorKind.GreaterThanOrEqual } equality &&
                 equality.OperatorMethod is null && !equality.IsChecked &&
                 equality.Type?.SpecialType == SpecialType.System_Boolean &&
                 SymbolEqualityComparer.Default.Equals(equality.LeftOperand.Type, equality.RightOperand.Type) &&
                 SymbolEqualityComparer.Default.Equals(conditional.WhenTrue.Type, conditional.Type) &&
                 SymbolEqualityComparer.Default.Equals(conditional.WhenFalse.Type, conditional.Type):
             {
-                string left = Value(equality.LeftOperand, values, owner);
-                string right = Value(equality.RightOperand, values, owner);
-                string condition = Emit("eq", [left, right], new HwBitVectorType(1), owner, equality);
+                bool reverseOperands = equality.OperatorKind is BinaryOperatorKind.GreaterThan or BinaryOperatorKind.LessThanOrEqual;
+                bool invertComparison = equality.OperatorKind is BinaryOperatorKind.NotEquals or BinaryOperatorKind.LessThanOrEqual or BinaryOperatorKind.GreaterThanOrEqual;
+                IOperation compareLeft = reverseOperands
+                    ? equality.RightOperand : equality.LeftOperand;
+                IOperation compareRight = reverseOperands
+                    ? equality.LeftOperand : equality.RightOperand;
+                string left = Value(compareLeft, values, owner);
+                string right = Value(compareRight, values, owner);
+                HwBitVectorType compareType = BoundedRoslynHardwareFrontend.ScalarType(equality.LeftOperand.Type);
+                string compareOpcode = equality.OperatorKind switch
+                {
+                    BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals => "eq",
+                    BinaryOperatorKind.LessThan or BinaryOperatorKind.GreaterThan or BinaryOperatorKind.LessThanOrEqual or BinaryOperatorKind.GreaterThanOrEqual when compareType.Signedness == HwSignedness.Signed => "lt_signed",
+                    BinaryOperatorKind.LessThan or BinaryOperatorKind.GreaterThan or BinaryOperatorKind.LessThanOrEqual or BinaryOperatorKind.GreaterThanOrEqual => "lt_unsigned",
+                    _ => throw new BoundedRoslynCandidateException("HWR0616", "Unsupported conditional comparison.")
+                };
+                string condition = Emit(compareOpcode, [left, right], new HwBitVectorType(1), owner, equality);
+                if (invertComparison)
+                    condition = Emit("not", [condition], new HwBitVectorType(1), owner, equality);
                 string whenTrue = Value(conditional.WhenTrue, values, owner);
                 string whenFalse = Value(conditional.WhenFalse, values, owner);
                 return Emit("mux", [condition, whenTrue, whenFalse],
@@ -427,9 +965,16 @@ internal sealed class BoundedScalarOperationLowerer(
             }
             case IUnaryOperation unary when !unary.IsChecked &&
                 unary.OperatorMethod is null &&
-                unary.OperatorKind is (UnaryOperatorKind.BitwiseNegation or UnaryOperatorKind.Minus):
+                unary.OperatorKind is (UnaryOperatorKind.BitwiseNegation or UnaryOperatorKind.Minus or UnaryOperatorKind.Not):
             {
                 HwBitVectorType resultType = BoundedRoslynHardwareFrontend.ScalarType(unary.Type);
+                if (unary.OperatorKind == UnaryOperatorKind.Not &&
+                    resultType == new HwBitVectorType(1) &&
+                    BoundedRoslynHardwareFrontend.ScalarType(unary.Operand.Type) == resultType)
+                {
+                    string booleanOperand = Value(unary.Operand, values, owner);
+                    return Emit("not", [booleanOperand], resultType, owner, op);
+                }
                 if (resultType.Width is not (32 or 64) ||
                     BoundedRoslynHardwareFrontend.ScalarType(unary.Operand.Type) != resultType)
                     throw new BoundedRoslynCandidateException("HWR0614",
@@ -475,13 +1020,28 @@ internal sealed class BoundedScalarOperationLowerer(
             }
             case IBinaryOperation binary when !binary.IsChecked &&
                 binary.OperatorMethod is null &&
-                binary.OperatorKind == BinaryOperatorKind.Equals &&
+                binary.OperatorKind is (BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals or BinaryOperatorKind.LessThan or BinaryOperatorKind.GreaterThan or BinaryOperatorKind.LessThanOrEqual or BinaryOperatorKind.GreaterThanOrEqual) &&
                 binary.Type?.SpecialType == SpecialType.System_Boolean &&
                 SymbolEqualityComparer.Default.Equals(binary.LeftOperand.Type, binary.RightOperand.Type):
             {
-                string left = Value(binary.LeftOperand, values, owner);
-                string right = Value(binary.RightOperand, values, owner);
-                return Emit("eq", [left, right], new HwBitVectorType(1), owner, op);
+                bool reverseOperands = binary.OperatorKind is BinaryOperatorKind.GreaterThan or BinaryOperatorKind.LessThanOrEqual;
+                bool invertComparison = binary.OperatorKind is BinaryOperatorKind.NotEquals or BinaryOperatorKind.LessThanOrEqual or BinaryOperatorKind.GreaterThanOrEqual;
+                IOperation compareLeft = reverseOperands
+                    ? binary.RightOperand : binary.LeftOperand;
+                IOperation compareRight = reverseOperands
+                    ? binary.LeftOperand : binary.RightOperand;
+                string left = Value(compareLeft, values, owner);
+                string right = Value(compareRight, values, owner);
+                HwBitVectorType compareType = BoundedRoslynHardwareFrontend.ScalarType(binary.LeftOperand.Type);
+                string opcode = binary.OperatorKind switch
+                {
+                    BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals => "eq",
+                    BinaryOperatorKind.LessThan or BinaryOperatorKind.GreaterThan or BinaryOperatorKind.LessThanOrEqual or BinaryOperatorKind.GreaterThanOrEqual when compareType.Signedness == HwSignedness.Signed => "lt_signed",
+                    BinaryOperatorKind.LessThan or BinaryOperatorKind.GreaterThan or BinaryOperatorKind.LessThanOrEqual or BinaryOperatorKind.GreaterThanOrEqual => "lt_unsigned",
+                    _ => throw new BoundedRoslynCandidateException("HWR0616", "Unsupported comparison.")
+                };
+                string result = Emit(opcode, [left, right], new HwBitVectorType(1), owner, op);
+                return invertComparison ? Emit("not", [result], new HwBitVectorType(1), owner, op) : result;
             }
             case IBinaryOperation binary when !binary.IsChecked &&
                 binary.OperatorMethod is null &&
@@ -509,22 +1069,24 @@ internal sealed class BoundedScalarOperationLowerer(
             case IInvocationOperation call when call.Instance is null &&
                 call.TargetMethod.IsStatic && !call.TargetMethod.IsVirtual &&
                 !call.TargetMethod.IsGenericMethod && !call.TargetMethod.IsExtern &&
-                SymbolEqualityComparer.Default.Equals(call.TargetMethod.ContainingAssembly, compilation.Assembly) &&
+                _compilations.ContainsKey(call.TargetMethod.ContainingAssembly.Identity.ToString()) &&
                 call.Arguments.Length == call.TargetMethod.Parameters.Length:
             {
+                IMethodSymbol target = ResolveSourceMethod(call.TargetMethod);
                 Dictionary<ISymbol, string> args = new(SymbolEqualityComparer.Default);
                 foreach (IArgumentOperation arg in call.Arguments)
                 {
-                    if (arg.ArgumentKind != ArgumentKind.Explicit ||
-                        arg.Parameter is null || args.ContainsKey(arg.Parameter))
+                    if (arg.ArgumentKind != ArgumentKind.Explicit || arg.Parameter is null ||
+                        arg.Parameter.Ordinal >= target.Parameters.Length || args.ContainsKey(target.Parameters[arg.Parameter.Ordinal]))
                         throw new BoundedRoslynCandidateException("HWR0612", "Nonexplicit/ambiguous argument.");
-                    args.Add(arg.Parameter, Value(arg.Value, values, owner));
+                    args.Add(target.Parameters[arg.Parameter.Ordinal], Value(arg.Value, values, owner));
                 }
-                return Method(call.TargetMethod, args);
+                return Method(target, args);
             }
             default:
                 throw new BoundedRoslynCandidateException("HWR0613",
-                    "Unsupported scalar IOperation: " + op.Kind);
+                    "Unsupported scalar IOperation: " + op.Kind, op.Syntax.SyntaxTree.FilePath,
+                    op.Syntax.SpanStart, op.Syntax.Span.Length);
         }
     }
 
@@ -566,6 +1128,7 @@ internal sealed class BoundedScalarOperationLowerer(
         HardwareBindingSource identity = source with
         {
             Path = operation.Syntax.SyntaxTree.FilePath,
+            Assembly = owner.ContainingAssembly.Name,
             Type = owner.ContainingType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)
                 .Replace("global::", "", StringComparison.Ordinal),
             Member = owner.Name,
@@ -579,6 +1142,27 @@ internal sealed class BoundedScalarOperationLowerer(
             identity.Member == source.Member && digest == source.SymbolDigest
             ? HwSourceRole.Primary : HwSourceRole.DependencyBody;
         return BoundedRoslynHardwareFrontend.SourceOrigin(identity, owner, digest,
-            operation.Syntax.GetLocation().GetLineSpan().StartLinePosition, role);
+            operation.Syntax.GetLocation().GetLineSpan().StartLinePosition, role,
+            operation.Syntax.SpanStart, operation.Syntax.Span.Length);
+    }
+
+    private IMethodSymbol ResolveSourceMethod(IMethodSymbol referenced)
+    {
+        string assemblyIdentity = referenced.ContainingAssembly.Identity.ToString();
+        if (!_compilations.TryGetValue(assemblyIdentity, out CSharpCompilation? ownerCompilation))
+            throw new BoundedRoslynCandidateException("HWR0618", "Called method assembly is absent from pinned project graph: " + assemblyIdentity);
+        if (SymbolEqualityComparer.Default.Equals(referenced.ContainingAssembly, ownerCompilation.Assembly) &&
+            referenced.DeclaringSyntaxReferences.Length == 1)
+            return referenced.OriginalDefinition;
+        string? declarationId = DocumentationCommentId.CreateDeclarationId(referenced.OriginalDefinition);
+        IMethodSymbol[] matches = declarationId is null ? [] :
+            DocumentationCommentId.GetSymbolsForDeclarationId(declarationId, ownerCompilation)
+                .OfType<IMethodSymbol>().Where(candidate => candidate.ContainingAssembly.Identity.ToString() == assemblyIdentity &&
+                    candidate.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) ==
+                    referenced.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat))
+                .Select(candidate => candidate.OriginalDefinition)
+                .Distinct<IMethodSymbol>(SymbolEqualityComparer.Default).ToArray();
+        return matches.Length == 1 ? matches[0] : throw new BoundedRoslynCandidateException("HWR0618",
+            "Call did not resolve to one pinned project source method: " + referenced.ToDisplayString());
     }
 }

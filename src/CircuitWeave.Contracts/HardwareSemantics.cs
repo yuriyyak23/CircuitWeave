@@ -38,7 +38,9 @@ public sealed record HwDiagnostic(string Code, HwDiagnosticSeverity Severity, st
 public sealed record HwSourceOrigin(string Repository, string Commit, string Path, string Assembly,
     string Type, string Member, string IdentityDigest, HwSourceRole Role,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] int? Line = null,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] int? Column = null);
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] int? Column = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] int? SpanStart = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] int? SpanLength = null);
 public sealed record HwArtifactIdentity(string Sha256, string SchemaVersion, string Kind);
 public sealed record HwRefusal(string Code, string Reason, IReadOnlyList<HwDiagnostic> Diagnostics);
 public sealed record HwBuildCapabilities(bool AllowExternalIp, bool AllowMultipleClocks,

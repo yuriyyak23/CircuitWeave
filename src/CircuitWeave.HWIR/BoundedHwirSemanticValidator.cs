@@ -82,8 +82,7 @@ internal sealed class BoundedHwirSemanticValidator : IHardwareIrValidator
         origin is not null &&
         (origin.Role == HwSourceRole.Primary ||
             origin.Role == HwSourceRole.DependencyBody && moduleOrigin is not null &&
-            origin.Repository == moduleOrigin.Repository && origin.Commit == moduleOrigin.Commit &&
-            origin.Assembly == moduleOrigin.Assembly) &&
+            origin.Repository == moduleOrigin.Repository && origin.Commit == moduleOrigin.Commit) &&
         !string.IsNullOrWhiteSpace(origin.Repository) &&
         origin.Commit is { Length: 40 } && origin.Commit.All(IsHex) &&
         !string.IsNullOrWhiteSpace(origin.Path) &&
@@ -290,6 +289,12 @@ internal sealed class BoundedHwirSemanticValidator : IHardwareIrValidator
                             operands.All(x => x == new HwBitVectorType(64)),
                         "clz64" or "ctz64" or "popcount64" or "revbytes64" or "brev8_64" => op.ResultType == new HwBitVectorType(64) && operands.Length == 1 && operands[0] == new HwBitVectorType(64),
                         "eq" => operands.Length == 2 && operands[0] == operands[1] &&
+                            op.ResultType == new HwBitVectorType(1),
+                        "lt_signed" or "lt_unsigned" => operands.Length == 2 &&
+                            operands[0].Width == operands[1].Width && operands[0].Width > 1 &&
+                            operands[0].Signedness == operands[1].Signedness &&
+                            operands[0].Signedness == (op.Opcode == "lt_signed"
+                                ? HwSignedness.Signed : HwSignedness.Unsigned) &&
                             op.ResultType == new HwBitVectorType(1),
                         "mux" => operands.Length == 3 && operands[0] == new HwBitVectorType(1) &&
                             operands[1] == op.ResultType && operands[2] == op.ResultType,

@@ -588,7 +588,7 @@ if (args.Length == 0)
 
 Check(OperatingSystem.IsLinux(), "native CIRCT/Verilator invocation is Linux-only");
 Check(IsSha(args[2]) && IsSha(args[4]), "both native SHA-256 pins are required");
-Check(args[2] == CirctScalarCandidateEmitter.QualifiedExecutableSha256,
+Check(args[2] == CirctScalarCandidateEmitter.QualifiedCirctOptExecutableSha256,
     "CIRCT executable must match qualified firtool-1.160.0 pin");
 Check(!string.IsNullOrWhiteSpace(args[6]), "exact Verilator version banner is required");
 Check(Path.IsPathFullyQualified(args[1]) && Path.IsPathFullyQualified(args[3]) &&
@@ -680,7 +680,7 @@ sealed class RejectedVersionBridge : IHardwareToolBridge
     public Task<ToolInvocationResult> InvokeAsync(ToolInvocation call,
         CancellationToken cancellationToken = default) => Task.FromResult(
         new ToolInvocationResult(call.ToolId,
-            CirctScalarCandidateEmitter.QualifiedExecutableSha256, 3,
+            CirctScalarCandidateEmitter.QualifiedCirctOptExecutableSha256, 3,
             "CIRCT unqualified-tool", "", TimeSpan.Zero, false));
 }
 
@@ -693,8 +693,8 @@ sealed class NegativeExportBridge(string exportText, bool truncated = false,
         var version = call.Arguments.SequenceEqual(["--version"]);
         return Task.FromResult(new ToolInvocationResult(
             call.ToolId,
-            version ? CirctScalarCandidateEmitter.QualifiedExecutableSha256 :
-                exportHash ?? CirctScalarCandidateEmitter.QualifiedExecutableSha256,
+            version ? CirctScalarCandidateEmitter.QualifiedCirctOptExecutableSha256 :
+                exportHash ?? CirctScalarCandidateEmitter.QualifiedCirctOptExecutableSha256,
             0, version ? "CIRCT firtool-1.160.0\n" : exportText,
             "", TimeSpan.Zero, !version && truncated));
     }

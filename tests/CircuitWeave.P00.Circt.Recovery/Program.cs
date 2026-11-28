@@ -192,7 +192,7 @@ ToolInvocationResult ProbeReply(ToolInvocation invocation,
 {
     var isVersion = invocation.Arguments.SequenceEqual(["--version"]);
     return new ToolInvocationResult(invocation.ToolId,
-        hash ?? CirctScalarCandidateEmitter.QualifiedExecutableSha256,
+        hash ?? CirctScalarCandidateEmitter.QualifiedCirctOptExecutableSha256,
         isVersion ? 0 : exportExit,
         isVersion ? banner : exportedText ?? "module scalar_addw(input wire a);\nendmodule\n",
         "", TimeSpan.Zero, !isVersion && exportTruncated);

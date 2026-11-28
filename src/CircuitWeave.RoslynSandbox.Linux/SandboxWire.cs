@@ -34,7 +34,8 @@ internal sealed record SandboxGeneratorProfile(
     string[] Defines,
     string[] Features);
 
-internal sealed record SandboxWireGenerated(string HintName, string ContentBase64, string Sha256);
+internal sealed record SandboxWireGenerated(string HintName, string ContentBase64, string Sha256,
+    string GeneratorTypeIdentity, string AnalyzerPath, string AnalyzerSha256);
 
 internal sealed record SandboxWireOutput(
     string Schema,
@@ -46,6 +47,6 @@ internal static class SandboxWireSchemas
 {
     public const string Manifest = "circuitweave.roslyn-generator-worker-input/v3";
     public const string Profile = "circuitweave.roslyn-generator-profile/v3";
-    public const string Output = "circuitweave.roslyn-generator-worker-output/v3";
+    public const string Output = "circuitweave.roslyn-generator-worker-output/v4";
     public const string OutputPrefix = "CW-ROSLYN-GENERATED:";
 }

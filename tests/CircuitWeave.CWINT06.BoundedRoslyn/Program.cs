@@ -3,6 +3,8 @@ using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using CircuitWeave.Bindings;
+using CircuitWeave.Backend;
+using CircuitWeave.Backend.Circt;
 using CircuitWeave.Contracts;
 using CircuitWeave.Frontend;
 using CircuitWeave.Frontend.Roslyn;
@@ -37,6 +39,15 @@ const string Original = """
                 unchecked((ulong)(long)(int)word);
             public static ulong ConditionalZeroIfEqualZero(ulong op1, ulong op2) =>
                 op2 == 0 ? 0UL : op1;
+            public static uint MinUnsigned(uint a, uint b) => a < b ? a : b;
+            public static uint AtMostUnsigned(uint a, uint b) => a <= b ? a : b;
+            public static int AtMostSigned(int a, int b) => a <= b ? a : b;
+            public static uint NotEqual(uint a, uint b) => a != b ? a : b;
+            public static int MinSigned(int a, int b) => a < b ? a : b;
+            public static uint MaxUnsigned(uint a, uint b) => a > b ? a : b;
+            public static uint AtLeastUnsigned(uint a, uint b) => a >= b ? a : b;
+            public static int AtLeastSigned(int a, int b) => a >= b ? a : b;
+            public static int MaxSigned(int a, int b) => a > b ? a : b;
             public static uint ShiftLeft32(uint value, int count) => value << count;
             public static int ShiftSigned32(int value, int count) =>
                 SignedShiftHelper(value, count);
@@ -44,6 +55,7 @@ const string Original = """
             public static ulong ShiftUnsigned64(ulong value, int count) => value >> count;
             public static long ShiftSigned64(long value, int count) => value << count;
             public static int Not32(int value) => ~value;
+            public static bool NotBoolean(bool value) => !value;
             public static long Negate64(long value) => unchecked(-value);
         }
     }
@@ -56,6 +68,20 @@ HwToolchainIdentity pins = new(
     "11.0.100-rc.2.26504.105", "15.0", "hwp-scalar-v1",
     "circt", typeof(CSharpCompilation).Assembly.GetName().Version!.ToString());
 PinnedRoslynCandidateInputs input = new(Path, AssemblyName, initial, coreBytes);
+string projectDigest = Sha("captured-project-configuration-fixture"u8.ToArray());
+var debugConfiguredInputs = new PinnedRoslynCandidateInputs(Path, AssemblyName,
+    [(Path, initial, Sha(initial))], [("refs/core.dll", coreBytes, Sha(coreBytes))],
+    ["DEBUG"], "Debug", "net11.0", projectDigest, "ProjectEvaluated", "ExplicitIncludes");
+var releaseConfiguredInputs = new PinnedRoslynCandidateInputs(Path, AssemblyName,
+    [(Path, initial, Sha(initial))], [("refs/core.dll", coreBytes, Sha(coreBytes))],
+    ["RELEASE"], "Release", "net11.0", projectDigest, "ProjectEvaluated", "ExplicitIncludes");
+static CSharpCompilation CompilePinned(PinnedRoslynCandidateInputs snapshot) =>
+    (CSharpCompilation)typeof(PinnedRoslynCandidateInputs).GetMethod("Compile",
+        BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(snapshot, [CancellationToken.None])!;
+Check(CompilePinned(debugConfiguredInputs).Options.OptimizationLevel == OptimizationLevel.Debug &&
+      CompilePinned(releaseConfiguredInputs).Options.OptimizationLevel == OptimizationLevel.Release &&
+      debugConfiguredInputs.ComputeInputsDigest(pins) != releaseConfiguredInputs.ComputeInputsDigest(pins),
+    "Captured Debug/Release configuration must control Roslyn compilation options and snapshot identity.");
 
 string Selector(string method, string[] parameterTypes, string returnType) =>
     "GoldenShape.Words." + method + "(" + string.Join(",", parameterTypes) + "):" + returnType;
@@ -80,8 +106,8 @@ HardwareBindingEntry Binding(PinnedRoslynCandidateInputs snapshot, string name,
 HardwareFrontendResult Extract(PinnedRoslynCandidateInputs snapshot, HardwareBindingEntry binding,
     HwToolchainIdentity toolchain, CancellationToken ct = default)
 {
-    string selector = Selector(binding.Source.Member,
-        binding.Source.ParameterTypes.ToArray(), binding.Source.ReturnType);
+    string selector = binding.Source.Type + "." + binding.Source.Member + "(" +
+        string.Join(",", binding.Source.ParameterTypes) + "):" + binding.Source.ReturnType;
     return new BoundedRoslynHardwareFrontend(snapshot)
         .Extract(snapshot.CreateRequest(toolchain, selector), binding, ct);
 }
@@ -99,6 +125,93 @@ void Refuses(string name, string content, string[] parameters, string ret, int w
         "Unstable refusal of " + name);
 }
 
+// Explicit capture binds both source files and metadata bytes before Roslyn sees them.
+byte[] multiRoot = Encoding.UTF8.GetBytes("namespace GoldenShape { public static class Words { public static uint AddWord(uint a, uint b) => Helper.Add(a, b); } }");
+byte[] multiHelper = Encoding.UTF8.GetBytes("namespace GoldenShape { public static class Helper { public static uint Add(uint a, uint b) => unchecked(a + b); } }");
+string Sha(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+var sourceRows = new[] { (Path, multiRoot, Sha(multiRoot)), ("owned/Helper.cs", multiHelper, Sha(multiHelper)) };
+var metadataRows = new[] { ("refs/core.dll", coreBytes, Sha(coreBytes)) };
+var multi = new PinnedRoslynCandidateInputs(Path, AssemblyName, sourceRows, metadataRows);
+var multiBinding = Binding(multi, "AddWord", ["System.UInt32", "System.UInt32"], "System.UInt32", 32);
+multiHelper[0] ^= 1; // The frozen snapshot must not observe caller mutations.
+var multiResult = Extract(multi, multiBinding, pins);
+Check(multiResult.Admission.Verdict == HwAdmissionVerdict.Admitted && multiResult.CandidateDesign is not null,
+    "Multi-file capture refused: " + string.Join("; ", multiResult.Admission.Diagnostics.Select(d => d.Code + ":" + d.Message)));
+
+// Project graph bodies keep distinct Roslyn compilations and assembly identities.
+byte[] graphHelperBytes = Encoding.UTF8.GetBytes(
+    "namespace GraphChild { public static class Helper { public static uint Add(uint a, uint b) => unchecked(a + b); } }");
+byte[] graphRootBytes = Encoding.UTF8.GetBytes(
+    "namespace GraphRoot { public static class Logic { public static uint Add(uint a, uint b) => GraphChild.Helper.Add(a, b); } }");
+SyntaxTree graphHelperTree = CSharpSyntaxTree.ParseText(Encoding.UTF8.GetString(graphHelperBytes), path: "child/Helper.cs");
+SyntaxTree graphRootTree = CSharpSyntaxTree.ParseText(Encoding.UTF8.GetString(graphRootBytes), path: "root/Logic.cs");
+MetadataReference graphCore = MetadataReference.CreateFromImage(coreBytes);
+CSharpCompilation graphHelperCompilation = CSharpCompilation.Create("GraphChild", [graphHelperTree], [graphCore],
+    new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, deterministic: true));
+using MemoryStream graphHelperImage = new();
+Check(graphHelperCompilation.Emit(graphHelperImage).Success, "Project graph helper fixture did not compile.");
+CSharpCompilation graphRootCompilation = CSharpCompilation.Create("GraphRoot", [graphRootTree],
+    [graphCore, MetadataReference.CreateFromImage(graphHelperImage.ToArray())],
+    new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, deterministic: true));
+IMethodSymbol graphRootMethod = graphRootCompilation.GetTypeByMetadataName("GraphRoot.Logic")!
+    .GetMembers("Add").OfType<IMethodSymbol>().Single();
+string TreeSha(SyntaxTree tree) => Sha(Encoding.UTF8.GetBytes(tree.GetText().ToString()));
+RoslynProjectCompilationNode[] graphNodes =
+[
+    new(graphRootCompilation, new Dictionary<string, string> { ["root/Logic.cs"] = TreeSha(graphRootTree) }),
+    new(graphHelperCompilation, new Dictionary<string, string> { ["child/Helper.cs"] = TreeSha(graphHelperTree) })
+];
+RoslynProjectOwnedBodyClosure graphClosure = new RoslynProjectGraphOwnedClosureAnalyzer().Analyze(
+    graphRootCompilation, graphRootMethod, graphNodes);
+Check(graphClosure.Methods.Count == 2 && graphClosure.Methods.Select(m => m.AssemblyIdentity).Distinct().Count() == 2 &&
+      graphClosure.Methods.Any(m => m.SourcePath == "child/Helper.cs"),
+    "Project graph closure must resolve the helper in its separately pinned assembly compilation.");
+bool refusedMissingProjectNode = false;
+try { _ = new RoslynProjectGraphOwnedClosureAnalyzer().Analyze(graphRootCompilation, graphRootMethod, [graphNodes[0]]); }
+catch (RoslynOwnedClosureException ex) { refusedMissingProjectNode = ex.Code == RoslynOwnedClosureDiagnosticCodes.ExternalCall; }
+Check(refusedMissingProjectNode, "Project graph closure must fail closed when a called project node is missing.");
+PinnedRoslynProjectNodeV1 childProject = new("child", "GraphChild",
+    [new("Helper.cs", graphHelperBytes, Sha(graphHelperBytes))],
+    [new("refs/core.dll", coreBytes, Sha(coreBytes))], ["DEBUG"],
+    projectSha256: Sha("child-project"u8.ToArray()), targetFramework: "net11.0", configuration: "Debug");
+PinnedRoslynCandidateInputs graphInputs = new("root/Logic.cs", "GraphRoot",
+    [("root/Logic.cs", graphRootBytes, Sha(graphRootBytes))],
+    [("refs/core.dll", coreBytes, Sha(coreBytes))], ["DEBUG"], "Debug", "net11.0",
+    Sha("root-project"u8.ToArray()), "ProjectEvaluated", "ExplicitIncludes", [childProject]);
+PinnedRoslynProjectGraphCompilationV1 graphInputsCompiled = graphInputs.CompileProjectGraph();
+IMethodSymbol graphInputsRoot = graphInputsCompiled.Root.GetTypeByMetadataName("GraphRoot.Logic")!
+    .GetMembers("Add").OfType<IMethodSymbol>().Single();
+RoslynProjectOwnedBodyClosure capturedGraphClosure = new RoslynProjectGraphOwnedClosureAnalyzer().Analyze(
+    graphInputsCompiled.Root, graphInputsRoot, graphInputsCompiled.Nodes);
+Check(capturedGraphClosure.Methods.Count == 2 &&
+      graphInputsCompiled.Root.ReferencedAssemblyNames.Any(a => a.Name == "GraphChild"),
+    "Pinned candidate inputs must compile project nodes separately and reference their emitted metadata image.");
+HardwareBindingEntry graphBinding = new()
+{
+    BindingId = "cw-int06-project-graph-add",
+    Source = graphInputs.DescribeSource(Repository, Commit, "GraphRoot.Logic", "Add",
+        ["System.UInt32", "System.UInt32"], "System.UInt32"),
+    Hardware = new HardwareBindingHardware
+    {
+        Kind = "combinational", SemanticId = "test-project-graph-add", ModuleName = "test_project_graph_add",
+        ResultWidth = 32, Signedness = "unsigned", Overflow = "wrap", LatencyCycles = 0, InitiationInterval = 1
+    },
+    Policy = new HardwareBindingPolicy { LanguageProfile = "hwp-scalar-v1" }
+};
+HardwareFrontendResult graphFrontend = Extract(graphInputs, graphBinding, pins);
+Check(graphFrontend.Admission.Verdict == HwAdmissionVerdict.Admitted && graphFrontend.CandidateDesign is not null &&
+      graphFrontend.SourceMaps.Any(map => map.Assembly == "GraphChild" && map.Path == "project/child/Helper.cs") &&
+      graphInputs.CompileProjectGraph().Nodes.All(node =>
+          ((CSharpCompilation)node.Compilation).Options.OptimizationLevel == OptimizationLevel.Debug),
+    "HLS frontend must close and lower a source helper across separate project compilations: " +
+    string.Join(" | ", graphFrontend.Admission.Diagnostics.Select(d => d.Code + ":" + d.Message)));
+try
+{
+    _ = new PinnedRoslynCandidateInputs(Path, AssemblyName, sourceRows, metadataRows);
+    throw new InvalidOperationException("Stale source SHA was accepted.");
+}
+catch (ArgumentException) { }
+
 HardwareBindingEntry add = Binding(input, "AddWord",
     ["System.UInt32", "System.UInt32"], "System.UInt32", 32);
 HardwareBindingEntry sub = Binding(input, "SubWord",
@@ -115,8 +228,18 @@ var extraSpecs = new (string Name, string[] Parameters, string ReturnType, int W
     ("ShiftUnsigned64", ["System.UInt64", "System.Int32"], "System.UInt64", 64, "unsigned"),
     ("ShiftSigned64", ["System.Int64", "System.Int32"], "System.Int64", 64, "signed"),
     ("Not32", ["System.Int32"], "System.Int32", 32, "signed"),
+    ("NotBoolean", ["System.Boolean"], "System.Boolean", 1, "unsigned"),
     ("Negate64", ["System.Int64"], "System.Int64", 64, "signed"),
-    ("ConditionalZeroIfEqualZero", ["System.UInt64", "System.UInt64"], "System.UInt64", 64, "unsigned")
+    ("ConditionalZeroIfEqualZero", ["System.UInt64", "System.UInt64"], "System.UInt64", 64, "unsigned"),
+    ("MinUnsigned", ["System.UInt32", "System.UInt32"], "System.UInt32", 32, "unsigned"),
+    ("AtMostUnsigned", ["System.UInt32", "System.UInt32"], "System.UInt32", 32, "unsigned"),
+    ("AtMostSigned", ["System.Int32", "System.Int32"], "System.Int32", 32, "signed"),
+    ("NotEqual", ["System.UInt32", "System.UInt32"], "System.UInt32", 32, "unsigned"),
+    ("MinSigned", ["System.Int32", "System.Int32"], "System.Int32", 32, "signed"),
+    ("MaxUnsigned", ["System.UInt32", "System.UInt32"], "System.UInt32", 32, "unsigned"),
+    ("AtLeastUnsigned", ["System.UInt32", "System.UInt32"], "System.UInt32", 32, "unsigned"),
+    ("AtLeastSigned", ["System.Int32", "System.Int32"], "System.Int32", 32, "signed"),
+    ("MaxSigned", ["System.Int32", "System.Int32"], "System.Int32", 32, "signed")
 };
 Dictionary<string, HardwareFrontendResult> extras = extraSpecs.ToDictionary(s => s.Name,
     s => Extract(input, Binding(input, s.Name, s.Parameters, s.ReturnType,
@@ -138,6 +261,24 @@ foreach (HardwareFrontendResult r in new[] { addition, subtraction, signExtensio
             .OfType<HwOperationNode>().All(n => n.Origin?.Line is > 0 && n.Origin?.Column is > 0),
         "Operation-level source locations missing");
 }
+var circtLowerer = new ScalarCirctMlirLowerer();
+string unsignedCompareMlir = circtLowerer.LowerToMlir(
+    new ScalarCombinationalHardwareIrValidator().Validate(extras["MinUnsigned"].CandidateDesign!).Validated!,
+    new HardwareBackendOptions("circt-cli", "", null, new Dictionary<string, string>())).Text;
+string signedCompareMlir = circtLowerer.LowerToMlir(
+    new ScalarCombinationalHardwareIrValidator().Validate(extras["MinSigned"].CandidateDesign!).Validated!,
+    new HardwareBackendOptions("circt-cli", "", null, new Dictionary<string, string>())).Text;
+Check(unsignedCompareMlir.Contains("comb.icmp bin ult", StringComparison.Ordinal) &&
+      signedCompareMlir.Contains("comb.icmp bin slt", StringComparison.Ordinal) &&
+      circtLowerer.LowerToMlir(
+          new ScalarCombinationalHardwareIrValidator().Validate(extras["MaxUnsigned"].CandidateDesign!).Validated!,
+          new HardwareBackendOptions("circt-cli", "", null, new Dictionary<string, string>())).Text
+          .Contains("comb.icmp bin ult", StringComparison.Ordinal) &&
+      circtLowerer.LowerToMlir(
+          new ScalarCombinationalHardwareIrValidator().Validate(extras["MaxSigned"].CandidateDesign!).Validated!,
+          new HardwareBackendOptions("circt-cli", "", null, new Dictionary<string, string>())).Text
+          .Contains("comb.icmp bin slt", StringComparison.Ordinal),
+    "CIRCT lowering must preserve signed and unsigned less-than semantics");
 Check(addition.Admission.TypedBodyDigest == Extract(input, add, pins).Admission.TypedBodyDigest,
     "Same pinned compiler bytes did not reproduce canonical digest");
 Check(subtraction.Admission.TypedBodyDigest == Extract(input, sub, pins).Admission.TypedBodyDigest,
@@ -206,6 +347,9 @@ static BigInteger Evaluate(HwDesign design, params BigInteger[] args)
                     "or" => operands[0] | operands[1],
                     "xor" => operands[0] ^ operands[1],
                     "eq" => operands[0] == operands[1] ? BigInteger.One : BigInteger.Zero,
+                    "lt_unsigned" => operands[0] < operands[1] ? BigInteger.One : BigInteger.Zero,
+                    "lt_signed" => Signed(operands[0], types[op.Operands[0]].Width) <
+                        Signed(operands[1], types[op.Operands[1]].Width) ? BigInteger.One : BigInteger.Zero,
                     "mux" => operands[0] != BigInteger.Zero ? operands[1] : operands[2],
                     "not" => ~operands[0],
                     "shl32_mask5" or "shl64_mask6" =>
@@ -232,6 +376,7 @@ static BigInteger Evaluate(HwDesign design, params BigInteger[] args)
     }
     return values[module.Nodes.OfType<HwOutputDriveNode>().Single().Value];
 }
+static int ToSigned32(BigInteger bits) => unchecked((int)(uint)(bits & uint.MaxValue));
 uint[] edges = [0u, 1u, 2u, 7u, 0x80000000u, 0xffffffffu, 0x7fffffffu, 0x5a5a5a5au];
 int vectors = 0;
 foreach (uint a in edges)
@@ -247,6 +392,12 @@ foreach (uint x in edges)
 {
     Check((ulong)Evaluate(signExtension.CandidateDesign!, x) ==
         (ulong)Golden("SignExtendWord", x), "Signed extension changed bit pattern");
+    vectors++;
+}
+foreach (bool value in new[] { false, true })
+{
+    Check((Evaluate(extras["NotBoolean"].CandidateDesign!, value ? BigInteger.One : BigInteger.Zero) != BigInteger.Zero) ==
+          (bool)Golden("NotBoolean", value), "C# logical Boolean negation mismatch");
     vectors++;
 }
 // The shift reference is compiled from the exact, test-owned C# methods;
@@ -300,6 +451,38 @@ foreach (ulong b in word64)
         (ulong)Golden("ConditionalZeroIfEqualZero", a, b),
         "Conditional zero equality and mux changed Golden bit pattern");
     vectors++;
+}
+uint[] compareEdges = [0u, 1u, 0x7fffffffu, 0x80000000u, 0xffffffffu];
+foreach (uint a in compareEdges)
+foreach (uint b in compareEdges)
+{
+    Check((uint)Evaluate(extras["MinUnsigned"].CandidateDesign!, a, b) == Math.Min(a, b),
+        "Unsigned less-than/mux changed min semantics");
+    Check((uint)Evaluate(extras["AtMostUnsigned"].CandidateDesign!, a, b) == Math.Min(a, b),
+        "Unsigned less-than-or-equal/mux changed minimum semantics");
+    Check((uint)Evaluate(extras["NotEqual"].CandidateDesign!, a, b) == (a != b ? a : b),
+        "Unsigned not-equal/inverted-equality mux changed semantics");
+    int signedA = unchecked((int)a), signedB = unchecked((int)b);
+    Check(ToSigned32(Evaluate(extras["AtMostSigned"].CandidateDesign!, signedA, signedB)) == Math.Min(signedA, signedB),
+        "Signed less-than-or-equal/mux changed minimum semantics");
+    BigInteger signedBits = Evaluate(extras["MinSigned"].CandidateDesign!, a, b);
+    int signedResult = (int)(signedBits >= (BigInteger.One << 31)
+        ? signedBits - (BigInteger.One << 32) : signedBits);
+    Check(signedResult ==
+        Math.Min(unchecked((int)a), unchecked((int)b)),
+        "Signed less-than/mux changed min semantics");
+    BigInteger unsignedMax = Evaluate(extras["MaxUnsigned"].CandidateDesign!, a, b);
+    Check(unsignedMax == Math.Max(a, b), "Unsigned greater-than/mux changed max semantics");
+    Check((uint)Evaluate(extras["AtLeastUnsigned"].CandidateDesign!, a, b) == Math.Max(a, b),
+        "Unsigned greater-than-or-equal/mux changed maximum semantics");
+    Check(ToSigned32(Evaluate(extras["AtLeastSigned"].CandidateDesign!, signedA, signedB)) == Math.Max(signedA, signedB),
+        "Signed greater-than-or-equal/mux changed maximum semantics");
+    BigInteger signedMaxBits = Evaluate(extras["MaxSigned"].CandidateDesign!, a, b);
+    int signedMax = (int)(signedMaxBits >= (BigInteger.One << 31)
+        ? signedMaxBits - (BigInteger.One << 32) : signedMaxBits);
+    Check(signedMax == Math.Max(unchecked((int)a), unchecked((int)b)),
+        "Signed greater-than/mux changed max semantics");
+    vectors += 8;
 }
 foreach (var spec in extraSpecs)
 {
@@ -409,8 +592,8 @@ Refuses("Run", "namespace GoldenShape { public static class Words { " +
     "public static uint Run(uint a) => unchecked((uint)(object)a); } }",
     ["System.UInt32"], "System.UInt32", 32);
 
-// Negative semantics: reject checked negation, promoted/narrowing shifts and
-// unsupported unsigned-right-shift operator (no qualified HWIR semantics).
+// Negative semantics: reject checked negation, promoted/narrowing shifts,
+// unsigned-right-shift and compound Boolean conditions.
 Refuses("Run", "namespace GoldenShape { public static class Words { " +
     "public static int Run(int a) => checked(-a); } }",
     ["System.Int32"], "System.Int32", 32);
@@ -420,6 +603,12 @@ Refuses("Run", "namespace GoldenShape { public static class Words { " +
 Refuses("Run", "namespace GoldenShape { public static class Words { " +
     "public static uint Run(uint a, int b) => a >>> b; } }",
     ["System.UInt32", "System.Int32"], "System.UInt32", 32);
+Refuses("CompoundCondition", "namespace GoldenShape { public static class Words { " +
+    "public static uint CompoundCondition(uint a, uint b) => (a != b && a != 0) ? a : b; } }",
+    ["System.UInt32", "System.UInt32"], "System.UInt32", 32);
+Refuses("OverloadedNot", "namespace GoldenShape { public struct Flag { public static Flag operator !(Flag value) => value; } " +
+    "public static class Words { public static Flag OverloadedNot(Flag value) => !value; } }",
+    ["GoldenShape.Flag"], "GoldenShape.Flag", 1);
 
 // The caller buffer is never modified or consulted after capture.
 Check(immutableDigest.SequenceEqual(SHA256.HashData(initial)), "Golden-shaped source bytes were written");

@@ -89,11 +89,18 @@ public sealed class ScalarCombinationalHardwareIrValidator : IHardwareIrValidato
         foreach (HwNode? node in module.Nodes.OrderBy(n => n.Id, StringComparer.Ordinal))
         {
             if (node.Origin is { } nodeOrigin &&
-                (module.Origin is null ||
-                 nodeOrigin with { Line = module.Origin.Line, Column = module.Origin.Column } != module.Origin ||
+                (string.IsNullOrWhiteSpace(nodeOrigin.Repository) ||
+                 nodeOrigin.Commit is not { Length: 40 } || !nodeOrigin.Commit.All(IsLowerHex) ||
+                 module.Origin is null || nodeOrigin.Repository != module.Origin.Repository ||
+                 nodeOrigin.Commit != module.Origin.Commit || nodeOrigin.Assembly != module.Origin.Assembly ||
+                 string.IsNullOrWhiteSpace(nodeOrigin.Path) ||
+                 string.IsNullOrWhiteSpace(nodeOrigin.Assembly) ||
+                 string.IsNullOrWhiteSpace(nodeOrigin.Type) ||
+                 string.IsNullOrWhiteSpace(nodeOrigin.Member) ||
+                 nodeOrigin.IdentityDigest is not { Length: 64 } || !nodeOrigin.IdentityDigest.All(IsLowerHex) ||
                  !((nodeOrigin.Line is null && nodeOrigin.Column is null) ||
                    (nodeOrigin.Line is > 0 && nodeOrigin.Column is > 0))))
-                Error("HWI0201", $"Node '{node.Id}' has an unbound source origin.");
+                Error("HWI0201", $"Node '{node.Id}' has an incomplete source origin.");
             switch (node)
             {
                 case HwConstantNode c:
@@ -145,6 +152,12 @@ public sealed class ScalarCombinationalHardwareIrValidator : IHardwareIrValidato
                 "shl32_mask5" or "lshr32_mask5" or "ashr32_mask5" => op.ResultType == new HwBitVectorType(32) &&
                     operands.Length == 2 && operands.All(x => x == op.ResultType),
                 "eq" => operands.Length == 2 && operands[0] == operands[1] &&
+                    op.ResultType == new HwBitVectorType(1),
+                "lt_signed" or "lt_unsigned" => operands.Length == 2 &&
+                    operands[0].Width == operands[1].Width && operands[0].Width > 1 &&
+                    operands[0].Signedness == operands[1].Signedness &&
+                    operands[0].Signedness == (op.Opcode == "lt_signed"
+                        ? HwSignedness.Signed : HwSignedness.Unsigned) &&
                     op.ResultType == new HwBitVectorType(1),
                 "mux" => operands.Length == 3 && operands[0] == new HwBitVectorType(1) &&
                     operands[1] == op.ResultType && operands[2] == op.ResultType,

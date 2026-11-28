@@ -1,0 +1,738 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using CircuitWeave.Backend;
+using CircuitWeave.Backend.Circt;
+using CircuitWeave.Bindings;
+using CircuitWeave.Contracts;
+using CircuitWeave.Frontend;
+using CircuitWeave.Frontend.Roslyn;
+using CircuitWeave.HWIR;
+using CircuitWeave.Orchestration;
+using CircuitWeave.Visualization.Publishing;
+using CircuitWeave.Visualization;
+using CircuitWeave.ToolBridge;
+
+namespace CircuitWeave.Cli;
+
+internal static class CSharpHlsProduceCommand
+{
+    private sealed record CapturedSourceEntry(string Path, string DisplayPath, string AssemblyName,
+        CSharpHlsSnapshotFileV1 File);
+    private sealed record PinnedProjectNode(CSharpHlsProjectNodeSnapshotV1 Node,
+        IReadOnlyList<PinnedProjectNode> Children);
+
+    private static IReadOnlyList<CapturedSourceEntry> EnumerateCapturedSources(CSharpHlsSnapshotV1 snapshot)
+    {
+        List<CapturedSourceEntry> result = snapshot.Sources.Select(file => new CapturedSourceEntry(
+            file.Path, SourceDisplayPath(snapshot.SourceRoot, file.Path), snapshot.AssemblyName, file)).ToList();
+        void Add(PinnedProjectNode node)
+        {
+            foreach (CSharpHlsSnapshotFileV1 file in node.Node.Sources)
+            {
+                string path = "project/" + node.Node.ProjectId + "/" + file.Path;
+                result.Add(new(path, SourceDisplayPath(node.Node.SourceRoot, file.Path),
+                    node.Node.AssemblyName, file with { Path = path }));
+            }
+            foreach (PinnedProjectNode child in node.Children) Add(child);
+        }
+        foreach (PinnedProjectNode node in PinnedProjectGraph(snapshot.ProjectReferences ?? [])) Add(node);
+        return result.OrderBy(entry => entry.Path, StringComparer.Ordinal).ToArray();
+    }
+
+    private static IReadOnlyList<PinnedProjectNode> PinnedProjectGraph(
+        IReadOnlyList<CSharpHlsProjectNodeSnapshotV1> nodes) => nodes.Select(node =>
+            new PinnedProjectNode(node, PinnedProjectGraph(node.ProjectReferences))).ToArray();
+
+    public static int Run(string[] args)
+    {
+        if (args.Length != 8 || args[0] != "csharp-hls" || args[1] != "produce" ||
+            args[2] != "--request" || args[4] != "--request-sha256" || args[6] != "--workspace")
+        {
+            Console.Error.WriteLine("Usage: csharp-hls produce --request <json> --request-sha256 <sha256> --workspace <existing-directory>");
+            return 2;
+        }
+        string path = Path.GetFullPath(args[3]);
+        try
+        {
+            byte[] bytes = File.ReadAllBytes(path);
+            CSharpHlsRequestResultV2 parsed = CSharpHlsRequestReaderV2.Read(bytes, args[5]);
+            if (parsed.Status != "Ready" || parsed.Inputs is null || parsed.Request is null)
+            {
+                Console.WriteLine(JsonSerializer.Serialize(new { status = parsed.Status, code = parsed.Code, message = parsed.Message }));
+                return 2;
+            }
+            CSharpHlsRequestV2 request = parsed.Request;
+            CSharpHlsRootSelectorV1 root = request.Root;
+            CSharpHlsIntentV1 intent = request.Intent;
+            HwToolchainIdentity toolchain = new(request.Toolchain.SdkVersion, request.Toolchain.LanguageVersion,
+                CSharpHlsRequestReaderV2.Profile, request.Toolchain.BackendId, request.Toolchain.RoslynVersion);
+            if (request.Toolchain.RoslynVersion != typeof(Microsoft.CodeAnalysis.CSharp.CSharpCompilation)
+                    .Assembly.GetName().Version?.ToString())
+                throw new InvalidDataException("Pinned Roslyn version differs from the loaded compiler.");
+            byte[] companionBytes = Convert.FromBase64String(request.Companion.Base64);
+            CSharpHlsCompanionSetV1 companionSet = CSharpHlsCompanionResolverV1.Parse(companionBytes);
+            IReadOnlyList<CSharpHlsUncompanionedIntentV1> discoveredIntents =
+                CSharpHlsCompanionResolverV1.DiscoverUncompanionedIntents(parsed.Inputs, companionSet);
+            if (companionSet.Roots.Count + discoveredIntents.Count > CSharpHlsDesignIndexCodecV1.MaxRoots)
+                throw new InvalidDataException("Companion roots and discovered hardware-intent methods exceed the publication root bound.");
+            CSharpHlsCompanionRootV1 selectedRoot = companionSet.Roots.Single(r =>
+                r.MetadataType == root.MetadataType && r.Member == root.Member &&
+                r.ParameterTypes.SequenceEqual(root.ParameterTypes) && r.ReturnType == root.ReturnType &&
+                r.GenericArity == root.GenericArity && r.ModuleName == intent.ModuleName && r.SemanticId == intent.SemanticId);
+            CSharpHlsCompanionResolutionV1 resolution = CSharpHlsCompanionResolverV1.Resolve(
+                companionBytes, parsed.SnapshotDigest!, request.SourceIdentity.Repository,
+                request.SourceIdentity.Commit, parsed.Inputs, toolchain);
+            HardwareBindingEntry? selectedBinding = resolution.Bindings.SingleOrDefault(b => b.BindingId == selectedRoot.RootId);
+            object[] rootResolution = (resolution.RootOutcomes ?? Array.Empty<CSharpHlsRootResolutionOutcomeV1>())
+                .Select(o => (object)new { rootId = o.RootId,
+                    symbolStatus = o.Code is "CWHLS1202" or "CWHLS1203" ? "NeedsContract" : o.Status,
+                    code = o.Code, message = BoundMessage(o.Message),
+                    sourcePath = o.SourcePath, start = o.Start, length = o.Length,
+                    selected = o.RootId == selectedRoot.RootId })
+                .Concat(discoveredIntents.Select(o => (object)new { rootId = o.RootId,
+                    symbolStatus = "NeedsContract", code = o.Code,
+                    message = BoundMessage(o.Code == "CWHLS1203"
+                        ? "HwIgnore requires a non-empty explicit reason; the declaration remains visible: " + o.MetadataType + "." + o.Member
+                        : o.IntentAttribute.Contains("HwIgnore", StringComparison.Ordinal)
+                            ? "HwIgnore exclusion remains visible with reason: " + o.IgnoreReason
+                            : "Explicit " + o.IntentAttribute + " hardware intent has no exact companion; a profile-specific contract is required."),
+                    sourcePath = o.SourcePath, start = (int?)o.DeclarationStart, length = (int?)o.DeclarationLength,
+                    selected = false })).ToArray();
+            if (selectedBinding is null)
+            {
+                Console.WriteLine(JsonSerializer.Serialize(new { status = "NeedsContract", code = resolution.RootOutcomes?
+                    .SingleOrDefault(o => o.RootId == selectedRoot.RootId)?.Code ?? resolution.Code,
+                    selectedRoot = selectedRoot.RootId, rootResolution, diagnostics = resolution.Diagnostics }));
+                return 2;
+            }
+            HardwareBindingEntry binding = selectedBinding;
+            HardwareSourceRequest sourceRequest = parsed.Inputs.CreateRequest(toolchain, parsed.RootSelector!);
+            HardwareFrontendResult result = new BoundedRoslynHardwareFrontend(parsed.Inputs).Extract(sourceRequest, binding);
+            if (result.Admission.Verdict != HwAdmissionVerdict.Admitted || result.CandidateDesign is null)
+            {
+                Console.WriteLine(JsonSerializer.Serialize(new { status = "NeedsContract", code = "CWHLS2001",
+                    diagnostics = result.Admission.Diagnostics, snapshotDigest = parsed.SnapshotDigest, rootResolution }));
+                return 2;
+            }
+            HwValidationResult validated = new FailClosedHardwareIrValidator().Validate(result.CandidateDesign);
+            if (!validated.Accepted || validated.Validated is null)
+            {
+                Console.WriteLine(JsonSerializer.Serialize(new { status = "Refused", code = "CWHLS2002", diagnostics = validated.Diagnostics }));
+                return 2;
+            }
+            var canonicalSerializer = new CanonicalHwirSerializer();
+            CSharpHlsRtlAttemptV1 rtlAttempt = EmitSelectedRootRtl(validated.Validated, request.Toolchain);
+            var bindingById = resolution.Bindings.ToDictionary(b => b.BindingId, StringComparer.Ordinal);
+            var symbolOutcomeById = (resolution.RootOutcomes ?? Array.Empty<CSharpHlsRootResolutionOutcomeV1>())
+                .ToDictionary(o => o.RootId, StringComparer.Ordinal);
+            List<CSharpHlsDesignIndexEntryV1> designIndexEntries = [];
+            List<StudioSupplementArtifact> designArtifacts = [];
+            Dictionary<string, CSharpHlsRtlAttemptV1> rootRtlAttempts = new(StringComparer.Ordinal);
+            Dictionary<string, IReadOnlyList<string>> rootSourceDependencies = new(StringComparer.Ordinal)
+            {
+                [binding.BindingId] = result.OwnedBodySourcePaths ?? []
+            };
+            foreach (CSharpHlsCompanionRootV1 companionRoot in companionSet.Roots.OrderBy(r => r.RootId, StringComparer.Ordinal))
+            {
+                if (!bindingById.TryGetValue(companionRoot.RootId, out HardwareBindingEntry? rootBinding))
+                {
+                    CSharpHlsRootResolutionOutcomeV1 symbolOutcome = symbolOutcomeById[companionRoot.RootId];
+                    bool needsContract = symbolOutcome.Code is "CWHLS1202" or "CWHLS1203";
+                    designIndexEntries.Add(new(companionRoot.RootId, needsContract ? "NeedsContract" : "Refused",
+                        symbolOutcome.Code, BoundMessage(symbolOutcome.Message),
+                        null, companionRoot.SourcePath, companionRoot.SourceSha256, companionRoot.DeclarationStart,
+                        companionRoot.DeclarationLength, companionRoot.ModuleName, null, null, null, null,
+                        Diagnostics: [new(symbolOutcome.Code, needsContract ? "Warning" : "Error", BoundMessage(symbolOutcome.Message),
+                            symbolOutcome.SourcePath ?? companionRoot.SourcePath,
+                            symbolOutcome.Start ?? companionRoot.DeclarationStart,
+                            symbolOutcome.Length ?? companionRoot.DeclarationLength)],
+                        SourceHwirMappings: []));
+                    continue;
+                }
+
+                HardwareFrontendResult rootResult;
+                HwValidatedDesign rootValidated;
+                if (rootBinding.BindingId == binding.BindingId)
+                {
+                    rootResult = result;
+                    rootValidated = validated.Validated;
+                }
+                else
+                {
+                    string selector = rootBinding.Source.Type + "." + rootBinding.Source.Member + "(" +
+                        string.Join(",", rootBinding.Source.ParameterTypes) + "):" + rootBinding.Source.ReturnType;
+                    HardwareSourceRequest rootRequest = parsed.Inputs.CreateRequest(toolchain, selector);
+                    rootResult = new BoundedRoslynHardwareFrontend(parsed.Inputs).Extract(rootRequest, rootBinding);
+                    rootSourceDependencies[companionRoot.RootId] = rootResult.OwnedBodySourcePaths ?? [];
+                    if (rootResult.Admission.Verdict != HwAdmissionVerdict.Admitted || rootResult.CandidateDesign is null)
+                    {
+                        string detail = string.Join(" | ", rootResult.Admission.Diagnostics.Take(
+                            CSharpHlsDesignIndexCodecV1.MaxDiagnosticsPerRoot).Select(d => d.Message));
+                        CSharpHlsDesignDiagnosticV1[] diagnostics = BoundDiagnostics(rootResult.Admission.Diagnostics, out bool admissionDiagnosticsTruncated);
+                        designIndexEntries.Add(new(companionRoot.RootId, "NeedsContract", "CWHLS2001",
+                            BoundMessage(detail), rootBinding.Source.SymbolDigest, companionRoot.SourcePath,
+                            companionRoot.SourceSha256, companionRoot.DeclarationStart, companionRoot.DeclarationLength,
+                            companionRoot.ModuleName, null, null, null, null,
+                            Diagnostics: diagnostics, DiagnosticsTruncated: admissionDiagnosticsTruncated,
+                            SourceHwirMappings: []));
+                        continue;
+                    }
+                    HwValidationResult rootValidation = new FailClosedHardwareIrValidator().Validate(rootResult.CandidateDesign);
+                    if (!rootValidation.Accepted || rootValidation.Validated is null)
+                    {
+                        string detail = string.Join(" | ", rootValidation.Diagnostics.Take(
+                            CSharpHlsDesignIndexCodecV1.MaxDiagnosticsPerRoot).Select(d => d.Message));
+                        CSharpHlsDesignDiagnosticV1[] diagnostics = BoundDiagnostics(rootValidation.Diagnostics, out bool validationDiagnosticsTruncated);
+                        designIndexEntries.Add(new(companionRoot.RootId, "Refused", "CWHLS2002",
+                            BoundMessage(detail), rootBinding.Source.SymbolDigest, companionRoot.SourcePath,
+                            companionRoot.SourceSha256, companionRoot.DeclarationStart, companionRoot.DeclarationLength,
+                            companionRoot.ModuleName, null, null, null, null,
+                            Diagnostics: diagnostics, DiagnosticsTruncated: validationDiagnosticsTruncated,
+                            SourceHwirMappings: []));
+                        continue;
+                    }
+                    rootValidated = rootValidation.Validated;
+                }
+
+                CSharpHlsRtlAttemptV1 rootRtlAttempt = rootBinding.BindingId == binding.BindingId
+                    ? rtlAttempt : EmitSelectedRootRtl(rootValidated, request.Toolchain);
+                rootRtlAttempts[companionRoot.RootId] = rootRtlAttempt;
+                byte[] canonicalHwir = canonicalSerializer.Serialize(rootValidated);
+                string canonicalHwirSha256 = Sha(canonicalHwir);
+                (string Status, CSharpHlsSourceHwirMappingV1[] Rows, int Omitted) sourceHwirMap =
+                    BuildSourceHwirMappings(request, parsed, rootValidated, rootResult, canonicalHwirSha256);
+                string rootArtifactSuffix = Sha(System.Text.Encoding.UTF8.GetBytes(companionRoot.RootId))[..32];
+                string rootArtifactId = "csharp-hls-design-" + rootArtifactSuffix;
+                string rootArtifactFile = rootArtifactId + ".hwir.json";
+                string artifactSha = canonicalHwirSha256;
+                designArtifacts.Add(new(rootArtifactId, StudioArtifactKind.HardwareIr, rootArtifactFile,
+                    canonicalHwir, artifactSha));
+                designIndexEntries.Add(new(companionRoot.RootId, "CandidateHwirPublished", "CWHLS0000", "Scalar HWIR candidate validated.",
+                    rootBinding.Source.SymbolDigest, companionRoot.SourcePath, companionRoot.SourceSha256,
+                    companionRoot.DeclarationStart, companionRoot.DeclarationLength, companionRoot.ModuleName,
+                    rootArtifactId, artifactSha, artifactSha, rootValidated.CanonicalDigest,
+                    Diagnostics: BoundDiagnostics(rootValidated.Diagnostics, out bool publishedDiagnosticsTruncated),
+                    DiagnosticsTruncated: publishedDiagnosticsTruncated,
+                    SourceHwirMappingStatus: sourceHwirMap.Status, SourceHwirMappings: sourceHwirMap.Rows,
+                    SourceHwirMappingsOmitted: sourceHwirMap.Omitted));
+            }
+            string? backendRootId = rootRtlAttempts.TryGetValue(binding.BindingId,
+                    out CSharpHlsRtlAttemptV1? defaultRtlAttempt) &&
+                defaultRtlAttempt.Status == "CandidateOnly" && defaultRtlAttempt.Backend is not null
+                    ? binding.BindingId : null;
+            List<StudioSupplementArtifact> rtlSupplements = [];
+            foreach ((string rootId, CSharpHlsRtlAttemptV1 attempt) in rootRtlAttempts
+                .Where(pair => pair.Value.Status == "CandidateOnly" && pair.Value.Backend is not null)
+                .OrderBy(pair => pair.Key, StringComparer.Ordinal))
+            {
+                if (rootId == backendRootId) continue;
+                RtlSourceFile rtlFile = attempt.Backend!.Files.Single();
+                byte[] rtlBytes = System.Text.Encoding.UTF8.GetBytes(rtlFile.Content);
+                string artifactId = RtlSupplementArtifactId(rootId);
+                rtlSupplements.Add(new(artifactId, StudioArtifactKind.SystemVerilog,
+                    artifactId + ".sv", rtlBytes, Sha(rtlBytes)));
+            }
+            bool anyRtlCandidate = rootRtlAttempts.Values.Any(a => a.Status == "CandidateOnly" && a.Backend is not null);
+            bool anyRtlRefusal = rootRtlAttempts.Values.Any(a => a.Status == "Refused");
+            string stageRtlMessage = anyRtlCandidate
+                ? $"Pinned firtool emitted candidate RTL for {rootRtlAttempts.Values.Count(a => a.Status == "CandidateOnly")} independent roots; mapping remains Unmapped."
+                : anyRtlRefusal
+                    ? "Pinned firtool refused all attempted scalar roots; validated HWIR remains published."
+                    : "No qualified firtool execution was available; RTL was not run.";
+            for (int i = 0; i < designIndexEntries.Count; i++)
+            {
+                CSharpHlsDesignIndexEntryV1 entry = designIndexEntries[i];
+                if (rootRtlAttempts.TryGetValue(entry.RootId, out CSharpHlsRtlAttemptV1? rootRtl))
+                {
+                    bool hasRtl = rootRtl.Status == "CandidateOnly" && rootRtl.Backend is not null;
+                    string? artifactId = hasRtl
+                        ? entry.RootId == backendRootId ? "rtl-000" : RtlSupplementArtifactId(entry.RootId)
+                        : null;
+                    string? artifactSha = !hasRtl ? null : entry.RootId == backendRootId
+                        ? rootRtl.Backend!.Files.Single().Sha256
+                        : rtlSupplements.Single(a => a.Id == artifactId).Sha256;
+                    designIndexEntries[i] = entry with
+                    {
+                        RtlStatus = rootRtl.Status,
+                        RtlMapping = "Unmapped",
+                        RtlArtifactId = artifactId,
+                        RtlArtifactSha256 = artifactSha,
+                        RtlCode = rootRtl.Code,
+                        RtlMessage = BoundMessage(rootRtl.Message),
+                        Message = BoundMessage("Scalar HWIR candidate validated; RTL status: " + rootRtl.Status + ".")
+                    };
+                }
+                else if (entry.RtlCode == "CWHLS2100")
+                    designIndexEntries[i] = entry with
+                    {
+                        RtlCode = "CWHLS2102",
+                        RtlMessage = "RTL was not attempted for this non-default root."
+                    };
+            }
+            foreach (CSharpHlsUncompanionedIntentV1 discovered in discoveredIntents)
+            {
+                string message = discovered.Code == "CWHLS1203"
+                    ? BoundMessage("HwIgnore requires a non-empty explicit reason; the declaration remains visible: " + discovered.MetadataType + "." + discovered.Member)
+                    : BoundMessage(discovered.IntentAttribute.Contains("HwIgnore", StringComparison.Ordinal)
+                        ? "HwIgnore exclusion remains visible with reason: " + discovered.IgnoreReason
+                        : "Explicit " + discovered.IntentAttribute + " hardware intent has no exact companion; a profile-specific contract is required.");
+                designIndexEntries.Add(new(discovered.RootId, "NeedsContract", discovered.Code, message,
+                    null, discovered.SourcePath, discovered.SourceSha256, discovered.DeclarationStart,
+                    discovered.DeclarationLength, discovered.ModuleName, null, null, null, null,
+                    RtlCode: "CWHLS2102", RtlMessage: "RTL was not attempted because this root needs a supported profile contract.",
+                    Diagnostics: [new(discovered.Code, "Warning", message, discovered.SourcePath,
+                        discovered.DeclarationStart, discovered.DeclarationLength)], SourceHwirMappings: []));
+            }
+            var designIndex = new CSharpHlsDesignIndexV1(CSharpHlsDesignIndexCodecV1.Schema,
+                parsed.SnapshotDigest!, request.Companion.Sha256, binding.BindingId,
+                designIndexEntries.Select(entry => entry with
+                { SourceHwirMappings = entry.SourceHwirMappings ?? [] }).ToArray());
+            byte[] designIndexBytes = CSharpHlsDesignIndexCodecV1.Serialize(designIndex);
+            string designIndexSha = Sha(designIndexBytes);
+            byte[] sourceClassificationBytes = CreateSourceClassification(request, parsed, companionSet,
+                rootSourceDependencies, discoveredIntents);
+            designArtifacts.Add(new("csharp-hls-source-classification", StudioArtifactKind.CandidateRunProvenance,
+                "csharp-hls-source-classification.json", sourceClassificationBytes, Sha(sourceClassificationBytes)));
+            designArtifacts.Add(new("csharp-hls-design-index", StudioArtifactKind.CandidateRunProvenance,
+                "csharp-hls-design-index.json", designIndexBytes, designIndexSha));
+            CompilationStageRecord[] stages = Enum.GetValues<CompilationStage>().Select(stage =>
+                new CompilationStageRecord(stage, stage switch
+                {
+                    CompilationStage.BindingAuthorization or CompilationStage.SymbolResolution or
+                    CompilationStage.SourceAdmission or CompilationStage.HardwareIrValidation => CompilationStageStatus.Completed,
+                    CompilationStage.RtlEmission when anyRtlCandidate => CompilationStageStatus.Completed,
+                    CompilationStage.RtlEmission when anyRtlRefusal => CompilationStageStatus.Refused,
+                    _ => CompilationStageStatus.NotRun
+                }, stage switch
+                {
+                    CompilationStage.BindingAuthorization => "Explicit request intent; candidate only.",
+                    CompilationStage.SymbolResolution => "Exact Roslyn overload resolved from pinned source bytes.",
+                    CompilationStage.SourceAdmission => "Bounded scalar frontend admitted source-owned body.",
+                    CompilationStage.HardwareIrValidation => "Fail-closed HWIR validation completed.",
+                    CompilationStage.RtlEmission => stageRtlMessage,
+                    _ => "Not run by the C# HLS candidate producer."
+                })).ToArray();
+            var publication = new StudioCompilerPublicationRequest("csharp-hls-" + intent.SemanticId,
+                "C# HLS candidate " + intent.ModuleName, "csharp-hls-" + parsed.SnapshotDigest![..12],
+                validated.Validated, new HwTargetDescription(request.Target.Name, request.Target.Family,
+                    request.Target.Backend, ToolchainDigest: anyRtlCandidate
+                        ? request.Toolchain.CirctExecutableSha256 : null), stages, Backend: rtlAttempt.Backend,
+                Supplements: CreateSourceSupplements(request, parsed, result.SourceMaps).Concat(designArtifacts)
+                    .Concat(rtlSupplements).ToArray(),
+                SourceDigest: parsed.SnapshotDigest);
+            StudioPublicationReceipt receipt = new StudioSnapshotPublisher().PublishAsync(
+                publication, Path.GetFullPath(args[7])).GetAwaiter().GetResult();
+            byte[] hwir = new CanonicalHwirSerializer().Serialize(validated.Validated);
+            byte[] manifestBytes = File.ReadAllBytes(receipt.StableManifestPath);
+            string manifestSha = Sha(manifestBytes);
+            using JsonDocument manifest = JsonDocument.Parse(manifestBytes);
+            JsonElement artifacts = manifest.RootElement.GetProperty("artifacts");
+            string ArtifactSha(string id)
+            {
+                JsonElement artifact = artifacts.EnumerateArray().Single(a => a.GetProperty("id").GetString() == id);
+                string relative = artifact.GetProperty("relativePath").GetString()!;
+                byte[] artifactBytes = File.ReadAllBytes(Path.Combine(Path.GetDirectoryName(receipt.StableManifestPath)!, relative));
+                string actual = Sha(artifactBytes);
+                if (!string.Equals(actual, artifact.GetProperty("sha256").GetString(), StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("Published artifact changed before receipt creation: " + id);
+                return actual;
+            }
+            string hwirPreviewSha = ArtifactSha("hwir");
+            string sourceMapSha = ArtifactSha("source-map");
+            string publishedDesignIndexSha = ArtifactSha("csharp-hls-design-index");
+            string sourceClassificationSha = ArtifactSha("csharp-hls-source-classification");
+            string? selectedRtlArtifactId = rootRtlAttempts.TryGetValue(binding.BindingId,
+                out CSharpHlsRtlAttemptV1? selectedRtl) && selectedRtl.Status == "CandidateOnly"
+                ? binding.BindingId == backendRootId ? "rtl-000" : RtlSupplementArtifactId(binding.BindingId)
+                : null;
+            string? rtlArtifactSha = selectedRtlArtifactId is null ? null : ArtifactSha(selectedRtlArtifactId);
+            Console.WriteLine(JsonSerializer.Serialize(new { status = "CandidateOnly", code = "CWHLS0000",
+                snapshotDigest = parsed.SnapshotDigest, hwirSha256 = Convert.ToHexString(SHA256.HashData(hwir)).ToLowerInvariant(),
+                publication = receipt.StableManifestPath, studioSnapshot = receipt.SnapshotDigest,
+                receipt = new { schema = "circuitweave.csharp-hls-receipt/v1", status = "CandidateOnly",
+                    requestSha256 = Sha(bytes), snapshotSha256 = parsed.SnapshotDigest,
+                    companionSha256 = request.Companion.Sha256,
+                    root = new { id = binding.BindingId, selector = parsed.RootSelector,
+                        symbolIdentitySha256 = binding.Source.SymbolDigest, sourcePath = binding.Source.Path,
+                        sourceSha256 = binding.Source.SourceDigest, module = intent.ModuleName },
+                    sourceIdentity = new { repository = request.SourceIdentity.Repository, commit = request.SourceIdentity.Commit },
+                    generatedSources = (request.Snapshot.GeneratedSources ?? []).Select(source => new
+                    {
+                        path = source.Path, sha256 = source.Sha256, hintName = source.HintName,
+                        generatorTypeIdentity = source.GeneratorTypeIdentity, analyzerPath = source.AnalyzerPath,
+                        analyzerSha256 = source.AnalyzerSha256, inputSnapshotSha256 = source.InputSnapshotSha256,
+                        sandboxRequestSha256 = source.SandboxRequestSha256,
+                        evidence = source.Evidence, execution = source.Execution
+                    }).ToArray(),
+                    rootResolution,
+                    designIndex = new { schema = CSharpHlsDesignIndexCodecV1.Schema,
+                        artifactId = "csharp-hls-design-index", sha256 = publishedDesignIndexSha,
+                        defaultRootId = designIndex.DefaultRootId,
+                        roots = designIndex.Roots.Select(r => new { rootId = r.RootId, status = r.Status, code = r.Code,
+                            designArtifactId = r.DesignArtifactId, designArtifactSha256 = r.DesignArtifactSha256,
+                            canonicalHwirSha256 = r.CanonicalHwirSha256, validatorDigest = r.ValidatorDigest,
+                            sourceHwirMappingStatus = r.SourceHwirMappingStatus,
+                            sourceHwirMappingCount = r.SourceHwirMappings.Count,
+                            sourceHwirMappingsOmitted = r.SourceHwirMappingsOmitted,
+                            rtlStatus = r.RtlStatus, rtlMapping = r.RtlMapping, rtlCode = r.RtlCode,
+                            rtlArtifactId = r.RtlArtifactId, rtlArtifactSha256 = r.RtlArtifactSha256,
+                            diagnosticCount = r.Diagnostics.Count, diagnosticsTruncated = r.DiagnosticsTruncated }) },
+                    sourceClassification = new { schema = CSharpHlsSourceClassificationCodecV1.Schema,
+                        artifactId = "csharp-hls-source-classification", sha256 = sourceClassificationSha,
+                        fileCount = EnumerateCapturedSources(request.Snapshot).Count },
+                    hwir = new { canonicalSha256 = Convert.ToHexString(SHA256.HashData(hwir)).ToLowerInvariant(),
+                        validatorDigest = validated.Validated.CanonicalDigest, artifactId = "hwir", previewSha256 = hwirPreviewSha },
+                    sourceMap = new { artifactId = "source-map", previewSha256 = sourceMapSha, disposition = "Partial" },
+                    rtl = new { status = rtlAttempt.Status, code = rtlAttempt.Code, message = BoundMessage(rtlAttempt.Message),
+                        mapping = "Unmapped", artifactId = selectedRtlArtifactId,
+                        sha256 = rtlArtifactSha,
+                        firtoolSha256 = rtlAttempt.CirctExecutableSha256, mlirSha256 = rtlAttempt.MlirSha256,
+                        fileListSha256 = rtlAttempt.WorkspaceReceipt?.FileListSha256,
+                        versionAuditSha256 = rtlAttempt.WorkspaceReceipt?.VersionAuditSha256,
+                        exportAuditSha256 = rtlAttempt.WorkspaceReceipt?.ExportAuditSha256 },
+                    verification = new { status = "NotRun", independentlyVerified = false },
+                    manifestSha256 = manifestSha, studioSnapshotSha256 = receipt.SnapshotDigest },
+                sourceMaps = result.SourceMaps, independentlyVerified = false,
+                rtlEmitted = anyRtlCandidate }));
+            return 0;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException)
+        {
+            Console.Error.WriteLine(JsonSerializer.Serialize(new { status = "Refused", code = "CWHLS2003", message = ex.Message }));
+            return 2;
+        }
+    }
+
+    private sealed record CSharpHlsRtlAttemptV1(string Status, string Code, string Message,
+        HardwareBackendResult? Backend = null, string? CirctExecutableSha256 = null,
+        string? MlirSha256 = null, CirctCandidateWorkspace.Receipt? WorkspaceReceipt = null);
+
+    private static string RtlSupplementArtifactId(string rootId) =>
+        "csharp-hls-rtl-" + Sha(System.Text.Encoding.UTF8.GetBytes(rootId))[..32];
+
+    private static CSharpHlsRtlAttemptV1 EmitSelectedRootRtl(HwValidatedDesign design,
+        CSharpHlsToolchainV1 toolchain)
+    {
+        if (toolchain.CirctExecutablePath is null || toolchain.CirctExecutableSha256 is null)
+            return new("NotRun", "CWHLS2100", "No qualified firtool pin was supplied.");
+        if (!OperatingSystem.IsLinux())
+            return new("NotRun", "CWHLS2101", "The qualified firtool candidate path requires a supported Linux host.");
+
+        // The general HWIR validator admits profiles the scalar CIRCT lowerer
+        // does not. Re-admit here and pass that validator's digest-bearing
+        // value to the lowerer, which independently repeats the same check.
+        HwValidationResult scalarValidation = new ScalarCombinationalHardwareIrValidator()
+            .Validate(design.Design);
+        if (!scalarValidation.Accepted || scalarValidation.Validated is null)
+            return new("Refused", "CWHLS2102",
+                "Selected root is outside hwp-scalar-v1: " +
+                BoundMessage(string.Join("; ", scalarValidation.Diagnostics.Select(d => d.Code + " " + d.Message))));
+        design = scalarValidation.Validated;
+
+        string tempRoot = Path.GetFullPath(Path.GetTempPath());
+        string workspace = Path.GetFullPath(Path.Combine(tempRoot, "cw-hls-circt-" + Guid.NewGuid().ToString("N")));
+        string tempPrefix = tempRoot.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        if (!workspace.StartsWith(tempPrefix, StringComparison.Ordinal))
+            return new("Refused", "CWHLS2103", "Temporary CIRCT workspace escaped the system temporary root.");
+        Directory.CreateDirectory(workspace);
+        try
+        {
+            EnsureNoReparse(workspace);
+            var bridge = new PinnedProcessToolBridge(
+                [new PinnedTool("firtool", toolchain.CirctExecutablePath, toolchain.CirctExecutableSha256)],
+                new ToolBridgeSecurityOptions { MaxConcurrentProcesses = 1, MaximumTimeout = TimeSpan.FromMinutes(2) });
+            CirctScalarCandidateArtifacts emitted = new CirctScalarCandidateEmitter(bridge)
+                .EmitCandidateAsync(design, workspace, "firtool").GetAwaiter().GetResult();
+            CirctCandidateWorkspace.Receipt materialized = CirctCandidateWorkspace.Materialize(design,
+                emitted, workspace);
+            CirctCandidateWorkspace.RecheckAgainstDesign(design, materialized, workspace);
+            return new("CandidateOnly", "CWHLS0000", "Pinned firtool 1.160.0 emitted candidate RTL; source-to-RTL mapping remains Unmapped.",
+                materialized.CandidateRtl, emitted.CirctExecutableSha256, emitted.MlirSha256, materialized);
+        }
+        catch (CirctScalarCandidateException ex)
+        {
+            return new("Refused", ex.Code, BoundMessage(ex.Message));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or
+            InvalidOperationException or TimeoutException or System.ComponentModel.Win32Exception)
+        {
+            return new("Refused", "CWHLS2104", BoundMessage("Pinned firtool emission failed: " + ex.Message));
+        }
+        finally
+        {
+            EnsureNoReparse(workspace);
+            Directory.Delete(workspace, recursive: true);
+        }
+    }
+
+    private static void EnsureNoReparse(string path)
+    {
+        DirectoryInfo? current = new(Path.GetFullPath(path));
+        while (current is not null)
+        {
+            if ((current.Attributes & FileAttributes.ReparsePoint) != 0)
+                throw new InvalidDataException("Reparse point in temporary CIRCT workspace: " + path);
+            current = current.Parent;
+        }
+    }
+
+    private static string BoundMessage(string value) => value.Length <= CSharpHlsDesignIndexCodecV1.MaxDiagnosticMessageLength
+        ? value : value[..(CSharpHlsDesignIndexCodecV1.MaxDiagnosticMessageLength - 1)] + "…";
+
+    private static CSharpHlsDesignDiagnosticV1[] BoundDiagnostics(IEnumerable<HwDiagnostic> diagnostics,
+        out bool truncated)
+    {
+        truncated = false;
+        List<HwDiagnostic> bounded = [];
+        foreach (HwDiagnostic diagnostic in diagnostics)
+        {
+            if (bounded.Count == CSharpHlsDesignIndexCodecV1.MaxDiagnosticsPerRoot)
+            {
+                truncated = true;
+                break;
+            }
+            bounded.Add(diagnostic);
+        }
+        return bounded.Select(d => new CSharpHlsDesignDiagnosticV1(d.Code, d.Severity.ToString(),
+                BoundMessage(d.Message), d.SourcePath, d.Start, d.Length))
+            .OrderBy(d => d.SourcePath, StringComparer.Ordinal).ThenBy(d => d.Start)
+            .ThenBy(d => d.Code, StringComparer.Ordinal).ThenBy(d => d.Message, StringComparer.Ordinal).ToArray();
+    }
+
+    private static string Sha(byte[] value) => Convert.ToHexString(SHA256.HashData(value)).ToLowerInvariant();
+
+    private static (string Status, CSharpHlsSourceHwirMappingV1[] Rows, int Omitted) BuildSourceHwirMappings(
+        CSharpHlsRequestV2 request, CSharpHlsRequestResultV2 parsed,
+        HwValidatedDesign design, HardwareFrontendResult frontend, string canonicalHwirSha256)
+    {
+        List<(string Kind, string Id, HwSourceOrigin? Origin)> elements = [];
+        foreach (HwModule module in design.Design.Modules.OrderBy(m => m.Id, StringComparer.Ordinal))
+        {
+            elements.Add(("module", module.Id, module.Origin));
+            foreach (HwNode node in module.Nodes.OrderBy(n => n.Id, StringComparer.Ordinal))
+                elements.Add(("node", module.Id + ":" + node.Id, node.Origin));
+        }
+        if (elements.Count > CSharpHlsDesignIndexCodecV1.MaxSourceHwirMappingsPerRoot)
+            return ("Unmapped", [], elements.Count);
+
+        Dictionary<string, CapturedSourceEntry> sources = EnumerateCapturedSources(request.Snapshot)
+            .ToDictionary(s => s.Path, StringComparer.Ordinal);
+        HashSet<HwSourceOrigin> frontendOrigins = frontend.SourceMaps.ToHashSet();
+        List<CSharpHlsSourceHwirMappingV1> rows = [];
+        int omitted = 0;
+        foreach ((string kind, string id, HwSourceOrigin? origin) in elements)
+        {
+            if (origin is null || !frontendOrigins.Contains(origin) || origin.SpanStart is not int start ||
+                origin.SpanLength is not int length || origin.Line is not int line || origin.Column is not int column ||
+                start < 0 || length < 1 || line < 1 || column < 1 ||
+                !sources.TryGetValue(origin.Path, out CapturedSourceEntry? source) ||
+                !string.Equals(origin.Assembly, source.AssemblyName, StringComparison.Ordinal) ||
+                !source.File.Sha256.Equals(Sha(Convert.FromBase64String(source.File.Base64)), StringComparison.OrdinalIgnoreCase) ||
+                origin.IdentityDigest.Length != 64 || !origin.IdentityDigest.All(Uri.IsHexDigit) ||
+                origin.Role is not (HwSourceRole.Primary or HwSourceRole.DependencyBody))
+            {
+                omitted++;
+                continue;
+            }
+            string text = PinnedRoslynCandidateInputs.DecodeUtf8Source(Convert.FromBase64String(source.File.Base64));
+            if (start < 0 || length < 0 || start > text.Length || length > text.Length - start)
+            {
+                omitted++;
+                continue;
+            }
+            string span = text.Substring(start, length);
+            string spanSha = Sha(System.Text.Encoding.UTF8.GetBytes(span));
+            rows.Add(new(origin.Path, source.File.Sha256, start, length, spanSha, line, column,
+                origin.Type + "." + origin.Member, origin.IdentityDigest, origin.Role.ToString(),
+                kind, id, canonicalHwirSha256));
+        }
+        CSharpHlsSourceHwirMappingV1[] frozen = rows.OrderBy(r => r.SourcePath, StringComparer.Ordinal)
+            .ThenBy(r => r.SourceSpanStart).ThenBy(r => r.HwirElementKind, StringComparer.Ordinal)
+            .ThenBy(r => r.HwirElementId, StringComparer.Ordinal).ToArray();
+        return (frozen.Length > 0 ? "Partial" : "Unmapped", frozen, omitted);
+    }
+
+    private static IReadOnlyList<StudioSupplementArtifact> CreateSourceSupplements(
+        CSharpHlsRequestV2 request, CSharpHlsRequestResultV2 parsed, IReadOnlyList<HwSourceOrigin> sourceMaps)
+    {
+        IReadOnlyList<CapturedSourceEntry> capturedSources = EnumerateCapturedSources(request.Snapshot);
+        Dictionary<string, CSharpHlsGeneratedSourceV1> generatedByPath =
+            (request.Snapshot.GeneratedSources ?? []).ToDictionary(source => source.Path, StringComparer.Ordinal);
+        CapturedSourceEntry[] generatedSources = capturedSources.Where(source => generatedByPath.ContainsKey(source.Path)).ToArray();
+        CapturedSourceEntry[] ordinarySources = capturedSources.Where(source => !generatedByPath.ContainsKey(source.Path)).ToArray();
+        if (generatedSources.Length != generatedByPath.Count)
+            throw new InvalidDataException("Generated-source inventory does not match the frozen project snapshot files.");
+        using var inventoryStream = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(inventoryStream))
+        {
+            writer.WriteStartObject();
+            writer.WriteString("schema", "circuitweave.source-coverage-index/v1");
+            writer.WriteString("disposition", "incomplete-unqualified");
+            writer.WriteString("project", request.SourceIdentity.Repository);
+            writer.WriteString("configuration", request.Configuration);
+            writer.WriteString("semanticReportSha256", parsed.SnapshotDigest);
+            writer.WritePropertyName("captureVerification");
+            JsonSerializer.Serialize(writer, new { schema = "circuitweave.source-capture-check/v1",
+                status = "producer-reported-listed-inputs-match", semanticReportSha256 = parsed.SnapshotDigest,
+                sourceCaptureSha256 = parsed.SnapshotDigest, projectGraphSha256 = parsed.SnapshotDigest,
+                checkedFiles = capturedSources.Count,
+                rootProject = request.Snapshot.ProjectSha256 is null ? "not-captured" : "matched",
+                scope = "Pinned request snapshot bytes, including every captured project graph node; this does not independently verify a working-tree checkout." });
+            writer.WritePropertyName("capturedSourceFiles"); writer.WriteStartArray();
+            foreach (CapturedSourceEntry sourceEntry in ordinarySources)
+            {
+                CSharpHlsSnapshotFileV1 source = sourceEntry.File;
+                byte[] data = Convert.FromBase64String(source.Base64);
+                if (data.Length > 2 * 1024 * 1024)
+                    throw new InvalidDataException("Studio captured-source preview limit is 2 MiB per file.");
+                writer.WriteStartObject(); writer.WriteString("path", sourceEntry.DisplayPath);
+                writer.WriteString("sha256", source.Sha256); writer.WriteNumber("length", data.LongLength); writer.WriteEndObject();
+            }
+            writer.WriteEndArray();
+            if (generatedSources.Length > 0)
+            {
+                writer.WritePropertyName("generatedSourceFiles"); writer.WriteStartArray();
+                foreach (CapturedSourceEntry sourceEntry in generatedSources)
+                {
+                    CSharpHlsGeneratedSourceV1 generated = generatedByPath[sourceEntry.Path];
+                    byte[] data = Convert.FromBase64String(sourceEntry.File.Base64);
+                    writer.WriteStartObject(); writer.WriteString("path", sourceEntry.Path);
+                    writer.WriteString("sha256", sourceEntry.File.Sha256); writer.WriteNumber("length", data.LongLength);
+                    writer.WriteString("generator", generated.GeneratorTypeIdentity); writer.WriteString("hintName", generated.HintName);
+                    writer.WriteEndObject();
+                }
+                writer.WriteEndArray();
+            }
+            writer.WritePropertyName("symbols"); writer.WriteStartArray();
+            PinnedRoslynTypeDeclarationV1[] typeDeclarations = parsed.Inputs!
+                .GetSourceTypeDeclarations().ToArray();
+            PinnedRoslynMethodDeclarationV1[] methods = parsed.Inputs.GetSourceMethodDeclarations().ToArray();
+            foreach (IGrouping<string, PinnedRoslynTypeDeclarationV1> type in typeDeclarations
+                .GroupBy(d => d.AssemblyName + "\n" + d.Symbol, StringComparer.Ordinal).OrderBy(g => g.Key, StringComparer.Ordinal))
+            {
+                PinnedRoslynTypeDeclarationV1 firstType = type.First();
+                writer.WriteStartObject(); writer.WriteString("symbol", firstType.Symbol);
+                writer.WriteString("assembly", firstType.AssemblyName);
+                writer.WriteString("kind", type.First().Kind);
+                writer.WriteNumber("memberCount", methods.Count(m => m.AssemblyName == firstType.AssemblyName &&
+                    m.ContainingType == firstType.Symbol));
+                writer.WritePropertyName("coverage");
+                JsonSerializer.Serialize(writer, new { inventory = "partial-semantic", hardwareRole = "unclassified",
+                    hwir = "not-established", rtl = "not-established", simulation = "not-run",
+                    independentVerification = "not-run", studio = "not-published" });
+                writer.WritePropertyName("declarations"); writer.WriteStartArray();
+                foreach (PinnedRoslynTypeDeclarationV1 declaration in type)
+                {
+                    writer.WriteStartObject(); writer.WritePropertyName("location"); writer.WriteStartObject();
+                    writer.WriteString("file", SourceDisplayPath(request.Snapshot.SourceRoot, declaration.RelativePath));
+                    writer.WriteNumber("startLine", declaration.StartLine);
+                    writer.WriteNumber("startColumn", declaration.StartColumn);
+                    writer.WriteEndObject(); writer.WritePropertyName("memberIds"); writer.WriteStartArray();
+                    foreach (PinnedRoslynMethodDeclarationV1 method in methods.Where(m => m.AssemblyName == declaration.AssemblyName &&
+                        m.ContainingType == declaration.Symbol && m.RelativePath == declaration.RelativePath))
+                        writer.WriteStringValue(method.MemberId);
+                    writer.WriteEndArray(); writer.WriteEndObject();
+                }
+                writer.WriteEndArray(); writer.WritePropertyName("members"); writer.WriteStartArray();
+                foreach (PinnedRoslynMethodDeclarationV1 method in methods.Where(m => m.AssemblyName == firstType.AssemblyName &&
+                    m.ContainingType == firstType.Symbol))
+                {
+                    writer.WriteStartObject(); writer.WriteString("id", method.MemberId); writer.WriteString("kind", method.Kind);
+                    writer.WriteString("accessibility", method.Accessibility); writer.WriteBoolean("isStatic", method.IsStatic);
+                    writer.WritePropertyName("locations"); writer.WriteStartArray();
+                    string methodPath = SourceDisplayPath(request.Snapshot.SourceRoot, method.RelativePath);
+                    var locations = new List<(int Line, int Column)>();
+                    int signatureStart = method.MemberId.IndexOf('(');
+                    string methodPrefix = method.MemberId.StartsWith("M:", StringComparison.Ordinal) && signatureStart > 2
+                        ? method.MemberId[2..signatureStart] : "";
+                    foreach (HwSourceOrigin origin in sourceMaps.Where(o => o.Type + "." + o.Member == methodPrefix &&
+                        string.Equals(o.Path.Replace('\\', '/'), method.RelativePath.Replace('\\', '/'), StringComparison.Ordinal) &&
+                        o.Line is not null && o.Column is not null))
+                        locations.Add((origin.Line!.Value, origin.Column!.Value));
+                    if (locations.Count == 0) locations.Add((method.StartLine, method.StartColumn));
+                    foreach ((int line, int column) in locations.Distinct().OrderBy(l => l.Line).ThenBy(l => l.Column))
+                    {
+                        writer.WriteStartObject(); writer.WriteString("file", methodPath);
+                        writer.WriteNumber("startLine", line); writer.WriteNumber("startColumn", column);
+                        writer.WriteEndObject();
+                    }
+                    writer.WriteEndArray(); writer.WriteEndObject();
+                }
+                writer.WriteEndArray(); writer.WriteEndObject();
+            }
+            writer.WriteEndArray();
+            writer.WriteEndObject(); writer.Flush();
+        }
+        byte[] inventory = inventoryStream.ToArray();
+        string inventorySha = Convert.ToHexString(SHA256.HashData(inventory)).ToLowerInvariant();
+        using var capturedStream = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(capturedStream))
+        {
+            writer.WriteStartObject(); writer.WriteString("schema", "circuitweave.captured-sources/v1");
+            writer.WriteString("inventorySha256", inventorySha); writer.WritePropertyName("files"); writer.WriteStartArray();
+            foreach (CapturedSourceEntry sourceEntry in ordinarySources)
+            {
+                writer.WriteStartObject(); writer.WriteString("path", sourceEntry.DisplayPath);
+                CSharpHlsSnapshotFileV1 source = sourceEntry.File;
+                writer.WriteString("bytes", source.Base64); writer.WriteEndObject();
+            }
+            writer.WriteEndArray();
+            if (generatedSources.Length > 0)
+            {
+                writer.WritePropertyName("generatedFiles"); writer.WriteStartArray();
+                foreach (CapturedSourceEntry sourceEntry in generatedSources)
+                {
+                    writer.WriteStartObject(); writer.WriteString("path", sourceEntry.Path);
+                    writer.WriteString("bytes", sourceEntry.File.Base64); writer.WriteEndObject();
+                }
+                writer.WriteEndArray();
+            }
+            writer.WriteEndObject(); writer.Flush();
+        }
+        byte[] captured = capturedStream.ToArray();
+        static string Sha(byte[] value) => Convert.ToHexString(SHA256.HashData(value)).ToLowerInvariant();
+        return [new("csharp-hls-source-inventory", StudioArtifactKind.SourceInventory, "source-inventory.json", inventory, Sha(inventory)),
+            new("csharp-hls-captured-sources", StudioArtifactKind.CapturedSources, "captured-sources.json", captured, Sha(captured))];
+    }
+
+    private static string SourceDisplayPath(string root, string relative)
+    {
+        if (root.Length >= 3 && char.IsAsciiLetter(root[0]) && root[1] == ':' && root[2] is '\\' or '/')
+            return root.TrimEnd('\\', '/') + "\\" + relative.Replace('/', '\\');
+        if (root.StartsWith("\\\\", StringComparison.Ordinal) || root.StartsWith("//", StringComparison.Ordinal))
+            return root.TrimEnd('\\', '/') + "\\" + relative.Replace('/', '\\');
+        return root.TrimEnd('/') + "/" + relative.Replace('\\', '/');
+    }
+
+    private static byte[] CreateSourceClassification(CSharpHlsRequestV2 request,
+        CSharpHlsRequestResultV2 parsed, CSharpHlsCompanionSetV1 companions,
+        IReadOnlyDictionary<string, IReadOnlyList<string>> sourceDependencies,
+        IReadOnlyList<CSharpHlsUncompanionedIntentV1> discoveredIntents)
+    {
+        CSharpHlsSourceClassificationFileV1[] files = EnumerateCapturedSources(request.Snapshot).Select(sourceEntry =>
+        {
+            string path = sourceEntry.Path.Replace('\\', '/');
+            CSharpHlsSnapshotFileV1 source = sourceEntry.File;
+            string[] rootIds = companions.Roots.Where(root =>
+                    string.Equals(root.SourcePath.Replace('\\', '/'), path, StringComparison.Ordinal))
+                .Select(root => root.RootId).Concat(discoveredIntents.Where(root =>
+                    string.Equals(root.SourcePath, path, StringComparison.Ordinal)).Select(root => root.RootId))
+                .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+            string[] dependentRoots = sourceDependencies.Where(pair => pair.Value.Any(dependencyPath =>
+                    string.Equals(dependencyPath.Replace('\\', '/'), path, StringComparison.Ordinal)))
+                .Select(pair => pair.Key).Order(StringComparer.Ordinal).ToArray();
+            if (rootIds.Length > 0)
+                return new CSharpHlsSourceClassificationFileV1(path, source.Sha256, "HardwareRootSource",
+                    rootIds.Concat(dependentRoots).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray(),
+                    "Contains explicit companion roots or discovered hardware-intent methods; each root disposition and diagnostic is in csharp-hls-design-index/v2.");
+
+            return dependentRoots.Length > 0
+                ? new CSharpHlsSourceClassificationFileV1(path, source.Sha256, "DependencyOnly", dependentRoots,
+                    "Referenced in the source-owned method-call closure observed for the listed roots.")
+                : new CSharpHlsSourceClassificationFileV1(path, source.Sha256, "UnreferencedSource", [],
+                    "Captured explicit compile input; no companion/discovered hardware-intent root or observed owned-body closure refers to this file.");
+        }).ToArray();
+        return CSharpHlsSourceClassificationCodecV1.Serialize(new(CSharpHlsSourceClassificationCodecV1.Schema,
+            parsed.SnapshotDigest!, request.Companion.Sha256, files));
+    }
+}
