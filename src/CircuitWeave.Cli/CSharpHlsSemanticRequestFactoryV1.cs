@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using CircuitWeave.Contracts;
 
 namespace CircuitWeave.Cli;
 
@@ -23,6 +24,13 @@ public sealed record CSharpHlsSemanticRequestFactoryResultV1(
     string Message,
     string? RequestSha256 = null,
     byte[]? RequestBytes = null);
+
+public sealed record CSharpHlsSemanticContextBindingResultV1(
+    string Status,
+    string Code,
+    string Message,
+    string? ContextSha256 = null,
+    byte[]? ContextBytes = null);
 
 /// <summary>
 /// Creates the semantic request without evaluating or rebuilding a capture. The capture's exact bytes,
@@ -92,6 +100,74 @@ public static class CSharpHlsSemanticRequestFactoryV1
         }
     }
 
+    /// <summary>
+    /// Rebinds only the companion snapshot digest after a generator observation has been attached.
+    /// Root, intent, source pins and capture bytes remain unchanged and are validated by the request reader.
+    /// </summary>
+    public static CSharpHlsSemanticContextBindingResultV1 BindCompanionToCapture(
+        ReadOnlySpan<byte> captureBytes, string expectedCaptureSha256, ReadOnlySpan<byte> contextBytes)
+    {
+        try
+        {
+            if (captureBytes.Length is < 1 or > CSharpHlsRequestReaderV2.MaxRequestBytes ||
+                !IsSha256(expectedCaptureSha256) ||
+                !CryptographicOperations.FixedTimeEquals(SHA256.HashData(captureBytes), Convert.FromHexString(expectedCaptureSha256)))
+                return BindRefuse("CWHLS1001", "Capture size or externally pinned capture SHA-256 is invalid.");
+            if (contextBytes.Length is < 1 or > MaxSemanticContextBytes)
+                return BindRefuse("CWHLS1002", "Semantic context size is outside its bound.");
+
+            RejectDuplicateProperties(captureBytes);
+            RejectDuplicateProperties(contextBytes);
+            CSharpHlsProjectCaptureResultV1? capture = JsonSerializer.Deserialize<CSharpHlsProjectCaptureResultV1>(captureBytes, StrictJson);
+            CSharpHlsSemanticRequestContextV1? context = JsonSerializer.Deserialize<CSharpHlsSemanticRequestContextV1>(contextBytes, StrictJson);
+            if (capture is null || capture.SchemaVersion is not (CSharpHlsProjectCaptureV1.Schema or CSharpHlsProjectCaptureV1.SchemaWithHostAttestation) ||
+                capture.Status != "CapturedSdkEvaluatedCompileItems" || capture.Coverage != "ProjectEvaluated" ||
+                capture.Snapshot is null || capture.Snapshot.Coverage != capture.Coverage ||
+                capture.Snapshot.TargetFramework != capture.TargetFramework || capture.Snapshot.ProjectSha256 != capture.ProjectSha256)
+                return BindRefuse("CWHLS1002", "Capture schema, status or snapshot identity is unsupported.");
+            if (context is null || context.SchemaVersion != ContextSchema || context.ProfileId != CSharpHlsRequestReaderV2.Profile ||
+                context.Root is null || context.Intent is null || context.Target is null || context.Toolchain is null ||
+                context.SourceIdentity is null || context.CompanionBytes is null || context.CompanionBytes.Length is < 1 or > MaxCompanionBytes ||
+                !IsSha256(context.CompanionSha256) || !CryptographicOperations.FixedTimeEquals(
+                    SHA256.HashData(context.CompanionBytes), Convert.FromHexString(context.CompanionSha256)))
+                return BindRefuse("CWHLS1002", "Semantic context profile or companion byte pin is invalid.");
+            if (context.Configuration != capture.Configuration)
+                return BindRefuse("CWHLS1013", "Semantic context configuration does not match the captured project configuration.");
+            if (HasUnobservedGenerators(capture.Snapshot))
+                return BindRefuse("CWHLS1017", "Captured analyzer inputs require generated sources or an explicit zero-output generator observation.");
+
+            CSharpHlsRequestV2 provisional = new(CSharpHlsRequestReaderV2.SchemaWithCaptureIdentity,
+                context.ProfileId, context.Configuration, capture.Snapshot, context.Root, context.Intent,
+                context.Target, context.Toolchain, context.SourceIdentity,
+                new CSharpHlsCompanionPayloadV1(context.CompanionSha256.ToLowerInvariant(),
+                    Convert.ToBase64String(context.CompanionBytes)), Sha256(captureBytes));
+            byte[] provisionalBytes = CSharpHlsRequestReaderV2.SerializeCanonical(provisional);
+            CSharpHlsRequestResultV2 inspected = CSharpHlsRequestReaderV2.ReadForCompanionBinding(
+                provisionalBytes, Sha256(provisionalBytes));
+            if (inspected.Status != "Ready" || inspected.SnapshotDigest is null)
+                return BindRefuse(inspected.Code, inspected.Message);
+
+            CSharpHlsCompanionSetV1 companions = CSharpHlsCompanionSchemas.Parse(context.CompanionBytes);
+            byte[] reboundCompanion = CSharpHlsCompanionSchemas.SerializeCanonical(
+                companions with { SnapshotSha256 = inspected.SnapshotDigest });
+            CSharpHlsSemanticRequestContextV1 rebound = context with
+            {
+                CompanionBytes = reboundCompanion,
+                CompanionSha256 = Sha256(reboundCompanion)
+            };
+            CSharpHlsSemanticRequestFactoryResultV1 finalCheck = Create(captureBytes, expectedCaptureSha256, rebound);
+            if (finalCheck.Status != "Ready") return BindRefuse(finalCheck.Code, finalCheck.Message);
+            byte[] canonicalContext = JsonSerializer.SerializeToUtf8Bytes(rebound, StrictJson);
+            return new("Ready", "CWHLS2010", "Companion snapshot digest rebound to the exact observed capture.",
+                Sha256(canonicalContext), canonicalContext);
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidDataException or ArgumentException or
+            FormatException or CryptographicException)
+        {
+            return BindRefuse("CWHLS1002", "Capture or semantic context is malformed: " + ex.Message);
+        }
+    }
+
     public static string Sha256(ReadOnlySpan<byte> bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
 
     private static bool HasUnobservedGenerators(CSharpHlsSnapshotV1 snapshot)
@@ -106,6 +182,9 @@ public static class CSharpHlsSemanticRequestFactoryV1
     private static bool IsSha256(string? value) => value is { Length: 64 } && value.All(Uri.IsHexDigit);
 
     private static CSharpHlsSemanticRequestFactoryResultV1 Refuse(string code, string message) =>
+        new("Refused", code, message);
+
+    private static CSharpHlsSemanticContextBindingResultV1 BindRefuse(string code, string message) =>
         new("Refused", code, message);
 
     internal static void RejectDuplicateProperties(ReadOnlySpan<byte> bytes)

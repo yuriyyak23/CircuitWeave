@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the Core-owned single-root C# HLS generator route on a qualified Linux host.
+"""Run the Core-owned C# HLS generator route on a qualified Linux host.
 
 This entry point is intentionally root-only. It freezes a generator request, invokes
 the budget+observer wrapper in this same process tree, verifies and attaches the
@@ -20,8 +20,17 @@ import tempfile
 MAX_CAPTURE = 384 * 1024 * 1024
 MAX_CONTEXT = 12 * 1024 * 1024
 MAX_PINS = 64 * 1024
-MAX_RECEIPT = 32 * 1024
-SCHEMA = "circuitweave.csharp-hls-generator-route-receipt/v1"
+MAX_RECEIPT = 128 * 1024
+MAX_PROJECT_NODES = 64
+MAX_PROJECT_DEPTH = 6
+MAX_TOTAL_GENERATED_SOURCES = 8192
+SCHEMA = "circuitweave.csharp-hls-generator-route-receipt/v2"
+STEP_FIELDS = {
+    "projectId", "inputCaptureSha256", "generatorRequestSha256", "requestDigest",
+    "inputSnapshotSha256", "manifestSha256", "attestationSha256",
+    "hostBudgetAttestationSha256", "isolationReceiptSha256", "generatedSourceCount",
+    "zeroOutputObserved", "evidence", "execution", "attachedCaptureSha256",
+}
 
 
 def sha(data: bytes) -> str:
@@ -71,18 +80,95 @@ def canonical_directory(path: Path, name: str) -> Path:
     return path
 
 
-def node_has_analyzers(node) -> bool:
-    if not isinstance(node, dict):
-        raise ValueError("captured ProjectReference node is malformed")
-    inputs = node.get("generatorInputs")
-    if inputs is not None and not isinstance(inputs, dict):
-        raise ValueError("captured generator inputs are malformed")
-    if isinstance(inputs, dict) and inputs.get("analyzers"):
-        return True
-    children = node.get("projectReferences", [])
-    if not isinstance(children, list):
-        raise ValueError("captured nested ProjectReference list is malformed")
-    return any(node_has_analyzers(child) for child in children)
+def analyzer_node_plan(capture_doc):
+    """Return analyzer-bearing project nodes in dependency-first order, then root."""
+    if not isinstance(capture_doc, dict) or not isinstance(capture_doc.get("snapshot"), dict):
+        raise ValueError("capture snapshot is malformed")
+    snapshot = capture_doc["snapshot"]
+    project_ids = set()
+    result = []
+    visited = 0
+
+    def visit(node, depth):
+        nonlocal visited
+        if not isinstance(node, dict) or depth > MAX_PROJECT_DEPTH:
+            raise ValueError("captured ProjectReference node is malformed or too deep")
+        visited += 1
+        if visited > MAX_PROJECT_NODES:
+            raise ValueError("captured ProjectReference graph exceeds its node bound")
+        project_id = node.get("projectId")
+        if not isinstance(project_id, str) or not project_id or len(project_id) > 256 or project_id in project_ids:
+            raise ValueError("captured ProjectReference project IDs are missing, oversized or duplicated")
+        project_ids.add(project_id)
+        inputs = node.get("generatorInputs")
+        if inputs is not None and not isinstance(inputs, dict):
+            raise ValueError("captured generator inputs are malformed")
+        analyzers = inputs.get("analyzers", []) if isinstance(inputs, dict) else []
+        if not isinstance(analyzers, list):
+            raise ValueError("captured analyzer list is malformed")
+        children = node.get("projectReferences", [])
+        if not isinstance(children, list):
+            raise ValueError("captured nested ProjectReference list is malformed")
+        for child in children:
+            visit(child, depth + 1)
+        if analyzers:
+            if node.get("generatorObservation") is not None or node.get("generatorAttestation") is not None or node.get("generatedSources") is not None:
+                raise ValueError("analyzer-bearing ProjectReference is already observed; route requires a fresh unobserved node")
+            result.append(project_id)
+
+    nodes = snapshot.get("projectReferences", [])
+    if not isinstance(nodes, list):
+        raise ValueError("capture project graph is malformed")
+    for node in nodes:
+        visit(node, 1)
+    root_inputs = snapshot.get("generatorInputs")
+    if root_inputs is not None and not isinstance(root_inputs, dict):
+        raise ValueError("root generator inputs are malformed")
+    root_analyzers = root_inputs.get("analyzers", []) if isinstance(root_inputs, dict) else []
+    if not isinstance(root_analyzers, list):
+        raise ValueError("root analyzer list is malformed")
+    if root_analyzers:
+        if snapshot.get("generatorObservation") is not None or snapshot.get("generatorAttestation") is not None or snapshot.get("generatedSources") is not None:
+            raise ValueError("root analyzer inputs are already observed; route requires a fresh unobserved root")
+        result.append(None)
+    if not result:
+        raise ValueError("capture has no unobserved analyzer-bearing project nodes")
+    return result
+
+
+def validate_step_chain(steps, initial_capture_sha, final_capture_sha):
+    if not isinstance(steps, list) or not steps or len(steps) > MAX_PROJECT_NODES + 1:
+        raise ValueError("generator route step list is empty or exceeds the bounded graph size")
+    current_sha = digest(initial_capture_sha, "initial capture SHA-256")
+    seen_project_ids = set()
+    root_seen = False
+    for index, step in enumerate(steps):
+        if not isinstance(step, dict) or set(step) != STEP_FIELDS:
+            raise ValueError("generator route step has missing or unknown fields")
+        project_id = step["projectId"]
+        if project_id is None:
+            if root_seen or index != len(steps) - 1:
+                raise ValueError("root generator step must occur once and after all ProjectReference steps")
+            root_seen = True
+        elif (not isinstance(project_id, str) or not project_id or len(project_id) > 256 or
+              project_id in seen_project_ids):
+            raise ValueError("generator route project IDs are malformed or duplicated")
+        else:
+            seen_project_ids.add(project_id)
+        if digest(step["inputCaptureSha256"], "step input capture SHA-256") != current_sha:
+            raise ValueError("generator route receipt contains a broken capture SHA chain")
+        current_sha = digest(step["attachedCaptureSha256"], "step output capture SHA-256")
+        for field in ("generatorRequestSha256", "requestDigest", "inputSnapshotSha256", "manifestSha256",
+                      "attestationSha256", "hostBudgetAttestationSha256", "isolationReceiptSha256"):
+            digest(step[field], field)
+        count = step["generatedSourceCount"]
+        if (not isinstance(count, int) or isinstance(count, bool) or count < 0 or count > 2048 or
+            step["zeroOutputObserved"] is not (count == 0) or
+            step["evidence"] != "StructuralOnly" or step["execution"] != "NotEstablished"):
+            raise ValueError("generator route step has inconsistent count or evidence state")
+    if current_sha != digest(final_capture_sha, "final capture SHA-256"):
+        raise ValueError("generator route receipt does not bind the final attached capture")
+    return True
 
 
 def run_json(command, maximum_output=1024 * 1024):
@@ -159,6 +245,108 @@ def atomic_new(path: Path, data: bytes) -> None:
             pass
 
 
+def run_generator_node(project_id, index, capture_path, input_capture_sha, pins_path, work,
+                       args, cli_sha, pub_sha):
+    suffix = f"{index:02d}"
+    req = work / f"generator-request-{suffix}.json"
+    manifest = work / f"manifest-{suffix}.json"
+    attestation = work / f"attestation-{suffix}.json"
+    attached = work / f"attached-capture-{suffix}.json"
+    request_command = [str(args.dotnet), str(args.core_cli), "csharp-hls", "generator-request",
+        "--capture", str(capture_path), "--capture-sha256", input_capture_sha,
+        "--pins", str(pins_path), "--output", str(req)]
+    if project_id is not None:
+        request_command.extend(["--project-id", project_id])
+    req_result = run_json(request_command)
+    req_bytes = read_bytes(req, MAX_CAPTURE, "frozen generator request")
+    req_sha = sha(req_bytes)
+    if req_result.get("status") != "GeneratorRequestCreated" or req_result.get("requestDocumentSha256") != req_sha:
+        raise ValueError("Core generator-request response does not bind its frozen output")
+    if req_result.get("captureSha256") != input_capture_sha or req_result.get("projectId") != project_id:
+        raise ValueError("Core generator-request response is bound to another capture or project node")
+    input_sha = digest(req_result.get("inputSnapshotSha256", ""), "input snapshot SHA-256")
+    request_digest = digest(req_result.get("requestDigest", ""), "generator request digest")
+    observe, budget_sha = run_observer([str(args.observer_wrapper), "--dotnet", str(args.dotnet),
+        "--core-cli", str(args.core_cli), "--core-cli-sha256", cli_sha,
+        "--request", str(req), "--request-sha256", req_sha,
+        "--input-snapshot-sha256", input_sha,
+        "--runtime-root", str(args.generator_runtime_root), "--driver-root", str(args.driver_root),
+        "--bwrap", str(args.bwrap), "--cgroup-root", str(args.cgroup_root),
+        "--staging-root", str(args.work_root), "--signing-key", str(args.signing_key),
+        "--budget-directory", str(args.budget_directory),
+        "--signing-key-id", args.signing_key_id,
+        "--attestation-output", str(attestation), "--manifest-output", str(manifest)])
+    manifest_bytes = read_bytes(manifest, MAX_CAPTURE, "generator manifest")
+    attestation_bytes = read_bytes(attestation, 1024 * 1024, "generator attestation")
+    manifest_sha = sha(manifest_bytes)
+    attestation_sha = sha(attestation_bytes)
+    manifest_doc = json.loads(manifest_bytes, object_pairs_hook=unique_object)
+    attestation_doc = json.loads(attestation_bytes, object_pairs_hook=unique_object)
+    if (observe.get("status") != "GeneratorObservationCreated" or
+        observe.get("manifestSha256") != manifest_sha or
+        observe.get("attestationSha256") != attestation_sha or
+        observe.get("requestDigest") != request_digest or
+        observe.get("inputSnapshotSha256") != input_sha or
+        observe.get("attestationKeyId") != args.signing_key_id):
+        raise ValueError("observer response does not bind request, manifest and attestation")
+    if (attestation_doc.get("schema") != "circuitweave.roslyn-generator-execution-attestation/v1" or
+        attestation_doc.get("hostBudgetAttestationSha256") != budget_sha or
+        attestation_doc.get("requestDocumentSha256") != req_sha or
+        attestation_doc.get("requestDigest") != request_digest or
+        attestation_doc.get("inputSnapshotSha256") != input_sha or
+        attestation_doc.get("manifestSha256") != manifest_sha or
+        attestation_doc.get("keyId") != args.signing_key_id or
+        not isinstance(attestation_doc.get("isolationReceiptSha256"), str)):
+        raise ValueError("signed generator attestation does not bind the route artifacts and budget")
+    sources = manifest_doc.get("sources") if isinstance(manifest_doc, dict) else None
+    if (not isinstance(sources, list) or len(sources) > 2048 or
+        manifest_doc.get("schema") != "circuitweave.csharp-hls-generated-source-manifest/v1" or
+        manifest_doc.get("sandboxRequestSha256") != request_digest):
+        raise ValueError("generator manifest source list is malformed or exceeds its bound")
+    observed_count = len(sources)
+    if (attestation_doc.get("generatedSourceCount") != observed_count or
+        observe.get("generatedSourceCount") != observed_count or
+        observe.get("zeroOutputObserved") != (observed_count == 0) or
+        manifest_doc.get("inputSnapshotSha256") != input_sha or
+        manifest_doc.get("evidence") != "StructuralOnly" or
+        manifest_doc.get("execution") != "NotEstablished"):
+        raise ValueError("generator observation count, snapshot or evidence state is inconsistent")
+    attach_command = [str(args.dotnet), str(args.core_cli), "csharp-hls", "attach-generated",
+        "--capture", str(capture_path), "--capture-sha256", input_capture_sha,
+        "--request", str(req), "--request-sha256", req_sha,
+        "--manifest", str(manifest), "--manifest-sha256", manifest_sha,
+        "--attestation", str(attestation), "--attestation-sha256", attestation_sha,
+        "--trusted-public-key", str(args.trusted_public_key),
+        "--trusted-public-key-sha256", pub_sha, "--trusted-key-id", args.signing_key_id,
+        "--output", str(attached)]
+    if project_id is not None:
+        attach_command.extend(["--project-id", project_id])
+    attach_result = run_json(attach_command)
+    attached_bytes = read_bytes(attached, MAX_CAPTURE, "attached capture")
+    attached_sha = sha(attached_bytes)
+    if (attach_result.get("outputSha256") != attached_sha or
+        attach_result.get("captureSha256") != input_capture_sha or
+        attach_result.get("projectId") != project_id):
+        raise ValueError("Core attach-generated response does not bind the expected capture and node")
+    step = {
+        "projectId": project_id,
+        "inputCaptureSha256": input_capture_sha,
+        "generatorRequestSha256": req_sha,
+        "requestDigest": request_digest,
+        "inputSnapshotSha256": input_sha,
+        "manifestSha256": manifest_sha,
+        "attestationSha256": attestation_sha,
+        "hostBudgetAttestationSha256": budget_sha,
+        "isolationReceiptSha256": digest(attestation_doc["isolationReceiptSha256"], "isolation receipt SHA-256"),
+        "generatedSourceCount": observed_count,
+        "zeroOutputObserved": observed_count == 0,
+        "evidence": observe.get("evidence"),
+        "execution": observe.get("execution"),
+        "attachedCaptureSha256": attached_sha,
+    }
+    return attached, attached_sha, step
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--capture", required=True, type=Path)
@@ -203,6 +391,7 @@ def main() -> int:
         canonical_directory(args.work_root, "work root")
         private_directory(args.work_root)
         canonical_directory(args.runtime_root, "runtime root")
+        canonical_directory(args.generator_runtime_root, "generator runtime root")
         canonical_directory(args.driver_root, "driver root")
         canonical_directory(args.cgroup_root, "delegated cgroup root")
         canonical_directory(args.budget_directory, "budget attestation directory")
@@ -214,7 +403,7 @@ def main() -> int:
         canonical_file(args.trusted_public_key, "trusted public key")
         if (args.runtime_root not in args.dotnet.parents or
                 args.generator_runtime_root not in args.dotnet.parents or
-                args.generator_runtime_root not in args.runtime_root.parents or
+                args.runtime_root not in args.generator_runtime_root.parents or
                 args.driver_root not in args.core_cli.parents):
             raise ValueError("dotnet/Core CLI must belong to the externally pinned runtime/driver roots")
         if args.observer_wrapper != args.driver_root / "tools/linux/run-csharp-hls-generator-observe.py":
@@ -228,12 +417,7 @@ def main() -> int:
         if sha(read_bytes(args.core_cli, 512 * 1024 * 1024, "Core CLI")) != cli_sha:
             raise ValueError("Core CLI differs from its deployment SHA-256 pin")
         capture_doc = json.loads(capture, object_pairs_hook=unique_object)
-        snapshot = capture_doc.get("snapshot") if isinstance(capture_doc, dict) else None
-        nodes = snapshot.get("projectReferences", []) if isinstance(snapshot, dict) else None
-        if not isinstance(nodes, list):
-            raise ValueError("capture project graph is malformed")
-        if any(node_has_analyzers(node) for node in nodes):
-            raise ValueError("root-only generator-route refuses analyzer-bearing ProjectReference nodes")
+        plan = analyzer_node_plan(capture_doc)
         for output in (args.attached_capture_output, args.request_output, args.receipt_output):
             if (output.exists() or output.is_symlink() or not output.parent.is_dir() or
                 output.parent.resolve(strict=True) != output.parent):
@@ -247,115 +431,59 @@ def main() -> int:
             cap = work / "capture.json"
             ctx = work / "context.json"
             hpins = work / "host-pins.json"
-            req = work / "generator-request.json"
-            manifest = work / "manifest.json"
-            attestation = work / "attestation.json"
-            attached = work / "attached-capture.json"
             final_request = work / "request.json"
             shutil.copyfile(args.capture, cap)
             shutil.copyfile(args.context, ctx)
             shutil.copyfile(args.host_pins, hpins)
-            req_result = run_json([str(args.dotnet), str(args.core_cli), "csharp-hls", "generator-request",
-                "--capture", str(cap), "--capture-sha256", capture_sha,
-                "--pins", str(hpins), "--output", str(req)])
-            req_bytes = read_bytes(req, MAX_CAPTURE, "frozen generator request")
-            req_sha = sha(req_bytes)
-            if req_result.get("status") != "GeneratorRequestCreated" or req_result.get("requestDocumentSha256") != req_sha:
-                raise ValueError("Core generator-request response does not bind its frozen output")
-            input_sha = digest(req_result.get("inputSnapshotSha256", ""), "input snapshot SHA-256")
-            request_digest = digest(req_result.get("requestDigest", ""), "generator request digest")
-            observe, budget_sha = run_observer([str(args.observer_wrapper), "--dotnet", str(args.dotnet),
-                "--core-cli", str(args.core_cli), "--core-cli-sha256", cli_sha,
-                "--request", str(req), "--request-sha256", req_sha,
-                "--input-snapshot-sha256", input_sha,
-                "--runtime-root", str(args.generator_runtime_root), "--driver-root", str(args.driver_root),
-                "--bwrap", str(args.bwrap), "--cgroup-root", str(args.cgroup_root),
-                "--staging-root", str(args.work_root), "--signing-key", str(args.signing_key),
-                "--budget-directory", str(args.budget_directory),
-                "--signing-key-id", args.signing_key_id,
-                "--attestation-output", str(attestation), "--manifest-output", str(manifest)])
-            manifest_bytes = read_bytes(manifest, MAX_CAPTURE, "generator manifest")
-            attestation_bytes = read_bytes(attestation, 1024 * 1024, "generator attestation")
-            manifest_sha = sha(manifest_bytes)
-            attestation_sha = sha(attestation_bytes)
-            manifest_doc = json.loads(manifest_bytes, object_pairs_hook=unique_object)
-            attestation_doc = json.loads(attestation_bytes, object_pairs_hook=unique_object)
-            if (observe.get("status") != "GeneratorObservationCreated" or
-                observe.get("manifestSha256") != manifest_sha or
-                observe.get("attestationSha256") != attestation_sha or
-                observe.get("requestDigest") != request_digest or
-                observe.get("inputSnapshotSha256") != input_sha or
-                observe.get("attestationKeyId") != args.signing_key_id):
-                raise ValueError("observer response does not bind request, manifest and attestation")
-            if (attestation_doc.get("schema") != "circuitweave.roslyn-generator-execution-attestation/v1" or
-                attestation_doc.get("hostBudgetAttestationSha256") != budget_sha or
-                attestation_doc.get("requestDocumentSha256") != req_sha or
-                attestation_doc.get("requestDigest") != request_digest or
-                attestation_doc.get("inputSnapshotSha256") != input_sha or
-                attestation_doc.get("manifestSha256") != manifest_sha or
-                attestation_doc.get("keyId") != args.signing_key_id or
-                not isinstance(attestation_doc.get("isolationReceiptSha256"), str)):
-                raise ValueError("signed generator attestation does not bind the route artifacts and budget")
-            sources = manifest_doc.get("sources") if isinstance(manifest_doc, dict) else None
-            if (not isinstance(sources, list) or len(sources) > 2048 or
-                manifest_doc.get("schema") != "circuitweave.csharp-hls-generated-source-manifest/v1" or
-                manifest_doc.get("sandboxRequestSha256") != req_sha):
-                raise ValueError("generator manifest source list is malformed or exceeds its bound")
-            observed_count = len(sources)
-            if (attestation_doc.get("generatedSourceCount") != observed_count or
-                observe.get("generatedSourceCount") != observed_count or
-                observe.get("zeroOutputObserved") != (observed_count == 0) or
-                manifest_doc.get("inputSnapshotSha256") != input_sha or
-                manifest_doc.get("evidence") != "StructuralOnly" or
-                manifest_doc.get("execution") != "NotEstablished"):
-                raise ValueError("generator observation count, snapshot or evidence state is inconsistent")
-            attached_result = run_json([str(args.dotnet), str(args.core_cli), "csharp-hls", "attach-generated",
-                "--capture", str(cap), "--capture-sha256", capture_sha,
-                "--request", str(req), "--request-sha256", req_sha,
-                "--manifest", str(manifest), "--manifest-sha256", manifest_sha,
-                "--attestation", str(attestation), "--attestation-sha256", attestation_sha,
-                "--trusted-public-key", str(args.trusted_public_key),
-                "--trusted-public-key-sha256", pub_sha, "--trusted-key-id", args.signing_key_id,
-                "--output", str(attached)])
-            attached_bytes = read_bytes(attached, MAX_CAPTURE, "attached capture")
+            steps = []
+            current_capture = cap
+            current_capture_sha = capture_sha
+            for index, project_id in enumerate(plan):
+                current_capture, current_capture_sha, step = run_generator_node(
+                    project_id, index, current_capture, current_capture_sha, hpins,
+                    work, args, cli_sha, pub_sha)
+                steps.append(step)
+            attached = current_capture
+            attached_bytes = read_bytes(current_capture, MAX_CAPTURE, "final attached capture")
             attached_sha = sha(attached_bytes)
-            if attached_result.get("outputSha256") != attached_sha:
-                raise ValueError("Core attach-generated response does not bind its capture output")
+            if attached_sha != current_capture_sha:
+                raise ValueError("final attached capture changed after the last generator pass")
+            bound_ctx = work / "bound-semantic-context-v1.json"
+            bind_result = run_json([str(args.dotnet), str(args.core_cli), "csharp-hls", "bind-companion",
+                "--capture", str(attached), "--capture-sha256", attached_sha,
+                "--context", str(ctx), "--output", str(bound_ctx)])
+            bound_context_bytes = read_bytes(bound_ctx, 12 * 1024 * 1024, "bound semantic context")
+            bound_context_sha = sha(bound_context_bytes)
+            if (bind_result.get("status") != "Ready" or bind_result.get("code") != "CWHLS2010" or
+                bind_result.get("contextSha256") != bound_context_sha):
+                raise ValueError("Core companion binder response does not bind its canonical output")
             factory_result = run_json([str(args.dotnet), str(args.core_cli), "csharp-hls", "request-from-capture",
                 "--capture", str(attached), "--capture-sha256", attached_sha,
-                "--context", str(ctx), "--output", str(final_request)])
+                "--context", str(bound_ctx), "--output", str(final_request)])
             request_bytes = read_bytes(final_request, MAX_CAPTURE, "final semantic request")
             final_sha = sha(request_bytes)
             if factory_result.get("status") != "Ready" or factory_result.get("requestSha256") != final_sha:
                 raise ValueError("Core semantic factory response does not bind its final request")
+            validate_step_chain(steps, capture_sha, attached_sha)
+            total_generated_sources = sum(step["generatedSourceCount"] for step in steps)
+            if total_generated_sources > MAX_TOTAL_GENERATED_SOURCES:
+                raise ValueError("generator route exceeds the captured graph generated-source bound")
             receipt = {
                 "schema": SCHEMA,
                 "status": "Ready",
                 "captureSha256": capture_sha,
                 "hostPinsSha256": pins_sha,
-                "generatorRequestSha256": req_sha,
-                "requestDigest": request_digest,
-                "inputSnapshotSha256": input_sha,
-                "manifestSha256": manifest_sha,
-                "attestationSha256": attestation_sha,
                 "attestationKeyId": args.signing_key_id,
                 "trustedPublicKeySha256": pub_sha,
-                "hostBudgetAttestationSha256": budget_sha,
-                "isolationReceiptSha256": digest(attestation_doc["isolationReceiptSha256"], "isolation receipt SHA-256"),
-                "generatedSourceCount": observed_count,
-                "zeroOutputObserved": observed_count == 0,
-                "evidence": observe.get("evidence"),
-                "execution": observe.get("execution"),
+                "steps": steps,
                 "attachedCaptureSha256": attached_sha,
                 "finalHlsRequestSha256": final_sha,
                 "producerImageSha256": producer_sha,
                 "producerSourceSnapshotSha256": source_sha,
             }
-            if receipt["evidence"] != "StructuralOnly" or receipt["execution"] != "NotEstablished":
-                raise ValueError("route attempted to elevate generator evidence beyond StructuralOnly/NotEstablished")
             receipt_bytes = (json.dumps(receipt, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
             if len(receipt_bytes) > MAX_RECEIPT:
-                raise ValueError("generator route receipt exceeds its 32 KiB bound")
+                raise ValueError("generator route receipt exceeds its 128 KiB bound")
             created = []
             try:
                 atomic_new(args.attached_capture_output, attached_bytes)
@@ -373,8 +501,9 @@ def main() -> int:
                 raise
         print(json.dumps({"status": "Ready", "code": "CWHLS4000",
             "attachedCaptureSha256": attached_sha, "finalHlsRequestSha256": final_sha,
-            "receiptSha256": sha(receipt_bytes), "generatedSourceCount": receipt["generatedSourceCount"],
-            "zeroOutputObserved": receipt["zeroOutputObserved"]}, separators=(",", ":")))
+            "receiptSha256": sha(receipt_bytes),
+            "generatedSourceCount": total_generated_sources,
+            "zeroOutputObserved": total_generated_sources == 0}, separators=(",", ":")))
         return 0
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
         message = str(error).replace("\n", " ")[:768]

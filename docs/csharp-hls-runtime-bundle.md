@@ -18,7 +18,7 @@ The lock follows `circuitweave.csharp-hls-runtime-lock/v1` with `producer`, `rid
 Studio stages the locked runtime at `/runtime/core` and invokes its apphost with the frozen request:
 
 ```text
-/runtime/core/CircuitWeave.Cli csharp-hls produce --request /input/request.json --request-sha256 <external-request-sha256> --workspace /output/workspace
+/runtime/core/CircuitWeave.Cli csharp-hls produce --request /input/request.json --request-sha256 <external-request-sha256> --workspace /output/workspace --producer-image-sha256 <locked-producer-image-sha256> --producer-source-snapshot-sha256 <locked-source-snapshot-sha256>
 ```
 
 For requests with signed generator execution attestations, Studio appends the pinned `--generator-attestation-public-key`, `--generator-attestation-public-key-sha256`, and `--generator-attestation-key-id` arguments. The Core bundle contains the producer only; firtool, WSL system libraries and bubblewrap remain separately locked runtime inputs in Studio's host profile.

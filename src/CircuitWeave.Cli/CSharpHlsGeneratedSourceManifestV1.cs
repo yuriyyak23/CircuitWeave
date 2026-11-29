@@ -127,8 +127,9 @@ public sealed record CSharpHlsGeneratedSourceManifestV1(string Schema,
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         if (Sources.Any(source => !existingPaths.Add(source.Path)))
             throw new InvalidDataException("Generated-source output path collides with a captured compiler source.");
-        CSharpHlsSnapshotFileV1[] combined = snapshot.Sources.Concat(ToSnapshotFiles())
-            .OrderBy(file => file.Path, StringComparer.Ordinal).ToArray();
+        // The pre-generator input digest is order-sensitive. Preserve the exact captured
+        // source order and append generated rows in their already-canonical manifest order.
+        CSharpHlsSnapshotFileV1[] combined = snapshot.Sources.Concat(ToSnapshotFiles()).ToArray();
         CSharpHlsSnapshotV1 attached = snapshot with
         {
             Sources = combined, GeneratedSources = ToSnapshotEntries(),
@@ -284,7 +285,8 @@ public sealed record CSharpHlsGeneratedSourceManifestV1(string Schema,
             throw new InvalidDataException("Generated-source output path collides with a captured compiler source.");
         CSharpHlsSnapshotV1 attached = leaf with
         {
-            Sources = target.Sources.Concat(ToSnapshotFiles()).OrderBy(file => file.Path, StringComparer.Ordinal).ToArray(),
+            // Keep the project's captured compiler input order stable across attach.
+            Sources = target.Sources.Concat(ToSnapshotFiles()).ToArray(),
             GeneratedSources = ToSnapshotEntries(),
             GeneratorObservation = Sources.Count == 0 || hostAttestation is not null ? ToObservation() : null,
             GeneratorAttestation = hostAttestation

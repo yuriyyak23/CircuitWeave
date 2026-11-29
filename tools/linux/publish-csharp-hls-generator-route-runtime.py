@@ -19,11 +19,16 @@ MAX_LOCK_BYTES = 8 * 1024 * 1024
 EXECUTABLES = {
     "usr/bin/python3", "capture/dotnet/dotnet", "usr/bin/bwrap",
     "usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2", "usr/bin/dash", "usr/bin/cw-cgroup-dir",
+    "usr/bin/systemctl",
+    "core/tools/linux/run-csharp-hls-generator-observe.py",
 }
 REQUIRED = EXECUTABLES | {
+    "usr/lib/x86_64-linux-gnu/libsystemd-shared-259.so",
+    "usr/lib/x86_64-linux-gnu/libcrypt.so.1",
     "core/CircuitWeave.Cli.dll", "core/tools/linux/run-csharp-hls-generator-route.py",
     "core/tools/linux/run-csharp-hls-generator-observe.py",
 }
+SYSTEM_RUNTIME_PATHS = frozenset(path for path in REQUIRED if path.startswith("usr/"))
 
 
 def sha256(path: Path) -> str:

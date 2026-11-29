@@ -14,6 +14,39 @@ static void Check(bool passed, string message)
     if (!passed) throw new InvalidOperationException("CW-INT-05 integration: " + message);
 }
 
+static bool TryCreateLinkedDirectory(string link, string target)
+{
+    try
+    {
+        Directory.CreateSymbolicLink(link, target);
+        return (File.GetAttributes(link) & FileAttributes.ReparsePoint) != 0;
+    }
+    catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or PlatformNotSupportedException)
+    {
+        if (!OperatingSystem.IsWindows()) return false;
+        // Directory junctions do not require the symlink privilege on Windows.
+        // Both paths are generated as fresh children of the OS temp directory.
+        using System.Diagnostics.Process process = new()
+        {
+            StartInfo = new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = "cmd.exe",
+                Arguments = "/d /c mklink /J \"" + link + "\" \"" + target + "\"",
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            }
+        };
+        try
+        {
+            if (!process.Start() || !process.WaitForExit(5000) || process.ExitCode != 0) return false;
+            return Directory.Exists(link) && (File.GetAttributes(link) & FileAttributes.ReparsePoint) != 0;
+        }
+        catch (System.ComponentModel.Win32Exception) { return false; }
+    }
+}
+
 static byte[] BuildFixtureGeneratorImage()
 {
     string source = "using Microsoft.CodeAnalysis; [Generator] public sealed class FixtureProjectGenerator : ISourceGenerator { public void Initialize(GeneratorInitializationContext context) { } public void Execute(GeneratorExecutionContext context) { } }";
@@ -85,6 +118,8 @@ byte[] positiveSource = Encoding.UTF8.GetBytes("using CircuitWeave.Contracts; na
 byte[] helperSource = Encoding.UTF8.GetBytes("#if NETCOREAPP1_0_OR_GREATER\nnamespace HlsSmoke { internal static class Helper { internal static uint Add(uint a, uint b) => unchecked(a + b); } }\n#else\n#error SDK compatibility defines were not captured exactly.\n#endif\n");
 byte[] nonHardwareSource = [0xef, 0xbb, 0xbf, .. Encoding.UTF8.GetBytes("namespace HlsSmoke { [global::System.AttributeUsage(global::System.AttributeTargets.Class)] internal sealed class UiNoteAttribute : global::System.Attribute { } [UiNote] internal static class UiLabel { internal const string Value = \"source-only\"; } }")];
 string Sha(byte[] data) => Convert.ToHexString(SHA256.HashData(data)).ToLowerInvariant();
+string producerImageShaForTests = Sha("fixture-producer-image"u8.ToArray());
+string producerSourceSnapshotShaForTests = Sha("fixture-producer-source-snapshot"u8.ToArray());
 RoslynSandboxIsolationReceipt SandboxReceipt(RoslynGeneratorSandboxRequest request) => new(
     RoslynSandboxReceiptVerifier.ReceiptSchema, request.RequestDigest,
     request.Roslyn.Sha256, request.Runtime.Sha256, request.Driver.Sha256,
@@ -1058,6 +1093,56 @@ CSharpHlsRequestResultV2 zeroOutputRead = CSharpHlsRequestReaderV2.Read(
     zeroOutputRequest, Sha(zeroOutputRequest));
 Check(zeroOutputRead.Status == "Ready" && zeroOutputRead.SnapshotDigest == zeroOutputDigest,
     $"request v8 must admit an explicit zero-output generator observation: status={zeroOutputRead.Status}, code={zeroOutputRead.Code}, message={zeroOutputRead.Message}");
+var preObservationContext = new CSharpHlsSemanticRequestContextV1(
+    CSharpHlsSemanticRequestFactoryV1.ContextSchema, positiveRequest.ProfileId, positiveRequest.Configuration,
+    positiveRequest.Root, positiveRequest.Intent, positiveRequest.Target, positiveRequest.Toolchain,
+    positiveRequest.SourceIdentity, Sha(companionJson), companionJson);
+var observedCapture = projectCapture with { Snapshot = zeroOutputSnapshot };
+byte[] observedCaptureBytes = JsonSerializer.SerializeToUtf8Bytes(observedCapture,
+    new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = false });
+byte[] preObservationContextBytes = JsonSerializer.SerializeToUtf8Bytes(preObservationContext,
+    new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = false });
+CSharpHlsSemanticContextBindingResultV1 reboundContext = CSharpHlsSemanticRequestFactoryV1.BindCompanionToCapture(
+    observedCaptureBytes, Sha(observedCaptureBytes), preObservationContextBytes);
+Check(reboundContext.Status == "Ready" && reboundContext.ContextBytes is { Length: > 0 } &&
+      reboundContext.ContextSha256 == Sha(reboundContext.ContextBytes),
+    $"Core companion binder must return a canonical context for the exact observed capture: {reboundContext.Code} {reboundContext.Message}");
+var reboundContextModel = JsonSerializer.Deserialize<CSharpHlsSemanticRequestContextV1>(reboundContext.ContextBytes!,
+    new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase })!;
+Check(CSharpHlsSemanticRequestFactoryV1.Create(observedCaptureBytes, Sha(observedCaptureBytes), reboundContextModel).Status == "Ready",
+    "rebound companion context must pass the ordinary fail-closed semantic request factory");
+var reorderedCapture = projectCapture with
+{
+    Snapshot = projectCapture.Snapshot with
+    {
+        Sources = projectCapture.Snapshot.Sources.Reverse().ToArray(),
+        GeneratorInputs = capturedGeneratorInputs
+    }
+};
+Check(reorderedCapture.Snapshot.Sources.Count > 1,
+    "source-order regression fixture must include multiple captured compiler inputs");
+RoslynGeneratorSandboxRequest reorderedGeneratorRequest =
+    CSharpHlsProjectGeneratorSandboxRequestFactoryV1.Create(reorderedCapture, generatorHostPins,
+        out string reorderedInputSnapshotSha256);
+CSharpHlsGeneratedSourceManifestV1 reorderedZeroManifest =
+    CSharpHlsGeneratedSourceManifestV1.Create(reorderedInputSnapshotSha256, reorderedGeneratorRequest, []);
+CSharpHlsSnapshotV1 reorderedObservedSnapshot = reorderedZeroManifest.AttachToSnapshot(
+    reorderedCapture.Snapshot, reorderedCapture.Configuration, hlsToolchain, reorderedGeneratorRequest);
+Check(reorderedObservedSnapshot.Sources.Select(source => source.Path)
+        .SequenceEqual(reorderedCapture.Snapshot.Sources.Select(source => source.Path)),
+    "generator attachment must preserve the exact capture source order used by the observer digest");
+byte[] reorderedObservedCaptureBytes = JsonSerializer.SerializeToUtf8Bytes(
+    reorderedCapture with { Snapshot = reorderedObservedSnapshot },
+    new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = false });
+CSharpHlsSemanticContextBindingResultV1 reorderedBinding =
+    CSharpHlsSemanticRequestFactoryV1.BindCompanionToCapture(reorderedObservedCaptureBytes,
+        Sha(reorderedObservedCaptureBytes), preObservationContextBytes);
+Check(reorderedBinding.Status == "Ready",
+    $"Core semantic factory must accept a zero-output observation after preserving capture source order: {reorderedBinding.Code} {reorderedBinding.Message}");
+CSharpHlsSemanticContextBindingResultV1 refusedRebind = CSharpHlsSemanticRequestFactoryV1.BindCompanionToCapture(
+    observedCaptureBytes, new string('0', 64), preObservationContextBytes);
+Check(refusedRebind.Status == "Refused" && refusedRebind.Code == "CWHLS1001" && refusedRebind.ContextBytes is null,
+    "Core companion binder must refuse a capture whose external SHA pin differs");
 byte[] changedZeroObservationRequest = CSharpHlsRequestReaderV2.SerializeCanonical(positiveRequest with
     {
         SchemaVersion = CSharpHlsRequestReaderV2.SchemaWithGeneratorObservations,
@@ -1216,7 +1301,9 @@ try
     {
         Console.SetOut(generatedOutput);
         generatedProducerExit = await CircuitWeave.Cli.Program.Main(["csharp-hls", "produce", "--request", generatedRequestPath,
-            "--request-sha256", Sha(generatedRequestBytes), "--workspace", generatedWorkspace]);
+            "--request-sha256", Sha(generatedRequestBytes), "--workspace", generatedWorkspace,
+            "--producer-image-sha256", producerImageShaForTests,
+            "--producer-source-snapshot-sha256", producerSourceSnapshotShaForTests]);
     }
     finally { Console.SetOut(generatedOutputOriginal); }
     Check(generatedProducerExit == 0,
@@ -1803,6 +1890,64 @@ CSharpHlsRequestResultV2 zeroObservedGraphRead = CSharpHlsRequestReaderV2.Read(
 Check(zeroObservedGraphRead.Status == "Ready" && zeroObservedGraphRead.SnapshotDigest == zeroObservedGraphDigest &&
       zeroObservedGraphRead.Inputs?.CompileProjectGraph().Nodes.Count == 2,
     $"request v8 must admit a zero-output ProjectReference observation: status={zeroObservedGraphRead.Status}, code={zeroObservedGraphRead.Code}, message={zeroObservedGraphRead.Message}");
+
+using (ECDsa graphAttestationKey = ECDsa.Create(ECCurve.NamedCurves.nistP256))
+{
+    string zeroGraphAttestationKeyId = "fixture-project-graph-issuer-v1";
+    CSharpHlsProjectCaptureResultV1 zeroObservedRootCapture = rootGeneratorGraphCapture with
+    {
+        Snapshot = zeroObservedGraphSnapshot
+    };
+    RoslynGeneratorSandboxRequest zeroObservedRootRequest =
+        CSharpHlsProjectGeneratorSandboxRequestFactoryV1.Create(zeroObservedRootCapture, generatorHostPins);
+    CSharpHlsGeneratedSourceManifestV1 zeroRootManifest = CSharpHlsGeneratedSourceManifestV1.Create(
+        zeroObservedGraphDigest, zeroObservedRootRequest, []);
+    byte[] zeroRootManifestBytes = CSharpHlsGeneratedSourceManifestV1.SerializeCanonical(zeroRootManifest);
+    byte[] zeroObservedRootRequestBytes = RoslynGeneratorSandboxRequestJsonV2.SerializeCanonical(zeroObservedRootRequest);
+    RoslynGeneratorExecutionAttestationV1 rootGraphAttestation = RoslynGeneratorExecutionAttestationV1Codec.Sign(
+        zeroGraphAttestationKeyId, graphAttestationKey.ExportPkcs8PrivateKeyPem(), Sha(zeroObservedRootRequestBytes),
+        zeroObservedGraphDigest, zeroRootManifestBytes, 0, zeroObservedRootRequest,
+        SandboxReceipt(zeroObservedRootRequest), DateTimeOffset.UtcNow);
+    RoslynGeneratorExecutionAttestationV1 leafGraphAttestation = RoslynGeneratorExecutionAttestationV1Codec.Sign(
+        zeroGraphAttestationKeyId, graphAttestationKey.ExportPkcs8PrivateKeyPem(), Sha(leafRequestDocument),
+        leafInputSnapshotDigest, zeroLeafManifestBytes, 0, leafGeneratorRequest,
+        SandboxReceipt(leafGeneratorRequest), DateTimeOffset.UtcNow);
+    CSharpHlsProjectNodeSnapshotV1 attestedZeroLeaf = zeroObservedLeaf with
+    {
+        GeneratorAttestation = leafGraphAttestation
+    };
+    CSharpHlsSnapshotV1 attestedZeroGraphSnapshot = zeroObservedGraphSnapshot with
+    {
+        GeneratorAttestation = rootGraphAttestation,
+        ProjectReferences = [attestedZeroLeaf]
+    };
+    byte[] attestedZeroGraphRequestBytes = CSharpHlsRequestReaderV2.SerializeCanonical(graphRequest with
+    {
+        SchemaVersion = CSharpHlsRequestReaderV2.SchemaWithGeneratorAttestations,
+        Snapshot = attestedZeroGraphSnapshot,
+        Companion = new(Sha(zeroObservedGraphCompanionBytes), Convert.ToBase64String(zeroObservedGraphCompanionBytes))
+    });
+    CSharpHlsRequestResultV2 attestedZeroGraphRead = CSharpHlsRequestReaderV2.Read(
+        attestedZeroGraphRequestBytes, Sha(attestedZeroGraphRequestBytes));
+    Check(attestedZeroGraphRead.Status == "Ready" &&
+          attestedZeroGraphRead.Request?.Snapshot.GeneratorAttestation == rootGraphAttestation &&
+          attestedZeroGraphRead.Request.Snapshot.ProjectReferences?.Single().GeneratorAttestation == leafGraphAttestation &&
+          CSharpHlsRequestReaderV2.SerializeCanonical(attestedZeroGraphRead.Request).SequenceEqual(attestedZeroGraphRequestBytes),
+        $"request v9 canonical round-trip must retain signed attestations for root and every ProjectReference node: status={attestedZeroGraphRead.Status}, code={attestedZeroGraphRead.Code}, message={attestedZeroGraphRead.Message}");
+    byte[] missingLeafAttestationBytes = CSharpHlsRequestReaderV2.SerializeCanonical(graphRequest with
+    {
+        SchemaVersion = CSharpHlsRequestReaderV2.SchemaWithGeneratorAttestations,
+        Snapshot = attestedZeroGraphSnapshot with
+        {
+            ProjectReferences = [attestedZeroLeaf with { GeneratorAttestation = null }]
+        },
+        Companion = new(Sha(zeroObservedGraphCompanionBytes), Convert.ToBase64String(zeroObservedGraphCompanionBytes))
+    });
+    CSharpHlsRequestResultV2 missingLeafAttestationRead = CSharpHlsRequestReaderV2.Read(
+        missingLeafAttestationBytes, Sha(missingLeafAttestationBytes));
+    Check(missingLeafAttestationRead.Status == "Refused" && missingLeafAttestationRead.Code == "CWHLS1017",
+        "request v9 must refuse when any generator-bearing ProjectReference node lacks its own signed attestation");
+}
 var semanticFactorySnapshot = graphWithNodeInputsSnapshot with
 {
     GeneratorInputs = null,
@@ -2017,9 +2162,80 @@ Check(CSharpHlsRequestReaderV2.Read(graphGeneratedRequestBytes, Sha(graphGenerat
 string graphRequestPath = Path.Combine(Path.GetTempPath(), "cw-hls-project-graph-" + Guid.NewGuid().ToString("N") + ".json");
 string graphWorkspace = Path.Combine(Path.GetTempPath(), "cw-hls-project-graph-publish-" + Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(graphWorkspace);
+byte[] graphAttestationPublicKey;
+string graphAttestationPublicKeyPath = Path.Combine(projectRoot, "project-graph-attestation-public.pem");
+string graphAttestationKeyId = "fixture-project-graph-issuer-v1";
+byte[] graphRequestAttestedBytes;
+using (ECDsa graphAttestationKey = ECDsa.Create(ECCurve.NamedCurves.nistP256))
+{
+    graphAttestationPublicKey = Encoding.UTF8.GetBytes(graphAttestationKey.ExportSubjectPublicKeyInfoPem());
+    RoslynGeneratorExecutionAttestationV1 rootGraphAttestation = RoslynGeneratorExecutionAttestationV1Codec.Sign(
+        graphAttestationKeyId, graphAttestationKey.ExportPkcs8PrivateKeyPem(), Sha(combinedRootRequestBytes),
+        combinedRootPreGeneratorDigest, combinedRootManifestBytes, combinedRootManifest.Sources.Count,
+        combinedRootGeneratorRequest, SandboxReceipt(combinedRootGeneratorRequest), DateTimeOffset.UtcNow);
+    RoslynGeneratorExecutionAttestationV1 leafGraphAttestation = RoslynGeneratorExecutionAttestationV1Codec.Sign(
+        graphAttestationKeyId, graphAttestationKey.ExportPkcs8PrivateKeyPem(), Sha(leafRequestDocument),
+        leafInputSnapshotDigest, leafManifestBytes, leafManifest.Sources.Count,
+        leafGeneratorRequest, SandboxReceipt(leafGeneratorRequest), DateTimeOffset.UtcNow);
+    graphRequestAttestedBytes = CSharpHlsRequestReaderV2.SerializeCanonical(graphRequest with
+    {
+        SchemaVersion = CSharpHlsRequestReaderV2.SchemaWithGeneratorAttestations,
+        Snapshot = combinedRootAttachedSnapshot with
+        {
+            SourceRoot = graphWithNodeInputsSnapshot.SourceRoot,
+            GeneratorAttestation = rootGraphAttestation,
+            ProjectReferences = [attachedLeaf with { GeneratorAttestation = leafGraphAttestation }]
+        },
+        Companion = new(Sha(attachedGraphCompanionBytes), Convert.ToBase64String(attachedGraphCompanionBytes))
+    });
+}
+await File.WriteAllBytesAsync(graphAttestationPublicKeyPath, graphAttestationPublicKey);
+CSharpHlsRequestResultV2 graphAttestedRead = CSharpHlsRequestReaderV2.Read(
+    graphRequestAttestedBytes, Sha(graphRequestAttestedBytes));
+Check(graphAttestedRead.Status == "Ready",
+    "request v9 must admit signed root and ProjectReference observations with nonempty generated-source outputs");
 try
 {
-    await File.WriteAllBytesAsync(graphRequestPath, attachedGraphRequestBytes);
+    await File.WriteAllBytesAsync(graphRequestPath, graphRequestAttestedBytes);
+    RoslynGeneratorExecutionAttestationV1 originalLeafAttestation =
+        graphAttestedRead.Request!.Snapshot.ProjectReferences!.Single().GeneratorAttestation!;
+    byte[] corruptedSignatureBytes = Convert.FromBase64String(originalLeafAttestation.SignatureBase64);
+    corruptedSignatureBytes[0] ^= 0x01;
+    byte[] invalidGraphRequestBytes = CSharpHlsRequestReaderV2.SerializeCanonical(graphAttestedRead.Request with
+    {
+        Snapshot = graphAttestedRead.Request.Snapshot with
+        {
+            ProjectReferences = [graphAttestedRead.Request.Snapshot.ProjectReferences!.Single() with
+            {
+                GeneratorAttestation = originalLeafAttestation with
+                {
+                    SignatureBase64 = Convert.ToBase64String(corruptedSignatureBytes)
+                }
+            }]
+        }
+    });
+    string invalidGraphRequestPath = Path.Combine(projectRoot, "project-graph-invalid-signature-request.json");
+    string invalidGraphWorkspace = Path.Combine(projectRoot, "project-graph-invalid-signature-publication");
+    Directory.CreateDirectory(invalidGraphWorkspace);
+    await File.WriteAllBytesAsync(invalidGraphRequestPath, invalidGraphRequestBytes);
+    TextWriter invalidGraphOutputOriginal = Console.Error;
+    using var invalidGraphOutput = new StringWriter(System.Globalization.CultureInfo.InvariantCulture);
+    int invalidGraphExit;
+    try
+    {
+        Console.SetError(invalidGraphOutput);
+        invalidGraphExit = await CircuitWeave.Cli.Program.Main(["csharp-hls", "produce", "--request", invalidGraphRequestPath,
+            "--request-sha256", Sha(invalidGraphRequestBytes), "--workspace", invalidGraphWorkspace,
+            "--producer-image-sha256", producerImageShaForTests,
+            "--producer-source-snapshot-sha256", producerSourceSnapshotShaForTests,
+            "--generator-attestation-public-key", graphAttestationPublicKeyPath,
+            "--generator-attestation-public-key-sha256", Sha(graphAttestationPublicKey),
+            "--generator-attestation-key-id", graphAttestationKeyId]);
+    }
+    finally { Console.SetError(invalidGraphOutputOriginal); }
+    Check(invalidGraphExit == 2 && invalidGraphOutput.ToString().Contains("CWHLS1017", StringComparison.Ordinal) &&
+          !File.Exists(Path.Combine(invalidGraphWorkspace, "studio.project.json")),
+        "producer must refuse a corrupted ProjectReference signature before publication");
     TextWriter graphOutputOriginal = Console.Out;
     using var graphOutput = new StringWriter(System.Globalization.CultureInfo.InvariantCulture);
     int graphProducerExit;
@@ -2027,11 +2243,16 @@ try
     {
         Console.SetOut(graphOutput);
         graphProducerExit = await CircuitWeave.Cli.Program.Main(["csharp-hls", "produce", "--request", graphRequestPath,
-            "--request-sha256", Sha(attachedGraphRequestBytes), "--workspace", graphWorkspace]);
+            "--request-sha256", Sha(graphRequestAttestedBytes), "--workspace", graphWorkspace,
+            "--producer-image-sha256", producerImageShaForTests,
+            "--producer-source-snapshot-sha256", producerSourceSnapshotShaForTests,
+            "--generator-attestation-public-key", graphAttestationPublicKeyPath,
+            "--generator-attestation-public-key-sha256", Sha(graphAttestationPublicKey),
+            "--generator-attestation-key-id", graphAttestationKeyId]);
     }
     finally { Console.SetOut(graphOutputOriginal); }
     Check(graphProducerExit == 0 && graphOutput.ToString().Contains(attachedGraphDigest, StringComparison.Ordinal),
-        "CLI producer must lower and publish an SDK-captured project graph after leaf generated-source attachment: " + graphOutput);
+        "CLI producer must verify signed v9 root and ProjectReference attestations and publish their generated outputs: " + graphOutput);
     JsonElement graphReceipt = JsonDocument.Parse(graphOutput.ToString()).RootElement;
     string graphManifestPath = graphReceipt.GetProperty("publication").GetString()!;
     using JsonDocument graphManifest = JsonDocument.Parse(await File.ReadAllBytesAsync(graphManifestPath));
@@ -2134,7 +2355,9 @@ try
     {
         Console.SetOut(sdkDefaultOutput);
         sdkDefaultProducerExit = await CircuitWeave.Cli.Program.Main(["csharp-hls", "produce", "--request", sdkDefaultRequestPath,
-            "--request-sha256", Sha(sdkDefaultRequestBytes), "--workspace", sdkDefaultWorkspace]);
+            "--request-sha256", Sha(sdkDefaultRequestBytes), "--workspace", sdkDefaultWorkspace,
+            "--producer-image-sha256", producerImageShaForTests,
+            "--producer-source-snapshot-sha256", producerSourceSnapshotShaForTests]);
     }
     finally { Console.SetOut(sdkDefaultOutputOriginal); }
     Check(sdkDefaultProducerExit == 0 && File.Exists(Path.Combine(sdkDefaultWorkspace, "studio.project.json")),
@@ -2233,6 +2456,22 @@ Check(CSharpHlsRequestReaderV2.Read(unqualifiedFirtoolRequest, Sha(unqualifiedFi
 try
 {
     await File.WriteAllBytesAsync(positiveRequestPath, positiveBytes);
+string missingIdentityWorkspace = Path.Combine(Path.GetTempPath(), "cw-hls-missing-producer-identity-" + Guid.NewGuid().ToString("N"));
+Directory.CreateDirectory(missingIdentityWorkspace);
+TextWriter missingIdentityErrorOriginal = Console.Error;
+using var missingIdentityError = new StringWriter(System.Globalization.CultureInfo.InvariantCulture);
+int missingIdentityExit;
+try
+{
+    Console.SetError(missingIdentityError);
+    missingIdentityExit = await CircuitWeave.Cli.Program.Main(["csharp-hls", "produce", "--request", positiveRequestPath,
+        "--request-sha256", Sha(positiveBytes), "--workspace", missingIdentityWorkspace]);
+}
+finally { Console.SetError(missingIdentityErrorOriginal); }
+Check(missingIdentityExit == 2 && missingIdentityError.ToString().Contains("producer image and source snapshot SHA-256 pins are required", StringComparison.Ordinal) &&
+      !File.Exists(Path.Combine(missingIdentityWorkspace, "studio.project.json")),
+    "producer must refuse publication when receipt image/source identities are not pinned");
+Directory.Delete(missingIdentityWorkspace, true);
     TextWriter originalOutput = Console.Out;
     using var positiveOutput = new StringWriter(System.Globalization.CultureInfo.InvariantCulture);
     int positiveExit;
@@ -2240,7 +2479,9 @@ try
     {
         Console.SetOut(positiveOutput);
         positiveExit = await CircuitWeave.Cli.Program.Main(["csharp-hls", "produce", "--request", positiveRequestPath,
-            "--request-sha256", Sha(positiveBytes), "--workspace", publicationWorkspace]);
+            "--request-sha256", Sha(positiveBytes), "--workspace", publicationWorkspace,
+            "--producer-image-sha256", producerImageShaForTests,
+            "--producer-source-snapshot-sha256", producerSourceSnapshotShaForTests]);
     }
     finally { Console.SetOut(originalOutput); }
     Check(positiveExit == 0 && File.Exists(Path.Combine(publicationWorkspace, "studio.project.json")),
@@ -2263,7 +2504,9 @@ try
     {
         Console.SetOut(invalidPinOutput);
         invalidPinExit = await CircuitWeave.Cli.Program.Main(["csharp-hls", "produce", "--request", positiveRequestPath,
-            "--request-sha256", Sha(badPinnedRequest), "--workspace", publicationWorkspace]);
+            "--request-sha256", Sha(badPinnedRequest), "--workspace", publicationWorkspace,
+            "--producer-image-sha256", producerImageShaForTests,
+            "--producer-source-snapshot-sha256", producerSourceSnapshotShaForTests]);
     }
     finally { Console.SetOut(invalidPinOutputOriginal); }
     using JsonDocument invalidPinResult = JsonDocument.Parse(invalidPinOutput.ToString());
@@ -2275,6 +2518,10 @@ try
     JsonElement receiptView = producerOutput.RootElement.GetProperty("receipt");
     Check(receiptView.GetProperty("schema").GetString() == "circuitweave.csharp-hls-receipt/v1" &&
           receiptView.GetProperty("requestSha256").GetString() == Sha(positiveBytes) &&
+          receiptView.GetProperty("producerImageSha256").GetString() == producerImageShaForTests &&
+          receiptView.GetProperty("producerSourceSnapshotSha256").GetString() == producerSourceSnapshotShaForTests &&
+          receiptView.GetProperty("manifestSha256").GetString() == Sha(await File.ReadAllBytesAsync(acceptedPointerPath)) &&
+          receiptView.GetProperty("studioSnapshotSha256").GetString() == producerOutput.RootElement.GetProperty("studioSnapshot").GetString() &&
           receiptView.GetProperty("profileId").GetString() == CSharpHlsRequestReaderV2.Profile &&
           receiptView.GetProperty("configuration").GetString() == positiveRequest.Configuration &&
           receiptView.GetProperty("targetFramework").GetString() == positiveRequest.Snapshot.TargetFramework &&
@@ -2539,6 +2786,40 @@ try
     finally { Console.SetError(invalidIdentityErrorOriginal); }
     Check(invalidIdentityExit == 2 && invalidIdentityError.ToString().Contains("CWHLS2003", StringComparison.Ordinal),
         "producer must fail closed when either supplied producer identity digest is malformed");
+
+    string linkedWorkspaceTarget = Path.Combine(Path.GetTempPath(), "cw-hls-linked-workspace-target-" + Guid.NewGuid().ToString("N"));
+    string linkedWorkspace = Path.Combine(Path.GetTempPath(), "cw-hls-linked-workspace-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(linkedWorkspaceTarget);
+    try
+    {
+        if (!TryCreateLinkedDirectory(linkedWorkspace, linkedWorkspaceTarget))
+            throw new IOException("Unable to create a directory symlink or junction.");
+        TextWriter linkedWorkspaceErrorOriginal = Console.Error;
+        using var linkedWorkspaceError = new StringWriter(System.Globalization.CultureInfo.InvariantCulture);
+        int linkedWorkspaceExit;
+        try
+        {
+            Console.SetError(linkedWorkspaceError);
+            linkedWorkspaceExit = await CircuitWeave.Cli.Program.Main(["csharp-hls", "produce", "--request",
+                zeroObservationRequestPath, "--request-sha256", Sha(producerIdentityRequest), "--workspace", linkedWorkspace,
+                "--producer-image-sha256", new string('a', 64),
+                "--producer-source-snapshot-sha256", new string('b', 64)]);
+        }
+        finally { Console.SetError(linkedWorkspaceErrorOriginal); }
+        Check(linkedWorkspaceExit == 2 && linkedWorkspaceError.ToString().Contains("CWHLS2003", StringComparison.Ordinal) &&
+              !File.Exists(Path.Combine(linkedWorkspaceTarget, "studio.project.json")) &&
+              !Directory.EnumerateFileSystemEntries(linkedWorkspaceTarget).Any(),
+            "producer must refuse linked workspace roots before publishing through the link");
+    }
+    catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or PlatformNotSupportedException)
+    {
+        Console.WriteLine("NOTRUN linked producer workspace refusal: directory link creation unavailable (" + ex.GetType().Name + ").");
+    }
+    finally
+    {
+        if (Directory.Exists(linkedWorkspace)) Directory.Delete(linkedWorkspace);
+        Directory.Delete(linkedWorkspaceTarget, true);
+    }
 }
 finally
 {
@@ -2585,7 +2866,9 @@ try
     {
         Console.SetOut(unsupportedOutput);
         unsupportedExit = await CircuitWeave.Cli.Program.Main(["csharp-hls", "produce", "--request", unsupportedRequestPath,
-            "--request-sha256", Sha(unsupportedBytes), "--workspace", unsupportedWorkspace]);
+            "--request-sha256", Sha(unsupportedBytes), "--workspace", unsupportedWorkspace,
+            "--producer-image-sha256", producerImageShaForTests,
+            "--producer-source-snapshot-sha256", producerSourceSnapshotShaForTests]);
     }
     finally { Console.SetOut(originalOutput); }
     using JsonDocument unsupportedResult = JsonDocument.Parse(unsupportedOutput.ToString());
@@ -2673,7 +2956,9 @@ try
 {
     Console.SetOut(secondProducerOutput);
     secondProduceExit = await CircuitWeave.Cli.Program.Main(["csharp-hls", "produce", "--request", secondRequestPath,
-        "--request-sha256", Sha(secondRequestBytes), "--workspace", secondWorkspace]);
+        "--request-sha256", Sha(secondRequestBytes), "--workspace", secondWorkspace,
+        "--producer-image-sha256", producerImageShaForTests,
+        "--producer-source-snapshot-sha256", producerSourceSnapshotShaForTests]);
 }
 finally { Console.SetOut(secondProducerOriginal); }
 Check(secondProduceExit == 0 && File.Exists(Path.Combine(secondWorkspace, "studio.project.json")),

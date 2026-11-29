@@ -134,7 +134,11 @@ Refuse(() => Request(sources: [Blob("references/source.cs", "x")]), "role path m
 Refuse(() => Request(analyzerDependencies: [Blob("analyzers/dependency.dll", "x")]), "analyzer dependency role path mismatch refused");
 Refuse(() => Request(additional: [Blob("additional/same.txt", "x"), Blob("additional/same.txt", "y")]),
     "duplicate sandbox path refused");
-Refuse(() => Request(limits: Limits() with { MaxCpuQuotaMicros = 100_001 }), "invalid CPU bound refused");
+Check(Request(limits: Limits() with { MaxCpuQuotaMicros = 800_000 }).Limits.MaxCpuQuotaMicros == 800_000,
+    "eight-core generator budget is accepted and remains request-bound");
+Refuse(() => Request(limits: Limits() with { MaxCpuQuotaMicros = 800_001 }), "CPU budget above eight cores is refused");
+Refuse(() => Request(limits: Limits() with { MaxCpuQuotaMicros = 1_000_000, MaxCpuPeriodMicros = 100_000 }),
+    "CPU budget above the period-scaled eight-core bound is refused");
 Refuse(() => Request(limits: Limits() with { MaxOutputBytes = 0 }), "missing output bound refused");
 Refuse(() => Request(sources: RepeatOneSource(2049)), "unbounded source enumerator is count-limited");
 

@@ -66,9 +66,12 @@ def main() -> int:
         budget = budget_directory / f"budget-{os.getpid()}-{nonce}.json"
         budget_pin = budget_directory / f"budget-{os.getpid()}-{nonce}.sha256"
         issuer = Path(__file__).with_name("issue-cgroup-v2-host-attestation.py")
+        # The issuer emits a diagnostic JSON document on success. Keep it out of the
+        # wrapper protocol stream, which reserves stdout for the pinned attestation
+        # digest and the single Core observer response.
         subprocess.run([
             sys.executable, str(issuer), "--attestation", str(budget), "--pin", str(budget_pin)
-        ], check=True)
+        ], check=True, stdout=subprocess.DEVNULL)
 
         budget_bytes = budget.read_bytes()
         digest = hashlib.sha256(budget_bytes).hexdigest()

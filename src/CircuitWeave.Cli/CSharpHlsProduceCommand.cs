@@ -18,7 +18,8 @@ namespace CircuitWeave.Cli;
 
 internal static class CSharpHlsProduceCommand
 {
-    private const string Usage = "Usage: csharp-hls produce --request <json> --request-sha256 <sha256> --workspace <existing-directory> [--producer-image-sha256 <sha256> --producer-source-snapshot-sha256 <sha256>] [--generator-attestation-public-key <pem> --generator-attestation-public-key-sha256 <sha256> --generator-attestation-key-id <id>]";
+    private const string Usage = "Usage: csharp-hls produce --request <json> --request-sha256 <sha256> --workspace <existing-directory> --producer-image-sha256 <sha256> --producer-source-snapshot-sha256 <sha256> [--source-display-root <absolute-host-root>] [--generator-attestation-public-key <pem> --generator-attestation-public-key-sha256 <sha256> --generator-attestation-key-id <id>]";
+    private static string? _sourceDisplayRoot;
     private sealed record AttestedGeneratorSet(RoslynGeneratorExecutionAttestationV1 Attestation,
         CSharpHlsGeneratorObservationV1 Observation, IReadOnlyList<CSharpHlsGeneratedSourceV1> Sources,
         IReadOnlyList<CSharpHlsSnapshotFileV1> Files);
@@ -92,6 +93,25 @@ internal static class CSharpHlsProduceCommand
     private static bool ContainsProjectAttestations(IReadOnlyList<CSharpHlsProjectNodeSnapshotV1>? nodes) =>
         nodes?.Any(node => node.GeneratorAttestation is not null || ContainsProjectAttestations(node.ProjectReferences)) == true;
 
+    private static CSharpHlsGeneratorObservationV1 ResolveAttestedObservation(
+        RoslynGeneratorExecutionAttestationV1 attestation, CSharpHlsGeneratorObservationV1? observation,
+        IReadOnlyList<CSharpHlsGeneratedSourceV1> generatedSources)
+    {
+        if (observation is not null) return observation;
+        if (generatedSources.Count == 0)
+            throw new InvalidDataException("Signed zero-output generator result has no explicit observation record.");
+        CSharpHlsGeneratedSourceV1 first = generatedSources[0];
+        if (generatedSources.Any(source => source.InputSnapshotSha256 != first.InputSnapshotSha256 ||
+                source.SandboxRequestSha256 != first.SandboxRequestSha256 || source.Evidence != first.Evidence ||
+                source.Execution != first.Execution) ||
+            first.InputSnapshotSha256 != attestation.InputSnapshotSha256 ||
+            first.SandboxRequestSha256 != attestation.RequestDigest ||
+            generatedSources.Count != attestation.GeneratedSourceCount)
+            throw new InvalidDataException("Signed generated-source rows disagree with their host attestation.");
+        return new(first.InputSnapshotSha256, first.SandboxRequestSha256, generatedSources.Count,
+            first.Evidence, first.Execution);
+    }
+
     private static void VerifyGeneratorAttestations(CSharpHlsSnapshotV1 snapshot,
         string publicKeyPath, string expectedPublicKeySha256, string trustedKeyId)
     {
@@ -103,17 +123,17 @@ internal static class CSharpHlsProduceCommand
         List<AttestedGeneratorSet> sets = [];
         if (snapshot.GeneratorAttestation is { } rootAttestation)
         {
-            if (snapshot.GeneratorObservation is null)
-                throw new InvalidDataException("Signed root generator output has no explicit observation record.");
-            sets.Add(new(rootAttestation, snapshot.GeneratorObservation, snapshot.GeneratedSources ?? [], snapshot.Sources));
+            IReadOnlyList<CSharpHlsGeneratedSourceV1> generated = snapshot.GeneratedSources ?? [];
+            sets.Add(new(rootAttestation, ResolveAttestedObservation(rootAttestation,
+                snapshot.GeneratorObservation, generated), generated, snapshot.Sources));
         }
         void Add(CSharpHlsProjectNodeSnapshotV1 node)
         {
             if (node.GeneratorAttestation is { } attestation)
             {
-                if (node.GeneratorObservation is null)
-                    throw new InvalidDataException("Signed ProjectReference generator output has no explicit observation record.");
-                sets.Add(new(attestation, node.GeneratorObservation, node.GeneratedSources ?? [], node.Sources));
+                IReadOnlyList<CSharpHlsGeneratedSourceV1> generated = node.GeneratedSources ?? [];
+                sets.Add(new(attestation, ResolveAttestedObservation(attestation,
+                    node.GeneratorObservation, generated), generated, node.Sources));
             }
             foreach (CSharpHlsProjectNodeSnapshotV1 child in node.ProjectReferences) Add(child);
         }
@@ -152,7 +172,8 @@ internal static class CSharpHlsProduceCommand
         Dictionary<string, string> optional = new(StringComparer.Ordinal);
         for (int i = 8; i < args.Length; i += 2)
             if (args[i] is not ("--generator-attestation-public-key" or "--generator-attestation-public-key-sha256" or
-                    "--generator-attestation-key-id" or "--producer-image-sha256" or "--producer-source-snapshot-sha256") ||
+                    "--generator-attestation-key-id" or "--producer-image-sha256" or "--producer-source-snapshot-sha256" or
+                    "--source-display-root") ||
                 !optional.TryAdd(args[i], args[i + 1]))
             {
                 Console.Error.WriteLine(Usage);
@@ -174,6 +195,14 @@ internal static class CSharpHlsProduceCommand
         bool signedOptions = hasAllAttestationOptions;
         string? producerImageSha256 = hasAllImageIdentity ? optional["--producer-image-sha256"].ToLowerInvariant() : null;
         string? producerSourceSnapshotSha256 = hasAllImageIdentity ? optional["--producer-source-snapshot-sha256"].ToLowerInvariant() : null;
+        _sourceDisplayRoot = optional.TryGetValue("--source-display-root", out string? displayRoot) && IsPortableAbsoluteRoot(displayRoot)
+            ? displayRoot : null;
+        if (optional.ContainsKey("--source-display-root") && _sourceDisplayRoot is null)
+        {
+            Console.Error.WriteLine(JsonSerializer.Serialize(new
+            { status = "Refused", code = "CWHLS2003", message = "Source display root must be a bounded absolute Windows, UNC or POSIX path." }));
+            return 2;
+        }
         string path = Path.GetFullPath(args[3]);
         try
         {
@@ -184,6 +213,8 @@ internal static class CSharpHlsProduceCommand
                 Console.WriteLine(JsonSerializer.Serialize(new { status = parsed.Status, code = parsed.Code, message = parsed.Message }));
                 return 2;
             }
+            if (!hasAllImageIdentity)
+                throw new InvalidDataException("CWHLS2003: producer image and source snapshot SHA-256 pins are required for publication receipts.");
             CSharpHlsRequestV2 request = parsed.Request;
             bool hasGeneratorAttestations = request.Snapshot.GeneratorAttestation is not null ||
                 ContainsProjectAttestations(request.Snapshot.ProjectReferences);
@@ -1024,11 +1055,32 @@ internal static class CSharpHlsProduceCommand
     private static string SourceDisplayPath(string root, string relative)
     {
         if (IsSdkGeneratedSource(relative)) return relative.Replace('\\', '/');
+        const string projectMount = "/input/project";
+        if (_sourceDisplayRoot is { } hostRoot &&
+            (string.Equals(root.TrimEnd('/'), projectMount, StringComparison.Ordinal) ||
+             root.StartsWith(projectMount + "/", StringComparison.Ordinal)))
+        {
+            string suffix = root.Length == projectMount.Length ? "" : root[projectMount.Length..].Trim('/');
+            string mappedRoot = suffix.Length == 0 ? hostRoot : hostRoot.TrimEnd('\\', '/') + "\\" + suffix.Replace('/', '\\');
+            return mappedRoot.TrimEnd('\\', '/') + "\\" + relative.Replace('/', '\\');
+        }
+        if (string.Equals(root.TrimEnd('/'), projectMount, StringComparison.Ordinal) ||
+            root.StartsWith(projectMount + "/", StringComparison.Ordinal))
+            throw new InvalidDataException("CWHLS2003: sandbox project source root has no capture-receipt-bound host display mapping.");
         if (root.Length >= 3 && char.IsAsciiLetter(root[0]) && root[1] == ':' && root[2] is '\\' or '/')
             return root.TrimEnd('\\', '/') + "\\" + relative.Replace('/', '\\');
         if (root.StartsWith("\\\\", StringComparison.Ordinal) || root.StartsWith("//", StringComparison.Ordinal))
             return root.TrimEnd('\\', '/') + "\\" + relative.Replace('/', '\\');
         return root.TrimEnd('/') + "/" + relative.Replace('\\', '/');
+    }
+
+    private static bool IsPortableAbsoluteRoot(string value)
+    {
+        bool drive = value.Length >= 3 && char.IsAsciiLetter(value[0]) && value[1] == ':' && value[2] is '\\' or '/';
+        bool unc = value.StartsWith("\\\\", StringComparison.Ordinal) || value.StartsWith("//", StringComparison.Ordinal);
+        bool posix = value.StartsWith('/', StringComparison.Ordinal);
+        return (drive || unc || posix) && value.Length <= 4096 && !value.Any(char.IsControl) &&
+            !value.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries).Any(part => part is "." or "..");
     }
 
     private static byte[] CreateSourceClassification(CSharpHlsRequestV2 request,

@@ -18,6 +18,10 @@ import sys
 SCHEMA = "circuitweave.cgroup-v2-host-budget-attestation/v1"
 SERVICE = "cw-roslyn-host.service"
 EXPECTED_CGROUP = "/cw.slice/cw-roslyn.slice/cw-roslyn-host.slice/cw-roslyn-host.service"
+ATTESTATION_LIFETIME = dt.timedelta(minutes=45)
+APPROVED_CPU_CORES = 8
+APPROVED_MEMORY_BYTES = 12 * 1024**3
+APPROVED_PIDS = 128
 
 
 def require(condition, message):
@@ -44,6 +48,27 @@ def parse_cpu_max(value):
     quota, period = value.split()
     require(quota != "max", "CPU quota is unlimited")
     return int(quota), int(period)
+
+
+def validate_limits(cpu, period, memory, pids):
+    require(0 < period <= 1000000 and 0 < cpu <= APPROVED_CPU_CORES * period,
+            "CPU budget exceeds approved service cap")
+    require(0 < memory <= APPROVED_MEMORY_BYTES and 0 < pids <= APPROVED_PIDS,
+            "memory/pids budget exceeds approved service caps")
+
+
+def validate_parent_capacity(parent, cpu, period, memory, pids):
+    parent_cpu, parent_period = parse_cpu_max((parent / "cpu.max").read_text().strip())
+    parent_memory_raw = (parent / "memory.max").read_text().strip()
+    parent_pids_raw = (parent / "pids.max").read_text().strip()
+    parent_memory = None if parent_memory_raw == "max" else int(parent_memory_raw)
+    parent_pids = None if parent_pids_raw == "max" else int(parent_pids_raw)
+    require(parent_cpu * period >= cpu * parent_period,
+            "parent slice CPU budget is lower than the delegated service budget")
+    require(parent_memory is None or parent_memory >= memory,
+            "parent slice memory budget is lower than the delegated service budget")
+    require(parent_pids is None or parent_pids >= pids,
+            "parent slice pids budget is lower than the delegated service budget")
 
 
 def write_new(path, data):
@@ -76,14 +101,16 @@ def main():
     require(values.get("ControlGroup") == EXPECTED_CGROUP, "unexpected service cgroup path")
     require(values.get("Delegate") == "yes" and values.get("DelegateSubgroup") == "anchor", "cpu/memory/pids delegation is not configured")
     root = Path("/sys/fs/cgroup") / EXPECTED_CGROUP.lstrip("/")
+    parent = root.parent
     require(root.is_dir() and not root.is_symlink(), "delegated cgroup root missing or linked")
+    require(parent.is_dir() and not parent.is_symlink(), "delegated parent slice missing or linked")
     require(set(Path(root / "cgroup.controllers").read_text().split()) >= {"cpu", "memory", "pids"}, "required controllers unavailable")
     require(set(Path(root / "cgroup.subtree_control").read_text().split()) >= {"cpu", "memory", "pids"}, "required controllers not delegated")
     cpu, period = parse_cpu_max(Path(root / "cpu.max").read_text().strip())
     memory = int(Path(root / "memory.max").read_text().strip())
     pids = int(Path(root / "pids.max").read_text().strip())
-    require(0 < cpu <= 50000 and 1000 <= period <= 1000000, "CPU budget exceeds approved service cap")
-    require(0 < memory <= 2 * 1024**3 and pids <= 128 and pids > 0, "memory/pids budget exceeds approved service caps")
+    validate_limits(cpu, period, memory, pids)
+    validate_parent_capacity(parent, cpu, period, memory, pids)
     require(Path(root / "memory.swap.max").read_text().strip() == "0", "service cgroup swap is not disabled")
     # Validate the global WSL2 ceiling that bounds ancestors hidden by the cgroup namespace.
     config_candidates = [Path("/mnt/c/Users/Yuriy/.wslconfig"), Path("/mnt/c/Users/yuriy/.wslconfig")]
@@ -113,7 +140,11 @@ def main():
         "EffectiveMemoryMaxBytes": memory,
         "EffectivePidsMax": pids,
         "ObservedUtc": now.isoformat().replace("+00:00", "Z"),
-        "ExpiresUtc": (now + dt.timedelta(minutes=30)).isoformat().replace("+00:00", "Z"),
+        # The worker accepts requests with a 30-minute wall-time cap and checks that the
+        # attestation outlives the full cap (plus startup margin) before launching.
+        # Keep a bounded 15-minute issuance margin; Core independently rejects lifetimes
+        # longer than one hour and revalidates the same pinned bytes after execution.
+        "ExpiresUtc": (now + ATTESTATION_LIFETIME).isoformat().replace("+00:00", "Z"),
     }
     raw = (json.dumps(payload, sort_keys=True, separators=(",", ":")) + "\n").encode()
     digest = hashlib.sha256(raw).hexdigest()

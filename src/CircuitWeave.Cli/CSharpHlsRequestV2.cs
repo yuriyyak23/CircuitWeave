@@ -101,7 +101,15 @@ public static class CSharpHlsRequestReaderV2
         return JsonSerializer.SerializeToUtf8Bytes(request, Strict);
     }
 
-    public static CSharpHlsRequestResultV2 Read(ReadOnlySpan<byte> requestBytes, string expectedSha256)
+    public static CSharpHlsRequestResultV2 Read(ReadOnlySpan<byte> requestBytes, string expectedSha256) =>
+        ReadCore(requestBytes, expectedSha256, allowStaleCompanionSnapshot: false);
+
+    internal static CSharpHlsRequestResultV2 ReadForCompanionBinding(
+        ReadOnlySpan<byte> requestBytes, string expectedSha256) =>
+        ReadCore(requestBytes, expectedSha256, allowStaleCompanionSnapshot: true);
+
+    private static CSharpHlsRequestResultV2 ReadCore(ReadOnlySpan<byte> requestBytes,
+        string expectedSha256, bool allowStaleCompanionSnapshot)
     {
         try
         {
@@ -134,6 +142,8 @@ public static class CSharpHlsRequestReaderV2
             bool hasAttestations = snapshot.GeneratorAttestation is not null || ContainsGeneratorAttestation(snapshot.ProjectReferences);
             if (attestationSchema != hasAttestations)
                 return Refuse("CWHLS1017", "Generator execution attestation is required exactly by request schema v9.");
+            if (attestationSchema && HasUnattestedGeneratorInputs(snapshot))
+                return Refuse("CWHLS1017", "Request schema v9 requires a signed generator execution attestation for every compilation with captured source generators.");
             if (snapshot.GeneratorAttestation is { } rootAttestation &&
                 !ValidAttestationShape(rootAttestation, snapshot.GeneratorObservation,
                     snapshot.GeneratedSources?.Count ?? 0))
@@ -148,7 +158,7 @@ public static class CSharpHlsRequestReaderV2
                 (snapshot.GeneratedSources is not null || ContainsGeneratedSourcesField(snapshot.ProjectReferences)))
                 return Refuse("CWHLS1017", "Generated-source provenance requires request schema v4.");
             if (generatedSchema && snapshot.GeneratedSources is null)
-                return Refuse("CWHLS1017", "Generated-source request schemas v4-v8 require an explicit generatedSources array on the root snapshot.");
+                return Refuse("CWHLS1017", "Generated-source request schemas v4+ require an explicit generatedSources array on the root snapshot.");
             if (request.SchemaVersion is not (SchemaWithGeneratorInputs or SchemaWithAnalyzerDependencies or SchemaWithProjectNodeGeneratorInputs or SchemaWithGeneratorObservations or SchemaWithGeneratorAttestations or SchemaWithCaptureIdentity) && snapshot.GeneratorInputs is not null)
                 return Refuse("CWHLS1018", "Captured generator inputs require request schema v5 or later.");
             string? generatorInputsDigest = null;
@@ -209,12 +219,17 @@ public static class CSharpHlsRequestReaderV2
                 return Refuse("CWHLS1016", "Project graph input count or aggregate source/metadata byte bound exceeded.");
             if (generatedSchema && generatedSources.Length == 0 && snapshot.GeneratorObservation is null &&
                 !projectReferences.Any(ProjectNodeHasGeneratedSources) &&
-                !((request.SchemaVersion is SchemaWithProjectNodeGeneratorInputs or SchemaWithGeneratorObservations) &&
+                !((request.SchemaVersion is SchemaWithProjectNodeGeneratorInputs or SchemaWithGeneratorObservations or
+                    SchemaWithGeneratorAttestations) &&
                   projectReferences.Any(ProjectNodeHasGeneratorInputs)))
-                return Refuse("CWHLS1017", "Request schemas v4-v8 require captured generated sources or an explicit zero-output observation.");
-            if (observationSchema && snapshot.GeneratorObservation is null &&
+                return Refuse("CWHLS1017", "Generator-bearing requests require generated source bytes or explicit zero-output observations.");
+            if (request.SchemaVersion == SchemaWithGeneratorObservations && snapshot.GeneratorObservation is null &&
                 !projectReferences.Any(ProjectNodeHasGeneratorObservation))
                 return Refuse("CWHLS1017", "Request schema v8 requires at least one explicit generator observation.");
+            if (attestationSchema && snapshot.GeneratorInputs is { } rootGeneratorInputs &&
+                CSharpHlsProjectCaptureV1.ContainsSourceGenerators(rootGeneratorInputs.Analyzers) &&
+                generatedSources.Length == 0 && snapshot.GeneratorObservation is null)
+                return Refuse("CWHLS1017", "A zero-output root generator result requires an explicit observation as well as its signed attestation.");
             if (snapshot.TargetFramework != "unspecified" && snapshot.MetadataReferences.Any(r =>
                     !r.Path.StartsWith("refs/" + snapshot.TargetFramework + "/", StringComparison.Ordinal) &&
                     !r.Path.StartsWith("refs/project/", StringComparison.Ordinal) &&
@@ -280,7 +295,7 @@ public static class CSharpHlsRequestReaderV2
                 candidate.ParameterTypes.SequenceEqual(root.ParameterTypes) && candidate.ReturnType == root.ReturnType &&
                 candidate.GenericArity == root.GenericArity && candidate.ModuleName == request.Intent.ModuleName &&
                 candidate.SemanticId == request.Intent.SemanticId).ToArray();
-            if (companionSet.SnapshotSha256 != digest || selectedRoots.Length != 1)
+            if ((!allowStaleCompanionSnapshot && companionSet.SnapshotSha256 != digest) || selectedRoots.Length != 1)
                 return Refuse("CWHLS1010", "Companion does not match request root, intent or snapshot.");
             string selector = root.MetadataType + "." + root.Member + "(" +
                 string.Join(",", root.ParameterTypes) + "):" + root.ReturnType;
@@ -479,6 +494,19 @@ public static class CSharpHlsRequestReaderV2
     private static bool ContainsGeneratorAttestation(IReadOnlyList<CSharpHlsProjectNodeSnapshotV1>? nodes) =>
         nodes is not null && nodes.Any(node => node.GeneratorAttestation is not null ||
             ContainsGeneratorAttestation(node.ProjectReferences));
+
+    private static bool HasUnattestedGeneratorInputs(CSharpHlsSnapshotV1 snapshot) =>
+        (snapshot.GeneratorInputs is { } rootInputs &&
+            CSharpHlsProjectCaptureV1.ContainsSourceGenerators(rootInputs.Analyzers) &&
+            snapshot.GeneratorAttestation is null) ||
+        HasUnattestedGeneratorInputs(snapshot.ProjectReferences);
+
+    private static bool HasUnattestedGeneratorInputs(IReadOnlyList<CSharpHlsProjectNodeSnapshotV1>? nodes) =>
+        nodes?.Any(node =>
+            (node.GeneratorInputs is { } inputs &&
+                CSharpHlsProjectCaptureV1.ContainsSourceGenerators(inputs.Analyzers) &&
+                node.GeneratorAttestation is null) ||
+            HasUnattestedGeneratorInputs(node.ProjectReferences)) == true;
 
     private static bool ValidAttestationShape(RoslynGeneratorExecutionAttestationV1 value,
         CSharpHlsGeneratorObservationV1? observation, int generatedCount) =>

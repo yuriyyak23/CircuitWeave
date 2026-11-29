@@ -159,9 +159,9 @@ public sealed class RoslynGeneratorSandboxRequest
 
     private static RoslynSandboxLimits ValidateLimits(RoslynSandboxLimits? value)
     {
-        if (value is null || value.MaxCpuQuotaMicros is < 1_000 or > 1_000_000 ||
+        if (value is null || value.MaxCpuQuotaMicros is < 1_000 or > 8_000_000 ||
             value.MaxCpuPeriodMicros is < 1_000 or > 1_000_000 ||
-            value.MaxCpuQuotaMicros > value.MaxCpuPeriodMicros ||
+            (decimal)value.MaxCpuQuotaMicros > (decimal)value.MaxCpuPeriodMicros * 8 ||
             value.MaxMemoryBytes is < 16L * 1024 * 1024 or > 8L * 1024 * 1024 * 1024 ||
             value.MaxProcesses is < 1 or > 4096 ||
             value.MaxWallTimeMilliseconds is < 1 or > 30 * 60 * 1000 ||
@@ -444,7 +444,7 @@ public static class RoslynSandboxReceiptVerifier
               receipt.CgroupAttachedBeforeExec && receipt.DescendantsContained && receipt.DescendantsReaped &&
               receipt.OutputBoundEnforced && receipt.OutputHashesVerified && receipt.Completed))
             failures.Add("IsolationControlMissing");
-        if (receipt.CpuQuotaMicros is < 1_000 or > 1_000_000 ||
+        if (receipt.CpuQuotaMicros is < 1_000 or > 8_000_000 ||
             receipt.CpuPeriodMicros is < 1_000 or > 1_000_000 ||
             (decimal)receipt.CpuQuotaMicros * request.Limits.MaxCpuPeriodMicros >
                 (decimal)request.Limits.MaxCpuQuotaMicros * receipt.CpuPeriodMicros ||

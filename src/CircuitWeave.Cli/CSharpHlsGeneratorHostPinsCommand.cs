@@ -48,7 +48,7 @@ internal static class CSharpHlsGeneratorHostPinsCommand
             }
 
             RoslynSandboxLimits limits = new(
-                Number("--cpu-quota-micros", 1_000, 1_000_000),
+                Number("--cpu-quota-micros", 1_000, 8_000_000),
                 Number("--cpu-period-micros", 1_000, 1_000_000),
                 Number("--memory-bytes", 16L * 1024 * 1024, 8L * 1024 * 1024 * 1024),
                 checked((int)Number("--processes", 1, 4096)),

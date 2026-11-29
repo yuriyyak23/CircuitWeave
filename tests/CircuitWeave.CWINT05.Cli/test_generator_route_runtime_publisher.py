@@ -25,7 +25,8 @@ class RouteRuntimePublisherTests(unittest.TestCase):
             root = Path(temporary)
             core, capture, system, python = [root / name for name in ("core", "capture", "system", "python")]
             core_rows = []
-            for relative in sorted(publisher.REQUIRED - publisher.EXECUTABLES):
+            core_required = publisher.REQUIRED - publisher.SYSTEM_RUNTIME_PATHS - {"capture/dotnet/dotnet"}
+            for relative in sorted(core_required):
                 path = core / relative.removeprefix("core/")
                 data = relative.encode()
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -55,8 +56,7 @@ class RouteRuntimePublisherTests(unittest.TestCase):
             capture_lock.write_text(json.dumps(capture_doc), encoding="utf-8")
 
             system_rows = []
-            system_names = [relative for relative in publisher.EXECUTABLES
-                            if relative.startswith("usr/") and relative != "usr/bin/python3"]
+            system_names = sorted(publisher.SYSTEM_RUNTIME_PATHS - {"usr/bin/python3"})
             for relative in sorted(set(system_names)):
                 path = system / relative
                 data = relative.encode()
@@ -86,6 +86,7 @@ class RouteRuntimePublisherTests(unittest.TestCase):
                              {"capture/dotnet/sdk/11.0.100/MSBuild.dll", "usr/lib/python3.14/os.py"})
             self.assertTrue(files["usr/bin/python3"]["executable"])
             self.assertTrue(files["capture/dotnet/dotnet"]["executable"])
+            self.assertTrue(files["core/tools/linux/run-csharp-hls-generator-observe.py"]["executable"])
             self.assertFalse(files["core/tools/linux/run-csharp-hls-generator-route.py"]["executable"])
 
     def test_refuses_stale_component_bytes_and_missing_python(self):
