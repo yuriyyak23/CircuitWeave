@@ -1,6 +1,6 @@
 # Fail-closed Roslyn frontend
 
-**CircuitWeave Whitebook v0.2** · .NET 11 host · architecture/design, not implemented compiler.
+**CircuitWeave Whitebook v0.2 adaptation** · Design intent; implementation and qualification are tracked separately in [current status](../current/STATUS.md). Original-source parity remains `UNVERIFIED_MISSING_SOURCE`.
 
 ## Contract
 
@@ -10,9 +10,9 @@ Use CSharpCompilation, IOperation, ControlFlowGraph and explicit owned source/me
 
 Source syntax alone does not grant hardware support. Unknown intrinsics, checked faults, helper effects, heap, reflection, pointer, async, exceptions or dynamic identity cause refusal unless an explicit proven lowering exists.
 
-## Initial work
+## Current boundary
 
-First admit AddWord, SignExtendWord, SubWord and negative cases.
+The bounded frontend and independent binding-source verifier are present; consult [status](../current/STATUS.md) for the review SHA and qualification state. Capture identity and exact source inputs are prerequisites, not semantic proof. For a generator-bearing capture, request construction fails closed when required generated output or an explicit zero-output observation is missing (`CWHLS1017`); see the [producer contract](../csharp-hls-producer.md). A successful candidate for a particular root is not support for arbitrary C# or a verified binding.
 
 ## Related sources
 

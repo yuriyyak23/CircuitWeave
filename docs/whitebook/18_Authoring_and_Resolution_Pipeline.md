@@ -1,18 +1,18 @@
 # End-to-end pipeline
 
-**CircuitWeave Whitebook v0.2** · .NET 11 host · architecture/design, not implemented compiler.
+**CircuitWeave Whitebook v0.2 adaptation** · Design intent; implementation and qualification are tracked separately in [current status](../current/STATUS.md). Original-source parity remains `UNVERIFIED_MISSING_SOURCE`.
 
 ## Contract
 
-Manifest parse/validate → exact identity resolution → attribute consistency → source semantic proof → independent component elaboration → HWIR type/temporal validator → IP contract/lock → CIRCT lowering → independent verification. Each phase emits immutable diagnostics and digests.
+The binding/component path targets manifest validation, identity resolution and attribute consistency, source admission, component elaboration, HWIR validation, provider selection, lowering and independent verification. These are conceptual gates; not every route requires every stage or currently implements every gate. The separate captured C# HLS route explicitly creates a Core request and produces a candidate publication. See the [producer contract](../csharp-hls-producer.md) and [status](../current/STATUS.md) for actual interfaces and measured scope.
 
 ## Non-negotiable invariants
 
 Diagnostics are actionable, refusal occurs before accepted RTL. Sources are bounded and owned; no framework filesystem discovery gives body admission. Component host execution requires trusted/isolated elaboration.
 
-## Initial work
+## Capture and publication
 
-CLI surface and staged CI gates P0-P10.
+A capture preserves the selected project configuration and source/reference provenance. Generator observations must be attached where required before request creation. Core owns hardware admission and producer semantics; Studio initiates the workflow and consumes publication. Capture, a successful candidate publication, and independently verified RTL are distinct milestones; unavailable evidence does not promote one into another.
 
 ## Related sources
 

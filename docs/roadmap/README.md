@@ -5,3 +5,5 @@
 - [CircuitWeave: план и исторические контрольные точки](circuitweave/README.md)
 
 Документы дорожных карт фиксируют планы и исторические наблюдения. Текущее состояние проверяйте по [STATUS](../current/STATUS.md), исходникам, тестам, [HLS progress report](../implementation/CW_HLS_Progress_and_Gaps_2026-11-29.md) и [матрице интеграции Processor](../implementation/hybridcpu-processor-traceability-coverage.json).
+
+- [External-review modernization and refactoring plan (2026-11-29)](circuitweave/EXTERNAL_REVIEW_MODERNIZATION_2026-11-29.md) — proposed work and evidence boundaries.

@@ -1,6 +1,6 @@
 # Module contract schema
 
-**CircuitWeave Whitebook v0.2** · .NET 11 host · architecture/design, not implemented compiler.
+**CircuitWeave Whitebook v0.2 adaptation** · Design intent; implementation and qualification are tracked separately in [current status](../current/STATUS.md). Original-source parity remains `UNVERIFIED_MISSING_SOURCE`.
 
 ## Contract
 

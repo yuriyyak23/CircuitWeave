@@ -1,10 +1,10 @@
 # Goals and non-goals
 
-**CircuitWeave Whitebook v0.2** · .NET 11 host · architecture/design, not implemented compiler.
+**CircuitWeave Whitebook v0.2 adaptation** · Design intent; implementation and qualification are tracked separately in [current status](../current/STATUS.md). Original-source parity remains `UNVERIFIED_MISSING_SOURCE`.
 
 ## Contract
 
-Build source-identity-safe C# to portable HWIR to Verilog toolchain for selected HybridCPU CPU parts while retaining Golden ISE as independent oracle. Support RTL component authoring and external IP without requiring migration to a new CPU codebase.
+Build a source-identity-safe C# → portable HWIR → SystemVerilog toolchain for supported hardware profiles, including ordinary C# projects and selected HybridCPU parts. For HybridCPU, retain Golden ISE as an independent oracle. Support component authoring and explicit external-IP contracts without requiring migration to a new CPU codebase.
 
 ## Non-negotiable invariants
 

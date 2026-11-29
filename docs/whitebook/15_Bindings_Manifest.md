@@ -1,6 +1,6 @@
 # Manifest-first normative contract
 
-**CircuitWeave Whitebook v0.2** · .NET 11 host · architecture/design, not implemented compiler.
+**CircuitWeave Whitebook v0.2 adaptation** · Design intent; implementation and qualification are tracked separately in [current status](../current/STATUS.md). Original-source parity remains `UNVERIFIED_MISSING_SOURCE`.
 
 ## Contract
 
@@ -10,9 +10,9 @@ A binding maps source symbol identity (repository/commit/assembly/type/member/ex
 
 proposed and blocked never produce accepted RTL. Status verified is not trusted if proof references are stale or incomplete. Manifest schema alone is not semantic admission. Unknown sources and mismatched overloads refuse.
 
-## Initial work
+## Current boundary
 
-Example AddWord proposed; scheduler and SRF blocked until temporal/memory proof.
+The [status record](../current/STATUS.md) points to the resolver, lock writer and gate and records qualification separately. Exact identity and manifest validity alone do not establish semantic admission or equivalence. Stateful scheduler and register-file interpretations require explicit temporal/memory contracts and appropriately scoped evidence; do not infer them from the scalar candidate.
 
 ## Related sources
 

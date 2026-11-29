@@ -1,10 +1,10 @@
 # Architecture decision authority
 
-**CircuitWeave Whitebook v0.2** · .NET 11 host · architecture/design, not implemented compiler.
+**CircuitWeave Whitebook v0.2 adaptation** · Design intent; implementation and qualification are tracked separately in [current status](../current/STATUS.md). Original-source parity remains `UNVERIFIED_MISSING_SOURCE`.
 
 ## Contract
 
-ADRs are normative choice records: manifest-first, dual authoring modes, portable HWIR, CIRCT adapters, target IP providers, independent verification, .NET 11 host and frozen Golden ISA. A new material semantic shape requires new ADR and compatibility test.
+ADRs record decisions and their status; listing a proposal does not approve it. Relevant topics include binding provenance, authoring modes, portable HWIR, CIRCT adapters, target providers, independent verification, the .NET host and the Golden ISA boundary. A material semantic change requires an appropriately reviewed decision and compatibility tests.
 
 ## Non-negotiable invariants
 

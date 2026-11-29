@@ -1,6 +1,6 @@
 # Reproducible artifacts
 
-**CircuitWeave Whitebook v0.2** · .NET 11 host · architecture/design, not implemented compiler.
+**CircuitWeave Whitebook v0.2 adaptation** · Design intent; implementation and qualification are tracked separately in [current status](../current/STATUS.md). Original-source parity remains `UNVERIFIED_MISSING_SOURCE`.
 
 ## Contract
 
@@ -10,9 +10,9 @@ Store manifest authoring file, strict canonical bindings.lock, hwir.json, source
 
 No timestamp or absolute-path dependent digest. No transitive body import from metadata-only references. Never reuse unrelated cache keys. Toolchain upgrade invalidates unqualified evidence.
 
-## Initial work
+## Handoff and availability
 
-CLI verbs validate/resolve/analyze/elaborate/emit/verify.
+The candidate HLS workflow uses capture, generator observations where required, an explicit Core producer request and publication; see the [producer contract](../csharp-hls-producer.md). Exact CLI commands and formats must be taken from that contract and the implementation, not inferred from this design chapter. Large logs/proofs may live outside Git; retain resolvable evidence references and digests, and mark an unavailable artifact as unassessed rather than silently accepting its claim.
 
 ## Related sources
 

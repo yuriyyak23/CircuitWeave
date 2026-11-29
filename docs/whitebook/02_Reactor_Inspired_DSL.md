@@ -1,10 +1,10 @@
 # Reactor-inspired declarative hardware authoring
 
-**CircuitWeave Whitebook v0.2** · .NET 11 host · architecture/design, not implemented compiler.
+**CircuitWeave Whitebook v0.2 adaptation** · Design intent; implementation and qualification are tracked separately in [current status](../current/STATUS.md). Original-source parity remains `UNVERIFIED_MISSING_SOURCE`.
 
 ## Contract
 
-HwComponent.Describe(context) constructs a static hierarchical hardware graph. Factories Module, Instance, Input, Output, Reg, Memory, Channel and Connect describe topology. Host C# elaboration is performed once, not each CPU tick. Components may be composed without linking Golden ISE.
+The component model intends to describe a static hierarchical hardware graph; component construction is host-side elaboration, not execution on each CPU tick. This design does not assert that every proposed factory or imported Describe path is supported. The current static builder and Seal boundary are described in [status](../current/STATUS.md); imported Describe fails closed there. Components need not link Golden ISE.
 
 ## Non-negotiable invariants
 

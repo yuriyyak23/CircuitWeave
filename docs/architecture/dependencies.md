@@ -23,3 +23,6 @@ The table is an allowed dependency policy, not a resolved MSBuild graph. The Ros
 ## Studio integration (producer-side)
 
 `CircuitWeave.Visualization` references only BCL; it mirrors the stable Studio JSON v1 DTO contract. `CircuitWeave.Visualization.Export` references Visualization and portable HWIR; it must not reference Reactor, WinUI, a Golden ISE assembly, CIRCT CLI adapter, or an untrusted tool provider. `CircuitWeave.Cli` and compiler orchestration are optional entry points. No reverse dependency from HWIR to Visualization. See [Studio interchange](Studio_Interchange.md).
+
+The [captured-project HLS producer](../csharp-hls-producer.md) is a Core-owned entry point: Studio passes a pinned capture and semantic context and consumes immutable published artifacts; Core performs admission, lowering and candidate publication. HardwareBridge may supply captured compiler facts, but is not required as an intermediary for every supported general-project capture. Neither Studio's display nor a candidate artifact transfers semantic or verification authority. Exact current support and the limitations of the reviewed integration are recorded in [status](../current/STATUS.md).
+
