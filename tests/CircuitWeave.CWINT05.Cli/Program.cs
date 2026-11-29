@@ -198,6 +198,102 @@ try
 finally { Console.SetOut(captureOutputOriginal); }
 Check(captureExit == 0 && File.Exists(capturedProjectPath),
     "restricted SDK project capture must use an explicit pinned SDK root and produce a pinned snapshot for explicit Compile items");
+string importedBuildRoot = Path.Combine(Path.GetTempPath(), "cw-hls-approved-import-" + Guid.NewGuid().ToString("N"));
+Directory.CreateDirectory(importedBuildRoot);
+try
+{
+string importedBuildProject = Path.Combine(importedBuildRoot, "ImportedBuild.csproj");
+await File.WriteAllTextAsync(importedBuildProject, """
+    <Project Sdk="Microsoft.NET.Sdk">
+      <PropertyGroup><TargetFramework>net11.0</TargetFramework><EnableDefaultCompileItems>false</EnableDefaultCompileItems></PropertyGroup>
+      <ItemGroup><Compile Include="main.cs"/><Compile Include=".artifacts/hidden.cs"/></ItemGroup>
+    </Project>
+    """);
+string importedBuildProps = Path.Combine(importedBuildRoot, "Directory.Build.props");
+string approvedBuildFixture = Path.Combine(AppContext.BaseDirectory, "Fixtures", "ApprovedDirectoryBuild");
+File.Copy(Path.Combine(approvedBuildFixture, "Directory.Build.props"), importedBuildProps);
+File.Copy(Path.Combine(approvedBuildFixture, "Directory.Build.targets"), Path.Combine(importedBuildRoot, "Directory.Build.targets"));
+await File.WriteAllTextAsync(Path.Combine(importedBuildRoot, "main.cs"), "public static class MainSource { public static int Value => 1; }");
+Directory.CreateDirectory(Path.Combine(importedBuildRoot, ".artifacts"));
+await File.WriteAllTextAsync(Path.Combine(importedBuildRoot, ".artifacts", "hidden.cs"), "public static class HiddenSource { }");
+string importedBuildOutput = Path.Combine(importedBuildRoot, "capture.json");
+TextWriter importedBuildErrorOriginal = Console.Error;
+using var importedBuildError = new StringWriter(System.Globalization.CultureInfo.InvariantCulture);
+int importedBuildExit;
+try
+{
+    Console.SetError(importedBuildError);
+    importedBuildExit = await CircuitWeave.Cli.Program.Main(["csharp-hls", "capture-project", "--project", importedBuildProject,
+        "--tfm", "net11.0", "--configuration", "Debug", "--reference-pack", referencePack,
+        "--output", importedBuildOutput, "--dotnet-root", dotnetRoot]);
+}
+finally
+{
+    Console.SetError(importedBuildErrorOriginal);
+}
+Check(importedBuildExit == 0 && File.Exists(importedBuildOutput),
+    "exact approved Directory.Build imports must be evaluated in the isolated capture: " + importedBuildError);
+if (importedBuildExit == 0)
+{
+    CSharpHlsProjectCaptureResultV1 importedCapture = JsonSerializer.Deserialize<CSharpHlsProjectCaptureResultV1>(
+        await File.ReadAllBytesAsync(importedBuildOutput), new JsonSerializerOptions { PropertyNameCaseInsensitive = true })!;
+    Check(importedCapture.SchemaVersion == CSharpHlsProjectCaptureV1.SchemaWithBuildImports &&
+          importedCapture.BuildImports is { Count: 2 } rows && rows.Select(row => row.Path).Order(StringComparer.Ordinal)
+              .SequenceEqual(new[] { "Directory.Build.props", "Directory.Build.targets" }, StringComparer.Ordinal) &&
+          rows.All(row => row.ProjectSha256 == importedCapture.ProjectSha256) &&
+          importedCapture.Snapshot.Sources.Count == 1 && importedCapture.Snapshot.Sources[0].Path == "main.cs",
+        "capture v3 must pin both approved import bytes to the owning project and omit .artifacts sources removed by targets");
+    CSharpHlsProjectCaptureV1.ValidateBuildImportClosure(importedCapture);
+    CSharpHlsBuildImportCaptureV1[] importRows = importedCapture.BuildImports!.ToArray();
+    CSharpHlsProjectCaptureResultV1[] invalidImportCaptures =
+    [
+        importedCapture with { BuildImports = [importRows[0] with { Sha256 = new string('0', 64) }, importRows[1]] },
+        importedCapture with { BuildImports = [importRows[0] with { Base64 = Convert.ToBase64String("changed"u8.ToArray()) }, importRows[1]] },
+        importedCapture with { BuildImports = [importRows[0] with { ProjectSha256 = new string('0', 64) }, importRows[1]] },
+        importedCapture with { BuildImports = [importRows[0] with { Path = "../Directory.Build.props" }, importRows[1]] },
+        importedCapture with { BuildImports = [importRows[0] with { Path = "Directory.Build.targets" }, importRows[1]] }
+    ];
+    foreach (CSharpHlsProjectCaptureResultV1 invalidImportCapture in invalidImportCaptures)
+    {
+        bool refused = false;
+        try { CSharpHlsProjectCaptureV1.ValidateBuildImportClosure(invalidImportCapture); }
+        catch (InvalidDataException) { refused = true; }
+        Check(refused, "capture buildImports must reject changed SHA/base64, unknown owner/path and duplicate rows");
+    }
+    CSharpHlsProjectCaptureV1.ValidateBuildImportClosure(importedCapture with { BuildImports = null });
+}
+await File.AppendAllTextAsync(importedBuildProps, "\n");
+string changedImportOutput = Path.Combine(importedBuildRoot, "changed-capture.json");
+TextWriter changedImportErrorOriginal = Console.Error;
+using var changedImportError = new StringWriter(System.Globalization.CultureInfo.InvariantCulture);
+int changedImportExit;
+try
+{
+    Console.SetError(changedImportError);
+    changedImportExit = await CircuitWeave.Cli.Program.Main(["csharp-hls", "capture-project", "--project", importedBuildProject,
+        "--tfm", "net11.0", "--configuration", "Debug", "--reference-pack", referencePack,
+        "--output", changedImportOutput, "--dotnet-root", dotnetRoot]);
+}
+finally { Console.SetError(changedImportErrorOriginal); }
+Check(changedImportExit == 2 && !File.Exists(changedImportOutput) &&
+      changedImportError.ToString().Contains("exact approved content pin", StringComparison.Ordinal),
+    "capture-project must refuse changed bytes for an otherwise approved Directory.Build import: " + changedImportError);
+}
+finally
+{
+    string fullImportRoot = Path.GetFullPath(importedBuildRoot);
+    string fullTempRoot = Path.GetFullPath(Path.GetTempPath()).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+    if (!fullImportRoot.StartsWith(fullTempRoot, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal) ||
+        !Path.GetFileName(fullImportRoot).StartsWith("cw-hls-approved-import-", StringComparison.Ordinal))
+        throw new InvalidOperationException("Refusing to clean an import fixture outside its owned temporary directory.");
+    if (Directory.Exists(fullImportRoot))
+    {
+        DirectoryInfo fixtureDirectory = new(fullImportRoot);
+        if ((fixtureDirectory.Attributes & FileAttributes.ReparsePoint) != 0)
+            throw new InvalidOperationException("Refusing to clean a reparse-point import fixture directory.");
+        Directory.Delete(fullImportRoot, recursive: true);
+    }
+}
 string wrongDotnetRoot = Path.Combine(projectRoot, "wrong-dotnet-root");
 Directory.CreateDirectory(wrongDotnetRoot);
 string wrongDotnetCapturePath = Path.Combine(projectRoot, "wrong-dotnet-capture.json");
@@ -218,12 +314,13 @@ Check(wrongDotnetRootExit == 2 && !File.Exists(wrongDotnetCapturePath) &&
 var captureReadOptions = new JsonSerializerOptions { PropertyNameCaseInsensitive = true };
 CSharpHlsProjectCaptureResultV1 projectCapture = JsonSerializer.Deserialize<CSharpHlsProjectCaptureResultV1>(
     await File.ReadAllBytesAsync(capturedProjectPath), captureReadOptions)!;
-Check(projectCapture.SchemaVersion == CSharpHlsProjectCaptureV1.Schema &&
+Check(projectCapture.SchemaVersion == CSharpHlsProjectCaptureV1.SchemaWithProjectOutputType &&
       projectCapture.Status == "CapturedSdkEvaluatedCompileItems" && projectCapture.Coverage == "ProjectEvaluated" &&
       projectCapture.TargetFramework == "net11.0" && projectCapture.Configuration == "Debug" &&
       projectCapture.ProjectSha256 == Sha(await File.ReadAllBytesAsync(projectPath)) &&
       projectCapture.Snapshot.TargetFramework == projectCapture.TargetFramework &&
       projectCapture.SdkVersion == CSharpHlsRequestReaderV2.BuildSdkVersion &&
+      projectCapture.Snapshot.LanguageVersion == "15.0" && projectCapture.Snapshot.OutputType == "Library" &&
       projectCapture.Snapshot.Sources.Count == 3 && projectCapture.Snapshot.MetadataReferences.Count > 100 &&
       projectCapture.Snapshot.Defines.Contains("HLS_SMOKE") && projectCapture.Snapshot.Defines.Contains("DEBUG") &&
       projectCapture.Snapshot.Defines.Contains("NET11_0_OR_GREATER") &&
@@ -293,12 +390,140 @@ Check(!Directory.Exists(Path.Combine(projectRoot, "obj")) && !Directory.Exists(P
     "isolated MSBuild evaluation must keep intermediate and output paths outside the captured project");
 string globProjectPath = Path.Combine(projectRoot, "Glob.csproj");
 await File.WriteAllTextAsync(globProjectPath, (await File.ReadAllTextAsync(projectPath)).Replace(
-    "<Compile Include=\"logic.cs\" />", "<Compile Include=\"*.cs\" />", StringComparison.Ordinal));
+    "<Compile Include=\"logic.cs\" />", "<Compile Include=\"**/*.cs\" />", StringComparison.Ordinal));
 int globCaptureExit = await CircuitWeave.Cli.Program.Main(["csharp-hls", "capture-project", "--project", globProjectPath,
     "--tfm", "net11.0", "--configuration", "Debug", "--reference-pack", referencePack,
     "--output", Path.Combine(projectRoot, "glob-capture.json")]);
 Check(globCaptureExit == 2 && !File.Exists(Path.Combine(projectRoot, "glob-capture.json")),
-    "restricted SDK capture must refuse wildcard Compile items without writing a partial snapshot");
+    "restricted SDK capture must refuse recursive Compile globs without writing a partial snapshot");
+string boundedGlobRoot = Path.Combine(Path.GetTempPath(), "cw-hls-bounded-glob-" + Guid.NewGuid().ToString("N"));
+Directory.CreateDirectory(boundedGlobRoot);
+try
+{
+    Directory.CreateDirectory(Path.Combine(boundedGlobRoot, "SourceSnapshot", "nested"));
+    Directory.CreateDirectory(Path.Combine(boundedGlobRoot, "CompilerFacts"));
+    await File.WriteAllTextAsync(Path.Combine(boundedGlobRoot, "SourceSnapshot", "Alpha.cs"),
+        "public static class Alpha { public static int Value => 1; }");
+    await File.WriteAllTextAsync(Path.Combine(boundedGlobRoot, "SourceSnapshot", "nested", "Excluded.cs"),
+        "public static class Excluded { }");
+    await File.WriteAllTextAsync(Path.Combine(boundedGlobRoot, "CompilerFacts", "Beta.cs"),
+        "public static class Beta { public static int Value => 2; }");
+    string boundedGlobProject = Path.Combine(boundedGlobRoot, "BoundedGlob.csproj");
+    await File.WriteAllTextAsync(boundedGlobProject, """
+        <Project Sdk="Microsoft.NET.Sdk">
+          <PropertyGroup>
+            <TargetFramework>net11.0</TargetFramework>
+            <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+            <DefineConstants>$(DefineConstants);HLS_GLOB;HLS_COMPANION</DefineConstants>
+          </PropertyGroup>
+          <ItemGroup>
+            <Compile Include="SourceSnapshot/*.cs" />
+            <Compile Include="CompilerFacts/*.cs" />
+          </ItemGroup>
+        </Project>
+        """);
+    string boundedGlobCapturePath = Path.Combine(boundedGlobRoot, "capture.json");
+    int boundedGlobExit = await CircuitWeave.Cli.Program.Main(["csharp-hls", "capture-project", "--project", boundedGlobProject,
+        "--tfm", "net11.0", "--configuration", "Debug", "--reference-pack", referencePack,
+        "--output", boundedGlobCapturePath, "--dotnet-root", dotnetRoot]);
+    Check(boundedGlobExit == 0 && File.Exists(boundedGlobCapturePath),
+        "safe one-level Compile globs and literal DefineConstants append must capture: " + boundedGlobCapturePath);
+    CSharpHlsProjectCaptureResultV1 boundedGlobCapture = JsonSerializer.Deserialize<CSharpHlsProjectCaptureResultV1>(
+        await File.ReadAllBytesAsync(boundedGlobCapturePath), new JsonSerializerOptions { PropertyNameCaseInsensitive = true })!;
+    string[] boundedGlobSources = boundedGlobCapture.Snapshot.Sources.Where(source =>
+            !source.Path.StartsWith(CSharpHlsProjectCaptureV1.SdkGeneratedSourcePrefix, StringComparison.Ordinal))
+        .Select(source => source.Path).Order(StringComparer.Ordinal).ToArray();
+    Check(boundedGlobSources
+              .SequenceEqual(new[] { "CompilerFacts/Beta.cs", "SourceSnapshot/Alpha.cs" }, StringComparer.Ordinal) &&
+          boundedGlobCapture.Snapshot.Defines.Contains("HLS_GLOB") && boundedGlobCapture.Snapshot.Defines.Contains("HLS_COMPANION") &&
+          boundedGlobCapture.Snapshot.Defines.Contains("DEBUG") && boundedGlobCapture.Snapshot.Defines.Contains("NET11_0"),
+        "one-level glob expansion must exclude nested files and preserve each literal appended define");
+
+    string changedGlobProject = Path.Combine(boundedGlobRoot, "ChangedDefine.csproj");
+    await File.WriteAllTextAsync(changedGlobProject, (await File.ReadAllTextAsync(boundedGlobProject)).Replace(
+        "$(DefineConstants);HLS_GLOB;HLS_COMPANION", "$(Configuration);HLS_GLOB", StringComparison.Ordinal));
+    string changedDefineOutput = Path.Combine(boundedGlobRoot, "changed-define.json");
+    TextWriter changedDefineErrorOriginal = Console.Error;
+    using var changedDefineError = new StringWriter(System.Globalization.CultureInfo.InvariantCulture);
+    int changedDefineExit;
+    try
+    {
+        Console.SetError(changedDefineError);
+        changedDefineExit = await CircuitWeave.Cli.Program.Main(["csharp-hls", "capture-project", "--project", changedGlobProject,
+            "--tfm", "net11.0", "--configuration", "Debug", "--reference-pack", referencePack,
+            "--output", changedDefineOutput, "--dotnet-root", dotnetRoot]);
+    }
+    finally { Console.SetError(changedDefineErrorOriginal); }
+    Check(changedDefineExit == 2 && !File.Exists(changedDefineOutput) &&
+          changedDefineError.ToString().Contains("Unsupported, conditional or duplicate project property: DefineConstants", StringComparison.Ordinal),
+        "DefineConstants must refuse unrelated property expansion without writing a partial capture");
+    foreach ((string label, string value) in new[]
+    {
+        ("invalid-identifier", "$(DefineConstants);HLS-BAD"),
+        ("duplicate-identifier", "$(DefineConstants);HLS_DUP;HLS_DUP"),
+        ("empty-append", "$(DefineConstants);")
+    })
+    {
+        string invalidDefineProject = Path.Combine(boundedGlobRoot, "Invalid-Define-" + label + ".csproj");
+        await File.WriteAllTextAsync(invalidDefineProject, (await File.ReadAllTextAsync(boundedGlobProject)).Replace(
+            "$(DefineConstants);HLS_GLOB;HLS_COMPANION", value, StringComparison.Ordinal));
+        string invalidDefineOutput = Path.Combine(boundedGlobRoot, "invalid-define-" + label + ".json");
+        int invalidDefineExit = await CircuitWeave.Cli.Program.Main(["csharp-hls", "capture-project", "--project", invalidDefineProject,
+            "--tfm", "net11.0", "--configuration", "Debug", "--reference-pack", referencePack,
+            "--output", invalidDefineOutput, "--dotnet-root", dotnetRoot]);
+        Check(invalidDefineExit == 2 && !File.Exists(invalidDefineOutput),
+            "DefineConstants append must reject invalid, duplicate and empty literal identifiers: " + label);
+    }
+
+    foreach ((string label, string pattern) in new[]
+    {
+        ("recursive", "SourceSnapshot/**/*.cs"),
+        ("question", "SourceSnapshot/?*.cs"),
+        ("escape", "../*.cs"),
+        ("list", "SourceSnapshot/*.cs;CompilerFacts/*.cs")
+    })
+    {
+        string invalidProject = Path.Combine(boundedGlobRoot, "Invalid-" + label + ".csproj");
+        await File.WriteAllTextAsync(invalidProject, (await File.ReadAllTextAsync(boundedGlobProject)).Replace(
+            "SourceSnapshot/*.cs", pattern, StringComparison.Ordinal));
+        string invalidOutput = Path.Combine(boundedGlobRoot, "invalid-" + label + ".json");
+        int invalidExit = await CircuitWeave.Cli.Program.Main(["csharp-hls", "capture-project", "--project", invalidProject,
+            "--tfm", "net11.0", "--configuration", "Debug", "--reference-pack", referencePack,
+            "--output", invalidOutput, "--dotnet-root", dotnetRoot]);
+        Check(invalidExit == 2 && !File.Exists(invalidOutput), "unsupported Compile glob form must refuse: " + label);
+    }
+
+    await File.WriteAllTextAsync(Path.Combine(boundedGlobRoot, "SourceSnapshot", "Gamma.cs"),
+        "public static class Gamma { public static int Value => 3; }");
+    string changedMembershipOutput = Path.Combine(boundedGlobRoot, "changed-membership.json");
+    int changedMembershipExit = await CircuitWeave.Cli.Program.Main(["csharp-hls", "capture-project", "--project", boundedGlobProject,
+        "--tfm", "net11.0", "--configuration", "Debug", "--reference-pack", referencePack,
+        "--output", changedMembershipOutput, "--dotnet-root", dotnetRoot]);
+    Check(changedMembershipExit == 0 && File.Exists(changedMembershipOutput),
+        "a later capture must observe changed membership in a bounded Compile glob");
+    CSharpHlsProjectCaptureResultV1 changedMembership = JsonSerializer.Deserialize<CSharpHlsProjectCaptureResultV1>(
+        await File.ReadAllBytesAsync(changedMembershipOutput), new JsonSerializerOptions { PropertyNameCaseInsensitive = true })!;
+    CSharpHlsSnapshotFileV1[] changedGlobSources = changedMembership.Snapshot.Sources.Where(source =>
+        !source.Path.StartsWith(CSharpHlsProjectCaptureV1.SdkGeneratedSourcePrefix, StringComparison.Ordinal)).ToArray();
+    Check(changedGlobSources.Length == 3 && changedGlobSources.Any(source => source.Path == "SourceSnapshot/Gamma.cs") &&
+          changedGlobSources.All(source => source.Path != "SourceSnapshot/nested/Excluded.cs"),
+        "bounded glob recapture must include new direct children while continuing to exclude nested files");
+}
+finally
+{
+    string fullGlobRoot = Path.GetFullPath(boundedGlobRoot);
+    string fullTempRoot = Path.GetFullPath(Path.GetTempPath()).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+    if (!fullGlobRoot.StartsWith(fullTempRoot, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal) ||
+        !Path.GetFileName(fullGlobRoot).StartsWith("cw-hls-bounded-glob-", StringComparison.Ordinal))
+        throw new InvalidOperationException("Refusing to clean a glob fixture outside its owned temporary directory.");
+    if (Directory.Exists(fullGlobRoot))
+    {
+        DirectoryInfo fixtureDirectory = new(fullGlobRoot);
+        if ((fixtureDirectory.Attributes & FileAttributes.ReparsePoint) != 0)
+            throw new InvalidOperationException("Refusing to clean a reparse-point glob fixture directory.");
+        Directory.Delete(fullGlobRoot, recursive: true);
+    }
+}
 string packageReferenceProjectPath = Path.Combine(projectRoot, "PackageReference.csproj");
 await File.WriteAllTextAsync(packageReferenceProjectPath, (await File.ReadAllTextAsync(projectPath)).Replace(
     "</Project>", "  <ItemGroup><PackageReference Include=\"Example.Dependency\" Version=\"1.0.0\" /></ItemGroup>\n</Project>", StringComparison.Ordinal));
@@ -434,6 +659,220 @@ try
 catch (InvalidDataException) { rejectedAnalyzerDependencyRole = true; }
 Check(rejectedAnalyzerDependencyRole,
     "generator-inputs/v2 must reject analyzer dependencies placed in the executable analyzer role");
+string sdkRoslynProfileRoot = Path.Combine(Path.GetTempPath(), "cw-hls-sdk-roslyn-profile-" + Guid.NewGuid().ToString("N"));
+Directory.CreateDirectory(sdkRoslynProfileRoot);
+try
+{
+    string sdkRoslynProfileProject = Path.Combine(sdkRoslynProfileRoot, "RoslynProfile.csproj");
+    string sdkRoslynProfileProjectText = (await File.ReadAllTextAsync(projectPath)).Replace("</Project>", """
+      <ItemGroup><PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.12.0" Condition="'$(UseSdkRoslynForCompanion)' != 'true'" /></ItemGroup>
+      <ItemGroup Condition="'$(UseSdkRoslynForCompanion)' == 'true'"><AssemblyMetadata Include="CompanionSdkRoslynHost" Value="$(NETCoreSdkVersion)" /></ItemGroup>
+      <Import Project="SdkRoslynHost.targets" />
+    </Project>
+    """, StringComparison.Ordinal);
+    await File.WriteAllTextAsync(sdkRoslynProfileProject, sdkRoslynProfileProjectText);
+    foreach (string file in new[] { "logic.cs", "helper.cs", "other.cs", "rules.txt", "embedded.xml" })
+        File.Copy(Path.Combine(projectRoot, file), Path.Combine(sdkRoslynProfileRoot, file));
+    Directory.CreateDirectory(Path.Combine(sdkRoslynProfileRoot, "lib"));
+    File.Copy(Path.Combine(projectRoot, "lib", "CircuitWeave.Contracts.dll"),
+        Path.Combine(sdkRoslynProfileRoot, "lib", "CircuitWeave.Contracts.dll"));
+    string sdkRoslynTargetsFixture = Path.Combine(AppContext.BaseDirectory, "Fixtures", "ApprovedSdkRoslyn", "SdkRoslynHost.targets");
+    File.Copy(sdkRoslynTargetsFixture, Path.Combine(sdkRoslynProfileRoot, "SdkRoslynHost.targets"));
+
+    string sdkRoslynPackageCache = Path.Combine(sdkRoslynProfileRoot, "package-cache");
+    string sdkRoslynPackageFolder = Path.Combine(sdkRoslynPackageCache, "microsoft.codeanalysis.csharp", "5.12.0");
+    Directory.CreateDirectory(sdkRoslynPackageFolder);
+    string sdkRoslynPackageAssetPath = "lib/netstandard2.0/Microsoft.CodeAnalysis.CSharp.dll";
+    byte[] sdkRoslynPackageDll = File.ReadAllBytes(typeof(Microsoft.CodeAnalysis.CSharp.CSharpCompilation).Assembly.Location);
+    string sdkRoslynPackageArchivePath = Path.Combine(sdkRoslynPackageFolder, "microsoft.codeanalysis.csharp.5.12.0.nupkg");
+    using (var packageStream = File.Create(sdkRoslynPackageArchivePath))
+    using (var archive = new System.IO.Compression.ZipArchive(packageStream, System.IO.Compression.ZipArchiveMode.Create))
+    using (var entry = archive.CreateEntry(sdkRoslynPackageAssetPath).Open())
+        await entry.WriteAsync(sdkRoslynPackageDll);
+    byte[] sdkRoslynPackageArchive = await File.ReadAllBytesAsync(sdkRoslynPackageArchivePath);
+    string sdkRoslynPackageContentHash = Convert.ToBase64String(SHA512.HashData(sdkRoslynPackageArchive));
+    await File.WriteAllTextAsync(sdkRoslynPackageArchivePath + ".sha512", sdkRoslynPackageContentHash);
+    await File.WriteAllTextAsync(Path.Combine(sdkRoslynPackageFolder, ".nupkg.metadata"),
+        JsonSerializer.Serialize(new { version = 2, contentHash = sdkRoslynPackageContentHash, source = "local-test" }));
+    string sdkRoslynAssetsPath = Path.Combine(sdkRoslynProfileRoot, "obj", "project.assets.json");
+    Directory.CreateDirectory(Path.GetDirectoryName(sdkRoslynAssetsPath)!);
+    await File.WriteAllBytesAsync(sdkRoslynAssetsPath, JsonSerializer.SerializeToUtf8Bytes(new
+    {
+        version = 3,
+        targets = new Dictionary<string, object>
+        {
+            ["net11.0"] = new Dictionary<string, object>
+            {
+                ["Microsoft.CodeAnalysis.CSharp/5.12.0"] = new
+                {
+                    type = "package",
+                    compile = new Dictionary<string, object> { [sdkRoslynPackageAssetPath] = new { } }
+                }
+            }
+        },
+        libraries = new Dictionary<string, object>
+        {
+            ["Microsoft.CodeAnalysis.CSharp/5.12.0"] = new
+            {
+                type = "package", path = "microsoft.codeanalysis.csharp/5.12.0", sha512 = sdkRoslynPackageContentHash
+            }
+        },
+        project = new
+        {
+            restore = new { projectPath = sdkRoslynProfileProject },
+            frameworks = new Dictionary<string, object>
+            {
+                ["net11.0"] = new
+                {
+                    dependencies = new Dictionary<string, object>
+                    {
+                        ["Microsoft.CodeAnalysis.CSharp"] = new { target = "Package", version = "[5.12.0, )" }
+                    }
+                }
+            }
+        },
+        packageFolders = new Dictionary<string, object>
+        {
+            [sdkRoslynPackageCache + Path.DirectorySeparatorChar] = new { }
+        }
+    }));
+    byte[] sdkRoslynAssetsBaseline = await File.ReadAllBytesAsync(sdkRoslynAssetsPath);
+    string sdkRoslynProfileCapturePath = Path.Combine(sdkRoslynProfileRoot, "capture-v5.json");
+    int sdkRoslynProfileExit = await CircuitWeave.Cli.Program.Main(["csharp-hls", "capture-project", "--project", sdkRoslynProfileProject,
+        "--tfm", "net11.0", "--configuration", "Debug", "--reference-pack", referencePack,
+        "--output", sdkRoslynProfileCapturePath]);
+    Check(sdkRoslynProfileExit == 0 && File.Exists(sdkRoslynProfileCapturePath),
+        "exact Roslyn package condition, inactive metadata group and pinned target import must evaluate with UseSdkRoslynForCompanion=false");
+    CSharpHlsProjectCaptureResultV1 sdkRoslynProfileCapture = JsonSerializer.Deserialize<CSharpHlsProjectCaptureResultV1>(
+        await File.ReadAllBytesAsync(sdkRoslynProfileCapturePath), captureReadOptions)!;
+    byte[] sdkRoslynImportedTargetBytes = await File.ReadAllBytesAsync(Path.Combine(sdkRoslynProfileRoot, "SdkRoslynHost.targets"));
+    CSharpHlsBuildImportCaptureV1 sdkRoslynImport = sdkRoslynProfileCapture.BuildImports!.Single(row => row.Path == "SdkRoslynHost.targets");
+Check(sdkRoslynProfileCapture.SchemaVersion == CSharpHlsProjectCaptureV1.SchemaWithProjectOutputType &&
+          sdkRoslynProfileCapture.Snapshot.LanguageVersion == "15.0" &&
+          sdkRoslynProfileCapture.Snapshot.OutputType == "Library" &&
+          sdkRoslynProfileCapture.GraphRoot == sdkRoslynProfileRoot && sdkRoslynProfileCapture.UseSdkRoslynForCompanion == false &&
+          sdkRoslynImport.ProjectSha256 == sdkRoslynProfileCapture.ProjectSha256 &&
+          sdkRoslynImport.Sha256 == "dfcb7a2a9d2411eb5c8091133c1e2fd555a1e6c880ea0650332afef500b2e8b2" &&
+          Convert.FromBase64String(sdkRoslynImport.Base64).SequenceEqual(sdkRoslynImportedTargetBytes),
+        "capture v7 must bind effective LangVersion/outputType, fixed false profile and exact imported target bytes to the owner project");
+    CSharpHlsProjectCaptureV1.ValidateBuildImportClosure(sdkRoslynProfileCapture);
+    string sdkRoslynGraphRoot = Path.Combine(sdkRoslynProfileRoot, "Graph");
+    string sdkRoslynGraphHardwareBridge = Path.Combine(sdkRoslynGraphRoot, "HardwareBridge");
+    string sdkRoslynGraphNodeRoot = Path.Combine(sdkRoslynGraphRoot, "Roslyn");
+    Directory.CreateDirectory(sdkRoslynGraphHardwareBridge);
+    Directory.CreateDirectory(sdkRoslynGraphNodeRoot);
+    foreach (string file in new[] { "logic.cs", "helper.cs", "other.cs", "rules.txt", "embedded.xml" })
+    {
+        File.Copy(Path.Combine(projectRoot, file), Path.Combine(sdkRoslynGraphHardwareBridge, file));
+        File.Copy(Path.Combine(projectRoot, file), Path.Combine(sdkRoslynGraphNodeRoot, file));
+    }
+    foreach (string ownerRoot in new[] { sdkRoslynGraphHardwareBridge, sdkRoslynGraphNodeRoot })
+    {
+        Directory.CreateDirectory(Path.Combine(ownerRoot, "lib"));
+        File.Copy(Path.Combine(projectRoot, "lib", "CircuitWeave.Contracts.dll"),
+            Path.Combine(ownerRoot, "lib", "CircuitWeave.Contracts.dll"));
+    }
+    File.Copy(sdkRoslynTargetsFixture, Path.Combine(sdkRoslynGraphNodeRoot, "SdkRoslynHost.targets"));
+    string sdkRoslynGraphNodeProject = Path.Combine(sdkRoslynGraphNodeRoot, "RoslynProfile.csproj");
+    await File.WriteAllTextAsync(sdkRoslynGraphNodeProject, sdkRoslynProfileProjectText.Replace(
+        "<AssemblyName>HlsSmoke</AssemblyName>", "<AssemblyName>RoslynProfile</AssemblyName>", StringComparison.Ordinal));
+    JsonNode sdkRoslynGraphAssets = JsonNode.Parse(await File.ReadAllBytesAsync(sdkRoslynAssetsPath))!;
+    sdkRoslynGraphAssets["project"]!["restore"]!["projectPath"] = sdkRoslynGraphNodeProject;
+    string sdkRoslynGraphAssetsPath = Path.Combine(sdkRoslynGraphNodeRoot, "obj", "project.assets.json");
+    Directory.CreateDirectory(Path.GetDirectoryName(sdkRoslynGraphAssetsPath)!);
+    await File.WriteAllBytesAsync(sdkRoslynGraphAssetsPath, JsonSerializer.SerializeToUtf8Bytes(sdkRoslynGraphAssets));
+    string sdkRoslynGraphRootProject = Path.Combine(sdkRoslynGraphHardwareBridge, "HardwareBridge.csproj");
+    string sdkRoslynGraphRootProjectText = (await File.ReadAllTextAsync(projectPath)).Replace("</Project>", """
+      <ItemGroup><ProjectReference Include="../Roslyn/RoslynProfile.csproj" /></ItemGroup>
+    </Project>
+    """, StringComparison.Ordinal);
+    await File.WriteAllTextAsync(sdkRoslynGraphRootProject, sdkRoslynGraphRootProjectText);
+    string sdkRoslynGraphCapturePath = Path.Combine(sdkRoslynGraphRoot, "capture-v5-graph.json");
+    int sdkRoslynGraphExit = await CircuitWeave.Cli.Program.Main(["csharp-hls", "capture-project", "--project", sdkRoslynGraphRootProject,
+        "--tfm", "net11.0", "--configuration", "Debug", "--reference-pack", referencePack,
+        "--graph-root", sdkRoslynGraphRoot, "--output", sdkRoslynGraphCapturePath]);
+    Check(sdkRoslynGraphExit == 0 && File.Exists(sdkRoslynGraphCapturePath),
+        "capture v5 must propagate its false global property and child-owned imports through an explicit ProjectReference graph");
+    CSharpHlsProjectCaptureResultV1 sdkRoslynGraphCapture = JsonSerializer.Deserialize<CSharpHlsProjectCaptureResultV1>(
+        await File.ReadAllBytesAsync(sdkRoslynGraphCapturePath), captureReadOptions)!;
+    CSharpHlsProjectNodeSnapshotV1 sdkRoslynGraphNode = sdkRoslynGraphCapture.Snapshot.ProjectReferences!.Single();
+    CSharpHlsBuildImportCaptureV1 sdkRoslynGraphImport = sdkRoslynGraphCapture.BuildImports!.Single(row => row.Path == "SdkRoslynHost.targets");
+    Check(sdkRoslynGraphCapture.SchemaVersion == CSharpHlsProjectCaptureV1.SchemaWithProjectOutputType &&
+          sdkRoslynGraphCapture.Snapshot.LanguageVersion == "15.0" && sdkRoslynGraphNode.LanguageVersion == "15.0" &&
+          sdkRoslynGraphCapture.Snapshot.OutputType == "Library" && sdkRoslynGraphNode.OutputType == "Library" &&
+          sdkRoslynGraphCapture.GraphRoot == sdkRoslynGraphRoot && sdkRoslynGraphCapture.UseSdkRoslynForCompanion == false &&
+          sdkRoslynGraphNode.SourceRoot == sdkRoslynGraphNodeRoot && sdkRoslynGraphImport.ProjectSha256 == sdkRoslynGraphNode.ProjectSha256 &&
+          sdkRoslynGraphImport.ProjectSha256 != sdkRoslynGraphCapture.ProjectSha256 &&
+          sdkRoslynGraphImport.Sha256 == "dfcb7a2a9d2411eb5c8091133c1e2fd555a1e6c880ea0650332afef500b2e8b2",
+        "capture v5 must bind the Roslyn import to the child project SHA, not the HardwareBridge root project");
+    CSharpHlsProjectCaptureV1.ValidateBuildImportClosure(sdkRoslynGraphCapture);
+    JsonNode staleSdkRoslynAssets = JsonNode.Parse(sdkRoslynAssetsBaseline)!;
+    staleSdkRoslynAssets["project"]!["frameworks"]!["net11.0"]!["dependencies"]!["Microsoft.CodeAnalysis.CSharp"]!["version"] = "[5.11.0, )";
+    await File.WriteAllBytesAsync(sdkRoslynAssetsPath, JsonSerializer.SerializeToUtf8Bytes(staleSdkRoslynAssets));
+    string staleSdkRoslynCapture = Path.Combine(sdkRoslynProfileRoot, "stale-assets.json");
+    int staleSdkRoslynExit = await CircuitWeave.Cli.Program.Main(["csharp-hls", "capture-project", "--project", sdkRoslynProfileProject,
+        "--tfm", "net11.0", "--configuration", "Debug", "--reference-pack", referencePack,
+        "--output", staleSdkRoslynCapture]);
+    Check(staleSdkRoslynExit == 2 && !File.Exists(staleSdkRoslynCapture),
+        "capture v5 must refuse restored assets whose exact PackageReference version differs");
+    await File.WriteAllBytesAsync(sdkRoslynAssetsPath, sdkRoslynAssetsBaseline);
+    CSharpHlsProjectCaptureResultV1[] invalidV5Captures =
+    [
+        sdkRoslynProfileCapture with { UseSdkRoslynForCompanion = true },
+        sdkRoslynProfileCapture with { BuildImports = sdkRoslynProfileCapture.BuildImports!.Select(row => row.Path == "SdkRoslynHost.targets" ? row with { Sha256 = new string('0', 64) } : row).ToArray() },
+        sdkRoslynProfileCapture with { BuildImports = sdkRoslynProfileCapture.BuildImports!.Select(row => row.Path == "SdkRoslynHost.targets" ? row with { Path = "../SdkRoslynHost.targets" } : row).ToArray() }
+    ];
+    foreach (CSharpHlsProjectCaptureResultV1 invalidCapture in invalidV5Captures)
+    {
+        bool refused = false;
+        try { CSharpHlsProjectCaptureV1.ValidateBuildImportClosure(invalidCapture); }
+        catch (InvalidDataException) { refused = true; }
+        Check(refused, "capture v5 must refuse a changed profile marker or tampered imported-target path/SHA");
+    }
+    string wrongPackageConditionCapture = Path.Combine(sdkRoslynProfileRoot, "wrong-package-condition.json");
+    string wrongPackageConditionProject = Path.Combine(sdkRoslynProfileRoot, "WrongPackageCondition.csproj");
+    await File.WriteAllTextAsync(wrongPackageConditionProject, sdkRoslynProfileProjectText.Replace(
+        "'$(UseSdkRoslynForCompanion)' != 'true'", "'$(UseSdkRoslynForCompanion)' == 'false'", StringComparison.Ordinal));
+    int wrongPackageConditionExit = await CircuitWeave.Cli.Program.Main(["csharp-hls", "capture-project", "--project", wrongPackageConditionProject,
+        "--tfm", "net11.0", "--configuration", "Debug", "--reference-pack", referencePack,
+        "--output", wrongPackageConditionCapture]);
+    Check(wrongPackageConditionExit == 2 && !File.Exists(wrongPackageConditionCapture),
+        "capture v5 must reject a semantically similar but non-exact PackageReference condition");
+    string wrongMetadataConditionProject = Path.Combine(sdkRoslynProfileRoot, "WrongMetadataCondition.csproj");
+    await File.WriteAllTextAsync(wrongMetadataConditionProject, sdkRoslynProfileProjectText.Replace(
+        "'$(UseSdkRoslynForCompanion)' == 'true'", "'$(UseSdkRoslynForCompanion)' == 'false'", StringComparison.Ordinal));
+    string wrongMetadataConditionCapture = Path.Combine(sdkRoslynProfileRoot, "wrong-metadata-condition.json");
+    int wrongMetadataConditionExit = await CircuitWeave.Cli.Program.Main(["csharp-hls", "capture-project", "--project", wrongMetadataConditionProject,
+        "--tfm", "net11.0", "--configuration", "Debug", "--reference-pack", referencePack,
+        "--output", wrongMetadataConditionCapture]);
+    Check(wrongMetadataConditionExit == 2 && !File.Exists(wrongMetadataConditionCapture),
+        "capture v5 must reject a non-exact complementary inactive AssemblyMetadata condition");
+    string wrongImportProject = Path.Combine(sdkRoslynProfileRoot, "WrongImport.csproj");
+    await File.WriteAllTextAsync(wrongImportProject, sdkRoslynProfileProjectText.Replace(
+        "<Import Project=\"SdkRoslynHost.targets\" />", "<Import Project=\"../SdkRoslynHost.targets\" />", StringComparison.Ordinal));
+    string wrongImportCapture = Path.Combine(sdkRoslynProfileRoot, "wrong-import.json");
+    int wrongImportExit = await CircuitWeave.Cli.Program.Main(["csharp-hls", "capture-project", "--project", wrongImportProject,
+        "--tfm", "net11.0", "--configuration", "Debug", "--reference-pack", referencePack,
+        "--output", wrongImportCapture]);
+    Check(wrongImportExit == 2 && !File.Exists(wrongImportCapture),
+        "capture v5 must reject import path changes outside the exact local SdkRoslynHost.targets path");
+    await File.AppendAllTextAsync(Path.Combine(sdkRoslynProfileRoot, "SdkRoslynHost.targets"), "<!-- changed -->");
+    string changedImportCapture = Path.Combine(sdkRoslynProfileRoot, "changed-import.json");
+    int changedImportExit = await CircuitWeave.Cli.Program.Main(["csharp-hls", "capture-project", "--project", sdkRoslynProfileProject,
+        "--tfm", "net11.0", "--configuration", "Debug", "--reference-pack", referencePack,
+        "--output", changedImportCapture]);
+    Check(changedImportExit == 2 && !File.Exists(changedImportCapture),
+        "capture v5 must refuse changed bytes for the exact approved SdkRoslynHost.targets path");
+}
+finally
+{
+    string fullProfileRoot = Path.GetFullPath(sdkRoslynProfileRoot);
+    string fullTempRoot = Path.GetFullPath(Path.GetTempPath()).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+    if (!fullProfileRoot.StartsWith(fullTempRoot, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal) ||
+        !Path.GetFileName(fullProfileRoot).StartsWith("cw-hls-sdk-roslyn-profile-", StringComparison.Ordinal))
+        throw new InvalidOperationException("Refusing to clean a Roslyn profile fixture outside its owned temporary directory.");
+    if (Directory.Exists(fullProfileRoot)) Directory.Delete(fullProfileRoot, recursive: true);
+}
 string loadedRoslynRoot = Path.GetDirectoryName(typeof(Microsoft.CodeAnalysis.CSharp.CSharpCompilation).Assembly.Location)!;
 var generatorHostPins = new CSharpHlsGeneratorSandboxHostPinsV1(
     CSharpHlsProjectGeneratorSandboxRequestFactoryV1.HostPinsSchema,
@@ -685,8 +1124,8 @@ await File.WriteAllTextAsync(Path.Combine(childProjectDirectory, "Child.csproj")
 string graphRootProjectText = (await File.ReadAllTextAsync(projectPath))
     .Replace("<AssemblyName>HlsSmoke</AssemblyName>", "<AssemblyName>GraphRoot</AssemblyName>", StringComparison.Ordinal)
     .Replace("<Compile Include=\"logic.cs\" />", "<Compile Include=\"GraphRoot.cs\" />", StringComparison.Ordinal)
-    .Replace("        <Compile Include=\"helper.cs\" />\n", "", StringComparison.Ordinal)
-    .Replace("        <Compile Include=\"other.cs\" />\n", "", StringComparison.Ordinal)
+    .Replace("<Compile Include=\"helper.cs\" />", "", StringComparison.Ordinal)
+    .Replace("<Compile Include=\"other.cs\" />", "", StringComparison.Ordinal)
     .Replace("</Project>", "  <ItemGroup><ProjectReference Include=\"child/Child.csproj\" /></ItemGroup>\n</Project>", StringComparison.Ordinal);
 File.Delete(Path.Combine(projectRoot, ".editorconfig"));
 await File.WriteAllTextAsync(projectGraphProjectPath, graphRootProjectText);
@@ -713,6 +1152,99 @@ Check(childGraphNode.AssemblyName == "HlsChild" && childGraphNode.TargetFramewor
       childGraphNode.Sources.Single().Sha256 == Sha(await File.ReadAllBytesAsync(Path.Combine(childProjectDirectory, "Helper.cs"))) &&
       childGraphNode.ProjectSha256 == Sha(await File.ReadAllBytesAsync(Path.Combine(childProjectDirectory, "Child.csproj"))),
     "ProjectReference node must bind child project, TFM/configuration and exact source bytes");
+string boundedGraphWorkspace = Path.Combine(Path.GetTempPath(), "cw-hls-graph-boundary-" + Guid.NewGuid().ToString("N"));
+string boundedGraphHardwareBridge = Path.Combine(boundedGraphWorkspace, "HardwareBridge");
+string boundedGraphRoslyn = Path.Combine(boundedGraphWorkspace, "Roslyn");
+Directory.CreateDirectory(boundedGraphHardwareBridge);
+Directory.CreateDirectory(Path.Combine(boundedGraphRoslyn, "lib"));
+Directory.CreateDirectory(Path.Combine(boundedGraphHardwareBridge, "lib"));
+File.Copy(Path.Combine(projectRoot, "GraphRoot.cs"), Path.Combine(boundedGraphHardwareBridge, "GraphRoot.cs"));
+File.Copy(Path.Combine(projectRoot, "lib", "CircuitWeave.Contracts.dll"),
+    Path.Combine(boundedGraphHardwareBridge, "lib", "CircuitWeave.Contracts.dll"));
+File.Copy(Path.Combine(projectRoot, "rules.txt"), Path.Combine(boundedGraphHardwareBridge, "rules.txt"));
+File.Copy(Path.Combine(projectRoot, "embedded.xml"), Path.Combine(boundedGraphHardwareBridge, "embedded.xml"));
+File.Copy(Path.Combine(childProjectDirectory, "Helper.cs"), Path.Combine(boundedGraphRoslyn, "Helper.cs"));
+File.Copy(Path.Combine(childProjectDirectory, "lib", "CircuitWeave.Contracts.dll"),
+    Path.Combine(boundedGraphRoslyn, "lib", "CircuitWeave.Contracts.dll"));
+string boundedGraphChildProject = Path.Combine(boundedGraphRoslyn, "Child.csproj");
+File.Copy(Path.Combine(childProjectDirectory, "Child.csproj"), boundedGraphChildProject);
+string boundedGraphRootProject = Path.Combine(boundedGraphHardwareBridge, "HardwareBridge.csproj");
+await File.WriteAllTextAsync(boundedGraphRootProject, graphRootProjectText.Replace(
+    "child/Child.csproj", "../Roslyn/Child.csproj", StringComparison.Ordinal));
+string implicitBoundaryCapture = Path.Combine(boundedGraphWorkspace, "implicit-boundary.json");
+int implicitBoundaryExit = await CircuitWeave.Cli.Program.Main(["csharp-hls", "capture-project", "--project", boundedGraphRootProject,
+    "--tfm", "net11.0", "--configuration", "Debug", "--reference-pack", referencePack,
+    "--output", implicitBoundaryCapture]);
+Check(implicitBoundaryExit == 2 && !File.Exists(implicitBoundaryCapture),
+    "omitting --graph-root must retain the original root-project-directory boundary");
+string explicitBoundaryCapturePath = Path.Combine(boundedGraphWorkspace, "explicit-boundary.json");
+int explicitBoundaryExit = await CircuitWeave.Cli.Program.Main(["csharp-hls", "capture-project", "--project", boundedGraphRootProject,
+    "--tfm", "net11.0", "--configuration", "Debug", "--reference-pack", referencePack,
+    "--output", explicitBoundaryCapturePath, "--graph-root", boundedGraphWorkspace]);
+Check(explicitBoundaryExit == 0 && File.Exists(explicitBoundaryCapturePath),
+    "an explicit common graph root must admit a sibling ProjectReference inside that root");
+CSharpHlsProjectCaptureResultV1 explicitBoundaryCapture = JsonSerializer.Deserialize<CSharpHlsProjectCaptureResultV1>(
+    await File.ReadAllBytesAsync(explicitBoundaryCapturePath), captureReadOptions)!;
+string expectedRelativeNodeId = "p-" + Sha(Encoding.UTF8.GetBytes("Roslyn/Child.csproj"))[..32];
+    Check(explicitBoundaryCapture.SchemaVersion == CSharpHlsProjectCaptureV1.SchemaWithProjectOutputType &&
+      explicitBoundaryCapture.Snapshot.LanguageVersion == "15.0" &&
+      explicitBoundaryCapture.Snapshot.ProjectReferences!.Single().LanguageVersion == "15.0" &&
+      explicitBoundaryCapture.Snapshot.OutputType == "Library" &&
+      explicitBoundaryCapture.Snapshot.ProjectReferences!.Single().OutputType == "Library" &&
+      explicitBoundaryCapture.GraphRoot == Path.GetFullPath(boundedGraphWorkspace) &&
+      explicitBoundaryCapture.Snapshot.SourceRoot == boundedGraphHardwareBridge &&
+      explicitBoundaryCapture.Snapshot.ProjectReferences!.Single().SourceRoot == boundedGraphRoslyn &&
+      explicitBoundaryCapture.Snapshot.ProjectReferences!.Single().ProjectId == expectedRelativeNodeId,
+    "capture v7 must bind each node LangVersion/outputType, pin common graph root, retain per-project roots and derive stable node ids");
+CSharpHlsProjectCaptureV1.ValidateBuildImportClosure(explicitBoundaryCapture);
+string outsideBoundaryCapturePath = Path.Combine(boundedGraphWorkspace, "outside-boundary.json");
+string outsideBoundaryProject = Path.Combine(boundedGraphHardwareBridge, "Outside.csproj");
+await File.WriteAllTextAsync(outsideBoundaryProject, graphRootProjectText.Replace(
+    "child/Child.csproj", "../../Outside/Child.csproj", StringComparison.Ordinal));
+int outsideBoundaryExit = await CircuitWeave.Cli.Program.Main(["csharp-hls", "capture-project", "--project", outsideBoundaryProject,
+    "--tfm", "net11.0", "--configuration", "Debug", "--reference-pack", referencePack,
+    "--output", outsideBoundaryCapturePath, "--graph-root", boundedGraphWorkspace]);
+Check(outsideBoundaryExit == 2 && !File.Exists(outsideBoundaryCapturePath),
+    "an explicit graph root must continue to refuse ProjectReferences escaping that boundary");
+string absoluteReferenceProject = Path.Combine(boundedGraphHardwareBridge, "AbsoluteReference.csproj");
+await File.WriteAllTextAsync(absoluteReferenceProject, graphRootProjectText.Replace(
+    "child/Child.csproj", boundedGraphChildProject.Replace('\\', '/'), StringComparison.Ordinal));
+string absoluteReferenceCapture = Path.Combine(boundedGraphWorkspace, "absolute-reference.json");
+int absoluteReferenceExit = await CircuitWeave.Cli.Program.Main(["csharp-hls", "capture-project", "--project", absoluteReferenceProject,
+    "--tfm", "net11.0", "--configuration", "Debug", "--reference-pack", referencePack,
+    "--output", absoluteReferenceCapture, "--graph-root", boundedGraphWorkspace]);
+Check(absoluteReferenceExit == 2 && !File.Exists(absoluteReferenceCapture),
+    "an explicit graph root must not admit absolute ProjectReference Include paths");
+string wildcardReferenceProject = Path.Combine(boundedGraphHardwareBridge, "WildcardReference.csproj");
+await File.WriteAllTextAsync(wildcardReferenceProject, graphRootProjectText.Replace(
+    "child/Child.csproj", "../Roslyn/*.csproj", StringComparison.Ordinal));
+string wildcardReferenceCapture = Path.Combine(boundedGraphWorkspace, "wildcard-reference.json");
+int wildcardReferenceExit = await CircuitWeave.Cli.Program.Main(["csharp-hls", "capture-project", "--project", wildcardReferenceProject,
+    "--tfm", "net11.0", "--configuration", "Debug", "--reference-pack", referencePack,
+    "--output", wildcardReferenceCapture, "--graph-root", boundedGraphWorkspace]);
+Check(wildcardReferenceExit == 2 && !File.Exists(wildcardReferenceCapture),
+    "an explicit graph root must not admit wildcard ProjectReference Include paths");
+string wrongBoundaryCapturePath = Path.Combine(boundedGraphWorkspace, "wrong-root.json");
+int wrongBoundaryExit = await CircuitWeave.Cli.Program.Main(["csharp-hls", "capture-project", "--project", boundedGraphRootProject,
+    "--tfm", "net11.0", "--configuration", "Debug", "--reference-pack", referencePack,
+    "--output", wrongBoundaryCapturePath, "--graph-root", boundedGraphRoslyn]);
+Check(wrongBoundaryExit == 2 && !File.Exists(wrongBoundaryCapturePath),
+    "an explicit graph root that does not contain the root project must be refused");
+string linkedGraphProject = Path.Combine(boundedGraphHardwareBridge, "LinkedProject.csproj");
+await File.WriteAllTextAsync(linkedGraphProject, graphRootProjectText.Replace(
+    "child/Child.csproj", "linked/Child.csproj", StringComparison.Ordinal));
+string linkedGraphDirectory = Path.Combine(boundedGraphHardwareBridge, "linked");
+if (TryCreateLinkedDirectory(linkedGraphDirectory, boundedGraphRoslyn))
+{
+    string linkedBoundaryCapture = Path.Combine(boundedGraphWorkspace, "linked-boundary.json");
+    int linkedBoundaryExit = await CircuitWeave.Cli.Program.Main(["csharp-hls", "capture-project", "--project", linkedGraphProject,
+        "--tfm", "net11.0", "--configuration", "Debug", "--reference-pack", referencePack,
+        "--output", linkedBoundaryCapture, "--graph-root", boundedGraphWorkspace]);
+    Check(linkedBoundaryExit == 2 && !File.Exists(linkedBoundaryCapture),
+        "an explicit graph boundary must refuse ProjectReference traversal through a reparse point");
+    Directory.Delete(linkedGraphDirectory);
+}
+Directory.Delete(boundedGraphWorkspace, recursive: true);
 await File.WriteAllTextAsync(Path.Combine(childProjectDirectory, "analyzer-data.txt"), "child analyzer data");
 string childWithInputsProjectPath = Path.Combine(childProjectDirectory, "ChildWithInputs.csproj");
 await File.WriteAllTextAsync(childWithInputsProjectPath, (await File.ReadAllTextAsync(Path.Combine(childProjectDirectory, "Child.csproj")))
@@ -764,10 +1296,17 @@ var metadataRows = projectCapture.Snapshot.MetadataReferences.Select(f => (f.Pat
 var pinnedHlsInputs = new PinnedRoslynCandidateInputs(projectCapture.Snapshot.PrimarySourcePath,
     projectCapture.Snapshot.AssemblyName, sourceRows, metadataRows, projectCapture.Snapshot.Defines,
     projectCapture.Configuration, projectCapture.TargetFramework, projectCapture.ProjectSha256,
-    projectCapture.Snapshot.Coverage, projectCapture.Snapshot.CompileItemMode);
+    projectCapture.Snapshot.Coverage, projectCapture.Snapshot.CompileItemMode,
+    nullableMode: projectCapture.Snapshot.NullableMode!, implicitUsingsMode: projectCapture.Snapshot.ImplicitUsingsMode!,
+    languageVersion: projectCapture.Snapshot.LanguageVersion, outputType: projectCapture.Snapshot.OutputType);
 var hlsToolchain = new HwToolchainIdentity(CSharpHlsRequestReaderV2.BuildSdkVersion, "15.0", "hwp-scalar-v1", "circt",
     typeof(Microsoft.CodeAnalysis.CSharp.CSharpCompilation).Assembly.GetName().Version!.ToString());
 string hlsSnapshotDigest = pinnedHlsInputs.ComputeInputsDigest(hlsToolchain);
+var legacyRequestInputs = new PinnedRoslynCandidateInputs(projectCapture.Snapshot.PrimarySourcePath,
+    projectCapture.Snapshot.AssemblyName, sourceRows, metadataRows, projectCapture.Snapshot.Defines,
+    projectCapture.Configuration, projectCapture.TargetFramework, projectCapture.ProjectSha256,
+    projectCapture.Snapshot.Coverage, projectCapture.Snapshot.CompileItemMode);
+string legacyRequestDigest = legacyRequestInputs.ComputeInputsDigest(hlsToolchain);
 byte[] sandboxAnalyzerBytes = "generator-image"u8.ToArray();
 RoslynSandboxBlob sandboxAnalyzer = new("analyzers/Fixture.Generator.dll", sandboxAnalyzerBytes, Sha(sandboxAnalyzerBytes));
 var capturedGeneratorInputs = projectCapture.Snapshot.GeneratorInputs! with
@@ -775,13 +1314,18 @@ var capturedGeneratorInputs = projectCapture.Snapshot.GeneratorInputs! with
     Analyzers = [new CSharpHlsSnapshotFileV1(sandboxAnalyzer.SandboxRelativePath, sandboxAnalyzer.Sha256,
         Convert.ToBase64String(sandboxAnalyzerBytes))]
 };
-var generatorSnapshot = projectCapture.Snapshot with { GeneratorInputs = capturedGeneratorInputs };
+var generatorSnapshot = projectCapture.Snapshot with
+{
+    GeneratorInputs = capturedGeneratorInputs
+};
 string generatorInputsDigest = CSharpHlsRequestReaderV2.ValidateGeneratorInputsV2(capturedGeneratorInputs);
 var pinnedGeneratorInputs = new PinnedRoslynCandidateInputs(projectCapture.Snapshot.PrimarySourcePath,
     projectCapture.Snapshot.AssemblyName, sourceRows, metadataRows, projectCapture.Snapshot.Defines,
     projectCapture.Configuration, projectCapture.TargetFramework, projectCapture.ProjectSha256,
     projectCapture.Snapshot.Coverage, projectCapture.Snapshot.CompileItemMode,
-    generatorInputsDigest: generatorInputsDigest);
+    generatorInputsDigest: generatorInputsDigest,
+    nullableMode: projectCapture.Snapshot.NullableMode!, implicitUsingsMode: projectCapture.Snapshot.ImplicitUsingsMode!,
+    languageVersion: projectCapture.Snapshot.LanguageVersion, outputType: projectCapture.Snapshot.OutputType);
 string observerInputSnapshotDigest = pinnedGeneratorInputs.ComputeInputsDigest(hlsToolchain);
 byte[] sandboxProfile = JsonSerializer.SerializeToUtf8Bytes(new
 {
@@ -1007,6 +1551,8 @@ var multiRootCompanionSet = companionSet with
         }]
 };
 byte[] multiRootCompanionSource = CSharpHlsCompanionCSharpSourceV1.Generate(multiRootCompanionSet);
+var legacyMultiRootCompanionSet = multiRootCompanionSet with { SnapshotSha256 = legacyRequestDigest };
+byte[] legacyMultiRootCompanionSource = CSharpHlsCompanionCSharpSourceV1.Generate(legacyMultiRootCompanionSet);
 byte[] unknownCompanionField = Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(companionJson).TrimEnd('}') + ",\"unknown\":true}");
 bool rejectedUnknownCompanionField = false;
 try { _ = CSharpHlsCompanionSchemas.Parse(unknownCompanionField); }
@@ -1028,17 +1574,27 @@ var hlsProducerToolchain = new CSharpHlsToolchainV1(CSharpHlsRequestReaderV2.Bui
         ? null : CirctScalarCandidateEmitter.QualifiedExecutableSha256);
 var positiveRequest = new CSharpHlsRequestV2(CSharpHlsRequestReaderV2.Schema, CSharpHlsRequestReaderV2.Profile,
     projectCapture.Configuration,
-    projectCapture.Snapshot with { SourceRoot = @"C:\cw-hls\fixture", GeneratorInputs = null },
+    projectCapture.Snapshot with
+    {
+        SourceRoot = @"C:\cw-hls\fixture", GeneratorInputs = null,
+        NullableMode = null, ImplicitUsingsMode = null, LanguageVersion = null,
+        OutputType = null
+    },
     new CSharpHlsRootSelectorV1("HlsSmoke.Logic", "Add", ["System.UInt32", "System.UInt32"], "System.UInt32"),
     new CSharpHlsIntentV1("hls_add", "hls-smoke-add", 32, "unsigned"),
     new CSharpHlsTargetV1("generic", "portable"),
     hlsProducerToolchain,
     new CSharpHlsSourceIdentityV1("https://example.invalid/cw-hls-smoke", "0123456789abcdef0123456789abcdef01234567"),
-    new CSharpHlsCompanionPayloadV1(Sha(multiRootCompanionSource), Convert.ToBase64String(multiRootCompanionSource)));
+    new CSharpHlsCompanionPayloadV1(Sha(legacyMultiRootCompanionSource), Convert.ToBase64String(legacyMultiRootCompanionSource)));
 var generatedSourceEntries = generatedManifest.ToSnapshotEntries();
 var generatedSnapshot = generatedManifest.AttachToSnapshot(generatorSnapshot,
     positiveRequest.Configuration, hlsToolchain, sandboxRequest);
-var attachCapture = projectCapture with { Snapshot = generatorSnapshot };
+var attachCapture = projectCapture with { Snapshot = generatorSnapshot with
+{
+    NullableMode = projectCapture.Snapshot.NullableMode,
+    ImplicitUsingsMode = projectCapture.Snapshot.ImplicitUsingsMode,
+    LanguageVersion = projectCapture.Snapshot.LanguageVersion
+} };
 byte[] attachCaptureBytes = JsonSerializer.SerializeToUtf8Bytes(attachCapture,
     new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = false });
 byte[] attachRequestBytes = RoslynGeneratorSandboxRequestJsonV2.SerializeCanonical(sandboxRequest);
@@ -1079,14 +1635,19 @@ PinnedRoslynCandidateInputs zeroOutputInputs = new(zeroOutputSnapshot.PrimarySou
     generatorObservation: new PinnedRoslynGeneratorObservationV1(
         zeroOutputSnapshot.GeneratorObservation!.InputSnapshotSha256,
         zeroOutputSnapshot.GeneratorObservation.SandboxRequestSha256, 0,
-        zeroOutputSnapshot.GeneratorObservation.Evidence, zeroOutputSnapshot.GeneratorObservation.Execution));
+        zeroOutputSnapshot.GeneratorObservation.Evidence, zeroOutputSnapshot.GeneratorObservation.Execution),
+    nullableMode: zeroOutputSnapshot.NullableMode!, implicitUsingsMode: zeroOutputSnapshot.ImplicitUsingsMode!,
+    languageVersion: zeroOutputSnapshot.LanguageVersion, outputType: zeroOutputSnapshot.OutputType);
 string zeroOutputDigest = zeroOutputInputs.ComputeInputsDigest(hlsToolchain);
 byte[] zeroOutputCompanion = CSharpHlsCompanionSchemas.SerializeCanonical(
     multiRootCompanionSet with { SnapshotSha256 = zeroOutputDigest });
+byte[] zeroOutputCaptureBytes = JsonSerializer.SerializeToUtf8Bytes(projectCapture with { Snapshot = zeroOutputSnapshot },
+    new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = false });
 byte[] zeroOutputRequest = CSharpHlsRequestReaderV2.SerializeCanonical(positiveRequest with
 {
-    SchemaVersion = CSharpHlsRequestReaderV2.SchemaWithGeneratorObservations,
+    SchemaVersion = CSharpHlsRequestReaderV2.SchemaWithProjectOutputType,
     Snapshot = zeroOutputSnapshot,
+    CaptureSha256 = Sha(zeroOutputCaptureBytes),
     Companion = new(Sha(zeroOutputCompanion), Convert.ToBase64String(zeroOutputCompanion))
 });
 CSharpHlsRequestResultV2 zeroOutputRead = CSharpHlsRequestReaderV2.Read(
@@ -1097,9 +1658,9 @@ var preObservationContext = new CSharpHlsSemanticRequestContextV1(
     CSharpHlsSemanticRequestFactoryV1.ContextSchema, positiveRequest.ProfileId, positiveRequest.Configuration,
     positiveRequest.Root, positiveRequest.Intent, positiveRequest.Target, positiveRequest.Toolchain,
     positiveRequest.SourceIdentity, Sha(companionJson), companionJson);
+string zeroOutputDigestV12 = zeroOutputDigest;
 var observedCapture = projectCapture with { Snapshot = zeroOutputSnapshot };
-byte[] observedCaptureBytes = JsonSerializer.SerializeToUtf8Bytes(observedCapture,
-    new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = false });
+byte[] observedCaptureBytes = zeroOutputCaptureBytes;
 byte[] preObservationContextBytes = JsonSerializer.SerializeToUtf8Bytes(preObservationContext,
     new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = false });
 CSharpHlsSemanticContextBindingResultV1 reboundContext = CSharpHlsSemanticRequestFactoryV1.BindCompanionToCapture(
@@ -1109,8 +1670,11 @@ Check(reboundContext.Status == "Ready" && reboundContext.ContextBytes is { Lengt
     $"Core companion binder must return a canonical context for the exact observed capture: {reboundContext.Code} {reboundContext.Message}");
 var reboundContextModel = JsonSerializer.Deserialize<CSharpHlsSemanticRequestContextV1>(reboundContext.ContextBytes!,
     new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase })!;
-Check(CSharpHlsSemanticRequestFactoryV1.Create(observedCaptureBytes, Sha(observedCaptureBytes), reboundContextModel).Status == "Ready",
-    "rebound companion context must pass the ordinary fail-closed semantic request factory");
+CSharpHlsSemanticRequestFactoryResultV1 v12ObservedRequest = CSharpHlsSemanticRequestFactoryV1.Create(
+    observedCaptureBytes, Sha(observedCaptureBytes), reboundContextModel);
+Check(v12ObservedRequest.Status == "Ready" &&
+      CSharpHlsRequestReaderV2.Read(v12ObservedRequest.RequestBytes!, v12ObservedRequest.RequestSha256!).SnapshotDigest == zeroOutputDigestV12,
+    "rebound companion context must pass the ordinary v12 factory with the language-bound zero-output observation digest");
 var reorderedCapture = projectCapture with
 {
     Snapshot = projectCapture.Snapshot with
@@ -1121,6 +1685,14 @@ var reorderedCapture = projectCapture with
 };
 Check(reorderedCapture.Snapshot.Sources.Count > 1,
     "source-order regression fixture must include multiple captured compiler inputs");
+var csharp13GeneratorCapture = projectCapture with
+{ Snapshot = projectCapture.Snapshot with { LanguageVersion = "13.0" } };
+RoslynGeneratorSandboxRequest csharp13GeneratorRequest =
+    CSharpHlsProjectGeneratorSandboxRequestFactoryV1.Create(csharp13GeneratorCapture, generatorHostPins,
+        out _);
+using (JsonDocument csharp13GeneratorProfile = JsonDocument.Parse(csharp13GeneratorRequest.Profile.Bytes))
+    Check(csharp13GeneratorProfile.RootElement.GetProperty("languageVersion").GetString() == "13.0",
+        "generator execution profile must preserve the captured project LangVersion");
 RoslynGeneratorSandboxRequest reorderedGeneratorRequest =
     CSharpHlsProjectGeneratorSandboxRequestFactoryV1.Create(reorderedCapture, generatorHostPins,
         out string reorderedInputSnapshotSha256);
@@ -1145,16 +1717,17 @@ Check(refusedRebind.Status == "Refused" && refusedRebind.Code == "CWHLS1001" && 
     "Core companion binder must refuse a capture whose external SHA pin differs");
 byte[] changedZeroObservationRequest = CSharpHlsRequestReaderV2.SerializeCanonical(positiveRequest with
     {
-        SchemaVersion = CSharpHlsRequestReaderV2.SchemaWithGeneratorObservations,
+        SchemaVersion = CSharpHlsRequestReaderV2.SchemaWithProjectOutputType,
         Snapshot = zeroOutputSnapshot with
         {
             GeneratorObservation = zeroOutputSnapshot.GeneratorObservation! with
             { SandboxRequestSha256 = new string('f', 64) }
         },
+        CaptureSha256 = Sha(zeroOutputCaptureBytes),
         Companion = new(Sha(zeroOutputCompanion), Convert.ToBase64String(zeroOutputCompanion))
     });
 Check(CSharpHlsRequestReaderV2.Read(changedZeroObservationRequest, Sha(changedZeroObservationRequest)).Status == "Refused",
-    "request v8 must fail closed when a zero-output observation request digest differs from its companion-bound compiler digest");
+    "request v12 must fail closed when a zero-output observation request digest differs from its companion-bound compiler digest");
 string refusedAttachPath = Path.Combine(projectRoot, "attach-generated-refused.json");
 TextWriter attachErrorOriginal = Console.Error;
 using var attachError = new StringWriter(System.Globalization.CultureInfo.InvariantCulture);
@@ -1192,8 +1765,9 @@ try
 }
 finally { Console.SetError(malformedAttachErrorOriginal); }
 Check(malformedAttachExit == 2 && !File.Exists(malformedAttachOutput) &&
-      malformedAttachError.ToString().Contains("complete supported SDK project capture", StringComparison.Ordinal),
-    "attach-generated CLI must refuse a correctly pinned but incomplete capture envelope");
+      (malformedAttachError.ToString().Contains("complete supported SDK project capture", StringComparison.Ordinal) ||
+       malformedAttachError.ToString().Contains("Capture v6 requires a supported effective root LangVersion", StringComparison.Ordinal)),
+    "attach-generated CLI must refuse a correctly pinned but incomplete capture envelope with a schema-specific diagnostic");
 bool rejectedGeneratedManifestForWrongSnapshot = false;
 try
 {
@@ -1231,14 +1805,19 @@ var generatedPinnedInputs = new PinnedRoslynCandidateInputs(generatedSnapshot.Pr
         entry.Path, entry.HintName, entry.GeneratorTypeIdentity, entry.AnalyzerPath,
         entry.AnalyzerSha256, entry.Sha256, entry.InputSnapshotSha256,
         entry.SandboxRequestSha256, entry.Evidence, entry.Execution)).ToArray(),
-    generatorInputsDigest: generatorInputsDigest);
+    generatorInputsDigest: generatorInputsDigest,
+    nullableMode: generatedSnapshot.NullableMode!, implicitUsingsMode: generatedSnapshot.ImplicitUsingsMode!,
+    languageVersion: generatedSnapshot.LanguageVersion, outputType: generatedSnapshot.OutputType);
 string generatedSnapshotDigest = generatedPinnedInputs.ComputeInputsDigest(hlsToolchain);
 byte[] generatedBoundCompanion = CSharpHlsCompanionSchemas.SerializeCanonical(companionSet with
     { SnapshotSha256 = generatedSnapshotDigest });
+byte[] generatedCaptureBytes = JsonSerializer.SerializeToUtf8Bytes(projectCapture with { Snapshot = generatedSnapshot },
+    new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = false });
 var generatedRequest = positiveRequest with
 {
-    SchemaVersion = CSharpHlsRequestReaderV2.SchemaWithAnalyzerDependencies,
+    SchemaVersion = CSharpHlsRequestReaderV2.SchemaWithProjectOutputType,
     Snapshot = generatedSnapshot,
+    CaptureSha256 = Sha(generatedCaptureBytes),
     Companion = new(Sha(generatedBoundCompanion), Convert.ToBase64String(generatedBoundCompanion))
 };
 byte[] generatedRequestBytes = CSharpHlsRequestReaderV2.SerializeCanonical(generatedRequest);
@@ -1246,12 +1825,17 @@ CSharpHlsRequestResultV2 generatedRequestRead = CSharpHlsRequestReaderV2.Read(
     generatedRequestBytes, Sha(generatedRequestBytes));
 Check(generatedRequestRead.Status == "Ready" && generatedRequestRead.SnapshotDigest == generatedSnapshotDigest &&
       generatedRequestRead.Inputs?.ComputeInputsDigest(hlsToolchain) == generatedSnapshotDigest,
-    "request v6 must bind captured analyzer dependencies, generator inputs and generated-source lineage in its compiler snapshot digest");
+    "request v13 must bind captured analyzer dependencies, project LangVersion/outputType, generator inputs and generated-source lineage in its compiler digest");
 var legacyRequestWithDependencies = generatedRequest with
 {
     SchemaVersion = CSharpHlsRequestReaderV2.SchemaWithGeneratorInputs,
+    CaptureSha256 = null,
     Snapshot = generatedSnapshot with
     {
+        NullableMode = null,
+        ImplicitUsingsMode = null,
+        LanguageVersion = null,
+        OutputType = null,
         GeneratorInputs = generatedSnapshot.GeneratorInputs! with
         {
             AnalyzerDependencies = packageAnalyzerInputs.AnalyzerDependencies
@@ -1332,15 +1916,20 @@ try
         generatedInventoryArtifact.GetProperty("relativePath").GetString()!);
     using JsonDocument generatedInventory = JsonDocument.Parse(await File.ReadAllBytesAsync(generatedInventoryPath));
     JsonElement generatedIdentity = generatedInventory.RootElement.GetProperty("generatedSourceFiles").EnumerateArray().Single();
+    JsonElement generatedCaptureVerification = generatedInventory.RootElement.GetProperty("captureVerification");
     Check(generatedIdentity.GetProperty("path").GetString() == generatedSourceEntries.Single().Path &&
           generatedIdentity.GetProperty("sha256").GetString() == generatedSourceEntries.Single().Sha256 &&
           generatedIdentity.GetProperty("generator").GetString() == generatedSourceEntries.Single().GeneratorTypeIdentity &&
+          generatedCaptureVerification.GetProperty("sourceCaptureSha256").GetString() == generatedRequest.CaptureSha256 &&
+          generatedCaptureVerification.GetProperty("rootProject").GetString() == "matched" &&
+          generatedCaptureVerification.GetProperty("sourceCaptureSha256").GetString() !=
+              generatedCaptureVerification.GetProperty("semanticReportSha256").GetString() &&
           generatedCaptured.RootElement.GetProperty("generatedFiles").EnumerateArray().Any(file =>
               file.GetProperty("path").GetString() == generatedSourceEntries.Single().Path &&
               Convert.FromBase64String(file.GetProperty("bytes").GetString()!).SequenceEqual(generatedBySandbox)) &&
           !generatedCaptured.RootElement.GetProperty("files").EnumerateArray().Any(file =>
               file.GetProperty("path").GetString() == generatedSourceEntries.Single().Path),
-        "Studio bundle must keep generated source identity and bytes in generatedSourceFiles/generatedFiles, separate from ordinary captured files");
+        "capture-backed Studio bundle must bind exact capture bytes SHA and keep generated identity/bytes separate from ordinary sources");
 }
 finally
 {
@@ -1355,10 +1944,18 @@ var graphSnapshot = projectGraphCapture.Snapshot with
 {
     SourceRoot = @"C:\cw-hls\graph-fixture",
     GeneratorInputs = null,
+    NullableMode = null,
+    ImplicitUsingsMode = null,
+    LanguageVersion = null,
+        OutputType = null,
     ProjectReferences = projectGraphCapture.Snapshot.ProjectReferences!.Select(node => node with
     {
         SourceRoot = @"C:\cw-hls\graph-fixture\child",
-        GeneratorInputs = null
+        GeneratorInputs = null,
+        NullableMode = null,
+        ImplicitUsingsMode = null,
+        LanguageVersion = null,
+        OutputType = null
     }).ToArray()
 };
 var graphChild = graphSnapshot.ProjectReferences!.Single();
@@ -1408,10 +2005,12 @@ var graphWithNodeInputsSnapshot = graphWithInputsCapture.Snapshot with
 {
     SourceRoot = @"C:\cw-hls\graph-fixture-inputs",
     GeneratedSources = [],
+    GeneratorInputs = graphWithInputsCapture.Snapshot.GeneratorInputs! with { Analyzers = [] },
     ProjectReferences = graphWithInputsCapture.Snapshot.ProjectReferences!.Select(node => node with
     {
         SourceRoot = @"C:\cw-hls\graph-fixture-inputs\child",
-        GeneratedSources = []
+        GeneratedSources = [],
+        GeneratorInputs = node.GeneratorInputs! with { Analyzers = [] }
     }).ToArray()
 };
 CSharpHlsProjectNodeSnapshotV1 graphWithNodeInputsChild = graphWithNodeInputsSnapshot.ProjectReferences!.Single();
@@ -1425,7 +2024,10 @@ PinnedRoslynProjectNodeV1 graphWithNodeInputsChildPinned = new(graphWithNodeInpu
         Convert.FromBase64String(file.Base64), file.Sha256)).ToArray(),
     graphWithNodeInputsChild.Defines, projectSha256: graphWithNodeInputsChild.ProjectSha256,
     targetFramework: graphWithNodeInputsChild.TargetFramework, configuration: graphWithNodeInputsChild.Configuration,
-    generatorInputsSha256: childGeneratorInputsDigest);
+    generatorInputsSha256: childGeneratorInputsDigest,
+    nullableMode: graphWithNodeInputsChild.NullableMode!,
+    implicitUsingsMode: graphWithNodeInputsChild.ImplicitUsingsMode!,
+    languageVersion: graphWithNodeInputsChild.LanguageVersion, outputType: graphWithNodeInputsChild.OutputType);
 string rootGraphGeneratorInputsDigest = CSharpHlsRequestReaderV2.ValidateGeneratorInputsV2(
     graphWithNodeInputsSnapshot.GeneratorInputs!);
 PinnedRoslynCandidateInputs graphWithNodeInputs = new(graphWithNodeInputsSnapshot.PrimarySourcePath,
@@ -1434,16 +2036,23 @@ PinnedRoslynCandidateInputs graphWithNodeInputs = new(graphWithNodeInputsSnapsho
     graphWithNodeInputsSnapshot.MetadataReferences.Select(file => (file.Path, Convert.FromBase64String(file.Base64), file.Sha256)).ToArray(),
     graphWithNodeInputsSnapshot.Defines, "Debug", graphWithNodeInputsSnapshot.TargetFramework,
     graphWithNodeInputsSnapshot.ProjectSha256, graphWithNodeInputsSnapshot.Coverage,
-    graphWithNodeInputsSnapshot.CompileItemMode, [graphWithNodeInputsChildPinned], [], rootGraphGeneratorInputsDigest);
+    graphWithNodeInputsSnapshot.CompileItemMode, [graphWithNodeInputsChildPinned], [], rootGraphGeneratorInputsDigest,
+    nullableMode: graphWithNodeInputsSnapshot.NullableMode!,
+    implicitUsingsMode: graphWithNodeInputsSnapshot.ImplicitUsingsMode!,
+    languageVersion: graphWithNodeInputsSnapshot.LanguageVersion, outputType: graphWithNodeInputsSnapshot.OutputType);
 string graphWithNodeInputsDigest = graphWithNodeInputs.ComputeInputsDigest(hlsToolchain);
 byte[] graphWithNodeCompanionBytes = CSharpHlsCompanionSchemas.SerializeCanonical(graphCompanionSet with
 {
     SnapshotSha256 = graphWithNodeInputsDigest
 });
+byte[] graphWithNodeCaptureBytes = JsonSerializer.SerializeToUtf8Bytes(
+    graphWithInputsCapture with { Snapshot = graphWithNodeInputsSnapshot },
+    new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = false });
 byte[] graphWithNodeRequestBytes = CSharpHlsRequestReaderV2.SerializeCanonical(graphRequest with
 {
-    SchemaVersion = CSharpHlsRequestReaderV2.SchemaWithProjectNodeGeneratorInputs,
+    SchemaVersion = CSharpHlsRequestReaderV2.SchemaWithProjectOutputType,
     Snapshot = graphWithNodeInputsSnapshot,
+    CaptureSha256 = Sha(graphWithNodeCaptureBytes),
     Companion = new(Sha(graphWithNodeCompanionBytes), Convert.ToBase64String(graphWithNodeCompanionBytes))
 });
 CSharpHlsRequestResultV2 graphWithNodeInputsRead = CSharpHlsRequestReaderV2.Read(
@@ -1451,7 +2060,32 @@ CSharpHlsRequestResultV2 graphWithNodeInputsRead = CSharpHlsRequestReaderV2.Read
 Check(graphWithNodeInputsRead.Status == "Ready" &&
       graphWithNodeInputsRead.SnapshotDigest == graphWithNodeInputsDigest &&
       graphWithNodeInputsRead.Inputs?.ComputeInputsDigest(hlsToolchain) == graphWithNodeInputsDigest,
-    $"request v7 must bind per-node generator inputs: status={graphWithNodeInputsRead.Status}, code={graphWithNodeInputsRead.Code}, message={graphWithNodeInputsRead.Message}");
+    $"request v13 must bind per-node LangVersion/outputType and generator inputs: status={graphWithNodeInputsRead.Status}, code={graphWithNodeInputsRead.Code}, message={graphWithNodeInputsRead.Message}");
+byte[] unobservedProjectAnalyzer = BuildFixtureGeneratorImage();
+var unobservedProjectAnalyzerSnapshot = graphWithNodeInputsSnapshot with
+{
+    ProjectReferences = graphWithNodeInputsSnapshot.ProjectReferences!.Select(node => node with
+    {
+        GeneratorInputs = node.GeneratorInputs! with
+        {
+            Analyzers = [new CSharpHlsSnapshotFileV1("analyzers/project/Unobserved.dll",
+                Sha(unobservedProjectAnalyzer), Convert.ToBase64String(unobservedProjectAnalyzer))]
+        }
+    }).ToArray()
+};
+byte[] unobservedProjectAnalyzerCapture = JsonSerializer.SerializeToUtf8Bytes(
+    graphWithInputsCapture with { Snapshot = unobservedProjectAnalyzerSnapshot },
+    new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = false });
+byte[] unobservedProjectAnalyzerRequest = CSharpHlsRequestReaderV2.SerializeCanonical(graphRequest with
+{
+    SchemaVersion = CSharpHlsRequestReaderV2.SchemaWithProjectOutputType,
+    Snapshot = unobservedProjectAnalyzerSnapshot,
+    CaptureSha256 = Sha(unobservedProjectAnalyzerCapture)
+});
+CSharpHlsRequestResultV2 unobservedProjectAnalyzerRead = CSharpHlsRequestReaderV2.Read(
+    unobservedProjectAnalyzerRequest, Sha(unobservedProjectAnalyzerRequest));
+Check(unobservedProjectAnalyzerRead.Status == "Refused" && unobservedProjectAnalyzerRead.Code == "CWHLS1017",
+    $"request v12 must preserve CWHLS1017 for an analyzer-bearing project node without generated bytes or a zero-output observation: {unobservedProjectAnalyzerRead.Status} {unobservedProjectAnalyzerRead.Code} {unobservedProjectAnalyzerRead.Message}");
 byte[] projectGeneratorImage = BuildFixtureGeneratorImage();
 var perNodeGeneratorInputs = graphWithNodeInputsChild.GeneratorInputs! with
 {
@@ -1469,10 +2103,28 @@ CSharpHlsProjectNodeSnapshotV1 generatorLeafNode = graphWithNodeInputsChild with
     GeneratorInputs = perNodeGeneratorInputs,
     GeneratedSources = []
 };
+var legacyGeneratorGraphSnapshot = graphWithNodeInputsSnapshot with
+{
+    NullableMode = null,
+    ImplicitUsingsMode = null,
+    LanguageVersion = null,
+        OutputType = null,
+    ProjectReferences = [generatorLeafNode with
+    {
+        NullableMode = null,
+        ImplicitUsingsMode = null,
+        LanguageVersion = null,
+        OutputType = null
+    }]
+};
 CSharpHlsProjectCaptureResultV1 generatorGraphCapture = graphWithInputsCapture with
 {
-    Snapshot = graphWithNodeInputsSnapshot with { ProjectReferences = [generatorLeafNode] }
+    SchemaVersion = CSharpHlsProjectCaptureV1.SchemaWithCompilerProfile,
+    GraphRoot = null,
+    UseSdkRoslynForCompanion = null,
+    Snapshot = legacyGeneratorGraphSnapshot
 };
+generatorLeafNode = generatorGraphCapture.Snapshot.ProjectReferences!.Single();
 var nestedGeneratorCapture = generatorGraphCapture with
 {
     Snapshot = generatorGraphCapture.Snapshot with
@@ -1563,10 +2215,11 @@ Check(attachedNestedGraph.ProjectReferences!.Single().GeneratedSources?.Single()
 // when generated output is attached to the root capture.
 CSharpHlsProjectCaptureResultV1 rootGeneratorGraphCapture = generatorGraphCapture with
 {
-    Snapshot = graphWithNodeInputsSnapshot with
+    Snapshot = generatorGraphCapture.Snapshot with
     {
         GeneratorInputs = perNodeGeneratorInputs,
-        ProjectReferences = [graphWithNodeInputsChild with { GeneratorInputs = nonGeneratorChildInputs }]
+        ProjectReferences = [generatorGraphCapture.Snapshot.ProjectReferences!.Single() with
+            { GeneratorInputs = nonGeneratorChildInputs }]
     }
 };
 RoslynGeneratorSandboxRequest rootGraphGeneratorRequest =
@@ -1810,7 +2463,21 @@ byte[] attachedGraphCompanionBytes = CSharpHlsCompanionSchemas.SerializeCanonica
 byte[] attachedGraphRequestBytes = CSharpHlsRequestReaderV2.SerializeCanonical(graphRequest with
 {
     SchemaVersion = CSharpHlsRequestReaderV2.SchemaWithProjectNodeGeneratorInputs,
-    Snapshot = combinedRootAttachedSnapshot with { SourceRoot = graphWithNodeInputsSnapshot.SourceRoot },
+    Snapshot = combinedRootAttachedSnapshot with
+    {
+        SourceRoot = graphWithNodeInputsSnapshot.SourceRoot,
+        NullableMode = null,
+        ImplicitUsingsMode = null,
+        LanguageVersion = null,
+        OutputType = null,
+        ProjectReferences = combinedRootAttachedSnapshot.ProjectReferences!.Select(node => node with
+        {
+            NullableMode = null,
+            ImplicitUsingsMode = null,
+            LanguageVersion = null,
+            OutputType = null
+        }).ToArray()
+    },
     Companion = new(Sha(attachedGraphCompanionBytes), Convert.ToBase64String(attachedGraphCompanionBytes))
 });
 CSharpHlsRequestResultV2 attachedGraphRequestRead = CSharpHlsRequestReaderV2.Read(
@@ -1864,16 +2531,43 @@ var zeroObservedLeafPinned = new PinnedRoslynProjectNodeV1(zeroObservedLeaf.Proj
         zeroLeafObservation.Evidence, zeroLeafObservation.Execution));
 CSharpHlsSnapshotV1 zeroObservedGraphSnapshot = graphWithNodeInputsSnapshot with
 {
+    NullableMode = null,
+    ImplicitUsingsMode = null,
+    LanguageVersion = null,
+        OutputType = null,
     GeneratedSources = [],
-    ProjectReferences = [zeroObservedLeaf]
+    GeneratorInputs = perNodeGeneratorInputs,
+    ProjectReferences = [zeroObservedLeaf with
+    {
+        NullableMode = null,
+        ImplicitUsingsMode = null,
+        LanguageVersion = null,
+        OutputType = null
+    }]
 };
+var zeroObservedRootCapture = generatorGraphCapture with { Snapshot = zeroObservedGraphSnapshot };
+RoslynGeneratorSandboxRequest zeroObservedRootRequest =
+    CSharpHlsProjectGeneratorSandboxRequestFactoryV1.Create(zeroObservedRootCapture, generatorHostPins,
+        out string zeroObservedRootInputDigest);
+CSharpHlsGeneratedSourceManifestV1 zeroRootManifest = CSharpHlsGeneratedSourceManifestV1.Create(
+    zeroObservedRootInputDigest, zeroObservedRootRequest, []);
+zeroObservedGraphSnapshot = zeroRootManifest.AttachToSnapshot(zeroObservedGraphSnapshot,
+    zeroObservedRootCapture.Configuration, hlsToolchain, zeroObservedRootRequest);
+zeroObservedRootCapture = zeroObservedRootCapture with { Snapshot = zeroObservedGraphSnapshot };
+string zeroObservedRootGeneratorInputsDigest = CSharpHlsRequestReaderV2.ValidateGeneratorInputsV2(perNodeGeneratorInputs);
 PinnedRoslynCandidateInputs zeroObservedGraphInputs = new(zeroObservedGraphSnapshot.PrimarySourcePath,
     zeroObservedGraphSnapshot.AssemblyName,
     zeroObservedGraphSnapshot.Sources.Select(file => (file.Path, Convert.FromBase64String(file.Base64), file.Sha256)).ToArray(),
     zeroObservedGraphSnapshot.MetadataReferences.Select(file => (file.Path, Convert.FromBase64String(file.Base64), file.Sha256)).ToArray(),
     zeroObservedGraphSnapshot.Defines, "Debug", zeroObservedGraphSnapshot.TargetFramework,
     zeroObservedGraphSnapshot.ProjectSha256, zeroObservedGraphSnapshot.Coverage,
-    zeroObservedGraphSnapshot.CompileItemMode, [zeroObservedLeafPinned], [], rootGraphGeneratorInputsDigest);
+    zeroObservedGraphSnapshot.CompileItemMode, [zeroObservedLeafPinned], [],
+    zeroObservedRootGeneratorInputsDigest,
+    generatorObservation: new(zeroObservedGraphSnapshot.GeneratorObservation!.InputSnapshotSha256,
+        zeroObservedGraphSnapshot.GeneratorObservation.SandboxRequestSha256,
+        zeroObservedGraphSnapshot.GeneratorObservation.GeneratedSourceCount,
+        zeroObservedGraphSnapshot.GeneratorObservation.Evidence,
+        zeroObservedGraphSnapshot.GeneratorObservation.Execution));
 string zeroObservedGraphDigest = zeroObservedGraphInputs.ComputeInputsDigest(hlsToolchain);
 byte[] zeroObservedGraphCompanionBytes = CSharpHlsCompanionSchemas.SerializeCanonical(graphCompanionSet with
 {
@@ -1894,19 +2588,11 @@ Check(zeroObservedGraphRead.Status == "Ready" && zeroObservedGraphRead.SnapshotD
 using (ECDsa graphAttestationKey = ECDsa.Create(ECCurve.NamedCurves.nistP256))
 {
     string zeroGraphAttestationKeyId = "fixture-project-graph-issuer-v1";
-    CSharpHlsProjectCaptureResultV1 zeroObservedRootCapture = rootGeneratorGraphCapture with
-    {
-        Snapshot = zeroObservedGraphSnapshot
-    };
-    RoslynGeneratorSandboxRequest zeroObservedRootRequest =
-        CSharpHlsProjectGeneratorSandboxRequestFactoryV1.Create(zeroObservedRootCapture, generatorHostPins);
-    CSharpHlsGeneratedSourceManifestV1 zeroRootManifest = CSharpHlsGeneratedSourceManifestV1.Create(
-        zeroObservedGraphDigest, zeroObservedRootRequest, []);
     byte[] zeroRootManifestBytes = CSharpHlsGeneratedSourceManifestV1.SerializeCanonical(zeroRootManifest);
     byte[] zeroObservedRootRequestBytes = RoslynGeneratorSandboxRequestJsonV2.SerializeCanonical(zeroObservedRootRequest);
     RoslynGeneratorExecutionAttestationV1 rootGraphAttestation = RoslynGeneratorExecutionAttestationV1Codec.Sign(
         zeroGraphAttestationKeyId, graphAttestationKey.ExportPkcs8PrivateKeyPem(), Sha(zeroObservedRootRequestBytes),
-        zeroObservedGraphDigest, zeroRootManifestBytes, 0, zeroObservedRootRequest,
+        zeroObservedRootInputDigest, zeroRootManifestBytes, 0, zeroObservedRootRequest,
         SandboxReceipt(zeroObservedRootRequest), DateTimeOffset.UtcNow);
     RoslynGeneratorExecutionAttestationV1 leafGraphAttestation = RoslynGeneratorExecutionAttestationV1Codec.Sign(
         zeroGraphAttestationKeyId, graphAttestationKey.ExportPkcs8PrivateKeyPem(), Sha(leafRequestDocument),
@@ -1953,6 +2639,10 @@ var semanticFactorySnapshot = graphWithNodeInputsSnapshot with
     GeneratorInputs = null,
     GeneratedSources = null,
     GeneratorObservation = null,
+    NullableMode = null,
+    ImplicitUsingsMode = null,
+    LanguageVersion = null,
+        OutputType = null,
     ProjectReferences = []
 };
 PinnedRoslynCandidateInputs semanticFactoryPinnedInputs = new(semanticFactorySnapshot.PrimarySourcePath,
@@ -1982,6 +2672,38 @@ Check(semanticFactoryResult.Status == "Ready" && semanticFactoryResult.RequestBy
       semanticFactoryResult.RequestSha256 == Sha(semanticFactoryResult.RequestBytes) &&
       CSharpHlsRequestReaderV2.Read(semanticFactoryResult.RequestBytes, semanticFactoryResult.RequestSha256).Status == "Ready",
     $"Core semantic request factory must preserve a pinned capture and emit canonical request bytes: {semanticFactoryResult.Code} {semanticFactoryResult.Message}");
+CSharpHlsProjectCaptureResultV1 graphRootSemanticCapture = semanticFactoryCapture with
+{
+    SchemaVersion = CSharpHlsProjectCaptureV1.SchemaWithGraphRoot,
+    GraphRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(semanticFactorySnapshot.SourceRoot)),
+    BuildImports = [],
+    Snapshot = semanticFactorySnapshot with { NullableMode = "disable", ImplicitUsingsMode = "disable" }
+};
+byte[] graphRootSemanticCaptureBytes = JsonSerializer.SerializeToUtf8Bytes(graphRootSemanticCapture,
+    new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+CSharpHlsSemanticRequestFactoryResultV1 graphRootSemanticRequest = CSharpHlsSemanticRequestFactoryV1.Create(
+    graphRootSemanticCaptureBytes, Sha(graphRootSemanticCaptureBytes), semanticFactoryContext);
+Check(graphRootSemanticRequest.Status == "Ready" && graphRootSemanticRequest.RequestBytes is not null &&
+      CSharpHlsRequestReaderV2.Read(graphRootSemanticRequest.RequestBytes, graphRootSemanticRequest.RequestSha256!).Request?.SchemaVersion ==
+          CSharpHlsRequestReaderV2.SchemaWithCompilerProfile,
+    $"capture v4 must pass graphRoot validation and create a canonical request v11: {graphRootSemanticRequest.Code} {graphRootSemanticRequest.Message}");
+CSharpHlsProjectCaptureResultV1 graphRootOutsideNode = graphRootSemanticCapture with
+{
+    Snapshot = graphRootSemanticCapture.Snapshot with
+    {
+        ProjectReferences = [graphChild with
+        {
+            SourceRoot = Path.GetFullPath(Path.Combine(graphRootSemanticCapture.GraphRoot!, "..", "outside")),
+            NullableMode = "disable", ImplicitUsingsMode = "disable"
+        }]
+    }
+};
+byte[] graphRootOutsideNodeBytes = JsonSerializer.SerializeToUtf8Bytes(graphRootOutsideNode,
+    new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+CSharpHlsSemanticRequestFactoryResultV1 graphRootOutsideNodeResult = CSharpHlsSemanticRequestFactoryV1.Create(
+    graphRootOutsideNodeBytes, Sha(graphRootOutsideNodeBytes), semanticFactoryContext);
+Check(graphRootOutsideNodeResult.Status == "Refused" && graphRootOutsideNodeResult.Code == "CWHLS1002",
+    "request factory must refuse capture v4 ProjectReference source roots outside graphRoot");
 CSharpHlsSemanticRequestFactoryResultV1 mismatchedFactoryConfigurationResult = CSharpHlsSemanticRequestFactoryV1.Create(
     semanticFactoryCaptureBytes, Sha(semanticFactoryCaptureBytes), semanticFactoryContext with { Configuration = "Release" });
 Check(mismatchedFactoryConfigurationResult.Status == "Refused" && mismatchedFactoryConfigurationResult.Code == "CWHLS1013",
@@ -2094,7 +2816,18 @@ byte[] graphWithChangedNodeInputsRequest = CSharpHlsRequestReaderV2.SerializeCan
     SchemaVersion = CSharpHlsRequestReaderV2.SchemaWithProjectNodeGeneratorInputs,
     Snapshot = graphWithNodeInputsSnapshot with
     {
-        ProjectReferences = [graphWithNodeInputsChild with { GeneratorInputs = changedChildInputs }]
+        NullableMode = null,
+        ImplicitUsingsMode = null,
+        LanguageVersion = null,
+        OutputType = null,
+        ProjectReferences = [graphWithNodeInputsChild with
+        {
+            GeneratorInputs = changedChildInputs,
+            NullableMode = null,
+            ImplicitUsingsMode = null,
+            LanguageVersion = null,
+            OutputType = null
+        }]
     }
 });
 CSharpHlsRequestResultV2 changedNodeInputsRead = CSharpHlsRequestReaderV2.Read(
@@ -2107,9 +2840,17 @@ byte[] graphNodeInputsUnderV3Bytes = CSharpHlsRequestReaderV2.SerializeCanonical
     {
         GeneratedSources = null,
         GeneratorInputs = null,
+        NullableMode = null,
+        ImplicitUsingsMode = null,
+        LanguageVersion = null,
+        OutputType = null,
         ProjectReferences = graphWithNodeInputsSnapshot.ProjectReferences!.Select(node => node with
         {
-            GeneratedSources = null
+            GeneratedSources = null,
+            NullableMode = null,
+            ImplicitUsingsMode = null,
+            LanguageVersion = null,
+            OutputType = null
         }).ToArray()
     }
 });
@@ -2335,7 +3076,14 @@ finally
 byte[] sdkDefaultCompanionBytes = sdkDefaultCompanion;
 var sdkDefaultRequest = positiveRequest with
 {
-    Snapshot = sdkDefaultCapture.Snapshot with { GeneratorInputs = null },
+    Snapshot = sdkDefaultCapture.Snapshot with
+    {
+        GeneratorInputs = null,
+        NullableMode = null,
+        ImplicitUsingsMode = null,
+        LanguageVersion = null,
+        OutputType = null
+    },
     Companion = new(Sha(sdkDefaultCompanionBytes), Convert.ToBase64String(sdkDefaultCompanionBytes))
 };
 byte[] sdkDefaultRequestBytes = CSharpHlsRequestReaderV2.SerializeCanonical(sdkDefaultRequest);
@@ -2516,6 +3264,12 @@ Directory.Delete(missingIdentityWorkspace, true);
     await File.WriteAllBytesAsync(positiveRequestPath, positiveBytes);
     using JsonDocument producerOutput = JsonDocument.Parse(positiveOutput.ToString());
     JsonElement receiptView = producerOutput.RootElement.GetProperty("receipt");
+    JsonElement publicationEvidencePointer = producerOutput.RootElement.GetProperty("publicationEvidence");
+    Check(publicationEvidencePointer.GetProperty("schema").GetString() ==
+              "circuitweave.csharp-hls-publication-evidence/v1" &&
+          publicationEvidencePointer.GetProperty("artifactId").GetString() == "csharp-hls-publication-evidence" &&
+          publicationEvidencePointer.GetProperty("sha256").GetString()?.Length == 64,
+        "producer response must identify the manifest-included bounded evidence artifact");
     Check(receiptView.GetProperty("schema").GetString() == "circuitweave.csharp-hls-receipt/v1" &&
           receiptView.GetProperty("requestSha256").GetString() == Sha(positiveBytes) &&
           receiptView.GetProperty("producerImageSha256").GetString() == producerImageShaForTests &&
@@ -2579,6 +3333,39 @@ Directory.Delete(missingIdentityWorkspace, true);
     Check(artifacts.EnumerateArray().Any(a => a.GetProperty("id").GetString() == "csharp-hls-source-inventory") &&
           artifacts.EnumerateArray().Any(a => a.GetProperty("id").GetString() == "csharp-hls-captured-sources"),
         "publication must include the source inventory and its pinned captured bytes");
+    JsonElement evidenceArtifact = artifacts.EnumerateArray().Single(a =>
+        a.GetProperty("id").GetString() == "csharp-hls-publication-evidence");
+    byte[] evidenceBytes = await File.ReadAllBytesAsync(ArtifactPath("csharp-hls-publication-evidence"));
+    using JsonDocument publicationEvidence = JsonDocument.Parse(evidenceBytes);
+    JsonElement evidence = publicationEvidence.RootElement;
+    bool EvidencePinMatches(string property)
+    {
+        JsonElement pin = evidence.GetProperty(property);
+        JsonElement manifestArtifact = artifacts.EnumerateArray().Single(a =>
+            a.GetProperty("id").GetString() == pin.GetProperty("artifactId").GetString());
+        return pin.GetProperty("sha256").GetString() == manifestArtifact.GetProperty("sha256").GetString();
+    }
+    JsonElement evidenceRtl = evidence.GetProperty("rtl");
+    bool rtlEvidenceMatches = evidenceRtl.ValueKind == JsonValueKind.Null ||
+        artifacts.EnumerateArray().Any(a => a.GetProperty("id").GetString() ==
+            evidenceRtl.GetProperty("artifactId").GetString() &&
+            a.GetProperty("sha256").GetString() == evidenceRtl.GetProperty("sha256").GetString());
+    Check(evidence.GetProperty("schema").GetString() == "circuitweave.csharp-hls-publication-evidence/v1" &&
+          evidence.GetProperty("status").GetString() == "CandidateOnly" &&
+          evidence.GetProperty("verificationStatus").GetString() == "NotRun" &&
+          evidence.GetProperty("requestSha256").GetString() == Sha(positiveBytes) &&
+          evidence.GetProperty("producerImageSha256").GetString() == producerImageShaForTests &&
+          evidence.GetProperty("producerSourceSnapshotSha256").GetString() == producerSourceSnapshotShaForTests &&
+          evidence.GetProperty("rootId").GetString() == "hls-smoke-add" &&
+          evidence.GetProperty("rtlMapping").GetString() == "Unmapped" &&
+          evidence.GetProperty("canonicalHwirSha256").GetString()?.Length == 64 &&
+          Sha(evidenceBytes) == evidenceArtifact.GetProperty("sha256").GetString() &&
+          !evidence.TryGetProperty("manifestSha256", out _) &&
+          !evidence.TryGetProperty("studioSnapshotSha256", out _) &&
+          EvidencePinMatches("sourceInventory") && EvidencePinMatches("capturedSources") &&
+          EvidencePinMatches("sourceClassification") && EvidencePinMatches("hwir") &&
+          EvidencePinMatches("designIndex") && rtlEvidenceMatches,
+        "atomic producer evidence artifact must bind request/producer identity and exact source, HWIR, index, RTL pins without a manifest self-reference");
     JsonElement indexArtifact = artifacts.EnumerateArray().Single(a => a.GetProperty("id").GetString() == "csharp-hls-design-index");
     byte[] designIndexBytes = await File.ReadAllBytesAsync(Path.Combine(publicationWorkspace,
         indexArtifact.GetProperty("relativePath").GetString()!));
@@ -2609,13 +3396,12 @@ Directory.Delete(missingIdentityWorkspace, true);
     Check(rejectedDuplicateLocationRoot,
         "RTL location map must refuse duplicate root identities instead of making the source/RTL mapping ambiguous");
     bool nativeFirtoolEnabled = OperatingSystem.IsLinux() && !string.IsNullOrWhiteSpace(firtoolPath);
-    Check(nativeFirtoolEnabled
-            ? rtlLocationMap.Roots.Single(row => row.RootId == "hls-smoke-add").Status == "ExactLocationCandidate"
-            : rtlLocationMap.Roots.Single(row => row.RootId == "hls-smoke-add") is
-                { Status: "Unmapped", Reason.Length: > 0 },
-        "default-root location must be exact only with pinned RTL emission and otherwise carry an explicit unmapped reason");
-    Check(designIndex.DefaultRootId == "hls-smoke-add" && designIndex.SnapshotSha256 == hlsSnapshotDigest &&
-          designIndex.CompanionSha256 == Sha(multiRootCompanionSource) && designIndex.Roots.Count == 9 &&
+    Check(rtlLocationMap.Roots.Single(row => row.RootId == "hls-smoke-add") is
+              { Status: "Unmapped", Reason.Length: > 0 } &&
+          designIndex.Roots.All(root => root.RtlMapping == "Unmapped"),
+        "source-location comments remain candidate metadata until an independent verifier confirms source-to-HWIR-to-RTL mapping");
+    Check(designIndex.DefaultRootId == "hls-smoke-add" && designIndex.SnapshotSha256 == legacyRequestDigest &&
+          designIndex.CompanionSha256 == Sha(legacyMultiRootCompanionSource) && designIndex.Roots.Count == 9 &&
           designIndex.Roots.Count(r => r.Status == "CandidateHwirPublished") == 3 &&
           designIndex.Roots.Single(r => r.RootId == "hls-unmatched-root").Status == "Refused" &&
           designIndex.Roots.Single(r => r.RootId == "hls-smoke-divide") is { Status: "NeedsContract" } refusedDivide &&
@@ -2680,7 +3466,14 @@ Directory.Delete(missingIdentityWorkspace, true);
     JsonElement sourceInventoryArtifact = artifacts.EnumerateArray().Single(a => a.GetProperty("id").GetString() == "csharp-hls-source-inventory");
     using JsonDocument sourceInventory = JsonDocument.Parse(await File.ReadAllBytesAsync(Path.Combine(publicationWorkspace,
         sourceInventoryArtifact.GetProperty("relativePath").GetString()!)));
-    Check(sourceInventory.RootElement.GetProperty("captureVerification").GetProperty("rootProject").GetString() == "matched",
+    JsonElement sourceCaptureVerification = sourceInventory.RootElement.GetProperty("captureVerification");
+    Check(sourceCaptureVerification.GetProperty("rootProject").GetString() == "not-captured" &&
+          sourceCaptureVerification.GetProperty("sourceCaptureSha256").ValueKind == JsonValueKind.Null &&
+          sourceCaptureVerification.GetProperty("semanticReportSha256").GetString() ==
+              producerOutput.RootElement.GetProperty("snapshotDigest").GetString() &&
+          sourceCaptureVerification.GetProperty("projectGraphSha256").GetString()?.Length == 64 &&
+          sourceCaptureVerification.GetProperty("projectGraphSha256").GetString() !=
+              sourceCaptureVerification.GetProperty("semanticReportSha256").GetString(),
         "the Studio source inventory reader contract requires matched root project capture when project SHA is pinned");
     JsonElement sourceTypes = sourceInventory.RootElement.GetProperty("symbols");
     JsonElement capturedFileIdentities = sourceInventory.RootElement.GetProperty("capturedSourceFiles");
@@ -2705,8 +3498,8 @@ Directory.Delete(missingIdentityWorkspace, true);
         "receipt must bind a source-classification artifact covering every explicit compile input");
     CSharpHlsSourceClassificationV1 sourceClassification = CSharpHlsSourceClassificationCodecV1.Parse(
         await File.ReadAllBytesAsync(ArtifactPath("csharp-hls-source-classification")));
-    Check(sourceClassification.SnapshotSha256 == hlsSnapshotDigest &&
-          sourceClassification.CompanionSha256 == Sha(multiRootCompanionSource) &&
+    Check(sourceClassification.SnapshotSha256 == legacyRequestDigest &&
+          sourceClassification.CompanionSha256 == Sha(legacyMultiRootCompanionSource) &&
           sourceClassification.Files.Count == 3 &&
           sourceClassification.Files.Single(f => f.Path == "logic.cs") is
               { Disposition: "HardwareRootSource" } rootSource && rootSource.RootIds.Count == 9 &&
@@ -2741,10 +3534,43 @@ CSharpHlsRequestResultV2 zeroObservationRequestRead = CSharpHlsRequestReaderV2.R
     zeroOutputRequest, Sha(zeroOutputRequest));
 Check(zeroObservationRequestRead.Status == "Ready" && zeroObservationRequestRead.Request is not null,
     "zero-output request fixture must be valid before adding capture identity");
+string zeroGeneratorInputsDigest = CSharpHlsRequestReaderV2.ValidateGeneratorInputsV2(zeroOutputSnapshot.GeneratorInputs!);
+PinnedRoslynCandidateInputs legacyZeroPreObservationInputs = new(zeroOutputSnapshot.PrimarySourcePath,
+    zeroOutputSnapshot.AssemblyName,
+    zeroOutputSnapshot.Sources.Select(file => (file.Path, Convert.FromBase64String(file.Base64), file.Sha256)).ToArray(),
+    zeroOutputSnapshot.MetadataReferences.Select(file => (file.Path, Convert.FromBase64String(file.Base64), file.Sha256)).ToArray(),
+    zeroOutputSnapshot.Defines, positiveRequest.Configuration, zeroOutputSnapshot.TargetFramework,
+    zeroOutputSnapshot.ProjectSha256, zeroOutputSnapshot.Coverage, zeroOutputSnapshot.CompileItemMode,
+    generatedSources: [], generatorInputsDigest: zeroGeneratorInputsDigest);
+string legacyZeroPreObservationDigest = legacyZeroPreObservationInputs.ComputeInputsDigest(hlsToolchain);
+var legacyZeroSnapshot = zeroOutputSnapshot with
+{
+    NullableMode = null,
+    ImplicitUsingsMode = null,
+    LanguageVersion = null,
+        OutputType = null,
+    GeneratorObservation = zeroOutputSnapshot.GeneratorObservation! with
+    { InputSnapshotSha256 = legacyZeroPreObservationDigest }
+};
+PinnedRoslynCandidateInputs legacyZeroInputs = new(legacyZeroSnapshot.PrimarySourcePath,
+    legacyZeroSnapshot.AssemblyName,
+    legacyZeroSnapshot.Sources.Select(file => (file.Path, Convert.FromBase64String(file.Base64), file.Sha256)).ToArray(),
+    legacyZeroSnapshot.MetadataReferences.Select(file => (file.Path, Convert.FromBase64String(file.Base64), file.Sha256)).ToArray(),
+    legacyZeroSnapshot.Defines, positiveRequest.Configuration, legacyZeroSnapshot.TargetFramework,
+    legacyZeroSnapshot.ProjectSha256, legacyZeroSnapshot.Coverage, legacyZeroSnapshot.CompileItemMode,
+    generatedSources: [], generatorInputsDigest: zeroGeneratorInputsDigest,
+    generatorObservation: new PinnedRoslynGeneratorObservationV1(legacyZeroPreObservationDigest,
+        legacyZeroSnapshot.GeneratorObservation.SandboxRequestSha256, 0,
+        legacyZeroSnapshot.GeneratorObservation.Evidence, legacyZeroSnapshot.GeneratorObservation.Execution));
+string legacyZeroDigest = legacyZeroInputs.ComputeInputsDigest(hlsToolchain);
+byte[] legacyZeroCompanion = CSharpHlsCompanionSchemas.SerializeCanonical(
+    multiRootCompanionSet with { SnapshotSha256 = legacyZeroDigest });
 byte[] producerIdentityRequest = CSharpHlsRequestReaderV2.SerializeCanonical(zeroObservationRequestRead.Request! with
 {
     SchemaVersion = CSharpHlsRequestReaderV2.SchemaWithCaptureIdentity,
-    CaptureSha256 = receiptCaptureSha256
+    Snapshot = legacyZeroSnapshot,
+    CaptureSha256 = receiptCaptureSha256,
+    Companion = new(Sha(legacyZeroCompanion), Convert.ToBase64String(legacyZeroCompanion))
 });
 Check(CSharpHlsRequestReaderV2.Read(producerIdentityRequest, Sha(producerIdentityRequest)).Status == "Ready",
     "request v10 must retain generator lineage while pinning the originating capture digest");
@@ -2938,7 +3764,10 @@ var secondSet = new CSharpHlsCompanionSetV1(CSharpHlsCompanionSchemas.V1,
 var secondRequest = positiveRequest with
 {
     Configuration = secondProjectCapture.Configuration,
-    Snapshot = secondProjectCapture.Snapshot with { GeneratorInputs = null },
+    Snapshot = secondProjectCapture.Snapshot with
+    {
+        GeneratorInputs = null, NullableMode = null, ImplicitUsingsMode = null, LanguageVersion = null, OutputType = null
+    },
     Root = new CSharpHlsRootSelectorV1("HlsSmokeSecond.Logic", "Twice", ["System.UInt32"], "System.UInt32"),
     Intent = new CSharpHlsIntentV1("hls_twice", "hls-smoke-twice", 32, "unsigned"),
     Companion = new(Sha(CSharpHlsCompanionSchemas.SerializeCanonical(secondSet)),
@@ -2977,6 +3806,321 @@ Check(secondPublishedRoot.GetProperty("rootId").GetString() == "hls-smoke-twice"
       secondArtifacts.EnumerateArray().Any(artifact => artifact.GetProperty("id").GetString() == "csharp-hls-source-classification"),
     "second TFM project publication must contain its candidate HWIR identity and bounded source-classification index");
 Directory.Delete(projectRoot, true);
+string compilerProfileRoot = Path.Combine(Path.GetTempPath(), "cw-hls-compiler-profile-" + Guid.NewGuid().ToString("N"));
+Directory.CreateDirectory(compilerProfileRoot);
+await File.WriteAllBytesAsync(Path.Combine(compilerProfileRoot, "logic.cs"), positiveSource);
+await File.WriteAllBytesAsync(Path.Combine(compilerProfileRoot, "helper.cs"), helperSource);
+await File.WriteAllBytesAsync(Path.Combine(compilerProfileRoot, "other.cs"), nonHardwareSource);
+Directory.CreateDirectory(Path.Combine(compilerProfileRoot, "lib"));
+await File.WriteAllBytesAsync(Path.Combine(compilerProfileRoot, "lib", "CircuitWeave.Contracts.dll"),
+    await File.ReadAllBytesAsync(typeof(HwClockedAttribute).Assembly.Location));
+await File.WriteAllTextAsync(Path.Combine(compilerProfileRoot, "profile.cs"),
+    "namespace HlsSmoke; public static class ProfileSemantics { public static Guid Empty => Guid.Empty; public static string? Echo(string? value) => value; }");
+string compilerProfileProjectPath = Path.Combine(compilerProfileRoot, "HlsSmokeProfile.csproj");
+await File.WriteAllTextAsync(compilerProfileProjectPath, """
+    <Project Sdk="Microsoft.NET.Sdk">
+      <PropertyGroup>
+        <TargetFramework>net11.0</TargetFramework><LangVersion>15.0</LangVersion>
+        <EnableDefaultCompileItems>false</EnableDefaultCompileItems><ImplicitUsings>enable</ImplicitUsings>
+        <Nullable>enable</Nullable><OutputType>Library</OutputType>
+        <GenerateAssemblyInfo>false</GenerateAssemblyInfo><GenerateTargetFrameworkAttribute>false</GenerateTargetFrameworkAttribute>
+        <AllowUnsafeBlocks>false</AllowUnsafeBlocks><AssemblyName>HlsSmoke</AssemblyName><DefineConstants>HLS_SMOKE</DefineConstants>
+      </PropertyGroup>
+      <ItemGroup>
+        <Compile Include="logic.cs" /><Compile Include="helper.cs" /><Compile Include="other.cs" /><Compile Include="profile.cs" />
+        <Reference Include="CircuitWeave.Contracts"><HintPath>lib/CircuitWeave.Contracts.dll</HintPath></Reference>
+      </ItemGroup>
+    </Project>
+    """);
+string compilerProfileCapturePath = Path.Combine(compilerProfileRoot, "capture.json");
+int compilerProfileCaptureExit = await CircuitWeave.Cli.Program.Main(["csharp-hls", "capture-project",
+    "--project", compilerProfileProjectPath, "--tfm", "net11.0", "--configuration", "Debug",
+    "--reference-pack", referencePack, "--dotnet-root", dotnetRoot, "--output", compilerProfileCapturePath]);
+Check(compilerProfileCaptureExit == 0 && File.Exists(compilerProfileCapturePath),
+    "SDK capture must preserve an explicitly enabled nullable and implicit-using compiler profile");
+CSharpHlsProjectCaptureResultV1 compilerProfileCapture = JsonSerializer.Deserialize<CSharpHlsProjectCaptureResultV1>(
+    await File.ReadAllBytesAsync(compilerProfileCapturePath), captureReadOptions)!;
+CSharpHlsSnapshotV1 compilerProfileSnapshot = compilerProfileCapture.Snapshot;
+string csharp13ProjectPath = Path.Combine(compilerProfileRoot, "CSharp13.csproj");
+await File.WriteAllTextAsync(csharp13ProjectPath, (await File.ReadAllTextAsync(compilerProfileProjectPath))
+    .Replace("<LangVersion>15.0</LangVersion>", "<LangVersion>13.0</LangVersion>", StringComparison.Ordinal));
+string csharp13CapturePath = Path.Combine(compilerProfileRoot, "csharp13-capture.json");
+int csharp13CaptureExit = await CircuitWeave.Cli.Program.Main(["csharp-hls", "capture-project",
+    "--project", csharp13ProjectPath, "--tfm", "net11.0", "--configuration", "Debug",
+    "--reference-pack", referencePack, "--dotnet-root", dotnetRoot, "--output", csharp13CapturePath]);
+Check(csharp13CaptureExit == 0 && File.Exists(csharp13CapturePath),
+    "capture must admit evaluated LangVersion 13.0 and emit capture v6");
+CSharpHlsProjectCaptureResultV1 csharp13Capture = JsonSerializer.Deserialize<CSharpHlsProjectCaptureResultV1>(
+    await File.ReadAllBytesAsync(csharp13CapturePath), captureReadOptions)!;
+Check(csharp13Capture.SchemaVersion == CSharpHlsProjectCaptureV1.SchemaWithProjectOutputType &&
+      csharp13Capture.Snapshot.LanguageVersion == "13.0" && csharp13Capture.Snapshot.OutputType == "Library",
+    "capture v7 must carry effective root LangVersion 13.0 and Library output type");
+string omittedLangVersionProjectPath = Path.Combine(compilerProfileRoot, "OmittedLangVersion.csproj");
+await File.WriteAllTextAsync(omittedLangVersionProjectPath, (await File.ReadAllTextAsync(compilerProfileProjectPath))
+    .Replace("<LangVersion>15.0</LangVersion>", "", StringComparison.Ordinal));
+string omittedLangVersionCapturePath = Path.Combine(compilerProfileRoot, "omitted-langversion-capture.json");
+int omittedLangVersionCaptureExit = await CircuitWeave.Cli.Program.Main(["csharp-hls", "capture-project",
+    "--project", omittedLangVersionProjectPath, "--tfm", "net11.0", "--configuration", "Debug",
+    "--reference-pack", referencePack, "--dotnet-root", dotnetRoot, "--graph-root", compilerProfileRoot,
+    "--output", omittedLangVersionCapturePath]);
+Check(omittedLangVersionCaptureExit == 0 && File.Exists(omittedLangVersionCapturePath),
+    "capture v6 must evaluate omitted LangVersion in a graph-root capture");
+CSharpHlsProjectCaptureResultV1 omittedLangVersionCapture = JsonSerializer.Deserialize<CSharpHlsProjectCaptureResultV1>(
+    await File.ReadAllBytesAsync(omittedLangVersionCapturePath), captureReadOptions)!;
+Check(omittedLangVersionCapture.SchemaVersion == CSharpHlsProjectCaptureV1.SchemaWithProjectOutputType &&
+      omittedLangVersionCapture.Snapshot.LanguageVersion == "15.0" &&
+      omittedLangVersionCapture.Snapshot.OutputType == "Library",
+    "capture v7 must normalize omitted LangVersion to 15.0 and bind Library output type");
+CSharpHlsSnapshotFileV1 globalUsingsSource = compilerProfileSnapshot.Sources.Single(source =>
+    source.Path.StartsWith("sdk-generated/", StringComparison.Ordinal) && source.Path.EndsWith("GlobalUsings.g.cs", StringComparison.Ordinal));
+Check(compilerProfileCapture.SchemaVersion == CSharpHlsProjectCaptureV1.SchemaWithProjectOutputType &&
+      compilerProfileSnapshot.NullableMode == "enable" && compilerProfileSnapshot.ImplicitUsingsMode == "enable" &&
+      compilerProfileSnapshot.LanguageVersion == "15.0" && compilerProfileSnapshot.OutputType == "Library" &&
+      Encoding.UTF8.GetString(Convert.FromBase64String(globalUsingsSource.Base64)).Contains("global using", StringComparison.Ordinal),
+    "capture v7 must carry compiler modes, language/output types and exact generated global-using source bytes");
+// Isolate compiler-profile identity from generator execution. The real capture includes SDK analyzer inputs;
+// request-from-capture must preserve CWHLS1017 until those generators have outputs or a host observation.
+CSharpHlsSnapshotV1 compilerProfileRequestSnapshot = compilerProfileSnapshot with
+{ GeneratorInputs = null, GeneratedSources = null, GeneratorObservation = null, GeneratorAttestation = null,
+    LanguageVersion = null, OutputType = null };
+PinnedRoslynCandidateInputs compilerProfileInputs = new(compilerProfileRequestSnapshot.PrimarySourcePath,
+    compilerProfileRequestSnapshot.AssemblyName,
+    compilerProfileRequestSnapshot.Sources.Select(file => (file.Path, Convert.FromBase64String(file.Base64), file.Sha256)).ToArray(),
+    compilerProfileRequestSnapshot.MetadataReferences.Select(file => (file.Path, Convert.FromBase64String(file.Base64), file.Sha256)).ToArray(),
+    compilerProfileRequestSnapshot.Defines, "Debug", compilerProfileRequestSnapshot.TargetFramework,
+    compilerProfileRequestSnapshot.ProjectSha256, compilerProfileRequestSnapshot.Coverage, compilerProfileRequestSnapshot.CompileItemMode,
+    nullableMode: compilerProfileRequestSnapshot.NullableMode!, implicitUsingsMode: compilerProfileRequestSnapshot.ImplicitUsingsMode!);
+string compilerProfileDigest = compilerProfileInputs.ComputeInputsDigest(hlsToolchain);
+CSharpHlsCompanionSetV1 compilerProfileCompanions = multiRootCompanionSet with
+{ SnapshotSha256 = compilerProfileDigest };
+byte[] compilerProfileCompanionBytes = CSharpHlsCompanionSchemas.SerializeCanonical(compilerProfileCompanions);
+byte[] compilerProfileCaptureBytes = await File.ReadAllBytesAsync(compilerProfileCapturePath);
+CSharpHlsSemanticRequestContextV1 compilerProfileContext = semanticFactoryContext with
+{ CompanionSha256 = Sha(compilerProfileCompanionBytes), CompanionBytes = compilerProfileCompanionBytes };
+CSharpHlsSemanticRequestFactoryResultV1 unobservedCompilerProfileRequest = CSharpHlsSemanticRequestFactoryV1.Create(
+    compilerProfileCaptureBytes, Sha(compilerProfileCaptureBytes), compilerProfileContext);
+Check(unobservedCompilerProfileRequest.Status == "Refused" && unobservedCompilerProfileRequest.Code == "CWHLS1017",
+    "profile capture with unobserved SDK source generators must keep the CWHLS1017 refusal");
+CSharpHlsRequestV2 compilerProfileRequest = positiveRequest with
+{
+    SchemaVersion = CSharpHlsRequestReaderV2.SchemaWithCompilerProfile,
+    Snapshot = compilerProfileRequestSnapshot with { SourceRoot = @"C:\cw-hls\fixture" },
+    CaptureSha256 = Sha(compilerProfileCaptureBytes),
+    Companion = new(Sha(compilerProfileCompanionBytes), Convert.ToBase64String(compilerProfileCompanionBytes))
+};
+byte[] compilerProfileRequestBytes = CSharpHlsRequestReaderV2.SerializeCanonical(compilerProfileRequest);
+CSharpHlsRequestResultV2 compilerProfileRequestRead = CSharpHlsRequestReaderV2.Read(
+    compilerProfileRequestBytes, Sha(compilerProfileRequestBytes));
+Check(compilerProfileRequestRead.Status == "Ready" && compilerProfileRequestRead.Request is not null,
+    $"request v11 must validate the typed compiler profile: {compilerProfileRequestRead.Code} {compilerProfileRequestRead.Message}");
+PinnedRoslynProjectGraphCompilationV1 compilerProfileCompilation = compilerProfileRequestRead.Inputs!.CompileProjectGraph();
+Microsoft.CodeAnalysis.ITypeSymbol profileSemantics = compilerProfileCompilation.Root.GetTypeByMetadataName("HlsSmoke.ProfileSemantics")!;
+Microsoft.CodeAnalysis.IMethodSymbol nullableEcho = profileSemantics.GetMembers("Echo").OfType<Microsoft.CodeAnalysis.IMethodSymbol>().Single();
+Microsoft.CodeAnalysis.IPropertySymbol implicitGuid = profileSemantics.GetMembers("Empty").OfType<Microsoft.CodeAnalysis.IPropertySymbol>().Single();
+Check(compilerProfileRequestRead.Request!.SchemaVersion == CSharpHlsRequestReaderV2.SchemaWithCompilerProfile &&
+      !compilerProfileCompilation.Root.GetDiagnostics().Any(diagnostic => diagnostic.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error) &&
+      nullableEcho.ReturnType.NullableAnnotation == Microsoft.CodeAnalysis.NullableAnnotation.Annotated &&
+      implicitGuid.Type.Name == "Guid" && implicitGuid.Type.ContainingNamespace.ToDisplayString() == "System",
+    "request v11 must compile with nullable annotations and exact SDK-generated implicit global usings");
+CSharpHlsRequestV2 compilerProfileValidatedRequest = compilerProfileRequestRead.Request!;
+byte[] missingGlobalUsingsRequestBytes = CSharpHlsRequestReaderV2.SerializeCanonical(
+    compilerProfileValidatedRequest with { Snapshot = compilerProfileValidatedRequest.Snapshot with
+    {
+        Sources = compilerProfileValidatedRequest.Snapshot.Sources
+            .Where(source => !source.Path.EndsWith("GlobalUsings.g.cs", StringComparison.Ordinal)).ToArray()
+    } });
+CSharpHlsRequestResultV2 missingGlobalUsingsRequest = CSharpHlsRequestReaderV2.Read(
+    missingGlobalUsingsRequestBytes, Sha(missingGlobalUsingsRequestBytes));
+Check(missingGlobalUsingsRequest.Status == "Refused" && missingGlobalUsingsRequest.Code == "CWHLS1021",
+    "ImplicitUsings=enable must be refused without exact captured SDK GlobalUsings.g.cs bytes");
+byte[] changedCompilerModeRequestBytes = CSharpHlsRequestReaderV2.SerializeCanonical(
+    compilerProfileValidatedRequest with { Snapshot = compilerProfileValidatedRequest.Snapshot with { NullableMode = "disable" } });
+CSharpHlsRequestResultV2 changedCompilerModeRequest = CSharpHlsRequestReaderV2.Read(
+    changedCompilerModeRequestBytes, Sha(changedCompilerModeRequestBytes));
+Check(changedCompilerModeRequest.Status == "Refused" && changedCompilerModeRequest.Code == "CWHLS1010",
+    "changing a typed compiler mode without rebinding the companion snapshot digest must be refused");
+byte[] csharp13SourceBytes = Encoding.UTF8.GetBytes(
+    "namespace HlsSmoke; public static class ProfileSemantics { public static int Count(params System.ReadOnlySpan<int> values) => values.Length; }");
+CSharpHlsSnapshotV1 csharp13RequestSnapshot = compilerProfileRequestSnapshot with
+{
+    LanguageVersion = "13.0",
+    GeneratedSources = [],
+    Sources = compilerProfileRequestSnapshot.Sources.Select(source => source.Path == "profile.cs"
+        ? new CSharpHlsSnapshotFileV1(source.Path, Sha(csharp13SourceBytes), Convert.ToBase64String(csharp13SourceBytes))
+        : source).ToArray()
+};
+PinnedRoslynCandidateInputs csharp13Inputs = new(csharp13RequestSnapshot.PrimarySourcePath,
+    csharp13RequestSnapshot.AssemblyName,
+    csharp13RequestSnapshot.Sources.Select(file => (file.Path, Convert.FromBase64String(file.Base64), file.Sha256)).ToArray(),
+    csharp13RequestSnapshot.MetadataReferences.Select(file => (file.Path, Convert.FromBase64String(file.Base64), file.Sha256)).ToArray(),
+    csharp13RequestSnapshot.Defines, positiveRequest.Configuration, csharp13RequestSnapshot.TargetFramework,
+    csharp13RequestSnapshot.ProjectSha256, csharp13RequestSnapshot.Coverage, csharp13RequestSnapshot.CompileItemMode,
+    nullableMode: csharp13RequestSnapshot.NullableMode!, implicitUsingsMode: csharp13RequestSnapshot.ImplicitUsingsMode!,
+    languageVersion: csharp13RequestSnapshot.LanguageVersion);
+string csharp13Digest = csharp13Inputs.ComputeInputsDigest(hlsToolchain);
+CSharpHlsCompanionSetV1 csharp13Companions = CSharpHlsCompanionSchemas.Parse(compilerProfileCompanionBytes) with
+{ SnapshotSha256 = csharp13Digest };
+byte[] csharp13CompanionBytes = CSharpHlsCompanionSchemas.SerializeCanonical(csharp13Companions);
+CSharpHlsRequestV2 csharp13Request = compilerProfileValidatedRequest with
+{
+    SchemaVersion = CSharpHlsRequestReaderV2.SchemaWithProjectLanguageVersion,
+    Snapshot = csharp13RequestSnapshot,
+    Companion = new(Sha(csharp13CompanionBytes), Convert.ToBase64String(csharp13CompanionBytes))
+};
+byte[] csharp13RequestBytes = CSharpHlsRequestReaderV2.SerializeCanonical(csharp13Request);
+CSharpHlsRequestResultV2 csharp13RequestRead = CSharpHlsRequestReaderV2.Read(csharp13RequestBytes, Sha(csharp13RequestBytes));
+Check(csharp13RequestRead.Status == "Ready" && csharp13RequestRead.Inputs!.CompileProjectGraph().Root
+          .GetDiagnostics().All(diagnostic => diagnostic.Severity != Microsoft.CodeAnalysis.DiagnosticSeverity.Error) &&
+      csharp13RequestRead.Inputs.CompileProjectGraph().Root.GetTypeByMetadataName("HlsSmoke.ProfileSemantics")!
+          .GetMembers("Count").OfType<Microsoft.CodeAnalysis.IMethodSymbol>().Single().Parameters[0].IsParams,
+    "request v12 must bind C#13 collection params syntax using Roslyn CSharp13 parse options");
+byte[] staleLanguageVersionRequestBytes = CSharpHlsRequestReaderV2.SerializeCanonical(csharp13Request with
+{
+    Snapshot = csharp13Request.Snapshot with { LanguageVersion = "15.0" }
+});
+CSharpHlsRequestResultV2 staleLanguageVersionRequest = CSharpHlsRequestReaderV2.Read(
+    staleLanguageVersionRequestBytes, Sha(staleLanguageVersionRequestBytes));
+Check(staleLanguageVersionRequest.Status == "Refused" && staleLanguageVersionRequest.Code == "CWHLS1010",
+    "changing a request v12 LangVersion without rebinding the companion digest must be refused");
+byte[] csharp14FieldSourceBytes = Encoding.UTF8.GetBytes(
+    "namespace HlsSmoke; public sealed class FieldFeature { public int Value { get => field; set => field = value; } }");
+CSharpHlsSnapshotV1 csharp14FieldSnapshot = csharp13RequestSnapshot with
+{
+    Sources = csharp13RequestSnapshot.Sources.Select(source => source.Path == "profile.cs"
+        ? new CSharpHlsSnapshotFileV1(source.Path, Sha(csharp14FieldSourceBytes), Convert.ToBase64String(csharp14FieldSourceBytes))
+        : source).ToArray()
+};
+PinnedRoslynCandidateInputs csharp14FieldInputs = new(csharp14FieldSnapshot.PrimarySourcePath,
+    csharp14FieldSnapshot.AssemblyName,
+    csharp14FieldSnapshot.Sources.Select(file => (file.Path, Convert.FromBase64String(file.Base64), file.Sha256)).ToArray(),
+    csharp14FieldSnapshot.MetadataReferences.Select(file => (file.Path, Convert.FromBase64String(file.Base64), file.Sha256)).ToArray(),
+    csharp14FieldSnapshot.Defines, positiveRequest.Configuration, csharp14FieldSnapshot.TargetFramework,
+    csharp14FieldSnapshot.ProjectSha256, csharp14FieldSnapshot.Coverage, csharp14FieldSnapshot.CompileItemMode,
+    nullableMode: csharp14FieldSnapshot.NullableMode!, implicitUsingsMode: csharp14FieldSnapshot.ImplicitUsingsMode!,
+    languageVersion: csharp14FieldSnapshot.LanguageVersion);
+string csharp14FieldDigest = csharp14FieldInputs.ComputeInputsDigest(hlsToolchain);
+byte[] csharp14FieldCompanionBytes = CSharpHlsCompanionSchemas.SerializeCanonical(csharp13Companions with
+{ SnapshotSha256 = csharp14FieldDigest });
+byte[] csharp14FieldRequestBytes = CSharpHlsRequestReaderV2.SerializeCanonical(csharp13Request with
+{
+    Snapshot = csharp14FieldSnapshot,
+    Companion = new(Sha(csharp14FieldCompanionBytes), Convert.ToBase64String(csharp14FieldCompanionBytes))
+});
+CSharpHlsRequestResultV2 csharp14FieldRead = CSharpHlsRequestReaderV2.Read(
+    csharp14FieldRequestBytes, Sha(csharp14FieldRequestBytes));
+bool csharp14FieldCompileRefused = false;
+if (csharp14FieldRead.Status == "Ready")
+{
+    try { _ = csharp14FieldRead.Inputs!.CompileProjectGraph(); }
+    catch (BoundedRoslynCandidateException) { csharp14FieldCompileRefused = true; }
+}
+Check(csharp14FieldRead.Status == "Ready" && csharp14FieldCompileRefused,
+    "request v12 C#13 mode must reject the C#14-only field accessor feature at compile time");
+
+// Request v13 binds the project's output kind independently from the host toolchain profile.
+byte[] exeSourceBytes = Encoding.UTF8.GetBytes(
+    "namespace HlsSmoke; public static class ExeEntry { public static int Main() => 0; }");
+CSharpHlsSnapshotV1 exeSnapshot = csharp13RequestSnapshot with
+{
+    OutputType = "Exe",
+    Sources = csharp13RequestSnapshot.Sources.Select(source => source.Path == "profile.cs"
+        ? new CSharpHlsSnapshotFileV1(source.Path, Sha(exeSourceBytes), Convert.ToBase64String(exeSourceBytes))
+        : source).ToArray()
+};
+PinnedRoslynCandidateInputs exeInputs = new(exeSnapshot.PrimarySourcePath, exeSnapshot.AssemblyName,
+    exeSnapshot.Sources.Select(file => (file.Path, Convert.FromBase64String(file.Base64), file.Sha256)).ToArray(),
+    exeSnapshot.MetadataReferences.Select(file => (file.Path, Convert.FromBase64String(file.Base64), file.Sha256)).ToArray(),
+    exeSnapshot.Defines, positiveRequest.Configuration, exeSnapshot.TargetFramework, exeSnapshot.ProjectSha256,
+    exeSnapshot.Coverage, exeSnapshot.CompileItemMode, nullableMode: exeSnapshot.NullableMode!,
+    implicitUsingsMode: exeSnapshot.ImplicitUsingsMode!, languageVersion: exeSnapshot.LanguageVersion,
+    outputType: exeSnapshot.OutputType);
+string exeDigest = exeInputs.ComputeInputsDigest(hlsToolchain);
+byte[] exeCompanionBytes = CSharpHlsCompanionSchemas.SerializeCanonical(csharp13Companions with { SnapshotSha256 = exeDigest });
+CSharpHlsRequestV2 exeRequest = csharp13Request with
+{
+    SchemaVersion = CSharpHlsRequestReaderV2.SchemaWithProjectOutputType,
+    Snapshot = exeSnapshot,
+    Companion = new(Sha(exeCompanionBytes), Convert.ToBase64String(exeCompanionBytes))
+};
+byte[] exeRequestBytes = CSharpHlsRequestReaderV2.SerializeCanonical(exeRequest);
+CSharpHlsRequestResultV2 exeRead = CSharpHlsRequestReaderV2.Read(exeRequestBytes, Sha(exeRequestBytes));
+Check(exeRead.Status == "Ready" && exeRead.Inputs!.CompileProjectGraph().Root.Options.OutputKind ==
+      Microsoft.CodeAnalysis.OutputKind.ConsoleApplication &&
+      exeRead.Inputs.CompileProjectGraph().Root.GetEntryPoint(default) is not null,
+    "request v13 Exe root must compile as a console application with its captured entry point");
+byte[] staleOutputTypeBytes = CSharpHlsRequestReaderV2.SerializeCanonical(exeRequest with
+{ Snapshot = exeRequest.Snapshot with { OutputType = "Library" } });
+CSharpHlsRequestResultV2 staleOutputType = CSharpHlsRequestReaderV2.Read(staleOutputTypeBytes, Sha(staleOutputTypeBytes));
+Check(staleOutputType.Status == "Refused" && staleOutputType.Code == "CWHLS1010",
+    "changing request v13 outputType without rebinding the companion digest must be refused");
+byte[] invalidOutputTypeBytes = CSharpHlsRequestReaderV2.SerializeCanonical(exeRequest with
+{ Snapshot = exeRequest.Snapshot with { OutputType = "WinExe" } });
+CSharpHlsRequestResultV2 invalidOutputType = CSharpHlsRequestReaderV2.Read(invalidOutputTypeBytes, Sha(invalidOutputTypeBytes));
+Check(invalidOutputType.Status == "Refused" && invalidOutputType.Code == "CWHLS1023",
+    "request v13 must refuse output types outside the Library/Exe contract");
+byte[] noEntrySource = Encoding.UTF8.GetBytes("namespace HlsSmoke; public sealed class NoEntry { public int Value => 1; }");
+CSharpHlsSnapshotV1 noEntrySnapshot = exeSnapshot with
+{
+    Sources = exeSnapshot.Sources.Select(source => source.Path == "profile.cs"
+        ? new CSharpHlsSnapshotFileV1(source.Path, Sha(noEntrySource), Convert.ToBase64String(noEntrySource))
+        : source).ToArray()
+};
+PinnedRoslynCandidateInputs noEntryInputs = new(noEntrySnapshot.PrimarySourcePath, noEntrySnapshot.AssemblyName,
+    noEntrySnapshot.Sources.Select(file => (file.Path, Convert.FromBase64String(file.Base64), file.Sha256)).ToArray(),
+    noEntrySnapshot.MetadataReferences.Select(file => (file.Path, Convert.FromBase64String(file.Base64), file.Sha256)).ToArray(),
+    noEntrySnapshot.Defines, positiveRequest.Configuration, noEntrySnapshot.TargetFramework, noEntrySnapshot.ProjectSha256,
+    noEntrySnapshot.Coverage, noEntrySnapshot.CompileItemMode, nullableMode: noEntrySnapshot.NullableMode!,
+    implicitUsingsMode: noEntrySnapshot.ImplicitUsingsMode!, languageVersion: noEntrySnapshot.LanguageVersion,
+    outputType: noEntrySnapshot.OutputType);
+byte[] noEntryCompanionBytes = CSharpHlsCompanionSchemas.SerializeCanonical(csharp13Companions with
+{ SnapshotSha256 = noEntryInputs.ComputeInputsDigest(hlsToolchain) });
+byte[] noEntryRequestBytes = CSharpHlsRequestReaderV2.SerializeCanonical(exeRequest with
+{
+    Snapshot = noEntrySnapshot,
+    Companion = new(Sha(noEntryCompanionBytes), Convert.ToBase64String(noEntryCompanionBytes))
+});
+CSharpHlsRequestResultV2 noEntryRead = CSharpHlsRequestReaderV2.Read(noEntryRequestBytes, Sha(noEntryRequestBytes));
+bool noEntryRefused = false;
+try { _ = noEntryRead.Inputs!.CompileProjectGraph(); }
+catch (BoundedRoslynCandidateException exception) { noEntryRefused = exception.Message.Contains("CS5001", StringComparison.Ordinal); }
+Check(noEntryRead.Status == "Ready" && noEntryRefused,
+    "request v13 Exe without Main must refuse with the Roslyn CS5001 entry-point diagnostic");
+
+// An executable ProjectReference is emitted as an executable metadata image and remains referenceable.
+byte[] exeChildSource = Encoding.UTF8.GetBytes("namespace ExeChild; public static class Entry { public static int Main() => 0; public static int Value() => 7; }");
+var exeChild = new PinnedRoslynProjectNodeV1("ExeChild", "ExeChild",
+    [new("entry.cs", exeChildSource, Sha(exeChildSource))],
+    exeSnapshot.MetadataReferences.Select(file => new PinnedRoslynProjectFileV1(
+        file.Path, Convert.FromBase64String(file.Base64), file.Sha256)).ToArray(),
+    defines: [], projectSha256: "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    targetFramework: "net11.0", configuration: "Debug", compileItemMode: "SdkDefaults",
+    nullableMode: exeSnapshot.NullableMode!, implicitUsingsMode: exeSnapshot.ImplicitUsingsMode!,
+    languageVersion: "15.0", outputType: "Exe");
+byte[] exeGraphSource = Encoding.UTF8.GetBytes("namespace ExeGraph; public static class Use { public static int Value => ExeChild.Entry.Value(); }");
+var exeGraphRoot = new PinnedRoslynCandidateInputs("root.cs", "ExeGraphRoot",
+    [("root.cs", exeGraphSource, Sha(exeGraphSource))],
+    exeSnapshot.MetadataReferences.Select(file => (file.Path, Convert.FromBase64String(file.Base64), file.Sha256)).ToArray(),
+    [], "Debug", exeSnapshot.TargetFramework, exeSnapshot.ProjectSha256, exeSnapshot.Coverage,
+    exeSnapshot.CompileItemMode, nullableMode: exeSnapshot.NullableMode!, implicitUsingsMode: exeSnapshot.ImplicitUsingsMode!,
+    languageVersion: "15.0", projectReferences: [exeChild]);
+PinnedRoslynProjectGraphCompilationV1 exeGraphCompilation = exeGraphRoot.CompileProjectGraph();
+RoslynProjectCompilationNode exeChildResult = exeGraphCompilation.Nodes.Single(node => node.ProjectId == "ExeChild");
+Check(exeChildResult.Compilation.Options.OutputKind == Microsoft.CodeAnalysis.OutputKind.ConsoleApplication &&
+      exeChildResult.Compilation.GetEntryPoint(default) is not null && exeChildResult.MetadataImage is { Length: > 0 } &&
+      !exeGraphCompilation.Root.GetDiagnostics().Any(diagnostic => diagnostic.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error),
+    "Exe ProjectReference must emit a console metadata image usable by its referencing root");
+
+string invalidNullableProject = File.ReadAllText(compilerProfileProjectPath).Replace(
+    "<Nullable>enable</Nullable>", "<Nullable>unspecified</Nullable>", StringComparison.Ordinal);
+string invalidNullableProjectPath = Path.Combine(compilerProfileRoot, "InvalidNullable.csproj");
+await File.WriteAllTextAsync(invalidNullableProjectPath, invalidNullableProject);
+string invalidNullableCapturePath = Path.Combine(compilerProfileRoot, "invalid-nullable-capture.json");
+int invalidNullableExit = await CircuitWeave.Cli.Program.Main(["csharp-hls", "capture-project",
+    "--project", invalidNullableProjectPath, "--tfm", "net11.0", "--configuration", "Debug",
+    "--reference-pack", referencePack, "--dotnet-root", dotnetRoot, "--output", invalidNullableCapturePath]);
+Check(invalidNullableExit == 2 && !File.Exists(invalidNullableCapturePath),
+    "unsupported Nullable project values must retain a fail-closed capture refusal");
+Directory.Delete(compilerProfileRoot, recursive: true);
 Console.WriteLine("CW-INT-05 real DI + cancellation/refusal: Passed; pinned RTL: " +
     (OperatingSystem.IsLinux() && !string.IsNullOrWhiteSpace(firtoolPath)
         ? "firtool 1.160.0 candidate emitted" : "NotRun") + "; independent verifier: NotRun");

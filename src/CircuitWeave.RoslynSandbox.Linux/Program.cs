@@ -170,10 +170,10 @@ internal static class SandboxWorker
         if (profile.Schema != SandboxWireSchemas.Profile ||
             string.IsNullOrWhiteSpace(profile.AssemblyName) || profile.AssemblyName.Length > 128 ||
             profile.AssemblyName.IndexOfAny(['/', '\\', ':', '\r', '\n', '\0']) >= 0 ||
-            profile.OutputKind != "dll" ||
+            profile.OutputKind is not ("dll" or "exe") ||
             profile.OptimizationLevel is not ("debug" or "release") ||
             !profile.Deterministic || profile.AllowUnsafe ||
-            profile.LanguageVersion != "15.0" || profile.DocumentationMode != "parse" ||
+            profile.LanguageVersion is not ("13.0" or "15.0") || profile.DocumentationMode != "parse" ||
             profile.SourceKind != "regular" || profile.SourceEncoding != "utf-8" ||
             profile.NullableMode is not ("enable" or "disable") ||
             profile.CheckOverflow || profile.Defines is null || profile.Defines.Length > 128 ||
@@ -205,10 +205,12 @@ internal static class SandboxWorker
             throw new InvalidDataException("Roslyn runtime assembly pin mismatch.");
 
         SetStage("compilation-create");
-        LanguageVersion language = profile.LanguageVersion == "15.0"
-            ? LanguageVersion.Preview
-            : LanguageVersionFacts.TryParse(profile.LanguageVersion, out LanguageVersion parsed)
-                ? parsed : throw new InvalidDataException("Language version unsupported.");
+        LanguageVersion language = profile.LanguageVersion switch
+        {
+            "15.0" => LanguageVersion.Preview,
+            "13.0" => LanguageVersion.CSharp13,
+            _ => throw new InvalidDataException("Language version unsupported.")
+        };
         var parseOptions = new CSharpParseOptions(language, DocumentationMode.Parse,
             SourceCodeKind.Regular, preprocessorSymbols: profile.Defines)
             .WithFeatures(profile.Features.Select(feature =>
@@ -232,7 +234,8 @@ internal static class SandboxWorker
         }
         ImmutableArray<MetadataReference> references = referenceBuilder.ToImmutable();
         CSharpCompilation compilation = CSharpCompilation.Create(profile.AssemblyName,
-            trees, references, new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary,
+            trees, references, new CSharpCompilationOptions(profile.OutputKind == "exe"
+                    ? OutputKind.ConsoleApplication : OutputKind.DynamicallyLinkedLibrary,
                 optimizationLevel: LinuxRoslynGeneratorSandboxHost.ParseOptimizationLevel(profile.OptimizationLevel),
                 allowUnsafe: false, deterministic: true,
                 nullableContextOptions: profile.NullableMode == "enable" ? NullableContextOptions.Enable : NullableContextOptions.Disable,

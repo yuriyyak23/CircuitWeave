@@ -53,7 +53,7 @@ public static class Program
             Console.WriteLine("""
                 CircuitWeave Core-only CLI — .NET 11. Legacy source-specific candidate commands require explicit pinned BridgeHwir compatibility.
                 Available:
-                  csharp-hls capture-project --project <absolute.csproj> --tfm <net10.0|net11.0> --configuration <Debug|Release> --reference-pack <matching-ref-dir> --output <new-capture.json> [--dotnet-root <pinned-sdk-root>]
+                  csharp-hls capture-project --project <absolute.csproj> --tfm <net10.0|net11.0> --configuration <Debug|Release> --reference-pack <matching-ref-dir> --output <new-capture.json> [--dotnet-root <pinned-sdk-root>] [--graph-root <absolute-dir>]
                   csharp-hls request-from-capture --capture <capture.json> --capture-sha256 <sha256> --context <semantic-context-v1.json> --output <new-request.json>
                   csharp-hls bind-companion --capture <observed-capture.json> --capture-sha256 <sha256> --context <semantic-context-v1.json> --output <new-bound-context.json>
                   csharp-hls generator-request --capture <capture.json> --capture-sha256 <sha256> --pins <host-pins.json> --output <new-request.json> [--project-id <captured-leaf-project-id>]

@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://circuitweave.dev/schemas/csharp-hls-capture-runtime-acquisition.v1.schema.json",
+  "title": "CircuitWeave C# HLS capture runtime acquisition receipt v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "manifestSha256", "dotnetRoot", "archives"],
+  "properties": {
+    "schema": {"const": "circuitweave.csharp-hls-capture-runtime-acquisition/v1"},
+    "manifestSha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+    "dotnetRoot": {"type": "string", "minLength": 1},
+    "archives": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 2,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["fileName", "sha512", "memberCount", "expandedBytes"],
+        "properties": {
+          "fileName": {"type": "string", "minLength": 1},
+          "sha512": {"type": "string", "pattern": "^[a-f0-9]{128}$"},
+          "memberCount": {"type": "integer", "minimum": 0},
+          "expandedBytes": {"type": "integer", "minimum": 0}
+        }
+      }
+    }
+  }
+}

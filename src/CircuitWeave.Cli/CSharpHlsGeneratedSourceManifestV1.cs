@@ -165,7 +165,8 @@ public sealed record CSharpHlsGeneratedSourceManifestV1(string Schema,
                         Convert.FromBase64String(file.Base64), file.Sha256)).ToArray(),
                     node.Defines, node.ProjectReferences.Select(PinNode).ToArray(), node.ProjectSha256,
                     node.TargetFramework, node.Configuration, generated, generatorDigest, node.CompileItemMode,
-                    observation);
+                    observation, node.NullableMode ?? "disable", node.ImplicitUsingsMode ?? "disable",
+                    node.LanguageVersion, node.OutputType);
             }
 
             string? generatorInputsDigest = captured.GeneratorInputs is null ? null :
@@ -186,7 +187,9 @@ public sealed record CSharpHlsGeneratedSourceManifestV1(string Schema,
                 captured.Defines, capturedConfiguration, captured.TargetFramework, captured.ProjectSha256,
                 captured.Coverage, captured.CompileItemMode,
                 (captured.ProjectReferences ?? []).Select(PinNode).ToArray(), rootGenerated,
-                generatorInputsDigest, rootObservation);
+                generatorInputsDigest, rootObservation,
+                captured.NullableMode ?? "disable", captured.ImplicitUsingsMode ?? "disable",
+                captured.LanguageVersion, captured.OutputType);
         }
 
         static void AddProjectReferenceImages(PinnedRoslynProjectGraphCompilationV1 graph,
@@ -275,7 +278,9 @@ public sealed record CSharpHlsGeneratedSourceManifestV1(string Schema,
         CSharpHlsSnapshotV1 leaf = new("ProjectEvaluated", target.AssemblyName,
             target.Sources[0].Path, target.Sources, observerReferences, target.Defines,
             target.SourceRoot, target.TargetFramework, target.ProjectSha256, target.CompileItemMode,
-            [], null, target.GeneratorInputs);
+            [], null, target.GeneratorInputs, NullableMode: target.NullableMode,
+            ImplicitUsingsMode: target.ImplicitUsingsMode, LanguageVersion: target.LanguageVersion,
+            OutputType: target.OutputType);
         ValidateObserverCompilationIdentity(leaf, target.Configuration, request);
         Validate(this, inputDigest, request);
         ValidateAttestation(hostAttestation, inputDigest, request);
@@ -375,9 +380,9 @@ public sealed record CSharpHlsGeneratedSourceManifestV1(string Schema,
         string expectedOptimizationLevel = configuration == "Debug" ? "debug" : "release";
         if (profile.Defines is null || profile.Features is null ||
             profile.Schema != "circuitweave.roslyn-generator-profile/v3" ||
-            profile.AssemblyName != snapshot.AssemblyName || profile.OutputKind != "dll" ||
+            profile.AssemblyName != snapshot.AssemblyName || profile.OutputKind != (snapshot.OutputType == "Exe" ? "exe" : "dll") ||
             profile.OptimizationLevel != expectedOptimizationLevel || !profile.Deterministic || profile.AllowUnsafe ||
-            profile.LanguageVersion != "15.0" || profile.DocumentationMode != "parse" ||
+            profile.LanguageVersion != (snapshot.LanguageVersion ?? "15.0") || profile.DocumentationMode != "parse" ||
             profile.SourceKind != "regular" || profile.SourceEncoding != "utf-8" ||
             profile.NullableMode != "disable" || profile.CheckOverflow || profile.Features.Count != 0 ||
             !profile.Defines.SequenceEqual(snapshot.Defines, StringComparer.Ordinal))

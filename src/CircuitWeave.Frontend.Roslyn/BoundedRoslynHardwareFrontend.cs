@@ -50,6 +50,10 @@ public sealed class PinnedRoslynCandidateInputs
     private readonly IReadOnlyList<PinnedRoslynGeneratedSourceV1> _generatedSources = [];
     private readonly string? _generatorInputsDigest;
     private readonly PinnedRoslynGeneratorObservationV1? _generatorObservation;
+    private readonly string _nullableMode = "disable";
+    private readonly string _implicitUsingsMode = "disable";
+    private readonly string? _languageVersion;
+    private readonly string? _outputType;
 
     public PinnedRoslynCandidateInputs(RoslynIndependentBindingCapture capture, string primarySourcePath)
     {
@@ -105,7 +109,9 @@ public sealed class PinnedRoslynCandidateInputs
         IReadOnlyList<PinnedRoslynProjectNodeV1>? projectReferences = null,
         IReadOnlyList<PinnedRoslynGeneratedSourceV1>? generatedSources = null,
         string? generatorInputsDigest = null,
-        PinnedRoslynGeneratorObservationV1? generatorObservation = null)
+        PinnedRoslynGeneratorObservationV1? generatorObservation = null,
+        string nullableMode = "disable", string implicitUsingsMode = "disable",
+        string? languageVersion = null, string? outputType = null)
     {
         ArgumentNullException.ThrowIfNull(sources);
         ArgumentNullException.ThrowIfNull(metadataReferences);
@@ -148,6 +154,10 @@ public sealed class PinnedRoslynCandidateInputs
             (captureCoverage == "ExplicitFilesOnly" && (projectSha256 is not null || compileItemMode is not null)) ||
             (captureCoverage == "ProjectEvaluated" && (targetFramework == "unspecified" ||
                 compileItemMode is not ("ExplicitIncludes" or "SdkDefaults"))) ||
+            nullableMode is not ("disable" or "enable") ||
+            implicitUsingsMode is not ("disable" or "enable") ||
+            languageVersion is not (null or "13.0" or "15.0") ||
+            outputType is not (null or "Library" or "Exe") ||
             (generatorInputsDigest is not null && (generatorInputsDigest.Length != 64 || generatorInputsDigest.Any(c => !Uri.IsHexDigit(c)))) )
             throw new ArgumentException("Compilation configuration identity is invalid or incomplete.");
         _configuration = configuration;
@@ -155,6 +165,10 @@ public sealed class PinnedRoslynCandidateInputs
         _projectSha256 = projectSha256?.ToLowerInvariant();
         _captureCoverage = captureCoverage;
         _compileItemMode = compileItemMode;
+        _nullableMode = nullableMode;
+        _implicitUsingsMode = implicitUsingsMode;
+        _languageVersion = languageVersion;
+        _outputType = outputType;
         _projectReferences = projectReferences?.ToArray() ?? [];
         _generatedSources = ValidateGeneratedSources(generatedSources ?? [], _explicitSources);
         _generatorInputsDigest = generatorInputsDigest?.ToLowerInvariant();
@@ -180,11 +194,33 @@ public sealed class PinnedRoslynCandidateInputs
     public bool HasProjectReferences => _projectReferences.Count > 0;
     public string SourceByteSha256 { get; }
     public string CoreLibrarySha256 { get; }
+    public string? OutputType => _outputType;
 
     public string ComputeInputsDigest(HwToolchainIdentity toolchain)
         => ComputeInputsDigest(toolchain, validateProjectNodes: true);
 
     private string ComputeInputsDigest(HwToolchainIdentity toolchain, bool validateProjectNodes)
+    {
+        string digest = ComputeLegacyInputsDigest(toolchain, validateProjectNodes);
+        if (_languageVersion is not null)
+            digest = Hash(Encoding.UTF8.GetBytes(System.Text.Json.JsonSerializer.Serialize(new
+            {
+                Schema = "CircuitWeave/roslyn-compiler-inputs/project-language-version/v1",
+                BaseInputsSha256 = digest,
+                LanguageVersion = _languageVersion,
+                ProjectGraph = _projectReferences.Select(ProjectLanguageVersionDigestShape)
+            })));
+        if (_outputType is null) return digest;
+        return Hash(Encoding.UTF8.GetBytes(System.Text.Json.JsonSerializer.Serialize(new
+        {
+            Schema = "CircuitWeave/roslyn-compiler-inputs/project-output-type/v1",
+            BaseInputsSha256 = digest,
+            OutputType = _outputType,
+            ProjectGraph = _projectReferences.Select(ProjectOutputTypeDigestShape)
+        })));
+    }
+
+    private string ComputeLegacyInputsDigest(HwToolchainIdentity toolchain, bool validateProjectNodes)
     {
         ArgumentNullException.ThrowIfNull(toolchain);
         if (validateProjectNodes)
@@ -195,7 +231,9 @@ public sealed class PinnedRoslynCandidateInputs
                 _explicitSources.Select(file => (file.RelativePath, file.Bytes.ToArray(), Hash(file.Bytes.ToArray()))).ToArray(),
                 _explicitMetadata!.Select(file => (file.RelativePath, file.Bytes.ToArray(), Hash(file.Bytes.ToArray()))).ToArray(),
                 _defines, _configuration, _targetFramework, _projectSha256, _captureCoverage,
-                _compileItemMode, _projectReferences, generatorInputsDigest: _generatorInputsDigest);
+                _compileItemMode, _projectReferences, generatorInputsDigest: _generatorInputsDigest,
+                nullableMode: _nullableMode, implicitUsingsMode: _implicitUsingsMode,
+                languageVersion: _languageVersion, outputType: _outputType);
             string inputSnapshotSha256 = preGeneratorInputs.ComputeInputsDigest(toolchain, validateProjectNodes: false);
             if (_generatorObservation.InputSnapshotSha256 != inputSnapshotSha256)
                 throw new InvalidDataException("Zero-output generator observation input digest does not match the captured compiler snapshot.");
@@ -210,7 +248,7 @@ public sealed class PinnedRoslynCandidateInputs
                 ProjectGraph = _projectReferences.Select(ProjectNodeDigestShape),
                 GeneratedSources = GeneratedDigestShape(_generatedSources),
                 GeneratorInputsSha256 = _generatorInputsDigest, GeneratorObservation = _generatorObservation,
-                CompilerOptions = CompilerOptionsFor(_configuration), Toolchain = toolchain
+                CompilerOptions = CompilerOptionsFor(_configuration, _nullableMode, _implicitUsingsMode), Toolchain = toolchain
             })));
         }
         if (_explicitSources is not null && _generatorInputsDigest is not null && _generatedSources.Count > 0)
@@ -221,7 +259,9 @@ public sealed class PinnedRoslynCandidateInputs
             var baseInputs = new PinnedRoslynCandidateInputs(SourcePath, AssemblyName, inputSources,
                 _explicitMetadata!.Select(file => (file.RelativePath, file.Bytes.ToArray(), Hash(file.Bytes.ToArray()))).ToArray(),
                 _defines, _configuration, _targetFramework, _projectSha256, _captureCoverage,
-                _compileItemMode, _projectReferences, generatorInputsDigest: _generatorInputsDigest);
+                _compileItemMode, _projectReferences, generatorInputsDigest: _generatorInputsDigest,
+                nullableMode: _nullableMode, implicitUsingsMode: _implicitUsingsMode,
+                languageVersion: _languageVersion, outputType: _outputType);
             string inputSnapshotSha256 = baseInputs.ComputeInputsDigest(toolchain, validateProjectNodes: false);
             if (_generatedSources.Any(row => row.InputSnapshotSha256 != inputSnapshotSha256))
                 throw new InvalidDataException("Generated-source observer input snapshot SHA does not match the captured pre-generator compiler inputs.");
@@ -235,7 +275,7 @@ public sealed class PinnedRoslynCandidateInputs
                 ProjectSha256 = _projectSha256, CaptureCoverage = _captureCoverage, CompileItemMode = _compileItemMode,
                 ProjectGraph = _projectReferences.Select(ProjectNodeDigestShape),
                 GeneratedSources = GeneratedDigestShape(_generatedSources), GeneratorInputsSha256 = _generatorInputsDigest,
-                CompilerOptions = CompilerOptionsFor(_configuration), Toolchain = toolchain
+                CompilerOptions = CompilerOptionsFor(_configuration, _nullableMode, _implicitUsingsMode), Toolchain = toolchain
             })));
         }
         if (_explicitSources is not null && _generatedSources.Count > 0)
@@ -247,7 +287,9 @@ public sealed class PinnedRoslynCandidateInputs
                 inputSources, _explicitMetadata!.Select(file =>
                     (file.RelativePath, file.Bytes.ToArray(), Hash(file.Bytes.ToArray()))).ToArray(),
                 _defines, _configuration, _targetFramework, _projectSha256, _captureCoverage,
-                _compileItemMode, _projectReferences);
+                _compileItemMode, _projectReferences,
+                nullableMode: _nullableMode, implicitUsingsMode: _implicitUsingsMode,
+                languageVersion: _languageVersion, outputType: _outputType);
             string inputSnapshotSha256 = baseInputs.ComputeInputsDigest(toolchain, validateProjectNodes: false);
             if (_generatedSources.Any(row => row.InputSnapshotSha256 != inputSnapshotSha256))
                 throw new InvalidDataException("Generated-source observer input snapshot SHA does not match the captured pre-generator compiler inputs.");
@@ -261,7 +303,7 @@ public sealed class PinnedRoslynCandidateInputs
                 ProjectSha256 = _projectSha256, CaptureCoverage = _captureCoverage, CompileItemMode = _compileItemMode,
                 ProjectGraph = _projectReferences.Select(ProjectNodeDigestShape),
                 GeneratedSources = GeneratedDigestShape(_generatedSources),
-                CompilerOptions = CompilerOptionsFor(_configuration), Toolchain = toolchain
+                CompilerOptions = CompilerOptionsFor(_configuration, _nullableMode, _implicitUsingsMode), Toolchain = toolchain
             })));
         }
         if (_explicitSources is not null && _generatorInputsDigest is not null)
@@ -273,7 +315,7 @@ public sealed class PinnedRoslynCandidateInputs
                 Defines = _defines, Configuration = _configuration, TargetFramework = _targetFramework,
                 ProjectSha256 = _projectSha256, CaptureCoverage = _captureCoverage, CompileItemMode = _compileItemMode,
                 ProjectGraph = _projectReferences.Select(ProjectNodeDigestShape), GeneratorInputsSha256 = _generatorInputsDigest,
-                CompilerOptions = CompilerOptionsFor(_configuration), Toolchain = toolchain
+                CompilerOptions = CompilerOptionsFor(_configuration, _nullableMode, _implicitUsingsMode), Toolchain = toolchain
             })));
         if (_explicitSources is not null)
             return Hash(Encoding.UTF8.GetBytes(System.Text.Json.JsonSerializer.Serialize(new
@@ -284,7 +326,7 @@ public sealed class PinnedRoslynCandidateInputs
                 Defines = _defines, Configuration = _configuration, TargetFramework = _targetFramework,
                 ProjectSha256 = _projectSha256, CaptureCoverage = _captureCoverage, CompileItemMode = _compileItemMode,
                 ProjectGraph = _projectReferences.Select(ProjectNodeDigestShape),
-                CompilerOptions = CompilerOptionsFor(_configuration), Toolchain = toolchain
+                CompilerOptions = CompilerOptionsFor(_configuration, _nullableMode, _implicitUsingsMode), Toolchain = toolchain
             })));
         if (_profileDigest is not null)
             return Hash(Encoding.UTF8.GetBytes(System.Text.Json.JsonSerializer.Serialize(new
@@ -296,7 +338,7 @@ public sealed class PinnedRoslynCandidateInputs
         {
             "CircuitWeave/roslyn-bounded-candidate-inputs/v1",
             SourcePath, AssemblyName, SourceByteSha256, CoreLibrarySha256,
-            "Csc:" + CompilerOptionsFor(_configuration),
+            "Csc:" + CompilerOptionsFor(_configuration, _nullableMode, _implicitUsingsMode),
             string.Join(",", _defines), toolchain.SdkVersion, toolchain.LanguageVersion,
             toolchain.RoslynVersion ?? "", toolchain.HardwareLanguageProfile, toolchain.BackendId, ""
         })));
@@ -320,7 +362,9 @@ public sealed class PinnedRoslynCandidateInputs
                 node.Defines, node.Configuration, node.TargetFramework, node.ProjectSha256,
                 "ProjectEvaluated", node.CompileItemMode,
                 node.ProjectReferences.Count == 0 ? null : node.ProjectReferences.ToArray(),
-                generatorInputsDigest: node.GeneratorInputsSha256);
+                generatorInputsDigest: node.GeneratorInputsSha256,
+                nullableMode: node.NullableMode, implicitUsingsMode: node.ImplicitUsingsMode,
+                languageVersion: node.LanguageVersion, outputType: node.OutputType);
             string expected = preGenerator.ComputeInputsDigest(toolchain, validateProjectNodes: false);
             if (node.GeneratedSources.Any(row => row.InputSnapshotSha256 != expected))
                 throw new InvalidDataException("Generated-source observer input snapshot SHA does not match its owning project node: " + node.ProjectId);
@@ -335,6 +379,28 @@ public sealed class PinnedRoslynCandidateInputs
             row.SandboxRequestSha256, row.Evidence, row.Execution }).ToArray();
 
     private static object ProjectNodeDigestShape(PinnedRoslynProjectNodeV1 node)
+    {
+        object shape = ProjectNodeDigestBaseShape(node);
+        return node.NullableMode == "disable" && node.ImplicitUsingsMode == "disable"
+            ? shape
+            : new { NullableMode = node.NullableMode, ImplicitUsingsMode = node.ImplicitUsingsMode, Node = shape };
+    }
+
+    private static object ProjectLanguageVersionDigestShape(PinnedRoslynProjectNodeV1 node) => new
+    {
+        node.ProjectId,
+        node.LanguageVersion,
+        ProjectReferences = node.ProjectReferences.Select(ProjectLanguageVersionDigestShape)
+    };
+
+    private static object ProjectOutputTypeDigestShape(PinnedRoslynProjectNodeV1 node) => new
+    {
+        node.ProjectId,
+        node.OutputType,
+        ProjectReferences = node.ProjectReferences.Select(ProjectOutputTypeDigestShape)
+    };
+
+    private static object ProjectNodeDigestBaseShape(PinnedRoslynProjectNodeV1 node)
     {
         if (node.GeneratorObservation is { } observation)
             return new
@@ -524,25 +590,27 @@ public sealed class PinnedRoslynCandidateInputs
         {
             if (_projectReferences.Count > 0)
                 return CompileProjectGraph(cancellationToken).Root;
-            CSharpParseOptions options = new(LanguageVersion.Preview, DocumentationMode.Parse,
+            CSharpParseOptions options = new(ToRoslynLanguageVersion(_languageVersion), DocumentationMode.Parse,
                 SourceCodeKind.Regular, preprocessorSymbols: _defines);
             var trees = _explicitSources.Select(f => CSharpSyntaxTree.ParseText(
                 DecodeUtf8Source(f.Bytes.Span), options, f.RelativePath, Encoding.UTF8));
             var references = _explicitMetadata!.Select(f => MetadataReference.CreateFromImage(f.Bytes.ToArray()));
             return CSharpCompilation.Create(AssemblyName, trees, references,
-                new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary,
+                new CSharpCompilationOptions(ToRoslynOutputKind(_outputType),
                     optimizationLevel: OptimizationFor(_configuration), checkOverflow: false,
-                    allowUnsafe: false, deterministic: true));
+                    allowUnsafe: false, deterministic: true,
+                    nullableContextOptions: NullableOptions(_nullableMode)));
         }
         string text = DecodeUtf8Source(_source);
-        CSharpParseOptions parse = new(LanguageVersion.Preview,
+        CSharpParseOptions parse = new(ToRoslynLanguageVersion(_languageVersion),
             DocumentationMode.Parse, SourceCodeKind.Regular, preprocessorSymbols: _defines);
         SyntaxTree tree = CSharpSyntaxTree.ParseText(text, parse, SourcePath, Encoding.UTF8);
         return CSharpCompilation.Create(AssemblyName, [tree],
             [MetadataReference.CreateFromImage(_coreLibrary)],
-            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary,
+            new CSharpCompilationOptions(ToRoslynOutputKind(_outputType),
                 optimizationLevel: OptimizationLevel.Release, checkOverflow: false,
-                allowUnsafe: false, deterministic: true));
+                allowUnsafe: false, deterministic: true,
+                nullableContextOptions: NullableOptions(_nullableMode)));
     }
 
     internal IReadOnlyList<RoslynProjectCompilationNode> CompileSourceNodes(CancellationToken cancellationToken = default)
@@ -573,16 +641,20 @@ public sealed class PinnedRoslynCandidateInputs
             foreach (PinnedRoslynProjectNodeV1 dependency in node.ProjectReferences)
                 references.Add(MetadataReference.CreateFromImage(BuildNode(dependency, active)));
             string projectPrefix = "project/" + node.ProjectId + "/";
-            CSharpParseOptions parse = new(LanguageVersion.Preview, DocumentationMode.Parse,
+            CSharpParseOptions parse = new(ToRoslynLanguageVersion(node.LanguageVersion), DocumentationMode.Parse,
                 SourceCodeKind.Regular, preprocessorSymbols: node.Defines);
             SyntaxTree[] trees = node.Sources.Select(file => CSharpSyntaxTree.ParseText(
                 DecodeUtf8Source(file.Bytes), parse, projectPrefix + file.Path, Encoding.UTF8)).ToArray();
             CSharpCompilation compilation = CSharpCompilation.Create(node.AssemblyName, trees, references,
-                new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary,
+                new CSharpCompilationOptions(ToRoslynOutputKind(node.OutputType),
                     optimizationLevel: OptimizationFor(node.Configuration), checkOverflow: false,
-                    allowUnsafe: false, deterministic: true));
-            if (compilation.GetDiagnostics(cancellationToken).Any(d => d.Severity == DiagnosticSeverity.Error))
-                throw new BoundedRoslynCandidateException("HWR0617", "Pinned referenced project compilation contains errors: " + node.ProjectId);
+                    allowUnsafe: false, deterministic: true,
+                    nullableContextOptions: NullableOptions(node.NullableMode)));
+            Diagnostic[] nodeErrors = compilation.GetDiagnostics(cancellationToken)
+                .Where(d => d.Severity == DiagnosticSeverity.Error).ToArray();
+            if (nodeErrors.Length > 0)
+                throw new BoundedRoslynCandidateException("HWR0617", "Pinned referenced project compilation contains errors: " +
+                    node.ProjectId + " (" + string.Join(",", nodeErrors.Select(d => d.Id).Distinct(StringComparer.Ordinal)) + ")");
             using MemoryStream image = new();
             if (!compilation.Emit(image, cancellationToken: cancellationToken).Success)
                 throw new BoundedRoslynCandidateException("HWR0617", "Pinned referenced project could not emit a deterministic metadata image: " + node.ProjectId);
@@ -603,18 +675,25 @@ public sealed class PinnedRoslynCandidateInputs
             .Select(file => (MetadataReference)MetadataReference.CreateFromImage(file.Bytes.ToArray())).ToList();
         foreach (PinnedRoslynProjectNodeV1 node in _projectReferences)
             rootReferences.Add(MetadataReference.CreateFromImage(BuildNode(node, active)));
-        CSharpParseOptions rootParse = new(LanguageVersion.Preview, DocumentationMode.Parse,
+        CSharpParseOptions rootParse = new(ToRoslynLanguageVersion(_languageVersion), DocumentationMode.Parse,
             SourceCodeKind.Regular, preprocessorSymbols: _defines);
         SyntaxTree[] rootTrees = _explicitSources!.Select(file => CSharpSyntaxTree.ParseText(
             DecodeUtf8Source(file.Bytes.Span), rootParse, file.RelativePath, Encoding.UTF8)).ToArray();
         CSharpCompilation root = CSharpCompilation.Create(AssemblyName, rootTrees, rootReferences,
-            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary,
+            new CSharpCompilationOptions(ToRoslynOutputKind(_outputType),
                 optimizationLevel: OptimizationFor(_configuration), checkOverflow: false,
-                allowUnsafe: false, deterministic: true));
+                allowUnsafe: false, deterministic: true,
+                nullableContextOptions: NullableOptions(_nullableMode)));
         nodes.Add(new(root, _explicitSources.ToDictionary(file => file.RelativePath,
             file => Hash(file.Bytes.ToArray()), StringComparer.Ordinal), "$root"));
-        if (root.GetDiagnostics(cancellationToken).Any(d => d.Severity == DiagnosticSeverity.Error))
-            throw new BoundedRoslynCandidateException("HWR0603", "Pinned project graph root compilation has diagnostics.");
+        Diagnostic[] rootErrors = root.GetDiagnostics(cancellationToken)
+            .Where(d => d.Severity == DiagnosticSeverity.Error).ToArray();
+        if (rootErrors.Length > 0)
+            throw new BoundedRoslynCandidateException("HWR0603", "Pinned project graph root compilation has diagnostics (" +
+                string.Join(",", rootErrors.Select(d => d.Id).Distinct(StringComparer.Ordinal)) + ").");
+        using (MemoryStream rootImage = new())
+            if (!root.Emit(rootImage, cancellationToken: cancellationToken).Success)
+                throw new BoundedRoslynCandidateException("HWR0603", "Pinned project graph root could not emit its selected output type.");
         return new(root, nodes);
     }
 
@@ -725,9 +804,34 @@ public sealed class PinnedRoslynCandidateInputs
         _ => throw new InvalidDataException("Unsupported captured compilation configuration.")
     };
 
-    private static string CompilerOptionsFor(string configuration) =>
+    private static NullableContextOptions NullableOptions(string nullableMode) => nullableMode switch
+    {
+        "disable" => NullableContextOptions.Disable,
+        "enable" => NullableContextOptions.Enable,
+        _ => throw new InvalidDataException("Unsupported captured nullable mode.")
+    };
+
+    private static LanguageVersion ToRoslynLanguageVersion(string? languageVersion) => languageVersion switch
+    {
+        null or "15.0" => LanguageVersion.Preview,
+        "13.0" => LanguageVersion.CSharp13,
+        _ => throw new InvalidDataException("Unsupported captured C# language version.")
+    };
+
+    private static OutputKind ToRoslynOutputKind(string? outputType) => outputType switch
+    {
+        null or "Library" => OutputKind.DynamicallyLinkedLibrary,
+        "Exe" => OutputKind.ConsoleApplication,
+        _ => throw new InvalidDataException("Unsupported captured project output type.")
+    };
+
+    private static string CompilerOptionsFor(string configuration,
+        string nullableMode = "disable", string implicitUsingsMode = "disable") =>
         (OptimizationFor(configuration) == OptimizationLevel.Debug ? "Debug" : "Release") +
-        ";deterministic;safe;unchecked;DLL;CSharp15-preview";
+        ";deterministic;safe;unchecked;DLL;CSharp15-preview" +
+        (nullableMode == "disable" && implicitUsingsMode == "disable"
+            ? ""
+            : ";nullable=" + nullableMode + ";implicitUsings=" + implicitUsingsMode);
 
     internal byte[] CoreImage() => (byte[])_coreLibrary.Clone();
     private static string Hash(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();

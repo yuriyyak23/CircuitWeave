@@ -2,6 +2,7 @@ using System.Numerics;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using CircuitWeave.Bindings;
 using CircuitWeave.Backend;
 using CircuitWeave.Backend.Circt;
@@ -93,6 +94,23 @@ var releaseConfiguredInputs = new PinnedRoslynCandidateInputs(Path, AssemblyName
 static CSharpCompilation CompilePinned(PinnedRoslynCandidateInputs snapshot) =>
     (CSharpCompilation)typeof(PinnedRoslynCandidateInputs).GetMethod("Compile",
         BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(snapshot, [CancellationToken.None])!;
+byte[] csharp13Feature = Encoding.UTF8.GetBytes(
+    "public static class CSharp13Feature { public static int Count(params System.ReadOnlySpan<int> values) => values.Length; }");
+var csharp13Pinned = new PinnedRoslynCandidateInputs("Language13.cs", "CW_INT06_CSharp13",
+    [("Language13.cs", csharp13Feature, Sha(csharp13Feature))], [("refs/core.dll", coreBytes, Sha(coreBytes))],
+    languageVersion: "13.0");
+CSharpCompilation csharp13Compilation = CompilePinned(csharp13Pinned);
+Check(((CSharpParseOptions)csharp13Compilation.SyntaxTrees.Single().Options).LanguageVersion ==
+          Microsoft.CodeAnalysis.CSharp.LanguageVersion.CSharp13 &&
+      !csharp13Compilation.GetDiagnostics().Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error),
+    "Typed per-project LangVersion 13.0 must select Roslyn CSharp13 and compile params collection syntax.");
+byte[] csharp14OnlyFeature = Encoding.UTF8.GetBytes(
+    "public sealed class CSharp14OnlyFeature { public int Value { get => field; set => field = value; } }");
+var csharp13Negative = new PinnedRoslynCandidateInputs("Language13.cs", "CW_INT06_CSharp13Negative",
+    [("Language13.cs", csharp14OnlyFeature, Sha(csharp14OnlyFeature))], [("refs/core.dll", coreBytes, Sha(coreBytes))],
+    languageVersion: "13.0");
+Check(CompilePinned(csharp13Negative).GetDiagnostics().Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error),
+    "C#14 field accessor syntax must fail under the typed C#13 Roslyn profile.");
 Check(CompilePinned(debugConfiguredInputs).Options.OptimizationLevel == OptimizationLevel.Debug &&
       CompilePinned(releaseConfiguredInputs).Options.OptimizationLevel == OptimizationLevel.Release &&
       debugConfiguredInputs.ComputeInputsDigest(pins) != releaseConfiguredInputs.ComputeInputsDigest(pins),
@@ -587,6 +605,126 @@ foreach (uint c in compareEdges)
     vectors++;
 }
 string? firtoolPath = Environment.GetEnvironmentVariable("CWINT05_FIRTOOL");
+void RunIndependentAddRtlSimulation(string workspace, CirctScalarCandidateArtifacts rtl,
+    HwValidatedDesign validated)
+{
+    string? iverilogPath = Environment.GetEnvironmentVariable("CWINT06_IVERILOG");
+    string? vvpPath = Environment.GetEnvironmentVariable("CWINT06_VVP");
+    string? iverilogSha = Environment.GetEnvironmentVariable("CWINT06_IVERILOG_SHA256");
+    string? vvpSha = Environment.GetEnvironmentVariable("CWINT06_VVP_SHA256");
+    string? coreHead = Environment.GetEnvironmentVariable("CWINT06_CORE_HEAD");
+    string? sourceSha = Environment.GetEnvironmentVariable("CWINT06_TEST_SOURCE_SHA256");
+    if (string.IsNullOrWhiteSpace(iverilogPath) || string.IsNullOrWhiteSpace(vvpPath) ||
+        string.IsNullOrWhiteSpace(iverilogSha) || string.IsNullOrWhiteSpace(vvpSha) ||
+        coreHead is null || !System.Text.RegularExpressions.Regex.IsMatch(coreHead, @"\A[0-9a-fA-F]{40}\z") ||
+        sourceSha is null || !System.Text.RegularExpressions.Regex.IsMatch(sourceSha, @"\A[0-9a-fA-F]{64}\z"))
+        throw new InvalidOperationException("CWINT06 independent RTL check requires tool pins, Core HEAD and test-source SHA.");
+    var simulator = new PinnedProcessToolBridge(
+        [new PinnedTool("iverilog", iverilogPath, iverilogSha), new PinnedTool("vvp", vvpPath, vvpSha)],
+        new ToolBridgeSecurityOptions { MaxConcurrentProcesses = 1, MaximumTimeout = TimeSpan.FromMinutes(2) });
+    ToolInvocationResult version = simulator.InvokeAsync(new ToolInvocation("iverilog", ["-V"], workspace,
+        TimeSpan.FromSeconds(15), 32_768)).GetAwaiter().GetResult();
+    string versionLine = (version.StandardOutput + "\n" + version.StandardError).Split('\n')
+        .Select(line => line.TrimEnd('\r')).FirstOrDefault(line => line.StartsWith(
+            "Icarus Verilog version ", StringComparison.Ordinal)) ?? "";
+    Check(version.Succeeded && versionLine == "Icarus Verilog version 12.0 (stable) ()",
+        "Independent simulator is not the pinned Icarus 12.0 release.");
+
+    const int seed = 20261129;
+    const int randomCount = 256;
+    List<(ulong A, ulong B)> values =
+        [(0, 0), (0, ulong.MaxValue), (ulong.MaxValue, 0), (ulong.MaxValue, 1),
+         (ulong.MaxValue, ulong.MaxValue), (long.MaxValue, (ulong)long.MaxValue + 1),
+         ((ulong)long.MaxValue + 1, long.MaxValue)];
+    for (int i = 0; i < randomCount; i++)
+    {
+        byte[] block = SHA256.HashData(Encoding.ASCII.GetBytes(
+            $"circuitweave-csharp-hls-add-vectors/v1\n{seed}\n64\n{i}"));
+        values.Add((System.Buffers.Binary.BinaryPrimitives.ReadUInt64BigEndian(block.AsSpan(0, 8)),
+            System.Buffers.Binary.BinaryPrimitives.ReadUInt64BigEndian(block.AsSpan(8, 8))));
+    }
+    StringBuilder vectors = new();
+    StringBuilder testbench = new();
+    testbench.AppendLine("module cw_int06_add_tb;");
+    testbench.AppendLine("reg [63:0] a, b;");
+    testbench.AppendLine("wire [63:0] result;");
+    testbench.Append("  ").Append(rtl.ModuleName).AppendLine(" dut(.a(a), .b(b), .result(result));");
+    testbench.AppendLine("initial begin");
+    int vector = 0;
+    foreach ((ulong a, ulong b) in values)
+    {
+        ulong expected = unchecked(a + b);
+        vectors.Append(a.ToString("x16", System.Globalization.CultureInfo.InvariantCulture)).Append(',')
+            .Append(b.ToString("x16", System.Globalization.CultureInfo.InvariantCulture)).Append(',')
+            .Append(expected.ToString("x16", System.Globalization.CultureInfo.InvariantCulture)).Append('\n');
+        testbench.Append("  a = 64'h").Append(a.ToString("x16", System.Globalization.CultureInfo.InvariantCulture))
+            .Append("; b = 64'h").Append(b.ToString("x16", System.Globalization.CultureInfo.InvariantCulture)).AppendLine("; #1;");
+        testbench.Append("  if (result !== 64'h").Append(expected.ToString("x16", System.Globalization.CultureInfo.InvariantCulture))
+            .Append(") $fatal(1, \"vector ").Append(vector++).AppendLine(" mismatch\");");
+    }
+    testbench.AppendLine("  $display(\"PASS CWINT06 independent Icarus add vectors=263 width=64\");");
+    testbench.AppendLine("  $finish;");
+    testbench.AppendLine("end");
+    testbench.AppendLine("endmodule");
+    string rtlPath = System.IO.Path.Combine(workspace, "cwint06-add.sv");
+    string testbenchPath = System.IO.Path.Combine(workspace, "cwint06-add-tb.sv");
+    File.WriteAllText(rtlPath, rtl.SystemVerilogText, new UTF8Encoding(false));
+    File.WriteAllText(testbenchPath, testbench.ToString(), new UTF8Encoding(false));
+    ToolInvocationResult compile = simulator.InvokeAsync(new ToolInvocation("iverilog",
+        ["-g2012", "-s", "cw_int06_add_tb", "-o", "cwint06-add.vvp", "cwint06-add.sv", "cwint06-add-tb.sv"],
+        workspace, TimeSpan.FromSeconds(60), 32_768)).GetAwaiter().GetResult();
+    Check(compile.Succeeded, "Icarus rejected freshly emitted Core RTL: " + compile.StandardError);
+    ToolInvocationResult simulation = simulator.InvokeAsync(new ToolInvocation("vvp", ["cwint06-add.vvp"],
+        workspace, TimeSpan.FromSeconds(60), 32_768)).GetAwaiter().GetResult();
+    Check(simulation.Succeeded && simulation.StandardOutput.Contains("PASS CWINT06 independent Icarus add vectors=263 width=64", StringComparison.Ordinal),
+        "Independent Icarus execution disagreed with C# unsigned wrap-add vectors: " + simulation.StandardOutput + simulation.StandardError);
+
+    Check(rtl.SystemVerilogText.Contains("a + b", StringComparison.Ordinal),
+        "Current firtool add output shape changed; update the deliberate add-to-xor mutant fixture.");
+    string mutant = rtl.SystemVerilogText.Replace("a + b", "a ^ b", StringComparison.Ordinal);
+    Check(mutant != rtl.SystemVerilogText, "Failed to create the arithmetic RTL mutant.");
+    string mutantPath = System.IO.Path.Combine(workspace, "cwint06-add-mutant.sv");
+    File.WriteAllText(mutantPath, mutant, new UTF8Encoding(false));
+    ToolInvocationResult mutantCompile = simulator.InvokeAsync(new ToolInvocation("iverilog",
+        ["-g2012", "-s", "cw_int06_add_tb", "-o", "cwint06-add-mutant.vvp", "cwint06-add-mutant.sv", "cwint06-add-tb.sv"],
+        workspace, TimeSpan.FromSeconds(60), 32_768)).GetAwaiter().GetResult();
+    Check(mutantCompile.Succeeded, "Icarus failed to compile arithmetic mutant; simulation negative was not exercised.");
+    ToolInvocationResult mutantSimulation = simulator.InvokeAsync(new ToolInvocation("vvp", ["cwint06-add-mutant.vvp"],
+        workspace, TimeSpan.FromSeconds(60), 32_768)).GetAwaiter().GetResult();
+    Check(!mutantSimulation.Succeeded &&
+          (mutantSimulation.StandardOutput + mutantSimulation.StandardError).Contains("vector 3 mismatch", StringComparison.Ordinal),
+        "Independent Icarus did not report the expected add-to-xor arithmetic mismatch.");
+
+    string vectorText = vectors.ToString();
+    string testImagePath = Environment.ProcessPath ?? throw new InvalidOperationException("CWINT06 self-contained apphost path is unavailable.");
+    string testImageSha = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(testImagePath))).ToLowerInvariant();
+    var report = new
+    {
+        schema = "circuitweave.cwint06-current-emission-rtl-simulation/v1",
+        status = "PASS",
+        scope = "current-frontend-candidate-HWIR-to-64-bit-unsigned-wrap-add-RTL",
+        coreHead = coreHead.ToLowerInvariant(),
+        testSourceSha256 = sourceSha.ToLowerInvariant(),
+        testImageSha256 = testImageSha,
+        canonicalHwirSha256 = new CanonicalHwirSerializer().ComputeSha256(validated.Design),
+        rtlSha256 = rtl.SystemVerilogSha256,
+        module = rtl.ModuleName,
+        vectors = values.Count,
+        seed,
+        vectorGenerator = "circuitweave-csharp-hls-add-vectors/v1",
+        vectorSetSha256 = Convert.ToHexString(SHA256.HashData(Encoding.ASCII.GetBytes(vectorText))).ToLowerInvariant(),
+        firtoolSha256 = rtl.CirctExecutableSha256,
+        simulatorVersion = versionLine,
+        iverilogSha256 = version.ExecutableSha256,
+        vvpSha256 = simulation.ExecutableSha256,
+        mutant = "a ^ b refused by independent RTL simulation",
+        evidence = "independent RTL function check; no source equivalence, source map, publication admission, or target qualification"
+    };
+    string json = JsonSerializer.Serialize(report);
+    Console.WriteLine("CWINT06_INDEPENDENT_RTL_RECEIPT=" + json);
+    if (Environment.GetEnvironmentVariable("CWINT06_INDEPENDENT_RECEIPT") is { Length: > 0 } receiptPath)
+        File.WriteAllText(receiptPath, json + "\n", new UTF8Encoding(false));
+}
 if (OperatingSystem.IsLinux() && !string.IsNullOrWhiteSpace(firtoolPath))
 {
     string workspace = System.IO.Path.Combine(System.IO.Path.GetFullPath(System.IO.Path.GetTempPath()),
@@ -597,6 +735,8 @@ if (OperatingSystem.IsLinux() && !string.IsNullOrWhiteSpace(firtoolPath))
         var bridge = new PinnedProcessToolBridge(
             [new PinnedTool("firtool", firtoolPath, CirctScalarCandidateEmitter.QualifiedExecutableSha256)],
             new ToolBridgeSecurityOptions { MaxConcurrentProcesses = 1, MaximumTimeout = TimeSpan.FromMinutes(2) });
+        CirctScalarCandidateArtifacts? unsignedAddRtl = null;
+        HwValidatedDesign? validatedUnsignedAdd = null;
         foreach (string candidateName in new[] { "SelectByBitwiseConditions", "SelectByShortCircuitConditions", "LogicalAnd", "LogicalOr", "ShiftLeftUnsigned64", "ShiftUnsigned64", "ShiftSigned64", "MinUnsigned64", "MinSigned64", "AddUnsigned64", "SubSigned64", "MultiplySigned64", "MinChar", "AddChars" })
         {
             HwValidationResult scalarValidation = new ScalarCombinationalHardwareIrValidator()
@@ -606,6 +746,11 @@ if (OperatingSystem.IsLinux() && !string.IsNullOrWhiteSpace(firtoolPath))
                 string.Join("; ", scalarValidation.Diagnostics.Select(d => d.Code + ":" + d.Message)));
             CirctScalarCandidateArtifacts rtl = new CirctScalarCandidateEmitter(bridge)
                 .EmitCandidateAsync(scalarValidation.Validated!, workspace, "firtool").GetAwaiter().GetResult();
+            if (candidateName == "AddUnsigned64")
+            {
+                unsignedAddRtl = rtl;
+                validatedUnsignedAdd = scalarValidation.Validated;
+            }
             Check(rtl.CirctVersionExitCode == 0 && rtl.CirctExportExitCode == 0 &&
                   rtl.SystemVerilogText.Length > 0 && rtl.SystemVerilogSha256.Length == 64,
                 "Pinned firtool did not emit candidate RTL for " + candidateName);
@@ -627,6 +772,13 @@ if (OperatingSystem.IsLinux() && !string.IsNullOrWhiteSpace(firtoolPath))
                       rootOrigin.Column is int sourceColumn && columns.Contains(sourceColumn),
                     "CIRCT output assignment location did not bind the HWIR root source origin: " + assignRow);
             }
+        }
+        if (Environment.GetEnvironmentVariable("CWINT06_IVERILOG") is { Length: > 0 } &&
+            Environment.GetEnvironmentVariable("CWINT06_VVP") is { Length: > 0 })
+        {
+            Check(unsignedAddRtl is not null && validatedUnsignedAdd is not null,
+                "Current AddUnsigned64 emission was not retained for independent simulation.");
+            RunIndependentAddRtlSimulation(workspace, unsignedAddRtl!, validatedUnsignedAdd!);
         }
         Console.WriteLine("CW-INT-06 pinned firtool 1.160.0 Boolean logic, 64-bit shift, comparison and arithmetic RTL: CandidateOnly");
     }

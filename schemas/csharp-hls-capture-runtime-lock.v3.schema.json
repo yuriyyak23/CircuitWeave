@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://circuitweave.dev/schemas/csharp-hls-capture-runtime-lock.v3.schema.json",
+  "title": "CircuitWeave C# HLS capture runtime lock v3",
+  "description": "Relocatable byte-level capture SDK closure linked to a verified acquisition receipt and archive manifest.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "runtime", "rid", "sdkVersion", "referencePacks", "acquisition", "fileCount", "totalBytes", "files"],
+  "properties": {
+    "schema": {"const": "circuitweave.csharp-hls-capture-runtime-lock/v3"},
+    "runtime": {"const": "dotnet-sdk-msbuild-reference-packs"},
+    "rid": {"const": "linux-x64"},
+    "sdkVersion": {"const": "11.0.100"},
+    "referencePacks": {"$ref": "csharp-hls-capture-runtime-lock.v2.schema.json#/properties/referencePacks"},
+    "acquisition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema", "receiptFile", "receiptSha256", "manifestSha256", "treeSha256", "fileCount", "totalBytes"],
+      "properties": {
+        "schema": {"const": "circuitweave.csharp-hls-capture-runtime-acquisition/v2"},
+        "receiptFile": {"const": "csharp-hls-capture-runtime-acquisition-receipt.json"},
+        "receiptSha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+        "manifestSha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+        "treeSha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+        "fileCount": {"type": "integer", "minimum": 1, "maximum": 20000},
+        "totalBytes": {"type": "integer", "minimum": 1, "maximum": 4294967296}
+      }
+    },
+    "fileCount": {"type": "integer", "minimum": 1, "maximum": 20000},
+    "totalBytes": {"type": "integer", "minimum": 1, "maximum": 4294967296},
+    "files": {"$ref": "csharp-hls-capture-runtime-lock.v2.schema.json#/properties/files"}
+  }
+}

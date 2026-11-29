@@ -26,7 +26,9 @@ public sealed class PinnedRoslynProjectNodeV1
         string configuration = "ExplicitFilesOnly",
         IReadOnlyList<PinnedRoslynGeneratedSourceV1>? generatedSources = null,
         string? generatorInputsSha256 = null, string compileItemMode = "SdkDefaults",
-        PinnedRoslynGeneratorObservationV1? generatorObservation = null)
+        PinnedRoslynGeneratorObservationV1? generatorObservation = null,
+        string nullableMode = "disable", string implicitUsingsMode = "disable",
+        string? languageVersion = null, string? outputType = null)
     {
         ProjectId = projectId;
         AssemblyName = assemblyName;
@@ -41,6 +43,10 @@ public sealed class PinnedRoslynProjectNodeV1
         TargetFramework = targetFramework;
         Configuration = configuration;
         CompileItemMode = compileItemMode;
+        NullableMode = nullableMode;
+        ImplicitUsingsMode = implicitUsingsMode;
+        LanguageVersion = languageVersion;
+        OutputType = outputType;
         if (!SafeId(ProjectId) || string.IsNullOrWhiteSpace(AssemblyName) || AssemblyName.Length > 128 ||
             Sources.Count is < 1 or > 2048 || MetadataReferences.Count is < 1 or > 2048 ||
             Sources.Sum(f => (long)f.Bytes.Length) > 16 * 1024 * 1024 ||
@@ -50,6 +56,10 @@ public sealed class PinnedRoslynProjectNodeV1
             (GeneratorInputsSha256 is not null && !IsDigest(GeneratorInputsSha256)) ||
             TargetFramework is not ("unspecified" or "net10.0" or "net11.0") ||
             CompileItemMode is not ("ExplicitIncludes" or "SdkDefaults") ||
+            NullableMode is not ("disable" or "enable") ||
+            ImplicitUsingsMode is not ("disable" or "enable") ||
+            LanguageVersion is not (null or "13.0" or "15.0") ||
+            OutputType is not (null or "Library" or "Exe") ||
             Configuration is not ("ExplicitFilesOnly" or "Debug" or "Release") ||
             (TargetFramework != "unspecified" && (ProjectSha256 is null || Configuration == "ExplicitFilesOnly")) ||
             Defines.Any(d => !SyntaxFacts.IsValidIdentifier(d)) || Defines.Distinct(StringComparer.Ordinal).Count() != Defines.Count ||
@@ -70,6 +80,10 @@ public sealed class PinnedRoslynProjectNodeV1
     public string TargetFramework { get; }
     public string Configuration { get; }
     public string CompileItemMode { get; }
+    public string NullableMode { get; }
+    public string ImplicitUsingsMode { get; }
+    public string? LanguageVersion { get; }
+    public string? OutputType { get; }
     public PinnedRoslynGeneratorObservationV1? GeneratorObservation { get; }
 
     public static PinnedRoslynGeneratorObservationV1? ValidateObservation(

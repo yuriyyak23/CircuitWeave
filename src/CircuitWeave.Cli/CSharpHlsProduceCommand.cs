@@ -1,5 +1,4 @@
 using System.Security.Cryptography;
-using System.Text.RegularExpressions;
 using System.Text.Json;
 using CircuitWeave.Backend;
 using CircuitWeave.Backend.Circt;
@@ -220,7 +219,10 @@ internal static class CSharpHlsProduceCommand
                 ContainsProjectAttestations(request.Snapshot.ProjectReferences);
             bool schemaSupportsGeneratorAttestations = request.SchemaVersion is
                 CSharpHlsRequestReaderV2.SchemaWithGeneratorAttestations or
-                CSharpHlsRequestReaderV2.SchemaWithCaptureIdentity;
+                CSharpHlsRequestReaderV2.SchemaWithCaptureIdentity or
+                CSharpHlsRequestReaderV2.SchemaWithCompilerProfile or
+                CSharpHlsRequestReaderV2.SchemaWithProjectLanguageVersion or
+                CSharpHlsRequestReaderV2.SchemaWithProjectOutputType;
             if (hasGeneratorAttestations)
             {
                 if (!signedOptions || !schemaSupportsGeneratorAttestations)
@@ -453,14 +455,8 @@ internal static class CSharpHlsProduceCommand
                     Diagnostics: [new(discovered.Code, "Warning", message, discovered.SourcePath,
                         discovered.DeclarationStart, discovered.DeclarationLength)], SourceHwirMappings: []));
             }
-            CSharpHlsRtlLocationMapV1 rtlLocationMap = BuildRtlLocationMap(request, parsed,
-                designIndexEntries, rootRtlAttempts, rootValidatedDesigns);
-            HashSet<string> exactLocationRoots = rtlLocationMap.Roots
-                .Where(row => row.Status == "ExactLocationCandidate")
-                .Select(row => row.RootId).ToHashSet(StringComparer.Ordinal);
-            for (int i = 0; i < designIndexEntries.Count; i++)
-                designIndexEntries[i] = designIndexEntries[i] with
-                { RtlMapping = exactLocationRoots.Contains(designIndexEntries[i].RootId) ? "ExactLocationCandidate" : "Unmapped" };
+            CSharpHlsRtlLocationMapV1 rtlLocationMap = BuildRtlLocationMap(parsed.SnapshotDigest!,
+                request.Companion.Sha256, designIndexEntries);
             byte[] rtlLocationMapBytes = CSharpHlsRtlLocationMapCodecV1.Serialize(rtlLocationMap);
             designArtifacts.Add(new(CSharpHlsRtlLocationMapCodecV1.ArtifactId,
                 StudioArtifactKind.CandidateRunProvenance, CSharpHlsRtlLocationMapCodecV1.FileName,
@@ -494,13 +490,39 @@ internal static class CSharpHlsProduceCommand
                     CompilationStage.RtlEmission => stageRtlMessage,
                     _ => "Not run by the C# HLS candidate producer."
                 })).ToArray();
+            IReadOnlyList<StudioSupplementArtifact> sourceSupplements =
+                CreateSourceSupplements(request, parsed, result.SourceMaps);
+            CSharpHlsDesignIndexEntryV1 selectedEvidenceRoot = designIndex.Roots.Single(
+                root => root.RootId == binding.BindingId);
+            StudioSupplementArtifact PinSupplement(IReadOnlyList<StudioSupplementArtifact> artifacts, string id) =>
+                artifacts.Single(artifact => artifact.Id == id);
+            string? evidenceRtlId = selectedEvidenceRoot.RtlArtifactId;
+            string? evidenceRtlSha = selectedEvidenceRoot.RtlArtifactSha256;
+            CSharpHlsPublicationEvidenceV1 publicationEvidence = new(
+                CSharpHlsPublicationEvidenceCodecV1.Schema, "CandidateOnly", "NotRun",
+                Sha(bytes), request.CaptureSha256, producerImageSha256, producerSourceSnapshotSha256,
+                parsed.SnapshotDigest!, request.Companion.Sha256,
+                new("csharp-hls-source-inventory", PinSupplement(sourceSupplements, "csharp-hls-source-inventory").Sha256),
+                new("csharp-hls-captured-sources", PinSupplement(sourceSupplements, "csharp-hls-captured-sources").Sha256),
+                new("csharp-hls-source-classification", PinSupplement(designArtifacts, "csharp-hls-source-classification").Sha256),
+                binding.BindingId, selectedEvidenceRoot.CanonicalHwirSha256!,
+                new(selectedEvidenceRoot.DesignArtifactId!, selectedEvidenceRoot.DesignArtifactSha256!),
+                new("csharp-hls-design-index", designIndexSha),
+                selectedEvidenceRoot.RtlStatus ?? "NotRun", selectedEvidenceRoot.RtlMapping ?? "Unmapped",
+                evidenceRtlId is not null && evidenceRtlSha is not null
+                    ? new(evidenceRtlId, evidenceRtlSha) : null);
+            byte[] publicationEvidenceBytes = CSharpHlsPublicationEvidenceCodecV1.Serialize(publicationEvidence);
+            string publicationEvidenceSha = Sha(publicationEvidenceBytes);
+            StudioSupplementArtifact publicationEvidenceArtifact = new(
+                CSharpHlsPublicationEvidenceCodecV1.ArtifactId, StudioArtifactKind.CandidateRunProvenance,
+                CSharpHlsPublicationEvidenceCodecV1.FileName, publicationEvidenceBytes, publicationEvidenceSha);
             var publication = new StudioCompilerPublicationRequest("csharp-hls-" + intent.SemanticId,
                 "C# HLS candidate " + intent.ModuleName, "csharp-hls-" + parsed.SnapshotDigest![..12],
                 validated.Validated, new HwTargetDescription(request.Target.Name, request.Target.Family,
                     request.Target.Backend, ToolchainDigest: anyRtlCandidate
                         ? request.Toolchain.CirctExecutableSha256 : null), stages, Backend: rtlAttempt.Backend,
-                Supplements: CreateSourceSupplements(request, parsed, result.SourceMaps).Concat(designArtifacts)
-                    .Concat(rtlSupplements).ToArray(),
+                Supplements: sourceSupplements.Concat(designArtifacts).Concat(rtlSupplements)
+                    .Append(publicationEvidenceArtifact).ToArray(),
                 SourceDigest: parsed.SnapshotDigest);
             StudioPublicationReceipt receipt = new StudioSnapshotPublisher().PublishAsync(
                 publication, Path.GetFullPath(args[7])).GetAwaiter().GetResult();
@@ -531,6 +553,9 @@ internal static class CSharpHlsProduceCommand
             Console.WriteLine(JsonSerializer.Serialize(new { status = "CandidateOnly", code = "CWHLS0000",
                 snapshotDigest = parsed.SnapshotDigest, hwirSha256 = Convert.ToHexString(SHA256.HashData(hwir)).ToLowerInvariant(),
                 publication = receipt.StableManifestPath, studioSnapshot = receipt.SnapshotDigest,
+                publicationEvidence = new { schema = CSharpHlsPublicationEvidenceCodecV1.Schema,
+                    artifactId = CSharpHlsPublicationEvidenceCodecV1.ArtifactId,
+                    sha256 = publicationEvidenceSha },
                 receipt = new { schema = "circuitweave.csharp-hls-receipt/v1", status = "CandidateOnly",
                     requestSha256 = Sha(bytes), snapshotSha256 = parsed.SnapshotDigest,
                     captureSha256 = request.CaptureSha256,
@@ -704,132 +729,16 @@ internal static class CSharpHlsProduceCommand
 
     private static bool Digest(string? value) => value is { Length: 64 } && value.All(Uri.IsHexDigit);
 
-    private static CSharpHlsRtlLocationMapV1 BuildRtlLocationMap(CSharpHlsRequestV2 request,
-        CSharpHlsRequestResultV2 parsed, IReadOnlyList<CSharpHlsDesignIndexEntryV1> roots,
-        IReadOnlyDictionary<string, CSharpHlsRtlAttemptV1> rtlAttempts,
-        IReadOnlyDictionary<string, HwValidatedDesign> validatedDesigns)
+    private static CSharpHlsRtlLocationMapV1 BuildRtlLocationMap(string snapshotSha256,
+        string companionSha256, IReadOnlyList<CSharpHlsDesignIndexEntryV1> roots)
     {
-        Dictionary<string, CapturedSourceEntry> sources = EnumerateCapturedSources(request.Snapshot)
-            .ToDictionary(source => source.Path, StringComparer.Ordinal);
         List<CSharpHlsRtlLocationRowV1> rows = [];
         foreach (CSharpHlsDesignIndexEntryV1 root in roots.OrderBy(item => item.RootId, StringComparer.Ordinal))
-        {
-            CSharpHlsRtlLocationRowV1 Unmapped(string why) => new(root.RootId, "Unmapped", BoundMessage(why),
+            rows.Add(new(root.RootId, "Unmapped",
+                BoundMessage("Independent source-to-HWIR-to-RTL confirmation is unavailable."),
                 null, null, null, null, null, null, null, null, null, null, null,
-                null, null, null, null, null, null);
-            if (IsSdkGeneratedSource(root.SourcePath))
-            {
-                rows.Add(Unmapped("SDK-generated source has no editable project source location."));
-                continue;
-            }
-            if (root.Status != "CandidateHwirPublished" || root.RtlStatus != "CandidateOnly" ||
-                root.RtlArtifactId is null || root.RtlArtifactSha256 is null ||
-                !rtlAttempts.TryGetValue(root.RootId, out CSharpHlsRtlAttemptV1? attempt) ||
-                attempt.Backend is null || !validatedDesigns.TryGetValue(root.RootId, out HwValidatedDesign? validated))
-            {
-                rows.Add(Unmapped("Root, RTL or validated HWIR is unavailable."));
-                continue;
-            }
-
-            HwModule module = validated.Design.Modules.Single();
-            HwOutputDriveNode[] drives = module.Nodes.OfType<HwOutputDriveNode>().ToArray();
-            if (drives.Length != 1 || module.Origin is not { } moduleOrigin ||
-                drives[0].Origin is not { } outputOrigin ||
-                !SameRootOrigin(moduleOrigin, outputOrigin) ||
-                root.SymbolIdentitySha256 != moduleOrigin.IdentityDigest ||
-                moduleOrigin.Path != root.SourcePath || moduleOrigin.Assembly is null ||
-                moduleOrigin.SpanStart is not int spanStart || moduleOrigin.SpanLength is not int spanLength ||
-                moduleOrigin.Line is not int sourceLine || moduleOrigin.Column is not int sourceColumn ||
-                !sources.TryGetValue(moduleOrigin.Path, out CapturedSourceEntry? source) ||
-                source.File.Sha256 != root.SourceSha256 ||
-                !string.Equals(source.File.Sha256, Sha(Convert.FromBase64String(source.File.Base64)), StringComparison.OrdinalIgnoreCase))
-            {
-                rows.Add(Unmapped("Root source span or HWIR output origin is absent or ambiguous."));
-                continue;
-            }
-
-            string sourceText;
-            try { sourceText = PinnedRoslynCandidateInputs.DecodeUtf8Source(Convert.FromBase64String(source.File.Base64)); }
-            catch (Exception error) when (error is FormatException or InvalidDataException or ArgumentException)
-            { rows.Add(Unmapped("Captured source bytes cannot be decoded for span binding.")); continue; }
-            if (spanStart < 0 || spanLength < 1 || spanStart > sourceText.Length || spanLength > sourceText.Length - spanStart)
-            {
-                rows.Add(Unmapped("Root source span is outside the captured source."));
-                continue;
-            }
-            string sourceSpanSha = Sha(System.Text.Encoding.UTF8.GetBytes(sourceText.Substring(spanStart, spanLength)));
-            RtlSourceFile[] rtlFiles = attempt.Backend.Files.ToArray();
-            if (rtlFiles.Length != 1 || !string.Equals(rtlFiles[0].Sha256, root.RtlArtifactSha256, StringComparison.OrdinalIgnoreCase) ||
-                !string.Equals(Sha(System.Text.Encoding.UTF8.GetBytes(rtlFiles[0].Content)), root.RtlArtifactSha256, StringComparison.OrdinalIgnoreCase) ||
-                !TryFindRtlAssignmentLocation(rtlFiles[0].Content, drives[0].OutputPort, outputOrigin,
-                    out int rtlLine, out int rtlColumn))
-            {
-                rows.Add(Unmapped("Pinned backend output has no unique assignment with the exact source location."));
-                continue;
-            }
-
-            rows.Add(new(root.RootId, "ExactLocationCandidate", null,
-                root.SymbolIdentitySha256, moduleOrigin.Path, source.File.Sha256,
-                spanStart, spanLength, sourceSpanSha, sourceLine, sourceColumn,
-                root.DesignArtifactId, root.CanonicalHwirSha256, module.Id + ":" + drives[0].Id,
-                root.RtlArtifactId, root.RtlArtifactSha256, module.Name, drives[0].OutputPort,
-                rtlLine, rtlColumn));
-        }
-        return new(CSharpHlsRtlLocationMapCodecV1.Schema, parsed.SnapshotDigest!,
-            request.Companion.Sha256, rows);
-    }
-
-    private static bool SameRootOrigin(HwSourceOrigin left, HwSourceOrigin right) =>
-        left.Repository == right.Repository && left.Commit == right.Commit && left.Path == right.Path &&
-        left.Assembly == right.Assembly && left.Type == right.Type && left.Member == right.Member &&
-        left.IdentityDigest == right.IdentityDigest && left.SpanStart == right.SpanStart &&
-        left.SpanLength == right.SpanLength;
-
-    private static bool TryFindRtlAssignmentLocation(string rtl, string signal, HwSourceOrigin origin,
-        out int rtlLine, out int rtlColumn)
-    {
-        rtlLine = 0;
-        rtlColumn = 0;
-        if (string.IsNullOrWhiteSpace(rtl) || rtl.Length > 1_048_576 ||
-            string.IsNullOrWhiteSpace(origin.Path) || origin.Line is not int sourceLine ||
-            origin.Column is not int sourceColumn || origin.Path.Contains('"') || origin.Path.Contains('\\'))
-            return false;
-        string[] lines = rtl.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
-        Regex assignment = new(@"^\s*assign\s+" + Regex.Escape(signal) + @"\s*=", RegexOptions.CultureInvariant);
-        List<(int Line, int Column, string Text)> matches = [];
-        for (int i = 0; i < lines.Length; i++)
-        {
-            Match match = assignment.Match(lines[i]);
-            if (match.Success) matches.Add((i + 1, match.Index + lines[i][match.Index..].IndexOf("assign", StringComparison.Ordinal) + 1, lines[i]));
-        }
-        if (matches.Count != 1) return false;
-        string row = matches[0].Text;
-        int commentStart = row.IndexOf("//", StringComparison.Ordinal);
-        if (commentStart < 0) return false;
-        string comment = row[(commentStart + 2)..];
-        string token = origin.Path + ":" + sourceLine.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":";
-        int tokenAt = comment.IndexOf(token, StringComparison.Ordinal);
-        if (tokenAt < 0 || comment.IndexOf(token, tokenAt + token.Length, StringComparison.Ordinal) >= 0) return false;
-        string columns = comment[(tokenAt + token.Length)..].TrimStart();
-        if (columns.StartsWith('{'))
-        {
-            int end = columns.IndexOf('}');
-            if (end < 0) return false;
-            int[] parsed = columns[1..end].Split(',', StringSplitOptions.TrimEntries)
-                .Select(value => int.TryParse(value, System.Globalization.NumberStyles.None,
-                    System.Globalization.CultureInfo.InvariantCulture, out int column) ? column : -1).ToArray();
-            if (parsed.Contains(sourceColumn) == false) return false;
-        }
-        else
-        {
-            string digits = new(columns.TakeWhile(char.IsAsciiDigit).ToArray());
-            if (!int.TryParse(digits, System.Globalization.NumberStyles.None,
-                    System.Globalization.CultureInfo.InvariantCulture, out int column) || column != sourceColumn)
-                return false;
-        }
-        rtlLine = matches[0].Line;
-        rtlColumn = matches[0].Column;
-        return true;
+                null, null, null, null, null, null));
+        return new(CSharpHlsRtlLocationMapCodecV1.Schema, snapshotSha256, companionSha256, rows);
     }
 
     private static (string Status, CSharpHlsSourceHwirMappingV1[] Rows, int Omitted) BuildSourceHwirMappings(
@@ -894,6 +803,9 @@ internal static class CSharpHlsProduceCommand
         CapturedSourceEntry[] sdkGeneratedSources = capturedSources.Where(source => IsSdkGeneratedSource(source.Path)).ToArray();
         CapturedSourceEntry[] ordinarySources = capturedSources.Where(source =>
             !generatedByPath.ContainsKey(source.Path) && !IsSdkGeneratedSource(source.Path)).ToArray();
+        byte[] projectGraphBytes = JsonSerializer.SerializeToUtf8Bytes(request.Snapshot.ProjectReferences ?? [],
+            new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = false });
+        string projectGraphSha256 = Sha(projectGraphBytes);
         if (generatedSources.Length != generatedByPath.Count)
             throw new InvalidDataException("Generated-source inventory does not match the frozen project snapshot files.");
         using var inventoryStream = new MemoryStream();
@@ -908,9 +820,10 @@ internal static class CSharpHlsProduceCommand
             writer.WritePropertyName("captureVerification");
             JsonSerializer.Serialize(writer, new { schema = "circuitweave.source-capture-check/v1",
                 status = "producer-reported-listed-inputs-match", semanticReportSha256 = parsed.SnapshotDigest,
-                sourceCaptureSha256 = parsed.SnapshotDigest, projectGraphSha256 = parsed.SnapshotDigest,
+                sourceCaptureSha256 = request.CaptureSha256, projectGraphSha256,
                 checkedFiles = capturedSources.Count,
-                rootProject = request.Snapshot.ProjectSha256 is null ? "not-captured" : "matched",
+                rootProject = request.CaptureSha256 is not null && request.Snapshot.ProjectSha256 is not null
+                    ? "matched" : "not-captured",
                 scope = "Pinned request snapshot bytes, including every captured project graph node; this does not independently verify a working-tree checkout." });
             writer.WritePropertyName("capturedSourceFiles"); writer.WriteStartArray();
             foreach (CapturedSourceEntry sourceEntry in ordinarySources)

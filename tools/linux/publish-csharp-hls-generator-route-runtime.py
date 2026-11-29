@@ -66,7 +66,8 @@ def component_rows(root: Path, lock_path: Path, kind: str):
         if doc.get("fileCount") != len(rows or []) or doc.get("totalBytes") != sum(row["bytes"] for row in rows or []):
             raise ValueError("Core producer lock counters mismatch")
     elif kind == "capture":
-        if (doc.get("schema") != "circuitweave.csharp-hls-capture-runtime-lock/v2" or
+        if (doc.get("schema") not in ("circuitweave.csharp-hls-capture-runtime-lock/v2",
+                                       "circuitweave.csharp-hls-capture-runtime-lock/v3") or
                 doc.get("rid") != "linux-x64" or doc.get("sdkVersion") != "11.0.100"):
             raise ValueError("Capture SDK lock schema or SDK version is unsupported")
         rows = doc.get("files")

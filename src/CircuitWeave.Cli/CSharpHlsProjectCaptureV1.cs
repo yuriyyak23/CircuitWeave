@@ -12,13 +12,27 @@ namespace CircuitWeave.Cli;
 
 public sealed record CSharpHlsProjectCaptureResultV1(string SchemaVersion, string Status,
     string Coverage, string TargetFramework, string Configuration, string SdkVersion, string ProjectSha256,
-    CSharpHlsSnapshotV1 Snapshot);
+    CSharpHlsSnapshotV1 Snapshot,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    IReadOnlyList<CSharpHlsBuildImportCaptureV1>? BuildImports = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    string? GraphRoot = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    bool? UseSdkRoslynForCompanion = null);
+
+public sealed record CSharpHlsBuildImportCaptureV1(string ProjectSha256, string Path, string Sha256, string Base64);
 
 /// <summary>Strict SDK profile with statically allowlisted project shape and pinned out-of-process evaluation.</summary>
 public static class CSharpHlsProjectCaptureV1
 {
     public const string Schema = "circuitweave.csharp-hls-sdk-project-capture/v1";
     public const string SchemaWithHostAttestation = "circuitweave.csharp-hls-sdk-project-capture/v2";
+    public const string SchemaWithCompilerProfile = "circuitweave.csharp-hls-sdk-project-capture/v3";
+    public const string SchemaWithBuildImports = SchemaWithCompilerProfile;
+    public const string SchemaWithGraphRoot = "circuitweave.csharp-hls-sdk-project-capture/v4";
+    public const string SchemaWithSdkRoslynFalseProfile = "circuitweave.csharp-hls-sdk-project-capture/v5";
+    public const string SchemaWithProjectLanguageVersion = "circuitweave.csharp-hls-sdk-project-capture/v6";
+    public const string SchemaWithProjectOutputType = "circuitweave.csharp-hls-sdk-project-capture/v7";
     public const string SdkGeneratedSourcePrefix = "sdk-generated/";
     private const int MaxProjectBytes = 2 * 1024 * 1024;
     // Studio's captured-source reader caps each displayed source at 2 MiB.
@@ -26,12 +40,160 @@ public static class CSharpHlsProjectCaptureV1
     private const int MaxSourceBytes = 16 * 1024 * 1024;
     private const int MaxReferenceBytes = 128 * 1024 * 1024;
     private const int MaxFiles = 2048;
+    private const int MaxBuildImportRows = 128;
+    private const int MaxBuildImportBytes = 4 * 1024;
+    private const int MaxDefineConstantAppendCount = 64;
+    private const int MaxDefineConstantIdentifierLength = 128;
+    private const int MaxCompileIncludePatternLength = 4096;
+    private const string ApprovedBuildPropsSha256 = "71571d1d9e049febfd0d7b025984b566bc6b19ab13b4a86fbf4850279f221fa9";
+    private const string ApprovedBuildTargetsSha256 = "f04194038e80d29464b02ae9eacae1ef1cfc80ca5a0f713de1f62b4debca0309";
+    private const string ApprovedSdkRoslynHostTargetsSha256 = "dfcb7a2a9d2411eb5c8091133c1e2fd555a1e6c880ea0650332afef500b2e8b2";
     private static StringComparer PathComparer => OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+
+    private static bool ContainsSdkRoslynFalseProfile(string rootProjectPath, string graphRoot)
+    {
+        HashSet<string> visited = new(OperatingSystem.IsWindows()
+            ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        bool found = false;
+        void Visit(string projectPath, int depth)
+        {
+            string fullProjectPath = Path.GetFullPath(projectPath);
+            if (!IsUnder(graphRoot, fullProjectPath) || !visited.Add(fullProjectPath)) return;
+            if (depth > CSharpHlsRequestReaderV2.MaxProjectGraphDepth ||
+                visited.Count > RoslynProjectGraphOwnedClosureAnalyzer.MaxProjectNodes)
+                throw new InvalidDataException("ProjectReference graph exceeds the bounded profile scan limits.");
+            EnsureNoReparse(fullProjectPath);
+            FileInfo info = new(fullProjectPath);
+            if (!info.Exists || info.Length is < 1 or > MaxProjectBytes)
+                throw new InvalidDataException("Project file exceeds the bounded profile scan limits.");
+            byte[] bytes = File.ReadAllBytes(fullProjectPath);
+            if (bytes.Length != info.Length)
+                throw new InvalidDataException("Project changed during bounded profile scan.");
+            string xmlText = Encoding.UTF8.GetString(bytes);
+            if (xmlText.Contains("UseSdkRoslynForCompanion", StringComparison.Ordinal)) found = true;
+            using XmlReader reader = XmlReader.Create(new MemoryStream(bytes), new XmlReaderSettings
+            {
+                DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null,
+                MaxCharactersInDocument = MaxProjectBytes, IgnoreComments = true, IgnoreWhitespace = true
+            });
+            XDocument document = XDocument.Load(reader);
+            XElement root = document.Root ?? throw new InvalidDataException("Project XML has no root element.");
+            string projectDirectory = Path.GetDirectoryName(fullProjectPath)!;
+            foreach (XElement reference in root.Descendants().Where(element => element.Name.LocalName == "ProjectReference"))
+            {
+                string? include = reference.Attribute("Include")?.Value.Trim();
+                if (string.IsNullOrWhiteSpace(include) || Path.IsPathRooted(include) || include.Contains('*') ||
+                    include.Contains('?') || include.Contains('$') || include.Contains('%') ||
+                    Path.GetExtension(include) != ".csproj") continue;
+                string child = Path.GetFullPath(Path.Combine(projectDirectory,
+                    include.Replace('\\', Path.DirectorySeparatorChar)));
+                if (IsUnder(graphRoot, child) && File.Exists(child)) Visit(child, depth + 1);
+            }
+        }
+        Visit(rootProjectPath, 0);
+        return found;
+    }
+
+    private static bool ContainsExplicitLanguageVersion(string rootProjectPath, string graphRoot)
+    {
+        HashSet<string> visited = new(OperatingSystem.IsWindows()
+            ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        bool found = false;
+        void Visit(string projectPath, int depth)
+        {
+            string fullProjectPath = Path.GetFullPath(projectPath);
+            if (!IsUnder(graphRoot, fullProjectPath) || !visited.Add(fullProjectPath)) return;
+            if (depth > CSharpHlsRequestReaderV2.MaxProjectGraphDepth ||
+                visited.Count > RoslynProjectGraphOwnedClosureAnalyzer.MaxProjectNodes)
+                throw new InvalidDataException("ProjectReference graph exceeds the bounded language-profile scan limits.");
+            EnsureNoReparse(fullProjectPath);
+            FileInfo info = new(fullProjectPath);
+            if (!info.Exists || info.Length is < 1 or > MaxProjectBytes)
+                throw new InvalidDataException("Project file exceeds the bounded language-profile scan limits.");
+            byte[] bytes = File.ReadAllBytes(fullProjectPath);
+            if (bytes.Length != info.Length)
+                throw new InvalidDataException("Project changed during bounded language-profile scan.");
+            using XmlReader reader = XmlReader.Create(new MemoryStream(bytes), new XmlReaderSettings
+            {
+                DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null,
+                MaxCharactersInDocument = MaxProjectBytes, IgnoreComments = true, IgnoreWhitespace = true
+            });
+            XDocument document = XDocument.Load(reader);
+            XElement root = document.Root ?? throw new InvalidDataException("Project XML has no root element.");
+            if (root.Descendants().Any(element => element.Name.LocalName == "LangVersion")) found = true;
+            string projectDirectory = Path.GetDirectoryName(fullProjectPath)!;
+            foreach (XElement reference in root.Descendants().Where(element => element.Name.LocalName == "ProjectReference"))
+            {
+                string? include = reference.Attribute("Include")?.Value.Trim();
+                if (string.IsNullOrWhiteSpace(include) || Path.IsPathRooted(include) || include.Contains('*') ||
+                    include.Contains('?') || include.Contains('$') || include.Contains('%') ||
+                    Path.GetExtension(include) != ".csproj") continue;
+                string child = Path.GetFullPath(Path.Combine(projectDirectory,
+                    include.Replace('\\', Path.DirectorySeparatorChar)));
+                if (IsUnder(graphRoot, child) && File.Exists(child)) Visit(child, depth + 1);
+            }
+        }
+        Visit(rootProjectPath, 0);
+        return found;
+    }
+
+    private static bool ContainsExplicitOutputType(string rootProjectPath, string graphRoot)
+    {
+        HashSet<string> visited = new(OperatingSystem.IsWindows()
+            ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        bool found = false;
+        void Visit(string projectPath, int depth)
+        {
+            string fullProjectPath = Path.GetFullPath(projectPath);
+            if (!IsUnder(graphRoot, fullProjectPath) || !visited.Add(fullProjectPath)) return;
+            if (depth > CSharpHlsRequestReaderV2.MaxProjectGraphDepth ||
+                visited.Count > RoslynProjectGraphOwnedClosureAnalyzer.MaxProjectNodes)
+                throw new InvalidDataException("ProjectReference graph exceeds the bounded output-type scan limits.");
+            EnsureNoReparse(fullProjectPath);
+            FileInfo info = new(fullProjectPath);
+            if (!info.Exists || info.Length is < 1 or > MaxProjectBytes)
+                throw new InvalidDataException("Project file exceeds the bounded output-type scan limits.");
+            byte[] bytes = File.ReadAllBytes(fullProjectPath);
+            if (bytes.Length != info.Length)
+                throw new InvalidDataException("Project changed during bounded output-type scan.");
+            using XmlReader reader = XmlReader.Create(new MemoryStream(bytes), new XmlReaderSettings
+            {
+                DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null,
+                MaxCharactersInDocument = MaxProjectBytes, IgnoreComments = true, IgnoreWhitespace = true
+            });
+            XDocument document = XDocument.Load(reader);
+            XElement root = document.Root ?? throw new InvalidDataException("Project XML has no root element.");
+            if (root.Descendants().Any(element => element.Name.LocalName == "OutputType")) found = true;
+            string projectDirectory = Path.GetDirectoryName(fullProjectPath)!;
+            foreach (XElement reference in root.Descendants().Where(element => element.Name.LocalName == "ProjectReference"))
+            {
+                string? include = reference.Attribute("Include")?.Value.Trim();
+                if (string.IsNullOrWhiteSpace(include) || Path.IsPathRooted(include) || include.Contains('*') ||
+                    include.Contains('?') || include.Contains('$') || include.Contains('%') ||
+                    Path.GetExtension(include) != ".csproj") continue;
+                string child = Path.GetFullPath(Path.Combine(projectDirectory,
+                    include.Replace('\\', Path.DirectorySeparatorChar)));
+                if (IsUnder(graphRoot, child) && File.Exists(child)) Visit(child, depth + 1);
+            }
+        }
+        Visit(rootProjectPath, 0);
+        return found;
+    }
 
     public static CSharpHlsProjectCaptureResultV1 Capture(string projectPath,
         string targetFramework, string configuration, string referencePackPath, string sdkVersion,
-        string? pinnedDotnetRoot = null)
+        string? pinnedDotnetRoot = null, string? pinnedGraphRoot = null)
     {
+        string? graphRoot = null;
+        if (!string.IsNullOrWhiteSpace(pinnedGraphRoot))
+        {
+            if (!Path.IsPathFullyQualified(pinnedGraphRoot))
+                throw new InvalidDataException("Explicit graph root must be an absolute directory path.");
+            graphRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(pinnedGraphRoot));
+            if (!Directory.Exists(graphRoot))
+                throw new InvalidDataException("Explicit graph root must be an existing directory.");
+            EnsureNoReparse(graphRoot);
+        }
         string dotnetRoot = string.IsNullOrWhiteSpace(pinnedDotnetRoot)
             ? CSharpHlsMsBuildEvaluatorV1.DotnetRoot : Path.GetFullPath(pinnedDotnetRoot);
         if (!Path.IsPathFullyQualified(dotnetRoot) || !Directory.Exists(dotnetRoot))
@@ -40,14 +202,26 @@ public static class CSharpHlsProjectCaptureV1
             ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
         HashSet<string> capturedProjects = new(OperatingSystem.IsWindows()
             ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        string canonicalProject = Path.GetFullPath(projectPath);
+        string effectiveGraphRoot = graphRoot ?? Path.GetDirectoryName(canonicalProject)!;
+        if (!IsSameOrUnder(effectiveGraphRoot, Path.GetDirectoryName(canonicalProject)!))
+            throw new InvalidDataException("Root project directory must remain beneath the selected graph root.");
+        bool useSdkRoslynFalseProfile = ContainsSdkRoslynFalseProfile(canonicalProject, effectiveGraphRoot);
+        bool useProjectOutputTypeSchema = graphRoot is not null ||
+            ContainsExplicitOutputType(canonicalProject, effectiveGraphRoot);
+        bool useProjectLanguageVersionSchema = graphRoot is not null || useSdkRoslynFalseProfile || useProjectOutputTypeSchema ||
+            ContainsExplicitLanguageVersion(canonicalProject, effectiveGraphRoot);
         return CaptureGraph(projectPath, targetFramework, configuration, referencePackPath, sdkVersion,
-            activeProjects, capturedProjects, null, 0, dotnetRoot);
+            activeProjects, capturedProjects, effectiveGraphRoot, 0, dotnetRoot,
+            graphRoot is null && !useSdkRoslynFalseProfile ? null : effectiveGraphRoot,
+            useSdkRoslynFalseProfile, useProjectLanguageVersionSchema, useProjectOutputTypeSchema);
     }
 
     private static CSharpHlsProjectCaptureResultV1 CaptureGraph(string projectPath,
         string targetFramework, string configuration, string referencePackPath, string sdkVersion,
         HashSet<string> activeProjects, HashSet<string> capturedProjects, string? graphRoot, int depth,
-        string dotnetRoot)
+        string dotnetRoot, string? explicitGraphRoot = null, bool useSdkRoslynFalseProfile = false,
+        bool useProjectLanguageVersionSchema = false, bool useProjectOutputTypeSchema = false)
     {
         string canonicalProjectPath = Path.GetFullPath(projectPath);
         if (depth > CSharpHlsRequestReaderV2.MaxProjectGraphDepth ||
@@ -59,8 +233,36 @@ public static class CSharpHlsProjectCaptureV1
         {
             CSharpHlsProjectCaptureResultV1 result = CaptureSingle(canonicalProjectPath, targetFramework, configuration, referencePackPath,
                 sdkVersion, activeProjects, capturedProjects,
-                graphRoot ?? Path.GetDirectoryName(canonicalProjectPath)!, depth, dotnetRoot);
-            if (depth == 0) ValidateGraphAggregate(result.Snapshot);
+                graphRoot ?? Path.GetDirectoryName(canonicalProjectPath)!, depth, dotnetRoot, explicitGraphRoot,
+                useSdkRoslynFalseProfile, useProjectLanguageVersionSchema, useProjectOutputTypeSchema);
+            if (depth == 0)
+            {
+                ValidateGraphAggregate(result.Snapshot);
+                if (explicitGraphRoot is not null || useProjectLanguageVersionSchema || useProjectOutputTypeSchema)
+                {
+                    if (explicitGraphRoot is not null)
+                    {
+                        EnsureNoReparse(explicitGraphRoot);
+                        if (!Directory.Exists(explicitGraphRoot))
+                            throw new InvalidDataException("Selected graph root changed during project capture.");
+                    }
+                    result = result with
+                    {
+                        GraphRoot = explicitGraphRoot,
+                        SchemaVersion = useProjectOutputTypeSchema ? SchemaWithProjectOutputType :
+                            useProjectLanguageVersionSchema ? SchemaWithProjectLanguageVersion :
+                            useSdkRoslynFalseProfile ? SchemaWithSdkRoslynFalseProfile :
+                            result.SchemaVersion == SchemaWithGraphRoot ? SchemaWithGraphRoot : result.SchemaVersion,
+                        UseSdkRoslynForCompanion = useSdkRoslynFalseProfile ? false : null
+                    };
+                    if (explicitGraphRoot is not null || useSdkRoslynFalseProfile)
+                        ValidateGraphRootCapture(result);
+                    if (useProjectLanguageVersionSchema || useProjectOutputTypeSchema)
+                        ValidateProjectLanguageVersionCapture(result);
+                    if (useProjectOutputTypeSchema)
+                        ValidateProjectOutputTypeCapture(result);
+                }
+            }
             return result;
         }
         finally { activeProjects.Remove(canonicalProjectPath); }
@@ -69,7 +271,8 @@ public static class CSharpHlsProjectCaptureV1
     private static CSharpHlsProjectCaptureResultV1 CaptureSingle(string projectPath,
         string targetFramework, string configuration, string referencePackPath, string sdkVersion,
         HashSet<string> activeProjects, HashSet<string> capturedProjects, string graphRoot, int depth,
-        string dotnetRoot)
+        string dotnetRoot, string? explicitGraphRoot, bool useSdkRoslynFalseProfile,
+        bool useProjectLanguageVersionSchema, bool useProjectOutputTypeSchema)
     {
         string project = Path.GetFullPath(projectPath);
         string projectRoot = Path.GetDirectoryName(project) ?? throw new InvalidDataException("Project has no directory.");
@@ -91,7 +294,6 @@ public static class CSharpHlsProjectCaptureV1
             throw new InvalidDataException("Supported capture requires an absolute SDK project, matching pinned net10.0/10.0.15 or net11.0/11.0.0 reference pack and Debug or Release configuration.");
         EnsureNoReparse(project);
         EnsureNoReparse(referencePack);
-        RejectDirectoryBuildOverrides(projectRoot);
 
         FileInfo projectInfo = new(project);
         if (projectInfo.Length is < 1 or > MaxProjectBytes) throw new InvalidDataException("Project file exceeds the 2 MiB cap.");
@@ -99,6 +301,7 @@ public static class CSharpHlsProjectCaptureV1
         if (projectBytes.Length != projectInfo.Length)
             throw new InvalidDataException("Project changed while its bytes were captured.");
         string projectSha256 = Sha(projectBytes);
+        List<CapturedBuildImportInputV1> capturedBuildImports = CaptureApprovedBuildImports(projectRoot, projectSha256);
         void VerifyProjectPin()
         {
             EnsureNoReparse(project);
@@ -121,6 +324,7 @@ public static class CSharpHlsProjectCaptureV1
             throw new InvalidDataException("Only plain Microsoft.NET.Sdk projects are supported.");
 
         Dictionary<string, string> properties = new(StringComparer.Ordinal);
+        List<string> appendedDefineConstants = [];
         List<XElement> compileItems = [];
         List<XElement> additionalFileItems = [];
         List<XElement> embeddedFileItems = [];
@@ -128,6 +332,9 @@ public static class CSharpHlsProjectCaptureV1
         List<XElement> fileReferences = [];
         List<XElement> projectReferences = [];
         List<XElement> packageReferences = [];
+        bool hasConditionalSdkRoslynPackage = false;
+        bool hasInactiveSdkRoslynMetadataGroup = false;
+        bool hasSdkRoslynHostImport = false;
         foreach (XElement child in root.Elements())
         {
             if (child.Name.LocalName == "PropertyGroup")
@@ -137,16 +344,39 @@ public static class CSharpHlsProjectCaptureV1
                 foreach (XElement property in child.Elements())
                 {
                     string name = property.Name.LocalName;
+                    string value = property.Value.Trim();
+                    string[] appended = [];
+                    bool validDefineAppend = name == "DefineConstants" &&
+                        TryParseDefineConstantsAppend(value, out appended);
+                    if (validDefineAppend) appendedDefineConstants.AddRange(appended);
                     if (property.Attribute("Condition") is not null || property.Attributes().Any() || property.HasElements ||
-                        property.Value.Contains('$') || property.Value.Contains('%') || !AllowedProperties.Contains(name) ||
-                        !properties.TryAdd(name, property.Value.Trim()))
+                        (property.Value.Contains('$') && !validDefineAppend) || property.Value.Contains('%') ||
+                        !AllowedProperties.Contains(name) || !properties.TryAdd(name, value))
                         throw new InvalidDataException("Unsupported, conditional or duplicate project property: " + name);
                 }
             }
             else if (child.Name.LocalName == "ItemGroup")
             {
-                if (child.Attribute("Condition") is not null || child.Attributes().Any())
-                    throw new InvalidDataException("Conditional or attributed ItemGroups are not supported.");
+                string? groupCondition = child.Attribute("Condition")?.Value;
+                if (groupCondition is not null)
+                {
+                    if (!useSdkRoslynFalseProfile || child.Attributes().Count() != 1 ||
+                        groupCondition != "'$(UseSdkRoslynForCompanion)' == 'true'")
+                        throw ProjectLocationError(project, child, "Conditional or attributed ItemGroups are not supported.");
+                    XElement[] metadataItems = child.Elements().ToArray();
+                    if (hasInactiveSdkRoslynMetadataGroup || metadataItems.Length != 1 ||
+                        metadataItems[0].Name.LocalName != "AssemblyMetadata" ||
+                        metadataItems[0].Attributes().Count() != 2 || metadataItems[0].HasElements ||
+                        metadataItems[0].Attribute("Include")?.Value != "CompanionSdkRoslynHost" ||
+                        metadataItems[0].Attribute("Value")?.Value != "$(NETCoreSdkVersion)" ||
+                        metadataItems[0].Value.Length != 0)
+                        throw ProjectLocationError(project, child,
+                            "Only the exact inactive CompanionSdkRoslynHost AssemblyMetadata group is supported.");
+                    hasInactiveSdkRoslynMetadataGroup = true;
+                    continue;
+                }
+                if (child.Attributes().Any())
+                    throw new InvalidDataException("Attributed ItemGroups are not supported.");
                 foreach (XElement item in child.Elements())
                 {
                     if (item.Name.LocalName == "Compile" && item.Attributes().Count() == 1 &&
@@ -169,44 +399,81 @@ public static class CSharpHlsProjectCaptureV1
                     else if (item.Name.LocalName == "ProjectReference" && item.Attributes().Count() == 1 &&
                         item.Attribute("Include") is not null && !item.HasElements && item.Value.Length == 0)
                         projectReferences.Add(item);
-                    else if (item.Name.LocalName == "PackageReference" && item.Attributes().Count() == 2 &&
-                        item.Attribute("Include") is not null && item.Attribute("Version") is not null &&
-                        !item.HasElements && item.Value.Length == 0)
-                        packageReferences.Add(item);
+                    else if (item.Name.LocalName == "PackageReference" && !item.HasElements && item.Value.Length == 0)
+                    {
+                        string? condition = item.Attribute("Condition")?.Value;
+                        if (condition is null && item.Attributes().Count() == 2 &&
+                            item.Attribute("Include") is not null && item.Attribute("Version") is not null)
+                            packageReferences.Add(item);
+                        else if (useSdkRoslynFalseProfile && condition == "'$(UseSdkRoslynForCompanion)' != 'true'" &&
+                            item.Attributes().Count() == 3 &&
+                            item.Attribute("Include")?.Value == "Microsoft.CodeAnalysis.CSharp" &&
+                            item.Attribute("Version")?.Value == "5.12.0")
+                        {
+                            if (hasConditionalSdkRoslynPackage)
+                                throw ProjectLocationError(project, item, "Only one pinned conditional Roslyn package is supported.");
+                            hasConditionalSdkRoslynPackage = true;
+                            packageReferences.Add(item);
+                        }
+                        else
+                            throw ProjectLocationError(project, item,
+                                "Conditional PackageReference is supported only for the exact pinned Roslyn selection profile.");
+                    }
                     else
                         throw ProjectLocationError(project, item, "Unsupported project item: " + item.Name.LocalName +
                             ". Only unconditional Compile, Analyzer, AdditionalFiles and EmbeddedFiles Include paths, file-backed Reference HintPath items, exact-version PackageReference items and bounded ProjectReference Include paths are supported.");
                 }
             }
+            else if (child.Name.LocalName == "Import")
+            {
+                if (!useSdkRoslynFalseProfile || hasSdkRoslynHostImport || child.Attributes().Count() != 1 ||
+                    child.Attribute("Project")?.Value != "SdkRoslynHost.targets" || child.HasElements || child.Value.Length != 0)
+                    throw ProjectLocationError(project, child, "Only the exact pinned, inactive SdkRoslynHost.targets import is supported in capture v5.");
+                capturedBuildImports.Add(CaptureApprovedSdkRoslynHostImport(projectRoot, projectSha256));
+                hasSdkRoslynHostImport = true;
+            }
             else
                 throw new InvalidDataException("Unsupported project construct: " + child.Name.LocalName);
         }
 
+        if (hasConditionalSdkRoslynPackage != hasInactiveSdkRoslynMetadataGroup ||
+            hasConditionalSdkRoslynPackage != hasSdkRoslynHostImport)
+            throw new InvalidDataException("The pinned Roslyn package, inactive AssemblyMetadata group and SDK Roslyn import must appear together.");
+        if ((hasConditionalSdkRoslynPackage || hasInactiveSdkRoslynMetadataGroup || hasSdkRoslynHostImport) && !useSdkRoslynFalseProfile)
+            throw new InvalidDataException("Conditional Roslyn selection requires capture profile v5.");
+
         Require(properties, "TargetFramework", targetFramework);
-        // The pinned SDK resolves an omitted LangVersion deterministically. Accept
-        // that SDK default only when isolated evaluation confirms 15.0; an explicit
-        // project value must still match the supported language.
-        if (properties.TryGetValue("LangVersion", out string? configuredLanguageVersion) &&
-            configuredLanguageVersion != "15.0")
-            throw new InvalidDataException("LangVersion must be omitted or explicitly set to 15.0.");
+        // Omission follows the pinned SDK's effective 15.0 default. Explicit 13.0
+        // is carried only by capture v6 and parsed with the C# 13 grammar downstream.
+        string effectiveLanguageVersion = properties.GetValueOrDefault("LangVersion", "15.0");
+        if (effectiveLanguageVersion is not ("13.0" or "15.0") ||
+            (effectiveLanguageVersion == "13.0" && !useProjectLanguageVersionSchema))
+            throw new InvalidDataException("LangVersion must be omitted or explicitly set to supported 13.0 or 15.0 in capture v6/v7.");
         // Microsoft.NET.Sdk defaults Compile discovery to enabled. The isolated
         // evaluation below remains authoritative and must resolve to this value.
         string defaultCompileItems = properties.GetValueOrDefault("EnableDefaultCompileItems", "true");
         if (defaultCompileItems is not ("true" or "false"))
             throw new InvalidDataException("EnableDefaultCompileItems must be true or false.");
         string implicitUsings = properties.GetValueOrDefault("ImplicitUsings", string.Empty);
-        if (implicitUsings is not ("" or "disable"))
-            throw new InvalidDataException("ImplicitUsings must be disabled by the pinned SDK default or explicitly set to disable.");
+        if (implicitUsings is not ("" or "disable" or "enable"))
+            throw new InvalidDataException("ImplicitUsings must evaluate to disable or enable.");
+        string implicitUsingsMode = implicitUsings == "enable" ? "enable" : "disable";
         string nullable = properties.GetValueOrDefault("Nullable", string.Empty);
-        if (nullable is not ("" or "disable"))
-            throw new InvalidDataException("Nullable must be disabled by the pinned SDK default or explicitly set to disable.");
+        if (nullable is not ("" or "disable" or "enable"))
+            throw new InvalidDataException("Nullable must evaluate to disable or enable.");
+        string nullableMode = nullable == "enable" ? "enable" : "disable";
         string outputType = properties.GetValueOrDefault("OutputType", "Library");
-        if (outputType != "Library")
-            throw new InvalidDataException("OutputType must evaluate to Library.");
-        string generateAssemblyInfo = properties.GetValueOrDefault("GenerateAssemblyInfo", "true");
+        if (outputType is not ("Library" or "Exe") || (outputType == "Exe" && !useProjectOutputTypeSchema))
+            throw new InvalidDataException("OutputType must be Library in legacy captures; capture v7 supports only Library or Exe.");
+        string generateAssemblyInfo = properties.GetValueOrDefault("GenerateAssemblyInfo",
+            capturedBuildImports.Any(input => input.Capture.Path == "Directory.Build.props") ? "false" : "true");
         if (generateAssemblyInfo is not ("true" or "false"))
             throw new InvalidDataException("GenerateAssemblyInfo must evaluate to true or false.");
-        string generateTargetFrameworkAttribute = properties.GetValueOrDefault("GenerateTargetFrameworkAttribute", "true");
+        string generateTargetFrameworkAttribute = properties.GetValueOrDefault("GenerateTargetFrameworkAttribute",
+            capturedBuildImports.Any(input => input.Capture.Path == "Directory.Build.props") ? "false" : "true");
+        bool importedBuildProps = capturedBuildImports.Any(input => input.Capture.Path == "Directory.Build.props");
+        if (importedBuildProps && (generateAssemblyInfo != "false" || generateTargetFrameworkAttribute != "false"))
+            throw new InvalidDataException("Approved Directory.Build.props generation switches must remain false after project evaluation.");
         if (generateTargetFrameworkAttribute is not ("true" or "false"))
             throw new InvalidDataException("GenerateTargetFrameworkAttribute must evaluate to true or false.");
         string allowUnsafe = properties.GetValueOrDefault("AllowUnsafeBlocks", "false");
@@ -219,12 +486,77 @@ public static class CSharpHlsProjectCaptureV1
             (compileItems.Count == 0 && defaultCompileItems != "true"))
             throw new InvalidDataException("Assembly or Compile item count is outside limits.");
 
+        List<string> modeledCompilePaths = [];
+        HashSet<string> modeledCompilePathSet = new(StringComparer.OrdinalIgnoreCase);
         foreach (XElement item in compileItems)
         {
             string include = item.Attribute("Include")!.Value.Trim();
-            if (string.IsNullOrWhiteSpace(include) || include.Contains('*') || include.Contains('?') ||
-                Path.IsPathRooted(include) || include.Contains('$') || include.Contains('%'))
-                throw new InvalidDataException("Explicit Compile Include must be a relative file path without properties or wildcards: " + include);
+            if (include.Length is < 1 or > MaxCompileIncludePatternLength || include.Contains('$') ||
+                include.Contains('%') || include.Contains('?') || include.Contains(';'))
+                throw ProjectLocationError(project, item, "Compile Include must be a bounded relative path without properties, items, lists or '?' wildcards: " + include);
+            string normalizedInclude = include.Replace('\\', '/');
+            if (normalizedInclude.Contains('*'))
+            {
+                if (!TryParseBoundedCompileGlob(normalizedInclude, out string relativeDirectory))
+                    throw ProjectLocationError(project, item, "Compile glob must be a nonrecursive leaf *.cs pattern under a safe relative directory: " + include);
+                string searchDirectory = relativeDirectory.Length == 0 ? projectRoot :
+                    Path.GetFullPath(Path.Combine(projectRoot, relativeDirectory.Replace('/', Path.DirectorySeparatorChar)));
+                if (!IsSameOrUnder(projectRoot, searchDirectory))
+                    throw ProjectLocationError(project, item, "Compile glob directory escapes the project root: " + include);
+                if (!Directory.Exists(searchDirectory)) continue;
+                EnsureNoReparse(searchDirectory);
+                foreach (string match in Directory.EnumerateFiles(searchDirectory, "*.cs", SearchOption.TopDirectoryOnly)
+                    .Where(path => Path.GetExtension(path).Equals(".cs", StringComparison.Ordinal))
+                    .Select(Path.GetFullPath).Order(PathComparer))
+                {
+                    EnsureNoReparse(match);
+                    AddModeledCompilePath(match, item);
+                }
+            }
+            else
+            {
+                if (Path.IsPathRooted(normalizedInclude) || !SafeRelative(normalizedInclude))
+                    throw ProjectLocationError(project, item, "Explicit Compile Include must be a safe relative file path: " + include);
+                string fullPath = Path.GetFullPath(Path.Combine(projectRoot,
+                    normalizedInclude.Replace('/', Path.DirectorySeparatorChar)));
+                if (!IsUnder(projectRoot, fullPath))
+                    throw ProjectLocationError(project, item, "Explicit Compile Include escapes the project root: " + include);
+                AddModeledCompilePath(fullPath, item);
+            }
+        }
+        void AddModeledCompilePath(string fullPath, XElement item)
+        {
+            string relative = Path.GetRelativePath(projectRoot, fullPath).Replace('\\', '/');
+            if (!SafeRelative(relative) || relative.Length > MaxCompileIncludePatternLength || relative.Any(char.IsControl) ||
+                !Path.GetExtension(relative).Equals(".cs", StringComparison.Ordinal) || !modeledCompilePathSet.Add(relative))
+                throw ProjectLocationError(project, item, "Compile Include expansion contains an unsafe, non-C# or duplicate path: " + relative);
+            FileInfo file = new(fullPath);
+            if (!file.Exists || file.Length is < 1 or > MaxSourceFileBytes)
+                throw ProjectLocationError(project, item, "Compile Include expansion found a missing, empty or oversized source: " + relative);
+            if (modeledCompilePaths.Count >= MaxFiles)
+                throw ProjectLocationError(project, item, "Compile Include expansion exceeds the 2,048 file cap.");
+            modeledCompilePaths.Add(fullPath);
+        }
+        void VerifyCompileGlobMembership()
+        {
+            foreach (XElement item in compileItems)
+            {
+                string normalized = item.Attribute("Include")!.Value.Trim().Replace('\\', '/');
+                if (!TryParseBoundedCompileGlob(normalized, out string relativeDirectory)) continue;
+                string directory = relativeDirectory.Length == 0 ? projectRoot : Path.GetFullPath(Path.Combine(
+                    projectRoot, relativeDirectory.Replace('/', Path.DirectorySeparatorChar)));
+                string[] current = Directory.Exists(directory)
+                    ? Directory.EnumerateFiles(directory, "*.cs", SearchOption.TopDirectoryOnly)
+                        .Where(path => Path.GetExtension(path).Equals(".cs", StringComparison.Ordinal))
+                        .Select(Path.GetFullPath).Order(PathComparer).ToArray()
+                    : [];
+                string[] modeled = modeledCompilePaths.Where(path => Path.GetDirectoryName(path) is { } parent &&
+                    Path.GetFullPath(parent).Equals(Path.GetFullPath(directory),
+                        OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+                    .Order(PathComparer).ToArray();
+                if (!current.SequenceEqual(modeled, PathComparer))
+                    throw ProjectLocationError(project, item, "Compile glob directory membership changed during capture: " + normalized);
+            }
         }
         foreach (XElement item in additionalFileItems.Concat(embeddedFileItems).Concat(analyzerItems))
         {
@@ -274,7 +606,7 @@ public static class CSharpHlsProjectCaptureV1
             ["TargetFramework"] = targetFramework,
             ["Configuration"] = configuration,
             ["AssemblyName"] = assemblyName,
-            ["LangVersion"] = "15.0",
+            ["LangVersion"] = effectiveLanguageVersion,
             ["EnableDefaultCompileItems"] = defaultCompileItems,
             ["ImplicitUsings"] = implicitUsings,
             ["Nullable"] = nullable,
@@ -286,10 +618,18 @@ public static class CSharpHlsProjectCaptureV1
         };
         VerifyProjectPin();
         CSharpHlsMsBuildEvaluationV1 initialEvaluation = CSharpHlsMsBuildEvaluatorV1.Evaluate(project,
-            targetFramework, configuration, sdkVersion, null, null, null, null, null, expectedProperties, dotnetRoot);
+            targetFramework, configuration, sdkVersion, null, null, null, null, null, expectedProperties, dotnetRoot,
+            allowApprovedDirectoryBuildImports: capturedBuildImports.Count > 0,
+            useSdkRoslynForCompanionFalseProfile: useSdkRoslynFalseProfile);
         VerifyProjectPin();
+        VerifyBuildImportPins(capturedBuildImports);
         if (initialEvaluation.CompileFiles.Count is < 1 or > MaxFiles)
             throw new InvalidDataException("Pinned SDK Compile item count is outside limits.");
+        VerifyModeledCompileSet(initialEvaluation.CompileFiles, modeledCompilePaths, defaultCompileItems,
+            capturedBuildImports.Any(input => input.Capture.Path == "Directory.Build.targets"));
+        VerifyCompileGlobMembership();
+        if (appendedDefineConstants.Any(symbol => !initialEvaluation.Defines.Contains(symbol, StringComparer.Ordinal)))
+            throw new InvalidDataException("Pinned SDK evaluation did not preserve every literal DefineConstants append symbol.");
 
         List<CSharpHlsSnapshotFileV1> sources = [];
         List<(string Path, string Sha256)> capturedFilePins = [];
@@ -421,8 +761,11 @@ public static class CSharpHlsProjectCaptureV1
         VerifyProjectPin();
         CSharpHlsMsBuildEvaluationV1 evaluation = CSharpHlsMsBuildEvaluatorV1.Evaluate(project,
             targetFramework, configuration, sdkVersion, expectedCompileFiles, initialEvaluation.AnalyzerFiles,
-            expectedAdditionalFiles, null, expectedEmbeddedFiles, expectedProperties, dotnetRoot);
+            expectedAdditionalFiles, null, expectedEmbeddedFiles, expectedProperties, dotnetRoot,
+            allowApprovedDirectoryBuildImports: capturedBuildImports.Count > 0,
+            useSdkRoslynForCompanionFalseProfile: useSdkRoslynFalseProfile);
         VerifyProjectPin();
+        VerifyBuildImportPins(capturedBuildImports);
         foreach ((string path, string sha256) in capturedFilePins)
             VerifyCapturedFilePin(path, sha256);
         if (!initialEvaluation.Defines.SequenceEqual(evaluation.Defines, StringComparer.Ordinal))
@@ -435,6 +778,9 @@ public static class CSharpHlsProjectCaptureV1
             !initialEvaluation.AnalyzerConfigFiles.SequenceEqual(evaluation.AnalyzerConfigFiles, PathComparer) ||
             !initialEvaluation.EmbeddedFiles.SequenceEqual(evaluation.EmbeddedFiles, PathComparer))
             throw new InvalidDataException("Pinned SDK generator input items changed between project evaluations.");
+        VerifyModeledCompileSet(evaluation.CompileFiles, modeledCompilePaths, defaultCompileItems,
+            capturedBuildImports.Any(input => input.Capture.Path == "Directory.Build.targets"));
+        VerifyCompileGlobMembership();
         string compileItemMode = defaultCompileItems == "true" ? "SdkDefaults" : "ExplicitIncludes";
         List<CSharpHlsProjectNodeSnapshotV1> capturedProjectReferences = [];
         HashSet<string> childCompileFiles = new(OperatingSystem.IsWindows()
@@ -455,7 +801,11 @@ public static class CSharpHlsProjectCaptureV1
                 throw new InvalidDataException("ProjectReference identity escapes the captured graph root.");
             CSharpHlsProjectCaptureResultV1 childCapture = CaptureGraph(childProjectPath, targetFramework,
                 configuration, referencePackPath, sdkVersion, activeProjects, capturedProjects, graphRoot, depth + 1,
-                dotnetRoot);
+                dotnetRoot, explicitGraphRoot, useSdkRoslynFalseProfile, useProjectLanguageVersionSchema,
+                useProjectOutputTypeSchema);
+            if (childCapture.BuildImports is not null)
+                capturedBuildImports.AddRange(childCapture.BuildImports.Select(row => new CapturedBuildImportInputV1(
+                    row, null)));
             void AddChildSourcePaths(CSharpHlsSnapshotV1 nodeSnapshot)
             {
                 foreach (CSharpHlsSnapshotFileV1 childSource in nodeSnapshot.Sources)
@@ -488,15 +838,61 @@ public static class CSharpHlsProjectCaptureV1
             capturedProjectReferences.Add(new(projectId, child.SourceRoot, child.AssemblyName,
                 child.ProjectSha256!, child.TargetFramework, childCapture.Configuration,
                 child.CompileItemMode!, child.Sources, child.MetadataReferences, child.Defines,
-                child.ProjectReferences ?? [], GeneratorInputs: child.GeneratorInputs));
+                child.ProjectReferences ?? [], GeneratorInputs: child.GeneratorInputs,
+                NullableMode: child.NullableMode, ImplicitUsingsMode: child.ImplicitUsingsMode,
+                LanguageVersion: useProjectLanguageVersionSchema ? child.LanguageVersion ?? "15.0" : null,
+                OutputType: useProjectOutputTypeSchema ? child.OutputType ?? "Library" : null));
         }
         if (initialEvaluation.CompileFiles.Any(path => childCompileFiles.Contains(Path.GetFullPath(path))))
             throw new InvalidDataException("Parent SDK Compile set overlaps a referenced project's source files; project nodes must remain separate compilations.");
+        bool hasEnabledCompilerMode = nullableMode == "enable" || implicitUsingsMode == "enable" ||
+            capturedProjectReferences.Any(node => NodeHasEnabledCompilerMode(node));
+        bool useV3Capture = explicitGraphRoot is not null || hasEnabledCompilerMode || capturedBuildImports.Count > 0 ||
+            useProjectLanguageVersionSchema || useProjectOutputTypeSchema;
+        static bool NodeHasEnabledCompilerMode(CSharpHlsProjectNodeSnapshotV1 node) =>
+            node.NullableMode == "enable" || node.ImplicitUsingsMode == "enable" ||
+            node.ProjectReferences.Any(NodeHasEnabledCompilerMode);
+        static CSharpHlsProjectNodeSnapshotV1 NormalizeCompilerModes(CSharpHlsProjectNodeSnapshotV1 node) =>
+            node with { NullableMode = node.NullableMode ?? "disable",
+                ImplicitUsingsMode = node.ImplicitUsingsMode ?? "disable",
+                ProjectReferences = node.ProjectReferences.Select(NormalizeCompilerModes).ToArray() };
+        static CSharpHlsProjectNodeSnapshotV1 ClearCompilerModes(CSharpHlsProjectNodeSnapshotV1 node) =>
+            node with { NullableMode = null, ImplicitUsingsMode = null,
+                ProjectReferences = node.ProjectReferences.Select(ClearCompilerModes).ToArray() };
+        IReadOnlyList<CSharpHlsProjectNodeSnapshotV1> captureProjectReferences = useV3Capture
+            ? capturedProjectReferences.Select(NormalizeCompilerModes).ToArray()
+            : capturedProjectReferences.Select(ClearCompilerModes).ToArray();
         var snapshot = new CSharpHlsSnapshotV1("ProjectEvaluated", assemblyName, sources[0].Path,
             sources, references, evaluation.Defines, projectRoot, targetFramework, projectSha256,
-            compileItemMode, capturedProjectReferences, GeneratorInputs: generatorInputs);
-        return new(Schema, "CapturedSdkEvaluatedCompileItems", "ProjectEvaluated", targetFramework,
-            configuration, sdkVersion, projectSha256, snapshot);
+            compileItemMode, captureProjectReferences, GeneratorInputs: generatorInputs,
+            NullableMode: useV3Capture ? nullableMode : null,
+            ImplicitUsingsMode: useV3Capture ? implicitUsingsMode : null,
+            LanguageVersion: useProjectLanguageVersionSchema ? effectiveLanguageVersion : null,
+            OutputType: useProjectOutputTypeSchema ? outputType : null);
+        if (!useV3Capture)
+            snapshot = snapshot with
+            {
+                NullableMode = null,
+                ImplicitUsingsMode = null,
+                ProjectReferences = captureProjectReferences
+            };
+        string captureSchema = useProjectOutputTypeSchema ? SchemaWithProjectOutputType :
+            useProjectLanguageVersionSchema ? SchemaWithProjectLanguageVersion :
+            explicitGraphRoot is not null ? SchemaWithGraphRoot :
+            useV3Capture ? SchemaWithCompilerProfile : Schema;
+        IReadOnlyList<CSharpHlsBuildImportCaptureV1>? importRows = useV3Capture
+            ? capturedBuildImports.Select(input => input.Capture)
+                .OrderBy(row => row.ProjectSha256, StringComparer.Ordinal)
+                .ThenBy(row => row.Path, StringComparer.Ordinal).ToArray()
+            : null;
+        VerifyProjectPin();
+        VerifyBuildImportPins(capturedBuildImports);
+        VerifyCompileGlobMembership();
+        foreach ((string path, string sha256) in capturedFilePins)
+            VerifyCapturedFilePin(path, sha256);
+        VerifyBuildImportClosurePins(capturedBuildImports, projectSha256, projectRoot, captureProjectReferences);
+        return new(captureSchema, "CapturedSdkEvaluatedCompileItems", "ProjectEvaluated", targetFramework,
+            configuration, sdkVersion, projectSha256, snapshot, importRows);
     }
 
     private static readonly HashSet<string> AllowedProperties = new(StringComparer.Ordinal)
@@ -505,6 +901,401 @@ public static class CSharpHlsProjectCaptureV1
         "OutputType", "GenerateAssemblyInfo", "GenerateTargetFrameworkAttribute", "AllowUnsafeBlocks", "CheckForOverflowUnderflow",
         "AssemblyName", "DefineConstants"
     };
+
+    private sealed record CapturedBuildImportInputV1(CSharpHlsBuildImportCaptureV1 Capture, string? FilePath);
+
+    /// <summary>Strictly validates the v3 imported-build closure before capture data enters another Core route.</summary>
+    public static void ValidateBuildImportClosure(CSharpHlsProjectCaptureResultV1 capture)
+    {
+        ArgumentNullException.ThrowIfNull(capture);
+        ValidateGraphRootCapture(capture);
+        if (capture.SchemaVersion != SchemaWithBuildImports)
+        {
+            if (capture.SchemaVersion is SchemaWithGraphRoot or SchemaWithSdkRoslynFalseProfile or SchemaWithProjectLanguageVersion or SchemaWithProjectOutputType)
+            {
+                ValidateBuildImportRows(capture);
+                return;
+            }
+            if (capture.BuildImports is not null)
+                throw new InvalidDataException("Only capture v3 can carry a build-import closure.");
+            return;
+        }
+        // Earlier compiler-profile v3 captures predate buildImports. Preserve those
+        // captures; newly emitted captures include the array (empty when no imports).
+        if (capture.BuildImports is null) return;
+        ValidateBuildImportRows(capture);
+    }
+
+    private static void ValidateBuildImportRows(CSharpHlsProjectCaptureResultV1 capture)
+    {
+        if (capture.BuildImports is null) return;
+        if (capture.BuildImports.Count > MaxBuildImportRows)
+            throw new InvalidDataException("Capture v3 buildImports exceeds its row bound.");
+        HashSet<string> projectShas = new(StringComparer.OrdinalIgnoreCase) { NormalizeSha256(capture.ProjectSha256) };
+        void AddNodes(IReadOnlyList<CSharpHlsProjectNodeSnapshotV1>? nodes)
+        {
+            foreach (CSharpHlsProjectNodeSnapshotV1 node in nodes ?? [])
+            {
+                if (node is null || !IsSha256(node.ProjectSha256))
+                    throw new InvalidDataException("Capture build-import owner project identity is invalid.");
+                projectShas.Add(NormalizeSha256(node.ProjectSha256));
+                AddNodes(node.ProjectReferences);
+            }
+        }
+        AddNodes(capture.Snapshot?.ProjectReferences);
+        string? previousProject = null;
+        string? previousPath = null;
+        long totalBytes = 0;
+        HashSet<string> unique = new(StringComparer.OrdinalIgnoreCase);
+        foreach (CSharpHlsBuildImportCaptureV1 row in capture.BuildImports)
+        {
+            if (row is null || !IsSha256(row.ProjectSha256) || !projectShas.Contains(NormalizeSha256(row.ProjectSha256)) ||
+                row.Path is not ("Directory.Build.props" or "Directory.Build.targets") &&
+                    !((capture.SchemaVersion is SchemaWithSdkRoslynFalseProfile or SchemaWithProjectLanguageVersion or SchemaWithProjectOutputType) &&
+                      capture.UseSdkRoslynForCompanion == false && row.Path == "SdkRoslynHost.targets") ||
+                !IsSha256(row.Sha256) || string.IsNullOrWhiteSpace(row.Base64) ||
+                !unique.Add(NormalizeSha256(row.ProjectSha256) + "/" + row.Path))
+                throw new InvalidDataException("Capture build-import row has an unknown owner, path, duplicate or malformed SHA.");
+            byte[] bytes;
+            try { bytes = Convert.FromBase64String(row.Base64); }
+            catch (FormatException error) { throw new InvalidDataException("Capture build-import bytes are not valid base64.", error); }
+            if (bytes.Length is < 1 or > MaxBuildImportBytes || Convert.ToBase64String(bytes) != row.Base64 ||
+                Sha(bytes) != NormalizeSha256(row.Sha256))
+                throw new InvalidDataException("Capture build-import bytes differ from their canonical Base64 or SHA-256 pin.");
+            ValidateApprovedBuildImportShape(row.Path, bytes);
+            totalBytes += bytes.Length;
+            if (totalBytes > MaxBuildImportRows * MaxBuildImportBytes)
+                throw new InvalidDataException("Capture build-import closure exceeds its aggregate byte cap.");
+            string owner = NormalizeSha256(row.ProjectSha256);
+            if (previousProject is not null && (StringComparer.Ordinal.Compare(previousProject, owner) > 0 ||
+                (previousProject == owner && StringComparer.Ordinal.Compare(previousPath, row.Path) >= 0)))
+                throw new InvalidDataException("Capture build-import rows must be sorted by project SHA and virtual path.");
+            previousProject = owner;
+            previousPath = row.Path;
+        }
+    }
+
+    /// <summary>Validates the explicit v4 graph boundary without relying on the original filesystem.</summary>
+    public static void ValidateGraphRootCapture(CSharpHlsProjectCaptureResultV1 capture)
+    {
+        ArgumentNullException.ThrowIfNull(capture);
+        if (capture.SchemaVersion is SchemaWithProjectLanguageVersion or SchemaWithProjectOutputType)
+        {
+            if (capture.UseSdkRoslynForCompanion is not (null or false))
+                throw new InvalidDataException("Capture v6/v7 only admits the fixed UseSdkRoslynForCompanion=false profile.");
+            ValidateProjectLanguageVersionCapture(capture);
+            if (capture.SchemaVersion == SchemaWithProjectOutputType)
+                ValidateProjectOutputTypeCapture(capture);
+            if (capture.BuildImports is null)
+                throw new InvalidDataException("Capture v6/v7 requires an explicit buildImports array, including when empty.");
+            if (capture.GraphRoot is null) return;
+        }
+        else if (capture.SchemaVersion is not (SchemaWithGraphRoot or SchemaWithSdkRoslynFalseProfile))
+        {
+            if (capture.GraphRoot is not null || capture.UseSdkRoslynForCompanion is not null)
+                throw new InvalidDataException("Only capture v4/v5 can carry a graph boundary or SDK Roslyn selection marker.");
+            return;
+        }
+        if (capture.SchemaVersion == SchemaWithGraphRoot && capture.UseSdkRoslynForCompanion is not null)
+            throw new InvalidDataException("Capture v4 cannot carry the v5 SDK Roslyn selection marker.");
+        if (capture.SchemaVersion == SchemaWithSdkRoslynFalseProfile && capture.UseSdkRoslynForCompanion != false)
+            throw new InvalidDataException("Capture v5 requires useSdkRoslynForCompanion=false.");
+        if (capture.BuildImports is null)
+            throw new InvalidDataException("Capture v4 requires an explicit buildImports array, including when empty.");
+        string graphRoot = capture.GraphRoot ??
+            throw new InvalidDataException("Capture v4 requires an explicit graphRoot.");
+        if (!Path.IsPathFullyQualified(graphRoot))
+            throw new InvalidDataException("Capture v4 graphRoot must be an absolute path.");
+        string canonical;
+        try { canonical = Path.TrimEndingDirectorySeparator(Path.GetFullPath(graphRoot)); }
+        catch (Exception error) when (error is ArgumentException or IOException or NotSupportedException)
+        { throw new InvalidDataException("Capture v4 graphRoot is malformed.", error); }
+        if (!string.Equals(canonical, graphRoot, OperatingSystem.IsWindows()
+                ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+            throw new InvalidDataException("Capture v4 graphRoot must use canonical absolute path spelling.");
+        static bool IsCanonicalAbsoluteDirectory(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path)) return false;
+            try
+            {
+                return string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)), path,
+                    OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+            }
+            catch (Exception error) when (error is ArgumentException or IOException or NotSupportedException)
+            { return false; }
+        }
+        bool IsWithinGraph(string path) => IsCanonicalAbsoluteDirectory(path) && IsSameOrUnder(graphRoot, path);
+        if (capture.Snapshot is null || capture.Snapshot.NullableMode is not ("disable" or "enable") ||
+            capture.Snapshot.ImplicitUsingsMode is not ("disable" or "enable") || !IsWithinGraph(capture.Snapshot.SourceRoot))
+            throw new InvalidDataException("Capture v4 root project sourceRoot must remain beneath graphRoot.");
+        void ValidateNodes(IReadOnlyList<CSharpHlsProjectNodeSnapshotV1>? nodes)
+        {
+            foreach (CSharpHlsProjectNodeSnapshotV1 node in nodes ?? [])
+            {
+                if (node is null || node.NullableMode is not ("disable" or "enable") ||
+                    node.ImplicitUsingsMode is not ("disable" or "enable") || !IsWithinGraph(node.SourceRoot))
+                    throw new InvalidDataException("Capture v4 ProjectReference sourceRoot must remain beneath graphRoot.");
+                ValidateNodes(node.ProjectReferences);
+            }
+        }
+        ValidateNodes(capture.Snapshot.ProjectReferences);
+    }
+
+    public static void ValidateProjectLanguageVersionCapture(CSharpHlsProjectCaptureResultV1 capture)
+    {
+        ArgumentNullException.ThrowIfNull(capture);
+        if (capture.SchemaVersion is not (SchemaWithProjectLanguageVersion or SchemaWithProjectOutputType))
+        {
+            if (capture.Snapshot?.LanguageVersion is not null || ContainsLanguageVersions(capture.Snapshot?.ProjectReferences) ||
+                capture.Snapshot?.OutputType is not null || ContainsOutputTypes(capture.Snapshot?.ProjectReferences))
+                throw new InvalidDataException("Captured project language/output types require capture v6/v7.");
+            return;
+        }
+        if (!SupportedProjectLanguageVersion(capture.Snapshot?.LanguageVersion))
+            throw new InvalidDataException("Capture v6 requires a supported effective root LangVersion.");
+        if (capture.SchemaVersion == SchemaWithProjectLanguageVersion &&
+            (capture.Snapshot?.OutputType is not null || ContainsOutputTypes(capture.Snapshot?.ProjectReferences)))
+            throw new InvalidDataException("Capture v6 cannot carry project output types; use capture v7.");
+        void ValidateNodes(IReadOnlyList<CSharpHlsProjectNodeSnapshotV1>? nodes)
+        {
+            foreach (CSharpHlsProjectNodeSnapshotV1 node in nodes ?? [])
+            {
+                if (node is null || !SupportedProjectLanguageVersion(node.LanguageVersion))
+                    throw new InvalidDataException("Capture v6 requires a supported effective LangVersion on every project node.");
+                ValidateNodes(node.ProjectReferences);
+            }
+        }
+        ValidateNodes(capture.Snapshot.ProjectReferences);
+    }
+
+    private static bool SupportedProjectLanguageVersion(string? version) => version is "13.0" or "15.0";
+
+    public static void ValidateProjectOutputTypeCapture(CSharpHlsProjectCaptureResultV1 capture)
+    {
+        ArgumentNullException.ThrowIfNull(capture);
+        if (capture.SchemaVersion != SchemaWithProjectOutputType)
+        {
+            if (capture.Snapshot?.OutputType is not null || ContainsOutputTypes(capture.Snapshot?.ProjectReferences))
+                throw new InvalidDataException("Only capture v7 may carry project output types.");
+            return;
+        }
+        if (!SupportedProjectOutputType(capture.Snapshot?.OutputType))
+            throw new InvalidDataException("Capture v7 requires root outputType Library or Exe.");
+        void ValidateNodes(IReadOnlyList<CSharpHlsProjectNodeSnapshotV1>? nodes)
+        {
+            foreach (CSharpHlsProjectNodeSnapshotV1 node in nodes ?? [])
+            {
+                if (node is null || !SupportedProjectOutputType(node.OutputType))
+                    throw new InvalidDataException("Capture v7 requires outputType Library or Exe on every ProjectReference node.");
+                ValidateNodes(node.ProjectReferences);
+            }
+        }
+        ValidateNodes(capture.Snapshot?.ProjectReferences);
+    }
+
+    private static bool ContainsLanguageVersions(IReadOnlyList<CSharpHlsProjectNodeSnapshotV1>? nodes) =>
+        nodes?.Any(node => node is null || node.LanguageVersion is not null || ContainsLanguageVersions(node.ProjectReferences)) == true;
+
+    private static bool ContainsOutputTypes(IReadOnlyList<CSharpHlsProjectNodeSnapshotV1>? nodes) =>
+        nodes?.Any(node => node is null || node.OutputType is not null || ContainsOutputTypes(node.ProjectReferences)) == true;
+
+    private static bool SupportedProjectOutputType(string? outputType) => outputType is "Library" or "Exe";
+
+    private static List<CapturedBuildImportInputV1> CaptureApprovedBuildImports(string projectRoot, string projectSha256)
+    {
+        Dictionary<string, string> found = new(StringComparer.Ordinal);
+        for (DirectoryInfo? directory = new(projectRoot); directory is not null; directory = directory.Parent)
+        {
+            string packages = Path.Combine(directory.FullName, "Directory.Packages.props");
+            if (File.Exists(packages))
+                throw new InvalidDataException("Restricted capture does not admit imported Directory.Packages.props: " + Path.GetFullPath(packages));
+            foreach (string name in new[] { "Directory.Build.props", "Directory.Build.targets" })
+            {
+                string path = Path.Combine(directory.FullName, name);
+                if (!File.Exists(path)) continue;
+                if (!found.TryAdd(name, path))
+                    throw new InvalidDataException("Restricted capture does not admit multiple ancestor copies of " + name + ".");
+            }
+        }
+        List<CapturedBuildImportInputV1> result = [];
+        foreach (string name in new[] { "Directory.Build.props", "Directory.Build.targets" })
+        {
+            if (!found.TryGetValue(name, out string? path)) continue;
+            EnsureNoReparse(path);
+            FileInfo info = new(path);
+            if (!info.Exists || info.Length is < 1 or > MaxBuildImportBytes)
+                throw new InvalidDataException("Approved imported build input is missing or outside its byte cap: " + Path.GetFullPath(path));
+            byte[] bytes = File.ReadAllBytes(path);
+            if (bytes.Length != info.Length)
+                throw new InvalidDataException("Imported build file changed while its bytes were captured: " + Path.GetFullPath(path));
+            ValidateApprovedBuildImportShape(name, bytes);
+            CSharpHlsBuildImportCaptureV1 capture = new(projectSha256, name, Sha(bytes), Convert.ToBase64String(bytes));
+            result.Add(new(capture, Path.GetFullPath(path)));
+        }
+        return result;
+    }
+
+    private static CapturedBuildImportInputV1 CaptureApprovedSdkRoslynHostImport(string projectRoot, string projectSha256)
+    {
+        string path = Path.Combine(projectRoot, "SdkRoslynHost.targets");
+        EnsureNoReparse(path);
+        FileInfo info = new(path);
+        if (!info.Exists || info.Length is < 1 or > MaxBuildImportBytes)
+            throw new InvalidDataException("Pinned SdkRoslynHost.targets is missing or outside its byte cap: " + Path.GetFullPath(path));
+        byte[] bytes = File.ReadAllBytes(path);
+        if (bytes.Length != info.Length)
+            throw new InvalidDataException("SdkRoslynHost.targets changed while its bytes were captured.");
+        ValidateApprovedBuildImportShape("SdkRoslynHost.targets", bytes);
+        CSharpHlsBuildImportCaptureV1 capture = new(projectSha256, "SdkRoslynHost.targets", Sha(bytes), Convert.ToBase64String(bytes));
+        return new(capture, Path.GetFullPath(path));
+    }
+
+    private static void ValidateApprovedBuildImportShape(string path, byte[] bytes)
+    {
+        string expected = path switch
+        {
+            "Directory.Build.props" => ApprovedBuildPropsSha256,
+            "Directory.Build.targets" => ApprovedBuildTargetsSha256,
+            "SdkRoslynHost.targets" => ApprovedSdkRoslynHostTargetsSha256,
+            _ => ""
+        };
+        if (expected.Length == 0 || Sha(bytes) != expected)
+            throw new InvalidDataException("Imported build input is outside the exact approved content pin: " + path);
+        using XmlReader xml = XmlReader.Create(new MemoryStream(bytes), new XmlReaderSettings
+        {
+            DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = MaxBuildImportBytes,
+            IgnoreComments = true, IgnoreWhitespace = true
+        });
+        XDocument document = XDocument.Load(xml);
+        XElement root = document.Root ?? throw new InvalidDataException("Approved imported build file has no root element.");
+        if (root.Name.LocalName != "Project" || root.Attributes().Any())
+            throw new InvalidDataException("Approved imported build file has an unsupported root shape.");
+        if (path == "Directory.Build.props")
+        {
+            XElement[] groups = root.Elements().ToArray();
+            string[] expectedNames = ["BaseIntermediateOutputPath", "OutputPath", "GenerateAssemblyInfo",
+                "GenerateTargetFrameworkAttribute", "BaseIntermediateOutputPath", "OutputPath", "DefaultItemExcludes"];
+            XElement[] properties = groups.Length == 1 && groups[0].Name.LocalName == "PropertyGroup"
+                ? groups[0].Elements().ToArray() : [];
+            if (properties.Length != expectedNames.Length ||
+                !properties.Select(element => element.Name.LocalName).SequenceEqual(expectedNames, StringComparer.Ordinal))
+                throw new InvalidDataException("Approved Directory.Build.props property effect shape changed.");
+        }
+        else if (path == "Directory.Build.targets")
+        {
+            XElement[] groups = root.Elements().ToArray();
+            XElement[] items = groups.Length == 1 && groups[0].Name.LocalName == "ItemGroup"
+                ? groups[0].Elements().ToArray() : [];
+            string[] expectedNames = ["Compile", "Compile", "Compile", "Compile", "Compile", "None"];
+            if (items.Length != expectedNames.Length ||
+                !items.Select(element => element.Name.LocalName).SequenceEqual(expectedNames, StringComparer.Ordinal) ||
+                items.Any(item => item.Attributes().Count() != 1 || item.Attribute("Remove") is null || item.HasElements))
+                throw new InvalidDataException("Approved Directory.Build.targets item-removal effect shape changed.");
+        }
+        else
+        {
+            XElement[] targets = root.Elements().ToArray();
+            if (targets.Length != 1 || targets[0].Name.LocalName != "Target" ||
+                targets[0].Attribute("Name")?.Value != "BindCompanionSdkRoslynHost" ||
+                targets[0].Attribute("BeforeTargets")?.Value != "ResolveAssemblyReferences" ||
+                targets[0].Attribute("Condition")?.Value != "'$(UseSdkRoslynForCompanion)' == 'true'")
+                throw new InvalidDataException("Pinned SdkRoslynHost.targets has an unsupported or active target shape.");
+        }
+    }
+
+    private static void VerifyBuildImportPins(IEnumerable<CapturedBuildImportInputV1> imports)
+    {
+        foreach (CapturedBuildImportInputV1 input in imports)
+        {
+            if (input.FilePath is null) continue; // Descendants verify their own physical imported files before returning.
+            EnsureNoReparse(input.FilePath);
+            FileInfo info = new(input.FilePath);
+            byte[] bytes = File.ReadAllBytes(input.FilePath);
+            if (!info.Exists || bytes.Length > MaxBuildImportBytes || bytes.Length != info.Length ||
+                Sha(bytes) != input.Capture.Sha256 || Convert.ToBase64String(bytes) != input.Capture.Base64)
+                throw new InvalidDataException("Imported build file changed during SDK capture: " + input.Capture.Path);
+        }
+    }
+
+    private static void VerifyBuildImportClosurePins(IEnumerable<CapturedBuildImportInputV1> imports,
+        string rootProjectSha256, string rootProjectRoot,
+        IReadOnlyList<CSharpHlsProjectNodeSnapshotV1> projectReferences)
+    {
+        Dictionary<string, string> projectRoots = new(StringComparer.OrdinalIgnoreCase)
+        {
+            [NormalizeSha256(rootProjectSha256)] = Path.GetFullPath(rootProjectRoot)
+        };
+        void AddNodeRoots(IEnumerable<CSharpHlsProjectNodeSnapshotV1> nodes)
+        {
+            foreach (CSharpHlsProjectNodeSnapshotV1 node in nodes)
+            {
+                if (!IsSha256(node.ProjectSha256) || !Path.IsPathFullyQualified(node.SourceRoot) ||
+                    !projectRoots.TryAdd(NormalizeSha256(node.ProjectSha256), Path.GetFullPath(node.SourceRoot)))
+                    throw new InvalidDataException("Captured graph has ambiguous project identity while rechecking imported build inputs.");
+                AddNodeRoots(node.ProjectReferences);
+            }
+        }
+        AddNodeRoots(projectReferences);
+
+        CSharpHlsBuildImportCaptureV1[] rows = imports.Select(input => input.Capture).ToArray();
+        foreach ((string projectSha, string sourceRoot) in projectRoots)
+        {
+            string[] expectedNames = rows.Where(row => NormalizeSha256(row.ProjectSha256) == projectSha)
+                .Select(row => row.Path).ToArray();
+            foreach (string name in new[] { "Directory.Build.props", "Directory.Build.targets" })
+            {
+                List<string> discovered = [];
+                for (DirectoryInfo? directory = new(sourceRoot); directory is not null; directory = directory.Parent)
+                {
+                    string packageProps = Path.Combine(directory.FullName, "Directory.Packages.props");
+                    if (File.Exists(packageProps))
+                        throw new InvalidDataException("Directory.Packages.props appeared during graph capture: " + Path.GetFullPath(packageProps));
+                    string candidate = Path.Combine(directory.FullName, name);
+                    if (File.Exists(candidate)) discovered.Add(Path.GetFullPath(candidate));
+                }
+                bool expected = expectedNames.Contains(name, StringComparer.Ordinal);
+                if (discovered.Count > 1 || (discovered.Count == 1) != expected)
+                    throw new InvalidDataException("Imported build-file ancestry changed during graph capture for " + name + ".");
+                if (discovered.Count == 0) continue;
+                string path = discovered[0];
+                EnsureNoReparse(path);
+                FileInfo info = new(path);
+                byte[] bytes = File.ReadAllBytes(path);
+                CSharpHlsBuildImportCaptureV1 row = rows.Single(import =>
+                    NormalizeSha256(import.ProjectSha256) == projectSha && import.Path == name);
+                if (!info.Exists || bytes.Length > MaxBuildImportBytes || bytes.Length != info.Length ||
+                    Sha(bytes) != row.Sha256 || Convert.ToBase64String(bytes) != row.Base64)
+                    throw new InvalidDataException("Imported build file changed during graph capture: " + name);
+                CapturedBuildImportInputV1? original = imports.FirstOrDefault(input =>
+                    NormalizeSha256(input.Capture.ProjectSha256) == projectSha && input.Capture.Path == name);
+                if (original?.FilePath is not null && !Path.GetFullPath(original.FilePath).Equals(path,
+                    OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+                    throw new InvalidDataException("Imported build-file resolution changed during graph capture: " + name);
+            }
+            bool sdkRoslynImportExpected = expectedNames.Contains("SdkRoslynHost.targets", StringComparer.Ordinal);
+            if (sdkRoslynImportExpected)
+            {
+                string path = Path.GetFullPath(Path.Combine(sourceRoot, "SdkRoslynHost.targets"));
+                EnsureNoReparse(path);
+                FileInfo info = new(path);
+                byte[] bytes = File.ReadAllBytes(path);
+                CSharpHlsBuildImportCaptureV1 row = rows.Single(import =>
+                    NormalizeSha256(import.ProjectSha256) == projectSha && import.Path == "SdkRoslynHost.targets");
+                if (!info.Exists || bytes.Length is < 1 or > MaxBuildImportBytes || bytes.Length != info.Length ||
+                    Sha(bytes) != row.Sha256 || Convert.ToBase64String(bytes) != row.Base64)
+                    throw new InvalidDataException("SdkRoslynHost.targets changed during project graph capture.");
+                ValidateApprovedBuildImportShape("SdkRoslynHost.targets", bytes);
+                CapturedBuildImportInputV1? original = imports.FirstOrDefault(input =>
+                    NormalizeSha256(input.Capture.ProjectSha256) == projectSha && input.Capture.Path == "SdkRoslynHost.targets");
+                if (original?.FilePath is not null && !Path.GetFullPath(original.FilePath).Equals(path,
+                    OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+                    throw new InvalidDataException("SdkRoslynHost.targets resolution changed during graph capture.");
+            }
+        }
+    }
+
+    private static bool IsSha256(string? value) => value is { Length: 64 } && value.All(Uri.IsHexDigit);
+    private static string NormalizeSha256(string? value) => (value ?? "").ToLowerInvariant();
 
     private sealed record PackageMetadataCaptureV1(IReadOnlyList<CSharpHlsSnapshotFileV1> References,
         IReadOnlyList<CSharpHlsSnapshotFileV1> Analyzers,
@@ -937,17 +1728,22 @@ public static class CSharpHlsProjectCaptureV1
             byte[] bytes;
             try { bytes = Convert.FromBase64String(row.Base64); }
             catch (FormatException ex) { throw new InvalidDataException("Captured analyzer image is malformed.", ex); }
-            using MemoryStream stream = new(bytes, writable: false);
-            using PEReader pe = new(stream);
-            if (!pe.HasMetadata) throw new InvalidDataException("Captured Analyzer item is not a managed assembly: " + row.Path);
-            MetadataReader metadata = pe.GetMetadataReader();
-            if (!metadata.IsAssembly) throw new InvalidDataException("Captured Analyzer item is not an assembly: " + row.Path);
-            bool sdkBuiltinDiagnosticAnalyzer = row.Path.StartsWith("analyzers/sdk/", StringComparison.Ordinal) &&
-                row.Path.Contains("/Sdks/Microsoft.NET.Sdk/analyzers/", StringComparison.Ordinal) &&
-                (row.Path.EndsWith("/Microsoft.CodeAnalysis.NetAnalyzers.dll", StringComparison.Ordinal) ||
-                 row.Path.EndsWith("/Microsoft.CodeAnalysis.CSharp.NetAnalyzers.dll", StringComparison.Ordinal));
-            foreach (TypeDefinitionHandle handle in metadata.TypeDefinitions)
-                if (MayGenerate(metadata, handle, new HashSet<TypeDefinitionHandle>(), sdkBuiltinDiagnosticAnalyzer)) return true;
+            try
+            {
+                using MemoryStream stream = new(bytes, writable: false);
+                using PEReader pe = new(stream);
+                if (!pe.HasMetadata) throw new InvalidDataException("Captured Analyzer item is not a managed assembly: " + row.Path);
+                MetadataReader metadata = pe.GetMetadataReader();
+                if (!metadata.IsAssembly) throw new InvalidDataException("Captured Analyzer item is not an assembly: " + row.Path);
+                bool sdkBuiltinDiagnosticAnalyzer = row.Path.StartsWith("analyzers/sdk/", StringComparison.Ordinal) &&
+                    row.Path.Contains("/Sdks/Microsoft.NET.Sdk/analyzers/", StringComparison.Ordinal) &&
+                    (row.Path.EndsWith("/Microsoft.CodeAnalysis.NetAnalyzers.dll", StringComparison.Ordinal) ||
+                     row.Path.EndsWith("/Microsoft.CodeAnalysis.CSharp.NetAnalyzers.dll", StringComparison.Ordinal));
+                foreach (TypeDefinitionHandle handle in metadata.TypeDefinitions)
+                    if (MayGenerate(metadata, handle, new HashSet<TypeDefinitionHandle>(), sdkBuiltinDiagnosticAnalyzer)) return true;
+            }
+            catch (BadImageFormatException ex)
+            { throw new InvalidDataException("Captured analyzer image is malformed: " + row.Path, ex); }
         }
         return false;
 
@@ -1084,15 +1880,6 @@ public static class CSharpHlsProjectCaptureV1
         return new InvalidDataException(message);
     }
 
-    private static void RejectDirectoryBuildOverrides(string root)
-    {
-        for (DirectoryInfo? directory = new(root); directory is not null; directory = directory.Parent)
-            if (File.Exists(Path.Combine(directory.FullName, "Directory.Build.props")) ||
-                File.Exists(Path.Combine(directory.FullName, "Directory.Build.targets")) ||
-                File.Exists(Path.Combine(directory.FullName, "Directory.Packages.props")))
-                throw new InvalidDataException("Directory.Build.* and Directory.Packages.props prevent restricted static project capture.");
-    }
-
     private static void EnsureNoReparse(string path)
     {
         FileSystemInfo? current = Directory.Exists(path) ? new DirectoryInfo(path) : new FileInfo(path);
@@ -1124,6 +1911,63 @@ public static class CSharpHlsProjectCaptureV1
     {
         string prefix = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
         return path.StartsWith(prefix, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+    }
+
+    private static bool IsSameOrUnder(string root, string path) =>
+        Path.GetFullPath(root).Equals(Path.GetFullPath(path),
+            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal) ||
+        IsUnder(root, path);
+
+    private static bool TryParseDefineConstantsAppend(string value, out string[] symbols)
+    {
+        symbols = [];
+        const string prefix = "$(DefineConstants);";
+        if (!value.StartsWith(prefix, StringComparison.Ordinal) || value.Length > 2048) return false;
+        string tail = value[prefix.Length..];
+        string[] candidates = tail.Split(';', StringSplitOptions.None);
+        if (candidates.Length is < 1 or > MaxDefineConstantAppendCount ||
+            candidates.Any(symbol => symbol.Length is < 1 or > MaxDefineConstantIdentifierLength ||
+                !Microsoft.CodeAnalysis.CSharp.SyntaxFacts.IsValidIdentifier(symbol)) ||
+            candidates.Distinct(StringComparer.OrdinalIgnoreCase).Count() != candidates.Length)
+            return false;
+        symbols = candidates;
+        return true;
+    }
+
+    private static bool TryParseBoundedCompileGlob(string pattern, out string relativeDirectory)
+    {
+        relativeDirectory = "";
+        if (pattern.Length is < 4 or > MaxCompileIncludePatternLength || pattern.Contains('?') ||
+            pattern.Contains("**", StringComparison.Ordinal) || pattern.Count(character => character == '*') != 1)
+            return false;
+        int separator = pattern.LastIndexOf('/');
+        string leaf = separator < 0 ? pattern : pattern[(separator + 1)..];
+        if (leaf != "*.cs") return false;
+        string directory = separator < 0 ? "" : pattern[..separator];
+        if (directory.Length > 0 && (Path.IsPathRooted(directory) || !SafeRelative(directory) ||
+            directory.Length > MaxCompileIncludePatternLength || directory.Any(character =>
+                char.IsControl(character) || character is '*' or '?' or '$' or '%')))
+            return false;
+        relativeDirectory = directory;
+        return true;
+    }
+
+    private static void VerifyModeledCompileSet(IReadOnlyList<string> evaluatedFiles,
+        IReadOnlyList<string> modeledFiles, string defaultCompileItems, bool approvedTargetsImported)
+    {
+        StringComparer comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        HashSet<string> evaluated = evaluatedFiles.Select(Path.GetFullPath).ToHashSet(comparer);
+        HashSet<string> modeled = modeledFiles.Select(Path.GetFullPath).Where(path =>
+        {
+            if (!approvedTargetsImported) return true;
+            return !Path.GetFullPath(path).Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
+                StringSplitOptions.RemoveEmptyEntries).Contains(".artifacts", comparer);
+        }).ToHashSet(comparer);
+        bool matches = defaultCompileItems == "true"
+            ? modeled.IsSubsetOf(evaluated)
+            : modeled.SetEquals(evaluated);
+        if (!matches)
+            throw new InvalidDataException("Statically expanded Compile Includes differ from the pinned SDK Compile item set.");
     }
 
     private static bool SafeRelative(string value) => !string.IsNullOrWhiteSpace(value) && !Path.IsPathRooted(value) &&

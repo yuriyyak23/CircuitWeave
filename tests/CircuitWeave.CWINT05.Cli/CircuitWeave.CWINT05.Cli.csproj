@@ -3,5 +3,8 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.CodeAnalysis" />
     <ProjectReference Include="../../src/CircuitWeave.Cli/CircuitWeave.Cli.csproj" />
+    <Content Include="Fixtures/ApprovedDirectoryBuild/Directory.Build.props" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Fixtures/ApprovedDirectoryBuild/Directory.Build.targets" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Fixtures/ApprovedSdkRoslyn/SdkRoslynHost.targets" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

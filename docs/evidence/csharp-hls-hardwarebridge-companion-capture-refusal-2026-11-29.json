@@ -1,0 +1,48 @@
+{
+  "schema": "circuitweave.csharp-hls-capture-refusal-evidence/v1",
+  "status": "Refused",
+  "code": "CWHLS3001",
+  "coreHead": "862ffb8aa782cfad1ecd3863ce7fcda561a8d433",
+  "coreCli": {
+    "path": "C:/Users/Yuriy/Desktop/CircuitWeave-main/src/CircuitWeave.Cli/bin/Release/net11.0/CircuitWeave.Cli.dll",
+    "sha256": "5436060e766817d3d5be5dd9a67af43fef558968539347c20d45fa878bcb7f7c",
+    "buildSdk": "11.0.100"
+  },
+  "hardwareBridgeHead": "19bc3f3479c40f98f040c65be6e3c25d0d585bac",
+  "project": {
+    "path": "C:/Users/Yuriy/Desktop/HybridCPU Compilers/Compilers/HybridCPU_Compiler/HardwareBridge/HardwareBridge.Companion.csproj",
+    "bytes": 687,
+    "sha256": "976af567da3615235f905d7f2b605c0bd2c044e49815ec6d8b1eaad0c57667e7",
+    "worktreeStatus": "clean for project and imported build files",
+    "profileMismatchesVisibleInProjectXml": [
+      {
+        "property": "Nullable",
+        "value": "enable",
+        "currentCoreCaptureConstraint": "omitted or disable"
+      },
+      {
+        "property": "ImplicitUsings",
+        "value": "enable",
+        "currentCoreCaptureConstraint": "omitted or disable"
+      }
+    ]
+  },
+  "unsupportedImports": [
+    {
+      "path": "C:/Users/Yuriy/Desktop/HybridCPU Compilers/Compilers/HybridCPU_Compiler/HardwareBridge/Directory.Build.props",
+      "bytes": 992,
+      "sha256": "71571d1d9e049febfd0d7b025984b566bc6b19ab13b4a86fbf4850279f221fa9",
+      "observedBehavior": "redirects intermediate/output paths and excludes build artifacts"
+    },
+    {
+      "path": "C:/Users/Yuriy/Desktop/HybridCPU Compilers/Compilers/HybridCPU_Compiler/HardwareBridge/Directory.Build.targets",
+      "bytes": 396,
+      "sha256": "f04194038e80d29464b02ae9eacae1ef1cfc80ca5a0f713de1f62b4debca0309",
+      "observedBehavior": "removes .artifacts compile and content items"
+    }
+  ],
+  "command": "dotnet CircuitWeave.Cli.dll csharp-hls capture-project --project HardwareBridge.Companion.csproj --tfm net11.0 --configuration Release --reference-pack <SDK 11.0.100 net11.0 ref> --dotnet-root <SDK 11.0.100> --output <new temp file>",
+  "result": "Core refused before writing output and identified Directory.Build.props by full path.",
+  "interpretation": "No project graph, compile-item snapshot or generator request was established for this repository project. Do not treat the earlier BridgeCaptureSmoke fixture as equivalent.",
+  "nextCoreContract": "A successful real-project capture needs both (1) a versioned, hash-pinned import closure with bounded supported Directory.Build.props/targets syntax and evaluated effects in capture identity, and (2) an explicit profile decision for Nullable=enable and ImplicitUsings=enable with typed syntax/source semantics tests. Adding import support alone cannot close this blocker. Until those contracts are implemented, retain the exact refusal; do not disable/bypass imports or silently rewrite project properties."
+}

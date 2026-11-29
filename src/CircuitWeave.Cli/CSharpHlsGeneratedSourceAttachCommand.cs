@@ -45,9 +45,10 @@ internal static class CSharpHlsGeneratedSourceAttachCommand
                 CSharpHlsRequestReaderV2.MaxRequestBytes, "capture");
             CSharpHlsProjectCaptureResultV1 capture = JsonSerializer.Deserialize<CSharpHlsProjectCaptureResultV1>(captureBytes, CaptureJson)
                 ?? throw new InvalidDataException("Project capture is empty.");
+            CSharpHlsProjectCaptureV1.ValidateBuildImportClosure(capture);
             if (!JsonSerializer.SerializeToUtf8Bytes(capture, CaptureJson).AsSpan().SequenceEqual(captureBytes))
                 throw new InvalidDataException("Project capture is not in canonical Core JSON encoding.");
-            if (capture.SchemaVersion is not (CSharpHlsProjectCaptureV1.Schema or CSharpHlsProjectCaptureV1.SchemaWithHostAttestation) ||
+            if (capture.SchemaVersion is not (CSharpHlsProjectCaptureV1.Schema or CSharpHlsProjectCaptureV1.SchemaWithHostAttestation or CSharpHlsProjectCaptureV1.SchemaWithCompilerProfile or CSharpHlsProjectCaptureV1.SchemaWithGraphRoot or CSharpHlsProjectCaptureV1.SchemaWithSdkRoslynFalseProfile or CSharpHlsProjectCaptureV1.SchemaWithProjectLanguageVersion or CSharpHlsProjectCaptureV1.SchemaWithProjectOutputType) ||
                 capture.Status != "CapturedSdkEvaluatedCompileItems" || capture.Coverage != "ProjectEvaluated" ||
                 capture.SdkVersion != CSharpHlsRequestReaderV2.BuildSdkVersion ||
                 capture.TargetFramework is not ("net10.0" or "net11.0") ||
@@ -98,10 +99,11 @@ internal static class CSharpHlsGeneratedSourceAttachCommand
                 : manifest.AttachToSnapshot(capture.Snapshot, capture.Configuration, toolchain, request, hostAttestation);
             CSharpHlsProjectCaptureResultV1 result = capture with
             {
-                SchemaVersion = hostAttestation is null ? capture.SchemaVersion :
-                    CSharpHlsProjectCaptureV1.SchemaWithHostAttestation,
+                SchemaVersion = hostAttestation is null || capture.SchemaVersion is CSharpHlsProjectCaptureV1.SchemaWithCompilerProfile or CSharpHlsProjectCaptureV1.SchemaWithGraphRoot or CSharpHlsProjectCaptureV1.SchemaWithSdkRoslynFalseProfile or CSharpHlsProjectCaptureV1.SchemaWithProjectLanguageVersion or CSharpHlsProjectCaptureV1.SchemaWithProjectOutputType
+                    ? capture.SchemaVersion : CSharpHlsProjectCaptureV1.SchemaWithHostAttestation,
                 Snapshot = attached
             };
+            CSharpHlsProjectCaptureV1.ValidateBuildImportClosure(result);
             byte[] outputBytes = JsonSerializer.SerializeToUtf8Bytes(result, CaptureJson);
             if (outputBytes.Length > CSharpHlsRequestReaderV2.MaxRequestBytes)
                 throw new InvalidDataException("Generated-source capture exceeds the bounded request size.");

@@ -36,7 +36,11 @@ public sealed record CSharpHlsSnapshotV1(string Coverage, string AssemblyName,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     CSharpHlsGeneratorObservationV1? GeneratorObservation = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    RoslynGeneratorExecutionAttestationV1? GeneratorAttestation = null);
+    RoslynGeneratorExecutionAttestationV1? GeneratorAttestation = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? NullableMode = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ImplicitUsingsMode = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? LanguageVersion = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? OutputType = null);
 public sealed record CSharpHlsProjectNodeSnapshotV1(string ProjectId, string SourceRoot, string AssemblyName,
     string ProjectSha256, string TargetFramework, string Configuration, string CompileItemMode,
     IReadOnlyList<CSharpHlsSnapshotFileV1> Sources, IReadOnlyList<CSharpHlsSnapshotFileV1> MetadataReferences,
@@ -48,7 +52,11 @@ public sealed record CSharpHlsProjectNodeSnapshotV1(string ProjectId, string Sou
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     CSharpHlsGeneratorObservationV1? GeneratorObservation = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    RoslynGeneratorExecutionAttestationV1? GeneratorAttestation = null);
+    RoslynGeneratorExecutionAttestationV1? GeneratorAttestation = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? NullableMode = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ImplicitUsingsMode = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? LanguageVersion = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? OutputType = null);
 public sealed record CSharpHlsRootSelectorV1(string MetadataType, string Member,
     IReadOnlyList<string> ParameterTypes, string ReturnType, int GenericArity = 0);
 public sealed record CSharpHlsIntentV1(string ModuleName, string SemanticId, int ResultWidth,
@@ -79,6 +87,9 @@ public static class CSharpHlsRequestReaderV2
     public const string SchemaWithGeneratorObservations = "circuitweave.csharp-hls-request/v8";
     public const string SchemaWithGeneratorAttestations = "circuitweave.csharp-hls-request/v9";
     public const string SchemaWithCaptureIdentity = "circuitweave.csharp-hls-request/v10";
+    public const string SchemaWithCompilerProfile = "circuitweave.csharp-hls-request/v11";
+    public const string SchemaWithProjectLanguageVersion = "circuitweave.csharp-hls-request/v12";
+    public const string SchemaWithProjectOutputType = "circuitweave.csharp-hls-request/v13";
     public const string Profile = "hwp-scalar-v1";
     public const int MaxProjectGraphDepth = 6;
     public static string BuildSdkVersion { get; } = typeof(CSharpHlsRequestReaderV2).Assembly
@@ -118,26 +129,54 @@ public static class CSharpHlsRequestReaderV2
                 return Refuse("CWHLS1001", "Request size or externally pinned request SHA-256 is invalid.");
             RejectDuplicateProperties(requestBytes);
             var request = JsonSerializer.Deserialize<CSharpHlsRequestV2>(requestBytes, Strict);
-            if (request is null || request.SchemaVersion is not (Schema or SchemaWithProjectGraph or SchemaWithGeneratedSources or SchemaWithGeneratorInputs or SchemaWithAnalyzerDependencies or SchemaWithProjectNodeGeneratorInputs or SchemaWithGeneratorObservations or SchemaWithGeneratorAttestations or SchemaWithCaptureIdentity) || request.ProfileId != Profile ||
+            if (request is null || request.SchemaVersion is not (Schema or SchemaWithProjectGraph or SchemaWithGeneratedSources or SchemaWithGeneratorInputs or SchemaWithAnalyzerDependencies or SchemaWithProjectNodeGeneratorInputs or SchemaWithGeneratorObservations or SchemaWithGeneratorAttestations or SchemaWithCaptureIdentity or SchemaWithCompilerProfile or SchemaWithProjectLanguageVersion or SchemaWithProjectOutputType) || request.ProfileId != Profile ||
                 request.Configuration is not ("ExplicitFilesOnly" or "Debug" or "Release") || request.Snapshot is null || request.Root is null ||
                 request.Snapshot.Defines is null ||
                 request.Intent is null || request.Target is null || request.Toolchain is null || request.SourceIdentity is null ||
                 request.Snapshot.Coverage is not ("ExplicitFilesOnly" or "ProjectEvaluated"))
                 return Refuse("CWHLS1002", "Unsupported request schema, profile, configuration or capture coverage.");
             var snapshot = request.Snapshot;
-            if ((request.SchemaVersion == SchemaWithCaptureIdentity) != Digest(request.CaptureSha256))
+            bool captureIdentitySchema = request.SchemaVersion is SchemaWithCaptureIdentity or SchemaWithCompilerProfile or SchemaWithProjectLanguageVersion or SchemaWithProjectOutputType;
+            bool compilerProfileSchema = request.SchemaVersion is SchemaWithCompilerProfile or SchemaWithProjectLanguageVersion or SchemaWithProjectOutputType;
+            bool projectLanguageVersionSchema = request.SchemaVersion is SchemaWithProjectLanguageVersion or SchemaWithProjectOutputType;
+            bool projectOutputTypeSchema = request.SchemaVersion == SchemaWithProjectOutputType;
+            if (captureIdentitySchema != Digest(request.CaptureSha256))
                 return Refuse("CWHLS1001", "Request schema v10 requires one exact, externally pinned capture SHA-256.");
-            if (request.SchemaVersion != SchemaWithCaptureIdentity && request.CaptureSha256 is not null)
+            if (!captureIdentitySchema && request.CaptureSha256 is not null)
                 return Refuse("CWHLS1002", "Capture identity requires request schema v10.");
+            if (compilerProfileSchema)
+            {
+                if (!CompilerMode(snapshot.NullableMode) || !CompilerMode(snapshot.ImplicitUsingsMode) ||
+                    !CompilerModesPresent(snapshot.ProjectReferences))
+                    return Refuse("CWHLS1020", "Request schema v11 requires typed nullable and implicit-using modes on the root and every project node.");
+            }
+            else if (snapshot.NullableMode is not null || snapshot.ImplicitUsingsMode is not null ||
+                     ContainsCompilerModes(snapshot.ProjectReferences))
+                return Refuse("CWHLS1002", "Typed compiler profiles require request schema v11.");
+            if (projectLanguageVersionSchema)
+            {
+                if (!SupportedProjectLanguageVersion(snapshot.LanguageVersion) ||
+                    !ProjectLanguageVersionsPresent(snapshot.ProjectReferences))
+                    return Refuse("CWHLS1022", "Request schema v12 requires a supported captured LangVersion on the root and every project node.");
+            }
+            else if (snapshot.LanguageVersion is not null || ContainsProjectLanguageVersions(snapshot.ProjectReferences))
+                return Refuse("CWHLS1002", "Captured project language versions require request schema v12.");
+            if (projectOutputTypeSchema)
+            {
+                if (!SupportedProjectOutputType(snapshot.OutputType) || !ProjectOutputTypesPresent(snapshot.ProjectReferences))
+                    return Refuse("CWHLS1023", "Request schema v13 requires Library or Exe outputType on the root and every project node.");
+            }
+            else if (snapshot.OutputType is not null || ContainsProjectOutputTypes(snapshot.ProjectReferences))
+                return Refuse("CWHLS1002", "Captured project output types require request schema v13.");
             if (request.SchemaVersion == Schema && snapshot.ProjectReferences is { Count: > 0 })
                 return Refuse("CWHLS1016", "ProjectReference graphs require request schema v3.");
-            bool v10GeneratorLineage = request.SchemaVersion == SchemaWithCaptureIdentity &&
+            bool v10GeneratorLineage = captureIdentitySchema &&
                 (snapshot.GeneratorInputs is not null || snapshot.GeneratedSources is not null ||
                  snapshot.GeneratorObservation is not null || snapshot.GeneratorAttestation is not null ||
                  ContainsGeneratedSourcesField(snapshot.ProjectReferences) || ContainsGeneratorInputs(snapshot.ProjectReferences) ||
                  ContainsGeneratorObservation(snapshot.ProjectReferences) || ContainsGeneratorAttestation(snapshot.ProjectReferences));
             bool attestationSchema = request.SchemaVersion == SchemaWithGeneratorAttestations ||
-                request.SchemaVersion == SchemaWithCaptureIdentity &&
+                captureIdentitySchema &&
                 (snapshot.GeneratorAttestation is not null || ContainsGeneratorAttestation(snapshot.ProjectReferences));
             bool hasAttestations = snapshot.GeneratorAttestation is not null || ContainsGeneratorAttestation(snapshot.ProjectReferences);
             if (attestationSchema != hasAttestations)
@@ -159,14 +198,14 @@ public static class CSharpHlsRequestReaderV2
                 return Refuse("CWHLS1017", "Generated-source provenance requires request schema v4.");
             if (generatedSchema && snapshot.GeneratedSources is null)
                 return Refuse("CWHLS1017", "Generated-source request schemas v4+ require an explicit generatedSources array on the root snapshot.");
-            if (request.SchemaVersion is not (SchemaWithGeneratorInputs or SchemaWithAnalyzerDependencies or SchemaWithProjectNodeGeneratorInputs or SchemaWithGeneratorObservations or SchemaWithGeneratorAttestations or SchemaWithCaptureIdentity) && snapshot.GeneratorInputs is not null)
+            if (request.SchemaVersion is not (SchemaWithGeneratorInputs or SchemaWithAnalyzerDependencies or SchemaWithProjectNodeGeneratorInputs or SchemaWithGeneratorObservations or SchemaWithGeneratorAttestations or SchemaWithCaptureIdentity or SchemaWithCompilerProfile or SchemaWithProjectLanguageVersion or SchemaWithProjectOutputType) && snapshot.GeneratorInputs is not null)
                 return Refuse("CWHLS1018", "Captured generator inputs require request schema v5 or later.");
             string? generatorInputsDigest = null;
             if ((request.SchemaVersion is SchemaWithGeneratorInputs or SchemaWithAnalyzerDependencies) && snapshot.GeneratorInputs is null)
                 return Refuse("CWHLS1018", "Request schema v5/v6 requires captured generator inputs.");
             if (snapshot.GeneratorInputs is not null)
             {
-                if (request.SchemaVersion is SchemaWithAnalyzerDependencies or SchemaWithProjectNodeGeneratorInputs or SchemaWithGeneratorObservations or SchemaWithGeneratorAttestations or SchemaWithCaptureIdentity)
+                if (request.SchemaVersion is SchemaWithAnalyzerDependencies or SchemaWithProjectNodeGeneratorInputs or SchemaWithGeneratorObservations or SchemaWithGeneratorAttestations or SchemaWithCaptureIdentity or SchemaWithCompilerProfile or SchemaWithProjectLanguageVersion or SchemaWithProjectOutputType)
                     generatorInputsDigest = ValidateGeneratorInputsV2(snapshot.GeneratorInputs);
                 else
                 {
@@ -199,6 +238,9 @@ public static class CSharpHlsRequestReaderV2
                 snapshot.SourceRoot.Length > 4096 || snapshot.SourceRoot.Any(char.IsControl))
                 return Refuse("CWHLS1011", "Snapshot source root must be an explicit absolute Windows or POSIX path.");
             byte[][] sources = Decode(snapshot.Sources, 2048, 4 * 1024 * 1024, 16 * 1024 * 1024);
+            if (compilerProfileSchema && snapshot.ImplicitUsingsMode == "enable" &&
+                !HasCapturedGlobalUsings(snapshot.Sources, sources))
+                return Refuse("CWHLS1021", "ImplicitUsings=enable requires the exact SDK-generated GlobalUsings.g.cs bytes in the source snapshot.");
             byte[][] metadata = Decode(snapshot.MetadataReferences, 2048, 32 * 1024 * 1024, 128 * 1024 * 1024);
             PinnedRoslynGeneratedSourceV1[] generatedSources = DecodeGeneratedSources(
                 snapshot.GeneratedSources ?? [], snapshot.Sources);
@@ -206,18 +248,23 @@ public static class CSharpHlsRequestReaderV2
             long graphMetadata = metadata.Sum(bytes => (long)bytes.Length);
             int graphNodes = 0;
             HashSet<string> graphIds = new(StringComparer.Ordinal);
+            if (projectLanguageVersionSchema && HasUnobservedAnalyzerInputs(snapshot))
+                return Refuse("CWHLS1017", "Request schema v12 requires generated source bytes or an explicit zero-output observation for every analyzer-bearing compilation.");
             List<PinnedRoslynProjectNodeV1> decodedProjectReferences = [];
             foreach (CSharpHlsProjectNodeSnapshotV1 node in snapshot.ProjectReferences ?? [])
                 decodedProjectReferences.Add(DecodeProjectNode(node, request.Configuration,
                     snapshot.TargetFramework, generatedSchema,
-                    request.SchemaVersion is SchemaWithProjectNodeGeneratorInputs or SchemaWithGeneratorObservations or SchemaWithGeneratorAttestations or SchemaWithCaptureIdentity,
+                    request.SchemaVersion is SchemaWithProjectNodeGeneratorInputs or SchemaWithGeneratorObservations or SchemaWithGeneratorAttestations or SchemaWithCaptureIdentity or SchemaWithCompilerProfile or SchemaWithProjectLanguageVersion or SchemaWithProjectOutputType,
                     observationSchema,
+                    compilerProfileSchema,
+                    projectLanguageVersionSchema,
+                    projectOutputTypeSchema,
                     1, ref graphNodes, graphIds, ref graphSources, ref graphMetadata));
             PinnedRoslynProjectNodeV1[] projectReferences = decodedProjectReferences.ToArray();
             if (graphNodes > RoslynProjectGraphOwnedClosureAnalyzer.MaxProjectNodes ||
                 graphSources > 16 * 1024 * 1024 || graphMetadata > 128 * 1024 * 1024)
                 return Refuse("CWHLS1016", "Project graph input count or aggregate source/metadata byte bound exceeded.");
-            if (generatedSchema && generatedSources.Length == 0 && snapshot.GeneratorObservation is null &&
+            if (!projectLanguageVersionSchema && generatedSchema && generatedSources.Length == 0 && snapshot.GeneratorObservation is null &&
                 !projectReferences.Any(ProjectNodeHasGeneratedSources) &&
                 !((request.SchemaVersion is SchemaWithProjectNodeGeneratorInputs or SchemaWithGeneratorObservations or
                     SchemaWithGeneratorAttestations) &&
@@ -246,7 +293,11 @@ public static class CSharpHlsRequestReaderV2
                 snapshot.Coverage, snapshot.CompileItemMode, projectReferences, generatedSources,
                 generatorInputsDigest: generatorInputsDigest,
                 generatorObservation: DecodeGeneratorObservation(snapshot.GeneratorObservation, generatedSources,
-                    generatorInputsDigest));
+                    generatorInputsDigest),
+                nullableMode: compilerProfileSchema ? snapshot.NullableMode! : "disable",
+                implicitUsingsMode: compilerProfileSchema ? snapshot.ImplicitUsingsMode! : "disable",
+                languageVersion: projectLanguageVersionSchema ? snapshot.LanguageVersion! : null,
+                outputType: projectOutputTypeSchema ? snapshot.OutputType! : null);
             CSharpHlsRootSelectorV1 root = request.Root;
             if (!Identifier(root.MetadataType) || !Identifier(root.Member) || root.GenericArity != 0 ||
                 root.ParameterTypes is null || root.ParameterTypes.Count > 16 ||
@@ -396,7 +447,8 @@ public static class CSharpHlsRequestReaderV2
 
     private static PinnedRoslynProjectNodeV1 DecodeProjectNode(CSharpHlsProjectNodeSnapshotV1 node,
         string configuration, string targetFramework, bool generatedSchema, bool perNodeGeneratorInputsSchema,
-        bool observationSchema,
+        bool observationSchema, bool compilerProfileSchema, bool projectLanguageVersionSchema,
+        bool projectOutputTypeSchema,
         int depth, ref int nodeCount,
         HashSet<string> projectIds, ref long totalSources, ref long totalMetadata)
     {
@@ -407,6 +459,12 @@ public static class CSharpHlsRequestReaderV2
             node.AssemblyName is not { Length: > 0 and <= 128 } || !Digest(node.ProjectSha256) ||
             node.TargetFramework != targetFramework || node.Configuration != configuration ||
             node.CompileItemMode is not ("ExplicitIncludes" or "SdkDefaults") || node.Defines is null ||
+            (compilerProfileSchema && (!CompilerMode(node.NullableMode) || !CompilerMode(node.ImplicitUsingsMode))) ||
+            (!compilerProfileSchema && (node.NullableMode is not null || node.ImplicitUsingsMode is not null)) ||
+            (projectLanguageVersionSchema && !SupportedProjectLanguageVersion(node.LanguageVersion)) ||
+            (!projectLanguageVersionSchema && node.LanguageVersion is not null) ||
+            (projectOutputTypeSchema && !SupportedProjectOutputType(node.OutputType)) ||
+            (!projectOutputTypeSchema && node.OutputType is not null) ||
             node.ProjectReferences is null || node.Defines.Count > 32 ||
             !node.Defines.SequenceEqual(node.Defines.Order(StringComparer.Ordinal), StringComparer.Ordinal) ||
             node.Defines.Distinct(StringComparer.Ordinal).Count() != node.Defines.Count ||
@@ -441,6 +499,9 @@ public static class CSharpHlsRequestReaderV2
             node.MetadataReferences.Select(reference => reference.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count() != node.MetadataReferences.Count)
             throw new InvalidDataException("Project graph source/reference paths must be unique within each project node.");
         byte[][] sources = Decode(node.Sources, 2048, 4 * 1024 * 1024, 16 * 1024 * 1024);
+        if (compilerProfileSchema && node.ImplicitUsingsMode == "enable" &&
+            !HasCapturedGlobalUsings(node.Sources, sources))
+            throw new InvalidDataException("ImplicitUsings=enable requires the exact SDK-generated GlobalUsings.g.cs bytes in each project node source snapshot.");
         byte[][] metadata = Decode(node.MetadataReferences, 2048, 32 * 1024 * 1024, 128 * 1024 * 1024);
         PinnedRoslynGeneratedSourceV1[] generatedSources = DecodeGeneratedSources(
             node.GeneratedSources ?? [], node.Sources);
@@ -462,7 +523,8 @@ public static class CSharpHlsRequestReaderV2
         List<PinnedRoslynProjectNodeV1> decodedChildren = [];
         foreach (CSharpHlsProjectNodeSnapshotV1 child in node.ProjectReferences)
             decodedChildren.Add(DecodeProjectNode(child, configuration, targetFramework, generatedSchema,
-                perNodeGeneratorInputsSchema, observationSchema, depth + 1,
+                perNodeGeneratorInputsSchema, observationSchema, compilerProfileSchema, projectLanguageVersionSchema,
+                projectOutputTypeSchema, depth + 1,
                 ref nodeCount, projectIds, ref totalSources, ref totalMetadata));
         PinnedRoslynProjectNodeV1[] childNodes = decodedChildren.ToArray();
         var sourceRows = node.Sources.Select((file, index) => new PinnedRoslynProjectFileV1(file.Path, sources[index], file.Sha256)).ToArray();
@@ -470,11 +532,58 @@ public static class CSharpHlsRequestReaderV2
         return new PinnedRoslynProjectNodeV1(node.ProjectId, node.AssemblyName, sourceRows, referenceRows,
             node.Defines, childNodes, node.ProjectSha256, node.TargetFramework, node.Configuration,
             generatedSources, generatorInputsDigest, node.CompileItemMode,
-            DecodeGeneratorObservation(node.GeneratorObservation, generatedSources, generatorInputsDigest));
+            DecodeGeneratorObservation(node.GeneratorObservation, generatedSources, generatorInputsDigest),
+            compilerProfileSchema ? node.NullableMode! : "disable",
+            compilerProfileSchema ? node.ImplicitUsingsMode! : "disable",
+            projectLanguageVersionSchema ? node.LanguageVersion! : null,
+            projectOutputTypeSchema ? node.OutputType! : null);
     }
+
+    private static bool SupportedProjectLanguageVersion(string? version) => version is "13.0" or "15.0";
+
+    private static bool SupportedProjectOutputType(string? outputType) => outputType is "Library" or "Exe";
+
+    private static bool ProjectOutputTypesPresent(IReadOnlyList<CSharpHlsProjectNodeSnapshotV1>? nodes) =>
+        nodes?.All(node => node is not null && SupportedProjectOutputType(node.OutputType) &&
+            ProjectOutputTypesPresent(node.ProjectReferences)) ?? true;
+
+    private static bool ContainsProjectOutputTypes(IReadOnlyList<CSharpHlsProjectNodeSnapshotV1>? nodes) =>
+        nodes?.Any(node => node is null || node.OutputType is not null ||
+            ContainsProjectOutputTypes(node.ProjectReferences)) == true;
+
+    private static bool ProjectLanguageVersionsPresent(IReadOnlyList<CSharpHlsProjectNodeSnapshotV1>? nodes) =>
+        nodes?.All(node => node is not null && SupportedProjectLanguageVersion(node.LanguageVersion) &&
+            ProjectLanguageVersionsPresent(node.ProjectReferences)) ?? true;
+
+    private static bool ContainsProjectLanguageVersions(IReadOnlyList<CSharpHlsProjectNodeSnapshotV1>? nodes) =>
+        nodes?.Any(node => node is null || node.LanguageVersion is not null ||
+            ContainsProjectLanguageVersions(node.ProjectReferences)) == true;
 
     private static bool ContainsGeneratedSources(IReadOnlyList<CSharpHlsProjectNodeSnapshotV1>? nodes) =>
         nodes?.Any(node => node.GeneratedSources is { Count: > 0 } || ContainsGeneratedSources(node.ProjectReferences)) == true;
+
+    private static bool CompilerMode(string? mode) => mode is "disable" or "enable";
+
+    private static bool HasCapturedGlobalUsings(IReadOnlyList<CSharpHlsSnapshotFileV1> files, byte[][] bytes)
+    {
+        for (int i = 0; i < files.Count; i++)
+        {
+            string path = files[i].Path.Replace('\\', '/');
+            if (path.StartsWith("sdk-generated/", StringComparison.Ordinal) &&
+                path.EndsWith("GlobalUsings.g.cs", StringComparison.Ordinal) &&
+                System.Text.Encoding.UTF8.GetString(bytes[i]).Contains("global using ", StringComparison.Ordinal))
+                return true;
+        }
+        return false;
+    }
+
+    private static bool CompilerModesPresent(IReadOnlyList<CSharpHlsProjectNodeSnapshotV1>? nodes) =>
+        nodes?.All(node => node is not null && CompilerMode(node.NullableMode) && CompilerMode(node.ImplicitUsingsMode) &&
+            CompilerModesPresent(node.ProjectReferences)) ?? true;
+
+    private static bool ContainsCompilerModes(IReadOnlyList<CSharpHlsProjectNodeSnapshotV1>? nodes) =>
+        nodes?.Any(node => node is null || node.NullableMode is not null || node.ImplicitUsingsMode is not null ||
+            ContainsCompilerModes(node.ProjectReferences)) == true;
 
     private static bool ContainsGeneratedSourcesField(IReadOnlyList<CSharpHlsProjectNodeSnapshotV1>? nodes) =>
         nodes?.Any(node => node.GeneratedSources is not null || ContainsGeneratedSourcesField(node.ProjectReferences)) == true;
@@ -487,6 +596,15 @@ public static class CSharpHlsRequestReaderV2
 
     private static bool ProjectNodeHasGeneratorInputs(PinnedRoslynProjectNodeV1 node) =>
         node.GeneratorInputsSha256 is not null || node.ProjectReferences.Any(ProjectNodeHasGeneratorInputs);
+
+    private static bool HasUnobservedAnalyzerInputs(CSharpHlsSnapshotV1 snapshot)
+    {
+        static bool NodeHasUnobservedAnalyzers(CSharpHlsProjectNodeSnapshotV1 node) =>
+            node.GeneratorInputs?.Analyzers.Count > 0 && node.GeneratedSources is not { Count: > 0 } &&
+                node.GeneratorObservation is null || node.ProjectReferences.Any(NodeHasUnobservedAnalyzers);
+        return snapshot.GeneratorInputs?.Analyzers.Count > 0 && snapshot.GeneratedSources is not { Count: > 0 } &&
+                snapshot.GeneratorObservation is null || (snapshot.ProjectReferences ?? []).Any(NodeHasUnobservedAnalyzers);
+    }
 
     private static bool ProjectNodeHasGeneratorObservation(PinnedRoslynProjectNodeV1 node) =>
         node.GeneratorObservation is not null || node.ProjectReferences.Any(ProjectNodeHasGeneratorObservation);

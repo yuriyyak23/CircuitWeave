@@ -74,12 +74,13 @@ public static class CSharpHlsProjectGeneratorSandboxRequestFactoryV1
     {
         ArgumentNullException.ThrowIfNull(capture);
         ArgumentNullException.ThrowIfNull(pins);
+        CSharpHlsProjectCaptureV1.ValidateBuildImportClosure(capture);
         CSharpHlsSnapshotV1 snapshot = capture.Snapshot ??
             throw new InvalidDataException("Project capture has no compiler snapshot.");
         if (snapshot.GeneratedSources is { Count: > 0 } || snapshot.GeneratorObservation is not null ||
             snapshot.GeneratorAttestation is not null)
             throw new InvalidDataException("The root compilation already has a generator observation.");
-        if (capture.SchemaVersion is not (CSharpHlsProjectCaptureV1.Schema or CSharpHlsProjectCaptureV1.SchemaWithHostAttestation) ||
+        if (capture.SchemaVersion is not (CSharpHlsProjectCaptureV1.Schema or CSharpHlsProjectCaptureV1.SchemaWithHostAttestation or CSharpHlsProjectCaptureV1.SchemaWithCompilerProfile or CSharpHlsProjectCaptureV1.SchemaWithGraphRoot or CSharpHlsProjectCaptureV1.SchemaWithSdkRoslynFalseProfile or CSharpHlsProjectCaptureV1.SchemaWithProjectLanguageVersion or CSharpHlsProjectCaptureV1.SchemaWithProjectOutputType) ||
             capture.Status != "CapturedSdkEvaluatedCompileItems" || capture.Coverage != "ProjectEvaluated" ||
             capture.SdkVersion != CSharpHlsRequestReaderV2.BuildSdkVersion ||
             capture.TargetFramework is not ("net10.0" or "net11.0") ||
@@ -119,15 +120,15 @@ public static class CSharpHlsProjectGeneratorSandboxRequestFactoryV1
         {
             schema = ProfileSchema,
             assemblyName = snapshot.AssemblyName,
-            outputKind = "dll",
+            outputKind = snapshot.OutputType == "Exe" ? "exe" : "dll",
             optimizationLevel,
             deterministic = true,
             allowUnsafe = false,
-            languageVersion = "15.0",
+            languageVersion = snapshot.LanguageVersion ?? "15.0",
             documentationMode = "parse",
             sourceKind = "regular",
             sourceEncoding = "utf-8",
-            nullableMode = "disable",
+            nullableMode = snapshot.NullableMode ?? "disable",
             checkOverflow = false,
             defines = snapshot.Defines,
             features = Array.Empty<string>()
@@ -193,6 +194,7 @@ public static class CSharpHlsProjectGeneratorSandboxRequestFactoryV1
         CSharpHlsGeneratorSandboxHostPinsV1 pins, string projectId, out string inputSnapshotSha256)
     {
         ArgumentNullException.ThrowIfNull(capture);
+        CSharpHlsProjectCaptureV1.ValidateBuildImportClosure(capture);
         if (string.IsNullOrWhiteSpace(projectId))
             throw new ArgumentException("A stable project node ID is required.", nameof(projectId));
         CSharpHlsProjectNodeSnapshotV1? match = null;
@@ -217,7 +219,9 @@ public static class CSharpHlsProjectGeneratorSandboxRequestFactoryV1
             selected.Sources[0].Path, selected.Sources, selected.MetadataReferences, selected.Defines,
             selected.SourceRoot, selected.TargetFramework, selected.ProjectSha256, selected.CompileItemMode,
             selected.ProjectReferences, selected.GeneratedSources, selected.GeneratorInputs,
-            selected.GeneratorObservation);
+            selected.GeneratorObservation, NullableMode: selected.NullableMode,
+            ImplicitUsingsMode: selected.ImplicitUsingsMode,
+            LanguageVersion: selected.LanguageVersion, OutputType: selected.OutputType);
         PinnedRoslynCandidateInputs graphInputs = PinCompilation(selectedSnapshot, selected.Configuration);
         PinnedRoslynProjectGraphCompilationV1 graph = graphInputs.CompileProjectGraph();
         List<CSharpHlsSnapshotFileV1> observerReferences = selected.MetadataReferences.ToList();
@@ -225,11 +229,18 @@ public static class CSharpHlsProjectGeneratorSandboxRequestFactoryV1
         CSharpHlsSnapshotV1 leaf = new("ProjectEvaluated", selected.AssemblyName,
             selected.Sources[0].Path, selected.Sources, observerReferences, selected.Defines,
             selected.SourceRoot, selected.TargetFramework, selected.ProjectSha256, selected.CompileItemMode,
-            [], null, selected.GeneratorInputs);
+            [], null, selected.GeneratorInputs, NullableMode: selected.NullableMode,
+            ImplicitUsingsMode: selected.ImplicitUsingsMode,
+            LanguageVersion: selected.LanguageVersion, OutputType: selected.OutputType);
         CSharpHlsProjectCaptureResultV1 leafCapture = capture with
         {
             Coverage = "ProjectEvaluated", TargetFramework = selected.TargetFramework,
-            Configuration = selected.Configuration, ProjectSha256 = selected.ProjectSha256, Snapshot = leaf
+            Configuration = selected.Configuration, ProjectSha256 = selected.ProjectSha256, Snapshot = leaf,
+            // The selected node's child compilations have already been collapsed into
+            // metadata references for this generator invocation. Keep only import pins
+            // owned by the synthetic leaf capture root; validate the full graph above.
+            BuildImports = capture.BuildImports?.Where(row => row.ProjectSha256.Equals(
+                selected.ProjectSha256, StringComparison.OrdinalIgnoreCase)).ToArray()
         };
         return Create(leafCapture, pins, out inputSnapshotSha256);
     }
@@ -266,7 +277,8 @@ public static class CSharpHlsProjectGeneratorSandboxRequestFactoryV1
                     Convert.FromBase64String(file.Base64), file.Sha256)).ToArray(),
                 node.Defines, node.ProjectReferences.Select(PinNode).ToArray(), node.ProjectSha256,
                 node.TargetFramework, node.Configuration, generated, generatorDigest, node.CompileItemMode,
-                observation);
+                observation, node.NullableMode ?? "disable", node.ImplicitUsingsMode ?? "disable",
+                node.LanguageVersion, node.OutputType);
         }
 
         string? rootGeneratorDigest = snapshot.GeneratorInputs is null ? null :
@@ -287,7 +299,8 @@ public static class CSharpHlsProjectGeneratorSandboxRequestFactoryV1
             snapshot.Defines, configuration, snapshot.TargetFramework, snapshot.ProjectSha256,
             snapshot.Coverage, snapshot.CompileItemMode,
             (snapshot.ProjectReferences ?? []).Select(PinNode).ToArray(), rootGenerated, rootGeneratorDigest,
-            rootObservation);
+            rootObservation, snapshot.NullableMode ?? "disable", snapshot.ImplicitUsingsMode ?? "disable",
+            snapshot.LanguageVersion, snapshot.OutputType);
     }
 
     private static void AddProjectReferenceImages(PinnedRoslynProjectGraphCompilationV1 graph,

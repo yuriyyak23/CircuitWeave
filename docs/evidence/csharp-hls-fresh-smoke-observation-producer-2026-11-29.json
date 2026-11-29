@@ -1,0 +1,89 @@
+{
+  "schema": "circuitweave.csharp-hls-fresh-smoke-evidence/v1",
+  "status": "CandidateOnly",
+  "scope": "fresh Core SDK capture of the BridgeCaptureSmoke fixture; not the original HardwareBridge capture",
+  "coreHead": "862ffb8aa782cfad1ecd3863ce7fcda561a8d433",
+  "hardwareBridgeHead": "19bc3f3479c40f98f040c65be6e3c25d0d585bac",
+  "producer": {
+    "imageSha256": "b7a8bb63b65744fe57a779bd930b627e9cc079f5fd83fbfd6db2781d529107ab",
+    "sourceSnapshotSha256": "af33cff6cab8cfea82db46178bd3232200e2f2a218ab46f24d9abcdd250f05aa",
+    "bundleLockSha256": "251c1d09c74c69c14a083896db69c813335342a74c7c7aeaa34748dab64c0e9e"
+  },
+  "capture": {
+    "sourceProject": "/mnt/c/Users/Yuriy/AppData/Local/Temp/hb-core-real-capture-bridge-20261128-a/BridgeCaptureSmoke.csproj",
+    "sdk": "11.0.100",
+    "targetFramework": "net11.0",
+    "coverage": "ProjectEvaluated",
+    "unobservedCaptureSha256": "5fb056dd39cd33933f38731cfa95de1dedc714a2b3423edce8b8fed2ef399415",
+    "unobservedCaptureBytes": 23130272,
+    "attachedCaptureSha256": "8cd75dd0e9dab52d46805a7e0e5b541642afab2ab617915509faca99f193f30f",
+    "attachedCaptureBytes": 23131512
+  },
+  "generatorObservation": {
+    "requestDocumentSha256": "dfea763d6191f9c9f967ecbb754882dd8c58b832bb0a24207607f8ccd612f0c3",
+    "requestDigest": "0d089cdbd31882a0f6a8d93e80457a79e1daa22e43ab0df21d25aec7b7cd6a2d",
+    "inputSnapshotSha256": "1dbcd5ccb4e9b4c537ccd39d8b087d9962e33b5a03e802f37a7c31d2d3b1c8db",
+    "driverSha256": "60e1dd87f472fa95fdbb315166e7a92c1d2238a47fed333546ef842b64c6c874",
+    "manifestSha256": "6a6eafa48e4a28cbdfc310357cbb4f9e25214ca14d0f9cf7af79d2bcc7b80a33",
+    "attestationSha256": "a48d803af9fa8dbacc9c64e45d905ac75be0688378c50f9405437f49ee8916c0",
+    "hostBudgetAttestationSha256": "95d349a8ea1040faac0ab1ba16da1b8e0c5ea5cbac86eec194c515c5ed5943ba",
+    "generatedSourceCount": 0,
+    "zeroOutputObserved": true,
+    "evidence": "StructuralOnly",
+    "execution": "NotEstablished"
+  },
+  "hardwareBridgeAdapter": {
+    "requestSha256": "d59d9fd761dd15f79c5d5cc7fec246e15b9eec0c6a0790b84ad32913c108f009",
+    "captureSha256": "8cd75dd0e9dab52d46805a7e0e5b541642afab2ab617915509faca99f193f30f",
+    "identity": "fixture/repo@0123456789abcdef0123456789abcdef01234567",
+    "testResult": "CORE LIVE SIGNED PROJECT CAPTURE PASS v10 root observation/attestation + capture/request SHA binding"
+  },
+  "publication": {
+    "workspace": "/root/cw-roslyn/hb-core-fresh-producer-workspace-loader",
+    "producerResponseSha256": "9d3acb2722434c86b493ab2492acf499bda5b76c1569e25566c8eda44f270166",
+    "manifestSha256": "08aacaaeb98c961e0b0585865eb0823ad3e3fad892c59a762c39516dd19a8108",
+    "studioSnapshotSha256": "a0a39588b65570f126ab7958e027f739adb3664ca1a1c5494c5e55c1e39ae4c5",
+    "publicationEvidenceSha256": "fc5e1dc99e90b6482ee90bee3e9ae950265d2531da7b78cece9c056533a3e891",
+    "canonicalHwirSha256": "aa51d9c24adfcb3b8d32d362dab4ab2caf843114077b3dca9449fc39af1d06e5",
+    "rtlSha256": "a1d8118a4f4380f1bef5642c4ee4b45c85d32a7ff079feeacf35547506591b41",
+    "producerStatus": "CandidateOnly",
+    "rtlStatus": "CandidateOnly",
+    "rtlMapping": "Unmapped",
+    "sourceIdentityIsSynthetic": true
+  },
+  "independentRtlCheck": {
+    "receiptPath": "/root/cw-roslyn/hb-core-fresh-rtl-verification.json",
+    "receiptSha256": "9bf335574e55fe755b4d66c6736ef9f022b2ab23886c6e200d2cd112f4abc844",
+    "status": "PASS",
+    "vectors": 263,
+    "mutant": "a + b to a ^ b rejected at vector 3",
+    "evidence": "independent RTL simulation; no source equivalence or target qualification"
+  },
+  "studioLoader": {
+    "result": "OpenedAndReceiptAccepted",
+    "artifactCount": 11,
+    "manifestSha256": "08aacaaeb98c961e0b0585865eb0823ad3e3fad892c59a762c39516dd19a8108",
+    "studioSnapshotSha256": "a0a39588b65570f126ab7958e027f739adb3664ca1a1c5494c5e55c1e39ae4c5",
+    "embeddedEvidenceConsumed": true,
+    "integrationReader": "CSharpHlsPublicationEvidenceReader + CSharpHlsProducerReceiptReader",
+    "expectedRequestSha256": "d59d9fd761dd15f79c5d5cc7fec246e15b9eec0c6a0790b84ad32913c108f009",
+    "expectedProducerImageSha256": "b7a8bb63b65744fe57a779bd930b627e9cc079f5fd83fbfd6db2781d529107ab",
+    "expectedProducerSourceSnapshotSha256": "af33cff6cab8cfea82db46178bd3232200e2f2a218ab46f24d9abcdd250f05aa",
+    "wrongProducerImagePinRejected": true,
+    "readerProbe": "C:\\Users\\Yuriy\\AppData\\Local\\Temp\\cw-hls-studio-loader-probe-20261129"
+  },
+  "environment": {
+    "host": "WSL2 systemd with delegated cgroup-v2 service subtree",
+    "cpuMax": "800000 100000",
+    "memoryMaxBytes": 12884901888,
+    "pidsMax": 128,
+    "signingKeyId": "cw-wsl-root-20261128-v2",
+    "publicKeySha256": "41c4a4e9e1636e4223d1e5eb76d87062fea4025fec90e6f843498a3651fdaa47"
+  },
+  "limitations": [
+    "The prior attached HardwareBridge capture has a different frozen request and still cannot be freshly observed against its unavailable pinned driver closure.",
+    "The adapter fixture uses synthetic repository identity; this evidence is not a real HardwareBridge project integration pass.",
+    "Embedded publication-evidence v1 was present in the publication, but Studio consumed the separate post-publication receipt only.",
+    "No general C# support, source equivalence, independent HWIR verification, target qualification, or hardware admission is established."
+  ]
+}

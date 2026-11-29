@@ -7,14 +7,14 @@ namespace CircuitWeave.Cli;
 internal sealed record CSharpHlsMsBuildEvaluationV1(
     IReadOnlyList<string> CompileFiles, IReadOnlyList<string> AnalyzerFiles, IReadOnlyList<string> AdditionalFiles,
     IReadOnlyList<string> AnalyzerConfigFiles, IReadOnlyList<string> EmbeddedFiles,
-    IReadOnlyList<string> Defines,
+    IReadOnlyList<string> Defines, IReadOnlyList<string> NoneFiles,
     IReadOnlyList<CSharpHlsMsBuildGeneratedCompileSourceV1> GeneratedCompileSources);
 internal sealed record CSharpHlsMsBuildGeneratedCompileSourceV1(string Path, string Sha256, string Base64);
 
 /// <summary>
 /// Runs only the pinned SDK's PrepareForBuild target for a project that has already
-/// passed the strict static project allowlist. No project-defined imports, conditions,
-/// targets, analyzers, generators, packages or project references reach this process.
+/// passed the strict static project allowlist. Only the two exact pinned Directory.Build
+/// files can reach this process when explicitly enabled by capture preflight.
 /// </summary>
 internal static class CSharpHlsMsBuildEvaluatorV1
 {
@@ -24,7 +24,9 @@ internal static class CSharpHlsMsBuildEvaluatorV1
         "TargetFramework", "Configuration", "DefineConstants", "AssemblyName", "LangVersion",
         "EnableDefaultCompileItems", "ImplicitUsings", "Nullable", "OutputType",
         "GenerateAssemblyInfo", "GenerateTargetFrameworkAttribute", "GeneratedAssemblyInfoFile",
-        "TargetFrameworkMonikerAssemblyAttributesPath", "AllowUnsafeBlocks", "CheckForOverflowUnderflow"
+        "TargetFrameworkMonikerAssemblyAttributesPath", "GeneratedGlobalUsingsFile", "OutputPath",
+        "BaseIntermediateOutputPath", "MSBuildProjectExtensionsPath", "BaseOutputPath",
+        "AllowUnsafeBlocks", "CheckForOverflowUnderflow"
     ];
 
     public static string DotnetRoot => new DirectoryInfo(RuntimeEnvironment.GetRuntimeDirectory()).Parent?.Parent?.Parent?.FullName
@@ -36,7 +38,8 @@ internal static class CSharpHlsMsBuildEvaluatorV1
         IReadOnlyList<string>? expectedAdditionalFiles, IReadOnlyList<string>? expectedAnalyzerConfigFiles,
         IReadOnlyList<string>? expectedEmbeddedFiles,
         IReadOnlyDictionary<string, string> expectedProperties,
-        string? pinnedDotnetRoot = null)
+        string? pinnedDotnetRoot = null, bool allowApprovedDirectoryBuildImports = false,
+        bool useSdkRoslynForCompanionFalseProfile = false)
     {
         string runtimeRoot = string.IsNullOrWhiteSpace(pinnedDotnetRoot)
             ? DotnetRoot : Path.GetFullPath(pinnedDotnetRoot);
@@ -96,14 +99,25 @@ internal static class CSharpHlsMsBuildEvaluatorV1
             start.ArgumentList.Add(projectPath);
             start.ArgumentList.Add("-nologo");
             start.ArgumentList.Add("-verbosity:quiet");
-            start.ArgumentList.Add("-target:PrepareForBuild;GenerateAssemblyInfo;GenerateTargetFrameworkMonikerAttribute");
+            start.ArgumentList.Add("-target:PrepareForBuild;GenerateAssemblyInfo;GenerateTargetFrameworkMonikerAttribute;GenerateGlobalUsings");
             start.ArgumentList.Add("-property:TargetFramework=" + targetFramework);
             start.ArgumentList.Add("-property:Configuration=" + configuration);
+            if (useSdkRoslynForCompanionFalseProfile)
+                start.ArgumentList.Add("-property:UseSdkRoslynForCompanion=false");
             start.ArgumentList.Add("-property:BaseIntermediateOutputPath=" + obj + Path.DirectorySeparatorChar);
             start.ArgumentList.Add("-property:MSBuildProjectExtensionsPath=" + obj + Path.DirectorySeparatorChar);
             start.ArgumentList.Add("-property:BaseOutputPath=" + bin + Path.DirectorySeparatorChar);
-            start.ArgumentList.Add("-property:ImportDirectoryBuildProps=false");
-            start.ArgumentList.Add("-property:ImportDirectoryBuildTargets=false");
+            if (allowApprovedDirectoryBuildImports)
+            {
+                // Keep output effects inside the isolated evaluator even though the
+                // approved props point real builds at project-local .artifacts.
+                start.ArgumentList.Add("-property:OutputPath=" + bin + Path.DirectorySeparatorChar);
+            }
+            else
+            {
+                start.ArgumentList.Add("-property:ImportDirectoryBuildProps=false");
+                start.ArgumentList.Add("-property:ImportDirectoryBuildTargets=false");
+            }
             foreach (string extensionPoint in new[]
             {
                 "CustomBeforeMicrosoftCommonProps", "CustomAfterMicrosoftCommonProps",
@@ -112,8 +126,13 @@ internal static class CSharpHlsMsBuildEvaluatorV1
                 "CustomBeforeMicrosoftCommonCrossTargetingTargets", "CustomAfterMicrosoftCommonCrossTargetingTargets"
             })
                 start.ArgumentList.Add("-property:" + extensionPoint + "=");
-            start.ArgumentList.Add("-getProperty:" + string.Join(',', QueriedProperties));
-            start.ArgumentList.Add("-getItem:Compile,Analyzer,AdditionalFiles,EditorConfigFiles,EmbeddedFiles");
+            start.ArgumentList.Add("-getProperty:" + string.Join(',', useSdkRoslynForCompanionFalseProfile
+                ? QueriedProperties.Append("UseSdkRoslynForCompanion") : QueriedProperties));
+            string queriedItems = allowApprovedDirectoryBuildImports
+                ? "-getItem:Compile,Analyzer,AdditionalFiles,EditorConfigFiles,EmbeddedFiles,None"
+                : "-getItem:Compile,Analyzer,AdditionalFiles,EditorConfigFiles,EmbeddedFiles";
+            if (useSdkRoslynForCompanionFalseProfile) queriedItems += ",AssemblyMetadata";
+            start.ArgumentList.Add(queriedItems);
 
             using Process process = new() { StartInfo = start, EnableRaisingEvents = true };
             if (!process.Start()) throw new InvalidDataException("Pinned SDK MSBuild process did not start.");
@@ -140,6 +159,26 @@ internal static class CSharpHlsMsBuildEvaluatorV1
             foreach ((string name, string expected) in expectedProperties)
                 if (properties.GetProperty(name).GetString() != expected)
                     throw new InvalidDataException("Pinned SDK evaluated an unexpected property: " + name);
+            if (useSdkRoslynForCompanionFalseProfile)
+            {
+                if (properties.GetProperty("UseSdkRoslynForCompanion").GetString() != "false")
+                    throw new InvalidDataException("Pinned SDK did not evaluate UseSdkRoslynForCompanion to the required false profile.");
+                JsonElement assemblyMetadata = output.RootElement.GetProperty("Items").GetProperty("AssemblyMetadata");
+                if (assemblyMetadata.ValueKind != JsonValueKind.Array || assemblyMetadata.GetArrayLength() != 0)
+                    throw new InvalidDataException("The complementary SDK Roslyn AssemblyMetadata group was not proven inactive.");
+            }
+            if (allowApprovedDirectoryBuildImports)
+            {
+                string objRoot = obj + Path.DirectorySeparatorChar;
+                string binRoot = bin + Path.DirectorySeparatorChar;
+                foreach ((string name, string expected) in new[]
+                {
+                    ("BaseIntermediateOutputPath", objRoot), ("MSBuildProjectExtensionsPath", objRoot),
+                    ("BaseOutputPath", binRoot), ("OutputPath", binRoot)
+                })
+                    if (properties.GetProperty(name).GetString() != expected)
+                        throw new InvalidDataException("Approved imported build effects escaped the isolated evaluator through " + name + ".");
+            }
             JsonElement compile = output.RootElement.GetProperty("Items").GetProperty("Compile");
             if (compile.ValueKind != JsonValueKind.Array || compile.GetArrayLength() is < 1 or > 2048)
                 throw new InvalidDataException("Pinned SDK evaluated Compile item count outside limits.");
@@ -167,9 +206,12 @@ internal static class CSharpHlsMsBuildEvaluatorV1
                 throw new InvalidDataException("Pinned SDK has no generated AssemblyInfo path."));
             string targetFrameworkAttributePath = Path.GetFullPath(properties.GetProperty("TargetFrameworkMonikerAssemblyAttributesPath").GetString() ??
                 throw new InvalidDataException("Pinned SDK has no target-framework attribute path."));
+            string globalUsingsPath = Path.GetFullPath(properties.GetProperty("GeneratedGlobalUsingsFile").GetString() ??
+                throw new InvalidDataException("Pinned SDK has no generated global-usings path."));
             string sdkTargetsDirectory = Path.Combine(sdkDirectory, "Sdks", "Microsoft.NET.Sdk", "targets");
             string assemblyInfoTarget = Path.Combine(sdkTargetsDirectory, "Microsoft.NET.GenerateAssemblyInfo.targets");
             string frameworkAttributeTarget = Path.Combine(sdkDirectory, "Microsoft.Common.CurrentVersion.targets");
+            string globalUsingsTarget = Path.Combine(sdkTargetsDirectory, "Microsoft.NET.GenerateGlobalUsings.targets");
             var generatedRows = new List<(string Path, string Target)>();
             List<string> ordinaryRows = [];
             foreach ((string path, string definingProject) in compileRows)
@@ -183,7 +225,8 @@ internal static class CSharpHlsMsBuildEvaluatorV1
                 }
                 string target = path.Equals(assemblyInfoPath, PathComparison)
                     ? assemblyInfoTarget : path.Equals(targetFrameworkAttributePath, PathComparison)
-                        ? frameworkAttributeTarget : "";
+                        ? frameworkAttributeTarget : path.Equals(globalUsingsPath, PathComparison)
+                            ? globalUsingsTarget : "";
                 if (target.Length == 0 || !definingProject.Equals(Path.GetFullPath(target), PathComparison))
                     throw new InvalidDataException("Only known pinned SDK-generated Compile sources are accepted from isolated intermediates.");
                 generatedRows.Add((path, target));
@@ -235,13 +278,19 @@ internal static class CSharpHlsMsBuildEvaluatorV1
             string[] additionalFiles = ReadPaths("AdditionalFiles", 2048, expectedAdditionalFiles);
             string[] analyzerConfigFiles = ReadPaths("EditorConfigFiles", 256, expectedAnalyzerConfigFiles);
             string[] embeddedFiles = ReadPaths("EmbeddedFiles", 256, expectedEmbeddedFiles);
+            string[] noneFiles = allowApprovedDirectoryBuildImports ? ReadPaths("None", 8192, null) : [];
+            static bool ArtifactPath(string path) => Path.GetFullPath(path).Split(
+                [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries)
+                .Contains(".artifacts", OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+            if (allowApprovedDirectoryBuildImports && (actualCompile.Any(ArtifactPath) || noneFiles.Any(ArtifactPath)))
+                throw new InvalidDataException("Approved Directory.Build.targets/props did not remove all modeled .artifacts Compile/None items.");
 
             string defineConstants = properties.GetProperty("DefineConstants").GetString() ?? "";
             string[] defines = defineConstants.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
                 .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
             if (defines.Any(value => !Microsoft.CodeAnalysis.CSharp.SyntaxFacts.IsValidIdentifier(value)))
                 throw new InvalidDataException("Pinned SDK evaluated a non-identifier preprocessor symbol.");
-            return new(ordinaryCompile, analyzerFiles, additionalFiles, analyzerConfigFiles, embeddedFiles, defines,
+            return new(ordinaryCompile, analyzerFiles, additionalFiles, analyzerConfigFiles, embeddedFiles, defines, noneFiles,
                 generatedCompile.OrderBy(file => file.Path, StringComparer.Ordinal).ToArray());
         }
         finally

@@ -108,7 +108,9 @@ def get_add_width(hwir: dict, root_id: str):
         raise ValueError("HWIR add port widths differ")
     width = widths.pop()
     contract = module.get("contract") or {}
-    if (contract.get("semanticId") != root_id or contract.get("kind") != "Combinational" or
+    semantic_id = contract.get("semanticId")
+    if (not isinstance(semantic_id, str) or not semantic_id or len(semantic_id) > 256 or
+            contract.get("kind") != "Combinational" or
             contract.get("overflow") != "Wrap" or contract.get("faults") != "None" or
             contract.get("ports") != ports or
             (contract.get("timing") or {}).get("latencyCycles") != 0 or
@@ -116,19 +118,45 @@ def get_add_width(hwir: dict, root_id: str):
             contract.get("reset") is not None or contract.get("memory") is not None):
         raise ValueError("HWIR contract is not the selected total combinational wrap-add root")
     nodes = module.get("nodes")
-    if not isinstance(nodes, list) or len(nodes) != 2:
-        raise ValueError("HWIR must contain one add operation and one output driver")
-    operations = [node for node in nodes if isinstance(node, dict) and node.get("kind") == "op"]
-    drivers = [node for node in nodes if isinstance(node, dict) and node.get("kind") == "drive"]
-    if (len(operations) != 1 or len(drivers) != 1 or operations[0].get("opcode") != "add" or
-            operations[0].get("operands") != ["a", "b"] or
-            operations[0].get("resultType") != {"width": width, "signedness": "Unsigned", "fourState": False} or
-            operations[0].get("overflow") != "Wrap" or operations[0].get("faults") != "None" or
-            drivers[0].get("outputPort") != "result" or drivers[0].get("value") != operations[0].get("id")):
-        raise ValueError("HWIR operation is not one exact unsigned wrap-add from a,b to result")
+    if not isinstance(nodes, list) or len(nodes) not in (2, 5):
+        raise ValueError("HWIR is outside the direct-add and bounded conditional-add profiles")
+    if any(not isinstance(node, dict) for node in nodes):
+        raise ValueError("HWIR node inventory is malformed")
+    node_by_id = {node.get("id"): node for node in nodes}
+    if len(node_by_id) != len(nodes) or None in node_by_id:
+        raise ValueError("HWIR node identities are malformed or duplicated")
+    drivers = [node for node in nodes if node.get("kind") == "drive"]
+    operations = [node for node in nodes if node.get("kind") == "op"]
+    if len(drivers) != 1 or drivers[0].get("outputPort") != "result":
+        raise ValueError("HWIR must contain one result output driver")
+    add_type = {"width": width, "signedness": "Unsigned", "fourState": False}
+    adds = [node for node in operations if node.get("opcode") == "add"]
+    if (len(adds) != 1 or adds[0].get("operands") != ["a", "b"] or
+            adds[0].get("resultType") != add_type or adds[0].get("overflow") != "Wrap" or
+            adds[0].get("faults") != "None"):
+        raise ValueError("HWIR must contain one exact unsigned wrap-add from a,b")
+    if len(nodes) == 2:
+        if len(operations) != 1 or drivers[0].get("value") != adds[0].get("id"):
+            raise ValueError("direct-add HWIR must drive the output from its add result")
+        semantics = "direct-add"
+    else:
+        by_opcode = {node.get("opcode"): node for node in operations}
+        predicate_type = {"width": 1, "signedness": "Unsigned", "fourState": False}
+        if (len(operations) != 4 or set(by_opcode) != {"lt_unsigned", "not", "add", "mux"} or
+                by_opcode["lt_unsigned"].get("operands") != ["b", "a"] or
+                by_opcode["lt_unsigned"].get("resultType") != predicate_type or
+                by_opcode["not"].get("operands") != [by_opcode["lt_unsigned"].get("id")] or
+                by_opcode["not"].get("resultType") != predicate_type or
+                by_opcode["mux"].get("operands") != [by_opcode["not"].get("id"), adds[0].get("id"), "a"] or
+                by_opcode["mux"].get("resultType") != add_type or
+                drivers[0].get("value") != by_opcode["mux"].get("id")):
+            raise ValueError("conditional HWIR must be exactly (a <= b) ? wrap_add(a,b) : a")
+        semantics = "add-when-a-le-b-else-a"
+    if any(node.get("overflow") != "Wrap" or node.get("faults") != "None" for node in operations):
+        raise ValueError("HWIR operations must explicitly use wrap overflow and no faults")
     if not isinstance(hwir.get("toolchain"), dict):
         raise ValueError("HWIR toolchain identity is missing")
-    return width, top
+    return width, top, semantics, semantic_id
 
 
 def testbench(top: str, width: int, vectors):
@@ -171,7 +199,8 @@ def main() -> int:
         _, index_bytes, index_sha = pinned_artifact(args.publication, artifacts,
             "csharp-hls-design-index", "candidateRunProvenance", MAX_INDEX_BYTES)
         index = json.loads(index_bytes, object_pairs_hook=unique_object)
-        if index.get("schema") != "circuitweave.csharp-hls-design-index/v1":
+        if index.get("schema") not in ("circuitweave.csharp-hls-design-index/v1",
+                                       "circuitweave.csharp-hls-design-index/v3"):
             raise ValueError("unsupported C# HLS design index")
         matches = [root for root in index.get("roots", []) if isinstance(root, dict) and root.get("rootId") == args.root_id]
         if len(matches) != 1:
@@ -190,7 +219,7 @@ def main() -> int:
                 rtl_sha != root["rtlArtifactSha256"].lower()):
             raise ValueError("design index and manifest artifact pins disagree")
         hwir = json.loads(hwir_bytes, object_pairs_hook=unique_object)
-        width, top = get_add_width(hwir, args.root_id)
+        width, top, semantics, semantic_id = get_add_width(hwir, args.root_id)
         mask = (1 << width) - 1
         vectors = [(0, 0), (0, mask), (mask, 0), (mask, 1), (mask, mask),
                    (mask // 2, mask // 2 + 1), (mask // 2 + 1, mask // 2)]
@@ -200,7 +229,9 @@ def main() -> int:
                                           f"{width}\n{vector_index}").encode("ascii")).digest()
             vectors.append((int.from_bytes(vector_seed[:bytes_per_value], "big"),
                             int.from_bytes(vector_seed[bytes_per_value:2 * bytes_per_value], "big")))
-        expected = [(left, right, (left + right) & mask) for left, right in vectors]
+        expected = [(left, right,
+                     (left + right) & mask if semantics == "direct-add" or left <= right else left)
+                    for left, right in vectors]
         vector_digits = width // 4
         vector_set_sha = sha("".join(f"{left:0{vector_digits}x},{right:0{vector_digits}x},{value:0{vector_digits}x}\n"
                                      for left, right, value in expected).encode("ascii"))
@@ -208,8 +239,13 @@ def main() -> int:
         vvp = shutil.which("vvp")
         if not iverilog or not vvp:
             raise ValueError("independent simulator unavailable: iverilog and vvp must be on PATH")
-        iverilog_sha = sha(Path(iverilog).read_bytes())
-        vvp_sha = sha(Path(vvp).read_bytes())
+        iverilog_path = Path(iverilog).resolve(strict=True)
+        vvp_path = Path(vvp).resolve(strict=True)
+        if (not stat.S_ISREG(iverilog_path.stat().st_mode) or not stat.S_ISREG(vvp_path.stat().st_mode) or
+                iverilog_path.stat().st_size > 512 * 1024 * 1024 or vvp_path.stat().st_size > 512 * 1024 * 1024):
+            raise ValueError("Icarus compiler and runner must be regular files within the 512 MiB tool bound")
+        iverilog_sha = sha(iverilog_path.read_bytes())
+        vvp_sha = sha(vvp_path.read_bytes())
         if (not re.fullmatch(r"[0-9a-fA-F]{64}", args.iverilog_sha256) or
                 not re.fullmatch(r"[0-9a-fA-F]{64}", args.vvp_sha256) or
                 iverilog_sha != args.iverilog_sha256.lower() or vvp_sha != args.vvp_sha256.lower()):
@@ -231,23 +267,50 @@ def main() -> int:
             simulate = subprocess.run([vvp, str(sim_path)], capture_output=True, text=True, timeout=60, check=False)
             if simulate.returncode != 0 or "PASS independent Icarus" not in simulate.stdout:
                 raise ValueError("independent RTL simulation mismatch: " + (simulate.stderr + simulate.stdout)[-2000:])
+            rtl_text = rtl_bytes.decode("utf-8")
+            mutant_text, mutant_count = re.subn(r"\ba\s*\+\s*b\b", "a ^ b", rtl_text)
+            if mutant_count != 1:
+                raise ValueError("emitted RTL does not contain one bounded a+b expression for the mutation check")
+            mutant_rtl_path = temporary_path / "mutated_candidate.sv"
+            mutant_sim_path = temporary_path / "mutated_simulation.out"
+            mutant_rtl_path.write_text(mutant_text, encoding="utf-8", newline="\n")
+            mutant_compile = subprocess.run([iverilog, "-g2012", "-s", "cw_hls_independent_tb", "-o",
+                                             str(mutant_sim_path), str(mutant_rtl_path), str(tb_path)],
+                                            capture_output=True, text=True, timeout=60, check=False)
+            if mutant_compile.returncode != 0:
+                raise ValueError("Icarus refused the coherent arithmetic mutant: " + mutant_compile.stderr[-2000:])
+            mutant_expected_index = next((index for index, (left, right, value) in enumerate(expected)
+                                           if value != ((left ^ right) & mask if
+                                                        semantics == "direct-add" or left <= right else left)), None)
+            if mutant_expected_index is None:
+                raise ValueError("deterministic vectors do not distinguish add from XOR")
+            mutant_simulate = subprocess.run([vvp, str(mutant_sim_path)], capture_output=True, text=True,
+                                             timeout=60, check=False)
+            mutant_output = mutant_simulate.stderr + mutant_simulate.stdout
+            if (mutant_simulate.returncode == 0 or
+                    f"vector {mutant_expected_index} mismatch" not in mutant_output):
+                raise ValueError("independent RTL check did not reject the XOR mutant at the expected vector: " +
+                                 mutant_output[-2000:])
         report = {"schema": "circuitweave.csharp-hls-independent-rtl-check/v1", "status": "PASS",
-                  "scope": "unsigned-wrap-add-32-or-64", "rootId": args.root_id,
+                  "scope": "independent-RTL-check-for-bounded-unsigned-wrap-add-profile", "rootId": args.root_id,
                   "publicationRoot": str(args.publication.resolve()),
                   "manifestSha256": sha(manifest_bytes), "designIndexSha256": index_sha,
                   "canonicalHwirSha256": hwir_sha, "rtlSha256": rtl_sha,
                   "hwirBytes": len(hwir_bytes), "rtlBytes": len(rtl_bytes),
-                  "topModule": top, "width": width, "vectors": len(expected), "seed": args.seed,
+                  "hwirSemanticId": semantic_id,
+                  "topModule": top, "width": width, "semantics": semantics,
+                  "vectors": len(expected), "seed": args.seed,
                   "vectorGenerator": "circuitweave-csharp-hls-add-vectors/v1",
                   "vectorSetSha256": vector_set_sha,
-                  "simulator": {"id": "iverilog", "version": version_line,
+                  "simulator": {"id": "iverilog", "path": str(iverilog_path), "version": version_line,
                                 "sha256": iverilog_sha},
-                  "runner": {"id": "vvp", "sha256": vvp_sha},
+                  "runner": {"id": "vvp", "path": str(vvp_path), "sha256": vvp_sha},
+                  "mutant": f"a + b to a ^ b rejected at vector {mutant_expected_index}",
                   "evidence": "independent RTL simulation; no source equivalence or target qualification"}
         print(json.dumps(report, separators=(",", ":")))
         return 0
     except (OSError, ValueError, TypeError, KeyError, IndexError, json.JSONDecodeError,
-            subprocess.TimeoutExpired) as error:
+            subprocess.TimeoutExpired, UnicodeError) as error:
         print(json.dumps({"schema": "circuitweave.csharp-hls-independent-rtl-check/v1",
                           "status": "REFUSED", "code": "CWHLS5001", "message": str(error)},
                          separators=(",", ":")), file=sys.stderr)
