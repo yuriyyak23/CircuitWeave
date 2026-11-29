@@ -2,6 +2,8 @@
 
 This is the Core-side launch contract for Studio integration. The command consumes an immutable byte snapshot; it does not open a project or infer its compile closure.
 
+The currently implemented independent RTL checker covers only manifest-bound unsigned 32/64-bit wrap-add and is described in [independent C# HLS add RTL check](csharp-hls-independent-rtl-check.md). Its result is a separate HWIR-to-RTL evidence slice; it does not change `CandidateOnly` publication status or establish source-to-RTL mapping or target qualification.
+
 ## Launch
 
 ```text
