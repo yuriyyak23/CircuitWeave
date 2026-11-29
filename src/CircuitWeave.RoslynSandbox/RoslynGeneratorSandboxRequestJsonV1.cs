@@ -32,6 +32,8 @@ public static class RoslynGeneratorSandboxRequestJsonV1
     public static byte[] SerializeCanonical(RoslynGeneratorSandboxRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
+        if (!request.AnalyzerDependencies.IsDefaultOrEmpty)
+            throw new InvalidOperationException("Analyzer dependency inputs require generator request document v2.");
         RequestDocument document = ToDocument(request);
         byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(document, Strict);
         if (bytes.Length is < 1 or > MaximumDocumentBytes)

@@ -89,7 +89,7 @@ internal static class LinuxTrustedExecutablePolicy
                     throw new ToolBridgeRefusalException(
                         executable ? ToolBridgeDiagnosticCodes.MissingExecutable :
                                      ToolBridgeDiagnosticCodes.InvalidInvocation,
-                        "Path component is missing or inaccessible.");
+                        "Path component is missing or inaccessible: " + current);
             }
             catch (EntryPointNotFoundException)
             {

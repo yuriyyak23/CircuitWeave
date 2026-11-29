@@ -103,6 +103,13 @@ internal static class SandboxWorker
         PropertyNameCaseInsensitive = false,
         MaxDepth = 32
     };
+    private static readonly JsonSerializerOptions StrictProfileJson = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
+        PropertyNameCaseInsensitive = false,
+        MaxDepth = 32
+    };
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
     public static string DiagnosticCode(Exception error)
@@ -149,7 +156,7 @@ internal static class SandboxWorker
         if (manifest.Schema != SandboxWireSchemas.Manifest || !IsSha256(manifest.RequestDigest) ||
             !IsSha256(manifest.ProfileSha256) ||
             manifest.Sources.Length is < 1 or > 2048 || manifest.References.Length is < 1 or > 2048 ||
-            manifest.Analyzers.Length > 256 || manifest.AdditionalFiles.Length > 2048 ||
+            manifest.Analyzers.Length > 256 || manifest.AnalyzerDependencies.Length > 2048 || manifest.AdditionalFiles.Length > 2048 ||
             manifest.AnalyzerConfigs.Length > 256 ||
             manifest.EmbeddedFiles.Length > 256 ||
             manifest.MaxGeneratedSourceCount is < 1 or > 4096 ||
@@ -158,12 +165,13 @@ internal static class SandboxWorker
 
         SetStage("compiler-profile");
         byte[] profileBytes = ReadPinned(manifest.Profile, manifest.ProfileSha256, 1 * 1024 * 1024);
-        SandboxGeneratorProfile profile = JsonSerializer.Deserialize<SandboxGeneratorProfile>(profileBytes, StrictJson)
+        SandboxGeneratorProfile profile = JsonSerializer.Deserialize<SandboxGeneratorProfile>(profileBytes, StrictProfileJson)
             ?? throw new InvalidDataException("Generator profile missing.");
         if (profile.Schema != SandboxWireSchemas.Profile ||
             string.IsNullOrWhiteSpace(profile.AssemblyName) || profile.AssemblyName.Length > 128 ||
             profile.AssemblyName.IndexOfAny(['/', '\\', ':', '\r', '\n', '\0']) >= 0 ||
-            profile.OutputKind != "dynamically-linked-library" || profile.OptimizationLevel != "release" ||
+            profile.OutputKind != "dll" ||
+            profile.OptimizationLevel is not ("debug" or "release") ||
             !profile.Deterministic || profile.AllowUnsafe ||
             profile.LanguageVersion != "15.0" || profile.DocumentationMode != "parse" ||
             profile.SourceKind != "regular" || profile.SourceEncoding != "utf-8" ||
@@ -184,6 +192,7 @@ internal static class SandboxWorker
 
         SetStage("frozen-input-read");
         byte[][] sourceBytes = ReadCategory(manifest.Sources, "sources", 16 * 1024 * 1024);
+        _ = ReadCategory(manifest.AnalyzerDependencies, "analyzer-dependencies", 32 * 1024 * 1024);
         // Preserve and verify pinned embedded-source rows at the process boundary. GeneratorDriver
         // does not perform Csc emit/PDB embedding, so these bytes are intentionally not injected
         // into its compilation; later emit composition must consume them explicitly.
@@ -224,12 +233,13 @@ internal static class SandboxWorker
         ImmutableArray<MetadataReference> references = referenceBuilder.ToImmutable();
         CSharpCompilation compilation = CSharpCompilation.Create(profile.AssemblyName,
             trees, references, new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary,
-                optimizationLevel: OptimizationLevel.Release, allowUnsafe: false, deterministic: true,
+                optimizationLevel: LinuxRoslynGeneratorSandboxHost.ParseOptimizationLevel(profile.OptimizationLevel),
+                allowUnsafe: false, deterministic: true,
                 nullableContextOptions: profile.NullableMode == "enable" ? NullableContextOptions.Enable : NullableContextOptions.Disable,
                 checkOverflow: profile.CheckOverflow));
 
         SetStage("generator-load-context");
-        var analyzerLoadContext = new CapturedAnalyzerLoadContext(manifest.Analyzers);
+        var analyzerLoadContext = new CapturedAnalyzerLoadContext(manifest.Analyzers, manifest.AnalyzerDependencies);
         ImmutableArray<Assembly> analyzerAssemblies = analyzerLoadContext.LoadCapturedAssemblies();
         GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
         var generators = ImmutableArray.CreateBuilder<ISourceGenerator>();
@@ -363,47 +373,53 @@ internal static class SandboxWorker
     private sealed class CapturedAnalyzerLoadContext : AssemblyLoadContext
     {
         private sealed record Image(AssemblyName Identity, string Path, string Sha256);
-        private readonly Dictionary<string, Image> _bySimpleName = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, List<Image>> _bySimpleName = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, Assembly> _loaded = new(StringComparer.OrdinalIgnoreCase);
-        private readonly Image[] _inputImages;
+        private readonly Image[] _generatorImages;
         private readonly object _gate = new();
 
-        public CapturedAnalyzerLoadContext(SandboxWireInput[] images) : base("cw-captured-analyzers", isCollectible: false)
+        public CapturedAnalyzerLoadContext(SandboxWireInput[] images, SandboxWireInput[] dependencies) : base("cw-captured-analyzers", isCollectible: false)
         {
-            var inputs = new List<Image>(images.Length);
-            foreach (SandboxWireInput input in images)
+            _generatorImages = AddImages(images, new List<Image>(images.Length));
+            AddImages(dependencies, []);
+
+            Image[] AddImages(SandboxWireInput[] captured, List<Image> candidates)
             {
-                byte[] bytes = ReadPinned(input.Path, input.Sha256, 64 * 1024 * 1024);
-                AssemblyName identity;
-                try { identity = ReadAssemblyIdentity(bytes); }
-                finally { CryptographicOperations.ZeroMemory(bytes); }
-                var image = new Image(identity, input.Path, input.Sha256);
-                string simpleName = identity.Name ?? throw new InvalidDataException("Analyzer assembly has no simple name.");
-                if (_bySimpleName.TryGetValue(simpleName, out Image? prior))
+                foreach (SandboxWireInput input in captured)
                 {
-                    if (!IdentityEquals(prior.Identity, identity) || !string.Equals(prior.Sha256, image.Sha256, StringComparison.Ordinal))
-                        throw new InvalidDataException("Captured analyzer dependency identity is ambiguous.");
+                    byte[] bytes = ReadPinned(input.Path, input.Sha256, 64 * 1024 * 1024);
+                    AssemblyName identity;
+                    try { identity = ReadAssemblyIdentity(bytes); }
+                    finally { CryptographicOperations.ZeroMemory(bytes); }
+                    var image = new Image(identity, input.Path, input.Sha256);
+                    string simpleName = identity.Name ?? throw new InvalidDataException("Analyzer assembly has no simple name.");
+                    if (_bySimpleName.TryGetValue(simpleName, out List<Image>? existingImages))
+                    {
+                        Image? prior = existingImages.FirstOrDefault(candidate => IdentityEquals(candidate.Identity, identity));
+                        if (prior is not null && !string.Equals(prior.Sha256, image.Sha256, StringComparison.Ordinal))
+                            throw new InvalidDataException("Captured analyzer dependency identity is ambiguous.");
+                        if (prior is null) existingImages.Add(image);
+                    }
+                    else _bySimpleName.Add(simpleName, [image]);
+                    candidates.Add(image);
                 }
-                else _bySimpleName.Add(simpleName, image);
-                inputs.Add(image);
+                return candidates.ToArray();
             }
-            _inputImages = inputs.ToArray();
         }
 
         public ImmutableArray<Assembly> LoadCapturedAssemblies()
         {
-            var result = ImmutableArray.CreateBuilder<Assembly>(_inputImages.Length);
-            foreach (Image image in _inputImages) result.Add(LoadImage(image));
+            var result = ImmutableArray.CreateBuilder<Assembly>(_generatorImages.Length);
+            foreach (Image image in _generatorImages) result.Add(LoadImage(image));
             return result.ToImmutable();
         }
 
         protected override Assembly? Load(AssemblyName assemblyName)
         {
-            if (assemblyName.Name is null || !_bySimpleName.TryGetValue(assemblyName.Name, out Image? image))
+            if (assemblyName.Name is null || !_bySimpleName.TryGetValue(assemblyName.Name, out List<Image>? candidates))
                 return null;
-            if (!IdentityEquals(assemblyName, image.Identity))
-                throw new FileLoadException("Captured analyzer dependency identity does not match the requested assembly.", assemblyName.Name);
-            return LoadImage(image);
+            Image? image = candidates.SingleOrDefault(candidate => IdentityEquals(assemblyName, candidate.Identity));
+            return image is null ? null : LoadImage(image);
         }
 
         private Assembly LoadImage(Image image)

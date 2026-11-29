@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://circuitweave.dev/schemas/csharp-hls-semantic-context.v1.schema.json",
+  "title": "CircuitWeave C# HLS semantic request context v1",
+  "description": "Typed semantic inputs layered onto the exact bytes of a Core-owned project capture. Companion bytes are base64 encoded and SHA-256 pinned.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "profileId", "configuration", "root", "intent", "target", "toolchain", "sourceIdentity", "companionSha256", "companionBytes"],
+  "properties": {
+    "schemaVersion": { "const": "circuitweave.csharp-hls-semantic-context/v1" },
+    "profileId": { "const": "hwp-scalar-v1" },
+    "configuration": { "enum": ["ExplicitFilesOnly", "Debug", "Release"] },
+    "root": {
+      "type": "object", "additionalProperties": false,
+      "required": ["metadataType", "member", "parameterTypes", "returnType", "genericArity"],
+      "properties": {
+        "metadataType": { "type": "string", "minLength": 1 },
+        "member": { "type": "string", "minLength": 1 },
+        "parameterTypes": { "type": "array", "items": { "type": "string" } },
+        "returnType": { "type": "string", "minLength": 1 },
+        "genericArity": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "intent": {
+      "type": "object", "additionalProperties": false,
+      "required": ["moduleName", "semanticId", "resultWidth", "signedness", "overflow", "latencyCycles", "initiationInterval"],
+      "properties": {
+        "moduleName": { "type": "string", "minLength": 1 }, "semanticId": { "type": "string", "minLength": 1 },
+        "resultWidth": { "type": "integer", "minimum": 1 }, "signedness": { "type": "string" },
+        "overflow": { "type": "string" }, "latencyCycles": { "type": "integer", "minimum": 0 },
+        "initiationInterval": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "target": {
+      "type": "object", "additionalProperties": false,
+      "required": ["name", "family", "backend"],
+      "properties": { "name": { "type": "string" }, "family": { "type": "string" }, "backend": { "type": "string" } }
+    },
+    "toolchain": {
+      "type": "object", "additionalProperties": false,
+      "required": ["sdkVersion", "languageVersion", "roslynVersion", "backendId", "circtExecutablePath", "circtExecutableSha256"],
+      "properties": {
+        "sdkVersion": { "type": "string" }, "languageVersion": { "type": "string" }, "roslynVersion": { "type": "string" },
+        "backendId": { "type": "string" }, "circtExecutablePath": { "type": ["string", "null"] },
+        "circtExecutableSha256": { "type": ["string", "null"], "pattern": "^[A-Fa-f0-9]{64}$" }
+      }
+    },
+    "sourceIdentity": {
+      "type": "object", "additionalProperties": false, "required": ["repository", "commit"],
+      "properties": { "repository": { "type": "string" }, "commit": { "type": "string" } }
+    },
+    "companionSha256": { "type": "string", "pattern": "^[A-Fa-f0-9]{64}$" },
+    "companionBytes": { "type": "string", "contentEncoding": "base64", "maxLength": 11184812 }
+  }
+}

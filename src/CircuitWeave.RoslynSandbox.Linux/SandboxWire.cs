@@ -10,6 +10,7 @@ internal sealed record SandboxWireManifest(
     SandboxWireInput[] Sources,
     SandboxWireInput[] References,
     SandboxWireInput[] Analyzers,
+    SandboxWireInput[] AnalyzerDependencies,
     SandboxWireInput[] AdditionalFiles,
     SandboxWireInput[] AnalyzerConfigs,
     SandboxWireInput[] EmbeddedFiles,
@@ -45,7 +46,7 @@ internal sealed record SandboxWireOutput(
 
 internal static class SandboxWireSchemas
 {
-    public const string Manifest = "circuitweave.roslyn-generator-worker-input/v3";
+    public const string Manifest = "circuitweave.roslyn-generator-worker-input/v4";
     public const string Profile = "circuitweave.roslyn-generator-profile/v3";
     public const string Output = "circuitweave.roslyn-generator-worker-output/v4";
     public const string OutputPrefix = "CW-ROSLYN-GENERATED:";

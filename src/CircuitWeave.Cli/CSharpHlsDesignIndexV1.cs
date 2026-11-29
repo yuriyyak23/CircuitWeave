@@ -32,7 +32,7 @@ public sealed record CSharpHlsDesignIndexV1(
 
 public static class CSharpHlsDesignIndexCodecV1
 {
-    public const string Schema = "circuitweave.csharp-hls-design-index/v2";
+    public const string Schema = "circuitweave.csharp-hls-design-index/v3";
     public const int MaxRoots = 60; // 60 HWIR + up to 59 non-default RTL sidecars + four source/index artifacts <= 128.
     public const int MaxDiagnosticsPerRoot = 8;
     public const int MaxDiagnosticMessageLength = 512;
@@ -96,7 +96,9 @@ public static class CSharpHlsDesignIndexCodecV1
             if (string.IsNullOrWhiteSpace(root.RootId) || root.RootId.Length > 128 ||
                 root.Status is not ("CandidateHwirPublished" or "NeedsContract" or "Refused") ||
                 root.Code is null || root.Message is null || root.Code.Length > 64 || root.Message.Length > MaxDiagnosticMessageLength ||
-                root.RtlStatus is not ("NotRun" or "CandidateOnly" or "Refused") || root.RtlMapping != "Unmapped" ||
+                root.RtlStatus is not ("NotRun" or "CandidateOnly" or "Refused") ||
+                root.RtlMapping is not ("Unmapped" or "ExactLocationCandidate") ||
+                root.RtlMapping == "ExactLocationCandidate" && root.RtlStatus != "CandidateOnly" ||
                 root.RtlCode is null || root.RtlCode.Length > 64 || root.RtlMessage is null || root.RtlMessage.Length > MaxDiagnosticMessageLength ||
                 (root.RtlStatus == "CandidateOnly") != (ArtifactId(root.RtlArtifactId) && Digest(root.RtlArtifactSha256)) ||
                 root.RtlStatus != "CandidateOnly" && (root.RtlArtifactId is not null || root.RtlArtifactSha256 is not null) ||

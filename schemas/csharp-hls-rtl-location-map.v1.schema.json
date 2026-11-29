@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://circuitweave.dev/schemas/csharp-hls-rtl-location-map.v1.schema.json",
+  "title": "CircuitWeave C# HLS RTL location map v1",
+  "description": "Bounded candidate source-location index. Core and Studio perform canonical JSON, artifact, source-byte and RTL-line cross-validation.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "snapshotSha256", "companionSha256", "roots"],
+  "properties": {
+    "schema": { "const": "circuitweave.csharp-hls-rtl-location-map/v1" },
+    "snapshotSha256": { "$ref": "#/$defs/digest" },
+    "companionSha256": { "$ref": "#/$defs/digest" },
+    "roots": { "type": "array", "minItems": 1, "maxItems": 60, "items": { "$ref": "#/$defs/root" } }
+  },
+  "$defs": {
+    "digest": { "type": "string", "pattern": "^[A-Fa-f0-9]{64}$" },
+    "nullableDigest": { "oneOf": [{ "$ref": "#/$defs/digest" }, { "type": "null" }] },
+    "nullableString": { "oneOf": [{ "type": "string", "minLength": 1, "maxLength": 4096 }, { "type": "null" }] },
+    "root": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rootId", "status", "reason", "symbolIdentitySha256", "sourcePath", "sourceSha256", "sourceSpanStart", "sourceSpanLength", "sourceSpanSha256", "sourceLine", "sourceColumn", "hwirArtifactId", "canonicalHwirSha256", "hwirOutputNodeId", "rtlArtifactId", "rtlArtifactSha256", "rtlModule", "rtlSignal", "rtlLine", "rtlColumn"],
+      "properties": {
+        "rootId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "status": { "enum": ["ExactLocationCandidate", "Unmapped"] },
+        "reason": { "oneOf": [{ "type": "string", "minLength": 1, "maxLength": 512 }, { "type": "null" }] },
+        "symbolIdentitySha256": { "$ref": "#/$defs/nullableDigest" },
+        "sourcePath": { "$ref": "#/$defs/nullableString" },
+        "sourceSha256": { "$ref": "#/$defs/nullableDigest" },
+        "sourceSpanStart": { "oneOf": [{ "type": "integer", "minimum": 0 }, { "type": "null" }] },
+        "sourceSpanLength": { "oneOf": [{ "type": "integer", "minimum": 1, "maximum": 4194304 }, { "type": "null" }] },
+        "sourceSpanSha256": { "$ref": "#/$defs/nullableDigest" },
+        "sourceLine": { "oneOf": [{ "type": "integer", "minimum": 1 }, { "type": "null" }] },
+        "sourceColumn": { "oneOf": [{ "type": "integer", "minimum": 1 }, { "type": "null" }] },
+        "hwirArtifactId": { "$ref": "#/$defs/nullableString" },
+        "canonicalHwirSha256": { "$ref": "#/$defs/nullableDigest" },
+        "hwirOutputNodeId": { "$ref": "#/$defs/nullableString" },
+        "rtlArtifactId": { "$ref": "#/$defs/nullableString" },
+        "rtlArtifactSha256": { "$ref": "#/$defs/nullableDigest" },
+        "rtlModule": { "$ref": "#/$defs/nullableString" },
+        "rtlSignal": { "$ref": "#/$defs/nullableString" },
+        "rtlLine": { "oneOf": [{ "type": "integer", "minimum": 1 }, { "type": "null" }] },
+        "rtlColumn": { "oneOf": [{ "type": "integer", "minimum": 1 }, { "type": "null" }] }
+      },
+      "allOf": [
+        { "if": { "properties": { "status": { "const": "ExactLocationCandidate" } }, "required": ["status"] },
+          "then": { "properties": { "reason": { "type": "null" }, "symbolIdentitySha256": { "$ref": "#/$defs/digest" }, "sourcePath": { "type": "string" }, "sourceSha256": { "$ref": "#/$defs/digest" }, "sourceSpanStart": { "type": "integer" }, "sourceSpanLength": { "type": "integer" }, "sourceSpanSha256": { "$ref": "#/$defs/digest" }, "sourceLine": { "type": "integer" }, "sourceColumn": { "type": "integer" }, "hwirArtifactId": { "type": "string" }, "canonicalHwirSha256": { "$ref": "#/$defs/digest" }, "hwirOutputNodeId": { "type": "string" }, "rtlArtifactId": { "type": "string" }, "rtlArtifactSha256": { "$ref": "#/$defs/digest" }, "rtlModule": { "type": "string" }, "rtlSignal": { "const": "result" }, "rtlLine": { "type": "integer" }, "rtlColumn": { "type": "integer" } } },
+          "else": { "properties": { "reason": { "type": "string" }, "symbolIdentitySha256": { "type": "null" }, "sourcePath": { "type": "null" }, "sourceSha256": { "type": "null" }, "sourceSpanStart": { "type": "null" }, "sourceSpanLength": { "type": "null" }, "sourceSpanSha256": { "type": "null" }, "sourceLine": { "type": "null" }, "sourceColumn": { "type": "null" }, "hwirArtifactId": { "type": "null" }, "canonicalHwirSha256": { "type": "null" }, "hwirOutputNodeId": { "type": "null" }, "rtlArtifactId": { "type": "null" }, "rtlArtifactSha256": { "type": "null" }, "rtlModule": { "type": "null" }, "rtlSignal": { "type": "null" }, "rtlLine": { "type": "null" }, "rtlColumn": { "type": "null" } } }
+        }
+      ]
+    }
+  }
+}

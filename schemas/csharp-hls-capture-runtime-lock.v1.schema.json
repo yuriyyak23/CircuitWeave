@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://circuitweave.dev/schemas/csharp-hls-capture-runtime-lock.v1.schema.json",
+  "title": "CircuitWeave C# HLS capture runtime lock v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "runtime", "rid", "sdkVersion", "referencePacks", "fileCount", "totalBytes", "files"],
+  "properties": {
+    "schema": { "const": "circuitweave.csharp-hls-capture-runtime-lock/v1" },
+    "runtime": { "const": "dotnet-sdk-msbuild-reference-packs" },
+    "rid": { "const": "linux-x64" },
+    "sdkVersion": { "const": "11.0.100" },
+    "referencePacks": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 2,
+      "items": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["targetFramework", "version", "path"],
+            "properties": {
+              "targetFramework": { "const": "net10.0" },
+              "version": { "const": "10.0.15" },
+              "path": { "const": "packs/Microsoft.NETCore.App.Ref/10.0.15/ref/net10.0" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["targetFramework", "version", "path"],
+            "properties": {
+              "targetFramework": { "const": "net11.0" },
+              "version": { "const": "11.0.0" },
+              "path": { "const": "packs/Microsoft.NETCore.App.Ref/11.0.0/ref/net11.0" }
+            }
+          }
+        ]
+      },
+      "allOf": [
+        { "contains": { "properties": { "targetFramework": { "const": "net10.0" } } }, "minContains": 1, "maxContains": 1 },
+        { "contains": { "properties": { "targetFramework": { "const": "net11.0" } } }, "minContains": 1, "maxContains": 1 }
+      ]
+    },
+    "fileCount": { "type": "integer", "minimum": 1, "maximum": 20000 },
+    "totalBytes": { "type": "integer", "minimum": 1, "maximum": 4294967296 },
+    "files": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 20000,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "bytes", "sha256", "executable"],
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "pattern": "^(?!/)(?!.*(?:^|/)\\.\\.(?:/|$))[A-Za-z0-9._+/-]+$"
+          },
+          "bytes": { "type": "integer", "minimum": 1, "maximum": 536870912 },
+          "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+          "executable": { "type": "boolean" }
+        }
+      }
+    }
+  }
+}

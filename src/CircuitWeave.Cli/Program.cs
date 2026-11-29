@@ -15,10 +15,18 @@ public static class Program
     {
         if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "produce")
             return CSharpHlsProduceCommand.Run(args);
+        if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "request-from-capture")
+            return CSharpHlsSemanticRequestCommand.Run(args);
         if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "capture-project")
             return CSharpHlsProjectCaptureCommand.Run(args);
         if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "generator-request")
             return CSharpHlsGeneratorRequestCommand.Run(args);
+        if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "generator-host-pins")
+            return CSharpHlsGeneratorHostPinsCommand.Run(args);
+        if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "generator-observe")
+            return await CSharpHlsGeneratorObserveCommand.RunAsync(args).ConfigureAwait(false);
+        if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "attach-generated")
+            return CSharpHlsGeneratedSourceAttachCommand.Run(args);
         if (args.Length > 0 && args[0] == "pipeline")
             return await ProductionPipelineCommand.RunAsync(args).ConfigureAwait(false);
         if (args.Length >= 2 && args[0] == "bridge" && args[1] == "audit-body-facts")
@@ -43,10 +51,14 @@ public static class Program
             Console.WriteLine("""
                 CircuitWeave Core-only CLI — .NET 11. Legacy source-specific candidate commands require explicit pinned BridgeHwir compatibility.
                 Available:
-                  csharp-hls capture-project --project <absolute.csproj> --tfm <net10.0|net11.0> --configuration <Debug|Release> --reference-pack <matching-ref-dir> --output <new-capture.json>
-                  csharp-hls generator-request --capture <capture.json> --capture-sha256 <sha256> --pins <host-pins.json> --output <new-request.json>
-                      Create frozen sandbox inputs; execution and isolation attestation remain with the configured host.
-                  csharp-hls produce --request <json> --request-sha256 <sha256> --workspace <existing-directory>
+                  csharp-hls capture-project --project <absolute.csproj> --tfm <net10.0|net11.0> --configuration <Debug|Release> --reference-pack <matching-ref-dir> --output <new-capture.json> [--dotnet-root <pinned-sdk-root>]
+                  csharp-hls request-from-capture --capture <capture.json> --capture-sha256 <sha256> --context <semantic-context-v1.json> --output <new-request.json>
+                  csharp-hls generator-request --capture <capture.json> --capture-sha256 <sha256> --pins <host-pins.json> --output <new-request.json> [--project-id <captured-leaf-project-id>]
+                  csharp-hls generator-host-pins --runtime-root <sdk-root> --driver-root <core-root> --bwrap <absolute-file> --cpu-quota-micros <n> --cpu-period-micros <n> --memory-bytes <n> --processes <n> --wall-ms <n> --max-generated-sources <n> --max-generated-bytes <n> --max-output-bytes <n> --output <new-host-pins.json>
+                  csharp-hls generator-observe --request <frozen-request.json> --request-sha256 <sha256> --input-snapshot-sha256 <sha256> --runtime-root <absolute-dir> --driver-root <absolute-dir> --bwrap <absolute-file> --cgroup-root <delegated-cgroup-dir> --staging-root <private-dir> --host-budget-attestation <absolute-json> --host-budget-attestation-sha256 <external-sha256> --signing-key <root-protected-p256-private-pem> --signing-key-id <trusted-key-id> --attestation-output <new-attestation.json> --output <new-manifest.json>
+                  csharp-hls attach-generated --capture <capture.json> --capture-sha256 <sha256> --request <frozen-request.json> --request-sha256 <sha256> --manifest <observer-manifest.json> --manifest-sha256 <sha256> --output <new-capture.json> [--project-id <captured-leaf-project-id>]
+                      generator-observe executes only on a qualified Linux host; result remains StructuralOnly/NotEstablished.
+                  csharp-hls produce --request <json> --request-sha256 <sha256> --workspace <existing-directory> [--producer-image-sha256 <sha256> --producer-source-snapshot-sha256 <sha256>] [--generator-attestation-public-key <pem> --generator-attestation-public-key-sha256 <sha256> --generator-attestation-key-id <id>]
                   pipeline inspect --session <owned-absolute-leaf> --session-sha256 <external-sha256> --stage-sha256 <external-sha256> --source-sha256 <current-sha256> --lock-sha256 <current-sha256> --target-sha256 <current-sha256> --toolchain-file <current-toolchain-json>
                       Read-only pinned receipt assessment: RequiresExecution/InputsInvalidated, always exit 2; never replays evidence.
                   pipeline qualified-candidate --request <absolute-json> --request-sha256 <external-pin> --manifest <approved-json> --approved-manifest-sha256 <external-pin> --lock <qualified-v03-or-single-json> --lock-sha256 <external-pin> --index <bridge-v2-index-json> --index-sha256 <external-pin> --closure-sha256 <external-live-pin> --csc-closure-profile <absolute-sidecar> --csc-closure-profile-sha256 <external-pin> --bridge-workspace <readonly-canonical-directory> --assembly-name <exact-csc-assembly> --binding-id <approved-id> --sessions-root <core-owned-canonical-directory> [--csc-profile <independent-roslyn-profile> --csc-profile-sha256 <external-pin>] [--bridge-v3-output-index <absolute-json> --bridge-v3-output-index-sha256 <external-pin> --bridge-v3-output-closure-sha256 <external-pin> --bridge-v3-task-output-witness <absolute-json> --bridge-v3-task-output-witness-sha256 <external-pin> --csc-captured-generated-output-profile <absolute-json> --csc-captured-generated-output-profile-sha256 <external-pin> --generated-source-order <absolute-json> --generated-source-order-sha256 <external-pin>] [--bridge-v4-output-index <absolute-json> --bridge-v4-output-index-sha256 <external-pin> --bridge-v4-output-closure-sha256 <external-pin> --bridge-v4-task-output-witness <absolute-json> --bridge-v4-task-output-witness-sha256 <external-pin> --csc-captured-compiler-output-profile <absolute-json> --csc-captured-compiler-output-profile-sha256 <external-pin> --generated-source-order <absolute-json> --generated-source-order-sha256 <external-pin>] [--timeout-seconds 120]

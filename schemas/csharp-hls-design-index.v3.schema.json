@@ -1,0 +1,514 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://circuitweave.dev/schemas/csharp-hls-design-index.v3.schema.json",
+  "title": "CircuitWeave C# HLS design index v3",
+  "description": "Versioned per-root publication index. Core codec performs additional canonical JSON, duplicate-key, cross-field, ordering and byte-bound validation.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "snapshotSha256",
+    "companionSha256",
+    "defaultRootId",
+    "roots",
+    "sourceOffsetUnit"
+  ],
+  "properties": {
+    "schema": {
+      "const": "circuitweave.csharp-hls-design-index/v3"
+    },
+    "snapshotSha256": {
+      "$ref": "#/$defs/digest"
+    },
+    "companionSha256": {
+      "$ref": "#/$defs/digest"
+    },
+    "defaultRootId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "sourceOffsetUnit": {
+      "const": "utf16"
+    },
+    "roots": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 60,
+      "items": {
+        "$ref": "#/$defs/root"
+      }
+    }
+  },
+  "$defs": {
+    "digest": {
+      "type": "string",
+      "pattern": "^[A-Fa-f0-9]{64}$"
+    },
+    "nullableDigest": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/digest"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "nullablePath": {
+      "oneOf": [
+        {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "diagnostic": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "severity",
+        "message",
+        "sourcePath",
+        "start",
+        "length"
+      ],
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "severity": {
+          "enum": [
+            "Info",
+            "Warning",
+            "Error"
+          ]
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "sourcePath": {
+          "$ref": "#/$defs/nullablePath"
+        },
+        "start": {
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "length": {
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "sourceMapping": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sourcePath",
+        "sourceSha256",
+        "sourceSpanStart",
+        "sourceSpanLength",
+        "sourceSpanSha256",
+        "sourceLine",
+        "sourceColumn",
+        "sourceSymbol",
+        "sourceIdentitySha256",
+        "sourceRole",
+        "hwirElementKind",
+        "hwirElementId",
+        "canonicalHwirSha256"
+      ],
+      "properties": {
+        "sourcePath": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "sourceSha256": {
+          "$ref": "#/$defs/digest"
+        },
+        "sourceSpanStart": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "sourceSpanLength": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4194304
+        },
+        "sourceSpanSha256": {
+          "$ref": "#/$defs/digest"
+        },
+        "sourceLine": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "sourceColumn": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "sourceSymbol": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "sourceIdentitySha256": {
+          "$ref": "#/$defs/digest"
+        },
+        "sourceRole": {
+          "enum": [
+            "Primary",
+            "DependencyBody"
+          ]
+        },
+        "hwirElementKind": {
+          "enum": [
+            "module",
+            "node"
+          ]
+        },
+        "hwirElementId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "canonicalHwirSha256": {
+          "$ref": "#/$defs/digest"
+        }
+      }
+    },
+    "root": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "rootId",
+        "status",
+        "code",
+        "message",
+        "symbolIdentitySha256",
+        "sourcePath",
+        "sourceSha256",
+        "declarationStart",
+        "declarationLength",
+        "moduleName",
+        "designArtifactId",
+        "designArtifactSha256",
+        "canonicalHwirSha256",
+        "validatorDigest",
+        "rtlStatus",
+        "rtlMapping",
+        "rtlArtifactId",
+        "rtlArtifactSha256",
+        "rtlCode",
+        "rtlMessage",
+        "diagnostics",
+        "diagnosticsTruncated",
+        "sourceHwirMappingStatus",
+        "sourceHwirMappings",
+        "sourceHwirMappingsOmitted"
+      ],
+      "properties": {
+        "rootId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "status": {
+          "enum": [
+            "CandidateHwirPublished",
+            "NeedsContract",
+            "Refused"
+          ]
+        },
+        "code": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "symbolIdentitySha256": {
+          "$ref": "#/$defs/nullableDigest"
+        },
+        "sourcePath": {
+          "$ref": "#/$defs/nullablePath"
+        },
+        "sourceSha256": {
+          "$ref": "#/$defs/nullableDigest"
+        },
+        "declarationStart": {
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "declarationLength": {
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "moduleName": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "designArtifactId": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "designArtifactSha256": {
+          "$ref": "#/$defs/nullableDigest"
+        },
+        "canonicalHwirSha256": {
+          "$ref": "#/$defs/nullableDigest"
+        },
+        "validatorDigest": {
+          "$ref": "#/$defs/nullableDigest"
+        },
+        "rtlStatus": {
+          "enum": [
+            "NotRun",
+            "CandidateOnly",
+            "Refused"
+          ]
+        },
+        "rtlMapping": {
+          "enum": [
+            "Unmapped",
+            "ExactLocationCandidate"
+          ]
+        },
+        "rtlArtifactId": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rtlArtifactSha256": {
+          "$ref": "#/$defs/nullableDigest"
+        },
+        "rtlCode": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "rtlMessage": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "diagnostics": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "$ref": "#/$defs/diagnostic"
+          }
+        },
+        "diagnosticsTruncated": {
+          "type": "boolean"
+        },
+        "sourceHwirMappingStatus": {
+          "enum": [
+            "Partial",
+            "Unmapped"
+          ]
+        },
+        "sourceHwirMappings": {
+          "type": "array",
+          "maxItems": 8192,
+          "items": {
+            "$ref": "#/$defs/sourceMapping"
+          }
+        },
+        "sourceHwirMappingsOmitted": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100000
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "CandidateHwirPublished"
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          "then": {
+            "properties": {
+              "designArtifactId": {
+                "type": "string"
+              },
+              "designArtifactSha256": {
+                "$ref": "#/$defs/digest"
+              },
+              "canonicalHwirSha256": {
+                "$ref": "#/$defs/digest"
+              },
+              "validatorDigest": {
+                "$ref": "#/$defs/digest"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "designArtifactId": {
+                "type": "null"
+              },
+              "designArtifactSha256": {
+                "type": "null"
+              },
+              "canonicalHwirSha256": {
+                "type": "null"
+              },
+              "validatorDigest": {
+                "type": "null"
+              },
+              "sourceHwirMappings": {
+                "maxItems": 0
+              },
+              "sourceHwirMappingsOmitted": {
+                "const": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "sourceHwirMappingStatus": {
+                "const": "Unmapped"
+              }
+            },
+            "required": [
+              "sourceHwirMappingStatus"
+            ]
+          },
+          "then": {
+            "properties": {
+              "sourceHwirMappings": {
+                "maxItems": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "rtlStatus": {
+                "const": "CandidateOnly"
+              }
+            },
+            "required": [
+              "rtlStatus"
+            ]
+          },
+          "then": {
+            "properties": {
+              "rtlArtifactId": {
+                "type": "string"
+              },
+              "rtlArtifactSha256": {
+                "$ref": "#/$defs/digest"
+              }
+            },
+            "required": [
+              "rtlArtifactId",
+              "rtlArtifactSha256"
+            ]
+          },
+          "else": {
+            "properties": {
+              "rtlArtifactId": {
+                "type": "null"
+              },
+              "rtlArtifactSha256": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "rtlMapping": {
+                "const": "ExactLocationCandidate"
+              }
+            },
+            "required": [
+              "rtlMapping"
+            ]
+          },
+          "then": {
+            "properties": {
+              "rtlStatus": {
+                "const": "CandidateOnly"
+              }
+            },
+            "required": [
+              "rtlStatus"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

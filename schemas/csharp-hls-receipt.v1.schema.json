@@ -5,33 +5,218 @@
   "description": "Bounded stdout receipt emitted after Studio publication. Candidate status is not independent RTL or hardware verification.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schema", "status", "requestSha256", "snapshotSha256", "companionSha256", "root", "sourceIdentity", "rootResolution", "designIndex", "sourceClassification", "hwir", "sourceMap", "rtl", "verification", "manifestSha256", "studioSnapshotSha256"],
+  "required": [
+    "schema",
+    "status",
+    "requestSha256",
+    "snapshotSha256",
+    "companionSha256",
+    "profileId",
+    "configuration",
+    "targetFramework",
+    "producerVersion",
+    "toolchain",
+    "root",
+    "sourceIdentity",
+    "rootResolution",
+    "designIndex",
+    "sourceClassification",
+    "hwir",
+    "sourceMap",
+    "rtl",
+    "verification",
+    "manifestSha256",
+    "studioSnapshotSha256"
+  ],
   "properties": {
-    "schema": { "const": "circuitweave.csharp-hls-receipt/v1" },
-    "status": { "const": "CandidateOnly" },
-    "requestSha256": { "$ref": "#/$defs/digest" },
-    "snapshotSha256": { "$ref": "#/$defs/digest" },
-    "companionSha256": { "$ref": "#/$defs/digest" },
+    "schema": {
+      "const": "circuitweave.csharp-hls-receipt/v1"
+    },
+    "status": {
+      "const": "CandidateOnly"
+    },
+    "requestSha256": {
+      "$ref": "#/$defs/digest"
+    },
+    "captureSha256": {
+      "description": "External SHA-256 of the exact capture bytes consumed to construct request v10; null or absent for legacy requests.",
+      "anyOf": [
+        { "$ref": "#/$defs/digest" },
+        { "type": "null" }
+      ]
+    },
+    "snapshotSha256": {
+      "$ref": "#/$defs/digest"
+    },
+    "companionSha256": {
+      "$ref": "#/$defs/digest"
+    },
+    "profileId": {
+      "const": "hwp-scalar-v1"
+    },
+    "configuration": {
+      "enum": [
+        "ExplicitFilesOnly",
+        "Debug",
+        "Release"
+      ]
+    },
+    "targetFramework": {
+      "enum": [
+        "unspecified",
+        "net10.0",
+        "net11.0"
+      ]
+    },
+    "producerVersion": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "producerImageSha256": {
+      "description": "Optional externally supplied digest of the complete staged producer runtime image. Present with producerSourceSnapshotSha256 when invoked by the pinned Studio host.",
+      "anyOf": [
+        { "$ref": "#/$defs/digest" },
+        { "type": "null" }
+      ]
+    },
+    "producerSourceSnapshotSha256": {
+      "description": "Optional digest of the Core source snapshot used to build the staged producer image.",
+      "anyOf": [
+        { "$ref": "#/$defs/digest" },
+        { "type": "null" }
+      ]
+    },
+    "toolchain": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sdkVersion",
+        "languageVersion",
+        "roslynVersion",
+        "backendId",
+        "firtoolVersion",
+        "firtoolSha256"
+      ],
+      "properties": {
+        "sdkVersion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "languageVersion": {
+          "const": "15.0"
+        },
+        "roslynVersion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "backendId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "firtoolVersion": {
+          "oneOf": [
+            {
+              "const": "1.160.0"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "firtoolSha256": {
+          "$ref": "#/$defs/nullableDigest"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "firtoolVersion": {
+                "const": "1.160.0"
+              }
+            },
+            "required": [
+              "firtoolVersion"
+            ]
+          },
+          "then": {
+            "properties": {
+              "firtoolSha256": {
+                "$ref": "#/$defs/digest"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "firtoolSha256": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      ]
+    },
     "root": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "selector", "symbolIdentitySha256", "sourcePath", "sourceSha256", "module"],
+      "required": [
+        "id",
+        "selector",
+        "symbolIdentitySha256",
+        "sourcePath",
+        "sourceSha256",
+        "module"
+      ],
       "properties": {
-        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "selector": { "type": "string", "minLength": 1, "maxLength": 8192 },
-        "symbolIdentitySha256": { "$ref": "#/$defs/digest" },
-        "sourcePath": { "type": "string", "minLength": 1, "maxLength": 4096 },
-        "sourceSha256": { "$ref": "#/$defs/digest" },
-        "module": { "type": "string", "minLength": 1, "maxLength": 512 }
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "selector": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8192
+        },
+        "symbolIdentitySha256": {
+          "$ref": "#/$defs/digest"
+        },
+        "sourcePath": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "sourceSha256": {
+          "$ref": "#/$defs/digest"
+        },
+        "module": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        }
       }
     },
     "sourceIdentity": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["repository", "commit"],
+      "required": [
+        "repository",
+        "commit"
+      ],
       "properties": {
-        "repository": { "type": "string", "minLength": 1, "maxLength": 512 },
-        "commit": { "type": "string", "pattern": "^[A-Fa-f0-9]{40}$" }
+        "repository": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "commit": {
+          "type": "string",
+          "pattern": "^[A-Fa-f0-9]{40}$"
+        }
       }
     },
     "generatedSources": {
@@ -40,18 +225,57 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["path", "sha256", "hintName", "generatorTypeIdentity", "analyzerPath", "analyzerSha256", "inputSnapshotSha256", "sandboxRequestSha256", "evidence", "execution"],
+        "required": [
+          "path",
+          "sha256",
+          "hintName",
+          "generatorTypeIdentity",
+          "analyzerPath",
+          "analyzerSha256",
+          "inputSnapshotSha256",
+          "sandboxRequestSha256",
+          "evidence",
+          "execution"
+        ],
         "properties": {
-          "path": { "type": "string", "minLength": 1, "maxLength": 4096 },
-          "sha256": { "$ref": "#/$defs/digest" },
-          "hintName": { "type": "string", "minLength": 1, "maxLength": 1024 },
-          "generatorTypeIdentity": { "type": "string", "minLength": 1, "maxLength": 1024 },
-          "analyzerPath": { "type": "string", "minLength": 1, "maxLength": 1024 },
-          "analyzerSha256": { "$ref": "#/$defs/digest" },
-          "inputSnapshotSha256": { "$ref": "#/$defs/digest" },
-          "sandboxRequestSha256": { "$ref": "#/$defs/digest" },
-          "evidence": { "const": "StructuralOnly" },
-          "execution": { "const": "NotEstablished" }
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          },
+          "sha256": {
+            "$ref": "#/$defs/digest"
+          },
+          "hintName": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+          },
+          "generatorTypeIdentity": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+          },
+          "analyzerPath": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+          },
+          "analyzerSha256": {
+            "$ref": "#/$defs/digest"
+          },
+          "inputSnapshotSha256": {
+            "$ref": "#/$defs/digest"
+          },
+          "sandboxRequestSha256": {
+            "$ref": "#/$defs/digest"
+          },
+          "evidence": {
+            "const": "StructuralOnly"
+          },
+          "execution": {
+            "const": "NotEstablished"
+          }
         }
       }
     },
@@ -62,28 +286,89 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["rootId", "symbolStatus", "code", "message", "selected"],
+        "required": [
+          "rootId",
+          "symbolStatus",
+          "code",
+          "message",
+          "selected"
+        ],
         "properties": {
-          "rootId": { "type": "string", "minLength": 1, "maxLength": 128 },
-          "symbolStatus": { "enum": ["Resolved", "Refused", "NeedsContract"] },
-          "code": { "type": "string", "maxLength": 64 },
-          "message": { "type": "string", "maxLength": 512 },
-          "sourcePath": { "type": ["string", "null"], "maxLength": 4096 },
-          "start": { "type": ["integer", "null"], "minimum": 0 },
-          "length": { "type": ["integer", "null"], "minimum": 1 },
-          "selected": { "type": "boolean" }
+          "rootId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "symbolStatus": {
+            "enum": [
+              "Resolved",
+              "Refused",
+              "NeedsContract"
+            ]
+          },
+          "code": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 512
+          },
+          "sourcePath": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 4096
+          },
+          "start": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "length": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1
+          },
+          "selected": {
+            "type": "boolean"
+          }
         }
       }
     },
     "designIndex": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["schema", "artifactId", "sha256", "defaultRootId", "roots"],
+      "required": [
+        "schema",
+        "artifactId",
+        "sha256",
+        "defaultRootId",
+        "roots"
+      ],
       "properties": {
-        "schema": { "const": "circuitweave.csharp-hls-design-index/v2" },
-        "artifactId": { "const": "csharp-hls-design-index" },
-        "sha256": { "$ref": "#/$defs/digest" },
-        "defaultRootId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "schema": {
+          "enum": [
+            "circuitweave.csharp-hls-design-index/v2",
+            "circuitweave.csharp-hls-design-index/v3"
+          ]
+        },
+        "artifactId": {
+          "const": "csharp-hls-design-index"
+        },
+        "sha256": {
+          "$ref": "#/$defs/digest"
+        },
+        "defaultRootId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
         "roots": {
           "type": "array",
           "minItems": 1,
@@ -91,25 +376,96 @@
           "items": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["rootId", "status", "code", "designArtifactId", "designArtifactSha256", "canonicalHwirSha256", "validatorDigest", "sourceHwirMappingStatus", "sourceHwirMappingCount", "sourceHwirMappingsOmitted", "rtlStatus", "rtlMapping", "rtlCode", "rtlArtifactId", "rtlArtifactSha256", "diagnosticCount", "diagnosticsTruncated"],
+            "required": [
+              "rootId",
+              "status",
+              "code",
+              "designArtifactId",
+              "designArtifactSha256",
+              "canonicalHwirSha256",
+              "validatorDigest",
+              "sourceHwirMappingStatus",
+              "sourceHwirMappingCount",
+              "sourceHwirMappingsOmitted",
+              "rtlStatus",
+              "rtlMapping",
+              "rtlCode",
+              "rtlArtifactId",
+              "rtlArtifactSha256",
+              "diagnosticCount",
+              "diagnosticsTruncated"
+            ],
             "properties": {
-              "rootId": { "type": "string", "minLength": 1, "maxLength": 128 },
-              "status": { "enum": ["CandidateHwirPublished", "NeedsContract", "Refused"] },
-              "code": { "type": "string", "maxLength": 64 },
-              "designArtifactId": { "$ref": "#/$defs/nullableString" },
-              "designArtifactSha256": { "$ref": "#/$defs/nullableDigest" },
-              "canonicalHwirSha256": { "$ref": "#/$defs/nullableDigest" },
-              "validatorDigest": { "$ref": "#/$defs/nullableDigest" },
-              "sourceHwirMappingStatus": { "enum": ["Partial", "Unmapped"] },
-              "sourceHwirMappingCount": { "type": "integer", "minimum": 0, "maximum": 8192 },
-              "sourceHwirMappingsOmitted": { "type": "integer", "minimum": 0, "maximum": 100000 },
-              "rtlStatus": { "enum": ["NotRun", "CandidateOnly", "Refused"] },
-              "rtlMapping": { "const": "Unmapped" },
-              "rtlCode": { "type": "string", "maxLength": 64 },
-              "rtlArtifactId": { "$ref": "#/$defs/nullableString" },
-              "rtlArtifactSha256": { "$ref": "#/$defs/nullableDigest" },
-              "diagnosticCount": { "type": "integer", "minimum": 0, "maximum": 8 },
-              "diagnosticsTruncated": { "type": "boolean" }
+              "rootId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "status": {
+                "enum": [
+                  "CandidateHwirPublished",
+                  "NeedsContract",
+                  "Refused"
+                ]
+              },
+              "code": {
+                "type": "string",
+                "maxLength": 64
+              },
+              "designArtifactId": {
+                "$ref": "#/$defs/nullableString"
+              },
+              "designArtifactSha256": {
+                "$ref": "#/$defs/nullableDigest"
+              },
+              "canonicalHwirSha256": {
+                "$ref": "#/$defs/nullableDigest"
+              },
+              "validatorDigest": {
+                "$ref": "#/$defs/nullableDigest"
+              },
+              "sourceHwirMappingStatus": {
+                "enum": [
+                  "Partial",
+                  "Unmapped"
+                ]
+              },
+              "sourceHwirMappingCount": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 8192
+              },
+              "sourceHwirMappingsOmitted": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 100000
+              },
+              "rtlStatus": {
+                "enum": [
+                  "NotRun",
+                  "CandidateOnly",
+                  "Refused"
+                ]
+              },
+              "rtlMapping": { "enum": ["Unmapped", "ExactLocationCandidate"] },
+              "rtlCode": {
+                "type": "string",
+                "maxLength": 64
+              },
+              "rtlArtifactId": {
+                "$ref": "#/$defs/nullableString"
+              },
+              "rtlArtifactSha256": {
+                "$ref": "#/$defs/nullableDigest"
+              },
+              "diagnosticCount": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 8
+              },
+              "diagnosticsTruncated": {
+                "type": "boolean"
+              }
             }
           }
         }
@@ -118,68 +474,299 @@
     "sourceClassification": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["schema", "artifactId", "sha256", "fileCount"],
+      "required": [
+        "schema",
+        "artifactId",
+        "sha256",
+        "fileCount"
+      ],
       "properties": {
-        "schema": { "const": "circuitweave.csharp-hls-source-classification/v1" },
-        "artifactId": { "const": "csharp-hls-source-classification" },
-        "sha256": { "$ref": "#/$defs/digest" },
-        "fileCount": { "type": "integer", "minimum": 1, "maximum": 2048 }
+        "schema": {
+          "const": "circuitweave.csharp-hls-source-classification/v1"
+        },
+        "artifactId": {
+          "const": "csharp-hls-source-classification"
+        },
+        "sha256": {
+          "$ref": "#/$defs/digest"
+        },
+        "fileCount": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2048
+        }
       }
     },
     "hwir": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["canonicalSha256", "validatorDigest", "artifactId", "previewSha256"],
+      "required": [
+        "canonicalSha256",
+        "validatorDigest",
+        "artifactId",
+        "previewSha256"
+      ],
       "properties": {
-        "canonicalSha256": { "$ref": "#/$defs/digest" },
-        "validatorDigest": { "$ref": "#/$defs/digest" },
-        "artifactId": { "const": "hwir" },
-        "previewSha256": { "$ref": "#/$defs/digest" }
+        "canonicalSha256": {
+          "$ref": "#/$defs/digest"
+        },
+        "validatorDigest": {
+          "$ref": "#/$defs/digest"
+        },
+        "artifactId": {
+          "const": "hwir"
+        },
+        "previewSha256": {
+          "$ref": "#/$defs/digest"
+        }
       }
     },
     "sourceMap": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["artifactId", "previewSha256", "disposition"],
+      "required": [
+        "artifactId",
+        "previewSha256",
+        "disposition"
+      ],
       "properties": {
-        "artifactId": { "const": "source-map" },
-        "previewSha256": { "$ref": "#/$defs/digest" },
-        "disposition": { "const": "Partial" }
+        "artifactId": {
+          "const": "source-map"
+        },
+        "previewSha256": {
+          "$ref": "#/$defs/digest"
+        },
+        "disposition": {
+          "const": "Partial"
+        }
       }
     },
     "rtl": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["status", "code", "message", "mapping", "artifactId", "sha256", "firtoolSha256", "mlirSha256", "fileListSha256", "versionAuditSha256", "exportAuditSha256"],
+      "required": [
+        "status",
+        "code",
+        "message",
+        "mapping",
+        "artifactId",
+        "sha256",
+        "firtoolSha256",
+        "mlirSha256",
+        "fileListSha256",
+        "versionAuditSha256",
+        "exportAuditSha256"
+      ],
       "properties": {
-        "status": { "enum": ["NotRun", "CandidateOnly", "Refused"] },
-        "code": { "type": "string", "maxLength": 64 },
-        "message": { "type": "string", "maxLength": 512 },
-        "mapping": { "const": "Unmapped" },
-        "artifactId": { "$ref": "#/$defs/nullableString" },
-        "sha256": { "$ref": "#/$defs/nullableDigest" },
-        "firtoolSha256": { "$ref": "#/$defs/nullableDigest" },
-        "mlirSha256": { "$ref": "#/$defs/nullableDigest" },
-        "fileListSha256": { "$ref": "#/$defs/nullableDigest" },
-        "versionAuditSha256": { "$ref": "#/$defs/nullableDigest" },
-        "exportAuditSha256": { "$ref": "#/$defs/nullableDigest" }
+        "status": {
+          "enum": [
+            "NotRun",
+            "CandidateOnly",
+            "Refused"
+          ]
+        },
+        "code": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "mapping": { "enum": ["Unmapped", "ExactLocationCandidate"] },
+        "artifactId": {
+          "$ref": "#/$defs/nullableString"
+        },
+        "sha256": {
+          "$ref": "#/$defs/nullableDigest"
+        },
+        "firtoolSha256": {
+          "$ref": "#/$defs/nullableDigest"
+        },
+        "mlirSha256": {
+          "$ref": "#/$defs/nullableDigest"
+        },
+        "fileListSha256": {
+          "$ref": "#/$defs/nullableDigest"
+        },
+        "versionAuditSha256": {
+          "$ref": "#/$defs/nullableDigest"
+        },
+        "exportAuditSha256": {
+          "$ref": "#/$defs/nullableDigest"
+        }
       }
     },
     "verification": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["status", "independentlyVerified"],
+      "required": [
+        "status",
+        "independentlyVerified"
+      ],
       "properties": {
-        "status": { "const": "NotRun" },
-        "independentlyVerified": { "const": false }
+        "status": {
+          "const": "NotRun"
+        },
+        "independentlyVerified": {
+          "const": false
+        }
       }
     },
-    "manifestSha256": { "$ref": "#/$defs/digest" },
-    "studioSnapshotSha256": { "$ref": "#/$defs/digest" }
+    "manifestSha256": {
+      "$ref": "#/$defs/digest"
+    },
+    "studioSnapshotSha256": {
+      "$ref": "#/$defs/digest"
+    },
+    "generatorObservations": {
+      "items": {
+        "$ref": "#/$defs/generatorObservation"
+      },
+      "maxItems": 64,
+      "type": "array"
+    }
   },
+  "allOf": [
+    {
+      "if": {
+        "anyOf": [
+          { "properties": { "producerImageSha256": { "type": "string" } }, "required": ["producerImageSha256"] },
+          { "properties": { "producerSourceSnapshotSha256": { "type": "string" } }, "required": ["producerSourceSnapshotSha256"] }
+        ]
+      },
+      "then": {
+        "required": ["producerImageSha256", "producerSourceSnapshotSha256"],
+        "properties": {
+          "producerImageSha256": { "$ref": "#/$defs/digest" },
+          "producerSourceSnapshotSha256": { "$ref": "#/$defs/digest" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "designIndex": {
+            "properties": { "schema": { "const": "circuitweave.csharp-hls-design-index/v2" } },
+            "required": ["schema"]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "designIndex": {
+            "properties": {
+              "roots": {
+                "items": {
+                  "properties": { "rtlMapping": { "const": "Unmapped" } },
+                  "required": ["rtlMapping"]
+                }
+              }
+            }
+          },
+          "rtl": { "properties": { "mapping": { "const": "Unmapped" } } }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "designIndex": {
+            "properties": {
+              "roots": {
+                "items": {
+                  "properties": { "rtlMapping": { "const": "ExactLocationCandidate" } },
+                  "required": ["rtlMapping"]
+                }
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "designIndex": {
+            "properties": {
+              "roots": {
+                "items": {
+                  "properties": { "rtlStatus": { "const": "CandidateOnly" } },
+                  "required": ["rtlStatus"]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "rtl": { "properties": { "mapping": { "const": "ExactLocationCandidate" } } } }
+      },
+      "then": { "properties": { "rtl": { "properties": { "status": { "const": "CandidateOnly" } } } } }
+    }
+  ],
   "$defs": {
-    "nullableString": { "oneOf": [{ "type": "string", "minLength": 1, "maxLength": 128 }, { "type": "null" }] },
-    "digest": { "type": "string", "pattern": "^[A-Fa-f0-9]{64}$" },
-    "nullableDigest": { "oneOf": [{ "$ref": "#/$defs/digest" }, { "type": "null" }] }
+    "nullableString": {
+      "oneOf": [
+        {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "digest": {
+      "type": "string",
+      "pattern": "^[A-Fa-f0-9]{64}$"
+    },
+    "nullableDigest": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/digest"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "generatorObservation": {
+      "properties": {
+        "sandboxRequestSha256": {
+          "$ref": "#/$defs/digest"
+        },
+        "evidence": {
+          "const": "StructuralOnly"
+        },
+        "inputSnapshotSha256": {
+          "$ref": "#/$defs/digest"
+        },
+        "execution": {
+          "const": "NotEstablished"
+        },
+        "projectId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 128
+        },
+        "generatedSourceCount": {
+          "const": 0
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "projectId",
+        "inputSnapshotSha256",
+        "sandboxRequestSha256",
+        "generatedSourceCount",
+        "evidence",
+        "execution"
+      ]
+    }
   }
 }

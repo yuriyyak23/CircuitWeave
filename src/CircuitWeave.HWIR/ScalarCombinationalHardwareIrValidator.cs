@@ -151,6 +151,9 @@ public sealed class ScalarCombinationalHardwareIrValidator : IHardwareIrValidato
                     operands.Length == 2 && operands.All(x => x == new HwBitVectorType(32)),
                 "shl32_mask5" or "lshr32_mask5" or "ashr32_mask5" => op.ResultType == new HwBitVectorType(32) &&
                     operands.Length == 2 && operands.All(x => x == op.ResultType),
+                "shl64_mask6" or "lshr64_mask6" or "ashr64_mask6" =>
+                    op.ResultType == new HwBitVectorType(64, HwSignedness.Unsigned) &&
+                    operands.Length == 2 && operands.All(x => x == op.ResultType),
                 "eq" => operands.Length == 2 && operands[0] == operands[1] &&
                     op.ResultType == new HwBitVectorType(1),
                 "lt_signed" or "lt_unsigned" => operands.Length == 2 &&

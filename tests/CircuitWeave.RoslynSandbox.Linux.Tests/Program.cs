@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Microsoft.CodeAnalysis;
 using CircuitWeave.RoslynSandbox;
 using CircuitWeave.RoslynSandbox.Linux;
 
@@ -9,6 +10,16 @@ if (!OperatingSystem.IsLinux())
     Console.WriteLine("NOT RUN: native Roslyn sandbox tests require reviewed Linux x64 with delegated cgroup v2.");
     return 0;
 }
+
+if (LinuxRoslynGeneratorSandboxHost.ParseOptimizationLevel("debug") != OptimizationLevel.Debug ||
+    LinuxRoslynGeneratorSandboxHost.ParseOptimizationLevel("release") != OptimizationLevel.Release)
+    throw new InvalidOperationException("Pinned generator profile did not map Debug/Release to Roslyn options.");
+bool unsupportedOptimizationRefused = false;
+try { _ = LinuxRoslynGeneratorSandboxHost.ParseOptimizationLevel("fast"); }
+catch (InvalidDataException) { unsupportedOptimizationRefused = true; }
+if (!unsupportedOptimizationRefused)
+    throw new InvalidOperationException("Unsupported generator optimization level was accepted.");
+Console.WriteLine("PASS: pinned generator Debug/Release options and unsupported-mode refusal");
 
 if (Environment.GetEnvironmentVariable("CW_ROSLYN_SANDBOX_RUN_NATIVE") != "1")
 {
@@ -136,8 +147,16 @@ RoslynGeneratorSandboxResult legacyProfileResult = await host.ExecuteAsync(legac
 Check(legacyProfileResult.ExitCode != 0 && legacyProfileResult.GeneratedSources.Length == 0 &&
     RoslynSandboxReceiptVerifier.Validate(legacyProfileRequest, legacyProfileResult).Refused,
     "legacy generator profile schema refuses before candidate output");
-byte[] unsupportedOptionsProfile = JsonSerializer.SerializeToUtf8Bytes(compilerProfile with
+byte[] debugOptionsProfile = JsonSerializer.SerializeToUtf8Bytes(compilerProfile with
 { OptimizationLevel = "debug" });
+RoslynGeneratorSandboxRequest debugOptionsRequest = BuildRequest("pinned-input-bytes",
+    compilerProfileBytes: debugOptionsProfile);
+RoslynGeneratorSandboxResult debugOptionsResult = await host.ExecuteAsync(debugOptionsRequest);
+Check(debugOptionsResult.ExitCode == 0 && debugOptionsResult.GeneratedSources.Length == 1 &&
+    RoslynSandboxReceiptVerifier.Validate(debugOptionsRequest, debugOptionsResult).EvidenceLevel == "StructuralOnly",
+    "captured Debug generator profile executes with matching Roslyn Debug compilation options");
+byte[] unsupportedOptionsProfile = JsonSerializer.SerializeToUtf8Bytes(compilerProfile with
+{ OptimizationLevel = "fast" });
 RoslynGeneratorSandboxRequest unsupportedOptionsRequest = BuildRequest("pinned-input-bytes",
     compilerProfileBytes: unsupportedOptionsProfile);
 RoslynGeneratorSandboxResult unsupportedOptionsResult = await host.ExecuteAsync(unsupportedOptionsRequest);

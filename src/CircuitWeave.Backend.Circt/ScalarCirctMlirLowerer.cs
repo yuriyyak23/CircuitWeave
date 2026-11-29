@@ -145,7 +145,7 @@ public sealed class ScalarCirctMlirLowerer : IHardwareMlirLowerer
         {
             cancellationToken.ThrowIfCancellationRequested();
             ulong bits = Convert.ToUInt64(constant.BitPattern, 2);
-            text.AppendLine($"    %{constant.Id} = hw.constant {bits.ToString(System.Globalization.CultureInfo.InvariantCulture)} : i{constant.Type.Width}");
+            text.AppendLine($"    %{constant.Id} = hw.constant {bits.ToString(System.Globalization.CultureInfo.InvariantCulture)} : i{constant.Type.Width}{Location(constant.Origin)}");
             ids.Add(constant.Id, "%" + constant.Id);
         }
 
@@ -158,10 +158,11 @@ public sealed class ScalarCirctMlirLowerer : IHardwareMlirLowerer
                 .ToArray();
             string id = "%" + operation.Id;
             int width = operation.ResultType.Width;
+            string location = Location(operation.Origin);
             switch (operation.Opcode)
             {
                 case "add" or "sub" or "mul" or "and" or "or" or "xor":
-                    text.AppendLine($"    {id} = comb.{operation.Opcode} bin {string.Join(", ", args)} : i{width}");
+                    text.AppendLine($"    {id} = comb.{operation.Opcode} bin {string.Join(", ", args)} : i{width}{location}");
                     break;
                 case "divw32_trunc0":
                 {
@@ -189,7 +190,7 @@ public sealed class ScalarCirctMlirLowerer : IHardwareMlirLowerer
                     text.AppendLine($"    {isOverflow} = comb.and bin {isMinimum}, {isNegativeOne} : i1");
                     text.AppendLine($"    {quotient} = comb.divs bin {args[0]}, {args[1]} : i32");
                     text.AppendLine($"    {overflowResult} = comb.mux bin {isOverflow}, {minimum}, {quotient} : i32");
-                    text.AppendLine($"    {id} = comb.mux bin {isZero}, {allOnes}, {overflowResult} : i32");
+                    text.AppendLine($"    {id} = comb.mux bin {isZero}, {allOnes}, {overflowResult} : i32{location}");
                     break;
                 }
                 case "divuw32_divzero_ones":
@@ -205,7 +206,7 @@ public sealed class ScalarCirctMlirLowerer : IHardwareMlirLowerer
                     text.AppendLine($"    {allOnes} = hw.constant -1 : i32");
                     text.AppendLine($"    {isZero} = comb.icmp bin eq {args[1]}, {zero} : i32");
                     text.AppendLine($"    {quotient} = comb.divu bin {args[0]}, {args[1]} : i32");
-                    text.AppendLine($"    {id} = comb.mux bin {isZero}, {allOnes}, {quotient} : i32");
+                    text.AppendLine($"    {id} = comb.mux bin {isZero}, {allOnes}, {quotient} : i32{location}");
                     break;
                 }
                 case "shl32_mask5" or "lshr32_mask5" or "ashr32_mask5":
@@ -222,27 +223,44 @@ public sealed class ScalarCirctMlirLowerer : IHardwareMlirLowerer
                         "lshr32_mask5" => "shru",
                         _ => "shrs"
                     };
-                    text.AppendLine($"    {id} = comb.{shiftOpcode} bin {args[0]}, {masked} : i32");
+                    text.AppendLine($"    {id} = comb.{shiftOpcode} bin {args[0]}, {masked} : i32{location}");
+                    break;
+                }
+                case "shl64_mask6" or "lshr64_mask6" or "ashr64_mask6":
+                {
+                    string low = Helper(operation.Id + "_amount_low");
+                    string zero = Helper(operation.Id + "_amount_zero");
+                    string masked = Helper(operation.Id + "_amount");
+                    text.AppendLine($"    {low} = comb.extract {args[1]} from 0 : (i64) -> i6");
+                    text.AppendLine($"    {zero} = hw.constant 0 : i58");
+                    text.AppendLine($"    {masked} = comb.concat {zero}, {low} : i58, i6");
+                    string shiftOpcode = operation.Opcode switch
+                    {
+                        "shl64_mask6" => "shl",
+                        "lshr64_mask6" => "shru",
+                        _ => "shrs"
+                    };
+                    text.AppendLine($"    {id} = comb.{shiftOpcode} bin {args[0]}, {masked} : i64{location}");
                     break;
                 }
                 case "eq":
-                    text.AppendLine($"    {id} = comb.icmp bin eq {args[0]}, {args[1]} : i{types[operation.Operands[0]].Width}");
+                    text.AppendLine($"    {id} = comb.icmp bin eq {args[0]}, {args[1]} : i{types[operation.Operands[0]].Width}{location}");
                     break;
                 case "lt_signed" or "lt_unsigned":
-                    text.AppendLine($"    {id} = comb.icmp bin {(operation.Opcode == "lt_signed" ? "slt" : "ult")} {args[0]}, {args[1]} : i{types[operation.Operands[0]].Width}");
+                    text.AppendLine($"    {id} = comb.icmp bin {(operation.Opcode == "lt_signed" ? "slt" : "ult")} {args[0]}, {args[1]} : i{types[operation.Operands[0]].Width}{location}");
                     break;
                 case "mux":
-                    text.AppendLine($"    {id} = comb.mux bin {args[0]}, {args[1]}, {args[2]} : i{width}");
+                    text.AppendLine($"    {id} = comb.mux bin {args[0]}, {args[1]}, {args[2]} : i{width}{location}");
                     break;
                 case "not":
                 {
                     string ones = Helper(operation.Id + "_ones");
                     text.AppendLine($"    {ones} = hw.constant -1 : i{width}");
-                    text.AppendLine($"    {id} = comb.xor bin {args[0]}, {ones} : i{width}");
+                    text.AppendLine($"    {id} = comb.xor bin {args[0]}, {ones} : i{width}{location}");
                     break;
                 }
                 case "trunc":
-                    text.AppendLine($"    {id} = comb.extract {args[0]} from 0 : (i{types[operation.Operands[0]].Width}) -> i{width}");
+                    text.AppendLine($"    {id} = comb.extract {args[0]} from 0 : (i{types[operation.Operands[0]].Width}) -> i{width}{location}");
                     break;
                 case "sext":
                 {
@@ -252,7 +270,7 @@ public sealed class ScalarCirctMlirLowerer : IHardwareMlirLowerer
                         string fill = Helper(operation.Id + "_fill");
                     text.AppendLine($"    {sign} = comb.extract {args[0]} from {inputWidth - 1} : (i{inputWidth}) -> i1");
                     text.AppendLine($"    {fill} = comb.replicate {sign} : (i1) -> i{extension}");
-                    text.AppendLine($"    {id} = comb.concat {fill}, {args[0]} : i{extension}, i{inputWidth}");
+                    text.AppendLine($"    {id} = comb.concat {fill}, {args[0]} : i{extension}, i{inputWidth}{location}");
                     break;
                 }
                 case "zext":
@@ -261,7 +279,7 @@ public sealed class ScalarCirctMlirLowerer : IHardwareMlirLowerer
                         int extension = width - inputWidth;
                         string zeros = Helper(operation.Id + "_zeros");
                     text.AppendLine($"    {zeros} = hw.constant 0 : i{extension}");
-                    text.AppendLine($"    {id} = comb.concat {zeros}, {args[0]} : i{extension}, i{inputWidth}");
+                    text.AppendLine($"    {id} = comb.concat {zeros}, {args[0]} : i{extension}, i{inputWidth}{location}");
                     break;
                 }
                 case "bitcast":
@@ -278,8 +296,8 @@ public sealed class ScalarCirctMlirLowerer : IHardwareMlirLowerer
 
         if (!ids.TryGetValue(drives[0].Value, out string? resultId))
             Refuse("HWC0703", "Missing explicit output value.");
-        text.AppendLine($"    hw.output {resultId} : i{outputPort.Type.Width}");
-        text.AppendLine("  }");
+        text.AppendLine($"    hw.output {resultId} : i{outputPort.Type.Width}{Location(drives[0].Origin)}");
+        text.AppendLine($"  }}{Location(module.Origin)}");
         text.AppendLine("}");
         // StringBuilder.AppendLine uses Environment.NewLine. MLIR is an immutable
         // cross-host artifact: force LF on Windows and Linux before hashing.
@@ -328,6 +346,17 @@ public sealed class ScalarCirctMlirLowerer : IHardwareMlirLowerer
          "interconnect " +
          "endgenerate endprimitive endtable endclocking endclass").Split(' ', StringSplitOptions.RemoveEmptyEntries),
         StringComparer.Ordinal);
+
+    private static string Location(HwSourceOrigin? origin)
+    {
+        if (origin is null) return string.Empty;
+        if (string.IsNullOrWhiteSpace(origin.Path) || origin.Path.Length > 4096 ||
+            origin.Path.Any(char.IsControl) || origin.Line is not > 0 || origin.Column is not > 0)
+            Refuse("HWC0709", "Source location cannot be represented in canonical MLIR.");
+        string path = origin.Path.Replace("\\", "\\\\", StringComparison.Ordinal)
+            .Replace("\"", "\\\"", StringComparison.Ordinal);
+        return $" loc(\"{path}\":{origin.Line}:{origin.Column})";
+    }
 
     internal static bool SafeName(string? name) =>
         !string.IsNullOrEmpty(name) && name.Length <= 128 &&

@@ -302,14 +302,27 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
                 IBlockOperation { Operations.Length: 1, Operations: [IReturnOperation { ReturnedValue: IConditionalOperation expression }] } => expression,
                 _ => null
             };
+            IOperation? singleReturnedExpression = body switch
+            {
+                IMethodBodyOperation { ExpressionBody: IBlockOperation { Operations.Length: 1,
+                    Operations: [IReturnOperation { ReturnedValue: { } expression }] } } => expression,
+                IBlockOperation { Operations.Length: 1,
+                    Operations: [IReturnOperation { ReturnedValue: { } expression }] } => expression,
+                _ => null
+            };
+            bool pureShortCircuitExpression =
+                RoslynScalarOperationFacts.IsPureShortCircuitBoolean(singleReturnedExpression);
+            bool scalarConditionalExpression = singleReturnedExpression is IConditionalOperation returnConditional &&
+                returnConditional.WhenFalse is not null &&
+                RoslynScalarOperationFacts.IsConditionalSelector(returnConditional.Condition);
             bool straightLine = returns == 1 && reached.All(b => b.ConditionKind == ControlFlowConditionKind.None) &&
                 reached.Any(b => b.FallThroughSuccessor?.Destination is { } next &&
                     next.Ordinal <= b.Ordinal && next.Kind != BasicBlockKind.Exit) == false;
             bool conditionalDiamond = conditionalReturn is not null && returns == 1 &&
                 IsSingleConditionalDiamond(graph.Blocks, conditionalReturn);
-            if (!straightLine && !conditionalDiamond)
+            if (!straightLine && !conditionalDiamond && !pureShortCircuitExpression && !scalarConditionalExpression)
                 Error(RoslynCfgDiagnosticCodes.UnprovenControlFlow,
-                    "Only straight-line returns or one exact scalar conditional-expression diamond are admitted.");
+                    "Only straight-line returns, a scalar conditional-expression return or a pure Boolean short-circuit expression are admitted.");
 
             if (declaration.Body is not null)
             {
@@ -328,10 +341,8 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
 
     private static bool IsSingleConditionalDiamond(IReadOnlyList<BasicBlock> blocks, IConditionalOperation conditional)
     {
-        if (blocks.Count != 6 || blocks.Any(b => !b.IsReachable) ||
-            conditional.WhenFalse is null || conditional.Condition is not IBinaryOperation
-            { OperatorKind: BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals or BinaryOperatorKind.LessThan or BinaryOperatorKind.GreaterThan or BinaryOperatorKind.LessThanOrEqual or BinaryOperatorKind.GreaterThanOrEqual, OperatorMethod: null } equality ||
-            !SymbolEqualityComparer.Default.Equals(equality.LeftOperand.Type, equality.RightOperand.Type))
+        if (blocks.Count != 6 || blocks.Any(b => !b.IsReachable) || conditional.WhenFalse is null ||
+            !RoslynScalarOperationFacts.IsConditionalSelector(conditional.Condition))
             return false;
 
         static BasicBlock? Destination(ControlFlowBranch? branch, ControlFlowBranchSemantics semantics) =>

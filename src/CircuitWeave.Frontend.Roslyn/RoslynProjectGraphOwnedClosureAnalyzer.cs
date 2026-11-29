@@ -8,7 +8,8 @@ namespace CircuitWeave.Frontend.Roslyn;
 
 /// <summary>One independently compiled and source-pinned node in a bounded project graph.</summary>
 public sealed record RoslynProjectCompilationNode(Compilation Compilation,
-    IReadOnlyDictionary<string, string> PinnedTrees);
+    IReadOnlyDictionary<string, string> PinnedTrees, string ProjectId = "",
+    ReadOnlyMemory<byte>? MetadataImage = null);
 
 /// <summary>A source-owned method body qualified by the assembly that owns its compilation.</summary>
 public sealed record RoslynProjectOwnedMethodBody(string AssemblyIdentity, string Symbol,

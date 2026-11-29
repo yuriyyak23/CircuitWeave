@@ -71,15 +71,16 @@ public sealed class RoslynScalarEffectPreflight
                     break;
                 case IConditionalOperation conditional:
                     if (conditional.WhenFalse is null ||
-                        conditional.Condition is not IBinaryOperation { OperatorKind: BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals or BinaryOperatorKind.LessThan or BinaryOperatorKind.GreaterThan or BinaryOperatorKind.LessThanOrEqual or BinaryOperatorKind.GreaterThanOrEqual } equality ||
-                        equality.OperatorMethod is not null || equality.IsChecked ||
-                        equality.Type?.SpecialType != SpecialType.System_Boolean ||
-                        !Scalar(equality.LeftOperand.Type) ||
-                        !SymbolEqualityComparer.Default.Equals(equality.LeftOperand.Type, equality.RightOperand.Type) ||
+                        !RoslynScalarOperationFacts.IsConditionalSelector(conditional.Condition) ||
                         !Scalar(conditional.Type) ||
                         !SymbolEqualityComparer.Default.Equals(conditional.WhenTrue.Type, conditional.Type) ||
                         !SymbolEqualityComparer.Default.Equals(conditional.WhenFalse.Type, conditional.Type))
-                        Error("HWR0407", "Only scalar conditional expressions selected by built-in equality or relational comparisons are supported.", operation);
+                        Error("HWR0407", "Only scalar conditional expressions selected by built-in scalar comparisons or pure Boolean selector expressions are supported.", operation);
+                    break;
+                case IBinaryOperation shortCircuit when
+                    shortCircuit.OperatorKind is BinaryOperatorKind.ConditionalAnd or BinaryOperatorKind.ConditionalOr:
+                    if (!RoslynScalarOperationFacts.IsPureShortCircuitBoolean(shortCircuit))
+                        Error("HWR0405", "Only built-in Boolean && and || without overloaded operators are supported.", operation);
                     break;
                 case IVariableDeclaratorOperation variable:
                     if (variable.Initializer is null || !Scalar(variable.Symbol.Type) ||
@@ -119,6 +120,12 @@ public sealed class RoslynScalarEffectPreflight
                         Error("HWR0408", "Unsupported, checked or width-changing unary operation.", operation);
                     break;
                 case IBinaryOperation binary:
+                    if (binary.OperatorKind is BinaryOperatorKind.ConditionalAnd or BinaryOperatorKind.ConditionalOr)
+                    {
+                        if (!RoslynScalarOperationFacts.IsPureShortCircuitBoolean(binary))
+                            Error("HWR0405", "Only built-in Boolean && and || without overloaded operators are supported.", operation);
+                        break;
+                    }
                     if (binary.OperatorKind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals or BinaryOperatorKind.LessThan or BinaryOperatorKind.GreaterThan or BinaryOperatorKind.LessThanOrEqual or BinaryOperatorKind.GreaterThanOrEqual)
                     {
                         if (binary.OperatorMethod is not null || binary.IsChecked ||
@@ -180,6 +187,6 @@ public sealed class RoslynScalarEffectPreflight
         symbol?.SpecialType is SpecialType.System_UInt32 or SpecialType.System_Int32
             or SpecialType.System_UInt64 or SpecialType.System_Int64
             or SpecialType.System_UInt16 or SpecialType.System_Int16
-            or SpecialType.System_Byte or SpecialType.System_SByte
+            or SpecialType.System_Byte or SpecialType.System_SByte or SpecialType.System_Char
             or SpecialType.System_Boolean;
 }

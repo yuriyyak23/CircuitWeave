@@ -9,7 +9,7 @@ public static class RoslynGeneratorSandboxHostDocumentExtensions
         string expectedDocumentSha256, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(host);
-        RoslynGeneratorSandboxRequest request = RoslynGeneratorSandboxRequestJsonV1.Read(
+        RoslynGeneratorSandboxRequest request = RoslynGeneratorSandboxRequestJsonV2.Read(
             document.Span, expectedDocumentSha256);
         return host.ExecuteAsync(request, cancellationToken);
     }

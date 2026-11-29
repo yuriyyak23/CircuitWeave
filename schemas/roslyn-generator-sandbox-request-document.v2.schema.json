@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://circuitweave.dev/schemas/roslyn-generator-sandbox-request-document.v2.schema.json",
+  "title": "CircuitWeave frozen Roslyn generator request document v2",
+  "description": "Canonical process-boundary transport for immutable sandbox inputs. Outer SHA and reconstructed request digest are verified by Core; this schema does not attest execution.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "requestDigest", "profile", "sources", "references", "analyzers", "analyzerDependencies", "additionalFiles", "analyzerConfigs", "embeddedFiles", "roslyn", "runtime", "driver", "limits"],
+  "properties": {
+    "schema": { "const": "circuitweave.roslyn-generator-sandbox-request-document/v2" },
+    "requestDigest": { "$ref": "#/$defs/digest" },
+    "profile": { "$ref": "#/$defs/blob" },
+    "sources": { "type": "array", "minItems": 1, "maxItems": 2048, "items": { "$ref": "#/$defs/blob" } },
+    "references": { "type": "array", "minItems": 1, "maxItems": 2048, "items": { "$ref": "#/$defs/blob" } },
+    "analyzers": { "type": "array", "maxItems": 256, "items": { "$ref": "#/$defs/blob" } },
+    "analyzerDependencies": { "type": "array", "maxItems": 2048, "items": { "$ref": "#/$defs/blob" } },
+    "additionalFiles": { "type": "array", "maxItems": 2048, "items": { "$ref": "#/$defs/blob" } },
+    "analyzerConfigs": { "type": "array", "maxItems": 256, "items": { "$ref": "#/$defs/blob" } },
+    "embeddedFiles": { "type": "array", "maxItems": 256, "items": { "$ref": "#/$defs/blob" } },
+    "roslyn": { "$ref": "#/$defs/pin" },
+    "runtime": { "$ref": "#/$defs/pin" },
+    "driver": { "$ref": "#/$defs/pin" },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["maxCpuQuotaMicros", "maxCpuPeriodMicros", "maxMemoryBytes", "maxProcesses", "maxWallTimeMilliseconds", "maxGeneratedSourceCount", "maxGeneratedSourceBytes", "maxOutputBytes"],
+      "properties": {
+        "maxCpuQuotaMicros": { "type": "integer", "minimum": 1000, "maximum": 1000000 },
+        "maxCpuPeriodMicros": { "type": "integer", "minimum": 1000, "maximum": 1000000 },
+        "maxMemoryBytes": { "type": "integer", "minimum": 16777216, "maximum": 8589934592 },
+        "maxProcesses": { "type": "integer", "minimum": 1, "maximum": 4096 },
+        "maxWallTimeMilliseconds": { "type": "integer", "minimum": 1, "maximum": 1800000 },
+        "maxGeneratedSourceCount": { "type": "integer", "minimum": 1, "maximum": 4096 },
+        "maxGeneratedSourceBytes": { "type": "integer", "minimum": 1, "maximum": 268435456 },
+        "maxOutputBytes": { "type": "integer", "minimum": 1, "maximum": 16777216 }
+      }
+    }
+  },
+  "$defs": {
+    "digest": { "type": "string", "pattern": "^[A-Fa-f0-9]{64}$" },
+    "blob": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sandboxRelativePath", "virtualPath", "sha256", "bytes"],
+      "properties": {
+        "sandboxRelativePath": { "type": "string", "minLength": 1, "maxLength": 1024 },
+        "virtualPath": { "type": "string", "minLength": 1, "maxLength": 32768 },
+        "sha256": { "$ref": "#/$defs/digest" },
+        "bytes": { "type": "string", "contentEncoding": "base64" }
+      }
+    },
+    "pin": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "sha256"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9._+\\-]+$" },
+        "sha256": { "$ref": "#/$defs/digest" }
+      }
+    }
+  }
+}

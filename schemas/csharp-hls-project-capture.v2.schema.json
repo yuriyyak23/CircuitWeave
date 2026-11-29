@@ -1,0 +1,583 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://circuitweave.dev/schemas/csharp-hls-project-capture.v2.schema.json",
+  "title": "CircuitWeave evaluated C# project capture v2",
+  "description": "Bounded SDK evaluation result. Generator inputs are separate from compiler snapshot sources and metadata references.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "status",
+    "coverage",
+    "targetFramework",
+    "configuration",
+    "sdkVersion",
+    "projectSha256",
+    "snapshot"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "circuitweave.csharp-hls-sdk-project-capture/v2"
+    },
+    "status": {
+      "const": "CapturedSdkEvaluatedCompileItems"
+    },
+    "coverage": {
+      "const": "ProjectEvaluated"
+    },
+    "targetFramework": {
+      "enum": [
+        "net10.0",
+        "net11.0"
+      ]
+    },
+    "configuration": {
+      "enum": [
+        "Debug",
+        "Release"
+      ]
+    },
+    "sdkVersion": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "projectSha256": {
+      "$ref": "#/$defs/digest"
+    },
+    "snapshot": {
+      "$ref": "#/$defs/captureSnapshot"
+    }
+  },
+  "$defs": {
+    "digest": {
+      "type": "string",
+      "pattern": "^[A-Fa-f0-9]{64}$"
+    },
+    "snapshotFile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "sha256",
+        "base64"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "sha256": {
+          "$ref": "#/$defs/digest"
+        },
+        "base64": {
+          "type": "string",
+          "contentEncoding": "base64"
+        }
+      }
+    },
+    "captureSnapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "coverage",
+        "assemblyName",
+        "primarySourcePath",
+        "sources",
+        "metadataReferences",
+        "defines",
+        "sourceRoot",
+        "targetFramework",
+        "projectSha256",
+        "compileItemMode"
+      ],
+      "properties": {
+        "coverage": {
+          "const": "ProjectEvaluated"
+        },
+        "assemblyName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "primarySourcePath": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "sources": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 2048,
+          "items": {
+            "$ref": "#/$defs/snapshotFile"
+          }
+        },
+        "metadataReferences": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 2048,
+          "items": {
+            "$ref": "#/$defs/snapshotFile"
+          }
+        },
+        "defines": {
+          "type": "array",
+          "maxItems": 2048,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        },
+        "sourceRoot": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "targetFramework": {
+          "enum": [
+            "net10.0",
+            "net11.0"
+          ]
+        },
+        "projectSha256": {
+          "$ref": "#/$defs/digest"
+        },
+        "compileItemMode": {
+          "enum": [
+            "ExplicitIncludes",
+            "SdkDefaults"
+          ]
+        },
+        "projectReferences": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/projectNode"
+          }
+        },
+        "generatorInputs": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "properties": {
+                "analyzerConfigs": {
+                  "items": {
+                    "$ref": "#/$defs/analyzerConfig"
+                  },
+                  "maxItems": 256,
+                  "type": "array"
+                },
+                "embeddedFiles": {
+                  "items": {
+                    "$ref": "#/$defs/embedded"
+                  },
+                  "maxItems": 256,
+                  "type": "array"
+                },
+                "analyzers": {
+                  "items": {
+                    "$ref": "#/$defs/analyzer"
+                  },
+                  "maxItems": 256,
+                  "type": "array"
+                },
+                "analyzerDependencies": {
+                  "items": {
+                    "$ref": "#/$defs/analyzerDependency"
+                  },
+                  "maxItems": 2048,
+                  "type": "array"
+                },
+                "additionalFiles": {
+                  "items": {
+                    "$ref": "#/$defs/additional"
+                  },
+                  "maxItems": 2048,
+                  "type": "array"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "analyzers",
+                "additionalFiles",
+                "analyzerConfigs",
+                "embeddedFiles"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "generatorObservation": {
+          "$ref": "#/$defs/generatorObservation"
+        },
+        "generatedSources": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/generatedSource"
+          },
+          "maxItems": 2048
+        },
+        "generatorAttestation": {
+          "$ref": "#/$defs/generatorAttestation"
+        }
+      }
+    },
+    "projectNode": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "projectId",
+        "sourceRoot",
+        "assemblyName",
+        "projectSha256",
+        "targetFramework",
+        "configuration",
+        "compileItemMode",
+        "sources",
+        "metadataReferences",
+        "defines",
+        "projectReferences"
+      ],
+      "properties": {
+        "projectId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9_-]+$"
+        },
+        "sourceRoot": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "assemblyName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "projectSha256": {
+          "$ref": "#/$defs/digest"
+        },
+        "targetFramework": {
+          "enum": [
+            "net10.0",
+            "net11.0"
+          ]
+        },
+        "configuration": {
+          "enum": [
+            "Debug",
+            "Release"
+          ]
+        },
+        "compileItemMode": {
+          "enum": [
+            "ExplicitIncludes",
+            "SdkDefaults"
+          ]
+        },
+        "sources": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 2048,
+          "items": {
+            "$ref": "#/$defs/file"
+          }
+        },
+        "metadataReferences": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 2048,
+          "items": {
+            "$ref": "#/$defs/file"
+          }
+        },
+        "defines": {
+          "type": "array",
+          "maxItems": 2048,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        },
+        "projectReferences": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/projectNode"
+          }
+        },
+        "generatorInputs": {
+          "$ref": "#/$defs/captureSnapshot/properties/generatorInputs"
+        },
+        "generatorObservation": {
+          "$ref": "#/$defs/generatorObservation"
+        },
+        "generatedSources": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/generatedSource"
+          },
+          "maxItems": 2048
+        },
+        "generatorAttestation": {
+          "$ref": "#/$defs/generatorAttestation"
+        }
+      }
+    },
+    "file": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "sha256",
+        "base64"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 4096
+        },
+        "sha256": {
+          "$ref": "#/$defs/digest"
+        },
+        "base64": {
+          "type": "string",
+          "contentEncoding": "base64"
+        }
+      }
+    },
+    "analyzer": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/file"
+        },
+        {
+          "properties": {
+            "path": {
+              "pattern": "^analyzers/"
+            }
+          }
+        }
+      ]
+    },
+    "analyzerDependency": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/file"
+        },
+        {
+          "properties": {
+            "path": {
+              "pattern": "^analyzer-dependencies/"
+            }
+          }
+        }
+      ]
+    },
+    "additional": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/file"
+        },
+        {
+          "properties": {
+            "path": {
+              "pattern": "^additional/"
+            }
+          }
+        }
+      ]
+    },
+    "analyzerConfig": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/file"
+        },
+        {
+          "properties": {
+            "path": {
+              "pattern": "^analyzer-configs/"
+            }
+          }
+        }
+      ]
+    },
+    "embedded": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/file"
+        },
+        {
+          "properties": {
+            "path": {
+              "pattern": "^embedded/"
+            }
+          }
+        }
+      ]
+    },
+    "generatorObservation": {
+      "type": "object",
+      "properties": {
+        "evidence": {
+          "const": "StructuralOnly"
+        },
+        "generatedSourceCount": {
+          "const": 0
+        },
+        "inputSnapshotSha256": {
+          "$ref": "#/$defs/digest"
+        },
+        "sandboxRequestSha256": {
+          "$ref": "#/$defs/digest"
+        },
+        "execution": {
+          "const": "NotEstablished"
+        }
+      },
+      "required": [
+        "inputSnapshotSha256",
+        "sandboxRequestSha256",
+        "generatedSourceCount",
+        "evidence",
+        "execution"
+      ],
+      "additionalProperties": false
+    },
+    "generatedSource": {
+      "type": "object",
+      "required": [
+        "path",
+        "hintName",
+        "generatorTypeIdentity",
+        "analyzerPath",
+        "analyzerSha256",
+        "sha256",
+        "inputSnapshotSha256",
+        "sandboxRequestSha256",
+        "evidence",
+        "execution"
+      ],
+      "properties": {
+        "inputSnapshotSha256": {
+          "$ref": "#/$defs/digest"
+        },
+        "sandboxRequestSha256": {
+          "$ref": "#/$defs/digest"
+        },
+        "hintName": {
+          "type": "string",
+          "maxLength": 1024,
+          "minLength": 1
+        },
+        "analyzerPath": {
+          "type": "string",
+          "maxLength": 4096,
+          "minLength": 1
+        },
+        "generatorTypeIdentity": {
+          "type": "string",
+          "maxLength": 1024,
+          "minLength": 1
+        },
+        "analyzerSha256": {
+          "$ref": "#/$defs/digest"
+        },
+        "evidence": {
+          "const": "StructuralOnly"
+        },
+        "execution": {
+          "const": "NotEstablished"
+        },
+        "path": {
+          "type": "string",
+          "maxLength": 4096,
+          "minLength": 1
+        },
+        "sha256": {
+          "$ref": "#/$defs/digest"
+        }
+      },
+      "additionalProperties": false
+    },
+    "generatorAttestation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "keyId",
+        "requestDocumentSha256",
+        "requestDigest",
+        "inputSnapshotSha256",
+        "manifestSha256",
+        "hostBudgetAttestationSha256",
+        "isolationReceiptSha256",
+        "generatedSourceCount",
+        "hostId",
+        "kernelRelease",
+        "issuedUtc",
+        "signatureBase64"
+      ],
+      "properties": {
+        "schema": {
+          "const": "circuitweave.roslyn-generator-execution-attestation/v1"
+        },
+        "keyId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "requestDocumentSha256": {
+          "$ref": "#/$defs/digest"
+        },
+        "requestDigest": {
+          "$ref": "#/$defs/digest"
+        },
+        "inputSnapshotSha256": {
+          "$ref": "#/$defs/digest"
+        },
+        "manifestSha256": {
+          "$ref": "#/$defs/digest"
+        },
+        "hostBudgetAttestationSha256": {
+          "$ref": "#/$defs/digest"
+        },
+        "isolationReceiptSha256": {
+          "$ref": "#/$defs/digest"
+        },
+        "generatedSourceCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2048
+        },
+        "hostId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "kernelRelease": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "issuedUtc": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "signatureBase64": {
+          "type": "string",
+          "minLength": 80,
+          "maxLength": 256
+        }
+      }
+    }
+  }
+}

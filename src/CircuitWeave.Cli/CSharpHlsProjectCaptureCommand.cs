@@ -8,16 +8,16 @@ internal static class CSharpHlsProjectCaptureCommand
 {
     public static int Run(string[] args)
     {
-        if (args.Length != 12)
+        if (args.Length is not (12 or 14))
         {
-            Console.Error.WriteLine("Usage: csharp-hls capture-project --project <csproj> --tfm <net10.0|net11.0> --configuration <Debug|Release> --reference-pack <matching-ref-dir> --output <new-json-file>");
+            Console.Error.WriteLine("Usage: csharp-hls capture-project --project <csproj> --tfm <net10.0|net11.0> --configuration <Debug|Release> --reference-pack <matching-ref-dir> --output <new-json-file> [--dotnet-root <pinned-sdk-root>]");
             return 2;
         }
         try
         {
             Dictionary<string, string> options = new(StringComparer.Ordinal);
             for (int i = 2; i < args.Length; i += 2)
-                if (args[i] is not ("--project" or "--tfm" or "--configuration" or "--reference-pack" or "--output") ||
+                if (args[i] is not ("--project" or "--tfm" or "--configuration" or "--reference-pack" or "--output" or "--dotnet-root") ||
                     !options.TryAdd(args[i], args[i + 1]))
                     throw new ArgumentException("Unknown or duplicated capture-project option.");
             foreach (string required in new[] { "--project", "--tfm", "--configuration", "--reference-pack", "--output" })
@@ -25,7 +25,7 @@ internal static class CSharpHlsProjectCaptureCommand
 
             CSharpHlsProjectCaptureResultV1 capture = CSharpHlsProjectCaptureV1.Capture(options["--project"],
                 options["--tfm"], options["--configuration"], options["--reference-pack"],
-                CSharpHlsRequestReaderV2.BuildSdkVersion);
+                CSharpHlsRequestReaderV2.BuildSdkVersion, options.GetValueOrDefault("--dotnet-root"));
             string output = Path.GetFullPath(options["--output"]);
             if (!Path.IsPathFullyQualified(options["--output"]) || !Directory.Exists(Path.GetDirectoryName(output)) || File.Exists(output))
                 throw new InvalidDataException("Capture output must be a new file in an existing directory.");

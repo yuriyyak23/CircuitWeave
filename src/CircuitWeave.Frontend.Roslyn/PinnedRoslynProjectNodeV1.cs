@@ -9,6 +9,8 @@ public sealed record PinnedRoslynProjectFileV1(string Path, byte[] Bytes, string
 public sealed record PinnedRoslynGeneratedSourceV1(string Path, string HintName,
     string GeneratorTypeIdentity, string AnalyzerPath, string AnalyzerSha256, string Sha256,
     string InputSnapshotSha256, string SandboxRequestSha256, string Evidence, string Execution);
+public sealed record PinnedRoslynGeneratorObservationV1(string InputSnapshotSha256,
+    string SandboxRequestSha256, int GeneratedSourceCount, string Evidence, string Execution);
 public sealed record PinnedRoslynProjectGraphCompilationV1(CSharpCompilation Root,
     IReadOnlyList<RoslynProjectCompilationNode> Nodes);
 
@@ -22,7 +24,9 @@ public sealed class PinnedRoslynProjectNodeV1
         IReadOnlyList<PinnedRoslynProjectNodeV1>? projectReferences = null,
         string? projectSha256 = null, string targetFramework = "unspecified",
         string configuration = "ExplicitFilesOnly",
-        IReadOnlyList<PinnedRoslynGeneratedSourceV1>? generatedSources = null)
+        IReadOnlyList<PinnedRoslynGeneratedSourceV1>? generatedSources = null,
+        string? generatorInputsSha256 = null, string compileItemMode = "SdkDefaults",
+        PinnedRoslynGeneratorObservationV1? generatorObservation = null)
     {
         ProjectId = projectId;
         AssemblyName = assemblyName;
@@ -31,16 +35,21 @@ public sealed class PinnedRoslynProjectNodeV1
         MetadataReferences = Freeze(metadataReferences, source: false);
         ProjectReferences = (projectReferences ?? []).ToArray();
         GeneratedSources = ValidateGeneratedSources(generatedSources ?? [], Sources);
+        GeneratorInputsSha256 = generatorInputsSha256?.ToLowerInvariant();
+        GeneratorObservation = ValidateObservation(generatorObservation, GeneratedSources, GeneratorInputsSha256);
         ProjectSha256 = projectSha256?.ToLowerInvariant();
         TargetFramework = targetFramework;
         Configuration = configuration;
+        CompileItemMode = compileItemMode;
         if (!SafeId(ProjectId) || string.IsNullOrWhiteSpace(AssemblyName) || AssemblyName.Length > 128 ||
             Sources.Count is < 1 or > 2048 || MetadataReferences.Count is < 1 or > 2048 ||
             Sources.Sum(f => (long)f.Bytes.Length) > 16 * 1024 * 1024 ||
             MetadataReferences.Sum(f => (long)f.Bytes.Length) > 128 * 1024 * 1024 ||
             ProjectReferences.Count > 64 || Defines.Count > 32 ||
             (ProjectSha256 is not null && !IsDigest(ProjectSha256)) ||
+            (GeneratorInputsSha256 is not null && !IsDigest(GeneratorInputsSha256)) ||
             TargetFramework is not ("unspecified" or "net10.0" or "net11.0") ||
+            CompileItemMode is not ("ExplicitIncludes" or "SdkDefaults") ||
             Configuration is not ("ExplicitFilesOnly" or "Debug" or "Release") ||
             (TargetFramework != "unspecified" && (ProjectSha256 is null || Configuration == "ExplicitFilesOnly")) ||
             Defines.Any(d => !SyntaxFacts.IsValidIdentifier(d)) || Defines.Distinct(StringComparer.Ordinal).Count() != Defines.Count ||
@@ -56,9 +65,29 @@ public sealed class PinnedRoslynProjectNodeV1
     public IReadOnlyList<PinnedRoslynProjectFileV1> MetadataReferences { get; }
     public IReadOnlyList<PinnedRoslynProjectNodeV1> ProjectReferences { get; }
     public IReadOnlyList<PinnedRoslynGeneratedSourceV1> GeneratedSources { get; }
+    public string? GeneratorInputsSha256 { get; }
     public string? ProjectSha256 { get; }
     public string TargetFramework { get; }
     public string Configuration { get; }
+    public string CompileItemMode { get; }
+    public PinnedRoslynGeneratorObservationV1? GeneratorObservation { get; }
+
+    public static PinnedRoslynGeneratorObservationV1? ValidateObservation(
+        PinnedRoslynGeneratorObservationV1? observation,
+        IReadOnlyList<PinnedRoslynGeneratedSourceV1> generatedSources, string? generatorInputsSha256)
+    {
+        if (observation is null) return null;
+        if (generatorInputsSha256 is null || !IsDigest(observation.InputSnapshotSha256) ||
+            !IsDigest(observation.SandboxRequestSha256) || observation.GeneratedSourceCount != generatedSources.Count ||
+            observation.GeneratedSourceCount != 0 || observation.Evidence != "StructuralOnly" ||
+            observation.Execution != "NotEstablished")
+            throw new ArgumentException("Zero-output generator observation must bind its compiler inputs, request and evidence state.");
+        return observation with
+        {
+            InputSnapshotSha256 = observation.InputSnapshotSha256.ToLowerInvariant(),
+            SandboxRequestSha256 = observation.SandboxRequestSha256.ToLowerInvariant()
+        };
+    }
 
     private static PinnedRoslynProjectFileV1[] Freeze(IReadOnlyList<PinnedRoslynProjectFileV1> files, bool source)
     {

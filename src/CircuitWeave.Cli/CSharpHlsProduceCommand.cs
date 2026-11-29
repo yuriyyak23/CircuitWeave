@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Text.RegularExpressions;
 using System.Text.Json;
 using CircuitWeave.Backend;
 using CircuitWeave.Backend.Circt;
@@ -11,26 +12,39 @@ using CircuitWeave.Orchestration;
 using CircuitWeave.Visualization.Publishing;
 using CircuitWeave.Visualization;
 using CircuitWeave.ToolBridge;
+using CircuitWeave.RoslynSandbox;
 
 namespace CircuitWeave.Cli;
 
 internal static class CSharpHlsProduceCommand
 {
+    private const string Usage = "Usage: csharp-hls produce --request <json> --request-sha256 <sha256> --workspace <existing-directory> [--producer-image-sha256 <sha256> --producer-source-snapshot-sha256 <sha256>] [--generator-attestation-public-key <pem> --generator-attestation-public-key-sha256 <sha256> --generator-attestation-key-id <id>]";
+    private sealed record AttestedGeneratorSet(RoslynGeneratorExecutionAttestationV1 Attestation,
+        CSharpHlsGeneratorObservationV1 Observation, IReadOnlyList<CSharpHlsGeneratedSourceV1> Sources,
+        IReadOnlyList<CSharpHlsSnapshotFileV1> Files);
     private sealed record CapturedSourceEntry(string Path, string DisplayPath, string AssemblyName,
         CSharpHlsSnapshotFileV1 File);
+    private sealed record CapturedGeneratedSourceEntry(string Path, CSharpHlsGeneratedSourceV1 Source);
     private sealed record PinnedProjectNode(CSharpHlsProjectNodeSnapshotV1 Node,
         IReadOnlyList<PinnedProjectNode> Children);
+    private sealed record CapturedGeneratorObservation(string? ProjectId,
+        CSharpHlsGeneratorObservationV1 Observation);
+
+    private static bool IsSdkGeneratedSource(string path) =>
+        path.StartsWith(CSharpHlsProjectCaptureV1.SdkGeneratedSourcePrefix, StringComparison.Ordinal) ||
+        path.Contains("/" + CSharpHlsProjectCaptureV1.SdkGeneratedSourcePrefix, StringComparison.Ordinal);
 
     private static IReadOnlyList<CapturedSourceEntry> EnumerateCapturedSources(CSharpHlsSnapshotV1 snapshot)
     {
         List<CapturedSourceEntry> result = snapshot.Sources.Select(file => new CapturedSourceEntry(
-            file.Path, SourceDisplayPath(snapshot.SourceRoot, file.Path), snapshot.AssemblyName, file)).ToList();
+            file.Path, IsSdkGeneratedSource(file.Path) ? file.Path : SourceDisplayPath(snapshot.SourceRoot, file.Path),
+            snapshot.AssemblyName, file)).ToList();
         void Add(PinnedProjectNode node)
         {
             foreach (CSharpHlsSnapshotFileV1 file in node.Node.Sources)
             {
                 string path = "project/" + node.Node.ProjectId + "/" + file.Path;
-                result.Add(new(path, SourceDisplayPath(node.Node.SourceRoot, file.Path),
+                result.Add(new(path, IsSdkGeneratedSource(file.Path) ? path : SourceDisplayPath(node.Node.SourceRoot, file.Path),
                     node.Node.AssemblyName, file with { Path = path }));
             }
             foreach (PinnedProjectNode child in node.Children) Add(child);
@@ -39,18 +53,127 @@ internal static class CSharpHlsProduceCommand
         return result.OrderBy(entry => entry.Path, StringComparer.Ordinal).ToArray();
     }
 
+    private static IReadOnlyList<CapturedGeneratedSourceEntry> EnumerateGeneratedSources(CSharpHlsSnapshotV1 snapshot)
+    {
+        List<CapturedGeneratedSourceEntry> result = (snapshot.GeneratedSources ?? [])
+            .Select(source => new CapturedGeneratedSourceEntry(source.Path, source)).ToList();
+        void Add(PinnedProjectNode node)
+        {
+            foreach (CSharpHlsGeneratedSourceV1 source in node.Node.GeneratedSources ?? [])
+                result.Add(new("project/" + node.Node.ProjectId + "/" + source.Path,
+                    source with { Path = "project/" + node.Node.ProjectId + "/" + source.Path }));
+            foreach (PinnedProjectNode child in node.Children) Add(child);
+        }
+        foreach (PinnedProjectNode node in PinnedProjectGraph(snapshot.ProjectReferences ?? [])) Add(node);
+        if (result.Select(row => row.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count() != result.Count)
+            throw new InvalidDataException("Generated-source paths collide across the captured project graph.");
+        return result.OrderBy(row => row.Path, StringComparer.Ordinal).ToArray();
+    }
+
     private static IReadOnlyList<PinnedProjectNode> PinnedProjectGraph(
         IReadOnlyList<CSharpHlsProjectNodeSnapshotV1> nodes) => nodes.Select(node =>
             new PinnedProjectNode(node, PinnedProjectGraph(node.ProjectReferences))).ToArray();
 
+    private static IReadOnlyList<CapturedGeneratorObservation> EnumerateGeneratorObservations(
+        CSharpHlsSnapshotV1 snapshot)
+    {
+        List<CapturedGeneratorObservation> result = [];
+        if (snapshot.GeneratorObservation is { } root) result.Add(new(null, root));
+        void Add(PinnedProjectNode node)
+        {
+            if (node.Node.GeneratorObservation is { } observation)
+                result.Add(new(node.Node.ProjectId, observation));
+            foreach (PinnedProjectNode child in node.Children) Add(child);
+        }
+        foreach (PinnedProjectNode node in PinnedProjectGraph(snapshot.ProjectReferences ?? [])) Add(node);
+        return result.OrderBy(row => row.ProjectId, StringComparer.Ordinal).ToArray();
+    }
+
+    private static bool ContainsProjectAttestations(IReadOnlyList<CSharpHlsProjectNodeSnapshotV1>? nodes) =>
+        nodes?.Any(node => node.GeneratorAttestation is not null || ContainsProjectAttestations(node.ProjectReferences)) == true;
+
+    private static void VerifyGeneratorAttestations(CSharpHlsSnapshotV1 snapshot,
+        string publicKeyPath, string expectedPublicKeySha256, string trustedKeyId)
+    {
+        if (string.IsNullOrWhiteSpace(publicKeyPath) || !File.Exists(publicKeyPath) ||
+            (File.GetAttributes(publicKeyPath) & FileAttributes.ReparsePoint) != 0 ||
+            expectedPublicKeySha256 is not { Length: 64 } || !expectedPublicKeySha256.All(Uri.IsHexDigit))
+            throw new InvalidDataException("Pinned generator attestation public key path or SHA-256 is invalid.");
+        byte[] pem = File.ReadAllBytes(publicKeyPath);
+        List<AttestedGeneratorSet> sets = [];
+        if (snapshot.GeneratorAttestation is { } rootAttestation)
+        {
+            if (snapshot.GeneratorObservation is null)
+                throw new InvalidDataException("Signed root generator output has no explicit observation record.");
+            sets.Add(new(rootAttestation, snapshot.GeneratorObservation, snapshot.GeneratedSources ?? [], snapshot.Sources));
+        }
+        void Add(CSharpHlsProjectNodeSnapshotV1 node)
+        {
+            if (node.GeneratorAttestation is { } attestation)
+            {
+                if (node.GeneratorObservation is null)
+                    throw new InvalidDataException("Signed ProjectReference generator output has no explicit observation record.");
+                sets.Add(new(attestation, node.GeneratorObservation, node.GeneratedSources ?? [], node.Sources));
+            }
+            foreach (CSharpHlsProjectNodeSnapshotV1 child in node.ProjectReferences) Add(child);
+        }
+        foreach (CSharpHlsProjectNodeSnapshotV1 node in snapshot.ProjectReferences ?? []) Add(node);
+        if (sets.Count == 0) throw new InvalidDataException("No generator attestations were supplied.");
+        foreach (AttestedGeneratorSet set in sets)
+        {
+            Dictionary<string, CSharpHlsSnapshotFileV1> byPath = set.Files.ToDictionary(row => row.Path, StringComparer.Ordinal);
+            CSharpHlsGeneratedSourceEntryV1[] rows = set.Sources.OrderBy(row => row.Path, StringComparer.Ordinal).Select(source =>
+            {
+                if (!byPath.TryGetValue(source.Path, out CSharpHlsSnapshotFileV1? file))
+                    throw new InvalidDataException("Attested generator output has no exact source bytes in the compiler snapshot.");
+                return new CSharpHlsGeneratedSourceEntryV1(source.Path, source.HintName,
+                    source.GeneratorTypeIdentity, source.AnalyzerPath, source.AnalyzerSha256, source.Sha256, file.Base64);
+            }).ToArray();
+            var manifest = new CSharpHlsGeneratedSourceManifestV1(
+                CSharpHlsGeneratedSourceManifestV1.SchemaId, set.Observation.InputSnapshotSha256,
+                set.Observation.SandboxRequestSha256, set.Observation.Evidence, set.Observation.Execution, rows);
+            byte[] manifestBytes = CSharpHlsGeneratedSourceManifestV1.SerializeCanonical(manifest);
+            if (!RoslynGeneratorExecutionAttestationV1Codec.VerifyBound(set.Attestation, trustedKeyId,
+                    pem, expectedPublicKeySha256, set.Attestation.RequestDocumentSha256,
+                    set.Observation.SandboxRequestSha256, set.Observation.InputSnapshotSha256,
+                    manifestBytes, rows.Length, DateTimeOffset.UtcNow))
+                throw new InvalidDataException("CWHLS1017: generator execution signature, key pin, request, input snapshot, output manifest or freshness check failed.");
+        }
+    }
+
     public static int Run(string[] args)
     {
-        if (args.Length != 8 || args[0] != "csharp-hls" || args[1] != "produce" ||
+        if (args.Length < 8 || args.Length % 2 != 0 || args[0] != "csharp-hls" || args[1] != "produce" ||
             args[2] != "--request" || args[4] != "--request-sha256" || args[6] != "--workspace")
         {
-            Console.Error.WriteLine("Usage: csharp-hls produce --request <json> --request-sha256 <sha256> --workspace <existing-directory>");
+            Console.Error.WriteLine(Usage);
             return 2;
         }
+        Dictionary<string, string> optional = new(StringComparer.Ordinal);
+        for (int i = 8; i < args.Length; i += 2)
+            if (args[i] is not ("--generator-attestation-public-key" or "--generator-attestation-public-key-sha256" or
+                    "--generator-attestation-key-id" or "--producer-image-sha256" or "--producer-source-snapshot-sha256") ||
+                !optional.TryAdd(args[i], args[i + 1]))
+            {
+                Console.Error.WriteLine(Usage);
+                return 2;
+            }
+        string[] attestationNames = ["--generator-attestation-public-key", "--generator-attestation-public-key-sha256", "--generator-attestation-key-id"];
+        bool hasAnyAttestationOption = attestationNames.Any(optional.ContainsKey);
+        bool hasAllAttestationOptions = attestationNames.All(optional.ContainsKey);
+        string[] imageNames = ["--producer-image-sha256", "--producer-source-snapshot-sha256"];
+        bool hasAnyImageIdentity = imageNames.Any(optional.ContainsKey);
+        bool hasAllImageIdentity = imageNames.All(optional.ContainsKey);
+        if (hasAnyAttestationOption != hasAllAttestationOptions || hasAnyImageIdentity != hasAllImageIdentity ||
+            hasAllImageIdentity && imageNames.Any(name => !Digest(optional[name])))
+        {
+            Console.Error.WriteLine(JsonSerializer.Serialize(new
+            { status = "Refused", code = "CWHLS2003", message = "Producer image identity and generator attestation options must each be supplied as complete, valid groups." }));
+            return 2;
+        }
+        bool signedOptions = hasAllAttestationOptions;
+        string? producerImageSha256 = hasAllImageIdentity ? optional["--producer-image-sha256"].ToLowerInvariant() : null;
+        string? producerSourceSnapshotSha256 = hasAllImageIdentity ? optional["--producer-source-snapshot-sha256"].ToLowerInvariant() : null;
         string path = Path.GetFullPath(args[3]);
         try
         {
@@ -62,6 +185,20 @@ internal static class CSharpHlsProduceCommand
                 return 2;
             }
             CSharpHlsRequestV2 request = parsed.Request;
+            bool hasGeneratorAttestations = request.Snapshot.GeneratorAttestation is not null ||
+                ContainsProjectAttestations(request.Snapshot.ProjectReferences);
+            bool schemaSupportsGeneratorAttestations = request.SchemaVersion is
+                CSharpHlsRequestReaderV2.SchemaWithGeneratorAttestations or
+                CSharpHlsRequestReaderV2.SchemaWithCaptureIdentity;
+            if (hasGeneratorAttestations)
+            {
+                if (!signedOptions || !schemaSupportsGeneratorAttestations)
+                    throw new InvalidDataException("CWHLS1017: request schema with generator attestations requires the externally pinned public key and key id.");
+                VerifyGeneratorAttestations(request.Snapshot, optional["--generator-attestation-public-key"],
+                    optional["--generator-attestation-public-key-sha256"], optional["--generator-attestation-key-id"]);
+            }
+            else if (request.SchemaVersion == CSharpHlsRequestReaderV2.SchemaWithGeneratorAttestations)
+                throw new InvalidDataException("CWHLS1017: request schema v9 has no signed generator observation.");
             CSharpHlsRootSelectorV1 root = request.Root;
             CSharpHlsIntentV1 intent = request.Intent;
             HwToolchainIdentity toolchain = new(request.Toolchain.SdkVersion, request.Toolchain.LanguageVersion,
@@ -128,6 +265,7 @@ internal static class CSharpHlsProduceCommand
             List<CSharpHlsDesignIndexEntryV1> designIndexEntries = [];
             List<StudioSupplementArtifact> designArtifacts = [];
             Dictionary<string, CSharpHlsRtlAttemptV1> rootRtlAttempts = new(StringComparer.Ordinal);
+            Dictionary<string, HwValidatedDesign> rootValidatedDesigns = new(StringComparer.Ordinal);
             Dictionary<string, IReadOnlyList<string>> rootSourceDependencies = new(StringComparer.Ordinal)
             {
                 [binding.BindingId] = result.OwnedBodySourcePaths ?? []
@@ -197,6 +335,7 @@ internal static class CSharpHlsProduceCommand
                 CSharpHlsRtlAttemptV1 rootRtlAttempt = rootBinding.BindingId == binding.BindingId
                     ? rtlAttempt : EmitSelectedRootRtl(rootValidated, request.Toolchain);
                 rootRtlAttempts[companionRoot.RootId] = rootRtlAttempt;
+                rootValidatedDesigns[companionRoot.RootId] = rootValidated;
                 byte[] canonicalHwir = canonicalSerializer.Serialize(rootValidated);
                 string canonicalHwirSha256 = Sha(canonicalHwir);
                 (string Status, CSharpHlsSourceHwirMappingV1[] Rows, int Omitted) sourceHwirMap =
@@ -235,7 +374,7 @@ internal static class CSharpHlsProduceCommand
             bool anyRtlCandidate = rootRtlAttempts.Values.Any(a => a.Status == "CandidateOnly" && a.Backend is not null);
             bool anyRtlRefusal = rootRtlAttempts.Values.Any(a => a.Status == "Refused");
             string stageRtlMessage = anyRtlCandidate
-                ? $"Pinned firtool emitted candidate RTL for {rootRtlAttempts.Values.Count(a => a.Status == "CandidateOnly")} independent roots; mapping remains Unmapped."
+                ? $"Pinned firtool emitted candidate RTL for {rootRtlAttempts.Values.Count(a => a.Status == "CandidateOnly")} independent roots; source locations are candidate metadata."
                 : anyRtlRefusal
                     ? "Pinned firtool refused all attempted scalar roots; validated HWIR remains published."
                     : "No qualified firtool execution was available; RTL was not run.";
@@ -283,6 +422,18 @@ internal static class CSharpHlsProduceCommand
                     Diagnostics: [new(discovered.Code, "Warning", message, discovered.SourcePath,
                         discovered.DeclarationStart, discovered.DeclarationLength)], SourceHwirMappings: []));
             }
+            CSharpHlsRtlLocationMapV1 rtlLocationMap = BuildRtlLocationMap(request, parsed,
+                designIndexEntries, rootRtlAttempts, rootValidatedDesigns);
+            HashSet<string> exactLocationRoots = rtlLocationMap.Roots
+                .Where(row => row.Status == "ExactLocationCandidate")
+                .Select(row => row.RootId).ToHashSet(StringComparer.Ordinal);
+            for (int i = 0; i < designIndexEntries.Count; i++)
+                designIndexEntries[i] = designIndexEntries[i] with
+                { RtlMapping = exactLocationRoots.Contains(designIndexEntries[i].RootId) ? "ExactLocationCandidate" : "Unmapped" };
+            byte[] rtlLocationMapBytes = CSharpHlsRtlLocationMapCodecV1.Serialize(rtlLocationMap);
+            designArtifacts.Add(new(CSharpHlsRtlLocationMapCodecV1.ArtifactId,
+                StudioArtifactKind.CandidateRunProvenance, CSharpHlsRtlLocationMapCodecV1.FileName,
+                rtlLocationMapBytes, Sha(rtlLocationMapBytes)));
             var designIndex = new CSharpHlsDesignIndexV1(CSharpHlsDesignIndexCodecV1.Schema,
                 parsed.SnapshotDigest!, request.Companion.Sha256, binding.BindingId,
                 designIndexEntries.Select(entry => entry with
@@ -351,18 +502,36 @@ internal static class CSharpHlsProduceCommand
                 publication = receipt.StableManifestPath, studioSnapshot = receipt.SnapshotDigest,
                 receipt = new { schema = "circuitweave.csharp-hls-receipt/v1", status = "CandidateOnly",
                     requestSha256 = Sha(bytes), snapshotSha256 = parsed.SnapshotDigest,
-                    companionSha256 = request.Companion.Sha256,
+                    captureSha256 = request.CaptureSha256,
+                    companionSha256 = request.Companion.Sha256, profileId = request.ProfileId,
+                    configuration = request.Configuration, targetFramework = request.Snapshot.TargetFramework,
+                    producerVersion = typeof(CSharpHlsProduceCommand).Assembly.GetName().Version?.ToString() ?? "0.0.0.0",
+                    producerImageSha256, producerSourceSnapshotSha256,
+                    toolchain = new { sdkVersion = request.Toolchain.SdkVersion,
+                        languageVersion = request.Toolchain.LanguageVersion, roslynVersion = request.Toolchain.RoslynVersion,
+                        backendId = request.Toolchain.BackendId,
+                        firtoolVersion = rtlAttempt.Status == "CandidateOnly" ? "1.160.0" : null,
+                        firtoolSha256 = rtlAttempt.CirctExecutableSha256 },
                     root = new { id = binding.BindingId, selector = parsed.RootSelector,
                         symbolIdentitySha256 = binding.Source.SymbolDigest, sourcePath = binding.Source.Path,
                         sourceSha256 = binding.Source.SourceDigest, module = intent.ModuleName },
                     sourceIdentity = new { repository = request.SourceIdentity.Repository, commit = request.SourceIdentity.Commit },
-                    generatedSources = (request.Snapshot.GeneratedSources ?? []).Select(source => new
+                    generatedSources = EnumerateGeneratedSources(request.Snapshot).Select(entry =>
                     {
-                        path = source.Path, sha256 = source.Sha256, hintName = source.HintName,
+                        CSharpHlsGeneratedSourceV1 source = entry.Source;
+                        return new { path = entry.Path, sha256 = source.Sha256, hintName = source.HintName,
                         generatorTypeIdentity = source.GeneratorTypeIdentity, analyzerPath = source.AnalyzerPath,
                         analyzerSha256 = source.AnalyzerSha256, inputSnapshotSha256 = source.InputSnapshotSha256,
                         sandboxRequestSha256 = source.SandboxRequestSha256,
-                        evidence = source.Evidence, execution = source.Execution
+                        evidence = source.Evidence, execution = source.Execution };
+                    }).ToArray(),
+                    generatorObservations = EnumerateGeneratorObservations(request.Snapshot).Select(row => new
+                    {
+                        projectId = row.ProjectId,
+                        inputSnapshotSha256 = row.Observation.InputSnapshotSha256,
+                        sandboxRequestSha256 = row.Observation.SandboxRequestSha256,
+                        generatedSourceCount = row.Observation.GeneratedSourceCount,
+                        evidence = row.Observation.Evidence, execution = row.Observation.Execution
                     }).ToArray(),
                     rootResolution,
                     designIndex = new { schema = CSharpHlsDesignIndexCodecV1.Schema,
@@ -384,7 +553,8 @@ internal static class CSharpHlsProduceCommand
                         validatorDigest = validated.Validated.CanonicalDigest, artifactId = "hwir", previewSha256 = hwirPreviewSha },
                     sourceMap = new { artifactId = "source-map", previewSha256 = sourceMapSha, disposition = "Partial" },
                     rtl = new { status = rtlAttempt.Status, code = rtlAttempt.Code, message = BoundMessage(rtlAttempt.Message),
-                        mapping = "Unmapped", artifactId = selectedRtlArtifactId,
+                        mapping = designIndex.Roots.Single(r => r.RootId == binding.BindingId).RtlMapping,
+                        artifactId = selectedRtlArtifactId,
                         sha256 = rtlArtifactSha,
                         firtoolSha256 = rtlAttempt.CirctExecutableSha256, mlirSha256 = rtlAttempt.MlirSha256,
                         fileListSha256 = rtlAttempt.WorkspaceReceipt?.FileListSha256,
@@ -396,7 +566,7 @@ internal static class CSharpHlsProduceCommand
                 rtlEmitted = anyRtlCandidate }));
             return 0;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException)
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or InvalidOperationException)
         {
             Console.Error.WriteLine(JsonSerializer.Serialize(new { status = "Refused", code = "CWHLS2003", message = ex.Message }));
             return 2;
@@ -446,7 +616,7 @@ internal static class CSharpHlsProduceCommand
             CirctCandidateWorkspace.Receipt materialized = CirctCandidateWorkspace.Materialize(design,
                 emitted, workspace);
             CirctCandidateWorkspace.RecheckAgainstDesign(design, materialized, workspace);
-            return new("CandidateOnly", "CWHLS0000", "Pinned firtool 1.160.0 emitted candidate RTL; source-to-RTL mapping remains Unmapped.",
+            return new("CandidateOnly", "CWHLS0000", "Pinned firtool 1.160.0 emitted candidate RTL; source locations are candidate metadata.",
                 materialized.CandidateRtl, emitted.CirctExecutableSha256, emitted.MlirSha256, materialized);
         }
         catch (CirctScalarCandidateException ex)
@@ -500,6 +670,136 @@ internal static class CSharpHlsProduceCommand
     }
 
     private static string Sha(byte[] value) => Convert.ToHexString(SHA256.HashData(value)).ToLowerInvariant();
+
+    private static bool Digest(string? value) => value is { Length: 64 } && value.All(Uri.IsHexDigit);
+
+    private static CSharpHlsRtlLocationMapV1 BuildRtlLocationMap(CSharpHlsRequestV2 request,
+        CSharpHlsRequestResultV2 parsed, IReadOnlyList<CSharpHlsDesignIndexEntryV1> roots,
+        IReadOnlyDictionary<string, CSharpHlsRtlAttemptV1> rtlAttempts,
+        IReadOnlyDictionary<string, HwValidatedDesign> validatedDesigns)
+    {
+        Dictionary<string, CapturedSourceEntry> sources = EnumerateCapturedSources(request.Snapshot)
+            .ToDictionary(source => source.Path, StringComparer.Ordinal);
+        List<CSharpHlsRtlLocationRowV1> rows = [];
+        foreach (CSharpHlsDesignIndexEntryV1 root in roots.OrderBy(item => item.RootId, StringComparer.Ordinal))
+        {
+            CSharpHlsRtlLocationRowV1 Unmapped(string why) => new(root.RootId, "Unmapped", BoundMessage(why),
+                null, null, null, null, null, null, null, null, null, null, null,
+                null, null, null, null, null, null);
+            if (IsSdkGeneratedSource(root.SourcePath))
+            {
+                rows.Add(Unmapped("SDK-generated source has no editable project source location."));
+                continue;
+            }
+            if (root.Status != "CandidateHwirPublished" || root.RtlStatus != "CandidateOnly" ||
+                root.RtlArtifactId is null || root.RtlArtifactSha256 is null ||
+                !rtlAttempts.TryGetValue(root.RootId, out CSharpHlsRtlAttemptV1? attempt) ||
+                attempt.Backend is null || !validatedDesigns.TryGetValue(root.RootId, out HwValidatedDesign? validated))
+            {
+                rows.Add(Unmapped("Root, RTL or validated HWIR is unavailable."));
+                continue;
+            }
+
+            HwModule module = validated.Design.Modules.Single();
+            HwOutputDriveNode[] drives = module.Nodes.OfType<HwOutputDriveNode>().ToArray();
+            if (drives.Length != 1 || module.Origin is not { } moduleOrigin ||
+                drives[0].Origin is not { } outputOrigin ||
+                !SameRootOrigin(moduleOrigin, outputOrigin) ||
+                root.SymbolIdentitySha256 != moduleOrigin.IdentityDigest ||
+                moduleOrigin.Path != root.SourcePath || moduleOrigin.Assembly is null ||
+                moduleOrigin.SpanStart is not int spanStart || moduleOrigin.SpanLength is not int spanLength ||
+                moduleOrigin.Line is not int sourceLine || moduleOrigin.Column is not int sourceColumn ||
+                !sources.TryGetValue(moduleOrigin.Path, out CapturedSourceEntry? source) ||
+                source.File.Sha256 != root.SourceSha256 ||
+                !string.Equals(source.File.Sha256, Sha(Convert.FromBase64String(source.File.Base64)), StringComparison.OrdinalIgnoreCase))
+            {
+                rows.Add(Unmapped("Root source span or HWIR output origin is absent or ambiguous."));
+                continue;
+            }
+
+            string sourceText;
+            try { sourceText = PinnedRoslynCandidateInputs.DecodeUtf8Source(Convert.FromBase64String(source.File.Base64)); }
+            catch (Exception error) when (error is FormatException or InvalidDataException or ArgumentException)
+            { rows.Add(Unmapped("Captured source bytes cannot be decoded for span binding.")); continue; }
+            if (spanStart < 0 || spanLength < 1 || spanStart > sourceText.Length || spanLength > sourceText.Length - spanStart)
+            {
+                rows.Add(Unmapped("Root source span is outside the captured source."));
+                continue;
+            }
+            string sourceSpanSha = Sha(System.Text.Encoding.UTF8.GetBytes(sourceText.Substring(spanStart, spanLength)));
+            RtlSourceFile[] rtlFiles = attempt.Backend.Files.ToArray();
+            if (rtlFiles.Length != 1 || !string.Equals(rtlFiles[0].Sha256, root.RtlArtifactSha256, StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(Sha(System.Text.Encoding.UTF8.GetBytes(rtlFiles[0].Content)), root.RtlArtifactSha256, StringComparison.OrdinalIgnoreCase) ||
+                !TryFindRtlAssignmentLocation(rtlFiles[0].Content, drives[0].OutputPort, outputOrigin,
+                    out int rtlLine, out int rtlColumn))
+            {
+                rows.Add(Unmapped("Pinned backend output has no unique assignment with the exact source location."));
+                continue;
+            }
+
+            rows.Add(new(root.RootId, "ExactLocationCandidate", null,
+                root.SymbolIdentitySha256, moduleOrigin.Path, source.File.Sha256,
+                spanStart, spanLength, sourceSpanSha, sourceLine, sourceColumn,
+                root.DesignArtifactId, root.CanonicalHwirSha256, module.Id + ":" + drives[0].Id,
+                root.RtlArtifactId, root.RtlArtifactSha256, module.Name, drives[0].OutputPort,
+                rtlLine, rtlColumn));
+        }
+        return new(CSharpHlsRtlLocationMapCodecV1.Schema, parsed.SnapshotDigest!,
+            request.Companion.Sha256, rows);
+    }
+
+    private static bool SameRootOrigin(HwSourceOrigin left, HwSourceOrigin right) =>
+        left.Repository == right.Repository && left.Commit == right.Commit && left.Path == right.Path &&
+        left.Assembly == right.Assembly && left.Type == right.Type && left.Member == right.Member &&
+        left.IdentityDigest == right.IdentityDigest && left.SpanStart == right.SpanStart &&
+        left.SpanLength == right.SpanLength;
+
+    private static bool TryFindRtlAssignmentLocation(string rtl, string signal, HwSourceOrigin origin,
+        out int rtlLine, out int rtlColumn)
+    {
+        rtlLine = 0;
+        rtlColumn = 0;
+        if (string.IsNullOrWhiteSpace(rtl) || rtl.Length > 1_048_576 ||
+            string.IsNullOrWhiteSpace(origin.Path) || origin.Line is not int sourceLine ||
+            origin.Column is not int sourceColumn || origin.Path.Contains('"') || origin.Path.Contains('\\'))
+            return false;
+        string[] lines = rtl.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
+        Regex assignment = new(@"^\s*assign\s+" + Regex.Escape(signal) + @"\s*=", RegexOptions.CultureInvariant);
+        List<(int Line, int Column, string Text)> matches = [];
+        for (int i = 0; i < lines.Length; i++)
+        {
+            Match match = assignment.Match(lines[i]);
+            if (match.Success) matches.Add((i + 1, match.Index + lines[i][match.Index..].IndexOf("assign", StringComparison.Ordinal) + 1, lines[i]));
+        }
+        if (matches.Count != 1) return false;
+        string row = matches[0].Text;
+        int commentStart = row.IndexOf("//", StringComparison.Ordinal);
+        if (commentStart < 0) return false;
+        string comment = row[(commentStart + 2)..];
+        string token = origin.Path + ":" + sourceLine.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":";
+        int tokenAt = comment.IndexOf(token, StringComparison.Ordinal);
+        if (tokenAt < 0 || comment.IndexOf(token, tokenAt + token.Length, StringComparison.Ordinal) >= 0) return false;
+        string columns = comment[(tokenAt + token.Length)..].TrimStart();
+        if (columns.StartsWith('{'))
+        {
+            int end = columns.IndexOf('}');
+            if (end < 0) return false;
+            int[] parsed = columns[1..end].Split(',', StringSplitOptions.TrimEntries)
+                .Select(value => int.TryParse(value, System.Globalization.NumberStyles.None,
+                    System.Globalization.CultureInfo.InvariantCulture, out int column) ? column : -1).ToArray();
+            if (parsed.Contains(sourceColumn) == false) return false;
+        }
+        else
+        {
+            string digits = new(columns.TakeWhile(char.IsAsciiDigit).ToArray());
+            if (!int.TryParse(digits, System.Globalization.NumberStyles.None,
+                    System.Globalization.CultureInfo.InvariantCulture, out int column) || column != sourceColumn)
+                return false;
+        }
+        rtlLine = matches[0].Line;
+        rtlColumn = matches[0].Column;
+        return true;
+    }
 
     private static (string Status, CSharpHlsSourceHwirMappingV1[] Rows, int Omitted) BuildSourceHwirMappings(
         CSharpHlsRequestV2 request, CSharpHlsRequestResultV2 parsed,
@@ -557,9 +857,12 @@ internal static class CSharpHlsProduceCommand
     {
         IReadOnlyList<CapturedSourceEntry> capturedSources = EnumerateCapturedSources(request.Snapshot);
         Dictionary<string, CSharpHlsGeneratedSourceV1> generatedByPath =
-            (request.Snapshot.GeneratedSources ?? []).ToDictionary(source => source.Path, StringComparer.Ordinal);
+            EnumerateGeneratedSources(request.Snapshot).ToDictionary(entry => entry.Path,
+                entry => entry.Source, StringComparer.Ordinal);
         CapturedSourceEntry[] generatedSources = capturedSources.Where(source => generatedByPath.ContainsKey(source.Path)).ToArray();
-        CapturedSourceEntry[] ordinarySources = capturedSources.Where(source => !generatedByPath.ContainsKey(source.Path)).ToArray();
+        CapturedSourceEntry[] sdkGeneratedSources = capturedSources.Where(source => IsSdkGeneratedSource(source.Path)).ToArray();
+        CapturedSourceEntry[] ordinarySources = capturedSources.Where(source =>
+            !generatedByPath.ContainsKey(source.Path) && !IsSdkGeneratedSource(source.Path)).ToArray();
         if (generatedSources.Length != generatedByPath.Count)
             throw new InvalidDataException("Generated-source inventory does not match the frozen project snapshot files.");
         using var inventoryStream = new MemoryStream();
@@ -586,9 +889,22 @@ internal static class CSharpHlsProduceCommand
                 if (data.Length > 2 * 1024 * 1024)
                     throw new InvalidDataException("Studio captured-source preview limit is 2 MiB per file.");
                 writer.WriteStartObject(); writer.WriteString("path", sourceEntry.DisplayPath);
+                writer.WriteString("relativePath", sourceEntry.Path.Replace('\\', '/'));
                 writer.WriteString("sha256", source.Sha256); writer.WriteNumber("length", data.LongLength); writer.WriteEndObject();
             }
             writer.WriteEndArray();
+            if (sdkGeneratedSources.Length > 0)
+            {
+                writer.WritePropertyName("sdkGeneratedSourceFiles"); writer.WriteStartArray();
+                foreach (CapturedSourceEntry sourceEntry in sdkGeneratedSources)
+                {
+                    byte[] data = Convert.FromBase64String(sourceEntry.File.Base64);
+                    writer.WriteStartObject(); writer.WriteString("path", sourceEntry.Path);
+                    writer.WriteString("sha256", sourceEntry.File.Sha256); writer.WriteNumber("length", data.LongLength);
+                    writer.WriteString("origin", "PinnedSdkTargets"); writer.WriteEndObject();
+                }
+                writer.WriteEndArray();
+            }
             if (generatedSources.Length > 0)
             {
                 writer.WritePropertyName("generatedSourceFiles"); writer.WriteStartArray();
@@ -677,6 +993,16 @@ internal static class CSharpHlsProduceCommand
                 writer.WriteString("bytes", source.Base64); writer.WriteEndObject();
             }
             writer.WriteEndArray();
+            if (sdkGeneratedSources.Length > 0)
+            {
+                writer.WritePropertyName("sdkGeneratedFiles"); writer.WriteStartArray();
+                foreach (CapturedSourceEntry sourceEntry in sdkGeneratedSources)
+                {
+                    writer.WriteStartObject(); writer.WriteString("path", sourceEntry.Path);
+                    writer.WriteString("bytes", sourceEntry.File.Base64); writer.WriteEndObject();
+                }
+                writer.WriteEndArray();
+            }
             if (generatedSources.Length > 0)
             {
                 writer.WritePropertyName("generatedFiles"); writer.WriteStartArray();
@@ -697,6 +1023,7 @@ internal static class CSharpHlsProduceCommand
 
     private static string SourceDisplayPath(string root, string relative)
     {
+        if (IsSdkGeneratedSource(relative)) return relative.Replace('\\', '/');
         if (root.Length >= 3 && char.IsAsciiLetter(root[0]) && root[1] == ':' && root[2] is '\\' or '/')
             return root.TrimEnd('\\', '/') + "\\" + relative.Replace('/', '\\');
         if (root.StartsWith("\\\\", StringComparison.Ordinal) || root.StartsWith("//", StringComparison.Ordinal))
@@ -713,6 +1040,9 @@ internal static class CSharpHlsProduceCommand
         {
             string path = sourceEntry.Path.Replace('\\', '/');
             CSharpHlsSnapshotFileV1 source = sourceEntry.File;
+            if (IsSdkGeneratedSource(path))
+                return new CSharpHlsSourceClassificationFileV1(path, source.Sha256, "UnreferencedSource", [],
+                    "Pinned Microsoft.NET.Sdk generated Compile input; it has no editable project source location.");
             string[] rootIds = companions.Roots.Where(root =>
                     string.Equals(root.SourcePath.Replace('\\', '/'), path, StringComparison.Ordinal))
                 .Select(root => root.RootId).Concat(discoveredIntents.Where(root =>

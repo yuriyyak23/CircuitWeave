@@ -24,14 +24,16 @@ RoslynGeneratorSandboxRequest Request(
     IEnumerable<RoslynSandboxBlob>? analyzers = null,
     IEnumerable<RoslynSandboxBlob>? additional = null,
     RoslynSandboxLimits? limits = null,
-    IEnumerable<RoslynSandboxBlob>? embeddedFiles = null) => new(
+    IEnumerable<RoslynSandboxBlob>? embeddedFiles = null,
+    IEnumerable<RoslynSandboxBlob>? analyzerDependencies = null) => new(
         profile ?? Blob("profile/csc.json", "{}"),
         sources ?? [Blob("sources/a.cs", "class A {}")],
         references ?? [Blob("references/System.Runtime.dll", "reference-bytes")],
         analyzers ?? [Blob("analyzers/generator.dll", "generator-bytes")],
         additional ?? [Blob("additional/input.txt", "additional")],
         new("roslyn", Sha("roslyn"u8)), new("runtime", Sha("runtime"u8)),
-        new("driver", Sha("driver"u8)), limits ?? Limits(), embeddedFiles: embeddedFiles);
+        new("driver", Sha("driver"u8)), limits ?? Limits(), embeddedFiles: embeddedFiles,
+        analyzerDependencies: analyzerDependencies);
 
 RoslynGeneratorSandboxRequest original = Request();
 Check(original.RequestDigest.Length == 64, "request has canonical SHA-256 digest");
@@ -60,6 +62,9 @@ Check(Request(additional: [Blob("additional/changed.txt", "changed")]).RequestDi
 Check(Request(embeddedFiles: [Blob("embedded/source.cs", "embedded-one")]).RequestDigest !=
     Request(embeddedFiles: [Blob("embedded/source.cs", "embedded-two")]).RequestDigest,
     "embedded-source payload bytes participate in request digest");
+Check(Request(analyzerDependencies: [Blob("analyzer-dependencies/packages/dep.dll", "dependency-one")]).RequestDigest !=
+    Request(analyzerDependencies: [Blob("analyzer-dependencies/packages/dep.dll", "dependency-two")]).RequestDigest,
+    "analyzer dependency bytes participate in request digest");
 RoslynSandboxBlob globalConfig = new("analyzer-configs/build.globalconfig",
     "is_global = true\nbuild_property.FeatureFlag = enabled\n"u8, Sha("is_global = true\nbuild_property.FeatureFlag = enabled\n"u8),
     @"C:\work\obj\Build.globalconfig");
@@ -73,13 +78,24 @@ RoslynGeneratorSandboxRequest transportRequest = new(configured.Profile, configu
     configured.References, configured.Analyzers, configured.AdditionalFiles, configured.Roslyn,
     configured.Runtime, configured.Driver, configured.Limits, configured.AnalyzerConfigs,
     [Blob("embedded/source.cs", "class Embedded {}")]);
-byte[] transportDocument = RoslynGeneratorSandboxRequestJsonV1.SerializeCanonical(transportRequest);
-RoslynGeneratorSandboxRequest decodedTransport = RoslynGeneratorSandboxRequestJsonV1.Read(
+RoslynSandboxBlob dependency = Blob("analyzer-dependencies/packages/dep.dll", "dependency-image");
+transportRequest = new(transportRequest.Profile, transportRequest.Sources, transportRequest.References,
+    transportRequest.Analyzers, transportRequest.AdditionalFiles, transportRequest.Roslyn, transportRequest.Runtime,
+    transportRequest.Driver, transportRequest.Limits, transportRequest.AnalyzerConfigs,
+    transportRequest.EmbeddedFiles, [dependency]);
+byte[] transportDocument = RoslynGeneratorSandboxRequestJsonV2.SerializeCanonical(transportRequest);
+RoslynGeneratorSandboxRequest decodedTransport = RoslynGeneratorSandboxRequestJsonV2.Read(
     transportDocument, Sha(transportDocument));
 Check(decodedTransport.RequestDigest == transportRequest.RequestDigest &&
       decodedTransport.AnalyzerConfigs.Single().VirtualPath == @"C:\work\obj\Build.globalconfig" &&
-      decodedTransport.EmbeddedFiles.Single().Sha256 == transportRequest.EmbeddedFiles.Single().Sha256,
+      decodedTransport.EmbeddedFiles.Single().Sha256 == transportRequest.EmbeddedFiles.Single().Sha256 &&
+      decodedTransport.AnalyzerDependencies.Single().Sha256 == dependency.Sha256,
     "canonical request document round-trips every frozen category, original virtual path, limits and request digest");
+bool legacyTransportRefusedDependency = false;
+try { _ = RoslynGeneratorSandboxRequestJsonV1.SerializeCanonical(transportRequest); }
+catch (InvalidOperationException) { legacyTransportRefusedDependency = true; }
+Check(legacyTransportRefusedDependency,
+    "legacy v1 transport refuses to silently drop analyzer dependency inputs");
 var recordingHost = new RecordingSandboxHost();
 bool requestReachedHost = false;
 try { _ = await recordingHost.ExecuteDocumentAsync(transportDocument, Sha(transportDocument)); }
@@ -92,13 +108,13 @@ try
     System.Text.Json.Nodes.JsonObject tamperedTransport = System.Text.Json.Nodes.JsonNode.Parse(transportDocument)!.AsObject();
     tamperedTransport["requestDigest"] = new string('0', 64);
     byte[] tamperedBytes = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(tamperedTransport);
-    _ = RoslynGeneratorSandboxRequestJsonV1.Read(tamperedBytes, Sha(tamperedBytes));
+    _ = RoslynGeneratorSandboxRequestJsonV2.Read(tamperedBytes, Sha(tamperedBytes));
 }
 catch (InvalidDataException) { rejectedTamperedTransport = true; }
 Check(rejectedTamperedTransport,
     "request document must refuse modified content even when a caller supplies a matching outer SHA");
 bool rejectedTransportOuterSha = false;
-try { _ = RoslynGeneratorSandboxRequestJsonV1.Read(transportDocument, new string('0', 64)); }
+try { _ = RoslynGeneratorSandboxRequestJsonV2.Read(transportDocument, new string('0', 64)); }
 catch (InvalidDataException) { rejectedTransportOuterSha = true; }
 Check(rejectedTransportOuterSha, "request document must enforce an independent external SHA pin");
 Check(Request(sources: [new RoslynSandboxBlob("sources/a.cs", "class A {}"u8, Sha("class A {}"u8), @"C:\work\src\A.cs")]).Sources[0].VirtualPath == @"C:\work\src\A.cs",
@@ -115,6 +131,7 @@ Refuse(() => new RoslynSandboxBlob("sources/a.cs", "x"u8, Sha("y"u8)), "altered 
 Refuse(() => Request(sources: []), "missing source closure refused");
 Refuse(() => Request(references: []), "missing reference closure refused");
 Refuse(() => Request(sources: [Blob("references/source.cs", "x")]), "role path mismatch refused");
+Refuse(() => Request(analyzerDependencies: [Blob("analyzers/dependency.dll", "x")]), "analyzer dependency role path mismatch refused");
 Refuse(() => Request(additional: [Blob("additional/same.txt", "x"), Blob("additional/same.txt", "y")]),
     "duplicate sandbox path refused");
 Refuse(() => Request(limits: Limits() with { MaxCpuQuotaMicros = 100_001 }), "invalid CPU bound refused");

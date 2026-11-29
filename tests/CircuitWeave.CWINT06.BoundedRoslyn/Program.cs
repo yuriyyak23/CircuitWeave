@@ -9,6 +9,7 @@ using CircuitWeave.Contracts;
 using CircuitWeave.Frontend;
 using CircuitWeave.Frontend.Roslyn;
 using CircuitWeave.HWIR;
+using CircuitWeave.ToolBridge;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 
@@ -41,22 +42,34 @@ const string Original = """
                 op2 == 0 ? 0UL : op1;
             public static uint MinUnsigned(uint a, uint b) => a < b ? a : b;
             public static uint AtMostUnsigned(uint a, uint b) => a <= b ? a : b;
+            public static ulong MinUnsigned64(ulong a, ulong b) => a < b ? a : b;
+            public static long MinSigned64(long a, long b) => a < b ? a : b;
+            public static ulong AddUnsigned64(ulong a, ulong b) => unchecked(a + b);
+            public static long SubSigned64(long a, long b) => unchecked(a - b);
+            public static long MultiplySigned64(long a, long b) => unchecked(a * b);
             public static int AtMostSigned(int a, int b) => a <= b ? a : b;
             public static uint NotEqual(uint a, uint b) => a != b ? a : b;
             public static int MinSigned(int a, int b) => a < b ? a : b;
             public static uint MaxUnsigned(uint a, uint b) => a > b ? a : b;
             public static uint AtLeastUnsigned(uint a, uint b) => a >= b ? a : b;
+            public static uint SelectByBitwiseConditions(uint a, uint b, uint c) => (a != b & b != c) ? a : c;
+            public static uint SelectByShortCircuitConditions(uint a, uint b, uint c) => (a != b && b != c) ? a : c;
             public static int AtLeastSigned(int a, int b) => a >= b ? a : b;
             public static int MaxSigned(int a, int b) => a > b ? a : b;
             public static uint ShiftLeft32(uint value, int count) => value << count;
             public static int ShiftSigned32(int value, int count) =>
                 SignedShiftHelper(value, count);
             private static int SignedShiftHelper(int value, int count) => value >> count;
+            public static ulong ShiftLeftUnsigned64(ulong value, int count) => value << count;
             public static ulong ShiftUnsigned64(ulong value, int count) => value >> count;
             public static long ShiftSigned64(long value, int count) => value << count;
             public static int Not32(int value) => ~value;
             public static bool NotBoolean(bool value) => !value;
+            public static bool LogicalAnd(bool left, bool right) => left && right;
+            public static bool LogicalOr(bool left, bool right) => left || right;
             public static long Negate64(long value) => unchecked(-value);
+            public static char MinChar(char a, char b) => a <= b ? a : b;
+            public static int AddChars(char a, char b) => a + b;
         }
     }
     """;
@@ -225,13 +238,21 @@ var extraSpecs = new (string Name, string[] Parameters, string ReturnType, int W
 {
     ("ShiftLeft32", ["System.UInt32", "System.Int32"], "System.UInt32", 32, "unsigned"),
     ("ShiftSigned32", ["System.Int32", "System.Int32"], "System.Int32", 32, "signed"),
+    ("ShiftLeftUnsigned64", ["System.UInt64", "System.Int32"], "System.UInt64", 64, "unsigned"),
     ("ShiftUnsigned64", ["System.UInt64", "System.Int32"], "System.UInt64", 64, "unsigned"),
     ("ShiftSigned64", ["System.Int64", "System.Int32"], "System.Int64", 64, "signed"),
     ("Not32", ["System.Int32"], "System.Int32", 32, "signed"),
     ("NotBoolean", ["System.Boolean"], "System.Boolean", 1, "unsigned"),
+    ("LogicalAnd", ["System.Boolean", "System.Boolean"], "System.Boolean", 1, "unsigned"),
+    ("LogicalOr", ["System.Boolean", "System.Boolean"], "System.Boolean", 1, "unsigned"),
     ("Negate64", ["System.Int64"], "System.Int64", 64, "signed"),
     ("ConditionalZeroIfEqualZero", ["System.UInt64", "System.UInt64"], "System.UInt64", 64, "unsigned"),
     ("MinUnsigned", ["System.UInt32", "System.UInt32"], "System.UInt32", 32, "unsigned"),
+    ("MinUnsigned64", ["System.UInt64", "System.UInt64"], "System.UInt64", 64, "unsigned"),
+    ("MinSigned64", ["System.Int64", "System.Int64"], "System.Int64", 64, "signed"),
+    ("AddUnsigned64", ["System.UInt64", "System.UInt64"], "System.UInt64", 64, "unsigned"),
+    ("SubSigned64", ["System.Int64", "System.Int64"], "System.Int64", 64, "signed"),
+    ("MultiplySigned64", ["System.Int64", "System.Int64"], "System.Int64", 64, "signed"),
     ("AtMostUnsigned", ["System.UInt32", "System.UInt32"], "System.UInt32", 32, "unsigned"),
     ("AtMostSigned", ["System.Int32", "System.Int32"], "System.Int32", 32, "signed"),
     ("NotEqual", ["System.UInt32", "System.UInt32"], "System.UInt32", 32, "unsigned"),
@@ -239,7 +260,11 @@ var extraSpecs = new (string Name, string[] Parameters, string ReturnType, int W
     ("MaxUnsigned", ["System.UInt32", "System.UInt32"], "System.UInt32", 32, "unsigned"),
     ("AtLeastUnsigned", ["System.UInt32", "System.UInt32"], "System.UInt32", 32, "unsigned"),
     ("AtLeastSigned", ["System.Int32", "System.Int32"], "System.Int32", 32, "signed"),
-    ("MaxSigned", ["System.Int32", "System.Int32"], "System.Int32", 32, "signed")
+    ("MaxSigned", ["System.Int32", "System.Int32"], "System.Int32", 32, "signed"),
+    ("SelectByBitwiseConditions", ["System.UInt32", "System.UInt32", "System.UInt32"], "System.UInt32", 32, "unsigned"),
+    ("SelectByShortCircuitConditions", ["System.UInt32", "System.UInt32", "System.UInt32"], "System.UInt32", 32, "unsigned"),
+    ("MinChar", ["System.Char", "System.Char"], "System.Char", 16, "unsigned"),
+    ("AddChars", ["System.Char", "System.Char"], "System.Int32", 32, "signed")
 };
 Dictionary<string, HardwareFrontendResult> extras = extraSpecs.ToDictionary(s => s.Name,
     s => Extract(input, Binding(input, s.Name, s.Parameters, s.ReturnType,
@@ -268,8 +293,16 @@ string unsignedCompareMlir = circtLowerer.LowerToMlir(
 string signedCompareMlir = circtLowerer.LowerToMlir(
     new ScalarCombinationalHardwareIrValidator().Validate(extras["MinSigned"].CandidateDesign!).Validated!,
     new HardwareBackendOptions("circt-cli", "", null, new Dictionary<string, string>())).Text;
+string charCompareMlir = circtLowerer.LowerToMlir(
+    new ScalarCombinationalHardwareIrValidator().Validate(extras["MinChar"].CandidateDesign!).Validated!,
+    new HardwareBackendOptions("circt-cli", "", null, new Dictionary<string, string>())).Text;
 Check(unsignedCompareMlir.Contains("comb.icmp bin ult", StringComparison.Ordinal) &&
       signedCompareMlir.Contains("comb.icmp bin slt", StringComparison.Ordinal) &&
+      charCompareMlir.Contains("comb.icmp bin slt", StringComparison.Ordinal) &&
+      charCompareMlir.Contains("comb.concat", StringComparison.Ordinal) &&
+      charCompareMlir.Contains("hw.output", StringComparison.Ordinal),
+    "CIRCT lowering must preserve signed/unsigned comparison widths. Char MLIR: " + charCompareMlir);
+Check(
       circtLowerer.LowerToMlir(
           new ScalarCombinationalHardwareIrValidator().Validate(extras["MaxUnsigned"].CandidateDesign!).Validated!,
           new HardwareBackendOptions("circt-cli", "", null, new Dictionary<string, string>())).Text
@@ -377,8 +410,18 @@ static BigInteger Evaluate(HwDesign design, params BigInteger[] args)
     return values[module.Nodes.OfType<HwOutputDriveNode>().Single().Value];
 }
 static int ToSigned32(BigInteger bits) => unchecked((int)(uint)(bits & uint.MaxValue));
+static long ToSigned64(BigInteger bits) => unchecked((long)(ulong)(bits & ulong.MaxValue));
 uint[] edges = [0u, 1u, 2u, 7u, 0x80000000u, 0xffffffffu, 0x7fffffffu, 0x5a5a5a5au];
 int vectors = 0;
+foreach (uint a in edges)
+foreach (uint b in edges)
+foreach (uint c in edges)
+{
+    Check((uint)Evaluate(extras["SelectByShortCircuitConditions"].CandidateDesign!, a, b, c) ==
+        (uint)Golden("SelectByShortCircuitConditions", a, b, c),
+        "C# short-circuit compound selector mismatch");
+    vectors++;
+}
 foreach (uint a in edges)
 foreach (uint b in edges)
 {
@@ -386,6 +429,16 @@ foreach (uint b in edges)
         (uint)Golden("AddWord", a, b), "Golden AddWord differential mismatch");
     Check((uint)Evaluate(subtraction.CandidateDesign!, a, b) ==
         (uint)Golden("SubWord", a, b), "Golden SubWord differential mismatch");
+    vectors += 2;
+}
+char[] charEdges = ['\0', '\u0001', '\u007f', '\u0080', '\u7fff', '\u8000', '\uffff'];
+foreach (char a in charEdges)
+foreach (char b in charEdges)
+{
+    Check((ushort)Evaluate(extras["MinChar"].CandidateDesign!, (ushort)a, (ushort)b) ==
+        (ushort)(char)Golden("MinChar", a, b), "C# Char comparison/selection mismatch");
+    Check((int)Evaluate(extras["AddChars"].CandidateDesign!, (ushort)a, (ushort)b) ==
+        (int)Golden("AddChars", a, b), "C# Char numeric promotion/addition mismatch");
     vectors += 2;
 }
 foreach (uint x in edges)
@@ -399,6 +452,17 @@ foreach (bool value in new[] { false, true })
     Check((Evaluate(extras["NotBoolean"].CandidateDesign!, value ? BigInteger.One : BigInteger.Zero) != BigInteger.Zero) ==
           (bool)Golden("NotBoolean", value), "C# logical Boolean negation mismatch");
     vectors++;
+}
+foreach (bool left in new[] { false, true })
+foreach (bool right in new[] { false, true })
+{
+    BigInteger leftBits = left ? BigInteger.One : BigInteger.Zero;
+    BigInteger rightBits = right ? BigInteger.One : BigInteger.Zero;
+    Check((Evaluate(extras["LogicalAnd"].CandidateDesign!, leftBits, rightBits) != BigInteger.Zero) ==
+          (bool)Golden("LogicalAnd", left, right), "Pure C# Boolean short-circuit && mismatch");
+    Check((Evaluate(extras["LogicalOr"].CandidateDesign!, leftBits, rightBits) != BigInteger.Zero) ==
+          (bool)Golden("LogicalOr", left, right), "Pure C# Boolean short-circuit || mismatch");
+    vectors += 2;
 }
 // The shift reference is compiled from the exact, test-owned C# methods;
  // mask count semantics cover negative, width, width+1 and maximum values.
@@ -420,6 +484,9 @@ foreach (int count in counts)
 foreach (ulong u in word64)
 foreach (int count in counts)
 {
+    Check((ulong)Evaluate(extras["ShiftLeftUnsigned64"].CandidateDesign!, u, count) ==
+        (ulong)Golden("ShiftLeftUnsigned64", u, count),
+        "C# masked UInt64 left shift mismatch");
     long signed = unchecked((long)u);
     Check((ulong)Evaluate(extras["ShiftUnsigned64"].CandidateDesign!, u, count) ==
         (ulong)Golden("ShiftUnsigned64", u, count),
@@ -427,7 +494,7 @@ foreach (int count in counts)
     Check((ulong)Evaluate(extras["ShiftSigned64"].CandidateDesign!, signed, count) ==
         unchecked((ulong)(long)Golden("ShiftSigned64", signed, count)),
         "C# masked Int64 left shift mismatch");
-    vectors += 2;
+    vectors += 3;
 }
 foreach (uint u in word32)
 {
@@ -484,6 +551,76 @@ foreach (uint b in compareEdges)
         "Signed greater-than/mux changed max semantics");
     vectors += 8;
 }
+foreach (ulong a in word64)
+foreach (ulong b in word64)
+{
+    Check((ulong)Evaluate(extras["MinUnsigned64"].CandidateDesign!, a, b) == Math.Min(a, b),
+        "Unsigned 64-bit less-than and mux changed min semantics");
+    long signedA = unchecked((long)a), signedB = unchecked((long)b);
+    Check(ToSigned64(Evaluate(extras["MinSigned64"].CandidateDesign!, signedA, signedB)) == Math.Min(signedA, signedB),
+        "Signed 64-bit less-than and mux changed min semantics");
+    Check((ulong)Evaluate(extras["AddUnsigned64"].CandidateDesign!, a, b) ==
+        (ulong)Golden("AddUnsigned64", a, b), "Unsigned 64-bit wrap addition mismatch");
+    Check(ToSigned64(Evaluate(extras["SubSigned64"].CandidateDesign!, signedA, signedB)) ==
+        (long)Golden("SubSigned64", signedA, signedB), "Signed 64-bit wrap subtraction mismatch");
+    Check(ToSigned64(Evaluate(extras["MultiplySigned64"].CandidateDesign!, signedA, signedB)) ==
+        (long)Golden("MultiplySigned64", signedA, signedB), "Signed 64-bit wrap multiplication mismatch");
+    vectors += 5;
+}
+foreach (uint a in compareEdges)
+foreach (uint b in compareEdges)
+foreach (uint c in compareEdges)
+{
+    Check((uint)Evaluate(extras["SelectByBitwiseConditions"].CandidateDesign!, a, b, c) ==
+        (a != b & b != c ? a : c), "Non-short-circuit Boolean condition and scalar mux changed semantics");
+    vectors++;
+}
+string? firtoolPath = Environment.GetEnvironmentVariable("CWINT05_FIRTOOL");
+if (OperatingSystem.IsLinux() && !string.IsNullOrWhiteSpace(firtoolPath))
+{
+    string workspace = System.IO.Path.Combine(System.IO.Path.GetFullPath(System.IO.Path.GetTempPath()),
+        "cw-int06-bitwise-selector-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(workspace);
+    try
+    {
+        var bridge = new PinnedProcessToolBridge(
+            [new PinnedTool("firtool", firtoolPath, CirctScalarCandidateEmitter.QualifiedExecutableSha256)],
+            new ToolBridgeSecurityOptions { MaxConcurrentProcesses = 1, MaximumTimeout = TimeSpan.FromMinutes(2) });
+        foreach (string candidateName in new[] { "SelectByBitwiseConditions", "SelectByShortCircuitConditions", "LogicalAnd", "LogicalOr", "ShiftLeftUnsigned64", "ShiftUnsigned64", "ShiftSigned64", "MinUnsigned64", "MinSigned64", "AddUnsigned64", "SubSigned64", "MultiplySigned64", "MinChar", "AddChars" })
+        {
+            HwValidationResult scalarValidation = new ScalarCombinationalHardwareIrValidator()
+                .Validate(extras[candidateName].CandidateDesign!);
+            Check(scalarValidation.Accepted && scalarValidation.Validated is not null,
+                "Scalar validator rejected supported candidate " + candidateName + ": " +
+                string.Join("; ", scalarValidation.Diagnostics.Select(d => d.Code + ":" + d.Message)));
+            CirctScalarCandidateArtifacts rtl = new CirctScalarCandidateEmitter(bridge)
+                .EmitCandidateAsync(scalarValidation.Validated!, workspace, "firtool").GetAwaiter().GetResult();
+            Check(rtl.CirctVersionExitCode == 0 && rtl.CirctExportExitCode == 0 &&
+                  rtl.SystemVerilogText.Length > 0 && rtl.SystemVerilogSha256.Length == 64,
+                "Pinned firtool did not emit candidate RTL for " + candidateName);
+            if (candidateName is "MinChar" or "AddChars")
+                Check(rtl.SystemVerilogText.Contains("owned/Words.cs:", StringComparison.Ordinal),
+                    "CIRCT dropped the pinned C# source location for " + candidateName);
+            if (candidateName == "MinChar")
+            {
+                HwSourceOrigin rootOrigin = extras["MinChar"].CandidateDesign!.Modules.Single().Origin!;
+                string assignRow = rtl.SystemVerilogText.Split('\n').Single(row =>
+                    row.TrimStart().StartsWith("assign result =", StringComparison.Ordinal));
+                System.Text.RegularExpressions.Match location = System.Text.RegularExpressions.Regex.Match(
+                    assignRow, @"owned/Words\.cs:(?<line>[0-9]+):\{(?<columns>[0-9,]+)\}",
+                    System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+                int[] columns = location.Success ? location.Groups["columns"].Value.Split(',')
+                    .Select(value => int.Parse(value, System.Globalization.CultureInfo.InvariantCulture)).ToArray() : [];
+                Check(location.Success &&
+                      int.Parse(location.Groups["line"].Value, System.Globalization.CultureInfo.InvariantCulture) == rootOrigin.Line &&
+                      rootOrigin.Column is int sourceColumn && columns.Contains(sourceColumn),
+                    "CIRCT output assignment location did not bind the HWIR root source origin: " + assignRow);
+            }
+        }
+        Console.WriteLine("CW-INT-06 pinned firtool 1.160.0 Boolean logic, 64-bit shift, comparison and arithmetic RTL: CandidateOnly");
+    }
+    finally { Directory.Delete(workspace, recursive: true); }
+}
 foreach (var spec in extraSpecs)
 {
     HardwareBindingEntry b = Binding(input, spec.Name, spec.Parameters,
@@ -492,6 +629,16 @@ foreach (var spec in extraSpecs)
         Extract(input, b, pins).Admission.TypedBodyDigest,
         "Generic shift/unary canonical digest not stable: " + spec.Name);
 }
+HwDesign valid64Shift = extras["ShiftUnsigned64"].CandidateDesign!;
+HwModule valid64ShiftModule = valid64Shift.Modules.Single();
+HwNode[] invalid64ShiftNodes = valid64ShiftModule.Nodes.Select(node =>
+    node is HwOperationNode operation && operation.Opcode == "lshr64_mask6"
+        ? operation with { ResultType = new HwBitVectorType(32, HwSignedness.Unsigned) }
+        : node).ToArray();
+HwDesign invalid64Shift = valid64Shift with
+{ Modules = [valid64ShiftModule with { Nodes = invalid64ShiftNodes }] };
+Check(!new ScalarCombinationalHardwareIrValidator().Validate(invalid64Shift).Accepted,
+    "Scalar validator must refuse a 64-bit shift opcode with a narrowed result type");
 // An arithmetically wrong but validator-admitted shift must fail the IL differential.
 HwDesign signedShift = extras["ShiftSigned32"].CandidateDesign!;
 HwModule signedModule = signedShift.Modules.Single();
@@ -570,6 +717,13 @@ catch (OperationCanceledException) { }
 Refuses("Run", "namespace GoldenShape { public static class Words { " +
     "public static uint Run(uint a, uint b) => checked(a + b); } }",
     ["System.UInt32", "System.UInt32"], "System.UInt32", 32);
+Refuses("LogicalAndWithEffect", "namespace GoldenShape { public static class Words { " +
+    "public static bool LogicalAndWithEffect(bool a) => a && MayThrow(); " +
+    "private static bool MayThrow() { throw new System.Exception(); } } }",
+    ["System.Boolean"], "System.Boolean", 1);
+Refuses("Run", "namespace GoldenShape { public static class Words { " +
+    "public static long Run(long a, long b) => checked(a * b); } }",
+    ["System.Int64", "System.Int64"], "System.Int64", 64);
 Refuses("Run", "namespace GoldenShape { public static class Words { " +
     "public static uint Run(uint a) => Run(a); } }",
     ["System.UInt32"], "System.UInt32", 32);
@@ -591,9 +745,12 @@ Refuses("Run", "namespace GoldenShape { public static class Words { " +
 Refuses("Run", "namespace GoldenShape { public static class Words { " +
     "public static uint Run(uint a) => unchecked((uint)(object)a); } }",
     ["System.UInt32"], "System.UInt32", 32);
+Refuses("CharAddChecked", "namespace GoldenShape { public static class Words { " +
+    "public static int CharAddChecked(char a, char b) => checked(a + b); } }",
+    ["System.Char", "System.Char"], "System.Int32", 32);
 
 // Negative semantics: reject checked negation, promoted/narrowing shifts,
-// unsigned-right-shift and compound Boolean conditions.
+// and unsigned-right-shift.
 Refuses("Run", "namespace GoldenShape { public static class Words { " +
     "public static int Run(int a) => checked(-a); } }",
     ["System.Int32"], "System.Int32", 32);
@@ -603,9 +760,6 @@ Refuses("Run", "namespace GoldenShape { public static class Words { " +
 Refuses("Run", "namespace GoldenShape { public static class Words { " +
     "public static uint Run(uint a, int b) => a >>> b; } }",
     ["System.UInt32", "System.Int32"], "System.UInt32", 32);
-Refuses("CompoundCondition", "namespace GoldenShape { public static class Words { " +
-    "public static uint CompoundCondition(uint a, uint b) => (a != b && a != 0) ? a : b; } }",
-    ["System.UInt32", "System.UInt32"], "System.UInt32", 32);
 Refuses("OverloadedNot", "namespace GoldenShape { public struct Flag { public static Flag operator !(Flag value) => value; } " +
     "public static class Words { public static Flag OverloadedNot(Flag value) => !value; } }",
     ["GoldenShape.Flag"], "GoldenShape.Flag", 1);
@@ -616,7 +770,8 @@ initial[0] ^= 1;
 Check(Extract(input, add, pins).Admission.TypedBodyDigest == addition.Admission.TypedBodyDigest,
     "Mutable caller array changed frozen source behavior");
 Console.WriteLine("CW-INT-06 test-only Golden-shaped IL differential: " + vectors +
-    " vectors PASS; mutation detection PASS; refusal/replay PASS; no native/RTL qualification");
+    " vectors PASS; mutation detection PASS; refusal/replay PASS; RTL=" +
+    (OperatingSystem.IsLinux() && !string.IsNullOrWhiteSpace(firtoolPath) ? "CandidateOnly" : "NotRun"));
 Console.WriteLine("CANDIDATE ADD HWIR SHA256=" + addition.Admission.TypedBodyDigest);
 Console.WriteLine("CANDIDATE SUB HWIR SHA256=" + subtraction.Admission.TypedBodyDigest);
 Console.WriteLine("CANDIDATE SEXT HWIR SHA256=" + signExtension.Admission.TypedBodyDigest);

@@ -227,9 +227,15 @@ public static class CSharpHlsCompanionResolverV1
                         node.PinnedTrees.ContainsKey(root.SourcePath)).Take(2).ToArray();
                     if (owners.Length != 1 || !sourceAssemblies.TryGetValue(root.SourcePath, out string? sourceAssembly) ||
                         sourceAssembly != root.AssemblyName)
+                    {
+                        string expectedAssembly = root.AssemblyName.Length > 96 ? root.AssemblyName[..96] : root.AssemblyName;
+                        string capturedAssembly = sourceAssemblies.TryGetValue(root.SourcePath, out string? captured)
+                            ? captured.Length > 96 ? captured[..96] : captured : "<missing>";
                         throw new CSharpHlsRootResolutionException("CWHLS1103",
-                            "Companion source path and assembly do not identify one captured project node: " + root.RootId,
+                            $"Companion source path and assembly do not identify one captured project node: {root.RootId}; " +
+                            $"ownerCount={owners.Length}; expectedAssembly={expectedAssembly}; capturedAssembly={capturedAssembly}",
                             root.SourcePath, root.DeclarationStart, root.DeclarationLength);
+                    }
                     HardwareBindingEntry binding = ResolveRoot(root, (CSharpCompilation)owners[0].Compilation,
                         inputs, repository, commit);
                     bindings.Add(binding);

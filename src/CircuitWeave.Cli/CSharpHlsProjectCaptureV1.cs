@@ -1,5 +1,7 @@
 using System.Security.Cryptography;
 using System.IO.Compression;
+using System.Reflection.Metadata;
+using System.Reflection.PortableExecutable;
 using System.Text;
 using System.Text.Json;
 using System.Xml;
@@ -16,6 +18,8 @@ public sealed record CSharpHlsProjectCaptureResultV1(string SchemaVersion, strin
 public static class CSharpHlsProjectCaptureV1
 {
     public const string Schema = "circuitweave.csharp-hls-sdk-project-capture/v1";
+    public const string SchemaWithHostAttestation = "circuitweave.csharp-hls-sdk-project-capture/v2";
+    public const string SdkGeneratedSourcePrefix = "sdk-generated/";
     private const int MaxProjectBytes = 2 * 1024 * 1024;
     // Studio's captured-source reader caps each displayed source at 2 MiB.
     private const int MaxSourceFileBytes = 2 * 1024 * 1024;
@@ -25,19 +29,25 @@ public static class CSharpHlsProjectCaptureV1
     private static StringComparer PathComparer => OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
 
     public static CSharpHlsProjectCaptureResultV1 Capture(string projectPath,
-        string targetFramework, string configuration, string referencePackPath, string sdkVersion)
+        string targetFramework, string configuration, string referencePackPath, string sdkVersion,
+        string? pinnedDotnetRoot = null)
     {
+        string dotnetRoot = string.IsNullOrWhiteSpace(pinnedDotnetRoot)
+            ? CSharpHlsMsBuildEvaluatorV1.DotnetRoot : Path.GetFullPath(pinnedDotnetRoot);
+        if (!Path.IsPathFullyQualified(dotnetRoot) || !Directory.Exists(dotnetRoot))
+            throw new InvalidDataException("Pinned .NET SDK root must be an existing absolute directory.");
         HashSet<string> activeProjects = new(OperatingSystem.IsWindows()
             ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
         HashSet<string> capturedProjects = new(OperatingSystem.IsWindows()
             ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
         return CaptureGraph(projectPath, targetFramework, configuration, referencePackPath, sdkVersion,
-            activeProjects, capturedProjects, null, 0);
+            activeProjects, capturedProjects, null, 0, dotnetRoot);
     }
 
     private static CSharpHlsProjectCaptureResultV1 CaptureGraph(string projectPath,
         string targetFramework, string configuration, string referencePackPath, string sdkVersion,
-        HashSet<string> activeProjects, HashSet<string> capturedProjects, string? graphRoot, int depth)
+        HashSet<string> activeProjects, HashSet<string> capturedProjects, string? graphRoot, int depth,
+        string dotnetRoot)
     {
         string canonicalProjectPath = Path.GetFullPath(projectPath);
         if (depth > CSharpHlsRequestReaderV2.MaxProjectGraphDepth ||
@@ -49,7 +59,7 @@ public static class CSharpHlsProjectCaptureV1
         {
             CSharpHlsProjectCaptureResultV1 result = CaptureSingle(canonicalProjectPath, targetFramework, configuration, referencePackPath,
                 sdkVersion, activeProjects, capturedProjects,
-                graphRoot ?? Path.GetDirectoryName(canonicalProjectPath)!, depth);
+                graphRoot ?? Path.GetDirectoryName(canonicalProjectPath)!, depth, dotnetRoot);
             if (depth == 0) ValidateGraphAggregate(result.Snapshot);
             return result;
         }
@@ -58,7 +68,8 @@ public static class CSharpHlsProjectCaptureV1
 
     private static CSharpHlsProjectCaptureResultV1 CaptureSingle(string projectPath,
         string targetFramework, string configuration, string referencePackPath, string sdkVersion,
-        HashSet<string> activeProjects, HashSet<string> capturedProjects, string graphRoot, int depth)
+        HashSet<string> activeProjects, HashSet<string> capturedProjects, string graphRoot, int depth,
+        string dotnetRoot)
     {
         string project = Path.GetFullPath(projectPath);
         string projectRoot = Path.GetDirectoryName(project) ?? throw new InvalidDataException("Project has no directory.");
@@ -69,7 +80,7 @@ public static class CSharpHlsProjectCaptureV1
             "net11.0" => "11.0.0",
             _ => ""
         };
-        string expectedReferencePack = Path.Combine(CSharpHlsMsBuildEvaluatorV1.DotnetRoot,
+        string expectedReferencePack = Path.Combine(dotnetRoot,
             "packs", "Microsoft.NETCore.App.Ref", referencePackVersion, "ref", targetFramework);
         if (!Path.IsPathFullyQualified(projectPath) || !Path.IsPathFullyQualified(referencePackPath) ||
             string.IsNullOrWhiteSpace(sdkVersion) ||
@@ -113,6 +124,7 @@ public static class CSharpHlsProjectCaptureV1
         List<XElement> compileItems = [];
         List<XElement> additionalFileItems = [];
         List<XElement> embeddedFileItems = [];
+        List<XElement> analyzerItems = [];
         List<XElement> fileReferences = [];
         List<XElement> projectReferences = [];
         List<XElement> packageReferences = [];
@@ -146,6 +158,9 @@ public static class CSharpHlsProjectCaptureV1
                     else if (item.Name.LocalName == "EmbeddedFiles" && item.Attributes().Count() == 1 &&
                         item.Attribute("Include") is not null && !item.HasElements && item.Value.Length == 0)
                         embeddedFileItems.Add(item);
+                    else if (item.Name.LocalName == "Analyzer" && item.Attributes().Count() == 1 &&
+                        item.Attribute("Include") is not null && !item.HasElements && item.Value.Length == 0)
+                        analyzerItems.Add(item);
                     else if (item.Name.LocalName == "Reference" && item.Attributes().Count() == 1 &&
                         item.Attribute("Include") is not null && item.Elements().Count() == 1 &&
                         item.Elements().Single().Name.LocalName == "HintPath" &&
@@ -160,7 +175,7 @@ public static class CSharpHlsProjectCaptureV1
                         packageReferences.Add(item);
                     else
                         throw ProjectLocationError(project, item, "Unsupported project item: " + item.Name.LocalName +
-                            ". Only unconditional Compile, AdditionalFiles and EmbeddedFiles Include paths, file-backed Reference HintPath items, exact-version PackageReference items and bounded ProjectReference Include paths are supported.");
+                            ". Only unconditional Compile, Analyzer, AdditionalFiles and EmbeddedFiles Include paths, file-backed Reference HintPath items, exact-version PackageReference items and bounded ProjectReference Include paths are supported.");
                 }
             }
             else
@@ -168,21 +183,38 @@ public static class CSharpHlsProjectCaptureV1
         }
 
         Require(properties, "TargetFramework", targetFramework);
-        Require(properties, "LangVersion", "15.0");
-        string defaultCompileItems = properties.GetValueOrDefault("EnableDefaultCompileItems") ??
-            throw new InvalidDataException("EnableDefaultCompileItems must be explicit.");
+        // The pinned SDK resolves an omitted LangVersion deterministically. Accept
+        // that SDK default only when isolated evaluation confirms 15.0; an explicit
+        // project value must still match the supported language.
+        if (properties.TryGetValue("LangVersion", out string? configuredLanguageVersion) &&
+            configuredLanguageVersion != "15.0")
+            throw new InvalidDataException("LangVersion must be omitted or explicitly set to 15.0.");
+        // Microsoft.NET.Sdk defaults Compile discovery to enabled. The isolated
+        // evaluation below remains authoritative and must resolve to this value.
+        string defaultCompileItems = properties.GetValueOrDefault("EnableDefaultCompileItems", "true");
         if (defaultCompileItems is not ("true" or "false"))
             throw new InvalidDataException("EnableDefaultCompileItems must be true or false.");
-        Require(properties, "ImplicitUsings", "disable");
-        Require(properties, "Nullable", "disable");
-        Require(properties, "OutputType", "Library");
-        Require(properties, "GenerateAssemblyInfo", "false");
-        Require(properties, "GenerateTargetFrameworkAttribute", "false");
-        Require(properties, "AllowUnsafeBlocks", "false");
+        string implicitUsings = properties.GetValueOrDefault("ImplicitUsings", string.Empty);
+        if (implicitUsings is not ("" or "disable"))
+            throw new InvalidDataException("ImplicitUsings must be disabled by the pinned SDK default or explicitly set to disable.");
+        string nullable = properties.GetValueOrDefault("Nullable", string.Empty);
+        if (nullable is not ("" or "disable"))
+            throw new InvalidDataException("Nullable must be disabled by the pinned SDK default or explicitly set to disable.");
+        string outputType = properties.GetValueOrDefault("OutputType", "Library");
+        if (outputType != "Library")
+            throw new InvalidDataException("OutputType must evaluate to Library.");
+        string generateAssemblyInfo = properties.GetValueOrDefault("GenerateAssemblyInfo", "true");
+        if (generateAssemblyInfo is not ("true" or "false"))
+            throw new InvalidDataException("GenerateAssemblyInfo must evaluate to true or false.");
+        string generateTargetFrameworkAttribute = properties.GetValueOrDefault("GenerateTargetFrameworkAttribute", "true");
+        if (generateTargetFrameworkAttribute is not ("true" or "false"))
+            throw new InvalidDataException("GenerateTargetFrameworkAttribute must evaluate to true or false.");
+        string allowUnsafe = properties.GetValueOrDefault("AllowUnsafeBlocks", "false");
+        if (allowUnsafe != "false")
+            throw new InvalidDataException("AllowUnsafeBlocks must evaluate to false.");
         if (properties.GetValueOrDefault("CheckForOverflowUnderflow", "false") != "false")
             throw new InvalidDataException("Checked arithmetic project mode is outside hwp-scalar-v1.");
-        string assemblyName = properties.GetValueOrDefault("AssemblyName") ??
-            throw new InvalidDataException("AssemblyName must be explicit.");
+        string assemblyName = properties.GetValueOrDefault("AssemblyName") ?? Path.GetFileNameWithoutExtension(project);
         if (assemblyName.Length is < 1 or > 128 || compileItems.Count > MaxFiles ||
             (compileItems.Count == 0 && defaultCompileItems != "true"))
             throw new InvalidDataException("Assembly or Compile item count is outside limits.");
@@ -194,13 +226,23 @@ public static class CSharpHlsProjectCaptureV1
                 Path.IsPathRooted(include) || include.Contains('$') || include.Contains('%'))
                 throw new InvalidDataException("Explicit Compile Include must be a relative file path without properties or wildcards: " + include);
         }
-        foreach (XElement item in additionalFileItems.Concat(embeddedFileItems))
+        foreach (XElement item in additionalFileItems.Concat(embeddedFileItems).Concat(analyzerItems))
         {
             string include = item.Attribute("Include")!.Value.Trim();
             if (string.IsNullOrWhiteSpace(include) || include.Contains('*') || include.Contains('?') ||
                 Path.IsPathRooted(include) || include.Contains('$') || include.Contains('%'))
                 throw ProjectLocationError(project, item,
                     item.Name.LocalName + " Include must be a relative file path without properties or wildcards: " + include);
+            if (item.Name.LocalName == "Analyzer")
+            {
+                if (!Path.GetExtension(include).Equals(".dll", StringComparison.OrdinalIgnoreCase))
+                    throw ProjectLocationError(project, item, "Project Analyzer Include must be a .dll path: " + include);
+                string analyzerPath = Path.GetFullPath(Path.Combine(projectRoot,
+                    include.Replace('\\', Path.DirectorySeparatorChar)));
+                if (!IsUnder(projectRoot, analyzerPath))
+                    throw ProjectLocationError(project, item,
+                        "Project Analyzer Include must resolve beneath the project root: " + include);
+            }
         }
         foreach (XElement item in fileReferences)
         {
@@ -225,7 +267,7 @@ public static class CSharpHlsProjectCaptureV1
         // Compile items or defines to the captured snapshot.
         PackageMetadataCaptureV1? packageCapture = packageReferences.Count == 0
             ? null
-            : CapturePackageMetadataReferences(project, projectRoot, targetFramework, packageReferences);
+            : CapturePackageMetadataReferences(project, projectRoot, targetFramework, packageReferences, dotnetRoot);
 
         Dictionary<string, string> expectedProperties = new(StringComparer.Ordinal)
         {
@@ -234,17 +276,17 @@ public static class CSharpHlsProjectCaptureV1
             ["AssemblyName"] = assemblyName,
             ["LangVersion"] = "15.0",
             ["EnableDefaultCompileItems"] = defaultCompileItems,
-            ["ImplicitUsings"] = "disable",
-            ["Nullable"] = "disable",
-            ["OutputType"] = "Library",
-            ["GenerateAssemblyInfo"] = "false",
-            ["GenerateTargetFrameworkAttribute"] = "false",
-            ["AllowUnsafeBlocks"] = "false",
+            ["ImplicitUsings"] = implicitUsings,
+            ["Nullable"] = nullable,
+            ["OutputType"] = outputType,
+            ["GenerateAssemblyInfo"] = generateAssemblyInfo,
+            ["GenerateTargetFrameworkAttribute"] = generateTargetFrameworkAttribute,
+            ["AllowUnsafeBlocks"] = allowUnsafe,
             ["CheckForOverflowUnderflow"] = "false"
         };
         VerifyProjectPin();
         CSharpHlsMsBuildEvaluationV1 initialEvaluation = CSharpHlsMsBuildEvaluatorV1.Evaluate(project,
-            targetFramework, configuration, sdkVersion, null, null, null, null, expectedProperties);
+            targetFramework, configuration, sdkVersion, null, null, null, null, null, expectedProperties, dotnetRoot);
         VerifyProjectPin();
         if (initialEvaluation.CompileFiles.Count is < 1 or > MaxFiles)
             throw new InvalidDataException("Pinned SDK Compile item count is outside limits.");
@@ -272,6 +314,18 @@ public static class CSharpHlsProjectCaptureV1
             _ = new UTF8Encoding(false, true).GetString(bytes);
             sources.Add(new(relative, Sha(bytes), Convert.ToBase64String(bytes)));
             capturedFilePins.Add((fullPath, sources[^1].Sha256));
+        }
+        foreach (CSharpHlsMsBuildGeneratedCompileSourceV1 generated in initialEvaluation.GeneratedCompileSources)
+        {
+            byte[] bytes = Convert.FromBase64String(generated.Base64);
+            string path = generated.Path;
+            if (!SafeRelative(path) || !path.StartsWith(SdkGeneratedSourcePrefix, StringComparison.Ordinal) ||
+                bytes.Length is < 1 or > MaxSourceFileBytes || Sha(bytes) != generated.Sha256 || !sourceNames.Add(path))
+                throw new InvalidDataException("Pinned SDK generated source has an invalid path, identity or byte length.");
+            sourceTotal += bytes.Length;
+            if (sourceTotal > MaxSourceBytes)
+                throw new InvalidDataException("Project Compile source bytes exceed 16 MiB including SDK-generated inputs.");
+            sources.Add(new(path, generated.Sha256, generated.Base64));
         }
 
         string[] referenceFiles = Directory.GetFiles(referencePack, "*.dll", SearchOption.TopDirectoryOnly)
@@ -336,14 +390,21 @@ public static class CSharpHlsProjectCaptureV1
         string[] expectedCompileFiles = initialEvaluation.CompileFiles.ToArray();
         string[] expectedAdditionalFiles = ExplicitItemPaths(additionalFileItems);
         string[] expectedEmbeddedFiles = ExplicitItemPaths(embeddedFileItems);
+        (IReadOnlyList<CSharpHlsSnapshotFileV1> evaluatedAnalyzers,
+            IReadOnlyList<CSharpHlsSnapshotFileV1> evaluatedAnalyzerDependencies,
+            IReadOnlyList<(string Path, string Sha256)> sdkAnalyzerPins) = CaptureEvaluatedAnalyzers(
+                initialEvaluation.AnalyzerFiles, packageCapture, projectRoot, dotnetRoot);
+        capturedFilePins.AddRange(sdkAnalyzerPins);
         CSharpHlsGeneratorInputCaptureV1? generatorInputs = new(
-            packageCapture?.Analyzers ?? [],
+            evaluatedAnalyzers,
             CaptureGeneratorFiles(initialEvaluation.AdditionalFiles, projectRoot, "additional", 2048, 16 * 1024 * 1024, 16 * 1024 * 1024),
             CaptureGeneratorFiles(initialEvaluation.AnalyzerConfigFiles, projectRoot, "analyzer-configs", 256, 4 * 1024 * 1024, 4 * 1024 * 1024,
                 path => Path.GetExtension(path) is ".editorconfig" or ".globalconfig"),
-            CaptureGeneratorFiles(initialEvaluation.EmbeddedFiles, projectRoot, "embedded", 256, 16 * 1024 * 1024, 16 * 1024 * 1024));
+            CaptureGeneratorFiles(initialEvaluation.EmbeddedFiles, projectRoot, "embedded", 256, 16 * 1024 * 1024, 16 * 1024 * 1024),
+            evaluatedAnalyzerDependencies);
         if (generatorInputs.Analyzers.Count == 0 && generatorInputs.AdditionalFiles.Count == 0 &&
-            generatorInputs.AnalyzerConfigs.Count == 0 && generatorInputs.EmbeddedFiles.Count == 0)
+            generatorInputs.AnalyzerConfigs.Count == 0 && generatorInputs.EmbeddedFiles.Count == 0 &&
+            generatorInputs.AnalyzerDependencies is not { Count: > 0 })
             generatorInputs = null;
         void PinGeneratorInputs(string category, IReadOnlyList<CSharpHlsSnapshotFileV1> files)
         {
@@ -359,14 +420,18 @@ public static class CSharpHlsProjectCaptureV1
         }
         VerifyProjectPin();
         CSharpHlsMsBuildEvaluationV1 evaluation = CSharpHlsMsBuildEvaluatorV1.Evaluate(project,
-            targetFramework, configuration, sdkVersion, expectedCompileFiles, expectedAdditionalFiles,
-            null, expectedEmbeddedFiles, expectedProperties);
+            targetFramework, configuration, sdkVersion, expectedCompileFiles, initialEvaluation.AnalyzerFiles,
+            expectedAdditionalFiles, null, expectedEmbeddedFiles, expectedProperties, dotnetRoot);
         VerifyProjectPin();
         foreach ((string path, string sha256) in capturedFilePins)
             VerifyCapturedFilePin(path, sha256);
         if (!initialEvaluation.Defines.SequenceEqual(evaluation.Defines, StringComparer.Ordinal))
             throw new InvalidDataException("Pinned SDK defines changed between project evaluations.");
+        if (!initialEvaluation.GeneratedCompileSources.Select(file => (file.Path, file.Sha256)).SequenceEqual(
+                evaluation.GeneratedCompileSources.Select(file => (file.Path, file.Sha256))))
+            throw new InvalidDataException("Pinned SDK generated Compile inputs changed between project evaluations.");
         if (!initialEvaluation.AdditionalFiles.SequenceEqual(evaluation.AdditionalFiles, PathComparer) ||
+            !initialEvaluation.AnalyzerFiles.SequenceEqual(evaluation.AnalyzerFiles, PathComparer) ||
             !initialEvaluation.AnalyzerConfigFiles.SequenceEqual(evaluation.AnalyzerConfigFiles, PathComparer) ||
             !initialEvaluation.EmbeddedFiles.SequenceEqual(evaluation.EmbeddedFiles, PathComparer))
             throw new InvalidDataException("Pinned SDK generator input items changed between project evaluations.");
@@ -389,9 +454,8 @@ public static class CSharpHlsProjectCaptureV1
             if (!SafeRelative(relativeProject))
                 throw new InvalidDataException("ProjectReference identity escapes the captured graph root.");
             CSharpHlsProjectCaptureResultV1 childCapture = CaptureGraph(childProjectPath, targetFramework,
-                configuration, referencePackPath, sdkVersion, activeProjects, capturedProjects, graphRoot, depth + 1);
-            if (childCapture.Snapshot.GeneratorInputs is not null)
-                throw new InvalidDataException("Generator inputs on ProjectReference nodes require per-node observation and provenance.");
+                configuration, referencePackPath, sdkVersion, activeProjects, capturedProjects, graphRoot, depth + 1,
+                dotnetRoot);
             void AddChildSourcePaths(CSharpHlsSnapshotV1 nodeSnapshot)
             {
                 foreach (CSharpHlsSnapshotFileV1 childSource in nodeSnapshot.Sources)
@@ -424,7 +488,7 @@ public static class CSharpHlsProjectCaptureV1
             capturedProjectReferences.Add(new(projectId, child.SourceRoot, child.AssemblyName,
                 child.ProjectSha256!, child.TargetFramework, childCapture.Configuration,
                 child.CompileItemMode!, child.Sources, child.MetadataReferences, child.Defines,
-                child.ProjectReferences ?? []));
+                child.ProjectReferences ?? [], GeneratorInputs: child.GeneratorInputs));
         }
         if (initialEvaluation.CompileFiles.Any(path => childCompileFiles.Contains(Path.GetFullPath(path))))
             throw new InvalidDataException("Parent SDK Compile set overlaps a referenced project's source files; project nodes must remain separate compilations.");
@@ -444,11 +508,13 @@ public static class CSharpHlsProjectCaptureV1
 
     private sealed record PackageMetadataCaptureV1(IReadOnlyList<CSharpHlsSnapshotFileV1> References,
         IReadOnlyList<CSharpHlsSnapshotFileV1> Analyzers,
+        IReadOnlyList<CSharpHlsSnapshotFileV1> AnalyzerDependencies,
+        IReadOnlyList<(string FullPath, string CapturedPath)> AnalyzerSources,
         IReadOnlyList<(string Path, string Sha256)> Pins, (string Path, string Sha256) AssetsPin,
         long TotalBytes);
 
     private static PackageMetadataCaptureV1 CapturePackageMetadataReferences(string projectPath,
-        string projectRoot, string targetFramework, IReadOnlyList<XElement> packageItems)
+        string projectRoot, string targetFramework, IReadOnlyList<XElement> packageItems, string dotnetRoot)
     {
         string assetsPath = Path.Combine(projectRoot, "obj", "project.assets.json");
         if (!File.Exists(assetsPath))
@@ -501,11 +567,14 @@ public static class CSharpHlsProjectCaptureV1
 
         List<CSharpHlsSnapshotFileV1> references = [];
         List<CSharpHlsSnapshotFileV1> analyzers = [];
+        List<CSharpHlsSnapshotFileV1> analyzerDependencies = [];
+        List<(string FullPath, string CapturedPath)> analyzerSources = [];
         List<(string Path, string Sha256)> pins = [];
         HashSet<string> referencePaths = new(StringComparer.OrdinalIgnoreCase);
         HashSet<string> analyzerPaths = new(StringComparer.OrdinalIgnoreCase);
         long totalBytes = 0;
         long analyzerBytes = 0;
+        long analyzerDependencyBytes = 0;
         long packageArchiveBytes = 0;
         int packageCount = 0;
         foreach (JsonProperty targetLibrary in target.EnumerateObject())
@@ -552,9 +621,15 @@ public static class CSharpHlsProjectCaptureV1
                             selectedAnalyzerAssets.Add(path);
                         }
                     }
-                    else if (selectedAssets.EnumerateObject().Any())
+                    else if (selectedAssets.EnumerateObject().Any(asset =>
+                        !SafeRelative(asset.Name.Replace('\\', '/')) ||
+                        !asset.Name.Replace('\\', '/').EndsWith("/_._", StringComparison.Ordinal) ||
+                        asset.Value.ValueKind != JsonValueKind.Object || asset.Value.EnumerateObject().Any()))
                     {
-                        string assetName = selectedAssets.EnumerateObject().First().Name;
+                        string assetName = selectedAssets.EnumerateObject().First(asset =>
+                            !SafeRelative(asset.Name.Replace('\\', '/')) ||
+                            !asset.Name.Replace('\\', '/').EndsWith("/_._", StringComparison.Ordinal) ||
+                            asset.Value.ValueKind != JsonValueKind.Object || asset.Value.EnumerateObject().Any()).Name;
                         string reason = "NuGet build/content assets can change compilation and are outside the bounded profile: ";
                         throw relatedReference is null
                             ? new InvalidDataException(reason + identity + "/" + assetName)
@@ -631,7 +706,41 @@ public static class CSharpHlsProjectCaptureV1
                 if (!SafeRelative(capturedPath) || !analyzerPaths.Add(capturedPath))
                     throw new InvalidDataException("Unsafe or duplicate NuGet analyzer identity: " + capturedPath);
                 analyzers.Add(new(capturedPath, Sha(bytes), Convert.ToBase64String(bytes)));
+                analyzerSources.Add((Path.GetFullPath(Path.Combine(packageDirectory,
+                    assetPath.Replace('/', Path.DirectorySeparatorChar))), capturedPath));
                 analyzerBytes += bytes.Length;
+            }
+
+            if (selectedAnalyzerAssets.Count > 0)
+            {
+                HashSet<string> selectedPaths = selectedAnalyzerAssets.ToHashSet(StringComparer.Ordinal);
+                HashSet<string> analyzerDirectories = selectedAnalyzerAssets
+                    .Select(path => path[..path.LastIndexOf('/')])
+                    .ToHashSet(StringComparer.Ordinal);
+                foreach (ZipArchiveEntry entry in archive.Entries)
+                {
+                    string siblingPath = entry.FullName.Replace('\\', '/');
+                    bool underAnalyzerDirectory = analyzerDirectories.Any(directory =>
+                        siblingPath.StartsWith(directory + "/", StringComparison.Ordinal));
+                    if (!underAnalyzerDirectory ||
+                        !Path.GetExtension(siblingPath).Equals(".dll", StringComparison.OrdinalIgnoreCase) ||
+                        selectedPaths.Contains(siblingPath))
+                        continue;
+                    if (!SafeRelative(siblingPath) || entry.Length is < 1 or > 32L * 1024 * 1024)
+                        throw new InvalidDataException("NuGet analyzer dependency is unsafe or exceeds its per-file bound: " + identity + "/" + siblingPath);
+                    using Stream entryStream = entry.Open();
+                    using MemoryStream entryBytes = new((int)entry.Length);
+                    entryStream.CopyTo(entryBytes);
+                    byte[] bytes = entryBytes.ToArray();
+                    if (bytes.Length != entry.Length || analyzerDependencies.Count >= 2048 ||
+                        analyzerDependencyBytes + analyzerBytes + bytes.Length > 64L * 1024 * 1024)
+                        throw new InvalidDataException("NuGet analyzer and sibling dependency bytes exceed the bounded capture limits.");
+                    string capturedPath = "analyzer-dependencies/packages/" + packageId + "/" + packageVersion + "/" + siblingPath;
+                    if (!SafeRelative(capturedPath) || !analyzerPaths.Add(capturedPath))
+                        throw new InvalidDataException("Unsafe or duplicate NuGet analyzer dependency identity: " + capturedPath);
+                    analyzerDependencies.Add(new(capturedPath, Sha(bytes), Convert.ToBase64String(bytes)));
+                    analyzerDependencyBytes += bytes.Length;
+                }
             }
 
             if (hasCompileAssets)
@@ -660,11 +769,224 @@ public static class CSharpHlsProjectCaptureV1
         }
 
         return new(references, analyzers.OrderBy(file => file.Path, StringComparer.Ordinal).ToArray(),
+            analyzerDependencies.OrderBy(file => file.Path, StringComparer.Ordinal).ToArray(),
+            analyzerSources.OrderBy(source => source.CapturedPath, StringComparer.Ordinal).ToArray(),
             pins, (assetsPath, assetsSha256), totalBytes);
+    }
+
+    private static (IReadOnlyList<CSharpHlsSnapshotFileV1> Analyzers,
+        IReadOnlyList<CSharpHlsSnapshotFileV1> Dependencies,
+        IReadOnlyList<(string Path, string Sha256)> Pins) CaptureEvaluatedAnalyzers(
+        IReadOnlyList<string> evaluatedPaths, PackageMetadataCaptureV1? packageCapture, string projectRoot,
+        string dotnetRoot)
+    {
+        Dictionary<string, string> packageAnalyzerPaths = (packageCapture?.AnalyzerSources ?? [])
+            .ToDictionary(source => Path.GetFullPath(source.FullPath), source => source.CapturedPath, PathComparer);
+        Dictionary<string, CSharpHlsSnapshotFileV1> packageAnalyzerRows =
+            (packageCapture?.Analyzers ?? []).ToDictionary(row => row.Path, StringComparer.Ordinal);
+        HashSet<string> seenPackageAnalyzers = new(PathComparer);
+        List<CSharpHlsSnapshotFileV1> analyzers = (packageCapture?.Analyzers ?? []).ToList();
+        List<CSharpHlsSnapshotFileV1> dependencies = (packageCapture?.AnalyzerDependencies ?? []).ToList();
+        List<(string Path, string Sha256)> pins = [];
+        HashSet<string> dependencyPaths = dependencies.Select(row => row.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        long analyzerBytes = analyzers.Sum(row => (long)Convert.FromBase64String(row.Base64).Length) +
+            dependencies.Sum(row => (long)Convert.FromBase64String(row.Base64).Length);
+        string sdkRoot = Path.GetFullPath(dotnetRoot);
+        HashSet<string> sdkAnalyzerDirectories = new(PathComparer);
+        HashSet<string> projectAnalyzerDirectories = new(PathComparer);
+        HashSet<string> selectedProjectAnalyzers = new(PathComparer);
+
+        foreach (string evaluatedPath in evaluatedPaths)
+        {
+            string fullPath = Path.GetFullPath(evaluatedPath);
+            if (Path.GetExtension(fullPath) != ".dll")
+                throw new InvalidDataException("Evaluated Analyzer item is not a DLL: " + fullPath);
+            if (packageAnalyzerPaths.TryGetValue(fullPath, out string? capturedPackagePath))
+            {
+                if (!seenPackageAnalyzers.Add(fullPath) || !packageAnalyzerRows.TryGetValue(capturedPackagePath,
+                    out CSharpHlsSnapshotFileV1? archived))
+                    throw new InvalidDataException("Evaluated NuGet analyzer path is duplicated or absent from the pinned package archive: " + fullPath);
+                EnsureNoReparse(fullPath);
+                byte[] evaluatedBytes = File.ReadAllBytes(fullPath);
+                if (Sha(evaluatedBytes) != archived.Sha256 ||
+                    !evaluatedBytes.AsSpan().SequenceEqual(Convert.FromBase64String(archived.Base64)))
+                    throw new InvalidDataException("Evaluated NuGet analyzer bytes differ from the pinned package archive: " + fullPath);
+                continue;
+            }
+
+            if (IsUnder(projectRoot, fullPath))
+            {
+                EnsureNoReparse(fullPath);
+                FileInfo localInfo = new(fullPath);
+                if (!localInfo.Exists || localInfo.Length is < 1 or > 32L * 1024 * 1024 || analyzers.Count >= 256)
+                    throw new InvalidDataException("Project Analyzer is absent or outside its file/count bound: " + fullPath);
+                byte[] localBytes = File.ReadAllBytes(fullPath);
+                string localRelative = Path.GetRelativePath(projectRoot, fullPath).Replace('\\', '/');
+                string localCapturePath = "analyzers/project/" + localRelative;
+                if (localBytes.Length != localInfo.Length || !SafeRelative(localRelative) ||
+                    analyzers.Any(row => string.Equals(row.Path, localCapturePath, StringComparison.OrdinalIgnoreCase)))
+                    throw new InvalidDataException("Project Analyzer changed or has an unsafe/duplicate capture path: " + fullPath);
+                string localSha = Sha(localBytes);
+                analyzers.Add(new(localCapturePath, localSha, Convert.ToBase64String(localBytes)));
+                pins.Add((fullPath, localSha));
+                analyzerBytes += localBytes.Length;
+                selectedProjectAnalyzers.Add(fullPath);
+                projectAnalyzerDirectories.Add(Path.GetDirectoryName(fullPath)!);
+                continue;
+            }
+
+            if (!IsUnder(sdkRoot, fullPath))
+                throw new InvalidDataException("Evaluated Analyzer item is outside the pinned SDK and selected NuGet package archives: " + fullPath);
+            EnsureNoReparse(fullPath);
+            FileInfo info = new(fullPath);
+            if (!info.Exists || info.Length is < 1 or > 32L * 1024 * 1024 || analyzers.Count >= 256)
+                throw new InvalidDataException("Pinned SDK analyzer is absent or outside its file/count bound: " + fullPath);
+            byte[] bytes = File.ReadAllBytes(fullPath);
+            string relative = Path.GetRelativePath(sdkRoot, fullPath).Replace('\\', '/');
+            string capturedPath = "analyzers/sdk/" + relative;
+            if (bytes.Length != info.Length || !SafeRelative(relative) ||
+                analyzers.Any(row => string.Equals(row.Path, capturedPath, StringComparison.OrdinalIgnoreCase)))
+                throw new InvalidDataException("Pinned SDK analyzer changed or has an unsafe/duplicate capture path: " + fullPath);
+            string sha = Sha(bytes);
+            analyzers.Add(new(capturedPath, sha, Convert.ToBase64String(bytes)));
+            pins.Add((fullPath, sha));
+            analyzerBytes += bytes.Length;
+            sdkAnalyzerDirectories.Add(Path.GetDirectoryName(fullPath)!);
+        }
+
+        foreach (string directory in sdkAnalyzerDirectories.Order(PathComparer))
+        {
+            EnsureNoReparse(directory);
+            var enumeration = new EnumerationOptions
+            {
+                RecurseSubdirectories = true,
+                AttributesToSkip = FileAttributes.ReparsePoint,
+                MaxRecursionDepth = 16
+            };
+            string[] siblings = Directory.GetFiles(directory, "*.dll", enumeration)
+                .Select(Path.GetFullPath).Order(PathComparer).ToArray();
+            if (siblings.Length > 2048)
+                throw new InvalidDataException("Pinned SDK analyzer dependency directory exceeds its file bound: " + directory);
+            foreach (string sibling in siblings)
+            {
+                if (evaluatedPaths.Any(path => string.Equals(Path.GetFullPath(path), sibling,
+                    OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)))
+                    continue;
+                EnsureNoReparse(sibling);
+                FileInfo info = new(sibling);
+                if (!info.Exists || info.Length is < 1 or > 32L * 1024 * 1024 || dependencies.Count >= 2048)
+                    throw new InvalidDataException("Pinned SDK analyzer dependency is absent or outside its file/count bound: " + sibling);
+                byte[] bytes = File.ReadAllBytes(sibling);
+                string relative = Path.GetRelativePath(sdkRoot, sibling).Replace('\\', '/');
+                string capturedPath = "analyzer-dependencies/sdk/" + relative;
+                if (bytes.Length != info.Length || !SafeRelative(relative) || !dependencyPaths.Add(capturedPath))
+                    throw new InvalidDataException("Pinned SDK analyzer dependency changed or has an unsafe/duplicate capture path: " + sibling);
+                string sha = Sha(bytes);
+                dependencies.Add(new(capturedPath, sha, Convert.ToBase64String(bytes)));
+                pins.Add((sibling, sha));
+                analyzerBytes += bytes.Length;
+            }
+        }
+
+        foreach (string directory in projectAnalyzerDirectories.Order(PathComparer))
+        {
+            EnsureNoReparse(directory);
+            var enumeration = new EnumerationOptions
+            {
+                RecurseSubdirectories = true,
+                AttributesToSkip = FileAttributes.ReparsePoint,
+                MaxRecursionDepth = 16
+            };
+            string[] siblings = Directory.GetFiles(directory, "*.dll", enumeration)
+                .Select(Path.GetFullPath).Order(PathComparer).ToArray();
+            if (siblings.Length > 2048)
+                throw new InvalidDataException("Project Analyzer dependency directory exceeds its file bound: " + directory);
+            foreach (string sibling in siblings)
+            {
+                if (selectedProjectAnalyzers.Contains(sibling)) continue;
+                EnsureNoReparse(sibling);
+                FileInfo info = new(sibling);
+                if (!info.Exists || info.Length is < 1 or > 32L * 1024 * 1024 || dependencies.Count >= 2048)
+                    throw new InvalidDataException("Project Analyzer dependency is absent or outside its file/count bound: " + sibling);
+                byte[] bytes = File.ReadAllBytes(sibling);
+                string relative = Path.GetRelativePath(projectRoot, sibling).Replace('\\', '/');
+                string capturedPath = "analyzer-dependencies/project/" + relative;
+                if (bytes.Length != info.Length || !SafeRelative(relative))
+                    throw new InvalidDataException("Project Analyzer dependency changed or has an unsafe capture path: " + sibling);
+                if (!dependencyPaths.Add(capturedPath)) continue;
+                string sha = Sha(bytes);
+                dependencies.Add(new(capturedPath, sha, Convert.ToBase64String(bytes)));
+                pins.Add((sibling, sha));
+                analyzerBytes += bytes.Length;
+            }
+        }
+
+        if (analyzers.Count > 256 || analyzerBytes > 64L * 1024 * 1024)
+            throw new InvalidDataException("Evaluated analyzer and dependency closure exceeds its count/64 MiB bound.");
+        return (analyzers.OrderBy(row => row.Path, StringComparer.Ordinal).ToArray(),
+            dependencies.OrderBy(row => row.Path, StringComparer.Ordinal).ToArray(), pins);
     }
 
     private static bool PackageId(string value) => value.Length is > 0 and <= 128 &&
         value.All(character => char.IsAsciiLetterOrDigit(character) || character is '.' or '-' or '_');
+
+    internal static bool ContainsSourceGenerators(IReadOnlyList<CSharpHlsSnapshotFileV1> analyzerRows)
+    {
+        foreach (CSharpHlsSnapshotFileV1 row in analyzerRows)
+        {
+            byte[] bytes;
+            try { bytes = Convert.FromBase64String(row.Base64); }
+            catch (FormatException ex) { throw new InvalidDataException("Captured analyzer image is malformed.", ex); }
+            using MemoryStream stream = new(bytes, writable: false);
+            using PEReader pe = new(stream);
+            if (!pe.HasMetadata) throw new InvalidDataException("Captured Analyzer item is not a managed assembly: " + row.Path);
+            MetadataReader metadata = pe.GetMetadataReader();
+            if (!metadata.IsAssembly) throw new InvalidDataException("Captured Analyzer item is not an assembly: " + row.Path);
+            bool sdkBuiltinDiagnosticAnalyzer = row.Path.StartsWith("analyzers/sdk/", StringComparison.Ordinal) &&
+                row.Path.Contains("/Sdks/Microsoft.NET.Sdk/analyzers/", StringComparison.Ordinal) &&
+                (row.Path.EndsWith("/Microsoft.CodeAnalysis.NetAnalyzers.dll", StringComparison.Ordinal) ||
+                 row.Path.EndsWith("/Microsoft.CodeAnalysis.CSharp.NetAnalyzers.dll", StringComparison.Ordinal));
+            foreach (TypeDefinitionHandle handle in metadata.TypeDefinitions)
+                if (MayGenerate(metadata, handle, new HashSet<TypeDefinitionHandle>(), sdkBuiltinDiagnosticAnalyzer)) return true;
+        }
+        return false;
+
+        static bool MayGenerate(MetadataReader metadata, TypeDefinitionHandle handle,
+            HashSet<TypeDefinitionHandle> active, bool knownSdkDiagnosticAnalyzer)
+        {
+            if (!active.Add(handle)) return true;
+            TypeDefinition type = metadata.GetTypeDefinition(handle);
+            foreach (InterfaceImplementationHandle interfaceHandle in type.GetInterfaceImplementations())
+                if (FullName(metadata, metadata.GetInterfaceImplementation(interfaceHandle).Interface) is
+                    "Microsoft.CodeAnalysis.ISourceGenerator" or "Microsoft.CodeAnalysis.IIncrementalGenerator")
+                    return true;
+            EntityHandle baseType = type.BaseType;
+            if (baseType.IsNil) return false;
+            string baseName = FullName(metadata, baseType);
+            if (baseName == "Microsoft.CodeAnalysis.Diagnostics.DiagnosticAnalyzer" ||
+                baseName.StartsWith("System.", StringComparison.Ordinal))
+                return false;
+            if (baseType.Kind == HandleKind.TypeDefinition)
+                return MayGenerate(metadata, (TypeDefinitionHandle)baseType, active, knownSdkDiagnosticAnalyzer);
+            return !knownSdkDiagnosticAnalyzer;
+        }
+
+        static string FullName(MetadataReader metadata, EntityHandle handle) => handle.Kind switch
+        {
+            HandleKind.TypeDefinition => TypeName(metadata, metadata.GetTypeDefinition((TypeDefinitionHandle)handle).Namespace,
+                metadata.GetTypeDefinition((TypeDefinitionHandle)handle).Name),
+            HandleKind.TypeReference => TypeName(metadata, metadata.GetTypeReference((TypeReferenceHandle)handle).Namespace,
+                metadata.GetTypeReference((TypeReferenceHandle)handle).Name),
+            _ => "<unknown>"
+        };
+
+        static string TypeName(MetadataReader metadata, StringHandle ns, StringHandle name)
+        {
+            string typeName = metadata.GetString(name);
+            string namespaceName = ns.IsNil ? string.Empty : metadata.GetString(ns);
+            return namespaceName.Length == 0 ? typeName : namespaceName + "." + typeName;
+        }
+    }
 
     private static IReadOnlyList<CSharpHlsSnapshotFileV1> CaptureGeneratorFiles(
         IReadOnlyList<string> evaluatedPaths, string projectRoot, string sandboxCategory,
@@ -708,12 +1030,15 @@ public static class CSharpHlsProjectCaptureV1
 
     private static void ValidateGraphAggregate(CSharpHlsSnapshotV1 snapshot)
     {
-        long sources = 0, metadata = 0;
-        int sourceFiles = 0, metadataFiles = 0, nodes = 0;
+        long sources = 0, metadata = 0, generatorInputs = 0;
+        int sourceFiles = 0, metadataFiles = 0, generatorFiles = 0, nodes = 0;
         HashSet<string> assemblies = new(StringComparer.Ordinal) { snapshot.AssemblyName };
         HashSet<string> projectIds = new(StringComparer.Ordinal);
-        void Visit(string assemblyName, string? projectId, IReadOnlyList<CSharpHlsSnapshotFileV1> sourceRows,
-            IReadOnlyList<CSharpHlsSnapshotFileV1> metadataRows, IReadOnlyList<CSharpHlsProjectNodeSnapshotV1> children)
+        VisitNode(snapshot.AssemblyName, null, snapshot.Sources, snapshot.MetadataReferences,
+            snapshot.GeneratorInputs, snapshot.ProjectReferences ?? []);
+        void VisitNode(string assemblyName, string? projectId, IReadOnlyList<CSharpHlsSnapshotFileV1> sourceRows,
+            IReadOnlyList<CSharpHlsSnapshotFileV1> metadataRows, CSharpHlsGeneratorInputCaptureV1? nodeInputs,
+            IReadOnlyList<CSharpHlsProjectNodeSnapshotV1> children)
         {
             nodes++;
             if (projectId is not null && (!projectIds.Add(projectId) || !assemblies.Add(assemblyName)))
@@ -722,13 +1047,26 @@ public static class CSharpHlsProjectCaptureV1
             metadataFiles += metadataRows.Count;
             sources += sourceRows.Sum(file => (long)Convert.FromBase64String(file.Base64).Length);
             metadata += metadataRows.Sum(file => (long)Convert.FromBase64String(file.Base64).Length);
+            generatorInputs += CountGeneratorInputBytes(nodeInputs);
             foreach (CSharpHlsProjectNodeSnapshotV1 child in children)
-                Visit(child.AssemblyName, child.ProjectId, child.Sources, child.MetadataReferences, child.ProjectReferences);
+                VisitNode(child.AssemblyName, child.ProjectId, child.Sources, child.MetadataReferences,
+                    child.GeneratorInputs, child.ProjectReferences);
         }
-        Visit(snapshot.AssemblyName, null, snapshot.Sources, snapshot.MetadataReferences, snapshot.ProjectReferences ?? []);
         if (nodes > RoslynProjectGraphOwnedClosureAnalyzer.MaxProjectNodes || sourceFiles > MaxFiles ||
-            metadataFiles > MaxFiles || sources > MaxSourceBytes || metadata > MaxReferenceBytes)
+            metadataFiles > MaxFiles || sources > MaxSourceBytes || metadata > MaxReferenceBytes ||
+            generatorFiles > 8192 || generatorInputs > 64L * 1024 * 1024)
             throw new InvalidDataException("Captured ProjectReference graph exceeds aggregate file or byte limits.");
+
+        long CountGeneratorInputBytes(CSharpHlsGeneratorInputCaptureV1? inputs)
+        {
+            if (inputs is null) return 0;
+            _ = CSharpHlsRequestReaderV2.ValidateGeneratorInputsV2(inputs);
+            CSharpHlsSnapshotFileV1[] files = inputs.Analyzers.Concat(inputs.AdditionalFiles)
+                .Concat(inputs.AnalyzerConfigs).Concat(inputs.EmbeddedFiles)
+                .Concat(inputs.AnalyzerDependencies ?? []).ToArray();
+            generatorFiles += files.Length;
+            return files.Sum(file => (long)Convert.FromBase64String(file.Base64).Length);
+        }
     }
 
     private static void Require(Dictionary<string, string> properties, string name, string expected)

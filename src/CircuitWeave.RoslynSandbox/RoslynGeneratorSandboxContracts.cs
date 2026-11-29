@@ -13,7 +13,7 @@ namespace CircuitWeave.RoslynSandbox;
 /// </summary>
 public sealed class RoslynGeneratorSandboxRequest
 {
-    public const string SchemaId = "circuitweave.roslyn-generator-sandbox-request/v3";
+    public const string SchemaId = "circuitweave.roslyn-generator-sandbox-request/v4";
     public const long MaximumFrozenInputBytes = 512L * 1024 * 1024;
 
     public string Schema { get; }
@@ -21,6 +21,8 @@ public sealed class RoslynGeneratorSandboxRequest
     public ImmutableArray<RoslynSandboxBlob> Sources { get; }
     public ImmutableArray<RoslynSandboxBlob> References { get; }
     public ImmutableArray<RoslynSandboxBlob> Analyzers { get; }
+    /// <summary>Package compile images available only for resolving analyzer dependencies; never discovered as generators.</summary>
+    public ImmutableArray<RoslynSandboxBlob> AnalyzerDependencies { get; }
     public ImmutableArray<RoslynSandboxBlob> AdditionalFiles { get; }
     public ImmutableArray<RoslynSandboxBlob> AnalyzerConfigs { get; }
     /// <summary>Exact Csc embedded-source payloads retained for later emit; not consumed by GeneratorDriver.</summary>
@@ -42,7 +44,8 @@ public sealed class RoslynGeneratorSandboxRequest
         RoslynSandboxPin driver,
         RoslynSandboxLimits limits,
         IEnumerable<RoslynSandboxBlob>? analyzerConfigs = null,
-        IEnumerable<RoslynSandboxBlob>? embeddedFiles = null)
+        IEnumerable<RoslynSandboxBlob>? embeddedFiles = null,
+        IEnumerable<RoslynSandboxBlob>? analyzerDependencies = null)
     {
         Profile = CloneRequired(profile, "profile");
         long totalBytes = Profile.Length;
@@ -50,6 +53,8 @@ public sealed class RoslynGeneratorSandboxRequest
         Sources = Freeze(sources, "sources", 1, 2048, 16 * 1024 * 1024, ref totalBytes);
         References = Freeze(references, "references", 1, 2048, 64 * 1024 * 1024, ref totalBytes);
         Analyzers = Freeze(analyzers, "analyzers", 0, 256, 64 * 1024 * 1024, ref totalBytes);
+        AnalyzerDependencies = Freeze(analyzerDependencies ?? [], "analyzer-dependencies", 0, 2048,
+            32 * 1024 * 1024, ref totalBytes);
         AdditionalFiles = Freeze(additionalFiles, "additional", 0, 2048, 16 * 1024 * 1024, ref totalBytes);
         AnalyzerConfigs = Freeze(analyzerConfigs ?? [], "analyzer-configs", 0, 256, 4 * 1024 * 1024, ref totalBytes);
         EmbeddedFiles = Freeze(embeddedFiles ?? [], "embedded", 0, 256, 16 * 1024 * 1024, ref totalBytes);
@@ -61,12 +66,14 @@ public sealed class RoslynGeneratorSandboxRequest
         ValidateCategory(Sources, "sources");
         ValidateCategory(References, "references");
         ValidateCategory(Analyzers, "analyzers");
+        ValidateCategory(AnalyzerDependencies, "analyzer-dependencies");
         ValidateCategory(AdditionalFiles, "additional");
         ValidateCategory(AnalyzerConfigs, "analyzer-configs");
         ValidateCategory(EmbeddedFiles, "embedded");
 
         ImmutableArray<string> paths = ImmutableArray.Create(Profile)
-            .AddRange(Sources).AddRange(References).AddRange(Analyzers).AddRange(AdditionalFiles).AddRange(AnalyzerConfigs).AddRange(EmbeddedFiles)
+            .AddRange(Sources).AddRange(References).AddRange(Analyzers).AddRange(AnalyzerDependencies)
+            .AddRange(AdditionalFiles).AddRange(AnalyzerConfigs).AddRange(EmbeddedFiles)
             .Select(x => x.SandboxRelativePath).ToImmutableArray();
         if (paths.Distinct(StringComparer.Ordinal).Count() != paths.Length ||
             paths.Distinct(StringComparer.OrdinalIgnoreCase).Count() != paths.Length)
@@ -81,7 +88,8 @@ public sealed class RoslynGeneratorSandboxRequest
         using IncrementalHash hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         Add(hash, SchemaId);
         Add(hash, Profile.SandboxRelativePath); Add(hash, Profile.Sha256);
-        AddFiles(hash, Sources); AddFiles(hash, References); AddFiles(hash, Analyzers); AddFiles(hash, AdditionalFiles); AddFiles(hash, AnalyzerConfigs); AddFiles(hash, EmbeddedFiles);
+        AddFiles(hash, Sources); AddFiles(hash, References); AddFiles(hash, Analyzers); AddFiles(hash, AnalyzerDependencies);
+        AddFiles(hash, AdditionalFiles); AddFiles(hash, AnalyzerConfigs); AddFiles(hash, EmbeddedFiles);
         Add(hash, Roslyn.Id); Add(hash, Roslyn.Sha256);
         Add(hash, Runtime.Id); Add(hash, Runtime.Sha256);
         Add(hash, Driver.Id); Add(hash, Driver.Sha256);

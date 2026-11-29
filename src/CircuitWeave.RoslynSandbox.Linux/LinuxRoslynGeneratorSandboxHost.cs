@@ -7,6 +7,7 @@ using System.Text.Json.Serialization;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using CircuitWeave.RoslynSandbox;
+using Microsoft.CodeAnalysis;
 
 namespace CircuitWeave.RoslynSandbox.Linux;
 
@@ -36,6 +37,14 @@ public sealed class LinuxRoslynGeneratorSandboxHost : IRoslynGeneratorSandboxHos
     private const long PrivateTmpBytes = 64L * 1024 * 1024;
     private const string WorkerAssemblyName = "CircuitWeave.RoslynSandbox.Linux.dll";
     private readonly LinuxRoslynSandboxHostOptions _options;
+
+    /// <summary>Maps the pinned compiler profile's explicit optimization mode to Roslyn.</summary>
+    public static OptimizationLevel ParseOptimizationLevel(string? value) => value switch
+    {
+        "debug" => OptimizationLevel.Debug,
+        "release" => OptimizationLevel.Release,
+        _ => throw new InvalidDataException("Unsupported generator optimization level.")
+    };
 
     /// <summary>Creates a host bound to reviewed runtime, driver, cgroup, and staging roots.</summary>
     public LinuxRoslynGeneratorSandboxHost(LinuxRoslynSandboxHostOptions options)
@@ -207,7 +216,6 @@ public sealed class LinuxRoslynGeneratorSandboxHost : IRoslynGeneratorSandboxHos
             // Disable loading that platform-specific image so the pinned IL is used cross-runtime.
             "--setenv", "COMPlus_ReadyToRun", "0",
             "--setenv", "CW_ROSLYN_PIN", request.Roslyn.Sha256,
-            "--setenv", "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT", "1",
             "--proc", "/proc", "--dev", "/dev", "--size", PrivateTmpBytes.ToString(System.Globalization.CultureInfo.InvariantCulture),
             "--tmpfs", "/tmp", "--dir", "/tmp/dotnet-home", "--dir", "/opt",
             "--dir", runtime, "--dir", driver,
@@ -262,13 +270,15 @@ public sealed class LinuxRoslynGeneratorSandboxHost : IRoslynGeneratorSandboxHos
         WriteFiles(request.Sources);
         WriteFiles(request.References);
         WriteFiles(request.Analyzers);
+        WriteFiles(request.AnalyzerDependencies);
         WriteFiles(request.AdditionalFiles);
         WriteFiles(request.AnalyzerConfigs);
         WriteFiles(request.EmbeddedFiles);
         var manifest = new SandboxWireManifest(SandboxWireSchemas.Manifest, request.RequestDigest,
             request.Profile.SandboxRelativePath, request.Profile.Sha256,
             request.Sources.Select(ToWire).ToArray(), request.References.Select(ToWire).ToArray(),
-            request.Analyzers.Select(ToWire).ToArray(), request.AdditionalFiles.Select(ToWire).ToArray(),
+            request.Analyzers.Select(ToWire).ToArray(), request.AnalyzerDependencies.Select(ToWire).ToArray(),
+            request.AdditionalFiles.Select(ToWire).ToArray(),
             request.AnalyzerConfigs.Select(ToWire).ToArray(),
             request.EmbeddedFiles.Select(ToWire).ToArray(),
             request.Limits.MaxGeneratedSourceBytes, request.Limits.MaxGeneratedSourceCount);
@@ -616,10 +626,7 @@ public sealed class LinuxRoslynGeneratorSandboxHost : IRoslynGeneratorSandboxHos
     }
 
     internal static string HashRoslynAssemblies(string root)
-    {
-        string[] files = ["Microsoft.CodeAnalysis.dll", "Microsoft.CodeAnalysis.CSharp.dll"];
-        return HashNamedFiles(root, files);
-    }
+        => RoslynSandboxComponentPins.ComputeRoslynAssembliesSha256(root);
 
     private static string HashDriver(string root, string bwrapPath)
     {
@@ -627,7 +634,9 @@ public sealed class LinuxRoslynGeneratorSandboxHost : IRoslynGeneratorSandboxHos
         AppendTree(hash, root);
         AppendEntry(hash, "bwrap/" + Path.GetFileName(bwrapPath), File.ReadAllBytes(bwrapPath));
         AppendTree(hash, "/usr/lib/x86_64-linux-gnu");
-        foreach (string helper in new[] { "/usr/bin/unshare", "/usr/bin/sleep", "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2" })
+        foreach (string helper in new[] { "/usr/bin/unshare", "/usr/bin/sleep", "/usr/bin/chmod",
+                     "/usr/bin/cw-cgroup-dir", "/usr/bin/dash", "/usr/bin/rmdir",
+                     "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2" })
             AppendEntry(hash, "host-helper/" + Path.GetFileName(helper), File.ReadAllBytes(helper));
         return Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
     }
@@ -636,14 +645,6 @@ public sealed class LinuxRoslynGeneratorSandboxHost : IRoslynGeneratorSandboxHos
     {
         using IncrementalHash hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         AppendTree(hash, root);
-        return Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
-    }
-
-    private static string HashNamedFiles(string root, IEnumerable<string> files)
-    {
-        using IncrementalHash hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        foreach (string file in files.Order(StringComparer.Ordinal))
-            AppendEntry(hash, file, File.ReadAllBytes(Path.Combine(root, file)));
         return Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
     }
 
@@ -675,9 +676,13 @@ public sealed class LinuxRoslynGeneratorSandboxHost : IRoslynGeneratorSandboxHos
         {
             string relative = Path.GetRelativePath(root, entry.FullName).Replace(Path.DirectorySeparatorChar, '/');
             UnixFileMode mode = File.GetUnixFileMode(entry.FullName);
-            if ((mode & (UnixFileMode.GroupWrite | UnixFileMode.OtherWrite)) != 0)
+            string? linkTarget = entry.LinkTarget;
+            // POSIX symlink mode bits are conventionally 0777 and do not grant write access to
+            // the link target. The pinned target text is hashed below; apply the writable-mode
+            // policy only to actual files and directories.
+            if (linkTarget is null && (mode & (UnixFileMode.GroupWrite | UnixFileMode.OtherWrite)) != 0)
                 throw Refuse("CW-ROS-SANDBOX-PIN", "Pinned component tree contains group/world-writable content.");
-            if (entry.LinkTarget is string target)
+            if (linkTarget is string target)
                 AppendEntry(hash, "link/" + relative + "/mode=" + ((int)mode).ToString("x", System.Globalization.CultureInfo.InvariantCulture), Encoding.UTF8.GetBytes(target));
             else if (entry is DirectoryInfo)
                 AppendEntry(hash, "dir/" + relative + "/mode=" + ((int)mode).ToString("x", System.Globalization.CultureInfo.InvariantCulture), ReadOnlySpan<byte>.Empty);
