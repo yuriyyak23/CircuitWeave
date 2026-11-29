@@ -1,6 +1,6 @@
 # Independent verification ladder
 
-**CircuitWeave Whitebook v0.2** · .NET 11 host · architecture/design, not implemented compiler.
+**CircuitWeave Whitebook v0.2 adaptation** · Design intent; implementation and qualification are tracked separately in [current status](../current/STATUS.md). Original-source parity remains `UNVERIFIED_MISSING_SOURCE`.
 
 ## Contract
 
@@ -10,9 +10,9 @@ Separate syntax/schema checks, source-identity resolution, semantic admission, c
 
 EQY compares RTL designs, not arbitrary C# automatically. Passing lint is not C#↔RTL proof. Injected wrong sign extension must be detected. Verification code does not rewrite hardware semantics.
 
-## Initial work
+## Evidence availability and scope
 
-Evidence/status promotion; verify toolchain and target separately.
+Record the exact input, tool and artifact identities, method, commands, result and proof scope. Large logs, proofs and evidence may be held outside this repository; absence from Git alone does not establish failure or nonexistence. Without retrievable and validated evidence linked to the exact subject, its result is **unavailable or not independently assessed**, not verified. A structural candidate, schema pass or successful producer run is not independent C#↔RTL equivalence. See [status](../current/STATUS.md) for dated qualification and blockers.
 
 ## Related sources
 

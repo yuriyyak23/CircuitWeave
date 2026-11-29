@@ -1,18 +1,18 @@
 # Architectural foundation
 
-**CircuitWeave Whitebook v0.2** · .NET 11 host · architecture/design, not implemented compiler.
+**CircuitWeave Whitebook v0.2 adaptation** · Design intent; implementation and qualification are tracked separately in [current status](../current/STATUS.md). Original-source parity remains `UNVERIFIED_MISSING_SOURCE`.
 
 ## Contract
 
-Golden HybridCPU ISE owns functional/architectural semantics; Attributes express intent; Bindings Manifest establishes exact, inspectable links; HwComponent builds structure; portable HWIR owns hardware meaning; CIRCT and IP providers are replaceable; verification independently gates acceptance.
+For HybridCPU-specific work, the pinned Golden ISE is the independent architectural reference. General C# hardware compilation is not limited to HybridCPU. Attributes express intent; bindings record inspectable relationships; component elaboration builds structure; HWIR represents hardware semantics; backend/provider details remain separate; independent verification gates acceptance.
 
 ## Non-negotiable invariants
 
 Source code must remain unchanged; use explicit source/body ownership. Status proposed/blocked/verified is distinct from proof scope. No direct VLIW ISA IR to RTL emission. Isolate all target-dependent details behind backend/provider contracts.
 
-## Initial work
+## Implementation and evidence boundary
 
-Architecture-first repository skeleton. First demonstrator: AddWord signed 32→64 wrap semantics.
+The repository contains bounded Roslyn, HWIR, pass, producer and publishing implementations. Their presence does not qualify an entire compiler or CPU. The [current status](../current/STATUS.md) records the scope and dated evidence; the [C# HLS producer contract](../csharp-hls-producer.md) documents the candidate route. Production native CIRCT and independently accepted RTL remain blocked in that status record.
 
 ## Related sources
 

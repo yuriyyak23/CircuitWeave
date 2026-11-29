@@ -2,7 +2,7 @@
 
 **Architecture-first, fail-closed .NET 11 hardware composition and synthesis research platform.**
 
-> Status: bounded Roslyn re-emission, binding resolution, component elaboration and HWIR validation have concrete implementations. Qualification is separate: production CIRCT emission refuses `HWC0709`; Bridge output supplements are transport-only. No general C#→RTL, accepted RTL or Processor qualification is claimed. See [current status](docs/current/STATUS.md).
+> Status: bounded Roslyn, HWIR and C# HLS producer routes have concrete implementations. Selected captured inputs have produced candidate publications; this is not general C# support or independent RTL qualification. Native production CIRCT `EmitAsync` refuses `HWC0709`; this is not a blanket statement about candidate paths. See [current status](docs/current/STATUS.md) and the [producer contract](docs/csharp-hls-producer.md).
 
 ## Contract ownership
 
@@ -14,7 +14,7 @@
 
 Portable HWIR remains independent of CIRCT and Golden HybridCPU ISE. CIRCT is an adapter, not the public IR. Provider-supplied IP is checked for functional, temporal, structural, technology, licence and evidence compatibility. Verification is independent of both the importer and RTL generator.
 
-## Tool integration added after v0.2
+## Tool integration
 
 - **`CircuitWeave.ToolBridge`**: pinned-process invocation, SHA-256 executable identity, no shell, argv-safe, explicit environment, timeout/cancellation, bounded stdout/stderr capture. Integrates with existing `IExternalToolRunner`. Includes a bounded scheduler for CPU-bound Roslyn stages.
 - **`CircuitWeave.Orchestration`**: stage coordinator for Bindings → Roslyn → HWIR validation → backend → independent verification/evidence gate. It refuses every unverified/blocked binding and does not infer proof from an exit code.
@@ -29,6 +29,7 @@ Portable HWIR remains independent of CIRCT and Golden HybridCPU ISE. CIRCT is an
 - [Architecture and dependencies](docs/architecture/README.md)
 - [Whitebook v0.2 adaptation](docs/whitebook/README.md)
 - [Roadmap and historical milestones](docs/roadmap/README.md)
+- [External-review modernization plan](docs/roadmap/circuitweave/EXTERNAL_REVIEW_MODERNIZATION_2026-11-29.md)
 - [ADRs](docs/adr/README.md)
 - [Golden ISE bindings (proposed/blocked)](samples/HybridCPU/bindings.v0.2.json)
 - [Contracts / schema](schemas/bindings.v0.2.schema.json)
@@ -45,6 +46,8 @@ dotnet run --project src/CircuitWeave.Cli -- --help
 ```
 
 CircuitWeave pins SDK `11.0.100` with roll-forward and prerelease disabled; the reference Golden snapshot pins RC2 separately. C# 15 is the implementation language, not hardware admission. SDK and NuGet Roslyn references coexist; resolved assemblies remain unverified here. See [toolchain](docs/architecture/toolchain.md). The commands above are examples, not current execution receipts.
+
+Large logs, proofs and evidence can be retained outside this repository. Missing bytes here mean that the artifact cannot be independently inspected from this checkout; they do not establish that a run did not occur. Record location, digest, scope and provenance before relying on external evidence.
 
 ## Golden model ownership
 

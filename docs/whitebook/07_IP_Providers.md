@@ -1,10 +1,10 @@
 # IP binding and templates
 
-**CircuitWeave Whitebook v0.2** · .NET 11 host · architecture/design, not implemented compiler.
+**CircuitWeave Whitebook v0.2 adaptation** · Design intent; implementation and qualification are tracked separately in [current status](../current/STATUS.md). Original-source parity remains `UNVERIFIED_MISSING_SOURCE`.
 
 ## Contract
 
-IHardwareIpProvider discovers candidates using FuseSoC, IP-XACT, PULP Common Cells, AXI, OpenTitan, Intel and ASIC macro providers. PeakRDL and reggen may generate register RTL. Every candidate has version, licence, source/dependency digests, parameters and top-level ports.
+The provider architecture may evaluate catalogs and formats such as FuseSoC and IP-XACT, with explicit version, licence, source/dependency digests, parameters and ports. Candidate discovery or register generators such as PeakRDL and reggen are integration possibilities, not a claim that these providers are implemented or qualified.
 
 ## Non-negotiable invariants
 
