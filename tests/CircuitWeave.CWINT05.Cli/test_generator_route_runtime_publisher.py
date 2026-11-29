@@ -20,6 +20,28 @@ def write(path: Path, data: bytes):
 
 
 class RouteRuntimePublisherTests(unittest.TestCase):
+    def test_component_rows_returns_full_multifile_locked_closure(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            payloads = {"CircuitWeave.Cli": b"apphost", "CircuitWeave.Cli.dll": b"managed-entry"}
+            rows = []
+            for name, data in payloads.items():
+                (root / name).write_bytes(data)
+                rows.append({"path": name, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()})
+            rows.sort(key=lambda row: row["path"].encode("utf-8"))
+            lock = root / "core-lock.json"
+            lock.write_text(json.dumps({
+                "schema": "circuitweave.csharp-hls-runtime-lock/v1", "rid": "linux-x64",
+                "selfContained": True, "sourceSnapshotSha256": "b" * 64,
+                "fileCount": len(rows), "totalBytes": sum(row["bytes"] for row in rows), "files": rows,
+            }), encoding="utf-8")
+
+            mapped, identity = publisher.component_rows(root, lock, "core")
+
+            self.assertEqual([row[0] for row in mapped], [row["path"] for row in rows])
+            self.assertEqual(len(mapped), 2)
+            self.assertEqual(identity, "b" * 64)
+
     def test_composes_locked_components_with_exact_paths_and_exec_flags(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

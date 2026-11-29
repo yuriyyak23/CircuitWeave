@@ -70,6 +70,8 @@ const string Original = """
             public static long Negate64(long value) => unchecked(-value);
             public static char MinChar(char a, char b) => a <= b ? a : b;
             public static int AddChars(char a, char b) => a + b;
+            public static byte WrapByte(int value) => unchecked((byte)value);
+            public static byte CheckedByte(int value) => checked((byte)value);
         }
     }
     """;
@@ -264,7 +266,8 @@ var extraSpecs = new (string Name, string[] Parameters, string ReturnType, int W
     ("SelectByBitwiseConditions", ["System.UInt32", "System.UInt32", "System.UInt32"], "System.UInt32", 32, "unsigned"),
     ("SelectByShortCircuitConditions", ["System.UInt32", "System.UInt32", "System.UInt32"], "System.UInt32", 32, "unsigned"),
     ("MinChar", ["System.Char", "System.Char"], "System.Char", 16, "unsigned"),
-    ("AddChars", ["System.Char", "System.Char"], "System.Int32", 32, "signed")
+    ("AddChars", ["System.Char", "System.Char"], "System.Int32", 32, "signed"),
+    ("WrapByte", ["System.Int32"], "System.Byte", 8, "unsigned")
 };
 Dictionary<string, HardwareFrontendResult> extras = extraSpecs.ToDictionary(s => s.Name,
     s => Extract(input, Binding(input, s.Name, s.Parameters, s.ReturnType,
@@ -286,6 +289,7 @@ foreach (HardwareFrontendResult r in new[] { addition, subtraction, signExtensio
             .OfType<HwOperationNode>().All(n => n.Origin?.Line is > 0 && n.Origin?.Column is > 0),
         "Operation-level source locations missing");
 }
+Refuses("CheckedByte", Original, ["System.Int32"], "System.Byte", 8);
 var circtLowerer = new ScalarCirctMlirLowerer();
 string unsignedCompareMlir = circtLowerer.LowerToMlir(
     new ScalarCombinationalHardwareIrValidator().Validate(extras["MinUnsigned"].CandidateDesign!).Validated!,
@@ -440,6 +444,13 @@ foreach (char b in charEdges)
     Check((int)Evaluate(extras["AddChars"].CandidateDesign!, (ushort)a, (ushort)b) ==
         (int)Golden("AddChars", a, b), "C# Char numeric promotion/addition mismatch");
     vectors += 2;
+}
+int[] narrowingEdges = [-257, -256, -1, 0, 1, 127, 128, 255, 256, 511];
+foreach (int value in narrowingEdges)
+{
+    Check((byte)Evaluate(extras["WrapByte"].CandidateDesign!, value) ==
+        (byte)Golden("WrapByte", value), "Unchecked Int32-to-Byte narrowing must preserve the low eight bits");
+    vectors++;
 }
 foreach (uint x in edges)
 {
