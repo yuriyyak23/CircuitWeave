@@ -1,6 +1,6 @@
-# Tracked documentation inventory — 2026-11-26
+# Tracked documentation inventory — baseline 2026-11-26; focused HLS delta 2026-11-29
 
-Base: `66ffa4af96c3a8dbb1fb65f8cb8b31b1c3acae2c`. Path/blob inventory is complete for README and docs Markdown at this base; content review is partial. Owner labels are subsystem responsibilities, not assignments to people. Status describes review disposition, not qualification. Current status supersedes historical status only; original contracts retain their owners. See [STATUS](STATUS.md).
+The exhaustive path/blob table below is the historical documentation inventory at `66ffa4af96c3a8dbb1fb65f8cb8b31b1c3acae2c`; it is not a claim that every document was re-reviewed at current HEAD. The focused HLS delta records the 2026-11-29 documentation pass at Core HEAD `8c7fcdb76acafcf8d3c7b32e808ae565cd80f45a`. Its `HEAD blob` column is the Git blob at that revision; “updated” means this worktree refreshes the content. Owner labels are subsystem responsibilities, not assignments to people. Status describes review disposition, not qualification. See [STATUS](STATUS.md) for current HLS acceptance and remaining gates.
 
 | Path | Owner | Purpose / disposition | Base blob |
 |---|---|---|---|
@@ -160,3 +160,22 @@ Base: `66ffa4af96c3a8dbb1fb65f8cb8b31b1c3acae2c`. Path/blob inventory is complet
 | docs/whitebook/README.md | Architecture | Updated; partial static review | `3b06f17a10a18457499a39c97704bff9336aff2b` |
 
 Schemas, samples, tests and CI are read-only evidence surfaces; their presence is not execution. Tracked paths by category at base: schemas/ 4; samples/ 9; tests/ 362; .github/workflows/ 50. Full link/anchor, normative parity and method-level audit are remaining DOC-01/P15-01 work.
+
+## Focused C# HLS documentation delta — 2026-11-29
+
+This delta supersedes historical HLS “not yet implemented” or “ProjectReference route not tested” wording where the refreshed docs say otherwise. Dated audits remain historical evidence; their scope and original results are not deleted.
+
+| Path | Purpose / disposition | HEAD blob at `8c7fcdb` |
+|---|---|---|
+| [docs/current/STATUS.md](STATUS.md) | Focused HLS acceptance and boundaries refreshed; global subsystem review remains dated 2026-11-26 | `a3aa3609920244fc3d619b08b93289c57f092f49` |
+| [docs/current/INVENTORY.md](INVENTORY.md) | This historical inventory plus focused delta | `a4ac6ceef9c629fd4d82f03ec3688044b6695876` |
+| [docs/roadmap/README.md](../roadmap/README.md) | Roadmap navigation; HLS progress linked | `59c9c35a5656f2accfdf20f3a8122035fda2744c` |
+| [docs/roadmap/circuitweave/10_Studio_Integration.md](../roadmap/circuitweave/10_Studio_Integration.md) | Core → Studio HLS handoff; focused update | `41308a7c31bd959e5a0472a9dded7d145f8fbb5b` |
+| [docs/roadmap/circuitweave/11_Compiler_Pipeline_Automation_Master_Plan.md](../roadmap/circuitweave/11_Compiler_Pipeline_Automation_Master_Plan.md) | Compiler pipeline ownership and gates; focused update | `1aa1fc2574eaa818a8d4e1718ab9912ceb484166` |
+| [docs/roadmap/circuitweave/12_CW_INT_Execution_Packages.md](../roadmap/circuitweave/12_CW_INT_Execution_Packages.md) | Execution-package boundaries; focused update | `9dcfd0cb07a3803f763494436a13ab44ae437b75` |
+| [docs/csharp-hls-producer.md](../csharp-hls-producer.md) | Current Core CLI contract; this worktree corrects stale ProjectReference and RTL-map acceptance statements | `e60d37f1a080ae8686d741d36370c6bb0ff82fd7` |
+| [docs/csharp-hls-runtime-bundle.md](../csharp-hls-runtime-bundle.md) | Core producer bundle contract; producer-only package description | `4bc4e34332fca34c617c9e156be62c566bc0f730` |
+| [docs/csharp-hls-capture-runtime-bundle.md](../csharp-hls-capture-runtime-bundle.md) | Locked SDK/MSBuild capture runtime | `0f392c6d9b68d1bea26cfef29c3275e7da58094a` |
+| [docs/implementation/P13_STUDIO_PRODUCER_PROVENANCE.md](../implementation/P13_STUDIO_PRODUCER_PROVENANCE.md) | Historical P13 candidate-publisher evidence; current HLS integration status is summarized in the dated HLS progress report | `9a5cd4bd1624026663701e3bb6b26569693d1664` |
+| [docs/implementation/CW_INT_06_Bounded_Roslyn_Hwir.md](../implementation/CW_INT_06_Bounded_Roslyn_Hwir.md) | Narrow scalar frontend slice; still relevant for its subset, not the general project-capture route | `193e2d8d96252733ff21feb722063a841352176f` |
+| [docs/implementation/CW_HLS_Progress_and_Gaps_2026-11-29.md](../implementation/CW_HLS_Progress_and_Gaps_2026-11-29.md) | New focused evidence, gaps, SHA identities and next gates; created in this worktree | Not present at reviewed HEAD |

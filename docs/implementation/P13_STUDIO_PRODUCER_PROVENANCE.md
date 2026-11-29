@@ -1,6 +1,8 @@
 # P13 — Studio producer candidate provenance and immutable publication
 
-**Repository:** `yuriyyak23/CircuitWeave`; **branch:** `feat/cw-p13-studio-producer-provenance`; **base:** `4119439cbab0836d0452a81becd530c663b81887` (latest `main` at branch creation, 2026-11-10).
+> **Historical slice, not the current general C# HLS producer contract.** This document records the bounded P13 `HwValidatedDesign` packaging experiment from 2026-11-10. It does not describe the later Core-owned capture → generator lineage → semantic request → HLS producer → atomic Studio publication route. For current behavior, machine pins and remaining gaps, see [C# HLS producer progress and gaps](CW_HLS_Progress_and_Gaps_2026-11-29.md).
+
+**Historical repository state:** `yuriyyak23/CircuitWeave`, branch `feat/cw-p13-studio-producer-provenance`, base `4119439cbab0836d0452a81becd530c663b81887` at branch creation on 2026-11-10. These branch and base values are provenance for this slice, not current checkout pins.
 
 ## Scope and invariant
 
@@ -13,7 +15,7 @@ New additive producer payloads:
 
 A P13 publication is **NOT** an attested source↔RTL mapping. Presence of an RTL signal token after stripping comments/strings only rejects definitely absent signals. It does not prove transformed signal identity, width equivalence, timing or functional correspondence. `SourceSymbolDigest` is an upstream assertion, not validated against a semantic Roslyn source closure. Target identity hashes the visible name/family/toolchain digest; it is not a full qualified target lock.
 
-## Requirement → implementation → test → gate
+## Historical P13 requirement matrix
 
 | Requirement | Implementation/method | Positive / negative / mutation test | P13 gate |
 |---|---|---|---|
@@ -37,29 +39,12 @@ Exporter emits structural candidate graph. Publisher validates declared bundle h
 
 Limits: one cooperative lock file, 32 MiB per payload, 96 MiB total, no symlink roots/direct snapshot paths; no guarantee against malicious concurrent filesystem mutations, ancestor symlink replacement, OS crash durability or stale locks. No streaming CPU-scale waveforms. The mock RTL sample in tests is hand-authored and **not generated CIRCT output**.
 
-## Reproducible commands and run log
+## Historical P13 verification record
 
-```sh
-git fetch origin main
-git switch -c feat/cw-p13-studio-producer-provenance origin/main
-dotnet --info
-dotnet restore tests/CircuitWeave.P13.StudioPublisher/CircuitWeave.P13.StudioPublisher.csproj
-dotnet build tests/CircuitWeave.P13.StudioPublisher/CircuitWeave.P13.StudioPublisher.csproj -c Release --no-restore
-dotnet run --project tests/CircuitWeave.P13.StudioPublisher/CircuitWeave.P13.StudioPublisher.csproj -c Release --no-build
-git diff --name-only origin/main...HEAD
-```
+The original P13 branch's local SDK/build/smoke run was not performed in its preparation environment. Its initial CI runs failed (`CS1012`/`CS1513`); those results describe that dated branch and are not a current Core build status. The branch was a producer-packaging slice only. Current Core general-producer evidence and exact current limitations are maintained in the [progress and gaps report](CW_HLS_Progress_and_Gaps_2026-11-29.md), not inferred from the old PR or historical gate wording below.
 
-- GitHub connector latest main at branch creation: `4119439cbab0836d0452a81becd530c663b81887`; open PR count **0**.
-- Local `dotnet --info`, restore/build/dedicated smoke: **NOT RUN** (SDK not installed in available execution container).
-- Independent formal/RTL simulator/CPU equivalence: **NOT RUN**.
-- Initial PR #31 [P13 CI run #9](https://github.com/yuriyyak23/CircuitWeave/actions/runs/42750353212): **FAILURE** (`CS1012`, `CS1513` in `StudioMappingCandidates.cs`); [net11-scaffold run](https://github.com/yuriyyak23/CircuitWeave/actions/runs/42750353459): **FAILURE**. Subsequent unreviewed main commits changed mapping path code; this follow-up starts from latest `main` and must earn an independent green P13 CI run. Do not infer green from successful merges.
+- Initial PR #31 [P13 CI run #9](https://github.com/yuriyyak23/CircuitWeave/actions/runs/42750353212) failed with `CS1012`/`CS1513`; the [net11 scaffold run](https://github.com/yuriyyak23/CircuitWeave/actions/runs/42750353459) also failed. These are retained as historical results only.
+- Independent formal/RTL simulator/CPU equivalence was not run by that P13 slice.
+## Historical P13 gates
 
-## Integration gates / external TODO
-
-- INT-14: requires independently proven CIRCT transformation trace, immutable evidence digest and attestation verification from P06/P00/P08; until then all source↔RTL links are unqualified. Do not bypass with local name heuristics.
-- EXT-ST-01/02: Studio loader and UI may consume candidate build-state only after separate versioned consumer parity testing.
-- EXT-ST-03: true source/HWIR/RTL cross-highlighting and exact slices require INT-14 plus independent verifier.
-- EXT-ST-04: VCD/FST, cycle/retire waveforms and CPU-scale streaming/paging remain Studio/verification tasks.
-- EXT-ST-06: private Windows WinUI consumer test is not exercised by P13 workflow. Do not modify `04_EXTERNAL_PROJECTS_TODO.md` outside this allowlist.
-
-**GO** for trusted, bounded producer-side **candidate** packaging after a passing dedicated CI run; **NO-GO** for verified maps, UI source/RTL viewer, CPU waveform viewer or any hardware equivalence claim. No auto-merge.
+These gates belonged to the 2026-11-10 P13 slice, whose publisher did not exercise the current producer or Studio loader. They are not a checklist for the current general HLS route. The later route has its own receipt, loader and negative-test evidence in the [current report](CW_HLS_Progress_and_Gaps_2026-11-29.md). P13's source↔RTL map remains a lexical candidate only; it supplies no independent transform proof or hardware equivalence.

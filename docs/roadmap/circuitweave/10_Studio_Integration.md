@@ -2,17 +2,25 @@
 
 Current status: [STATUS](../../current/STATUS.md) and [COMPATIBILITY](../../current/COMPATIBILITY.md). This document retains its dated baseline, target dependencies and historical receipts; it does not establish current qualification or supersede approved contracts.
 
-| Gate | Increment | Acceptance / failure mode |
+| Gate | Current bounded status | Remaining acceptance / failure mode |
 |---|---|---|
-| VIS-0 | Data-only DTOs + exporter + Writer + demo CLI | Studio v1 project, HWIR preview and graph parse; stable SHA; fail on bad IDs, schema, paths; **structural only** |
-| VIS-1 | Real compiler artifact publication after successful validated HWIR admission | Emit actual HWIR with semantic identity and immutable candidate status; no hypothetical signals |
-| VIS-2 | Source mapping v1 and per-instance specialization keys | Studio selection highlights exact Golden source/HWIR nodes, refuses missing/stale digests |
-| VIS-3 | CIRCT RTL/SystemVerilog + optional Yosys netlist artifacts | Artifacts have precise tool/path/hash; no implicit native executions |
-| VIS-4 | Independent verification ladder/trace/evidence packaging | Provenance links source, lock, IR, RTL, target, toolchain; Studio may show status only after separate proof |
-| VIS-5 | Large HybridCPU graph/trace paging, incremental deterministic export | Bounded RAM/CPU, repeatable output across pass orders and source changes |
+| VIS-0 | Implemented: bounded atomic Studio publication, manifest and integrity-checked loader | Keep malformed/cross-artifact SHA refusals; no status promotion from structure alone |
+| VIS-1 | Implemented for the supported C# HLS scalar profile: captured sources → validated HWIR candidate | Broader language, stateful designs, hierarchy and CPU capture are not qualified |
+| VIS-2 | Partial: design index v3 and manifest-bound RTL location map; exact proven spans may map | Missing/ambiguous source → HWIR → RTL links remain `Unmapped`; do not infer from names |
+| VIS-3 | Implemented: pinned CIRCT emits candidate SystemVerilog into the same publication | Candidate RTL only; optional downstream Yosys/native tools are separate explicit actions |
+| VIS-4 | Partial: bounded receipts bind capture/request/producer/publication identity | Independent RTL verification and evidence authority remain `NotRun` |
+| VIS-5 | Open: current acceptance is a small root and two-node project graph | Large HybridCPU graph/trace paging and scale/repeatability acceptance remain |
 
 This is **additive** to existing P0–P10 architecture gates; compiler correctness takes precedence over Studio features. UI file-picker, trace viewer and WebView2 providers belong to the Studio repository and should not be reimplemented in CircuitWeave.
 
-## Implementation checkpoint (2026-11-10)
+## Current C# HLS producer checkpoint (2026-11-29)
 
-[Producer-side implementation matrix](../../architecture/STUDIO_COMPILER_TODO_IMPLEMENTATION.md) tracks all CW-STUDIO-01–10 stages: transactional publication and candidate/status/trace transport are implemented, while genuine Golden Roslyn lowering, canonical HWIR acceptance, CIRCT RTL, and independent equivalence are explicitly blocked.
+Core now provides a versioned `csharp-hls request-from-capture` factory and a supported SDK-project capture path. Analyzer-bearing project graphs run through Core's generator-route v2: children are observed and attached before the root, and the final request v10 preserves each node's generator inputs, observations, signed attestations and capture-SHA chain. Studio ToolProviders validates the bounded route/producer receipts and admits the resulting atomic Sources/inventory + HWIR + candidate RTL publication through `StudioWorkspaceLoader`; Studio does not implement HLS semantics.
+
+The exact HardwareBridge capture and a fresh two-node `ProjectReference` project completed this route. The route fails closed with `CWHLS1017` when analyzer inputs lack generated output or a zero-output observation. A full local route runtime closure is locked by per-file SHA; current pins are machine-local, and their reproducible acquisition/installation is still open. Remaining handoff gates are native UIv2 project-button acceptance and a distributable runtime installer. See [current status](../../current/STATUS.md) and the [HLS progress / gaps report](../../implementation/CW_HLS_Progress_and_Gaps_2026-11-29.md).
+
+This acceptance is candidate production only: generator evidence remains `StructuralOnly / NotEstablished`, emitted RTL is `CandidateOnly`, and independent verification is `NotRun`. It covers the supported bounded scalar profile and tested project shapes; it does not qualify the full Golden/HybridCPU language, hierarchy, clock/reset/state, CPU behavior, or hardware implementation.
+
+## Historical implementation checkpoint (2026-11-10)
+
+[Producer-side implementation matrix](../../architecture/STUDIO_COMPILER_TODO_IMPLEMENTATION.md) records the earlier CW-STUDIO-01–10 design stages. Its statements that genuine Roslyn lowering, canonical HWIR, and CIRCT candidate RTL were blocked describe that dated checkpoint; use the current checkpoint above for HLS producer status. Independent equivalence and accepted RTL remain open.

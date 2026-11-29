@@ -2,6 +2,8 @@
 
 Each ADR retains its own explicit status and date. A proposed decision is not approved by implementation presence or inclusion in this index. The [current status](../current/STATUS.md) records observed implementation, not automatic ADR approval; [P15 normative gap](../architecture/NORMATIVE_GAP_P15.md) remains open.
 
+For the current bounded captured-project C# HLS route, see the [progress and gaps report](../implementation/CW_HLS_Progress_and_Gaps_2026-11-29.md). The route implements candidate production and Studio publication; it does not approve proposed ADRs, qualify general C#, or establish independent RTL verification.
+
 - [ADR-0001: Two authoring modes](ADR-0001.md)
 - [ADR-0002: Portable versioned HWIR](ADR-0002.md)
 - [ADR-0003: Reactor-inspired mapping](ADR-0003.md)
@@ -14,7 +16,7 @@ Each ADR retains its own explicit status and date. A proposed decision is not ap
 - [ADR-0010: Exact identity and staleness](ADR-0010.md)
 - [ADR-0011: HwComponent structural only](ADR-0011.md)
 - [ADR-0012: Independent verification authority](ADR-0012.md)
-- [ADR-0013: Optional MLIR.NET and native CIRCT](ADR-0013.md)
+- [ADR-0013: Optional MLIR.NET and native CIRCT](ADR-0013.md) — proposal; no status change from implementation presence
 - [ADR-0014: External IP generators](ADR-0014.md)
 - [ADR-0015: CircuitWeave library boundary](ADR-0015.md)
 

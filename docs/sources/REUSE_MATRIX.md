@@ -11,3 +11,5 @@
 | ISE CloseToHSL | independent functional oracle | cycle accuracy of all .NET object behaviors |
 
 Keep CircuitWeave standalone; use a separately authorized HybridCPU adapter rather than adding dependencies to the Golden CPU repo.
+
+The current Core-owned semantic request factory consumes capture bytes and typed intent; Studio invokes it without reproducing admission semantics. Generator inputs require attached output or a signed zero-output observation (`CWHLS1017` on absence). These rules do not upgrade a reused source to independently verified RTL. See [HLS progress and gaps](../implementation/CW_HLS_Progress_and_Gaps_2026-11-29.md).

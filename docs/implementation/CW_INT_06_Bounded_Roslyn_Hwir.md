@@ -1,6 +1,8 @@
 # CW-INT-06 — bounded exact-symbol Roslyn → canonical HWIR candidate
 
-**Owner:** CircuitWeave Core (S4). **Status:** partial implementation, integration Blocked; not Verified.
+> **Scope note:** This is the bounded S4 scalar-front-end slice, not the complete general C# HLS producer. The current versioned capture → generator route → semantic request → producer → Studio publication is tracked in [C# HLS producer progress and gaps](CW_HLS_Progress_and_Gaps_2026-11-29.md). This frontend remains one narrow supported lowering profile; it does not imply broad C# language or hardware qualification.
+
+**Owner:** CircuitWeave Core (S4). **Status:** bounded scalar candidate frontend implemented; the general producer integration exists on current Core, while independent verification and broader language/hardware qualification remain open.
 **Base:** CircuitWeave master 555672232e46cb4e8b157e2d1b1db1e873c4194e;
 HardwareBridge master 94f59223b36659c9162620224f91349ac79fb896.
 See [execution spec](../roadmap/circuitweave/12_CW_INT_Execution_Packages.md), [master plan](../roadmap/circuitweave/11_Compiler_Pipeline_Automation_Master_Plan.md),
@@ -58,24 +60,14 @@ native/unsafe, async/await, throw/EH, branch/loop/switch/phi, unknown
 effects, X/Z/four-state, state/memory/IP/timing, unsupported shifts or
 conditionals. Branches are intentionally NOT admitted in this version.
 
-## Migration and downstream gates
+## Current producer integration boundary
 
-1. CW-INT-03 must independently supply actual immutable sidecar + source
-   bytes + PE/PDB/refs/current Csc closure. This single-file byte snapshot is
-   a narrow candidate input, not the full Processor chunk transport.
-2. CW-INT-04 must verify body/assembly/define/source identity and multi-lock.
-   DescribeSource is an authoring/test fingerprint convenience, NOT an
-   independent source authority or proof receipt.
-3. CW-INT-05 must opt in the new frontend through existing
-   HardwareCompilationCoordinator and its session; do not create another
-   executor, evidence gate or compiler pipeline.
-4. CW-INT-08/CIRCT emits candidate RTL only. P06/P02 independent evidence
-   decides acceptance; target observations and Physical signoff are distinct.
-   Studio remains read-only.
+At Core HEAD `8c7fcdb`, this scalar frontend is available within a broader producer route that captures the exact project inputs, preserves analyzer/generator lineage, builds a versioned semantic request, validates canonical HWIR and publishes candidate RTL with a bounded receipt. The current route and machine-local runtime pins are recorded in the [progress and gaps report](CW_HLS_Progress_and_Gaps_2026-11-29.md).
 
-## QA and truth status
+This CW-INT-06 slice still has a narrower language contract than the project-capture/request pipeline. Capturing a project does not make unsupported syntax admissible. Stateful behavior, hierarchy outside the supported profile, memory/IP, scheduling and equivalence remain separate gates. Candidate RTL is not independently verified; source→HWIR→RTL links remain `Unmapped` unless every exact mapping edge is proven.
+## Historical CW-INT-06 regression fixture
 
-Clean-host commands (run twice to compare actual log SHA):
+These commands exercise the narrow frontend fixture, not the full project-capture or Studio handoff.
 
     dotnet --info
     dotnet restore tests/CircuitWeave.CWINT06.BoundedRoslyn/CircuitWeave.CWINT06.BoundedRoslyn.csproj
@@ -102,14 +94,8 @@ and this implementation note; no changes to Golden/Bridge/Studio/Coordinator.
 Because this is candidate emission only, a structurally admitted shift or
 unary operation is not independently Verified until P06 and P02 receipts.
 
-At preparation time this execution environment lacks dotnet and DNS access
-for direct Git cloning. Therefore local build/test execution and actual
-candidate digest capture are NotRun. The CI job must be judged by its
-actual exit status and captured raw log hashes; absence of a native run
-is not a passing hardware proof.
+The original S4 preparation note recorded that its environment lacked `dotnet` and direct Git-clone DNS access. That environment statement is historical and says nothing about current checkout verification. No hardware proof follows from this frontend regression fixture.
 
-Outstanding / Blocked: real pinned Golden AddWord + SubWord byte-replay,
-verified Csc reference/define/PE/PDB closure via CW-INT-03/04,
-CW-INT-05 composition, compile/test replay on .NET 11, CIRCT ToolBridge
-pin/cancel/timeout/symlink cases, independent RTL acceptance, FPGA/ASIC
-target and Physical signoff. No cross-repo producer modification is made.
+## Current open gates
+
+The exact current producer acceptance is recorded in the linked report. Still open are independent RTL qualification, wider language and sequential/stateful support, physical target/signoff, native Studio acceptance and reproducible/distributable runtime installation. The current implementation does not authorize Golden source mutation or promote candidate evidence.
