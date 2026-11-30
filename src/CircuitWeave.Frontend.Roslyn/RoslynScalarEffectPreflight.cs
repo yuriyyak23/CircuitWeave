@@ -69,13 +69,34 @@ public sealed class RoslynScalarEffectPreflight
                 case IExpressionStatementOperation:
                 case IParenthesizedOperation:
                     break;
+                case ISwitchExpressionOperation switchExpression:
+                    if (!RoslynScalarOperationFacts.TryGetBoundedIntegralConstantSwitch(switchExpression,
+                            method.ReturnType, out _))
+                        Error("HWR0409",
+                            "Only a scalar switch expression with one to four distinct exact integral constants followed by a final discard, no guards, and exact scalar return types is supported.",
+                            operation);
+                    break;
+                case ISwitchExpressionArmOperation:
+                case IDiscardPatternOperation:
+                    break;
+                case IConstantPatternOperation constantPattern:
+                    if (!RoslynScalarOperationFacts.IsIntegral(constantPattern.Value.Type) ||
+                        !constantPattern.Value.ConstantValue.HasValue)
+                        Error("HWR0409", "Switch constant pattern must be a built-in integral constant.", operation);
+                    break;
                 case IConditionalOperation conditional:
+                    bool directIfReturn = conditional.Syntax is IfStatementSyntax &&
+                        Scalar(method.ReturnType) &&
+                        RoslynScalarOperationFacts.TryGetDirectIfReturnTree(conditional,
+                            method.ReturnType, out _, out _);
+                    bool scalarConditional = conditional.WhenFalse is not null &&
+                        Scalar(conditional.Type) &&
+                        SymbolEqualityComparer.Default.Equals(conditional.WhenTrue.Type, conditional.Type) &&
+                        SymbolEqualityComparer.Default.Equals(conditional.WhenFalse.Type, conditional.Type);
                     if (conditional.WhenFalse is null ||
                         !RoslynScalarOperationFacts.IsConditionalSelector(conditional.Condition) ||
-                        !Scalar(conditional.Type) ||
-                        !SymbolEqualityComparer.Default.Equals(conditional.WhenTrue.Type, conditional.Type) ||
-                        !SymbolEqualityComparer.Default.Equals(conditional.WhenFalse.Type, conditional.Type))
-                        Error("HWR0407", "Only scalar conditional expressions selected by built-in scalar comparisons or pure Boolean selector expressions are supported.", operation);
+                        (!directIfReturn && !scalarConditional))
+                        Error("HWR0407", "Only scalar conditional expressions or depth-two direct if/else return trees selected by built-in scalar comparisons or pure Boolean selector expressions are supported.", operation);
                     break;
                 case IBinaryOperation shortCircuit when
                     shortCircuit.OperatorKind is BinaryOperatorKind.ConditionalAnd or BinaryOperatorKind.ConditionalOr:

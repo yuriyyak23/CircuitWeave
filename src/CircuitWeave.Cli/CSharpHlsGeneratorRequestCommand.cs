@@ -80,7 +80,7 @@ public static class CSharpHlsProjectGeneratorSandboxRequestFactoryV1
         if (snapshot.GeneratedSources is { Count: > 0 } || snapshot.GeneratorObservation is not null ||
             snapshot.GeneratorAttestation is not null)
             throw new InvalidDataException("The root compilation already has a generator observation.");
-        if (capture.SchemaVersion is not (CSharpHlsProjectCaptureV1.Schema or CSharpHlsProjectCaptureV1.SchemaWithHostAttestation or CSharpHlsProjectCaptureV1.SchemaWithCompilerProfile or CSharpHlsProjectCaptureV1.SchemaWithGraphRoot or CSharpHlsProjectCaptureV1.SchemaWithSdkRoslynFalseProfile or CSharpHlsProjectCaptureV1.SchemaWithProjectLanguageVersion or CSharpHlsProjectCaptureV1.SchemaWithProjectOutputType or CSharpHlsProjectCaptureV1.SchemaWithNuGetBuildEffects) ||
+        if (capture.SchemaVersion is not (CSharpHlsProjectCaptureV1.Schema or CSharpHlsProjectCaptureV1.SchemaWithHostAttestation or CSharpHlsProjectCaptureV1.SchemaWithCompilerProfile or CSharpHlsProjectCaptureV1.SchemaWithGraphRoot or CSharpHlsProjectCaptureV1.SchemaWithSdkRoslynFalseProfile or CSharpHlsProjectCaptureV1.SchemaWithProjectLanguageVersion or CSharpHlsProjectCaptureV1.SchemaWithProjectOutputType or CSharpHlsProjectCaptureV1.SchemaWithNuGetBuildEffects or CSharpHlsProjectCaptureV1.SchemaWithProjectEdgeMetadata) ||
             capture.Status != "CapturedSdkEvaluatedCompileItems" || capture.Coverage != "ProjectEvaluated" ||
             capture.SdkVersion != CSharpHlsRequestReaderV2.BuildSdkVersion ||
             capture.TargetFramework is not ("net10.0" or "net11.0") ||

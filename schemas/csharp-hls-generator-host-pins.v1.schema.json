@@ -28,7 +28,7 @@
       "additionalProperties": false,
       "required": ["maxCpuQuotaMicros", "maxCpuPeriodMicros", "maxMemoryBytes", "maxProcesses", "maxWallTimeMilliseconds", "maxGeneratedSourceCount", "maxGeneratedSourceBytes", "maxOutputBytes"],
       "properties": {
-        "maxCpuQuotaMicros": { "type": "integer", "minimum": 1000, "maximum": 1000000 },
+        "maxCpuQuotaMicros": { "type": "integer", "minimum": 1000, "maximum": 8000000 },
         "maxCpuPeriodMicros": { "type": "integer", "minimum": 1000, "maximum": 1000000 },
         "maxMemoryBytes": { "type": "integer", "minimum": 16777216, "maximum": 8589934592 },
         "maxProcesses": { "type": "integer", "minimum": 1, "maximum": 4096 },

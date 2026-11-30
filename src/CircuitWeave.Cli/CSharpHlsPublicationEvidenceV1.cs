@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using CircuitWeave.Contracts;
 
 namespace CircuitWeave.Cli;
 
@@ -52,6 +53,7 @@ internal static class CSharpHlsPublicationEvidenceCodecV1
             !Id(evidence.RootId) || !Digest(evidence.CanonicalHwirSha256) ||
             !Pin(evidence.SourceInventory) || !Pin(evidence.CapturedSources) ||
             !Pin(evidence.SourceClassification) || !Pin(evidence.Hwir) || !Pin(evidence.DesignIndex) ||
+            !string.Equals(evidence.CanonicalHwirSha256, evidence.Hwir.Sha256, StringComparison.Ordinal) ||
             evidence.RtlStatus is not ("CandidateOnly" or "NotRun" or "Refused") || evidence.RtlMapping != "Unmapped" ||
             (evidence.RtlStatus == "CandidateOnly") != (evidence.Rtl is not null) ||
             evidence.Rtl is not null && !Pin(evidence.Rtl))
@@ -71,4 +73,77 @@ internal static class CSharpHlsPublicationEvidenceCodecV1
 
     private static bool Digest(string? value) => value is { Length: 64 } &&
         value.All(ch => ch is >= '0' and <= '9' or >= 'a' and <= 'f');
+}
+
+/// <summary>
+/// The atomic receipt is part of the manifest and carries the same bounded producer
+/// identity and artifact pins as publication evidence. Manifest and Studio snapshot
+/// digests live in the post-publication receipt envelope to avoid self-reference.
+/// </summary>
+internal static class CSharpHlsAtomicProducerReceiptCodecV1
+{
+    public const string Schema = "circuitweave.csharp-hls-atomic-receipt/v1";
+    public const string ArtifactId = "csharp-hls-atomic-receipt";
+    public const string FileName = "csharp-hls-atomic-receipt.v1.json";
+
+    public static byte[] Serialize(CSharpHlsPublicationEvidenceV1 evidence)
+    {
+        ArgumentNullException.ThrowIfNull(evidence);
+        // Reuse the publication-evidence contract validation so the receipt cannot
+        // weaken any identity, artifact-pin, status, or size invariant.
+        _ = CSharpHlsPublicationEvidenceCodecV1.Serialize(evidence);
+        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(evidence with { Schema = Schema }, new JsonSerializerOptions
+        {
+            PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+            UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
+            WriteIndented = false,
+            MaxDepth = 8
+        });
+        if (bytes.Length is < 1 or > CSharpHlsProducerReceiptContractV1.MaximumBytes)
+            throw new InvalidDataException("CWHLS2003: Atomic producer receipt exceeds its 512 KiB bound.");
+        return bytes;
+    }
+}
+
+internal sealed record CSharpHlsAtomicProducerReceiptV2(
+    string Schema, string Status, string VerificationStatus, string RequestSha256, string? CaptureSha256,
+    string ProducerImageSha256, string ProducerSourceSnapshotSha256, string SnapshotSha256, string CompanionSha256,
+    CSharpHlsPublicationArtifactPinV1 SourceInventory, CSharpHlsPublicationArtifactPinV1 CapturedSources,
+    CSharpHlsPublicationArtifactPinV1 SourceClassification, string RootId, string CanonicalHwirSha256,
+    CSharpHlsPublicationArtifactPinV1 Hwir, CSharpHlsPublicationArtifactPinV1 DesignIndex,
+    string? RtlStatus, string? RtlMapping, CSharpHlsPublicationArtifactPinV1? Rtl,
+    CSharpHlsPublicationArtifactPinV1 RtlLocationMap);
+
+internal static class CSharpHlsAtomicProducerReceiptCodecV2
+{
+    public const string Schema = "circuitweave.csharp-hls-atomic-receipt/v2";
+    public const string ArtifactId = "csharp-hls-atomic-receipt";
+    public const string FileName = "csharp-hls-atomic-receipt.v2.json";
+    private static readonly JsonSerializerOptions Json = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
+        WriteIndented = false,
+        MaxDepth = 8
+    };
+
+    public static byte[] Serialize(CSharpHlsPublicationEvidenceV1 evidence,
+        CSharpHlsPublicationArtifactPinV1 rtlLocationMap)
+    {
+        ArgumentNullException.ThrowIfNull(evidence);
+        _ = CSharpHlsPublicationEvidenceCodecV1.Serialize(evidence);
+        if (rtlLocationMap.ArtifactId != CSharpHlsRtlLocationMapCodecV1.ArtifactId ||
+            rtlLocationMap.Sha256.Length != 64 || rtlLocationMap.Sha256.Any(ch => ch is not (>= '0' and <= '9' or >= 'a' and <= 'f')))
+            throw new InvalidDataException("Atomic receipt v2 RTL location-map pin is malformed.");
+        CSharpHlsAtomicProducerReceiptV2 receipt = new(Schema, evidence.Status, evidence.VerificationStatus,
+            evidence.RequestSha256, evidence.CaptureSha256, evidence.ProducerImageSha256,
+            evidence.ProducerSourceSnapshotSha256, evidence.SnapshotSha256, evidence.CompanionSha256,
+            evidence.SourceInventory, evidence.CapturedSources, evidence.SourceClassification, evidence.RootId,
+            evidence.CanonicalHwirSha256, evidence.Hwir, evidence.DesignIndex, evidence.RtlStatus,
+            evidence.RtlMapping, evidence.Rtl, rtlLocationMap);
+        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(receipt, Json);
+        if (bytes.Length is < 1 or > CSharpHlsProducerReceiptContractV1.MaximumBytes)
+            throw new InvalidDataException("CWHLS2003: Atomic producer receipt v2 exceeds its 512 KiB bound.");
+        return bytes;
+    }
 }

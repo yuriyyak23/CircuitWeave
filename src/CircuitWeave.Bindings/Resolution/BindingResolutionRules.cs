@@ -283,7 +283,7 @@ internal static class BindingResolutionRules
     {
         "System.Boolean" => 1,
         "System.Byte" or "System.SByte" => 8,
-        "System.UInt16" or "System.Int16" => 16,
+        "System.UInt16" or "System.Int16" or "System.Char" => 16,
         "System.UInt32" or "System.Int32" => 32,
         "System.UInt64" or "System.Int64" => 64,
         _ => null

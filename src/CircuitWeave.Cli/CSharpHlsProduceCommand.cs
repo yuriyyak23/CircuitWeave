@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using CircuitWeave.Backend;
 using CircuitWeave.Backend.Circt;
@@ -12,6 +13,7 @@ using CircuitWeave.Visualization.Publishing;
 using CircuitWeave.Visualization;
 using CircuitWeave.ToolBridge;
 using CircuitWeave.RoslynSandbox;
+using Microsoft.CodeAnalysis.Text;
 
 namespace CircuitWeave.Cli;
 
@@ -29,6 +31,9 @@ internal static class CSharpHlsProduceCommand
         IReadOnlyList<PinnedProjectNode> Children);
     private sealed record CapturedGeneratorObservation(string? ProjectId,
         CSharpHlsGeneratorObservationV1 Observation);
+
+    internal static byte[] SerializeBoundedReceipt(object receipt)
+        => CSharpHlsProducerReceiptContractV1.SerializeBounded(receipt);
 
     private static bool IsSdkGeneratedSource(string path) =>
         path.StartsWith(CSharpHlsProjectCaptureV1.SdkGeneratedSourcePrefix, StringComparison.Ordinal) ||
@@ -469,8 +474,9 @@ internal static class CSharpHlsProduceCommand
             string designIndexSha = Sha(designIndexBytes);
             byte[] sourceClassificationBytes = CreateSourceClassification(request, parsed, companionSet,
                 rootSourceDependencies, discoveredIntents);
+            string sourceClassificationSha = Sha(sourceClassificationBytes);
             designArtifacts.Add(new("csharp-hls-source-classification", StudioArtifactKind.CandidateRunProvenance,
-                "csharp-hls-source-classification.json", sourceClassificationBytes, Sha(sourceClassificationBytes)));
+                "csharp-hls-source-classification.json", sourceClassificationBytes, sourceClassificationSha));
             designArtifacts.Add(new("csharp-hls-design-index", StudioArtifactKind.CandidateRunProvenance,
                 "csharp-hls-design-index.json", designIndexBytes, designIndexSha));
             CompilationStageRecord[] stages = Enum.GetValues<CompilationStage>().Select(stage =>
@@ -516,47 +522,29 @@ internal static class CSharpHlsProduceCommand
             StudioSupplementArtifact publicationEvidenceArtifact = new(
                 CSharpHlsPublicationEvidenceCodecV1.ArtifactId, StudioArtifactKind.CandidateRunProvenance,
                 CSharpHlsPublicationEvidenceCodecV1.FileName, publicationEvidenceBytes, publicationEvidenceSha);
+            byte[] atomicReceiptBytes = CSharpHlsAtomicProducerReceiptCodecV2.Serialize(publicationEvidence,
+                new(CSharpHlsRtlLocationMapCodecV1.ArtifactId, Sha(rtlLocationMapBytes)));
+            string atomicReceiptSha = Sha(atomicReceiptBytes);
+            StudioSupplementArtifact atomicReceiptArtifact = new(
+                CSharpHlsAtomicProducerReceiptCodecV2.ArtifactId, StudioArtifactKind.CandidateRunProvenance,
+                CSharpHlsAtomicProducerReceiptCodecV2.FileName, atomicReceiptBytes, atomicReceiptSha);
             var publication = new StudioCompilerPublicationRequest("csharp-hls-" + intent.SemanticId,
                 "C# HLS candidate " + intent.ModuleName, "csharp-hls-" + parsed.SnapshotDigest![..12],
                 validated.Validated, new HwTargetDescription(request.Target.Name, request.Target.Family,
                     request.Target.Backend, ToolchainDigest: anyRtlCandidate
                         ? request.Toolchain.CirctExecutableSha256 : null), stages, Backend: rtlAttempt.Backend,
                 Supplements: sourceSupplements.Concat(designArtifacts).Concat(rtlSupplements)
-                    .Append(publicationEvidenceArtifact).ToArray(),
+                    .Append(publicationEvidenceArtifact).Append(atomicReceiptArtifact).ToArray(),
                 SourceDigest: parsed.SnapshotDigest);
-            StudioPublicationReceipt receipt = new StudioSnapshotPublisher().PublishAsync(
-                publication, Path.GetFullPath(args[7])).GetAwaiter().GetResult();
             byte[] hwir = new CanonicalHwirSerializer().Serialize(validated.Validated);
-            byte[] manifestBytes = File.ReadAllBytes(receipt.StableManifestPath);
-            string manifestSha = Sha(manifestBytes);
-            using JsonDocument manifest = JsonDocument.Parse(manifestBytes);
-            JsonElement artifacts = manifest.RootElement.GetProperty("artifacts");
-            string ArtifactSha(string id)
-            {
-                JsonElement artifact = artifacts.EnumerateArray().Single(a => a.GetProperty("id").GetString() == id);
-                string relative = artifact.GetProperty("relativePath").GetString()!;
-                byte[] artifactBytes = File.ReadAllBytes(Path.Combine(Path.GetDirectoryName(receipt.StableManifestPath)!, relative));
-                string actual = Sha(artifactBytes);
-                if (!string.Equals(actual, artifact.GetProperty("sha256").GetString(), StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidDataException("Published artifact changed before receipt creation: " + id);
-                return actual;
-            }
-            string hwirPreviewSha = ArtifactSha("hwir");
-            string sourceMapSha = ArtifactSha("source-map");
-            string publishedDesignIndexSha = ArtifactSha("csharp-hls-design-index");
-            string sourceClassificationSha = ArtifactSha("csharp-hls-source-classification");
             string? selectedRtlArtifactId = rootRtlAttempts.TryGetValue(binding.BindingId,
                 out CSharpHlsRtlAttemptV1? selectedRtl) && selectedRtl.Status == "CandidateOnly"
                 ? binding.BindingId == backendRootId ? "rtl-000" : RtlSupplementArtifactId(binding.BindingId)
                 : null;
-            string? rtlArtifactSha = selectedRtlArtifactId is null ? null : ArtifactSha(selectedRtlArtifactId);
-            Console.WriteLine(JsonSerializer.Serialize(new { status = "CandidateOnly", code = "CWHLS0000",
-                snapshotDigest = parsed.SnapshotDigest, hwirSha256 = Convert.ToHexString(SHA256.HashData(hwir)).ToLowerInvariant(),
-                publication = receipt.StableManifestPath, studioSnapshot = receipt.SnapshotDigest,
-                publicationEvidence = new { schema = CSharpHlsPublicationEvidenceCodecV1.Schema,
-                    artifactId = CSharpHlsPublicationEvidenceCodecV1.ArtifactId,
-                    sha256 = publicationEvidenceSha },
-                receipt = new { schema = "circuitweave.csharp-hls-receipt/v1", status = "CandidateOnly",
+            object CreateReceiptPayload(string hwirPreviewSha, string sourceMapSha,
+                string publishedDesignIndexSha, string publishedSourceClassificationSha,
+                string? rtlArtifactSha, string manifestSha, string studioSnapshotSha) =>
+                new { schema = "circuitweave.csharp-hls-receipt/v1", status = "CandidateOnly",
                     requestSha256 = Sha(bytes), snapshotSha256 = parsed.SnapshotDigest,
                     captureSha256 = request.CaptureSha256,
                     companionSha256 = request.Companion.Sha256, profileId = request.ProfileId,
@@ -572,15 +560,8 @@ internal static class CSharpHlsProduceCommand
                         symbolIdentitySha256 = binding.Source.SymbolDigest, sourcePath = binding.Source.Path,
                         sourceSha256 = binding.Source.SourceDigest, module = intent.ModuleName },
                     sourceIdentity = new { repository = request.SourceIdentity.Repository, commit = request.SourceIdentity.Commit },
-                    generatedSources = EnumerateGeneratedSources(request.Snapshot).Select(entry =>
-                    {
-                        CSharpHlsGeneratedSourceV1 source = entry.Source;
-                        return new { path = entry.Path, sha256 = source.Sha256, hintName = source.HintName,
-                        generatorTypeIdentity = source.GeneratorTypeIdentity, analyzerPath = source.AnalyzerPath,
-                        analyzerSha256 = source.AnalyzerSha256, inputSnapshotSha256 = source.InputSnapshotSha256,
-                        sandboxRequestSha256 = source.SandboxRequestSha256,
-                        evidence = source.Evidence, execution = source.Execution };
-                    }).ToArray(),
+                    // Full generated-source lineage remains in the canonical request and the published
+                    // source inventory/captured-source artifacts. It is redundant in this bounded receipt.
                     generatorObservations = EnumerateGeneratorObservations(request.Snapshot).Select(row => new
                     {
                         projectId = row.ProjectId,
@@ -603,7 +584,7 @@ internal static class CSharpHlsProduceCommand
                             rtlArtifactId = r.RtlArtifactId, rtlArtifactSha256 = r.RtlArtifactSha256,
                             diagnosticCount = r.Diagnostics.Count, diagnosticsTruncated = r.DiagnosticsTruncated }) },
                     sourceClassification = new { schema = CSharpHlsSourceClassificationCodecV1.Schema,
-                        artifactId = "csharp-hls-source-classification", sha256 = sourceClassificationSha,
+                        artifactId = "csharp-hls-source-classification", sha256 = publishedSourceClassificationSha,
                         fileCount = EnumerateCapturedSources(request.Snapshot).Count },
                     hwir = new { canonicalSha256 = Convert.ToHexString(SHA256.HashData(hwir)).ToLowerInvariant(),
                         validatorDigest = validated.Validated.CanonicalDigest, artifactId = "hwir", previewSha256 = hwirPreviewSha },
@@ -617,7 +598,50 @@ internal static class CSharpHlsProduceCommand
                         versionAuditSha256 = rtlAttempt.WorkspaceReceipt?.VersionAuditSha256,
                         exportAuditSha256 = rtlAttempt.WorkspaceReceipt?.ExportAuditSha256 },
                     verification = new { status = "NotRun", independentlyVerified = false },
-                    manifestSha256 = manifestSha, studioSnapshotSha256 = receipt.SnapshotDigest },
+                    manifestSha256 = manifestSha, studioSnapshotSha256 = studioSnapshotSha };
+            string placeholderSha = new('0', 64);
+            byte[] receiptBoundPreflight = SerializeBoundedReceipt(CreateReceiptPayload(
+                placeholderSha, placeholderSha, designIndexSha, sourceClassificationSha,
+                selectedRtlArtifactId is null ? null : placeholderSha, placeholderSha, placeholderSha));
+            StudioPublicationReceipt receipt = new StudioSnapshotPublisher().PublishAsync(
+                publication, Path.GetFullPath(args[7])).GetAwaiter().GetResult();
+            byte[] manifestBytes = File.ReadAllBytes(receipt.StableManifestPath);
+            string manifestSha = Sha(manifestBytes);
+            using JsonDocument manifest = JsonDocument.Parse(manifestBytes);
+            JsonElement artifacts = manifest.RootElement.GetProperty("artifacts");
+            string ArtifactSha(string id)
+            {
+                JsonElement artifact = artifacts.EnumerateArray().Single(a => a.GetProperty("id").GetString() == id);
+                string relative = artifact.GetProperty("relativePath").GetString()!;
+                byte[] artifactBytes = File.ReadAllBytes(Path.Combine(Path.GetDirectoryName(receipt.StableManifestPath)!, relative));
+                string actual = Sha(artifactBytes);
+                if (!string.Equals(actual, artifact.GetProperty("sha256").GetString(), StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("Published artifact changed before receipt creation: " + id);
+                return actual;
+            }
+            string hwirPreviewSha = ArtifactSha("hwir");
+            string sourceMapSha = ArtifactSha("source-map");
+            string publishedDesignIndexSha = ArtifactSha("csharp-hls-design-index");
+            string publishedSourceClassificationSha = ArtifactSha("csharp-hls-source-classification");
+            string? rtlArtifactSha = selectedRtlArtifactId is null ? null : ArtifactSha(selectedRtlArtifactId);
+            object receiptPayload = CreateReceiptPayload(hwirPreviewSha, sourceMapSha,
+                publishedDesignIndexSha, publishedSourceClassificationSha, rtlArtifactSha,
+                manifestSha, receipt.SnapshotDigest);
+            byte[] receiptBytes = SerializeBoundedReceipt(receiptPayload);
+            if (receiptBytes.Length != receiptBoundPreflight.Length)
+                throw new InvalidDataException("CWHLS2003: Producer receipt size changed after publication preflight.");
+            using JsonDocument receiptDocument = JsonDocument.Parse(receiptBytes);
+            JsonElement receiptView = receiptDocument.RootElement.Clone();
+            Console.WriteLine(JsonSerializer.Serialize(new { status = "CandidateOnly", code = "CWHLS0000",
+                snapshotDigest = parsed.SnapshotDigest, hwirSha256 = Convert.ToHexString(SHA256.HashData(hwir)).ToLowerInvariant(),
+                publication = receipt.StableManifestPath, studioSnapshot = receipt.SnapshotDigest,
+                publicationEvidence = new { schema = CSharpHlsPublicationEvidenceCodecV1.Schema,
+                    artifactId = CSharpHlsPublicationEvidenceCodecV1.ArtifactId,
+                    sha256 = publicationEvidenceSha },
+                atomicReceipt = new { schema = CSharpHlsAtomicProducerReceiptCodecV2.Schema,
+                    artifactId = CSharpHlsAtomicProducerReceiptCodecV2.ArtifactId,
+                    sha256 = atomicReceiptSha },
+                receipt = receiptView,
                 sourceMaps = result.SourceMaps, independentlyVerified = false,
                 rtlEmitted = anyRtlCandidate }));
             return 0;
@@ -758,13 +782,12 @@ internal static class CSharpHlsProduceCommand
         Dictionary<string, CapturedSourceEntry> sources = EnumerateCapturedSources(request.Snapshot)
             .ToDictionary(s => s.Path, StringComparer.Ordinal);
         HashSet<HwSourceOrigin> frontendOrigins = frontend.SourceMaps.ToHashSet();
+        Dictionary<string, (string Text, SourceText PositionText)> sourceTexts = new(StringComparer.Ordinal);
         List<CSharpHlsSourceHwirMappingV1> rows = [];
         int omitted = 0;
         foreach ((string kind, string id, HwSourceOrigin? origin) in elements)
         {
-            if (origin is null || !frontendOrigins.Contains(origin) || origin.SpanStart is not int start ||
-                origin.SpanLength is not int length || origin.Line is not int line || origin.Column is not int column ||
-                start < 0 || length < 1 || line < 1 || column < 1 ||
+            if (origin is null || !frontendOrigins.Contains(origin) ||
                 !sources.TryGetValue(origin.Path, out CapturedSourceEntry? source) ||
                 !string.Equals(origin.Assembly, source.AssemblyName, StringComparison.Ordinal) ||
                 !source.File.Sha256.Equals(Sha(Convert.FromBase64String(source.File.Base64)), StringComparison.OrdinalIgnoreCase) ||
@@ -774,12 +797,25 @@ internal static class CSharpHlsProduceCommand
                 omitted++;
                 continue;
             }
-            string text = PinnedRoslynCandidateInputs.DecodeUtf8Source(Convert.FromBase64String(source.File.Base64));
-            if (start < 0 || length < 0 || start > text.Length || length > text.Length - start)
+            if (origin.SpanStart is not int start || origin.SpanLength is not int length ||
+                origin.Line is not int line || origin.Column is not int column ||
+                start < 0 || length < 1 || line < 1 || column < 1)
+                return ("Unmapped", [], elements.Count);
+
+            if (!sourceTexts.TryGetValue(origin.Path, out (string Text, SourceText PositionText) capturedText))
             {
-                omitted++;
-                continue;
+                string decoded = PinnedRoslynCandidateInputs.DecodeUtf8Source(
+                    Convert.FromBase64String(source.File.Base64));
+                capturedText = (decoded, SourceText.From(decoded, Encoding.UTF8));
+                sourceTexts.Add(origin.Path, capturedText);
             }
+            string text = capturedText.Text;
+            if (start > text.Length || length > text.Length - start)
+            {
+                return ("Unmapped", [], elements.Count);
+            }
+            if (!CSharpHlsSourcePositionV1.Matches(capturedText.PositionText, start, line, column))
+                return ("Unmapped", [], elements.Count);
             string span = text.Substring(start, length);
             string spanSha = Sha(System.Text.Encoding.UTF8.GetBytes(span));
             rows.Add(new(origin.Path, source.File.Sha256, start, length, spanSha, line, column,

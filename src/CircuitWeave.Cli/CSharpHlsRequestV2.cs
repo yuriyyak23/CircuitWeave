@@ -42,7 +42,9 @@ public sealed record CSharpHlsSnapshotV1(string Coverage, string AssemblyName,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? NullableMode = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ImplicitUsingsMode = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? LanguageVersion = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? OutputType = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? OutputType = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Always)]
+    CSharpHlsFrameworkReferenceProfileV1? InternalFrameworkReferenceProfile = null);
 public sealed record CSharpHlsProjectNodeSnapshotV1(string ProjectId, string SourceRoot, string AssemblyName,
     string ProjectSha256, string TargetFramework, string Configuration, string CompileItemMode,
     IReadOnlyList<CSharpHlsSnapshotFileV1> Sources, IReadOnlyList<CSharpHlsSnapshotFileV1> MetadataReferences,
@@ -58,7 +60,10 @@ public sealed record CSharpHlsProjectNodeSnapshotV1(string ProjectId, string Sou
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? NullableMode = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ImplicitUsingsMode = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? LanguageVersion = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? OutputType = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? OutputType = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? GlobalPropertiesToRemove = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CSharpHlsFrameworkReferenceProfileV1? FrameworkReferenceProfile = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<CSharpHlsProjectGlobalPropertyV1>? GlobalPropertiesToAdd = null);
 public sealed record CSharpHlsRootSelectorV1(string MetadataType, string Member,
     IReadOnlyList<string> ParameterTypes, string ReturnType, int GenericArity = 0);
 public sealed record CSharpHlsIntentV1(string ModuleName, string SemanticId, int ResultWidth,
@@ -93,6 +98,9 @@ public static class CSharpHlsRequestReaderV2
     public const string SchemaWithProjectLanguageVersion = "circuitweave.csharp-hls-request/v12";
     public const string SchemaWithProjectOutputType = "circuitweave.csharp-hls-request/v13";
     public const string SchemaWithNuGetBuildEffects = "circuitweave.csharp-hls-request/v14";
+    public const string SchemaWithProjectEdgeMetadata = "circuitweave.csharp-hls-request/v15";
+    public const string SchemaWithFrameworkReferenceProfile = "circuitweave.csharp-hls-request/v16";
+    public const string SchemaWithIncomingGlobalProperties = "circuitweave.csharp-hls-request/v17";
     public const string Profile = "hwp-scalar-v1";
     public const int MaxProjectGraphDepth = 6;
     public static string BuildSdkVersion { get; } = typeof(CSharpHlsRequestReaderV2).Assembly
@@ -132,19 +140,35 @@ public static class CSharpHlsRequestReaderV2
                 return Refuse("CWHLS1001", "Request size or externally pinned request SHA-256 is invalid.");
             RejectDuplicateProperties(requestBytes);
             bool hasNuGetBuildEffectsField = ContainsJsonProperty(requestBytes, "nuGetBuildEffects");
+            bool hasProjectEdgeMetadataField = ContainsJsonProperty(requestBytes, "globalPropertiesToRemove");
+            bool hasFrameworkReferenceProfileField = ContainsJsonProperty(requestBytes, "frameworkReferenceProfile");
+            bool hasIncomingGlobalPropertiesField = ContainsJsonProperty(requestBytes, "globalPropertiesToAdd");
             var request = JsonSerializer.Deserialize<CSharpHlsRequestV2>(requestBytes, Strict);
-            if (request is null || request.SchemaVersion is not (Schema or SchemaWithProjectGraph or SchemaWithGeneratedSources or SchemaWithGeneratorInputs or SchemaWithAnalyzerDependencies or SchemaWithProjectNodeGeneratorInputs or SchemaWithGeneratorObservations or SchemaWithGeneratorAttestations or SchemaWithCaptureIdentity or SchemaWithCompilerProfile or SchemaWithProjectLanguageVersion or SchemaWithProjectOutputType or SchemaWithNuGetBuildEffects) || request.ProfileId != Profile ||
+            if (request is null || request.SchemaVersion is not (Schema or SchemaWithProjectGraph or SchemaWithGeneratedSources or SchemaWithGeneratorInputs or SchemaWithAnalyzerDependencies or SchemaWithProjectNodeGeneratorInputs or SchemaWithGeneratorObservations or SchemaWithGeneratorAttestations or SchemaWithCaptureIdentity or SchemaWithCompilerProfile or SchemaWithProjectLanguageVersion or SchemaWithProjectOutputType or SchemaWithNuGetBuildEffects or SchemaWithProjectEdgeMetadata or SchemaWithFrameworkReferenceProfile or SchemaWithIncomingGlobalProperties) || request.ProfileId != Profile ||
                 request.Configuration is not ("ExplicitFilesOnly" or "Debug" or "Release") || request.Snapshot is null || request.Root is null ||
                 request.Snapshot.Defines is null ||
                 request.Intent is null || request.Target is null || request.Toolchain is null || request.SourceIdentity is null ||
                 request.Snapshot.Coverage is not ("ExplicitFilesOnly" or "ProjectEvaluated"))
                 return Refuse("CWHLS1002", "Unsupported request schema, profile, configuration or capture coverage.");
             var snapshot = request.Snapshot;
-            bool captureIdentitySchema = request.SchemaVersion is SchemaWithCaptureIdentity or SchemaWithCompilerProfile or SchemaWithProjectLanguageVersion or SchemaWithProjectOutputType or SchemaWithNuGetBuildEffects;
-            bool compilerProfileSchema = request.SchemaVersion is SchemaWithCompilerProfile or SchemaWithProjectLanguageVersion or SchemaWithProjectOutputType or SchemaWithNuGetBuildEffects;
-            bool projectLanguageVersionSchema = request.SchemaVersion is SchemaWithProjectLanguageVersion or SchemaWithProjectOutputType or SchemaWithNuGetBuildEffects;
-            bool projectOutputTypeSchema = request.SchemaVersion is SchemaWithProjectOutputType or SchemaWithNuGetBuildEffects;
-            bool nuGetBuildEffectsSchema = request.SchemaVersion == SchemaWithNuGetBuildEffects;
+            bool incomingGlobalPropertiesSchema = request.SchemaVersion == SchemaWithIncomingGlobalProperties;
+            bool frameworkReferenceProfileSchema = request.SchemaVersion is SchemaWithFrameworkReferenceProfile or SchemaWithIncomingGlobalProperties;
+            bool edgeMetadataSchema = request.SchemaVersion is SchemaWithProjectEdgeMetadata or SchemaWithFrameworkReferenceProfile or SchemaWithIncomingGlobalProperties;
+            bool edgeGraphRequired = edgeMetadataSchema || incomingGlobalPropertiesSchema;
+            if (edgeMetadataSchema != hasProjectEdgeMetadataField ||
+                (edgeGraphRequired && snapshot.ProjectReferences is not { Count: > 0 }))
+                return Refuse("CWHLS1024", edgeMetadataSchema
+                    ? "Request schema v15 requires a ProjectReference graph with explicit incoming-edge metadata."
+                    : "ProjectReference edge metadata requires request schema v15.");
+            if (incomingGlobalPropertiesSchema != hasIncomingGlobalPropertiesField)
+                return Refuse("CWHLS1026", incomingGlobalPropertiesSchema
+                    ? "Request schema v17 requires incoming global-property arrays on ProjectReference nodes."
+                    : "Incoming ProjectReference global properties require request schema v17.");
+            bool captureIdentitySchema = request.SchemaVersion is SchemaWithCaptureIdentity or SchemaWithCompilerProfile or SchemaWithProjectLanguageVersion or SchemaWithProjectOutputType or SchemaWithNuGetBuildEffects or SchemaWithProjectEdgeMetadata or SchemaWithFrameworkReferenceProfile or SchemaWithIncomingGlobalProperties;
+            bool compilerProfileSchema = request.SchemaVersion is SchemaWithCompilerProfile or SchemaWithProjectLanguageVersion or SchemaWithProjectOutputType or SchemaWithNuGetBuildEffects or SchemaWithProjectEdgeMetadata or SchemaWithFrameworkReferenceProfile or SchemaWithIncomingGlobalProperties;
+            bool projectLanguageVersionSchema = request.SchemaVersion is SchemaWithProjectLanguageVersion or SchemaWithProjectOutputType or SchemaWithNuGetBuildEffects or SchemaWithProjectEdgeMetadata or SchemaWithFrameworkReferenceProfile or SchemaWithIncomingGlobalProperties;
+            bool projectOutputTypeSchema = request.SchemaVersion is SchemaWithProjectOutputType or SchemaWithNuGetBuildEffects or SchemaWithProjectEdgeMetadata or SchemaWithFrameworkReferenceProfile or SchemaWithIncomingGlobalProperties;
+            bool nuGetBuildEffectsSchema = request.SchemaVersion is SchemaWithNuGetBuildEffects or SchemaWithProjectEdgeMetadata or SchemaWithFrameworkReferenceProfile or SchemaWithIncomingGlobalProperties;
             if (captureIdentitySchema != Digest(request.CaptureSha256))
                 return Refuse("CWHLS1001", "Request schema v10 requires one exact, externally pinned capture SHA-256.");
             if (!captureIdentitySchema && request.CaptureSha256 is not null)
@@ -175,7 +199,14 @@ public static class CSharpHlsRequestReaderV2
                 return Refuse("CWHLS1002", "Captured project output types require request schema v13.");
             bool hasNuGetBuildEffects = snapshot.GeneratorInputs?.NuGetBuildEffects is not null ||
                 ContainsNuGetBuildEffects(snapshot.ProjectReferences);
-            if (nuGetBuildEffectsSchema != hasNuGetBuildEffects || hasNuGetBuildEffectsField != hasNuGetBuildEffects)
+            bool hasFrameworkReferenceProfile = ContainsFrameworkReferenceProfile(snapshot.ProjectReferences);
+            if ((hasFrameworkReferenceProfile && !frameworkReferenceProfileSchema) ||
+                hasFrameworkReferenceProfileField != hasFrameworkReferenceProfile)
+                return Refuse("CWHLS1025", frameworkReferenceProfileSchema
+                    ? "Request schema v16 permits a framework-reference profile only on matching netstandard2.0 nodes."
+                    : "Framework-reference profiles require request schema v16.");
+            if ((request.SchemaVersion == SchemaWithNuGetBuildEffects && !hasNuGetBuildEffects) ||
+                (!nuGetBuildEffectsSchema && hasNuGetBuildEffects) || hasNuGetBuildEffectsField != hasNuGetBuildEffects)
                 return Refuse("CWHLS1018", nuGetBuildEffectsSchema
                     ? "Request schema v14 requires a pinned NuGet build-effect profile on an analyzer-bearing project node."
                     : "NuGet build-effect profile requires request schema v14.");
@@ -210,7 +241,7 @@ public static class CSharpHlsRequestReaderV2
                 return Refuse("CWHLS1017", "Generated-source provenance requires request schema v4.");
             if (generatedSchema && snapshot.GeneratedSources is null)
                 return Refuse("CWHLS1017", "Generated-source request schemas v4+ require an explicit generatedSources array on the root snapshot.");
-            if (request.SchemaVersion is not (SchemaWithGeneratorInputs or SchemaWithAnalyzerDependencies or SchemaWithProjectNodeGeneratorInputs or SchemaWithGeneratorObservations or SchemaWithGeneratorAttestations or SchemaWithCaptureIdentity or SchemaWithCompilerProfile or SchemaWithProjectLanguageVersion or SchemaWithProjectOutputType or SchemaWithNuGetBuildEffects) && snapshot.GeneratorInputs is not null)
+            if (request.SchemaVersion is not (SchemaWithGeneratorInputs or SchemaWithAnalyzerDependencies or SchemaWithProjectNodeGeneratorInputs or SchemaWithGeneratorObservations or SchemaWithGeneratorAttestations or SchemaWithCaptureIdentity or SchemaWithCompilerProfile or SchemaWithProjectLanguageVersion or SchemaWithProjectOutputType or SchemaWithNuGetBuildEffects or SchemaWithProjectEdgeMetadata) && snapshot.GeneratorInputs is not null)
                 return Refuse("CWHLS1018", "Captured generator inputs require request schema v5 or later.");
             string? generatorInputsDigest = null;
             if ((request.SchemaVersion is SchemaWithGeneratorInputs or SchemaWithAnalyzerDependencies) && snapshot.GeneratorInputs is null)
@@ -219,7 +250,7 @@ public static class CSharpHlsRequestReaderV2
             {
                 if (nuGetBuildEffectsSchema)
                     generatorInputsDigest = ValidateGeneratorInputsForCurrentProfile(snapshot.GeneratorInputs);
-                else if (request.SchemaVersion is SchemaWithAnalyzerDependencies or SchemaWithProjectNodeGeneratorInputs or SchemaWithGeneratorObservations or SchemaWithGeneratorAttestations or SchemaWithCaptureIdentity or SchemaWithCompilerProfile or SchemaWithProjectLanguageVersion or SchemaWithProjectOutputType)
+                else if (request.SchemaVersion is SchemaWithAnalyzerDependencies or SchemaWithProjectNodeGeneratorInputs or SchemaWithGeneratorObservations or SchemaWithGeneratorAttestations or SchemaWithCaptureIdentity or SchemaWithCompilerProfile or SchemaWithProjectLanguageVersion or SchemaWithProjectOutputType or SchemaWithProjectEdgeMetadata)
                     generatorInputsDigest = ValidateGeneratorInputsV2(snapshot.GeneratorInputs);
                 else
                 {
@@ -268,11 +299,14 @@ public static class CSharpHlsRequestReaderV2
             foreach (CSharpHlsProjectNodeSnapshotV1 node in snapshot.ProjectReferences ?? [])
                 decodedProjectReferences.Add(DecodeProjectNode(node, request.Configuration,
                     snapshot.TargetFramework, generatedSchema,
-                    request.SchemaVersion is SchemaWithProjectNodeGeneratorInputs or SchemaWithGeneratorObservations or SchemaWithGeneratorAttestations or SchemaWithCaptureIdentity or SchemaWithCompilerProfile or SchemaWithProjectLanguageVersion or SchemaWithProjectOutputType or SchemaWithNuGetBuildEffects,
+                    request.SchemaVersion is SchemaWithProjectNodeGeneratorInputs or SchemaWithGeneratorObservations or SchemaWithGeneratorAttestations or SchemaWithCaptureIdentity or SchemaWithCompilerProfile or SchemaWithProjectLanguageVersion or SchemaWithProjectOutputType or SchemaWithNuGetBuildEffects or SchemaWithProjectEdgeMetadata or SchemaWithFrameworkReferenceProfile or SchemaWithIncomingGlobalProperties,
                     observationSchema,
                     compilerProfileSchema,
                     projectLanguageVersionSchema,
                     projectOutputTypeSchema,
+                    edgeMetadataSchema,
+                    frameworkReferenceProfileSchema,
+                    incomingGlobalPropertiesSchema,
                     1, ref graphNodes, graphIds, ref graphSources, ref graphMetadata));
             PinnedRoslynProjectNodeV1[] projectReferences = decodedProjectReferences.ToArray();
             if (graphNodes > RoslynProjectGraphOwnedClosureAnalyzer.MaxProjectNodes ||
@@ -487,7 +521,8 @@ public static class CSharpHlsRequestReaderV2
     private static PinnedRoslynProjectNodeV1 DecodeProjectNode(CSharpHlsProjectNodeSnapshotV1 node,
         string configuration, string targetFramework, bool generatedSchema, bool perNodeGeneratorInputsSchema,
         bool observationSchema, bool compilerProfileSchema, bool projectLanguageVersionSchema,
-        bool projectOutputTypeSchema,
+        bool projectOutputTypeSchema, bool edgeMetadataSchema, bool frameworkReferenceProfileSchema,
+        bool incomingGlobalPropertiesSchema,
         int depth, ref int nodeCount,
         HashSet<string> projectIds, ref long totalSources, ref long totalMetadata)
     {
@@ -496,7 +531,8 @@ public static class CSharpHlsRequestReaderV2
             string.IsNullOrWhiteSpace(node.ProjectId) || !projectIds.Add(node.ProjectId) ||
             !PortableAbsolutePath(node.SourceRoot) || node.SourceRoot.Length > 4096 ||
             node.AssemblyName is not { Length: > 0 and <= 128 } || !Digest(node.ProjectSha256) ||
-            node.TargetFramework != targetFramework || node.Configuration != configuration ||
+            (node.TargetFramework is not ("net10.0" or "net11.0" or "netstandard2.0") ||
+             (!edgeMetadataSchema && node.TargetFramework != targetFramework)) || node.Configuration != configuration ||
             node.CompileItemMode is not ("ExplicitIncludes" or "SdkDefaults") || node.Defines is null ||
             (compilerProfileSchema && (!CompilerMode(node.NullableMode) || !CompilerMode(node.ImplicitUsingsMode))) ||
             (!compilerProfileSchema && (node.NullableMode is not null || node.ImplicitUsingsMode is not null)) ||
@@ -504,6 +540,12 @@ public static class CSharpHlsRequestReaderV2
             (!projectLanguageVersionSchema && node.LanguageVersion is not null) ||
             (projectOutputTypeSchema && !SupportedProjectOutputType(node.OutputType)) ||
             (!projectOutputTypeSchema && node.OutputType is not null) ||
+            (edgeMetadataSchema && !ValidGlobalPropertiesToRemove(node.GlobalPropertiesToRemove)) ||
+            (!edgeMetadataSchema && node.GlobalPropertiesToRemove is not null) ||
+            (incomingGlobalPropertiesSchema && !CSharpHlsProjectGlobalPropertyContractV1.IsValid(node.GlobalPropertiesToAdd)) ||
+            (!incomingGlobalPropertiesSchema && node.GlobalPropertiesToAdd is not null) ||
+            (frameworkReferenceProfileSchema && ((node.TargetFramework == "netstandard2.0") != (node.FrameworkReferenceProfile is not null))) ||
+            (!frameworkReferenceProfileSchema && node.FrameworkReferenceProfile is not null) ||
             node.ProjectReferences is null || node.Defines.Count > 32 ||
             !node.Defines.SequenceEqual(node.Defines.Order(StringComparer.Ordinal), StringComparer.Ordinal) ||
             node.Defines.Distinct(StringComparer.Ordinal).Count() != node.Defines.Count ||
@@ -542,6 +584,16 @@ public static class CSharpHlsRequestReaderV2
             !HasCapturedGlobalUsings(node.Sources, sources))
             throw new InvalidDataException("ImplicitUsings=enable requires the exact SDK-generated GlobalUsings.g.cs bytes in each project node source snapshot.");
         byte[][] metadata = Decode(node.MetadataReferences, 2048, 32 * 1024 * 1024, 128 * 1024 * 1024);
+        if (frameworkReferenceProfileSchema)
+        {
+            CSharpHlsFrameworkReferenceProfileCodecV1.Validate(node.FrameworkReferenceProfile, node.TargetFramework,
+                node.MetadataReferences.Select(reference => (reference.Path, reference.Sha256)));
+            if (node.FrameworkReferenceProfile is not null && node.MetadataReferences.Where(reference => reference.Path.StartsWith(
+                    CSharpHlsFrameworkReferenceProfileCodecV1.ReferencePrefix, StringComparison.Ordinal))
+                .Select(reference => reference.Base64).Select(value => (long)Convert.FromBase64String(value).Length)
+                .Sum() != node.FrameworkReferenceProfile!.ReferenceBytes)
+                throw new InvalidDataException("Selected framework reference byte total differs from the pinned profile.");
+        }
         PinnedRoslynGeneratedSourceV1[] generatedSources = DecodeGeneratedSources(
             node.GeneratedSources ?? [], node.Sources);
         if (node.GeneratorInputs is not null &&
@@ -555,15 +607,16 @@ public static class CSharpHlsRequestReaderV2
             (configuration == "Release" && !node.Defines.Contains("RELEASE")))
             throw new InvalidDataException("Project graph aggregate bytes or selected-configuration defines are invalid.");
         if (node.MetadataReferences.Any(reference =>
-                !reference.Path.StartsWith("refs/" + targetFramework + "/", StringComparison.Ordinal) &&
+                !reference.Path.StartsWith("refs/" + node.TargetFramework + "/", StringComparison.Ordinal) &&
                 !reference.Path.StartsWith("refs/project/", StringComparison.Ordinal) &&
                 !reference.Path.StartsWith("refs/packages/", StringComparison.Ordinal)))
             throw new InvalidDataException("Project graph metadata reference path does not match the selected TFM.");
         List<PinnedRoslynProjectNodeV1> decodedChildren = [];
         foreach (CSharpHlsProjectNodeSnapshotV1 child in node.ProjectReferences)
-            decodedChildren.Add(DecodeProjectNode(child, configuration, targetFramework, generatedSchema,
+            decodedChildren.Add(DecodeProjectNode(child, configuration, node.TargetFramework, generatedSchema,
                 perNodeGeneratorInputsSchema, observationSchema, compilerProfileSchema, projectLanguageVersionSchema,
-                projectOutputTypeSchema, depth + 1,
+                projectOutputTypeSchema, edgeMetadataSchema, frameworkReferenceProfileSchema,
+                incomingGlobalPropertiesSchema, depth + 1,
                 ref nodeCount, projectIds, ref totalSources, ref totalMetadata));
         PinnedRoslynProjectNodeV1[] childNodes = decodedChildren.ToArray();
         var sourceRows = node.Sources.Select((file, index) => new PinnedRoslynProjectFileV1(file.Path, sources[index], file.Sha256)).ToArray();
@@ -575,8 +628,24 @@ public static class CSharpHlsRequestReaderV2
             compilerProfileSchema ? node.NullableMode! : "disable",
             compilerProfileSchema ? node.ImplicitUsingsMode! : "disable",
             projectLanguageVersionSchema ? node.LanguageVersion! : null,
-            projectOutputTypeSchema ? node.OutputType! : null);
+            projectOutputTypeSchema ? node.OutputType! : null,
+            edgeMetadataSchema ? node.GlobalPropertiesToRemove! : null,
+            frameworkReferenceProfileSchema ? node.FrameworkReferenceProfile : null,
+            incomingGlobalPropertiesSchema ? node.GlobalPropertiesToAdd! : null);
     }
+
+    private static bool ValidGlobalPropertiesToRemove(IReadOnlyList<string>? values) =>
+        values is not null && values.Count <= 32 &&
+        values.SequenceEqual(values.Order(StringComparer.Ordinal), StringComparer.Ordinal) &&
+        values.Distinct(StringComparer.OrdinalIgnoreCase).Count() == values.Count &&
+        values.All(IsMsBuildPropertyIdentifier);
+
+    private static bool IsMsBuildPropertyIdentifier(string? value) =>
+        value is { Length: > 0 and <= 128 } &&
+        (IsAsciiLetter(value[0]) || value[0] == '_') &&
+        value.All(character => IsAsciiLetter(character) || character is >= '0' and <= '9' || character == '_');
+
+    private static bool IsAsciiLetter(char value) => value is >= 'A' and <= 'Z' or >= 'a' and <= 'z';
 
     private static bool SupportedProjectLanguageVersion(string? version) => version is "13.0" or "15.0";
 
@@ -633,6 +702,10 @@ public static class CSharpHlsRequestReaderV2
     private static bool ContainsNuGetBuildEffects(IReadOnlyList<CSharpHlsProjectNodeSnapshotV1>? nodes) =>
         nodes?.Any(node => node is null || node.GeneratorInputs?.NuGetBuildEffects is not null ||
             ContainsNuGetBuildEffects(node.ProjectReferences)) == true;
+
+    private static bool ContainsFrameworkReferenceProfile(IReadOnlyList<CSharpHlsProjectNodeSnapshotV1>? nodes) =>
+        nodes?.Any(node => node is null || node.FrameworkReferenceProfile is not null ||
+            ContainsFrameworkReferenceProfile(node.ProjectReferences)) == true;
 
     private static bool ContainsJsonProperty(ReadOnlySpan<byte> bytes, string propertyName)
     {

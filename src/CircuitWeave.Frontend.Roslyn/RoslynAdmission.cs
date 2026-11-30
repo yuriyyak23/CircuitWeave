@@ -302,6 +302,12 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
                 IBlockOperation { Operations.Length: 1, Operations: [IReturnOperation { ReturnedValue: IConditionalOperation expression }] } => expression,
                 _ => null
             };
+            IConditionalOperation? directIfReturn = body switch
+            {
+                IMethodBodyOperation { BlockBody: IBlockOperation { Operations.Length: 1, Operations: [IConditionalOperation conditional] } } => conditional,
+                IBlockOperation { Operations.Length: 1, Operations: [IConditionalOperation conditional] } => conditional,
+                _ => null
+            };
             IOperation? singleReturnedExpression = body switch
             {
                 IMethodBodyOperation { ExpressionBody: IBlockOperation { Operations.Length: 1,
@@ -315,14 +321,25 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
             bool scalarConditionalExpression = singleReturnedExpression is IConditionalOperation returnConditional &&
                 returnConditional.WhenFalse is not null &&
                 RoslynScalarOperationFacts.IsConditionalSelector(returnConditional.Condition);
+            ISwitchExpressionOperation? integralSwitchExpression = singleReturnedExpression as ISwitchExpressionOperation;
+            bool scalarSwitchExpression = integralSwitchExpression is not null &&
+                RoslynScalarOperationFacts.TryGetBoundedIntegralConstantSwitch(integralSwitchExpression,
+                    method.ReturnType, out _) && returns == 1 &&
+                IsBoundedIntegralConstantSwitchTree(graph.Blocks, integralSwitchExpression);
             bool straightLine = returns == 1 && reached.All(b => b.ConditionKind == ControlFlowConditionKind.None) &&
                 reached.Any(b => b.FallThroughSuccessor?.Destination is { } next &&
                     next.Ordinal <= b.Ordinal && next.Kind != BasicBlockKind.Exit) == false;
             bool conditionalDiamond = conditionalReturn is not null && returns == 1 &&
                 IsSingleConditionalDiamond(graph.Blocks, conditionalReturn);
-            if (!straightLine && !conditionalDiamond && !pureShortCircuitExpression && !scalarConditionalExpression)
+            bool directIfReturnTree = directIfReturn is not null &&
+                RoslynScalarOperationFacts.TryGetDirectIfReturnTree(directIfReturn,
+                    method.ReturnType, out int conditionalCount, out int returnCount) &&
+                returns == returnCount && IsSingleDirectIfReturnTree(graph.Blocks,
+                    directIfReturn, conditionalCount, returnCount);
+            if (!straightLine && !conditionalDiamond && !directIfReturnTree &&
+                !pureShortCircuitExpression && !scalarConditionalExpression && !scalarSwitchExpression)
                 Error(RoslynCfgDiagnosticCodes.UnprovenControlFlow,
-                    "Only straight-line returns, a scalar conditional-expression return or a pure Boolean short-circuit expression are admitted.");
+                    "Only straight-line returns, scalar conditional-expression returns, a bounded depth-two direct if/else return tree, a switch expression with up to four distinct exact integral constants and a final discard, or a pure Boolean short-circuit expression are admitted.");
 
             if (declaration.Body is not null)
             {
@@ -374,6 +391,383 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
         object falseCapture = ((IFlowCaptureOperation)whenFalse.Operations[0]).Id;
         return Equals(trueCapture, falseCapture) &&
             Equals(result.Id, trueCapture);
+    }
+
+    private static bool IsBoundedIntegralConstantSwitchTree(IReadOnlyList<BasicBlock> blocks,
+        ISwitchExpressionOperation switchExpression)
+    {
+        int constantCount = RoslynScalarOperationFacts.IntegralConstantArmCount(switchExpression);
+        int expectedBlocks = constantCount * 2 + 6;
+        if (blocks.Count != expectedBlocks || blocks.Any(b => !b.IsReachable) ||
+            !RoslynScalarOperationFacts.TryGetBoundedIntegralConstantSwitch(switchExpression,
+                switchExpression.Type!, out _))
+            return false;
+        if (constantCount == 2)
+            return IsTwoConstantSwitchTree(blocks, switchExpression);
+        if (constantCount == 3)
+            return IsThreeConstantSwitchTree(blocks, switchExpression);
+        if (constantCount == 4)
+            return IsFourConstantSwitchTree(blocks, switchExpression);
+
+        static BasicBlock? Destination(ControlFlowBranch? branch, ControlFlowBranchSemantics semantics) =>
+            branch?.Semantics == semantics ? branch.Destination : null;
+        static bool SameSyntax(IOperation left, IOperation right) =>
+            left.Syntax.SyntaxTree == right.Syntax.SyntaxTree && left.Syntax.Span == right.Syntax.Span;
+        static bool IsFlowCaptureFor(BasicBlock block, IOperation value) =>
+            block.Operations.Length == 1 && block.Operations[0] is IFlowCaptureOperation capture &&
+            SameSyntax(capture.Value, value) && block.BranchValue is null && block.ConditionalSuccessor is null;
+
+        BasicBlock entry = blocks[0], constantTest = blocks[1], constantArm = blocks[2],
+            discardTest = blocks[3], discardArm = blocks[4], throwArm = blocks[5], merge = blocks[6], exit = blocks[7];
+        if (entry.Kind != BasicBlockKind.Entry || entry.Operations.Length != 0 || entry.BranchValue is not null ||
+            Destination(entry.FallThroughSuccessor, ControlFlowBranchSemantics.Regular) != constantTest ||
+            constantTest.Kind != BasicBlockKind.Block || !constantTest.IsReachable ||
+            constantTest.ConditionKind != ControlFlowConditionKind.WhenFalse ||
+            constantTest.Operations.Length != 1 || constantTest.Operations[0] is not IFlowCaptureOperation selectorCapture ||
+            !SameSyntax(selectorCapture.Value, switchExpression.Value) ||
+            constantTest.BranchValue is not IIsPatternOperation constantIsPattern ||
+            constantIsPattern.Value is not IFlowCaptureReferenceOperation constantSelector ||
+            !Equals(selectorCapture.Id, constantSelector.Id) ||
+            !SameSyntax(constantIsPattern, switchExpression.Arms[0]) ||
+            constantIsPattern.Pattern is not IConstantPatternOperation { Value.ConstantValue.HasValue: true } pattern ||
+            !SameSyntax(pattern.Value, ((IConstantPatternOperation)switchExpression.Arms[0].Pattern).Value) ||
+            Destination(constantTest.FallThroughSuccessor, ControlFlowBranchSemantics.Regular) != constantArm ||
+            Destination(constantTest.ConditionalSuccessor, ControlFlowBranchSemantics.Regular) != discardTest ||
+            !IsFlowCaptureFor(constantArm, switchExpression.Arms[0].Value) ||
+            Destination(constantArm.FallThroughSuccessor, ControlFlowBranchSemantics.Regular) != merge ||
+            discardTest.Kind != BasicBlockKind.Block || !discardTest.IsReachable ||
+            discardTest.ConditionKind != ControlFlowConditionKind.WhenFalse || discardTest.Operations.Length != 0 ||
+            discardTest.BranchValue is not IIsPatternOperation discardIsPattern ||
+            discardIsPattern.Value is not IFlowCaptureReferenceOperation discardSelector ||
+            !Equals(selectorCapture.Id, discardSelector.Id) ||
+            !SameSyntax(discardIsPattern, switchExpression.Arms[1]) ||
+            discardIsPattern.Pattern is not IDiscardPatternOperation ||
+            Destination(discardTest.FallThroughSuccessor, ControlFlowBranchSemantics.Regular) != discardArm ||
+            Destination(discardTest.ConditionalSuccessor, ControlFlowBranchSemantics.Regular) != throwArm ||
+            !IsFlowCaptureFor(discardArm, switchExpression.Arms[1].Value) ||
+            Destination(discardArm.FallThroughSuccessor, ControlFlowBranchSemantics.Regular) != merge ||
+            throwArm.Kind != BasicBlockKind.Block || !throwArm.IsReachable || throwArm.Operations.Length != 0 ||
+            throwArm.ConditionalSuccessor is not null ||
+            throwArm.BranchValue is not IObjectCreationOperation exceptionCreation ||
+            exceptionCreation.Type?.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat) !=
+                "System.Runtime.CompilerServices.SwitchExpressionException" ||
+            !SameSyntax(exceptionCreation, switchExpression) ||
+            throwArm.FallThroughSuccessor?.Semantics != ControlFlowBranchSemantics.Throw ||
+            throwArm.FallThroughSuccessor.Destination is not null ||
+            merge.Kind != BasicBlockKind.Block || merge.Operations.Length != 0 ||
+            merge.BranchValue is not IFlowCaptureReferenceOperation result || merge.ConditionalSuccessor is not null ||
+            Destination(merge.FallThroughSuccessor, ControlFlowBranchSemantics.Return) != exit ||
+            exit.Kind != BasicBlockKind.Exit || exit.Operations.Length != 0 || exit.BranchValue is not null)
+            return false;
+
+        object constantCapture = ((IFlowCaptureOperation)constantArm.Operations[0]).Id;
+        object discardCapture = ((IFlowCaptureOperation)discardArm.Operations[0]).Id;
+        return Equals(constantCapture, discardCapture) && Equals(result.Id, constantCapture) &&
+            switchExpression.Arms[1].Pattern is IDiscardPatternOperation;
+    }
+
+    private static bool IsTwoConstantSwitchTree(IReadOnlyList<BasicBlock> blocks,
+        ISwitchExpressionOperation switchExpression)
+    {
+        static BasicBlock? Destination(ControlFlowBranch? branch, ControlFlowBranchSemantics semantics) =>
+            branch?.Semantics == semantics ? branch.Destination : null;
+        static bool SameSyntax(IOperation left, IOperation right) =>
+            left.Syntax.SyntaxTree == right.Syntax.SyntaxTree && left.Syntax.Span == right.Syntax.Span;
+        static bool IsFlowCaptureFor(BasicBlock block, IOperation value) =>
+            block.Operations.Length == 1 && block.Operations[0] is IFlowCaptureOperation capture &&
+            SameSyntax(capture.Value, value) && block.BranchValue is null && block.ConditionalSuccessor is null;
+
+        if (blocks.Count != 10) return false;
+        BasicBlock entry = blocks[0], test1 = blocks[1], arm1 = blocks[2], test2 = blocks[3], arm2 = blocks[4],
+            discardTest = blocks[5], discardArm = blocks[6], throwArm = blocks[7], merge = blocks[8], exit = blocks[9];
+        if (entry.Kind != BasicBlockKind.Entry || entry.Operations.Length != 0 || entry.BranchValue is not null ||
+            Destination(entry.FallThroughSuccessor, ControlFlowBranchSemantics.Regular) != test1 ||
+            test1.Kind != BasicBlockKind.Block || test1.ConditionKind != ControlFlowConditionKind.WhenFalse ||
+            test1.Operations.Length != 1 || test1.Operations[0] is not IFlowCaptureOperation selectorCapture ||
+            !SameSyntax(selectorCapture.Value, switchExpression.Value) ||
+            test1.BranchValue is not IIsPatternOperation firstPattern ||
+            firstPattern.Value is not IFlowCaptureReferenceOperation firstSelector ||
+            !Equals(selectorCapture.Id, firstSelector.Id) || !SameSyntax(firstPattern, switchExpression.Arms[0]) ||
+            firstPattern.Pattern is not IConstantPatternOperation { Value.ConstantValue.HasValue: true } firstConstant ||
+            !SameSyntax(firstConstant.Value, ((IConstantPatternOperation)switchExpression.Arms[0].Pattern).Value) ||
+            Destination(test1.FallThroughSuccessor, ControlFlowBranchSemantics.Regular) != arm1 ||
+            Destination(test1.ConditionalSuccessor, ControlFlowBranchSemantics.Regular) != test2 ||
+            !IsFlowCaptureFor(arm1, switchExpression.Arms[0].Value) ||
+            Destination(arm1.FallThroughSuccessor, ControlFlowBranchSemantics.Regular) != merge ||
+            test2.Kind != BasicBlockKind.Block || test2.ConditionKind != ControlFlowConditionKind.WhenFalse ||
+            test2.Operations.Length != 0 ||
+            test2.BranchValue is not IIsPatternOperation secondPattern ||
+            secondPattern.Value is not IFlowCaptureReferenceOperation secondSelector ||
+            !Equals(selectorCapture.Id, secondSelector.Id) || !SameSyntax(secondPattern, switchExpression.Arms[1]) ||
+            secondPattern.Pattern is not IConstantPatternOperation { Value.ConstantValue.HasValue: true } secondConstant ||
+            !SameSyntax(secondConstant.Value, ((IConstantPatternOperation)switchExpression.Arms[1].Pattern).Value) ||
+            Destination(test2.FallThroughSuccessor, ControlFlowBranchSemantics.Regular) != arm2 ||
+            Destination(test2.ConditionalSuccessor, ControlFlowBranchSemantics.Regular) != discardTest ||
+            !IsFlowCaptureFor(arm2, switchExpression.Arms[1].Value) ||
+            Destination(arm2.FallThroughSuccessor, ControlFlowBranchSemantics.Regular) != merge ||
+            discardTest.Kind != BasicBlockKind.Block || discardTest.ConditionKind != ControlFlowConditionKind.WhenFalse ||
+            discardTest.Operations.Length != 0 || discardTest.BranchValue is not IIsPatternOperation discardPattern ||
+            discardPattern.Value is not IFlowCaptureReferenceOperation discardSelector ||
+            !Equals(selectorCapture.Id, discardSelector.Id) || !SameSyntax(discardPattern, switchExpression.Arms[2]) ||
+            discardPattern.Pattern is not IDiscardPatternOperation ||
+            Destination(discardTest.FallThroughSuccessor, ControlFlowBranchSemantics.Regular) != discardArm ||
+            Destination(discardTest.ConditionalSuccessor, ControlFlowBranchSemantics.Regular) != throwArm ||
+            !IsFlowCaptureFor(discardArm, switchExpression.Arms[2].Value) ||
+            Destination(discardArm.FallThroughSuccessor, ControlFlowBranchSemantics.Regular) != merge ||
+            throwArm.Kind != BasicBlockKind.Block || throwArm.Operations.Length != 0 || throwArm.ConditionalSuccessor is not null ||
+            throwArm.BranchValue is not IObjectCreationOperation exceptionCreation ||
+            exceptionCreation.Type?.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat) !=
+                "System.Runtime.CompilerServices.SwitchExpressionException" ||
+            !SameSyntax(exceptionCreation, switchExpression) ||
+            throwArm.FallThroughSuccessor?.Semantics != ControlFlowBranchSemantics.Throw ||
+            throwArm.FallThroughSuccessor.Destination is not null ||
+            merge.Kind != BasicBlockKind.Block || merge.Operations.Length != 0 ||
+            merge.BranchValue is not IFlowCaptureReferenceOperation result || merge.ConditionalSuccessor is not null ||
+            Destination(merge.FallThroughSuccessor, ControlFlowBranchSemantics.Return) != exit ||
+            exit.Kind != BasicBlockKind.Exit || exit.Operations.Length != 0 || exit.BranchValue is not null)
+            return false;
+        object id = ((IFlowCaptureOperation)arm1.Operations[0]).Id;
+        return Equals(id, ((IFlowCaptureOperation)arm2.Operations[0]).Id) &&
+            Equals(id, ((IFlowCaptureOperation)discardArm.Operations[0]).Id) && Equals(id, result.Id);
+    }
+
+    private static bool IsThreeConstantSwitchTree(IReadOnlyList<BasicBlock> blocks,
+        ISwitchExpressionOperation switchExpression)
+    {
+        static BasicBlock? Destination(ControlFlowBranch? branch, ControlFlowBranchSemantics semantics) =>
+            branch?.Semantics == semantics ? branch.Destination : null;
+        static bool SameSyntax(IOperation left, IOperation right) =>
+            left.Syntax.SyntaxTree == right.Syntax.SyntaxTree && left.Syntax.Span == right.Syntax.Span;
+        static bool IsFlowCaptureFor(BasicBlock block, IOperation value) =>
+            block.Operations.Length == 1 && block.Operations[0] is IFlowCaptureOperation capture &&
+            SameSyntax(capture.Value, value) && block.BranchValue is null && block.ConditionalSuccessor is null;
+
+        if (blocks.Count != 12 || blocks.Any(block => !block.IsReachable)) return false;
+        BasicBlock entry = blocks[0], test1 = blocks[1], arm1 = blocks[2], test2 = blocks[3], arm2 = blocks[4],
+            test3 = blocks[5], arm3 = blocks[6], discardTest = blocks[7], discardArm = blocks[8],
+            throwArm = blocks[9], merge = blocks[10], exit = blocks[11];
+        if (entry.Kind != BasicBlockKind.Entry || entry.Operations.Length != 0 || entry.BranchValue is not null ||
+            Destination(entry.FallThroughSuccessor, ControlFlowBranchSemantics.Regular) != test1 ||
+            test1.Kind != BasicBlockKind.Block || test1.ConditionKind != ControlFlowConditionKind.WhenFalse ||
+            test1.Operations.Length != 1 || test1.Operations[0] is not IFlowCaptureOperation selectorCapture ||
+            !SameSyntax(selectorCapture.Value, switchExpression.Value) ||
+            test1.BranchValue is not IIsPatternOperation firstPattern ||
+            firstPattern.Value is not IFlowCaptureReferenceOperation firstSelector ||
+            !Equals(selectorCapture.Id, firstSelector.Id) || !SameSyntax(firstPattern, switchExpression.Arms[0]) ||
+            firstPattern.Pattern is not IConstantPatternOperation { Value.ConstantValue.HasValue: true } firstConstant ||
+            !SameSyntax(firstConstant.Value, ((IConstantPatternOperation)switchExpression.Arms[0].Pattern).Value) ||
+            Destination(test1.FallThroughSuccessor, ControlFlowBranchSemantics.Regular) != arm1 ||
+            Destination(test1.ConditionalSuccessor, ControlFlowBranchSemantics.Regular) != test2 ||
+            !IsFlowCaptureFor(arm1, switchExpression.Arms[0].Value) ||
+            Destination(arm1.FallThroughSuccessor, ControlFlowBranchSemantics.Regular) != merge ||
+            test2.Kind != BasicBlockKind.Block || test2.ConditionKind != ControlFlowConditionKind.WhenFalse ||
+            test2.Operations.Length != 0 || test2.BranchValue is not IIsPatternOperation secondPattern ||
+            secondPattern.Value is not IFlowCaptureReferenceOperation secondSelector ||
+            !Equals(selectorCapture.Id, secondSelector.Id) || !SameSyntax(secondPattern, switchExpression.Arms[1]) ||
+            secondPattern.Pattern is not IConstantPatternOperation { Value.ConstantValue.HasValue: true } secondConstant ||
+            !SameSyntax(secondConstant.Value, ((IConstantPatternOperation)switchExpression.Arms[1].Pattern).Value) ||
+            Destination(test2.FallThroughSuccessor, ControlFlowBranchSemantics.Regular) != arm2 ||
+            Destination(test2.ConditionalSuccessor, ControlFlowBranchSemantics.Regular) != test3 ||
+            !IsFlowCaptureFor(arm2, switchExpression.Arms[1].Value) ||
+            Destination(arm2.FallThroughSuccessor, ControlFlowBranchSemantics.Regular) != merge ||
+            test3.Kind != BasicBlockKind.Block || test3.ConditionKind != ControlFlowConditionKind.WhenFalse ||
+            test3.Operations.Length != 0 || test3.BranchValue is not IIsPatternOperation thirdPattern ||
+            thirdPattern.Value is not IFlowCaptureReferenceOperation thirdSelector ||
+            !Equals(selectorCapture.Id, thirdSelector.Id) || !SameSyntax(thirdPattern, switchExpression.Arms[2]) ||
+            thirdPattern.Pattern is not IConstantPatternOperation { Value.ConstantValue.HasValue: true } thirdConstant ||
+            !SameSyntax(thirdConstant.Value, ((IConstantPatternOperation)switchExpression.Arms[2].Pattern).Value) ||
+            Destination(test3.FallThroughSuccessor, ControlFlowBranchSemantics.Regular) != arm3 ||
+            Destination(test3.ConditionalSuccessor, ControlFlowBranchSemantics.Regular) != discardTest ||
+            !IsFlowCaptureFor(arm3, switchExpression.Arms[2].Value) ||
+            Destination(arm3.FallThroughSuccessor, ControlFlowBranchSemantics.Regular) != merge ||
+            discardTest.Kind != BasicBlockKind.Block || discardTest.ConditionKind != ControlFlowConditionKind.WhenFalse ||
+            discardTest.Operations.Length != 0 || discardTest.BranchValue is not IIsPatternOperation discardPattern ||
+            discardPattern.Value is not IFlowCaptureReferenceOperation discardSelector ||
+            !Equals(selectorCapture.Id, discardSelector.Id) || !SameSyntax(discardPattern, switchExpression.Arms[3]) ||
+            discardPattern.Pattern is not IDiscardPatternOperation ||
+            Destination(discardTest.FallThroughSuccessor, ControlFlowBranchSemantics.Regular) != discardArm ||
+            Destination(discardTest.ConditionalSuccessor, ControlFlowBranchSemantics.Regular) != throwArm ||
+            !IsFlowCaptureFor(discardArm, switchExpression.Arms[3].Value) ||
+            Destination(discardArm.FallThroughSuccessor, ControlFlowBranchSemantics.Regular) != merge ||
+            throwArm.Kind != BasicBlockKind.Block || throwArm.Operations.Length != 0 ||
+            throwArm.ConditionalSuccessor is not null || throwArm.BranchValue is not IObjectCreationOperation exceptionCreation ||
+            exceptionCreation.Type?.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat) !=
+                "System.Runtime.CompilerServices.SwitchExpressionException" || !SameSyntax(exceptionCreation, switchExpression) ||
+            throwArm.FallThroughSuccessor?.Semantics != ControlFlowBranchSemantics.Throw ||
+            throwArm.FallThroughSuccessor.Destination is not null ||
+            merge.Kind != BasicBlockKind.Block || merge.Operations.Length != 0 ||
+            merge.BranchValue is not IFlowCaptureReferenceOperation result || merge.ConditionalSuccessor is not null ||
+            Destination(merge.FallThroughSuccessor, ControlFlowBranchSemantics.Return) != exit ||
+            exit.Kind != BasicBlockKind.Exit || exit.Operations.Length != 0 || exit.BranchValue is not null)
+            return false;
+        object id = ((IFlowCaptureOperation)arm1.Operations[0]).Id;
+        return Equals(id, ((IFlowCaptureOperation)arm2.Operations[0]).Id) &&
+            Equals(id, ((IFlowCaptureOperation)arm3.Operations[0]).Id) &&
+            Equals(id, ((IFlowCaptureOperation)discardArm.Operations[0]).Id) && Equals(id, result.Id);
+    }
+
+    private static bool IsFourConstantSwitchTree(IReadOnlyList<BasicBlock> blocks,
+        ISwitchExpressionOperation switchExpression)
+    {
+        const int constantCount = 4;
+        if (blocks.Count != constantCount * 2 + 6 || blocks.Any(block => !block.IsReachable)) return false;
+
+        static BasicBlock? Destination(ControlFlowBranch? branch, ControlFlowBranchSemantics semantics) =>
+            branch?.Semantics == semantics ? branch.Destination : null;
+        static bool SameSyntax(IOperation left, IOperation right) =>
+            left.Syntax.SyntaxTree == right.Syntax.SyntaxTree && left.Syntax.Span == right.Syntax.Span;
+        static bool IsFlowCaptureFor(BasicBlock block, IOperation value) =>
+            block.Operations.Length == 1 && block.Operations[0] is IFlowCaptureOperation capture &&
+            SameSyntax(capture.Value, value) && block.BranchValue is null && block.ConditionalSuccessor is null;
+
+        if (blocks[0].Kind != BasicBlockKind.Entry || blocks[0].Operations.Length != 0 ||
+            blocks[0].BranchValue is not null || blocks[^1].Kind != BasicBlockKind.Exit ||
+            blocks[^1].Operations.Length != 0 || blocks[^1].BranchValue is not null ||
+            Destination(blocks[0].FallThroughSuccessor, ControlFlowBranchSemantics.Regular) != blocks[1])
+            return false;
+
+        object? selectorCaptureId = null;
+        object? resultCaptureId = null;
+        for (int armIndex = 0; armIndex < constantCount; armIndex++)
+        {
+            int testIndex = armIndex == 0 ? 1 : armIndex * 2 + 1;
+            int armBlockIndex = testIndex + 1;
+            BasicBlock test = blocks[testIndex];
+            BasicBlock arm = blocks[armBlockIndex];
+            bool firstTest = armIndex == 0;
+            if (test.Kind != BasicBlockKind.Block || test.ConditionKind != ControlFlowConditionKind.WhenFalse ||
+                test.Operations.Length != (firstTest ? 1 : 0) ||
+                (firstTest && test.Operations[0] is not IFlowCaptureOperation) ||
+                test.BranchValue is not IIsPatternOperation pattern ||
+                pattern.Value is not IFlowCaptureReferenceOperation selector ||
+                !SameSyntax(pattern, switchExpression.Arms[armIndex]) ||
+                pattern.Pattern is not IConstantPatternOperation { Value.ConstantValue.HasValue: true } constant ||
+                !SameSyntax(constant.Value, ((IConstantPatternOperation)switchExpression.Arms[armIndex].Pattern).Value))
+                return false;
+
+            if (firstTest)
+            {
+                IFlowCaptureOperation capture = (IFlowCaptureOperation)test.Operations[0];
+                if (!SameSyntax(capture.Value, switchExpression.Value) || !Equals(capture.Id, selector.Id)) return false;
+                selectorCaptureId = capture.Id;
+            }
+            else if (!Equals(selectorCaptureId, selector.Id)) return false;
+
+            BasicBlock nextTest = blocks[testIndex + 2];
+            if (Destination(test.FallThroughSuccessor, ControlFlowBranchSemantics.Regular) != arm ||
+                Destination(test.ConditionalSuccessor, ControlFlowBranchSemantics.Regular) != nextTest ||
+                !IsFlowCaptureFor(arm, switchExpression.Arms[armIndex].Value) ||
+                Destination(arm.FallThroughSuccessor, ControlFlowBranchSemantics.Regular) != blocks[^2])
+                return false;
+            object armCaptureId = ((IFlowCaptureOperation)arm.Operations[0]).Id;
+            if (resultCaptureId is null) resultCaptureId = armCaptureId;
+            else if (!Equals(resultCaptureId, armCaptureId)) return false;
+        }
+
+        int discardTestIndex = constantCount * 2 + 1;
+        BasicBlock discardTest = blocks[discardTestIndex];
+        BasicBlock discardArm = blocks[discardTestIndex + 1];
+        BasicBlock throwArm = blocks[discardTestIndex + 2];
+        BasicBlock merge = blocks[discardTestIndex + 3];
+        if (discardTest.Kind != BasicBlockKind.Block ||
+            discardTest.ConditionKind != ControlFlowConditionKind.WhenFalse || discardTest.Operations.Length != 0 ||
+            discardTest.BranchValue is not IIsPatternOperation discardPattern ||
+            discardPattern.Value is not IFlowCaptureReferenceOperation discardSelector ||
+            !Equals(selectorCaptureId, discardSelector.Id) ||
+            !SameSyntax(discardPattern, switchExpression.Arms[constantCount]) ||
+            discardPattern.Pattern is not IDiscardPatternOperation ||
+            Destination(discardTest.FallThroughSuccessor, ControlFlowBranchSemantics.Regular) != discardArm ||
+            Destination(discardTest.ConditionalSuccessor, ControlFlowBranchSemantics.Regular) != throwArm ||
+            !IsFlowCaptureFor(discardArm, switchExpression.Arms[constantCount].Value) ||
+            Destination(discardArm.FallThroughSuccessor, ControlFlowBranchSemantics.Regular) != merge ||
+            throwArm.Kind != BasicBlockKind.Block || throwArm.Operations.Length != 0 ||
+            throwArm.ConditionalSuccessor is not null || throwArm.BranchValue is not IObjectCreationOperation exceptionCreation ||
+            exceptionCreation.Type?.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat) !=
+                "System.Runtime.CompilerServices.SwitchExpressionException" || !SameSyntax(exceptionCreation, switchExpression) ||
+            throwArm.FallThroughSuccessor?.Semantics != ControlFlowBranchSemantics.Throw ||
+            throwArm.FallThroughSuccessor.Destination is not null || merge.Kind != BasicBlockKind.Block ||
+            merge.Operations.Length != 0 || merge.BranchValue is not IFlowCaptureReferenceOperation result ||
+            merge.ConditionalSuccessor is not null ||
+            Destination(merge.FallThroughSuccessor, ControlFlowBranchSemantics.Return) != blocks[^1])
+            return false;
+
+        object discardCaptureId = ((IFlowCaptureOperation)discardArm.Operations[0]).Id;
+        return Equals(resultCaptureId, discardCaptureId) && Equals(resultCaptureId, result.Id);
+    }
+
+    private static bool IsSingleDirectIfReturnTree(IReadOnlyList<BasicBlock> blocks,
+        IConditionalOperation conditional, int conditionalCount, int returnCount)
+    {
+        int expectedBlocks = 2 + conditionalCount + returnCount;
+        if (conditionalCount is < 1 or > 3 || returnCount != conditionalCount + 1 ||
+            blocks.Count != expectedBlocks || blocks.Any(b => !b.IsReachable))
+            return false;
+
+        static BasicBlock? Destination(ControlFlowBranch? branch, ControlFlowBranchSemantics semantics) =>
+            branch?.Semantics == semantics ? branch.Destination : null;
+        static bool SameSyntax(IOperation left, IOperation right) =>
+            left.Syntax.SyntaxTree == right.Syntax.SyntaxTree && left.Syntax.Span == right.Syntax.Span;
+
+        BasicBlock entry = blocks[0], exit = blocks[^1];
+        if (entry.Kind != BasicBlockKind.Entry || entry.Operations.Length != 0 || entry.BranchValue is not null ||
+            exit.Kind != BasicBlockKind.Exit || exit.Operations.Length != 0 || exit.BranchValue is not null)
+            return false;
+        BasicBlock? rootTest = FindTest(conditional);
+        if (rootTest is null || Destination(entry.FallThroughSuccessor,
+                ControlFlowBranchSemantics.Regular) != rootTest)
+            return false;
+
+        HashSet<BasicBlock> visited = [entry, exit];
+        int observedTests = 0, observedReturns = 0;
+        if (!VisitConditional(conditional, rootTest) ||
+            observedTests != conditionalCount || observedReturns != returnCount)
+            return false;
+        return visited.Count == blocks.Count && blocks.All(visited.Contains);
+
+        BasicBlock? FindTest(IConditionalOperation node)
+        {
+            BasicBlock[] matches = blocks.Where(block => block.Kind == BasicBlockKind.Block &&
+                block.ConditionKind == ControlFlowConditionKind.WhenFalse &&
+                block.BranchValue is { } value && SameSyntax(value, node.Condition)).ToArray();
+            return matches.Length == 1 ? matches[0] : null;
+        }
+
+        bool VisitConditional(IConditionalOperation node, BasicBlock test)
+        {
+            if (node.Syntax is not IfStatementSyntax || node.WhenFalse is null ||
+                !RoslynScalarOperationFacts.IsConditionalSelector(node.Condition) ||
+                test.Kind != BasicBlockKind.Block || test.Operations.Length != 0 ||
+                test.ConditionKind != ControlFlowConditionKind.WhenFalse ||
+                test.BranchValue is not { } branchValue || !SameSyntax(branchValue, node.Condition) ||
+                !visited.Add(test))
+                return false;
+            observedTests++;
+            BasicBlock? trueTarget = Destination(test.FallThroughSuccessor,
+                ControlFlowBranchSemantics.Regular);
+            BasicBlock? falseTarget = Destination(test.ConditionalSuccessor,
+                ControlFlowBranchSemantics.Regular);
+            if (trueTarget is null || falseTarget is null) return false;
+            return VisitBranch(node.WhenTrue, trueTarget) && VisitBranch(node.WhenFalse, falseTarget);
+        }
+
+        bool VisitBranch(IOperation operation, BasicBlock target)
+        {
+            IOperation? statement = RoslynScalarOperationFacts.SingleIfBranchStatement(operation);
+            if (statement is IConditionalOperation nested)
+            {
+                BasicBlock? nestedTest = FindTest(nested);
+                return nestedTest == target && VisitConditional(nested, target);
+            }
+            if (statement is not IReturnOperation { ReturnedValue: { } value } ||
+                target.Kind != BasicBlockKind.Block || target.Operations.Length != 0 ||
+                target.BranchValue is not { } returnValue || !SameSyntax(returnValue, value) ||
+                target.ConditionalSuccessor is not null ||
+                Destination(target.FallThroughSuccessor, ControlFlowBranchSemantics.Return) != exit ||
+                !visited.Add(target))
+                return false;
+            observedReturns++;
+            return true;
+        }
     }
 
     private static HardwareAdmissionReport Report(List<HwDiagnostic> errors,

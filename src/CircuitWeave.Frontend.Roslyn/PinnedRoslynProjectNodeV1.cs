@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
+using CircuitWeave.Contracts;
 
 namespace CircuitWeave.Frontend.Roslyn;
 
@@ -28,7 +29,10 @@ public sealed class PinnedRoslynProjectNodeV1
         string? generatorInputsSha256 = null, string compileItemMode = "SdkDefaults",
         PinnedRoslynGeneratorObservationV1? generatorObservation = null,
         string nullableMode = "disable", string implicitUsingsMode = "disable",
-        string? languageVersion = null, string? outputType = null)
+        string? languageVersion = null, string? outputType = null,
+        IReadOnlyList<string>? globalPropertiesToRemove = null,
+        CSharpHlsFrameworkReferenceProfileV1? frameworkReferenceProfile = null,
+        IReadOnlyList<CSharpHlsProjectGlobalPropertyV1>? globalPropertiesToAdd = null)
     {
         ProjectId = projectId;
         AssemblyName = assemblyName;
@@ -47,6 +51,9 @@ public sealed class PinnedRoslynProjectNodeV1
         ImplicitUsingsMode = implicitUsingsMode;
         LanguageVersion = languageVersion;
         OutputType = outputType;
+        GlobalPropertiesToRemove = globalPropertiesToRemove?.ToArray();
+        FrameworkReferenceProfile = frameworkReferenceProfile;
+        GlobalPropertiesToAdd = globalPropertiesToAdd?.ToArray();
         if (!SafeId(ProjectId) || string.IsNullOrWhiteSpace(AssemblyName) || AssemblyName.Length > 128 ||
             Sources.Count is < 1 or > 2048 || MetadataReferences.Count is < 1 or > 2048 ||
             Sources.Sum(f => (long)f.Bytes.Length) > 16 * 1024 * 1024 ||
@@ -54,12 +61,20 @@ public sealed class PinnedRoslynProjectNodeV1
             ProjectReferences.Count > 64 || Defines.Count > 32 ||
             (ProjectSha256 is not null && !IsDigest(ProjectSha256)) ||
             (GeneratorInputsSha256 is not null && !IsDigest(GeneratorInputsSha256)) ||
-            TargetFramework is not ("unspecified" or "net10.0" or "net11.0") ||
+            TargetFramework is not ("unspecified" or "net10.0" or "net11.0" or "netstandard2.0") ||
             CompileItemMode is not ("ExplicitIncludes" or "SdkDefaults") ||
             NullableMode is not ("disable" or "enable") ||
             ImplicitUsingsMode is not ("disable" or "enable") ||
             LanguageVersion is not (null or "13.0" or "15.0") ||
             OutputType is not (null or "Library" or "Exe") ||
+            (GlobalPropertiesToRemove is not null &&
+             (GlobalPropertiesToRemove.Count > 32 ||
+              !GlobalPropertiesToRemove.SequenceEqual(GlobalPropertiesToRemove.Order(StringComparer.Ordinal), StringComparer.Ordinal) ||
+              GlobalPropertiesToRemove.Distinct(StringComparer.OrdinalIgnoreCase).Count() != GlobalPropertiesToRemove.Count ||
+              GlobalPropertiesToRemove.Any(value => !IsMsBuildPropertyIdentifier(value)))) ||
+            (GlobalPropertiesToAdd is not null &&
+             !CSharpHlsProjectGlobalPropertyContractV1.IsValid(GlobalPropertiesToAdd)) ||
+            (TargetFramework == "netstandard2.0") != (FrameworkReferenceProfile is not null) ||
             Configuration is not ("ExplicitFilesOnly" or "Debug" or "Release") ||
             (TargetFramework != "unspecified" && (ProjectSha256 is null || Configuration == "ExplicitFilesOnly")) ||
             Defines.Any(d => !SyntaxFacts.IsValidIdentifier(d)) || Defines.Distinct(StringComparer.Ordinal).Count() != Defines.Count ||
@@ -84,6 +99,16 @@ public sealed class PinnedRoslynProjectNodeV1
     public string ImplicitUsingsMode { get; }
     public string? LanguageVersion { get; }
     public string? OutputType { get; }
+    public IReadOnlyList<string>? GlobalPropertiesToRemove { get; }
+    public CSharpHlsFrameworkReferenceProfileV1? FrameworkReferenceProfile { get; }
+    public IReadOnlyList<CSharpHlsProjectGlobalPropertyV1>? GlobalPropertiesToAdd { get; }
+
+    private static bool IsMsBuildPropertyIdentifier(string? value) =>
+        value is { Length: > 0 and <= 128 } &&
+        (IsAsciiLetter(value[0]) || value[0] == '_') &&
+        value.All(character => IsAsciiLetter(character) || character is >= '0' and <= '9' || character == '_');
+
+    private static bool IsAsciiLetter(char value) => value is >= 'A' and <= 'Z' or >= 'a' and <= 'z';
     public PinnedRoslynGeneratorObservationV1? GeneratorObservation { get; }
 
     public static PinnedRoslynGeneratorObservationV1? ValidateObservation(

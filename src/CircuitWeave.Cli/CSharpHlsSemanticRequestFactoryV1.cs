@@ -66,7 +66,7 @@ public static class CSharpHlsSemanticRequestFactoryV1
             RejectDuplicateProperties(captureBytes);
             CSharpHlsProjectCaptureResultV1? capture = JsonSerializer.Deserialize<CSharpHlsProjectCaptureResultV1>(captureBytes, StrictJson);
             if (capture is not null) CSharpHlsProjectCaptureV1.ValidateBuildImportClosure(capture);
-            if (capture is null || capture.SchemaVersion is not (CSharpHlsProjectCaptureV1.Schema or CSharpHlsProjectCaptureV1.SchemaWithHostAttestation or CSharpHlsProjectCaptureV1.SchemaWithCompilerProfile or CSharpHlsProjectCaptureV1.SchemaWithGraphRoot or CSharpHlsProjectCaptureV1.SchemaWithSdkRoslynFalseProfile or CSharpHlsProjectCaptureV1.SchemaWithProjectLanguageVersion or CSharpHlsProjectCaptureV1.SchemaWithProjectOutputType or CSharpHlsProjectCaptureV1.SchemaWithNuGetBuildEffects) ||
+            if (capture is null || capture.SchemaVersion is not (CSharpHlsProjectCaptureV1.Schema or CSharpHlsProjectCaptureV1.SchemaWithHostAttestation or CSharpHlsProjectCaptureV1.SchemaWithCompilerProfile or CSharpHlsProjectCaptureV1.SchemaWithGraphRoot or CSharpHlsProjectCaptureV1.SchemaWithSdkRoslynFalseProfile or CSharpHlsProjectCaptureV1.SchemaWithProjectLanguageVersion or CSharpHlsProjectCaptureV1.SchemaWithProjectOutputType or CSharpHlsProjectCaptureV1.SchemaWithNuGetBuildEffects or CSharpHlsProjectCaptureV1.SchemaWithProjectEdgeMetadata or CSharpHlsProjectCaptureV1.SchemaWithFrameworkReferenceProfile or CSharpHlsProjectCaptureV1.SchemaWithIncomingGlobalProperties) ||
                 capture.Status != "CapturedSdkEvaluatedCompileItems" || capture.Coverage != "ProjectEvaluated" ||
                 capture.Snapshot is null || capture.Snapshot.Coverage != capture.Coverage ||
                 capture.Snapshot.TargetFramework != capture.TargetFramework || capture.Snapshot.ProjectSha256 != capture.ProjectSha256)
@@ -82,7 +82,13 @@ public static class CSharpHlsSemanticRequestFactoryV1
 
             if (HasUnobservedGenerators(capture.Snapshot))
                 return Refuse("CWHLS1017", "Captured analyzer inputs require generated sources or an explicit zero-output generator observation.");
-            string requestSchema = capture.SchemaVersion == CSharpHlsProjectCaptureV1.SchemaWithNuGetBuildEffects
+            string requestSchema = capture.SchemaVersion == CSharpHlsProjectCaptureV1.SchemaWithIncomingGlobalProperties
+                ? CSharpHlsRequestReaderV2.SchemaWithIncomingGlobalProperties
+                : capture.SchemaVersion == CSharpHlsProjectCaptureV1.SchemaWithFrameworkReferenceProfile
+                ? CSharpHlsRequestReaderV2.SchemaWithFrameworkReferenceProfile
+                : capture.SchemaVersion == CSharpHlsProjectCaptureV1.SchemaWithProjectEdgeMetadata
+                ? CSharpHlsRequestReaderV2.SchemaWithProjectEdgeMetadata
+                : capture.SchemaVersion == CSharpHlsProjectCaptureV1.SchemaWithNuGetBuildEffects
                 ? CSharpHlsRequestReaderV2.SchemaWithNuGetBuildEffects
                 : capture.SchemaVersion == CSharpHlsProjectCaptureV1.SchemaWithProjectOutputType
                 ? CSharpHlsRequestReaderV2.SchemaWithProjectOutputType
@@ -92,7 +98,7 @@ public static class CSharpHlsSemanticRequestFactoryV1
                     ? CSharpHlsRequestReaderV2.SchemaWithCompilerProfile
                 : CSharpHlsRequestReaderV2.SchemaWithCaptureIdentity;
             CSharpHlsSnapshotV1 requestSnapshot = capture.Snapshot;
-            if (requestSchema == CSharpHlsRequestReaderV2.SchemaWithNuGetBuildEffects)
+            if (requestSchema is CSharpHlsRequestReaderV2.SchemaWithNuGetBuildEffects or CSharpHlsRequestReaderV2.SchemaWithProjectEdgeMetadata or CSharpHlsRequestReaderV2.SchemaWithFrameworkReferenceProfile or CSharpHlsRequestReaderV2.SchemaWithIncomingGlobalProperties)
                 requestSnapshot = EnsureGeneratedSourcesArrays(requestSnapshot);
             CSharpHlsRequestV2 request = new(requestSchema,
                 context.ProfileId, context.Configuration,
@@ -134,7 +140,7 @@ public static class CSharpHlsSemanticRequestFactoryV1
             CSharpHlsProjectCaptureResultV1? capture = JsonSerializer.Deserialize<CSharpHlsProjectCaptureResultV1>(captureBytes, StrictJson);
             if (capture is not null) CSharpHlsProjectCaptureV1.ValidateBuildImportClosure(capture);
             CSharpHlsSemanticRequestContextV1? context = JsonSerializer.Deserialize<CSharpHlsSemanticRequestContextV1>(contextBytes, StrictJson);
-            if (capture is null || capture.SchemaVersion is not (CSharpHlsProjectCaptureV1.Schema or CSharpHlsProjectCaptureV1.SchemaWithHostAttestation or CSharpHlsProjectCaptureV1.SchemaWithCompilerProfile or CSharpHlsProjectCaptureV1.SchemaWithGraphRoot or CSharpHlsProjectCaptureV1.SchemaWithSdkRoslynFalseProfile or CSharpHlsProjectCaptureV1.SchemaWithProjectLanguageVersion or CSharpHlsProjectCaptureV1.SchemaWithProjectOutputType or CSharpHlsProjectCaptureV1.SchemaWithNuGetBuildEffects) ||
+            if (capture is null || capture.SchemaVersion is not (CSharpHlsProjectCaptureV1.Schema or CSharpHlsProjectCaptureV1.SchemaWithHostAttestation or CSharpHlsProjectCaptureV1.SchemaWithCompilerProfile or CSharpHlsProjectCaptureV1.SchemaWithGraphRoot or CSharpHlsProjectCaptureV1.SchemaWithSdkRoslynFalseProfile or CSharpHlsProjectCaptureV1.SchemaWithProjectLanguageVersion or CSharpHlsProjectCaptureV1.SchemaWithProjectOutputType or CSharpHlsProjectCaptureV1.SchemaWithNuGetBuildEffects or CSharpHlsProjectCaptureV1.SchemaWithProjectEdgeMetadata or CSharpHlsProjectCaptureV1.SchemaWithFrameworkReferenceProfile or CSharpHlsProjectCaptureV1.SchemaWithIncomingGlobalProperties) ||
                 capture.Status != "CapturedSdkEvaluatedCompileItems" || capture.Coverage != "ProjectEvaluated" ||
                 capture.Snapshot is null || capture.Snapshot.Coverage != capture.Coverage ||
                 capture.Snapshot.TargetFramework != capture.TargetFramework || capture.Snapshot.ProjectSha256 != capture.ProjectSha256)
@@ -150,7 +156,13 @@ public static class CSharpHlsSemanticRequestFactoryV1
             if (HasUnobservedGenerators(capture.Snapshot))
                 return BindRefuse("CWHLS1017", "Captured analyzer inputs require generated sources or an explicit zero-output generator observation.");
 
-            string requestSchema = capture.SchemaVersion == CSharpHlsProjectCaptureV1.SchemaWithNuGetBuildEffects
+            string requestSchema = capture.SchemaVersion == CSharpHlsProjectCaptureV1.SchemaWithIncomingGlobalProperties
+                ? CSharpHlsRequestReaderV2.SchemaWithIncomingGlobalProperties
+                : capture.SchemaVersion == CSharpHlsProjectCaptureV1.SchemaWithFrameworkReferenceProfile
+                ? CSharpHlsRequestReaderV2.SchemaWithFrameworkReferenceProfile
+                : capture.SchemaVersion == CSharpHlsProjectCaptureV1.SchemaWithProjectEdgeMetadata
+                ? CSharpHlsRequestReaderV2.SchemaWithProjectEdgeMetadata
+                : capture.SchemaVersion == CSharpHlsProjectCaptureV1.SchemaWithNuGetBuildEffects
                 ? CSharpHlsRequestReaderV2.SchemaWithNuGetBuildEffects
                 : capture.SchemaVersion == CSharpHlsProjectCaptureV1.SchemaWithProjectOutputType
                 ? CSharpHlsRequestReaderV2.SchemaWithProjectOutputType
@@ -160,7 +172,7 @@ public static class CSharpHlsSemanticRequestFactoryV1
                     ? CSharpHlsRequestReaderV2.SchemaWithCompilerProfile
                 : CSharpHlsRequestReaderV2.SchemaWithCaptureIdentity;
             CSharpHlsSnapshotV1 requestSnapshot = capture.Snapshot;
-            if (requestSchema == CSharpHlsRequestReaderV2.SchemaWithNuGetBuildEffects)
+            if (requestSchema is CSharpHlsRequestReaderV2.SchemaWithNuGetBuildEffects or CSharpHlsRequestReaderV2.SchemaWithProjectEdgeMetadata or CSharpHlsRequestReaderV2.SchemaWithFrameworkReferenceProfile or CSharpHlsRequestReaderV2.SchemaWithIncomingGlobalProperties)
                 requestSnapshot = EnsureGeneratedSourcesArrays(requestSnapshot);
             CSharpHlsRequestV2 provisional = new(requestSchema,
                 context.ProfileId, context.Configuration, requestSnapshot, context.Root, context.Intent,

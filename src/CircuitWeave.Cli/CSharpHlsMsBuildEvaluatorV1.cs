@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using CircuitWeave.Contracts;
 
 namespace CircuitWeave.Cli;
 
@@ -10,8 +11,14 @@ internal sealed record CSharpHlsMsBuildEvaluationV1(
     IReadOnlyList<string> Defines, IReadOnlyList<string> NoneFiles,
     IReadOnlyList<CSharpHlsMsBuildGeneratedCompileSourceV1> GeneratedCompileSources,
     IReadOnlyList<string> EmbeddedResourceFiles,
-    IReadOnlyDictionary<string, string?> EvaluatedProperties);
+    IReadOnlyDictionary<string, string?> EvaluatedProperties,
+    IReadOnlyList<CSharpHlsMsBuildProjectReferenceV1> ProjectReferences,
+    IReadOnlyList<string> MetadataReferenceFiles);
 internal sealed record CSharpHlsMsBuildGeneratedCompileSourceV1(string Path, string Sha256, string Base64);
+internal sealed record CSharpHlsMsBuildProjectReferenceV1(string FullPath, string SetTargetFramework,
+    string NearestTargetFramework, string SetConfiguration, string UndefineProperties,
+    bool HasSingleTargetFramework, string Platform,
+    IReadOnlyList<string> GlobalPropertiesToRemove, IReadOnlyList<string> SdkGlobalPropertiesToRemove);
 
 /// <summary>
 /// Runs only the pinned SDK's PrepareForBuild target for a project that has already
@@ -24,6 +31,7 @@ internal static class CSharpHlsMsBuildEvaluatorV1
     private static readonly string[] QueriedProperties =
     [
         "TargetFramework", "Configuration", "DefineConstants", "AssemblyName", "LangVersion",
+        "TargetFrameworkIdentifier",
         "IsRoslynComponent", "EnforceExtendedAnalyzerRules", "GeneratePackageOnBuild", "NoWarn",
         "EnableDefaultCompileItems", "ImplicitUsings", "Nullable", "OutputType",
         "GenerateAssemblyInfo", "GenerateTargetFrameworkAttribute", "GeneratedAssemblyInfoFile",
@@ -40,7 +48,8 @@ internal static class CSharpHlsMsBuildEvaluatorV1
         "MicrosoftCodeAnalysisAnalyzersMicrosoftCodeAnalysisDocumentationRulesVersion",
         "MicrosoftCodeAnalysisAnalyzersMicrosoftCodeAnalysisLocalizationRulesVersion",
         "MicrosoftCodeAnalysisAnalyzersMicrosoftCodeAnalysisPerformanceRulesVersion",
-        "MicrosoftCodeAnalysisAnalyzersMicrosoftCodeAnalysisReleaseTrackingRulesVersion"
+        "MicrosoftCodeAnalysisAnalyzersMicrosoftCodeAnalysisReleaseTrackingRulesVersion",
+        "_GlobalPropertiesToRemoveFromProjectReferences"
     ];
 
     public static string DotnetRoot => new DirectoryInfo(RuntimeEnvironment.GetRuntimeDirectory()).Parent?.Parent?.Parent?.FullName
@@ -53,7 +62,12 @@ internal static class CSharpHlsMsBuildEvaluatorV1
         IReadOnlyList<string>? expectedEmbeddedFiles,
         IReadOnlyDictionary<string, string> expectedProperties,
         string? pinnedDotnetRoot = null, bool allowApprovedDirectoryBuildImports = false,
-        bool useSdkRoslynForCompanionFalseProfile = false)
+        bool useSdkRoslynForCompanionFalseProfile = false,
+        bool setTargetFrameworkGlobally = true, bool queryProjectReferences = false,
+        string? projectExtensionsPathForReferenceQuery = null, bool queryMetadataReferences = false,
+        string? nuGetPackageRootForReferenceQuery = null,
+        string? projectExtensionsPathForEvaluation = null,
+        IReadOnlyList<CSharpHlsProjectGlobalPropertyV1>? incomingGlobalProperties = null)
     {
         string runtimeRoot = string.IsNullOrWhiteSpace(pinnedDotnetRoot)
             ? DotnetRoot : Path.GetFullPath(pinnedDotnetRoot);
@@ -67,6 +81,10 @@ internal static class CSharpHlsMsBuildEvaluatorV1
 
         string evaluationRoot = Path.Combine(Path.GetTempPath(), "cw-hls-msbuild-evaluation-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(evaluationRoot);
+            string evaluationAppData = Path.Combine(evaluationRoot, "appdata");
+            string evaluationLocalAppData = Path.Combine(evaluationRoot, "localappdata");
+            Directory.CreateDirectory(evaluationAppData);
+            Directory.CreateDirectory(evaluationLocalAppData);
         try
         {
             EnsureNoReparse(evaluationRoot);
@@ -93,6 +111,8 @@ internal static class CSharpHlsMsBuildEvaluatorV1
             SetEnvironment(start, "DOTNET_CLI_HOME", evaluationRoot);
             SetEnvironment(start, "HOME", evaluationRoot);
             SetEnvironment(start, "USERPROFILE", evaluationRoot);
+            SetEnvironment(start, "APPDATA", evaluationAppData);
+            SetEnvironment(start, "LOCALAPPDATA", evaluationLocalAppData);
             SetEnvironment(start, "TEMP", evaluationRoot);
             SetEnvironment(start, "TMP", evaluationRoot);
             SetEnvironment(start, "MSBuildSDKsPath", Path.Combine(sdkDirectory, "Sdks"));
@@ -113,13 +133,45 @@ internal static class CSharpHlsMsBuildEvaluatorV1
             start.ArgumentList.Add(projectPath);
             start.ArgumentList.Add("-nologo");
             start.ArgumentList.Add("-verbosity:quiet");
-            start.ArgumentList.Add("-target:PrepareForBuild;GenerateAssemblyInfo;GenerateTargetFrameworkMonikerAttribute;GenerateGlobalUsings");
-            start.ArgumentList.Add("-property:TargetFramework=" + targetFramework);
+            start.ArgumentList.Add("-target:PrepareForBuild;GenerateAssemblyInfo;GenerateTargetFrameworkMonikerAttribute;GenerateGlobalUsings" +
+                (queryProjectReferences ? ";PrepareProjectReferences" : "") +
+                (queryMetadataReferences ? ";ResolveReferences" : ""));
+            if (setTargetFrameworkGlobally)
+                start.ArgumentList.Add("-property:TargetFramework=" + targetFramework);
             start.ArgumentList.Add("-property:Configuration=" + configuration);
+            // Capture evaluates each graph node independently and pins its ProjectReference
+            // outputs itself; never invoke a child build from the parent evaluation.
+            start.ArgumentList.Add("-property:BuildProjectReferences=false");
             if (useSdkRoslynForCompanionFalseProfile)
                 start.ArgumentList.Add("-property:UseSdkRoslynForCompanion=false");
+            if (incomingGlobalProperties is not null)
+                foreach (CSharpHlsProjectGlobalPropertyV1 property in incomingGlobalProperties)
+                    start.ArgumentList.Add("-property:" + property.Name + "=" + property.Value);
             start.ArgumentList.Add("-property:BaseIntermediateOutputPath=" + obj + Path.DirectorySeparatorChar);
-            start.ArgumentList.Add("-property:MSBuildProjectExtensionsPath=" + obj + Path.DirectorySeparatorChar);
+            string projectExtensionsRoot = queryProjectReferences || queryMetadataReferences
+                ? Path.GetFullPath(projectExtensionsPathForReferenceQuery ?? throw new InvalidDataException(
+                    "SDK reference queries require the verified existing MSBuildProjectExtensionsPath."))
+                : string.IsNullOrWhiteSpace(projectExtensionsPathForEvaluation) ? obj
+                    : Path.GetFullPath(projectExtensionsPathForEvaluation);
+            bool verifiedProjectExtensionsPath = queryProjectReferences || queryMetadataReferences ||
+                !string.IsNullOrWhiteSpace(projectExtensionsPathForEvaluation);
+            if (verifiedProjectExtensionsPath && !Directory.Exists(projectExtensionsRoot))
+                throw new InvalidDataException("Pinned SDK MSBuildProjectExtensionsPath directory is missing.");
+            if (!verifiedProjectExtensionsPath) Directory.CreateDirectory(projectExtensionsRoot);
+            start.ArgumentList.Add("-property:MSBuildProjectExtensionsPath=" + projectExtensionsRoot + Path.DirectorySeparatorChar);
+            if (!string.IsNullOrWhiteSpace(nuGetPackageRootForReferenceQuery))
+            {
+                string packageRoot = Path.GetFullPath(nuGetPackageRootForReferenceQuery);
+                if (!Directory.Exists(packageRoot))
+                    throw new InvalidDataException("Pinned NuGet package root for SDK evaluation is missing.");
+                // ProjectReference child builds may remove NuGet global properties from
+                // incoming edges. Carry only the restore-selected package root through
+                // the scrubbed process environment so those child evaluations remain
+                // rooted in the captured assets, not the caller's ambient NuGet config.
+                SetEnvironment(start, "NUGET_PACKAGES", packageRoot);
+                start.ArgumentList.Add("-property:RestorePackagesPath=" + packageRoot);
+                start.ArgumentList.Add("-property:NuGetPackageRoot=" + packageRoot + Path.DirectorySeparatorChar);
+            }
             start.ArgumentList.Add("-property:BaseOutputPath=" + bin + Path.DirectorySeparatorChar);
             if (allowApprovedDirectoryBuildImports)
             {
@@ -145,6 +197,7 @@ internal static class CSharpHlsMsBuildEvaluatorV1
             string queriedItems = allowApprovedDirectoryBuildImports
                 ? "-getItem:Compile,Analyzer,AdditionalFiles,EditorConfigFiles,EmbeddedFiles,EmbeddedResource,None"
                 : "-getItem:Compile,Analyzer,AdditionalFiles,EditorConfigFiles,EmbeddedFiles,EmbeddedResource";
+            if (queryMetadataReferences) queriedItems += ",ReferencePath";
             if (useSdkRoslynForCompanionFalseProfile) queriedItems += ",AssemblyMetadata";
             bool validateRoslynComponent = expectedProperties.TryGetValue("IsRoslynComponent", out string? roslynComponentValue);
             if (validateRoslynComponent)
@@ -153,6 +206,8 @@ internal static class CSharpHlsMsBuildEvaluatorV1
                     throw new InvalidDataException("The pinned Roslyn component profile requires literal IsRoslynComponent=true.");
                 queriedItems += ",ProjectCapability";
             }
+            if (queryProjectReferences)
+                queriedItems += ",_MSBuildProjectReferenceExistent";
             start.ArgumentList.Add(queriedItems);
 
             using Process process = new() { StartInfo = start, EnableRaisingEvents = true };
@@ -202,7 +257,8 @@ internal static class CSharpHlsMsBuildEvaluatorV1
                 string binRoot = bin + Path.DirectorySeparatorChar;
                 foreach ((string name, string expected) in new[]
                 {
-                    ("BaseIntermediateOutputPath", objRoot), ("MSBuildProjectExtensionsPath", objRoot),
+                    ("BaseIntermediateOutputPath", objRoot),
+                    ("MSBuildProjectExtensionsPath", projectExtensionsRoot + Path.DirectorySeparatorChar),
                     ("BaseOutputPath", binRoot), ("OutputPath", binRoot)
                 })
                     if (properties.GetProperty(name).GetString() != expected)
@@ -295,6 +351,9 @@ internal static class CSharpHlsMsBuildEvaluatorV1
                 JsonElement item = output.RootElement.GetProperty("Items").GetProperty(itemName);
                 if (item.ValueKind != JsonValueKind.Array || item.GetArrayLength() > maxCount)
                     throw new InvalidDataException("Pinned SDK " + itemName + " item count is outside limits.");
+                if (itemName == "ReferencePath")
+                    foreach (JsonElement row in item.EnumerateArray())
+                        ValidateReferencePathMetadata(row);
                 string[] paths = item.EnumerateArray().Select(row => Path.GetFullPath(row.GetProperty("FullPath").GetString() ??
                     throw new InvalidDataException("SDK " + itemName + " item has no full path."))).Order(pathComparer).ToArray();
                 if (paths.Distinct(pathComparer).Count() != paths.Length)
@@ -323,15 +382,87 @@ internal static class CSharpHlsMsBuildEvaluatorV1
             Dictionary<string, string?> evaluatedProperties = QueriedProperties.ToDictionary(name => name,
                 name => properties.TryGetProperty(name, out JsonElement value) && value.ValueKind == JsonValueKind.String
                     ? value.GetString() : null, StringComparer.Ordinal);
+            string[] metadataReferenceFiles = queryMetadataReferences
+                ? ReadPaths("ReferencePath", 2048, null)
+                : [];
+            if (queryMetadataReferences && metadataReferenceFiles.Length is < 1 or > 2048)
+                throw new InvalidDataException("Pinned SDK ReferencePath item count is outside limits.");
+            CSharpHlsMsBuildProjectReferenceV1[] projectReferences = [];
+            if (queryProjectReferences)
+            {
+                JsonElement projectReferenceItems = output.RootElement.GetProperty("Items")
+                    .GetProperty("_MSBuildProjectReferenceExistent");
+                if (projectReferenceItems.ValueKind != JsonValueKind.Array || projectReferenceItems.GetArrayLength() > 64)
+                    throw new InvalidDataException("Pinned SDK ProjectReference item count is outside limits.");
+            string Metadata(JsonElement row, string name) => row.TryGetProperty(name, out JsonElement value) &&
+                value.ValueKind == JsonValueKind.String ? value.GetString() ?? "" : "";
+            string[] CanonicalPropertyNames(string raw, string name)
+            {
+                raw = raw.Trim();
+                string[] values = raw.Length == 0 ? [] : raw.Split(';', StringSplitOptions.TrimEntries);
+                if (values.Any(value => value.Length is 0 or > 128 ||
+                        !(value[0] is >= 'A' and <= 'Z' or >= 'a' and <= 'z' or '_') ||
+                        value.Any(character => !(character is >= 'A' and <= 'Z' or >= 'a' and <= 'z' or >= '0' and <= '9' or '_'))) ||
+                    values.Distinct(StringComparer.OrdinalIgnoreCase).Count() != values.Length || values.Length > 32)
+                    throw new InvalidDataException("Pinned SDK ProjectReference " + name + " metadata is malformed or exceeds bounds.");
+                return values.Order(StringComparer.Ordinal).ToArray();
+            }
+            string sdkGlobalPropertiesToRemove = properties.TryGetProperty(
+                "_GlobalPropertiesToRemoveFromProjectReferences", out JsonElement sdkRemoveProperties) &&
+                sdkRemoveProperties.ValueKind == JsonValueKind.String ? sdkRemoveProperties.GetString() ?? "" : "";
+            string[] sdkGlobalPropertyNames = CanonicalPropertyNames(sdkGlobalPropertiesToRemove,
+                "_GlobalPropertiesToRemoveFromProjectReferences");
+            projectReferences = projectReferenceItems.EnumerateArray().Select(row =>
+            {
+                string fullPath = Path.GetFullPath(row.GetProperty("FullPath").GetString() ??
+                    throw new InvalidDataException("Pinned SDK ProjectReference item has no full path."));
+                string setTargetFramework = Metadata(row, "SetTargetFramework");
+                string nearestTargetFramework = Metadata(row, "NearestTargetFramework");
+                string setConfiguration = Metadata(row, "SetConfiguration");
+                string undefineProperties = Metadata(row, "UndefineProperties");
+                string hasSingleTargetFrameworkText = Metadata(row, "HasSingleTargetFramework");
+                string platform = Metadata(row, "Platform");
+                if (setTargetFramework.Length > 512 || nearestTargetFramework.Length > 64 ||
+                    setConfiguration.Length > 512 || undefineProperties.Length > 2048 || platform.Length > 64 ||
+                    hasSingleTargetFrameworkText is not ("" or "true" or "false"))
+                    throw new InvalidDataException("Pinned SDK ProjectReference target-selection metadata is malformed.");
+                return new CSharpHlsMsBuildProjectReferenceV1(fullPath, setTargetFramework,
+                    nearestTargetFramework, setConfiguration, undefineProperties,
+                    hasSingleTargetFrameworkText == "true", platform,
+                    CanonicalPropertyNames(Metadata(row, "GlobalPropertiesToRemove"), "GlobalPropertiesToRemove"),
+                    sdkGlobalPropertyNames);
+            }).OrderBy(row => row.FullPath, pathComparer).ToArray();
+            if (projectReferences.Select(row => row.FullPath).Distinct(pathComparer).Count() != projectReferences.Length)
+                throw new InvalidDataException("Pinned SDK evaluated duplicate ProjectReference paths.");
+            }
             return new(ordinaryCompile, analyzerFiles, additionalFiles, analyzerConfigFiles, embeddedFiles, defines, noneFiles,
                 generatedCompile.OrderBy(file => file.Path, StringComparer.Ordinal).ToArray(), embeddedResourceFiles,
-                evaluatedProperties);
+                evaluatedProperties, projectReferences, metadataReferenceFiles);
         }
         finally
         {
             EnsureNoReparse(evaluationRoot);
             Directory.Delete(evaluationRoot, recursive: true);
         }
+    }
+
+    internal static void ValidateReferencePathMetadata(JsonElement row)
+    {
+        static string? OptionalMetadata(JsonElement item, string name)
+        {
+            if (!item.TryGetProperty(name, out JsonElement value)) return null;
+            if (value.ValueKind != JsonValueKind.String)
+                throw new InvalidDataException("SDK ReferencePath metadata has an unsupported value kind: " + name);
+            return value.GetString();
+        }
+
+        string? aliases = OptionalMetadata(row, "Aliases");
+        string? embedInteropTypes = OptionalMetadata(row, "EmbedInteropTypes");
+        // These are the only ReferencePath metadata values that alter the
+        // Roslyn MetadataReference construction. The canonical frontend uses
+        // the default global alias and does not embed interop types.
+        if (aliases is not (null or "global") || embedInteropTypes is not (null or "false"))
+            throw new InvalidDataException("SDK ReferencePath metadata changes Roslyn alias or interop-reference semantics.");
     }
 
     private static void SetEnvironment(ProcessStartInfo info, string name, string value) => info.Environment[name] = value;

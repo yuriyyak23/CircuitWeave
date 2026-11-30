@@ -3,6 +3,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import stat
 import sys
@@ -12,6 +13,8 @@ from unittest import mock
 
 
 SCRIPT = Path(__file__).resolve().parents[2] / "tools/linux/install-csharp-hls-generator-route-runtime.py"
+REAL_SOURCE_EVIDENCE = Path("/home/yuriy/cw-hls-handoff-20261130/system-runtime-source-evidence-resolute-r2.tar.gz")
+REAL_SOURCE_MANIFEST = Path(__file__).resolve().parents[2] / "tools/linux/pins/csharp-hls-route-system-runtime-inputs.ubuntu-26.04.v1.json"
 SPEC = importlib.util.spec_from_file_location("route_runtime_installer", SCRIPT)
 installer = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(installer)
@@ -85,6 +88,710 @@ class GeneratorRouteRuntimeInstallerTests(unittest.TestCase):
             lock_path.write_text(json.dumps(lock, separators=(",", ":")), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "producer image identity"):
                 installer.verify(runtime, lock_path, sha(lock_path.read_bytes()))
+
+            build_toolchain = {
+                "schema": "circuitweave.csharp-hls-build-toolchain/v1", "sdkVersion": "11.0.100",
+                "sdkTreeSha256": "8" * 64, "sdkFileCount": 15000, "sdkTotalBytes": 1200000000,
+                "sdkArchiveSha512Expected": "1bec9cca2ec689b1e80245b84f2b53c9441d1aa6daccf2ceb27490768bffa95954fa585bd275def31069d874d543d9ba9e6591fe9ade2dbd9f34ec5c0fd0050c",
+                "acquisitionManifestSha256Expected": "1180acf4ed473ee1356761872b0b0394ef6dc42084a457846bab79dffbc9c6ee",
+                "globalJsonSha256": "9" * 64, "publishProfile": "release-linux-x64-self-contained-v1",
+            }
+            lock["schema"] = installer.SCHEMA_V3
+            lock["producerImageSha256"] = producer_image
+            lock["components"]["core"]["buildToolchain"] = build_toolchain
+            lock_path.write_text(json.dumps(lock, separators=(",", ":")), encoding="utf-8")
+            _, _, verified = installer.verify(runtime, lock_path, sha(lock_path.read_bytes()))
+            self.assertEqual(verified["components"]["core"]["buildToolchain"], build_toolchain)
+            lock["components"]["core"]["buildToolchain"]["sdkArchiveSha512Expected"] = "0" * 128
+            lock_path.write_text(json.dumps(lock, separators=(",", ":")), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "build-toolchain metadata"):
+                installer.verify(runtime, lock_path, sha(lock_path.read_bytes()))
+
+    def test_v4_verifies_system_provenance_artifacts_and_cross_links(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            runtime = root / "runtime"
+            acquired_payload = b"sys"
+            system_rows = [{"path": "usr/bin/demo", "length": len(acquired_payload),
+                            "sha256": sha(acquired_payload).upper()}]
+            system_lock_bytes = json.dumps(system_rows, separators=(",", ":")).encode()
+            manifest = {"schema": "circuitweave.csharp-hls-route-system-runtime-inputs/v1",
+                        "distribution": "ubuntu", "release": "24.04", "architecture": "amd64",
+                        "packages": [{"name": "demo", "version": "1.0-1", "architecture": "amd64",
+                                      "fileName": "demo_1.0-1_amd64.deb", "url": "https://example.invalid/demo.deb",
+                                      "sha256": "f" * 64}]}
+            manifest_bytes = json.dumps(manifest, separators=(",", ":")).encode()
+            manifest_sha = sha(manifest_bytes)
+            receipt = {"schema": "circuitweave.csharp-hls-route-system-runtime-acquisition/v1",
+                       "manifestSha256": manifest_sha, "distribution": "ubuntu", "release": "24.04",
+                       "architecture": "amd64", "dpkgDebVersion": "dpkg-deb test", "treeSha256": "e" * 64,
+                       "fileCount": 1, "totalBytes": len(acquired_payload), "packages": [{
+                           "name": "demo", "version": "1.0-1", "architecture": "amd64",
+                           "fileName": "demo_1.0-1_amd64.deb", "archiveSha256": "f" * 64,
+                           "fileCount": 1, "expandedBytes": len(acquired_payload)}]}
+            receipt_bytes = (json.dumps(receipt, separators=(",", ":")) + "\n").encode()
+            payloads = {"core/CircuitWeave.Cli": b"apphost", "core/CircuitWeave.Cli.dll": b"managed",
+                        "usr/bin/python3": b"python", "usr/bin/demo": acquired_payload,
+                        installer.SYSTEM_LOCK_PATH: system_lock_bytes,
+                        installer.SYSTEM_MANIFEST_PATH: manifest_bytes,
+                        installer.SYSTEM_RECEIPT_PATH: receipt_bytes}
+            rows = []
+            for relative, data in payloads.items():
+                path = runtime / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
+                rows.append({"path": relative, "bytes": len(data), "sha256": sha(data),
+                             "executable": relative == "usr/bin/python3"})
+            rows.sort(key=lambda row: row["path"])
+            core_rows = [row for row in rows if row["path"].startswith("core/")]
+            inventory = "\n".join(row["path"][5:] + "\t" + str(row["bytes"]) + "\t" + row["sha256"]
+                                  for row in core_rows)
+            source_snapshot = "a" * 64
+            producer_image = sha(("circuitweave-csharp-hls-producer-image/v1\n" + source_snapshot.upper() +
+                                  "\n" + inventory + "\n").encode())
+            python_inventory = [{"path": "usr/bin/python3", "bytes": len(payloads["usr/bin/python3"]),
+                                 "sha256": sha(payloads["usr/bin/python3"])}]
+            system_component = {"lockSha256": sha(system_lock_bytes), "lockPath": installer.SYSTEM_LOCK_PATH,
+                "manifestSha256": manifest_sha, "manifestPath": installer.SYSTEM_MANIFEST_PATH,
+                "receiptSha256": sha(receipt_bytes), "receiptPath": installer.SYSTEM_RECEIPT_PATH,
+                "treeSha256": "e" * 64, "distribution": "ubuntu", "release": "24.04", "architecture": "amd64"}
+            toolchain = {"schema": "circuitweave.csharp-hls-build-toolchain/v1", "sdkVersion": "11.0.100",
+                "sdkTreeSha256": "8" * 64, "sdkFileCount": 15000, "sdkTotalBytes": 1200000000,
+                "sdkArchiveSha512Expected": "1bec9cca2ec689b1e80245b84f2b53c9441d1aa6daccf2ceb27490768bffa95954fa585bd275def31069d874d543d9ba9e6591fe9ade2dbd9f34ec5c0fd0050c",
+                "acquisitionManifestSha256Expected": "1180acf4ed473ee1356761872b0b0394ef6dc42084a457846bab79dffbc9c6ee",
+                "globalJsonSha256": "9" * 64, "publishProfile": "release-linux-x64-self-contained-v1"}
+            lock = {"schema": installer.SCHEMA_V4, "runtime": "csharp-hls-generator-route-runtime",
+                    "rid": "linux-x64", "sourceHead": "b" * 40, "sourceSnapshotSha256": source_snapshot,
+                    "producerImageSha256": producer_image, "components": {
+                        "core": {"lockSha256": "c" * 64, "sourceHead": "b" * 40,
+                                 "sourceSnapshotSha256": source_snapshot, "buildToolchain": toolchain},
+                        "capture": {"lockSha256": "d" * 64, "sdkVersion": "11.0.100",
+                                    "acquisitionReceiptSha256": "1" * 64, "manifestSha256": "2" * 64,
+                                    "treeSha256": "3" * 64},
+                        "system": system_component,
+                        "python": {"closureSha256": sha(json.dumps(python_inventory, separators=(",", ":")).encode()),
+                                   "filePaths": ["usr/bin/python3"]}},
+                    "fileCount": len(rows), "totalBytes": sum(row["bytes"] for row in rows), "files": rows}
+            lock_path = root / "lock.json"
+            lock_path.write_text(json.dumps(lock, separators=(",", ":")), encoding="utf-8")
+            lock_sha = sha(lock_path.read_bytes())
+            _, _, verified = installer.verify(runtime, lock_path, lock_sha)
+            self.assertEqual(verified["components"]["system"], system_component)
+
+            lock["components"]["system"]["manifestSha256"] = "0" * 64
+            lock_path.write_text(json.dumps(lock, separators=(",", ":")), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "provenance file is not bound"):
+                installer.verify(runtime, lock_path, sha(lock_path.read_bytes()))
+
+    @unittest.skipUnless(sys.platform == "linux" and REAL_SOURCE_EVIDENCE.is_file(),
+                         "real Ubuntu 26.04 source evidence is only available inside WSL")
+    def test_v6_reverifies_signed_source_evidence_and_package_inventory_crosslinks(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            runtime = root / "runtime"
+            runtime.mkdir()
+            manifest_bytes = REAL_SOURCE_MANIFEST.read_bytes()
+            manifest = json.loads(manifest_bytes)
+            evidence_bytes = REAL_SOURCE_EVIDENCE.read_bytes()
+            evidence_sha = sha(evidence_bytes)
+            snapshot_sha = "fb323acf596b0ba8197bf4c9d355be5b0b63aee7fc8728045e86c773358af41c"
+            archive_fingerprint = "F6ECB3762474EDA9D21B7022871920D1991BC93C"
+
+            acquired = b"sys"
+            package_row = {"path": "usr/bin/demo", "bytes": len(acquired),
+                           "sha256": sha(acquired), "executable": False}
+            package_files = [package_row]
+            tree_sha = sha(json.dumps(package_files, ensure_ascii=False, separators=(",", ":")).encode())
+            system_lock = [{"path": "usr/bin/demo", "length": len(acquired), "sha256": sha(acquired)}]
+            system_lock_bytes = json.dumps(system_lock, separators=(",", ":")).encode()
+            package_inventory = {"schema": installer.SYSTEM_PACKAGE_FILE_INVENTORY_SCHEMA,
+                "distribution": "ubuntu", "release": "26.04", "architecture": "amd64", "files": package_files}
+            package_inventory_bytes = json.dumps(package_inventory, ensure_ascii=False,
+                separators=(",", ":")).encode()
+            package_inventory_sha = sha(package_inventory_bytes)
+            package_rows = []
+            for index, item in enumerate(manifest["packages"]):
+                package_rows.append({"name": item["name"], "version": item["version"],
+                    "architecture": item["architecture"], "fileName": item["fileName"],
+                    "archiveSha256": item["sha256"], "fileCount": 1 if index == 0 else 0,
+                    "expandedBytes": len(acquired) if index == 0 else 0})
+            receipt = {"schema": installer.SYSTEM_ACQUISITION_V9,
+                "manifestSha256": sha(manifest_bytes), "distribution": "ubuntu", "release": "26.04",
+                "architecture": "amd64", "dpkgDebVersion": "dpkg-deb test", "treeSha256": tree_sha,
+                "fileCount": 1, "totalBytes": len(acquired), "packages": package_rows,
+                "omittedSymlinkCount": 0, "omittedSymlinks": [],
+                "sourceEvidenceSha256": evidence_sha, "sourceSnapshotSha256": snapshot_sha,
+                "repositorySignerFingerprint": archive_fingerprint}
+            receipt_bytes = (json.dumps(receipt, separators=(",", ":")) + "\n").encode()
+            payloads = {"core/CircuitWeave.Cli": b"apphost", "core/CircuitWeave.Cli.dll": b"managed",
+                "usr/bin/python3": b"python", "usr/bin/demo": acquired,
+                installer.SYSTEM_LOCK_PATH: system_lock_bytes,
+                installer.SYSTEM_MANIFEST_PATH: manifest_bytes,
+                installer.SYSTEM_RECEIPT_PATH: receipt_bytes,
+                installer.SYSTEM_SOURCE_EVIDENCE_PATH: evidence_bytes,
+                installer.SYSTEM_PACKAGE_FILE_INVENTORY_PATH: package_inventory_bytes}
+            rows = []
+            for relative, payload in payloads.items():
+                path = runtime / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(payload)
+                rows.append({"path": relative, "bytes": len(payload), "sha256": sha(payload),
+                             "executable": relative == "usr/bin/python3"})
+            rows.sort(key=lambda row: row["path"].encode("utf-8"))
+            core_rows = [row for row in rows if row["path"].startswith("core/")]
+            inventory = "\n".join(row["path"][5:] + "\t" + str(row["bytes"]) + "\t" + row["sha256"]
+                                  for row in core_rows)
+            source_snapshot = "a" * 64
+            producer_image = sha(("circuitweave-csharp-hls-producer-image/v1\n" + source_snapshot.upper() +
+                                  "\n" + inventory + "\n").encode())
+            python_inventory = [{"path": "usr/bin/python3", "bytes": len(payloads["usr/bin/python3"]),
+                                 "sha256": sha(payloads["usr/bin/python3"])}]
+            toolchain = {"schema": "circuitweave.csharp-hls-build-toolchain/v1", "sdkVersion": "11.0.100",
+                "sdkTreeSha256": "8" * 64, "sdkFileCount": 15000, "sdkTotalBytes": 1200000000,
+                "sdkArchiveSha512Expected": "1bec9cca2ec689b1e80245b84f2b53c9441d1aa6daccf2ceb27490768bffa95954fa585bd275def31069d874d543d9ba9e6591fe9ade2dbd9f34ec5c0fd0050c",
+                "acquisitionManifestSha256Expected": "1180acf4ed473ee1356761872b0b0394ef6dc42084a457846bab79dffbc9c6ee",
+                "globalJsonSha256": "9" * 64, "publishProfile": "release-linux-x64-self-contained-v1"}
+            system = {"lockSha256": sha(system_lock_bytes), "lockPath": installer.SYSTEM_LOCK_PATH,
+                "manifestSha256": sha(manifest_bytes), "manifestPath": installer.SYSTEM_MANIFEST_PATH,
+                "receiptSha256": sha(receipt_bytes), "receiptPath": installer.SYSTEM_RECEIPT_PATH,
+                "treeSha256": tree_sha, "distribution": "ubuntu", "release": "26.04", "architecture": "amd64",
+                "sourceEvidenceSha256": evidence_sha, "sourceEvidencePath": installer.SYSTEM_SOURCE_EVIDENCE_PATH,
+                "sourceSnapshotSha256": snapshot_sha, "repositorySignerFingerprint": archive_fingerprint,
+                "packageFileInventoryPath": installer.SYSTEM_PACKAGE_FILE_INVENTORY_PATH,
+                "packageFileInventorySha256": package_inventory_sha}
+            lock = {"schema": installer.SCHEMA_V6, "runtime": "csharp-hls-generator-route-runtime",
+                "rid": "linux-x64", "sourceHead": "b" * 40, "sourceSnapshotSha256": source_snapshot,
+                "producerImageSha256": producer_image, "components": {
+                    "core": {"lockSha256": "c" * 64, "sourceHead": "b" * 40,
+                             "sourceSnapshotSha256": source_snapshot, "buildToolchain": toolchain},
+                    "capture": {"lockSha256": "d" * 64, "sdkVersion": "11.0.100",
+                                "acquisitionReceiptSha256": "1" * 64, "manifestSha256": "2" * 64,
+                                "treeSha256": "3" * 64},
+                    "system": system,
+                    "python": {"closureSha256": sha(json.dumps(python_inventory, separators=(",", ":")).encode()),
+                               "filePaths": ["usr/bin/python3"]}},
+                "fileCount": len(rows), "totalBytes": sum(row["bytes"] for row in rows), "files": rows}
+            lock_path = root / "lock.json"
+            lock_path.write_text(json.dumps(lock, separators=(",", ":")), encoding="utf-8")
+            _, _, verified = installer.verify(runtime, lock_path, sha(lock_path.read_bytes()))
+            self.assertEqual(snapshot_sha, verified["components"]["system"]["sourceSnapshotSha256"])
+
+            system_lock_path = runtime / installer.SYSTEM_LOCK_PATH
+            system_lock_path.write_text(json.dumps([{"path": "usr/bin/cw-cgroup-dir", "length": 3,
+                "sha256": sha(acquired)}], separators=(",", ":")), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "not covered by the package-file inventory"):
+                installer.verify_v6_package_file_inventory(runtime, verified["components"]["system"], rows)
+            system_lock_path.write_bytes(system_lock_bytes)
+
+            lock["components"]["system"]["sourceSnapshotSha256"] = "0" * 64
+            lock_path.write_text(json.dumps(lock, separators=(",", ":")), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "source evidence receipt pins disagree"):
+                installer.verify(runtime, lock_path, sha(lock_path.read_bytes()))
+
+    def test_v4_system_receipt_v2_validates_explicit_dangling_man_omissions(self):
+        def verify_case(mutate=None, add_target=False):
+            with tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                runtime = root / "runtime"
+                payload = b"tool"
+                package_path = runtime / "usr/bin/demo"
+                package_path.parent.mkdir(parents=True)
+                package_path.write_bytes(payload)
+                package_row = {"path": "usr/bin/demo", "bytes": len(payload),
+                               "sha256": sha(payload), "executable": False}
+                system_rows = [{"path": "usr/bin/demo", "length": len(payload), "sha256": sha(payload)}]
+                lock_bytes = json.dumps(system_rows, separators=(",", ":")).encode()
+                archive_hash = "f" * 64
+                manifest = {"schema": "circuitweave.csharp-hls-route-system-runtime-inputs/v1",
+                            "distribution": "ubuntu", "release": "24.04", "architecture": "amd64",
+                            "packages": [{"name": "manpages", "version": "1.0-1", "architecture": "amd64",
+                                          "fileName": "manpages_1.0-1_amd64.deb", "url": "https://example.invalid/man.deb",
+                                          "sha256": archive_hash}]}
+                manifest_bytes = json.dumps(manifest, separators=(",", ":")).encode()
+                omission = {"path": "usr/share/man/man1/demo.1", "target": "../man7/demo.7",
+                            "package": {"name": "manpages", "version": "1.0-1", "architecture": "amd64",
+                                        "fileName": "manpages_1.0-1_amd64.deb", "archiveSha256": archive_hash}}
+                receipt = {"schema": installer.SYSTEM_ACQUISITION_V2,
+                           "manifestSha256": sha(manifest_bytes), "distribution": "ubuntu", "release": "24.04",
+                           "architecture": "amd64", "dpkgDebVersion": "dpkg-deb test", "treeSha256": "e" * 64,
+                           "fileCount": 1, "totalBytes": len(payload), "packages": [{
+                               "name": "manpages", "version": "1.0-1", "architecture": "amd64",
+                               "fileName": "manpages_1.0-1_amd64.deb", "archiveSha256": archive_hash,
+                               "fileCount": 1, "expandedBytes": len(payload)}],
+                           "omittedDanglingManSymlinkCount": 1, "omittedDanglingManSymlinks": [omission]}
+                if mutate:
+                    mutate(receipt)
+                provenance = {
+                    installer.SYSTEM_LOCK_PATH: lock_bytes,
+                    installer.SYSTEM_MANIFEST_PATH: manifest_bytes,
+                    installer.SYSTEM_RECEIPT_PATH: (json.dumps(receipt, separators=(",", ":")) + "\n").encode(),
+                }
+                rows = [package_row]
+                for relative, data in provenance.items():
+                    path = runtime / relative
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(data)
+                    rows.append({"path": relative, "bytes": len(data), "sha256": sha(data), "executable": False})
+                rows_by_path = {row["path"]: row for row in rows}
+                component = {"lockSha256": sha(lock_bytes), "lockPath": installer.SYSTEM_LOCK_PATH,
+                             "manifestSha256": sha(manifest_bytes), "manifestPath": installer.SYSTEM_MANIFEST_PATH,
+                             "receiptSha256": sha(provenance[installer.SYSTEM_RECEIPT_PATH]),
+                             "receiptPath": installer.SYSTEM_RECEIPT_PATH, "treeSha256": "e" * 64,
+                             "distribution": "ubuntu", "release": "24.04", "architecture": "amd64"}
+                if add_target:
+                    target = runtime / "usr/share/man/man7/demo.7"
+                    target.parent.mkdir(parents=True)
+                    target.write_bytes(b"present")
+                installer.verify_v4_system_provenance(runtime, component, rows)
+
+        verify_case()
+        with self.assertRaisesRegex(ValueError, "reason does not match"):
+            verify_case(lambda receipt: receipt["omittedDanglingManSymlinks"][0].update(path="usr/bin/demo"))
+        with self.assertRaisesRegex(ValueError, "does not match manifest"):
+            verify_case(lambda receipt: receipt["omittedDanglingManSymlinks"][0]["package"].update(archiveSha256="0" * 64))
+        with self.assertRaisesRegex(ValueError, "links/count"):
+            verify_case(lambda receipt: receipt.update(omittedDanglingManSymlinkCount=2))
+        with self.assertRaisesRegex(ValueError, "present target"):
+            verify_case(add_target=True)
+
+    def test_v4_system_receipt_v3_validates_doc_directory_aliases(self):
+        def verify_case(path="usr/share/doc/libgcc-s1", target_kind="directory"):
+            with tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                runtime = root / "runtime"
+                tool = runtime / "usr/bin/demo"
+                tool.parent.mkdir(parents=True)
+                tool.write_bytes(b"tool")
+                doc = runtime / "usr/share/doc/gcc-16-base"
+                doc.mkdir(parents=True)
+                payload = b"copyright"
+                (doc / "copyright").write_bytes(payload)
+                if target_kind == "file":
+                    shutil.rmtree(doc)
+                    doc.write_bytes(b"not-directory")
+                elif target_kind == "absent":
+                    shutil.rmtree(doc)
+                archive_hash = "f" * 64
+                packages = [
+                    {"name": "libgcc-s1", "version": "16.1", "architecture": "amd64",
+                     "fileName": "libgcc-s1.deb", "url": "https://example.invalid/libgcc.deb", "sha256": archive_hash},
+                    {"name": "gcc-16-base", "version": "16.1", "architecture": "amd64",
+                     "fileName": "gcc-16-base.deb", "url": "https://example.invalid/gcc-base.deb", "sha256": "e" * 64},
+                ]
+                manifest = {"schema": "circuitweave.csharp-hls-route-system-runtime-inputs/v1",
+                            "distribution": "ubuntu", "release": "24.04", "architecture": "amd64",
+                            "packages": packages}
+                manifest_bytes = json.dumps(manifest, separators=(",", ":")).encode()
+                system_rows = [{"path": "usr/bin/demo", "length": len(b"tool"), "sha256": sha(b"tool")}]
+                if target_kind == "directory":
+                    system_rows.append({"path": "usr/share/doc/gcc-16-base/copyright",
+                                        "length": len(payload), "sha256": sha(payload)})
+                lock_bytes = json.dumps(system_rows, separators=(",", ":")).encode()
+                omission = {"path": path, "target": "/usr/share/doc/gcc-16-base", "reason": "directory-alias",
+                            "package": {"name": "libgcc-s1", "version": "16.1", "architecture": "amd64",
+                                        "fileName": "libgcc-s1.deb", "archiveSha256": archive_hash}}
+                receipt = {"schema": installer.SYSTEM_ACQUISITION_V3,
+                           "manifestSha256": sha(manifest_bytes), "distribution": "ubuntu", "release": "24.04",
+                           "architecture": "amd64", "dpkgDebVersion": "dpkg-deb test", "treeSha256": "a" * 64,
+                           "fileCount": len(system_rows), "totalBytes": sum(r["length"] for r in system_rows),
+                           "packages": [
+                               {"name": "libgcc-s1", "version": "16.1", "architecture": "amd64",
+                                "fileName": "libgcc-s1.deb", "archiveSha256": archive_hash,
+                                "fileCount": 0, "expandedBytes": 0},
+                               {"name": "gcc-16-base", "version": "16.1", "architecture": "amd64",
+                                "fileName": "gcc-16-base.deb", "archiveSha256": "e" * 64,
+                                "fileCount": len(system_rows), "expandedBytes": sum(r["length"] for r in system_rows)}],
+                           "omittedSymlinkCount": 1, "omittedSymlinks": [omission]}
+                provenance = {
+                    installer.SYSTEM_LOCK_PATH: lock_bytes,
+                    installer.SYSTEM_MANIFEST_PATH: manifest_bytes,
+                    installer.SYSTEM_RECEIPT_PATH: (json.dumps(receipt, separators=(",", ":")) + "\n").encode(),
+                }
+                rows = [{"path": item["path"], "bytes": item["length"],
+                         "sha256": item["sha256"], "executable": False} for item in system_rows]
+                for relative, data in provenance.items():
+                    artifact = runtime / relative
+                    artifact.parent.mkdir(parents=True, exist_ok=True)
+                    artifact.write_bytes(data)
+                    rows.append({"path": relative, "bytes": len(data), "sha256": sha(data), "executable": False})
+                component = {"lockSha256": sha(lock_bytes), "lockPath": installer.SYSTEM_LOCK_PATH,
+                             "manifestSha256": sha(manifest_bytes), "manifestPath": installer.SYSTEM_MANIFEST_PATH,
+                             "receiptSha256": sha(provenance[installer.SYSTEM_RECEIPT_PATH]),
+                             "receiptPath": installer.SYSTEM_RECEIPT_PATH, "treeSha256": "a" * 64,
+                             "distribution": "ubuntu", "release": "24.04", "architecture": "amd64"}
+                installer.verify_v4_system_provenance(runtime, component, rows)
+
+        verify_case()
+        with self.assertRaisesRegex(ValueError, "reason does not match"):
+            verify_case(path="usr/share/man/libgcc-s1")
+        verify_case(target_kind="absent")
+        with self.assertRaisesRegex(ValueError, "not a directory"):
+            verify_case(target_kind="file")
+
+    def test_v4_system_receipt_v4_validates_exact_systemd_config_alias(self):
+        def verify_case(path="etc/modules-load.d/modules.conf", target="../modules",
+                        package_name="systemd", add_target=False):
+            with tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                runtime = root / "runtime"
+                tool = runtime / "usr/bin/demo"
+                tool.parent.mkdir(parents=True)
+                tool.write_bytes(b"tool")
+                archive_hash = "f" * 64
+                manifest = {"schema": "circuitweave.csharp-hls-route-system-runtime-inputs/v1",
+                            "distribution": "ubuntu", "release": "24.04", "architecture": "amd64",
+                            "packages": [{"name": "systemd", "version": "257.5-1", "architecture": "amd64",
+                                          "fileName": "systemd_257.5-1_amd64.deb", "url": "https://example.invalid/systemd.deb",
+                                          "sha256": archive_hash}]}
+                manifest_bytes = json.dumps(manifest, separators=(",", ":")).encode()
+                system_rows = [{"path": "usr/bin/demo", "length": len(b"tool"), "sha256": sha(b"tool")}]
+                lock_bytes = json.dumps(system_rows, separators=(",", ":")).encode()
+                omission = {"path": path, "target": target, "reason": "unowned-system-config-alias",
+                            "package": {"name": package_name, "version": "257.5-1", "architecture": "amd64",
+                                        "fileName": "systemd_257.5-1_amd64.deb", "archiveSha256": archive_hash}}
+                receipt = {"schema": installer.SYSTEM_ACQUISITION_V4,
+                           "manifestSha256": sha(manifest_bytes), "distribution": "ubuntu", "release": "24.04",
+                           "architecture": "amd64", "dpkgDebVersion": "dpkg-deb test", "treeSha256": "a" * 64,
+                           "fileCount": 1, "totalBytes": len(b"tool"), "packages": [{
+                               "name": "systemd", "version": "257.5-1", "architecture": "amd64",
+                               "fileName": "systemd_257.5-1_amd64.deb", "archiveSha256": archive_hash,
+                               "fileCount": 1, "expandedBytes": len(b"tool")}],
+                           "omittedSymlinkCount": 1, "omittedSymlinks": [omission]}
+                provenance = {
+                    installer.SYSTEM_LOCK_PATH: lock_bytes,
+                    installer.SYSTEM_MANIFEST_PATH: manifest_bytes,
+                    installer.SYSTEM_RECEIPT_PATH: (json.dumps(receipt, separators=(",", ":")) + "\n").encode(),
+                }
+                rows = [{"path": "usr/bin/demo", "bytes": len(b"tool"), "sha256": sha(b"tool"), "executable": False}]
+                for relative, data in provenance.items():
+                    path_obj = runtime / relative
+                    path_obj.parent.mkdir(parents=True, exist_ok=True)
+                    path_obj.write_bytes(data)
+                    rows.append({"path": relative, "bytes": len(data), "sha256": sha(data), "executable": False})
+                component = {"lockSha256": sha(lock_bytes), "lockPath": installer.SYSTEM_LOCK_PATH,
+                             "manifestSha256": sha(manifest_bytes), "manifestPath": installer.SYSTEM_MANIFEST_PATH,
+                             "receiptSha256": sha(provenance[installer.SYSTEM_RECEIPT_PATH]),
+                             "receiptPath": installer.SYSTEM_RECEIPT_PATH, "treeSha256": "a" * 64,
+                             "distribution": "ubuntu", "release": "24.04", "architecture": "amd64"}
+                if add_target:
+                    target_path = runtime / "etc/modules"
+                    target_path.parent.mkdir(parents=True)
+                    target_path.write_bytes(b"present")
+                installer.verify_v4_system_provenance(runtime, component, rows)
+
+        verify_case()
+        for kwargs in (
+            {"path": "etc/modules-load.d/other.conf"},
+            {"target": "../other"},
+            {"package_name": "systemd-extra"},
+        ):
+            with self.assertRaisesRegex(ValueError, "reason does not match"):
+                verify_case(**kwargs)
+        with self.assertRaisesRegex(ValueError, "present target"):
+            verify_case(add_target=True)
+
+    def test_v5_system_receipt_accepts_exact_systemd_dev_null_alias_set(self):
+        def verify_case(paths=None, target="/dev/null", package_name="systemd"):
+            with tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                runtime = root / "runtime"
+                tool = runtime / "usr/bin/demo"
+                tool.parent.mkdir(parents=True)
+                tool.write_bytes(b"tool")
+                archive_hash = "f" * 64
+                manifest = {"schema": "circuitweave.csharp-hls-route-system-runtime-inputs/v1",
+                            "distribution": "ubuntu", "release": "24.04", "architecture": "amd64",
+                            "packages": [{"name": "systemd", "version": "257.5-1", "architecture": "amd64",
+                                          "fileName": "systemd_257.5-1_amd64.deb", "url": "https://example.invalid/systemd.deb",
+                                          "sha256": archive_hash}]}
+                manifest_bytes = json.dumps(manifest, separators=(",", ":")).encode()
+                lock_bytes = json.dumps([{"path": "usr/bin/demo", "length": 4, "sha256": sha(b"tool")}],
+                                        separators=(",", ":")).encode()
+                selected = sorted(installer.SYSTEMD_MASK_ALIASES) if paths is None else paths
+                omissions = [{"path": path, "target": target, "reason": "masked-device-alias",
+                              "package": {"name": package_name, "version": "257.5-1", "architecture": "amd64",
+                                          "fileName": "systemd_257.5-1_amd64.deb", "archiveSha256": archive_hash}}
+                             for path in selected]
+                receipt = {"schema": installer.SYSTEM_ACQUISITION_V5,
+                           "manifestSha256": sha(manifest_bytes), "distribution": "ubuntu", "release": "24.04",
+                           "architecture": "amd64", "dpkgDebVersion": "dpkg-deb test", "treeSha256": "a" * 64,
+                           "fileCount": 1, "totalBytes": 4, "packages": [{
+                               "name": "systemd", "version": "257.5-1", "architecture": "amd64",
+                               "fileName": "systemd_257.5-1_amd64.deb", "archiveSha256": archive_hash,
+                               "fileCount": 1, "expandedBytes": 4}],
+                           "omittedSymlinkCount": len(omissions), "omittedSymlinks": omissions}
+                provenance = {
+                    installer.SYSTEM_LOCK_PATH: lock_bytes,
+                    installer.SYSTEM_MANIFEST_PATH: manifest_bytes,
+                    installer.SYSTEM_RECEIPT_PATH: (json.dumps(receipt, separators=(",", ":")) + "\n").encode(),
+                }
+                rows = [{"path": "usr/bin/demo", "bytes": 4, "sha256": sha(b"tool"), "executable": False}]
+                for relative, data in provenance.items():
+                    path_obj = runtime / relative
+                    path_obj.parent.mkdir(parents=True, exist_ok=True)
+                    path_obj.write_bytes(data)
+                    rows.append({"path": relative, "bytes": len(data), "sha256": sha(data), "executable": False})
+                component = {"lockSha256": sha(lock_bytes), "lockPath": installer.SYSTEM_LOCK_PATH,
+                             "manifestSha256": sha(manifest_bytes), "manifestPath": installer.SYSTEM_MANIFEST_PATH,
+                             "receiptSha256": sha(provenance[installer.SYSTEM_RECEIPT_PATH]),
+                             "receiptPath": installer.SYSTEM_RECEIPT_PATH, "treeSha256": "a" * 64,
+                             "distribution": "ubuntu", "release": "24.04", "architecture": "amd64"}
+                installer.verify_v4_system_provenance(runtime, component, rows)
+
+        verify_case()
+        for path, target, package_name in (
+            ("usr/lib/systemd/system/near.service", "/dev/null", "systemd"),
+            (sorted(installer.SYSTEMD_MASK_ALIASES)[0], "/dev/zero", "systemd"),
+            (sorted(installer.SYSTEMD_MASK_ALIASES)[0], "/dev/null", "systemd-extra"),
+        ):
+            with self.assertRaisesRegex(ValueError, "reason does not match"):
+                verify_case(paths=[path], target=target, package_name=package_name)
+
+    def test_v8_system_receipt_accepts_bounded_exact_coreutils_locale_aliases(self):
+        def verify_case(locales=("en", "pt_BR"), path_template="usr/share/locale/{}/LC_TIME/coreutils.mo",
+                        target="../LC_MESSAGES/coreutils.mo", package_name="gnu-coreutils", add_target=False):
+            with tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                runtime = root / "runtime"
+                tool = runtime / "usr/bin/demo"
+                tool.parent.mkdir(parents=True)
+                tool.write_bytes(b"tool")
+                archive_hash = "e" * 64
+                manifest = {"schema": "circuitweave.csharp-hls-route-system-runtime-inputs/v1",
+                            "distribution": "ubuntu", "release": "24.04", "architecture": "amd64",
+                            "packages": [{"name": "gnu-coreutils", "version": "9.5-1", "architecture": "amd64",
+                                          "fileName": "gnu-coreutils_9.5-1_amd64.deb", "url": "https://example.invalid/coreutils.deb",
+                                          "sha256": archive_hash}]}
+                manifest_bytes = json.dumps(manifest, separators=(",", ":")).encode()
+                lock_bytes = json.dumps([{"path": "usr/bin/demo", "length": 4, "sha256": sha(b"tool")}],
+                                        separators=(",", ":")).encode()
+                omissions = [{"path": path_template.format(locale), "target": target,
+                              "reason": "locale-catalog-alias",
+                              "package": {"name": package_name, "version": "9.5-1", "architecture": "amd64",
+                                          "fileName": "gnu-coreutils_9.5-1_amd64.deb", "archiveSha256": archive_hash}}
+                             for locale in locales]
+                receipt = {"schema": installer.SYSTEM_ACQUISITION_V8,
+                           "manifestSha256": sha(manifest_bytes), "distribution": "ubuntu", "release": "24.04",
+                           "architecture": "amd64", "dpkgDebVersion": "dpkg-deb test", "treeSha256": "a" * 64,
+                           "fileCount": 1, "totalBytes": 4, "packages": [{
+                               "name": "gnu-coreutils", "version": "9.5-1", "architecture": "amd64",
+                               "fileName": "gnu-coreutils_9.5-1_amd64.deb", "archiveSha256": archive_hash,
+                               "fileCount": 1, "expandedBytes": 4}],
+                           "omittedSymlinkCount": len(omissions), "omittedSymlinks": omissions}
+                provenance = {
+                    installer.SYSTEM_LOCK_PATH: lock_bytes,
+                    installer.SYSTEM_MANIFEST_PATH: manifest_bytes,
+                    installer.SYSTEM_RECEIPT_PATH: (json.dumps(receipt, separators=(",", ":")) + "\n").encode(),
+                }
+                rows = [{"path": "usr/bin/demo", "bytes": 4, "sha256": sha(b"tool"), "executable": False}]
+                for relative, data in provenance.items():
+                    path_obj = runtime / relative
+                    path_obj.parent.mkdir(parents=True, exist_ok=True)
+                    path_obj.write_bytes(data)
+                    rows.append({"path": relative, "bytes": len(data), "sha256": sha(data), "executable": False})
+                component = {"lockSha256": sha(lock_bytes), "lockPath": installer.SYSTEM_LOCK_PATH,
+                             "manifestSha256": sha(manifest_bytes), "manifestPath": installer.SYSTEM_MANIFEST_PATH,
+                             "receiptSha256": sha(provenance[installer.SYSTEM_RECEIPT_PATH]),
+                             "receiptPath": installer.SYSTEM_RECEIPT_PATH, "treeSha256": "a" * 64,
+                             "distribution": "ubuntu", "release": "24.04", "architecture": "amd64"}
+                if add_target:
+                    target_file = runtime / "usr/share/locale/en/LC_MESSAGES/coreutils.mo"
+                    target_file.parent.mkdir(parents=True)
+                    target_file.write_bytes(b"present")
+                installer.verify_v4_system_provenance(runtime, component, rows)
+
+        verify_case()
+        for kwargs in ({"locales": ("en_US",)}, {"locales": ("en",), "target": "../LC_MESSAGES/other.mo"},
+                       {"locales": ("en",), "package_name": "coreutils"}):
+            with self.assertRaisesRegex(ValueError, "reason does not match"):
+                verify_case(**kwargs)
+        overbound = tuple(chr(97 + index // 26) + chr(97 + index % 26) for index in range(65))
+        with self.assertRaisesRegex(ValueError, "locale catalog omission count"):
+            verify_case(locales=overbound)
+        with self.assertRaisesRegex(ValueError, "present target"):
+            verify_case(locales=("en",), add_target=True)
+
+    def test_v7_system_receipt_requires_exact_unowned_environment_alias(self):
+        def verify_case(path="usr/lib/environment.d/99-environment.conf", target="/etc/environment",
+                        package_name="systemd", add_target=False):
+            with tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                runtime = root / "runtime"
+                tool = runtime / "usr/bin/demo"
+                tool.parent.mkdir(parents=True)
+                tool.write_bytes(b"tool")
+                archive_hash = "f" * 64
+                manifest = {"schema": "circuitweave.csharp-hls-route-system-runtime-inputs/v1",
+                            "distribution": "ubuntu", "release": "24.04", "architecture": "amd64",
+                            "packages": [{"name": "systemd", "version": "257.5-1", "architecture": "amd64",
+                                          "fileName": "systemd_257.5-1_amd64.deb", "url": "https://example.invalid/systemd.deb",
+                                          "sha256": archive_hash}]}
+                manifest_bytes = json.dumps(manifest, separators=(",", ":")).encode()
+                lock_bytes = json.dumps([{"path": "usr/bin/demo", "length": 4, "sha256": sha(b"tool")}],
+                                        separators=(",", ":")).encode()
+                omission = {"path": path, "target": target, "reason": "unowned-system-config-alias",
+                            "package": {"name": package_name, "version": "257.5-1", "architecture": "amd64",
+                                        "fileName": "systemd_257.5-1_amd64.deb", "archiveSha256": archive_hash}}
+                receipt = {"schema": installer.SYSTEM_ACQUISITION_V7,
+                           "manifestSha256": sha(manifest_bytes), "distribution": "ubuntu", "release": "24.04",
+                           "architecture": "amd64", "dpkgDebVersion": "dpkg-deb test", "treeSha256": "a" * 64,
+                           "fileCount": 1, "totalBytes": 4, "packages": [{
+                               "name": "systemd", "version": "257.5-1", "architecture": "amd64",
+                               "fileName": "systemd_257.5-1_amd64.deb", "archiveSha256": archive_hash,
+                               "fileCount": 1, "expandedBytes": 4}],
+                           "omittedSymlinkCount": 1, "omittedSymlinks": [omission]}
+                provenance = {
+                    installer.SYSTEM_LOCK_PATH: lock_bytes,
+                    installer.SYSTEM_MANIFEST_PATH: manifest_bytes,
+                    installer.SYSTEM_RECEIPT_PATH: (json.dumps(receipt, separators=(",", ":")) + "\n").encode(),
+                }
+                rows = [{"path": "usr/bin/demo", "bytes": 4, "sha256": sha(b"tool"), "executable": False}]
+                for relative, data in provenance.items():
+                    path_obj = runtime / relative
+                    path_obj.parent.mkdir(parents=True, exist_ok=True)
+                    path_obj.write_bytes(data)
+                    rows.append({"path": relative, "bytes": len(data), "sha256": sha(data), "executable": False})
+                component = {"lockSha256": sha(lock_bytes), "lockPath": installer.SYSTEM_LOCK_PATH,
+                             "manifestSha256": sha(manifest_bytes), "manifestPath": installer.SYSTEM_MANIFEST_PATH,
+                             "receiptSha256": sha(provenance[installer.SYSTEM_RECEIPT_PATH]),
+                             "receiptPath": installer.SYSTEM_RECEIPT_PATH, "treeSha256": "a" * 64,
+                             "distribution": "ubuntu", "release": "24.04", "architecture": "amd64"}
+                if add_target:
+                    target_file = runtime / "etc/environment"
+                    target_file.parent.mkdir(parents=True)
+                    target_file.write_bytes(b"machine")
+                installer.verify_v4_system_provenance(runtime, component, rows)
+
+        verify_case()
+        for kwargs in ({"path": "usr/lib/environment.d/other.conf"}, {"target": "/etc/other"},
+                       {"package_name": "systemd-extra"}):
+            with self.assertRaisesRegex(ValueError, "reason does not match"):
+                verify_case(**kwargs)
+        with self.assertRaisesRegex(ValueError, "present target"):
+            verify_case(add_target=True)
+
+    def test_v6_system_receipt_requires_exact_systemd_user_directory_target(self):
+        def verify_case(path="etc/xdg/systemd/user", target="../../systemd/user", package_name="systemd",
+                        target_kind="directory"):
+            with tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                runtime = root / "runtime"
+                tool = runtime / "usr/bin/demo"
+                tool.parent.mkdir(parents=True)
+                tool.write_bytes(b"tool")
+                if target_kind == "directory":
+                    (runtime / "etc/systemd/user").mkdir(parents=True)
+                elif target_kind == "file":
+                    target_file = runtime / "etc/systemd/user"
+                    target_file.parent.mkdir(parents=True)
+                    target_file.write_bytes(b"not-directory")
+                archive_hash = "f" * 64
+                manifest = {"schema": "circuitweave.csharp-hls-route-system-runtime-inputs/v1",
+                            "distribution": "ubuntu", "release": "24.04", "architecture": "amd64",
+                            "packages": [{"name": "systemd", "version": "257.5-1", "architecture": "amd64",
+                                          "fileName": "systemd_257.5-1_amd64.deb", "url": "https://example.invalid/systemd.deb",
+                                          "sha256": archive_hash}]}
+                manifest_bytes = json.dumps(manifest, separators=(",", ":")).encode()
+                lock_bytes = json.dumps([{"path": "usr/bin/demo", "length": 4, "sha256": sha(b"tool")}],
+                                        separators=(",", ":")).encode()
+                omission = {"path": path, "target": target, "reason": "systemd-user-directory-alias",
+                            "package": {"name": package_name, "version": "257.5-1", "architecture": "amd64",
+                                        "fileName": "systemd_257.5-1_amd64.deb", "archiveSha256": archive_hash}}
+                receipt = {"schema": installer.SYSTEM_ACQUISITION_V6,
+                           "manifestSha256": sha(manifest_bytes), "distribution": "ubuntu", "release": "24.04",
+                           "architecture": "amd64", "dpkgDebVersion": "dpkg-deb test", "treeSha256": "a" * 64,
+                           "fileCount": 1, "totalBytes": 4, "packages": [{
+                               "name": "systemd", "version": "257.5-1", "architecture": "amd64",
+                               "fileName": "systemd_257.5-1_amd64.deb", "archiveSha256": archive_hash,
+                               "fileCount": 1, "expandedBytes": 4}],
+                           "omittedSymlinkCount": 1, "omittedSymlinks": [omission]}
+                provenance = {
+                    installer.SYSTEM_LOCK_PATH: lock_bytes,
+                    installer.SYSTEM_MANIFEST_PATH: manifest_bytes,
+                    installer.SYSTEM_RECEIPT_PATH: (json.dumps(receipt, separators=(",", ":")) + "\n").encode(),
+                }
+                rows = [{"path": "usr/bin/demo", "bytes": 4, "sha256": sha(b"tool"), "executable": False}]
+                for relative, data in provenance.items():
+                    path_obj = runtime / relative
+                    path_obj.parent.mkdir(parents=True, exist_ok=True)
+                    path_obj.write_bytes(data)
+                    rows.append({"path": relative, "bytes": len(data), "sha256": sha(data), "executable": False})
+                component = {"lockSha256": sha(lock_bytes), "lockPath": installer.SYSTEM_LOCK_PATH,
+                             "manifestSha256": sha(manifest_bytes), "manifestPath": installer.SYSTEM_MANIFEST_PATH,
+                             "receiptSha256": sha(provenance[installer.SYSTEM_RECEIPT_PATH]),
+                             "receiptPath": installer.SYSTEM_RECEIPT_PATH, "treeSha256": "a" * 64,
+                             "distribution": "ubuntu", "release": "24.04", "architecture": "amd64"}
+                installer.verify_v4_system_provenance(runtime, component, rows)
+
+        verify_case()
+        for kwargs in ({"path": "etc/xdg/systemd/other"}, {"target": "../../systemd/other"},
+                       {"package_name": "systemd-extra"}):
+            with self.assertRaisesRegex(ValueError, "reason does not match"):
+                verify_case(**kwargs)
+        with self.assertRaisesRegex(ValueError, "not a directory"):
+            verify_case(target_kind="file")
+
+    def test_v4_system_receipt_v4_validates_exact_systemd_config_alias(self):
+        def verify_case(path="etc/modules-load.d/modules.conf", target="../modules",
+                        package_name="systemd", add_target=False):
+            with tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                runtime = root / "runtime"
+                tool = runtime / "usr/bin/demo"
+                tool.parent.mkdir(parents=True)
+                tool.write_bytes(b"tool")
+                archive_hash = "f" * 64
+                manifest = {"schema": "circuitweave.csharp-hls-route-system-runtime-inputs/v1",
+                            "distribution": "ubuntu", "release": "24.04", "architecture": "amd64",
+                            "packages": [{"name": "systemd", "version": "257.5-1", "architecture": "amd64",
+                                          "fileName": "systemd_257.5-1_amd64.deb", "url": "https://example.invalid/systemd.deb",
+                                          "sha256": archive_hash}]}
+                manifest_bytes = json.dumps(manifest, separators=(",", ":")).encode()
+                system_rows = [{"path": "usr/bin/demo", "length": len(b"tool"), "sha256": sha(b"tool")}]
+                lock_bytes = json.dumps(system_rows, separators=(",", ":")).encode()
+                omission = {"path": path, "target": target, "reason": "unowned-system-config-alias",
+                            "package": {"name": package_name, "version": "257.5-1", "architecture": "amd64",
+                                        "fileName": "systemd_257.5-1_amd64.deb", "archiveSha256": archive_hash}}
+                receipt = {"schema": installer.SYSTEM_ACQUISITION_V4,
+                           "manifestSha256": sha(manifest_bytes), "distribution": "ubuntu", "release": "24.04",
+                           "architecture": "amd64", "dpkgDebVersion": "dpkg-deb test", "treeSha256": "a" * 64,
+                           "fileCount": 1, "totalBytes": len(b"tool"), "packages": [{
+                               "name": "systemd", "version": "257.5-1", "architecture": "amd64",
+                               "fileName": "systemd_257.5-1_amd64.deb", "archiveSha256": archive_hash,
+                               "fileCount": 1, "expandedBytes": len(b"tool")}],
+                           "omittedSymlinkCount": 1, "omittedSymlinks": [omission]}
+                provenance = {
+                    installer.SYSTEM_LOCK_PATH: lock_bytes,
+                    installer.SYSTEM_MANIFEST_PATH: manifest_bytes,
+                    installer.SYSTEM_RECEIPT_PATH: (json.dumps(receipt, separators=(",", ":")) + "\n").encode(),
+                }
+                rows = [{"path": "usr/bin/demo", "bytes": len(b"tool"), "sha256": sha(b"tool"), "executable": False}]
+                for relative, data in provenance.items():
+                    path_obj = runtime / relative
+                    path_obj.parent.mkdir(parents=True, exist_ok=True)
+                    path_obj.write_bytes(data)
+                    rows.append({"path": relative, "bytes": len(data), "sha256": sha(data), "executable": False})
+                component = {"lockSha256": sha(lock_bytes), "lockPath": installer.SYSTEM_LOCK_PATH,
+                             "manifestSha256": sha(manifest_bytes), "manifestPath": installer.SYSTEM_MANIFEST_PATH,
+                             "receiptSha256": sha(provenance[installer.SYSTEM_RECEIPT_PATH]),
+                             "receiptPath": installer.SYSTEM_RECEIPT_PATH, "treeSha256": "a" * 64,
+                             "distribution": "ubuntu", "release": "24.04", "architecture": "amd64"}
+                if add_target:
+                    target_path = runtime / "etc/modules"
+                    target_path.parent.mkdir(parents=True)
+                    target_path.write_bytes(b"present")
+                installer.verify_v4_system_provenance(runtime, component, rows)
+
+        verify_case()
+        for kwargs in (
+            {"path": "etc/modules-load.d/other.conf"},
+            {"target": "../other"},
+            {"package_name": "systemd-extra"},
+        ):
+            with self.assertRaisesRegex(ValueError, "reason does not match"):
+                verify_case(**kwargs)
+        with self.assertRaisesRegex(ValueError, "present target"):
+            verify_case(add_target=True)
 
     def invoke(self, runtime, lock, lock_sha, destination):
         return subprocess.run([sys.executable, str(SCRIPT), "--runtime-dir", str(runtime),

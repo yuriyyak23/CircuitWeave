@@ -381,9 +381,30 @@ public sealed class PinnedRoslynCandidateInputs
     private static object ProjectNodeDigestShape(PinnedRoslynProjectNodeV1 node)
     {
         object shape = ProjectNodeDigestBaseShape(node);
-        return node.NullableMode == "disable" && node.ImplicitUsingsMode == "disable"
+        shape = node.NullableMode == "disable" && node.ImplicitUsingsMode == "disable"
             ? shape
             : new { NullableMode = node.NullableMode, ImplicitUsingsMode = node.ImplicitUsingsMode, Node = shape };
+        if (node.GlobalPropertiesToRemove is not null)
+            shape = new
+            {
+                Schema = "CircuitWeave/roslyn-project-reference-edge-properties/v1",
+                GlobalPropertiesToRemove = node.GlobalPropertiesToRemove,
+                Node = shape
+            };
+        if (node.GlobalPropertiesToAdd is not null)
+            shape = new
+            {
+                Schema = "CircuitWeave/roslyn-project-reference-incoming-global-properties/v1",
+                GlobalPropertiesToAdd = node.GlobalPropertiesToAdd.Select(property =>
+                    new { property.Name, property.Value }).ToArray(),
+                Node = shape
+            };
+        return node.FrameworkReferenceProfile is null ? shape : new
+        {
+            Schema = "CircuitWeave/roslyn-framework-reference-profile/v1",
+            FrameworkReferenceProfile = node.FrameworkReferenceProfile,
+            Node = shape
+        };
     }
 
     private static object ProjectLanguageVersionDigestShape(PinnedRoslynProjectNodeV1 node) => new
@@ -1083,6 +1104,18 @@ internal sealed class BoundedScalarOperationLowerer
                     case IReturnOperation ret when returned is null && ret.ReturnedValue is not null:
                         returned = Value(ret.ReturnedValue, values, method);
                         break;
+                    case IConditionalOperation conditional when returned is null:
+                    {
+                        if (!RoslynScalarOperationFacts.TryGetDirectIfReturnTree(conditional,
+                                method.ReturnType, out _, out _))
+                            throw new BoundedRoslynCandidateException("HWR0609",
+                                "Only depth-two scalar if/else trees with one direct return per leaf are supported.",
+                                conditional.Syntax.SyntaxTree.FilePath, conditional.Syntax.SpanStart,
+                                conditional.Syntax.Span.Length);
+
+                        returned = LowerDirectIfReturnTree(conditional, values, method);
+                        break;
+                    }
                     default:
                         throw new BoundedRoslynCandidateException("HWR0609",
                             "No branches, assignments, EH or post-return statements: " + statement.Kind);
@@ -1093,6 +1126,31 @@ internal sealed class BoundedScalarOperationLowerer
         finally { _active.Remove(method); }
     }
 
+    private string LowerDirectIfReturnTree(IConditionalOperation conditional,
+        Dictionary<ISymbol, string> values, IMethodSymbol owner)
+    {
+        IOperation? whenTrue = RoslynScalarOperationFacts.SingleIfBranchStatement(conditional.WhenTrue);
+        IOperation? whenFalse = conditional.WhenFalse is null ? null :
+            RoslynScalarOperationFacts.SingleIfBranchStatement(conditional.WhenFalse);
+        if (conditional.WhenFalse is null || whenTrue is null || whenFalse is null)
+            throw new BoundedRoslynCandidateException("HWR0609", "Malformed direct if/else return tree.");
+        string selector = Value(conditional.Condition, values, owner);
+        string trueResult = LowerDirectIfReturnBranch(whenTrue, values, owner);
+        string falseResult = LowerDirectIfReturnBranch(whenFalse, values, owner);
+        return Emit("mux", [selector, trueResult, falseResult],
+            BoundedRoslynHardwareFrontend.ScalarType(owner.ReturnType), owner, conditional);
+    }
+
+    private string LowerDirectIfReturnBranch(IOperation branch,
+        Dictionary<ISymbol, string> values, IMethodSymbol owner) => branch switch
+    {
+        IReturnOperation { ReturnedValue: { } value } => Value(value, values, owner),
+        IConditionalOperation nested => LowerDirectIfReturnTree(nested, values, owner),
+        _ => throw new BoundedRoslynCandidateException("HWR0609",
+            "Direct if/else branch is not a nested conditional or scalar return.",
+            branch.Syntax.SyntaxTree.FilePath, branch.Syntax.SpanStart, branch.Syntax.Span.Length)
+    };
+
     private string Value(IOperation op, Dictionary<ISymbol, string> values, IMethodSymbol owner)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -1100,6 +1158,25 @@ internal sealed class BoundedScalarOperationLowerer
             throw new BoundedRoslynCandidateException("HWR0610", "HWIR 64-node budget exceeded.");
         switch (op)
         {
+            case ISwitchExpressionOperation switchExpression when
+                RoslynScalarOperationFacts.TryGetBoundedIntegralConstantSwitch(switchExpression,
+                    owner.ReturnType, out ISwitchExpressionOperation admittedSwitch):
+            {
+                string selector = Value(admittedSwitch.Value, values, owner);
+                int constantCount = RoslynScalarOperationFacts.IntegralConstantArmCount(admittedSwitch);
+                string fallback = Value(admittedSwitch.Arms[constantCount].Value, values, owner);
+                for (int i = constantCount - 1; i >= 0; i--)
+                {
+                    IConstantPatternOperation constantPattern = (IConstantPatternOperation)admittedSwitch.Arms[i].Pattern;
+                    string constant = Value(constantPattern.Value, values, owner);
+                    string condition = Emit("eq", [selector, constant], new HwBitVectorType(1), owner,
+                        constantPattern);
+                    string armValue = Value(admittedSwitch.Arms[i].Value, values, owner);
+                    fallback = Emit("mux", [condition, armValue, fallback],
+                        BoundedRoslynHardwareFrontend.ScalarType(admittedSwitch.Type), owner, admittedSwitch);
+                }
+                return fallback;
+            }
             case IConditionalOperation conditional when conditional.WhenFalse is not null &&
                 RoslynScalarOperationFacts.IsConditionalSelector(conditional.Condition) &&
                 SymbolEqualityComparer.Default.Equals(conditional.WhenTrue.Type, conditional.Type) &&
@@ -1300,6 +1377,9 @@ internal sealed class BoundedScalarOperationLowerer
         {
             byte v => v, sbyte v => v, short v => v, ushort v => v,
             int v => v, uint v => v, long v => v, ulong v => v,
+            // C# char is one UTF-16 code unit. The scalar profile maps it to unsigned 16-bit;
+            // do not normalize surrogate code units or reinterpret Unicode scalar values.
+            char v => (ushort)v,
             bool v => v ? BigInteger.One : BigInteger.Zero,
             _ => throw new BoundedRoslynCandidateException("HWR0613", "Noninteger constant.")
         };
