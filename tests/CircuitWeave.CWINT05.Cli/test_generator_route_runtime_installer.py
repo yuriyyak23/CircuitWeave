@@ -41,6 +41,51 @@ class GeneratorRouteRuntimeInstallerTests(unittest.TestCase):
         lock_path.write_text(json.dumps(lock, separators=(",", ":")), encoding="utf-8")
         return runtime, lock_path, sha(lock_path.read_bytes())
 
+    def test_v2_lock_rechecks_component_pins_python_closure_and_producer_image(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            runtime = root / "runtime"
+            payloads = {"core/CircuitWeave.Cli": b"apphost", "core/CircuitWeave.Cli.dll": b"managed",
+                        "usr/bin/python3": b"python"}
+            files = []
+            for relative, data in payloads.items():
+                path = runtime / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
+                files.append({"path": relative, "bytes": len(data), "sha256": sha(data),
+                              "executable": relative == "usr/bin/python3"})
+            files.sort(key=lambda row: row["path"])
+            core_rows = [row for row in files if row["path"].startswith("core/")]
+            inventory = "\n".join(row["path"][5:] + "\t" + str(row["bytes"]) + "\t" + row["sha256"]
+                                  for row in sorted(core_rows, key=lambda row: row["path"][5:]))
+            source_snapshot = "a" * 64
+            producer_image = sha(("circuitweave-csharp-hls-producer-image/v1\n" + source_snapshot.upper() +
+                                  "\n" + inventory + "\n").encode())
+            lock = {"schema": installer.SCHEMA_V2, "runtime": "csharp-hls-generator-route-runtime",
+                    "rid": "linux-x64", "sourceHead": "b" * 40,
+                    "sourceSnapshotSha256": source_snapshot, "producerImageSha256": producer_image,
+                    "components": {
+                        "core": {"lockSha256": "c" * 64, "sourceHead": "b" * 40,
+                                 "sourceSnapshotSha256": source_snapshot},
+                        "capture": {"lockSha256": "d" * 64, "sdkVersion": "11.0.100",
+                                    "acquisitionReceiptSha256": "e" * 64, "manifestSha256": "f" * 64,
+                                    "treeSha256": "1" * 64},
+                        "system": {"lockSha256": "2" * 64},
+                        "python": {"closureSha256": sha(json.dumps([
+                            {"path": "usr/bin/python3", "bytes": len(payloads["usr/bin/python3"]),
+                             "sha256": sha(payloads["usr/bin/python3"])}], separators=(",", ":")).encode()),
+                                   "filePaths": ["usr/bin/python3"]}},
+                    "fileCount": len(files), "totalBytes": sum(row["bytes"] for row in files), "files": files}
+            lock_path = root / "lock.json"
+            lock_path.write_text(json.dumps(lock, separators=(",", ":")), encoding="utf-8")
+            lock_sha = sha(lock_path.read_bytes())
+            _, _, verified = installer.verify(runtime, lock_path, lock_sha)
+            self.assertEqual(verified["producerImageSha256"], producer_image)
+            lock["producerImageSha256"] = "0" * 64
+            lock_path.write_text(json.dumps(lock, separators=(",", ":")), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "producer image identity"):
+                installer.verify(runtime, lock_path, sha(lock_path.read_bytes()))
+
     def invoke(self, runtime, lock, lock_sha, destination):
         return subprocess.run([sys.executable, str(SCRIPT), "--runtime-dir", str(runtime),
                                "--lock-file", str(lock), "--lock-sha256", lock_sha,

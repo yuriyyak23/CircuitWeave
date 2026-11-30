@@ -13,7 +13,8 @@ import stat
 import sys
 import tempfile
 
-SCHEMA = "circuitweave.studio.csharp-hls-generator-route-runtime-lock/v1"
+SCHEMA_V1 = "circuitweave.studio.csharp-hls-generator-route-runtime-lock/v1"
+SCHEMA_V2 = "circuitweave.studio.csharp-hls-generator-route-runtime-lock/v2"
 LOCK_NAME = "csharp-hls-generator-route-runtime-lock.json"
 MAX_FILES = 10_000
 MAX_FILE_BYTES = 512 * 1024 * 1024
@@ -82,12 +83,44 @@ def verify(runtime: Path, lock_path: Path, expected_lock_sha: str):
     if hashlib.sha256(lock_bytes).hexdigest().lower() != expected_lock_sha.lower():
         raise ValueError("runtime lock external SHA-256 does not match")
     doc = json.loads(lock_bytes, object_pairs_hook=unique_object)
-    expected_fields = {"schema", "runtime", "rid", "sourceSnapshotSha256", "fileCount", "totalBytes", "files"}
-    if (not isinstance(doc, dict) or set(doc) != expected_fields or doc.get("schema") != SCHEMA or
+    v1_fields = {"schema", "runtime", "rid", "sourceSnapshotSha256", "fileCount", "totalBytes", "files"}
+    v2_fields = {"schema", "runtime", "rid", "sourceHead", "sourceSnapshotSha256",
+                 "producerImageSha256", "components", "fileCount", "totalBytes", "files"}
+    schema = doc.get("schema") if isinstance(doc, dict) else None
+    expected_fields = v1_fields if schema == SCHEMA_V1 else v2_fields if schema == SCHEMA_V2 else set()
+    if (not isinstance(doc, dict) or set(doc) != expected_fields or schema not in (SCHEMA_V1, SCHEMA_V2) or
             doc.get("runtime") != "csharp-hls-generator-route-runtime" or doc.get("rid") != "linux-x64" or
             not isinstance(doc.get("sourceSnapshotSha256"), str) or
             not SHA.fullmatch(doc["sourceSnapshotSha256"])):
         raise ValueError("unsupported generator-route runtime lock contract")
+    if schema == SCHEMA_V2:
+        components = doc["components"]
+        if (not isinstance(doc["sourceHead"], str) or not re.fullmatch(r"[0-9a-f]{40}", doc["sourceHead"]) or
+                not isinstance(doc["producerImageSha256"], str) or not SHA.fullmatch(doc["producerImageSha256"]) or
+                not isinstance(components, dict) or set(components) != {"core", "capture", "system", "python"}):
+            raise ValueError("generator-route v2 producer/source/component identities are malformed")
+        core, capture, system, python = (components[name] for name in ("core", "capture", "system", "python"))
+        if (not isinstance(core, dict) or set(core) != {"lockSha256", "sourceHead", "sourceSnapshotSha256"} or
+                not isinstance(capture, dict) or set(capture) != {"lockSha256", "sdkVersion", "acquisitionReceiptSha256", "manifestSha256", "treeSha256"} or
+                not isinstance(system, dict) or set(system) != {"lockSha256"} or
+                not isinstance(python, dict) or set(python) != {"closureSha256", "filePaths"}):
+            raise ValueError("generator-route v2 component identity fields are malformed")
+        for digest_field in ("lockSha256", "sourceSnapshotSha256"):
+            if not isinstance(core.get(digest_field), str) or not SHA.fullmatch(core[digest_field]):
+                raise ValueError("generator-route v2 Core component digest is malformed")
+        if (core["sourceHead"] != doc["sourceHead"] or
+                core["sourceSnapshotSha256"] != doc["sourceSnapshotSha256"] or
+                capture["sdkVersion"] != "11.0.100"):
+            raise ValueError("generator-route v2 component identities disagree with top-level pins")
+        for value in (capture["lockSha256"], capture["acquisitionReceiptSha256"],
+                      capture["manifestSha256"], capture["treeSha256"], system["lockSha256"],
+                      python["closureSha256"]):
+            if not isinstance(value, str) or not SHA.fullmatch(value):
+                raise ValueError("generator-route v2 component digest is malformed")
+        if (not isinstance(python["filePaths"], list) or not python["filePaths"] or
+                any(not isinstance(path, str) or not RELATIVE.fullmatch(path) for path in python["filePaths"]) or
+                python["filePaths"] != sorted(set(python["filePaths"]))):
+            raise ValueError("generator-route v2 Python closure paths are malformed")
     rows = doc["files"]
     if not isinstance(rows, list) or not rows or len(rows) > MAX_FILES or doc["fileCount"] != len(rows):
         raise ValueError("runtime lock file count is invalid")
@@ -117,6 +150,26 @@ def verify(runtime: Path, lock_path: Path, expected_lock_sha: str):
             raise ValueError(f"runtime file differs from its lock: {relative}")
     if doc["totalBytes"] != total:
         raise ValueError("runtime lock aggregate byte count is invalid")
+    if schema == SCHEMA_V2:
+        rows_by_path = {row["path"]: row for row in rows}
+        image_rows = sorted((row for row in rows if row["path"].startswith("core/")), key=lambda row: row["path"][5:])
+        if not image_rows or any(row["sha256"] != row["sha256"].lower() for row in image_rows):
+            raise ValueError("generator-route v2 Core image rows are absent or noncanonical")
+        inventory = "\n".join(row["path"][5:] + "\t" + str(row["bytes"]) + "\t" + row["sha256"]
+                              for row in image_rows)
+        image = hashlib.sha256(("circuitweave-csharp-hls-producer-image/v1\n" +
+                                doc["sourceSnapshotSha256"].upper() + "\n" + inventory + "\n").encode("utf-8")).hexdigest()
+        if image != doc["producerImageSha256"]:
+            raise ValueError("generator-route v2 producer image identity does not match its locked Core rows")
+        python_paths = doc["components"]["python"]["filePaths"]
+        if any(path not in rows_by_path for path in python_paths):
+            raise ValueError("generator-route v2 Python closure references an unlocked file")
+        python_inventory = [{"path": path, "bytes": rows_by_path[path]["bytes"],
+                             "sha256": rows_by_path[path]["sha256"]} for path in python_paths]
+        python_sha = hashlib.sha256(json.dumps(python_inventory, ensure_ascii=False,
+                                                separators=(",", ":")).encode("utf-8")).hexdigest()
+        if python_sha != doc["components"]["python"]["closureSha256"]:
+            raise ValueError("generator-route v2 Python closure identity does not match its locked files")
     actual = set()
     for current, directories, names in os.walk(runtime, followlinks=False):
         current_path = Path(current)

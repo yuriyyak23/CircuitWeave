@@ -147,9 +147,7 @@ public sealed record CSharpHlsGeneratedSourceManifestV1(string Schema,
             PinnedRoslynProjectNodeV1 PinNode(CSharpHlsProjectNodeSnapshotV1 node)
             {
                 string? generatorDigest = node.GeneratorInputs is null ? null :
-                    node.GeneratorInputs.AnalyzerDependencies is null
-                        ? CSharpHlsRequestReaderV2.ValidateGeneratorInputs(node.GeneratorInputs)
-                        : CSharpHlsRequestReaderV2.ValidateGeneratorInputsV2(node.GeneratorInputs);
+                    CSharpHlsRequestReaderV2.ValidateGeneratorInputsForCurrentProfile(node.GeneratorInputs);
                 PinnedRoslynGeneratedSourceV1[] generated = (node.GeneratedSources ?? []).Select(row =>
                     new PinnedRoslynGeneratedSourceV1(row.Path, row.HintName, row.GeneratorTypeIdentity,
                         row.AnalyzerPath, row.AnalyzerSha256, row.Sha256, row.InputSnapshotSha256,
@@ -170,9 +168,7 @@ public sealed record CSharpHlsGeneratedSourceManifestV1(string Schema,
             }
 
             string? generatorInputsDigest = captured.GeneratorInputs is null ? null :
-                captured.GeneratorInputs.AnalyzerDependencies is null
-                    ? CSharpHlsRequestReaderV2.ValidateGeneratorInputs(captured.GeneratorInputs)
-                    : CSharpHlsRequestReaderV2.ValidateGeneratorInputsV2(captured.GeneratorInputs);
+                CSharpHlsRequestReaderV2.ValidateGeneratorInputsForCurrentProfile(captured.GeneratorInputs);
             PinnedRoslynGeneratedSourceV1[] rootGenerated = (captured.GeneratedSources ?? []).Select(row =>
                 new PinnedRoslynGeneratedSourceV1(row.Path, row.HintName, row.GeneratorTypeIdentity,
                     row.AnalyzerPath, row.AnalyzerSha256, row.Sha256, row.InputSnapshotSha256,
@@ -236,9 +232,7 @@ public sealed record CSharpHlsGeneratedSourceManifestV1(string Schema,
         PinnedRoslynProjectNodeV1 PinNode(CSharpHlsProjectNodeSnapshotV1 node)
         {
             string? generatorDigest = node.GeneratorInputs is null ? null :
-                node.GeneratorInputs.AnalyzerDependencies is null
-                    ? CSharpHlsRequestReaderV2.ValidateGeneratorInputs(node.GeneratorInputs)
-                    : CSharpHlsRequestReaderV2.ValidateGeneratorInputsV2(node.GeneratorInputs);
+                CSharpHlsRequestReaderV2.ValidateGeneratorInputsForCurrentProfile(node.GeneratorInputs);
             PinnedRoslynGeneratedSourceV1[] generated = (node.GeneratedSources ?? []).Select(row =>
                 new PinnedRoslynGeneratedSourceV1(row.Path, row.HintName, row.GeneratorTypeIdentity,
                     row.AnalyzerPath, row.AnalyzerSha256, row.Sha256, row.InputSnapshotSha256,
@@ -261,9 +255,7 @@ public sealed record CSharpHlsGeneratedSourceManifestV1(string Schema,
             target.Defines, target.Configuration, target.TargetFramework, target.ProjectSha256,
             "ProjectEvaluated", target.CompileItemMode, target.ProjectReferences.Select(PinNode).ToArray(),
             generatorInputsDigest: target.GeneratorInputs is null ? null :
-                target.GeneratorInputs.AnalyzerDependencies is null
-                    ? CSharpHlsRequestReaderV2.ValidateGeneratorInputs(target.GeneratorInputs)
-                    : CSharpHlsRequestReaderV2.ValidateGeneratorInputsV2(target.GeneratorInputs));
+                CSharpHlsRequestReaderV2.ValidateGeneratorInputsForCurrentProfile(target.GeneratorInputs));
         string inputDigest = pinned.ComputeInputsDigest(toolchain);
         PinnedRoslynProjectGraphCompilationV1 emittedGraph = pinned.CompileProjectGraph();
         List<CSharpHlsSnapshotFileV1> observerReferences = target.MetadataReferences.ToList();
@@ -338,10 +330,7 @@ public sealed record CSharpHlsGeneratedSourceManifestV1(string Schema,
         void AddGeneratorInputs(CSharpHlsGeneratorInputCaptureV1? inputs)
         {
             if (inputs is null) return;
-            if (inputs.AnalyzerDependencies is null)
-                _ = CSharpHlsRequestReaderV2.ValidateGeneratorInputs(inputs);
-            else
-                _ = CSharpHlsRequestReaderV2.ValidateGeneratorInputsV2(inputs);
+            _ = CSharpHlsRequestReaderV2.ValidateGeneratorInputsForCurrentProfile(inputs);
             CSharpHlsSnapshotFileV1[] files = inputs.Analyzers.Concat(inputs.AdditionalFiles)
                 .Concat(inputs.AnalyzerConfigs).Concat(inputs.EmbeddedFiles)
                 .Concat(inputs.AnalyzerDependencies ?? []).ToArray();

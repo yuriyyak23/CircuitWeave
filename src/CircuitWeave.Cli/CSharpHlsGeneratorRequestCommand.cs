@@ -80,7 +80,7 @@ public static class CSharpHlsProjectGeneratorSandboxRequestFactoryV1
         if (snapshot.GeneratedSources is { Count: > 0 } || snapshot.GeneratorObservation is not null ||
             snapshot.GeneratorAttestation is not null)
             throw new InvalidDataException("The root compilation already has a generator observation.");
-        if (capture.SchemaVersion is not (CSharpHlsProjectCaptureV1.Schema or CSharpHlsProjectCaptureV1.SchemaWithHostAttestation or CSharpHlsProjectCaptureV1.SchemaWithCompilerProfile or CSharpHlsProjectCaptureV1.SchemaWithGraphRoot or CSharpHlsProjectCaptureV1.SchemaWithSdkRoslynFalseProfile or CSharpHlsProjectCaptureV1.SchemaWithProjectLanguageVersion or CSharpHlsProjectCaptureV1.SchemaWithProjectOutputType) ||
+        if (capture.SchemaVersion is not (CSharpHlsProjectCaptureV1.Schema or CSharpHlsProjectCaptureV1.SchemaWithHostAttestation or CSharpHlsProjectCaptureV1.SchemaWithCompilerProfile or CSharpHlsProjectCaptureV1.SchemaWithGraphRoot or CSharpHlsProjectCaptureV1.SchemaWithSdkRoslynFalseProfile or CSharpHlsProjectCaptureV1.SchemaWithProjectLanguageVersion or CSharpHlsProjectCaptureV1.SchemaWithProjectOutputType or CSharpHlsProjectCaptureV1.SchemaWithNuGetBuildEffects) ||
             capture.Status != "CapturedSdkEvaluatedCompileItems" || capture.Coverage != "ProjectEvaluated" ||
             capture.SdkVersion != CSharpHlsRequestReaderV2.BuildSdkVersion ||
             capture.TargetFramework is not ("net10.0" or "net11.0") ||
@@ -105,7 +105,7 @@ public static class CSharpHlsProjectGeneratorSandboxRequestFactoryV1
             throw new InvalidDataException("Capture contains no generator inputs.");
         if (generatorInputs.AnalyzerDependencies is null)
             throw new InvalidDataException("Capture predates analyzer dependency closure; recapture with the current Core producer.");
-        _ = CSharpHlsRequestReaderV2.ValidateGeneratorInputsV2(generatorInputs);
+        _ = CSharpHlsRequestReaderV2.ValidateGeneratorInputsForCurrentProfile(generatorInputs);
         if (generatorInputs.Analyzers.Count == 0)
             throw new InvalidDataException("Capture has no analyzer assemblies to execute.");
 
@@ -259,9 +259,7 @@ public static class CSharpHlsProjectGeneratorSandboxRequestFactoryV1
         PinnedRoslynProjectNodeV1 PinNode(CSharpHlsProjectNodeSnapshotV1 node)
         {
             string? generatorDigest = node.GeneratorInputs is null ? null :
-                node.GeneratorInputs.AnalyzerDependencies is null
-                    ? CSharpHlsRequestReaderV2.ValidateGeneratorInputs(node.GeneratorInputs)
-                    : CSharpHlsRequestReaderV2.ValidateGeneratorInputsV2(node.GeneratorInputs);
+                CSharpHlsRequestReaderV2.ValidateGeneratorInputsForCurrentProfile(node.GeneratorInputs);
             PinnedRoslynGeneratedSourceV1[] generated = (node.GeneratedSources ?? []).Select(row =>
                 new PinnedRoslynGeneratedSourceV1(row.Path, row.HintName, row.GeneratorTypeIdentity,
                     row.AnalyzerPath, row.AnalyzerSha256, row.Sha256, row.InputSnapshotSha256,
@@ -282,9 +280,7 @@ public static class CSharpHlsProjectGeneratorSandboxRequestFactoryV1
         }
 
         string? rootGeneratorDigest = snapshot.GeneratorInputs is null ? null :
-            snapshot.GeneratorInputs.AnalyzerDependencies is null
-                ? CSharpHlsRequestReaderV2.ValidateGeneratorInputs(snapshot.GeneratorInputs)
-                : CSharpHlsRequestReaderV2.ValidateGeneratorInputsV2(snapshot.GeneratorInputs);
+            CSharpHlsRequestReaderV2.ValidateGeneratorInputsForCurrentProfile(snapshot.GeneratorInputs);
         PinnedRoslynGeneratedSourceV1[] rootGenerated = (snapshot.GeneratedSources ?? []).Select(row =>
             new PinnedRoslynGeneratedSourceV1(row.Path, row.HintName, row.GeneratorTypeIdentity,
                 row.AnalyzerPath, row.AnalyzerSha256, row.Sha256, row.InputSnapshotSha256,

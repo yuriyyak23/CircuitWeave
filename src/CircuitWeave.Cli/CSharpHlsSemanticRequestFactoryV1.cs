@@ -66,7 +66,7 @@ public static class CSharpHlsSemanticRequestFactoryV1
             RejectDuplicateProperties(captureBytes);
             CSharpHlsProjectCaptureResultV1? capture = JsonSerializer.Deserialize<CSharpHlsProjectCaptureResultV1>(captureBytes, StrictJson);
             if (capture is not null) CSharpHlsProjectCaptureV1.ValidateBuildImportClosure(capture);
-            if (capture is null || capture.SchemaVersion is not (CSharpHlsProjectCaptureV1.Schema or CSharpHlsProjectCaptureV1.SchemaWithHostAttestation or CSharpHlsProjectCaptureV1.SchemaWithCompilerProfile or CSharpHlsProjectCaptureV1.SchemaWithGraphRoot or CSharpHlsProjectCaptureV1.SchemaWithSdkRoslynFalseProfile or CSharpHlsProjectCaptureV1.SchemaWithProjectLanguageVersion or CSharpHlsProjectCaptureV1.SchemaWithProjectOutputType) ||
+            if (capture is null || capture.SchemaVersion is not (CSharpHlsProjectCaptureV1.Schema or CSharpHlsProjectCaptureV1.SchemaWithHostAttestation or CSharpHlsProjectCaptureV1.SchemaWithCompilerProfile or CSharpHlsProjectCaptureV1.SchemaWithGraphRoot or CSharpHlsProjectCaptureV1.SchemaWithSdkRoslynFalseProfile or CSharpHlsProjectCaptureV1.SchemaWithProjectLanguageVersion or CSharpHlsProjectCaptureV1.SchemaWithProjectOutputType or CSharpHlsProjectCaptureV1.SchemaWithNuGetBuildEffects) ||
                 capture.Status != "CapturedSdkEvaluatedCompileItems" || capture.Coverage != "ProjectEvaluated" ||
                 capture.Snapshot is null || capture.Snapshot.Coverage != capture.Coverage ||
                 capture.Snapshot.TargetFramework != capture.TargetFramework || capture.Snapshot.ProjectSha256 != capture.ProjectSha256)
@@ -82,16 +82,21 @@ public static class CSharpHlsSemanticRequestFactoryV1
 
             if (HasUnobservedGenerators(capture.Snapshot))
                 return Refuse("CWHLS1017", "Captured analyzer inputs require generated sources or an explicit zero-output generator observation.");
-            string requestSchema = capture.SchemaVersion == CSharpHlsProjectCaptureV1.SchemaWithProjectOutputType
+            string requestSchema = capture.SchemaVersion == CSharpHlsProjectCaptureV1.SchemaWithNuGetBuildEffects
+                ? CSharpHlsRequestReaderV2.SchemaWithNuGetBuildEffects
+                : capture.SchemaVersion == CSharpHlsProjectCaptureV1.SchemaWithProjectOutputType
                 ? CSharpHlsRequestReaderV2.SchemaWithProjectOutputType
                 : capture.SchemaVersion == CSharpHlsProjectCaptureV1.SchemaWithProjectLanguageVersion
                 ? CSharpHlsRequestReaderV2.SchemaWithProjectLanguageVersion
                 : capture.SchemaVersion is CSharpHlsProjectCaptureV1.SchemaWithCompilerProfile or CSharpHlsProjectCaptureV1.SchemaWithGraphRoot or CSharpHlsProjectCaptureV1.SchemaWithSdkRoslynFalseProfile
                     ? CSharpHlsRequestReaderV2.SchemaWithCompilerProfile
                 : CSharpHlsRequestReaderV2.SchemaWithCaptureIdentity;
+            CSharpHlsSnapshotV1 requestSnapshot = capture.Snapshot;
+            if (requestSchema == CSharpHlsRequestReaderV2.SchemaWithNuGetBuildEffects)
+                requestSnapshot = EnsureGeneratedSourcesArrays(requestSnapshot);
             CSharpHlsRequestV2 request = new(requestSchema,
                 context.ProfileId, context.Configuration,
-                capture.Snapshot, context.Root, context.Intent, context.Target, context.Toolchain,
+                requestSnapshot, context.Root, context.Intent, context.Target, context.Toolchain,
                 context.SourceIdentity,
                 new CSharpHlsCompanionPayloadV1(context.CompanionSha256.ToLowerInvariant(),
                     Convert.ToBase64String(context.CompanionBytes)), Sha256(captureBytes));
@@ -129,7 +134,7 @@ public static class CSharpHlsSemanticRequestFactoryV1
             CSharpHlsProjectCaptureResultV1? capture = JsonSerializer.Deserialize<CSharpHlsProjectCaptureResultV1>(captureBytes, StrictJson);
             if (capture is not null) CSharpHlsProjectCaptureV1.ValidateBuildImportClosure(capture);
             CSharpHlsSemanticRequestContextV1? context = JsonSerializer.Deserialize<CSharpHlsSemanticRequestContextV1>(contextBytes, StrictJson);
-            if (capture is null || capture.SchemaVersion is not (CSharpHlsProjectCaptureV1.Schema or CSharpHlsProjectCaptureV1.SchemaWithHostAttestation or CSharpHlsProjectCaptureV1.SchemaWithCompilerProfile or CSharpHlsProjectCaptureV1.SchemaWithGraphRoot or CSharpHlsProjectCaptureV1.SchemaWithSdkRoslynFalseProfile or CSharpHlsProjectCaptureV1.SchemaWithProjectLanguageVersion or CSharpHlsProjectCaptureV1.SchemaWithProjectOutputType) ||
+            if (capture is null || capture.SchemaVersion is not (CSharpHlsProjectCaptureV1.Schema or CSharpHlsProjectCaptureV1.SchemaWithHostAttestation or CSharpHlsProjectCaptureV1.SchemaWithCompilerProfile or CSharpHlsProjectCaptureV1.SchemaWithGraphRoot or CSharpHlsProjectCaptureV1.SchemaWithSdkRoslynFalseProfile or CSharpHlsProjectCaptureV1.SchemaWithProjectLanguageVersion or CSharpHlsProjectCaptureV1.SchemaWithProjectOutputType or CSharpHlsProjectCaptureV1.SchemaWithNuGetBuildEffects) ||
                 capture.Status != "CapturedSdkEvaluatedCompileItems" || capture.Coverage != "ProjectEvaluated" ||
                 capture.Snapshot is null || capture.Snapshot.Coverage != capture.Coverage ||
                 capture.Snapshot.TargetFramework != capture.TargetFramework || capture.Snapshot.ProjectSha256 != capture.ProjectSha256)
@@ -145,15 +150,20 @@ public static class CSharpHlsSemanticRequestFactoryV1
             if (HasUnobservedGenerators(capture.Snapshot))
                 return BindRefuse("CWHLS1017", "Captured analyzer inputs require generated sources or an explicit zero-output generator observation.");
 
-            string requestSchema = capture.SchemaVersion == CSharpHlsProjectCaptureV1.SchemaWithProjectOutputType
+            string requestSchema = capture.SchemaVersion == CSharpHlsProjectCaptureV1.SchemaWithNuGetBuildEffects
+                ? CSharpHlsRequestReaderV2.SchemaWithNuGetBuildEffects
+                : capture.SchemaVersion == CSharpHlsProjectCaptureV1.SchemaWithProjectOutputType
                 ? CSharpHlsRequestReaderV2.SchemaWithProjectOutputType
                 : capture.SchemaVersion == CSharpHlsProjectCaptureV1.SchemaWithProjectLanguageVersion
                 ? CSharpHlsRequestReaderV2.SchemaWithProjectLanguageVersion
                 : capture.SchemaVersion is CSharpHlsProjectCaptureV1.SchemaWithCompilerProfile or CSharpHlsProjectCaptureV1.SchemaWithGraphRoot or CSharpHlsProjectCaptureV1.SchemaWithSdkRoslynFalseProfile
                     ? CSharpHlsRequestReaderV2.SchemaWithCompilerProfile
                 : CSharpHlsRequestReaderV2.SchemaWithCaptureIdentity;
+            CSharpHlsSnapshotV1 requestSnapshot = capture.Snapshot;
+            if (requestSchema == CSharpHlsRequestReaderV2.SchemaWithNuGetBuildEffects)
+                requestSnapshot = EnsureGeneratedSourcesArrays(requestSnapshot);
             CSharpHlsRequestV2 provisional = new(requestSchema,
-                context.ProfileId, context.Configuration, capture.Snapshot, context.Root, context.Intent,
+                context.ProfileId, context.Configuration, requestSnapshot, context.Root, context.Intent,
                 context.Target, context.Toolchain, context.SourceIdentity,
                 new CSharpHlsCompanionPayloadV1(context.CompanionSha256.ToLowerInvariant(),
                     Convert.ToBase64String(context.CompanionBytes)), Sha256(captureBytes));
@@ -193,6 +203,23 @@ public static class CSharpHlsSemanticRequestFactoryV1
             node.GeneratorObservation is null || node.ProjectReferences.Any(Unobserved);
         return snapshot.GeneratorInputs?.Analyzers.Count > 0 && snapshot.GeneratedSources is not { Count: > 0 } &&
                snapshot.GeneratorObservation is null || (snapshot.ProjectReferences ?? []).Any(Unobserved);
+    }
+
+    // Request schemas v4+ distinguish an observed empty output set from an absent output record.
+    // The capture remains byte-identical; only the canonical request view receives empty arrays.
+    private static CSharpHlsSnapshotV1 EnsureGeneratedSourcesArrays(CSharpHlsSnapshotV1 snapshot)
+    {
+        static CSharpHlsProjectNodeSnapshotV1 Normalize(CSharpHlsProjectNodeSnapshotV1 node) => node with
+        {
+            GeneratedSources = node.GeneratedSources ?? [],
+            ProjectReferences = node.ProjectReferences.Select(Normalize).ToArray()
+        };
+
+        return snapshot with
+        {
+            GeneratedSources = snapshot.GeneratedSources ?? [],
+            ProjectReferences = snapshot.ProjectReferences?.Select(Normalize).ToArray()
+        };
     }
 
     private static bool IsSha256(string? value) => value is { Length: 64 } && value.All(Uri.IsHexDigit);

@@ -11,7 +11,7 @@ import stat
 import sys
 import tempfile
 
-SCHEMA = "circuitweave.studio.csharp-hls-generator-route-runtime-lock/v1"
+SCHEMA = "circuitweave.studio.csharp-hls-generator-route-runtime-lock/v2"
 MAX_FILES = 10_000
 MAX_FILE_BYTES = 512 * 1024 * 1024
 MAX_TOTAL_BYTES = 8 * 1024 * 1024 * 1024
@@ -55,21 +55,40 @@ def load_json(path: Path):
     return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_object)
 
 
+def load_json_with_sha(path: Path):
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_size < 1 or info.st_size > MAX_LOCK_BYTES:
+        raise ValueError(f"component lock is not a bounded regular file: {path}")
+    data = path.read_bytes()
+    if len(data) != info.st_size:
+        raise ValueError(f"component lock changed while being read: {path}")
+    return json.loads(data.decode("utf-8"), object_pairs_hook=unique_object), hashlib.sha256(data).hexdigest()
+
+
 def component_rows(root: Path, lock_path: Path, kind: str):
-    doc = load_json(lock_path)
+    doc, lock_sha = load_json_with_sha(lock_path)
     if kind == "core":
         if (doc.get("schema") != "circuitweave.csharp-hls-runtime-lock/v1" or
                 doc.get("rid") != "linux-x64" or doc.get("selfContained") is not True or
-                not isinstance(doc.get("sourceSnapshotSha256"), str)):
+                not isinstance(doc.get("sourceHead"), str) or len(doc["sourceHead"]) != 40 or
+                any(ch not in "0123456789abcdefABCDEF" for ch in doc["sourceHead"]) or
+                not isinstance(doc.get("sourceSnapshotSha256"), str) or len(doc["sourceSnapshotSha256"]) != 64 or
+                any(ch not in "0123456789abcdefABCDEF" for ch in doc["sourceSnapshotSha256"])):
             raise ValueError("Core producer lock schema or identity is unsupported")
         rows = doc.get("files")
         if doc.get("fileCount") != len(rows or []) or doc.get("totalBytes") != sum(row["bytes"] for row in rows or []):
             raise ValueError("Core producer lock counters mismatch")
     elif kind == "capture":
-        if (doc.get("schema") not in ("circuitweave.csharp-hls-capture-runtime-lock/v2",
-                                       "circuitweave.csharp-hls-capture-runtime-lock/v3") or
+        if (doc.get("schema") != "circuitweave.csharp-hls-capture-runtime-lock/v3" or
                 doc.get("rid") != "linux-x64" or doc.get("sdkVersion") != "11.0.100"):
-            raise ValueError("Capture SDK lock schema or SDK version is unsupported")
+            raise ValueError("Capture SDK lock v3 or SDK version is unsupported")
+        acquisition = doc.get("acquisition")
+        if (not isinstance(acquisition, dict) or
+                acquisition.get("schema") != "circuitweave.csharp-hls-capture-runtime-acquisition/v2" or
+                any(not isinstance(acquisition.get(name), str) or len(acquisition[name]) != 64 or
+                    any(ch not in "0123456789abcdefABCDEF" for ch in acquisition[name])
+                    for name in ("receiptSha256", "manifestSha256", "treeSha256"))):
+            raise ValueError("Capture SDK lock acquisition receipt identities are missing or malformed")
         rows = doc.get("files")
         if doc.get("fileCount") != len(rows or []) or doc.get("totalBytes") != sum(row["bytes"] for row in rows or []):
             raise ValueError("Capture SDK lock counters mismatch")
@@ -82,6 +101,7 @@ def component_rows(root: Path, lock_path: Path, kind: str):
 
     mapped = []
     seen = set()
+    previous = ""
     for row in rows:
         if kind == "system":
             relative, size = row.get("path"), row.get("length")
@@ -94,6 +114,9 @@ def component_rows(root: Path, lock_path: Path, kind: str):
                 not isinstance(digest, str) or len(digest) != 64 or
                 any(ch not in "0123456789abcdefABCDEF" for ch in digest) or relative in seen):
             raise ValueError(f"invalid or duplicate {kind} lock entry")
+        if previous and relative <= previous:
+            raise ValueError(f"{kind} component lock entries are not ordered by portable path")
+        previous = relative
         seen.add(relative)
         source = root.joinpath(*relative.split("/"))
         info = source.lstat()
@@ -108,7 +131,22 @@ def component_rows(root: Path, lock_path: Path, kind: str):
         else:
             executable = False
         mapped.append((relative, source, size, digest.lower(), executable))
-    return mapped, doc.get("sourceSnapshotSha256") if kind == "core" else None
+    return mapped, doc.get("sourceSnapshotSha256") if kind == "core" else None, lock_sha, doc
+
+
+def producer_image_sha256(core_rows, source_snapshot: str) -> str:
+    if not any(row[0] == "CircuitWeave.Cli" for row in core_rows):
+        raise ValueError("Core producer lock is missing the CircuitWeave.Cli apphost")
+    inventory = "\n".join(relative + "\t" + str(size) + "\t" + digest
+                          for relative, _source, size, digest, _executable in sorted(core_rows, key=lambda row: row[0]))
+    payload = ("circuitweave-csharp-hls-producer-image/v1\n" + source_snapshot.upper() + "\n" + inventory + "\n")
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def python_closure_sha256(rows) -> str:
+    inventory = [{"path": relative, "bytes": size, "sha256": digest}
+                 for relative, _source, size, digest, _executable in sorted(rows, key=lambda row: row[0])]
+    return hashlib.sha256(json.dumps(inventory, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
 def python_rows(root: Path):
@@ -171,6 +209,25 @@ def copy_locked(stage: Path, mapped_rows):
     return files, total
 
 
+def rename_noreplace(source: Path, destination: Path):
+    if sys.platform.startswith("linux"):
+        import ctypes
+        libc = ctypes.CDLL(None, use_errno=True)
+        renameat2 = getattr(libc, "renameat2", None)
+        if renameat2 is None:
+            raise RuntimeError("atomic bundle publication requires Linux renameat2")
+        renameat2.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+        renameat2.restype = ctypes.c_int
+        if renameat2(-100, os.fsencode(source), -100, os.fsencode(destination), 1) != 0:
+            error = ctypes.get_errno()
+            raise OSError(error, os.strerror(error), str(destination))
+        return
+    if os.name == "nt":
+        os.rename(source, destination)
+        return
+    raise RuntimeError("atomic no-replace bundle publication is supported only on Linux and Windows")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--core-runtime", type=Path, required=True)
@@ -197,43 +254,63 @@ def main() -> int:
         parent = destination.parent.resolve(strict=True)
         destination = parent / destination.name
         staging_parent = (args.staging_parent.resolve(strict=True) if args.staging_parent else parent)
-        if not staging_parent.is_dir() or staging_parent.drive.lower() != parent.drive.lower():
+        if (not staging_parent.is_dir() or staging_parent.drive.lower() != parent.drive.lower() or
+                os.stat(staging_parent).st_dev != os.stat(parent).st_dev):
             raise ValueError("staging parent must exist on the same volume as the final bundle")
         if destination.exists() or any(destination == root or destination in root.parents or root in destination.parents
                                        for root in roots):
             raise ValueError("bundle destination must be new and separate from every input tree")
-        core_rows, source_snapshot = component_rows(roots[0], args.core_lock.resolve(strict=True), "core")
+        core_rows, source_snapshot, core_lock_sha, core_doc = component_rows(
+            roots[0], args.core_lock.resolve(strict=True), "core")
         if not isinstance(source_snapshot, str) or len(source_snapshot) != 64 or any(
                 ch not in "0123456789abcdefABCDEF" for ch in source_snapshot):
             raise ValueError("Core source snapshot SHA-256 is malformed")
-        capture_rows, _ = component_rows(roots[1], args.capture_lock.resolve(strict=True), "capture")
-        system_rows, _ = component_rows(roots[2], args.system_lock.resolve(strict=True), "system")
+        capture_rows, _, capture_lock_sha, capture_doc = component_rows(
+            roots[1], args.capture_lock.resolve(strict=True), "capture")
+        system_rows, _, system_lock_sha, _system_doc = component_rows(
+            roots[2], args.system_lock.resolve(strict=True), "system")
         py_rows = python_rows(roots[3])
         mapped = [("core/" + rel, src, size, digest, executable) for rel, src, size, digest, executable in core_rows]
         mapped += [("capture/dotnet/" + rel, src, size, digest, executable) for rel, src, size, digest, executable in capture_rows]
         mapped += [(rel, src, size, digest, executable) for rel, src, size, digest, executable in system_rows]
         mapped += [(rel, src, size, digest, executable) for rel, src, size, digest, executable in py_rows]
+        source_head = core_doc["sourceHead"].lower()
+        producer_image = producer_image_sha256(core_rows, source_snapshot)
+        acquisition = capture_doc["acquisition"]
+        component_pins = {
+            "core": {"lockSha256": core_lock_sha, "sourceHead": source_head,
+                     "sourceSnapshotSha256": source_snapshot.lower()},
+            "capture": {"lockSha256": capture_lock_sha, "sdkVersion": capture_doc["sdkVersion"],
+                        "acquisitionReceiptSha256": acquisition["receiptSha256"],
+                        "manifestSha256": acquisition["manifestSha256"],
+                        "treeSha256": acquisition["treeSha256"]},
+            "system": {"lockSha256": system_lock_sha},
+            "python": {"closureSha256": python_closure_sha256(py_rows),
+                       "filePaths": [row[0] for row in sorted(py_rows, key=lambda row: row[0])]},
+        }
         with tempfile.TemporaryDirectory(prefix="cwhls-", dir=staging_parent) as temporary:
-            lock_target = parent / (destination.name + ".lock.json")
-            if lock_target.exists():
-                raise ValueError("composed runtime lock output already exists")
-            stage = Path(temporary) / "runtime"
-            stage.mkdir()
-            files, total = copy_locked(stage, mapped)
+            bundle_stage = Path(temporary) / "bundle"
+            runtime_stage = bundle_stage / "runtime"
+            runtime_stage.mkdir(parents=True)
+            files, total = copy_locked(runtime_stage, mapped)
             entries = sorted(files.values(), key=lambda row: row["path"].encode("utf-8"))
             lock = {"schema": SCHEMA, "runtime": "csharp-hls-generator-route-runtime", "rid": "linux-x64",
-                    "sourceSnapshotSha256": source_snapshot, "fileCount": len(entries),
+                    "sourceHead": source_head, "sourceSnapshotSha256": source_snapshot.lower(),
+                    "producerImageSha256": producer_image, "components": component_pins,
+                    "fileCount": len(entries),
                     "totalBytes": total, "files": entries}
             lock_bytes = (json.dumps(lock, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
             if len(lock_bytes) > MAX_LOCK_BYTES:
                 raise ValueError("composed runtime lock exceeds its 8 MiB bound")
-            lock_stage = Path(temporary) / "csharp-hls-generator-route-runtime-lock.json"
-            lock_stage.write_bytes(lock_bytes)
-            os.replace(stage, destination)
-            os.replace(lock_stage, lock_target)
-            print(json.dumps({"status": "Published", "runtimeDirectory": str(destination),
-                "lockFilePath": str(lock_target), "lockFileSha256": hashlib.sha256(lock_bytes).hexdigest(),
-                "sourceSnapshotSha256": source_snapshot, "fileCount": len(entries), "totalBytes": total},
+            lock_target = bundle_stage / "csharp-hls-generator-route-runtime-lock.json"
+            lock_target.write_bytes(lock_bytes)
+            rename_noreplace(bundle_stage, destination)
+            print(json.dumps({"status": "Published", "bundleDirectory": str(destination),
+                "runtimeDirectory": str(destination / "runtime"),
+                "lockFilePath": str(destination / "csharp-hls-generator-route-runtime-lock.json"),
+                "lockFileSha256": hashlib.sha256(lock_bytes).hexdigest(),
+                "sourceHead": source_head, "sourceSnapshotSha256": source_snapshot.lower(),
+                "producerImageSha256": producer_image, "fileCount": len(entries), "totalBytes": total},
                 separators=(",", ":")))
         return 0
     except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError) as error:

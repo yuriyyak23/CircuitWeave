@@ -33,6 +33,7 @@ public static class CSharpHlsProjectCaptureV1
     public const string SchemaWithSdkRoslynFalseProfile = "circuitweave.csharp-hls-sdk-project-capture/v5";
     public const string SchemaWithProjectLanguageVersion = "circuitweave.csharp-hls-sdk-project-capture/v6";
     public const string SchemaWithProjectOutputType = "circuitweave.csharp-hls-sdk-project-capture/v7";
+    public const string SchemaWithNuGetBuildEffects = "circuitweave.csharp-hls-sdk-project-capture/v8";
     public const string SdkGeneratedSourcePrefix = "sdk-generated/";
     private const int MaxProjectBytes = 2 * 1024 * 1024;
     // Studio's captured-source reader caps each displayed source at 2 MiB.
@@ -48,6 +49,9 @@ public static class CSharpHlsProjectCaptureV1
     private const string ApprovedBuildPropsSha256 = "71571d1d9e049febfd0d7b025984b566bc6b19ab13b4a86fbf4850279f221fa9";
     private const string ApprovedBuildTargetsSha256 = "f04194038e80d29464b02ae9eacae1ef1cfc80ca5a0f713de1f62b4debca0309";
     private const string ApprovedSdkRoslynHostTargetsSha256 = "dfcb7a2a9d2411eb5c8091133c1e2fd555a1e6c880ea0650332afef500b2e8b2";
+    // This project-only Roslyn component declaration is an IDE capability under
+    // the pinned SDK. Keep it bound to the audited analyzer project bytes.
+    private const string ApprovedRoslynComponentProjectSha256 = "aa9d3e211d6a9add8281e140aadb3920f3fb595083a3d9fe2a2b8385cd177934";
     private static StringComparer PathComparer => OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
 
     private static bool ContainsSdkRoslynFalseProfile(string rootProjectPath, string graphRoot)
@@ -238,7 +242,10 @@ public static class CSharpHlsProjectCaptureV1
             if (depth == 0)
             {
                 ValidateGraphAggregate(result.Snapshot);
-                if (explicitGraphRoot is not null || useProjectLanguageVersionSchema || useProjectOutputTypeSchema)
+                bool hasNuGetBuildEffects = ContainsNuGetBuildEffects(result.Snapshot);
+                if (hasNuGetBuildEffects && !useProjectOutputTypeSchema)
+                    throw new InvalidDataException("NuGet build-effect profile v1 currently requires capture v7 outputType and language-version bindings.");
+                if (explicitGraphRoot is not null || useProjectLanguageVersionSchema || useProjectOutputTypeSchema || hasNuGetBuildEffects)
                 {
                     if (explicitGraphRoot is not null)
                     {
@@ -249,7 +256,8 @@ public static class CSharpHlsProjectCaptureV1
                     result = result with
                     {
                         GraphRoot = explicitGraphRoot,
-                        SchemaVersion = useProjectOutputTypeSchema ? SchemaWithProjectOutputType :
+                        SchemaVersion = hasNuGetBuildEffects ? SchemaWithNuGetBuildEffects :
+                            useProjectOutputTypeSchema ? SchemaWithProjectOutputType :
                             useProjectLanguageVersionSchema ? SchemaWithProjectLanguageVersion :
                             useSdkRoslynFalseProfile ? SchemaWithSdkRoslynFalseProfile :
                             result.SchemaVersion == SchemaWithGraphRoot ? SchemaWithGraphRoot : result.SchemaVersion,
@@ -261,6 +269,8 @@ public static class CSharpHlsProjectCaptureV1
                         ValidateProjectLanguageVersionCapture(result);
                     if (useProjectOutputTypeSchema)
                         ValidateProjectOutputTypeCapture(result);
+                    if (hasNuGetBuildEffects)
+                        ValidateNuGetBuildEffectProfiles(result);
                 }
             }
             return result;
@@ -349,9 +359,13 @@ public static class CSharpHlsProjectCaptureV1
                     bool validDefineAppend = name == "DefineConstants" &&
                         TryParseDefineConstantsAppend(value, out appended);
                     if (validDefineAppend) appendedDefineConstants.AddRange(appended);
+                    bool approvedRoslynAnalyzerProperty = IsApprovedRoslynAnalyzerProperty(projectSha256, name, value);
                     if (property.Attribute("Condition") is not null || property.Attributes().Any() || property.HasElements ||
-                        (property.Value.Contains('$') && !validDefineAppend) || property.Value.Contains('%') ||
-                        !AllowedProperties.Contains(name) || !properties.TryAdd(name, value))
+                        (property.Value.Contains('$') && !validDefineAppend && !approvedRoslynAnalyzerProperty) ||
+                        property.Value.Contains('%') ||
+                        (!AllowedProperties.Contains(name) && !approvedRoslynAnalyzerProperty) ||
+                        (RoslynAnalyzerProjectPropertyNames.Contains(name, StringComparer.Ordinal) &&
+                            !approvedRoslynAnalyzerProperty) || !properties.TryAdd(name, value))
                         throw new InvalidDataException("Unsupported, conditional or duplicate project property: " + name);
                 }
             }
@@ -405,6 +419,8 @@ public static class CSharpHlsProjectCaptureV1
                         if (condition is null && item.Attributes().Count() == 2 &&
                             item.Attribute("Include") is not null && item.Attribute("Version") is not null)
                             packageReferences.Add(item);
+                        else if (condition is null && IsApprovedRoslynAnalyzerPackageReference(projectSha256, item))
+                            packageReferences.Add(item);
                         else if (useSdkRoslynFalseProfile && condition == "'$(UseSdkRoslynForCompanion)' != 'true'" &&
                             item.Attributes().Count() == 3 &&
                             item.Attribute("Include")?.Value == "Microsoft.CodeAnalysis.CSharp" &&
@@ -435,6 +451,11 @@ public static class CSharpHlsProjectCaptureV1
             else
                 throw new InvalidDataException("Unsupported project construct: " + child.Name.LocalName);
         }
+
+        if (projectSha256 == ApprovedRoslynComponentProjectSha256)
+            foreach ((string name, string expected) in ApprovedRoslynAnalyzerProjectProperties)
+                if (!properties.TryGetValue(name, out string? actual) || actual != expected)
+                    throw new InvalidDataException("Pinned Roslyn analyzer project property profile is incomplete or changed: " + name);
 
         if (hasConditionalSdkRoslynPackage != hasInactiveSdkRoslynMetadataGroup ||
             hasConditionalSdkRoslynPackage != hasSdkRoslynHostImport)
@@ -616,6 +637,14 @@ public static class CSharpHlsProjectCaptureV1
             ["AllowUnsafeBlocks"] = allowUnsafe,
             ["CheckForOverflowUnderflow"] = "false"
         };
+        if (properties.ContainsKey("IsRoslynComponent"))
+            expectedProperties.Add("IsRoslynComponent", "true");
+        if (projectSha256 == ApprovedRoslynComponentProjectSha256)
+        {
+            expectedProperties.Add("EnforceExtendedAnalyzerRules", "true");
+            expectedProperties.Add("GeneratePackageOnBuild", "false");
+            expectedProperties.Add("NoWarn", "1701;1702;RS2007");
+        }
         VerifyProjectPin();
         CSharpHlsMsBuildEvaluationV1 initialEvaluation = CSharpHlsMsBuildEvaluatorV1.Evaluate(project,
             targetFramework, configuration, sdkVersion, null, null, null, null, null, expectedProperties, dotnetRoot,
@@ -746,6 +775,17 @@ public static class CSharpHlsProjectCaptureV1
             generatorInputs.AnalyzerConfigs.Count == 0 && generatorInputs.EmbeddedFiles.Count == 0 &&
             generatorInputs.AnalyzerDependencies is not { Count: > 0 })
             generatorInputs = null;
+        CSharpHlsNuGetBuildEffectProfileV1? nuGetBuildEffects = CaptureNuGetBuildEffectProfile(
+            packageCapture, initialEvaluation, projectRoot);
+        if (nuGetBuildEffects is not null)
+        {
+            if (!useProjectOutputTypeSchema)
+                throw new InvalidDataException("NuGet build-effect profile v1 currently requires capture v7 outputType and language-version bindings.");
+            if (generatorInputs is null)
+                throw new InvalidDataException("NuGet build effects require a generator-input record to preserve node lineage.");
+            generatorInputs = generatorInputs with { NuGetBuildEffects = nuGetBuildEffects };
+            _ = CSharpHlsRequestReaderV2.ValidateGeneratorInputsV3(generatorInputs);
+        }
         void PinGeneratorInputs(string category, IReadOnlyList<CSharpHlsSnapshotFileV1> files)
         {
             foreach (CSharpHlsSnapshotFileV1 file in files)
@@ -776,7 +816,9 @@ public static class CSharpHlsProjectCaptureV1
         if (!initialEvaluation.AdditionalFiles.SequenceEqual(evaluation.AdditionalFiles, PathComparer) ||
             !initialEvaluation.AnalyzerFiles.SequenceEqual(evaluation.AnalyzerFiles, PathComparer) ||
             !initialEvaluation.AnalyzerConfigFiles.SequenceEqual(evaluation.AnalyzerConfigFiles, PathComparer) ||
-            !initialEvaluation.EmbeddedFiles.SequenceEqual(evaluation.EmbeddedFiles, PathComparer))
+            !initialEvaluation.EmbeddedFiles.SequenceEqual(evaluation.EmbeddedFiles, PathComparer) ||
+            !initialEvaluation.EmbeddedResourceFiles.SequenceEqual(evaluation.EmbeddedResourceFiles, PathComparer) ||
+            !NuGetEffectPropertiesEqual(initialEvaluation.EvaluatedProperties, evaluation.EvaluatedProperties))
             throw new InvalidDataException("Pinned SDK generator input items changed between project evaluations.");
         VerifyModeledCompileSet(evaluation.CompileFiles, modeledCompilePaths, defaultCompileItems,
             capturedBuildImports.Any(input => input.Capture.Path == "Directory.Build.targets"));
@@ -876,7 +918,8 @@ public static class CSharpHlsProjectCaptureV1
                 ImplicitUsingsMode = null,
                 ProjectReferences = captureProjectReferences
             };
-        string captureSchema = useProjectOutputTypeSchema ? SchemaWithProjectOutputType :
+        string captureSchema = nuGetBuildEffects is not null ? SchemaWithNuGetBuildEffects :
+            useProjectOutputTypeSchema ? SchemaWithProjectOutputType :
             useProjectLanguageVersionSchema ? SchemaWithProjectLanguageVersion :
             explicitGraphRoot is not null ? SchemaWithGraphRoot :
             useV3Capture ? SchemaWithCompilerProfile : Schema;
@@ -901,6 +944,25 @@ public static class CSharpHlsProjectCaptureV1
         "OutputType", "GenerateAssemblyInfo", "GenerateTargetFrameworkAttribute", "AllowUnsafeBlocks", "CheckForOverflowUnderflow",
         "AssemblyName", "DefineConstants"
     };
+    private static readonly string[] RoslynAnalyzerProjectPropertyNames =
+        ["IsRoslynComponent", "EnforceExtendedAnalyzerRules", "GeneratePackageOnBuild", "NoWarn"];
+    private static readonly IReadOnlyDictionary<string, string> ApprovedRoslynAnalyzerProjectProperties =
+        new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["IsRoslynComponent"] = "true",
+            ["EnforceExtendedAnalyzerRules"] = "true",
+            ["GeneratePackageOnBuild"] = "false",
+            ["NoWarn"] = "$(NoWarn);RS2007"
+        };
+
+    private static bool IsApprovedRoslynAnalyzerProperty(string projectSha256, string name, string value) =>
+        projectSha256 == ApprovedRoslynComponentProjectSha256 &&
+        ApprovedRoslynAnalyzerProjectProperties.TryGetValue(name, out string? expected) && value == expected;
+
+    private static bool IsApprovedRoslynAnalyzerPackageReference(string projectSha256, XElement item) =>
+        projectSha256 == ApprovedRoslynComponentProjectSha256 && item.Attributes().Count() == 3 &&
+        item.Attribute("Include")?.Value == "Microsoft.CodeAnalysis.CSharp" &&
+        item.Attribute("Version")?.Value == "5.12.0" && item.Attribute("PrivateAssets")?.Value == "all";
 
     private sealed record CapturedBuildImportInputV1(CSharpHlsBuildImportCaptureV1 Capture, string? FilePath);
 
@@ -911,7 +973,7 @@ public static class CSharpHlsProjectCaptureV1
         ValidateGraphRootCapture(capture);
         if (capture.SchemaVersion != SchemaWithBuildImports)
         {
-            if (capture.SchemaVersion is SchemaWithGraphRoot or SchemaWithSdkRoslynFalseProfile or SchemaWithProjectLanguageVersion or SchemaWithProjectOutputType)
+            if (capture.SchemaVersion is SchemaWithGraphRoot or SchemaWithSdkRoslynFalseProfile or SchemaWithProjectLanguageVersion or SchemaWithProjectOutputType or SchemaWithNuGetBuildEffects)
             {
                 ValidateBuildImportRows(capture);
                 return;
@@ -951,7 +1013,7 @@ public static class CSharpHlsProjectCaptureV1
         {
             if (row is null || !IsSha256(row.ProjectSha256) || !projectShas.Contains(NormalizeSha256(row.ProjectSha256)) ||
                 row.Path is not ("Directory.Build.props" or "Directory.Build.targets") &&
-                    !((capture.SchemaVersion is SchemaWithSdkRoslynFalseProfile or SchemaWithProjectLanguageVersion or SchemaWithProjectOutputType) &&
+                    !((capture.SchemaVersion is SchemaWithSdkRoslynFalseProfile or SchemaWithProjectLanguageVersion or SchemaWithProjectOutputType or SchemaWithNuGetBuildEffects) &&
                       capture.UseSdkRoslynForCompanion == false && row.Path == "SdkRoslynHost.targets") ||
                 !IsSha256(row.Sha256) || string.IsNullOrWhiteSpace(row.Base64) ||
                 !unique.Add(NormalizeSha256(row.ProjectSha256) + "/" + row.Path))
@@ -979,15 +1041,16 @@ public static class CSharpHlsProjectCaptureV1
     public static void ValidateGraphRootCapture(CSharpHlsProjectCaptureResultV1 capture)
     {
         ArgumentNullException.ThrowIfNull(capture);
-        if (capture.SchemaVersion is SchemaWithProjectLanguageVersion or SchemaWithProjectOutputType)
+        if (capture.SchemaVersion is SchemaWithProjectLanguageVersion or SchemaWithProjectOutputType or SchemaWithNuGetBuildEffects)
         {
+            ValidateNuGetBuildEffectProfiles(capture);
             if (capture.UseSdkRoslynForCompanion is not (null or false))
-                throw new InvalidDataException("Capture v6/v7 only admits the fixed UseSdkRoslynForCompanion=false profile.");
+                throw new InvalidDataException("Capture v6/v7/v8 only admits the fixed UseSdkRoslynForCompanion=false profile.");
             ValidateProjectLanguageVersionCapture(capture);
-            if (capture.SchemaVersion == SchemaWithProjectOutputType)
+            if (capture.SchemaVersion is SchemaWithProjectOutputType or SchemaWithNuGetBuildEffects)
                 ValidateProjectOutputTypeCapture(capture);
             if (capture.BuildImports is null)
-                throw new InvalidDataException("Capture v6/v7 requires an explicit buildImports array, including when empty.");
+                throw new InvalidDataException("Capture v6/v7/v8 requires an explicit buildImports array, including when empty.");
             if (capture.GraphRoot is null) return;
         }
         else if (capture.SchemaVersion is not (SchemaWithGraphRoot or SchemaWithSdkRoslynFalseProfile))
@@ -1044,11 +1107,11 @@ public static class CSharpHlsProjectCaptureV1
     public static void ValidateProjectLanguageVersionCapture(CSharpHlsProjectCaptureResultV1 capture)
     {
         ArgumentNullException.ThrowIfNull(capture);
-        if (capture.SchemaVersion is not (SchemaWithProjectLanguageVersion or SchemaWithProjectOutputType))
+        if (capture.SchemaVersion is not (SchemaWithProjectLanguageVersion or SchemaWithProjectOutputType or SchemaWithNuGetBuildEffects))
         {
             if (capture.Snapshot?.LanguageVersion is not null || ContainsLanguageVersions(capture.Snapshot?.ProjectReferences) ||
                 capture.Snapshot?.OutputType is not null || ContainsOutputTypes(capture.Snapshot?.ProjectReferences))
-                throw new InvalidDataException("Captured project language/output types require capture v6/v7.");
+            throw new InvalidDataException("Captured project language/output types require capture v6/v7/v8.");
             return;
         }
         if (!SupportedProjectLanguageVersion(capture.Snapshot?.LanguageVersion))
@@ -1073,7 +1136,7 @@ public static class CSharpHlsProjectCaptureV1
     public static void ValidateProjectOutputTypeCapture(CSharpHlsProjectCaptureResultV1 capture)
     {
         ArgumentNullException.ThrowIfNull(capture);
-        if (capture.SchemaVersion != SchemaWithProjectOutputType)
+        if (capture.SchemaVersion is not (SchemaWithProjectOutputType or SchemaWithNuGetBuildEffects))
         {
             if (capture.Snapshot?.OutputType is not null || ContainsOutputTypes(capture.Snapshot?.ProjectReferences))
                 throw new InvalidDataException("Only capture v7 may carry project output types.");
@@ -1098,6 +1161,41 @@ public static class CSharpHlsProjectCaptureV1
 
     private static bool ContainsOutputTypes(IReadOnlyList<CSharpHlsProjectNodeSnapshotV1>? nodes) =>
         nodes?.Any(node => node is null || node.OutputType is not null || ContainsOutputTypes(node.ProjectReferences)) == true;
+
+    private static bool ContainsNuGetBuildEffects(CSharpHlsSnapshotV1 snapshot) =>
+        snapshot.GeneratorInputs?.NuGetBuildEffects is not null ||
+        ContainsNuGetBuildEffects(snapshot.ProjectReferences);
+
+    private static bool ContainsNuGetBuildEffects(IReadOnlyList<CSharpHlsProjectNodeSnapshotV1>? nodes) =>
+        nodes?.Any(node => node is null || node.GeneratorInputs?.NuGetBuildEffects is not null ||
+            ContainsNuGetBuildEffects(node.ProjectReferences)) == true;
+
+    private static void ValidateNuGetBuildEffectProfiles(CSharpHlsProjectCaptureResultV1 capture)
+    {
+        ArgumentNullException.ThrowIfNull(capture);
+        bool found = false;
+        void ValidateGeneratorInputs(CSharpHlsGeneratorInputCaptureV1? inputs)
+        {
+            if (inputs?.NuGetBuildEffects is not { } profile) return;
+            found = true;
+            CSharpHlsNuGetBuildEffectProfileCodecV1.Validate(profile);
+        }
+        void Visit(IReadOnlyList<CSharpHlsProjectNodeSnapshotV1>? nodes)
+        {
+            foreach (CSharpHlsProjectNodeSnapshotV1 node in nodes ?? [])
+            {
+                if (node is null) throw new InvalidDataException("Capture v8 project graph contains a null node.");
+                ValidateGeneratorInputs(node.GeneratorInputs);
+                Visit(node.ProjectReferences);
+            }
+        }
+        ValidateGeneratorInputs(capture.Snapshot?.GeneratorInputs);
+        Visit(capture.Snapshot?.ProjectReferences);
+        if (capture.SchemaVersion == SchemaWithNuGetBuildEffects && !found)
+            throw new InvalidDataException("Capture v8 requires at least one exact NuGet build-effect profile.");
+        if (capture.SchemaVersion != SchemaWithNuGetBuildEffects && found)
+            throw new InvalidDataException("NuGet build-effect profiles require capture v8.");
+    }
 
     private static bool SupportedProjectOutputType(string? outputType) => outputType is "Library" or "Exe";
 
@@ -1302,7 +1400,49 @@ public static class CSharpHlsProjectCaptureV1
         IReadOnlyList<CSharpHlsSnapshotFileV1> AnalyzerDependencies,
         IReadOnlyList<(string FullPath, string CapturedPath)> AnalyzerSources,
         IReadOnlyList<(string Path, string Sha256)> Pins, (string Path, string Sha256) AssetsPin,
-        long TotalBytes);
+        long TotalBytes, IReadOnlyList<CSharpHlsNuGetBuildAssetPinV1> BuildEffectPackages);
+
+    private static CSharpHlsNuGetBuildEffectProfileV1? CaptureNuGetBuildEffectProfile(
+        PackageMetadataCaptureV1? packages, CSharpHlsMsBuildEvaluationV1 evaluation, string projectRoot)
+    {
+        if (packages?.BuildEffectPackages.Count is not > 0) return null;
+        string Evaluated(string name) => evaluation.EvaluatedProperties.TryGetValue(name, out string? value)
+            ? value ?? "" : throw new InvalidDataException("NuGet build-effect profile is missing evaluated property: " + name);
+
+        string[] releaseNotes = ["AnalyzerReleases.Shipped.md", "AnalyzerReleases.Unshipped.md"];
+        foreach (string name in releaseNotes)
+        {
+            string path = Path.GetFullPath(Path.Combine(projectRoot, name));
+            if (File.Exists(path))
+                throw new InvalidDataException("Microsoft.CodeAnalysis.Analyzers adds project release-note files as AdditionalFiles outside the current no-added-input profile: " + name);
+        }
+        if (evaluation.EmbeddedResourceFiles.Count != 0)
+            throw new InvalidDataException("Microsoft.CodeAnalysis.Analyzers resx AdditionalFiles effect is outside the current profile because EmbeddedResource is nonempty.");
+
+        CSharpHlsNuGetBuildEffectProfileV1 profile = new(
+            CSharpHlsNuGetBuildEffectProfileCodecV1.Schema,
+            CSharpHlsNuGetBuildEffectProfileCodecV1.ProfileId,
+            packages.BuildEffectPackages.OrderBy(package => package.PackageVersion, StringComparer.Ordinal).ToArray(),
+            CSharpHlsNuGetBuildEffectProfileCodecV1.RuleVersionPropertyNames.Select(name =>
+                new CSharpHlsNuGetBuildPropertyV1(name, Evaluated(name))).ToArray(),
+            Evaluated("TreatWarningsAsErrors"),
+            Evaluated("SkipGlobalAnalyzerConfigForPackage"),
+            Evaluated("SkipAddAllResxFilesAsAdditionalFiles"),
+            evaluation.EmbeddedResourceFiles.Count,
+            CSharpHlsNuGetBuildEffectProfileCodecV1.Status,
+            [], []);
+        CSharpHlsNuGetBuildEffectProfileCodecV1.Validate(profile);
+        return profile;
+    }
+
+    private static bool NuGetEffectPropertiesEqual(IReadOnlyDictionary<string, string?> left,
+        IReadOnlyDictionary<string, string?> right)
+    {
+        string[] names = CSharpHlsNuGetBuildEffectProfileCodecV1.RuleVersionPropertyNames.Concat(
+            ["TreatWarningsAsErrors", "SkipGlobalAnalyzerConfigForPackage", "SkipAddAllResxFilesAsAdditionalFiles"]).ToArray();
+        return names.All(name => left.TryGetValue(name, out string? leftValue) &&
+            right.TryGetValue(name, out string? rightValue) && StringComparer.Ordinal.Equals(leftValue, rightValue));
+    }
 
     private static PackageMetadataCaptureV1 CapturePackageMetadataReferences(string projectPath,
         string projectRoot, string targetFramework, IReadOnlyList<XElement> packageItems, string dotnetRoot)
@@ -1363,6 +1503,7 @@ public static class CSharpHlsProjectCaptureV1
         List<(string Path, string Sha256)> pins = [];
         HashSet<string> referencePaths = new(StringComparer.OrdinalIgnoreCase);
         HashSet<string> analyzerPaths = new(StringComparer.OrdinalIgnoreCase);
+        List<CSharpHlsNuGetBuildAssetPinV1> buildEffectPackages = [];
         long totalBytes = 0;
         long analyzerBytes = 0;
         long analyzerDependencyBytes = 0;
@@ -1390,6 +1531,7 @@ public static class CSharpHlsProjectCaptureV1
                 throw new InvalidDataException("NuGet assets is missing a valid package archive identity/hash: " + identity);
 
             List<string> selectedAnalyzerAssets = [];
+            List<string> selectedBuildTransitiveAssets = [];
             foreach (string codeExecutionAsset in new[] { "analyzers", "build", "buildMultiTargeting", "buildTransitive", "contentFiles", "frameworkAssemblies" })
                 if (targetLibrary.Value.TryGetProperty(codeExecutionAsset, out JsonElement selectedAssets))
                 {
@@ -1412,6 +1554,26 @@ public static class CSharpHlsProjectCaptureV1
                             selectedAnalyzerAssets.Add(path);
                         }
                     }
+                    else if ((codeExecutionAsset is "build" or "buildTransitive") &&
+                        packageComparer.Equals(packageId, "Microsoft.CodeAnalysis.Analyzers"))
+                    {
+                        _ = CSharpHlsNuGetBuildEffectProfileCodecV1.Pin(packageVersion);
+                        foreach (JsonProperty selectedAsset in selectedAssets.EnumerateObject())
+                        {
+                            string path = selectedAsset.Name.Replace('\\', '/');
+                            bool approvedPath = path is
+                                "buildTransitive/Microsoft.CodeAnalysis.Analyzers.props" or
+                                "buildTransitive/Microsoft.CodeAnalysis.Analyzers.targets";
+                            if (!approvedPath || !SafeRelative(path) || selectedAsset.Value.ValueKind != JsonValueKind.Object ||
+                                selectedAsset.Value.EnumerateObject().Any())
+                            {
+                                string reason = "Microsoft.CodeAnalysis.Analyzers build assets are outside the exact pinned no-added-input profile: " + identity + "/" + path;
+                                if (relatedReference is null) throw new InvalidDataException(reason);
+                                throw ProjectLocationError(projectPath, relatedReference, reason);
+                            }
+                            selectedBuildTransitiveAssets.Add(path);
+                        }
+                    }
                     else if (selectedAssets.EnumerateObject().Any(asset =>
                         !SafeRelative(asset.Name.Replace('\\', '/')) ||
                         !asset.Name.Replace('\\', '/').EndsWith("/_._", StringComparison.Ordinal) ||
@@ -1428,12 +1590,19 @@ public static class CSharpHlsProjectCaptureV1
                     }
                 }
 
+            if (selectedBuildTransitiveAssets.Count > 0 &&
+                (!packageComparer.Equals(packageId, "Microsoft.CodeAnalysis.Analyzers") ||
+                 selectedBuildTransitiveAssets.Count != 2 || selectedBuildTransitiveAssets.Distinct(StringComparer.Ordinal).Count() != 2 ||
+                 !selectedBuildTransitiveAssets.Contains("buildTransitive/Microsoft.CodeAnalysis.Analyzers.props", StringComparer.Ordinal) ||
+                 !selectedBuildTransitiveAssets.Contains("buildTransitive/Microsoft.CodeAnalysis.Analyzers.targets", StringComparer.Ordinal)))
+                throw new InvalidDataException("Microsoft.CodeAnalysis.Analyzers must select exactly the pinned props and targets pair.");
+
             bool hasCompileAssets = targetLibrary.Value.TryGetProperty("compile", out JsonElement compileAssets);
             if (hasCompileAssets && compileAssets.ValueKind != JsonValueKind.Object)
                 throw new InvalidDataException("NuGet assets has a malformed compile selection for " + identity);
             if (hasCompileAssets && compileAssets.EnumerateObject().Count() > MaxFiles)
                 throw new InvalidDataException("NuGet package compile asset count exceeds the file cap: " + identity);
-            if (!hasCompileAssets && selectedAnalyzerAssets.Count == 0) continue;
+            if (!hasCompileAssets && selectedAnalyzerAssets.Count == 0 && selectedBuildTransitiveAssets.Count == 0) continue;
 
             string? packageRoot = packageFolders.EnumerateObject().Select(folder => folder.Name)
                 .Where(Directory.Exists).Select(Path.GetFullPath).FirstOrDefault();
@@ -1473,6 +1642,15 @@ public static class CSharpHlsProjectCaptureV1
                 !packageMetadata.RootElement.TryGetProperty("contentHash", out JsonElement cachedContentHash) ||
                 cachedContentHash.GetString() != expectedPackageSha512)
                 throw new InvalidDataException("NuGet package archive or restored content hash does not match project.assets.json: " + identity);
+            CSharpHlsNuGetBuildAssetPinV1? buildEffectPin = null;
+            if (selectedBuildTransitiveAssets.Count > 0)
+            {
+                buildEffectPin = CSharpHlsNuGetBuildEffectProfileCodecV1.Pin(packageVersion);
+                string archiveSha256 = Sha(packageBytes);
+                if (packageId != buildEffectPin.PackageId || archiveSha256 != buildEffectPin.ArchiveSha256 ||
+                    archiveSha512 != buildEffectPin.ArchiveSha512)
+                    throw new InvalidDataException("Microsoft.CodeAnalysis.Analyzers archive identity differs from the exact no-added-input profile: " + identity);
+            }
             pins.Add((packageArchive, Sha(packageBytes)));
             pins.Add((archiveSha512Path, Sha(archiveSha512Bytes)));
             pins.Add((packageMetadataPath, Sha(packageMetadataBytes)));
@@ -1480,6 +1658,36 @@ public static class CSharpHlsProjectCaptureV1
             using ZipArchive archive = new(packageStream, ZipArchiveMode.Read, leaveOpen: false);
             if (archive.Entries.Count > 8192)
                 throw new InvalidDataException("NuGet package archive entry count exceeds its cap: " + identity);
+
+            if (buildEffectPin is not null)
+            {
+                foreach (string assetPath in selectedBuildTransitiveAssets.Order(StringComparer.Ordinal))
+                {
+                    ZipArchiveEntry? entry = archive.GetEntry(assetPath);
+                    if (entry is null || entry.Length is < 1 or > 256 * 1024)
+                        throw new InvalidDataException("Pinned NuGet build asset is missing or exceeds its bound: " + identity + "/" + assetPath);
+                    using Stream entryStream = entry.Open();
+                    using MemoryStream entryBytes = new((int)entry.Length);
+                    entryStream.CopyTo(entryBytes);
+                    byte[] bytes = entryBytes.ToArray();
+                    string expectedAssetSha256 = assetPath.EndsWith(".props", StringComparison.Ordinal)
+                        ? buildEffectPin.PropsSha256 : buildEffectPin.TargetsSha256;
+                    if (bytes.Length != entry.Length || Sha(bytes) != expectedAssetSha256)
+                        throw new InvalidDataException("Pinned NuGet build asset SHA differs from the exact profile: " + identity + "/" + assetPath);
+                    string extractedPath = Path.GetFullPath(Path.Combine(packageDirectory,
+                        assetPath.Replace('/', Path.DirectorySeparatorChar)));
+                    if (!IsUnder(packageDirectory, extractedPath) || !File.Exists(extractedPath))
+                        throw new InvalidDataException("Pinned NuGet build asset is absent from its package root: " + identity + "/" + assetPath);
+                    EnsureNoReparse(extractedPath);
+                    byte[] extractedBytes = File.ReadAllBytes(extractedPath);
+                    if (!extractedBytes.AsSpan().SequenceEqual(bytes))
+                        throw new InvalidDataException("Extracted NuGet build asset differs from its pinned archive entry: " + identity + "/" + assetPath);
+                    pins.Add((extractedPath, expectedAssetSha256));
+                }
+                if (buildEffectPackages.Any(existing => existing.PackageVersion == buildEffectPin.PackageVersion))
+                    throw new InvalidDataException("The same Microsoft.CodeAnalysis.Analyzers build-effect package identity was selected more than once.");
+                buildEffectPackages.Add(buildEffectPin);
+            }
 
             foreach (string assetPath in selectedAnalyzerAssets)
             {
@@ -1562,7 +1770,8 @@ public static class CSharpHlsProjectCaptureV1
         return new(references, analyzers.OrderBy(file => file.Path, StringComparer.Ordinal).ToArray(),
             analyzerDependencies.OrderBy(file => file.Path, StringComparer.Ordinal).ToArray(),
             analyzerSources.OrderBy(source => source.CapturedPath, StringComparer.Ordinal).ToArray(),
-            pins, (assetsPath, assetsSha256), totalBytes);
+            pins, (assetsPath, assetsSha256), totalBytes,
+            buildEffectPackages.OrderBy(package => package.PackageVersion, StringComparer.Ordinal).ToArray());
     }
 
     private static (IReadOnlyList<CSharpHlsSnapshotFileV1> Analyzers,
@@ -1856,7 +2065,7 @@ public static class CSharpHlsProjectCaptureV1
         long CountGeneratorInputBytes(CSharpHlsGeneratorInputCaptureV1? inputs)
         {
             if (inputs is null) return 0;
-            _ = CSharpHlsRequestReaderV2.ValidateGeneratorInputsV2(inputs);
+            _ = CSharpHlsRequestReaderV2.ValidateGeneratorInputsForCurrentProfile(inputs);
             CSharpHlsSnapshotFileV1[] files = inputs.Analyzers.Concat(inputs.AdditionalFiles)
                 .Concat(inputs.AnalyzerConfigs).Concat(inputs.EmbeddedFiles)
                 .Concat(inputs.AnalyzerDependencies ?? []).ToArray();

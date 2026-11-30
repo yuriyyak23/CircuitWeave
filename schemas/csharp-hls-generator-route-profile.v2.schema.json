@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://circuitweave.dev/schemas/csharp-hls-generator-route-profile.v2.schema.json",
+  "title": "CircuitWeave Studio C# HLS Generator Route Host Profile v2",
+  "type": "object", "additionalProperties": false,
+  "required": ["schema", "distribution", "runtimeDirectory", "runtimeLockFilePath", "runtimeLockSha256", "runtimeSourceSnapshotSha256", "sourceHead", "producerImageSha256", "hostPinsPath", "hostPinsSha256", "trustedPublicKeyPath", "trustedPublicKeySha256", "signingKeyId", "cgroupRootWsl", "workRootWsl", "budgetDirectoryWsl", "signingKeyWsl"],
+  "properties": {
+    "schema": {"const": "circuitweave.studio.csharp-hls-generator-route-profile/v2"},
+    "distribution": {"enum": ["Ubuntu", "Ubuntu-24.04"]},
+    "runtimeDirectory": {"type": "string", "minLength": 1}, "runtimeLockFilePath": {"type": "string", "minLength": 1},
+    "runtimeLockSha256": {"$ref": "#/$defs/sha256"}, "runtimeSourceSnapshotSha256": {"$ref": "#/$defs/sha256"},
+    "sourceHead": {"type": "string", "pattern": "^[a-f0-9]{40}$"}, "producerImageSha256": {"$ref": "#/$defs/sha256"},
+    "hostPinsPath": {"type": "string", "minLength": 1}, "hostPinsSha256": {"$ref": "#/$defs/sha256"},
+    "trustedPublicKeyPath": {"type": "string", "minLength": 1}, "trustedPublicKeySha256": {"$ref": "#/$defs/sha256"},
+    "signingKeyId": {"type": "string", "minLength": 1, "maxLength": 128},
+    "cgroupRootWsl": {"type": "string", "pattern": "^/[^\\\\]*$"}, "workRootWsl": {"type": "string", "pattern": "^/[^\\\\]*$"},
+    "budgetDirectoryWsl": {"type": "string", "pattern": "^/[^\\\\]*$"}, "signingKeyWsl": {"type": "string", "pattern": "^/[^\\\\]*$"}
+  },
+  "$defs": {"sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"}}
+}

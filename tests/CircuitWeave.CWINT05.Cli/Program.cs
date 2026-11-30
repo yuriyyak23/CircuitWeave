@@ -8,11 +8,45 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Reflection;
 
 static void Check(bool passed, string message)
 {
     if (!passed) throw new InvalidOperationException("CW-INT-05 integration: " + message);
 }
+
+CSharpHlsNuGetBuildEffectProfileV1 noAddedNuGetEffectProfile = new(
+    CSharpHlsNuGetBuildEffectProfileCodecV1.Schema,
+    CSharpHlsNuGetBuildEffectProfileCodecV1.ProfileId,
+    [CSharpHlsNuGetBuildEffectProfileCodecV1.Pin("5.9.0")],
+    CSharpHlsNuGetBuildEffectProfileCodecV1.RuleVersionPropertyNames.Select(name =>
+        new CSharpHlsNuGetBuildPropertyV1(name, "")).ToArray(),
+    "false", "", "", 0, CSharpHlsNuGetBuildEffectProfileCodecV1.Status, [], []);
+CSharpHlsNuGetBuildEffectProfileCodecV1.Validate(noAddedNuGetEffectProfile);
+bool rejectedNuGetBuildEffectMutation = false;
+try
+{
+    CSharpHlsNuGetBuildEffectProfileCodecV1.Validate(noAddedNuGetEffectProfile with
+    {
+        Packages = [noAddedNuGetEffectProfile.Packages.Single() with { TargetsSha256 = new string('0', 64) }]
+    });
+}
+catch (InvalidDataException) { rejectedNuGetBuildEffectMutation = true; }
+Check(rejectedNuGetBuildEffectMutation,
+    "NuGet build-effect profile must refuse a target hash change instead of claiming an unchanged input profile");
+bool rejectedNuGetBuildEffectInput = false;
+try
+{
+    CSharpHlsNuGetBuildEffectProfileCodecV1.Validate(noAddedNuGetEffectProfile with
+    {
+        RuleVersionProperties = noAddedNuGetEffectProfile.RuleVersionProperties.Select(property =>
+            property.Name == CSharpHlsNuGetBuildEffectProfileCodecV1.RuleVersionPropertyNames[0]
+                ? property with { Value = "5.9" } : property).ToArray()
+    });
+}
+catch (InvalidDataException) { rejectedNuGetBuildEffectInput = true; }
+Check(rejectedNuGetBuildEffectInput,
+    "NuGet build-effect profile must refuse a selected analyzer configuration until its package input is captured");
 
 static bool TryCreateLinkedDirectory(string link, string target)
 {
@@ -2672,6 +2706,49 @@ Check(semanticFactoryResult.Status == "Ready" && semanticFactoryResult.RequestBy
       semanticFactoryResult.RequestSha256 == Sha(semanticFactoryResult.RequestBytes) &&
       CSharpHlsRequestReaderV2.Read(semanticFactoryResult.RequestBytes, semanticFactoryResult.RequestSha256).Status == "Ready",
     $"Core semantic request factory must preserve a pinned capture and emit canonical request bytes: {semanticFactoryResult.Code} {semanticFactoryResult.Message}");
+CSharpHlsGeneratorInputCaptureV1 nuGetEffectGeneratorInputs = new([], [], [], [], [], noAddedNuGetEffectProfile);
+CSharpHlsProjectCaptureResultV1 nuGetEffectCapture = semanticFactoryCapture with
+{
+    SchemaVersion = CSharpHlsProjectCaptureV1.SchemaWithNuGetBuildEffects,
+    GraphRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(semanticFactorySnapshot.SourceRoot)),
+    BuildImports = [],
+    UseSdkRoslynForCompanion = false,
+    Snapshot = semanticFactorySnapshot with
+    {
+        GeneratorInputs = nuGetEffectGeneratorInputs,
+        NullableMode = "disable", ImplicitUsingsMode = "disable",
+        LanguageVersion = "15.0", OutputType = "Library"
+    }
+};
+byte[] nuGetEffectCaptureBytes = JsonSerializer.SerializeToUtf8Bytes(nuGetEffectCapture,
+    new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+byte[] nuGetEffectContextBytes = JsonSerializer.SerializeToUtf8Bytes(semanticFactoryContext,
+    new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+CSharpHlsSemanticContextBindingResultV1 nuGetEffectBinding = CSharpHlsSemanticRequestFactoryV1.BindCompanionToCapture(
+    nuGetEffectCaptureBytes, Sha(nuGetEffectCaptureBytes), nuGetEffectContextBytes);
+Check(nuGetEffectBinding.Status == "Ready" && nuGetEffectBinding.ContextBytes is not null,
+    $"capture v8 companion binding must account for NuGet build-effect digest: {nuGetEffectBinding.Code} {nuGetEffectBinding.Message}");
+CSharpHlsSemanticRequestContextV1 nuGetEffectContext = JsonSerializer.Deserialize<CSharpHlsSemanticRequestContextV1>(
+    nuGetEffectBinding.ContextBytes!, new JsonSerializerOptions { PropertyNameCaseInsensitive = true })!;
+CSharpHlsSemanticRequestFactoryResultV1 nuGetEffectRequest = CSharpHlsSemanticRequestFactoryV1.Create(
+    nuGetEffectCaptureBytes, Sha(nuGetEffectCaptureBytes), nuGetEffectContext);
+Check(nuGetEffectRequest.Status == "Ready" && nuGetEffectRequest.RequestBytes is not null &&
+      CSharpHlsRequestReaderV2.Read(nuGetEffectRequest.RequestBytes, nuGetEffectRequest.RequestSha256!).Request?.SchemaVersion ==
+          CSharpHlsRequestReaderV2.SchemaWithNuGetBuildEffects &&
+      JsonSerializer.Serialize(CSharpHlsRequestReaderV2.Read(nuGetEffectRequest.RequestBytes, nuGetEffectRequest.RequestSha256!).Request?.Snapshot.GeneratorInputs?.NuGetBuildEffects) ==
+          JsonSerializer.Serialize(noAddedNuGetEffectProfile),
+    $"capture v8 must map the pinned NuGet build-effect profile into canonical request v14: {nuGetEffectRequest.Code} {nuGetEffectRequest.Message}");
+JsonNode legacyV13WithNuGetEffects = JsonNode.Parse(nuGetEffectRequest.RequestBytes!)!;
+legacyV13WithNuGetEffects["schemaVersion"] = CSharpHlsRequestReaderV2.SchemaWithProjectOutputType;
+Check(CSharpHlsRequestReaderV2.Read(JsonSerializer.SerializeToUtf8Bytes(legacyV13WithNuGetEffects),
+        Sha(JsonSerializer.SerializeToUtf8Bytes(legacyV13WithNuGetEffects))).Status == "Refused",
+    "request v13 must refuse a smuggled NuGet build-effect profile");
+JsonNode legacyV13WithNullNuGetEffects = JsonNode.Parse(nuGetEffectRequest.RequestBytes!)!;
+legacyV13WithNullNuGetEffects["schemaVersion"] = CSharpHlsRequestReaderV2.SchemaWithProjectOutputType;
+legacyV13WithNullNuGetEffects["snapshot"]!["generatorInputs"]!["nuGetBuildEffects"] = null;
+byte[] legacyV13WithNullNuGetEffectsBytes = JsonSerializer.SerializeToUtf8Bytes(legacyV13WithNullNuGetEffects);
+Check(CSharpHlsRequestReaderV2.Read(legacyV13WithNullNuGetEffectsBytes, Sha(legacyV13WithNullNuGetEffectsBytes)).Status == "Refused",
+    "request v13 must refuse an explicitly null smuggled NuGet build-effect profile");
 CSharpHlsProjectCaptureResultV1 graphRootSemanticCapture = semanticFactoryCapture with
 {
     SchemaVersion = CSharpHlsProjectCaptureV1.SchemaWithGraphRoot,
@@ -3838,6 +3915,55 @@ int compilerProfileCaptureExit = await CircuitWeave.Cli.Program.Main(["csharp-hl
     "--reference-pack", referencePack, "--dotnet-root", dotnetRoot, "--output", compilerProfileCapturePath]);
 Check(compilerProfileCaptureExit == 0 && File.Exists(compilerProfileCapturePath),
     "SDK capture must preserve an explicitly enabled nullable and implicit-using compiler profile");
+string unpinnedRoslynComponentProject = Path.Combine(compilerProfileRoot, "UnpinnedRoslynComponent.csproj");
+string unpinnedRoslynComponentText = (await File.ReadAllTextAsync(compilerProfileProjectPath)).Replace(
+    "</PropertyGroup>", "<IsRoslynComponent>true</IsRoslynComponent></PropertyGroup>", StringComparison.Ordinal);
+await File.WriteAllTextAsync(unpinnedRoslynComponentProject, unpinnedRoslynComponentText);
+string unpinnedRoslynComponentCapture = Path.Combine(compilerProfileRoot, "unpinned-roslyn-component.json");
+int unpinnedRoslynComponentExit = await CircuitWeave.Cli.Program.Main(["csharp-hls", "capture-project",
+    "--project", unpinnedRoslynComponentProject, "--tfm", "net11.0", "--configuration", "Debug",
+    "--reference-pack", referencePack, "--dotnet-root", dotnetRoot, "--output", unpinnedRoslynComponentCapture]);
+Check(unpinnedRoslynComponentExit == 2 && !File.Exists(unpinnedRoslynComponentCapture),
+    "capture must refuse IsRoslynComponent outside its exact project-SHA profile");
+string unpinnedPrivateAssetsProject = Path.Combine(compilerProfileRoot, "UnpinnedPrivateAssets.csproj");
+string unpinnedPrivateAssetsText = (await File.ReadAllTextAsync(compilerProfileProjectPath)).Replace(
+    "</Project>", "<ItemGroup><PackageReference Include=\"Microsoft.CodeAnalysis.CSharp\" Version=\"5.12.0\" PrivateAssets=\"all\" /></ItemGroup></Project>",
+    StringComparison.Ordinal);
+await File.WriteAllTextAsync(unpinnedPrivateAssetsProject, unpinnedPrivateAssetsText);
+string unpinnedPrivateAssetsCapture = Path.Combine(compilerProfileRoot, "unpinned-private-assets.json");
+int unpinnedPrivateAssetsExit = await CircuitWeave.Cli.Program.Main(["csharp-hls", "capture-project",
+    "--project", unpinnedPrivateAssetsProject, "--tfm", "net11.0", "--configuration", "Debug",
+    "--reference-pack", referencePack, "--dotnet-root", dotnetRoot, "--output", unpinnedPrivateAssetsCapture]);
+Check(unpinnedPrivateAssetsExit == 2 && !File.Exists(unpinnedPrivateAssetsCapture),
+    "capture must refuse PrivateAssets metadata outside its exact project-SHA profile");
+string capabilityProbeSource = Path.Combine(compilerProfileRoot, "CapabilityProbe.cs");
+await File.WriteAllTextAsync(capabilityProbeSource, "namespace HlsSmoke; public sealed class CapabilityProbe { }");
+string capabilityProbeProject = Path.Combine(compilerProfileRoot, "CapabilityProbe.csproj");
+await File.WriteAllTextAsync(capabilityProbeProject, """
+    <Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>
+      <TargetFramework>net11.0</TargetFramework><Configuration>Debug</Configuration>
+      <AssemblyName>CapabilityProbe</AssemblyName><LangVersion>15.0</LangVersion>
+      <EnableDefaultCompileItems>true</EnableDefaultCompileItems><ImplicitUsings></ImplicitUsings>
+      <Nullable></Nullable><OutputType>Library</OutputType><GenerateAssemblyInfo>true</GenerateAssemblyInfo>
+      <GenerateTargetFrameworkAttribute>true</GenerateTargetFrameworkAttribute><AllowUnsafeBlocks>false</AllowUnsafeBlocks>
+      <CheckForOverflowUnderflow>false</CheckForOverflowUnderflow><IsRoslynComponent>true</IsRoslynComponent>
+    </PropertyGroup></Project>
+    """);
+Type evaluatorType = typeof(CSharpHlsProjectCaptureV1).Assembly.GetType("CircuitWeave.Cli.CSharpHlsMsBuildEvaluatorV1", throwOnError: true)!;
+MethodInfo evaluateMethod = evaluatorType.GetMethod("Evaluate", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)!;
+Dictionary<string, string> capabilityExpectedProperties = new(StringComparer.Ordinal)
+{
+    ["TargetFramework"] = "net11.0", ["Configuration"] = "Debug", ["AssemblyName"] = "CapabilityProbe",
+    ["LangVersion"] = "15.0", ["EnableDefaultCompileItems"] = "true", ["ImplicitUsings"] = "",
+    ["Nullable"] = "", ["OutputType"] = "Library", ["GenerateAssemblyInfo"] = "true",
+    ["GenerateTargetFrameworkAttribute"] = "true", ["AllowUnsafeBlocks"] = "false",
+    ["CheckForOverflowUnderflow"] = "false", ["IsRoslynComponent"] = "true"
+};
+object? capabilityEvaluation = evaluateMethod.Invoke(null, [capabilityProbeProject, "net11.0", "Debug",
+    CSharpHlsRequestReaderV2.BuildSdkVersion, null, null, null, null, null, capabilityExpectedProperties,
+    dotnetRoot, false, false]);
+Check(capabilityEvaluation is not null,
+    "pinned SDK evaluator must validate the RoslynComponent ProjectCapability for the exact component profile");
 CSharpHlsProjectCaptureResultV1 compilerProfileCapture = JsonSerializer.Deserialize<CSharpHlsProjectCaptureResultV1>(
     await File.ReadAllBytesAsync(compilerProfileCapturePath), captureReadOptions)!;
 CSharpHlsSnapshotV1 compilerProfileSnapshot = compilerProfileCapture.Snapshot;

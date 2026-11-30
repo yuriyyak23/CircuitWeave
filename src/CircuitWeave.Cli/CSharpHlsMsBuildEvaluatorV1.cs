@@ -8,7 +8,9 @@ internal sealed record CSharpHlsMsBuildEvaluationV1(
     IReadOnlyList<string> CompileFiles, IReadOnlyList<string> AnalyzerFiles, IReadOnlyList<string> AdditionalFiles,
     IReadOnlyList<string> AnalyzerConfigFiles, IReadOnlyList<string> EmbeddedFiles,
     IReadOnlyList<string> Defines, IReadOnlyList<string> NoneFiles,
-    IReadOnlyList<CSharpHlsMsBuildGeneratedCompileSourceV1> GeneratedCompileSources);
+    IReadOnlyList<CSharpHlsMsBuildGeneratedCompileSourceV1> GeneratedCompileSources,
+    IReadOnlyList<string> EmbeddedResourceFiles,
+    IReadOnlyDictionary<string, string?> EvaluatedProperties);
 internal sealed record CSharpHlsMsBuildGeneratedCompileSourceV1(string Path, string Sha256, string Base64);
 
 /// <summary>
@@ -22,11 +24,23 @@ internal static class CSharpHlsMsBuildEvaluatorV1
     private static readonly string[] QueriedProperties =
     [
         "TargetFramework", "Configuration", "DefineConstants", "AssemblyName", "LangVersion",
+        "IsRoslynComponent", "EnforceExtendedAnalyzerRules", "GeneratePackageOnBuild", "NoWarn",
         "EnableDefaultCompileItems", "ImplicitUsings", "Nullable", "OutputType",
         "GenerateAssemblyInfo", "GenerateTargetFrameworkAttribute", "GeneratedAssemblyInfoFile",
         "TargetFrameworkMonikerAssemblyAttributesPath", "GeneratedGlobalUsingsFile", "OutputPath",
         "BaseIntermediateOutputPath", "MSBuildProjectExtensionsPath", "BaseOutputPath",
-        "AllowUnsafeBlocks", "CheckForOverflowUnderflow"
+        "AllowUnsafeBlocks", "CheckForOverflowUnderflow", "TreatWarningsAsErrors",
+        "SkipGlobalAnalyzerConfigForPackage", "SkipAddAllResxFilesAsAdditionalFiles",
+        "MicrosoftCodeAnalysisAnalyzersRulesVersion",
+        "MicrosoftCodeAnalysisAnalyzersCorrectnessRulesVersion",
+        "MicrosoftCodeAnalysisAnalyzersLibraryRulesVersion",
+        "MicrosoftCodeAnalysisAnalyzersMicrosoftCodeAnalysisCompatibilityRulesVersion",
+        "MicrosoftCodeAnalysisAnalyzersMicrosoftCodeAnalysisCorrectnessRulesVersion",
+        "MicrosoftCodeAnalysisAnalyzersMicrosoftCodeAnalysisDesignRulesVersion",
+        "MicrosoftCodeAnalysisAnalyzersMicrosoftCodeAnalysisDocumentationRulesVersion",
+        "MicrosoftCodeAnalysisAnalyzersMicrosoftCodeAnalysisLocalizationRulesVersion",
+        "MicrosoftCodeAnalysisAnalyzersMicrosoftCodeAnalysisPerformanceRulesVersion",
+        "MicrosoftCodeAnalysisAnalyzersMicrosoftCodeAnalysisReleaseTrackingRulesVersion"
     ];
 
     public static string DotnetRoot => new DirectoryInfo(RuntimeEnvironment.GetRuntimeDirectory()).Parent?.Parent?.Parent?.FullName
@@ -129,9 +143,16 @@ internal static class CSharpHlsMsBuildEvaluatorV1
             start.ArgumentList.Add("-getProperty:" + string.Join(',', useSdkRoslynForCompanionFalseProfile
                 ? QueriedProperties.Append("UseSdkRoslynForCompanion") : QueriedProperties));
             string queriedItems = allowApprovedDirectoryBuildImports
-                ? "-getItem:Compile,Analyzer,AdditionalFiles,EditorConfigFiles,EmbeddedFiles,None"
-                : "-getItem:Compile,Analyzer,AdditionalFiles,EditorConfigFiles,EmbeddedFiles";
+                ? "-getItem:Compile,Analyzer,AdditionalFiles,EditorConfigFiles,EmbeddedFiles,EmbeddedResource,None"
+                : "-getItem:Compile,Analyzer,AdditionalFiles,EditorConfigFiles,EmbeddedFiles,EmbeddedResource";
             if (useSdkRoslynForCompanionFalseProfile) queriedItems += ",AssemblyMetadata";
+            bool validateRoslynComponent = expectedProperties.TryGetValue("IsRoslynComponent", out string? roslynComponentValue);
+            if (validateRoslynComponent)
+            {
+                if (roslynComponentValue != "true")
+                    throw new InvalidDataException("The pinned Roslyn component profile requires literal IsRoslynComponent=true.");
+                queriedItems += ",ProjectCapability";
+            }
             start.ArgumentList.Add(queriedItems);
 
             using Process process = new() { StartInfo = start, EnableRaisingEvents = true };
@@ -159,6 +180,14 @@ internal static class CSharpHlsMsBuildEvaluatorV1
             foreach ((string name, string expected) in expectedProperties)
                 if (properties.GetProperty(name).GetString() != expected)
                     throw new InvalidDataException("Pinned SDK evaluated an unexpected property: " + name);
+            if (validateRoslynComponent)
+            {
+                JsonElement capabilities = output.RootElement.GetProperty("Items").GetProperty("ProjectCapability");
+                if (capabilities.ValueKind != JsonValueKind.Array ||
+                    capabilities.EnumerateArray().Count(item => item.TryGetProperty("Identity", out JsonElement identity) &&
+                        identity.GetString() == "RoslynComponent") != 1)
+                    throw new InvalidDataException("Pinned SDK did not emit exactly one RoslynComponent project capability.");
+            }
             if (useSdkRoslynForCompanionFalseProfile)
             {
                 if (properties.GetProperty("UseSdkRoslynForCompanion").GetString() != "false")
@@ -278,6 +307,7 @@ internal static class CSharpHlsMsBuildEvaluatorV1
             string[] additionalFiles = ReadPaths("AdditionalFiles", 2048, expectedAdditionalFiles);
             string[] analyzerConfigFiles = ReadPaths("EditorConfigFiles", 256, expectedAnalyzerConfigFiles);
             string[] embeddedFiles = ReadPaths("EmbeddedFiles", 256, expectedEmbeddedFiles);
+            string[] embeddedResourceFiles = ReadPaths("EmbeddedResource", 256, null);
             string[] noneFiles = allowApprovedDirectoryBuildImports ? ReadPaths("None", 8192, null) : [];
             static bool ArtifactPath(string path) => Path.GetFullPath(path).Split(
                 [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries)
@@ -290,8 +320,12 @@ internal static class CSharpHlsMsBuildEvaluatorV1
                 .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
             if (defines.Any(value => !Microsoft.CodeAnalysis.CSharp.SyntaxFacts.IsValidIdentifier(value)))
                 throw new InvalidDataException("Pinned SDK evaluated a non-identifier preprocessor symbol.");
+            Dictionary<string, string?> evaluatedProperties = QueriedProperties.ToDictionary(name => name,
+                name => properties.TryGetProperty(name, out JsonElement value) && value.ValueKind == JsonValueKind.String
+                    ? value.GetString() : null, StringComparer.Ordinal);
             return new(ordinaryCompile, analyzerFiles, additionalFiles, analyzerConfigFiles, embeddedFiles, defines, noneFiles,
-                generatedCompile.OrderBy(file => file.Path, StringComparer.Ordinal).ToArray());
+                generatedCompile.OrderBy(file => file.Path, StringComparer.Ordinal).ToArray(), embeddedResourceFiles,
+                evaluatedProperties);
         }
         finally
         {

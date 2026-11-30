@@ -11,8 +11,10 @@ import re
 import sys
 import tempfile
 
-LOCK_SCHEMA = "circuitweave.studio.csharp-hls-generator-route-runtime-lock/v1"
-PROFILE_SCHEMA = "circuitweave.studio.csharp-hls-generator-route-profile/v1"
+LOCK_SCHEMA_V1 = "circuitweave.studio.csharp-hls-generator-route-runtime-lock/v1"
+LOCK_SCHEMA_V2 = "circuitweave.studio.csharp-hls-generator-route-runtime-lock/v2"
+PROFILE_SCHEMA_V1 = "circuitweave.studio.csharp-hls-generator-route-profile/v1"
+PROFILE_SCHEMA_V2 = "circuitweave.studio.csharp-hls-generator-route-profile/v2"
 SHA = re.compile(r"\A[0-9a-fA-F]{64}\Z")
 _INSTALLER_PATH = Path(__file__).with_name("install-csharp-hls-generator-route-runtime.py")
 _INSTALLER_SPEC = importlib.util.spec_from_file_location("cwhls_route_installer", _INSTALLER_PATH)
@@ -63,9 +65,13 @@ def main() -> int:
             raise ValueError("installed route runtime lock does not match the external SHA-256")
         _, _, verified_lock = _INSTALLER.verify(runtime, lock_path, args.lock_sha256)
         lock = json.loads(lock_bytes)
-        if (not isinstance(lock, dict) or lock.get("schema") != LOCK_SCHEMA or
+        if (not isinstance(lock, dict) or lock.get("schema") not in (LOCK_SCHEMA_V1, LOCK_SCHEMA_V2) or
                 lock.get("runtime") != "csharp-hls-generator-route-runtime" or lock.get("rid") != "linux-x64" or
-                set(lock) != {"schema", "runtime", "rid", "sourceSnapshotSha256", "fileCount", "totalBytes", "files"} or
+                (lock.get("schema") == LOCK_SCHEMA_V1 and
+                 set(lock) != {"schema", "runtime", "rid", "sourceSnapshotSha256", "fileCount", "totalBytes", "files"}) or
+                (lock.get("schema") == LOCK_SCHEMA_V2 and
+                 set(lock) != {"schema", "runtime", "rid", "sourceHead", "sourceSnapshotSha256",
+                               "producerImageSha256", "components", "fileCount", "totalBytes", "files"}) or
                 not isinstance(lock.get("sourceSnapshotSha256"), str) or
                 not SHA.fullmatch(lock["sourceSnapshotSha256"])):
             raise ValueError("route runtime lock is not the exact supported v1 contract")
@@ -94,7 +100,8 @@ def main() -> int:
         if any(not path.startswith("/") or "\\" in path or "\x00" in path or ".." in path.split("/") for path in wsl_paths):
             raise ValueError("WSL host paths must be normalized absolute paths")
         profile = {
-            "schema": PROFILE_SCHEMA, "distribution": args.distribution,
+            "schema": PROFILE_SCHEMA_V2 if lock["schema"] == LOCK_SCHEMA_V2 else PROFILE_SCHEMA_V1,
+            "distribution": args.distribution,
             "runtimeDirectory": str(runtime), "runtimeLockFilePath": str(lock_path),
             "runtimeLockSha256": lock_sha, "runtimeSourceSnapshotSha256": lock["sourceSnapshotSha256"],
             "hostPinsPath": str(host_pins), "hostPinsSha256": digest(host_pins),
@@ -103,6 +110,9 @@ def main() -> int:
             "cgroupRootWsl": args.cgroup_root_wsl, "workRootWsl": args.work_root_wsl,
             "budgetDirectoryWsl": args.budget_directory_wsl, "signingKeyWsl": args.signing_key_wsl,
         }
+        if lock["schema"] == LOCK_SCHEMA_V2:
+            profile["sourceHead"] = lock["sourceHead"]
+            profile["producerImageSha256"] = lock["producerImageSha256"]
         output = args.output
         if not output.is_absolute():
             raise ValueError("output profile path must be absolute")

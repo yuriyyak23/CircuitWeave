@@ -8,6 +8,7 @@ import unittest
 
 
 SCRIPT = Path(__file__).resolve().parents[2] / "tools/linux/generate-csharp-hls-generator-route-profile.py"
+INSTALLER = Path(__file__).resolve().parents[2] / "tools/linux/install-csharp-hls-generator-route-runtime.py"
 
 
 def sha(data):
@@ -15,12 +16,12 @@ def sha(data):
 
 
 class GeneratorRouteProfileTests(unittest.TestCase):
-    def make_inputs(self, root):
+    def make_inputs(self, root, v2=False):
         runtime = root / "runtime"
-        paths = ["core/CircuitWeave.Cli.dll", "core/tools/linux/run-csharp-hls-generator-route.py",
+        paths = ["core/CircuitWeave.Cli", "core/CircuitWeave.Cli.dll", "core/tools/linux/run-csharp-hls-generator-route.py",
                  "core/tools/linux/run-csharp-hls-generator-observe.py", "capture/dotnet/dotnet",
                  "usr/bin/python3", "usr/bin/bwrap", "usr/bin/dash", "usr/bin/cw-cgroup-dir",
-                 "usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2"]
+                 "usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2", "usr/lib/python3.14/os.py"]
         rows = []
         for index, name in enumerate(paths):
             target = runtime / name
@@ -35,6 +36,27 @@ class GeneratorRouteProfileTests(unittest.TestCase):
                 "runtime": "csharp-hls-generator-route-runtime", "rid": "linux-x64",
                 "sourceSnapshotSha256": "a" * 64, "fileCount": len(rows),
                 "totalBytes": sum(row["bytes"] for row in rows), "files": rows}
+        if v2:
+            core_rows = [row for row in rows if row["path"].startswith("core/")]
+            inventory = "\n".join(row["path"][5:] + "\t" + str(row["bytes"]) + "\t" + row["sha256"]
+                                  for row in sorted(core_rows, key=lambda row: row["path"][5:]))
+            producer_image = sha(("circuitweave-csharp-hls-producer-image/v1\n" + "A" * 64 +
+                                  "\n" + inventory + "\n").encode())
+            python_paths = ["usr/bin/python3", "usr/lib/python3.14/os.py"]
+            by_path = {row["path"]: row for row in rows}
+            python_inventory = [{"path": path, "bytes": by_path[path]["bytes"], "sha256": by_path[path]["sha256"]}
+                                for path in python_paths]
+            lock.update({"schema": "circuitweave.studio.csharp-hls-generator-route-runtime-lock/v2",
+                         "sourceHead": "b" * 40, "producerImageSha256": producer_image,
+                         "components": {
+                             "core": {"lockSha256": "c" * 64, "sourceHead": "b" * 40,
+                                      "sourceSnapshotSha256": "a" * 64},
+                             "capture": {"lockSha256": "d" * 64, "sdkVersion": "11.0.100",
+                                         "acquisitionReceiptSha256": "e" * 64, "manifestSha256": "f" * 64,
+                                         "treeSha256": "1" * 64},
+                             "system": {"lockSha256": "2" * 64},
+                             "python": {"closureSha256": sha(json.dumps(python_inventory, separators=(",", ":")).encode()),
+                                        "filePaths": python_paths}}})
         lock_path = root / "lock.json"
         lock_bytes = json.dumps(lock, separators=(",", ":")).encode()
         lock_path.write_bytes(lock_bytes)
@@ -67,6 +89,42 @@ class GeneratorRouteProfileTests(unittest.TestCase):
             self.assertEqual(profile["runtimeSourceSnapshotSha256"], "a" * 64)
             self.assertEqual(profile["hostPinsSha256"], sha(pins.read_bytes()))
             self.assertEqual(profile["trustedPublicKeySha256"], sha(key.read_bytes()))
+
+    def test_v2_profile_carries_source_head_and_producer_image_identity(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            runtime, lock, lock_sha, pins, key = self.make_inputs(root, v2=True)
+            output = root / "profile-v2.json"
+            result = self.command(root, self.required_args(root, runtime, lock, lock_sha, pins, key, output))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            profile = json.loads(output.read_text(encoding="utf-8"))
+            locked = json.loads(lock.read_text(encoding="utf-8"))
+            self.assertEqual(profile["schema"], "circuitweave.studio.csharp-hls-generator-route-profile/v2")
+            self.assertEqual(profile["sourceHead"], locked["sourceHead"])
+            self.assertEqual(profile["producerImageSha256"], locked["producerImageSha256"])
+
+    def test_v2_bundle_installs_then_generates_profile_with_same_lock_pin(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            runtime, lock, lock_sha, pins, key = self.make_inputs(root, v2=True)
+            installed = root / "installed"
+            install = subprocess.run([sys.executable, str(INSTALLER), "--runtime-dir", str(runtime),
+                "--lock-file", str(lock), "--lock-sha256", lock_sha, "--install-dir", str(installed)],
+                capture_output=True, text=True)
+            self.assertEqual(install.returncode, 0, install.stderr)
+            install_summary = json.loads(install.stdout)
+            installed_runtime = installed / "runtime"
+            installed_lock = installed / "csharp-hls-generator-route-runtime-lock.json"
+            self.assertEqual(install_summary["lockFileSha256"], lock_sha)
+            output = root / "installed-profile.json"
+            result = self.command(root, self.required_args(root, installed_runtime, installed_lock,
+                lock_sha, pins, key, output))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            profile = json.loads(output.read_text(encoding="utf-8"))
+            self.assertEqual(profile["schema"], "circuitweave.studio.csharp-hls-generator-route-profile/v2")
+            self.assertEqual(profile["runtimeLockSha256"], lock_sha)
+            self.assertEqual(profile["runtimeDirectory"], str(installed_runtime.resolve()))
+            self.assertEqual(profile["sourceHead"], "b" * 40)
 
     def test_refuses_stale_lock_pin_missing_entrypoint_and_output_replacement(self):
         with tempfile.TemporaryDirectory() as directory:

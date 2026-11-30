@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://circuitweave.dev/schemas/csharp-hls-runtime-lock.v1.schema.json",
+  "title": "CircuitWeave Core C# HLS Runtime Lock v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "producer", "rid", "selfContained", "sourceHead", "sourceSnapshotSha256", "fileCount", "totalBytes", "files"],
+  "properties": {
+    "schema": {"const": "circuitweave.csharp-hls-runtime-lock/v1"},
+    "producer": {"const": "CircuitWeave.Cli csharp-hls"},
+    "rid": {"const": "linux-x64"},
+    "selfContained": {"const": true},
+    "sourceHead": {"type": "string", "pattern": "^[a-f0-9]{40}$"},
+    "sourceSnapshotSha256": {"$ref": "#/$defs/sha256"},
+    "fileCount": {"type": "integer", "minimum": 1, "maximum": 1024},
+    "totalBytes": {"type": "integer", "minimum": 1, "maximum": 536870912},
+    "files": {"type": "array", "minItems": 1, "maxItems": 1024, "items": {"$ref": "#/$defs/file"}}
+  },
+  "$defs": {
+    "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+    "file": {
+      "type": "object", "additionalProperties": false,
+      "required": ["path", "bytes", "sha256"],
+      "properties": {
+        "path": {"type": "string", "minLength": 1, "maxLength": 4096, "pattern": "^[A-Za-z0-9._+-]+(/[A-Za-z0-9._+-]+)*$"},
+        "bytes": {"type": "integer", "minimum": 1, "maximum": 134217728},
+        "sha256": {"$ref": "#/$defs/sha256"}
+      }
+    }
+  }
+}
