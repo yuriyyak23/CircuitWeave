@@ -1,40 +1,48 @@
 # Installing a composed C# HLS generator-route runtime
 
-`tools/linux/install-csharp-hls-generator-route-runtime.py` installs an already composed generator-route bundle into a new directory. It accepts the source runtime directory, its lock file, and the lock file's SHA-256 obtained through a separate trusted channel:
+The route lock binds the complete runtime inventory. Installation requires the exact lock bytes and an independently supplied SHA-256. The installer verifies the nested Core, capture, acquisition, system-runtime, and cgroup-helper links supported by the lock schema, then verifies every listed file's size and SHA-256, executable marker, inventory totals, and absence of unlisted files. It stages the bundle and publishes it with an atomic no-replace directory move. A successful install proves closure integrity against the supplied pin. It does not authenticate the upstream origin or establish redistribution rights.
 
-```text
-python tools/linux/install-csharp-hls-generator-route-runtime.py \
-  --runtime-dir <bundle>/runtime \
-  --lock-file <bundle>/csharp-hls-generator-route-runtime-lock.json \
-  --lock-sha256 <externally-pinned-lock-sha256> \
-  --install-dir <new-absolute-directory>
+## Install
+
+For a Windows Studio host, use `tools/windows/Install-CSharpHlsGeneratorRouteRuntime.ps1`. It verifies route and component locks, copies and rehashes the bundle, restores POSIX mode bits through the selected WSL distribution, and publishes with `Directory.Move`:
+
+```powershell
+& .\tools\windows\Install-CSharpHlsGeneratorRouteRuntime.ps1 `
+  -BundleDirectory <composed-bundle> `
+  -LockSha256 <external-route-lock-sha256> `
+  -InstallDirectory <new-Windows-directory> `
+  -WslDistributionName Ubuntu `
+  -CoreRuntimeLockFile <core-lock> `
+  -CaptureRuntimeLockFile <capture-lock> `
+  -CaptureRuntimeAcquisitionReceiptFile <capture-acquisition-receipt>
 ```
 
-The installer accepts legacy lock v1 and provenance-bound lock v2. V2 verifies `sourceHead`, Core source snapshot, the composite producer-image identity against every locked `core/` file, the Python closure against its sorted locked path list, and the shape/consistency of component-lock and capture acquisition pins. Those nested component lock SHAs are provenance references committed by the externally pinned route-lock bytes; this installer does not claim to authenticate their release origin. Both versions validate the external route-lock digest, every listed file's size and SHA-256, counters, executable markers, and that the runtime tree contains exactly the locked regular files with no symlink or reparse-point path components. The installer stages the copy beside the destination and publishes the complete `runtime/` plus lock pair with an atomic no-replace directory rename (`renameat2(RENAME_NOREPLACE)` on Linux; Windows `os.rename` semantics). Existing destinations are refused even if created after the initial check. Other operating systems are refused because the installer has no verified no-replace primitive there. The output summary reports the copied lock digest, Core source snapshot, file count, and byte count.
+The Linux installer is `tools/linux/install-csharp-hls-generator-route-runtime.py`. For a DrvFs destination it uses `renameat2(RENAME_NOREPLACE)` and falls back to Windows PowerShell `Directory.Move` only when DrvFs lacks that primitive. WSL must expose `wslpath` and executable Windows interop. This host's `/etc/wsl.conf` sets DrvFs `fmask=0111`, which prevents direct execution of mounted Windows binaries. The v10 install used a temporary executable DrvFs mount and PowerShell path shim. The temporary mount and shim were removed afterward.
 
-This command installs local input bytes; it does not fetch a release, authenticate where the bytes originated, create a Studio host profile, provision WSL/cgroup prerequisites, or provision a generator-attestation signing key. Those remain separate handoff steps. A successful install proves only that the input closure matched the externally supplied lock digest at installation time.
+## Host pins and route profile
 
-## Route profile fragment
-
-After installation, `tools/linux/generate-csharp-hls-generator-route-profile.py` emits route-profile v1 for a legacy lock v1, or v2 for provenance-bound lock v2. For v2 it carries the exact Core `sourceHead` and producer image SHA from the verified route lock. The generator revalidates the installed runtime against the lock and its external SHA, then requires explicit host pins, the trusted public key, key ID, WSL distribution, and all four WSL host paths. The generated fragment contains the route profile fields only; it is not the complete Studio producer host profile and does not provision those host paths or keys. The signing private key must be provisioned independently and must match the trusted public key/key ID. Example:
+Generate host pins from the installed bytes with the installed Core CLI on the qualified Linux host:
 
 ```text
-python tools/linux/generate-csharp-hls-generator-route-profile.py \
-  --runtime-dir <installed>/runtime \
-  --lock-file <installed>/csharp-hls-generator-route-runtime-lock.json \
-  --lock-sha256 <externally-pinned-lock-sha256> \
-  --host-pins <absolute-host-pins-file> \
-  --trusted-public-key <absolute-public-key-file> \
-  --signing-key-id <key-id> --distribution Ubuntu-24.04 \
-  --cgroup-root-wsl /sys/fs/cgroup/circuitweave \
-  --work-root-wsl /var/lib/circuitweave/work \
-  --budget-directory-wsl /var/lib/circuitweave/budget \
-  --signing-key-wsl /etc/circuitweave/key \
-  --output <new-absolute-profile-path>
+<installed>/runtime/capture/dotnet/dotnet \
+  <installed>/runtime/core/CircuitWeave.Cli.dll csharp-hls generator-host-pins \
+  --runtime-root <installed>/runtime/capture/dotnet \
+  --driver-root <installed>/runtime/core \
+  --bwrap <installed>/runtime/usr/bin/bwrap \
+  --cpu-quota-micros <n> --cpu-period-micros <n> \
+  --memory-bytes <n> --processes <n> --wall-ms <n> \
+  --max-generated-sources <n> --max-generated-bytes <n> \
+  --max-output-bytes <n> --output <new-host-pins.json>
 ```
 
-The output is created without replacement. Host-pins and public-key SHA-256 values are calculated from the supplied files; all other host inputs remain explicitly caller-supplied. The resulting profile fragment still must be paired with a Studio producer host profile whose attestation key pins agree, and with a host where the configured cgroup/budget/signing-key prerequisites are actually provisioned.
+Generate the Studio route-profile v3 fragment with `tools/linux/generate-csharp-hls-generator-route-profile.py`. Supply the installed runtime, lock and external lock SHA, host pins, trusted public key, signing key ID, canonical distro release, registered WSL alias, and provisioned cgroup/work/budget/signing-key paths. The four `--profile-*` arguments must contain Windows absolute paths because Studio opens the runtime, lock, host pins, and public key through Windows file APIs. The generated profile is a separate artifact and must be admitted by the current non-WinUI Studio route-profile gate before the outer producer host profile is updated.
 
-## Studio profile handoff
+The v10 route-profile v3 fragment was generated and verified in WSL Ubuntu 26.04 from the installed bytes. It is at `artifacts/csharp-hls-generator-route-handoff-20261201/csharp-hls-generator-route-profile.v10.json`, SHA-256 `4f0a1eef4ccf971ac06cdc3a52921041166aa2add8f608a509b97947d63e18da`. The generator checked the external route-lock pin `d69b509f838105ada7c85b71275fe953ae4d62f792891a655081aad4ab0d75f6`, all 7,423 files / 998,613,600 bytes, the recomputed host pins `d56d2525b5ade58efd21d711cefa105b84d0e551ef594d04e9df5b4ea0c6fd45`, and trusted public-key pin `41c4a4e9e1636e4223d1e5eb76d87062fea4025fec90e6f843498a3651fdaa47`. The profile names registered WSL alias `Ubuntu` and canonical release `Ubuntu-26.04`.
 
-Studio ToolProviders reads producer host profile v4 and a separate generator-route profile. Route-lock/profile v2 now bind `sourceHead` and the composite producer image, while component-lock/acquisition pins are carried in the route lock. The generator still emits only a route-profile fragment; the full Studio producer host profile and its Core/capture/firtool/launcher pin updates remain Studio/host-packaging work. WSL/cgroup limits, delegated service provisioning, and signing-key permissions remain external host prerequisites. See the generator script tests for v1 compatibility, v2 provenance checks, stale-lock/runtime refusal, and no-replacement behavior.
+Studio's direct non-WinUI runtime gate passed for the installed `runtime` directory, reporting identity `80F454D3718692508060BCBA08F5A74B5F5FA130740B3BC6C8E13DAF6BAED590`; its log is `CircuitWeave-Studio-main/artifacts/csharp-hls-finalhandoff10/runtime-gate.log`. The route-profile gate and outer producer host-profile gate remain separate. Keep the candidate inactive until those gates pass.
+
+The host preflight command `tools/linux/provision-csharp-hls-generator-host-v1.py --check` returned `HostPrerequisitesValidated`. The configured systemd service, delegated cgroup limits, WSL global limits, and existing signing/trusted-key pair matched. The missing `/run/cw-roslyn-budget-attestations` directory was created root-owned with mode `0700`. A fresh budget attestation was not part of this check and must be issued immediately before a host execution.
+
+## Compatibility and status labels
+
+Use the lock schemas and readers in the current tree. Route locks v8 and v9 carry capture-acquisition and cgroup-helper provenance links respectively. Route-profile v3 carries `wslDistributionName` separately from the canonical distro release. Keep `CandidateOnly`, `NotRun`, and `NotEstablished` labels where independent evidence is absent. A producer success does not establish RTL correctness or target qualification.

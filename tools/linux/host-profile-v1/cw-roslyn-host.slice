@@ -1,0 +1,9 @@
+[Unit]
+Description=CircuitWeave Roslyn generator sandbox finite budget
+
+[Slice]
+CPUQuota=50%
+CPUQuotaPeriodSec=100ms
+MemoryMax=2G
+MemorySwapMax=0
+TasksMax=128

@@ -24,8 +24,14 @@ def main() -> int:
         if not stat.S_ISREG(executable.stat().st_mode) or not stat.S_ISDIR(stdlib.stat().st_mode):
             raise ValueError("Python executable and stdlib must resolve to regular x64 runtime inputs")
         with executable.open("rb") as source:
-            if source.read(20)[:4] != b"\x7fELF":
-                raise ValueError("Python executable is not a Linux ELF")
+            header = source.read(64)
+            if (len(header) != 64 or header[:4] != b"\x7fELF" or header[4] != 2 or
+                    header[5] != 1 or header[6] != 1 or
+                    int.from_bytes(header[16:18], "little") not in (2, 3) or
+                    int.from_bytes(header[18:20], "little") != 62 or
+                    int.from_bytes(header[20:24], "little") != 1 or
+                    int.from_bytes(header[52:54], "little") != 64):
+                raise ValueError("Python executable is not a valid little-endian Linux x86-64 ELF64 executable")
         destination = args.bundle_dir
         if not destination.is_absolute():
             raise ValueError("--bundle-dir must be absolute")

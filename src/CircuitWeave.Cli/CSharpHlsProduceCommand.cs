@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using CircuitWeave.Backend;
 using CircuitWeave.Backend.Circt;
 using CircuitWeave.Bindings;
@@ -462,6 +463,11 @@ internal static class CSharpHlsProduceCommand
             }
             CSharpHlsRtlLocationMapV1 rtlLocationMap = BuildRtlLocationMap(parsed.SnapshotDigest!,
                 request.Companion.Sha256, designIndexEntries);
+            Dictionary<string, CSharpHlsRtlLocationRowV1> rtlLocationsByRoot =
+                rtlLocationMap.Roots.ToDictionary(row => row.RootId, StringComparer.Ordinal);
+            for (int i = 0; i < designIndexEntries.Count; i++)
+                if (rtlLocationsByRoot.TryGetValue(designIndexEntries[i].RootId, out CSharpHlsRtlLocationRowV1? location))
+                    designIndexEntries[i] = designIndexEntries[i] with { RtlMapping = location.Status };
             byte[] rtlLocationMapBytes = CSharpHlsRtlLocationMapCodecV1.Serialize(rtlLocationMap);
             designArtifacts.Add(new(CSharpHlsRtlLocationMapCodecV1.ArtifactId,
                 StudioArtifactKind.CandidateRunProvenance, CSharpHlsRtlLocationMapCodecV1.FileName,
@@ -504,8 +510,8 @@ internal static class CSharpHlsProduceCommand
                 artifacts.Single(artifact => artifact.Id == id);
             string? evidenceRtlId = selectedEvidenceRoot.RtlArtifactId;
             string? evidenceRtlSha = selectedEvidenceRoot.RtlArtifactSha256;
-            CSharpHlsPublicationEvidenceV1 publicationEvidence = new(
-                CSharpHlsPublicationEvidenceCodecV1.Schema, "CandidateOnly", "NotRun",
+            CSharpHlsPublicationEvidenceV3 publicationEvidence = new(
+                CSharpHlsPublicationEvidenceCodecV3.Schema, "CandidateOnly", "NotRun",
                 Sha(bytes), request.CaptureSha256, producerImageSha256, producerSourceSnapshotSha256,
                 parsed.SnapshotDigest!, request.Companion.Sha256,
                 new("csharp-hls-source-inventory", PinSupplement(sourceSupplements, "csharp-hls-source-inventory").Sha256),
@@ -516,18 +522,18 @@ internal static class CSharpHlsProduceCommand
                 new("csharp-hls-design-index", designIndexSha),
                 selectedEvidenceRoot.RtlStatus ?? "NotRun", selectedEvidenceRoot.RtlMapping ?? "Unmapped",
                 evidenceRtlId is not null && evidenceRtlSha is not null
-                    ? new(evidenceRtlId, evidenceRtlSha) : null);
-            byte[] publicationEvidenceBytes = CSharpHlsPublicationEvidenceCodecV1.Serialize(publicationEvidence);
+                    ? new(evidenceRtlId, evidenceRtlSha) : null,
+                new(CSharpHlsRtlLocationMapCodecV1.ArtifactId, Sha(rtlLocationMapBytes)));
+            byte[] publicationEvidenceBytes = CSharpHlsPublicationEvidenceCodecV3.Serialize(publicationEvidence);
             string publicationEvidenceSha = Sha(publicationEvidenceBytes);
             StudioSupplementArtifact publicationEvidenceArtifact = new(
-                CSharpHlsPublicationEvidenceCodecV1.ArtifactId, StudioArtifactKind.CandidateRunProvenance,
-                CSharpHlsPublicationEvidenceCodecV1.FileName, publicationEvidenceBytes, publicationEvidenceSha);
-            byte[] atomicReceiptBytes = CSharpHlsAtomicProducerReceiptCodecV2.Serialize(publicationEvidence,
-                new(CSharpHlsRtlLocationMapCodecV1.ArtifactId, Sha(rtlLocationMapBytes)));
+                CSharpHlsPublicationEvidenceCodecV3.ArtifactId, StudioArtifactKind.CandidateRunProvenance,
+                CSharpHlsPublicationEvidenceCodecV3.FileName, publicationEvidenceBytes, publicationEvidenceSha);
+            byte[] atomicReceiptBytes = CSharpHlsAtomicProducerReceiptCodecV4.Serialize(publicationEvidence);
             string atomicReceiptSha = Sha(atomicReceiptBytes);
             StudioSupplementArtifact atomicReceiptArtifact = new(
-                CSharpHlsAtomicProducerReceiptCodecV2.ArtifactId, StudioArtifactKind.CandidateRunProvenance,
-                CSharpHlsAtomicProducerReceiptCodecV2.FileName, atomicReceiptBytes, atomicReceiptSha);
+                CSharpHlsAtomicProducerReceiptCodecV4.ArtifactId, StudioArtifactKind.CandidateRunProvenance,
+                CSharpHlsAtomicProducerReceiptCodecV4.FileName, atomicReceiptBytes, atomicReceiptSha);
             var publication = new StudioCompilerPublicationRequest("csharp-hls-" + intent.SemanticId,
                 "C# HLS candidate " + intent.ModuleName, "csharp-hls-" + parsed.SnapshotDigest![..12],
                 validated.Validated, new HwTargetDescription(request.Target.Name, request.Target.Family,
@@ -635,11 +641,11 @@ internal static class CSharpHlsProduceCommand
             Console.WriteLine(JsonSerializer.Serialize(new { status = "CandidateOnly", code = "CWHLS0000",
                 snapshotDigest = parsed.SnapshotDigest, hwirSha256 = Convert.ToHexString(SHA256.HashData(hwir)).ToLowerInvariant(),
                 publication = receipt.StableManifestPath, studioSnapshot = receipt.SnapshotDigest,
-                publicationEvidence = new { schema = CSharpHlsPublicationEvidenceCodecV1.Schema,
-                    artifactId = CSharpHlsPublicationEvidenceCodecV1.ArtifactId,
+                publicationEvidence = new { schema = CSharpHlsPublicationEvidenceCodecV3.Schema,
+                    artifactId = CSharpHlsPublicationEvidenceCodecV3.ArtifactId,
                     sha256 = publicationEvidenceSha },
-                atomicReceipt = new { schema = CSharpHlsAtomicProducerReceiptCodecV2.Schema,
-                    artifactId = CSharpHlsAtomicProducerReceiptCodecV2.ArtifactId,
+                atomicReceipt = new { schema = CSharpHlsAtomicProducerReceiptCodecV4.Schema,
+                    artifactId = CSharpHlsAtomicProducerReceiptCodecV4.ArtifactId,
                     sha256 = atomicReceiptSha },
                 receipt = receiptView,
                 sourceMaps = result.SourceMaps, independentlyVerified = false,
@@ -758,11 +764,58 @@ internal static class CSharpHlsProduceCommand
     {
         List<CSharpHlsRtlLocationRowV1> rows = [];
         foreach (CSharpHlsDesignIndexEntryV1 root in roots.OrderBy(item => item.RootId, StringComparer.Ordinal))
-            rows.Add(new(root.RootId, "Unmapped",
-                BoundMessage("Independent source-to-HWIR-to-RTL confirmation is unavailable."),
+        {
+            string reason = root.RtlStatus == "CandidateOnly" && root.RtlArtifactId is not null &&
+                root.RtlArtifactSha256 is not null
+                ? "No independent source-to-RTL equivalence verifier established lineage; RTL location remains Unmapped even when structural locations are available."
+                : "No candidate RTL artifact is available for independent source-to-HWIR-to-RTL verification.";
+            rows.Add(new(root.RootId, "Unmapped", BoundMessage(reason),
                 null, null, null, null, null, null, null, null, null, null, null,
                 null, null, null, null, null, null));
+        }
         return new(CSharpHlsRtlLocationMapCodecV1.Schema, snapshotSha256, companionSha256, rows);
+    }
+
+    internal static bool TryFindUniqueResultAssignment(string rtlText, out string moduleName,
+        out int line, out int column)
+    {
+        moduleName = string.Empty;
+        line = column = 0;
+        string[] lines = rtlText.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
+        List<(string Name, int Start, int End)> modules = [];
+        int currentStart = -1;
+        string? currentName = null;
+        for (int i = 0; i < lines.Length; i++)
+        {
+            Match start = Regex.Match(lines[i], @"^\s*module\s+([A-Za-z_][A-Za-z0-9_$]*)\b");
+            if (start.Success)
+            {
+                if (currentStart >= 0) return false;
+                currentStart = i;
+                currentName = start.Groups[1].Value;
+            }
+            if (currentStart >= 0 && Regex.IsMatch(lines[i], @"^\s*endmodule\b"))
+            {
+                modules.Add((currentName!, currentStart, i));
+                currentStart = -1;
+                currentName = null;
+            }
+        }
+        if (currentStart >= 0 || modules.Count != 1) return false;
+        (string name, int moduleStart, int moduleEnd) = modules[0];
+        string body = string.Join("\n", lines[moduleStart..(moduleEnd + 1)]);
+        if (!Regex.IsMatch(body, @"\boutput\b[^;)]*\bresult\b", RegexOptions.Singleline)) return false;
+        List<(int Line, int Column)> assignments = [];
+        for (int i = moduleStart; i <= moduleEnd; i++)
+        {
+            Match assignment = Regex.Match(lines[i], @"^(\s*)assign\s+result\s*=");
+            if (assignment.Success) assignments.Add((i + 1, assignment.Groups[1].Length + 1));
+        }
+        if (assignments.Count != 1) return false;
+        moduleName = name;
+        line = assignments[0].Line;
+        column = assignments[0].Column;
+        return true;
     }
 
     private static (string Status, CSharpHlsSourceHwirMappingV1[] Rows, int Omitted) BuildSourceHwirMappings(

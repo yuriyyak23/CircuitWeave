@@ -32,6 +32,12 @@ public sealed record CSharpHlsSemanticContextBindingResultV1(
     string? ContextSha256 = null,
     byte[]? ContextBytes = null);
 
+/// <summary>Externally pinned trust material used to confirm signed zero-output generator observations.</summary>
+public sealed record CSharpHlsGeneratorAttestationTrustV1(
+    string KeyId,
+    byte[] PublicKeyPem,
+    string PublicKeySha256);
+
 /// <summary>
 /// Creates the semantic request without evaluating or rebuilding a capture. The capture's exact bytes,
 /// external pin, project graph, compiler inputs and generator lineage are carried forward unchanged.
@@ -53,7 +59,8 @@ public static class CSharpHlsSemanticRequestFactoryV1
     public static CSharpHlsSemanticRequestFactoryResultV1 Create(
         ReadOnlySpan<byte> captureBytes,
         string expectedCaptureSha256,
-        CSharpHlsSemanticRequestContextV1 context)
+        CSharpHlsSemanticRequestContextV1 context,
+        CSharpHlsGeneratorAttestationTrustV1? generatorTrust = null)
     {
         try
         {
@@ -79,9 +86,11 @@ public static class CSharpHlsSemanticRequestFactoryV1
                 return Refuse("CWHLS1002", "Semantic context profile or companion byte pin is invalid.");
             if (!string.Equals(context.Configuration, capture.Configuration, StringComparison.Ordinal))
                 return Refuse("CWHLS1013", "Semantic context configuration does not match the captured project configuration.");
+            if (capture.SdkVersion != context.Toolchain.SdkVersion)
+                return Refuse("CWHLS1006", "Semantic context SDK does not match the SDK recorded in the capture.");
 
-            if (HasUnobservedGenerators(capture.Snapshot))
-                return Refuse("CWHLS1017", "Captured analyzer inputs require generated sources or an explicit zero-output generator observation.");
+            if (HasUnobservedGenerators(capture.Snapshot, generatorTrust))
+                return Refuse("CWHLS1017", "Captured analyzer inputs require generated sources or a zero-output observation with its signed generator attestation.");
             string requestSchema = capture.SchemaVersion == CSharpHlsProjectCaptureV1.SchemaWithIncomingGlobalProperties
                 ? CSharpHlsRequestReaderV2.SchemaWithIncomingGlobalProperties
                 : capture.SchemaVersion == CSharpHlsProjectCaptureV1.SchemaWithFrameworkReferenceProfile
@@ -124,7 +133,8 @@ public static class CSharpHlsSemanticRequestFactoryV1
     /// Root, intent, source pins and capture bytes remain unchanged and are validated by the request reader.
     /// </summary>
     public static CSharpHlsSemanticContextBindingResultV1 BindCompanionToCapture(
-        ReadOnlySpan<byte> captureBytes, string expectedCaptureSha256, ReadOnlySpan<byte> contextBytes)
+        ReadOnlySpan<byte> captureBytes, string expectedCaptureSha256, ReadOnlySpan<byte> contextBytes,
+        CSharpHlsGeneratorAttestationTrustV1? generatorTrust = null)
     {
         try
         {
@@ -153,8 +163,10 @@ public static class CSharpHlsSemanticRequestFactoryV1
                 return BindRefuse("CWHLS1002", "Semantic context profile or companion byte pin is invalid.");
             if (context.Configuration != capture.Configuration)
                 return BindRefuse("CWHLS1013", "Semantic context configuration does not match the captured project configuration.");
-            if (HasUnobservedGenerators(capture.Snapshot))
-                return BindRefuse("CWHLS1017", "Captured analyzer inputs require generated sources or an explicit zero-output generator observation.");
+            if (capture.SdkVersion != context.Toolchain.SdkVersion)
+                return BindRefuse("CWHLS1006", "Semantic context SDK does not match the SDK recorded in the capture.");
+            if (HasUnobservedGenerators(capture.Snapshot, generatorTrust))
+                return BindRefuse("CWHLS1017", "Captured analyzer inputs require generated sources or a zero-output observation with its signed generator attestation.");
 
             string requestSchema = capture.SchemaVersion == CSharpHlsProjectCaptureV1.SchemaWithIncomingGlobalProperties
                 ? CSharpHlsRequestReaderV2.SchemaWithIncomingGlobalProperties
@@ -193,7 +205,8 @@ public static class CSharpHlsSemanticRequestFactoryV1
                 CompanionBytes = reboundCompanion,
                 CompanionSha256 = Sha256(reboundCompanion)
             };
-            CSharpHlsSemanticRequestFactoryResultV1 finalCheck = Create(captureBytes, expectedCaptureSha256, rebound);
+            CSharpHlsSemanticRequestFactoryResultV1 finalCheck = Create(captureBytes, expectedCaptureSha256, rebound,
+                generatorTrust);
             if (finalCheck.Status != "Ready") return BindRefuse(finalCheck.Code, finalCheck.Message);
             byte[] canonicalContext = JsonSerializer.SerializeToUtf8Bytes(rebound, StrictJson);
             return new("Ready", "CWHLS2010", "Companion snapshot digest rebound to the exact observed capture.",
@@ -208,14 +221,9 @@ public static class CSharpHlsSemanticRequestFactoryV1
 
     public static string Sha256(ReadOnlySpan<byte> bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
 
-    private static bool HasUnobservedGenerators(CSharpHlsSnapshotV1 snapshot)
-    {
-        static bool Unobserved(CSharpHlsProjectNodeSnapshotV1 node) =>
-            node.GeneratorInputs?.Analyzers.Count > 0 && node.GeneratedSources is not { Count: > 0 } &&
-            node.GeneratorObservation is null || node.ProjectReferences.Any(Unobserved);
-        return snapshot.GeneratorInputs?.Analyzers.Count > 0 && snapshot.GeneratedSources is not { Count: > 0 } &&
-               snapshot.GeneratorObservation is null || (snapshot.ProjectReferences ?? []).Any(Unobserved);
-    }
+    private static bool HasUnobservedGenerators(CSharpHlsSnapshotV1 snapshot,
+        CSharpHlsGeneratorAttestationTrustV1? generatorTrust) =>
+        CSharpHlsGeneratorAttestationVerifierV1.HasUnconfirmedAnalyzerOutputs(snapshot, generatorTrust);
 
     // Request schemas v4+ distinguish an observed empty output set from an absent output record.
     // The capture remains byte-identical; only the canonical request view receives empty arrays.

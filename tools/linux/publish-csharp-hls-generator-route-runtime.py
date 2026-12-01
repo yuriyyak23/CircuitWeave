@@ -19,12 +19,25 @@ SCHEMA_V3 = "circuitweave.studio.csharp-hls-generator-route-runtime-lock/v3"
 SCHEMA_V4 = "circuitweave.studio.csharp-hls-generator-route-runtime-lock/v4"
 SCHEMA_V5 = "circuitweave.studio.csharp-hls-generator-route-runtime-lock/v5"
 SCHEMA_V6 = "circuitweave.studio.csharp-hls-generator-route-runtime-lock/v6"
+SCHEMA_V7 = "circuitweave.studio.csharp-hls-generator-route-runtime-lock/v7"
+SCHEMA_V8 = "circuitweave.studio.csharp-hls-generator-route-runtime-lock/v8"
+SCHEMA_V9 = "circuitweave.studio.csharp-hls-generator-route-runtime-lock/v9"
+PATH_ENCODING = "percent-utf8-upper-hex-v1"
 SYSTEM_LOCK_PATH = "provenance/system-runtime/system-lock.json"
 SYSTEM_MANIFEST_PATH = "provenance/system-runtime/inputs.v1.json"
 SYSTEM_RECEIPT_PATH = "provenance/system-runtime/acquisition-receipt.json"
 SYSTEM_SOURCE_EVIDENCE_PATH = "provenance/system-runtime/source-evidence.tar.gz"
 SYSTEM_PACKAGE_FILE_INVENTORY_PATH = "provenance/system-runtime/package-file-inventory.v1.json"
 SYSTEM_PACKAGE_FILE_INVENTORY_SCHEMA = "circuitweave.csharp-hls-route-system-runtime-file-inventory/v1"
+CGROUP_HELPER_LOCK_NAME = "csharp-hls-cgroup-helper-runtime-lock.v1.json"
+CGROUP_HELPER_LOCK_PATH = "provenance/cw-cgroup-dir/" + CGROUP_HELPER_LOCK_NAME
+CGROUP_HELPER_LOCK_SCHEMA = "circuitweave.csharp-hls-route-cgroup-helper-runtime-lock/v1"
+CGROUP_HELPER_RECEIPT_SCHEMA = "circuitweave.csharp-hls-route-cgroup-helper-build-receipt/v1"
+CGROUP_HELPER_PIN_PATH = Path(__file__).with_name("pins") / "csharp-hls-route-cgroup-helper-inputs.v1.json"
+_CGROUP_HELPER_BUILD_PATH = Path(__file__).with_name("build-csharp-hls-route-cgroup-helper.py")
+_CGROUP_HELPER_BUILD_SPEC = importlib.util.spec_from_file_location("cwhls_route_cgroup_helper_build", _CGROUP_HELPER_BUILD_PATH)
+_CGROUP_HELPER_BUILD = importlib.util.module_from_spec(_CGROUP_HELPER_BUILD_SPEC)
+_CGROUP_HELPER_BUILD_SPEC.loader.exec_module(_CGROUP_HELPER_BUILD)
 _ACQUIRER_PATH = Path(__file__).with_name("acquire-csharp-hls-route-system-runtime.py")
 _ACQUIRER_SPEC = importlib.util.spec_from_file_location("cwhls_route_system_acquirer", _ACQUIRER_PATH)
 _ACQUIRER = importlib.util.module_from_spec(_ACQUIRER_SPEC)
@@ -34,9 +47,12 @@ _SOURCE_VERIFIER_SPEC = importlib.util.spec_from_file_location("cwhls_route_syst
 _SOURCE_VERIFIER = importlib.util.module_from_spec(_SOURCE_VERIFIER_SPEC)
 _SOURCE_VERIFIER_SPEC.loader.exec_module(_SOURCE_VERIFIER)
 MAX_FILES = 10_000
+MAX_FILES_V7 = 30_000
 MAX_FILE_BYTES = 512 * 1024 * 1024
 MAX_TOTAL_BYTES = 8 * 1024 * 1024 * 1024
 MAX_LOCK_BYTES = 8 * 1024 * 1024
+_PORTABLE_PATH_BYTE = re.compile(rb"[A-Za-z0-9._+-]")
+_UPPER_HEX = frozenset("0123456789ABCDEF")
 EXECUTABLES = {
     "usr/bin/python3", "capture/dotnet/dotnet", "usr/bin/bwrap",
     "usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2", "usr/bin/dash", "usr/bin/cw-cgroup-dir",
@@ -44,7 +60,7 @@ EXECUTABLES = {
     "core/tools/linux/run-csharp-hls-generator-observe.py",
 }
 REQUIRED = EXECUTABLES | {
-    "usr/lib/x86_64-linux-gnu/libsystemd-shared-259.so",
+    "usr/lib/x86_64-linux-gnu/systemd/libsystemd-shared-259.so",
     "usr/lib/x86_64-linux-gnu/libcrypt.so.1",
     "core/CircuitWeave.Cli.dll", "core/tools/linux/run-csharp-hls-generator-route.py",
     "core/tools/linux/run-csharp-hls-generator-observe.py",
@@ -58,6 +74,66 @@ def sha256(path: Path) -> str:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def encode_portable_posix_path(raw: str) -> str:
+    """Encode a POSIX UTF-8 path into the route lock's portable path alphabet."""
+    if not isinstance(raw, str) or not raw or raw.startswith("/") or "\0" in raw:
+        raise ValueError("POSIX lock path is empty, absolute or contains NUL")
+    encoded_components = []
+    for component in raw.split("/"):
+        if component in ("", ".", ".."):
+            raise ValueError("POSIX lock path contains an empty or traversal component")
+        try:
+            data = component.encode("utf-8", errors="strict")
+        except UnicodeEncodeError as error:
+            raise ValueError("POSIX lock path is not valid UTF-8") from error
+        encoded = []
+        for value in data:
+            byte = bytes((value,))
+            if _PORTABLE_PATH_BYTE.fullmatch(byte):
+                encoded.append(chr(value))
+            else:
+                encoded.append(f"%{value:02X}")
+        encoded_components.append("".join(encoded))
+    return "/".join(encoded_components)
+
+
+def decode_portable_posix_path(encoded: str) -> str:
+    """Decode only canonical uppercase percent-encoded UTF-8 POSIX lock paths."""
+    if not isinstance(encoded, str) or not encoded or encoded.startswith("/") or "\\" in encoded:
+        raise ValueError("encoded POSIX lock path is empty, absolute or contains a raw backslash")
+    decoded_components = []
+    for component in encoded.split("/"):
+        if not component:
+            raise ValueError("encoded POSIX lock path contains an empty component")
+        data = bytearray()
+        index = 0
+        while index < len(component):
+            character = component[index]
+            if character == "%":
+                if (index + 2 >= len(component) or component[index + 1] not in _UPPER_HEX or
+                        component[index + 2] not in _UPPER_HEX):
+                    raise ValueError("encoded POSIX lock path contains a malformed or noncanonical escape")
+                data.append(int(component[index + 1:index + 3], 16))
+                index += 3
+                continue
+            value = ord(character)
+            if value > 0x7F or not _PORTABLE_PATH_BYTE.fullmatch(bytes((value,))):
+                raise ValueError("encoded POSIX lock path contains an unescaped byte")
+            data.append(value)
+            index += 1
+        try:
+            decoded = data.decode("utf-8", errors="strict")
+        except UnicodeDecodeError as error:
+            raise ValueError("encoded POSIX lock path is not valid UTF-8") from error
+        if decoded in ("", ".", "..") or "\0" in decoded or "/" in decoded:
+            raise ValueError("encoded POSIX lock path decodes to an unsafe component")
+        decoded_components.append(decoded)
+    result = "/".join(decoded_components)
+    if encode_portable_posix_path(result) != encoded:
+        raise ValueError("encoded POSIX lock path is not canonical")
+    return result
 
 
 def unique_object(pairs):
@@ -86,10 +162,39 @@ def load_json_with_sha(path: Path):
     return json.loads(data.decode("utf-8"), object_pairs_hook=unique_object), hashlib.sha256(data).hexdigest()
 
 
+def verify_cgroup_helper_bundle(root: Path, expected_lock_sha256: str,
+                                pin_path: Path | None = None):
+    """Use the builder's strict verifier as the single source of helper-bundle validation."""
+    pin_path = pin_path or CGROUP_HELPER_PIN_PATH
+    try:
+        lock, validated_rows = _CGROUP_HELPER_BUILD.verify_bundle(root, expected_lock_sha256, pin_path)
+    except _CGROUP_HELPER_BUILD.Refused as error:
+        raise ValueError(str(error)) from error
+    helper_root = root.resolve(strict=True)
+    mapped = []
+    for row in validated_rows:
+        relative = row["path"]
+        source = helper_root.joinpath(*relative.split("/"))
+        mapped.append((relative, source, row["bytes"], row["sha256"], relative == lock["binaryPath"]))
+    lock_source = helper_root / CGROUP_HELPER_LOCK_NAME
+    mapped.append((CGROUP_HELPER_LOCK_PATH, lock_source, lock_source.stat().st_size,
+                   expected_lock_sha256, False))
+    component = {"lockSha256": expected_lock_sha256, "lockPath": CGROUP_HELPER_LOCK_PATH,
+        "sourceCommit": lock["sourceCommit"], "sourceSnapshotSha256": lock["sourceSnapshotSha256"],
+        "sourceSha256": lock["sourceSha256"], "licenseSha256": lock["licenseSha256"],
+        "buildReceiptSha256": lock["buildReceiptSha256"],
+        "toolchainIdentitySha256": lock["toolchainIdentitySha256"],
+        "binaryPath": lock["binaryPath"], "binarySha256": lock["binarySha256"],
+        "binaryBytes": lock["binaryBytes"], "fileCount": lock["fileCount"],
+        "totalBytes": lock["totalBytes"]}
+    return component, mapped
+
+
 def verify_system_acquisition(manifest_path: Path, acquired_root: Path,
                               source_evidence_path: Path | None = None,
                               required_system_rows: list[tuple] | None = None,
-                              verified_inventory_out: list[dict] | None = None):
+                              verified_inventory_out: list[dict] | None = None,
+                              path_encoding: str | None = None):
     manifest, manifest_bytes = _ACQUIRER.load_manifest(manifest_path)
     receipt_path = acquired_root / _ACQUIRER.RECEIPT_FILENAME
     info = receipt_path.lstat()
@@ -325,7 +430,9 @@ def verify_system_acquisition(manifest_path: Path, acquired_root: Path,
     if required_system_rows is not None:
         acquired_by_path = {row["path"]: row for row in rows}
         for relative, _source, size, digest, _executable in required_system_rows:
-            acquired = acquired_by_path.get(relative)
+            raw_relative = (decode_portable_posix_path(relative)
+                            if path_encoding == PATH_ENCODING else relative)
+            acquired = acquired_by_path.get(raw_relative)
             if (acquired is None or acquired["bytes"] != size or
                     acquired["sha256"] != digest.lower()):
                 raise ValueError(
@@ -344,25 +451,45 @@ def reject_v4_symlink_inputs(system_lock_path: Path, manifest_path: Path):
         raise ValueError("v4 system acquisition manifest must not be a symlink")
 
 
-def component_rows(root: Path, lock_path: Path, kind: str):
+def component_rows(root: Path, lock_path: Path, kind: str, *, path_encoding: str | None = None):
     doc, lock_sha = load_json_with_sha(lock_path)
     if kind == "core":
         schema = doc.get("schema")
         if (schema not in ("circuitweave.csharp-hls-runtime-lock/v1",
-                           "circuitweave.csharp-hls-runtime-lock/v2") or
+                           "circuitweave.csharp-hls-runtime-lock/v2",
+                           "circuitweave.csharp-hls-runtime-lock/v3",
+                           "circuitweave.csharp-hls-runtime-lock/v4") or
                 doc.get("rid") != "linux-x64" or doc.get("selfContained") is not True or
                 not isinstance(doc.get("sourceHead"), str) or len(doc["sourceHead"]) != 40 or
                 any(ch not in "0123456789abcdefABCDEF" for ch in doc["sourceHead"]) or
                 not isinstance(doc.get("sourceSnapshotSha256"), str) or len(doc["sourceSnapshotSha256"]) != 64 or
                 any(ch not in "0123456789abcdefABCDEF" for ch in doc["sourceSnapshotSha256"])):
             raise ValueError("Core producer lock schema or identity is unsupported")
-        if schema == "circuitweave.csharp-hls-runtime-lock/v2":
+        if schema in ("circuitweave.csharp-hls-runtime-lock/v2",
+                      "circuitweave.csharp-hls-runtime-lock/v3",
+                      "circuitweave.csharp-hls-runtime-lock/v4"):
             toolchain = doc.get("buildToolchain")
             expected_toolchain_fields = {"schema", "sdkVersion", "sdkTreeSha256", "sdkFileCount",
                                          "sdkTotalBytes", "sdkArchiveSha512Expected",
                                          "acquisitionManifestSha256Expected", "globalJsonSha256", "publishProfile"}
+            if schema in ("circuitweave.csharp-hls-runtime-lock/v3",
+                          "circuitweave.csharp-hls-runtime-lock/v4"):
+                expected_toolchain_fields.add("captureAcquisition")
+                capture_binding = toolchain.get("captureAcquisition") if isinstance(toolchain, dict) else None
+                binding_fields = {"lockSha256", "receiptSha256", "manifestSha256", "treeSha256",
+                                  "fileCount", "totalBytes"}
+                if (not isinstance(capture_binding, dict) or set(capture_binding) != binding_fields or
+                        any(not isinstance(capture_binding.get(field), str) or
+                            not re.fullmatch(r"[0-9a-f]{64}", capture_binding[field])
+                            for field in ("lockSha256", "receiptSha256", "manifestSha256", "treeSha256")) or
+                        type(capture_binding.get("fileCount")) is not int or capture_binding["fileCount"] < 1 or
+                        type(capture_binding.get("totalBytes")) is not int or capture_binding["totalBytes"] < 1):
+                    raise ValueError("Core producer capture-acquisition binding is malformed")
             if (not isinstance(toolchain, dict) or set(toolchain) != expected_toolchain_fields or
-                    toolchain.get("schema") != "circuitweave.csharp-hls-build-toolchain/v1" or
+                    toolchain.get("schema") != ("circuitweave.csharp-hls-build-toolchain/v2"
+                        if schema in ("circuitweave.csharp-hls-runtime-lock/v3",
+                                      "circuitweave.csharp-hls-runtime-lock/v4")
+                        else "circuitweave.csharp-hls-build-toolchain/v1") or
                     toolchain.get("sdkVersion") != "11.0.100" or
                     not isinstance(toolchain.get("sdkTreeSha256"), str) or len(toolchain["sdkTreeSha256"]) != 64 or
                     any(ch not in "0123456789abcdef" for ch in toolchain["sdkTreeSha256"]) or
@@ -404,6 +531,7 @@ def component_rows(root: Path, lock_path: Path, kind: str):
         raise ValueError("unknown component type")
 
     mapped = []
+    core_image_rows = []
     seen = set()
     previous = ""
     for row in rows:
@@ -412,29 +540,46 @@ def component_rows(root: Path, lock_path: Path, kind: str):
         else:
             relative, size = row.get("path"), row.get("bytes")
         digest = row.get("sha256")
-        if (not isinstance(relative, str) or relative.startswith("/") or "\\" in relative or
-                any(part in ("", ".", "..") for part in relative.split("/")) or
+        if not isinstance(relative, str):
+            raise ValueError(f"invalid or duplicate {kind} lock entry")
+        if path_encoding == PATH_ENCODING:
+            raw_relative = (decode_portable_posix_path(relative) if kind == "system" else relative)
+            output_relative = (relative if kind == "system" else encode_portable_posix_path(relative))
+        else:
+            raw_relative = relative
+            output_relative = relative
+        if (not raw_relative or raw_relative.startswith("/") or
+                (path_encoding != PATH_ENCODING and "\\" in raw_relative) or
+                any(part in ("", ".", "..") for part in raw_relative.split("/")) or
+                "\0" in raw_relative or
                 not isinstance(size, int) or isinstance(size, bool) or size < 0 or size > MAX_FILE_BYTES or
                 not isinstance(digest, str) or len(digest) != 64 or
-                any(ch not in "0123456789abcdefABCDEF" for ch in digest) or relative in seen):
+                any(ch not in "0123456789abcdefABCDEF" for ch in digest) or output_relative in seen):
             raise ValueError(f"invalid or duplicate {kind} lock entry")
-        if previous and relative <= previous:
+        if previous and output_relative <= previous:
             raise ValueError(f"{kind} component lock entries are not ordered by portable path")
-        previous = relative
-        seen.add(relative)
-        source = root.joinpath(*relative.split("/"))
+        previous = output_relative
+        seen.add(output_relative)
+        source = root.joinpath(*raw_relative.split("/"))
         info = source.lstat()
         if not stat.S_ISREG(info.st_mode) or info.st_size != size or sha256(source) != digest.lower():
-            raise ValueError(f"stale or non-regular {kind} input: {relative}")
+            raise ValueError(f"stale or non-regular {kind} input: {raw_relative}")
         if kind == "capture":
             executable = row.get("executable")
             if not isinstance(executable, bool):
                 raise ValueError("capture SDK executable marker is malformed")
         elif kind == "core":
             executable = False
+            core_image_rows.append((raw_relative, source, size, digest.lower(), executable))
         else:
             executable = False
-        mapped.append((relative, source, size, digest.lower(), executable))
+        mapped.append((output_relative, source, size, digest.lower(), executable))
+    if kind == "core" and doc.get("schema") == "circuitweave.csharp-hls-runtime-lock/v4":
+        expected_image = doc.get("producerImageSha256")
+        source_snapshot = doc["sourceSnapshotSha256"]
+        if (not isinstance(expected_image, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_image) or
+                producer_image_sha256(core_image_rows, source_snapshot) != expected_image):
+            raise ValueError("Core producer image SHA-256 does not match the v4 locked file closure")
     return mapped, doc.get("sourceSnapshotSha256") if kind == "core" else None, lock_sha, doc
 
 
@@ -447,9 +592,50 @@ def producer_image_sha256(core_rows, source_snapshot: str) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-def python_closure_sha256(rows) -> str:
+def verify_core_capture_binding(core_doc: dict, capture_doc: dict, capture_lock_sha: str,
+                                capture_rows: list[tuple[str, Path, int, str, bool]]) -> None:
+    """Cross-check Core v3/v4 build SDK acquisition pins against exact captured runtime rows."""
+    if core_doc.get("schema") not in ("circuitweave.csharp-hls-runtime-lock/v3",
+                                       "circuitweave.csharp-hls-runtime-lock/v4"):
+        return
+    toolchain = core_doc["buildToolchain"]
+    binding = toolchain["captureAcquisition"]
+    acquisition = capture_doc["acquisition"]
+    if (binding["lockSha256"] != capture_lock_sha or
+            binding["receiptSha256"] != acquisition["receiptSha256"] or
+            binding["manifestSha256"] != acquisition["manifestSha256"] or
+            binding["treeSha256"] != acquisition["treeSha256"] or
+            binding["fileCount"] != capture_doc["fileCount"] or
+            binding["totalBytes"] != capture_doc["totalBytes"]):
+        raise ValueError("Core build capture-acquisition binding disagrees with the composed capture component")
+    tree_rows = [{"path": relative, "bytes": size, "sha256": digest, "executable": executable}
+                 for relative, _source, size, digest, executable in capture_rows]
+    tree_rows.sort(key=lambda row: row["path"].encode("utf-8"))
+    tree_sha = hashlib.sha256(json.dumps(tree_rows, ensure_ascii=False,
+        separators=(",", ":")).encode("utf-8")).hexdigest()
+    if (tree_sha != acquisition["treeSha256"] or len(tree_rows) != acquisition["fileCount"] or
+            sum(row["bytes"] for row in tree_rows) != acquisition["totalBytes"]):
+        raise ValueError("capture runtime rows do not match the acquisition tree")
+    sdk_prefix = "sdk/11.0.100/"
+    sdk_rows = [{"path": relative[len(sdk_prefix):], "kind": "file", "bytes": size,
+                 "sha256": digest, "executable": executable}
+                for relative, _source, size, digest, executable in capture_rows
+                if relative.startswith(sdk_prefix)]
+    sdk_rows.sort(key=lambda row: row["path"].encode("utf-8"))
+    sdk_sha = hashlib.sha256(b"circuitweave-csharp-hls-sdk-tree/v1\n" +
+        json.dumps(sdk_rows, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
+    if (sdk_sha != toolchain["sdkTreeSha256"] or len(sdk_rows) != toolchain["sdkFileCount"] or
+            sum(row["bytes"] for row in sdk_rows) != toolchain["sdkTotalBytes"]):
+        raise ValueError("Core build SDK subtree differs from the composed capture SDK")
+
+
+def python_closure_sha256(rows, *, path_encoding: str | None = None) -> str:
+    path_rows = [(encode_portable_posix_path(relative) if path_encoding == PATH_ENCODING else relative,
+                  size, digest)
+                 for relative, _source, size, digest, _executable in rows]
+    path_rows.sort(key=lambda row: row[0].encode("utf-8"))
     inventory = [{"path": relative, "bytes": size, "sha256": digest}
-                 for relative, _source, size, digest, _executable in sorted(rows, key=lambda row: row[0])]
+                 for relative, size, digest in path_rows]
     return hashlib.sha256(json.dumps(inventory, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
@@ -476,11 +662,36 @@ def python_rows(root: Path):
     return result
 
 
-def copy_locked(stage: Path, mapped_rows):
+def verify_python_package_coverage(python_runtime_rows, package_rows):
+    """Require the locked Python closure to be byte-identical to signed package inputs."""
+    acquired_by_path = {row["path"]: row for row in package_rows}
+    for relative, _source, size, digest, _executable in python_runtime_rows:
+        acquired = acquired_by_path.get(relative)
+        if (acquired is None or acquired["bytes"] != size or
+                acquired["sha256"] != digest.lower()):
+            raise ValueError(
+                "Python runtime file is not covered by the verified package acquisition: " + relative)
+
+
+def verify_python_route_mode_policy(python_runtime_rows):
+    """The route runs only its interpreter; stdlib sources are data, not executables."""
+    paths = {relative for relative, _source, _size, _digest, _executable in python_runtime_rows}
+    if "usr/bin/python3" not in paths:
+        raise ValueError("Python runtime is missing its executable usr/bin/python3 interpreter")
+    for relative, _source, _size, _digest, executable in python_runtime_rows:
+        expected = relative == "usr/bin/python3"
+        if bool(executable) != expected or bool(executable or relative in EXECUTABLES) != expected:
+            raise ValueError("Python runtime route executable mode is invalid: " + relative)
+
+
+def copy_locked(stage: Path, mapped_rows, *, path_encoding: str | None = None,
+                max_files: int = MAX_FILES):
     files = {}
     total = 0
     for relative, source, expected_size, expected_sha, executable in mapped_rows:
-        path = Path(relative)
+        materialized_relative = (decode_portable_posix_path(relative)
+                                 if path_encoding == PATH_ENCODING else relative)
+        path = Path(materialized_relative)
         if path.is_absolute() or any(part in ("", ".", "..") for part in path.parts):
             raise ValueError(f"unsafe composed runtime path: {relative}")
         target = stage.joinpath(*path.parts)
@@ -502,7 +713,7 @@ def copy_locked(stage: Path, mapped_rows):
         files[relative] = {"path": relative, "bytes": copied, "sha256": expected_sha,
                            "executable": bool(executable or relative in EXECUTABLES)}
         total += copied
-        if len(files) > MAX_FILES or copied > MAX_FILE_BYTES or total > MAX_TOTAL_BYTES:
+        if len(files) > max_files or copied > MAX_FILE_BYTES or total > MAX_TOTAL_BYTES:
             raise ValueError("composed generator runtime exceeds its locked size bounds")
     missing = REQUIRED - files.keys()
     if missing:
@@ -544,6 +755,8 @@ def main() -> int:
     parser.add_argument("--system-acquisition-manifest", type=Path)
     parser.add_argument("--system-acquired-runtime", type=Path)
     parser.add_argument("--system-source-evidence", type=Path)
+    parser.add_argument("--cgroup-helper-runtime", type=Path)
+    parser.add_argument("--cgroup-helper-lock-sha256")
     parser.add_argument("--python-runtime", type=Path, required=True,
                         help="locked at composition time; root contains usr/bin/python3 and its stdlib")
     parser.add_argument("--bundle-dir", type=Path, required=True)
@@ -551,6 +764,14 @@ def main() -> int:
                         help="short existing same-volume directory used to avoid Windows MAX_PATH during composition")
     args = parser.parse_args()
     try:
+        if (args.cgroup_helper_runtime is None) != (args.cgroup_helper_lock_sha256 is None):
+            raise ValueError("--cgroup-helper-runtime and --cgroup-helper-lock-sha256 must be supplied together")
+        if args.cgroup_helper_runtime is not None:
+            if (args.system_acquisition_manifest is None or args.system_acquired_runtime is None or
+                    args.system_source_evidence is None):
+                raise ValueError("route v9 cgroup helper requires source-verified system acquisition inputs")
+            if not re.fullmatch(r"[0-9a-f]{64}", args.cgroup_helper_lock_sha256):
+                raise ValueError("cgroup helper external lock SHA-256 is malformed")
         if (args.system_acquisition_manifest is None) != (args.system_acquired_runtime is None):
             raise ValueError("--system-acquisition-manifest and --system-acquired-runtime must be supplied together")
         if args.system_acquisition_manifest is None and args.system_source_evidence is not None:
@@ -575,23 +796,25 @@ def main() -> int:
         if destination.exists() or any(destination == root or destination in root.parents or root in destination.parents
                                        for root in roots):
             raise ValueError("bundle destination must be new and separate from every input tree")
-        core_rows, source_snapshot, core_lock_sha, core_doc = component_rows(
-            roots[0], args.core_lock.resolve(strict=True), "core")
-        if not isinstance(source_snapshot, str) or len(source_snapshot) != 64 or any(
-                ch not in "0123456789abcdefABCDEF" for ch in source_snapshot):
-            raise ValueError("Core source snapshot SHA-256 is malformed")
-        capture_rows, _, capture_lock_sha, capture_doc = component_rows(
-            roots[1], args.capture_lock.resolve(strict=True), "capture")
-        system_rows, _, system_lock_sha, _system_doc = component_rows(
-            roots[2], args.system_lock.resolve(strict=True), "system")
-        system_acquisition = None
-        system_package_inventory_bytes = None
+        helper_root = None
+        if args.cgroup_helper_runtime is not None:
+            if args.cgroup_helper_runtime.is_symlink():
+                raise ValueError("cgroup helper runtime root must not be a symlink")
+            helper_root = args.cgroup_helper_runtime.resolve(strict=True)
+            if not helper_root.is_dir() or any(helper_root == runtime or helper_root in runtime.parents or
+                    runtime in helper_root.parents for runtime in roots):
+                raise ValueError("cgroup helper runtime must be a separate real directory")
+            if destination == helper_root or destination in helper_root.parents or helper_root in destination.parents:
+                raise ValueError("bundle destination must be separate from the cgroup helper runtime")
+        acquired_root = None
+        manifest_path = None
+        source_evidence_path = None
         if args.system_acquisition_manifest is not None:
             acquired_root_input = args.system_acquired_runtime
             if acquired_root_input.is_symlink():
                 raise ValueError("acquired system runtime root must not be a symlink")
             acquired_root = acquired_root_input.resolve(strict=True)
-            if not acquired_root.is_dir() or any(acquired_root == root or acquired_root in root.parents or
+            if not acquired_root.is_dir() or any(acquired_root == root or root in acquired_root.parents or
                     root in acquired_root.parents for root in roots[:2] + roots[3:]):
                 raise ValueError("acquired system runtime must be a separate real directory")
             manifest_path = args.system_acquisition_manifest.resolve(strict=True)
@@ -602,9 +825,44 @@ def main() -> int:
                     any(source_evidence_path == runtime or source_evidence_path in runtime.parents
                         for runtime in roots)):
                 raise ValueError("system source evidence must be a separate input file outside runtime trees")
+            if helper_root is not None and (helper_root == acquired_root or helper_root in acquired_root.parents or
+                    acquired_root in helper_root.parents or helper_root == manifest_path or
+                    helper_root in manifest_path.parents or
+                    (source_evidence_path is not None and (helper_root == source_evidence_path or
+                        helper_root in source_evidence_path.parents))):
+                raise ValueError("cgroup helper runtime must be separate from system acquisition inputs")
+        core_lock_probe, _ = load_json_with_sha(args.core_lock.resolve(strict=True))
+        path_encoding = (PATH_ENCODING if (args.system_acquisition_manifest is not None and
+                                           source_evidence_path is not None) or
+                                           core_lock_probe.get("schema") in ("circuitweave.csharp-hls-runtime-lock/v3",
+                                                                               "circuitweave.csharp-hls-runtime-lock/v4") else None)
+        core_rows, source_snapshot, core_lock_sha, core_doc = component_rows(
+            roots[0], args.core_lock.resolve(strict=True), "core", path_encoding=path_encoding)
+        if not isinstance(source_snapshot, str) or len(source_snapshot) != 64 or any(
+                ch not in "0123456789abcdefABCDEF" for ch in source_snapshot):
+            raise ValueError("Core source snapshot SHA-256 is malformed")
+        capture_rows, _, capture_lock_sha, capture_doc = component_rows(
+            roots[1], args.capture_lock.resolve(strict=True), "capture", path_encoding=path_encoding)
+        system_rows, _, system_lock_sha, _system_doc = component_rows(
+            roots[2], args.system_lock.resolve(strict=True), "system", path_encoding=path_encoding)
+        if helper_root is not None:
+            if path_encoding != PATH_ENCODING or core_lock_probe.get("schema") not in (
+                    "circuitweave.csharp-hls-runtime-lock/v3", "circuitweave.csharp-hls-runtime-lock/v4"):
+                raise ValueError("route v9 requires pathEncoding and Core runtime lock v3/v4 capture linkage")
+            if any(row[0] == "usr/bin/cw-cgroup-dir" for row in system_rows):
+                raise ValueError("system runtime must exclude source-built usr/bin/cw-cgroup-dir")
+            helper_component, helper_rows = verify_cgroup_helper_bundle(
+                helper_root, args.cgroup_helper_lock_sha256, CGROUP_HELPER_PIN_PATH)
+        else:
+            helper_component, helper_rows = None, []
+        system_acquisition = None
+        system_package_inventory_bytes = None
+        if args.system_acquisition_manifest is not None:
+            assert acquired_root is not None and manifest_path is not None
             acquired_inventory = []
             manifest, receipt, manifest_bytes, receipt_bytes = verify_system_acquisition(
-                manifest_path, acquired_root, source_evidence_path, system_rows, acquired_inventory)
+                manifest_path, acquired_root, source_evidence_path, system_rows, acquired_inventory,
+                path_encoding=path_encoding)
             system_acquisition = {
                 "lockSha256": system_lock_sha,
                 "lockPath": SYSTEM_LOCK_PATH,
@@ -638,9 +896,13 @@ def main() -> int:
                     "packageFileInventorySha256": hashlib.sha256(system_package_inventory_bytes).hexdigest(),
                 })
         py_rows = python_rows(roots[3])
+        if system_acquisition is not None and "sourceEvidenceSha256" in system_acquisition:
+            verify_python_route_mode_policy(py_rows)
+            verify_python_package_coverage(py_rows, acquired_inventory)
         mapped = [("core/" + rel, src, size, digest, executable) for rel, src, size, digest, executable in core_rows]
         mapped += [("capture/dotnet/" + rel, src, size, digest, executable) for rel, src, size, digest, executable in capture_rows]
         mapped += [(rel, src, size, digest, executable) for rel, src, size, digest, executable in system_rows]
+        mapped += helper_rows
         if system_acquisition is not None:
             system_lock_path = args.system_lock.resolve(strict=True)
             manifest_path = args.system_acquisition_manifest.resolve(strict=True)
@@ -663,23 +925,45 @@ def main() -> int:
         source_head = core_doc["sourceHead"].lower()
         producer_image = producer_image_sha256(core_rows, source_snapshot)
         acquisition = capture_doc["acquisition"]
+        verify_core_capture_binding(core_doc, capture_doc, capture_lock_sha, capture_rows)
         core_component = {"lockSha256": core_lock_sha, "sourceHead": source_head,
                           "sourceSnapshotSha256": source_snapshot.lower()}
         core_lock_schema = core_doc.get("schema")
-        if system_acquisition is not None and core_lock_schema != "circuitweave.csharp-hls-runtime-lock/v2":
+        if system_acquisition is not None and core_lock_schema not in (
+                "circuitweave.csharp-hls-runtime-lock/v2", "circuitweave.csharp-hls-runtime-lock/v3",
+                "circuitweave.csharp-hls-runtime-lock/v4"):
             raise ValueError("generator-route lock v4 requires Core runtime lock v2 build-toolchain provenance")
-        if core_lock_schema == "circuitweave.csharp-hls-runtime-lock/v2":
+        if core_lock_schema in ("circuitweave.csharp-hls-runtime-lock/v2",
+                                "circuitweave.csharp-hls-runtime-lock/v3",
+                                "circuitweave.csharp-hls-runtime-lock/v4"):
             core_component["buildToolchain"] = core_doc["buildToolchain"]
+        if core_lock_schema in ("circuitweave.csharp-hls-runtime-lock/v3",
+                                "circuitweave.csharp-hls-runtime-lock/v4"):
+            capture_binding = core_doc["buildToolchain"]["captureAcquisition"]
+            if (capture_binding["lockSha256"] != capture_lock_sha or
+                    capture_binding["receiptSha256"] != acquisition["receiptSha256"] or
+                    capture_binding["manifestSha256"] != acquisition["manifestSha256"] or
+                    capture_binding["treeSha256"] != acquisition["treeSha256"] or
+                    capture_binding["fileCount"] != capture_doc["fileCount"] or
+                    capture_binding["totalBytes"] != capture_doc["totalBytes"]):
+                raise ValueError("Core build capture-acquisition binding disagrees with the composed capture component")
         component_pins = {
             "core": core_component,
             "capture": {"lockSha256": capture_lock_sha, "sdkVersion": capture_doc["sdkVersion"],
                         "acquisitionReceiptSha256": acquisition["receiptSha256"],
                         "manifestSha256": acquisition["manifestSha256"],
-                        "treeSha256": acquisition["treeSha256"]},
+                        "treeSha256": acquisition["treeSha256"],
+                        **({"fileCount": capture_doc["fileCount"], "totalBytes": capture_doc["totalBytes"]}
+                           if core_lock_schema in ("circuitweave.csharp-hls-runtime-lock/v3",
+                                                   "circuitweave.csharp-hls-runtime-lock/v4") else {})},
             "system": system_acquisition if system_acquisition is not None else {"lockSha256": system_lock_sha},
-            "python": {"closureSha256": python_closure_sha256(py_rows),
-                       "filePaths": [row[0] for row in sorted(py_rows, key=lambda row: row[0])]},
+            "python": {"closureSha256": python_closure_sha256(py_rows, path_encoding=path_encoding),
+                       "filePaths": sorted(
+                           (encode_portable_posix_path(row[0]) if path_encoding == PATH_ENCODING else row[0]
+                            for row in py_rows), key=lambda path: path.encode("utf-8"))},
         }
+        if helper_component is not None:
+            component_pins["cgroupHelper"] = helper_component
         with tempfile.TemporaryDirectory(prefix="cwhls-", dir=staging_parent) as temporary:
             bundle_stage = Path(temporary) / "bundle"
             runtime_stage = bundle_stage / "runtime"
@@ -690,9 +974,14 @@ def main() -> int:
                 mapped.append((SYSTEM_PACKAGE_FILE_INVENTORY_PATH, inventory_source,
                                len(system_package_inventory_bytes),
                                system_acquisition["packageFileInventorySha256"], False))
-            files, total = copy_locked(runtime_stage, mapped)
+            files, total = copy_locked(runtime_stage, mapped, path_encoding=path_encoding,
+                                       max_files=MAX_FILES_V7 if path_encoding == PATH_ENCODING else MAX_FILES)
             entries = sorted(files.values(), key=lambda row: row["path"].encode("utf-8"))
-            route_schema = (SCHEMA_V6 if system_acquisition is not None and
+            route_schema = (SCHEMA_V9 if helper_component is not None else
+                            SCHEMA_V8 if core_lock_schema in ("circuitweave.csharp-hls-runtime-lock/v3",
+                                                               "circuitweave.csharp-hls-runtime-lock/v4") else
+                            SCHEMA_V7 if path_encoding == PATH_ENCODING else
+                            SCHEMA_V6 if system_acquisition is not None and
                             "packageFileInventorySha256" in system_acquisition else
                             SCHEMA_V5 if system_acquisition is not None and
                             "sourceEvidenceSha256" in system_acquisition else
@@ -703,6 +992,8 @@ def main() -> int:
                     "producerImageSha256": producer_image, "components": component_pins,
                     "fileCount": len(entries),
                     "totalBytes": total, "files": entries}
+            if route_schema in (SCHEMA_V7, SCHEMA_V8, SCHEMA_V9) and path_encoding == PATH_ENCODING:
+                lock["pathEncoding"] = PATH_ENCODING
             lock_bytes = (json.dumps(lock, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
             if len(lock_bytes) > MAX_LOCK_BYTES:
                 raise ValueError("composed runtime lock exceeds its 8 MiB bound")

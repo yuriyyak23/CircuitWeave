@@ -1109,7 +1109,7 @@ internal sealed class BoundedScalarOperationLowerer
                         if (!RoslynScalarOperationFacts.TryGetDirectIfReturnTree(conditional,
                                 method.ReturnType, out _, out _))
                             throw new BoundedRoslynCandidateException("HWR0609",
-                                "Only depth-two scalar if/else trees with one direct return per leaf are supported.",
+                                "Only depth-five scalar if/else trees with one direct return per leaf are supported.",
                                 conditional.Syntax.SyntaxTree.FilePath, conditional.Syntax.SpanStart,
                                 conditional.Syntax.Span.Length);
 
@@ -1242,6 +1242,16 @@ internal sealed class BoundedScalarOperationLowerer
                 return from == to ? value : Emit("bitcast", [value], to, owner, op);
             }
             case IUnaryOperation unary when !unary.IsChecked &&
+                unary.OperatorKind == UnaryOperatorKind.Plus &&
+                unary.OperatorMethod is null:
+            {
+                HwBitVectorType resultType = BoundedRoslynHardwareFrontend.ScalarType(unary.Type);
+                if (BoundedRoslynHardwareFrontend.ScalarType(unary.Operand.Type) != resultType)
+                    throw new BoundedRoslynCandidateException("HWR0614",
+                        "Unary plus numeric promotion does not have exact-width scalar semantics.");
+                return Value(unary.Operand, values, owner);
+            }
+            case IUnaryOperation unary when !unary.IsChecked &&
                 unary.OperatorMethod is null &&
                 unary.OperatorKind is (UnaryOperatorKind.BitwiseNegation or UnaryOperatorKind.Minus or UnaryOperatorKind.Not):
             {
@@ -1364,6 +1374,10 @@ internal sealed class BoundedScalarOperationLowerer
                 }
                 return Method(target, args);
             }
+            case IFieldReferenceOperation field when field.Instance is null &&
+                field.Field.IsConst && field.Field.IsStatic && field.Field.HasConstantValue &&
+                field.Type is not null:
+                return Constant(field.Field.ConstantValue, BoundedRoslynHardwareFrontend.ScalarType(field.Type), owner, op);
             default:
                 throw new BoundedRoslynCandidateException("HWR0613",
                     "Unsupported scalar IOperation: " + op.Kind, op.Syntax.SyntaxTree.FilePath,

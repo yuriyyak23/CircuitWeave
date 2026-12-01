@@ -73,20 +73,26 @@ public static class CSharpHlsProjectGeneratorSandboxRequestFactoryV1
         CSharpHlsGeneratorSandboxHostPinsV1 pins, out string inputSnapshotSha256)
     {
         ArgumentNullException.ThrowIfNull(capture);
-        ArgumentNullException.ThrowIfNull(pins);
         CSharpHlsProjectCaptureV1.ValidateBuildImportClosure(capture);
         CSharpHlsSnapshotV1 snapshot = capture.Snapshot ??
             throw new InvalidDataException("Project capture has no compiler snapshot.");
+        return CreateForCompilation(capture, snapshot, pins, out inputSnapshotSha256);
+    }
+
+    private static RoslynGeneratorSandboxRequest CreateForCompilation(CSharpHlsProjectCaptureResultV1 capture,
+        CSharpHlsSnapshotV1 snapshot, CSharpHlsGeneratorSandboxHostPinsV1 pins, out string inputSnapshotSha256)
+    {
+        ArgumentNullException.ThrowIfNull(pins);
         if (snapshot.GeneratedSources is { Count: > 0 } || snapshot.GeneratorObservation is not null ||
             snapshot.GeneratorAttestation is not null)
             throw new InvalidDataException("The root compilation already has a generator observation.");
-        if (capture.SchemaVersion is not (CSharpHlsProjectCaptureV1.Schema or CSharpHlsProjectCaptureV1.SchemaWithHostAttestation or CSharpHlsProjectCaptureV1.SchemaWithCompilerProfile or CSharpHlsProjectCaptureV1.SchemaWithGraphRoot or CSharpHlsProjectCaptureV1.SchemaWithSdkRoslynFalseProfile or CSharpHlsProjectCaptureV1.SchemaWithProjectLanguageVersion or CSharpHlsProjectCaptureV1.SchemaWithProjectOutputType or CSharpHlsProjectCaptureV1.SchemaWithNuGetBuildEffects or CSharpHlsProjectCaptureV1.SchemaWithProjectEdgeMetadata) ||
+        if (capture.SchemaVersion is not (CSharpHlsProjectCaptureV1.Schema or CSharpHlsProjectCaptureV1.SchemaWithHostAttestation or CSharpHlsProjectCaptureV1.SchemaWithCompilerProfile or CSharpHlsProjectCaptureV1.SchemaWithGraphRoot or CSharpHlsProjectCaptureV1.SchemaWithSdkRoslynFalseProfile or CSharpHlsProjectCaptureV1.SchemaWithProjectLanguageVersion or CSharpHlsProjectCaptureV1.SchemaWithProjectOutputType or CSharpHlsProjectCaptureV1.SchemaWithNuGetBuildEffects or CSharpHlsProjectCaptureV1.SchemaWithProjectEdgeMetadata or CSharpHlsProjectCaptureV1.SchemaWithFrameworkReferenceProfile or CSharpHlsProjectCaptureV1.SchemaWithIncomingGlobalProperties) ||
             capture.Status != "CapturedSdkEvaluatedCompileItems" || capture.Coverage != "ProjectEvaluated" ||
             capture.SdkVersion != CSharpHlsRequestReaderV2.BuildSdkVersion ||
             capture.TargetFramework is not ("net10.0" or "net11.0") ||
             capture.Configuration is not ("Debug" or "Release") ||
-            snapshot.Coverage != "ProjectEvaluated" || snapshot.TargetFramework != capture.TargetFramework ||
-            snapshot.ProjectSha256 != capture.ProjectSha256)
+            capture.Snapshot.Coverage != "ProjectEvaluated" || capture.Snapshot.TargetFramework != capture.TargetFramework ||
+            capture.Snapshot.ProjectSha256 != capture.ProjectSha256 || snapshot.TargetFramework is not ("net10.0" or "net11.0"))
             throw new InvalidDataException("Generator request factory requires a supported, pinned project capture.");
         if (!PortableAbsolutePath(snapshot.SourceRoot))
             throw new InvalidDataException("Captured source root must be an absolute Windows or POSIX display path.");
@@ -219,30 +225,12 @@ public static class CSharpHlsProjectGeneratorSandboxRequestFactoryV1
             selected.Sources[0].Path, selected.Sources, selected.MetadataReferences, selected.Defines,
             selected.SourceRoot, selected.TargetFramework, selected.ProjectSha256, selected.CompileItemMode,
             selected.ProjectReferences, selected.GeneratedSources, selected.GeneratorInputs,
-            selected.GeneratorObservation, NullableMode: selected.NullableMode,
+            selected.GeneratorObservation, selected.GeneratorAttestation, NullableMode: selected.NullableMode,
             ImplicitUsingsMode: selected.ImplicitUsingsMode,
             LanguageVersion: selected.LanguageVersion, OutputType: selected.OutputType);
-        PinnedRoslynCandidateInputs graphInputs = PinCompilation(selectedSnapshot, selected.Configuration);
-        PinnedRoslynProjectGraphCompilationV1 graph = graphInputs.CompileProjectGraph();
-        List<CSharpHlsSnapshotFileV1> observerReferences = selected.MetadataReferences.ToList();
-        AddProjectReferenceImages(graph, observerReferences);
-        CSharpHlsSnapshotV1 leaf = new("ProjectEvaluated", selected.AssemblyName,
-            selected.Sources[0].Path, selected.Sources, observerReferences, selected.Defines,
-            selected.SourceRoot, selected.TargetFramework, selected.ProjectSha256, selected.CompileItemMode,
-            [], null, selected.GeneratorInputs, NullableMode: selected.NullableMode,
-            ImplicitUsingsMode: selected.ImplicitUsingsMode,
-            LanguageVersion: selected.LanguageVersion, OutputType: selected.OutputType);
-        CSharpHlsProjectCaptureResultV1 leafCapture = capture with
-        {
-            Coverage = "ProjectEvaluated", TargetFramework = selected.TargetFramework,
-            Configuration = selected.Configuration, ProjectSha256 = selected.ProjectSha256, Snapshot = leaf,
-            // The selected node's child compilations have already been collapsed into
-            // metadata references for this generator invocation. Keep only import pins
-            // owned by the synthetic leaf capture root; validate the full graph above.
-            BuildImports = capture.BuildImports?.Where(row => row.ProjectSha256.Equals(
-                selected.ProjectSha256, StringComparison.OrdinalIgnoreCase)).ToArray()
-        };
-        return Create(leafCapture, pins, out inputSnapshotSha256);
+        if (selected.Configuration != capture.Configuration)
+            throw new InvalidDataException("Selected project configuration disagrees with the captured graph.");
+        return CreateForCompilation(capture, selectedSnapshot, pins, out inputSnapshotSha256);
     }
 
     private static string ComputeInputSnapshotSha256(PinnedRoslynCandidateInputs inputs)
@@ -252,7 +240,7 @@ public static class CSharpHlsProjectGeneratorSandboxRequestFactoryV1
         return inputs.ComputeInputsDigest(toolchain);
     }
 
-    private static PinnedRoslynCandidateInputs PinCompilation(CSharpHlsSnapshotV1 snapshot,
+    internal static PinnedRoslynCandidateInputs PinCompilation(CSharpHlsSnapshotV1 snapshot,
         string configuration)
     {
         RequireObservedProjectGenerators(snapshot.ProjectReferences ?? []);
@@ -276,7 +264,8 @@ public static class CSharpHlsProjectGeneratorSandboxRequestFactoryV1
                 node.Defines, node.ProjectReferences.Select(PinNode).ToArray(), node.ProjectSha256,
                 node.TargetFramework, node.Configuration, generated, generatorDigest, node.CompileItemMode,
                 observation, node.NullableMode ?? "disable", node.ImplicitUsingsMode ?? "disable",
-                node.LanguageVersion, node.OutputType);
+                node.LanguageVersion, node.OutputType, node.GlobalPropertiesToRemove,
+                node.FrameworkReferenceProfile, node.GlobalPropertiesToAdd);
         }
 
         string? rootGeneratorDigest = snapshot.GeneratorInputs is null ? null :
@@ -299,7 +288,7 @@ public static class CSharpHlsProjectGeneratorSandboxRequestFactoryV1
             snapshot.LanguageVersion, snapshot.OutputType);
     }
 
-    private static void AddProjectReferenceImages(PinnedRoslynProjectGraphCompilationV1 graph,
+    internal static void AddProjectReferenceImages(PinnedRoslynProjectGraphCompilationV1 graph,
         List<CSharpHlsSnapshotFileV1> references)
     {
         foreach (RoslynProjectCompilationNode emitted in graph.Nodes

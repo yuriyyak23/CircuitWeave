@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://circuitweave.dev/schemas/csharp-hls-runtime-lock.v4.schema.json",
+  "title": "CircuitWeave Core C# HLS Runtime Lock v4",
+  "description": "Core runtime with its build SDK linked to the exact acquired capture SDK closure. The acquisition receipt is integrity evidence, not a signature.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "producer", "rid", "selfContained", "sourceHead", "sourceSnapshotSha256", "producerImageSha256", "buildToolchain", "fileCount", "totalBytes", "files"],
+  "properties": {
+    "schema": {"const": "circuitweave.csharp-hls-runtime-lock/v4"},
+    "producer": {"const": "CircuitWeave.Cli csharp-hls"},
+    "rid": {"const": "linux-x64"},
+    "selfContained": {"const": true},
+    "sourceHead": {"type": "string", "pattern": "^[a-f0-9]{40}$"},
+    "sourceSnapshotSha256": {"$ref": "#/$defs/sha256"},
+    "producerImageSha256": {"$ref": "#/$defs/sha256"},
+    "buildToolchain": {"$ref": "#/$defs/buildToolchain"},
+    "fileCount": {"type": "integer", "minimum": 1, "maximum": 1024},
+    "totalBytes": {"type": "integer", "minimum": 1, "maximum": 536870912},
+    "files": {"type": "array", "minItems": 1, "maxItems": 1024, "items": {"$ref": "#/$defs/file"}}
+  },
+  "$defs": {
+    "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+    "buildToolchain": {
+      "type": "object", "additionalProperties": false,
+      "required": ["schema", "sdkVersion", "sdkTreeSha256", "sdkFileCount", "sdkTotalBytes", "sdkArchiveSha512Expected", "acquisitionManifestSha256Expected", "globalJsonSha256", "publishProfile", "captureAcquisition"],
+      "properties": {
+        "schema": {"const": "circuitweave.csharp-hls-build-toolchain/v2"},
+        "sdkVersion": {"const": "11.0.100"},
+        "sdkTreeSha256": {"$ref": "#/$defs/sha256"},
+        "sdkFileCount": {"type": "integer", "minimum": 1, "maximum": 30000},
+        "sdkTotalBytes": {"type": "integer", "minimum": 1, "maximum": 4294967296},
+        "sdkArchiveSha512Expected": {"type": "string", "pattern": "^[a-f0-9]{128}$"},
+        "acquisitionManifestSha256Expected": {"$ref": "#/$defs/sha256"},
+        "globalJsonSha256": {"$ref": "#/$defs/sha256"},
+        "publishProfile": {"const": "release-linux-x64-self-contained-v1"},
+        "captureAcquisition": {"$ref": "#/$defs/captureAcquisition"}
+      }
+    },
+    "captureAcquisition": {
+      "type": "object", "additionalProperties": false,
+      "required": ["lockSha256", "receiptSha256", "manifestSha256", "treeSha256", "fileCount", "totalBytes"],
+      "properties": {
+        "lockSha256": {"$ref": "#/$defs/sha256"},
+        "receiptSha256": {"$ref": "#/$defs/sha256"},
+        "manifestSha256": {"$ref": "#/$defs/sha256"},
+        "treeSha256": {"$ref": "#/$defs/sha256"},
+        "fileCount": {"type": "integer", "minimum": 1, "maximum": 20000},
+        "totalBytes": {"type": "integer", "minimum": 1, "maximum": 4294967296}
+      }
+    },
+    "file": {
+      "type": "object", "additionalProperties": false,
+      "required": ["path", "bytes", "sha256"],
+      "properties": {
+        "path": {"type": "string", "minLength": 1, "maxLength": 4096, "pattern": "^[A-Za-z0-9._+-]+(/[A-Za-z0-9._+-]+)*$"},
+        "bytes": {"type": "integer", "minimum": 1, "maximum": 134217728},
+        "sha256": {"$ref": "#/$defs/sha256"}
+      }
+    }
+  }
+}

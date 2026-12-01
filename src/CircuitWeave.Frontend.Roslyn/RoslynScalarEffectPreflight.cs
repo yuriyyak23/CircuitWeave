@@ -96,7 +96,7 @@ public sealed class RoslynScalarEffectPreflight
                     if (conditional.WhenFalse is null ||
                         !RoslynScalarOperationFacts.IsConditionalSelector(conditional.Condition) ||
                         (!directIfReturn && !scalarConditional))
-                        Error("HWR0407", "Only scalar conditional expressions or depth-two direct if/else return trees selected by built-in scalar comparisons or pure Boolean selector expressions are supported.", operation);
+                        Error("HWR0407", "Only scalar conditional expressions or depth-five direct if/else return trees selected by built-in scalar comparisons or pure Boolean selector expressions are supported.", operation);
                     break;
                 case IBinaryOperation shortCircuit when
                     shortCircuit.OperatorKind is BinaryOperatorKind.ConditionalAnd or BinaryOperatorKind.ConditionalOr:
@@ -105,8 +105,9 @@ public sealed class RoslynScalarEffectPreflight
                     break;
                 case IVariableDeclaratorOperation variable:
                     if (variable.Initializer is null || !Scalar(variable.Symbol.Type) ||
-                        variable.Symbol.IsConst || variable.Symbol.RefKind != RefKind.None)
-                        Error("HWR0402", "Only initialized scalar locals are supported.", operation);
+                        variable.Symbol.IsConst && !variable.Symbol.HasConstantValue ||
+                        variable.Symbol.RefKind != RefKind.None)
+                        Error("HWR0402", "Only initialized scalar locals and scalar compile-time constants are supported.", operation);
                     break;
                 case IInvocationOperation invocation:
                     IMethodSymbol referencedTarget = invocation.TargetMethod;
@@ -130,13 +131,16 @@ public sealed class RoslynScalarEffectPreflight
                     break;
                 case IUnaryOperation unary:
                     // Only primitive width-preserving integer unary semantics and
-                    // built-in bool negation; user-defined operators have no qualified fault model.
+                    // built-in bool negation or same-type unary plus; user-defined
+                    // operators have no qualified fault model.
                     bool integerUnary = unary.OperatorKind is (UnaryOperatorKind.Minus or UnaryOperatorKind.BitwiseNegation) &&
                         Word32Or64(unary.Operand.Type);
+                    bool sameTypeScalarPlus = unary.OperatorKind == UnaryOperatorKind.Plus &&
+                        Scalar(unary.Operand.Type) && Scalar(unary.Type);
                     bool booleanNot = unary.OperatorKind == UnaryOperatorKind.Not &&
                         unary.Operand.Type?.SpecialType == SpecialType.System_Boolean &&
                         unary.Type?.SpecialType == SpecialType.System_Boolean;
-                    if ((!integerUnary && !booleanNot) || unary.OperatorMethod is not null || unary.IsChecked ||
+                    if ((!integerUnary && !sameTypeScalarPlus && !booleanNot) || unary.OperatorMethod is not null || unary.IsChecked ||
                         !SymbolEqualityComparer.Default.Equals(unary.Operand.Type, unary.Type))
                         Error("HWR0408", "Unsupported, checked or width-changing unary operation.", operation);
                     break;
@@ -179,11 +183,12 @@ public sealed class RoslynScalarEffectPreflight
                         Error("HWR0400", "Non-scalar parameter reference.", operation);
                     break;
                 case IFieldReferenceOperation field:
-                    if (!field.Field.IsConst || !field.Field.HasConstantValue ||
-                        field.Instance is not null || !Scalar(field.Type) ||
-                        !SymbolEqualityComparer.Default.Equals(field.Field.ContainingAssembly,
-                            method.ContainingAssembly) || field.Field.DeclaringSyntaxReferences.Length != 1)
-                        Error("HWR0407", "Only source-owned static scalar constants are supported.", operation);
+                    // A C# const is substituted by Roslyn as a compile-time value. The
+                    // referenced metadata assembly is already byte-pinned by the input
+                    // snapshot; admitting it does not create a runtime field read.
+                    if (!field.Field.IsConst || !field.Field.IsStatic || !field.Field.HasConstantValue ||
+                        field.Instance is not null || !Scalar(field.Type))
+                        Error("HWR0407", "Only static compile-time scalar constants are supported.", operation);
                     break;
                 case ILiteralOperation literal:
                     if (!Scalar(literal.Type))

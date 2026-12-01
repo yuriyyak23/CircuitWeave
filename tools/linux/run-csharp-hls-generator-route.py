@@ -448,10 +448,15 @@ def main() -> int:
             attached_sha = sha(attached_bytes)
             if attached_sha != current_capture_sha:
                 raise ValueError("final attached capture changed after the last generator pass")
+            semantic_trust = [
+                "--generator-attestation-public-key", str(args.trusted_public_key),
+                "--generator-attestation-public-key-sha256", pub_sha,
+                "--generator-attestation-key-id", args.signing_key_id,
+            ]
             bound_ctx = work / "bound-semantic-context-v1.json"
             bind_result = run_json([str(args.dotnet), str(args.core_cli), "csharp-hls", "bind-companion",
                 "--capture", str(attached), "--capture-sha256", attached_sha,
-                "--context", str(ctx), "--output", str(bound_ctx)])
+                "--context", str(ctx), "--output", str(bound_ctx), *semantic_trust])
             bound_context_bytes = read_bytes(bound_ctx, 12 * 1024 * 1024, "bound semantic context")
             bound_context_sha = sha(bound_context_bytes)
             if (bind_result.get("status") != "Ready" or bind_result.get("code") != "CWHLS2010" or
@@ -459,7 +464,7 @@ def main() -> int:
                 raise ValueError("Core companion binder response does not bind its canonical output")
             factory_result = run_json([str(args.dotnet), str(args.core_cli), "csharp-hls", "request-from-capture",
                 "--capture", str(attached), "--capture-sha256", attached_sha,
-                "--context", str(bound_ctx), "--output", str(final_request)])
+                "--context", str(bound_ctx), "--output", str(final_request), *semantic_trust])
             request_bytes = read_bytes(final_request, MAX_CAPTURE, "final semantic request")
             final_sha = sha(request_bytes)
             if factory_result.get("status") != "Ready" or factory_result.get("requestSha256") != final_sha:

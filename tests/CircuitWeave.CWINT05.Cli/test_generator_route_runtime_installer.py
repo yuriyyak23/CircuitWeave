@@ -1,5 +1,9 @@
 import hashlib
 import importlib.util
+import base64
+import copy
+import ctypes
+import errno
 import json
 import os
 from pathlib import Path
@@ -10,6 +14,7 @@ import sys
 import tempfile
 import unittest
 from unittest import mock
+from jsonschema import Draft202012Validator
 
 
 SCRIPT = Path(__file__).resolve().parents[2] / "tools/linux/install-csharp-hls-generator-route-runtime.py"
@@ -185,7 +190,7 @@ class GeneratorRouteRuntimeInstallerTests(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == "linux" and REAL_SOURCE_EVIDENCE.is_file(),
                          "real Ubuntu 26.04 source evidence is only available inside WSL")
-    def test_v6_reverifies_signed_source_evidence_and_package_inventory_crosslinks(self):
+    def test_v7_reverifies_signed_source_evidence_and_encoded_posix_paths(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             runtime = root / "runtime"
@@ -200,9 +205,30 @@ class GeneratorRouteRuntimeInstallerTests(unittest.TestCase):
             acquired = b"sys"
             package_row = {"path": "usr/bin/demo", "bytes": len(acquired),
                            "sha256": sha(acquired), "executable": False}
-            package_files = [package_row]
+            python_bytes = b"python"
+            python_row = {"path": "usr/bin/python3", "bytes": len(python_bytes),
+                          "sha256": sha(python_bytes), "executable": True}
+            stdlib_bytes = b"module"
+            stdlib_row = {"path": "usr/lib/python3.14/encodings/rot_13.py", "bytes": len(stdlib_bytes),
+                          "sha256": sha(stdlib_bytes), "executable": True}
+            package_files = sorted([package_row, python_row, stdlib_row],
+                                   key=lambda row: row["path"].encode("utf-8"))
+            special_paths = [r"usr/lib/systemd/system/system-systemd\x2dmute\x2dconsole.slice",
+                             "usr/lib/systemd/system/systemd-ask-password@.service",
+                             "usr/lib/cargo/bin/coreutils/[", "usr/share/doc/demo/Å.txt"]
+            special_payloads = {path: ("unit:" + str(index)).encode()
+                                for index, path in enumerate(special_paths)}
+            package_files.extend({"path": path, "bytes": len(payload), "sha256": sha(payload),
+                                  "executable": False}
+                                 for path, payload in special_payloads.items())
+            package_files.sort(key=lambda row: row["path"].encode("utf-8"))
             tree_sha = sha(json.dumps(package_files, ensure_ascii=False, separators=(",", ":")).encode())
-            system_lock = [{"path": "usr/bin/demo", "length": len(acquired), "sha256": sha(acquired)}]
+            system_lock = [{"path": installer._PUBLISHER.encode_portable_posix_path("usr/bin/demo"),
+                            "length": len(acquired), "sha256": sha(acquired)}]
+            system_lock.extend({"path": installer._PUBLISHER.encode_portable_posix_path(path),
+                                "length": len(payload), "sha256": sha(payload)}
+                               for path, payload in special_payloads.items())
+            system_lock.sort(key=lambda row: row["path"].encode("utf-8"))
             system_lock_bytes = json.dumps(system_lock, separators=(",", ":")).encode()
             package_inventory = {"schema": installer.SYSTEM_PACKAGE_FILE_INVENTORY_SCHEMA,
                 "distribution": "ubuntu", "release": "26.04", "architecture": "amd64", "files": package_files}
@@ -213,30 +239,37 @@ class GeneratorRouteRuntimeInstallerTests(unittest.TestCase):
             for index, item in enumerate(manifest["packages"]):
                 package_rows.append({"name": item["name"], "version": item["version"],
                     "architecture": item["architecture"], "fileName": item["fileName"],
-                    "archiveSha256": item["sha256"], "fileCount": 1 if index == 0 else 0,
-                    "expandedBytes": len(acquired) if index == 0 else 0})
+                    "archiveSha256": item["sha256"], "fileCount": len(package_files) if index == 0 else 0,
+                    "expandedBytes": sum(row["bytes"] for row in package_files) if index == 0 else 0})
             receipt = {"schema": installer.SYSTEM_ACQUISITION_V9,
                 "manifestSha256": sha(manifest_bytes), "distribution": "ubuntu", "release": "26.04",
                 "architecture": "amd64", "dpkgDebVersion": "dpkg-deb test", "treeSha256": tree_sha,
-                "fileCount": 1, "totalBytes": len(acquired), "packages": package_rows,
+                "fileCount": len(package_files), "totalBytes": sum(row["bytes"] for row in package_files),
+                "packages": package_rows,
                 "omittedSymlinkCount": 0, "omittedSymlinks": [],
                 "sourceEvidenceSha256": evidence_sha, "sourceSnapshotSha256": snapshot_sha,
                 "repositorySignerFingerprint": archive_fingerprint}
             receipt_bytes = (json.dumps(receipt, separators=(",", ":")) + "\n").encode()
             payloads = {"core/CircuitWeave.Cli": b"apphost", "core/CircuitWeave.Cli.dll": b"managed",
-                "usr/bin/python3": b"python", "usr/bin/demo": acquired,
+                "usr/bin/python3": python_bytes, "usr/lib/python3.14/encodings/rot_13.py": stdlib_bytes,
+                "capture/dotnet/dotnet": b"capture-dotnet",
+                "capture/dotnet/sdk/11.0.100/MSBuild.dll": b"capture-msbuild",
+                "usr/bin/demo": acquired,
                 installer.SYSTEM_LOCK_PATH: system_lock_bytes,
                 installer.SYSTEM_MANIFEST_PATH: manifest_bytes,
                 installer.SYSTEM_RECEIPT_PATH: receipt_bytes,
                 installer.SYSTEM_SOURCE_EVIDENCE_PATH: evidence_bytes,
                 installer.SYSTEM_PACKAGE_FILE_INVENTORY_PATH: package_inventory_bytes}
+            payloads.update(special_payloads)
             rows = []
             for relative, payload in payloads.items():
                 path = runtime / relative
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(payload)
-                rows.append({"path": relative, "bytes": len(payload), "sha256": sha(payload),
-                             "executable": relative == "usr/bin/python3"})
+                lock_relative = (installer._PUBLISHER.encode_portable_posix_path(relative)
+                                 if relative in special_payloads else relative)
+                rows.append({"path": lock_relative, "bytes": len(payload), "sha256": sha(payload),
+                             "executable": relative in ("usr/bin/python3", "capture/dotnet/dotnet")})
             rows.sort(key=lambda row: row["path"].encode("utf-8"))
             core_rows = [row for row in rows if row["path"].startswith("core/")]
             inventory = "\n".join(row["path"][5:] + "\t" + str(row["bytes"]) + "\t" + row["sha256"]
@@ -244,8 +277,8 @@ class GeneratorRouteRuntimeInstallerTests(unittest.TestCase):
             source_snapshot = "a" * 64
             producer_image = sha(("circuitweave-csharp-hls-producer-image/v1\n" + source_snapshot.upper() +
                                   "\n" + inventory + "\n").encode())
-            python_inventory = [{"path": "usr/bin/python3", "bytes": len(payloads["usr/bin/python3"]),
-                                 "sha256": sha(payloads["usr/bin/python3"])}]
+            python_inventory = [{"path": path, "bytes": len(payloads[path]), "sha256": sha(payloads[path])}
+                                for path in ("usr/bin/python3", "usr/lib/python3.14/encodings/rot_13.py")]
             toolchain = {"schema": "circuitweave.csharp-hls-build-toolchain/v1", "sdkVersion": "11.0.100",
                 "sdkTreeSha256": "8" * 64, "sdkFileCount": 15000, "sdkTotalBytes": 1200000000,
                 "sdkArchiveSha512Expected": "1bec9cca2ec689b1e80245b84f2b53c9441d1aa6daccf2ceb27490768bffa95954fa585bd275def31069d874d543d9ba9e6591fe9ade2dbd9f34ec5c0fd0050c",
@@ -259,8 +292,9 @@ class GeneratorRouteRuntimeInstallerTests(unittest.TestCase):
                 "sourceSnapshotSha256": snapshot_sha, "repositorySignerFingerprint": archive_fingerprint,
                 "packageFileInventoryPath": installer.SYSTEM_PACKAGE_FILE_INVENTORY_PATH,
                 "packageFileInventorySha256": package_inventory_sha}
-            lock = {"schema": installer.SCHEMA_V6, "runtime": "csharp-hls-generator-route-runtime",
+            lock = {"schema": installer.SCHEMA_V7, "runtime": "csharp-hls-generator-route-runtime",
                 "rid": "linux-x64", "sourceHead": "b" * 40, "sourceSnapshotSha256": source_snapshot,
+                "pathEncoding": installer.PATH_ENCODING_V1,
                 "producerImageSha256": producer_image, "components": {
                     "core": {"lockSha256": "c" * 64, "sourceHead": "b" * 40,
                              "sourceSnapshotSha256": source_snapshot, "buildToolchain": toolchain},
@@ -269,24 +303,248 @@ class GeneratorRouteRuntimeInstallerTests(unittest.TestCase):
                                 "treeSha256": "3" * 64},
                     "system": system,
                     "python": {"closureSha256": sha(json.dumps(python_inventory, separators=(",", ":")).encode()),
-                               "filePaths": ["usr/bin/python3"]}},
+                               "filePaths": ["usr/bin/python3", "usr/lib/python3.14/encodings/rot_13.py"]}},
                 "fileCount": len(rows), "totalBytes": sum(row["bytes"] for row in rows), "files": rows}
             lock_path = root / "lock.json"
             lock_path.write_text(json.dumps(lock, separators=(",", ":")), encoding="utf-8")
             _, _, verified = installer.verify(runtime, lock_path, sha(lock_path.read_bytes()))
             self.assertEqual(snapshot_sha, verified["components"]["system"]["sourceSnapshotSha256"])
 
+            capture_rows = sorted([{"path": path.removeprefix("capture/dotnet/"),
+                "bytes": len(payloads[path]), "sha256": sha(payloads[path]),
+                "executable": path == "capture/dotnet/dotnet"}
+                for path in payloads if path.startswith("capture/dotnet/")],
+                key=lambda row: row["path"].encode("utf-8"))
+            capture_tree = sha(json.dumps(capture_rows, ensure_ascii=False, separators=(",", ":")).encode())
+            capture_total = sum(row["bytes"] for row in capture_rows)
+            sdk_rows = [{"path": row["path"].removeprefix("sdk/11.0.100/"), "kind": "file",
+                         "bytes": row["bytes"], "sha256": row["sha256"], "executable": row["executable"]}
+                        for row in capture_rows if row["path"].startswith("sdk/11.0.100/")]
+            sdk_tree = sha(b"circuitweave-csharp-hls-sdk-tree/v1\n" +
+                json.dumps(sdk_rows, ensure_ascii=False, separators=(",", ":")).encode())
+            v8 = json.loads(json.dumps(lock))
+            v8["schema"] = installer.SCHEMA_V8
+            v8["components"]["capture"].update({"fileCount": len(capture_rows), "totalBytes": capture_total,
+                "treeSha256": capture_tree})
+            v8["pathEncoding"] = installer.PATH_ENCODING_V1
+            v8_toolchain = dict(toolchain)
+            v8_toolchain.update({"schema": "circuitweave.csharp-hls-build-toolchain/v2",
+                "sdkTreeSha256": sdk_tree, "sdkFileCount": len(sdk_rows),
+                "sdkTotalBytes": sum(row["bytes"] for row in sdk_rows),
+                "captureAcquisition": {"lockSha256": v8["components"]["capture"]["lockSha256"],
+                    "receiptSha256": v8["components"]["capture"]["acquisitionReceiptSha256"],
+                    "manifestSha256": v8["components"]["capture"]["manifestSha256"],
+                    "treeSha256": capture_tree, "fileCount": len(capture_rows), "totalBytes": capture_total}})
+            v8["components"]["core"]["buildToolchain"] = v8_toolchain
+            v8_path = root / "linked-v8-lock.json"
+            v8_path.write_text(json.dumps(v8, separators=(",", ":")), encoding="utf-8")
+            _, _, linked = installer.verify(runtime, v8_path, sha(v8_path.read_bytes()))
+            self.assertEqual(installer.SCHEMA_V8, linked["schema"])
+            installed_v8 = root / "installed-v8"
+            install_v8 = subprocess.run([sys.executable, str(SCRIPT), "--runtime-dir", str(runtime),
+                "--lock-file", str(v8_path), "--lock-sha256", sha(v8_path.read_bytes()),
+                "--install-dir", str(installed_v8)], capture_output=True, text=True)
+            self.assertEqual(0, install_v8.returncode, install_v8.stderr)
+            self.assertEqual(v8_path.read_bytes(), (installed_v8 / installer.LOCK_NAME).read_bytes())
+            v8_lock_only = json.loads(json.dumps(v8))
+            v8_lock_only["components"]["system"] = {"lockSha256": "2" * 64}
+            lock_only_path = root / "linked-v8-lock-only.json"
+            lock_only_path.write_text(json.dumps(v8_lock_only, separators=(",", ":")), encoding="utf-8")
+            _, _, lock_only_verified = installer.verify(runtime, lock_only_path,
+                sha(lock_only_path.read_bytes()))
+            self.assertEqual({"lockSha256": "2" * 64}, lock_only_verified["components"]["system"])
+
+            # v9 carries the reviewed cgroup-dir helper as an independently cross-linked component.
+            v8_runtime = root / "runtime-v8"
+            shutil.copytree(runtime, v8_runtime)
+            helper_paths = {installer.CGROUP_HELPER_SOURCE_PATH: b"int main(void) { return 0; }\n",
+                installer.CGROUP_HELPER_LICENSE_PATH: b"synthetic license\n",
+                installer.CGROUP_HELPER_BINARY_PATH: b"synthetic executable bytes",
+                installer.CGROUP_HELPER_RECEIPT_PATH: b"", installer.CGROUP_HELPER_LOCK_PATH: b""}
+            source_sha = sha(helper_paths[installer.CGROUP_HELPER_SOURCE_PATH])
+            license_sha = sha(helper_paths[installer.CGROUP_HELPER_LICENSE_PATH])
+            source_snapshot_rows = sorted([
+                (installer.CGROUP_HELPER_SOURCE_PATH_IN_REPO, len(helper_paths[installer.CGROUP_HELPER_SOURCE_PATH]), source_sha),
+                (installer.CGROUP_HELPER_LICENSE_PATH_IN_REPO, len(helper_paths[installer.CGROUP_HELPER_LICENSE_PATH]), license_sha)],
+                key=lambda row: row[0].encode())
+            source_snapshot_bytes = b"circuitweave.csharp-hls-route-cgroup-helper-source-snapshot/v1\n" + b"".join(
+                f"{p}\t{n}\t{h}\n".encode() for p, n, h in source_snapshot_rows)
+            source_snapshot_sha = sha(source_snapshot_bytes)
+            toolchain = {"schema": "circuitweave.csharp-hls-route-cgroup-helper-toolchain/v1",
+                "distribution": "Ubuntu 24.04", "architecture": "x86_64", "compiler": "gcc-13",
+                "compilerVersion": "13.3.0", "packages": {name: "synthetic" for name in
+                    ("gcc-13", "cpp-13", "binutils", "libc6-dev")}, "files": [{"path": "/usr/bin/gcc-13"}],
+                "environment": {"PATH": "/usr/bin:/bin", "LC_ALL": "C", "LANG": "C"}}
+            toolchain_sha = sha(installer.canonical_json_bytes(toolchain))
+            receipt = {"schema": installer.CGROUP_HELPER_RECEIPT_SCHEMA, "sourceRepository": "CircuitWeave-Studio",
+                "sourceCommit": "e" * 40, "sourcePath": installer.CGROUP_HELPER_SOURCE_PATH_IN_REPO,
+                "sourceSha256": source_sha, "sourceSnapshotSha256": source_snapshot_sha,
+                "licensePath": installer.CGROUP_HELPER_LICENSE_PATH_IN_REPO, "licenseSha256": license_sha,
+                "target": {"distribution": "Ubuntu", "release": "24.04", "architecture": "x86_64"},
+                "toolchain": toolchain, "toolchainIdentitySha256": toolchain_sha,
+                "buildArguments": ["-static-pie", "-O2"], "buildCommand": ["/usr/bin/gcc-13", "-static-pie", "-O2", "-o",
+                    "<output>/usr/bin/cw-cgroup-dir", "<source>/wsl-cgroup-dir.c"],
+                "environment": {"PATH": "/usr/bin:/bin", "LC_ALL": "C", "LANG": "C"},
+                "reproducibility": "two-clean-builds-byte-identical", "binaryPath": installer.CGROUP_HELPER_BINARY_PATH,
+                "binaryBytes": len(helper_paths[installer.CGROUP_HELPER_BINARY_PATH]),
+                "binarySha256": sha(helper_paths[installer.CGROUP_HELPER_BINARY_PATH]), "binaryBuildIdSha1": "f" * 40}
+            helper_paths[installer.CGROUP_HELPER_RECEIPT_PATH] = installer.canonical_json_bytes(receipt)
+            receipt_sha = sha(helper_paths[installer.CGROUP_HELPER_RECEIPT_PATH])
+            helper_files = []
+            for helper_path in sorted((installer.CGROUP_HELPER_SOURCE_PATH, installer.CGROUP_HELPER_LICENSE_PATH,
+                    installer.CGROUP_HELPER_RECEIPT_PATH, installer.CGROUP_HELPER_BINARY_PATH), key=lambda p: p.encode()):
+                payload = helper_paths[helper_path]
+                helper_files.append({"path": helper_path, "bytes": len(payload), "sha256": sha(payload)})
+            helper_total = sum(item["bytes"] for item in helper_files)
+            helper_lock = {"schema": installer.CGROUP_HELPER_LOCK_SCHEMA, "component": "cw-cgroup-dir",
+                "sourceRepository": "CircuitWeave-Studio", "sourceCommit": "e" * 40,
+                "sourcePath": installer.CGROUP_HELPER_SOURCE_PATH_IN_REPO, "sourceSha256": source_sha,
+                "sourceSnapshotSha256": source_snapshot_sha, "licensePath": installer.CGROUP_HELPER_LICENSE_PATH_IN_REPO,
+                "licenseSha256": license_sha, "buildReceiptPath": installer.CGROUP_HELPER_RECEIPT_PATH,
+                "buildReceiptSha256": receipt_sha, "toolchainIdentitySha256": toolchain_sha,
+                "binaryPath": installer.CGROUP_HELPER_BINARY_PATH, "binaryBytes": receipt["binaryBytes"],
+                "binarySha256": receipt["binarySha256"], "fileCount": 4, "totalBytes": helper_total,
+                "files": helper_files}
+            helper_paths[installer.CGROUP_HELPER_LOCK_PATH] = installer.canonical_json_bytes(helper_lock)
+            component = {"lockSha256": sha(helper_paths[installer.CGROUP_HELPER_LOCK_PATH]),
+                "lockPath": installer.CGROUP_HELPER_LOCK_PATH, "sourceCommit": "e" * 40,
+                "sourceSnapshotSha256": source_snapshot_sha, "sourceSha256": source_sha,
+                "licenseSha256": license_sha, "buildReceiptSha256": receipt_sha,
+                "toolchainIdentitySha256": toolchain_sha, "binaryPath": installer.CGROUP_HELPER_BINARY_PATH,
+                "binarySha256": receipt["binarySha256"], "binaryBytes": receipt["binaryBytes"],
+                "fileCount": 4, "totalBytes": helper_total}
+            v9 = json.loads(json.dumps(v8))
+            v9["schema"] = installer.SCHEMA_V9
+            v9["components"]["cgroupHelper"] = component
+            encode_path = installer._PUBLISHER.encode_portable_posix_path
+            for raw_path, payload in helper_paths.items():
+                target = runtime.joinpath(*raw_path.split("/"))
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(payload)
+                v9["files"].append({"path": encode_path(raw_path), "bytes": len(payload), "sha256": sha(payload),
+                                    "executable": raw_path == installer.CGROUP_HELPER_BINARY_PATH})
+            v9["files"].sort(key=lambda row: row["path"].encode())
+            v9["fileCount"] = len(v9["files"])
+            v9["totalBytes"] = sum(row["bytes"] for row in v9["files"])
+            v9_path = root / "linked-v9-lock.json"
+            v9_path.write_text(json.dumps(v9, separators=(",", ":")), encoding="utf-8")
+            _, _, accepted_v9 = installer.verify(runtime, v9_path, sha(v9_path.read_bytes()))
+            self.assertEqual(installer.SCHEMA_V9, accepted_v9["schema"])
+            v9_schema = json.loads((Path(__file__).resolve().parents[2] /
+                "schemas/csharp-hls-generator-route-runtime-lock.v9.schema.json").read_text(encoding="utf-8"))
+            Draft202012Validator.check_schema(v9_schema)
+            v9_validator = Draft202012Validator(v9_schema)
+            self.assertEqual([], list(v9_validator.iter_errors(v9)))
+            for helper_hash_field in ("lockSha256", "sourceSnapshotSha256", "sourceSha256", "licenseSha256",
+                                      "buildReceiptSha256", "toolchainIdentitySha256", "binarySha256"):
+                malformed_v9 = copy.deepcopy(v9)
+                malformed_v9["components"]["cgroupHelper"][helper_hash_field] = 17
+                self.assertTrue(list(v9_validator.iter_errors(malformed_v9)),
+                    "v9 JSON Schema must reject a non-string cgroup-helper SHA field: " + helper_hash_field)
+            bad_v9 = json.loads(json.dumps(v9))
+            bad_v9["components"]["cgroupHelper"]["binarySha256"] = "0" * 64
+            v9_path.write_text(json.dumps(bad_v9, separators=(",", ":")), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "disagrees with its component pin|disagrees with its source/build pins"):
+                installer.verify(runtime, v9_path, sha(v9_path.read_bytes()))
+            for name, mutate, reason in (
+                    ("lock-sha", lambda doc: doc["components"]["core"]["buildToolchain"]["captureAcquisition"].update(lockSha256="0" * 64), "capture-acquisition pins disagree"),
+                    ("receipt-sha", lambda doc: doc["components"]["core"]["buildToolchain"]["captureAcquisition"].update(receiptSha256="0" * 64), "capture-acquisition pins disagree"),
+                    ("manifest-sha", lambda doc: doc["components"]["core"]["buildToolchain"]["captureAcquisition"].update(manifestSha256="0" * 64), "capture-acquisition pins disagree"),
+                    ("tree-sha", lambda doc: (doc["components"]["core"]["buildToolchain"]["captureAcquisition"].update(treeSha256="0" * 64), doc["components"]["capture"].update(treeSha256="0" * 64)), "capture rows do not match"),
+                    ("file-count", lambda doc: doc["components"]["core"]["buildToolchain"]["captureAcquisition"].update(fileCount=doc["components"]["capture"]["fileCount"] + 1), "capture-acquisition pins disagree"),
+                    ("sdk-tree", lambda doc: doc["components"]["core"]["buildToolchain"].update(sdkTreeSha256="0" * 64), "Core SDK tree differs")):
+                mutated = json.loads(json.dumps(v8))
+                mutate(mutated)
+                v8_path.write_text(json.dumps(mutated, separators=(",", ":")), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, reason):
+                    installer.verify(v8_runtime, v8_path, sha(v8_path.read_bytes()))
+            lock_path.write_text(json.dumps(lock, separators=(",", ":")), encoding="utf-8")
+            _, _, verified = installer.verify(v8_runtime, lock_path, sha(lock_path.read_bytes()))
+            for raw in special_paths:
+                encoded = installer._PUBLISHER.encode_portable_posix_path(raw)
+                self.assertTrue(any(row["path"] == encoded for row in rows))
+                self.assertEqual(special_payloads[raw], runtime.joinpath(*raw.split("/")).read_bytes())
+            installed = root / "installed-v7"
+            install_result = subprocess.run([sys.executable, str(SCRIPT), "--runtime-dir", str(v8_runtime),
+                "--lock-file", str(lock_path), "--lock-sha256", sha(lock_path.read_bytes()),
+                "--install-dir", str(installed)], capture_output=True, text=True)
+            self.assertEqual(install_result.returncode, 0, install_result.stderr)
+            installed_lock = json.loads((installed / installer.LOCK_NAME).read_text(encoding="utf-8"))
+            installed_rows = {row["path"]: row for row in installed_lock["files"]}
+            for raw in special_paths:
+                encoded = installer._PUBLISHER.encode_portable_posix_path(raw)
+                self.assertIn(encoded, installed_rows)
+                self.assertEqual(special_payloads[raw],
+                                 (installed / "runtime").joinpath(*raw.split("/")).read_bytes())
+
+            malformed = dict(lock)
+            malformed_rows = [dict(row) for row in rows]
+            special_row = next(row for row in malformed_rows if "%5C" in row["path"])
+            special_row["path"] = special_row["path"].replace("%5C", "%5c")
+            malformed["files"] = malformed_rows
+            malformed_path = root / "malformed-v7-lock.json"
+            malformed_path.write_text(json.dumps(malformed, separators=(",", ":")), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "percent-encoded"):
+                installer.verify(v8_runtime, malformed_path, sha(malformed_path.read_bytes()))
+
+            with self.assertRaisesRegex(ValueError, "Python closure omits executable usr/bin/python3"):
+                installer.verify_v6_package_file_inventory(v8_runtime, system,
+                    {"filePaths": ["usr/lib/python3.14/encodings/rot_13.py"]}, rows, encoded_paths=True)
+            interpreter_route_row = next(row for row in rows if row["path"] == "usr/bin/python3")
+            interpreter_route_row["executable"] = False
+            with self.assertRaisesRegex(ValueError, "Python executable mode violates route policy: usr/bin/python3"):
+                installer.verify_v6_package_file_inventory(v8_runtime, system,
+                    verified["components"]["python"], rows, encoded_paths=True)
+            interpreter_route_row["executable"] = True
+            stdlib_route_row = next(row for row in rows if row["path"] == stdlib_row["path"])
+            stdlib_route_row["executable"] = True
+            with self.assertRaisesRegex(ValueError,
+                    "Python executable mode violates route policy: usr/lib/python3.14/encodings/rot_13.py"):
+                installer.verify_v6_package_file_inventory(v8_runtime, system,
+                    verified["components"]["python"], rows, encoded_paths=True)
+            stdlib_route_row["executable"] = False
+
+            inventory_path = runtime / installer.SYSTEM_PACKAGE_FILE_INVENTORY_PATH
+            inventory_route_row = next(row for row in rows if row["path"] ==
+                                       installer.SYSTEM_PACKAGE_FILE_INVENTORY_PATH)
+            python_component = verified["components"]["python"]
+            system_inventory_rows = sorted(
+                [next(row for row in package_files if row["path"] == path)
+                 for path in ["usr/bin/demo", *special_paths]],
+                key=lambda row: row["path"].encode("utf-8"))
+
+            def write_inventory(files):
+                inventory_doc = {"schema": installer.SYSTEM_PACKAGE_FILE_INVENTORY_SCHEMA,
+                    "distribution": "ubuntu", "release": "26.04", "architecture": "amd64", "files": files}
+                encoded = json.dumps(inventory_doc, ensure_ascii=False, separators=(",", ":")).encode()
+                inventory_path.write_bytes(encoded)
+                inventory_route_row["bytes"] = len(encoded)
+                inventory_route_row["sha256"] = sha(encoded)
+                system["packageFileInventorySha256"] = sha(encoded)
+                system["treeSha256"] = sha(json.dumps(files, ensure_ascii=False, separators=(",", ":")).encode())
+
+            write_inventory(system_inventory_rows)
+            with self.assertRaisesRegex(ValueError, "Python file is not covered by the package-file inventory"):
+                installer.verify_v6_package_file_inventory(runtime, system, python_component, rows, encoded_paths=True)
+            wrong_python_row = dict(python_row, sha256="0" * 64)
+            write_inventory(sorted([*system_inventory_rows, wrong_python_row],
+                                   key=lambda row: row["path"].encode("utf-8")))
+            with self.assertRaisesRegex(ValueError, "Python file is not covered by the package-file inventory"):
+                installer.verify_v6_package_file_inventory(runtime, system, python_component, rows, encoded_paths=True)
+            write_inventory(package_files)
+
             system_lock_path = runtime / installer.SYSTEM_LOCK_PATH
             system_lock_path.write_text(json.dumps([{"path": "usr/bin/cw-cgroup-dir", "length": 3,
                 "sha256": sha(acquired)}], separators=(",", ":")), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "not covered by the package-file inventory"):
-                installer.verify_v6_package_file_inventory(runtime, verified["components"]["system"], rows)
+                installer.verify_v6_package_file_inventory(runtime, verified["components"]["system"],
+                                                           python_component, rows, encoded_paths=True)
             system_lock_path.write_bytes(system_lock_bytes)
 
             lock["components"]["system"]["sourceSnapshotSha256"] = "0" * 64
             lock_path.write_text(json.dumps(lock, separators=(",", ":")), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "source evidence receipt pins disagree"):
-                installer.verify(runtime, lock_path, sha(lock_path.read_bytes()))
+                installer.verify(v8_runtime, lock_path, sha(lock_path.read_bytes()))
 
     def test_v4_system_receipt_v2_validates_explicit_dangling_man_omissions(self):
         def verify_case(mutate=None, add_target=False):
@@ -863,6 +1121,127 @@ class GeneratorRouteRuntimeInstallerTests(unittest.TestCase):
             already_there = self.invoke(runtime, lock, lock_sha, destination)
             self.assertEqual(already_there.returncode, 2)
             self.assertTrue(destination.is_dir())
+
+    def test_linux_unsupported_renameat2_uses_windows_same_volume_fallback(self):
+        source = Path("/mnt/c/route-stage")
+        destination = Path("/mnt/c/route-installed")
+
+        def unsupported(*_args):
+            ctypes.set_errno(errno.EINVAL)
+            return -1
+
+        libc = type("Libc", (), {"renameat2": staticmethod(unsupported)})()
+        with mock.patch.object(installer.sys, "platform", "linux"), \
+             mock.patch.object(installer.ctypes, "CDLL", return_value=libc), \
+             mock.patch.object(installer, "windows_noreplace_move") as move:
+            installer.rename_noreplace(source, destination)
+        move.assert_called_once_with(source, destination)
+
+    def test_linux_renameat2_does_not_fallback_on_existing_destination_or_other_errors(self):
+        source = Path("/mnt/c/route-stage")
+        destination = Path("/mnt/c/route-installed")
+        for error in (errno.EEXIST, errno.EPERM):
+            def refused(*_args, error=error):
+                ctypes.set_errno(error)
+                return -1
+
+            libc = type("Libc", (), {"renameat2": staticmethod(refused)})()
+            with self.subTest(error=error), \
+                 mock.patch.object(installer.sys, "platform", "linux"), \
+                 mock.patch.object(installer.ctypes, "CDLL", return_value=libc), \
+                 mock.patch.object(installer, "windows_noreplace_move") as move:
+                with self.assertRaises(OSError) as raised:
+                    installer.rename_noreplace(source, destination)
+                self.assertEqual(raised.exception.errno, error)
+                move.assert_not_called()
+
+    def test_windows_fallback_encodes_escaped_same_drive_paths_and_uses_directory_move(self):
+        source = Path("/mnt/c/Users/O'Neil/stage; keep")
+        destination = Path("/mnt/c/Users/O'Neil/installed")
+        calls = []
+
+        def run(command, **_kwargs):
+            calls.append(command)
+            if command[:2] == ["wslpath", "-w"]:
+                mapping = {
+                    str(source): "C:\\Users\\O'Neil\\stage; keep\n",
+                    str(destination): "C:\\Users\\O'Neil\\installed\n",
+                }
+                return type("Result", (), {"stdout": mapping[command[2]]})()
+            if command[:2] == ["wslpath", "-u"]:
+                return type("Result", (), {"stdout": "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe\n"})()
+            return type("Result", (), {"stdout": b"", "stderr": b""})()
+
+        with mock.patch.object(installer.subprocess, "run", side_effect=run), \
+             mock.patch.dict(installer.os.environ, {"WINDIR": "C:\\Windows"}), \
+             mock.patch.object(Path, "is_file", return_value=True), \
+             mock.patch.object(installer.os, "access", return_value=True):
+            installer.windows_noreplace_move(source, destination)
+
+        self.assertEqual(len(calls), 4)
+        self.assertEqual(calls[2][:2], ["wslpath", "-u"])
+        powershell_call = calls[-1]
+        self.assertEqual(powershell_call[1:4], ["-NoLogo", "-NoProfile", "-NonInteractive"])
+        self.assertEqual(powershell_call[4], "-EncodedCommand")
+        script = base64.b64decode(powershell_call[5]).decode("utf-16le")
+        self.assertIn("[System.IO.Directory]::Move(", script)
+        self.assertIn("'C:\\Users\\O''Neil\\stage; keep'", script)
+        self.assertIn("'C:\\Users\\O''Neil\\installed'", script)
+
+    def test_windows_fallback_refuses_cross_drive_move_before_launching_powershell(self):
+        source = Path("/mnt/c/stage")
+        destination = Path("/mnt/d/installed")
+        outputs = iter(("C:\\stage\n", "D:\\installed\n"))
+
+        def run(_command, **_kwargs):
+            return type("Result", (), {"stdout": next(outputs)})()
+
+        with mock.patch.object(installer.subprocess, "run", side_effect=run), \
+             mock.patch.dict(installer.os.environ, {"WINDIR": "C:\\Windows"}):
+            with self.assertRaisesRegex(RuntimeError, "same drive"):
+                installer.windows_noreplace_move(source, destination)
+
+    def test_windows_directory_move_collision_is_refused_without_replacing_destination(self):
+        source = Path("/mnt/c/route-stage")
+        destination = Path("/mnt/c/route-installed")
+        calls = []
+
+        def run(command, **_kwargs):
+            calls.append(command)
+            if command[:2] == ["wslpath", "-w"]:
+                value = "C:\\route-stage\n" if command[2] == str(source) else "C:\\route-installed\n"
+                return type("Result", (), {"stdout": value})()
+            if command[:2] == ["wslpath", "-u"]:
+                return type("Result", (), {"stdout": "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe\n"})()
+            raise subprocess.CalledProcessError(1, command, stderr=b"destination already exists")
+
+        with mock.patch.object(installer.subprocess, "run", side_effect=run), \
+             mock.patch.dict(installer.os.environ, {"WINDIR": "C:\\Windows"}), \
+             mock.patch.object(Path, "is_file", return_value=True), \
+             mock.patch.object(installer.os, "access", return_value=True):
+            with self.assertRaises(OSError) as raised:
+                installer.windows_noreplace_move(source, destination)
+        self.assertEqual(raised.exception.errno, errno.EIO)
+        self.assertEqual(calls[-1][4], "-EncodedCommand")
+
+    def test_windows_powershell_discovery_uses_the_system_root_not_path_lookup(self):
+        result = type("Result", (), {"stdout": "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe\n"})()
+        with mock.patch.dict(installer.os.environ, {"WINDIR": "C:\\Windows"}), \
+             mock.patch.object(installer.subprocess, "run", return_value=result) as run, \
+             mock.patch.object(Path, "is_file", return_value=True), \
+             mock.patch.object(installer.os, "access", return_value=True):
+            executable = installer.find_windows_powershell("C:")
+        self.assertEqual(executable, "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe")
+        self.assertEqual(run.call_args.args[0][:2], ["wslpath", "-u"])
+
+    def test_windows_powershell_discovery_refuses_non_executable_system_binary(self):
+        result = type("Result", (), {"stdout": "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe\n"})()
+        with mock.patch.dict(installer.os.environ, {"WINDIR": "C:\\Windows"}), \
+             mock.patch.object(installer.subprocess, "run", return_value=result), \
+             mock.patch.object(Path, "is_file", return_value=True), \
+             mock.patch.object(installer.os, "access", return_value=False):
+            with self.assertRaisesRegex(RuntimeError, "cannot execute"):
+                installer.find_windows_powershell("C:")
 
     def test_path_guard_rejects_symlink_components_without_host_symlink_support(self):
         with tempfile.TemporaryDirectory() as temporary:

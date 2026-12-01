@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://circuitweave.dev/schemas/csharp-hls-route-cgroup-helper-runtime-lock.v1.schema.json",
+  "title": "CircuitWeave C# HLS cgroup helper runtime lock v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema", "component", "sourceRepository", "sourceCommit", "sourcePath", "sourceSha256",
+    "sourceSnapshotSha256", "licensePath", "licenseSha256", "buildReceiptPath", "buildReceiptSha256",
+    "toolchainIdentitySha256", "binaryPath", "binaryBytes", "binarySha256", "fileCount", "totalBytes", "files"
+  ],
+  "properties": {
+    "schema": { "const": "circuitweave.csharp-hls-route-cgroup-helper-runtime-lock/v1" },
+    "component": { "const": "cw-cgroup-dir" },
+    "sourceRepository": { "const": "CircuitWeave-Studio" },
+    "sourceCommit": { "type": "string", "pattern": "^[a-f0-9]{40}$" },
+    "sourcePath": { "const": "samples/HybridCPU/wsl-cgroup-dir.c" },
+    "sourceSha256": { "$ref": "#/$defs/sha256" },
+    "sourceSnapshotSha256": { "$ref": "#/$defs/sha256" },
+    "licensePath": { "const": "LICENSE" },
+    "licenseSha256": { "$ref": "#/$defs/sha256" },
+    "buildReceiptPath": { "const": "provenance/cw-cgroup-dir/build-receipt.v1.json" },
+    "buildReceiptSha256": { "$ref": "#/$defs/sha256" },
+    "toolchainIdentitySha256": { "$ref": "#/$defs/sha256" },
+    "binaryPath": { "const": "usr/bin/cw-cgroup-dir" },
+    "binaryBytes": { "const": 822800 },
+    "binarySha256": { "const": "3951e8dda3a65d97661d93f6ce8bb1fc4b59ad63464525e7e203ea87a9182ece" },
+    "fileCount": { "const": 4 },
+    "totalBytes": { "type": "integer", "minimum": 1, "maximum": 12582912 },
+    "files": {
+      "type": "array",
+      "minItems": 4,
+      "maxItems": 4,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "bytes", "sha256"],
+        "properties": {
+          "path": { "type": "string", "enum": [
+            "provenance/cw-cgroup-dir/LICENSE",
+            "provenance/cw-cgroup-dir/build-receipt.v1.json",
+            "provenance/cw-cgroup-dir/source.c",
+            "usr/bin/cw-cgroup-dir"
+          ] },
+          "bytes": { "type": "integer", "minimum": 1, "maximum": 8388608 },
+          "sha256": { "$ref": "#/$defs/sha256" }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+  }
+}

@@ -1,0 +1,20 @@
+[Unit]
+Description=CircuitWeave Roslyn generator host delegated cgroup root
+Requires=cw-roslyn-host.slice
+After=cw-roslyn-host.slice
+
+[Service]
+Type=simple
+ExecStart=/bin/sh -c 'echo +cpu +memory +pids > /sys/fs/cgroup/cw.slice/cw-roslyn.slice/cw-roslyn-host.slice/cw-roslyn-host.service/cgroup.subtree_control; exec /usr/bin/sleep infinity'
+Restart=no
+Slice=cw-roslyn-host.slice
+CPUQuota=50%
+CPUQuotaPeriodSec=100ms
+MemoryMax=2G
+MemorySwapMax=0
+TasksMax=128
+Delegate=cpu memory pids
+DelegateSubgroup=anchor
+
+[Install]
+WantedBy=multi-user.target

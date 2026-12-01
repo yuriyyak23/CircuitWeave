@@ -96,11 +96,15 @@ def read_source_archive(path: Path) -> dict[str, bytes]:
                 if len(names) >= MAX_MEMBERS:
                     raise ValueError("source evidence member count exceeds bound")
                 name = safe_member_name(member.name, allow_directory_trailing_slash=member.isdir())
-                if name in names:
+                # Treat a directory's optional trailing slash as archive syntax,
+                # not a distinct logical path. This also rejects file/directory
+                # collisions such as `metadata` and `metadata/`.
+                member_identity = name[:-1] if member.isdir() and name.endswith("/") else name
+                if member_identity in names:
                     raise ValueError("source evidence archive contains duplicate members")
-                names.add(name)
+                names.add(member_identity)
                 if member.isdir():
-                    directories.add(name)
+                    directories.add(member_identity)
                     continue
                 if not member.isfile() or member.issparse() or member.size < 0:
                     raise ValueError("source evidence must contain unique regular files only")

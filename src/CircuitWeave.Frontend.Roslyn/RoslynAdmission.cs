@@ -339,7 +339,7 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
             if (!straightLine && !conditionalDiamond && !directIfReturnTree &&
                 !pureShortCircuitExpression && !scalarConditionalExpression && !scalarSwitchExpression)
                 Error(RoslynCfgDiagnosticCodes.UnprovenControlFlow,
-                    "Only straight-line returns, scalar conditional-expression returns, a bounded depth-two direct if/else return tree, a switch expression with up to four distinct exact integral constants and a final discard, or a pure Boolean short-circuit expression are admitted.");
+                    "Only straight-line returns, scalar conditional-expression returns, a bounded depth-five direct if/else return tree, a switch expression with up to four distinct exact integral constants and a final discard, or a pure Boolean short-circuit expression are admitted.");
 
             if (declaration.Body is not null)
             {
@@ -699,7 +699,8 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
         IConditionalOperation conditional, int conditionalCount, int returnCount)
     {
         int expectedBlocks = 2 + conditionalCount + returnCount;
-        if (conditionalCount is < 1 or > 3 || returnCount != conditionalCount + 1 ||
+        if (conditionalCount is < 1 or > RoslynScalarOperationFacts.MaxDirectIfReturnConditionals ||
+            returnCount != conditionalCount + 1 ||
             blocks.Count != expectedBlocks || blocks.Any(b => !b.IsReachable))
             return false;
 

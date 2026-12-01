@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://circuitweave.dev/schemas/csharp-hls-publication-evidence.v3.schema.json",
+  "title": "CircuitWeave C# HLS atomic publication evidence v3",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "status", "verificationStatus", "requestSha256", "captureSha256", "producerImageSha256", "producerSourceSnapshotSha256", "snapshotSha256", "companionSha256", "sourceInventory", "capturedSources", "sourceClassification", "rootId", "canonicalHwirSha256", "hwir", "designIndex", "rtlStatus", "rtlMapping", "rtl", "rtlLocationMap"],
+  "properties": {
+    "schema": {"const": "circuitweave.csharp-hls-publication-evidence/v3"},
+    "status": {"const": "CandidateOnly"},
+    "verificationStatus": {"const": "NotRun"},
+    "requestSha256": {"$ref": "#/$defs/sha256"},
+    "captureSha256": {"oneOf": [{"$ref": "#/$defs/sha256"}, {"type": "null"}]},
+    "producerImageSha256": {"$ref": "#/$defs/sha256"},
+    "producerSourceSnapshotSha256": {"$ref": "#/$defs/sha256"},
+    "snapshotSha256": {"$ref": "#/$defs/sha256"},
+    "companionSha256": {"$ref": "#/$defs/sha256"},
+    "sourceInventory": {"$ref": "#/$defs/artifactPin"},
+    "capturedSources": {"$ref": "#/$defs/artifactPin"},
+    "sourceClassification": {"$ref": "#/$defs/artifactPin"},
+    "rootId": {"$ref": "#/$defs/id"},
+    "canonicalHwirSha256": {"$ref": "#/$defs/sha256"},
+    "hwir": {"$ref": "#/$defs/artifactPin"},
+    "designIndex": {"$ref": "#/$defs/artifactPin"},
+    "rtlStatus": {"enum": ["CandidateOnly", "NotRun", "Refused"]},
+    "rtlMapping": {"const": "Unmapped"},
+    "rtl": {"oneOf": [{"$ref": "#/$defs/artifactPin"}, {"type": "null"}]},
+    "rtlLocationMap": {"$ref": "#/$defs/artifactPin"}
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"rtlStatus": {"const": "CandidateOnly"}}, "required": ["rtlStatus"]},
+      "then": {"properties": {"rtl": {"$ref": "#/$defs/artifactPin"}}}
+    },
+    {
+      "if": {"properties": {"rtlStatus": {"enum": ["NotRun", "Refused"]}}, "required": ["rtlStatus"]},
+      "then": {"properties": {"rtl": {"type": "null"}}}
+    }
+  ],
+  "$defs": {
+    "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+    "id": {"type": "string", "minLength": 1, "maxLength": 160, "pattern": "^[A-Za-z0-9_.-]+$"},
+    "artifactPin": {"type": "object", "additionalProperties": false, "required": ["artifactId", "sha256"], "properties": {"artifactId": {"$ref": "#/$defs/id"}, "sha256": {"$ref": "#/$defs/sha256"}}}
+  }
+}

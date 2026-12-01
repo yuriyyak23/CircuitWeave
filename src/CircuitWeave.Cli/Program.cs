@@ -21,6 +21,8 @@ public static class Program
             return CSharpHlsCompanionBindCommand.Run(args);
         if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "capture-project")
             return CSharpHlsProjectCaptureCommand.Run(args);
+        if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "review-imports")
+            return CSharpHlsImportReviewCommand.Run(args);
         if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "generator-request")
             return CSharpHlsGeneratorRequestCommand.Run(args);
         if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "generator-host-pins")
@@ -54,8 +56,10 @@ public static class Program
                 CircuitWeave Core-only CLI — .NET 11. Legacy source-specific candidate commands require explicit pinned BridgeHwir compatibility.
                 Available:
                   csharp-hls capture-project --project <absolute.csproj> --tfm <net10.0|net11.0> --configuration <Debug|Release> --reference-pack <matching-ref-dir> --output <new-capture.json> [--dotnet-root <pinned-sdk-root>] [--graph-root <absolute-dir>]
-                  csharp-hls request-from-capture --capture <capture.json> --capture-sha256 <sha256> --context <semantic-context-v1.json> --output <new-request.json>
-                  csharp-hls bind-companion --capture <observed-capture.json> --capture-sha256 <sha256> --context <semantic-context-v1.json> --output <new-bound-context.json>
+                  csharp-hls review-imports --project <absolute.csproj> --graph-root <absolute-dir> --output <new-review.json>
+                      Static bounded import review only: no SDK/MSBuild evaluation, capture, or request; all effects remain Unreviewed/NotAdmitted.
+                  csharp-hls request-from-capture --capture <capture.json> --capture-sha256 <sha256> --context <semantic-context-v1.json> --output <new-request.json> [--generator-attestation-public-key <pinned-public.pem> --generator-attestation-public-key-sha256 <sha256> --generator-attestation-key-id <id>]
+                  csharp-hls bind-companion --capture <observed-capture.json> --capture-sha256 <sha256> --context <semantic-context-v1.json> --output <new-bound-context.json> [--generator-attestation-public-key <pinned-public.pem> --generator-attestation-public-key-sha256 <sha256> --generator-attestation-key-id <id>]
                   csharp-hls generator-request --capture <capture.json> --capture-sha256 <sha256> --pins <host-pins.json> --output <new-request.json> [--project-id <captured-leaf-project-id>]
                   csharp-hls generator-host-pins --runtime-root <sdk-root> --driver-root <core-root> --bwrap <absolute-file> --cpu-quota-micros <n> --cpu-period-micros <n> --memory-bytes <n> --processes <n> --wall-ms <n> --max-generated-sources <n> --max-generated-bytes <n> --max-output-bytes <n> --output <new-host-pins.json>
                   csharp-hls generator-observe --request <frozen-request.json> --request-sha256 <sha256> --input-snapshot-sha256 <sha256> --runtime-root <absolute-dir> --driver-root <absolute-dir> --bwrap <absolute-file> --cgroup-root <delegated-cgroup-dir> --staging-root <private-dir> --host-budget-attestation <absolute-json> --host-budget-attestation-sha256 <external-sha256> --signing-key <root-protected-p256-private-pem> --signing-key-id <trusted-key-id> --attestation-output <new-attestation.json> --output <new-manifest.json>

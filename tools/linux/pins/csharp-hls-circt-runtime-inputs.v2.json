@@ -1,0 +1,51 @@
+{
+  "schema": "circuitweave.csharp-hls-circt-runtime-inputs/v2",
+  "source": {
+    "repositoryUrl": "https://github.com/llvm/circt",
+    "releasePage": "https://github.com/llvm/circt/releases/tag/firtool-1.160.0",
+    "releaseTag": "firtool-1.160.0",
+    "sourceCommit": "e0691dcb9864943b9bd25fcce35ec98eef7bdd1c"
+  },
+  "authenticity": {
+    "assetIntegrity": "Pinned SHA-256; upstream signature was not independently verified.",
+    "releaseMetadata": "Observed on the official CIRCT GitHub release page; this pin is not a signed attestation."
+  },
+  "asset": {
+    "fileName": "circt-full-shared-linux-x64.tar.gz",
+    "url": "https://github.com/llvm/circt/releases/download/firtool-1.160.0/circt-full-shared-linux-x64.tar.gz",
+    "bytes": 144278757,
+    "sha256": "1dd7ecc0b24706c77da9f09a0578ccfd9385773271e83321737d255f2d86c823"
+  },
+  "runtimeDependency": {
+    "package": "libz3-4",
+    "version": "4.8.12-3.1build1",
+    "architecture": "amd64",
+    "distribution": "Ubuntu noble",
+    "origin": "Ubuntu",
+    "suite": "noble",
+    "component": "universe",
+    "filename": "libz3-4_4.8.12-3.1build1_amd64.deb",
+    "url": "http://archive.ubuntu.com/ubuntu/pool/universe/z/z3/libz3-4_4.8.12-3.1build1_amd64.deb",
+    "bytes": 5836188,
+    "sha256": "67ceb432593fe62afbaf3bd85c73d46c66fa19433a6b58326a3248162f139b19",
+    "packagesIndexEvidence": "Ubuntu noble universe amd64 Packages index fields were observed but the signed index bytes were not retained; package signature verification is not performed by this acquirer.",
+    "runtimeFile": "usr/lib/x86_64-linux-gnu/libz3.so.4",
+    "runtimeLibraryDirectory": "lib",
+    "licenseEvidence": "The hash-pinned copyright file from the exact Ubuntu noble binary package identifies Files: * as Expat and Debian packaging files as GPL-2+; it is retained beside the runtime. No independent legal opinion or redistribution approval is asserted.",
+    "copyrightFilePath": "usr/share/doc/libz3-4/copyright",
+    "copyrightBytes": 2283,
+    "copyrightSha256": "807f874c81a0dbce7d4e32b1a4e1ef1e094b9a3fe8579f34e60fda4f2077289c",
+    "runtimeCopyrightPath": "licenses/libz3-4.copyright"
+  },
+  "runtime": {
+    "topLevelDirectory": "firtool-1.160.0",
+    "executablePath": "bin/firtool",
+    "executableSha256": "bf8e606a0bae8d059a369f4dd3047e490143f0803deb0baf55af08368e6ee8b2",
+    "versionLine": "CIRCT firtool-1.160.0"
+  },
+  "license": {
+    "identifier": "Apache-2.0 WITH LLVM-exception",
+    "url": "https://github.com/llvm/llvm-project/blob/main/LICENSE.TXT",
+    "bundledFile": "include/llvm/Support/LICENSE.TXT"
+  }
+}

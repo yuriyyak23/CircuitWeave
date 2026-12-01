@@ -12,20 +12,26 @@ internal static class CSharpHlsCompanionBindCommand
             Dictionary<string, string> options = new(StringComparer.Ordinal);
             for (int i = 2; i < args.Length; i += 2)
             {
-                if (i + 1 >= args.Length || args[i] is not ("--capture" or "--capture-sha256" or "--context" or "--output") ||
+                if (i + 1 >= args.Length || args[i] is not ("--capture" or "--capture-sha256" or "--context" or "--output" or
+                    "--generator-attestation-public-key" or "--generator-attestation-public-key-sha256" or "--generator-attestation-key-id") ||
                     !options.TryAdd(args[i], args[i + 1]))
                     throw new ArgumentException("Unknown, duplicated or valueless companion-bind option.");
             }
             foreach (string required in new[] { "--capture", "--capture-sha256", "--context", "--output" })
                 if (!options.ContainsKey(required)) throw new ArgumentException("Missing option " + required + ".");
-            if (options.Where(pair => pair.Key != "--capture-sha256").Any(pair => !Path.IsPathFullyQualified(pair.Value)))
+            if (!CSharpHlsGeneratorAttestationTrustReaderV1.TryRead(options, out var generatorTrust, out string? trustError))
+            {
+                Console.Error.WriteLine(JsonSerializer.Serialize(new { status = "Refused", code = "CWHLS1017", message = trustError }));
+                return 2;
+            }
+            if (new[] { "--capture", "--context", "--output" }.Any(name => !Path.IsPathFullyQualified(options[name])))
                 throw new ArgumentException("Capture, context and output paths must be absolute.");
 
             byte[] capture = ReadBounded(options["--capture"], CSharpHlsRequestReaderV2.MaxRequestBytes, "capture");
             byte[] context = ReadBounded(options["--context"], CSharpHlsSemanticRequestFactoryV1.MaxSemanticContextBytes,
                 "semantic context");
             CSharpHlsSemanticContextBindingResultV1 result = CSharpHlsSemanticRequestFactoryV1.BindCompanionToCapture(
-                capture, options["--capture-sha256"], context);
+                capture, options["--capture-sha256"], context, generatorTrust);
             if (result.Status != "Ready" || result.ContextBytes is null)
             {
                 Console.Error.WriteLine(JsonSerializer.Serialize(new { status = result.Status, code = result.Code, message = result.Message }));

@@ -32,6 +32,9 @@ const string Original = """
                 uint result = unchecked(a + b);
                 return result ^ 0x5a5a5a5au;
             }
+            private const uint ConfiguredClearMask = 0xff00f00fu;
+            private const uint ConfiguredSetBits = 0x000000a5u;
+            public static uint ConfiguredFlags(uint value) => (value & ConfiguredClearMask) | ConfiguredSetBits;
             public static uint SubWord(uint a, uint b)
             {
                 uint difference = unchecked(a - b);
@@ -48,6 +51,8 @@ const string Original = """
             public static ulong AddUnsigned64(ulong a, ulong b) => unchecked(a + b);
             public static long SubSigned64(long a, long b) => unchecked(a - b);
             public static long MultiplySigned64(long a, long b) => unchecked(a * b);
+            public static int PositiveInt32(int value) => +value + 0;
+            public static ulong PositiveUInt64(ulong value) => +value + 0UL;
             public static int AtMostSigned(int a, int b) => a <= b ? a : b;
             public static uint NotEqual(uint a, uint b) => a != b ? a : b;
             public static int MinSigned(int a, int b) => a < b ? a : b;
@@ -57,6 +62,8 @@ const string Original = """
             public static uint SelectByShortCircuitConditions(uint a, uint b, uint c) => (a != b && b != c) ? a : c;
             public static int AtLeastSigned(int a, int b) => a >= b ? a : b;
             public static int MaxSigned(int a, int b) => a > b ? a : b;
+            public static bool SignedLessThanUnsigned(int signedValue, uint unsignedValue) => signedValue < unsignedValue;
+            public static bool UnsignedLessThanSigned(uint unsignedValue, int signedValue) => unsignedValue < signedValue;
             public static uint ShiftLeft32(uint value, int count) => value << count;
             public static int ShiftSigned32(int value, int count) =>
                 SignedShiftHelper(value, count);
@@ -73,6 +80,10 @@ const string Original = """
             public static int AddChars(char a, char b) => a + b;
             public static byte WrapByte(int value) => unchecked((byte)value);
             public static byte CheckedByte(int value) => checked((byte)value);
+            public static ushort JoinOctets(byte upperByte, byte lowerByte) =>
+                unchecked((ushort)((upperByte << 8) | lowerByte));
+            public static ushort CheckedJoinOctets(byte upperByte, byte lowerByte) =>
+                checked((ushort)((upperByte << 8) | lowerByte));
         }
     }
     """;
@@ -261,6 +272,7 @@ var extraSpecs = new (string Name, string[] Parameters, string ReturnType, int W
     ("ShiftLeftUnsigned64", ["System.UInt64", "System.Int32"], "System.UInt64", 64, "unsigned"),
     ("ShiftUnsigned64", ["System.UInt64", "System.Int32"], "System.UInt64", 64, "unsigned"),
     ("ShiftSigned64", ["System.Int64", "System.Int32"], "System.Int64", 64, "signed"),
+    ("ConfiguredFlags", ["System.UInt32"], "System.UInt32", 32, "unsigned"),
     ("Not32", ["System.Int32"], "System.Int32", 32, "signed"),
     ("NotBoolean", ["System.Boolean"], "System.Boolean", 1, "unsigned"),
     ("LogicalAnd", ["System.Boolean", "System.Boolean"], "System.Boolean", 1, "unsigned"),
@@ -273,6 +285,8 @@ var extraSpecs = new (string Name, string[] Parameters, string ReturnType, int W
     ("AddUnsigned64", ["System.UInt64", "System.UInt64"], "System.UInt64", 64, "unsigned"),
     ("SubSigned64", ["System.Int64", "System.Int64"], "System.Int64", 64, "signed"),
     ("MultiplySigned64", ["System.Int64", "System.Int64"], "System.Int64", 64, "signed"),
+    ("PositiveInt32", ["System.Int32"], "System.Int32", 32, "signed"),
+    ("PositiveUInt64", ["System.UInt64"], "System.UInt64", 64, "unsigned"),
     ("AtMostUnsigned", ["System.UInt32", "System.UInt32"], "System.UInt32", 32, "unsigned"),
     ("AtMostSigned", ["System.Int32", "System.Int32"], "System.Int32", 32, "signed"),
     ("NotEqual", ["System.UInt32", "System.UInt32"], "System.UInt32", 32, "unsigned"),
@@ -281,11 +295,14 @@ var extraSpecs = new (string Name, string[] Parameters, string ReturnType, int W
     ("AtLeastUnsigned", ["System.UInt32", "System.UInt32"], "System.UInt32", 32, "unsigned"),
     ("AtLeastSigned", ["System.Int32", "System.Int32"], "System.Int32", 32, "signed"),
     ("MaxSigned", ["System.Int32", "System.Int32"], "System.Int32", 32, "signed"),
+    ("SignedLessThanUnsigned", ["System.Int32", "System.UInt32"], "System.Boolean", 1, "unsigned"),
+    ("UnsignedLessThanSigned", ["System.UInt32", "System.Int32"], "System.Boolean", 1, "unsigned"),
     ("SelectByBitwiseConditions", ["System.UInt32", "System.UInt32", "System.UInt32"], "System.UInt32", 32, "unsigned"),
     ("SelectByShortCircuitConditions", ["System.UInt32", "System.UInt32", "System.UInt32"], "System.UInt32", 32, "unsigned"),
     ("MinChar", ["System.Char", "System.Char"], "System.Char", 16, "unsigned"),
     ("AddChars", ["System.Char", "System.Char"], "System.Int32", 32, "signed"),
-    ("WrapByte", ["System.Int32"], "System.Byte", 8, "unsigned")
+    ("WrapByte", ["System.Int32"], "System.Byte", 8, "unsigned"),
+    ("JoinOctets", ["System.Byte", "System.Byte"], "System.UInt16", 16, "unsigned")
 };
 Dictionary<string, HardwareFrontendResult> extras = extraSpecs.ToDictionary(s => s.Name,
     s => Extract(input, Binding(input, s.Name, s.Parameters, s.ReturnType,
@@ -308,6 +325,307 @@ foreach (HardwareFrontendResult r in new[] { addition, subtraction, signExtensio
         "Operation-level source locations missing");
 }
 Refuses("CheckedByte", Original, ["System.Int32"], "System.Byte", 8);
+Refuses("CheckedJoinOctets", Original, ["System.Byte", "System.Byte"], "System.UInt16", 16);
+Refuses("MutableMask", "namespace GoldenShape { public static class Words { " +
+    "private static uint Mask = 0xff00f00fu; public static uint MutableMask(uint value) => value & Mask; } }",
+    ["System.UInt32"], "System.UInt32", 32);
+Refuses("ReadOnlyMask", "namespace GoldenShape { public static class Words { " +
+    "private static readonly uint Mask = 0xff00f00fu; public static uint ReadOnlyMask(uint value) => value & Mask; } }",
+    ["System.UInt32"], "System.UInt32", 32);
+Refuses("ExternalReadOnly", "namespace GoldenShape { public static class Words { " +
+    "public static int ExternalReadOnly(int value) => System.BitConverter.IsLittleEndian ? value : 0; } }",
+    ["System.Int32"], "System.Int32", 32);
+Refuses("NonScalarLocalConstant", "namespace GoldenShape { public static class Words { " +
+    "public static int NonScalarLocalConstant(int value) { const double scale = 1.5; return value; } } }",
+    ["System.Int32"], "System.Int32", 32);
+byte[] frameworkConstantSource = Encoding.UTF8.GetBytes("""
+    namespace GoldenShape { public static class Words {
+        public static sbyte SwapFrameworkBounds(sbyte value) => value switch {
+            sbyte.MinValue => sbyte.MaxValue,
+            sbyte.MaxValue => sbyte.MinValue,
+            _ => value
+        };
+    } }
+    """);
+PinnedRoslynCandidateInputs frameworkConstantInputs = new(Path,
+    AssemblyName + "_FrameworkConstants", frameworkConstantSource, coreBytes);
+HardwareFrontendResult frameworkConstantResult = Extract(frameworkConstantInputs,
+    Binding(frameworkConstantInputs, "SwapFrameworkBounds", ["System.SByte"], "System.SByte", 8, "signed"), pins);
+Check(frameworkConstantResult.Admission.Verdict == HwAdmissionVerdict.Admitted &&
+      frameworkConstantResult.CandidateDesign is not null &&
+      frameworkConstantResult.CandidateDesign.Modules.Single().Nodes.OfType<HwConstantNode>()
+          .Any(node => node.Type.Width == 8 && node.Type.Signedness == HwSignedness.Signed &&
+              node.BitPattern == "10000000") &&
+      frameworkConstantResult.CandidateDesign.Modules.Single().Nodes.OfType<HwConstantNode>()
+          .Any(node => node.Type.Width == 8 && node.Type.Signedness == HwSignedness.Signed &&
+              node.BitPattern == "01111111"),
+    "Pinned metadata-owned sbyte.MinValue/MaxValue constants must lower to exact signed 8-bit HWIR constants: " +
+    string.Join(" | ", frameworkConstantResult.Admission.Diagnostics.Select(d => d.Code + ":" + d.Message)));
+CSharpCompilation frameworkConstantReferenceCompilation = CSharpCompilation.Create(
+    AssemblyName + "_FrameworkConstantsReference",
+    [CSharpSyntaxTree.ParseText(Encoding.UTF8.GetString(frameworkConstantSource), path: Path)],
+    [MetadataReference.CreateFromImage(coreBytes)],
+    new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, checkOverflow: false));
+using MemoryStream frameworkConstantReferencePe = new();
+var frameworkConstantReferenceEmit = frameworkConstantReferenceCompilation.Emit(frameworkConstantReferencePe);
+Check(frameworkConstantReferenceEmit.Success,
+    "Independent framework-constant C# reference failed to compile: " +
+    string.Join("; ", frameworkConstantReferenceEmit.Diagnostics));
+Assembly frameworkConstantReference = Assembly.Load(frameworkConstantReferencePe.ToArray());
+MethodInfo frameworkConstantReferenceMethod = frameworkConstantReference.GetType("GoldenShape.Words")!
+    .GetMethod("SwapFrameworkBounds", BindingFlags.Public | BindingFlags.Static)!;
+foreach (sbyte value in new[] { sbyte.MinValue, -1, 0, 1, sbyte.MaxValue })
+{
+    sbyte expected = (sbyte)frameworkConstantReferenceMethod.Invoke(null, [value])!;
+    Check(Evaluate(frameworkConstantResult.CandidateDesign!, value) == (byte)expected,
+        "Metadata constant switch must match independent C# execution at sbyte input " + value + ".");
+}
+byte[] localConstantSource = Encoding.UTF8.GetBytes("""
+    namespace GoldenShape { public static class Words {
+        public static sbyte ReturnLocalConstant() {
+            const sbyte Upper = sbyte.MaxValue;
+            return Upper;
+        }
+    } }
+    """);
+PinnedRoslynCandidateInputs localConstantInputs = new(Path,
+    AssemblyName + "_LocalConstants", localConstantSource, coreBytes);
+HardwareFrontendResult localConstantResult = Extract(localConstantInputs,
+    Binding(localConstantInputs, "ReturnLocalConstant", [], "System.SByte", 8, "signed"), pins);
+Check(localConstantResult.Admission.Verdict == HwAdmissionVerdict.Admitted &&
+      localConstantResult.CandidateDesign is not null &&
+      localConstantResult.CandidateDesign.Modules.Single().Nodes.OfType<HwConstantNode>()
+          .Any(node => node.Type.Width == 8 && node.Type.Signedness == HwSignedness.Signed &&
+              node.BitPattern == "01111111"),
+    "Scalar local const must substitute its typed sbyte initializer into HWIR: " +
+    string.Join(" | ", localConstantResult.Admission.Diagnostics.Select(d => d.Code + ":" + d.Message)));
+CSharpCompilation localConstantReferenceCompilation = CSharpCompilation.Create(
+    AssemblyName + "_LocalConstantsReference",
+    [CSharpSyntaxTree.ParseText(Encoding.UTF8.GetString(localConstantSource), path: Path)],
+    [MetadataReference.CreateFromImage(coreBytes)],
+    new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, checkOverflow: false));
+using MemoryStream localConstantReferencePe = new();
+var localConstantReferenceEmit = localConstantReferenceCompilation.Emit(localConstantReferencePe);
+Check(localConstantReferenceEmit.Success,
+    "Independent local-constant C# reference failed to compile: " +
+    string.Join("; ", localConstantReferenceEmit.Diagnostics));
+Assembly localConstantReference = Assembly.Load(localConstantReferencePe.ToArray());
+MethodInfo localConstantReferenceMethod = localConstantReference.GetType("GoldenShape.Words")!
+    .GetMethod("ReturnLocalConstant", BindingFlags.Public | BindingFlags.Static)!;
+sbyte localConstantExpected = (sbyte)localConstantReferenceMethod.Invoke(null, [])!;
+Check(Evaluate(localConstantResult.CandidateDesign!) == (byte)localConstantExpected,
+    "Scalar local const lowering differs from independent C# execution.");
+byte[] threeLevelIfSource = Encoding.UTF8.GetBytes("""
+    namespace GoldenShape { public static class Words {
+        public static int SelectThreeLevel(int a, int b, int c, uint selector) {
+            if (a < b) {
+                if (selector == 0u) {
+                    if (b < c) return a;
+                    else return b;
+                }
+                else return c;
+            }
+            else {
+                if (selector != 0u) {
+                    if (a < c) return c;
+                    else return a;
+                }
+                else return b;
+            }
+        }
+    } }
+    """);
+PinnedRoslynCandidateInputs threeLevelIfInputs = new(Path,
+    AssemblyName + "_ThreeLevelIf", threeLevelIfSource, coreBytes);
+HardwareFrontendResult threeLevelIfResult = Extract(threeLevelIfInputs,
+    Binding(threeLevelIfInputs, "SelectThreeLevel",
+        ["System.Int32", "System.Int32", "System.Int32", "System.UInt32"],
+        "System.Int32", 32, "signed"), pins);
+Check(threeLevelIfResult.Admission.Verdict == HwAdmissionVerdict.Admitted &&
+      threeLevelIfResult.CandidateDesign is not null,
+    "A pure three-level direct if/else scalar-return tree must be admitted: " +
+    string.Join(" | ", threeLevelIfResult.Admission.Diagnostics.Select(d => d.Code + ":" + d.Message)));
+CSharpCompilation threeLevelIfReferenceCompilation = CSharpCompilation.Create(
+    AssemblyName + "_ThreeLevelIfReference",
+    [CSharpSyntaxTree.ParseText(Encoding.UTF8.GetString(threeLevelIfSource), path: Path)],
+    [MetadataReference.CreateFromImage(coreBytes)],
+    new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, checkOverflow: false));
+using MemoryStream threeLevelIfReferencePe = new();
+var threeLevelIfReferenceEmit = threeLevelIfReferenceCompilation.Emit(threeLevelIfReferencePe);
+Check(threeLevelIfReferenceEmit.Success,
+    "Independent three-level if/else C# reference failed to compile: " +
+    string.Join(" | ", threeLevelIfReferenceEmit.Diagnostics));
+Assembly threeLevelIfReference = Assembly.Load(threeLevelIfReferencePe.ToArray());
+MethodInfo threeLevelIfReferenceMethod = threeLevelIfReference.GetType("GoldenShape.Words")!
+    .GetMethod("SelectThreeLevel", BindingFlags.Public | BindingFlags.Static)!;
+int[] threeLevelIfEdges = [int.MinValue, -1, 0, 1, int.MaxValue];
+uint[] threeLevelSelectorEdges = [0u, 1u, 0x7fffffffu, 0x80000000u, uint.MaxValue];
+foreach (int a in threeLevelIfEdges)
+foreach (int b in threeLevelIfEdges)
+foreach (int c in threeLevelIfEdges)
+foreach (uint selector in threeLevelSelectorEdges)
+{
+    int expected = (int)threeLevelIfReferenceMethod.Invoke(null, [a, b, c, selector])!;
+    int actual = ToSigned32(Evaluate(threeLevelIfResult.CandidateDesign!, a, b, c, selector));
+    Check(actual == expected,
+        $"Three-level if/else HWIR differs from independent C# on boundary input ({a},{b},{c},{selector}).");
+}
+Random threeLevelRandom = new(0x43C17);
+for (int sample = 0; sample < 256; sample++)
+{
+    int a = unchecked((int)(uint)threeLevelRandom.NextInt64(0, 1L << 32));
+    int b = unchecked((int)(uint)threeLevelRandom.NextInt64(0, 1L << 32));
+    int c = unchecked((int)(uint)threeLevelRandom.NextInt64(0, 1L << 32));
+    uint selector = (uint)threeLevelRandom.NextInt64(0, 1L << 32);
+    int expected = (int)threeLevelIfReferenceMethod.Invoke(null, [a, b, c, selector])!;
+    int actual = ToSigned32(Evaluate(threeLevelIfResult.CandidateDesign!, a, b, c, selector));
+    Check(actual == expected,
+        $"Three-level if/else HWIR differs from independent C# on random input ({a},{b},{c},{selector}).");
+}
+string EmitIfTree(int depth, int leaf)
+{
+    if (depth == 4) return leaf % 2 == 0 ? "return a;" : "return b;";
+    return $"if (p{depth}) {{ {EmitIfTree(depth + 1, leaf * 2)} }} " +
+        $"else {{ {EmitIfTree(depth + 1, leaf * 2 + 1)} }}";
+}
+string fourLevelIfSourceText = "namespace GoldenShape { public static class Words { " +
+    "public static int SelectFourLevel(int a, int b, bool p0, bool p1, bool p2, bool p3) { " +
+    EmitIfTree(0, 0) + " } } }";
+byte[] fourLevelIfSource = Encoding.UTF8.GetBytes(fourLevelIfSourceText);
+PinnedRoslynCandidateInputs fourLevelIfInputs = new(Path,
+    AssemblyName + "_FourLevelIf", fourLevelIfSource, coreBytes);
+HardwareBindingEntry fourLevelIfBinding = Binding(fourLevelIfInputs, "SelectFourLevel",
+    ["System.Int32", "System.Int32", "System.Boolean", "System.Boolean", "System.Boolean", "System.Boolean"],
+    "System.Int32", 32, "signed");
+HardwareFrontendResult fourLevelIfResult = Extract(fourLevelIfInputs, fourLevelIfBinding, pins);
+Check(fourLevelIfResult.Admission.Verdict == HwAdmissionVerdict.Admitted &&
+      fourLevelIfResult.CandidateDesign is not null,
+    "A full four-level direct if/else return tree (15 tests, 16 leaves) must be admitted: " +
+    string.Join(" | ", fourLevelIfResult.Admission.Diagnostics.Select(d => d.Code + ":" + d.Message)));
+CSharpCompilation fourLevelIfReferenceCompilation = CSharpCompilation.Create(
+    AssemblyName + "_FourLevelIfReference",
+    [CSharpSyntaxTree.ParseText(fourLevelIfSourceText, path: Path)],
+    [MetadataReference.CreateFromImage(coreBytes)],
+    new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, checkOverflow: false));
+using MemoryStream fourLevelIfReferencePe = new();
+var fourLevelIfReferenceEmit = fourLevelIfReferenceCompilation.Emit(fourLevelIfReferencePe);
+Check(fourLevelIfReferenceEmit.Success,
+    "Independent four-level if/else C# reference failed to compile: " +
+    string.Join(" | ", fourLevelIfReferenceEmit.Diagnostics));
+Assembly fourLevelIfReference = Assembly.Load(fourLevelIfReferencePe.ToArray());
+MethodInfo fourLevelIfReferenceMethod = fourLevelIfReference.GetType("GoldenShape.Words")!
+    .GetMethod("SelectFourLevel", BindingFlags.Public | BindingFlags.Static)!;
+int[] fourLevelEdges = [int.MinValue, -1, 0, 1, int.MaxValue];
+for (int aIndex = 0; aIndex < fourLevelEdges.Length; aIndex++)
+for (int bIndex = 0; bIndex < fourLevelEdges.Length; bIndex++)
+for (int selectors = 0; selectors < 16; selectors++)
+{
+    int a = fourLevelEdges[aIndex], b = fourLevelEdges[bIndex];
+    bool p0 = (selectors & 1) != 0, p1 = (selectors & 2) != 0;
+    bool p2 = (selectors & 4) != 0, p3 = (selectors & 8) != 0;
+    int expected = (int)fourLevelIfReferenceMethod.Invoke(null, [a, b, p0, p1, p2, p3])!;
+    int actual = ToSigned32(Evaluate(fourLevelIfResult.CandidateDesign!, a, b,
+        p0 ? BigInteger.One : BigInteger.Zero, p1 ? BigInteger.One : BigInteger.Zero,
+        p2 ? BigInteger.One : BigInteger.Zero, p3 ? BigInteger.One : BigInteger.Zero));
+    Check(actual == expected,
+        $"Four-level if/else HWIR differs from independent C# at edge inputs ({a},{b},{selectors}).");
+}
+Random fourLevelRandom = new(0x43C174);
+for (int sample = 0; sample < 256; sample++)
+{
+    int a = (int)fourLevelRandom.NextInt64(int.MinValue, (long)int.MaxValue + 1);
+    int b = (int)fourLevelRandom.NextInt64(int.MinValue, (long)int.MaxValue + 1);
+    int selectors = fourLevelRandom.Next(16);
+    bool p0 = (selectors & 1) != 0, p1 = (selectors & 2) != 0;
+    bool p2 = (selectors & 4) != 0, p3 = (selectors & 8) != 0;
+    int expected = (int)fourLevelIfReferenceMethod.Invoke(null, [a, b, p0, p1, p2, p3])!;
+    int actual = ToSigned32(Evaluate(fourLevelIfResult.CandidateDesign!, a, b,
+        p0 ? BigInteger.One : BigInteger.Zero, p1 ? BigInteger.One : BigInteger.Zero,
+        p2 ? BigInteger.One : BigInteger.Zero, p3 ? BigInteger.One : BigInteger.Zero));
+    Check(actual == expected,
+        $"Four-level if/else HWIR differs from independent C# on random input ({a},{b},{selectors}).");
+}
+string EmitTree(int depth, int maximumDepth, int leaf)
+{
+    if (depth == maximumDepth) return leaf % 2 == 0 ? "return a;" : "return b;";
+    return $"if (p{depth}) {{ {EmitTree(depth + 1, maximumDepth, leaf * 2)} }} " +
+        $"else {{ {EmitTree(depth + 1, maximumDepth, leaf * 2 + 1)} }}";
+}
+string fiveLevelIfSourceText = "namespace GoldenShape { public static class Words { " +
+    "public static int SelectFiveLevel(int a, int b, bool p0, bool p1, bool p2, bool p3, bool p4) { " +
+    EmitTree(0, 5, 0) + " } } }";
+PinnedRoslynCandidateInputs fiveLevelIfInputs = new(Path,
+    AssemblyName + "_FiveLevelIf", Encoding.UTF8.GetBytes(fiveLevelIfSourceText), coreBytes);
+HardwareFrontendResult fiveLevelIfResult = Extract(fiveLevelIfInputs,
+    Binding(fiveLevelIfInputs, "SelectFiveLevel",
+        ["System.Int32", "System.Int32", "System.Boolean", "System.Boolean", "System.Boolean", "System.Boolean", "System.Boolean"],
+        "System.Int32", 32, "signed"), pins);
+var fiveLevelNodes = fiveLevelIfResult.CandidateDesign?.Modules.SingleOrDefault()?.Nodes;
+Check(fiveLevelIfResult.Admission.Verdict == HwAdmissionVerdict.Admitted &&
+      fiveLevelNodes is not null && fiveLevelNodes.Count <= 64 &&
+      fiveLevelNodes.OfType<HwOperationNode>().Count(node => node.Opcode == "mux") == 31,
+    "A full five-level direct if/else return tree (31 tests, 32 leaves, 31 mux operations) must be admitted within the existing 64-node budget: " +
+    $"verdict={fiveLevelIfResult.Admission.Verdict}; nodes={fiveLevelNodes?.Count}; " +
+    string.Join(" | ", fiveLevelIfResult.Admission.Diagnostics.Select(d => d.Code + ":" + d.Message)));
+CSharpCompilation fiveLevelIfReferenceCompilation = CSharpCompilation.Create(
+    AssemblyName + "_FiveLevelIfReference",
+    [CSharpSyntaxTree.ParseText(fiveLevelIfSourceText, path: Path)],
+    [MetadataReference.CreateFromImage(coreBytes)],
+    new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, checkOverflow: false));
+using MemoryStream fiveLevelIfReferencePe = new();
+var fiveLevelIfReferenceEmit = fiveLevelIfReferenceCompilation.Emit(fiveLevelIfReferencePe);
+Check(fiveLevelIfReferenceEmit.Success,
+    "Independent five-level if/else C# reference failed to compile: " +
+    string.Join(" | ", fiveLevelIfReferenceEmit.Diagnostics));
+Assembly fiveLevelIfReference = Assembly.Load(fiveLevelIfReferencePe.ToArray());
+MethodInfo fiveLevelIfReferenceMethod = fiveLevelIfReference.GetType("GoldenShape.Words")!
+    .GetMethod("SelectFiveLevel", BindingFlags.Public | BindingFlags.Static)!;
+int[] fiveLevelEdges = [int.MinValue, -1, 0, 1, int.MaxValue];
+for (int aIndex = 0; aIndex < fiveLevelEdges.Length; aIndex++)
+for (int bIndex = 0; bIndex < fiveLevelEdges.Length; bIndex++)
+for (int selectors = 0; selectors < 32; selectors++)
+{
+    int a = fiveLevelEdges[aIndex], b = fiveLevelEdges[bIndex];
+    bool p0 = (selectors & 1) != 0, p1 = (selectors & 2) != 0;
+    bool p2 = (selectors & 4) != 0, p3 = (selectors & 8) != 0, p4 = (selectors & 16) != 0;
+    int expected = (int)fiveLevelIfReferenceMethod.Invoke(null, [a, b, p0, p1, p2, p3, p4])!;
+    int actual = ToSigned32(Evaluate(fiveLevelIfResult.CandidateDesign!, a, b,
+        p0 ? BigInteger.One : BigInteger.Zero, p1 ? BigInteger.One : BigInteger.Zero,
+        p2 ? BigInteger.One : BigInteger.Zero, p3 ? BigInteger.One : BigInteger.Zero,
+        p4 ? BigInteger.One : BigInteger.Zero));
+    Check(actual == expected,
+        $"Five-level if/else HWIR differs from independent C# at edge inputs ({a},{b},{selectors}).");
+}
+Random fiveLevelRandom = new(0x43C175);
+for (int sample = 0; sample < 256; sample++)
+{
+    int a = (int)fiveLevelRandom.NextInt64(int.MinValue, (long)int.MaxValue + 1);
+    int b = (int)fiveLevelRandom.NextInt64(int.MinValue, (long)int.MaxValue + 1);
+    int selectors = fiveLevelRandom.Next(32);
+    bool p0 = (selectors & 1) != 0, p1 = (selectors & 2) != 0;
+    bool p2 = (selectors & 4) != 0, p3 = (selectors & 8) != 0, p4 = (selectors & 16) != 0;
+    int expected = (int)fiveLevelIfReferenceMethod.Invoke(null, [a, b, p0, p1, p2, p3, p4])!;
+    int actual = ToSigned32(Evaluate(fiveLevelIfResult.CandidateDesign!, a, b,
+        p0 ? BigInteger.One : BigInteger.Zero, p1 ? BigInteger.One : BigInteger.Zero,
+        p2 ? BigInteger.One : BigInteger.Zero, p3 ? BigInteger.One : BigInteger.Zero,
+        p4 ? BigInteger.One : BigInteger.Zero));
+    Check(actual == expected,
+        $"Five-level if/else HWIR differs from independent C# on random input ({a},{b},{selectors}).");
+}
+string sixLevelIfSourceText = "namespace GoldenShape { public static class Words { " +
+    "public static int SelectSixLevel(int a, int b, bool p0, bool p1, bool p2, bool p3, bool p4, bool p5) { " +
+    EmitTree(0, 6, 0) + " } } }";
+PinnedRoslynCandidateInputs sixLevelIfInputs = new(Path,
+    AssemblyName + "_SixLevelIf", Encoding.UTF8.GetBytes(sixLevelIfSourceText), coreBytes);
+HardwareFrontendResult sixLevelIfResult = Extract(sixLevelIfInputs,
+    Binding(sixLevelIfInputs, "SelectSixLevel",
+        ["System.Int32", "System.Int32", "System.Boolean", "System.Boolean", "System.Boolean", "System.Boolean", "System.Boolean", "System.Boolean"],
+        "System.Int32", 32, "signed"), pins);
+Check(sixLevelIfResult.Admission.Verdict == HwAdmissionVerdict.Refused &&
+      sixLevelIfResult.CandidateDesign is null &&
+      sixLevelIfResult.Admission.Diagnostics.Any(d => d.Code == "HWR0407" &&
+          d.Message.Contains("depth-five direct if/else return trees", StringComparison.Ordinal)),
+    "A depth-six direct if/else return tree must fail closed with HWR0407.");
 var circtLowerer = new ScalarCirctMlirLowerer();
 string unsignedCompareMlir = circtLowerer.LowerToMlir(
     new ScalarCombinationalHardwareIrValidator().Validate(extras["MinUnsigned"].CandidateDesign!).Validated!,
@@ -334,6 +652,29 @@ Check(
           new HardwareBackendOptions("circt-cli", "", null, new Dictionary<string, string>())).Text
           .Contains("comb.icmp bin slt", StringComparison.Ordinal),
     "CIRCT lowering must preserve signed and unsigned less-than semantics");
+int[] mixedSignedEdges = [int.MinValue, -1, 0, 1, int.MaxValue];
+uint[] mixedUnsignedEdges = [0u, 1u, 0x7fffffffu, 0x80000000u, uint.MaxValue];
+foreach (int signedValue in mixedSignedEdges)
+foreach (uint unsignedValue in mixedUnsignedEdges)
+{
+    Check(Evaluate(extras["SignedLessThanUnsigned"].CandidateDesign!, signedValue, unsignedValue) ==
+          (signedValue < unsignedValue ? BigInteger.One : BigInteger.Zero),
+        "C# int < uint promotion mismatch at signed=" + signedValue + ", unsigned=" + unsignedValue);
+    Check(Evaluate(extras["UnsignedLessThanSigned"].CandidateDesign!, unsignedValue, signedValue) ==
+          (unsignedValue < signedValue ? BigInteger.One : BigInteger.Zero),
+        "C# uint < int promotion mismatch at unsigned=" + unsignedValue + ", signed=" + signedValue);
+}
+HwOperationNode[] signedUnsignedCompareNodes = extras["SignedLessThanUnsigned"].CandidateDesign!
+    .Modules.Single().Nodes.OfType<HwOperationNode>().ToArray();
+HwOperationNode[] unsignedSignedCompareNodes = extras["UnsignedLessThanSigned"].CandidateDesign!
+    .Modules.Single().Nodes.OfType<HwOperationNode>().ToArray();
+Check(signedUnsignedCompareNodes.Any(node => node.Opcode == "sext") &&
+      signedUnsignedCompareNodes.Any(node => node.Opcode == "zext") &&
+      signedUnsignedCompareNodes.Any(node => node.Opcode == "lt_signed") &&
+      unsignedSignedCompareNodes.Any(node => node.Opcode == "sext") &&
+      unsignedSignedCompareNodes.Any(node => node.Opcode == "zext") &&
+      unsignedSignedCompareNodes.Any(node => node.Opcode == "lt_signed"),
+    "C# int/uint relational promotion must sign-extend int, zero-extend uint and compare signed Int64 values.");
 Check(addition.Admission.TypedBodyDigest == Extract(input, add, pins).Admission.TypedBodyDigest,
     "Same pinned compiler bytes did not reproduce canonical digest");
 Check(subtraction.Admission.TypedBodyDigest == Extract(input, sub, pins).Admission.TypedBodyDigest,
@@ -435,6 +776,16 @@ static int ToSigned32(BigInteger bits) => unchecked((int)(uint)(bits & uint.MaxV
 static long ToSigned64(BigInteger bits) => unchecked((long)(ulong)(bits & ulong.MaxValue));
 uint[] edges = [0u, 1u, 2u, 7u, 0x80000000u, 0xffffffffu, 0x7fffffffu, 0x5a5a5a5au];
 int vectors = 0;
+HwDesign octetJoin = extras["JoinOctets"].CandidateDesign!;
+var joinOctetsReference = wordType.GetMethod("JoinOctets")!.CreateDelegate<Func<byte, byte, ushort>>();
+for (int bits = 0; bits <= ushort.MaxValue; bits++)
+{
+    byte upperByte = (byte)(bits >> 8);
+    byte lowerByte = (byte)(bits & byte.MaxValue);
+    Check(Evaluate(octetJoin, upperByte, lowerByte) == joinOctetsReference(upperByte, lowerByte),
+        "C# byte packing mismatch at " + bits);
+    vectors++;
+}
 foreach (uint a in edges)
 foreach (uint b in edges)
 foreach (uint c in edges)
@@ -452,6 +803,13 @@ foreach (uint b in edges)
     Check((uint)Evaluate(subtraction.CandidateDesign!, a, b) ==
         (uint)Golden("SubWord", a, b), "Golden SubWord differential mismatch");
     vectors += 2;
+}
+foreach (uint value in edges)
+{
+    Check((uint)Evaluate(extras["ConfiguredFlags"].CandidateDesign!, value) ==
+        (uint)Golden("ConfiguredFlags", value),
+        "Source-owned const field lowering changed C# mask semantics");
+    vectors++;
 }
 char[] charEdges = ['\0', '\u0001', '\u007f', '\u0080', '\u7fff', '\u8000', '\uffff'];
 foreach (char a in charEdges)
@@ -538,6 +896,21 @@ foreach (ulong u in word64)
     Check((ulong)Evaluate(extras["Negate64"].CandidateDesign!, value) ==
         unchecked((ulong)(long)Golden("Negate64", value)),
         "C# unchecked unary minus mismatch");
+    vectors++;
+}
+int[] signedPlusEdges = [int.MinValue, -1, 0, 1, int.MaxValue];
+foreach (int value in signedPlusEdges)
+{
+    Check(ToSigned32(Evaluate(extras["PositiveInt32"].CandidateDesign!, value)) ==
+        (int)Golden("PositiveInt32", value),
+        "Built-in Int32 unary plus must preserve signed scalar bits");
+    vectors++;
+}
+foreach (ulong value in word64)
+{
+    Check((ulong)Evaluate(extras["PositiveUInt64"].CandidateDesign!, value) ==
+        (ulong)Golden("PositiveUInt64", value),
+        "Built-in UInt64 unary plus must preserve unsigned scalar bits");
     vectors++;
 }
 foreach (ulong a in word64)
@@ -725,6 +1098,81 @@ void RunIndependentAddRtlSimulation(string workspace, CirctScalarCandidateArtifa
     if (Environment.GetEnvironmentVariable("CWINT06_INDEPENDENT_RECEIPT") is { Length: > 0 } receiptPath)
         File.WriteAllText(receiptPath, json + "\n", new UTF8Encoding(false));
 }
+
+void RunIndependentMixedComparisonRtlSimulation(string workspace,
+    CirctScalarCandidateArtifacts signedLessThanUnsignedRtl,
+    CirctScalarCandidateArtifacts unsignedLessThanSignedRtl)
+{
+    string iverilogPath = Environment.GetEnvironmentVariable("CWINT06_IVERILOG")!;
+    string vvpPath = Environment.GetEnvironmentVariable("CWINT06_VVP")!;
+    string iverilogSha = Environment.GetEnvironmentVariable("CWINT06_IVERILOG_SHA256")!;
+    string vvpSha = Environment.GetEnvironmentVariable("CWINT06_VVP_SHA256")!;
+    var simulator = new PinnedProcessToolBridge(
+        [new PinnedTool("iverilog", iverilogPath, iverilogSha), new PinnedTool("vvp", vvpPath, vvpSha)],
+        new ToolBridgeSecurityOptions { MaxConcurrentProcesses = 1, MaximumTimeout = TimeSpan.FromMinutes(2) });
+    StringBuilder testbench = new();
+    testbench.AppendLine("module cw_int06_mixed_compare_tb;");
+    testbench.AppendLine("reg [31:0] signedValue, unsignedValue;");
+    testbench.AppendLine("wire signedResult, unsignedResult;");
+    testbench.Append("  ").Append(signedLessThanUnsignedRtl.ModuleName)
+        .AppendLine(" signed_dut(.signedValue(signedValue), .unsignedValue(unsignedValue), .result(signedResult));");
+    testbench.Append("  ").Append(unsignedLessThanSignedRtl.ModuleName)
+        .AppendLine(" unsigned_dut(.unsignedValue(unsignedValue), .signedValue(signedValue), .result(unsignedResult));");
+    testbench.AppendLine("initial begin");
+    int vector = 0;
+    int[] signedEdges = [int.MinValue, -1, 0, 1, int.MaxValue];
+    uint[] unsignedEdges = [0u, 1u, 0x7fffffffu, 0x80000000u, uint.MaxValue];
+    foreach (int signedValue in signedEdges)
+    foreach (uint unsignedValue in unsignedEdges)
+    {
+        int signedExpected = signedValue < unsignedValue ? 1 : 0;
+        int unsignedExpected = unsignedValue < signedValue ? 1 : 0;
+        testbench.Append("  signedValue = 32'h").Append(unchecked((uint)signedValue).ToString("x8", System.Globalization.CultureInfo.InvariantCulture))
+            .Append("; unsignedValue = 32'h").Append(unsignedValue.ToString("x8", System.Globalization.CultureInfo.InvariantCulture)).AppendLine("; #1;");
+        testbench.Append("  if (signedResult !== 1'b").Append(signedExpected).Append(" || unsignedResult !== 1'b")
+            .Append(unsignedExpected).Append(" ) $fatal(1, \"vector ").Append(vector++).AppendLine(" mismatch\");");
+    }
+    testbench.AppendLine("  $display(\"PASS CWINT06 independent Icarus mixed comparison vectors=25\");");
+    testbench.AppendLine("  $finish;");
+    testbench.AppendLine("end");
+    testbench.AppendLine("endmodule");
+    string signedPath = System.IO.Path.Combine(workspace, "cwint06-mixed-signed.sv");
+    string unsignedPath = System.IO.Path.Combine(workspace, "cwint06-mixed-unsigned.sv");
+    string testbenchPath = System.IO.Path.Combine(workspace, "cwint06-mixed-tb.sv");
+    File.WriteAllText(signedPath, signedLessThanUnsignedRtl.SystemVerilogText, new UTF8Encoding(false));
+    File.WriteAllText(unsignedPath, unsignedLessThanSignedRtl.SystemVerilogText, new UTF8Encoding(false));
+    File.WriteAllText(testbenchPath, testbench.ToString(), new UTF8Encoding(false));
+    ToolInvocationResult compile = simulator.InvokeAsync(new ToolInvocation("iverilog",
+        ["-g2012", "-s", "cw_int06_mixed_compare_tb", "-o", "cwint06-mixed.vvp",
+         "cwint06-mixed-signed.sv", "cwint06-mixed-unsigned.sv", "cwint06-mixed-tb.sv"],
+        workspace, TimeSpan.FromSeconds(60), 32_768)).GetAwaiter().GetResult();
+    Check(compile.Succeeded, "Icarus rejected freshly emitted mixed-comparison RTL: " + compile.StandardError);
+    ToolInvocationResult simulation = simulator.InvokeAsync(new ToolInvocation("vvp", ["cwint06-mixed.vvp"],
+        workspace, TimeSpan.FromSeconds(60), 32_768)).GetAwaiter().GetResult();
+    Check(simulation.Succeeded && simulation.StandardOutput.Contains(
+            "PASS CWINT06 independent Icarus mixed comparison vectors=25", StringComparison.Ordinal),
+        "Independent Icarus execution disagreed with C# mixed signed/unsigned comparison vectors: " +
+        simulation.StandardOutput + simulation.StandardError);
+
+    string mutant = new System.Text.RegularExpressions.Regex(
+        @"(?m)(assign\s+result\s*=\s*.*)\s<\s(.*;)",
+        System.Text.RegularExpressions.RegexOptions.CultureInvariant).Replace(
+        signedLessThanUnsignedRtl.SystemVerilogText, "$1 >= $2", 1);
+    Check(mutant != signedLessThanUnsignedRtl.SystemVerilogText,
+        "Could not create mixed-comparison RTL mutant; emitted comparison shape changed.");
+    string mutantPath = System.IO.Path.Combine(workspace, "cwint06-mixed-mutant.sv");
+    File.WriteAllText(mutantPath, mutant, new UTF8Encoding(false));
+    ToolInvocationResult mutantCompile = simulator.InvokeAsync(new ToolInvocation("iverilog",
+        ["-g2012", "-s", "cw_int06_mixed_compare_tb", "-o", "cwint06-mixed-mutant.vvp",
+         "cwint06-mixed-mutant.sv", "cwint06-mixed-unsigned.sv", "cwint06-mixed-tb.sv"],
+        workspace, TimeSpan.FromSeconds(60), 32_768)).GetAwaiter().GetResult();
+    Check(mutantCompile.Succeeded, "Icarus failed to compile mixed-comparison mutant.");
+    ToolInvocationResult mutantSimulation = simulator.InvokeAsync(new ToolInvocation("vvp", ["cwint06-mixed-mutant.vvp"],
+        workspace, TimeSpan.FromSeconds(60), 32_768)).GetAwaiter().GetResult();
+    Check(!mutantSimulation.Succeeded && (mutantSimulation.StandardOutput + mutantSimulation.StandardError)
+            .Contains("vector 0 mismatch", StringComparison.Ordinal),
+        "Independent Icarus did not detect the mixed-comparison mutant at the expected edge vector.");
+}
 if (OperatingSystem.IsLinux() && !string.IsNullOrWhiteSpace(firtoolPath))
 {
     string workspace = System.IO.Path.Combine(System.IO.Path.GetFullPath(System.IO.Path.GetTempPath()),
@@ -737,7 +1185,9 @@ if (OperatingSystem.IsLinux() && !string.IsNullOrWhiteSpace(firtoolPath))
             new ToolBridgeSecurityOptions { MaxConcurrentProcesses = 1, MaximumTimeout = TimeSpan.FromMinutes(2) });
         CirctScalarCandidateArtifacts? unsignedAddRtl = null;
         HwValidatedDesign? validatedUnsignedAdd = null;
-        foreach (string candidateName in new[] { "SelectByBitwiseConditions", "SelectByShortCircuitConditions", "LogicalAnd", "LogicalOr", "ShiftLeftUnsigned64", "ShiftUnsigned64", "ShiftSigned64", "MinUnsigned64", "MinSigned64", "AddUnsigned64", "SubSigned64", "MultiplySigned64", "MinChar", "AddChars" })
+        CirctScalarCandidateArtifacts? signedLessThanUnsignedRtl = null;
+        CirctScalarCandidateArtifacts? unsignedLessThanSignedRtl = null;
+        foreach (string candidateName in new[] { "SelectByBitwiseConditions", "SelectByShortCircuitConditions", "LogicalAnd", "LogicalOr", "ShiftLeftUnsigned64", "ShiftUnsigned64", "ShiftSigned64", "MinUnsigned64", "MinSigned64", "AddUnsigned64", "SubSigned64", "MultiplySigned64", "MinChar", "AddChars", "SignedLessThanUnsigned", "UnsignedLessThanSigned" })
         {
             HwValidationResult scalarValidation = new ScalarCombinationalHardwareIrValidator()
                 .Validate(extras[candidateName].CandidateDesign!);
@@ -751,6 +1201,8 @@ if (OperatingSystem.IsLinux() && !string.IsNullOrWhiteSpace(firtoolPath))
                 unsignedAddRtl = rtl;
                 validatedUnsignedAdd = scalarValidation.Validated;
             }
+            if (candidateName == "SignedLessThanUnsigned") signedLessThanUnsignedRtl = rtl;
+            if (candidateName == "UnsignedLessThanSigned") unsignedLessThanSignedRtl = rtl;
             Check(rtl.CirctVersionExitCode == 0 && rtl.CirctExportExitCode == 0 &&
                   rtl.SystemVerilogText.Length > 0 && rtl.SystemVerilogSha256.Length == 64,
                 "Pinned firtool did not emit candidate RTL for " + candidateName);
@@ -779,6 +1231,9 @@ if (OperatingSystem.IsLinux() && !string.IsNullOrWhiteSpace(firtoolPath))
             Check(unsignedAddRtl is not null && validatedUnsignedAdd is not null,
                 "Current AddUnsigned64 emission was not retained for independent simulation.");
             RunIndependentAddRtlSimulation(workspace, unsignedAddRtl!, validatedUnsignedAdd!);
+            Check(signedLessThanUnsignedRtl is not null && unsignedLessThanSignedRtl is not null,
+                "Current mixed-comparison emissions were not retained for independent simulation.");
+            RunIndependentMixedComparisonRtlSimulation(workspace, signedLessThanUnsignedRtl!, unsignedLessThanSignedRtl!);
         }
         Console.WriteLine("CW-INT-06 pinned firtool 1.160.0 Boolean logic, 64-bit shift, comparison and arithmetic RTL: CandidateOnly");
     }
@@ -923,9 +1378,24 @@ Refuses("Run", "namespace GoldenShape { public static class Words { " +
 Refuses("Run", "namespace GoldenShape { public static class Words { " +
     "public static uint Run(uint a, int b) => a >>> b; } }",
     ["System.UInt32", "System.Int32"], "System.UInt32", 32);
+Refuses("PromotedUnaryPlus", "namespace GoldenShape { public static class Words { " +
+    "public static int PromotedUnaryPlus(byte value) => +value; } }",
+    ["System.Byte"], "System.Int32", 32);
+Refuses("CheckedUnaryPlus", "namespace GoldenShape { public static class Words { " +
+    "public static int CheckedUnaryPlus(int value) => checked(+value); } }",
+    ["System.Int32"], "System.Int32", 32);
+Refuses("OverloadedUnaryPlus", "namespace GoldenShape { public struct Word { " +
+    "public static Word operator +(Word value) => value; } " +
+    "public static class Words { public static Word OverloadedUnaryPlus(Word value) => +value; } }",
+    ["GoldenShape.Word"], "GoldenShape.Word", 32);
 Refuses("OverloadedNot", "namespace GoldenShape { public struct Flag { public static Flag operator !(Flag value) => value; } " +
     "public static class Words { public static Flag OverloadedNot(Flag value) => !value; } }",
     ["GoldenShape.Flag"], "GoldenShape.Flag", 1);
+Refuses("OverloadedLessThan", "namespace GoldenShape { public struct Word { " +
+    "public static bool operator <(Word left, Word right) => true; " +
+    "public static bool operator >(Word left, Word right) => false; } " +
+    "public static class Words { public static bool OverloadedLessThan(Word left, Word right) => left < right; } }",
+    ["GoldenShape.Word", "GoldenShape.Word"], "System.Boolean", 1);
 
 // The caller buffer is never modified or consulted after capture.
 Check(immutableDigest.SequenceEqual(SHA256.HashData(initial)), "Golden-shaped source bytes were written");

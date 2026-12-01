@@ -118,11 +118,15 @@ class SourceEvidenceVerifierTests(unittest.TestCase):
             "stdout": ("[GNUPG:] VALIDSIG " + verifier.UBUNTU_ARCHIVE_FINGERPRINT + " 20261130 0 4 0 1 10 00 " +
                        verifier.UBUNTU_ARCHIVE_FINGERPRINT + "\n").encode(), "stderr": b""})()
 
-    def write_bundle(self, content, descriptor=None):
+    def write_bundle(self, content, descriptor=None, directory_members=()):
         descriptor = descriptor or self.descriptor
         members = dict(content)
         members["source-snapshot.json"] = compact(descriptor)
         with tarfile.open(self.snapshot, mode="w:gz") as archive:
+            for name in directory_members:
+                info = tarfile.TarInfo(name)
+                info.type = tarfile.DIRTYPE
+                archive.addfile(info)
             for name, payload in sorted(members.items()):
                 info = tarfile.TarInfo(name)
                 info.size = len(payload)
@@ -132,6 +136,22 @@ class SourceEvidenceVerifierTests(unittest.TestCase):
         result = self.verify_synthetic()
         self.assertEqual("Verified", result["status"])
         self.assertEqual(1, result["packageCount"])
+
+    def test_accepts_explicit_archive_directory_with_indexed_children(self):
+        self.write_bundle(self.content, directory_members=("metadata/",))
+        result = self.verify_synthetic()
+        self.assertEqual("Verified", result["status"])
+        self.assertEqual(1, result["packageCount"])
+
+    def test_rejects_unbound_explicit_archive_directory(self):
+        self.write_bundle(self.content, directory_members=("metadata/unbound/",))
+        with self.assertRaisesRegex(ValueError, "unbound directory"):
+            verifier.read_source_archive(self.snapshot)
+
+    def test_rejects_directory_file_path_collision(self):
+        self.write_bundle(self.content, directory_members=("metadata/release.InRelease/",))
+        with self.assertRaisesRegex(ValueError, "duplicate members"):
+            verifier.read_source_archive(self.snapshot)
 
     def test_rejects_extra_tar_member_and_tar_symlink(self):
         extra = dict(self.content)

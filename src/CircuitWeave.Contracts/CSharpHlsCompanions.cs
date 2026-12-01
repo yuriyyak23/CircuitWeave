@@ -168,8 +168,8 @@ public static class CSharpHlsCompanionSchemas
                 string.IsNullOrWhiteSpace(r.ModuleName) || string.IsNullOrWhiteSpace(r.SemanticId) ||
                 r.ResultWidth is not (1 or 8 or 16 or 32 or 64) || r.Signedness is not ("signed" or "unsigned") ||
                 r.Overflow != "wrap" || r.LatencyCycles != 0 || r.InitiationInterval != 1) ||
-            value.Roots.Select(r => r.RootId).Distinct(StringComparer.Ordinal).Count() != value.Roots.Count ||
-            value.Roots.Select(r => r.ModuleName).Distinct(StringComparer.Ordinal).Count() != value.Roots.Count)
+            value.Roots.Select(r => r.RootId).Distinct(StringComparer.OrdinalIgnoreCase).Count() != value.Roots.Count ||
+            value.Roots.Select(r => r.ModuleName).Distinct(StringComparer.OrdinalIgnoreCase).Count() != value.Roots.Count)
             throw new InvalidDataException("Companion schema, scalar contract, identity or uniqueness validation failed.");
     }
 

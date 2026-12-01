@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://circuitweave.dev/schemas/csharp-hls-route-cgroup-helper-inputs.v1.schema.json",
+  "title": "CircuitWeave C# HLS route cgroup helper build inputs v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema", "sourceRepository", "sourceCommit", "sourcePath", "sourceSha256", "licensePath", "licenseSha256",
+    "binaryPath", "binaryBytes", "binarySha256", "buildIdSha1", "target", "toolchain", "buildArguments"
+  ],
+  "properties": {
+    "schema": { "const": "circuitweave.csharp-hls-route-cgroup-helper-inputs/v1" },
+    "sourceRepository": { "const": "CircuitWeave-Studio" },
+    "sourceCommit": { "type": "string", "pattern": "^[a-f0-9]{40}$" },
+    "sourcePath": { "const": "samples/HybridCPU/wsl-cgroup-dir.c" },
+    "sourceSha256": { "$ref": "#/$defs/sha256" },
+    "licensePath": { "const": "LICENSE" },
+    "licenseSha256": { "$ref": "#/$defs/sha256" },
+    "binaryPath": { "const": "usr/bin/cw-cgroup-dir" },
+    "binaryBytes": { "const": 822800 },
+    "binarySha256": { "const": "3951e8dda3a65d97661d93f6ce8bb1fc4b59ad63464525e7e203ea87a9182ece" },
+    "buildIdSha1": { "const": "699966887768f64d8fd16c7832a58e0eea885287" },
+    "target": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["distribution", "release", "architecture"],
+      "properties": {
+        "distribution": { "const": "Ubuntu" },
+        "release": { "const": "24.04" },
+        "architecture": { "const": "x86_64" }
+      }
+    },
+    "toolchain": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["compiler", "compilerVersion", "compilerPackageVersion", "cppPackageVersion", "binutilsPackageVersion", "libcDevPackageVersion", "files"],
+      "properties": {
+        "compiler": { "const": "gcc-13" },
+        "compilerVersion": { "const": "13.3.0" },
+        "compilerPackageVersion": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "cppPackageVersion": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "binutilsPackageVersion": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "libcDevPackageVersion": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "files": {
+          "type": "array",
+          "minItems": 10,
+          "maxItems": 10,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path", "sha256"],
+            "properties": {
+              "path": { "type": "string", "pattern": "^/usr/" },
+              "sha256": { "$ref": "#/$defs/sha256" }
+            }
+          }
+        }
+      }
+    },
+    "buildArguments": {
+      "const": ["-static-pie", "-O2"]
+    }
+  },
+  "$defs": {
+    "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+  }
+}

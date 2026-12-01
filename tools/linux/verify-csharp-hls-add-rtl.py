@@ -2,6 +2,7 @@
 """Independently simulate one manifest-bound unsigned HWIR add candidate with Icarus Verilog."""
 
 import argparse
+import base64
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
@@ -14,6 +15,9 @@ import tempfile
 
 MAX_MANIFEST_BYTES = 1024 * 1024
 MAX_INDEX_BYTES = 4 * 1024 * 1024
+MAX_RECEIPT_BYTES = 512 * 1024
+MAX_LOCATION_MAP_BYTES = 2 * 1024 * 1024
+MAX_RECEIPT_REFERENCED_BYTES = 128 * 1024 * 1024
 MAX_HWIR_BYTES = 4 * 1024 * 1024
 MAX_RTL_BYTES = 16 * 1024 * 1024
 
@@ -77,6 +81,425 @@ def pinned_artifact(root: Path, artifacts: dict, artifact_id: str, kind: str, ma
             not isinstance(row.get("sha256"), str) or sha(data) != row["sha256"].lower()):
         raise ValueError(f"manifest-bound artifact SHA or length mismatch: {artifact_id}")
     return path, data, row["sha256"].lower()
+
+
+def _source_texts(publication: Path, artifacts: dict, receipt: dict):
+    inventory_pin = receipt.get("sourceInventory")
+    captured_pin = receipt.get("capturedSources")
+    if not isinstance(inventory_pin, dict) or not isinstance(captured_pin, dict):
+        raise ValueError("exact RTL location requires captured source and inventory pins")
+    _, inventory_bytes, _ = pinned_artifact(publication, artifacts, inventory_pin.get("artifactId"),
+        "sourceInventory", MAX_RECEIPT_REFERENCED_BYTES)
+    _, captured_bytes, _ = pinned_artifact(publication, artifacts, captured_pin.get("artifactId"),
+        "capturedSources", MAX_RECEIPT_REFERENCED_BYTES)
+    inventory = json.loads(inventory_bytes, object_pairs_hook=unique_object)
+    captured = json.loads(captured_bytes, object_pairs_hook=unique_object)
+    if (not isinstance(inventory, dict) or inventory.get("schema") != "circuitweave.source-coverage-index/v1" or
+            not isinstance(inventory.get("capturedSourceFiles"), list) or
+            not isinstance(captured, dict) or captured.get("schema") != "circuitweave.captured-sources/v1" or
+            not isinstance(captured.get("files"), list) or captured.get("inventorySha256") != sha(inventory_bytes)):
+        raise ValueError("exact RTL location source artifacts are outside the bounded source snapshot profile")
+    by_absolute = {}
+    for item in captured["files"]:
+        if (not isinstance(item, dict) or not isinstance(item.get("path"), str) or
+                not isinstance(item.get("bytes"), str) or item["path"] in by_absolute):
+            raise ValueError("captured source rows are malformed or duplicated")
+        try:
+            source = base64.b64decode(item["bytes"], validate=True)
+        except (ValueError, base64.binascii.Error) as error:
+            raise ValueError("captured source bytes are not canonical base64") from error
+        by_absolute[item["path"]] = source
+    result = {}
+    for item in inventory["capturedSourceFiles"]:
+        if (not isinstance(item, dict) or not isinstance(item.get("relativePath"), str) or
+                not isinstance(item.get("path"), str) or not isinstance(item.get("sha256"), str) or
+                not isinstance(item.get("length"), int) or isinstance(item.get("length"), bool)):
+            raise ValueError("source inventory row is malformed")
+        source = by_absolute.get(item["path"])
+        if (source is None or len(source) != item["length"] or sha(source) != item["sha256"] or
+                item["relativePath"] in result):
+            raise ValueError("captured source bytes disagree with the source inventory")
+        result[item["relativePath"]] = source
+    if len(result) != len(by_absolute):
+        raise ValueError("captured source set and source inventory have different membership")
+    basenames = [Path(path).name for path in result]
+    if len(set(basenames)) != len(basenames):
+        raise ValueError("captured source basenames are ambiguous for RTL location comments")
+    return result
+
+
+def _utf16_slice(text: str, start: int, length: int):
+    offsets = {0: 0}
+    units = 0
+    for index, character in enumerate(text):
+        units += len(character.encode("utf-16-le")) // 2
+        offsets[units] = index + 1
+    if start not in offsets or start + length not in offsets:
+        raise ValueError("exact RTL location source span splits a UTF-16 code point or exceeds source bytes")
+    return text[offsets[start]:offsets[start + length]]
+
+
+def _source_position(text: str, offset: int):
+    prefix = _utf16_slice(text, 0, offset)
+    lines = re.split(r"\r\n|\r|\n", prefix)
+    line = len(lines)
+    column = len(lines[-1].encode("utf-16-le")) // 2 + 1
+    return line, column
+
+
+def _validate_exact_location(row: dict, indexed: dict, receipt: dict, publication: Path,
+                             artifacts: dict, hwir_bytes: bytes, rtl_bytes: bytes):
+    if (indexed.get("sourceHwirMappingStatus") != "Partial" or
+            indexed.get("sourceHwirMappingsOmitted") != 0 or
+            not isinstance(indexed.get("sourceHwirMappings"), list) or
+            not isinstance(indexed.get("moduleName"), str) or
+            not isinstance(indexed.get("declarationStart"), int) or
+            not isinstance(indexed.get("declarationLength"), int)):
+        raise ValueError("exact RTL location requires complete selected-root source-to-HWIR mapping metadata")
+    sources = _source_texts(publication, artifacts, receipt)
+    source_path = row["sourcePath"]
+    source_bytes = sources.get(source_path)
+    if source_bytes is None:
+        raise ValueError("exact RTL location source path is not uniquely captured")
+    try:
+        source_text = source_bytes.decode("utf-8-sig", errors="strict")
+    except UnicodeDecodeError as error:
+        raise ValueError("exact RTL location source bytes are not UTF-8") from error
+    if (sha(source_bytes) != row["sourceSha256"] or
+            row["sourceSpanStart"] != indexed["declarationStart"] or
+            row["sourceSpanLength"] != indexed["declarationLength"]):
+        raise ValueError("exact RTL location source span disagrees with the indexed declaration")
+    span = _utf16_slice(source_text, row["sourceSpanStart"], row["sourceSpanLength"])
+    span_sha = sha(span.encode("utf-8"))
+    source_line, source_column = _source_position(source_text, row["sourceSpanStart"])
+    if (span_sha != row["sourceSpanSha256"] or
+            (source_line, source_column) != (row["sourceLine"], row["sourceColumn"])):
+        raise ValueError("exact RTL location source span digest or UTF-16 position disagrees with captured bytes")
+
+    mappings = indexed["sourceHwirMappings"]
+    if any(not isinstance(item, dict) for item in mappings):
+        raise ValueError("selected-root source-to-HWIR mappings are malformed")
+    module_rows = [item for item in mappings if item.get("hwirElementKind") == "module" and
+                   item.get("sourcePath") == source_path and item.get("sourceSpanStart") == row["sourceSpanStart"] and
+                   item.get("sourceSpanLength") == row["sourceSpanLength"]]
+    if len(module_rows) != 1:
+        raise ValueError("source span does not map to exactly one HWIR module")
+    module_map = module_rows[0]
+    output_node_id = row["hwirOutputNodeId"]
+    drive_rows = [item for item in mappings if item.get("hwirElementKind") == "node" and
+                  item.get("hwirElementId") == output_node_id and item.get("sourcePath") == source_path and
+                  item.get("sourceSpanStart") == row["sourceSpanStart"] and
+                  item.get("sourceSpanLength") == row["sourceSpanLength"]]
+    if len(drive_rows) != 1:
+        raise ValueError("source span does not map to exactly one HWIR output drive")
+    drive_map = drive_rows[0]
+    for mapped in (module_map, drive_map):
+        if (mapped.get("sourceSha256") != row["sourceSha256"] or
+                mapped.get("sourceSpanSha256") != row["sourceSpanSha256"] or
+                mapped.get("sourceLine") != source_line or mapped.get("sourceColumn") != source_column or
+                mapped.get("sourceIdentitySha256") != row["symbolIdentitySha256"] or
+                mapped.get("canonicalHwirSha256") != row["canonicalHwirSha256"]):
+            raise ValueError("source-to-HWIR mapping row disagrees with exact location claim")
+
+    hwir = json.loads(hwir_bytes, object_pairs_hook=unique_object)
+    modules = hwir.get("modules") if isinstance(hwir, dict) else None
+    matches = [module for module in modules or [] if isinstance(module, dict) and
+               module.get("id") == module_map.get("hwirElementId") and
+               module.get("name") == row["rtlModule"]]
+    if len(matches) != 1 or hwir.get("topModule") != row["rtlModule"]:
+        raise ValueError("exact RTL location does not identify one canonical HWIR top module")
+    module = matches[0]
+    origin = module.get("origin")
+    if (not isinstance(origin, dict) or origin.get("identityDigest") != row["symbolIdentitySha256"] or
+            origin.get("path") != source_path or origin.get("spanStart") != row["sourceSpanStart"] or
+            origin.get("spanLength") != row["sourceSpanLength"] or origin.get("line") != source_line or
+            origin.get("column") != source_column):
+        raise ValueError("canonical HWIR module origin disagrees with the captured source span")
+    nodes = module.get("nodes")
+    drives = [node for node in nodes or [] if isinstance(node, dict) and node.get("kind") == "drive" and
+              module["id"] + ":" + str(node.get("id")) == output_node_id and
+              node.get("outputPort") == row["rtlSignal"]]
+    if len(drives) != 1:
+        raise ValueError("exact RTL location does not identify one HWIR output drive")
+    drive_origin = drives[0].get("origin")
+    if (not isinstance(drive_origin, dict) or drive_origin.get("identityDigest") != row["symbolIdentitySha256"] or
+            drive_origin.get("path") != source_path or drive_origin.get("spanStart") != row["sourceSpanStart"] or
+            drive_origin.get("spanLength") != row["sourceSpanLength"] or drive_origin.get("line") != source_line or
+            drive_origin.get("column") != source_column):
+        raise ValueError("HWIR output drive origin disagrees with the captured source identity/span")
+
+    try:
+        rtl_text = rtl_bytes.decode("utf-8", errors="strict")
+    except UnicodeDecodeError as error:
+        raise ValueError("exact RTL location RTL artifact is not UTF-8") from error
+    lines = rtl_text.splitlines()
+    module_headers = [(number, match) for number, line in enumerate(lines, 1)
+                      if (match := re.match(r"\s*module\s+([A-Za-z_][A-Za-z0-9_$]*)\s*\(", line))]
+    matching_headers = [(number, match, lines[number - 1]) for number, match in module_headers
+                        if match.group(1) == row["rtlModule"]]
+    if len(matching_headers) != 1 or len(module_headers) != 1:
+        raise ValueError("exact RTL location module is missing or ambiguous")
+    header_line, _header_match, header_text = matching_headers[0]
+    source_location_pattern = re.compile(r"//\s*([^\s:,]+):(\d+):(\d+)")
+    module_locations = source_location_pattern.findall(header_text)
+    if (len(module_locations) != 1 or
+            (Path(module_locations[0][0]).name, int(module_locations[0][1]), int(module_locations[0][2])) !=
+            (Path(source_path).name, source_line, source_column)):
+        raise ValueError("firtool module source location does not match the captured root declaration")
+    end_candidates = [number for number in range(header_line + 1, len(lines) + 1)
+                      if re.match(r"\s*endmodule\b", lines[number - 1])]
+    if len(end_candidates) != 1:
+        raise ValueError("exact RTL module boundary is missing or ambiguous")
+    module_body = [(number, lines[number - 1]) for number in range(header_line + 1, end_candidates[0])]
+    output_ports = []
+    for number, line in module_body:
+        for match in re.finditer(r"\boutput\b[^;\n]*?\b" + re.escape(row["rtlSignal"]) + r"\b", line):
+            output_ports.append((number, match.start() + match.group(0).rfind(row["rtlSignal"]) + 1))
+    assignments = [(number, line) for number, line in module_body
+                   if re.search(r"\bassign\s+" + re.escape(row["rtlSignal"]) + r"\s*=", line)]
+    if len(output_ports) != 1 or len(assignments) != 1:
+        raise ValueError("exact RTL output port or assignment is missing or ambiguous")
+    if (output_ports[0][0], output_ports[0][1]) != (row["rtlLine"], row["rtlColumn"]):
+        raise ValueError("exact RTL location coordinates do not identify the unique output signal declaration")
+
+    # The backend location on the output assignment must account for every source
+    # origin in the selected HWIR output cone, and for no unrelated captured file.
+    node_by_id = {node.get("id"): node for node in nodes or [] if isinstance(node, dict)}
+    expected_locations = set()
+    visited = set()
+    pending = [drives[0].get("value")]
+    while pending:
+        value = pending.pop()
+        if not isinstance(value, str) or value in visited:
+            continue
+        visited.add(value)
+        node = node_by_id.get(value)
+        if node is None:
+            continue
+        node_origin = node.get("origin")
+        if isinstance(node_origin, dict):
+            source_file = node_origin.get("path")
+            if source_file not in sources:
+                raise ValueError("HWIR output cone references a source outside captured inventory")
+            matching_map = [item for item in mappings if item.get("hwirElementKind") == "node" and
+                            item.get("hwirElementId") == module["id"] + ":" + str(node.get("id")) and
+                            item.get("sourcePath") == source_file and
+                            item.get("sourceSpanStart") == node_origin.get("spanStart") and
+                            item.get("sourceSpanLength") == node_origin.get("spanLength")]
+            if len(matching_map) != 1:
+                raise ValueError("HWIR output cone source origin is not uniquely represented in design index")
+            mapped = matching_map[0]
+            mapped_text = sources[source_file].decode("utf-8-sig", errors="strict")
+            mapped_span = _utf16_slice(mapped_text, mapped["sourceSpanStart"], mapped["sourceSpanLength"])
+            mapped_line, mapped_column = _source_position(mapped_text, mapped["sourceSpanStart"])
+            if (sha(sources[source_file]) != mapped["sourceSha256"] or
+                    sha(mapped_span.encode("utf-8")) != mapped["sourceSpanSha256"] or
+                    mapped["canonicalHwirSha256"] != row["canonicalHwirSha256"] or
+                    (node_origin.get("identityDigest") != mapped["sourceIdentitySha256"]) or
+                    (mapped.get("sourceLine"), mapped.get("sourceColumn")) != (mapped_line, mapped_column) or
+                    (node_origin.get("line"), node_origin.get("column")) !=
+                    (mapped_line, mapped_column)):
+                raise ValueError("HWIR output cone source origin disagrees with captured source mapping")
+            expected_locations.add((Path(source_file).name, mapped["sourceLine"], mapped["sourceColumn"]))
+        operands = node.get("operands", [])
+        if isinstance(operands, list):
+            pending.extend(operands)
+    drive_origin = drives[0].get("origin")
+    expected_locations.add((Path(drive_origin["path"]).name, drive_origin["line"], drive_origin["column"]))
+    actual_locations = []
+    assign_comment = assignments[0][1].partition("//")[2]
+    location_pattern = r"([^\s,:{}]+):(\d+):(?:\{(\d+(?:,\d+)*)\}|(\d+))"
+    comment_locations = list(re.finditer(location_pattern, assign_comment))
+    if (not comment_locations or not re.fullmatch(
+            r"\s*" + location_pattern + r"(?:\s*,\s*" + location_pattern + r")*\s*", assign_comment)):
+        raise ValueError("firtool output assignment has malformed or unrecognized source location annotations")
+    for location_match in comment_locations:
+        source_file, line, coordinates, single_column = location_match.groups()
+        if sum(1 for path in sources if Path(path).name == Path(source_file).name) != 1:
+            raise ValueError("firtool assignment location basename does not uniquely resolve to captured source")
+        for column in (coordinates.split(",") if coordinates else [single_column]):
+            actual_locations.append((Path(source_file).name, int(line), int(column)))
+    if len(actual_locations) != len(set(actual_locations)) or set(actual_locations) != expected_locations:
+        raise ValueError("firtool output assignment source locations do not exactly match the HWIR output cone")
+
+
+def validate_location_map_bytes(data: bytes, receipt: dict, index: dict, root_id: str,
+                                publication: Path | None = None, artifacts: dict | None = None,
+                                hwir_bytes: bytes | None = None, rtl_bytes: bytes | None = None):
+    location_map = json.loads(data, object_pairs_hook=unique_object)
+    map_fields = ["schema", "snapshotSha256", "companionSha256", "roots"]
+    row_fields = ["rootId", "status", "reason", "symbolIdentitySha256", "sourcePath", "sourceSha256",
+                  "sourceSpanStart", "sourceSpanLength", "sourceSpanSha256", "sourceLine", "sourceColumn",
+                  "hwirArtifactId", "canonicalHwirSha256", "hwirOutputNodeId", "rtlArtifactId",
+                  "rtlArtifactSha256", "rtlModule", "rtlSignal", "rtlLine", "rtlColumn"]
+    if (not isinstance(location_map, dict) or list(location_map) != map_fields or
+            location_map.get("schema") != "circuitweave.csharp-hls-rtl-location-map/v1"):
+        raise ValueError("atomic receipt RTL location map has unsupported or noncanonical fields")
+    if (location_map.get("snapshotSha256") != receipt.get("snapshotSha256") or
+            location_map.get("companionSha256") != receipt.get("companionSha256") or
+            index.get("snapshotSha256") != receipt.get("snapshotSha256") or
+            index.get("companionSha256") != receipt.get("companionSha256")):
+        raise ValueError("atomic receipt RTL location map snapshot/companion identity disagrees")
+    map_roots = location_map.get("roots")
+    index_roots = index.get("roots")
+    if (not isinstance(map_roots, list) or not 1 <= len(map_roots) <= 60 or
+            not isinstance(index_roots, list) or not 1 <= len(index_roots) <= 60 or
+            any(not isinstance(row, dict) or not isinstance(row.get("rootId"), str) for row in index_roots)):
+        raise ValueError("atomic receipt RTL location map or design-index root inventory is malformed")
+    expected_ids = [row["rootId"] for row in index_roots]
+    map_ids = [row.get("rootId") if isinstance(row, dict) else None for row in map_roots]
+    if (len(set(expected_ids)) != len(expected_ids) or len(set(map_ids)) != len(map_ids) or
+            expected_ids != sorted(expected_ids) or map_ids != expected_ids):
+        raise ValueError("atomic receipt RTL location map root inventory disagrees with the design index")
+    digest = re.compile(r"[0-9a-f]{64}")
+    for row in map_roots:
+        if not isinstance(row, dict) or list(row) != row_fields or row.get("status") not in (
+                "ExactLocationCandidate", "Unmapped"):
+            raise ValueError("atomic receipt RTL location map row has unsupported or noncanonical fields")
+        indexed = next(item for item in index_roots if item["rootId"] == row["rootId"])
+        indexed_mapping = indexed.get("rtlMapping")
+        if indexed_mapping is not None and indexed_mapping != row["status"]:
+            raise ValueError("atomic receipt RTL location map status disagrees with the design index")
+        if row["status"] == "Unmapped":
+            nullable = [field for field in row_fields if field not in ("rootId", "status", "reason")]
+            if (not isinstance(row.get("reason"), str) or not 1 <= len(row["reason"]) <= 512 or
+                    any(row.get(field) is not None for field in nullable)):
+                raise ValueError("atomic receipt unmapped RTL location row is malformed")
+        else:
+            ints = ("sourceSpanStart", "sourceSpanLength", "sourceLine", "sourceColumn", "rtlLine", "rtlColumn")
+            row_digests = ("symbolIdentitySha256", "sourceSha256", "sourceSpanSha256",
+                           "canonicalHwirSha256", "rtlArtifactSha256")
+            ids = ("hwirArtifactId", "rtlArtifactId")
+            if (row.get("reason") is not None or
+                    any(not isinstance(row.get(name), str) or not digest.fullmatch(row[name]) for name in row_digests) or
+                    any(not isinstance(row.get(name), str) or not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,159}", row[name])
+                        for name in ids) or
+                    not isinstance(row.get("sourcePath"), str) or not row["sourcePath"] or
+                    not isinstance(row.get("hwirOutputNodeId"), str) or not row["hwirOutputNodeId"] or
+                    not isinstance(row.get("rtlModule"), str) or not row["rtlModule"] or
+                    row.get("rtlSignal") != "result" or
+                    any(not isinstance(row.get(name), int) or isinstance(row.get(name), bool) for name in ints) or
+                    row["sourceSpanStart"] < 0 or not 1 <= row["sourceSpanLength"] <= 4 * 1024 * 1024 or
+                    row["sourceLine"] < 1 or row["sourceColumn"] < 1 or row["rtlLine"] < 1 or row["rtlColumn"] < 1):
+                raise ValueError("atomic receipt exact RTL location row is malformed")
+    selected = next(row for row in map_roots if row["rootId"] == root_id)
+    exact_rows = [row for row in map_roots if row["status"] == "ExactLocationCandidate"]
+    if any(row["rootId"] != root_id for row in exact_rows):
+        raise ValueError("bounded wrap-add checker cannot independently verify a nonselected root location")
+    if selected["status"] != receipt.get("rtlMapping"):
+        raise ValueError("atomic receipt does not bind the selected candidate root and status")
+    if selected["status"] == "ExactLocationCandidate":
+        indexed = next(item for item in index_roots if item["rootId"] == root_id)
+        if (publication is None or artifacts is None or hwir_bytes is None or rtl_bytes is None or
+                indexed.get("rtlMapping") != "ExactLocationCandidate" or
+                indexed.get("rtlArtifactId") != selected["rtlArtifactId"] or
+                indexed.get("rtlArtifactSha256") != selected["rtlArtifactSha256"] or
+                indexed.get("designArtifactId") != selected["hwirArtifactId"] or
+                indexed.get("canonicalHwirSha256") != selected["canonicalHwirSha256"] or
+                selected["rtlArtifactSha256"] != sha(rtl_bytes) or
+                selected["canonicalHwirSha256"] != sha(hwir_bytes)):
+            raise ValueError("exact RTL location does not agree with the selected manifest-bound artifacts")
+        _validate_exact_location(selected, indexed, receipt, publication, artifacts, hwir_bytes, rtl_bytes)
+    elif receipt.get("rtlMapping") != "Unmapped" or exact_rows:
+        raise ValueError("unmapped receipt cannot contain exact RTL location rows")
+    # System.Text.Json's default encoder escapes HTML-sensitive characters and uses
+    # uppercase hexadecimal for unicode escapes. Re-serialization also proves the
+    # exact field order and compact canonical byte representation emitted by Core.
+    canonical = json.dumps(location_map, ensure_ascii=True, separators=(",", ":"))
+    canonical = canonical.replace("&", r"\u0026").replace("'", r"\u0027").replace("<", r"\u003C").replace(">", r"\u003E")
+    canonical = re.sub(r"\\u([0-9a-fA-F]{4})", lambda match: r"\u" + match.group(1).upper(), canonical)
+    if canonical.encode("utf-8") != data:
+        raise ValueError("atomic receipt RTL location map is not canonical JSON")
+
+
+def validate_atomic_receipt(publication: Path, artifacts: dict, root_id: str,
+                            index: dict, index_sha: str, hwir_id: str, hwir_sha: str,
+                            rtl_id: str, rtl_sha: str, hwir_bytes: bytes, rtl_bytes: bytes):
+    receipt_id = "csharp-hls-atomic-receipt"
+    if receipt_id not in artifacts:
+        return None
+    _, receipt_bytes, receipt_sha = pinned_artifact(publication, artifacts, receipt_id,
+        "candidateRunProvenance", MAX_RECEIPT_BYTES)
+    receipt = json.loads(receipt_bytes, object_pairs_hook=unique_object)
+    fields = {"schema", "status", "verificationStatus", "requestSha256", "captureSha256",
+              "producerImageSha256", "producerSourceSnapshotSha256", "snapshotSha256",
+              "companionSha256", "sourceInventory", "capturedSources", "sourceClassification",
+              "rootId", "canonicalHwirSha256", "hwir", "designIndex", "rtlStatus", "rtlMapping",
+              "rtl", "rtlLocationMap"}
+    if not isinstance(receipt, dict) or set(receipt) != fields:
+        raise ValueError("atomic receipt v2/v3/v4 fields are missing, unknown or malformed")
+    digest = re.compile(r"[0-9a-f]{64}")
+    receipt_schema = receipt.get("schema")
+    receipt_mapping = receipt.get("rtlMapping")
+    receipt_versions = ("circuitweave.csharp-hls-atomic-receipt/v2",
+                        "circuitweave.csharp-hls-atomic-receipt/v3",
+                        "circuitweave.csharp-hls-atomic-receipt/v4")
+    if (receipt_schema not in receipt_versions or
+            receipt.get("status") != "CandidateOnly" or receipt.get("verificationStatus") != "NotRun" or
+            receipt.get("rootId") != root_id or receipt.get("rtlStatus") != "CandidateOnly" or
+            receipt_mapping not in ("Unmapped", "ExactLocationCandidate") or
+            (receipt_schema != "circuitweave.csharp-hls-atomic-receipt/v3" and receipt_mapping != "Unmapped")):
+        raise ValueError("atomic receipt does not bind the selected candidate root and status")
+    for name in ("requestSha256", "producerImageSha256", "producerSourceSnapshotSha256",
+                 "snapshotSha256", "companionSha256", "canonicalHwirSha256"):
+        if not isinstance(receipt.get(name), str) or not digest.fullmatch(receipt[name]):
+            raise ValueError(f"atomic receipt digest is malformed: {name}")
+    capture_sha = receipt.get("captureSha256")
+    if capture_sha is not None and (not isinstance(capture_sha, str) or not digest.fullmatch(capture_sha)):
+        raise ValueError("atomic receipt capture digest is malformed")
+
+    def check_pin(name, expected_id=None, expected_sha=None):
+        pin = receipt.get(name)
+        if (not isinstance(pin, dict) or set(pin) != {"artifactId", "sha256"} or
+                not isinstance(pin.get("artifactId"), str) or not isinstance(pin.get("sha256"), str) or
+                not digest.fullmatch(pin["sha256"])):
+            raise ValueError(f"atomic receipt artifact pin is malformed: {name}")
+        if expected_id is not None and pin["artifactId"] != expected_id:
+            raise ValueError(f"atomic receipt artifact identity disagrees: {name}")
+        if expected_sha is not None and pin["sha256"] != expected_sha:
+            raise ValueError(f"atomic receipt artifact SHA disagrees: {name}")
+        row = artifacts.get(pin["artifactId"])
+        if (not isinstance(row, dict) or not isinstance(row.get("sha256"), str) or
+                row["sha256"].lower() != pin["sha256"]):
+            raise ValueError(f"atomic receipt pin is not present in the publication manifest: {name}")
+        path = artifact_path(publication, row.get("relativePath"))
+        size = row.get("byteLength")
+        if (not isinstance(size, int) or isinstance(size, bool) or size < 0 or
+                size > MAX_RECEIPT_REFERENCED_BYTES or path.stat().st_size != size):
+            raise ValueError(f"atomic receipt referenced artifact length is invalid: {name}")
+        hasher = hashlib.sha256()
+        with path.open("rb") as stream:
+            remaining = size
+            while remaining:
+                chunk = stream.read(min(1024 * 1024, remaining))
+                if not chunk:
+                    raise ValueError(f"atomic receipt referenced artifact is truncated: {name}")
+                hasher.update(chunk)
+                remaining -= len(chunk)
+            if stream.read(1):
+                raise ValueError(f"atomic receipt referenced artifact changed while hashing: {name}")
+        if hasher.hexdigest() != pin["sha256"]:
+            raise ValueError(f"atomic receipt referenced artifact SHA mismatch: {name}")
+        return pin
+
+    check_pin("sourceInventory")
+    check_pin("capturedSources")
+    check_pin("sourceClassification")
+    check_pin("hwir", expected_id=hwir_id, expected_sha=hwir_sha)
+    check_pin("designIndex", expected_id="csharp-hls-design-index", expected_sha=index_sha)
+    check_pin("rtl", expected_id=rtl_id, expected_sha=rtl_sha)
+    location_map = check_pin("rtlLocationMap")
+    _, location_map_bytes, _ = pinned_artifact(publication, artifacts, location_map["artifactId"],
+        "candidateRunProvenance", MAX_LOCATION_MAP_BYTES)
+    if receipt["canonicalHwirSha256"] != hwir_sha:
+        raise ValueError("atomic receipt canonical HWIR SHA disagrees with the selected root")
+    validate_location_map_bytes(location_map_bytes, receipt, index, root_id,
+        publication, artifacts, hwir_bytes, rtl_bytes)
+    return {"schema": receipt_schema, "receiptSha256": receipt_sha, "requestSha256": receipt["requestSha256"],
+            "producerImageSha256": receipt["producerImageSha256"],
+            "producerSourceSnapshotSha256": receipt["producerSourceSnapshotSha256"],
+            "rtlLocationMapArtifactId": location_map["artifactId"],
+            "rtlLocationMapSha256": location_map["sha256"]}
 
 
 def get_add_width(hwir: dict, root_id: str):
@@ -200,6 +623,7 @@ def main() -> int:
             "csharp-hls-design-index", "candidateRunProvenance", MAX_INDEX_BYTES)
         index = json.loads(index_bytes, object_pairs_hook=unique_object)
         if index.get("schema") not in ("circuitweave.csharp-hls-design-index/v1",
+                                       "circuitweave.csharp-hls-design-index/v2",
                                        "circuitweave.csharp-hls-design-index/v3"):
             raise ValueError("unsupported C# HLS design index")
         matches = [root for root in index.get("roots", []) if isinstance(root, dict) and root.get("rootId") == args.root_id]
@@ -218,6 +642,9 @@ def main() -> int:
                 hwir_sha != root["designArtifactSha256"].lower() or
                 rtl_sha != root["rtlArtifactSha256"].lower()):
             raise ValueError("design index and manifest artifact pins disagree")
+        atomic_receipt = validate_atomic_receipt(args.publication, artifacts, args.root_id,
+            index, index_sha, root["designArtifactId"], hwir_sha, root["rtlArtifactId"], rtl_sha,
+            hwir_bytes, rtl_bytes)
         hwir = json.loads(hwir_bytes, object_pairs_hook=unique_object)
         width, top, semantics, semantic_id = get_add_width(hwir, args.root_id)
         mask = (1 << width) - 1
@@ -258,9 +685,11 @@ def main() -> int:
             temporary_path = Path(temporary)
             tb_path = temporary_path / "independent_tb.sv"
             sim_path = temporary_path / "simulation.out"
+            pinned_rtl_path = temporary_path / "pinned_candidate.sv"
+            pinned_rtl_path.write_bytes(rtl_bytes)
             tb_path.write_text(testbench(top, width, expected), encoding="utf-8", newline="\n")
             compile_run = subprocess.run([iverilog, "-g2012", "-s", "cw_hls_independent_tb", "-o",
-                                          str(sim_path), str(rtl_path), str(tb_path)],
+                                          str(sim_path), str(pinned_rtl_path), str(tb_path)],
                                          capture_output=True, text=True, timeout=60, check=False)
             if compile_run.returncode != 0:
                 raise ValueError("Icarus refused the manifest-bound emitted RTL: " + compile_run.stderr[-2000:])
@@ -292,7 +721,11 @@ def main() -> int:
                 raise ValueError("independent RTL check did not reject the XOR mutant at the expected vector: " +
                                  mutant_output[-2000:])
         report = {"schema": "circuitweave.csharp-hls-independent-rtl-check/v1", "status": "PASS",
-                  "scope": "independent-RTL-check-for-bounded-unsigned-wrap-add-profile", "rootId": args.root_id,
+                  "scope": ("independent-RTL-check-for-bounded-unsigned-wrap-add-profile-with-atomic-receipt-" +
+                            atomic_receipt["schema"].rsplit("/", 1)[-1]
+                            if atomic_receipt else
+                            "legacy-manifest-bound-independent-RTL-check-for-bounded-unsigned-wrap-add-profile"),
+                  "rootId": args.root_id,
                   "publicationRoot": str(args.publication.resolve()),
                   "manifestSha256": sha(manifest_bytes), "designIndexSha256": index_sha,
                   "canonicalHwirSha256": hwir_sha, "rtlSha256": rtl_sha,
@@ -307,6 +740,8 @@ def main() -> int:
                   "runner": {"id": "vvp", "path": str(vvp_path), "sha256": vvp_sha},
                   "mutant": f"a + b to a ^ b rejected at vector {mutant_expected_index}",
                   "evidence": "independent RTL simulation; no source equivalence or target qualification"}
+        if atomic_receipt:
+            report["atomicReceipt"] = atomic_receipt
         print(json.dumps(report, separators=(",", ":")))
         return 0
     except (OSError, ValueError, TypeError, KeyError, IndexError, json.JSONDecodeError,

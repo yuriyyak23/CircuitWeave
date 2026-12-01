@@ -6,7 +6,8 @@ namespace CircuitWeave.Frontend.Roslyn;
 /// <summary>Shared, fail-closed predicates for scalar expression shapes admitted by the bounded frontend.</summary>
 internal static class RoslynScalarOperationFacts
 {
-    public const int MaxDirectIfReturnDepth = 2;
+    public const int MaxDirectIfReturnDepth = 5;
+    public const int MaxDirectIfReturnConditionals = (1 << MaxDirectIfReturnDepth) - 1;
 
     public static bool TryGetDirectIfReturnTree(IOperation? operation, ITypeSymbol returnType,
         out int conditionalCount, out int returnCount)

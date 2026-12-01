@@ -3,6 +3,7 @@
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -16,9 +17,14 @@ MAX_FILE_BYTES = 512 * 1024 * 1024
 MAX_TOTAL_BYTES = 8 * 1024 * 1024 * 1024
 EXTRAS = {
     "usr/bin/systemctl": "systemctl",
-    "usr/lib/x86_64-linux-gnu/libsystemd-shared-259.so": "systemd_shared_library",
+    "usr/lib/x86_64-linux-gnu/systemd/libsystemd-shared-259.so": "systemd_shared_library",
     "usr/lib/x86_64-linux-gnu/libcrypt.so.1": "crypt_library",
 }
+LEGACY_SYSTEMD_SHARED_ALIAS = "usr/lib/x86_64-linux-gnu/libsystemd-shared-259.so"
+_PUBLISHER_PATH = Path(__file__).with_name("publish-csharp-hls-generator-route-runtime.py")
+_PUBLISHER_SPEC = importlib.util.spec_from_file_location("cwhls_route_publisher_for_system_stager", _PUBLISHER_PATH)
+_PUBLISHER = importlib.util.module_from_spec(_PUBLISHER_SPEC)
+_PUBLISHER_SPEC.loader.exec_module(_PUBLISHER)
 
 
 def sha256(path: Path) -> str:
@@ -83,9 +89,10 @@ def main() -> int:
             if not isinstance(row, dict) or set(row) != {"path", "length", "sha256"}:
                 raise ValueError("base system lock entry fields are invalid")
             relative = row["path"]
-            if not isinstance(relative, str) or relative.startswith("/") or "\\" in relative or any(
-                    part in ("", ".", "..") for part in relative.split("/")):
-                raise ValueError("base system lock contains an unsafe path")
+            try:
+                _PUBLISHER.decode_portable_posix_path(relative)
+            except ValueError as error:
+                raise ValueError("base system lock contains a noncanonical portable path") from error
             if relative in by_path or not isinstance(row["length"], int) or row["length"] < 0 or not isinstance(row["sha256"], str) or len(row["sha256"]) != 64:
                 raise ValueError("base system lock has duplicate or malformed entries")
             by_path[relative] = row
@@ -93,9 +100,18 @@ def main() -> int:
         systemctl_bytes = sources["usr/bin/systemctl"].read_bytes()[:20]
         if systemctl_bytes[:4] != b"\x7fELF" or systemctl_bytes[4:6] != b"\x02\x01":
             raise ValueError("systemctl must be an x64 little-endian ELF binary")
-        for relative in EXTRAS:
-            if relative in by_path:
-                raise ValueError(f"base system runtime already contains extra path: {relative}")
+        # Replace earlier staged extras only when they are byte-identical to the package-pinned inputs.
+        # The old flattened shared-library alias is not present in the signed package tree and is
+        # not systemctl 259's RUNPATH target, so it is dropped during this migration.
+        by_path.pop(LEGACY_SYSTEMD_SHARED_ALIAS, None)
+        for relative, source in sources.items():
+            existing = by_path.pop(relative, None)
+            if existing is None:
+                continue
+            info = source.lstat()
+            if (not stat.S_ISREG(info.st_mode) or info.st_size != existing["length"] or
+                    sha256(source) != existing["sha256"].lower()):
+                raise ValueError(f"base system extra differs from the supplied package source: {relative}")
 
         rows_out = []
         with tempfile.TemporaryDirectory(prefix="cw-route-system-", dir=parent) as temporary:
@@ -103,8 +119,13 @@ def main() -> int:
             stage.mkdir()
             total = 0
             for relative, row in sorted(by_path.items()):
-                source = root.joinpath(*relative.split("/"))
-                copied = copy_entry(source, stage.joinpath(*relative.split("/")), row["length"], row["sha256"].lower())
+                # The locked 259 systemctl uses RUNPATH /usr/lib/x86_64-linux-gnu/systemd.
+                # Drop the earlier flattened alias; it is absent from the signed package tree.
+                if relative == LEGACY_SYSTEMD_SHARED_ALIAS:
+                    continue
+                raw_relative = _PUBLISHER.decode_portable_posix_path(relative)
+                source = root.joinpath(*raw_relative.split("/"))
+                copied = copy_entry(source, stage.joinpath(*raw_relative.split("/")), row["length"], row["sha256"].lower())
                 total += copied["length"]
                 rows_out.append({"path": relative, "length": copied["length"], "sha256": copied["sha256"]})
             for relative, source in sorted(sources.items()):

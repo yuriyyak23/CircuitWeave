@@ -94,9 +94,9 @@ public static class CSharpHlsProjectCaptureV1
             throw ProjectLocationError(projectPath, item,
                 "ProjectReference AdditionalProperties must use one literal metadata form.");
         string raw = (attributeMetadata?.Value ?? elementMetadata.SingleOrDefault()?.Value ?? "").Trim();
-        if (raw.Contains('$') || raw.Contains('%') || raw.Any(char.IsControl))
+        if (raw.Contains('$') || raw.Any(char.IsControl))
             throw ProjectLocationError(projectPath, item,
-                "ProjectReference AdditionalProperties must be literal; property expansion and escaping are not supported.");
+                "ProjectReference AdditionalProperties must be literal and must not contain property expansion.");
         string[] assignments = raw.Length == 0 ? [] : raw.Split(';', StringSplitOptions.TrimEntries);
         if (assignments.Length > 8 || assignments.Any(assignment => assignment.Length is 0 or > 640))
             throw ProjectLocationError(projectPath, item,
@@ -110,6 +110,16 @@ public static class CSharpHlsProjectCaptureV1
                     "ProjectReference AdditionalProperties entries must be literal Name=Value pairs.");
             string name = assignment[..equals].Trim();
             string value = assignment[(equals + 1)..].Trim();
+            if (value.Contains('%'))
+            {
+                if (name != "DefineConstants" || !value.Contains("%3B", StringComparison.Ordinal))
+                    throw ProjectLocationError(projectPath, item,
+                        "ProjectReference AdditionalProperties escaping is supported only for DefineConstants semicolon separators.");
+                value = value.Replace("%3B", ";", StringComparison.Ordinal);
+                if (value.Contains('%'))
+                    throw ProjectLocationError(projectPath, item,
+                        "ProjectReference DefineConstants contains unsupported escaping.");
+            }
             bool validName = name.Length is > 0 and <= 128 &&
                 (name[0] is >= 'A' and <= 'Z' or >= 'a' and <= 'z' or '_') &&
                 name.All(character => character is >= 'A' and <= 'Z' or >= 'a' and <= 'z' or
@@ -1785,8 +1795,9 @@ public static class CSharpHlsProjectCaptureV1
             "SdkRoslynHost.targets" => ApprovedSdkRoslynHostTargetsSha256,
             _ => ""
         };
-        if (expected.Length == 0 || Sha(bytes) != expected)
-            throw new InvalidDataException("Imported build input is outside the exact approved content pin: " + path);
+        string observed = Sha(bytes);
+        if (expected.Length == 0 || observed != expected)
+            throw new InvalidDataException($"Imported build input is outside the exact approved content pin: {path}; expectedSha256={expected}, observedSha256={observed}.");
         using XmlReader xml = XmlReader.Create(new MemoryStream(bytes), new XmlReaderSettings
         {
             DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = MaxBuildImportBytes,

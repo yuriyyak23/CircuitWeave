@@ -1,0 +1,39 @@
+{
+  "schema": "circuitweave.csharp-hls-route-cgroup-helper-inputs/v1",
+  "sourceRepository": "CircuitWeave-Studio",
+  "sourceCommit": "d4e4684ad6bf6e153600c4cf00f9ed7a316b5388",
+  "sourcePath": "samples/HybridCPU/wsl-cgroup-dir.c",
+  "sourceSha256": "1f201b3cb0e1581a779133f7c61318e48cc3fba322ca6b03ed904b2b382e3bdf",
+  "licensePath": "LICENSE",
+  "licenseSha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+  "binaryPath": "usr/bin/cw-cgroup-dir",
+  "binaryBytes": 822800,
+  "binarySha256": "3951e8dda3a65d97661d93f6ce8bb1fc4b59ad63464525e7e203ea87a9182ece",
+  "buildIdSha1": "699966887768f64d8fd16c7832a58e0eea885287",
+  "target": {
+    "distribution": "Ubuntu",
+    "release": "24.04",
+    "architecture": "x86_64"
+  },
+  "toolchain": {
+    "compiler": "gcc-13",
+    "compilerVersion": "13.3.0",
+    "compilerPackageVersion": "13.3.0-6ubuntu2~24.04.1",
+    "cppPackageVersion": "13.3.0-6ubuntu2~24.04.1",
+    "binutilsPackageVersion": "2.42-4ubuntu2.10",
+    "libcDevPackageVersion": "2.39-0ubuntu8.12",
+    "files": [
+      { "path": "/usr/bin/x86_64-linux-gnu-gcc-13", "sha256": "1b99826121ae6682a634e5efe09bd3e3df58ce58e0b28f849114ab5b89139c26" },
+      { "path": "/usr/libexec/gcc/x86_64-linux-gnu/13/cc1", "sha256": "5d1679131184e2de4435b426eb264bf13472fe026db8e5c6bc97445814e8e2f4" },
+      { "path": "/usr/libexec/gcc/x86_64-linux-gnu/13/collect2", "sha256": "4d1f341ae5b763b513258ee2812422a45e063c30a2f1924a0cf63d3699f3a158" },
+      { "path": "/usr/bin/x86_64-linux-gnu-as", "sha256": "21aff249b692b5c31a44007491f922dcb49f41323e362c57d2ada3f52eddb7f0" },
+      { "path": "/usr/bin/x86_64-linux-gnu-ld.bfd", "sha256": "e9ceb054c12207970f2726dfc07e9a66b411602748628baf27399f02a9bbb31b" },
+      { "path": "/usr/lib/x86_64-linux-gnu/crt1.o", "sha256": "5cfb30db1d2c92a9a818f6c015ad7fcd6519afaa1b88148e831504fe6e299479" },
+      { "path": "/usr/lib/x86_64-linux-gnu/Scrt1.o", "sha256": "9438d15c4bac893a0e3aad2c2c86ccbceb59d5872bd07101949f237ee1c92a8b" },
+      { "path": "/usr/lib/x86_64-linux-gnu/libc.a", "sha256": "7f94d4d055e5a9f95328bcf9dc38ae42ee77bec6bb8284980f738860afef3b8f" },
+      { "path": "/usr/lib/gcc/x86_64-linux-gnu/13/libgcc.a", "sha256": "d9376c55f97863a4e5fbb6c6beca2591b319bf786f3a7ca56da8964c5662171f" },
+      { "path": "/usr/lib/gcc/x86_64-linux-gnu/13/libgcc_eh.a", "sha256": "f853cbbf842ff8714cc8dd986e2fd5bb309d34d490b0707203223ee4d52c76bc" }
+    ]
+  },
+  "buildArguments": ["-static-pie", "-O2"]
+}

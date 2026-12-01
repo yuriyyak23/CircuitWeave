@@ -151,6 +151,8 @@ public static class CSharpHlsRequestReaderV2
                 request.Snapshot.Coverage is not ("ExplicitFilesOnly" or "ProjectEvaluated"))
                 return Refuse("CWHLS1002", "Unsupported request schema, profile, configuration or capture coverage.");
             var snapshot = request.Snapshot;
+            if (HasMalformedProjectGraph(snapshot.ProjectReferences))
+                return Refuse("CWHLS1002", "ProjectReference graph nodes and child collections must be non-null.");
             bool incomingGlobalPropertiesSchema = request.SchemaVersion == SchemaWithIncomingGlobalProperties;
             bool frameworkReferenceProfileSchema = request.SchemaVersion is SchemaWithFrameworkReferenceProfile or SchemaWithIncomingGlobalProperties;
             bool edgeMetadataSchema = request.SchemaVersion is SchemaWithProjectEdgeMetadata or SchemaWithFrameworkReferenceProfile or SchemaWithIncomingGlobalProperties;
@@ -241,7 +243,7 @@ public static class CSharpHlsRequestReaderV2
                 return Refuse("CWHLS1017", "Generated-source provenance requires request schema v4.");
             if (generatedSchema && snapshot.GeneratedSources is null)
                 return Refuse("CWHLS1017", "Generated-source request schemas v4+ require an explicit generatedSources array on the root snapshot.");
-            if (request.SchemaVersion is not (SchemaWithGeneratorInputs or SchemaWithAnalyzerDependencies or SchemaWithProjectNodeGeneratorInputs or SchemaWithGeneratorObservations or SchemaWithGeneratorAttestations or SchemaWithCaptureIdentity or SchemaWithCompilerProfile or SchemaWithProjectLanguageVersion or SchemaWithProjectOutputType or SchemaWithNuGetBuildEffects or SchemaWithProjectEdgeMetadata) && snapshot.GeneratorInputs is not null)
+            if (!captureIdentitySchema && request.SchemaVersion is not (SchemaWithGeneratorInputs or SchemaWithAnalyzerDependencies or SchemaWithProjectNodeGeneratorInputs or SchemaWithGeneratorObservations or SchemaWithGeneratorAttestations) && snapshot.GeneratorInputs is not null)
                 return Refuse("CWHLS1018", "Captured generator inputs require request schema v5 or later.");
             string? generatorInputsDigest = null;
             if ((request.SchemaVersion is SchemaWithGeneratorInputs or SchemaWithAnalyzerDependencies) && snapshot.GeneratorInputs is null)
@@ -289,12 +291,14 @@ public static class CSharpHlsRequestReaderV2
             byte[][] metadata = Decode(snapshot.MetadataReferences, 2048, 32 * 1024 * 1024, 128 * 1024 * 1024);
             PinnedRoslynGeneratedSourceV1[] generatedSources = DecodeGeneratedSources(
                 snapshot.GeneratedSources ?? [], snapshot.Sources);
+            if (HasGeneratedSourceAnalyzerLineageMismatch(snapshot))
+                return Refuse("CWHLS1017", "Generated-source analyzer path and SHA-256 must match the captured analyzer inputs for the same compilation.");
             long graphSources = sources.Sum(bytes => (long)bytes.Length);
             long graphMetadata = metadata.Sum(bytes => (long)bytes.Length);
             int graphNodes = 0;
             HashSet<string> graphIds = new(StringComparer.Ordinal);
-            if (projectLanguageVersionSchema && HasUnobservedAnalyzerInputs(snapshot))
-                return Refuse("CWHLS1017", "Request schema v12 requires generated source bytes or an explicit zero-output observation for every analyzer-bearing compilation.");
+            if (HasUnobservedAnalyzerInputs(snapshot))
+                return Refuse("CWHLS1017", "Every analyzer-bearing compilation requires generated source bytes or a zero-output observation with its signed generator attestation.");
             List<PinnedRoslynProjectNodeV1> decodedProjectReferences = [];
             foreach (CSharpHlsProjectNodeSnapshotV1 node in snapshot.ProjectReferences ?? [])
                 decodedProjectReferences.Add(DecodeProjectNode(node, request.Configuration,
@@ -598,8 +602,9 @@ public static class CSharpHlsRequestReaderV2
             node.GeneratedSources ?? [], node.Sources);
         if (node.GeneratorInputs is not null &&
             CSharpHlsProjectCaptureV1.ContainsSourceGenerators(node.GeneratorInputs.Analyzers) &&
-            generatedSources.Length == 0 && node.GeneratorObservation is null)
-            throw new InvalidDataException("Source generators on ProjectReference nodes require generated outputs or an explicit v8 zero-output observation before hardware production.");
+            generatedSources.Length == 0 &&
+            (node.GeneratorObservation is not { GeneratedSourceCount: 0 } || node.GeneratorAttestation is null))
+            throw new InvalidDataException("Source generators on ProjectReference nodes require generated outputs or an explicitly observed zero-output result with signed attestation before hardware production.");
         totalSources += sources.Sum(bytes => (long)bytes.Length);
         totalMetadata += metadata.Sum(bytes => (long)bytes.Length);
         if (totalSources > 16 * 1024 * 1024 || totalMetadata > 128 * 1024 * 1024 ||
@@ -735,11 +740,42 @@ public static class CSharpHlsRequestReaderV2
 
     private static bool HasUnobservedAnalyzerInputs(CSharpHlsSnapshotV1 snapshot)
     {
+        static bool ConfirmedZeroOutput(CSharpHlsGeneratorObservationV1? observation,
+            RoslynGeneratorExecutionAttestationV1? attestation) =>
+            observation is { GeneratedSourceCount: 0 } && attestation is not null;
+
         static bool NodeHasUnobservedAnalyzers(CSharpHlsProjectNodeSnapshotV1 node) =>
             node.GeneratorInputs?.Analyzers.Count > 0 && node.GeneratedSources is not { Count: > 0 } &&
-                node.GeneratorObservation is null || node.ProjectReferences.Any(NodeHasUnobservedAnalyzers);
+                !ConfirmedZeroOutput(node.GeneratorObservation, node.GeneratorAttestation) ||
+            node.ProjectReferences.Any(NodeHasUnobservedAnalyzers);
         return snapshot.GeneratorInputs?.Analyzers.Count > 0 && snapshot.GeneratedSources is not { Count: > 0 } &&
-                snapshot.GeneratorObservation is null || (snapshot.ProjectReferences ?? []).Any(NodeHasUnobservedAnalyzers);
+                !ConfirmedZeroOutput(snapshot.GeneratorObservation, snapshot.GeneratorAttestation) ||
+            (snapshot.ProjectReferences ?? []).Any(NodeHasUnobservedAnalyzers);
+    }
+
+    private static bool HasGeneratedSourceAnalyzerLineageMismatch(CSharpHlsSnapshotV1 snapshot)
+    {
+        static bool Mismatch(IReadOnlyList<CSharpHlsGeneratedSourceV1>? generatedSources,
+            CSharpHlsGeneratorInputCaptureV1? generatorInputs) =>
+            generatedSources is { Count: > 0 } && (generatorInputs?.Analyzers is null ||
+                generatedSources.Any(generated => generated is null ||
+                    !generatorInputs.Analyzers.Any(analyzer => analyzer is not null &&
+                        string.Equals(analyzer.Path, generated.AnalyzerPath, StringComparison.Ordinal) &&
+                        string.Equals(analyzer.Sha256, generated.AnalyzerSha256, StringComparison.Ordinal))));
+
+        static bool NodeMismatch(CSharpHlsProjectNodeSnapshotV1 node) =>
+            Mismatch(node.GeneratedSources, node.GeneratorInputs) || node.ProjectReferences.Any(NodeMismatch);
+
+        return Mismatch(snapshot.GeneratedSources, snapshot.GeneratorInputs) ||
+            (snapshot.ProjectReferences ?? []).Any(NodeMismatch);
+    }
+
+    private static bool HasMalformedProjectGraph(IReadOnlyList<CSharpHlsProjectNodeSnapshotV1>? nodes)
+    {
+        foreach (CSharpHlsProjectNodeSnapshotV1? node in nodes ?? [])
+            if (node is null || node.ProjectReferences is null || HasMalformedProjectGraph(node.ProjectReferences))
+                return true;
+        return false;
     }
 
     private static bool ProjectNodeHasGeneratorObservation(PinnedRoslynProjectNodeV1 node) =>

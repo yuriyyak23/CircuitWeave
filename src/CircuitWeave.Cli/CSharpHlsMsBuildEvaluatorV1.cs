@@ -146,7 +146,15 @@ internal static class CSharpHlsMsBuildEvaluatorV1
                 start.ArgumentList.Add("-property:UseSdkRoslynForCompanion=false");
             if (incomingGlobalProperties is not null)
                 foreach (CSharpHlsProjectGlobalPropertyV1 property in incomingGlobalProperties)
-                    start.ArgumentList.Add("-property:" + property.Name + "=" + property.Value);
+                {
+                    // MSBuild's command-line property switch uses semicolons to
+                    // separate assignments. Preserve the typed DefineConstants list
+                    // as one global property value by escaping its list separators.
+                    string commandLineValue = property.Name == "DefineConstants"
+                        ? property.Value.Replace(";", "%3B", StringComparison.Ordinal)
+                        : property.Value;
+                    start.ArgumentList.Add("-property:" + property.Name + "=" + commandLineValue);
+                }
             start.ArgumentList.Add("-property:BaseIntermediateOutputPath=" + obj + Path.DirectorySeparatorChar);
             string projectExtensionsRoot = queryProjectReferences || queryMetadataReferences
                 ? Path.GetFullPath(projectExtensionsPathForReferenceQuery ?? throw new InvalidDataException(
@@ -233,8 +241,18 @@ internal static class CSharpHlsMsBuildEvaluatorV1
             using JsonDocument output = JsonDocument.Parse(stdout, new JsonDocumentOptions { MaxDepth = 12 });
             JsonElement properties = output.RootElement.GetProperty("Properties");
             foreach ((string name, string expected) in expectedProperties)
-                if (properties.GetProperty(name).GetString() != expected)
+            {
+                string? actual = properties.GetProperty(name).GetString();
+                if (name == "DefineConstants")
+                {
+                    string[] expectedSymbols = expected.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                    string[] actualSymbols = (actual ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                    if (!expectedSymbols.All(symbol => actualSymbols.Contains(symbol, StringComparer.Ordinal)))
+                        throw new InvalidDataException("Pinned SDK omitted a literal incoming DefineConstants symbol.");
+                }
+                else if (actual != expected)
                     throw new InvalidDataException("Pinned SDK evaluated an unexpected property: " + name);
+            }
             if (validateRoslynComponent)
             {
                 JsonElement capabilities = output.RootElement.GetProperty("Items").GetProperty("ProjectCapability");

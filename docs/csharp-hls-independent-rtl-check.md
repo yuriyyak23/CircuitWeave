@@ -15,18 +15,12 @@ python3 tools/linux/verify-csharp-hls-add-rtl.py \
   --vvp-sha256 e0a087a4906d5a9cd1b0b85c9b4c2081704c2c9bcd94f224437fc56b15fc440d
 ```
 
-The tool reads design-index schemas v1 and v3. It does not prove C#-to-HWIR equivalence, source-line mapping, sequential behavior, all RTL behaviors, synthesis correctness, or target qualification. It is one independent HWIR-to-RTL gate for these two arithmetic shapes. Other profiles, root semantics, module hierarchies, or opcodes are refused pending a separately specified verifier contract.
+The tool reads design index v1–v3 and checks manifest-bound atomic receipts v2–v4. Receipts v2 and v4 require `Unmapped`. For a v3 exact-location claim on the selected add root, the checker re-derives the location from pinned captured bytes, index mappings, canonical HWIR, output-cone source locations and RTL annotations. A claim for a nonselected root refuses. The verifier's scope is the supported combinational add profile.
 
-## Fresh current-checkout emission
+The retained v9 local handoff publication at `/home/yuriy/cw-hls-handoff-20261201/finalhandoff9-live-route/publication` passed the example command under WSL Ubuntu and Icarus 12.0. It bound the 4,564-byte manifest SHA-256 `58508f15cd41b14e402e4bea9dde05d4ae7d6b811335f5763a98f214d5db2088` and 1,751-byte atomic receipt v4 SHA-256 `b67a85238d0416246d1f5c713238899542627b22d980e9e2082df7c9101fc257`. All 263 vectors passed. The XOR mutant failed at vector 3. The [verification report](../artifacts/csharp-hls/rtl-verifier-v4/finalhandoff9-live-rtl-check.json) records the artifact and simulator pins.
 
-`tests/CircuitWeave.CWINT06.BoundedRoslyn` also has an optional Linux integration gate that runs directly on freshly emitted `AddUnsigned64` RTL. Set `CWINT05_FIRTOOL`, `CWINT06_IVERILOG`, `CWINT06_VVP`, all three executable SHA-256 pins, `CWINT06_CORE_HEAD`, `CWINT06_TEST_SOURCE_SHA256`, and optionally `CWINT06_INDEPENDENT_RECEIPT`. It requires Icarus 12.0, builds a testbench from the emitted module name, and checks 263 deterministic vectors against C# `unchecked(ulong + ulong)`. It compiles and executes an `a ^ b` mutation and requires the expected `vector 3 mismatch` fatal diagnostic. The receipt binds Core HEAD, test source and test image SHA, canonical HWIR, emitted RTL, firtool, Icarus, vvp and vector-set digests.
+## Evidence boundary
 
-The fresh-emission receipt is [here](evidence/csharp-hls-current-add-rtl-iverilog-2026-11-29.json), SHA-256 `78af5f330d0291449d10651fd157ab924ae7371c087e9829bfa31913af39a7d5`. It is a frontend candidate test receipt; it does not carry the `produce` request SHA, Studio publication manifest or producer identity and cannot be substituted for those producer/publication gates.
+The checker sends a private copy of the exact SHA-validated RTL bytes to Icarus and derives the mutant from the same buffer. Current producer publications use `Unmapped` for source-to-RTL lineage. A behavioral pass on a supported unsigned add fixture establishes only the tested HWIR-to-RTL behavior. C# equivalence and target qualification remain `NotEstablished`.
 
-Focused tests:
-
-```text
-python3 tests/CircuitWeave.CWINT05.Cli/test_independent_add_rtl_verifier.py
-```
-
-The retained direct-add `hls-smoke-add` publication receipt is [here](evidence/csharp-hls-add-rtl-iverilog-2026-11-29.json); it records its machine-local publication path and exact artifact and tool hashes. A fresh producer publication from CWINT05's project-evaluated conditional-add fixture also passed the v3 design-index path: 135 vectors, with the `a ^ b` mutant rejected at vector 4. The retained direct-add profile rejected its mutant at vector 3. Both report `rtlMapping: Unmapped`; firtool location comments remain candidate metadata. The fresh publication, producer receipt, runtime locks and verifier receipt are retained under machine-local WSL `/root/cw-hls-current-publish-final-20261129` and `/root/cw-hls-handoff-evidence-20261129`. `StudioWorkspaceLoader.OpenAsync` admitted the 14-artifact publication; `CSharpHlsProducerReceiptReader` accepted the separately supplied bounded receipt against its request SHA, manifest SHA and Studio snapshot. This exercises Studio's loader/receipt contracts, not the Studio host process or UI project-button flow. The CWINT05 fixture uses a synthetic repository identity and has `captureSha256: null`; it does not replace the attached HardwareBridge v10 capture.
+See the [bounded smoke evidence](evidence/csharp-hls-fresh-smoke-observation-producer-2026-11-29.json) and [current status](current/STATUS.md).

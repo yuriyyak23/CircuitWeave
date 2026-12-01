@@ -20,12 +20,18 @@ internal static class CSharpHlsSemanticRequestCommand
             Dictionary<string, string> options = new(StringComparer.Ordinal);
             for (int i = 2; i < args.Length; i += 2)
             {
-                if (i + 1 >= args.Length || args[i] is not ("--capture" or "--capture-sha256" or "--context" or "--output") ||
+                if (i + 1 >= args.Length || args[i] is not ("--capture" or "--capture-sha256" or "--context" or "--output" or
+                    "--generator-attestation-public-key" or "--generator-attestation-public-key-sha256" or "--generator-attestation-key-id") ||
                     !options.TryAdd(args[i], args[i + 1]))
                     throw new ArgumentException("Unknown, duplicated or valueless request-from-capture option.");
             }
             foreach (string required in new[] { "--capture", "--capture-sha256", "--context", "--output" })
                 if (!options.ContainsKey(required)) throw new ArgumentException("Missing option " + required + ".");
+            if (!CSharpHlsGeneratorAttestationTrustReaderV1.TryRead(options, out var generatorTrust, out string? trustError))
+            {
+                Console.Error.WriteLine(JsonSerializer.Serialize(new { status = "Refused", code = "CWHLS1017", message = trustError }));
+                return 2;
+            }
             if (!Path.IsPathFullyQualified(options["--capture"]) || !Path.IsPathFullyQualified(options["--context"]) ||
                 !Path.IsPathFullyQualified(options["--output"]))
                 throw new ArgumentException("Capture, context and output paths must be absolute.");
@@ -40,7 +46,7 @@ internal static class CSharpHlsSemanticRequestCommand
             CSharpHlsSemanticRequestContextV1 context = JsonSerializer.Deserialize<CSharpHlsSemanticRequestContextV1>(contextBytes, StrictJson)
                 ?? throw new InvalidDataException("Semantic context is empty.");
             CSharpHlsSemanticRequestFactoryResultV1 result = CSharpHlsSemanticRequestFactoryV1.Create(
-                capture, options["--capture-sha256"], context);
+                capture, options["--capture-sha256"], context, generatorTrust);
             if (result.Status != "Ready" || result.RequestBytes is null)
             {
                 Console.Error.WriteLine(JsonSerializer.Serialize(new { status = result.Status, code = result.Code, message = result.Message }));

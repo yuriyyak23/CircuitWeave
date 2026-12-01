@@ -114,11 +114,11 @@ public sealed record CSharpHlsGeneratedSourceManifestV1(string Schema,
         if (snapshot.Sources is null || snapshot.MetadataReferences is null)
             throw new InvalidDataException("A generated-source manifest and complete pre-generator compiler snapshot are required.");
 
-        PinnedRoslynCandidateInputs pinned = ToPinnedCompilation(snapshot, configuration);
+        PinnedRoslynCandidateInputs pinned = CSharpHlsProjectGeneratorSandboxRequestFactoryV1.PinCompilation(snapshot, configuration);
         string inputDigest = pinned.ComputeInputsDigest(toolchain);
         PinnedRoslynProjectGraphCompilationV1 compiledGraph = pinned.CompileProjectGraph();
         List<CSharpHlsSnapshotFileV1> observerReferences = snapshot.MetadataReferences.ToList();
-        AddProjectReferenceImages(compiledGraph, observerReferences);
+        CSharpHlsProjectGeneratorSandboxRequestFactoryV1.AddProjectReferenceImages(compiledGraph, observerReferences);
         ValidateObserverCompilationIdentity(snapshot with { MetadataReferences = observerReferences }, configuration, request);
         Validate(this, inputDigest, request);
         ValidateAttestation(hostAttestation, inputDigest, request);
@@ -138,68 +138,6 @@ public sealed record CSharpHlsGeneratedSourceManifestV1(string Schema,
         };
         ValidateAttachedSnapshotBounds(attached);
         return attached;
-
-        static PinnedRoslynCandidateInputs ToPinnedCompilation(CSharpHlsSnapshotV1 captured,
-            string capturedConfiguration)
-        {
-            CSharpHlsProjectGeneratorSandboxRequestFactoryV1.RequireObservedProjectGenerators(
-                captured.ProjectReferences ?? []);
-            PinnedRoslynProjectNodeV1 PinNode(CSharpHlsProjectNodeSnapshotV1 node)
-            {
-                string? generatorDigest = node.GeneratorInputs is null ? null :
-                    CSharpHlsRequestReaderV2.ValidateGeneratorInputsForCurrentProfile(node.GeneratorInputs);
-                PinnedRoslynGeneratedSourceV1[] generated = (node.GeneratedSources ?? []).Select(row =>
-                    new PinnedRoslynGeneratedSourceV1(row.Path, row.HintName, row.GeneratorTypeIdentity,
-                        row.AnalyzerPath, row.AnalyzerSha256, row.Sha256, row.InputSnapshotSha256,
-                        row.SandboxRequestSha256, row.Evidence, row.Execution)).ToArray();
-                PinnedRoslynGeneratorObservationV1? observation = node.GeneratorObservation is null ? null :
-                    new(node.GeneratorObservation.InputSnapshotSha256, node.GeneratorObservation.SandboxRequestSha256,
-                        node.GeneratorObservation.GeneratedSourceCount, node.GeneratorObservation.Evidence,
-                        node.GeneratorObservation.Execution);
-                return new(node.ProjectId, node.AssemblyName,
-                    node.Sources.Select(file => new PinnedRoslynProjectFileV1(file.Path,
-                        Convert.FromBase64String(file.Base64), file.Sha256)).ToArray(),
-                    node.MetadataReferences.Select(file => new PinnedRoslynProjectFileV1(file.Path,
-                        Convert.FromBase64String(file.Base64), file.Sha256)).ToArray(),
-                    node.Defines, node.ProjectReferences.Select(PinNode).ToArray(), node.ProjectSha256,
-                    node.TargetFramework, node.Configuration, generated, generatorDigest, node.CompileItemMode,
-                    observation, node.NullableMode ?? "disable", node.ImplicitUsingsMode ?? "disable",
-                    node.LanguageVersion, node.OutputType);
-            }
-
-            string? generatorInputsDigest = captured.GeneratorInputs is null ? null :
-                CSharpHlsRequestReaderV2.ValidateGeneratorInputsForCurrentProfile(captured.GeneratorInputs);
-            PinnedRoslynGeneratedSourceV1[] rootGenerated = (captured.GeneratedSources ?? []).Select(row =>
-                new PinnedRoslynGeneratedSourceV1(row.Path, row.HintName, row.GeneratorTypeIdentity,
-                    row.AnalyzerPath, row.AnalyzerSha256, row.Sha256, row.InputSnapshotSha256,
-                    row.SandboxRequestSha256, row.Evidence, row.Execution)).ToArray();
-            PinnedRoslynGeneratorObservationV1? rootObservation = captured.GeneratorObservation is null ? null :
-                new(captured.GeneratorObservation.InputSnapshotSha256, captured.GeneratorObservation.SandboxRequestSha256,
-                    captured.GeneratorObservation.GeneratedSourceCount, captured.GeneratorObservation.Evidence,
-                    captured.GeneratorObservation.Execution);
-            return new PinnedRoslynCandidateInputs(captured.PrimarySourcePath, captured.AssemblyName,
-                captured.Sources.Select(file => (file.Path, Convert.FromBase64String(file.Base64), file.Sha256)).ToArray(),
-                captured.MetadataReferences.Select(file => (file.Path, Convert.FromBase64String(file.Base64), file.Sha256)).ToArray(),
-                captured.Defines, capturedConfiguration, captured.TargetFramework, captured.ProjectSha256,
-                captured.Coverage, captured.CompileItemMode,
-                (captured.ProjectReferences ?? []).Select(PinNode).ToArray(), rootGenerated,
-                generatorInputsDigest, rootObservation,
-                captured.NullableMode ?? "disable", captured.ImplicitUsingsMode ?? "disable",
-                captured.LanguageVersion, captured.OutputType);
-        }
-
-        static void AddProjectReferenceImages(PinnedRoslynProjectGraphCompilationV1 graph,
-            List<CSharpHlsSnapshotFileV1> references)
-        {
-            foreach (RoslynProjectCompilationNode emitted in graph.Nodes
-                .Where(node => node.ProjectId != "$root").OrderBy(node => node.ProjectId, StringComparer.Ordinal))
-            {
-                byte[] image = emitted.MetadataImage is { } imageMemory ? imageMemory.ToArray() : throw new InvalidDataException(
-                    "Pinned ProjectReference did not produce an emitted metadata image: " + emitted.ProjectId);
-                references.Add(new("project-references/" + emitted.ProjectId + ".dll",
-                    Sha(image), Convert.ToBase64String(image)));
-            }
-        }
     }
 
     /// <summary>Attaches an observer manifest to one selected project node and its emitted dependency closure.</summary>
@@ -228,52 +166,18 @@ public sealed record CSharpHlsGeneratedSourceManifestV1(string Schema,
             throw new InvalidDataException("Project node ID does not exist in the captured graph.");
         if (target.GeneratedSources is { Count: > 0 } || target.GeneratorObservation is not null)
             throw new InvalidDataException("Selected project node already has generated-source observations.");
-        CSharpHlsProjectGeneratorSandboxRequestFactoryV1.RequireObservedProjectGenerators(target.ProjectReferences);
-        PinnedRoslynProjectNodeV1 PinNode(CSharpHlsProjectNodeSnapshotV1 node)
-        {
-            string? generatorDigest = node.GeneratorInputs is null ? null :
-                CSharpHlsRequestReaderV2.ValidateGeneratorInputsForCurrentProfile(node.GeneratorInputs);
-            PinnedRoslynGeneratedSourceV1[] generated = (node.GeneratedSources ?? []).Select(row =>
-                new PinnedRoslynGeneratedSourceV1(row.Path, row.HintName, row.GeneratorTypeIdentity,
-                    row.AnalyzerPath, row.AnalyzerSha256, row.Sha256, row.InputSnapshotSha256,
-                    row.SandboxRequestSha256, row.Evidence, row.Execution)).ToArray();
-            return new(node.ProjectId, node.AssemblyName,
-                node.Sources.Select(file => new PinnedRoslynProjectFileV1(file.Path,
-                    Convert.FromBase64String(file.Base64), file.Sha256)).ToArray(),
-                node.MetadataReferences.Select(file => new PinnedRoslynProjectFileV1(file.Path,
-                    Convert.FromBase64String(file.Base64), file.Sha256)).ToArray(),
-                node.Defines, node.ProjectReferences.Select(PinNode).ToArray(), node.ProjectSha256,
-                node.TargetFramework, node.Configuration, generated, generatorDigest, node.CompileItemMode,
-                node.GeneratorObservation is null ? null : new PinnedRoslynGeneratorObservationV1(
-                    node.GeneratorObservation.InputSnapshotSha256, node.GeneratorObservation.SandboxRequestSha256,
-                    node.GeneratorObservation.GeneratedSourceCount, node.GeneratorObservation.Evidence,
-                    node.GeneratorObservation.Execution));
-        }
-        PinnedRoslynCandidateInputs pinned = new(target.Sources[0].Path, target.AssemblyName,
-            target.Sources.Select(file => (file.Path, Convert.FromBase64String(file.Base64), file.Sha256)).ToArray(),
-            target.MetadataReferences.Select(file => (file.Path, Convert.FromBase64String(file.Base64), file.Sha256)).ToArray(),
-            target.Defines, target.Configuration, target.TargetFramework, target.ProjectSha256,
-            "ProjectEvaluated", target.CompileItemMode, target.ProjectReferences.Select(PinNode).ToArray(),
-            generatorInputsDigest: target.GeneratorInputs is null ? null :
-                CSharpHlsRequestReaderV2.ValidateGeneratorInputsForCurrentProfile(target.GeneratorInputs));
+        CSharpHlsSnapshotV1 leaf = new("ProjectEvaluated", target.AssemblyName,
+            target.Sources[0].Path, target.Sources, target.MetadataReferences, target.Defines,
+            target.SourceRoot, target.TargetFramework, target.ProjectSha256, target.CompileItemMode,
+            target.ProjectReferences, GeneratorInputs: target.GeneratorInputs, NullableMode: target.NullableMode,
+            ImplicitUsingsMode: target.ImplicitUsingsMode, LanguageVersion: target.LanguageVersion,
+            OutputType: target.OutputType);
+        PinnedRoslynCandidateInputs pinned = CSharpHlsProjectGeneratorSandboxRequestFactoryV1.PinCompilation(leaf, target.Configuration);
         string inputDigest = pinned.ComputeInputsDigest(toolchain);
         PinnedRoslynProjectGraphCompilationV1 emittedGraph = pinned.CompileProjectGraph();
         List<CSharpHlsSnapshotFileV1> observerReferences = target.MetadataReferences.ToList();
-        foreach (RoslynProjectCompilationNode emitted in emittedGraph.Nodes
-            .Where(node => node.ProjectId != "$root").OrderBy(node => node.ProjectId, StringComparer.Ordinal))
-        {
-            byte[] image = emitted.MetadataImage is { } imageMemory ? imageMemory.ToArray() : throw new InvalidDataException(
-                "Pinned ProjectReference did not produce an emitted metadata image: " + emitted.ProjectId);
-            observerReferences.Add(new("project-references/" + emitted.ProjectId + ".dll",
-                Sha(image), Convert.ToBase64String(image)));
-        }
-        CSharpHlsSnapshotV1 leaf = new("ProjectEvaluated", target.AssemblyName,
-            target.Sources[0].Path, target.Sources, observerReferences, target.Defines,
-            target.SourceRoot, target.TargetFramework, target.ProjectSha256, target.CompileItemMode,
-            [], null, target.GeneratorInputs, NullableMode: target.NullableMode,
-            ImplicitUsingsMode: target.ImplicitUsingsMode, LanguageVersion: target.LanguageVersion,
-            OutputType: target.OutputType);
-        ValidateObserverCompilationIdentity(leaf, target.Configuration, request);
+        CSharpHlsProjectGeneratorSandboxRequestFactoryV1.AddProjectReferenceImages(emittedGraph, observerReferences);
+        ValidateObserverCompilationIdentity(leaf with { MetadataReferences = observerReferences }, target.Configuration, request);
         Validate(this, inputDigest, request);
         ValidateAttestation(hostAttestation, inputDigest, request);
         HashSet<string> existingPaths = target.Sources.Select(file => file.Path)

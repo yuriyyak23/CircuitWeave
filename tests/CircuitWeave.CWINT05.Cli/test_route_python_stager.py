@@ -12,11 +12,21 @@ SPEC.loader.exec_module(stager)
 
 
 class RoutePythonStagerTests(unittest.TestCase):
+    @staticmethod
+    def elf64(machine=62, elf_class=2):
+        header = bytearray(64)
+        header[:16] = b"\x7fELF" + bytes((elf_class, 1, 1, 0, 0)) + bytes(7)
+        header[16:18] = (3).to_bytes(2, "little")
+        header[18:20] = machine.to_bytes(2, "little")
+        header[20:24] = (1).to_bytes(4, "little")
+        header[52:54] = (64).to_bytes(2, "little")
+        return bytes(header)
+
     def test_stages_sources_and_extensions_without_generated_bytecode(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             python = root / "python3"
-            python.write_bytes(b"\x7fELF\x02\x01test-python")
+            python.write_bytes(self.elf64())
             stdlib = root / "python3.14"
             (stdlib / "encodings" / "__pycache__").mkdir(parents=True)
             (stdlib / "lib-dynload").mkdir(parents=True)
@@ -47,7 +57,7 @@ class RoutePythonStagerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             python = root / "python3"
-            python.write_bytes(b"\x7fELF\x02\x01test-python")
+            python.write_bytes(self.elf64())
             stdlib = root / "python3.14"
             stdlib.mkdir()
             (stdlib / "os.py").write_bytes(b"source\n")
@@ -61,6 +71,23 @@ class RoutePythonStagerTests(unittest.TestCase):
             ]):
                 self.assertEqual(2, stager.main())
             self.assertEqual(b"existing\n", marker.read_bytes())
+
+    def test_refuses_non_x86_64_or_non_elf64_interpreter_before_staging(self):
+        for header in (self.elf64(machine=183), self.elf64(elf_class=1), b"\x7fELF\x02\x01truncated"):
+            with self.subTest(header=header[:20]), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                python = root / "python3"
+                python.write_bytes(header)
+                stdlib = root / "python3.14"
+                stdlib.mkdir()
+                (stdlib / "os.py").write_bytes(b"source\n")
+                output = root / "bundle"
+                with mock.patch("sys.argv", [
+                    str(SCRIPT), "--python-executable", str(python), "--stdlib-root", str(stdlib),
+                    "--bundle-dir", str(output),
+                ]):
+                    self.assertEqual(2, stager.main())
+                self.assertFalse(output.exists())
 
 
 if __name__ == "__main__":

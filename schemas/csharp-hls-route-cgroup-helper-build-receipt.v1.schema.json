@@ -1,0 +1,104 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://circuitweave.dev/schemas/csharp-hls-route-cgroup-helper-build-receipt.v1.schema.json",
+  "title": "CircuitWeave C# HLS route cgroup helper build receipt v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema", "sourceRepository", "sourceCommit", "sourcePath", "sourceSha256", "sourceSnapshotSha256",
+    "licensePath", "licenseSha256", "target", "toolchain", "toolchainIdentitySha256", "buildArguments",
+    "buildCommand", "environment", "reproducibility", "binaryPath", "binaryBytes", "binarySha256", "binaryBuildIdSha1"
+  ],
+  "properties": {
+    "schema": { "const": "circuitweave.csharp-hls-route-cgroup-helper-build-receipt/v1" },
+    "sourceRepository": { "const": "CircuitWeave-Studio" },
+    "sourceCommit": { "type": "string", "pattern": "^[a-f0-9]{40}$" },
+    "sourcePath": { "const": "samples/HybridCPU/wsl-cgroup-dir.c" },
+    "sourceSha256": { "$ref": "#/$defs/sha256" },
+    "sourceSnapshotSha256": { "$ref": "#/$defs/sha256" },
+    "licensePath": { "const": "LICENSE" },
+    "licenseSha256": { "$ref": "#/$defs/sha256" },
+    "target": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["distribution", "release", "architecture"],
+      "properties": {
+        "distribution": { "const": "Ubuntu" },
+        "release": { "const": "24.04" },
+        "architecture": { "const": "x86_64" }
+      }
+    },
+    "toolchain": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema", "distribution", "architecture", "compiler", "compilerVersion", "packages", "files", "environment"],
+      "properties": {
+        "schema": { "const": "circuitweave.csharp-hls-route-cgroup-helper-toolchain/v1" },
+        "distribution": { "const": "Ubuntu 24.04" },
+        "architecture": { "const": "x86_64" },
+        "compiler": { "const": "gcc-13" },
+        "compilerVersion": { "const": "13.3.0" },
+        "packages": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["gcc-13", "cpp-13", "binutils", "libc6-dev"],
+          "properties": {
+            "gcc-13": { "const": "13.3.0-6ubuntu2~24.04.1" },
+            "cpp-13": { "const": "13.3.0-6ubuntu2~24.04.1" },
+            "binutils": { "const": "2.42-4ubuntu2.10" },
+            "libc6-dev": { "const": "2.39-0ubuntu8.12" }
+          }
+        },
+        "files": {
+          "type": "array",
+          "minItems": 10,
+          "maxItems": 10,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path", "bytes", "sha256"],
+            "properties": {
+              "path": { "type": "string", "pattern": "^/usr/" },
+              "bytes": { "type": "integer", "minimum": 1, "maximum": 536870912 },
+              "sha256": { "$ref": "#/$defs/sha256" }
+            }
+          }
+        },
+        "environment": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["PATH", "LC_ALL", "LANG"],
+          "properties": {
+            "PATH": { "const": "/usr/bin:/bin" },
+            "LC_ALL": { "const": "C" },
+            "LANG": { "const": "C" }
+          }
+        }
+      }
+    },
+    "toolchainIdentitySha256": { "$ref": "#/$defs/sha256" },
+    "buildArguments": { "const": ["-static-pie", "-O2"] },
+    "buildCommand": { "const": [
+      "/usr/bin/gcc-13", "-static-pie", "-O2", "-o",
+      "<output>/usr/bin/cw-cgroup-dir", "<source>/wsl-cgroup-dir.c"
+    ] },
+    "environment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["PATH", "LC_ALL", "LANG"],
+      "properties": {
+        "PATH": { "const": "/usr/bin:/bin" },
+        "LC_ALL": { "const": "C" },
+        "LANG": { "const": "C" }
+      }
+    },
+    "reproducibility": { "const": "two-clean-builds-byte-identical" },
+    "binaryPath": { "const": "usr/bin/cw-cgroup-dir" },
+    "binaryBytes": { "const": 822800 },
+    "binarySha256": { "const": "3951e8dda3a65d97661d93f6ce8bb1fc4b59ad63464525e7e203ea87a9182ece" },
+    "binaryBuildIdSha1": { "const": "699966887768f64d8fd16c7832a58e0eea885287" }
+  },
+  "$defs": {
+    "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+  }
+}

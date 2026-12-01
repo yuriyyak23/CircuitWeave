@@ -3,6 +3,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -34,6 +35,234 @@ def write(path: Path, data: bytes):
 
 
 class RouteRuntimePublisherTests(unittest.TestCase):
+    def make_synthetic_helper(self, root: Path):
+        helper = root / "helper"
+        source_path = "samples/HybridCPU/wsl-cgroup-dir.c"
+        license_path = "LICENSE"
+        source = b"synthetic pinned cgroup helper source\n"
+        license_bytes = b"synthetic license\n"
+        binary = b"synthetic static helper executable\n"
+        source_sha, license_sha, binary_sha = map(
+            lambda value: hashlib.sha256(value).hexdigest(), (source, license_bytes, binary))
+        pin = {"schema": "circuitweave.csharp-hls-route-cgroup-helper-inputs/v1",
+            "sourceRepository": "CircuitWeave-Studio", "sourceCommit": "d" * 40,
+            "sourcePath": source_path, "sourceSha256": source_sha,
+            "licensePath": license_path, "licenseSha256": license_sha,
+            "binaryPath": "usr/bin/cw-cgroup-dir", "binaryBytes": len(binary),
+            "binarySha256": binary_sha, "buildIdSha1": "e" * 40,
+            "target": {"distribution": "Ubuntu", "release": "24.04", "architecture": "x86_64"},
+            "toolchain": {}, "buildArguments": ["-static-pie", "-O2"]}
+        pin_path = root / "helper-pin.json"
+        pin_path.write_text(json.dumps(pin, separators=(",", ":")), encoding="utf-8")
+        source_file = helper / "provenance/cw-cgroup-dir/source.c"
+        license_file = helper / "provenance/cw-cgroup-dir/LICENSE"
+        receipt_file = helper / "provenance/cw-cgroup-dir/build-receipt.v1.json"
+        binary_file = helper / "usr/bin/cw-cgroup-dir"
+        for path, data in ((source_file, source), (license_file, license_bytes), (binary_file, binary)):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        os.chmod(binary_file, 0o755)
+        helper_toolchain = {"testIdentity": "synthetic"}
+        toolchain_sha = hashlib.sha256(publisher._CGROUP_HELPER_BUILD.canonical_json(helper_toolchain)).hexdigest()
+        source_snapshot_sha = publisher._CGROUP_HELPER_BUILD.sha256(
+            (publisher._CGROUP_HELPER_BUILD.SOURCE_SNAPSHOT_DOMAIN +
+             (f"{license_path}\t{len(license_bytes)}\t{license_sha}\n"
+              f"{source_path}\t{len(source)}\t{source_sha}\n").encode()))
+        receipt = {"schema": publisher.CGROUP_HELPER_RECEIPT_SCHEMA,
+            "sourceRepository": pin["sourceRepository"], "sourceCommit": pin["sourceCommit"],
+            "sourcePath": source_path, "sourceSha256": source_sha,
+            "sourceSnapshotSha256": source_snapshot_sha, "licensePath": license_path,
+            "licenseSha256": license_sha, "target": pin["target"], "toolchain": helper_toolchain,
+            "toolchainIdentitySha256": toolchain_sha, "buildArguments": pin["buildArguments"],
+            "buildCommand": ["/usr/bin/gcc-13", "-static-pie", "-O2", "-o",
+                "<output>/usr/bin/cw-cgroup-dir", "<source>/wsl-cgroup-dir.c"],
+            "environment": {"PATH": "/usr/bin:/bin", "LC_ALL": "C", "LANG": "C"},
+            "reproducibility": "two-clean-builds-byte-identical", "binaryPath": pin["binaryPath"],
+            "binaryBytes": len(binary), "binarySha256": binary_sha, "binaryBuildIdSha1": pin["buildIdSha1"]}
+        receipt_bytes = publisher._CGROUP_HELPER_BUILD.canonical_json(receipt)
+        receipt_file.write_bytes(receipt_bytes)
+        file_paths = ("provenance/cw-cgroup-dir/LICENSE", "provenance/cw-cgroup-dir/build-receipt.v1.json",
+                      "provenance/cw-cgroup-dir/source.c", "usr/bin/cw-cgroup-dir")
+        files = []
+        for relative in file_paths:
+            data = (helper / relative).read_bytes()
+            files.append({"path": relative, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()})
+        files.sort(key=lambda row: row["path"].encode("utf-8"))
+        lock = {"schema": publisher.CGROUP_HELPER_LOCK_SCHEMA, "component": "cw-cgroup-dir",
+            "sourceRepository": pin["sourceRepository"], "sourceCommit": pin["sourceCommit"],
+            "sourcePath": source_path, "sourceSha256": source_sha, "sourceSnapshotSha256": source_snapshot_sha,
+            "licensePath": license_path, "licenseSha256": license_sha,
+            "buildReceiptPath": "provenance/cw-cgroup-dir/build-receipt.v1.json",
+            "buildReceiptSha256": hashlib.sha256(receipt_bytes).hexdigest(),
+            "toolchainIdentitySha256": toolchain_sha, "binaryPath": pin["binaryPath"],
+            "binaryBytes": len(binary), "binarySha256": binary_sha,
+            "fileCount": len(files), "totalBytes": sum(row["bytes"] for row in files), "files": files}
+        lock_path = helper / "csharp-hls-cgroup-helper-runtime-lock.v1.json"
+        lock_bytes = publisher._CGROUP_HELPER_BUILD.canonical_json(lock)
+        lock_path.write_bytes(lock_bytes)
+        return helper, pin_path, hashlib.sha256(lock_bytes).hexdigest(), {
+            "provenance/cw-cgroup-dir/source.c": source,
+            "provenance/cw-cgroup-dir/build-receipt.v1.json": receipt_bytes,
+            "usr/bin/cw-cgroup-dir": binary,
+            "csharp-hls-cgroup-helper-runtime-lock.v1.json": lock_bytes,
+        }
+
+    def test_v9_composes_verified_helper_and_refuses_helper_artifact_mutations(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            helper, helper_pin, helper_lock_sha, mutable_helper_files = self.make_synthetic_helper(root)
+            self.assertEqual("d" * 40, json.loads(helper_pin.read_text())["sourceCommit"])
+            core, capture, system, python, acquired = [root / name for name in
+                ("core", "capture", "system", "python", "acquired")]
+            core.mkdir(); capture.mkdir(); system.mkdir(); acquired.mkdir()
+            core_paths = sorted(publisher.REQUIRED - publisher.SYSTEM_RUNTIME_PATHS - {"capture/dotnet/dotnet"})
+            core_rows = []
+            for relative in core_paths:
+                data = relative.encode()
+                source = core / relative.removeprefix("core/")
+                source.parent.mkdir(parents=True, exist_ok=True); source.write_bytes(data)
+                core_rows.append((relative.removeprefix("core/"), source, len(data), hashlib.sha256(data).hexdigest(), False))
+            capture_rows = []
+            for relative in ("dotnet", "sdk/11.0.100/MSBuild.dll"):
+                data = relative.encode(); source = capture / relative
+                source.parent.mkdir(parents=True, exist_ok=True); source.write_bytes(data)
+                capture_rows.append((relative, source, len(data), hashlib.sha256(data).hexdigest(), relative == "dotnet"))
+            system_rows = []
+            for relative in sorted(publisher.SYSTEM_RUNTIME_PATHS - {"usr/bin/python3", "usr/bin/cw-cgroup-dir"}):
+                data = relative.encode(); source = system / relative
+                source.parent.mkdir(parents=True, exist_ok=True); source.write_bytes(data)
+                system_rows.append((relative, source, len(data), hashlib.sha256(data).hexdigest(), False))
+            python_rows = []
+            for relative in ("usr/bin/python3", "usr/lib/python3.14/os.py"):
+                data = relative.encode(); source = python / relative
+                source.parent.mkdir(parents=True, exist_ok=True); source.write_bytes(data)
+                python_rows.append((relative, source, len(data), hashlib.sha256(data).hexdigest(), relative.endswith("python3")))
+            core_lock, capture_lock, system_lock = root / "core-lock.json", root / "capture-lock.json", root / "system-lock.json"
+            core_lock.write_text(json.dumps({"schema": "circuitweave.csharp-hls-runtime-lock/v4"}), encoding="utf-8")
+            capture_lock.write_text("{}", encoding="utf-8"); system_lock.write_text("[]", encoding="utf-8")
+            core_lock_sha, capture_lock_sha, system_lock_sha = (hashlib.sha256(path.read_bytes()).hexdigest()
+                for path in (core_lock, capture_lock, system_lock))
+            capture_binding = {"lockSha256": capture_lock_sha, "receiptSha256": "1" * 64,
+                "manifestSha256": "2" * 64, "treeSha256": "3" * 64,
+                "fileCount": len(capture_rows), "totalBytes": sum(row[2] for row in capture_rows)}
+            core_doc = {"schema": "circuitweave.csharp-hls-runtime-lock/v4", "sourceHead": "a" * 40,
+                "sourceSnapshotSha256": "b" * 64, "buildToolchain": {"captureAcquisition": capture_binding}}
+            capture_doc = {"acquisition": {"receiptSha256": "1" * 64, "manifestSha256": "2" * 64,
+                "treeSha256": "3" * 64}, "sdkVersion": "11.0.100",
+                "fileCount": len(capture_rows), "totalBytes": sum(row[2] for row in capture_rows)}
+            manifest_path, source_evidence, receipt_path = root / "system-inputs.json", root / "source-evidence.tar.gz", acquired / publisher._ACQUIRER.RECEIPT_FILENAME
+            manifest_bytes, evidence_bytes, receipt_bytes = b"{}\n", b"verified source evidence\n", b"synthetic acquisition receipt\n"
+            manifest_path.write_bytes(manifest_bytes); source_evidence.write_bytes(evidence_bytes); receipt_path.write_bytes(receipt_bytes)
+            manifest = {"distribution": "ubuntu", "release": "24.04", "architecture": "amd64"}
+            receipt = {"treeSha256": "3" * 64, "sourceEvidenceSha256": hashlib.sha256(evidence_bytes).hexdigest(),
+                "sourceSnapshotSha256": "4" * 64, "repositorySignerFingerprint": "5" * 40}
+            system_doc = []
+            python_root_rows = python_rows
+            output_dir = root / "bundle"
+            args = ["--core-runtime", str(core), "--core-lock", str(core_lock),
+                "--capture-runtime", str(capture), "--capture-lock", str(capture_lock),
+                "--system-runtime", str(system), "--system-lock", str(system_lock),
+                "--python-runtime", str(python), "--system-acquisition-manifest", str(manifest_path),
+                "--system-acquired-runtime", str(acquired), "--system-source-evidence", str(source_evidence),
+                "--cgroup-helper-runtime", str(helper), "--cgroup-helper-lock-sha256", helper_lock_sha,
+                "--bundle-dir", str(output_dir), "--staging-parent", str(root)]
+            def invoke(name):
+                command = args.copy(); command[command.index("--bundle-dir") + 1] = str(root / name)
+                stderr = io.StringIO(); stdout = io.StringIO()
+                component_side_effect = lambda _root, _lock, kind, **_kwargs: (
+                    (core_rows, "b" * 64, core_lock_sha, core_doc) if kind == "core" else
+                    (capture_rows, None, capture_lock_sha, capture_doc) if kind == "capture" else
+                    (system_rows, None, system_lock_sha, system_doc))
+                original_stat = Path.stat
+                def stat_with_executable(path, *stat_args, **stat_kwargs):
+                    observed = original_stat(path, *stat_args, **stat_kwargs)
+                    if path == helper / "usr/bin/cw-cgroup-dir":
+                        return os.stat_result((observed.st_mode | 0o111, *observed[1:]))
+                    return observed
+                with mock.patch.object(publisher, "CGROUP_HELPER_PIN_PATH", helper_pin), \
+                     mock.patch.object(Path, "stat", autospec=True, side_effect=stat_with_executable), \
+                     mock.patch.object(publisher, "component_rows", side_effect=component_side_effect), \
+                     mock.patch.object(publisher, "verify_core_capture_binding"), \
+                     mock.patch.object(publisher, "producer_image_sha256", return_value="6" * 64), \
+                     mock.patch.object(publisher, "python_rows", return_value=python_root_rows), \
+                     mock.patch.object(publisher, "verify_python_route_mode_policy"), \
+                     mock.patch.object(publisher, "verify_python_package_coverage"), \
+                     mock.patch.object(publisher, "verify_system_acquisition",
+                         return_value=(manifest, receipt, manifest_bytes, receipt_bytes)), \
+                     mock.patch.object(sys, "argv", [str(SCRIPT), *command]), \
+                     contextlib.redirect_stderr(stderr), contextlib.redirect_stdout(stdout):
+                    result = publisher.main()
+                return result, stdout.getvalue(), stderr.getvalue(), root / name
+            result, output, error, bundle = invoke("bundle")
+            self.assertEqual(0, result, error)
+            route_lock = json.loads((bundle / "csharp-hls-generator-route-runtime-lock.json").read_text())
+            self.assertEqual(publisher.SCHEMA_V9, route_lock["schema"])
+            self.assertEqual(publisher.PATH_ENCODING, route_lock["pathEncoding"])
+            component = route_lock["components"]["cgroupHelper"]
+            self.assertEqual(helper_lock_sha, component["lockSha256"])
+            self.assertEqual(publisher.CGROUP_HELPER_LOCK_PATH, component["lockPath"])
+            self.assertEqual(13, len(component))
+            routes = {row["path"]: row for row in route_lock["files"]}
+            self.assertIn("usr/bin/cw-cgroup-dir", routes)
+            runtime = bundle / "runtime"
+            self.assertEqual(mutable_helper_files["csharp-hls-cgroup-helper-runtime-lock.v1.json"],
+                (runtime / publisher.CGROUP_HELPER_LOCK_PATH).read_bytes())
+            self.assertNotIn("usr/bin/cw-cgroup-dir", {row[0] for row in system_rows})
+
+            helper_relative_mutations = [
+                ("lock", helper / "csharp-hls-cgroup-helper-runtime-lock.v1.json", b"tampered lock\n",
+                 "external SHA pin"),
+                ("source", helper / "provenance/cw-cgroup-dir/source.c", b"tampered source\n",
+                 "differs from its lock row"),
+                ("receipt", helper / "provenance/cw-cgroup-dir/build-receipt.v1.json", b"tampered receipt\n",
+                 "differs from its lock row"),
+                ("binary", helper / "usr/bin/cw-cgroup-dir", b"tampered binary\n",
+                 "differs from its lock row")]
+            original = {path: path.read_bytes() for _, path, _, _ in helper_relative_mutations}
+            for name, path, changed, expected in helper_relative_mutations:
+                path.write_bytes(b"Z" * len(original[path]))
+                if path.name == "cw-cgroup-dir": os.chmod(path, 0o755)
+                refused, _out, stderr, _bundle = invoke("refused-" + name)
+                self.assertEqual(2, refused, name + ": " + stderr)
+                self.assertIn(expected, stderr, name + ": " + stderr)
+                path.write_bytes(original[path])
+                if path.name == "cw-cgroup-dir": os.chmod(path, 0o755)
+
+    def test_cgroup_helper_verifier_delegates_to_builder_verification(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            binary = root / "usr/bin/cw-cgroup-dir"
+            binary.parent.mkdir(parents=True); binary.write_bytes(b"binary")
+            lock_path = root / publisher.CGROUP_HELPER_LOCK_NAME
+            lock_path.write_bytes(b"lock")
+            lock = {"sourceCommit": "d" * 40, "sourceSnapshotSha256": "a" * 64,
+                "sourceSha256": "b" * 64, "licenseSha256": "c" * 64,
+                "buildReceiptSha256": "e" * 64, "toolchainIdentitySha256": "f" * 64,
+                "binaryPath": "usr/bin/cw-cgroup-dir", "binarySha256": "1" * 64,
+                "binaryBytes": 6, "fileCount": 4, "totalBytes": 100}
+            rows = [{"path": "usr/bin/cw-cgroup-dir", "bytes": 6, "sha256": "1" * 64}]
+            with mock.patch.object(publisher._CGROUP_HELPER_BUILD, "verify_bundle",
+                                   return_value=(lock, rows)) as verify:
+                component, mapped = publisher.verify_cgroup_helper_bundle(root, "2" * 64)
+                verify.assert_called_once_with(root, "2" *  64, publisher.CGROUP_HELPER_PIN_PATH)
+            self.assertEqual("d" * 40, component["sourceCommit"])
+            self.assertEqual(["usr/bin/cw-cgroup-dir", publisher.CGROUP_HELPER_LOCK_PATH],
+                [row[0] for row in mapped])
+
+    def test_cgroup_helper_lock_sha_argument_requires_runtime_together(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            arguments = ["--core-runtime", str(root / "core"), "--core-lock", str(root / "core-lock.json"),
+                "--capture-runtime", str(root / "capture"), "--capture-lock", str(root / "capture-lock.json"),
+                "--system-runtime", str(root / "system"), "--system-lock", str(root / "system-lock.json"),
+                "--python-runtime", str(root / "python"), "--bundle-dir", str(root / "bundle"),
+                "--cgroup-helper-lock-sha256", "a" * 64]
+            stderr = io.StringIO()
+            with mock.patch.object(sys, "argv", [str(SCRIPT), *arguments]), contextlib.redirect_stderr(stderr):
+                self.assertEqual(2, publisher.main())
+            self.assertIn("--cgroup-helper-runtime and --cgroup-helper-lock-sha256 must be supplied together",
+                          stderr.getvalue())
+
     def test_v4_rejects_symlink_system_lock_and_manifest_inputs(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -82,6 +311,128 @@ class RouteRuntimePublisherTests(unittest.TestCase):
             lock.write_text(json.dumps(doc), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "build-toolchain metadata"):
                 publisher.component_rows(root, lock, "core")
+
+    def test_core_v4_recomputes_and_requires_producer_image_digest(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            payloads = {"CircuitWeave.Cli": b"apphost", "CircuitWeave.Cli.dll": b"managed-entry"}
+            rows = []
+            for name, data in payloads.items():
+                (root / name).write_bytes(data)
+                rows.append({"path": name, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()})
+            rows.sort(key=lambda row: row["path"].encode("utf-8"))
+            mapped = [(row["path"], root / row["path"], row["bytes"], row["sha256"], False) for row in rows]
+            snapshot = "b" * 64
+            image = publisher.producer_image_sha256(mapped, snapshot)
+            toolchain = {**BUILD_TOOLCHAIN, "schema": "circuitweave.csharp-hls-build-toolchain/v2",
+                "captureAcquisition": {"lockSha256": "1" * 64, "receiptSha256": "2" * 64,
+                    "manifestSha256": "3" * 64, "treeSha256": "4" * 64,
+                    "fileCount": 1, "totalBytes": 1}}
+            doc = {"schema": "circuitweave.csharp-hls-runtime-lock/v4", "rid": "linux-x64",
+                "selfContained": True, "sourceHead": "a" * 40, "sourceSnapshotSha256": snapshot,
+                "producerImageSha256": image, "buildToolchain": toolchain,
+                "fileCount": len(rows), "totalBytes": sum(row["bytes"] for row in rows), "files": rows}
+            lock = root / "core-lock-v4.json"
+            lock.write_text(json.dumps(doc), encoding="utf-8")
+            verified, identity, _, _ = publisher.component_rows(root, lock, "core")
+            self.assertEqual(identity, snapshot)
+            self.assertEqual(image, publisher.producer_image_sha256(verified, snapshot))
+
+            for field, value in (("producerImageSha256", "0" * 64), ("producerImageSha256", None)):
+                mutated = json.loads(json.dumps(doc))
+                if value is None:
+                    mutated.pop(field)
+                else:
+                    mutated[field] = value
+                lock.write_text(json.dumps(mutated), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "producer image SHA-256"):
+                    publisher.component_rows(root, lock, "core")
+
+    def test_core_v3_capture_binding_cross_links_lock_receipt_tree_and_sdk(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            payloads = {"dotnet": b"capture-host", "sdk/11.0.100/MSBuild.dll": b"sdk-msbuild"}
+            capture_rows = []
+            for relative, data in payloads.items():
+                path = root.joinpath(*relative.split("/"))
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
+                capture_rows.append((relative, path, len(data), hashlib.sha256(data).hexdigest(), relative == "dotnet"))
+            tree_rows = [{"path": relative, "bytes": size, "sha256": digest, "executable": executable}
+                         for relative, _path, size, digest, executable in capture_rows]
+            tree_rows.sort(key=lambda row: row["path"].encode())
+            tree_sha = hashlib.sha256(json.dumps(tree_rows, separators=(",", ":")).encode()).hexdigest()
+            sdk_rows = [{"path": relative.removeprefix("sdk/11.0.100/"), "kind": "file", "bytes": size,
+                         "sha256": digest, "executable": executable}
+                        for relative, _path, size, digest, executable in capture_rows
+                        if relative.startswith("sdk/11.0.100/")]
+            sdk_sha = hashlib.sha256(b"circuitweave-csharp-hls-sdk-tree/v1\n" +
+                json.dumps(sdk_rows, separators=(",", ":")).encode()).hexdigest()
+            lock_sha, receipt_sha, manifest_sha = "a" * 64, "b" * 64, "c" * 64
+            capture = {"fileCount": len(capture_rows), "totalBytes": sum(row[2] for row in capture_rows),
+                "acquisition": {"receiptSha256": receipt_sha, "manifestSha256": manifest_sha,
+                                "treeSha256": tree_sha, "fileCount": len(capture_rows),
+                                "totalBytes": sum(row[2] for row in capture_rows)}}
+            toolchain = {**BUILD_TOOLCHAIN, "schema": "circuitweave.csharp-hls-build-toolchain/v2",
+                "sdkTreeSha256": sdk_sha, "sdkFileCount": len(sdk_rows),
+                "sdkTotalBytes": sum(row["bytes"] for row in sdk_rows),
+                "captureAcquisition": {"lockSha256": lock_sha, "receiptSha256": receipt_sha,
+                    "manifestSha256": manifest_sha, "treeSha256": tree_sha,
+                    "fileCount": capture["fileCount"], "totalBytes": capture["totalBytes"]}}
+            core = {"schema": "circuitweave.csharp-hls-runtime-lock/v3", "buildToolchain": toolchain}
+            publisher.verify_core_capture_binding(core, capture, lock_sha, capture_rows)
+            for field, value, expected in (
+                    ("lockSha256", "0" * 64, "capture-acquisition binding"),
+                    ("receiptSha256", "0" * 64, "capture-acquisition binding"),
+                    ("manifestSha256", "0" * 64, "capture-acquisition binding"),
+                    ("treeSha256", "0" * 64, "capture-acquisition binding"),
+                    ("fileCount", capture["fileCount"] + 1, "capture-acquisition binding"),
+                    ("totalBytes", capture["totalBytes"] + 1, "capture-acquisition binding")):
+                mutated = json.loads(json.dumps(core))
+                mutated["buildToolchain"]["captureAcquisition"][field] = value
+                with self.assertRaisesRegex(ValueError, expected):
+                    publisher.verify_core_capture_binding(mutated, capture, lock_sha, capture_rows)
+            mutated = json.loads(json.dumps(core))
+            mutated["buildToolchain"]["sdkTreeSha256"] = "0" * 64
+            with self.assertRaisesRegex(ValueError, "SDK subtree"):
+                publisher.verify_core_capture_binding(mutated, capture, lock_sha, capture_rows)
+            with self.assertRaisesRegex(ValueError, "capture runtime rows"):
+                publisher.verify_core_capture_binding(core, capture, lock_sha, capture_rows[:-1])
+
+    def test_v7_system_lock_decodes_only_for_source_and_materialized_path(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            raw = "usr/lib/systemd/system/system-systemd\\x2dmute@0[Å]%name.slice"
+            source = root.joinpath(*raw.split("/"))
+            source.parent.mkdir(parents=True)
+            payload = b"retained posix file"
+            source.write_bytes(payload)
+            encoded = publisher.encode_portable_posix_path(raw)
+            lock = root / "system-lock.json"
+            lock.write_text(json.dumps([{"path": encoded, "length": len(payload),
+                                         "sha256": hashlib.sha256(payload).hexdigest()}]), encoding="utf-8")
+
+            mapped, _, _, _ = publisher.component_rows(root, lock, "system",
+                                                       path_encoding=publisher.PATH_ENCODING)
+            self.assertEqual(encoded, mapped[0][0])
+            self.assertEqual(source, mapped[0][1])
+            stage = root / "staged"
+            stage.mkdir()
+            with mock.patch.object(publisher, "REQUIRED", set()):
+                entries, total = publisher.copy_locked(stage, mapped, path_encoding=publisher.PATH_ENCODING)
+            self.assertEqual(len(payload), total)
+            self.assertEqual(encoded, next(iter(entries.values()))["path"])
+            self.assertEqual(payload, stage.joinpath(*raw.split("/")).read_bytes())
+
+    def test_portable_posix_path_codec_is_canonical_and_reversible(self):
+        raw = "usr/lib/systemd/system/system-systemd\\x2dmute@0[Å]%name.slice"
+        encoded = "usr/lib/systemd/system/system-systemd%5Cx2dmute%400%5B%C3%85%5D%25name.slice"
+        self.assertEqual(encoded, publisher.encode_portable_posix_path(raw))
+        self.assertEqual(raw, publisher.decode_portable_posix_path(encoded))
+        for invalid in ("usr/bin/%", "usr/bin/%2f", "usr/bin/%2F", "usr/bin/%00",
+                        "usr/bin/%41", "usr//bin/demo", "usr/../bin/demo", "usr/bin/raw@name"):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                publisher.decode_portable_posix_path(invalid)
 
     def test_composes_locked_components_with_exact_paths_and_exec_flags(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -679,9 +1030,67 @@ class RouteRuntimePublisherTests(unittest.TestCase):
             self.assertEqual(lock["components"]["core"]["buildToolchain"], BUILD_TOOLCHAIN)
             self.assertFalse((root / "bundle.lock.json").exists())
 
+            capture_tree_rows = [{"path": row["path"], "bytes": row["bytes"],
+                                  "sha256": row["sha256"], "executable": row["executable"]}
+                                 for row in capture_rows]
+            capture_tree_sha = hashlib.sha256(json.dumps(capture_tree_rows, separators=(",", ":")).encode()).hexdigest()
+            capture_total = sum(row["bytes"] for row in capture_rows)
+            sdk_rows = [{"path": row["path"].removeprefix("sdk/11.0.100/"), "kind": "file",
+                         "bytes": row["bytes"], "sha256": row["sha256"], "executable": row["executable"]}
+                        for row in capture_rows if row["path"].startswith("sdk/11.0.100/")]
+            sdk_tree_sha = hashlib.sha256(b"circuitweave-csharp-hls-sdk-tree/v1\n" +
+                json.dumps(sdk_rows, separators=(",", ":")).encode()).hexdigest()
+            capture_doc = json.loads(capture_lock.read_text(encoding="utf-8"))
+            capture_doc["acquisition"].update({"receiptFile": "csharp-hls-capture-runtime-acquisition-receipt.json",
+                "fileCount": len(capture_rows), "totalBytes": capture_total, "treeSha256": capture_tree_sha})
+            capture_lock.write_text(json.dumps(capture_doc, separators=(",", ":")), encoding="utf-8")
+            capture_lock_sha = hashlib.sha256(capture_lock.read_bytes()).hexdigest()
+            core_v3 = json.loads(core_lock.read_text(encoding="utf-8"))
+            capture_acquisition = {"lockSha256": capture_lock_sha, "receiptSha256": "c" * 64,
+                "manifestSha256": "d" * 64, "treeSha256": capture_tree_sha,
+                "fileCount": len(capture_rows), "totalBytes": capture_total}
+            v3_toolchain = {**BUILD_TOOLCHAIN, "schema": "circuitweave.csharp-hls-build-toolchain/v2",
+                "sdkTreeSha256": sdk_tree_sha, "sdkFileCount": len(sdk_rows),
+                "sdkTotalBytes": sum(row["bytes"] for row in sdk_rows),
+                "captureAcquisition": capture_acquisition}
+            core_v3.update({"schema": "circuitweave.csharp-hls-runtime-lock/v4", "buildToolchain": v3_toolchain})
+            core_mapped_rows = [(row["path"], core.joinpath(*row["path"].split("/")), row["bytes"],
+                                 row["sha256"], False) for row in core_v3["files"]]
+            core_v3["producerImageSha256"] = publisher.producer_image_sha256(
+                core_mapped_rows, core_v3["sourceSnapshotSha256"])
+            core_lock.write_text(json.dumps(core_v3, separators=(",", ":")), encoding="utf-8")
+            linked_bundle = root / "linked-bundle"
+            linked = subprocess.run([sys.executable, str(SCRIPT), "--core-runtime", str(core), "--core-lock", str(core_lock),
+                "--capture-runtime", str(capture), "--capture-lock", str(capture_lock),
+                "--system-runtime", str(system), "--system-lock", str(system_lock), "--python-runtime", str(python),
+                "--bundle-dir", str(linked_bundle), "--staging-parent", str(root)], capture_output=True, text=True)
+            self.assertEqual(linked.returncode, 0, linked.stderr)
+            linked_lock = json.loads((linked_bundle / "csharp-hls-generator-route-runtime-lock.json").read_text())
+            self.assertEqual(publisher.SCHEMA_V8, linked_lock["schema"])
+            self.assertEqual(publisher.PATH_ENCODING, linked_lock["pathEncoding"])
+            self.assertEqual(capture_acquisition, linked_lock["components"]["core"]["buildToolchain"]["captureAcquisition"])
+            self.assertEqual(capture_acquisition["fileCount"], linked_lock["components"]["capture"]["fileCount"])
+
+            for binding_field, wrong_value in (("lockSha256", "0" * 64), ("receiptSha256", "0" * 64),
+                    ("manifestSha256", "0" * 64), ("treeSha256", "0" * 64),
+                    ("fileCount", capture_acquisition["fileCount"] + 1),
+                    ("totalBytes", capture_acquisition["totalBytes"] + 1)):
+                mutated_core = json.loads(json.dumps(core_v3))
+                mutated_core["buildToolchain"]["captureAcquisition"][binding_field] = wrong_value
+                core_lock.write_text(json.dumps(mutated_core, separators=(",", ":")), encoding="utf-8")
+                refused = subprocess.run([sys.executable, str(SCRIPT), "--core-runtime", str(core), "--core-lock", str(core_lock),
+                    "--capture-runtime", str(capture), "--capture-lock", str(capture_lock),
+                    "--system-runtime", str(system), "--system-lock", str(system_lock), "--python-runtime", str(python),
+                    "--bundle-dir", str(root / ("refused-" + binding_field)), "--staging-parent", str(root)],
+                    capture_output=True, text=True)
+                self.assertEqual(2, refused.returncode)
+                self.assertIn("capture-acquisition binding", refused.stderr)
+            core_lock.write_text(json.dumps(core_v3, separators=(",", ":")), encoding="utf-8")
+
             legacy_doc = json.loads(core_lock.read_text(encoding="utf-8"))
             legacy_doc["schema"] = "circuitweave.csharp-hls-runtime-lock/v1"
             legacy_doc.pop("buildToolchain")
+            legacy_doc.pop("producerImageSha256")
             core_lock.write_text(json.dumps(legacy_doc, separators=(",", ":")), encoding="utf-8")
             legacy_bundle = root / "legacy-bundle"
             legacy = subprocess.run([sys.executable, str(SCRIPT), "--core-runtime", str(core), "--core-lock", str(core_lock),
@@ -763,11 +1172,21 @@ class RouteRuntimePublisherTests(unittest.TestCase):
                 acquired_file.write_bytes(payload)
                 acquired_rows.append({"path": relative, "bytes": len(payload),
                     "sha256": hashlib.sha256(payload).hexdigest(), "executable": False})
+            for relative, python_source, _size, _digest, executable in publisher.python_rows(python):
+                acquired_file = acquired / relative
+                acquired_file.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(python_source, acquired_file)
+                os.chmod(acquired_file, 0o755 if executable else 0o644)
+                payload = acquired_file.read_bytes()
+                acquired_rows.append({"path": relative, "bytes": len(payload),
+                    "sha256": hashlib.sha256(payload).hexdigest(),
+                    "executable": bool(acquired_file.stat().st_mode & 0o111)})
             acquired_rows.sort(key=lambda row: row["path"].encode("utf-8"))
             acquired_payload = (acquired / system_rows[0]["path"]).read_bytes()
             acquired_file = acquired / system_rows[0]["path"]
             acquired_total = sum(row["bytes"] for row in acquired_rows)
-            tree_sha = hashlib.sha256(json.dumps(acquired_rows, separators=(",", ":")).encode()).hexdigest()
+            tree_sha = hashlib.sha256(json.dumps(acquired_rows, ensure_ascii=False,
+                separators=(",", ":")).encode()).hexdigest()
             manifest_sha = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
             receipt = {"schema": publisher._ACQUIRER.RECEIPT_SCHEMA, "manifestSha256": manifest_sha,
                        "distribution": "ubuntu", "release": "24.04", "architecture": "amd64",
@@ -812,6 +1231,31 @@ class RouteRuntimePublisherTests(unittest.TestCase):
             source_bytes = b"synthetic verified Ubuntu source evidence"
             source_path.write_bytes(source_bytes)
             source_snapshot_sha = "9" * 64
+            # POSIX permits backslashes in path components, but Windows treats them as
+            # separators before the publisher can inspect the tree. The codec's dedicated
+            # tests above still cover literal backslash encoding; use a Windows-safe
+            # component here so this filesystem round-trip fixture is portable.
+            posix_name = ("system-systemd\\x2dmute@0[Å]%name.slice" if os.name == "posix"
+                          else "system-systemd-x2dmute@0[Å]%name.slice")
+            raw_posix_path = "usr/lib/systemd/system/" + posix_name
+            source_posix_path = system.joinpath(*raw_posix_path.split("/"))
+            source_posix_path.parent.mkdir(parents=True, exist_ok=True)
+            posix_payload = b"literal POSIX path from acquired package"
+            source_posix_path.write_bytes(posix_payload)
+            encoded_posix_path = publisher.encode_portable_posix_path(raw_posix_path)
+            system_rows.append({"path": encoded_posix_path, "length": len(posix_payload),
+                                "sha256": hashlib.sha256(posix_payload).hexdigest()})
+            system_rows.sort(key=lambda row: row["path"].encode("utf-8"))
+            system_lock.write_text(json.dumps(system_rows, separators=(",", ":")), encoding="utf-8")
+            acquired_posix_path = acquired.joinpath(*raw_posix_path.split("/"))
+            acquired_posix_path.parent.mkdir(parents=True, exist_ok=True)
+            acquired_posix_path.write_bytes(posix_payload)
+            acquired_rows.append({"path": raw_posix_path, "bytes": len(posix_payload),
+                "sha256": hashlib.sha256(posix_payload).hexdigest(), "executable": False})
+            acquired_rows.sort(key=lambda row: row["path"].encode("utf-8"))
+            acquired_total = sum(row["bytes"] for row in acquired_rows)
+            tree_sha = hashlib.sha256(json.dumps(acquired_rows, ensure_ascii=False,
+                separators=(",", ":")).encode()).hexdigest()
             receipt = {"schema": publisher._ACQUIRER.RECEIPT_SCHEMA_V9,
                 "manifestSha256": hashlib.sha256(manifest_bytes).hexdigest(),
                 "distribution": "ubuntu", "release": "26.04", "architecture": "amd64",
@@ -838,7 +1282,8 @@ class RouteRuntimePublisherTests(unittest.TestCase):
                 self.assertEqual(0, publisher.main(), stdout.getvalue())
             v5_bundle = root / "bundle-v5"
             v5_lock = json.loads((v5_bundle / "csharp-hls-generator-route-runtime-lock.json").read_text())
-            self.assertEqual(publisher.SCHEMA_V6, v5_lock["schema"])
+            self.assertEqual(publisher.SCHEMA_V7, v5_lock["schema"])
+            self.assertEqual(publisher.PATH_ENCODING, v5_lock["pathEncoding"])
             v5_system = v5_lock["components"]["system"]
             self.assertEqual(hashlib.sha256(source_bytes).hexdigest(), v5_system["sourceEvidenceSha256"])
             self.assertEqual(source_snapshot_sha, v5_system["sourceSnapshotSha256"])
@@ -850,9 +1295,44 @@ class RouteRuntimePublisherTests(unittest.TestCase):
             self.assertEqual(hashlib.sha256(inventory_bytes).hexdigest(), v5_system["packageFileInventorySha256"])
             inventory = json.loads(inventory_bytes)
             self.assertEqual(publisher.SYSTEM_PACKAGE_FILE_INVENTORY_SCHEMA, inventory["schema"])
+            self.assertIn(raw_posix_path, {row["path"] for row in inventory["files"]})
             self.assertEqual(tree_sha, hashlib.sha256(json.dumps(inventory["files"], ensure_ascii=False,
                 separators=(",", ":")).encode()).hexdigest())
             self.assertIn(inventory_path, {row["path"] for row in v5_lock["files"]})
+            route_posix = next(row for row in v5_lock["files"] if row["path"] == encoded_posix_path)
+            self.assertEqual(len(posix_payload), route_posix["bytes"])
+            self.assertEqual(hashlib.sha256(posix_payload).hexdigest(), route_posix["sha256"])
+            materialized_posix_path = v5_bundle.joinpath("runtime", *raw_posix_path.split("/"))
+            self.assertEqual(posix_payload, materialized_posix_path.read_bytes())
+
+            python_source = python / "usr/lib/python3.14/os.py"
+            original_python_bytes = python_source.read_bytes()
+            for name, payload, message in (
+                    ("python-byte-mismatch", original_python_bytes + b"mutated",
+                     "Python runtime file is not covered by the verified package acquisition: usr/lib/python3.14/os.py"),
+                    ("python-unowned-path", b"unowned",
+                     "Python runtime file is not covered by the verified package acquisition: usr/lib/python3.14/unowned.py")):
+                target_bundle = root / name
+                refused_command = command.copy()
+                refused_command[refused_command.index("--bundle-dir") + 1] = str(target_bundle)
+                refused_command.extend(["--system-source-evidence", str(source_path)])
+                if name == "python-byte-mismatch":
+                    python_source.write_bytes(payload)
+                else:
+                    extra_python = python / "usr/lib/python3.14/unowned.py"
+                    extra_python.write_bytes(payload)
+                refused_stderr = io.StringIO()
+                try:
+                    with mock.patch.object(publisher._SOURCE_VERIFIER, "verify_snapshot", return_value=verified), \
+                         mock.patch.object(sys, "argv", [str(SCRIPT), *refused_command[2:]]), \
+                         contextlib.redirect_stderr(refused_stderr):
+                        self.assertEqual(2, publisher.main())
+                    self.assertIn(message, refused_stderr.getvalue())
+                finally:
+                    python_source.write_bytes(original_python_bytes)
+                    extra_python_path = python / "usr/lib/python3.14/unowned.py"
+                    if extra_python_path.exists():
+                        extra_python_path.unlink()
 
             helper_row = next(row for row in system_rows if row["path"] == "usr/bin/cw-cgroup-dir")
             helper_path = system / helper_row["path"]
@@ -884,6 +1364,35 @@ class RouteRuntimePublisherTests(unittest.TestCase):
             empty.mkdir()
             with self.assertRaises(ValueError):
                 publisher.python_rows(empty)
+
+    def test_v6_python_route_mode_policy_executes_only_the_interpreter(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            interpreter = root / "usr/bin/python3"
+            interpreter.parent.mkdir(parents=True)
+            interpreter.write_bytes(b"python")
+            stdlib = root / "usr/lib/python3.14/encodings/rot_13.py"
+            stdlib.parent.mkdir(parents=True)
+            stdlib.write_bytes(b"module")
+            os.chmod(stdlib, 0o755)  # Package mode is deliberately normalized in the route.
+            rows = publisher.python_rows(root)
+            publisher.verify_python_route_mode_policy(rows)
+            self.assertTrue(next(row for row in rows if row[0] == "usr/bin/python3")[4])
+            self.assertFalse(next(row for row in rows if row[0] == "usr/lib/python3.14/encodings/rot_13.py")[4])
+
+            with self.assertRaisesRegex(ValueError, "missing its executable usr/bin/python3"):
+                publisher.verify_python_route_mode_policy([row for row in rows if row[0] != "usr/bin/python3"])
+            non_executable_interpreter = [
+                (relative, source, size, digest, False if relative == "usr/bin/python3" else executable)
+                for relative, source, size, digest, executable in rows]
+            with self.assertRaisesRegex(ValueError, "route executable mode is invalid: usr/bin/python3"):
+                publisher.verify_python_route_mode_policy(non_executable_interpreter)
+            executable_stdlib = [
+                (relative, source, size, digest, True if relative.endswith("rot_13.py") else executable)
+                for relative, source, size, digest, executable in rows]
+            with self.assertRaisesRegex(ValueError,
+                                       "route executable mode is invalid: usr/lib/python3.14/encodings/rot_13.py"):
+                publisher.verify_python_route_mode_policy(executable_stdlib)
 
 
 if __name__ == "__main__":

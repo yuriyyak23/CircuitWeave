@@ -2,10 +2,13 @@
 """Verify and install an already composed C# HLS generator-route runtime bundle."""
 
 import argparse
+import base64
 import ctypes
 import errno
 import hashlib
+import importlib.util
 import json
+import ntpath
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -20,6 +23,10 @@ SCHEMA_V3 = "circuitweave.studio.csharp-hls-generator-route-runtime-lock/v3"
 SCHEMA_V4 = "circuitweave.studio.csharp-hls-generator-route-runtime-lock/v4"
 SCHEMA_V5 = "circuitweave.studio.csharp-hls-generator-route-runtime-lock/v5"
 SCHEMA_V6 = "circuitweave.studio.csharp-hls-generator-route-runtime-lock/v6"
+SCHEMA_V7 = "circuitweave.studio.csharp-hls-generator-route-runtime-lock/v7"
+SCHEMA_V8 = "circuitweave.studio.csharp-hls-generator-route-runtime-lock/v8"
+SCHEMA_V9 = "circuitweave.studio.csharp-hls-generator-route-runtime-lock/v9"
+PATH_ENCODING_V1 = "percent-utf8-upper-hex-v1"
 LOCK_NAME = "csharp-hls-generator-route-runtime-lock.json"
 SYSTEM_LOCK_PATH = "provenance/system-runtime/system-lock.json"
 SYSTEM_MANIFEST_PATH = "provenance/system-runtime/inputs.v1.json"
@@ -27,12 +34,23 @@ SYSTEM_RECEIPT_PATH = "provenance/system-runtime/acquisition-receipt.json"
 SYSTEM_SOURCE_EVIDENCE_PATH = "provenance/system-runtime/source-evidence.tar.gz"
 SYSTEM_PACKAGE_FILE_INVENTORY_PATH = "provenance/system-runtime/package-file-inventory.v1.json"
 SYSTEM_PACKAGE_FILE_INVENTORY_SCHEMA = "circuitweave.csharp-hls-route-system-runtime-file-inventory/v1"
+CGROUP_HELPER_LOCK_PATH = "provenance/cw-cgroup-dir/csharp-hls-cgroup-helper-runtime-lock.v1.json"
+CGROUP_HELPER_RECEIPT_PATH = "provenance/cw-cgroup-dir/build-receipt.v1.json"
+CGROUP_HELPER_BINARY_PATH = "usr/bin/cw-cgroup-dir"
+CGROUP_HELPER_SOURCE_PATH = "provenance/cw-cgroup-dir/source.c"
+CGROUP_HELPER_LICENSE_PATH = "provenance/cw-cgroup-dir/LICENSE"
+CGROUP_HELPER_LOCK_SCHEMA = "circuitweave.csharp-hls-route-cgroup-helper-runtime-lock/v1"
+CGROUP_HELPER_RECEIPT_SCHEMA = "circuitweave.csharp-hls-route-cgroup-helper-build-receipt/v1"
+CGROUP_HELPER_SOURCE_PATH_IN_REPO = "samples/HybridCPU/wsl-cgroup-dir.c"
+CGROUP_HELPER_LICENSE_PATH_IN_REPO = "LICENSE"
 MAX_FILES = 10_000
+MAX_FILES_V7 = 30_000
 MAX_FILE_BYTES = 512 * 1024 * 1024
 MAX_TOTAL_BYTES = 8 * 1024 * 1024 * 1024
 MAX_LOCK_BYTES = 8 * 1024 * 1024
 SHA = re.compile(r"\A[0-9a-fA-F]{64}\Z")
 RELATIVE = re.compile(r"\A[A-Za-z0-9._+-]+(?:/[A-Za-z0-9._+-]+)*\Z")
+ENCODED_RELATIVE = re.compile(r"\A(?:[A-Za-z0-9._+-]|%[0-9A-F]{2})+(?:/(?:[A-Za-z0-9._+-]|%[0-9A-F]{2})+)*\Z")
 MAX_OMITTED_MAN_SYMLINKS = 4096
 SYSTEM_ACQUISITION_V1 = "circuitweave.csharp-hls-route-system-runtime-acquisition/v1"
 SYSTEM_ACQUISITION_V2 = "circuitweave.csharp-hls-route-system-runtime-acquisition/v2"
@@ -51,6 +69,23 @@ SYSTEMD_MASK_ALIASES = frozenset({
     "usr/lib/systemd/system/hwclock.service",
     "usr/lib/systemd/system/x11-common.service",
 })
+_PUBLISHER_PATH = Path(__file__).with_name("publish-csharp-hls-generator-route-runtime.py")
+_PUBLISHER_SPEC = importlib.util.spec_from_file_location("cwhls_route_publisher_for_installer", _PUBLISHER_PATH)
+_PUBLISHER = importlib.util.module_from_spec(_PUBLISHER_SPEC)
+_PUBLISHER_SPEC.loader.exec_module(_PUBLISHER)
+
+
+def locked_path(relative: str, encoded: bool) -> str:
+    if not encoded:
+        if not isinstance(relative, str) or not RELATIVE.fullmatch(relative):
+            raise ValueError("runtime path is not a canonical portable relative path")
+        return relative
+    if not isinstance(relative, str) or not ENCODED_RELATIVE.fullmatch(relative):
+        raise ValueError("runtime path is not a canonical percent-encoded relative path")
+    raw = _PUBLISHER.decode_portable_posix_path(relative)
+    if _PUBLISHER.encode_portable_posix_path(raw) != relative:
+        raise ValueError("runtime path percent encoding is not canonical")
+    return raw
 
 
 def digest(path: Path) -> str:
@@ -59,6 +94,154 @@ def digest(path: Path) -> str:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             value.update(chunk)
     return value.hexdigest()
+
+
+def canonical_json_bytes(value) -> bytes:
+    return (json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
+
+
+def verify_cgroup_helper_component(runtime: Path, component: dict, rows: list[dict], encoded_paths: bool) -> None:
+    component_fields = {"lockSha256", "lockPath", "sourceCommit", "sourceSnapshotSha256", "sourceSha256",
+        "licenseSha256", "buildReceiptSha256", "toolchainIdentitySha256", "binaryPath", "binarySha256",
+        "binaryBytes", "fileCount", "totalBytes"}
+    if not isinstance(component, dict) or set(component) != component_fields:
+        raise ValueError("generator-route v9 cgroup-helper component fields are malformed")
+    digest_fields = ("lockSha256", "sourceSnapshotSha256", "sourceSha256", "licenseSha256",
+                     "buildReceiptSha256", "toolchainIdentitySha256", "binarySha256")
+    for field in digest_fields:
+        if not isinstance(component.get(field), str) or not re.fullmatch(r"[0-9a-f]{64}", component[field]):
+            raise ValueError("generator-route v9 cgroup-helper digest is malformed: " + field)
+    if (component["lockPath"] != CGROUP_HELPER_LOCK_PATH or
+            not isinstance(component["sourceCommit"], str) or not re.fullmatch(r"[0-9a-f]{40}", component["sourceCommit"]) or
+            component["binaryPath"] != CGROUP_HELPER_BINARY_PATH or
+            type(component["binaryBytes"]) is not int or not 1 <= component["binaryBytes"] <= MAX_FILE_BYTES or
+            type(component["fileCount"]) is not int or component["fileCount"] != 4 or
+            type(component["totalBytes"]) is not int or not 1 <= component["totalBytes"] <= 12 * 1024 * 1024):
+        raise ValueError("generator-route v9 cgroup-helper identity differs from the reviewed source/build pin")
+
+    rows_by_raw_path = {}
+    for row in rows:
+        raw_path = locked_path(row["path"], encoded_paths)
+        rows_by_raw_path[raw_path] = row
+    lock_row = rows_by_raw_path.get(CGROUP_HELPER_LOCK_PATH)
+    if lock_row is None or lock_row["sha256"].lower() != component["lockSha256"]:
+        raise ValueError("generator-route v9 cgroup-helper lock row does not match its component pin")
+    lock_path = runtime / CGROUP_HELPER_LOCK_PATH
+    try:
+        lock_bytes = lock_path.read_bytes()
+        helper_lock = json.loads(lock_bytes, object_pairs_hook=unique_object)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ValueError("generator-route v9 cgroup-helper lock artifact is unavailable or malformed") from error
+    if digest(lock_path) != component["lockSha256"] or not isinstance(helper_lock, dict):
+        raise ValueError("generator-route v9 cgroup-helper lock bytes do not match their SHA pin")
+    helper_lock_fields = {"schema", "component", "sourceRepository", "sourceCommit", "sourcePath", "sourceSha256",
+        "sourceSnapshotSha256", "licensePath", "licenseSha256", "buildReceiptPath", "buildReceiptSha256",
+        "toolchainIdentitySha256", "binaryPath", "binaryBytes", "binarySha256", "fileCount", "totalBytes", "files"}
+    if set(helper_lock) != helper_lock_fields or helper_lock.get("schema") != CGROUP_HELPER_LOCK_SCHEMA:
+        raise ValueError("generator-route v9 cgroup-helper source-build lock schema is unsupported")
+    if (helper_lock.get("component") != "cw-cgroup-dir" or
+            helper_lock.get("sourceRepository") != "CircuitWeave-Studio" or
+            helper_lock.get("sourceCommit") != component["sourceCommit"] or
+            not isinstance(helper_lock.get("sourcePath"), str) or
+            helper_lock.get("sourceSha256") != component["sourceSha256"] or
+            helper_lock.get("sourceSnapshotSha256") != component["sourceSnapshotSha256"] or
+            not isinstance(helper_lock.get("licensePath"), str) or
+            helper_lock.get("licenseSha256") != component["licenseSha256"] or
+            helper_lock.get("buildReceiptPath") != CGROUP_HELPER_RECEIPT_PATH or
+            helper_lock.get("buildReceiptSha256") != component["buildReceiptSha256"] or
+            helper_lock.get("toolchainIdentitySha256") != component["toolchainIdentitySha256"] or
+            helper_lock.get("binaryPath") != CGROUP_HELPER_BINARY_PATH or
+            helper_lock.get("binaryBytes") != component["binaryBytes"] or
+            helper_lock.get("binarySha256") != component["binarySha256"] or
+            helper_lock.get("fileCount") != component["fileCount"] or
+            type(helper_lock.get("totalBytes")) is not int or helper_lock["totalBytes"] != component["totalBytes"]):
+        raise ValueError("generator-route v9 cgroup-helper source/build lock disagrees with its component pin")
+
+    expected_paths = sorted([CGROUP_HELPER_LICENSE_PATH, CGROUP_HELPER_RECEIPT_PATH,
+        CGROUP_HELPER_SOURCE_PATH, CGROUP_HELPER_BINARY_PATH], key=lambda value: value.encode("utf-8"))
+    helper_files = helper_lock.get("files")
+    if not isinstance(helper_files, list) or len(helper_files) != 4:
+        raise ValueError("generator-route v9 cgroup-helper locked file inventory is malformed")
+    helper_rows = {}
+    helper_total = 0
+    for expected_path, helper_row in zip(expected_paths, helper_files):
+        if (not isinstance(helper_row, dict) or set(helper_row) != {"path", "bytes", "sha256"} or
+                helper_row.get("path") != expected_path or type(helper_row.get("bytes")) is not int or
+                not 1 <= helper_row["bytes"] <= 8 * 1024 * 1024 or
+                not isinstance(helper_row.get("sha256"), str) or not re.fullmatch(r"[0-9a-f]{64}", helper_row["sha256"])):
+            raise ValueError("generator-route v9 cgroup-helper file inventory row is malformed")
+        helper_rows[expected_path] = helper_row
+        helper_total += helper_row["bytes"]
+        route_path = _PUBLISHER.encode_portable_posix_path(expected_path) if encoded_paths else expected_path
+        route_row = next((row for row in rows if row["path"] == route_path), None)
+        path = runtime / expected_path
+        if (route_row is None or route_row["bytes"] != helper_row["bytes"] or
+                route_row["sha256"].lower() != helper_row["sha256"] or
+                not path.is_file() or path.is_symlink() or path.stat().st_size != helper_row["bytes"] or
+                digest(path) != helper_row["sha256"]):
+            raise ValueError("generator-route v9 cgroup-helper installed file does not match its source-build lock: " + expected_path)
+    if helper_total != component["totalBytes"] or helper_lock.get("fileCount") != len(helper_files):
+        raise ValueError("generator-route v9 cgroup-helper inventory counters are inconsistent")
+    if (helper_rows[CGROUP_HELPER_SOURCE_PATH]["sha256"] != component["sourceSha256"] or
+            helper_rows[CGROUP_HELPER_LICENSE_PATH]["sha256"] != component["licenseSha256"] or
+            helper_rows[CGROUP_HELPER_RECEIPT_PATH]["sha256"] != component["buildReceiptSha256"] or
+            helper_rows[CGROUP_HELPER_BINARY_PATH]["sha256"] != component["binarySha256"] or
+            helper_rows[CGROUP_HELPER_BINARY_PATH]["bytes"] != component["binaryBytes"]):
+        raise ValueError("generator-route v9 cgroup-helper file hashes disagree with their component pins")
+
+    source_bytes = (runtime / CGROUP_HELPER_SOURCE_PATH).read_bytes()
+    license_bytes = (runtime / CGROUP_HELPER_LICENSE_PATH).read_bytes()
+    source_snapshot_rows = sorted([
+        (helper_lock["sourcePath"], len(source_bytes), digest(runtime / CGROUP_HELPER_SOURCE_PATH)),
+        (helper_lock["licensePath"], len(license_bytes), digest(runtime / CGROUP_HELPER_LICENSE_PATH)),
+    ], key=lambda row: row[0].encode("utf-8"))
+    source_snapshot = b"circuitweave.csharp-hls-route-cgroup-helper-source-snapshot/v1\n" + b"".join(
+        f"{path}\t{size}\t{file_sha}\n".encode("utf-8") for path, size, file_sha in source_snapshot_rows)
+    if hashlib.sha256(source_snapshot).hexdigest() != component["sourceSnapshotSha256"]:
+        raise ValueError("generator-route v9 cgroup-helper source snapshot identity is inconsistent")
+
+    receipt_path = runtime / CGROUP_HELPER_RECEIPT_PATH
+    try:
+        receipt_bytes = receipt_path.read_bytes()
+        receipt = json.loads(receipt_bytes, object_pairs_hook=unique_object)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ValueError("generator-route v9 cgroup-helper build receipt is unavailable or malformed") from error
+    receipt_fields = {"schema", "sourceRepository", "sourceCommit", "sourcePath", "sourceSha256",
+        "sourceSnapshotSha256", "licensePath", "licenseSha256", "target", "toolchain", "toolchainIdentitySha256",
+        "buildArguments", "buildCommand", "environment", "reproducibility", "binaryPath", "binaryBytes",
+        "binarySha256", "binaryBuildIdSha1"}
+    if set(receipt) != receipt_fields or receipt.get("schema") != CGROUP_HELPER_RECEIPT_SCHEMA:
+        raise ValueError("generator-route v9 cgroup-helper build receipt schema is unsupported")
+    toolchain = receipt.get("toolchain")
+    if (receipt.get("sourceRepository") != helper_lock["sourceRepository"] or
+            receipt.get("sourceCommit") != component["sourceCommit"] or
+            receipt.get("sourcePath") != helper_lock["sourcePath"] or
+            receipt.get("sourceSha256") != component["sourceSha256"] or
+            receipt.get("sourceSnapshotSha256") != component["sourceSnapshotSha256"] or
+            receipt.get("licensePath") != helper_lock["licensePath"] or
+            receipt.get("licenseSha256") != component["licenseSha256"] or
+            receipt.get("target") != {"distribution": "Ubuntu", "release": "24.04", "architecture": "x86_64"} or
+            not isinstance(toolchain, dict) or receipt.get("toolchainIdentitySha256") != component["toolchainIdentitySha256"] or
+            hashlib.sha256(canonical_json_bytes(toolchain)).hexdigest() != component["toolchainIdentitySha256"] or
+            receipt.get("buildArguments") != ["-static-pie", "-O2"] or
+            receipt.get("buildCommand") != ["/usr/bin/gcc-13", "-static-pie", "-O2", "-o",
+                "<output>/usr/bin/cw-cgroup-dir", "<source>/wsl-cgroup-dir.c"] or
+            receipt.get("environment") != {"PATH": "/usr/bin:/bin", "LC_ALL": "C", "LANG": "C"} or
+            receipt.get("reproducibility") != "two-clean-builds-byte-identical" or
+            receipt.get("binaryPath") != CGROUP_HELPER_BINARY_PATH or
+            receipt.get("binaryBytes") != component["binaryBytes"] or
+            receipt.get("binarySha256") != component["binarySha256"] or
+            not isinstance(receipt.get("binaryBuildIdSha1"), str) or
+            digest(receipt_path) != component["buildReceiptSha256"]):
+        raise ValueError("generator-route v9 cgroup-helper build receipt disagrees with its source/build pins")
+    if (toolchain.get("schema") != "circuitweave.csharp-hls-route-cgroup-helper-toolchain/v1" or
+            toolchain.get("distribution") != "Ubuntu 24.04" or toolchain.get("architecture") != "x86_64" or
+            toolchain.get("compiler") != "gcc-13" or toolchain.get("compilerVersion") != "13.3.0" or
+            not isinstance(toolchain.get("packages"), dict) or
+            set(toolchain["packages"]) != {"gcc-13", "cpp-13", "binutils", "libc6-dev"} or
+            not isinstance(toolchain.get("files"), list) or not toolchain["files"] or
+            toolchain.get("environment") != {"PATH": "/usr/bin:/bin", "LC_ALL": "C", "LANG": "C"}):
+        raise ValueError("generator-route v9 cgroup-helper toolchain evidence is malformed")
 
 
 def require_no_symlink_components(path: Path, description: str) -> Path:
@@ -84,6 +267,11 @@ def rename_noreplace(source: Path, destination: Path):
         result = renameat2(-100, os.fsencode(source), -100, os.fsencode(destination), 1)  # AT_FDCWD, RENAME_NOREPLACE
         if result != 0:
             error = ctypes.get_errno()
+            if error in {errno.EINVAL, errno.ENOSYS, getattr(errno, "EOPNOTSUPP", errno.EINVAL)}:
+                # DrvFs does not implement renameat2(RENAME_NOREPLACE). On a WSL-mounted
+                # Windows drive, use Windows' atomic no-replace directory move instead.
+                windows_noreplace_move(source, destination)
+                return
             raise OSError(error, os.strerror(error), str(destination))
         return
     if os.name == "nt":
@@ -91,6 +279,74 @@ def rename_noreplace(source: Path, destination: Path):
         os.rename(source, destination)
         return
     raise RuntimeError("atomic no-replace publication is supported only on Linux and Windows")
+
+
+def find_windows_powershell(windows_drive: str) -> str:
+    windows_root = os.environ.get("WINDIR") or os.environ.get("windir")
+    if not windows_root:
+        windows_root = windows_drive + "\\Windows"
+    candidate = ntpath.join(windows_root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+    try:
+        result = subprocess.run(["wslpath", "-u", candidate], check=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                text=True, timeout=15,
+                                env={"PATH": "/usr/bin:/bin", "LC_ALL": "C", "LANG": "C"})
+    except (OSError, subprocess.SubprocessError) as error:
+        raise RuntimeError("cannot locate Windows PowerShell for the no-replace move") from error
+    linux_candidate = Path(result.stdout.rstrip("\r\n"))
+    if not linux_candidate.is_absolute() or not linux_candidate.is_file():
+        raise RuntimeError("powershell.exe was not found on the Windows system volume")
+    if not os.access(linux_candidate, os.X_OK):
+        raise RuntimeError("powershell.exe exists but WSL cannot execute it; enable Windows interop and executable access")
+    return str(linux_candidate)
+
+
+def windows_noreplace_move(source: Path, destination: Path):
+    """Publish a same-volume WSL path through Windows Directory.Move semantics.
+
+    The PowerShell command is UTF-16LE/base64 encoded and path arguments are
+    escaped as PowerShell single-quoted literals. Directory.Move fails if the
+    destination exists, so publication remains atomic and no-replace on NTFS.
+    """
+    def windows_path(path: Path) -> str:
+        try:
+            result = subprocess.run(["wslpath", "-w", str(path)], check=True,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                    text=True, timeout=15,
+                                    env={"PATH": "/usr/bin:/bin", "LC_ALL": "C", "LANG": "C"})
+        except (OSError, subprocess.SubprocessError) as error:
+            raise RuntimeError("cannot convert install paths for the Windows no-replace move") from error
+        value = result.stdout.rstrip("\r\n")
+        if not value or "\n" in value or "\r" in value:
+            raise RuntimeError("wslpath returned a malformed Windows install path")
+        drive, tail = ntpath.splitdrive(value)
+        if len(drive) != 2 or drive[1] != ":" or not tail.startswith("\\"):
+            raise RuntimeError("Windows no-replace fallback requires a local mounted drive path")
+        return value
+
+    source_windows = windows_path(source)
+    destination_windows = windows_path(destination)
+    source_drive, _ = ntpath.splitdrive(source_windows)
+    destination_drive, _ = ntpath.splitdrive(destination_windows)
+    if source_drive.casefold() != destination_drive.casefold():
+        raise RuntimeError("Windows no-replace fallback requires source and destination on the same drive")
+
+    def ps_literal(value: str) -> str:
+        return "'" + value.replace("'", "''") + "'"
+
+    script = ("$ErrorActionPreference = 'Stop'; "
+              f"[System.IO.Directory]::Move({ps_literal(source_windows)}, "
+              f"{ps_literal(destination_windows)})")
+    encoded = base64.b64encode(script.encode("utf-16le")).decode("ascii")
+    executable = find_windows_powershell(source_drive)
+    try:
+        subprocess.run([executable, "-NoLogo", "-NoProfile", "-NonInteractive",
+                        "-EncodedCommand", encoded], check=True,
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+    except subprocess.CalledProcessError as error:
+        raise OSError(errno.EIO, "Windows Directory.Move refused route installation", str(destination)) from error
+    except (OSError, subprocess.SubprocessError) as error:
+        raise RuntimeError("Windows atomic no-replace route publication failed") from error
 
 
 def normalized_link_target(link_path: str, target: str) -> str:
@@ -247,7 +503,8 @@ def unique_object(pairs):
     return value
 
 
-def verify_v4_system_provenance(runtime: Path, system: dict, rows: list[dict], allow_v9: bool = False):
+def verify_v4_system_provenance(runtime: Path, system: dict, rows: list[dict], allow_v9: bool = False,
+                               encoded_paths: bool = False):
     expected_paths = {"lockPath": SYSTEM_LOCK_PATH, "manifestPath": SYSTEM_MANIFEST_PATH,
                       "receiptPath": SYSTEM_RECEIPT_PATH}
     for key, expected in expected_paths.items():
@@ -285,11 +542,15 @@ def verify_v4_system_provenance(runtime: Path, system: dict, rows: list[dict], a
     previous = ""
     for item in system_lock:
         if (not isinstance(item, dict) or set(item) != {"path", "length", "sha256"} or
-                not isinstance(item.get("path"), str) or not RELATIVE.fullmatch(item["path"]) or
+                not isinstance(item.get("path"), str) or
+                (encoded_paths and not ENCODED_RELATIVE.fullmatch(item["path"])) or
+                (not encoded_paths and not RELATIVE.fullmatch(item["path"])) or
                 (previous and item["path"] <= previous) or not isinstance(item.get("length"), int) or
                 isinstance(item["length"], bool) or item["length"] < 0 or
                 not isinstance(item.get("sha256"), str) or not SHA.fullmatch(item["sha256"])):
             raise ValueError("generator-route v4 system lock entry is malformed")
+        if encoded_paths:
+            locked_path(item["path"], True)
         previous = item["path"]
         route_row = rows_by_path.get(item["path"])
         if (not isinstance(route_row, dict) or route_row["bytes"] != item["length"] or
@@ -339,7 +600,7 @@ def verify_v4_system_provenance(runtime: Path, system: dict, rows: list[dict], a
         raise ValueError("generator-route v4 package receipt counters are inconsistent")
 
 
-def verify_v5_source_provenance(runtime: Path, system: dict, rows: list[dict]):
+def verify_v5_source_provenance(runtime: Path, system: dict, rows: list[dict], encoded_paths: bool = False):
     if (system.get("sourceEvidencePath") != SYSTEM_SOURCE_EVIDENCE_PATH or
             not isinstance(system.get("sourceEvidenceSha256"), str) or
             not SHA.fullmatch(system["sourceEvidenceSha256"]) or
@@ -347,7 +608,7 @@ def verify_v5_source_provenance(runtime: Path, system: dict, rows: list[dict]):
             not SHA.fullmatch(system["sourceSnapshotSha256"]) or
             system.get("repositorySignerFingerprint") != SYSTEM_SIGNER_FINGERPRINT):
         raise ValueError("generator-route v5 source provenance identity is malformed")
-    verify_v4_system_provenance(runtime, system, rows, allow_v9=True)
+    verify_v4_system_provenance(runtime, system, rows, allow_v9=True, encoded_paths=encoded_paths)
     rows_by_path = {row["path"]: row for row in rows}
     evidence_row = rows_by_path.get(SYSTEM_SOURCE_EVIDENCE_PATH)
     if (not isinstance(evidence_row, dict) or evidence_row["sha256"] != system["sourceEvidenceSha256"] or
@@ -388,7 +649,8 @@ def verify_v5_source_provenance(runtime: Path, system: dict, rows: list[dict]):
         raise ValueError("generator-route v5 signed source evidence identity differs from its receipt and manifest")
 
 
-def verify_v6_package_file_inventory(runtime: Path, system: dict, rows: list[dict]):
+def verify_v6_package_file_inventory(runtime: Path, system: dict, python: dict, rows: list[dict],
+                                     encoded_paths: bool = False):
     inventory_path = system.get("packageFileInventoryPath")
     inventory_sha = system.get("packageFileInventorySha256")
     if (inventory_path != SYSTEM_PACKAGE_FILE_INVENTORY_PATH or
@@ -422,8 +684,15 @@ def verify_v6_package_file_inventory(runtime: Path, system: dict, rows: list[dic
         if not isinstance(item, dict) or set(item) != {"path", "bytes", "sha256", "executable"}:
             raise ValueError("generator-route v6 package-file inventory row fields are invalid")
         relative, size, sha, executable = (item["path"], item["bytes"], item["sha256"], item["executable"])
-        if (not isinstance(relative, str) or not RELATIVE.fullmatch(relative) or
-                any(part in ("", ".", "..") for part in PurePosixPath(relative).parts) or
+        if not isinstance(relative, str):
+            raise ValueError("generator-route v6 package-file inventory row path is malformed")
+        if encoded_paths:
+            try:
+                _PUBLISHER.encode_portable_posix_path(relative)
+            except ValueError as error:
+                raise ValueError("generator-route v7 package-file inventory path is not canonical POSIX UTF-8") from error
+        if (any(part in ("", ".", "..") for part in relative.split("/")) or
+                (not encoded_paths and not RELATIVE.fullmatch(relative)) or
                 (previous and relative.encode("utf-8") <= previous.encode("utf-8")) or
                 not isinstance(size, int) or isinstance(size, bool) or not 0 <= size <= MAX_FILE_BYTES or
                 not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{64}", sha) or
@@ -444,11 +713,29 @@ def verify_v6_package_file_inventory(runtime: Path, system: dict, rows: list[dic
     for row in system_lock:
         if not isinstance(row, dict) or set(row) != {"path", "length", "sha256"}:
             raise ValueError("generator-route v6 system lock row fields are invalid")
-        covered = inventory.get(row["path"])
+        raw_path = locked_path(row["path"], encoded_paths)
+        covered = inventory.get(raw_path)
         if (covered is None or covered["bytes"] != row["length"] or
                 covered["sha256"] != row["sha256"].lower()):
             raise ValueError("generator-route v6 system lock row is not covered by the package-file inventory: " +
                              str(row.get("path")))
+    route_rows = {row["path"]: row for row in rows}
+    python_paths = python.get("filePaths") if isinstance(python, dict) else None
+    if not isinstance(python_paths, list) or not python_paths:
+        raise ValueError("generator-route v6 Python closure paths are malformed")
+    if "usr/bin/python3" not in python_paths:
+        raise ValueError("generator-route v6 Python closure omits executable usr/bin/python3")
+    for relative in python_paths:
+        package_file = inventory.get(locked_path(relative, encoded_paths)) if isinstance(relative, str) else None
+        route_file = route_rows.get(relative) if isinstance(relative, str) else None
+        if (package_file is None or route_file is None or
+                package_file["bytes"] != route_file["bytes"] or
+                package_file["sha256"] != route_file["sha256"].lower()):
+            raise ValueError("generator-route v6 Python file is not covered by the package-file inventory: " +
+                             str(relative))
+        expected_executable = relative == "usr/bin/python3"
+        if route_file["executable"] is not expected_executable:
+            raise ValueError("generator-route v6 Python executable mode violates route policy: " + str(relative))
 
 
 def verify(runtime: Path, lock_path: Path, expected_lock_sha: str):
@@ -468,24 +755,32 @@ def verify(runtime: Path, lock_path: Path, expected_lock_sha: str):
     v4_fields = v2_fields
     v5_fields = v2_fields
     v6_fields = v2_fields
+    v7_fields = v2_fields | {"pathEncoding"}
+    v8_fields = v7_fields
+    v9_fields = v7_fields
     schema = doc.get("schema") if isinstance(doc, dict) else None
     expected_fields = (v1_fields if schema == SCHEMA_V1 else v2_fields if schema == SCHEMA_V2 else
                        v3_fields if schema == SCHEMA_V3 else v4_fields if schema == SCHEMA_V4 else
-                       v5_fields if schema == SCHEMA_V5 else v6_fields if schema == SCHEMA_V6 else set())
-    if (not isinstance(doc, dict) or set(doc) != expected_fields or schema not in (SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6) or
+                       v5_fields if schema == SCHEMA_V5 else v6_fields if schema == SCHEMA_V6 else
+                       v7_fields if schema == SCHEMA_V7 else v8_fields if schema == SCHEMA_V8 else
+                       v9_fields if schema == SCHEMA_V9 else set())
+    if (not isinstance(doc, dict) or set(doc) != expected_fields or schema not in (SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8, SCHEMA_V9) or
             doc.get("runtime") != "csharp-hls-generator-route-runtime" or doc.get("rid") != "linux-x64" or
             not isinstance(doc.get("sourceSnapshotSha256"), str) or
             not SHA.fullmatch(doc["sourceSnapshotSha256"])):
         raise ValueError("unsupported generator-route runtime lock contract")
-    if schema in (SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6):
+    encoded_paths = schema in (SCHEMA_V7, SCHEMA_V8, SCHEMA_V9)
+    if encoded_paths and doc.get("pathEncoding") != PATH_ENCODING_V1:
+        raise ValueError("generator-route v7/v8 path encoding is unsupported")
+    if schema in (SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8, SCHEMA_V9):
         components = doc["components"]
         if (not isinstance(doc["sourceHead"], str) or not re.fullmatch(r"[0-9a-f]{40}", doc["sourceHead"]) or
                 not isinstance(doc["producerImageSha256"], str) or not SHA.fullmatch(doc["producerImageSha256"]) or
-                not isinstance(components, dict) or set(components) != {"core", "capture", "system", "python"}):
+                not isinstance(components, dict) or set(components) != ({"core", "capture", "system", "python", "cgroupHelper"} if schema == SCHEMA_V9 else {"core", "capture", "system", "python"})):
             raise ValueError("generator-route v2 producer/source/component identities are malformed")
         core, capture, system, python = (components[name] for name in ("core", "capture", "system", "python"))
         core_fields = {"lockSha256", "sourceHead", "sourceSnapshotSha256"}
-        if schema == SCHEMA_V3 or (schema in (SCHEMA_V4, SCHEMA_V5, SCHEMA_V6) and isinstance(core, dict) and "buildToolchain" in core):
+        if schema == SCHEMA_V3 or (schema in (SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8, SCHEMA_V9) and isinstance(core, dict) and "buildToolchain" in core):
             core_fields.add("buildToolchain")
         system_fields = ({"lockSha256", "lockPath", "manifestSha256", "manifestPath", "receiptSha256",
                           "receiptPath", "treeSha256", "distribution", "release", "architecture"}
@@ -498,9 +793,18 @@ def verify(runtime: Path, lock_path: Path, expected_lock_sha: str):
                           "receiptPath", "treeSha256", "distribution", "release", "architecture",
                           "sourceEvidenceSha256", "sourceEvidencePath", "sourceSnapshotSha256",
                           "repositorySignerFingerprint", "packageFileInventoryPath",
-                          "packageFileInventorySha256"} if schema == SCHEMA_V6 else {"lockSha256"})
+                         "packageFileInventorySha256"} if schema in (SCHEMA_V6, SCHEMA_V7) else
+                         ({"lockSha256", "lockPath", "manifestSha256", "manifestPath", "receiptSha256",
+                           "receiptPath", "treeSha256", "distribution", "release", "architecture",
+                           "sourceEvidenceSha256", "sourceEvidencePath", "sourceSnapshotSha256",
+                           "repositorySignerFingerprint", "packageFileInventoryPath",
+                           "packageFileInventorySha256"} if schema in (SCHEMA_V8, SCHEMA_V9) and isinstance(system, dict) and
+                          (schema == SCHEMA_V9 or "sourceEvidenceSha256" in system) else {"lockSha256"}))
+        capture_fields = {"lockSha256", "sdkVersion", "acquisitionReceiptSha256", "manifestSha256", "treeSha256"}
+        if schema in (SCHEMA_V8, SCHEMA_V9):
+            capture_fields |= {"fileCount", "totalBytes"}
         if (not isinstance(core, dict) or set(core) != core_fields or
-                not isinstance(capture, dict) or set(capture) != {"lockSha256", "sdkVersion", "acquisitionReceiptSha256", "manifestSha256", "treeSha256"} or
+                not isinstance(capture, dict) or set(capture) != capture_fields or
                 not isinstance(system, dict) or set(system) != system_fields or
                 not isinstance(python, dict) or set(python) != {"closureSha256", "filePaths"}):
             raise ValueError("generator-route v2 component identity fields are malformed")
@@ -511,13 +815,29 @@ def verify(runtime: Path, lock_path: Path, expected_lock_sha: str):
                 core["sourceSnapshotSha256"] != doc["sourceSnapshotSha256"] or
                 capture["sdkVersion"] != "11.0.100"):
             raise ValueError("generator-route v2 component identities disagree with top-level pins")
-        if schema == SCHEMA_V3 or (schema in (SCHEMA_V4, SCHEMA_V5, SCHEMA_V6) and "buildToolchain" in core):
+        if schema in (SCHEMA_V8, SCHEMA_V9) and (type(capture["fileCount"]) is not int or capture["fileCount"] < 1 or
+                type(capture["totalBytes"]) is not int or capture["totalBytes"] < 1):
+            raise ValueError("generator-route v8 capture component counters are malformed")
+        if schema == SCHEMA_V3 or (schema in (SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8, SCHEMA_V9) and "buildToolchain" in core):
             toolchain = core["buildToolchain"]
             expected_toolchain = {"schema", "sdkVersion", "sdkTreeSha256", "sdkFileCount", "sdkTotalBytes",
                                   "sdkArchiveSha512Expected", "acquisitionManifestSha256Expected",
                                   "globalJsonSha256", "publishProfile"}
+            if schema in (SCHEMA_V8, SCHEMA_V9):
+                expected_toolchain.add("captureAcquisition")
+                binding = toolchain.get("captureAcquisition") if isinstance(toolchain, dict) else None
+                binding_fields = {"lockSha256", "receiptSha256", "manifestSha256", "treeSha256",
+                                  "fileCount", "totalBytes"}
+                if (not isinstance(binding, dict) or set(binding) != binding_fields or
+                        any(not isinstance(binding.get(name), str) or not SHA.fullmatch(binding[name])
+                            for name in ("lockSha256", "receiptSha256", "manifestSha256", "treeSha256")) or
+                        type(binding.get("fileCount")) is not int or not 1 <= binding["fileCount"] <= 20_000 or
+                        type(binding.get("totalBytes")) is not int or
+                        not 1 <= binding["totalBytes"] <= 4 * 1024 * 1024 * 1024):
+                    raise ValueError("generator-route v8 Core capture-acquisition binding is malformed")
             if (not isinstance(toolchain, dict) or set(toolchain) != expected_toolchain or
-                    toolchain.get("schema") != "circuitweave.csharp-hls-build-toolchain/v1" or
+                    toolchain.get("schema") != ("circuitweave.csharp-hls-build-toolchain/v2"
+                        if schema in (SCHEMA_V8, SCHEMA_V9) else "circuitweave.csharp-hls-build-toolchain/v1") or
                     toolchain.get("sdkVersion") != "11.0.100" or
                     not isinstance(toolchain.get("sdkTreeSha256"), str) or
                     not re.fullmatch(r"[0-9a-f]{64}", toolchain["sdkTreeSha256"]) or
@@ -539,29 +859,39 @@ def verify(runtime: Path, lock_path: Path, expected_lock_sha: str):
                                  "sourceEvidenceSha256", "sourceSnapshotSha256") if schema == SCHEMA_V5 else
                                 ("lockSha256", "manifestSha256", "receiptSha256", "treeSha256",
                                  "sourceEvidenceSha256", "sourceSnapshotSha256", "packageFileInventorySha256")
-                                if schema == SCHEMA_V6 else ("lockSha256",))
+                                if schema in (SCHEMA_V6, SCHEMA_V7) else
+                                tuple(name for name in ("lockSha256", "manifestSha256", "receiptSha256", "treeSha256",
+                                                       "sourceEvidenceSha256", "sourceSnapshotSha256",
+                                                       "packageFileInventorySha256") if name in system)
+                                if schema in (SCHEMA_V8, SCHEMA_V9) else ("lockSha256",))
         for value in (capture["lockSha256"], capture["acquisitionReceiptSha256"],
                       capture["manifestSha256"], capture["treeSha256"],
                       *(system[field] for field in system_digest_fields), python["closureSha256"]):
             if not isinstance(value, str) or not SHA.fullmatch(value):
                 raise ValueError("generator-route v2 component digest is malformed")
-        if schema in (SCHEMA_V4, SCHEMA_V5, SCHEMA_V6):
+        if schema in (SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7) or (
+                schema in (SCHEMA_V8, SCHEMA_V9) and "manifestSha256" in system):
             if (system["lockPath"] != SYSTEM_LOCK_PATH or system["manifestPath"] != SYSTEM_MANIFEST_PATH or
                     system["receiptPath"] != SYSTEM_RECEIPT_PATH or
                     not isinstance(system["distribution"], str) or not re.fullmatch(r"[a-z][a-z0-9-]{1,31}", system["distribution"]) or
                     not isinstance(system["release"], str) or not re.fullmatch(r"[0-9][A-Za-z0-9.~-]{0,31}", system["release"]) or
                     not isinstance(system["architecture"], str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", system["architecture"])):
                 raise ValueError("generator-route system acquisition identity is malformed")
-        if schema in (SCHEMA_V5, SCHEMA_V6) and (system["sourceEvidencePath"] != SYSTEM_SOURCE_EVIDENCE_PATH or
+        if (schema in (SCHEMA_V5, SCHEMA_V6, SCHEMA_V7) or
+                (schema in (SCHEMA_V8, SCHEMA_V9) and "sourceEvidenceSha256" in system)) and (
+                system["sourceEvidencePath"] != SYSTEM_SOURCE_EVIDENCE_PATH or
                 system["repositorySignerFingerprint"] != SYSTEM_SIGNER_FINGERPRINT or
                 system["release"] != "26.04" or system["distribution"] != "ubuntu"):
             raise ValueError("generator-route v5 source evidence identity is malformed")
         if (not isinstance(python["filePaths"], list) or not python["filePaths"] or
-                any(not isinstance(path, str) or not RELATIVE.fullmatch(path) for path in python["filePaths"]) or
+                any(not isinstance(path, str) or
+                    not (ENCODED_RELATIVE if encoded_paths else RELATIVE).fullmatch(path)
+                    for path in python["filePaths"]) or
                 python["filePaths"] != sorted(set(python["filePaths"]))):
             raise ValueError("generator-route v2 Python closure paths are malformed")
     rows = doc["files"]
-    if not isinstance(rows, list) or not rows or len(rows) > MAX_FILES or doc["fileCount"] != len(rows):
+    maximum_files = MAX_FILES_V7 if encoded_paths else MAX_FILES
+    if not isinstance(rows, list) or not rows or len(rows) > maximum_files or doc["fileCount"] != len(rows):
         raise ValueError("runtime lock file count is invalid")
     if not runtime.is_dir() or runtime.is_symlink():
         raise ValueError("runtime root must be a real directory")
@@ -572,8 +902,13 @@ def verify(runtime: Path, lock_path: Path, expected_lock_sha: str):
         if not isinstance(row, dict) or set(row) != {"path", "bytes", "sha256", "executable"}:
             raise ValueError("runtime lock entry fields are invalid")
         relative, size, sha, executable = row["path"], row["bytes"], row["sha256"], row["executable"]
-        if (not isinstance(relative, str) or not RELATIVE.fullmatch(relative) or
-                any(part in ("", ".", "..") for part in PurePosixPath(relative).parts) or
+        if not isinstance(relative, str):
+            raise ValueError("runtime lock entry path is malformed")
+        if encoded_paths:
+            if not ENCODED_RELATIVE.fullmatch(relative):
+                raise ValueError("generator-route v7 runtime path is not percent-encoded")
+        if (any(part in ("", ".", "..") for part in relative.split("/")) or
+                (not encoded_paths and not RELATIVE.fullmatch(relative)) or
                 (previous and relative <= previous) or relative in files or
                 not isinstance(size, int) or isinstance(size, bool) or not 0 <= size <= MAX_FILE_BYTES or
                 not isinstance(sha, str) or not SHA.fullmatch(sha) or not isinstance(executable, bool)):
@@ -583,7 +918,8 @@ def verify(runtime: Path, lock_path: Path, expected_lock_sha: str):
         total += size
         if total > MAX_TOTAL_BYTES:
             raise ValueError("runtime closure exceeds its aggregate byte bound")
-        path = runtime.joinpath(*PurePosixPath(relative).parts)
+        raw_relative = locked_path(relative, encoded_paths)
+        path = runtime.joinpath(*PurePosixPath(raw_relative).parts)
         info = path.lstat()
         if not stat.S_ISREG(info.st_mode) or info.st_size != size or digest(path) != sha.lower():
             raise ValueError(f"runtime file differs from its lock: {relative}")
@@ -591,11 +927,15 @@ def verify(runtime: Path, lock_path: Path, expected_lock_sha: str):
         raise ValueError("runtime lock aggregate byte count is invalid")
     if schema == SCHEMA_V4:
         verify_v4_system_provenance(runtime, doc["components"]["system"], rows)
-    if schema in (SCHEMA_V5, SCHEMA_V6):
-        verify_v5_source_provenance(runtime, doc["components"]["system"], rows)
-    if schema == SCHEMA_V6:
-        verify_v6_package_file_inventory(runtime, doc["components"]["system"], rows)
-    if schema in (SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6):
+    if schema in (SCHEMA_V5, SCHEMA_V6, SCHEMA_V7) or (schema in (SCHEMA_V8, SCHEMA_V9) and
+            "sourceEvidenceSha256" in doc["components"]["system"]):
+        verify_v5_source_provenance(runtime, doc["components"]["system"], rows,
+                                    encoded_paths=encoded_paths)
+    if schema in (SCHEMA_V6, SCHEMA_V7) or (schema in (SCHEMA_V8, SCHEMA_V9) and
+            "packageFileInventorySha256" in doc["components"]["system"]):
+        verify_v6_package_file_inventory(runtime, doc["components"]["system"],
+                                         doc["components"]["python"], rows, encoded_paths=encoded_paths)
+    if schema in (SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8, SCHEMA_V9):
         rows_by_path = {row["path"]: row for row in rows}
         image_rows = sorted((row for row in rows if row["path"].startswith("core/")), key=lambda row: row["path"][5:])
         if not image_rows or any(row["sha256"] != row["sha256"].lower() for row in image_rows):
@@ -625,10 +965,55 @@ def verify(runtime: Path, lock_path: Path, expected_lock_sha: str):
             path = current_path / name
             if not stat.S_ISREG(path.lstat().st_mode):
                 raise ValueError(f"runtime contains a non-regular file: {path}")
-            actual.add(path.relative_to(runtime).as_posix())
+            relative = path.relative_to(runtime).as_posix()
+            actual.add(_PUBLISHER.encode_portable_posix_path(relative) if encoded_paths else relative)
+            if len(actual) > maximum_files:
+                raise ValueError("runtime closure exceeds its versioned file-count bound")
     if actual != files:
         extra, missing = sorted(actual - files), sorted(files - actual)
         raise ValueError(f"runtime closure differs from lock (extra={extra[:3]}, missing={missing[:3]})")
+    if schema in (SCHEMA_V8, SCHEMA_V9):
+        core = doc["components"]["core"]
+        capture = doc["components"]["capture"]
+        toolchain = core["buildToolchain"]
+        binding = toolchain["captureAcquisition"]
+        if (binding["lockSha256"] != capture["lockSha256"] or
+                binding["receiptSha256"] != capture["acquisitionReceiptSha256"] or
+                binding["manifestSha256"] != capture["manifestSha256"] or
+                binding["treeSha256"] != capture["treeSha256"] or
+                binding["fileCount"] != capture["fileCount"] or
+                binding["totalBytes"] != capture["totalBytes"]):
+            raise ValueError("generator-route v8 Core capture-acquisition pins disagree with the capture component")
+        capture_rows = []
+        sdk_rows = []
+        for row in rows:
+            raw_path = locked_path(row["path"], encoded_paths)
+            prefix = "capture/dotnet/"
+            if not raw_path.startswith(prefix):
+                continue
+            capture_path = raw_path[len(prefix):]
+            capture_rows.append({"path": capture_path, "bytes": row["bytes"],
+                                 "sha256": row["sha256"], "executable": row["executable"]})
+            sdk_prefix = "sdk/11.0.100/"
+            if capture_path.startswith(sdk_prefix):
+                sdk_rows.append({"path": capture_path[len(sdk_prefix):], "kind": "file",
+                                 "bytes": row["bytes"], "sha256": row["sha256"],
+                                 "executable": row["executable"]})
+        capture_rows.sort(key=lambda row: row["path"].encode("utf-8"))
+        capture_tree = hashlib.sha256(json.dumps(capture_rows, ensure_ascii=False,
+            separators=(",", ":")).encode("utf-8")).hexdigest()
+        capture_total = sum(row["bytes"] for row in capture_rows)
+        if (len(capture_rows) != capture["fileCount"] or capture_total != capture["totalBytes"] or
+                capture_tree != capture["treeSha256"]):
+            raise ValueError("generator-route v8 capture rows do not match the acquisition tree identity")
+        sdk_rows.sort(key=lambda row: row["path"].encode("utf-8"))
+        sdk_tree = hashlib.sha256(b"circuitweave-csharp-hls-sdk-tree/v1\n" +
+            json.dumps(sdk_rows, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
+        if (sdk_tree != toolchain["sdkTreeSha256"] or len(sdk_rows) != toolchain["sdkFileCount"] or
+                sum(row["bytes"] for row in sdk_rows) != toolchain["sdkTotalBytes"]):
+            raise ValueError("generator-route v8 Core SDK tree differs from the acquired capture SDK")
+    if schema == SCHEMA_V9:
+        verify_cgroup_helper_component(runtime, doc["components"]["cgroupHelper"], rows, encoded_paths)
     return lock_bytes, rows, doc
 
 
@@ -673,7 +1058,8 @@ def main() -> int:
             staged_runtime = stage / "runtime"
             staged_runtime.mkdir(parents=True)
             for row in rows:
-                relative = PurePosixPath(row["path"])
+                raw_relative = locked_path(row["path"], doc["schema"] in (SCHEMA_V7, SCHEMA_V8, SCHEMA_V9))
+                relative = PurePosixPath(raw_relative)
                 source = runtime.joinpath(*relative.parts)
                 target = staged_runtime.joinpath(*relative.parts)
                 target.parent.mkdir(parents=True, exist_ok=True)
