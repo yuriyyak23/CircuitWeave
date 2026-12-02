@@ -379,6 +379,18 @@ internal static class CSharpHlsProduceCommand
                 string canonicalHwirSha256 = Sha(canonicalHwir);
                 (string Status, CSharpHlsSourceHwirMappingV1[] Rows, int Omitted) sourceHwirMap =
                     BuildSourceHwirMappings(request, parsed, rootValidated, rootResult, canonicalHwirSha256);
+                HashSet<string> mappedSourcePaths = sourceHwirMap.Rows.Select(row => row.SourcePath)
+                    .ToHashSet(StringComparer.Ordinal);
+                Dictionary<string, (byte[] Bytes, string AssemblyName)> mappingSources = EnumerateCapturedSources(request.Snapshot)
+                    .Where(source => mappedSourcePaths.Contains(source.Path))
+                    .ToDictionary(source => source.Path,
+                        source => (Convert.FromBase64String(source.File.Base64), source.AssemblyName), StringComparer.Ordinal);
+                sourceHwirMap = CSharpHlsSourceHwirMappingValidatorV1.Validate(sourceHwirMap.Rows,
+                    sourceHwirMap.Omitted, canonicalHwir, canonicalHwirSha256, mappingSources,
+                    new CSharpHlsSourceHwirRootIdentityV1(companionRoot.SourcePath,
+                        companionRoot.SourceSha256, companionRoot.DeclarationStart, companionRoot.DeclarationLength,
+                        rootBinding.Source.Type + "." + rootBinding.Source.Member,
+                        rootBinding.Source.SymbolDigest ?? string.Empty));
                 string rootArtifactSuffix = Sha(System.Text.Encoding.UTF8.GetBytes(companionRoot.RootId))[..32];
                 string rootArtifactId = "csharp-hls-design-" + rootArtifactSuffix;
                 string rootArtifactFile = rootArtifactId + ".hwir.json";

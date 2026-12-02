@@ -28,3 +28,6 @@ Changes that alter source matching, hardware semantics, clock/memory behavior or
 - [ADR-0018 — Studio interchange and visualization boundary](ADR-0018.md)
 
 - [ADR-0019 — Candidate-only Studio publishing and coordinator handoff](ADR-0019.md)
+- [ADR-0020 — Bounded state, memory, and timing admission](ADR-0020-bounded-state-memory-timing-admission.md) — accepted admission boundary; behavioral expansion remains gated
+- [ADR-0021 — Immutable combinational ROM lookup](ADR-0021-immutable-combinational-rom-lookup.md) — proposed; no schema or frontend expansion approved
+- [ADR-0022 — Imported MSBuild edge effects in exact capture](ADR-0022-imported-msbuild-edge-effects.md) — proposed; current HardwareBridge imports remain refused

@@ -13,6 +13,7 @@ namespace CircuitWeave.Cli;
 internal static class CSharpHlsImportReviewCommand
 {
     private const string Schema = "circuitweave.csharp-hls-import-review/v1";
+    private const string SchemaV2 = "circuitweave.csharp-hls-import-review/v2";
     private const int MaxProjectCount = 64;
     private const int MaxInputCount = 128;
     private const int MaxInputBytes = 1024 * 1024;
@@ -48,12 +49,20 @@ internal static class CSharpHlsImportReviewCommand
         IReadOnlyList<ProjectRow> Projects, IReadOnlyList<InputRow> Inputs,
         IReadOnlyList<FactRow> Facts, IReadOnlyList<EdgeRow> UnresolvedEdges,
         IReadOnlyList<string> Limitations);
+    private sealed record SdkBootstrapInput(string SdkName, string RelativePath, string Path, int Bytes,
+        string Sha256, string Base64);
+    private sealed record ReviewReportV2(string Schema, string ReviewStatus, string AdmissionStatus,
+        bool EvaluationInvoked, bool CaptureProduced, bool ClosureComplete, string RootProjectPath,
+        string GraphRoot, string SdkRoot, string SdkVersion, int ProjectCount, int InputFileCount,
+        int UniqueInputFileCount, int TotalInputBytes, IReadOnlyList<ProjectRow> Projects,
+        IReadOnlyList<InputRow> Inputs, IReadOnlyList<FactRow> Facts, IReadOnlyList<EdgeRow> UnresolvedEdges,
+        IReadOnlyList<SdkBootstrapInput> SdkBootstrapInputs, IReadOnlyList<string> Limitations);
 
     public static int Run(string[] args)
     {
-        if (args.Length != 8)
+        if (args.Length is not (8 or 12))
         {
-            Console.Error.WriteLine("Usage: csharp-hls review-imports --project <absolute.csproj> --graph-root <absolute-dir> --output <new-json-file>");
+            Console.Error.WriteLine("Usage: csharp-hls review-imports --project <absolute.csproj> --graph-root <absolute-dir> --output <new-json-file> [--sdk-root <absolute-sdk-version-dir> --sdk-version <version>]");
             return 2;
         }
 
@@ -62,12 +71,15 @@ internal static class CSharpHlsImportReviewCommand
             Dictionary<string, string> options = new(StringComparer.Ordinal);
             for (int i = 2; i < args.Length; i += 2)
             {
-                if (args[i] is not ("--project" or "--graph-root" or "--output") ||
+                if (args[i] is not ("--project" or "--graph-root" or "--output" or "--sdk-root" or "--sdk-version") ||
                     !options.TryAdd(args[i], args[i + 1]))
                     throw new ArgumentException("Unknown or duplicated review-imports option.");
             }
             foreach (string required in new[] { "--project", "--graph-root", "--output" })
                 if (!options.ContainsKey(required)) throw new ArgumentException("Missing option " + required + ".");
+            bool hasSdkRoot = options.ContainsKey("--sdk-root"), hasSdkVersion = options.ContainsKey("--sdk-version");
+            if (hasSdkRoot != hasSdkVersion || options.Count != (hasSdkRoot ? 5 : 3))
+                throw new ArgumentException("--sdk-root and --sdk-version must be supplied together with the required options.");
 
             string graphRoot = CanonicalDirectory(options["--graph-root"], "graph root");
             string rootProject = CanonicalFile(options["--project"], "project", graphRoot);
@@ -77,28 +89,60 @@ internal static class CSharpHlsImportReviewCommand
                 throw new InvalidDataException("Review output must be a new absolute file in an existing directory.");
             EnsureNoReparsePath(output, Path.GetDirectoryName(output)!);
 
-            ReviewReport report = new Builder(graphRoot, rootProject).Build();
-            byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(report, Json);
+            string? sdkRoot = hasSdkRoot ? CanonicalDirectory(options["--sdk-root"], "SDK root") : null;
+            string? sdkVersion = hasSdkVersion ? options["--sdk-version"] : null;
+            if (sdkRoot is not null && (sdkVersion is not { Length: > 0 and <= 64 } ||
+                !string.Equals(Path.GetFileName(sdkRoot), sdkVersion, StringComparison.Ordinal)))
+                throw new ArgumentException("SDK version must match the final directory name of the explicit SDK root.");
+
+            Builder builder = new(graphRoot, rootProject, includeSdkElements: sdkRoot is not null);
+            ReviewReport report = builder.Build();
+            byte[] bytes = sdkRoot is null
+                ? JsonSerializer.SerializeToUtf8Bytes(report, Json)
+                : JsonSerializer.SerializeToUtf8Bytes(ToV2(report, sdkRoot, sdkVersion!, builder.SdkNames), Json);
             if (bytes.Length is < 1 or > MaxReportBytes)
                 throw new InvalidDataException("Import review report exceeds its 32 MiB bound.");
             WriteNewFile(output, bytes);
 
-            Console.WriteLine(JsonSerializer.Serialize(new
+            if (sdkRoot is null)
             {
-                status = report.ReviewStatus,
-                admissionStatus = report.AdmissionStatus,
-                code = "CWHLS3010",
-                reportSha256 = Sha(bytes),
-                output,
-                projectCount = report.ProjectCount,
-                inputFileCount = report.InputFileCount,
-                uniqueInputFileCount = report.UniqueInputFileCount,
-                totalInputBytes = report.TotalInputBytes,
-                unresolvedEdgeCount = report.UnresolvedEdges.Count,
-                closureComplete = report.ClosureComplete,
-                evaluationInvoked = false,
-                captureProduced = false
-            }));
+                Console.WriteLine(JsonSerializer.Serialize(new
+                {
+                    status = report.ReviewStatus,
+                    admissionStatus = report.AdmissionStatus,
+                    code = "CWHLS3010",
+                    reportSha256 = Sha(bytes),
+                    output,
+                    projectCount = report.ProjectCount,
+                    inputFileCount = report.InputFileCount,
+                    uniqueInputFileCount = report.UniqueInputFileCount,
+                    totalInputBytes = report.TotalInputBytes,
+                    unresolvedEdgeCount = report.UnresolvedEdges.Count,
+                    closureComplete = report.ClosureComplete,
+                    evaluationInvoked = false,
+                    captureProduced = false
+                }));
+            }
+            else
+            {
+                Console.WriteLine(JsonSerializer.Serialize(new
+                {
+                    status = report.ReviewStatus,
+                    admissionStatus = report.AdmissionStatus,
+                    code = "CWHLS3012",
+                    reportSha256 = Sha(bytes),
+                    output,
+                    projectCount = report.ProjectCount,
+                    inputFileCount = report.InputFileCount,
+                    uniqueInputFileCount = report.UniqueInputFileCount,
+                    totalInputBytes = report.TotalInputBytes,
+                    unresolvedEdgeCount = report.UnresolvedEdges.Count,
+                    sdkBootstrapInputCount = builder.SdkNames.Count * 2,
+                    closureComplete = report.ClosureComplete,
+                    evaluationInvoked = false,
+                    captureProduced = false
+                }));
+            }
             return 0;
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or
@@ -117,7 +161,7 @@ internal static class CSharpHlsImportReviewCommand
         }
     }
 
-    private sealed class Builder(string graphRoot, string rootProject)
+    private sealed class Builder(string graphRoot, string rootProject, bool includeSdkElements)
     {
         private readonly Dictionary<string, FileSnapshot> _files = new(PathComparer);
         private readonly HashSet<string> _processedFiles = new(StringComparer.Ordinal);
@@ -128,6 +172,10 @@ internal static class CSharpHlsImportReviewCommand
         private readonly HashSet<string> _edgeKeys = new(StringComparer.Ordinal);
         private int _totalBytes;
         private int _uniqueBytes;
+
+        public IReadOnlyList<string> SdkNames => _edges.Where(edge => edge.Kind == "ImplicitSdkImport")
+            .SelectMany(edge => edge.Expression.Split(';', StringSplitOptions.RemoveEmptyEntries))
+            .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
 
         public ReviewReport Build()
         {
@@ -186,6 +234,13 @@ internal static class CSharpHlsImportReviewCommand
             if (sdk is not null)
                 AddEdge(ownerProjectPath, ownerProjectSha, fullPath, Line(root), "ImplicitSdkImport", sdk.Value,
                     "SDK imports are not resolved without MSBuild evaluation.");
+            if (includeSdkElements)
+            {
+                foreach (XElement sdkElement in root.Descendants().Where(element => element.Name.LocalName == "Sdk"))
+                    AddEdge(ownerProjectPath, ownerProjectSha, fullPath, Line(sdkElement), "ImplicitSdkImport",
+                        sdkElement.Attribute("Name")?.Value ?? "",
+                        "SDK element imports are not resolved; its Version and selection semantics remain unresolved.");
+            }
 
             AddFacts(root, fullPath, ownerProjectPath, ownerProjectSha, "", 0);
             foreach (XElement element in root.Descendants())
@@ -393,6 +448,50 @@ internal static class CSharpHlsImportReviewCommand
         });
         try { return XDocument.Load(reader, LoadOptions.SetLineInfo); }
         catch (XmlException ex) { throw new XmlException($"Static XML review refused malformed input {path}: {ex.Message}", ex); }
+    }
+
+    private static ReviewReportV2 ToV2(ReviewReport report, string sdkRoot, string sdkVersion,
+        IReadOnlyList<string> sdkNames)
+    {
+        if (sdkNames.Count is < 1 or > 16)
+            throw new InvalidDataException("Versioned SDK bootstrap review requires 1 to 16 simple SDK declarations.");
+        List<SdkBootstrapInput> inputs = [];
+        foreach (string sdkName in sdkNames)
+        {
+            if (sdkName.Length is < 1 or > 128 || sdkName.Any(ch =>
+                !(char.IsAsciiLetterOrDigit(ch) || ch is '.' or '-' or '_')))
+                throw new InvalidDataException("SDK declaration is not a bounded simple SDK name: " + sdkName);
+            foreach (string fileName in new[] { "Sdk.props", "Sdk.targets" })
+            {
+                string relative = Path.Combine("Sdks", sdkName, "Sdk", fileName);
+                string candidate = Path.GetFullPath(Path.Combine(sdkRoot, relative));
+                EnsureWithinRoot(candidate, sdkRoot, "SDK bootstrap input");
+                EnsureNoReparsePath(candidate, sdkRoot);
+                FileInfo info = new(candidate);
+                if (!info.Exists || info.Length is < 1 or > MaxInputBytes)
+                    throw new InvalidDataException("SDK bootstrap input is missing or exceeds its 1 MiB bound: " + candidate);
+                byte[] content;
+                using (FileStream stream = new(candidate, FileMode.Open, FileAccess.Read, FileShare.Read,
+                    64 * 1024, FileOptions.SequentialScan))
+                {
+                    if (stream.Length is < 1 or > MaxInputBytes)
+                        throw new InvalidDataException("SDK bootstrap input is outside its 1 MiB bound: " + candidate);
+                    content = new byte[checked((int)stream.Length)];
+                    stream.ReadExactly(content);
+                }
+                if (content.Length != info.Length)
+                    throw new InvalidDataException("SDK bootstrap input changed while its bytes were read: " + candidate);
+                inputs.Add(new SdkBootstrapInput(sdkName, relative.Replace(Path.DirectorySeparatorChar, '/'),
+                    candidate, content.Length, Sha(content), Convert.ToBase64String(content)));
+            }
+        }
+        string limitation = "SDK bootstrap inputs pin only the immediate SDK props/targets bytes for the explicitly named SDK root/version. Nested SDK imports, SDK selection, package resolution, conditions, evaluation, targets and compiler effects remain unresolved; this report is Unreviewed and NotAdmitted.";
+        return new ReviewReportV2(SchemaV2, report.ReviewStatus, report.AdmissionStatus,
+            report.EvaluationInvoked, report.CaptureProduced, report.ClosureComplete, report.RootProjectPath,
+            report.GraphRoot, sdkRoot, sdkVersion, report.ProjectCount, report.InputFileCount,
+            report.UniqueInputFileCount, report.TotalInputBytes, report.Projects, report.Inputs, report.Facts,
+            report.UnresolvedEdges, inputs.OrderBy(input => input.SdkName, StringComparer.Ordinal)
+                .ThenBy(input => input.RelativePath, StringComparer.Ordinal).ToArray(), [limitation]);
     }
 
     private static string CanonicalDirectory(string value, string label)

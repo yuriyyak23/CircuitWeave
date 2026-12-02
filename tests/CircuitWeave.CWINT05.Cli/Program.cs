@@ -315,6 +315,9 @@ try
 finally { Console.SetOut(importReviewStdoutOriginal); }
 Check(importReviewExit == 0 && File.Exists(importReviewOutput),
     "static build-import review must emit its separate bounded review artifact");
+using JsonDocument importReviewStatus = JsonDocument.Parse(importReviewStdout.ToString());
+Check(!importReviewStatus.RootElement.TryGetProperty("sdkBootstrapInputCount", out _),
+    "v1 static import review stdout shape must remain unchanged when no SDK candidate options are supplied");
 byte[] importReviewBytes = await File.ReadAllBytesAsync(importReviewOutput);
 using JsonDocument importReviewDocument = JsonDocument.Parse(importReviewBytes);
 JsonElement importReview = importReviewDocument.RootElement;
@@ -331,6 +334,50 @@ Check(importReview.GetProperty("schema").GetString() == "circuitweave.csharp-hls
       importReview.GetProperty("facts").EnumerateArray().Any(fact => fact.GetProperty("element").GetString() == "PropertyGroup") &&
       importReview.GetProperty("facts").EnumerateArray().Any(fact => fact.GetProperty("element").GetString() == "Compile"),
     "static import review must pin raw build bytes and disclose line-based effects without admitting or evaluating them");
+string sdkRootFixture = Path.Combine(importedBuildRoot, "sdk", "11.0.100");
+string sdkPropsFixture = Path.Combine(sdkRootFixture, "Sdks", "Microsoft.NET.Sdk", "Sdk", "Sdk.props");
+string sdkTargetsFixture = Path.Combine(sdkRootFixture, "Sdks", "Microsoft.NET.Sdk", "Sdk", "Sdk.targets");
+string sdkRazorDirectory = Path.Combine(sdkRootFixture, "Sdks", "Microsoft.NET.Sdk.Razor", "Sdk");
+Directory.CreateDirectory(Path.GetDirectoryName(sdkPropsFixture)!);
+Directory.CreateDirectory(sdkRazorDirectory);
+await File.WriteAllTextAsync(sdkPropsFixture, "<Project><PropertyGroup><SdkBootstrap>props</SdkBootstrap></PropertyGroup></Project>");
+await File.WriteAllTextAsync(sdkTargetsFixture, "<Project><PropertyGroup><SdkBootstrap>targets</SdkBootstrap></PropertyGroup></Project>");
+await File.WriteAllTextAsync(Path.Combine(sdkRazorDirectory, "Sdk.props"), "<Project />");
+await File.WriteAllTextAsync(Path.Combine(sdkRazorDirectory, "Sdk.targets"), "<Project />");
+string sdkElementProject = Path.Combine(importedBuildRoot, "SdkElements.csproj");
+await File.WriteAllTextAsync(sdkElementProject, "<Project><Sdk Name=\"Microsoft.NET.Sdk\"/><Sdk Name=\"Microsoft.NET.Sdk.Razor\" Version=\"11.0.100\"/></Project>");
+string sdkReviewOutput = Path.Combine(importedBuildRoot, "sdk-import-review-v2.json");
+int sdkReviewExit = await CircuitWeave.Cli.Program.Main(["csharp-hls", "review-imports", "--project", sdkElementProject,
+    "--graph-root", importedBuildRoot, "--output", sdkReviewOutput, "--sdk-root", sdkRootFixture, "--sdk-version", "11.0.100"]);
+using JsonDocument sdkReviewDocument = JsonDocument.Parse(await File.ReadAllBytesAsync(sdkReviewOutput));
+JsonElement sdkReview = sdkReviewDocument.RootElement;
+JsonElement[] sdkBootstrapRows = sdkReview.GetProperty("sdkBootstrapInputs").EnumerateArray().ToArray();
+Check(sdkReviewExit == 0 && sdkReview.GetProperty("schema").GetString() == "circuitweave.csharp-hls-import-review/v2" &&
+      sdkReview.GetProperty("reviewStatus").GetString() == "Unreviewed" &&
+      sdkReview.GetProperty("admissionStatus").GetString() == "NotAdmitted" &&
+      !sdkReview.GetProperty("evaluationInvoked").GetBoolean() && !sdkReview.GetProperty("captureProduced").GetBoolean() &&
+      !sdkReview.GetProperty("closureComplete").GetBoolean() && sdkBootstrapRows.Length == 4 &&
+      sdkBootstrapRows.Select(row => row.GetProperty("sdkName").GetString()).Distinct(StringComparer.Ordinal).Count() == 2 &&
+      sdkBootstrapRows.All(row =>
+          Convert.FromBase64String(row.GetProperty("base64").GetString()!).Length == row.GetProperty("bytes").GetInt32() &&
+          Sha(Convert.FromBase64String(row.GetProperty("base64").GetString()!)) == row.GetProperty("sha256").GetString()) &&
+      sdkReview.GetProperty("unresolvedEdges").EnumerateArray().Any(edge => edge.GetProperty("kind").GetString() == "ImplicitSdkImport"),
+    "versioned static SDK review must pin each declared SDK's immediate props/targets bytes while leaving SDK imports unresolved and not admitted");
+string missingSdkTarget = sdkTargetsFixture + ".missing";
+File.Delete(sdkTargetsFixture);
+string missingSdkReviewOutput = Path.Combine(importedBuildRoot, "sdk-missing-import-review.json");
+int missingSdkReviewExit = await CircuitWeave.Cli.Program.Main(["csharp-hls", "review-imports", "--project", importedBuildProject,
+    "--graph-root", importedBuildRoot, "--output", missingSdkReviewOutput, "--sdk-root", sdkRootFixture, "--sdk-version", "11.0.100"]);
+Check(missingSdkReviewExit == 2 && !File.Exists(missingSdkReviewOutput) && !File.Exists(missingSdkTarget),
+    "versioned static SDK review must refuse missing immediate SDK bootstrap files without writing a partial report");
+await File.WriteAllTextAsync(sdkTargetsFixture, "<Project />");
+string escapingSdkProject = Path.Combine(importedBuildRoot, "EscapingSdk.csproj");
+await File.WriteAllTextAsync(escapingSdkProject, "<Project Sdk=\"../Outside\" />");
+string escapingSdkOutput = Path.Combine(importedBuildRoot, "sdk-escaping-import-review.json");
+int escapingSdkExit = await CircuitWeave.Cli.Program.Main(["csharp-hls", "review-imports", "--project", escapingSdkProject,
+    "--graph-root", importedBuildRoot, "--output", escapingSdkOutput, "--sdk-root", sdkRootFixture, "--sdk-version", "11.0.100"]);
+Check(escapingSdkExit == 2 && !File.Exists(escapingSdkOutput),
+    "versioned static SDK review must refuse SDK declarations that could escape the explicit SDK root");
 // Two byte-identical project instances must retain distinct ownership of local and shared imports.
 string ownerAmbiguityRoot = Path.Combine(importedBuildRoot, "OwnerAmbiguity");
 string ownerOneDirectory = Path.Combine(ownerAmbiguityRoot, "One");
@@ -1694,6 +1741,31 @@ string expectedRelativeNodeId = "p-" + Sha(Encoding.UTF8.GetBytes("Roslyn/Child.
       explicitBoundaryCapture.Snapshot.ProjectReferences!.Single().ProjectId == expectedRelativeNodeId,
     "capture v9 must bind each node LangVersion/outputType and incoming edge, pin common graph root, retain per-project roots and derive stable node ids");
 CSharpHlsProjectCaptureV1.ValidateBuildImportClosure(explicitBoundaryCapture);
+string windowsGraphRoot = @"C:\hls\8080";
+CSharpHlsProjectCaptureResultV1 windowsPathCapture = explicitBoundaryCapture with
+{
+    GraphRoot = windowsGraphRoot,
+    Snapshot = explicitBoundaryCapture.Snapshot with
+    {
+        SourceRoot = windowsGraphRoot + @"\HardwareBridge",
+        ProjectReferences = explicitBoundaryCapture.Snapshot.ProjectReferences!.Select(node => node with
+        {
+            SourceRoot = windowsGraphRoot + @"\Roslyn"
+        }).ToArray()
+    }
+};
+CSharpHlsProjectCaptureV1.ValidateGraphRootCapture(windowsPathCapture);
+Check(true, "capture graph roots retain canonical Windows absolute paths when validated on a non-Windows route host");
+bool escapedWindowsRootRefused = false;
+try
+{
+    CSharpHlsProjectCaptureV1.ValidateGraphRootCapture(windowsPathCapture with
+    {
+        Snapshot = windowsPathCapture.Snapshot with { SourceRoot = @"C:\outside" }
+    });
+}
+catch (InvalidDataException) { escapedWindowsRootRefused = true; }
+Check(escapedWindowsRootRefused, "capture graph root validation refuses Windows paths that escape the captured root");
 string outsideBoundaryCapturePath = Path.Combine(boundedGraphWorkspace, "outside-boundary.json");
 string outsideBoundaryProject = Path.Combine(boundedGraphHardwareBridge, "Outside.csproj");
 await File.WriteAllTextAsync(outsideBoundaryProject, graphRootProjectText.Replace(
@@ -4975,6 +5047,12 @@ Directory.Delete(missingIdentityWorkspace, true);
     string helperTextForMapping = Encoding.UTF8.GetString(helperSource);
     CSharpHlsSourceHwirMappingV1 helperMapping = addDesignIndex.SourceHwirMappings.Single(m =>
         m.SourcePath == "helper.cs" && m.SourceSymbol == "HlsSmoke.Helper.Add");
+    CSharpHlsSourceHwirMappingV1 primaryMapping = addDesignIndex.SourceHwirMappings.First(m =>
+        m.SourceRole == "Primary" && m.SourcePath == addDesignIndex.SourcePath);
+    CSharpHlsSourceHwirRootIdentityV1 selectedRootIdentity = new(
+        addDesignIndex.SourcePath!, addDesignIndex.SourceSha256!,
+        addDesignIndex.DeclarationStart!.Value, addDesignIndex.DeclarationLength!.Value,
+        primaryMapping.SourceSymbol, addDesignIndex.SymbolIdentitySha256!);
     string positionFixture = "α😀x\r\nnext";
     Check(CSharpHlsSourcePositionV1.At(positionFixture, 3) == (1, 4) &&
           CSharpHlsSourcePositionV1.At(positionFixture, 6) == (2, 1) &&
@@ -4993,6 +5071,52 @@ Directory.Delete(missingIdentityWorkspace, true);
           helperMapping.CanonicalHwirSha256 == addDesignIndex.CanonicalHwirSha256 &&
           helperMapping.CanonicalHwirSha256 != addDesignIndex.ValidatorDigest,
         "source-to-HWIR index must bind the exact helper span SHA to a canonical node and leave RTL mapping separate");
+    JsonElement addHwirArtifact = artifacts.EnumerateArray().Single(artifact =>
+        artifact.GetProperty("id").GetString() == addDesignIndex.DesignArtifactId);
+    byte[] addCanonicalHwirBytes = await File.ReadAllBytesAsync(Path.Combine(publicationWorkspace,
+        addHwirArtifact.GetProperty("relativePath").GetString()!));
+    Dictionary<string, (byte[] Bytes, string AssemblyName)> mappingSourceBytes = new(StringComparer.Ordinal)
+    {
+        ["logic.cs"] = (positiveSource, "HlsSmoke"),
+        ["helper.cs"] = (helperSource, "HlsSmoke")
+    };
+    var validatedSourceHwirMappings = CSharpHlsSourceHwirMappingValidatorV1.Validate(
+        addDesignIndex.SourceHwirMappings, addDesignIndex.SourceHwirMappingsOmitted,
+        addCanonicalHwirBytes, addDesignIndex.CanonicalHwirSha256!, mappingSourceBytes, selectedRootIdentity);
+    Check(validatedSourceHwirMappings.Status == "Partial" &&
+          validatedSourceHwirMappings.Rows.Length == addDesignIndex.SourceHwirMappings.Count &&
+          validatedSourceHwirMappings.Rows.Any(mapping => mapping == helperMapping),
+        "source-to-HWIR rows must resolve to one serialized HWIR endpoint with matching origin and captured span bytes");
+    CSharpHlsSourceHwirMappingV1[] missingEndpointRows = addDesignIndex.SourceHwirMappings.Select(mapping =>
+        mapping == helperMapping ? mapping with { HwirElementId = mapping.HwirElementId + ":missing" } : mapping).ToArray();
+    var missingEndpointResult = CSharpHlsSourceHwirMappingValidatorV1.Validate(missingEndpointRows,
+        addDesignIndex.SourceHwirMappingsOmitted, addCanonicalHwirBytes,
+        addDesignIndex.CanonicalHwirSha256!, mappingSourceBytes, selectedRootIdentity);
+    Check(missingEndpointResult.Status == "Unmapped" && missingEndpointResult.Rows.Length == 0,
+        "source-to-HWIR mapping must fail closed when its canonical element ID is absent");
+    CSharpHlsSourceHwirRootIdentityV1 dependencyRootIdentity = new(
+        helperMapping.SourcePath, helperMapping.SourceSha256,
+        helperMapping.SourceSpanStart, helperMapping.SourceSpanLength,
+        helperMapping.SourceSymbol, helperMapping.SourceIdentitySha256);
+    var primaryRootMismatchResult = CSharpHlsSourceHwirMappingValidatorV1.Validate(
+        addDesignIndex.SourceHwirMappings, addDesignIndex.SourceHwirMappingsOmitted,
+        addCanonicalHwirBytes, addDesignIndex.CanonicalHwirSha256!, mappingSourceBytes, dependencyRootIdentity);
+    Check(primaryRootMismatchResult.Status == "Unmapped" && primaryRootMismatchResult.Rows.Length == 0,
+        "source-to-HWIR Primary rows must fail closed when selected-root identity is rebound to a valid dependency origin");
+    CSharpHlsSourceHwirMappingV1[] badSpanHashRows = addDesignIndex.SourceHwirMappings.Select(mapping =>
+        mapping == helperMapping ? mapping with { SourceSpanSha256 = new string('0', 64) } : mapping).ToArray();
+    var badSpanHashResult = CSharpHlsSourceHwirMappingValidatorV1.Validate(badSpanHashRows,
+        addDesignIndex.SourceHwirMappingsOmitted, addCanonicalHwirBytes,
+        addDesignIndex.CanonicalHwirSha256!, mappingSourceBytes, selectedRootIdentity);
+    Check(badSpanHashResult.Status == "Unmapped" && badSpanHashResult.Rows.Length == 0,
+        "source-to-HWIR mapping must fail closed when captured source span bytes do not match the pinned span SHA");
+    CSharpHlsSourceHwirMappingV1[] outOfRangeSpanRows = addDesignIndex.SourceHwirMappings.Select(mapping =>
+        mapping == helperMapping ? mapping with { SourceSpanLength = int.MaxValue } : mapping).ToArray();
+    var outOfRangeSpanResult = CSharpHlsSourceHwirMappingValidatorV1.Validate(outOfRangeSpanRows,
+        addDesignIndex.SourceHwirMappingsOmitted, addCanonicalHwirBytes,
+        addDesignIndex.CanonicalHwirSha256!, mappingSourceBytes, selectedRootIdentity);
+    Check(outOfRangeSpanResult.Status == "Unmapped" && outOfRangeSpanResult.Rows.Length == 0,
+        "source-to-HWIR mapping must fail closed when a source span exceeds the captured text");
     bool rejectedBadSourceHwirMapping = false;
     try
     {
@@ -5216,6 +5340,50 @@ Check(charResolution.Status == "Resolved" && charFrontend.Admission.Verdict == H
       charFrontend.CandidateDesign?.Modules.Single().Nodes.OfType<HwConstantNode>().Single().BitPattern ==
           "0000000001000001",
     "char literal lowering must preserve one UTF-16 code unit as an unsigned 16-bit constant");
+byte[] getHighSource = Encoding.UTF8.GetBytes(
+    "namespace HlsGetHighSmoke { public static class Logic { " +
+    "public static byte GetHigh(int value) => (byte)((value >> 8) & 0xff); " +
+    "public static byte CheckedGetHigh(int value) => checked((byte)((value >> 8) & 0xff)); " +
+    "} }");
+string getHighText = Encoding.UTF8.GetString(getHighSource);
+var getHighInputs = new PinnedRoslynCandidateInputs("get-high.cs", "HlsGetHighSmoke",
+    [("get-high.cs", getHighSource, Sha(getHighSource))], metadataRows);
+string getHighDigest = getHighInputs.ComputeInputsDigest(hlsToolchain);
+CSharpHlsCompanionRootV1 GetHighBinding(string member) =>
+    new("hls-get-high-" + member.ToLowerInvariant(), "HlsGetHighSmoke", "get-high.cs", Sha(getHighSource),
+        getHighText.IndexOf("public static byte " + member, StringComparison.Ordinal),
+        getHighText.IndexOf(';', getHighText.IndexOf("public static byte " + member, StringComparison.Ordinal)) -
+            getHighText.IndexOf("public static byte " + member, StringComparison.Ordinal) + 1,
+        "HlsGetHighSmoke.Logic", member, "method", 0, ["System.Int32"], "System.Byte",
+        "hls_get_high_" + member.ToLowerInvariant(), "hls-get-high-" + member.ToLowerInvariant(),
+        8, "unsigned", "wrap", 0, 1);
+var getHighCompanion = new CSharpHlsCompanionSetV1(CSharpHlsCompanionSchemas.V1,
+    CSharpHlsCompanionSchemas.ScalarProfileV1, getHighDigest,
+    [GetHighBinding("GetHigh"), GetHighBinding("CheckedGetHigh")]);
+var getHighResolution = CSharpHlsCompanionResolverV1.Resolve(
+    CSharpHlsCompanionSchemas.SerializeCanonical(getHighCompanion), getHighDigest,
+    "https://example.invalid/cw-hls-get-high-smoke", "0123456789abcdef0123456789abcdef01234567",
+    getHighInputs, hlsToolchain);
+HardwareBindingEntry getHighBinding = getHighResolution.Bindings.Single(binding =>
+    binding.BindingId == "hls-get-high-gethigh");
+var getHighFrontend = new BoundedRoslynHardwareFrontend(getHighInputs).Extract(getHighInputs.CreateRequest(
+    hlsToolchain, "HlsGetHighSmoke.Logic.GetHigh(System.Int32):System.Byte"), getHighBinding);
+HwNode[] getHighNodes = getHighFrontend.CandidateDesign?.Modules.Single().Nodes.ToArray() ?? [];
+Check(getHighResolution.Status == "Resolved" && getHighFrontend.Admission.Verdict == HwAdmissionVerdict.Admitted &&
+      getHighNodes.OfType<HwOperationNode>().Any(node => node.Opcode == "ashr32_mask5" &&
+          node.ResultType.Width == 32 && node.ResultType.Signedness == HwSignedness.Unsigned) &&
+      getHighNodes.OfType<HwOperationNode>().Any(node => node.Opcode == "trunc" && node.ResultType.Width == 8) &&
+      new[] { int.MinValue, -1, -257, -256, -1_000_000, 0, 255, 256, 0x12345678, int.MaxValue }
+          .All(value => unchecked((byte)((value >> 8) & 0xff)) == unchecked((byte)((uint)value >> 8))),
+    $"GetHigh must lower signed Int32 arithmetic shift before unchecked narrowing; negative inputs distinguish ashr from lshr: verdict={getHighFrontend.Admission.Verdict}, diagnostics={string.Join(" | ", getHighFrontend.Admission.Diagnostics.Select(d => d.Code + ":" + d.Message))}");
+HardwareBindingEntry checkedGetHighBinding = getHighResolution.Bindings.Single(binding =>
+    binding.BindingId == "hls-get-high-checkedgethigh");
+var checkedGetHighFrontend = new BoundedRoslynHardwareFrontend(getHighInputs).Extract(getHighInputs.CreateRequest(
+    hlsToolchain, "HlsGetHighSmoke.Logic.CheckedGetHigh(System.Int32):System.Byte"), checkedGetHighBinding);
+Check(checkedGetHighFrontend.Admission.Verdict == HwAdmissionVerdict.Refused &&
+      checkedGetHighFrontend.CandidateDesign is null &&
+      checkedGetHighFrontend.Admission.Diagnostics.Any(diagnostic => diagnostic.Code == "HWR0404"),
+    "checked byte narrowing in GetHigh must refuse instead of inheriting unchecked wrap semantics");
 byte[] promotionSource = Encoding.UTF8.GetBytes(
     "namespace HlsPromotionSmoke { public static class Logic { " +
     "public static int AddByteAndInt(byte a, int b) => unchecked(a + b); " +

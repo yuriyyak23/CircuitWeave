@@ -80,6 +80,9 @@ const string Original = """
             public static int AddChars(char a, char b) => a + b;
             public static byte WrapByte(int value) => unchecked((byte)value);
             public static byte CheckedByte(int value) => checked((byte)value);
+            public static byte GetLow(int value) => unchecked((byte)(value & 0xff));
+            public static byte GetLowU16(ushort value) => (byte)(value & 0xff);
+            public static byte CheckedGetLowU16(ushort value) => checked((byte)(value & 0xff));
             public static ushort JoinOctets(byte upperByte, byte lowerByte) =>
                 unchecked((ushort)((upperByte << 8) | lowerByte));
             public static ushort CheckedJoinOctets(byte upperByte, byte lowerByte) =>
@@ -155,7 +158,7 @@ HardwareFrontendResult Extract(PinnedRoslynCandidateInputs snapshot, HardwareBin
     return new BoundedRoslynHardwareFrontend(snapshot)
         .Extract(snapshot.CreateRequest(toolchain, selector), binding, ct);
 }
-void Refuses(string name, string content, string[] parameters, string ret, int width)
+HardwareFrontendResult Refuses(string name, string content, string[] parameters, string ret, int width)
 {
     var snap = new PinnedRoslynCandidateInputs(Path, AssemblyName,
         Encoding.UTF8.GetBytes(content), coreBytes);
@@ -167,6 +170,7 @@ void Refuses(string name, string content, string[] parameters, string ret, int w
     Check(first.Admission.Diagnostics.Select(d => (d.Code,d.Message))
         .SequenceEqual(second.Admission.Diagnostics.Select(d => (d.Code,d.Message))),
         "Unstable refusal of " + name);
+    return first;
 }
 
 // Explicit capture binds both source files and metadata bytes before Roslyn sees them.
@@ -302,6 +306,8 @@ var extraSpecs = new (string Name, string[] Parameters, string ReturnType, int W
     ("MinChar", ["System.Char", "System.Char"], "System.Char", 16, "unsigned"),
     ("AddChars", ["System.Char", "System.Char"], "System.Int32", 32, "signed"),
     ("WrapByte", ["System.Int32"], "System.Byte", 8, "unsigned"),
+    ("GetLow", ["System.Int32"], "System.Byte", 8, "unsigned"),
+    ("GetLowU16", ["System.UInt16"], "System.Byte", 8, "unsigned"),
     ("JoinOctets", ["System.Byte", "System.Byte"], "System.UInt16", 16, "unsigned")
 };
 Dictionary<string, HardwareFrontendResult> extras = extraSpecs.ToDictionary(s => s.Name,
@@ -325,6 +331,16 @@ foreach (HardwareFrontendResult r in new[] { addition, subtraction, signExtensio
         "Operation-level source locations missing");
 }
 Refuses("CheckedByte", Original, ["System.Int32"], "System.Byte", 8);
+HardwareFrontendResult checkedGetLow = Refuses("CheckedGetLow", Original.Replace(
+    "public static byte GetLow(int value) => unchecked((byte)(value & 0xff));",
+    "public static byte CheckedGetLow(int value) => checked((byte)(value & 0xff));",
+    StringComparison.Ordinal), ["System.Int32"], "System.Byte", 8);
+Check(checkedGetLow.Admission.Diagnostics.Any(x => x.Code == "HWR0404"),
+    "Checked GetLow conversion must fail with the explicit checked-conversion refusal HWR0404.");
+HardwareFrontendResult checkedGetLowU16 = Refuses("CheckedGetLowU16", Original,
+    ["System.UInt16"], "System.Byte", 8);
+Check(checkedGetLowU16.Admission.Diagnostics.Any(x => x.Code == "HWR0404"),
+    "Checked UInt16-to-Byte narrowing must fail with HWR0404 even when paired with a low-byte mask.");
 Refuses("CheckedJoinOctets", Original, ["System.Byte", "System.Byte"], "System.UInt16", 16);
 Refuses("MutableMask", "namespace GoldenShape { public static class Words { " +
     "private static uint Mask = 0xff00f00fu; public static uint MutableMask(uint value) => value & Mask; } }",
@@ -332,6 +348,22 @@ Refuses("MutableMask", "namespace GoldenShape { public static class Words { " +
 Refuses("ReadOnlyMask", "namespace GoldenShape { public static class Words { " +
     "private static readonly uint Mask = 0xff00f00fu; public static uint ReadOnlyMask(uint value) => value & Mask; } }",
     ["System.UInt32"], "System.UInt32", 32);
+const string parityLookupSource = "namespace GoldenShape { public static class Words { " +
+    "private static byte[] ParityTable = new byte[256]; " +
+    "public static bool GetParity(byte val) { return 1 == ParityTable[val]; } " +
+    "public static bool IsZero(byte val) => val == 0; } }";
+var parityLookupInputs = new PinnedRoslynCandidateInputs(Path,
+    AssemblyName + "_ParityLookup", Encoding.UTF8.GetBytes(parityLookupSource), coreBytes);
+HardwareFrontendResult parityLookupPositive = Extract(parityLookupInputs,
+    Binding(parityLookupInputs, "IsZero", ["System.Byte"], "System.Boolean", 1), pins);
+Check(parityLookupPositive.Admission.Verdict == HwAdmissionVerdict.Admitted &&
+      parityLookupPositive.CandidateDesign is not null,
+    "A pure scalar bool(byte) control in the same pinned fixture must remain admitted.");
+HardwareFrontendResult parityLookupRefusal = Refuses("GetParity", parityLookupSource,
+    ["System.Byte"], "System.Boolean", 1);
+Check(parityLookupRefusal.Admission.Diagnostics.Any(x => x.Code == "HWR0407" &&
+      x.Message.Contains("ArrayElementReference", StringComparison.Ordinal)),
+    "A GetParity-shaped C# array element read must refuse specifically with HWR0407.");
 Refuses("ExternalReadOnly", "namespace GoldenShape { public static class Words { " +
     "public static int ExternalReadOnly(int value) => System.BitConverter.IsLittleEndian ? value : 0; } }",
     ["System.Int32"], "System.Int32", 32);
@@ -828,6 +860,90 @@ foreach (int value in narrowingEdges)
         (byte)Golden("WrapByte", value), "Unchecked Int32-to-Byte narrowing must preserve the low eight bits");
     vectors++;
 }
+HwDesign getLow = extras["GetLow"].CandidateDesign!;
+HwOperationNode[] getLowOps = getLow.Modules.Single().Nodes.OfType<HwOperationNode>().ToArray();
+int getLowTrunc = Array.FindIndex(getLowOps, x => x.Opcode == "trunc");
+Check(getLowOps.Any(x => x.Opcode == "and") && getLowTrunc >= 0 &&
+      Array.FindIndex(getLowOps, getLowTrunc + 1, x => x.Opcode == "bitcast") > getLowTrunc,
+    "GetLow must lower the mask and signed-32-to-unsigned-8 narrowing as and → trunc → bitcast");
+const string independentGetLowSource = "namespace IndependentReference { public static class BitLogic { " +
+    "public static byte ProjectLowByte(int input) => unchecked((byte)((uint)input & 0xffu)); } }";
+SyntaxTree independentGetLowTree = CSharpSyntaxTree.ParseText(independentGetLowSource,
+    path: "independent/BitLogic.cs");
+CSharpCompilation independentGetLowCompilation = CSharpCompilation.Create(
+    "CWINT06_GetLow_IndependentReference", [independentGetLowTree],
+    [MetadataReference.CreateFromImage(coreBytes)],
+    new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, deterministic: true,
+        checkOverflow: false));
+using MemoryStream independentGetLowImage = new();
+Check(independentGetLowCompilation.Emit(independentGetLowImage).Success,
+    "Independent GetLow reference compilation failed.");
+Func<int, byte> independentGetLow = Assembly.Load(independentGetLowImage.ToArray())
+    .GetType("IndependentReference.BitLogic")!.GetMethod("ProjectLowByte")!
+    .CreateDelegate<Func<int, byte>>();
+uint[] getLowHighWords = [0x000000u, 0x000001u, 0x007fffu, 0x008000u,
+    0x7fffffu, 0x800000u, 0xffffffu];
+foreach (uint highWord in getLowHighWords)
+foreach (uint lowByte in Enumerable.Range(0, 256).Select(x => (uint)x))
+{
+    int value = unchecked((int)((highWord << 8) | lowByte));
+    Check((byte)Evaluate(getLow, value) == independentGetLow(value),
+        "GetLow differed from independent unsigned-mask reference for 0x" +
+        unchecked((uint)value).ToString("x8", System.Globalization.CultureInfo.InvariantCulture));
+    vectors++;
+}
+HwModule getLowModule = getLow.Modules.Single();
+HwConstantNode getLowMask = getLowModule.Nodes.OfType<HwConstantNode>().Single(x =>
+    x.Type.Width == 32 && x.BitPattern == new string('0', 24) + "11111111");
+HwNode[] wrongGetLowMaskNodes = getLowModule.Nodes.Select(x => x.Id == getLowMask.Id
+    ? getLowMask with { BitPattern = new string('0', 25) + "1111111" } : x).ToArray();
+HwDesign wrongGetLowMask = getLow with
+{
+    Modules = [getLowModule with { Nodes = wrongGetLowMaskNodes }]
+};
+Check(new FailClosedHardwareIrValidator().Validate(wrongGetLowMask).Accepted,
+    "GetLow mask mutation fixture must remain structurally valid, not fake a validator refusal");
+Check((byte)Evaluate(wrongGetLowMask, -1) != independentGetLow(-1),
+    "Independent low-byte differential did not detect a truncated mask mutation");
+HwDesign getLowU16 = extras["GetLowU16"].CandidateDesign!;
+const string independentGetLowU16Source = "namespace IndependentReference { public static class BitLogic { " +
+    "public static byte ProjectLowByte(ushort input) => unchecked((byte)((uint)input & 0xffu)); } }";
+SyntaxTree independentGetLowU16Tree = CSharpSyntaxTree.ParseText(independentGetLowU16Source,
+    path: "independent/BitLogicU16.cs");
+CSharpCompilation independentGetLowU16Compilation = CSharpCompilation.Create(
+    "CWINT06_GetLowU16_IndependentReference", [independentGetLowU16Tree],
+    [MetadataReference.CreateFromImage(coreBytes)],
+    new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, deterministic: true,
+        checkOverflow: false));
+using MemoryStream independentGetLowU16Image = new();
+Check(independentGetLowU16Compilation.Emit(independentGetLowU16Image).Success,
+    "Independent GetLowU16 reference compilation failed.");
+Func<ushort, byte> independentGetLowU16 = Assembly.Load(independentGetLowU16Image.ToArray())
+    .GetType("IndependentReference.BitLogic")!.GetMethod("ProjectLowByte")!
+    .CreateDelegate<Func<ushort, byte>>();
+for (int value = 0; value <= ushort.MaxValue; value++)
+{
+    ushort lowWord = (ushort)value;
+    Check((byte)Evaluate(getLowU16, lowWord) == independentGetLowU16(lowWord),
+        "GetLowU16 differed from independent unsigned-mask reference at 0x" +
+        lowWord.ToString("x4", System.Globalization.CultureInfo.InvariantCulture));
+    vectors++;
+}
+HwModule getLowU16Module = getLowU16.Modules.Single();
+HwConstantNode getLowU16Mask = getLowU16Module.Nodes.OfType<HwConstantNode>().Single(x =>
+    x.Type.Width == 32 && x.BitPattern == new string('0', 24) + "11111111");
+HwDesign wrongGetLowU16Mask = getLowU16 with
+{
+    Modules = [getLowU16Module with
+    {
+        Nodes = getLowU16Module.Nodes.Select(x => x.Id == getLowU16Mask.Id
+            ? getLowU16Mask with { BitPattern = new string('0', 25) + "1111111" } : x).ToArray()
+    }]
+};
+Check(new FailClosedHardwareIrValidator().Validate(wrongGetLowU16Mask).Accepted,
+    "GetLowU16 mask mutation must remain structurally valid to exercise the independent oracle");
+Check((byte)Evaluate(wrongGetLowU16Mask, (ushort)0x0080) != independentGetLowU16(0x0080),
+    "Independent GetLowU16 differential did not detect the 0xff-to-0x7f mask mutation");
 foreach (uint x in edges)
 {
     Check((ulong)Evaluate(signExtension.CandidateDesign!, x) ==

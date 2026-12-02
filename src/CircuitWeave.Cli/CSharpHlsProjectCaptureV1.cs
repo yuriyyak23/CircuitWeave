@@ -1543,17 +1543,11 @@ public static class CSharpHlsProjectCaptureV1
             throw new InvalidDataException("Capture v4 requires an explicit buildImports array, including when empty.");
         string graphRoot = capture.GraphRoot ??
             throw new InvalidDataException("Capture v4 requires an explicit graphRoot.");
-        if (!Path.IsPathFullyQualified(graphRoot))
+        if (!IsCanonicalAbsoluteDirectory(graphRoot))
             throw new InvalidDataException("Capture v4 graphRoot must be an absolute path.");
-        string canonical;
-        try { canonical = Path.TrimEndingDirectorySeparator(Path.GetFullPath(graphRoot)); }
-        catch (Exception error) when (error is ArgumentException or IOException or NotSupportedException)
-        { throw new InvalidDataException("Capture v4 graphRoot is malformed.", error); }
-        if (!string.Equals(canonical, graphRoot, OperatingSystem.IsWindows()
-                ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
-            throw new InvalidDataException("Capture v4 graphRoot must use canonical absolute path spelling.");
         static bool IsCanonicalAbsoluteDirectory(string path)
         {
+            if (IsCanonicalWindowsAbsoluteDirectory(path)) return true;
             if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path)) return false;
             try
             {
@@ -2144,7 +2138,9 @@ public static class CSharpHlsProjectCaptureV1
             if (!hasCompileAssets && selectedAnalyzerAssets.Count == 0 && selectedBuildTransitiveAssets.Count == 0) continue;
 
             string? packageRoot = packageFolders.EnumerateObject().Select(folder => folder.Name)
-                .Where(Directory.Exists).Select(Path.GetFullPath).FirstOrDefault();
+                .Where(Directory.Exists)
+                .Select(folder => Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder)))
+                .FirstOrDefault();
             if (packageRoot is null)
                 throw new InvalidDataException("NuGet package folder from project.assets.json is not available.");
             EnsureNoReparse(packageRoot);
@@ -2657,14 +2653,39 @@ public static class CSharpHlsProjectCaptureV1
 
     private static bool IsUnder(string root, string path)
     {
+        if (LooksLikeWindowsAbsolutePath(root) || LooksLikeWindowsAbsolutePath(path))
+            return IsCanonicalWindowsAbsoluteDirectory(root) && IsCanonicalWindowsAbsoluteDirectory(path) &&
+                path.StartsWith(root.EndsWith('\\') ? root : root + "\\", StringComparison.OrdinalIgnoreCase);
         string prefix = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
         return path.StartsWith(prefix, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
     }
 
-    private static bool IsSameOrUnder(string root, string path) =>
-        Path.GetFullPath(root).Equals(Path.GetFullPath(path),
-            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal) ||
-        IsUnder(root, path);
+    private static bool IsSameOrUnder(string root, string path)
+    {
+        if (LooksLikeWindowsAbsolutePath(root) || LooksLikeWindowsAbsolutePath(path))
+            return IsCanonicalWindowsAbsoluteDirectory(root) && IsCanonicalWindowsAbsoluteDirectory(path) &&
+                (string.Equals(root, path, StringComparison.OrdinalIgnoreCase) || IsUnder(root, path));
+        return Path.GetFullPath(root).Equals(Path.GetFullPath(path),
+                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal) ||
+            IsUnder(root, path);
+    }
+
+    // Captures are produced on the user's host OS and retain its canonical absolute paths.
+    // Validate Windows-rooted capture paths lexically when the same bytes are consumed by
+    // the Linux route runtime; Path.IsPathFullyQualified treats C:\... as relative there.
+    private static bool IsCanonicalWindowsAbsoluteDirectory(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || path.Length < 3 || !char.IsAsciiLetter(path[0]) || path[1] != ':' || path[2] != '\\' ||
+            path.Contains('/') || path.EndsWith('\\') && path.Length > 3)
+            return false;
+        if (path.Length == 3) return true;
+        foreach (string segment in path[3..].Split('\\', StringSplitOptions.None))
+            if (segment.Length == 0 || segment is "." or "..") return false;
+        return true;
+    }
+
+    private static bool LooksLikeWindowsAbsolutePath(string path) =>
+        path.Length >= 2 && char.IsAsciiLetter(path[0]) && path[1] == ':';
 
     private static bool TryParseDefineConstantsAppend(string value, out string[] symbols)
     {
