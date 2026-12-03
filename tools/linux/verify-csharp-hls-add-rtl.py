@@ -6,6 +6,7 @@ import base64
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
+import platform
 import re
 import stat
 import shutil
@@ -309,12 +310,21 @@ def _validate_exact_location(row: dict, indexed: dict, receipt: dict, publicatio
     actual_locations = []
     assign_comment = assignments[0][1].partition("//")[2]
     location_pattern = r"([^\s,:{}]+):(\d+):(?:\{(\d+(?:,\d+)*)\}|(\d+))"
+    shorthand_pattern = r":(\d+):(\d+)"
     comment_locations = list(re.finditer(location_pattern, assign_comment))
     if (not comment_locations or not re.fullmatch(
-            r"\s*" + location_pattern + r"(?:\s*,\s*" + location_pattern + r")*\s*", assign_comment)):
+            r"\s*" + location_pattern + r"(?:\s*,\s*(?:" + location_pattern + r"|" + shorthand_pattern + r"))*\s*", assign_comment)):
         raise ValueError("firtool output assignment has malformed or unrecognized source location annotations")
-    for location_match in comment_locations:
-        source_file, line, coordinates, single_column = location_match.groups()
+    tokens = re.finditer(r"([^\s,:{}]+):(\d+):(?:\{(\d+(?:,\d+)*)\}|(\d+))|:(\d+):(\d+)", assign_comment)
+    last_source_file = None
+    for location_match in tokens:
+        source_file, line, coordinates, single_column, short_line, short_column = location_match.groups()
+        if source_file is None:
+            if last_source_file is None:
+                raise ValueError("firtool shorthand location has no preceding source file identity")
+            source_file, line, coordinates, single_column = last_source_file, short_line, None, short_column
+        else:
+            last_source_file = source_file
         if sum(1 for path in sources if Path(path).name == Path(source_file).name) != 1:
             raise ValueError("firtool assignment location basename does not uniquely resolve to captured source")
         for column in (coordinates.split(",") if coordinates else [single_column]):
@@ -426,14 +436,17 @@ def validate_atomic_receipt(publication: Path, artifacts: dict, root_id: str,
               "companionSha256", "sourceInventory", "capturedSources", "sourceClassification",
               "rootId", "canonicalHwirSha256", "hwir", "designIndex", "rtlStatus", "rtlMapping",
               "rtl", "rtlLocationMap"}
-    if not isinstance(receipt, dict) or set(receipt) != fields:
-        raise ValueError("atomic receipt v2/v3/v4 fields are missing, unknown or malformed")
+    receipt_schema = receipt.get("schema") if isinstance(receipt, dict) else None
+    atomic_v5 = receipt_schema == "circuitweave.csharp-hls-atomic-receipt/v5"
+    expected_fields = fields | ({"backendEmission"} if atomic_v5 else set())
+    if not isinstance(receipt, dict) or set(receipt) != expected_fields:
+        raise ValueError("atomic receipt v2-v5 fields are missing, unknown or malformed")
     digest = re.compile(r"[0-9a-f]{64}")
-    receipt_schema = receipt.get("schema")
     receipt_mapping = receipt.get("rtlMapping")
     receipt_versions = ("circuitweave.csharp-hls-atomic-receipt/v2",
                         "circuitweave.csharp-hls-atomic-receipt/v3",
-                        "circuitweave.csharp-hls-atomic-receipt/v4")
+                        "circuitweave.csharp-hls-atomic-receipt/v4",
+                        "circuitweave.csharp-hls-atomic-receipt/v5")
     if (receipt_schema not in receipt_versions or
             receipt.get("status") != "CandidateOnly" or receipt.get("verificationStatus") != "NotRun" or
             receipt.get("rootId") != root_id or receipt.get("rtlStatus") != "CandidateOnly" or
@@ -489,6 +502,23 @@ def validate_atomic_receipt(publication: Path, artifacts: dict, root_id: str,
     check_pin("designIndex", expected_id="csharp-hls-design-index", expected_sha=index_sha)
     check_pin("rtl", expected_id=rtl_id, expected_sha=rtl_sha)
     location_map = check_pin("rtlLocationMap")
+    backend_emission = None
+    if atomic_v5:
+        backend_pin = check_pin("backendEmission", expected_id="csharp-hls-backend-emission-evidence")
+        _, backend_bytes, backend_sha = pinned_artifact(publication, artifacts, backend_pin["artifactId"],
+            "candidateRunProvenance", MAX_RECEIPT_REFERENCED_BYTES)
+        backend = json.loads(backend_bytes, object_pairs_hook=unique_object)
+        if (not isinstance(backend, dict) or backend.get("schema") != "circuitweave.csharp-hls-backend-emission-evidence/v1" or
+                backend.get("status") != "CandidateOnly" or backend.get("rootId") != root_id or
+                backend.get("moduleName") != index_root_name(index, root_id) or
+                not isinstance(backend.get("hwir"), dict) or
+                backend["hwir"].get("artifactId") != hwir_id or backend["hwir"].get("sha256") != hwir_sha or
+                not isinstance(backend.get("rtl"), dict) or
+                backend["rtl"].get("artifactId") != rtl_id or backend["rtl"].get("sha256") != rtl_sha):
+            raise ValueError("atomic receipt v5 backend-emission evidence does not bind the selected HWIR and RTL")
+        backend_emission = {"artifactId": backend_pin["artifactId"], "sha256": backend_sha,
+                            "moduleName": backend["moduleName"],
+                            "loweringDigest": backend.get("loweringDigest")}
     _, location_map_bytes, _ = pinned_artifact(publication, artifacts, location_map["artifactId"],
         "candidateRunProvenance", MAX_LOCATION_MAP_BYTES)
     if receipt["canonicalHwirSha256"] != hwir_sha:
@@ -496,10 +526,22 @@ def validate_atomic_receipt(publication: Path, artifacts: dict, root_id: str,
     validate_location_map_bytes(location_map_bytes, receipt, index, root_id,
         publication, artifacts, hwir_bytes, rtl_bytes)
     return {"schema": receipt_schema, "receiptSha256": receipt_sha, "requestSha256": receipt["requestSha256"],
+            "captureSha256": receipt["captureSha256"], "snapshotSha256": receipt["snapshotSha256"],
+            "companionSha256": receipt["companionSha256"], "sourceInventory": receipt["sourceInventory"],
+            "capturedSources": receipt["capturedSources"], "sourceClassification": receipt["sourceClassification"],
             "producerImageSha256": receipt["producerImageSha256"],
             "producerSourceSnapshotSha256": receipt["producerSourceSnapshotSha256"],
+            "designIndex": receipt["designIndex"],
             "rtlLocationMapArtifactId": location_map["artifactId"],
-            "rtlLocationMapSha256": location_map["sha256"]}
+            "rtlLocationMapSha256": location_map["sha256"],
+            **({"backendEmission": backend_emission} if backend_emission else {})}
+
+
+def index_root_name(index: dict, root_id: str):
+    roots = [row for row in index.get("roots", []) if isinstance(row, dict) and row.get("rootId") == root_id]
+    if len(roots) != 1 or not isinstance(roots[0].get("moduleName"), str):
+        raise ValueError("atomic receipt v5 selected root has no unique module name")
+    return roots[0]["moduleName"]
 
 
 def get_add_width(hwir: dict, root_id: str):
@@ -582,6 +624,420 @@ def get_add_width(hwir: dict, root_id: str):
     return width, top, semantics, semantic_id
 
 
+def get_low_profile(hwir: dict):
+    """Accept only the canonical i32 AND-0xff, trunc8, bitcast-u8 output cone."""
+    if (hwir.get("domain") != "CircuitWeave/HWIR/canonical/v1" or
+            hwir.get("schemaVersion") != "hwir/v0.1" or hwir.get("topModule") is None or
+            not isinstance(hwir.get("modules"), list) or len(hwir["modules"]) != 1):
+        raise ValueError("HWIR is outside the single-module GetLow verifier profile")
+    module = hwir["modules"][0]
+    top = hwir["topModule"]
+    if (not isinstance(top, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_$]*", top) or
+            module.get("id") != top or module.get("name") != top or module.get("instances") not in ([], None)):
+        raise ValueError("GetLow HWIR hierarchy is outside the single-module profile")
+    ports = module.get("ports")
+    if not isinstance(ports, list) or len(ports) != 2 or any(not isinstance(port, dict) for port in ports):
+        raise ValueError("GetLow HWIR must have exactly one input and one output")
+    port_map = {port.get("name"): port for port in ports}
+    if len(port_map) != 2 or set(port_map) != {"value", "result"}:
+        raise ValueError("GetLow HWIR ports must uniquely name value and result")
+    expected_types = {"value": ("Input", 32, "Signed"), "result": ("Output", 8, "Unsigned")}
+    for name, (direction, width, signedness) in expected_types.items():
+        port = port_map[name]
+        if (port.get("direction") != direction or port.get("kind") != "Data" or
+                port.get("type") != {"width": width, "signedness": signedness, "fourState": False}):
+            raise ValueError("GetLow HWIR source ports must be signed i32 value and unsigned u8 result")
+    contract = module.get("contract") or {}
+    if (not isinstance(contract.get("semanticId"), str) or not contract["semanticId"] or
+            contract.get("kind") != "Combinational" or contract.get("overflow") != "Wrap" or
+            contract.get("faults") != "None" or contract.get("ports") != ports or
+            (contract.get("timing") or {}).get("latencyCycles") != 0 or
+            (contract.get("timing") or {}).get("initiationInterval") != 1 or
+            contract.get("reset") is not None or contract.get("memory") is not None):
+        raise ValueError("GetLow HWIR contract is not the selected total combinational profile")
+    nodes = module.get("nodes")
+    if not isinstance(nodes, list) or len(nodes) != 5 or any(not isinstance(node, dict) for node in nodes):
+        raise ValueError("GetLow HWIR must contain exactly constant, AND, trunc, bitcast and output drive nodes")
+    node_by_id = {node.get("id"): node for node in nodes}
+    if len(node_by_id) != len(nodes) or None in node_by_id or any(
+            not isinstance(node_id, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_$]*", node_id)
+            for node_id in node_by_id):
+        raise ValueError("GetLow HWIR node identities are malformed or duplicated")
+    constants = [node for node in nodes if node.get("kind") == "const"]
+    operations = [node for node in nodes if node.get("kind") == "op"]
+    drives = [node for node in nodes if node.get("kind") == "drive"]
+    if len(constants) != 1 or len(operations) != 3 or len(drives) != 1:
+        raise ValueError("GetLow HWIR node kinds do not form the exact accepted cone")
+    const = constants[0]
+    if (const.get("type") != {"width": 32, "signedness": "Signed", "fourState": False} or
+            const.get("bitPattern") != "00000000000000000000000011111111"):
+        raise ValueError("GetLow HWIR mask constant must be signed Int32 0x000000ff")
+    by_opcode = {node.get("opcode"): node for node in operations}
+    if len(by_opcode) != 3 or set(by_opcode) != {"and", "trunc", "bitcast"}:
+        raise ValueError("GetLow HWIR operations must be exactly and, trunc and bitcast")
+    and_node, trunc_node, bitcast_node = (by_opcode[name] for name in ("and", "trunc", "bitcast"))
+    op_defaults = {"overflow": "Wrap", "faults": "None"}
+    if (and_node.get("operands") != ["value", const.get("id")] or
+            and_node.get("resultType") != {"width": 32, "signedness": "Signed", "fourState": False} or
+            trunc_node.get("operands") != [and_node.get("id")] or
+            trunc_node.get("resultType") != {"width": 8, "signedness": "Signed", "fourState": False} or
+            bitcast_node.get("operands") != [trunc_node.get("id")] or
+            bitcast_node.get("resultType") != {"width": 8, "signedness": "Unsigned", "fourState": False} or
+            any(node.get(key) != value for node in operations for key, value in op_defaults.items())):
+        raise ValueError("GetLow HWIR operation operands, types, overflow or faults differ from the accepted cone")
+    driver = drives[0]
+    if driver.get("outputPort") != "result" or driver.get("value") != bitcast_node.get("id"):
+        raise ValueError("GetLow HWIR result must be driven uniquely from the unsigned bitcast")
+    if not isinstance(hwir.get("toolchain"), dict):
+        raise ValueError("GetLow HWIR toolchain identity is missing")
+    ref_module = "hwir_lineage_reference"
+    reference = "\n".join((
+        f"module {ref_module}(input signed [31:0] value, output [7:0] result);",
+        f"  wire signed [31:0] {const['id']} = 32'h{int(const['bitPattern'], 2):08x};",
+        f"  wire signed [31:0] {and_node['id']} = value & {const['id']};",
+        f"  wire signed [7:0] {trunc_node['id']} = {and_node['id']}[7:0];",
+        f"  wire [7:0] {bitcast_node['id']} = {trunc_node['id']};",
+        f"  assign result = {bitcast_node['id']};",
+        "endmodule", ""))
+    return {"width": 32, "top": top, "semanticId": contract["semanticId"],
+            "inputPort": port_map["value"], "outputPort": port_map["result"],
+            "driver": driver, "outputValueNodeId": bitcast_node["id"],
+            "referenceModule": ref_module, "referenceSystemVerilog": reference}
+
+
+def validate_get_low_source(publication: Path, artifacts: dict, receipt: dict, index: dict,
+                            root: dict, profile: dict):
+    sources = _source_texts(publication, artifacts, receipt)
+    source_path = root.get("sourcePath")
+    source_bytes = sources.get(source_path)
+    if (not isinstance(source_path, str) or source_bytes is None or
+            sha(source_bytes) != root.get("sourceSha256")):
+        raise ValueError("GetLow selected source is not uniquely bound by captured source inventory")
+    try:
+        source_text = source_bytes.decode("utf-8-sig", errors="strict")
+    except UnicodeDecodeError as error:
+        raise ValueError("GetLow captured source is not UTF-8") from error
+    start, length = root.get("declarationStart"), root.get("declarationLength")
+    if (not isinstance(start, int) or isinstance(start, bool) or not isinstance(length, int) or
+            isinstance(length, bool) or start < 0 or length < 1):
+        raise ValueError("GetLow selected declaration span is malformed")
+    declaration = _utf16_slice(source_text, start, length)
+    declaration_sha = sha(declaration.encode("utf-8"))
+    pattern = re.compile(
+        r"\s*public\s+static\s+byte\s+(?P<method>[A-Za-z_][A-Za-z0-9_]*)\s*\(\s*"
+        r"(?:this\s+)?int\s+(?P<parameter>[A-Za-z_][A-Za-z0-9_]*)\s*\)\s*"
+        r"(?:=>\s*|\{\s*return\s+)\(byte\)\s*\(\s*(?P<expressionParameter>[A-Za-z_][A-Za-z0-9_]*)\s*"
+        r"&\s*0[xX]0*[fF][fF]\s*\)\s*;?\s*\}?", re.DOTALL)
+    method = pattern.fullmatch(declaration)
+    if method is None or method.group("parameter") != method.group("expressionParameter"):
+        raise ValueError("captured declaration is outside the exact byte-return low-mask source profile")
+    rows = root.get("sourceHwirMappings")
+    if not isinstance(rows, list) or root.get("sourceHwirMappingStatus") != "Partial" or root.get("sourceHwirMappingsOmitted") != 0:
+        raise ValueError("GetLow requires a complete selected-root Source-to-HWIR mapping set")
+    symbols = {row.get("sourceSymbol") for row in rows if isinstance(row, dict) and
+               row.get("hwirElementKind") == "module" and row.get("hwirElementId") == profile["top"] and
+               row.get("sourcePath") == source_path and row.get("sourceSpanStart") == start and
+               row.get("sourceSpanLength") == length}
+    if len(symbols) != 1 or not isinstance(root.get("symbolIdentitySha256"), str):
+        raise ValueError("GetLow declaration does not map to exactly one selected source symbol")
+    module_rows = [row for row in rows if isinstance(row, dict) and
+                   row.get("hwirElementKind") == "module" and row.get("hwirElementId") == profile["top"] and
+                   row.get("sourcePath") == source_path and row.get("sourceSpanStart") == start and
+                   row.get("sourceSpanLength") == length]
+    if (len(module_rows) != 1 or module_rows[0].get("sourceSha256") != root.get("sourceSha256") or
+            module_rows[0].get("sourceSpanSha256") != declaration_sha or
+            module_rows[0].get("sourceIdentitySha256") != root.get("symbolIdentitySha256") or
+            module_rows[0].get("canonicalHwirSha256") != root.get("canonicalHwirSha256")):
+        raise ValueError("GetLow source declaration mapping is stale or disagrees with source/HWIR pins")
+    driver_id = profile["top"] + ":" + profile["driver"]["id"]
+    drive_rows = [row for row in rows if isinstance(row, dict) and
+                  row.get("hwirElementKind") == "node" and row.get("hwirElementId") == driver_id and
+                  row.get("sourcePath") == source_path and row.get("sourceSpanStart") == start and
+                  row.get("sourceSpanLength") == length]
+    if (len(drive_rows) != 1 or drive_rows[0].get("sourceSha256") != root.get("sourceSha256") or
+            drive_rows[0].get("sourceSpanSha256") != declaration_sha or
+            drive_rows[0].get("sourceIdentitySha256") != root.get("symbolIdentitySha256") or
+            drive_rows[0].get("canonicalHwirSha256") != root.get("canonicalHwirSha256")):
+        raise ValueError("GetLow output driver mapping is stale or disagrees with source/HWIR pins")
+    source_line, source_column = _source_position(source_text, start)
+    if (module_rows[0].get("sourceLine"), module_rows[0].get("sourceColumn")) != (source_line, source_column):
+        raise ValueError("GetLow mapped source position disagrees with captured declaration bytes")
+    hwir_modules = [item for item in json.loads(pinned_artifact(publication, artifacts,
+        root["designArtifactId"], "hardwareIr", MAX_HWIR_BYTES)[1], object_pairs_hook=unique_object).get("modules", [])
+        if isinstance(item, dict) and item.get("id") == profile["top"]]
+    if len(hwir_modules) != 1:
+        raise ValueError("GetLow selected source does not identify one HWIR module")
+    module_origin = hwir_modules[0].get("origin")
+    driver_origins = [node.get("origin") for node in hwir_modules[0].get("nodes", [])
+                      if isinstance(node, dict) and node.get("id") == profile["driver"]["id"]]
+    expected_origin = {"path": source_path, "spanStart": start, "spanLength": length,
+                       "identityDigest": root["symbolIdentitySha256"], "line": source_line,
+                       "column": source_column}
+    if len(driver_origins) != 1 or any(not isinstance(origin, dict) or
+            any(origin.get(key) != value for key, value in expected_origin.items())
+            for origin in (module_origin, driver_origins[0])):
+        raise ValueError("GetLow HWIR module/driver origins disagree with captured source mapping")
+    symbol = next(iter(symbols))
+    if not isinstance(symbol, str) or symbol.rsplit(".", 1)[-1] != method.group("method"):
+        raise ValueError("GetLow source method name disagrees with selected source symbol identity")
+    parameter = method.group("parameter")
+    if parameter != "value":
+        raise ValueError("GetLow source parameter does not bind uniquely to the selected value port")
+    return {"artifactId": receipt["capturedSources"]["artifactId"],
+            "artifactSha256": artifacts[receipt["capturedSources"]["artifactId"]]["sha256"].lower(),
+            "path": source_path, "sha256": root["sourceSha256"], "declarationStart": start,
+            "declarationLength": length, "declarationSha256": declaration_sha,
+            "symbolIdentitySha256": root["symbolIdentitySha256"], "symbol": symbol,
+            "parameter": parameter, "returnType": "System.Byte", "expression": "(byte)(value & 0xff)"}
+
+
+def derive_exact_location(index: dict, root: dict, hwir: dict, hwir_sha: str,
+                          rtl_id: str, rtl_sha: str, rtl_bytes: bytes):
+    mappings = root.get("sourceHwirMappings")
+    if not isinstance(mappings, list):
+        raise ValueError("selected root Source-to-HWIR mappings are missing")
+    start, length = root.get("declarationStart"), root.get("declarationLength")
+    source_path = root.get("sourcePath")
+    module_rows = [item for item in mappings if isinstance(item, dict) and
+                   item.get("hwirElementKind") == "module" and item.get("hwirElementId") == root.get("moduleName") and
+                   item.get("sourcePath") == source_path and item.get("sourceSpanStart") == start and
+                   item.get("sourceSpanLength") == length]
+    if len(module_rows) != 1:
+        raise ValueError("selected source declaration does not map to exactly one HWIR module")
+    modules = [module for module in hwir.get("modules", []) if isinstance(module, dict) and
+               module.get("id") == root.get("moduleName")]
+    if len(modules) != 1:
+        raise ValueError("selected HWIR module is missing or ambiguous")
+    drivers = [node for node in modules[0].get("nodes", []) if isinstance(node, dict) and
+               node.get("kind") == "drive" and node.get("outputPort") == "result"]
+    if len(drivers) != 1:
+        raise ValueError("selected HWIR output driver is missing or ambiguous")
+    driver = drivers[0]
+    driver_id = modules[0]["id"] + ":" + driver["id"]
+    drive_rows = [item for item in mappings if isinstance(item, dict) and
+                  item.get("hwirElementKind") == "node" and item.get("hwirElementId") == driver_id and
+                  item.get("sourcePath") == source_path and item.get("sourceSpanStart") == start and
+                  item.get("sourceSpanLength") == length]
+    if len(drive_rows) != 1:
+        raise ValueError("selected HWIR output driver does not map to exactly one source declaration")
+    try:
+        rtl_text = rtl_bytes.decode("utf-8", errors="strict")
+    except UnicodeDecodeError as error:
+        raise ValueError("GetLow RTL artifact is not UTF-8") from error
+    lines = rtl_text.splitlines()
+    rtl_module = root.get("moduleName")
+    headers = [(number, match) for number, line in enumerate(lines, 1)
+               if (match := re.match(r"\s*module\s+([A-Za-z_][A-Za-z0-9_$]*)\s*\(", line))]
+    headers = [(number, match) for number, match in headers if match.group(1) == rtl_module]
+    if len(headers) != 1:
+        raise ValueError("GetLow RTL module is missing or ambiguous")
+    header_line = headers[0][0]
+    end_candidates = [number for number in range(header_line + 1, len(lines) + 1)
+                      if re.match(r"\s*endmodule\b", lines[number - 1])]
+    if len(end_candidates) != 1:
+        raise ValueError("GetLow RTL module boundary is missing or ambiguous")
+    output_locations = []
+    for number in range(header_line + 1, end_candidates[0]):
+        clean = lines[number - 1].split("//", 1)[0]
+        match = re.fullmatch(r"\s*output\s+(?:signed\s+)?\[7:0\]\s+result\s*,?\s*", clean)
+        if match:
+            output_locations.append((number, clean.index("result") + 1))
+    if len(output_locations) != 1:
+        raise ValueError("GetLow RTL result output port is missing or ambiguous")
+    source_line, source_column = module_rows[0].get("sourceLine"), module_rows[0].get("sourceColumn")
+    return {"rootId": root["rootId"], "status": "ExactLocationCandidate", "reason": None,
+            "symbolIdentitySha256": root["symbolIdentitySha256"], "sourcePath": source_path,
+            "sourceSha256": root["sourceSha256"], "sourceSpanStart": start, "sourceSpanLength": length,
+            "sourceSpanSha256": module_rows[0]["sourceSpanSha256"],
+            "sourceLine": source_line, "sourceColumn": source_column,
+            "hwirArtifactId": root["designArtifactId"], "canonicalHwirSha256": hwir_sha,
+            "hwirOutputNodeId": driver_id, "rtlArtifactId": rtl_id, "rtlArtifactSha256": rtl_sha,
+            "rtlModule": rtl_module, "rtlSignal": "result",
+            "rtlLine": output_locations[0][0], "rtlColumn": output_locations[0][1]}
+
+
+def get_low_rtl_binding(rtl_bytes: bytes, top: str, source_parameter: str):
+    try:
+        rtl_text = rtl_bytes.decode("utf-8", errors="strict")
+    except UnicodeDecodeError as error:
+        raise ValueError("GetLow RTL artifact is not UTF-8") from error
+    lines = rtl_text.splitlines()
+    headers = [(number, match) for number, line in enumerate(lines, 1)
+               if (match := re.match(r"\s*module\s+([A-Za-z_][A-Za-z0-9_$]*)\s*\(", line))]
+    if len(headers) != 1 or headers[0][1].group(1) != top:
+        raise ValueError("GetLow RTL must declare one uniquely selected module")
+    header_line = headers[0][0]
+    end_candidates = [number for number in range(header_line + 1, len(lines) + 1)
+                      if re.match(r"\s*endmodule\b", lines[number - 1])]
+    if len(end_candidates) != 1:
+        raise ValueError("GetLow RTL module boundary is missing or ambiguous")
+    body = [(number, lines[number - 1].split("//", 1)[0])
+            for number in range(header_line + 1, end_candidates[0])]
+    port_pattern = re.compile(r"\s*(input|output)\s+(signed\s+)?\[(\d+):(\d+)\]\s+"
+                              r"([A-Za-z_][A-Za-z0-9_$]*)\s*,?\s*")
+    ports = []
+    statements = []
+    for number, text in body:
+        if not text.strip() or text.strip() == ");":
+            continue
+        port = port_pattern.fullmatch(text)
+        if port:
+            high, low = int(port.group(3)), int(port.group(4))
+            if high < low:
+                raise ValueError("GetLow RTL port range is reversed")
+            ports.append({"direction": port.group(1), "signedness": "signed" if port.group(2) else "unsigned",
+                          "width": high - low + 1, "name": port.group(5), "line": number,
+                          "column": text.index(port.group(5)) + 1})
+        else:
+            statements.append(text.strip())
+    if len(ports) != 2 or {(p["direction"], p["name"], p["width"]) for p in ports} != {
+            ("input", source_parameter, 32), ("output", "result", 8)}:
+        raise ValueError("GetLow RTL ports must uniquely bind input i32 and output u8 endpoints")
+    if len(statements) != 1 or not re.fullmatch(r"assign\s+result\s*=\s*value\s*\[\s*7\s*:\s*0\s*\]\s*;", statements[0]):
+        raise ValueError("GetLow RTL must implement the uniquely selected result = value[7:0] wiring")
+    value_port = next(p for p in ports if p["name"] == source_parameter)
+    result_port = next(p for p in ports if p["name"] == "result")
+    return {"module": top, "inputs": [{"sourceName": source_parameter, "port": source_parameter,
+                                           "width": 32, "signedness": value_port["signedness"],
+                                           "line": value_port["line"], "column": value_port["column"]}],
+            "output": {"sourceName": "return", "port": "result", "width": 8,
+                       "signedness": result_port["signedness"],
+                       "line": result_port["line"], "column": result_port["column"]},
+            "outputPortLocation": (result_port["line"], result_port["column"])}
+
+
+def run_get_low_formal(publication: Path, evidence_dir: Path, root: dict, index_sha: str,
+                       receipt: dict, hwir_bytes: bytes, hwir_sha: str, rtl_bytes: bytes,
+                       rtl_sha: str, source: dict, profile: dict, rtl_binding: dict,
+                       yosys_sha_pin: str):
+    yosys = shutil.which("yosys")
+    if not yosys:
+        raise ValueError("GetLow formal profile requires Yosys on PATH")
+    yosys_path = Path(yosys).resolve(strict=True)
+    info = yosys_path.stat()
+    if not stat.S_ISREG(info.st_mode) or info.st_size < 1 or info.st_size > 512 * 1024 * 1024:
+        raise ValueError("Yosys must be a regular file within the 512 MiB tool bound")
+    yosys_bytes = yosys_path.read_bytes()
+    yosys_sha = sha(yosys_bytes)
+    if not re.fullmatch(r"[0-9a-fA-F]{64}", yosys_sha_pin) or yosys_sha != yosys_sha_pin.lower():
+        raise ValueError("Yosys executable differs from the externally supplied SHA-256 pin")
+    version_run = subprocess.run([yosys, "-V"], capture_output=True, text=True, timeout=20, check=False)
+    version_line = (version_run.stdout or version_run.stderr).splitlines()[0].strip()
+    if version_run.returncode != 0 or not version_line.startswith("Yosys "):
+        raise ValueError("Yosys version probe failed")
+    if evidence_dir.exists() or evidence_dir.is_symlink():
+        raise ValueError("evidence output directory must be new and must not already exist")
+    resolved_out = evidence_dir.resolve()
+    resolved_publication = publication.resolve(strict=True)
+    if resolved_out == resolved_publication or resolved_out in resolved_publication.parents or resolved_publication in resolved_out.parents:
+        raise ValueError("evidence output directory must be isolated from the input publication")
+    evidence_dir.mkdir(parents=True, exist_ok=False)
+    reference = profile["referenceSystemVerilog"]
+    harness = "\n".join((
+        "module formal(input [31:0] value);",
+        "  wire [7:0] hwir_result;",
+        "  wire [7:0] rtl_result;",
+        f"  {profile['referenceModule']} reference(.value(value), .result(hwir_result));",
+        f"  {profile['top']} candidate(.value(value), .result(rtl_result));",
+        "  always @* assert(hwir_result == rtl_result);",
+        "endmodule", ""))
+    mutant_text, mutant_count = re.subn(r"\bvalue\s*\[\s*7\s*:\s*0\s*\]", "value[6:0]", rtl_bytes.decode("utf-8"))
+    if mutant_count != 1:
+        raise ValueError("GetLow RTL does not contain exactly one bounded value[7:0] candidate slice")
+    files = {
+        "candidate-rtl.sv": rtl_bytes,
+        "hwir-reference.sv": reference.encode("utf-8"),
+        "getlow-miter.sv": harness.encode("utf-8"),
+        "low-7-mutant.sv": mutant_text.encode("utf-8"),
+    }
+    for name, data in files.items():
+        (evidence_dir / name).write_bytes(data)
+    positive_script = "\n".join((
+        "read_verilog -formal -sv candidate-rtl.sv hwir-reference.sv getlow-miter.sv",
+        "prep -top formal -flatten", "chformal -lower", "sat -verify -prove-asserts -show-inputs", ""))
+    mutant_verify_script = positive_script.replace("candidate-rtl.sv", "low-7-mutant.sv")
+    mutant_model_script = mutant_verify_script.replace("sat -verify -prove-asserts -show-inputs",
+                                                       "sat -prove-asserts -show-inputs -show-outputs")
+    scripts = {"positive.ys": positive_script, "mutant-verify.ys": mutant_verify_script,
+               "mutant-model.ys": mutant_model_script}
+    for name, content in scripts.items():
+        (evidence_dir / name).write_text(content, encoding="utf-8", newline="\n")
+    def execute(script_name, log_name):
+        result = subprocess.run([yosys, "-s", script_name], cwd=evidence_dir, capture_output=True,
+                                text=True, timeout=180, check=False)
+        log = (result.stdout + result.stderr).encode("utf-8")
+        if len(log) > 16 * 1024 * 1024:
+            raise ValueError("Yosys output exceeded the 16 MiB evidence bound")
+        (evidence_dir / log_name).write_bytes(log)
+        return result, log
+    positive, positive_log = execute("positive.ys", "positive.log")
+    if positive.returncode != 0 or "SAT proof finished - no model found: SUCCESS!" not in positive_log.decode("utf-8", errors="replace"):
+        raise ValueError("Yosys failed the all-input GetLow equivalence proof")
+    mutant_verify, mutant_verify_log = execute("mutant-verify.ys", "mutant-verify.log")
+    if mutant_verify.returncode == 0 or "proof did fail" not in mutant_verify_log.decode("utf-8", errors="replace").lower():
+        raise ValueError("Yosys did not reject the bounded low-7-bit mutant")
+    mutant_model, mutant_model_log = execute("mutant-model.ys", "mutant-model.log")
+    model_text = mutant_model_log.decode("utf-8", errors="replace")
+    if mutant_model.returncode != 0 or not re.search(r"\\value\s+\S*\s*(?:128|80)\b", model_text, re.IGNORECASE):
+        raise ValueError("Yosys mutant counterexample did not expose input value 0x80")
+    verifier_bytes = Path(__file__).read_bytes()
+    (evidence_dir / "verify-csharp-hls-add-rtl.py").write_bytes(verifier_bytes)
+    file_rows = [{"path": name, "sha256": sha((evidence_dir / name).read_bytes())}
+                 for name in sorted(set(files) | set(scripts) | {"positive.log", "mutant-verify.log", "mutant-model.log",
+                                                                  "verify-csharp-hls-add-rtl.py"})]
+    artifact_pins = [
+        {"name": "request", "sha256": receipt["requestSha256"]},
+        {"name": "capture", "sha256": receipt["captureSha256"]},
+        {"name": "producer-image", "sha256": receipt["producerImageSha256"]},
+        {"name": "producer-source-snapshot", "sha256": receipt["producerSourceSnapshotSha256"]},
+        {"name": "snapshot", "sha256": receipt["snapshotSha256"]},
+        {"name": "companion", "sha256": receipt["companionSha256"]},
+        {"name": "source", "sha256": root["sourceSha256"]},
+        {"name": "canonical-hwir", "sha256": hwir_sha},
+        {"name": "rtl", "sha256": rtl_sha},
+        {"name": "source-mapping-index", "sha256": index_sha},
+        {"name": "verifier-script", "sha256": sha(verifier_bytes)},
+    ]
+    report = {
+        "schema": "circuitweave.csharp-hls-source-hwir-rtl-evidence/v1",
+        "status": "Verified", "qualification": "CandidateOnly",
+        "requestSha256": receipt["requestSha256"], "captureSha256": receipt["captureSha256"],
+        "producerImageSha256": receipt["producerImageSha256"],
+        "producerSourceSnapshotSha256": receipt["producerSourceSnapshotSha256"],
+        "snapshotSha256": receipt["snapshotSha256"], "companionSha256": receipt["companionSha256"],
+        "rootId": root["rootId"],
+        "artifactPins": artifact_pins,
+        "source": {key: source[key] for key in ("artifactId", "artifactSha256", "path", "sha256",
+            "declarationStart", "declarationLength", "declarationSha256", "symbolIdentitySha256", "symbol")} |
+            {"parameters": [{"name": source["parameter"], "type": "System.Int32",
+                              "hwirPort": "value", "rtlPort": rtl_binding["inputs"][0]["port"]}],
+             "returnType": source["returnType"], "hwirOutputPort": "result", "rtlOutputPort": "result"},
+        "hwir": {"artifactId": root["designArtifactId"], "artifactSha256": hwir_sha,
+            "validatorDigest": root["validatorDigest"], "module": profile["top"],
+            "outputDriverId": profile["top"] + ":" + profile["driver"]["id"],
+            "outputValueNodeId": profile["outputValueNodeId"],
+            "sourceMappingArtifactId": "csharp-hls-design-index", "sourceMappingSha256": index_sha,
+            "inputPorts": [{"name": "value", "width": 32, "signedness": "signed"}],
+            "outputPort": {"name": "result", "width": 8, "signedness": "unsigned"}},
+        "rtl": {"artifactId": root["rtlArtifactId"], "artifactSha256": rtl_sha,
+            "module": rtl_binding["module"], "inputs": rtl_binding["inputs"], "output": rtl_binding["output"]},
+        "verifier": {"name": "verify-csharp-hls-add-rtl.py", "version": "getlow-profile-v1",
+            "scriptSha256": sha(verifier_bytes), "pythonVersion": platform.python_version()},
+        "equivalence": {"relation": "canonical-HWIR-output-to-selected-RTL-output", "status": "PASS",
+            "inputDomain": "All 2^32 Int32 bit patterns",
+            "tool": {"name": "Yosys", "version": version_line, "binarySha256": yosys_sha},
+            "referenceSha256": sha(reference.encode("utf-8")), "harnessSha256": sha(harness.encode("utf-8")),
+            "proofLogSha256": sha(positive_log), "positiveLogSha256": sha(positive_log),
+            "mutant": {"status": "DETECTED", "description": "candidate value[7:0] replaced with value[6:0]",
+                "counterexample": "value=0x00000080", "verifyExitCode": mutant_verify.returncode,
+                "positiveLogSha256": sha(positive_log), "negativeLogSha256": sha(mutant_verify_log)},
+            "files": file_rows},
+    }
+    report_bytes = json.dumps(report, sort_keys=True, separators=(",", ":")).encode("utf-8") + b"\n"
+    (evidence_dir / "source-hwir-rtl-evidence.v1.json").write_bytes(report_bytes)
+    return report
+
+
 def testbench(top: str, width: int, vectors):
     lines = ["module cw_hls_independent_tb;", f"reg [{width - 1}:0] a, b;",
              f"wire [{width - 1}:0] result;", f"{top} dut(.a(a), .b(b), .result(result));", "initial begin"]
@@ -602,6 +1058,8 @@ def main() -> int:
     parser.add_argument("--random-vectors", type=int, default=128)
     parser.add_argument("--iverilog-sha256", required=True)
     parser.add_argument("--vvp-sha256", required=True)
+    parser.add_argument("--yosys-sha256")
+    parser.add_argument("--evidence-dir", type=Path)
     args = parser.parse_args()
     try:
         if (not args.publication.is_dir() or args.publication.is_symlink() or
@@ -646,6 +1104,26 @@ def main() -> int:
             index, index_sha, root["designArtifactId"], hwir_sha, root["rtlArtifactId"], rtl_sha,
             hwir_bytes, rtl_bytes)
         hwir = json.loads(hwir_bytes, object_pairs_hook=unique_object)
+        try:
+            profile = get_low_profile(hwir)
+        except ValueError:
+            profile = None
+        if profile is not None:
+            if atomic_receipt is None or atomic_receipt.get("schema") != "circuitweave.csharp-hls-atomic-receipt/v5":
+                raise ValueError("GetLow evidence profile requires a validated atomic v5 publication receipt")
+            if not args.yosys_sha256 or args.evidence_dir is None:
+                raise ValueError("GetLow profile requires --yosys-sha256 and an isolated --evidence-dir")
+            if root.get("moduleName") != profile["top"] or root.get("rtlMapping") != "Unmapped":
+                raise ValueError("GetLow root identity or mapping state is inconsistent")
+            source = validate_get_low_source(args.publication, artifacts, atomic_receipt, index, root, profile)
+            rtl_binding = get_low_rtl_binding(rtl_bytes, profile["top"], source["parameter"])
+            if atomic_receipt.get("rtlLocationMapArtifactId") != "csharp-hls-rtl-location-map":
+                raise ValueError("GetLow publication does not bind the canonical RTL location-map artifact")
+            report = run_get_low_formal(args.publication, args.evidence_dir, root, index_sha,
+                atomic_receipt, hwir_bytes, hwir_sha, rtl_bytes, rtl_sha, source, profile, rtl_binding,
+                args.yosys_sha256)
+            print(json.dumps(report, sort_keys=True, separators=(",", ":")))
+            return 0
         width, top, semantics, semantic_id = get_add_width(hwir, args.root_id)
         mask = (1 << width) - 1
         vectors = [(0, 0), (0, mask), (mask, 0), (mask, 1), (mask, mask),

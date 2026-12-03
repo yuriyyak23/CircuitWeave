@@ -160,7 +160,13 @@ public sealed class RoslynScalarEffectPreflight
                             Error("HWR0405", "Only built-in equality or relational comparison between equal-width scalar operands is supported.", operation);
                         break;
                     }
-                    bool isShift = binary.OperatorKind is BinaryOperatorKind.LeftShift or BinaryOperatorKind.RightShift;
+                    bool isShift = binary.OperatorKind is BinaryOperatorKind.LeftShift or BinaryOperatorKind.RightShift or BinaryOperatorKind.UnsignedRightShift;
+                    bool isSignedUnsignedRightShift = binary.OperatorKind == BinaryOperatorKind.UnsignedRightShift &&
+                        binary.Type?.SpecialType is SpecialType.System_Int32 or SpecialType.System_Int64;
+                    bool hasImplicitSmallIntegerPromotion = binary.LeftOperand is IConversionOperation
+                        { IsImplicit: true } promoted &&
+                        promoted.Operand.Type?.SpecialType is SpecialType.System_SByte or SpecialType.System_Byte or
+                            SpecialType.System_Int16 or SpecialType.System_UInt16 or SpecialType.System_Char;
                     bool allowedArithmetic = binary.OperatorKind is (BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or BinaryOperatorKind.Multiply
                         or BinaryOperatorKind.And or BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr);
                     if (binary.OperatorMethod is not null || binary.IsChecked ||
@@ -169,7 +175,9 @@ public sealed class RoslynScalarEffectPreflight
                         !SymbolEqualityComparer.Default.Equals(binary.LeftOperand.Type, binary.Type) ||
                         (isShift
                             ? !Word32Or64(binary.Type) ||
-                                binary.RightOperand.Type?.SpecialType != SpecialType.System_Int32
+                                binary.RightOperand.Type?.SpecialType != SpecialType.System_Int32 ||
+                                (binary.OperatorKind == BinaryOperatorKind.UnsignedRightShift &&
+                                    (!isSignedUnsignedRightShift || hasImplicitSmallIntegerPromotion))
                             : !allowedArithmetic ||
                                 !SymbolEqualityComparer.Default.Equals(binary.RightOperand.Type, binary.Type)))
                         Error("HWR0405", "Unsupported, checked, overloaded or width-changing binary/shift operation.", operation);

@@ -259,10 +259,19 @@ internal static class CSharpHlsImportReviewCommand
                             element.Attribute("Condition")?.Value, Line(element), pendingProjects);
                     }
                 }
-                else if (element.Name.LocalName == "ProjectReference" && element.Attribute("Include") is { } include)
+                else if (element.Name.LocalName == "ProjectReference")
                 {
-                    ProcessProjectReference(ownerProjectPath, ownerProjectSha, fullPath, projectDirectory, include.Value,
-                        element.Attribute("Condition")?.Value, Line(element), pendingProjects);
+                    if (element.Attribute("Include") is { } include)
+                        ProcessProjectReference(ownerProjectPath, ownerProjectSha, fullPath, projectDirectory, include.Value,
+                            element.Attribute("Condition")?.Value, Line(element), pendingProjects);
+                    if (element.Attribute("Update") is { } update)
+                        AddEdge(ownerProjectPath, ownerProjectSha, fullPath, Line(element), "ProjectReferenceUpdate", update.Value,
+                            "MSBuild Update selector is preserved as text; item matching, Condition evaluation, metadata ordering/precedence, and final evaluated child globals remain unresolved.");
+                }
+                else if (element.Name.LocalName == "PackageReference" && element.Attribute("Update") is { } packageUpdate)
+                {
+                    AddEdge(ownerProjectPath, ownerProjectSha, fullPath, Line(element), "PackageReferenceUpdate", packageUpdate.Value,
+                        "MSBuild Update selector is preserved as text; item matching, Condition evaluation, metadata ordering/precedence, and final evaluated package identity/version remain unresolved.");
                 }
             }
         }

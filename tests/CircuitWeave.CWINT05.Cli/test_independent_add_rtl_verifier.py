@@ -1,5 +1,6 @@
 import hashlib
 import base64
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,9 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "tools/linux/verify-csharp-hls-add-rtl.py"
+SPEC = importlib.util.spec_from_file_location("independent_rtl_verifier", SCRIPT)
+VERIFIER = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(VERIFIER)
 
 
 def sha(data):
@@ -19,6 +23,46 @@ def sha(data):
 
 
 class IndependentAddRtlVerifierTests(unittest.TestCase):
+    def get_low_hwir(self):
+        signed32 = {"width": 32, "signedness": "Signed", "fourState": False}
+        signed8 = {"width": 8, "signedness": "Signed", "fourState": False}
+        unsigned8 = {"width": 8, "signedness": "Unsigned", "fourState": False}
+        ports = [{"name": "value", "direction": "Input", "type": signed32, "kind": "Data"},
+                 {"name": "result", "direction": "Output", "type": unsigned8, "kind": "Data"}]
+        return {"domain": "CircuitWeave/HWIR/canonical/v1", "schemaVersion": "hwir/v0.1",
+            "topModule": "hls_get_low", "toolchain": {"backendId": "circt"},
+            "modules": [{"id": "hls_get_low", "name": "hls_get_low", "ports": ports,
+                "instances": [], "contract": {"semanticId": "get-low-i32-u8", "kind": "Combinational",
+                    "ports": ports, "timing": {"latencyCycles": 0, "initiationInterval": 1},
+                    "reset": None, "memory": None, "overflow": "Wrap", "faults": "None"},
+                "nodes": [{"kind": "const", "id": "mask", "type": signed32,
+                           "bitPattern": "00000000000000000000000011111111"},
+                          {"kind": "op", "id": "masked", "opcode": "and", "operands": ["value", "mask"],
+                           "resultType": signed32, "overflow": "Wrap", "faults": "None"},
+                          {"kind": "op", "id": "low", "opcode": "trunc", "operands": ["masked"],
+                           "resultType": signed8, "overflow": "Wrap", "faults": "None"},
+                          {"kind": "op", "id": "cast", "opcode": "bitcast", "operands": ["low"],
+                           "resultType": unsigned8, "overflow": "Wrap", "faults": "None"},
+                          {"kind": "drive", "id": "out_driver", "outputPort": "result", "value": "cast"}]}]}
+
+    def test_get_low_profile_accepts_exact_cone_and_rejects_mutated_or_stale_graph(self):
+        profile = VERIFIER.get_low_profile(self.get_low_hwir())
+        self.assertEqual(profile["width"], 32)
+        self.assertEqual(profile["outputValueNodeId"], "cast")
+        good_rtl = (b"module hls_get_low(\n  input [31:0] value,\n  output [7:0] result\n);\n"
+                    b"  assign result = value[7:0];\nendmodule\n")
+        binding = VERIFIER.get_low_rtl_binding(good_rtl, "hls_get_low", "value")
+        self.assertEqual(binding["inputs"][0]["signedness"], "unsigned")
+        for mutant in (good_rtl.replace(b"value[7:0]", b"value[6:0]"),
+                       good_rtl.replace(b"output [7:0] result", b"output [7:0] result,\n  output [7:0] result"),
+                       good_rtl.replace(b"hls_get_low", b"stale_module")):
+            with self.assertRaises(ValueError):
+                VERIFIER.get_low_rtl_binding(mutant, "hls_get_low", "value")
+        stale = self.get_low_hwir()
+        stale["modules"][0]["nodes"][-1]["value"] = "missing"
+        with self.assertRaisesRegex(ValueError, "result must be driven"):
+            VERIFIER.get_low_profile(stale)
+
     def replace_artifact(self, root, artifact_id, data):
         manifest_path = root / "studio.project.json"
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))

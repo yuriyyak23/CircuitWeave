@@ -45,6 +45,7 @@ Any future expansion needs a separate ADR and versioned contract where necessary
 - `src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs` and `BoundedRoslynHardwareFrontend.cs`: operation/effect admission and lowering boundaries.
 - `docs/implementation/CW_HLS_language_and_architecture_matrix_2026-12-01.md`: observed admitted/refused source shapes and M2–M4 acceptance questions.
 - `docs/roadmap/circuitweave/EXTERNAL_REVIEW_MODERNIZATION_2026-11-29.md`: proposed M2–M4 research work; not an approved implementation model.
+- The exact-capture `Cpu.Step`/reset runtime study ([study](../implementation/CW_HLS_M2_transition_semantics_study_2026-12-03.md#exact-captured-cpu-stepreset-boundary--2026-12-03), receipt SHA-256 `9d2fe003d2b4f132514a3ecb2a6bdb9cf7fd35d32a1d23ae236ba818d1d891fb`) confirms that reset preserves the queued byte, bus interrupt-enabled flag, and supplied memory; queued bytes dispatch even when bus interrupts are disabled; HLT has no persistent halt state; EI invokes synchronous callbacks before PC advance and leaves partial effects if a callback throws; CALL may leave partial memory writes after an exception; and captured OUT/IN_D8 have different PC advances despite TODO port bodies. The receipt pins the scratch harness and project as well as seven captured source files and runtime environment. These are source behavior observations, not architectural intent. They reinforce the refusal boundary and do not resolve event/tick, interrupt, exception, reset-domain, memory, or cycle semantics.
 
 ## Consequences
 

@@ -530,13 +530,13 @@ internal static class CSharpHlsProduceCommand
                     selectedEmission.WorkspaceReceipt is not { } emissionReceipt ||
                     emissionReceipt.CandidateRtl.Files is not { Count: 1 } emittedRtl ||
                     emittedRtl[0].Sha256 != evidenceRtlSha ||
-                    emissionReceipt.CanonicalHwirSha256 != selectedEvidenceRoot.CanonicalHwirSha256 ||
+                    emissionReceipt.CanonicalHwirSha256 != selectedEvidenceRoot.ValidatorDigest ||
                     emissionReceipt.ModuleName != selectedEvidenceRoot.ModuleName)
                     throw new InvalidDataException("Candidate RTL is not bound to the selected root's rechecked workspace receipt.");
                 CSharpHlsBackendEmissionEvidenceV1 emissionEvidence = new(
                     CSharpHlsBackendEmissionEvidenceCodecV1.Schema, "CandidateOnly", binding.BindingId,
                     CSharpHlsBackendEmissionEvidenceCodecV1.ContractVersion, emissionReceipt.ModuleName,
-                    new(selectedEvidenceRoot.DesignArtifactId!, emissionReceipt.CanonicalHwirSha256),
+                    new(selectedEvidenceRoot.DesignArtifactId!, selectedEvidenceRoot.DesignArtifactSha256!),
                     emissionReceipt.ScalarAdmissionSha256, emissionReceipt.MlirSha256, "1.160.0",
                     emissionReceipt.CirctExecutableSha256, emissionReceipt.FileListPath,
                     emissionReceipt.FileListSha256, emissionReceipt.VersionAuditSha256,

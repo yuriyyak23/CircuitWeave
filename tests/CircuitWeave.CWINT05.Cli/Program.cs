@@ -366,6 +366,71 @@ Check(importReview.GetProperty("schema").GetString() == "circuitweave.csharp-hls
       importReview.GetProperty("facts").EnumerateArray().Any(fact => fact.GetProperty("element").GetString() == "PropertyGroup") &&
       importReview.GetProperty("facts").EnumerateArray().Any(fact => fact.GetProperty("element").GetString() == "Compile"),
     "static import review must pin raw build bytes and disclose line-based effects without admitting or evaluating them");
+string importedBuildTargets = Path.Combine(importedBuildRoot, "Directory.Build.targets");
+try
+{
+    await File.WriteAllTextAsync(importedBuildTargets, """
+        <Project>
+          <ItemGroup Condition="'$(UseBridge)' == 'true'">
+            <ProjectReference Update="@(ProjectReference->WithMetadataValue('Filename', 'HardwareBridge.Hwir'))">
+              <AdditionalProperties>Configuration=$(BridgeConfig);EnableFeature=$(EnableFeature)</AdditionalProperties>
+            </ProjectReference>
+            <PackageReference Update="Microsoft.CodeAnalysis" Version="5.12.0" Condition="'$(TargetFramework)' == 'net11.0'" />
+          </ItemGroup>
+        </Project>
+        """);
+    string updateReviewOutput = Path.Combine(importedBuildRoot, "import-update-review.json");
+    TextWriter updateReviewStdoutOriginal = Console.Out;
+    using var updateReviewStdout = new StringWriter(System.Globalization.CultureInfo.InvariantCulture);
+    int updateReviewExit;
+    try
+    {
+        Console.SetOut(updateReviewStdout);
+        updateReviewExit = await CircuitWeave.Cli.Program.Main(["csharp-hls", "review-imports", "--project", importedBuildProject,
+            "--graph-root", importedBuildRoot, "--output", updateReviewOutput]);
+    }
+    finally { Console.SetOut(updateReviewStdoutOriginal); }
+    using JsonDocument updateReviewDocument = JsonDocument.Parse(await File.ReadAllBytesAsync(updateReviewOutput));
+    JsonElement updateReview = updateReviewDocument.RootElement;
+    JsonElement[] updateEdges = updateReview.GetProperty("unresolvedEdges").EnumerateArray()
+        .Where(edge => edge.GetProperty("sourcePath").GetString() == Path.GetFullPath(importedBuildTargets)).ToArray();
+    Check(updateReviewExit == 0 && updateReview.GetProperty("schema").GetString() == "circuitweave.csharp-hls-import-review/v1" &&
+          updateReview.GetProperty("reviewStatus").GetString() == "Unreviewed" &&
+          updateReview.GetProperty("admissionStatus").GetString() == "NotAdmitted" &&
+          !updateReview.GetProperty("evaluationInvoked").GetBoolean() && !updateReview.GetProperty("captureProduced").GetBoolean() &&
+          updateEdges.Any(edge => edge.GetProperty("kind").GetString() == "ProjectReferenceUpdate" &&
+              edge.GetProperty("line").GetInt32() == 3 &&
+              edge.GetProperty("expression").GetString() == "@(ProjectReference->WithMetadataValue('Filename', 'HardwareBridge.Hwir'))") &&
+          updateEdges.Any(edge => edge.GetProperty("kind").GetString() == "PackageReferenceUpdate" &&
+              edge.GetProperty("line").GetInt32() == 6 && edge.GetProperty("expression").GetString() == "Microsoft.CodeAnalysis") &&
+          updateReview.GetProperty("facts").EnumerateArray().Any(fact =>
+              fact.GetProperty("inputPath").GetString() == Path.GetFullPath(importedBuildTargets) &&
+              fact.GetProperty("element").GetString() == "AdditionalProperties" &&
+              fact.GetProperty("text").GetString() == "Configuration=$(BridgeConfig);EnableFeature=$(EnableFeature)") &&
+          updateReview.GetProperty("facts").EnumerateArray().Any(fact =>
+              fact.GetProperty("inputPath").GetString() == Path.GetFullPath(importedBuildTargets) &&
+              fact.GetProperty("element").GetString() == "ItemGroup" &&
+              fact.GetProperty("condition").GetString() == "'$(UseBridge)' == 'true'") &&
+          updateReview.GetProperty("facts").EnumerateArray().Any(fact =>
+              fact.GetProperty("inputPath").GetString() == Path.GetFullPath(importedBuildTargets) &&
+              fact.GetProperty("element").GetString() == "ProjectReference" &&
+              fact.GetProperty("attributes").EnumerateArray().Any(attribute =>
+                  attribute.GetProperty("name").GetString() == "Update" &&
+                  attribute.GetProperty("value").GetString() == "@(ProjectReference->WithMetadataValue('Filename', 'HardwareBridge.Hwir'))")) &&
+          updateReview.GetProperty("facts").EnumerateArray().Any(fact =>
+              fact.GetProperty("inputPath").GetString() == Path.GetFullPath(importedBuildTargets) &&
+              fact.GetProperty("element").GetString() == "PackageReference" &&
+              fact.GetProperty("attributes").EnumerateArray().Any(attribute =>
+                  attribute.GetProperty("name").GetString() == "Version" && attribute.GetProperty("value").GetString() == "5.12.0") &&
+              fact.GetProperty("attributes").EnumerateArray().Any(attribute =>
+                  attribute.GetProperty("name").GetString() == "Condition" &&
+                  attribute.GetProperty("value").GetString() == "'$(TargetFramework)' == 'net11.0'")),
+        "static import review must expose Update selectors and metadata as unresolved edges/facts without evaluating or admitting them");
+}
+finally
+{
+    File.Copy(Path.Combine(approvedBuildFixture, "Directory.Build.targets"), importedBuildTargets, overwrite: true);
+}
 string sdkRootFixture = Path.Combine(importedBuildRoot, "sdk", "11.0.100");
 string sdkPropsFixture = Path.Combine(sdkRootFixture, "Sdks", "Microsoft.NET.Sdk", "Sdk", "Sdk.props");
 string sdkTargetsFixture = Path.Combine(sdkRootFixture, "Sdks", "Microsoft.NET.Sdk", "Sdk", "Sdk.targets");
@@ -4221,6 +4286,49 @@ Check(semanticFactoryCliExit == 0 && File.Exists(semanticFactoryCliOutputPath) &
       Sha(await File.ReadAllBytesAsync(semanticFactoryCliOutputPath)) == semanticFactoryResult.RequestSha256 &&
       semanticFactoryConsole.ToString().Contains(semanticFactoryResult.RequestSha256!, StringComparison.Ordinal),
     "request-from-capture CLI must publish the same canonical bytes and externally report their SHA");
+string duplicateSemanticContextPath = Path.Combine(projectRoot, "semantic-factory-context-duplicate.json");
+string duplicateSemanticOutputPath = Path.Combine(projectRoot, "semantic-factory-request-duplicate.json");
+string ordinaryContextJson = Encoding.UTF8.GetString(await File.ReadAllBytesAsync(semanticFactoryContextPath));
+string duplicateContextJson = ordinaryContextJson.TrimEnd().TrimEnd('}') +
+    ",\"schemaVersion\":\"" + CSharpHlsSemanticRequestFactoryV1.ContextSchema + "\"}";
+await File.WriteAllTextAsync(duplicateSemanticContextPath, duplicateContextJson, Encoding.UTF8);
+TextWriter duplicateSemanticErrorOriginal = Console.Error;
+using var duplicateSemanticError = new StringWriter(System.Globalization.CultureInfo.InvariantCulture);
+int duplicateSemanticContextExit;
+try
+{
+    Console.SetError(duplicateSemanticError);
+    duplicateSemanticContextExit = await CircuitWeave.Cli.Program.Main(["csharp-hls", "request-from-capture",
+        "--capture", semanticFactoryCapturePath, "--capture-sha256", Sha(semanticFactoryCaptureBytes),
+        "--context", duplicateSemanticContextPath, "--output", duplicateSemanticOutputPath]);
+}
+finally { Console.SetError(duplicateSemanticErrorOriginal); }
+Check(duplicateSemanticContextExit == 2 && !File.Exists(duplicateSemanticOutputPath) &&
+      duplicateSemanticError.ToString().Contains("CWHLS1002", StringComparison.Ordinal),
+    "request-from-capture CLI must refuse duplicate typed-context properties before writing a request");
+string duplicateSemanticCapturePath = Path.Combine(projectRoot, "semantic-factory-capture-duplicate.json");
+string duplicateSemanticCaptureOutputPath = Path.Combine(projectRoot, "semantic-factory-request-capture-duplicate.json");
+string ordinaryCaptureJson = Encoding.UTF8.GetString(semanticFactoryCaptureBytes);
+string duplicateCaptureJson = ordinaryCaptureJson.Replace("{\"schemaVersion\":",
+    "{\"schemaVersion\":\"duplicate\",\"schemaVersion\":", StringComparison.Ordinal);
+Check(duplicateCaptureJson != ordinaryCaptureJson,
+    "request-from-capture duplicate-property fixture must modify the raw capture");
+byte[] duplicateSemanticCaptureBytes = Encoding.UTF8.GetBytes(duplicateCaptureJson);
+await File.WriteAllBytesAsync(duplicateSemanticCapturePath, duplicateSemanticCaptureBytes);
+TextWriter duplicateSemanticCaptureErrorOriginal = Console.Error;
+using var duplicateSemanticCaptureError = new StringWriter(System.Globalization.CultureInfo.InvariantCulture);
+int duplicateSemanticCaptureExit;
+try
+{
+    Console.SetError(duplicateSemanticCaptureError);
+    duplicateSemanticCaptureExit = await CircuitWeave.Cli.Program.Main(["csharp-hls", "request-from-capture",
+        "--capture", duplicateSemanticCapturePath, "--capture-sha256", Sha(duplicateSemanticCaptureBytes),
+        "--context", semanticFactoryContextPath, "--output", duplicateSemanticCaptureOutputPath]);
+}
+finally { Console.SetError(duplicateSemanticCaptureErrorOriginal); }
+Check(duplicateSemanticCaptureExit == 2 && !File.Exists(duplicateSemanticCaptureOutputPath) &&
+      duplicateSemanticCaptureError.ToString().Contains("CWHLS1002", StringComparison.Ordinal),
+    "request-from-capture CLI must refuse duplicate raw-capture properties despite a matching external SHA and write no request");
 string largeSemanticContextPath = Path.Combine(projectRoot, "semantic-factory-context-large.json");
 string largeSemanticOutputPath = Path.Combine(projectRoot, "semantic-factory-request-large.json");
 byte[] ordinaryContextBytes = await File.ReadAllBytesAsync(semanticFactoryContextPath);
@@ -5069,6 +5177,20 @@ Directory.Delete(missingIdentityWorkspace, true);
     byte[] designIndexBytes = await File.ReadAllBytesAsync(Path.Combine(publicationWorkspace,
         indexArtifact.GetProperty("relativePath").GetString()!));
     CSharpHlsDesignIndexV1 designIndex = CSharpHlsDesignIndexCodecV1.Parse(designIndexBytes);
+    CSharpHlsDesignIndexEntryV1? emittedRootIndex = designIndex.Roots.SingleOrDefault(root =>
+        root.RootId == atomicReceipt.GetProperty("rootId").GetString());
+    if (atomicReceipt.GetProperty("rtlStatus").GetString() == "CandidateOnly")
+    {
+        using JsonDocument emittedEvidenceDocument = JsonDocument.Parse(await File.ReadAllBytesAsync(
+            ArtifactPath(CSharpHlsBackendEmissionEvidenceCodecV1.ArtifactId)));
+        JsonElement emittedHwirPin = emittedEvidenceDocument.RootElement.GetProperty("hwir");
+        Check(emittedRootIndex is not null &&
+              emittedRootIndex.CanonicalHwirSha256 == emittedRootIndex.DesignArtifactSha256 &&
+              emittedRootIndex.CanonicalHwirSha256 != emittedRootIndex.ValidatorDigest &&
+              emittedHwirPin.GetProperty("sha256").GetString() == emittedRootIndex.DesignArtifactSha256 &&
+              atomicReceipt.GetProperty("canonicalHwirSha256").GetString() == emittedRootIndex.DesignArtifactSha256,
+            "backend emission must bind the raw canonical HWIR artifact SHA while keeping the validator digest in its separate domain");
+    }
     JsonElement rtlLocationMapArtifact = artifacts.EnumerateArray().Single(a =>
         a.GetProperty("id").GetString() == CSharpHlsRtlLocationMapCodecV1.ArtifactId);
     byte[] rtlLocationMapBytes = await File.ReadAllBytesAsync(Path.Combine(publicationWorkspace,
@@ -5116,6 +5238,177 @@ Directory.Delete(missingIdentityWorkspace, true);
           designIndex.Roots.All(root => root.RtlMapping ==
               rtlLocationMap.Roots.Single(row => row.RootId == root.RootId).Status),
         "producer must leave RTL lineage Unmapped without independent equivalence evidence while retaining candidate RTL artifacts");
+    if (atomicReceipt.GetProperty("rtlStatus").GetString() == "CandidateOnly")
+    {
+        string attachRoot = atomicReceipt.GetProperty("rootId").GetString()!;
+        using JsonDocument attachIndexDocument = JsonDocument.Parse(designIndexBytes);
+        JsonElement attachRootJson = attachIndexDocument.RootElement.GetProperty("roots").EnumerateArray()
+            .Single(r => r.GetProperty("rootId").GetString() == attachRoot);
+        JsonElement attachRtlPin = atomicReceipt.GetProperty("rtl");
+        byte[] attachRtlBytes = await File.ReadAllBytesAsync(ArtifactPath(attachRtlPin.GetProperty("artifactId").GetString()!));
+        JsonElement attachInventory = JsonDocument.Parse(await File.ReadAllBytesAsync(ArtifactPath("csharp-hls-source-inventory"))).RootElement;
+        JsonElement attachCaptured = JsonDocument.Parse(await File.ReadAllBytesAsync(ArtifactPath("csharp-hls-captured-sources"))).RootElement;
+        string attachSourcePath = attachRootJson.GetProperty("sourcePath").GetString()!;
+        JsonElement attachSourceInventory = attachInventory.GetProperty("capturedSourceFiles").EnumerateArray()
+            .Single(f => f.GetProperty("relativePath").GetString() == attachSourcePath);
+        JsonElement attachSourceBytesRow = attachCaptured.GetProperty("files").EnumerateArray()
+            .Single(f => f.GetProperty("path").GetString() == attachSourceInventory.GetProperty("path").GetString());
+        byte[] attachSourceBytes = Convert.FromBase64String(attachSourceBytesRow.GetProperty("bytes").GetString()!);
+        string attachSourceText = Encoding.UTF8.GetString(attachSourceBytes);
+        int attachStart = attachRootJson.GetProperty("declarationStart").GetInt32();
+        int attachLength = attachRootJson.GetProperty("declarationLength").GetInt32();
+        byte[] attachDeclarationBytes = Encoding.UTF8.GetBytes(attachSourceText.Substring(attachStart, attachLength));
+        string attachModule = attachRootJson.GetProperty("moduleName").GetString()!;
+        string attachHwirId = attachRootJson.GetProperty("designArtifactId").GetString()!;
+        string attachHwirSha = attachRootJson.GetProperty("designArtifactSha256").GetString()!;
+        JsonElement attachMappings = attachRootJson.GetProperty("sourceHwirMappings");
+        JsonElement attachModuleMap = attachMappings.EnumerateArray().Single(m =>
+            m.GetProperty("hwirElementKind").GetString() == "module" && m.GetProperty("hwirElementId").GetString() == attachModule);
+        JsonElement attachDriveMap = attachMappings.EnumerateArray().Single(m =>
+            m.GetProperty("hwirElementKind").GetString() == "node" && m.GetProperty("hwirElementId").GetString()!.EndsWith(":out_driver", StringComparison.Ordinal));
+        string attachHwirPath = ArtifactPath(attachHwirId);
+        string attachHwirText = await File.ReadAllTextAsync(attachHwirPath);
+        using JsonDocument attachHwirDoc = JsonDocument.Parse(attachHwirText);
+        JsonElement attachModuleDoc = attachHwirDoc.RootElement.GetProperty("modules").EnumerateArray()
+            .Single(m => m.GetProperty("id").GetString() == attachModule);
+        JsonElement attachDriver = attachModuleDoc.GetProperty("nodes").EnumerateArray()
+            .Single(n => n.GetProperty("kind").GetString() == "drive" && n.GetProperty("outputPort").GetString() == "result");
+        string attachDriverId = attachModule + ":" + attachDriver.GetProperty("id").GetString();
+        string attachRtlText = Encoding.UTF8.GetString(attachRtlBytes);
+        var attachInputs = System.Text.RegularExpressions.Regex.Matches(attachRtlText,
+            @"^\s*input\s+(?:signed\s+)?\[(\d+):0\]\s+([A-Za-z_][A-Za-z0-9_$]*)", System.Text.RegularExpressions.RegexOptions.Multiline)
+            .Select(m => new { sourceName = m.Groups[2].Value, port = m.Groups[2].Value,
+                width = int.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture) + 1, signedness = "unsigned" }).ToArray();
+        Check(attachInputs.Length > 0, "attach fixture must select actual candidate RTL inputs");
+        string attachCapturedId = atomicReceipt.GetProperty("capturedSources").GetProperty("artifactId").GetString()!;
+        string attachCapturedSha = atomicReceipt.GetProperty("capturedSources").GetProperty("sha256").GetString()!;
+        string attachHwirValidatorDigest = attachRootJson.GetProperty("validatorDigest").GetString()!;
+        string attachSourceSha = attachRootJson.GetProperty("sourceSha256").GetString()!;
+        string attachSymbolIdentity = attachRootJson.GetProperty("symbolIdentitySha256").GetString()!;
+        string attachSymbol = attachModuleMap.GetProperty("sourceSymbol").GetString()!;
+        string attachIndexSha = Sha(designIndexBytes);
+        string attachEvidencePath = Path.Combine(Path.GetTempPath(), "cw-hls-rtl-lineage-" + Guid.NewGuid().ToString("N") + ".json");
+        string attachOutput = Path.Combine(Path.GetTempPath(), "cw-hls-rtl-lineage-pub-" + Guid.NewGuid().ToString("N"));
+        string attachRejectedOutput = Path.Combine(Path.GetTempPath(), "cw-hls-rtl-lineage-rejected-" + Guid.NewGuid().ToString("N"));
+        byte[] attachEvidenceBytes = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            schema = "circuitweave.csharp-hls-source-hwir-rtl-evidence/v1", status = "Verified", qualification = "CandidateOnly",
+            requestSha256 = atomicReceipt.GetProperty("requestSha256").GetString(), captureSha256 = atomicReceipt.GetProperty("captureSha256").GetString(),
+            producerImageSha256 = atomicReceipt.GetProperty("producerImageSha256").GetString(),
+            producerSourceSnapshotSha256 = atomicReceipt.GetProperty("producerSourceSnapshotSha256").GetString(),
+            snapshotSha256 = atomicReceipt.GetProperty("snapshotSha256").GetString(), companionSha256 = atomicReceipt.GetProperty("companionSha256").GetString(), rootId = attachRoot,
+            source = new { artifactId = attachCapturedId, artifactSha256 = attachCapturedSha, path = attachSourcePath, sha256 = attachSourceSha,
+                declarationStart = attachStart, declarationLength = attachLength, declarationSha256 = Sha(attachDeclarationBytes),
+                symbolIdentitySha256 = attachSymbolIdentity, symbol = attachSymbol,
+                parameters = attachInputs.Select((p, i) => new { name = p.sourceName, type = "System.UInt32", hwirPort = p.port, rtlPort = p.port }).ToArray(),
+                returnType = "System.UInt32", hwirOutputPort = "result", rtlOutputPort = "result" },
+            hwir = new { artifactId = attachHwirId, artifactSha256 = attachHwirSha, validatorDigest = attachHwirValidatorDigest,
+                module = attachModule, outputDriverId = attachDriverId, outputValueNodeId = "n0003",
+                sourceMappingArtifactId = "csharp-hls-design-index", sourceMappingSha256 = attachIndexSha,
+                inputPorts = attachInputs.Select(p => new { name = p.port, width = p.width, signedness = "unsigned" }).ToArray(),
+                outputPort = new { name = "result", width = 8, signedness = "unsigned" } },
+            rtl = new { artifactId = attachRtlPin.GetProperty("artifactId").GetString(), artifactSha256 = attachRtlPin.GetProperty("sha256").GetString(),
+                module = attachModule, inputs = attachInputs, output = new { sourceName = "result", port = "result", width = 8, signedness = "unsigned" } },
+            verifier = new { name = "CWINT05-fixture", version = "v1", scriptSha256 = new string('a', 64), pythonVersion = "fixture" },
+            equivalence = new { relation = "canonical-HWIR-output-to-selected-RTL-output", status = "PASS", inputDomain = "fixture",
+                tool = new { name = "fixture", version = "v1", binarySha256 = new string('b', 64) },
+                referenceSha256 = new string('c', 64), harnessSha256 = new string('d', 64), proofLogSha256 = new string('e', 64), positiveLogSha256 = new string('e', 64),
+                mutant = new { status = "DETECTED", description = "fixture mutant", counterexample = "fixture", verifyExitCode = 1,
+                    positiveLogSha256 = new string('e', 64), negativeLogSha256 = new string('f', 64) },
+                files = new[] { new { path = "positive.log", sha256 = new string('e', 64) } } },
+            artifactPins = new[] {
+                new { name = "request", sha256 = atomicReceipt.GetProperty("requestSha256").GetString() },
+                new { name = "capture", sha256 = atomicReceipt.GetProperty("captureSha256").GetString() },
+                new { name = "producer-image", sha256 = atomicReceipt.GetProperty("producerImageSha256").GetString() },
+                new { name = "producer-source-snapshot", sha256 = atomicReceipt.GetProperty("producerSourceSnapshotSha256").GetString() },
+                new { name = "snapshot", sha256 = atomicReceipt.GetProperty("snapshotSha256").GetString() },
+                new { name = "companion", sha256 = atomicReceipt.GetProperty("companionSha256").GetString() },
+                new { name = "source", sha256 = attachSourceSha }, new { name = "canonical-hwir", sha256 = attachHwirSha },
+                new { name = "rtl", sha256 = attachRtlPin.GetProperty("sha256").GetString() }, new { name = "source-mapping-index", sha256 = attachIndexSha } }
+        });
+        await File.WriteAllBytesAsync(attachEvidencePath, attachEvidenceBytes);
+        byte[] beforeAttachPublication = await File.ReadAllBytesAsync(acceptedPointerPath);
+        int lineageAttachExit = await CircuitWeave.Cli.Program.Main(["csharp-hls", "attach-rtl-lineage", "--publication", acceptedPointerPath,
+            "--evidence", attachEvidencePath, "--output", attachOutput]);
+        Check(lineageAttachExit == 0 && File.Exists(Path.Combine(attachOutput, "studio.project.json")) &&
+              (await File.ReadAllBytesAsync(acceptedPointerPath)).SequenceEqual(beforeAttachPublication),
+            "attach-rtl-lineage must create a separate v6 candidate snapshot and preserve the v5 publication bytes");
+        JsonObject badSignatureEvidence = JsonNode.Parse(attachEvidenceBytes)!.AsObject();
+        badSignatureEvidence["source"]!["parameters"]![0]!["type"] = "System.Int32";
+        string badSignatureEvidencePath = attachEvidencePath + ".bad-signature.json";
+        string badSignatureOutput = attachOutput + "-bad-signature";
+        await File.WriteAllBytesAsync(badSignatureEvidencePath, JsonSerializer.SerializeToUtf8Bytes(badSignatureEvidence));
+        int badSignatureExit = await CircuitWeave.Cli.Program.Main(["csharp-hls", "attach-rtl-lineage", "--publication", acceptedPointerPath,
+            "--evidence", badSignatureEvidencePath, "--output", badSignatureOutput]);
+        Check(badSignatureExit == 2 && !Directory.Exists(badSignatureOutput) &&
+              (await File.ReadAllBytesAsync(acceptedPointerPath)).SequenceEqual(beforeAttachPublication),
+            "attach-rtl-lineage must refuse a claimed parameter type that disagrees with the captured declaration before output creation");
+        JsonObject badReturnEvidence = JsonNode.Parse(attachEvidenceBytes)!.AsObject();
+        badReturnEvidence["source"]!["returnType"] = "System.Int32";
+        string badReturnEvidencePath = attachEvidencePath + ".bad-return.json";
+        string badReturnOutput = attachOutput + "-bad-return";
+        await File.WriteAllBytesAsync(badReturnEvidencePath, JsonSerializer.SerializeToUtf8Bytes(badReturnEvidence));
+        int badReturnExit = await CircuitWeave.Cli.Program.Main(["csharp-hls", "attach-rtl-lineage", "--publication", acceptedPointerPath,
+            "--evidence", badReturnEvidencePath, "--output", badReturnOutput]);
+        Check(badReturnExit == 2 && !Directory.Exists(badReturnOutput) &&
+              (await File.ReadAllBytesAsync(acceptedPointerPath)).SequenceEqual(beforeAttachPublication),
+            "attach-rtl-lineage must refuse a claimed return type that disagrees with the captured declaration before output creation");
+        JsonObject badSymbolEvidence = JsonNode.Parse(attachEvidenceBytes)!.AsObject();
+        badSymbolEvidence["source"]!["symbol"] = "DifferentContainingType." + attachSymbol.Split('.').Last();
+        string badSymbolEvidencePath = attachEvidencePath + ".bad-symbol.json";
+        string badSymbolOutput = attachOutput + "-bad-symbol";
+        await File.WriteAllBytesAsync(badSymbolEvidencePath, JsonSerializer.SerializeToUtf8Bytes(badSymbolEvidence));
+        int badSymbolExit = await CircuitWeave.Cli.Program.Main(["csharp-hls", "attach-rtl-lineage", "--publication", acceptedPointerPath,
+            "--evidence", badSymbolEvidencePath, "--output", badSymbolOutput]);
+        Check(badSymbolExit == 2 && !Directory.Exists(badSymbolOutput) &&
+              (await File.ReadAllBytesAsync(acceptedPointerPath)).SequenceEqual(beforeAttachPublication),
+            "attach-rtl-lineage must refuse a source symbol whose containing type disagrees with the original source-HWIR mapping");
+        JsonObject badRtlPortEvidence = JsonNode.Parse(attachEvidenceBytes)!.AsObject();
+        badRtlPortEvidence["source"]!["parameters"]![0]!["rtlPort"] = "missing_input";
+        badRtlPortEvidence["rtl"]!["inputs"]![0]!["port"] = "missing_input";
+        string badRtlPortEvidencePath = attachEvidencePath + ".bad-rtl-port.json";
+        string badRtlPortOutput = attachOutput + "-bad-rtl-port";
+        await File.WriteAllBytesAsync(badRtlPortEvidencePath, JsonSerializer.SerializeToUtf8Bytes(badRtlPortEvidence));
+        int badRtlPortExit = await CircuitWeave.Cli.Program.Main(["csharp-hls", "attach-rtl-lineage", "--publication", acceptedPointerPath,
+            "--evidence", badRtlPortEvidencePath, "--output", badRtlPortOutput]);
+        Check(badRtlPortExit == 2 && !Directory.Exists(badRtlPortOutput) &&
+              (await File.ReadAllBytesAsync(acceptedPointerPath)).SequenceEqual(beforeAttachPublication),
+            "attach-rtl-lineage must refuse an evidence input port absent from the pinned candidate RTL");
+        using (JsonDocument attachedManifest = JsonDocument.Parse(await File.ReadAllBytesAsync(Path.Combine(attachOutput, "studio.project.json"))))
+        {
+            JsonElement attachedArtifacts = attachedManifest.RootElement.GetProperty("artifacts");
+            JsonElement attachedAtomicRow = attachedArtifacts.EnumerateArray().Single(a => a.GetProperty("id").GetString() == "csharp-hls-atomic-receipt");
+            byte[] attachedAtomicBytes = await File.ReadAllBytesAsync(Path.Combine(attachOutput, attachedAtomicRow.GetProperty("relativePath").GetString()!));
+            using JsonDocument attachedAtomic = JsonDocument.Parse(attachedAtomicBytes);
+            Check(attachedAtomic.RootElement.GetProperty("schema").GetString() == "circuitweave.csharp-hls-atomic-receipt/v6" &&
+                  attachedAtomic.RootElement.GetProperty("rtlMapping").GetString() == "ExactLocationCandidate" &&
+                  attachedAtomic.RootElement.GetProperty("verificationStatus").GetString() == "NotRun" &&
+                  attachedAtomic.RootElement.GetProperty("sourceHwirRtlEvidence").GetProperty("artifactId").GetString() ==
+                      "csharp-hls-source-hwir-rtl-evidence",
+                "v6 receipt must pin the evidence while retaining NotRun verification status");
+            Check(attachedArtifacts.EnumerateArray().Any(a => a.GetProperty("id").GetString() == "csharp-hls-source-hwir-design-index" &&
+                  a.GetProperty("relativePath").GetString()!.EndsWith("/csharp-hls-source-hwir-design-index.v3.json", StringComparison.Ordinal)),
+                "v6 publication must retain the byte-identical pre-attach design-index used by the evidence source-mapping pin");
+        }
+        JsonObject badAttachEvidence = JsonNode.Parse(attachEvidenceBytes)!.AsObject();
+        badAttachEvidence["requestSha256"] = new string('0', 64);
+        string badAttachEvidencePath = attachEvidencePath + ".bad.json";
+        await File.WriteAllBytesAsync(badAttachEvidencePath, JsonSerializer.SerializeToUtf8Bytes(badAttachEvidence));
+        int badAttachExit = await CircuitWeave.Cli.Program.Main(["csharp-hls", "attach-rtl-lineage", "--publication", acceptedPointerPath,
+            "--evidence", badAttachEvidencePath, "--output", attachRejectedOutput]);
+        Check(badAttachExit == 2 && !Directory.Exists(attachRejectedOutput) &&
+              (await File.ReadAllBytesAsync(acceptedPointerPath)).SequenceEqual(beforeAttachPublication),
+            "attach-rtl-lineage must reject an evidence request pin mismatch before creating output or changing the v5 publication");
+        Directory.CreateDirectory(attachRejectedOutput);
+        int existingAttachDestinationExit = await CircuitWeave.Cli.Program.Main(["csharp-hls", "attach-rtl-lineage", "--publication", acceptedPointerPath,
+            "--evidence", attachEvidencePath, "--output", attachRejectedOutput]);
+        Check(existingAttachDestinationExit == 2 && Directory.GetFileSystemEntries(attachRejectedOutput).Length == 0,
+            "attach-rtl-lineage must refuse an existing destination before writing");
+        Directory.Delete(attachRejectedOutput);
+        File.Delete(attachEvidencePath); File.Delete(badAttachEvidencePath); File.Delete(badSignatureEvidencePath); File.Delete(badReturnEvidencePath);
+        File.Delete(badSymbolEvidencePath); File.Delete(badRtlPortEvidencePath);
+        Directory.Delete(attachOutput, recursive: true);
+    }
     Check(CircuitWeave.Cli.CSharpHlsProduceCommand.TryFindUniqueResultAssignment(
               "module AddWord(input logic [7:0] a, output logic [7:0] result);\nassign result = a;\nendmodule\n",
               out string uniqueModule, out int uniqueLine, out int uniqueColumn) &&

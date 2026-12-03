@@ -68,9 +68,11 @@ const string Original = """
             public static int ShiftSigned32(int value, int count) =>
                 SignedShiftHelper(value, count);
             private static int SignedShiftHelper(int value, int count) => value >> count;
+            public static int LogicalShiftRight32(int value, int count) => value >>> count;
             public static ulong ShiftLeftUnsigned64(ulong value, int count) => value << count;
             public static ulong ShiftUnsigned64(ulong value, int count) => value >> count;
             public static long ShiftSigned64(long value, int count) => value << count;
+            public static long LogicalShiftRight64(long value, int count) => value >>> count;
             public static int Not32(int value) => ~value;
             public static bool NotBoolean(bool value) => !value;
             public static bool LogicalAnd(bool left, bool right) => left && right;
@@ -273,9 +275,11 @@ var extraSpecs = new (string Name, string[] Parameters, string ReturnType, int W
 {
     ("ShiftLeft32", ["System.UInt32", "System.Int32"], "System.UInt32", 32, "unsigned"),
     ("ShiftSigned32", ["System.Int32", "System.Int32"], "System.Int32", 32, "signed"),
+    ("LogicalShiftRight32", ["System.Int32", "System.Int32"], "System.Int32", 32, "signed"),
     ("ShiftLeftUnsigned64", ["System.UInt64", "System.Int32"], "System.UInt64", 64, "unsigned"),
     ("ShiftUnsigned64", ["System.UInt64", "System.Int32"], "System.UInt64", 64, "unsigned"),
     ("ShiftSigned64", ["System.Int64", "System.Int32"], "System.Int64", 64, "signed"),
+    ("LogicalShiftRight64", ["System.Int64", "System.Int32"], "System.Int64", 64, "signed"),
     ("ConfiguredFlags", ["System.UInt32"], "System.UInt32", 32, "unsigned"),
     ("Not32", ["System.Int32"], "System.Int32", 32, "signed"),
     ("NotBoolean", ["System.Boolean"], "System.Boolean", 1, "unsigned"),
@@ -361,6 +365,18 @@ const string incrementProjectionSource = """
                 state.Flags.CalcAuxCarryFlag(bRes, 0x0F);
                 return bRes;
             }
+            public static byte DecrementLowProjection(byte a)
+            {
+                return (byte)((a - 1) & 0xff);
+            }
+            public static byte Decrement(byte a, Registers state)
+            {
+                byte result = (byte)((a - 1) & 0xff);
+                state.Flags.CalcZeroFlag(result);
+                state.Flags.CalcSignFlag(result);
+                state.Flags.CalcParityFlag(result);
+                return result;
+            }
         }
     }
     """;
@@ -407,12 +423,61 @@ for (int value = 0; value <= byte.MaxValue; value++)
 Check(firstIncrementMaskMismatch == 0x7f,
     $"The 0x7f mask mutant must first fail at 0x7f, got 0x{firstIncrementMaskMismatch:x2}.");
 
+var decrementProjectionInputs = new PinnedRoslynCandidateInputs(Path,
+    AssemblyName + "_DecrementProjection", Encoding.UTF8.GetBytes(incrementProjectionSource), coreBytes);
+HardwareFrontendResult decrementProjection = Extract(decrementProjectionInputs,
+    Binding(decrementProjectionInputs, "DecrementLowProjection", ["System.Byte"], "System.Byte", 8), pins);
+Check(decrementProjection.Admission.Verdict == HwAdmissionVerdict.Admitted &&
+      decrementProjection.CandidateDesign is not null,
+    "Test-only Decrement return-value projection must remain admitted: " +
+    string.Join("; ", decrementProjection.Admission.Diagnostics.Select(d => d.Code + ":" + d.Message)));
+HwValidationResult decrementProjectionValidation = new FailClosedHardwareIrValidator()
+    .Validate(decrementProjection.CandidateDesign!);
+Check(decrementProjectionValidation.Accepted,
+    "Test-only Decrement return-value projection failed HWIR validation.");
+for (int value = 0; value <= byte.MaxValue; value++)
+{
+    byte expected = value == 0 ? byte.MaxValue : (byte)(value - 1);
+    byte actual = (byte)Evaluate(decrementProjection.CandidateDesign!, new BigInteger(value));
+    Check(actual == expected,
+        $"Test-only Decrement projection differs from independent wrap oracle at 0x{value:x2}.");
+}
+
+string decrementMaskMutantSource = incrementProjectionSource.Replace(
+    "return (byte)((a - 1) & 0xff);", "return (byte)((a - 1) & 0x7f);", StringComparison.Ordinal);
+var decrementMaskMutantInputs = new PinnedRoslynCandidateInputs(Path,
+    AssemblyName + "_DecrementMaskMutant", Encoding.UTF8.GetBytes(decrementMaskMutantSource), coreBytes);
+HardwareFrontendResult decrementMaskMutant = Extract(decrementMaskMutantInputs,
+    Binding(decrementMaskMutantInputs, "DecrementLowProjection", ["System.Byte"], "System.Byte", 8), pins);
+Check(decrementMaskMutant.Admission.Verdict == HwAdmissionVerdict.Admitted &&
+      decrementMaskMutant.CandidateDesign is not null,
+    "The bounded Decrement mask mutant should lower so the independent vector oracle can detect it.");
+int firstDecrementMaskMismatch = -1;
+for (int value = 0; value <= byte.MaxValue; value++)
+{
+    byte expected = value == 0 ? byte.MaxValue : (byte)(value - 1);
+    byte actual = (byte)Evaluate(decrementMaskMutant.CandidateDesign!, new BigInteger(value));
+    if (actual != expected)
+    {
+        firstDecrementMaskMismatch = value;
+        break;
+    }
+}
+Check(firstDecrementMaskMismatch == 0x00,
+    $"The Decrement 0x7f mask mutant must first fail at 0x00, got 0x{firstDecrementMaskMismatch:x2}.");
+
 HardwareFrontendResult incrementEffectRefusal = Refuses("Increment", incrementProjectionSource,
     ["System.Byte", "GoldenShape.Registers"], "System.Byte", 8);
 Check(incrementEffectRefusal.Admission.Diagnostics.Any(d => d.Code == "HWR0400") &&
       incrementEffectRefusal.CandidateDesign is null,
     "Captured Increment(byte, Registers) must keep refusing the non-scalar state/effect boundary with HWR0400.");
+HardwareFrontendResult decrementEffectRefusal = Refuses("Decrement", incrementProjectionSource,
+    ["System.Byte", "GoldenShape.Registers"], "System.Byte", 8);
+Check(decrementEffectRefusal.Admission.Diagnostics.Any(d => d.Code == "HWR0400") &&
+      decrementEffectRefusal.CandidateDesign is null,
+    "Captured Decrement(byte, Registers) must keep refusing the non-scalar state/effect boundary with HWR0400.");
 Console.WriteLine("INCREMENT projection: 256/256 PASS; 0x7f mask mutant first mismatch=0x7f; stateful Registers method HWR0400 REFUSED");
+Console.WriteLine("DECREMENT projection: 256/256 PASS; 0x7f mask mutant first mismatch=0x00; stateful Registers method HWR0400 REFUSED");
 
 Refuses("CheckedByte", Original, ["System.Int32"], "System.Byte", 8);
 HardwareFrontendResult checkedGetLow = Refuses("CheckedGetLow", Original.Replace(
@@ -1066,7 +1131,10 @@ foreach (int count in counts)
     Check((uint)Evaluate(extras["ShiftSigned32"].CandidateDesign!, signed, count) ==
         unchecked((uint)(int)Golden("ShiftSigned32", signed, count)),
         "C# masked signed right shift mismatch");
-    vectors += 2;
+    Check((uint)Evaluate(extras["LogicalShiftRight32"].CandidateDesign!, signed, count) ==
+        unchecked((uint)(int)Golden("LogicalShiftRight32", signed, count)),
+        "C# masked logical right shift of signed Int32 mismatch");
+    vectors += 3;
 }
 foreach (ulong u in word64)
 foreach (int count in counts)
@@ -1081,7 +1149,10 @@ foreach (int count in counts)
     Check((ulong)Evaluate(extras["ShiftSigned64"].CandidateDesign!, signed, count) ==
         unchecked((ulong)(long)Golden("ShiftSigned64", signed, count)),
         "C# masked Int64 left shift mismatch");
-    vectors += 3;
+    Check((ulong)Evaluate(extras["LogicalShiftRight64"].CandidateDesign!, signed, count) ==
+        unchecked((ulong)(long)Golden("LogicalShiftRight64", signed, count)),
+        "C# masked logical right shift of signed Int64 mismatch");
+    vectors += 4;
 }
 foreach (uint u in word32)
 {
@@ -1482,6 +1553,26 @@ Check(new FailClosedHardwareIrValidator().Validate(wrongCount).Accepted,
 Check((uint)Evaluate(wrongCount, int.MinValue, 1) !=
     unchecked((uint)(int)Golden("ShiftSigned32", int.MinValue, 1)),
     "Shift count/input mixup evaded Golden differential");
+foreach ((string name, int width, string logicalOpcode, string arithmeticOpcode, BigInteger signBit) in new[]
+{
+    ("LogicalShiftRight32", 32, "lshr32_mask5", "ashr32_mask5", BigInteger.One << 31),
+    ("LogicalShiftRight64", 64, "lshr64_mask6", "ashr64_mask6", BigInteger.One << 63)
+})
+{
+    HwDesign logical = extras[name].CandidateDesign!;
+    HwModule logicalModule = logical.Modules.Single();
+    HwNode[] arithmeticNodes = logicalModule.Nodes.Select(node => node is HwOperationNode operation &&
+        operation.Opcode == logicalOpcode ? operation with { Opcode = arithmeticOpcode } : node).ToArray();
+    HwDesign arithmeticMutant = logical with { Modules = [logicalModule with { Nodes = arithmeticNodes }] };
+    Check(new FailClosedHardwareIrValidator().Validate(arithmeticMutant).Accepted,
+        "Arithmetic-shift mutant must remain structurally valid for differential detection: " + name);
+    const int amount = 1;
+    Check(Evaluate(arithmeticMutant, signBit, amount) !=
+        new BigInteger(width == 32
+            ? unchecked((uint)(int)Golden(name, int.MinValue, amount))
+            : unchecked((ulong)(long)Golden(name, long.MinValue, amount))),
+        "Arithmetic shift mutant escaped unsigned-right-shift differential: " + name);
+}
 
 // Mutation: the HWIR type validator cannot prove arithmetic equivalence.
 // A semantic mutation must be detected by independent software differential.
@@ -1578,6 +1669,15 @@ Refuses("Run", "namespace GoldenShape { public static class Words { " +
 Refuses("Run", "namespace GoldenShape { public static class Words { " +
     "public static uint Run(uint a, int b) => a >>> b; } }",
     ["System.UInt32", "System.Int32"], "System.UInt32", 32);
+Refuses("Run", "namespace GoldenShape { public static class Words { " +
+    "public static int Run(short a, int b) => a >>> b; } }",
+    ["System.Int16", "System.Int32"], "System.Int32", 32);
+HardwareFrontendResult overloadedUnsignedRightShift = Refuses("OverloadedUnsignedRightShift", "namespace GoldenShape { public readonly struct Word { " +
+    "public static Word operator >>>(Word value, int count) => value; } " +
+    "public static class Words { public static Word OverloadedUnsignedRightShift(Word value, int count) => value >>> count; } }",
+    ["GoldenShape.Word", "System.Int32"], "GoldenShape.Word", 32);
+Check(overloadedUnsignedRightShift.Admission.Diagnostics.Any(diagnostic => diagnostic.Code == "HWR0405"),
+    "User-defined unsigned right shift must be rejected by the overloaded-operation preflight.");
 Refuses("PromotedUnaryPlus", "namespace GoldenShape { public static class Words { " +
     "public static int PromotedUnaryPlus(byte value) => +value; } }",
     ["System.Byte"], "System.Int32", 32);

@@ -31,3 +31,7 @@ Changes that alter source matching, hardware semantics, clock/memory behavior or
 - [ADR-0020 — Bounded state, memory, and timing admission](ADR-0020-bounded-state-memory-timing-admission.md) — accepted admission boundary; behavioral expansion remains gated
 - [ADR-0021 — Immutable combinational ROM lookup](ADR-0021-immutable-combinational-rom-lookup.md) — proposed; no schema or frontend expansion approved
 - [ADR-0022 — Imported MSBuild edge effects in exact capture](ADR-0022-imported-msbuild-edge-effects.md) — proposed; current HardwareBridge imports remain refused
+
+## Active research
+
+- [M2 transition semantics study](../implementation/CW_HLS_M2_transition_semantics_study_2026-12-03.md) — research only; no behavioral model or HWIR expansion authorized

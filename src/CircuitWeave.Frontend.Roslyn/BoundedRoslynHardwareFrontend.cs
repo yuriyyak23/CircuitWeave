@@ -1275,14 +1275,20 @@ internal sealed class BoundedScalarOperationLowerer
             }
             case IBinaryOperation shift when !shift.IsChecked &&
                 shift.OperatorMethod is null &&
-                shift.OperatorKind is (BinaryOperatorKind.LeftShift or BinaryOperatorKind.RightShift):
+                shift.OperatorKind is (BinaryOperatorKind.LeftShift or BinaryOperatorKind.RightShift or BinaryOperatorKind.UnsignedRightShift):
             {
                 HwBitVectorType resultType = BoundedRoslynHardwareFrontend.ScalarType(shift.Type);
+                bool hasImplicitSmallIntegerPromotion = shift.LeftOperand is IConversionOperation
+                    { IsImplicit: true } promoted &&
+                    promoted.Operand.Type?.SpecialType is SpecialType.System_SByte or SpecialType.System_Byte or
+                        SpecialType.System_Int16 or SpecialType.System_UInt16 or SpecialType.System_Char;
                 if (resultType.Width is not (32 or 64) ||
                     BoundedRoslynHardwareFrontend.ScalarType(shift.LeftOperand.Type) != resultType ||
-                    shift.RightOperand.Type?.SpecialType != SpecialType.System_Int32)
+                    shift.RightOperand.Type?.SpecialType != SpecialType.System_Int32 ||
+                    (shift.OperatorKind == BinaryOperatorKind.UnsignedRightShift &&
+                        (resultType.Signedness != HwSignedness.Signed || hasImplicitSmallIntegerPromotion)))
                     throw new BoundedRoslynCandidateException("HWR0615",
-                        "Only built-in Int32 shift counts and 32/64-bit exact-width operands are allowed.");
+                        "Only built-in Int32 shift counts and 32/64-bit exact-width operands are allowed; unsigned right shift is admitted only for signed Int32/Int64 operands.");
 
                 // HWIR's qualified shift operations take unsigned bit patterns.
                 // C# shift counts are Int32 and use low five/six bits (including
@@ -1297,11 +1303,15 @@ internal sealed class BoundedScalarOperationLowerer
                     right = Emit("sext", [right], new HwBitVectorType(64, HwSignedness.Signed),
                         owner, shift.RightOperand);
                 right = Emit("bitcast", [right], bitsType, owner, shift.RightOperand);
-                string opcode = shift.OperatorKind == BinaryOperatorKind.LeftShift
-                    ? (resultType.Width == 32 ? "shl32_mask5" : "shl64_mask6")
-                    : resultType.Signedness == HwSignedness.Signed
-                        ? (resultType.Width == 32 ? "ashr32_mask5" : "ashr64_mask6")
-                        : (resultType.Width == 32 ? "lshr32_mask5" : "lshr64_mask6");
+                string opcode = shift.OperatorKind switch
+                {
+                    BinaryOperatorKind.LeftShift => resultType.Width == 32 ? "shl32_mask5" : "shl64_mask6",
+                    BinaryOperatorKind.UnsignedRightShift => resultType.Width == 32 ? "lshr32_mask5" : "lshr64_mask6",
+                    BinaryOperatorKind.RightShift when resultType.Signedness == HwSignedness.Signed =>
+                        resultType.Width == 32 ? "ashr32_mask5" : "ashr64_mask6",
+                    BinaryOperatorKind.RightShift => resultType.Width == 32 ? "lshr32_mask5" : "lshr64_mask6",
+                    _ => throw new BoundedRoslynCandidateException("HWR0615", "Unsupported built-in shift operator.")
+                };
                 string result = Emit(opcode, [left, right], bitsType, owner, op);
                 return resultType == bitsType ? result :
                     Emit("bitcast", [result], resultType, owner, op);
