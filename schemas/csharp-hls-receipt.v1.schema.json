@@ -580,6 +580,9 @@
         "sha256": {
           "$ref": "#/$defs/nullableDigest"
         },
+        "scalarAdmissionSha256": {
+          "$ref": "#/$defs/nullableDigest"
+        },
         "firtoolSha256": {
           "$ref": "#/$defs/nullableDigest"
         },
@@ -593,6 +596,9 @@
           "$ref": "#/$defs/nullableDigest"
         },
         "exportAuditSha256": {
+          "$ref": "#/$defs/nullableDigest"
+        },
+        "loweringDigest": {
           "$ref": "#/$defs/nullableDigest"
         }
       }

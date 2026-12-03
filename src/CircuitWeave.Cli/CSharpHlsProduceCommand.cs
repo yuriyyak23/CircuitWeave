@@ -522,6 +522,33 @@ internal static class CSharpHlsProduceCommand
                 artifacts.Single(artifact => artifact.Id == id);
             string? evidenceRtlId = selectedEvidenceRoot.RtlArtifactId;
             string? evidenceRtlSha = selectedEvidenceRoot.RtlArtifactSha256;
+            CSharpHlsPublicationArtifactPinV1? backendEmissionPin = null;
+            if (selectedEvidenceRoot.RtlStatus == "CandidateOnly")
+            {
+                if (evidenceRtlId is null || evidenceRtlSha is null ||
+                    !rootRtlAttempts.TryGetValue(binding.BindingId, out CSharpHlsRtlAttemptV1? selectedEmission) ||
+                    selectedEmission.WorkspaceReceipt is not { } emissionReceipt ||
+                    emissionReceipt.CandidateRtl.Files is not { Count: 1 } emittedRtl ||
+                    emittedRtl[0].Sha256 != evidenceRtlSha ||
+                    emissionReceipt.CanonicalHwirSha256 != selectedEvidenceRoot.CanonicalHwirSha256 ||
+                    emissionReceipt.ModuleName != selectedEvidenceRoot.ModuleName)
+                    throw new InvalidDataException("Candidate RTL is not bound to the selected root's rechecked workspace receipt.");
+                CSharpHlsBackendEmissionEvidenceV1 emissionEvidence = new(
+                    CSharpHlsBackendEmissionEvidenceCodecV1.Schema, "CandidateOnly", binding.BindingId,
+                    CSharpHlsBackendEmissionEvidenceCodecV1.ContractVersion, emissionReceipt.ModuleName,
+                    new(selectedEvidenceRoot.DesignArtifactId!, emissionReceipt.CanonicalHwirSha256),
+                    emissionReceipt.ScalarAdmissionSha256, emissionReceipt.MlirSha256, "1.160.0",
+                    emissionReceipt.CirctExecutableSha256, emissionReceipt.FileListPath,
+                    emissionReceipt.FileListSha256, emissionReceipt.VersionAuditSha256,
+                    emissionReceipt.ExportAuditSha256, emissionReceipt.CandidateRtl.LoweringDigest!,
+                    new(evidenceRtlId, evidenceRtlSha));
+                byte[] emissionBytes = CSharpHlsBackendEmissionEvidenceCodecV1.Serialize(emissionEvidence);
+                string emissionSha = Sha(emissionBytes);
+                designArtifacts.Add(new(CSharpHlsBackendEmissionEvidenceCodecV1.ArtifactId,
+                    StudioArtifactKind.CandidateRunProvenance, CSharpHlsBackendEmissionEvidenceCodecV1.FileName,
+                    emissionBytes, emissionSha));
+                backendEmissionPin = new(CSharpHlsBackendEmissionEvidenceCodecV1.ArtifactId, emissionSha);
+            }
             CSharpHlsPublicationEvidenceV3 publicationEvidence = new(
                 CSharpHlsPublicationEvidenceCodecV3.Schema, "CandidateOnly", "NotRun",
                 Sha(bytes), request.CaptureSha256, producerImageSha256, producerSourceSnapshotSha256,
@@ -541,11 +568,11 @@ internal static class CSharpHlsProduceCommand
             StudioSupplementArtifact publicationEvidenceArtifact = new(
                 CSharpHlsPublicationEvidenceCodecV3.ArtifactId, StudioArtifactKind.CandidateRunProvenance,
                 CSharpHlsPublicationEvidenceCodecV3.FileName, publicationEvidenceBytes, publicationEvidenceSha);
-            byte[] atomicReceiptBytes = CSharpHlsAtomicProducerReceiptCodecV4.Serialize(publicationEvidence);
+            byte[] atomicReceiptBytes = CSharpHlsAtomicProducerReceiptCodecV5.Serialize(publicationEvidence, backendEmissionPin);
             string atomicReceiptSha = Sha(atomicReceiptBytes);
             StudioSupplementArtifact atomicReceiptArtifact = new(
-                CSharpHlsAtomicProducerReceiptCodecV4.ArtifactId, StudioArtifactKind.CandidateRunProvenance,
-                CSharpHlsAtomicProducerReceiptCodecV4.FileName, atomicReceiptBytes, atomicReceiptSha);
+                CSharpHlsAtomicProducerReceiptCodecV5.ArtifactId, StudioArtifactKind.CandidateRunProvenance,
+                CSharpHlsAtomicProducerReceiptCodecV5.FileName, atomicReceiptBytes, atomicReceiptSha);
             var publication = new StudioCompilerPublicationRequest("csharp-hls-" + intent.SemanticId,
                 "C# HLS candidate " + intent.ModuleName, "csharp-hls-" + parsed.SnapshotDigest![..12],
                 validated.Validated, new HwTargetDescription(request.Target.Name, request.Target.Family,
@@ -611,10 +638,14 @@ internal static class CSharpHlsProduceCommand
                         mapping = designIndex.Roots.Single(r => r.RootId == binding.BindingId).RtlMapping,
                         artifactId = selectedRtlArtifactId,
                         sha256 = rtlArtifactSha,
+                        scalarAdmissionSha256 = rtlAttempt.Status == "CandidateOnly"
+                            ? rtlAttempt.WorkspaceReceipt?.ScalarAdmissionSha256 : null,
                         firtoolSha256 = rtlAttempt.CirctExecutableSha256, mlirSha256 = rtlAttempt.MlirSha256,
                         fileListSha256 = rtlAttempt.WorkspaceReceipt?.FileListSha256,
                         versionAuditSha256 = rtlAttempt.WorkspaceReceipt?.VersionAuditSha256,
-                        exportAuditSha256 = rtlAttempt.WorkspaceReceipt?.ExportAuditSha256 },
+                        exportAuditSha256 = rtlAttempt.WorkspaceReceipt?.ExportAuditSha256,
+                        loweringDigest = rtlAttempt.Status == "CandidateOnly"
+                            ? rtlAttempt.WorkspaceReceipt?.CandidateRtl.LoweringDigest : null },
                     verification = new { status = "NotRun", independentlyVerified = false },
                     manifestSha256 = manifestSha, studioSnapshotSha256 = studioSnapshotSha };
             string placeholderSha = new('0', 64);
@@ -656,8 +687,8 @@ internal static class CSharpHlsProduceCommand
                 publicationEvidence = new { schema = CSharpHlsPublicationEvidenceCodecV3.Schema,
                     artifactId = CSharpHlsPublicationEvidenceCodecV3.ArtifactId,
                     sha256 = publicationEvidenceSha },
-                atomicReceipt = new { schema = CSharpHlsAtomicProducerReceiptCodecV4.Schema,
-                    artifactId = CSharpHlsAtomicProducerReceiptCodecV4.ArtifactId,
+                atomicReceipt = new { schema = CSharpHlsAtomicProducerReceiptCodecV5.Schema,
+                    artifactId = CSharpHlsAtomicProducerReceiptCodecV5.ArtifactId,
                     sha256 = atomicReceiptSha },
                 receipt = receiptView,
                 sourceMaps = result.SourceMaps, independentlyVerified = false,

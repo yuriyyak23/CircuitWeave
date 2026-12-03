@@ -330,6 +330,90 @@ foreach (HardwareFrontendResult r in new[] { addition, subtraction, signExtensio
             .OfType<HwOperationNode>().All(n => n.Origin?.Line is > 0 && n.Origin?.Column is > 0),
         "Operation-level source locations missing");
 }
+// Test-only projection of the byte return-value arithmetic from captured
+// Utils.Increment. It deliberately omits the captured method's Flags effects.
+const string incrementProjectionSource = """
+    using System;
+    namespace GoldenShape
+    {
+        public sealed class Registers { public Flags Flags { get; } = new(); }
+        public sealed class Flags
+        {
+            public void CalcZeroFlag(ushort value) { }
+            public void CalcSignFlag(ushort value) { }
+            public void CalcParityFlag(byte value) { }
+            public void CalcAuxCarryFlag(byte value, byte mask) { }
+        }
+        public static class Words
+        {
+            public static byte IncrementLowProjection(byte a)
+            {
+                UInt16 result = (UInt16)(a + 1);
+                return (byte)(result & 0xff);
+            }
+            public static byte Increment(byte a, Registers state)
+            {
+                UInt16 result = (UInt16)(a + 1);
+                state.Flags.CalcZeroFlag(result);
+                state.Flags.CalcSignFlag(result);
+                byte bRes = (byte)(result & 0xff);
+                state.Flags.CalcParityFlag(bRes);
+                state.Flags.CalcAuxCarryFlag(bRes, 0x0F);
+                return bRes;
+            }
+        }
+    }
+    """;
+var incrementProjectionInputs = new PinnedRoslynCandidateInputs(Path,
+    AssemblyName + "_IncrementProjection", Encoding.UTF8.GetBytes(incrementProjectionSource), coreBytes);
+HardwareFrontendResult incrementProjection = Extract(incrementProjectionInputs,
+    Binding(incrementProjectionInputs, "IncrementLowProjection", ["System.Byte"], "System.Byte", 8), pins);
+Check(incrementProjection.Admission.Verdict == HwAdmissionVerdict.Admitted &&
+      incrementProjection.CandidateDesign is not null,
+    "Test-only Increment return-value projection must remain admitted: " +
+    string.Join("; ", incrementProjection.Admission.Diagnostics.Select(d => d.Code + ":" + d.Message)));
+HwValidationResult incrementProjectionValidation = new FailClosedHardwareIrValidator()
+    .Validate(incrementProjection.CandidateDesign!);
+Check(incrementProjectionValidation.Accepted,
+    "Test-only Increment return-value projection failed HWIR validation.");
+for (int value = 0; value <= byte.MaxValue; value++)
+{
+    byte expected = value == byte.MaxValue ? (byte)0 : (byte)(value + 1);
+    byte actual = (byte)Evaluate(incrementProjection.CandidateDesign!, new BigInteger(value));
+    Check(actual == expected,
+        $"Test-only Increment projection differs from independent wrap oracle at 0x{value:x2}.");
+}
+
+string incrementMaskMutantSource = incrementProjectionSource.Replace(
+    "return (byte)(result & 0xff);", "return (byte)(result & 0x7f);", StringComparison.Ordinal);
+var incrementMaskMutantInputs = new PinnedRoslynCandidateInputs(Path,
+    AssemblyName + "_IncrementMaskMutant", Encoding.UTF8.GetBytes(incrementMaskMutantSource), coreBytes);
+HardwareFrontendResult incrementMaskMutant = Extract(incrementMaskMutantInputs,
+    Binding(incrementMaskMutantInputs, "IncrementLowProjection", ["System.Byte"], "System.Byte", 8), pins);
+Check(incrementMaskMutant.Admission.Verdict == HwAdmissionVerdict.Admitted &&
+      incrementMaskMutant.CandidateDesign is not null,
+    "The bounded mask mutant should lower so the independent vector oracle can detect it.");
+int firstIncrementMaskMismatch = -1;
+for (int value = 0; value <= byte.MaxValue; value++)
+{
+    byte expected = value == byte.MaxValue ? (byte)0 : (byte)(value + 1);
+    byte actual = (byte)Evaluate(incrementMaskMutant.CandidateDesign!, new BigInteger(value));
+    if (actual != expected)
+    {
+        firstIncrementMaskMismatch = value;
+        break;
+    }
+}
+Check(firstIncrementMaskMismatch == 0x7f,
+    $"The 0x7f mask mutant must first fail at 0x7f, got 0x{firstIncrementMaskMismatch:x2}.");
+
+HardwareFrontendResult incrementEffectRefusal = Refuses("Increment", incrementProjectionSource,
+    ["System.Byte", "GoldenShape.Registers"], "System.Byte", 8);
+Check(incrementEffectRefusal.Admission.Diagnostics.Any(d => d.Code == "HWR0400") &&
+      incrementEffectRefusal.CandidateDesign is null,
+    "Captured Increment(byte, Registers) must keep refusing the non-scalar state/effect boundary with HWR0400.");
+Console.WriteLine("INCREMENT projection: 256/256 PASS; 0x7f mask mutant first mismatch=0x7f; stateful Registers method HWR0400 REFUSED");
+
 Refuses("CheckedByte", Original, ["System.Int32"], "System.Byte", 8);
 HardwareFrontendResult checkedGetLow = Refuses("CheckedGetLow", Original.Replace(
     "public static byte GetLow(int value) => unchecked((byte)(value & 0xff));",

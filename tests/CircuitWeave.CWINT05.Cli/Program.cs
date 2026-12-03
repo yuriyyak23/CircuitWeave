@@ -201,8 +201,40 @@ finally { File.Delete(requestPath); }
 string positiveRequestPath = Path.Combine(Path.GetTempPath(), "cw-hls-positive-" + Guid.NewGuid().ToString("N") + ".json");
 string publicationWorkspace = Path.Combine(Path.GetTempPath(), "cw-hls-publication-" + Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(publicationWorkspace);
-byte[] positiveSource = Encoding.UTF8.GetBytes("using CircuitWeave.Contracts; namespace HlsSmoke { public static class Logic { [HwClocked(\"clk\")] public static uint Tick(uint a) => a; [HwCombinational] public static uint Future([HwWidth(32)] uint a) => a; public static uint Add(uint a, uint b) => a <= b ? Helper.Add(a, b) : a; public static uint Subtract(uint a, uint b) => unchecked(a - b); public static uint NotEqual(uint a, uint b) => a != b ? a : b; public static uint Divide(uint a, uint b) => a / b; } [HwModule(\"FutureModule\")][HwIgnore(\"\")] public static class FutureType { [HwCombinational] public static uint Run(uint a) => a; [HwRegister(8)] public static int State; } }");
-byte[] helperSource = Encoding.UTF8.GetBytes("#if NETCOREAPP1_0_OR_GREATER\nnamespace HlsSmoke { internal static class Helper { internal static uint Add(uint a, uint b) => unchecked(a + b); } }\n#else\n#error SDK compatibility defines were not captured exactly.\n#endif\n");
+byte[] positiveSource = Encoding.UTF8.GetBytes("""
+using CircuitWeave.Contracts;
+namespace HlsSmoke
+{
+public static class Logic
+{
+[HwClocked("clk")] public static uint Tick(uint a) => a;
+[HwCombinational] public static uint Future([HwWidth(32)] uint a) => a;
+public static uint Add(uint a, uint b) => a <= b ? Helper.Add(a, b) : a;
+public static uint Subtract(uint a, uint b) => unchecked(a - b);
+public static uint NotEqual(uint a, uint b) => a != b ? a : b;
+public static uint Divide(uint a, uint b) => a / b;
+}
+[HwModule("FutureModule")][HwIgnore("")]
+public static class FutureType
+{
+[HwCombinational] public static uint Run(uint a) => a;
+[HwRegister(8)] public static int State;
+}
+}
+""");
+byte[] helperSource = Encoding.UTF8.GetBytes("""
+#if NETCOREAPP1_0_OR_GREATER
+namespace HlsSmoke
+{
+internal static class Helper
+{
+internal static uint Add(uint a, uint b) => unchecked(a + b);
+}
+}
+#else
+#error SDK compatibility defines were not captured exactly.
+#endif
+""");
 byte[] nonHardwareSource = [0xef, 0xbb, 0xbf, .. Encoding.UTF8.GetBytes("namespace HlsSmoke { [global::System.AttributeUsage(global::System.AttributeTargets.Class)] internal sealed class UiNoteAttribute : global::System.Attribute { } [UiNote] internal static class UiLabel { internal const string Value = \"source-only\"; } }")];
 string Sha(byte[] data) => Convert.ToHexString(SHA256.HashData(data)).ToLowerInvariant();
 string producerImageShaForTests = Sha("fixture-producer-image"u8.ToArray());
@@ -4730,7 +4762,7 @@ Directory.Delete(missingIdentityWorkspace, true);
           publicationEvidencePointer.GetProperty("sha256").GetString()?.Length == 64,
         "producer response must identify the manifest-included bounded evidence artifact");
     Check(atomicReceiptPointer.GetProperty("schema").GetString() ==
-              "circuitweave.csharp-hls-atomic-receipt/v4" &&
+              "circuitweave.csharp-hls-atomic-receipt/v5" &&
           atomicReceiptPointer.GetProperty("artifactId").GetString() == "csharp-hls-atomic-receipt" &&
           atomicReceiptPointer.GetProperty("sha256").GetString()?.Length == 64,
         "producer response must identify the bounded receipt committed inside the atomic artifact set");
@@ -4781,6 +4813,10 @@ Directory.Delete(missingIdentityWorkspace, true);
         "receipt must report all companion outcomes and discovered hardware-intent methods that lack an exact profile contract: " +
             receiptView.GetProperty("rtl").GetRawText() + " roots=" + receiptView.GetProperty("rootResolution").GetRawText() +
             $" checks=[rootCount:{receiptView.GetProperty("rootResolution").GetArrayLength()},tick:{receiptView.GetProperty("rootResolution").EnumerateArray().Single(r => r.GetProperty("rootId").GetString() == "hls-smoke-tick").GetProperty("start").GetInt32()}/{tickAttributeStart}+{receiptView.GetProperty("rootResolution").EnumerateArray().Single(r => r.GetProperty("rootId").GetString() == "hls-smoke-tick").GetProperty("length").GetInt32()}/{tickAttributeLength},rtlStatus:{receiptView.GetProperty("rtl").GetProperty("status").GetString()},hwir:{receiptView.GetProperty("hwir").GetRawText()},sourceMap:{receiptView.GetProperty("sourceMap").GetRawText()},toolchain:{receiptView.GetProperty("toolchain").GetRawText()}]");
+    if (receiptView.GetProperty("rtl").GetProperty("status").GetString() != "CandidateOnly")
+        Check(receiptView.GetProperty("rtl").GetProperty("scalarAdmissionSha256").ValueKind == JsonValueKind.Null &&
+              receiptView.GetProperty("rtl").GetProperty("loweringDigest").ValueKind == JsonValueKind.Null,
+            "bounded receipt must leave backend workspace digests null when RTL emission did not run");
     byte[] stableManifestBeforeOversizeCheck = await File.ReadAllBytesAsync(acceptedPointerPath);
     bool overBoundReceiptRefused = false;
     try { _ = CSharpHlsProducerReceiptContractV1.SerializeBounded(new { payload = new string('x', 512 * 1024) }); }
@@ -4899,6 +4935,50 @@ Directory.Delete(missingIdentityWorkspace, true);
     catch (InvalidDataException) { exactV4ReceiptRefused = true; }
     Check(exactV4ReceiptRefused,
         "atomic receipt v4 must refuse ExactLocationCandidate without independent source-to-RTL equivalence evidence");
+    bool exactV5ReceiptRefused = false;
+    try
+    {
+        _ = CSharpHlsAtomicProducerReceiptCodecV5.Serialize(evidenceV3Model with
+        {
+            RtlStatus = "CandidateOnly", RtlMapping = "ExactLocationCandidate",
+            Rtl = evidenceV3Model.Rtl ?? new("rtl-000", new string('b', 64))
+        }, new(CSharpHlsBackendEmissionEvidenceCodecV1.ArtifactId, new string('a', 64)));
+    }
+    catch (InvalidDataException) { exactV5ReceiptRefused = true; }
+    Check(exactV5ReceiptRefused,
+        "atomic receipt v5 must preserve Unmapped even with backend-emission evidence");
+    bool v5EmissionPinRequiredForCandidate = false;
+    try
+    {
+        _ = CSharpHlsAtomicProducerReceiptCodecV5.Serialize(evidenceV3Model with
+        {
+            RtlStatus = "CandidateOnly", RtlMapping = "Unmapped",
+            Rtl = evidenceV3Model.Rtl ?? new("rtl-000", new string('b', 64))
+        }, null);
+    }
+    catch (InvalidDataException) { v5EmissionPinRequiredForCandidate = true; }
+    Check(v5EmissionPinRequiredForCandidate,
+        "atomic receipt v5 must require a backend-emission evidence pin when candidate RTL is present");
+    CSharpHlsBackendEmissionEvidenceV1 emissionFixture = new(
+        CSharpHlsBackendEmissionEvidenceCodecV1.Schema, "CandidateOnly", evidenceV3Model.RootId,
+        CSharpHlsBackendEmissionEvidenceCodecV1.ContractVersion, receiptView.GetProperty("root").GetProperty("module").GetString()!,
+        evidenceV3Model.Hwir, new string('1', 64), new string('2', 64), "1.160.0", new string('3', 64),
+        receiptView.GetProperty("root").GetProperty("module").GetString() + ".f", new string('4', 64),
+        new string('5', 64), new string('6', 64), new string('7', 64),
+        evidenceV3Model.Rtl ?? new("rtl-000", new string('8', 64)));
+    byte[] emissionFixtureBytes = CSharpHlsBackendEmissionEvidenceCodecV1.Serialize(emissionFixture);
+    using (JsonDocument emissionFixtureDocument = JsonDocument.Parse(emissionFixtureBytes))
+        Check(emissionFixtureDocument.RootElement.GetProperty("schema").GetString() == CSharpHlsBackendEmissionEvidenceCodecV1.Schema &&
+              emissionFixtureBytes.Length <= CSharpHlsBackendEmissionEvidenceCodecV1.MaximumBytes,
+            "backend-emission evidence codec must serialize bounded positive candidate handoff evidence");
+    bool unsafeEmissionFileListRefused = false;
+    try
+    {
+        _ = CSharpHlsBackendEmissionEvidenceCodecV1.Serialize(emissionFixture with { FileListPath = "../escape.f" });
+    }
+    catch (InvalidDataException) { unsafeEmissionFileListRefused = true; }
+    Check(unsafeEmissionFileListRefused,
+        "backend-emission evidence must refuse a path that escapes the fixed relative filelist contract");
     bool exactCandidateWithoutRtlPinRefused = false;
     try
     {
@@ -4941,12 +5021,50 @@ Directory.Delete(missingIdentityWorkspace, true);
           atomicReceipt.GetProperty("capturedSources").GetProperty("sha256").GetString() ==
               artifacts.EnumerateArray().Single(a => a.GetProperty("id").GetString() == "csharp-hls-captured-sources").GetProperty("sha256").GetString() &&
           atomicReceipt.GetProperty("rtlMapping").GetString() == expectedRtlMapping &&
+          atomicReceipt.GetProperty("schema").GetString() == "circuitweave.csharp-hls-atomic-receipt/v5" &&
           atomicReceipt.GetProperty("rtlLocationMap").GetProperty("artifactId").GetString() ==
               CSharpHlsRtlLocationMapCodecV1.ArtifactId &&
           atomicReceipt.GetProperty("verificationStatus").GetString() == "NotRun" &&
           !atomicReceipt.TryGetProperty("manifestSha256", out _) &&
           !atomicReceipt.TryGetProperty("studioSnapshotSha256", out _),
         "atomic bounded receipt must bind the same request/producer and published artifact pins as the post-publication envelope without self-referential digests");
+    JsonElement emissionPin = atomicReceipt.GetProperty("backendEmission");
+    bool emissionEvidenceMatches = false;
+    if (atomicReceipt.GetProperty("rtlStatus").GetString() == "CandidateOnly")
+    {
+        Check(emissionPin.ValueKind == JsonValueKind.Object &&
+              emissionPin.GetProperty("artifactId").GetString() == CSharpHlsBackendEmissionEvidenceCodecV1.ArtifactId,
+            "atomic receipt v5 must pin backend-emission evidence for a candidate RTL output");
+        JsonElement emissionArtifact = artifacts.EnumerateArray().Single(a =>
+            a.GetProperty("id").GetString() == CSharpHlsBackendEmissionEvidenceCodecV1.ArtifactId);
+        byte[] emissionBytes = await File.ReadAllBytesAsync(ArtifactPath(CSharpHlsBackendEmissionEvidenceCodecV1.ArtifactId));
+        using JsonDocument emissionDocument = JsonDocument.Parse(emissionBytes);
+        JsonElement emission = emissionDocument.RootElement;
+        emissionEvidenceMatches = Sha(emissionBytes) == emissionArtifact.GetProperty("sha256").GetString() &&
+            Sha(emissionBytes) == emissionPin.GetProperty("sha256").GetString() &&
+            emissionBytes.Length == emissionArtifact.GetProperty("byteLength").GetInt32() &&
+            emissionBytes.Length <= CSharpHlsBackendEmissionEvidenceCodecV1.MaximumBytes &&
+            emission.GetProperty("schema").GetString() == CSharpHlsBackendEmissionEvidenceCodecV1.Schema &&
+            emission.GetProperty("status").GetString() == "CandidateOnly" &&
+            emission.GetProperty("rootId").GetString() == atomicReceipt.GetProperty("rootId").GetString() &&
+            emission.GetProperty("hwir").GetProperty("artifactId").GetString() == atomicReceipt.GetProperty("hwir").GetProperty("artifactId").GetString() &&
+            emission.GetProperty("hwir").GetProperty("sha256").GetString() == atomicReceipt.GetProperty("canonicalHwirSha256").GetString() &&
+            emission.GetProperty("rtl").GetProperty("artifactId").GetString() == atomicReceipt.GetProperty("rtl").GetProperty("artifactId").GetString() &&
+            emission.GetProperty("rtl").GetProperty("sha256").GetString() == atomicReceipt.GetProperty("rtl").GetProperty("sha256").GetString() &&
+            emission.GetProperty("scalarAdmissionSha256").GetString() == receiptView.GetProperty("rtl").GetProperty("scalarAdmissionSha256").GetString() &&
+            emission.GetProperty("loweringDigest").GetString() == receiptView.GetProperty("rtl").GetProperty("loweringDigest").GetString() &&
+            emission.GetProperty("firtoolSha256").GetString() == receiptView.GetProperty("rtl").GetProperty("firtoolSha256").GetString() &&
+            emission.GetProperty("mlirSha256").GetString()?.Length == 64 &&
+            emission.GetProperty("versionAuditSha256").GetString()?.Length == 64 &&
+            emission.GetProperty("exportAuditSha256").GetString()?.Length == 64 &&
+            atomicReceipt.GetProperty("rtlMapping").GetString() == "Unmapped" &&
+            atomicReceipt.GetProperty("verificationStatus").GetString() == "NotRun";
+    }
+    else
+        emissionEvidenceMatches = emissionPin.ValueKind == JsonValueKind.Null &&
+            !artifacts.EnumerateArray().Any(a => a.GetProperty("id").GetString() == CSharpHlsBackendEmissionEvidenceCodecV1.ArtifactId);
+    Check(emissionEvidenceMatches,
+        "backend-emission evidence must bind canonical HWIR, selected RTL and pinned firtool/audit digests without promoting mapping or verification");
     JsonElement indexArtifact = artifacts.EnumerateArray().Single(a => a.GetProperty("id").GetString() == "csharp-hls-design-index");
     byte[] designIndexBytes = await File.ReadAllBytesAsync(Path.Combine(publicationWorkspace,
         indexArtifact.GetProperty("relativePath").GetString()!));

@@ -1,0 +1,517 @@
+diff --git a/docs/csharp-hls-producer.md b/docs/csharp-hls-producer.md
+index 8f9f346..769b16e 100644
+--- a/docs/csharp-hls-producer.md
++++ b/docs/csharp-hls-producer.md
+@@ -117,7 +117,7 @@ The command lowers every companion root independently against the same pinned co
+ 
+ The source inventory includes captured file identities and source type declaration locations for Studio navigation; local-draft `members` stays empty, so these rows make no claim about method semantics. Generated files use Studio's separate `generatedSourceFiles` inventory and `generatedFiles` payload collections; ordinary captured-file counts exclude them. Paths preserve the snapshot's Windows/POSIX root syntax and are not reinterpreted on the producer host. A Windows Studio host should supply its Windows absolute display root in the snapshot even when Core capture and producer execution run under Linux. The design index and source classification are stored as `CandidateRunProvenance`; each successful canonical sidecar is a `HardwareIr` artifact whose ID and SHA are repeated in the design index. The publication is limited to 60 roots. Each successful root has a canonical HWIR sidecar; each successful non-backend root may also have a hash-bound SystemVerilog supplement, so the publisher bound is 128 supplements (60 HWIR + at most 59 extra RTL + three provenance indexes + two source artifacts). The backend root is published as the regular `rtl-000` artifact. An earlier request v4 consumer harness opened a Windows-rooted Linux producer bundle and loaded five source symbols, three ordinary captured files and one generated source; this is historical v4 compatibility evidence, not the current graph-route acceptance. The current capture v2 → request v10 route and loader acceptance are recorded in the [progress report](implementation/CW_HLS_Progress_and_Gaps_2026-11-29.md).
+ 
+-Stdout includes `circuitweave.csharp-hls-receipt/v1`. It records request/snapshot/companion SHA, the selected root and source identity (repository and full commit), per-companion exact-symbol outcomes, design-index and source-classification artifact SHAs, canonical HWIR digests, HWIR preview SHA, source-map preview SHA, RTL status and artifact SHA (when emitted), firtool/MLIR and materialization audit hashes, stable manifest SHA and Studio snapshot digest. Preview SHA and canonical HWIR digest are distinct identities. The host should persist the bounded stdout receipt alongside the returned manifest path and its own runtime pin. Root publication is candidate-only and never implies independent verification.
++Stdout includes `circuitweave.csharp-hls-receipt/v1`. It records request/snapshot/companion SHA, the selected root and source identity (repository and full commit), per-companion exact-symbol outcomes, design-index and source-classification artifact SHAs, canonical HWIR digests, HWIR preview SHA, source-map preview SHA, RTL status and artifact SHA (when emitted), scalar-admission and lowering digests from the rechecked backend workspace, firtool/MLIR and materialization audit hashes, stable manifest SHA and Studio snapshot digest. When RTL is not emitted, the backend-workspace digests are null. Atomic receipt v5 evidence must match the two digests in this bounded response. Preview SHA and canonical HWIR digest are distinct identities. The host should persist the bounded stdout receipt alongside the returned manifest path and its own runtime pin. Root publication is candidate-only and never implies independent verification.
+ For request v4 and graph request v7, that receipt also carries a bounded `generatedSources` array with each generated source path/SHA and its generator, analyzer, pre-generator snapshot, frozen sandbox request, and `StructuralOnly` / `NotEstablished` state. ProjectReference paths are qualified as `project/<projectId>/<path>` to match the Studio source inventory. Schema v1 keeps this field optional for older consumers; Core emits an empty array when no generated sources were captured.
+ 
+ ## Current boundary
+@@ -195,6 +195,8 @@ For the universal HardwareBridge refusal, the broader static graph root is `Comp
+ 
+ New publications use [publication evidence v3](../schemas/csharp-hls-publication-evidence.v3.schema.json) and [atomic receipt v4](../schemas/csharp-hls-atomic-receipt.v4.schema.json). The manifest pins the bounded atomic receipt artifact, which binds request SHA and producer image/source-snapshot identity to captured sources, source inventory, canonical HWIR and its distinct preview SHA, design index, and candidate RTL/location map. After publication, the bounded stdout receipt adds the manifest and Studio snapshot digests; it is a separate post-publication receipt, not a manifest artifact, avoiding a self-reference cycle. Both receipts are <=512 KiB. Candidate RTL remains `CandidateOnly`; missing or ambiguous source ancestry remains `Unmapped`.
+ 
++The current Core implementation adds [backend-emission evidence v1](../schemas/csharp-hls-backend-emission-evidence.v1.schema.json) and atomic receipt v5 ([schema](../schemas/csharp-hls-atomic-receipt.v5.schema.json)). When the selected root actually emits RTL, the manifest includes a bounded artifact connecting its canonical HWIR pin to scalar-admission and MLIR digests, pinned firtool identity, the workspace filelist and tool-audit digests, lowering digest, and the published RTL pin. Receipt v5 requires this artifact exactly when `rtlStatus` is `CandidateOnly`; otherwise the pin is null. This proves producer-stage handoff provenance within the candidate route, not independent RTL correctness or source-to-signal location lineage. `rtlMapping` therefore remains `Unmapped`, and verification remains `NotRun`. The Windows CWINT05 path exercises the no-RTL branch; a fresh Linux firtool publication and standard non-WinUI Studio admission are still required before claiming a live v5 emission handoff.
++
+ For each analyzer-bearing compilation node, require captured generated bytes or an explicit zero-output observation with its signed execution attestation. Missing evidence refuses with `CWHLS1017`. Producer execution checks the configured trust key. Preserve the observation labels `StructuralOnly / NotEstablished`.
+ 
+ The pinned v13 route has produced a second exact-root 8080 candidate from the unchanged Core ProjectEvaluated capture: `Utils.GetHigh(int) → byte`. Its typed context binds signed i32 input, arithmetic right shift by 8, `& 0xff`, unchecked truncation to unsigned i8, and explicit combinational latency 0 / II 1. The root-bound request and publication pins are recorded in the [GetHigh handoff receipt](../artifacts/csharp-hls/m0-8080-capture-20261202/gethigh-live-v1/gethigh-live-handoff-receipt-v1.json). Source→HWIR is `Partial`; source→RTL remains `Unmapped`; the RTL and target remain `CandidateOnly` / `NotEstablished`. This reuse of existing captured Core bytes does not resolve the separate universal HardwareBridge `CWHLS3001` fresh-capture refusal.
+diff --git a/docs/current/STATUS.md b/docs/current/STATUS.md
+index 7f834f6..da7900a 100644
+--- a/docs/current/STATUS.md
++++ b/docs/current/STATUS.md
+@@ -6,9 +6,10 @@
+ |---|---|
+ | Capture and generator lineage | Core binds exact capture bytes and external SHA to typed context, companions and root selection. Analyzer-bearing nodes require generated bytes or an explicit signed zero-output observation. Missing evidence refuses with `CWHLS1017`. Retain `StructuralOnly / NotEstablished`. |
+ | M0 capture 8080 | Exact Core capture `fb8da335…bd171d` (23,122,283 bytes) now completes the v15 producer route using typed context; runtime/profile gates, exact-capture smoke and standard Studio loader passed. Fresh Core Release CLI retry on 2026-12-03 refused `CWHLS3001` (exit 2; no capture file); props SHA `6663c9…605048` differs from approved `71571d…221fa9`, targets `0d8d8f…bd533` differs from approved `f04194…ca0309`. Proposed [ADR-0022](../adr/ADR-0022-imported-msbuild-edge-effects.md) defines a fail-closed imported-effects contract; it does not admit these inputs. [Fresh retry receipt](../../artifacts/csharp-hls/m0-hardwarebridge-capture-refusal-20261203/capture-retry-receipt.json). Owner: universal HardwareBridge; missing contract: approved versioned import/effects pins covering evaluated import set. Retry only after HB publishes those pins and Core binds them. v15 handoff details: [receipt](../../artifacts/csharp-hls/m0-8080-capture-20261202/live-handoff-v15-summary-20261203.json).|
+-| M1/M5/M7 | Matrix and bounded frontend tests are in the [language and architecture matrix](../implementation/CW_HLS_language_and_architecture_matrix_2026-12-01.md). Exact captured root `Utils.GetLow(ushort)` now passes v13 route and ordinary Studio loader (capture `fb8da335…bd171d`, request `3c0a906c…e46d21`, route receipt `26769bd6…50ec18`, canonical HWIR `3cd44af8…5f23be`, preview SHA `19baf9a9…e8f0c9`, RTL `6038c780…d40e4f`). CWINT06 Release passed 134,592 vectors including all 65,536 UInt16 inputs versus an independently compiled unsigned reference; checked narrowing refused `HWR0404`, and the `0xff→0x7f` mask mutant was detected. A new exhaustive check compiled the exact captured `Utils.cs` bytes with test-only stubs for unrelated flag calls, then compared all 65,536 source outputs to the manifest-pinned candidate RTL in Icarus; the width mutant failed at `0x0080`. [Source/RTL equivalence receipt](../../artifacts/csharp-hls/m0-8080-capture-20261202/getlow-u16-live-v2/source-rtl-equivalence-v1.json), SHA-256 `86f3ddc7c83b9fc050bb804e5ed9b9bea5cce613204e1ec2feee98bc41cd83d7`. This establishes functional equivalence over the UInt16 domain; it does not prove producer-origin/source-location mapping, so Source→RTL remains `Unmapped`. Source→HWIR remains `Partial`, Source→RTL `Unmapped`, RTL `CandidateOnly`, hardware timing/provenance `NotEstablished`; target qualification `NotEstablished`. CWINT05 Release passed against the current Core tree: `CW-INT-05 real DI + cancellation/refusal: Passed`; log `TempEnv/cwint05-mapping-current-20261202.log` (24,968 bytes, SHA-256 `6c06b7705e6b4d0ab58069483737af0dfa33da3b0be7727bd32b6e9abcb6f12c`). Target `CWINT05.Cli` Release build passed with 0 warnings/0 errors; log SHA-256 `0470d01f4eb7fb1275bb085d6239c567675194a589938dd61dee700a22173234`. Current non-WinUI Studio loader smoke admitted the publication and refused tampered/incomplete mapping evidence; log SHA-256 `9002ca4c1c1b7b0d8193bfb36dac1d60752ef6ef5ec84406d97176e8f705d228`. Full [GetLow(ushort) handoff receipt](../../artifacts/csharp-hls/m0-8080-capture-20261202/getlow-u16-live-v2/getlow-u16-live-handoff-receipt-v1.json). Independent GetHigh(ushort) source-byte comparison now passes 65,536 vectors and detects the `[15:8]→[14:7]` mutant ([receipt](../../artifacts/csharp-hls/m0-8080-capture-20261202/gethigh-u16-live-v1/source-rtl-equivalence-v1/source-rtl-equivalence-v1.json)); this is functional evidence only, so Source→RTL stays `Unmapped` and target qualification `NotEstablished`. |
++| M1/M5/M7 | Matrix and bounded frontend tests are in the [language and architecture matrix](../implementation/CW_HLS_language_and_architecture_matrix_2026-12-01.md). Exact captured root `Utils.GetLow(ushort)` now passes v13 route and ordinary Studio loader (capture `fb8da335…bd171d`, request `3c0a906c…e46d21`, route receipt `26769bd6…50ec18`, canonical HWIR `3cd44af8…5f23be`, preview SHA `19baf9a9…e8f0c9`, RTL `6038c780…d40e4f`). CWINT06 Release passed 134,592 vectors including all 65,536 UInt16 inputs versus an independently compiled unsigned reference; checked narrowing refused `HWR0404`, and the `0xff→0x7f` mask mutant was detected. A new exhaustive check compiled the exact captured `Utils.cs` bytes with test-only stubs for unrelated flag calls, then compared all 65,536 source outputs to the manifest-pinned candidate RTL in Icarus; the width mutant failed at `0x0080`. [Source/RTL equivalence receipt](../../artifacts/csharp-hls/m0-8080-capture-20261202/getlow-u16-live-v2/source-rtl-equivalence-v1.json), SHA-256 `86f3ddc7c83b9fc050bb804e5ed9b9bea5cce613204e1ec2feee98bc41cd83d7`. This establishes functional equivalence over the UInt16 domain; it does not prove producer-origin/source-location mapping, so Source→RTL remains `Unmapped`. Source→HWIR remains `Partial`, Source→RTL `Unmapped`, RTL `CandidateOnly`, hardware timing/provenance `NotEstablished`; target qualification `NotEstablished`. CWINT05 Release passed against the current Core tree: `CW-INT-05 real DI + cancellation/refusal: Passed`; log `TempEnv/cwint05-mapping-current-20261202.log` (24,968 bytes, SHA-256 `6c06b7705e6b4d0ab58069483737af0dfa33da3b0be7727bd32b6e9abcb6f12c`). Target `CWINT05.Cli` Release build passed with 0 warnings/0 errors; log SHA-256 `0470d01f4eb7fb1275bb085d6239c567675194a589938dd61dee700a22173234`. Current non-WinUI Studio loader smoke admitted the publication and refused tampered/incomplete mapping evidence; log SHA-256 `9002ca4c1c1b7b0d8193bfb36dac1d60752ef6ef5ec84406d97176e8f705d228`. Full [GetLow(ushort) handoff receipt](../../artifacts/csharp-hls/m0-8080-capture-20261202/getlow-u16-live-v2/getlow-u16-live-handoff-receipt-v1.json). Independent GetHigh(ushort) source-byte comparison now passes 65,536 vectors and detects the `[15:8]→[14:7]` mutant ([receipt](../../artifacts/csharp-hls/m0-8080-capture-20261202/gethigh-u16-live-v1/source-rtl-equivalence-v1/source-rtl-equivalence-v1.json), SHA-256 `17e1fd8ddc78ef39f133dac730679b14db16539151a68fe57e5cf7aa603fe528`); this is functional evidence only, so Source→RTL stays `Unmapped` and target qualification `NotEstablished`.  The captured `Increment(byte, Registers)` return arithmetic has a test-only projection (256/256 vectors; `0x7f` mask mutant detected), while the effectful method still refuses `HWR0400`; no captured method lowering is claimed ([receipt](../../artifacts/csharp-hls/m0-8080-capture-20261202/increment-byte-projection-cwint06-20261203/increment-byte-projection-receipt.json), SHA-256 `3ed72d84be71492715a08c2b7e9e91f24a2cb16770f2b6a9e4a308b90de4992b`). |
+ | M6/M8 publication | v15 atomic receipt v4 SHA `7f15d1f72de0c5c2ab098f2b0d89d3dea383557ce4033fd13107653919c1a0a2` binds request `4e1dbc0605dfda5066fea855e382ed8de4cb3a0777cb7176db6225a4bcb204b2` and producer identity to captured sources/inventory, canonical HWIR and CandidateOnly RTL. Canonical HWIR SHA `a852ac61966c634458771b950ec641f814903a277b4c42344d4c86faf1b21e6a` differs from preview SHA `501f83d4af19c2673bc373777f9abd2ef78c12818bb87c2970014dcbff69918b`. Six root-bound Source→HWIR rows remain `Partial`; Source→RTL `Unmapped`, RTL verification `NotRun`, target qualification `NotEstablished`. Studio non-WinUI runtime/profile gates, exact-capture route and ordinary loader passed; tampered/incomplete mapping refused. [v15 handoff](../../artifacts/csharp-hls/m0-8080-capture-20261202/live-handoff-v15-summary-20261203.json).|
+ | M6 root binding | Core design-index v3 validation now requires a `Partial` Source→HWIR relation to include a `Primary` row bound to the selected root path/SHA and symbol identity, with the row span contained by the selected declaration. CWINT05 Release positive and valid-dependency root-rebind refusal passed (run SHA `2d3e6b1cfde3eab05c804e47450773ca826b4ee0a50a7859a90db2f5f0dd9073`; [receipt](../../artifacts/csharp-hls/m0-8080-capture-20261202/m6-primary-root-mapping-check-20261203.json), SHA `db2c531776149ac835ec7c9533cf39f0876d523d3a8a1837a7b050b2310e66d4`). The guard and LF-normalized Linux helpers are in v15 image; runtime/profile gates, exact-capture route and standard Studio loader pass. The manifest-pinned atomic receipt records 6 root-bound `Primary` rows; Source→RTL remains `Unmapped`, RTL `CandidateOnly`, and target qualification `NotEstablished`. |
++| M6 backend-emission evidence | Core emits bounded `circuitweave.csharp-hls-backend-emission-evidence/v1` when selected-root RTL is actually emitted, pinning canonical HWIR, scalar-admission digest, MLIR SHA, firtool version/SHA, workspace filelist and tool-audit digests, lowering digest, and exact published RTL. Atomic receipt v5 requires this pin iff RTL is `CandidateOnly`, while Source→RTL stays `Unmapped` and verification `NotRun`. The bounded producer response now exposes scalar-admission and lowering digests from the rechecked workspace receipt; Studio requires equality with v1 evidence (while accepting older v1 receipts with those optional fields absent when RTL is not emitted). Core CLI Release build and CWINT05 Release positive/unsafe-filelist refusal passed. The retained v5 fixture has `RTL=NotRun` and `backendEmission=null`; Studio's standard non-WinUI loader admitted it and preserved null evidence. An additional synthetic v5 `CandidateOnly` fixture traversed the backend-emission validator and refused mismatched scalar-admission and lowering digests; it does not claim actual RTL emission. [Candidate-path loader log](../../../CircuitWeave-Studio-main/TempEnv/csharp-hls-v5-candidate-positive-20261203.log), 1,120 bytes, SHA-256 `3562E9E0735F0B96E39415B4A1986BA0EBAAD42CA8EBE4CE574C637F6908765F`. [NotRun loader log](../../../CircuitWeave-Studio-main/TempEnv/csharp-hls-v5-loader-20261203.log), 872 bytes, SHA-256 `A061322090AFFC79BDCB4CE9A01767FAC934B17533A180B74EF64CF41C0AAC8E`. Actual v5 candidate emission remains `NotRun` because WSL lacks dotnet and firtool; Source→RTL remains `Unmapped`, independent RTL verification `NotRun`, and target qualification `NotEstablished`. Latest Core logs: [CWINT05](../../TempEnv/cwint05-m6-pins-20261203.log), 24,968 bytes, SHA-256 `19EB538A2332038E0759C8358E68A85C9A22DC567BD18117402F45449ED2BDEA`; [CLI build](../../TempEnv/csharp-hls-m6-pins-build-20261203.log), SHA-256 `F7820F603810687FB249B8F979C9314057756955AC8A3096A0C8BA1E4C89BBDC`. |
+ | Runtime | v13 machine-local route installed and Studio non-WinUI runtime/profile gates passed: lock `57677d9a51083a27528e707324c2f1163b629d3d7743446235d33fbc649d9d27`, 7,405 files / 997,827,545 bytes, identity `96310FC786E54FF909C5771A689BF6E2071E9FC7FAE7B21B01828360166BD934`, source snapshot `7f13f3904789d919c34b979f9f62e92e50e8a904bf6a357365b4b609ec32a8d2`, host pins `7d92b6f795199c13048ae4ae3c6df2fa9fec0cbe69ba93bd76468d7e4d2dcf53`, route profile `9c458ba3c50b82c618280a37e294f18ffdb4a95929c3c79d6d53b678bb8b7257`. Studio non-WinUI runtime and route-profile gates were rerun: both passed for the same inventory and identity ([recheck receipt](../../../CircuitWeave-Studio-main/artifacts/csharp-hls-m6map-2026-12-02/nonwinui-runtime-profile-recheck-v1.json)). A separate v13 candidate outer host-profile gate also passed for request `33813e77049bbb754aae38b5ced9ef15cbb0cde8bb2afab406cba8b36c242af9`, validating Core runtime/image lock, WSL runtime and the 118-file firtool closure with mutation refusals ([recheck v2](../../../CircuitWeave-Studio-main/artifacts/csharp-hls-m6map-2026-12-02/nonwinui-runtime-profile-recheck-v2.json)); the active sample profile remains v9, and reproducible distribution remains `NotEstablished`. The `generator-host-pins` tool's `execution: NotRun` means it computes pins without running generators; the v13 live route used the pinned host successfully. Host prerequisites were also provisioned and recorded separately ([receipt](../../../CircuitWeave-Studio-main/TempEnv/csharp-hls-host-provision-20261202/host-provisioning-receipt.json), SHA-256 `4d237115aa6b96398b59b49dc43d07907ec7c5eb63f772eebb2ad636b4d95a1b`): host attestation is ephemeral, the local signing key matches its pinned public key but custody remains `NotEstablished`, and provisioning has `execution: NotRun`. Reproducible distribution remains `NotEstablished`. See [v13 receipt](../../artifacts/csharp-hls/m0-8080-capture-20261202/generator-route-runtime-m6map-handoff-receipt-v13.json).
+ 
+ | Host preflight | Read-only v15 provisioner `--check` passed on 2026-12-03: effective Ubuntu 26.04, active service cgroup and `.wslconfig` validated; budget attestation `NotRun`. Receipt [host check](../../artifacts/csharp-hls/m0-8080-capture-20261202/host-prerequisites-readonly-check-v15-20261203.json), SHA-256 `1bb33bffa468e1fabfae7e6e98e728756aff7bf88c9e75d9205b091f594b6748`. Key custody, upstream source authentication and reproducible distribution remain `NotEstablished`. |
+diff --git a/docs/implementation/CW_HLS_Progress_and_Gaps_2026-11-29.md b/docs/implementation/CW_HLS_Progress_and_Gaps_2026-11-29.md
+index b3e2518..15dc4a5 100644
+--- a/docs/implementation/CW_HLS_Progress_and_Gaps_2026-11-29.md
++++ b/docs/implementation/CW_HLS_Progress_and_Gaps_2026-11-29.md
+@@ -1,6 +1,6 @@
+ # C# HLS producer: current progress and open work
+ 
+-**State checked:** 2026-12-03 against Core `HEAD` `c4c4b09624e55a54f73d31991e3b1cba65f52b13`, Studio `HEAD` `38f9bd6ea4caca5fdd2216eabe1c097bcefe1ca1`, universal HardwareBridge `HEAD` `ba3db063654a83cbefe4a551d178cb58d1bbd70f`, and current local runtime artifacts. This file is a concise navigation summary. Detailed wire contracts and dated evidence belong in the linked contract and status documents below.
++**State checked:** 2026-12-03 against Core `HEAD` `a2c0f51b121862ad658273d149f3e5832885ae03`, Studio `HEAD` `4f6e95924c695e4ea8b15605a3cd1ed1c995612c`, universal HardwareBridge `HEAD` `ba3db063654a83cbefe4a551d178cb58d1bbd70f`, and current local runtime artifacts. This file is a concise navigation summary. Detailed wire contracts and dated evidence belong in the linked contract and status documents below.
+ 
+ ## Current implementation
+ 
+@@ -16,19 +16,22 @@ M6/M8 host handoff was rechecked read-only on 2026-12-03, then v15 live executio
+ 
+ ## Verified current slices
+ 
+-- **M0 exact capture and live GetLow candidate:** Exact capture SHA `fb8da335c72210c852ba77c6a7d9d3e5aceb7a7facc46bb3f4688452c7bd171d` (23,122,283 bytes; 9 sources/176 references). v13 live route now passes with attached capture `8e3d6945d746962997da6bc3c70a8b15fefbf967649989fb46fa73285b85dc46`, request `afecce49a77c21805b9224766c9cb6925903fdd58150cd8bc4ab87e91e268aec`, route receipt `1612fe95e398d29f9a40bee5c26fb428c0a2b06a77eaa1e72a96049790c79000`, manifest `0f4f4e136e615668b95147e44114d69a5787677efb08a37a639ed083d5161a79`, snapshot `5cebba7177b30578704bafee2e8c1a157b3f7ec2cb18c3ab877aa7e63981378e`. Normal Studio loader passed. Canonical HWIR is SHA `a852ac61966c634458771b950ec641f814903a277b4c42344d4c86faf1b21e6a`; preview SHA `501f83d4af19c2673bc373777f9abd2ef78c12818bb87c2970014dcbff69918b`; RTL SHA `d5fecbb6070b7dcf2d677f8ff59b89f51e3af2827b4d8064d5b94dcc83b495a5` remains CandidateOnly. Source→HWIR `Partial`, Source→RTL `Unmapped`, target qualification `NotEstablished`. Universal HardwareBridge still refuses `CWHLS3001`; HB owns approval of exact imports/effects pins before a fresh capture. Current evidence: [reconciliation v4](../../artifacts/csharp-hls/m0-8080-capture-20261202/semantic-candidate-getlow-v1/getlow-live-host-reconciliation-v4.json), SHA `a64c982ce6e872497bf1407b8bfc9e276c05fa3a7a3c8592ff367c743bd5903e`.
++- **M0 exact capture and live GetLow candidate:** Exact capture SHA `fb8da335c72210c852ba77c6a7d9d3e5aceb7a7facc46bb3f4688452c7bd171d` (23,122,283 bytes; 9 sources/176 references). The v15 producer route, root-bound mapping guard and ordinary Studio loader passed; exact pins, request `4e1dbc0605dfda5066fea855e382ed8de4cb3a0777cb7176db6225a4bcb204b2`, manifest, atomic receipt, canonical HWIR/preview distinction and candidate RTL are in the [v15 handoff summary](../../artifacts/csharp-hls/m0-8080-capture-20261202/live-handoff-v15-summary-20261203.json). Source→HWIR remains `Partial` (6 root-bound rows), Source→RTL `Unmapped`, RTL `CandidateOnly`, target qualification `NotEstablished`.
+ - **M1/M5/M7 `GetLow(ushort)` exact captured root:** Bound `emu8080.Core.Utils.GetLow(System.UInt16):System.Byte` to the current ProjectEvaluated capture (capture SHA `fb8da335c72210c852ba77c6a7d9d3e5aceb7a7facc46bb3f4688452c7bd171d`, source SHA `1f8e84a067973e2629bf33d8ae128984a25ade69bab9c21fec1e0b114caf77b6`, span UTF-16 `1012/105`). v13 route and ordinary Studio loader passed: attached capture `439fb249a86c3f6529560d384e479c0b933c95f9179a6424b35f39815bc2e1bf`, request `3c0a906cf51243fda813c2af699e856c784b6892c09647251afc601068e46d21`, route receipt `26769bd66164d03d57ad5e098584532404993513b49711d6f72d96f0eb50ec18`. Canonical HWIR `3cd44af837163cac8a217c7ec80907baa34ae23169743caf2d3876ec0d5f23be`; preview SHA `19baf9a91c9658eba8a1dc67e0c09df589da4a8cd115bb966c9eaea950e8f0c9`; RTL SHA `6038c7802eedbb0c6a231aae9e3aa48bf846fb5c9866cd29bd293b97fcd40e4f`. CWINT06 Release passed 134,592 vectors overall, including all 65,536 UInt16 inputs against a separate unsigned reference; checked narrowing refused `HWR0404`, and an accepted `0xff→0x7f` HWIR mutation was caught. Icarus 12.0 independently passed all 65,536 candidate RTL inputs (`input % 256`) and caught a `[7:0]→[6:0]` mutant at `0x0080`. The 18-file, 211,579-byte publication copy matched every source file SHA and was reopened by ordinary Studio loader. Source→HWIR `Partial`; Source→RTL `Unmapped`; RTL and publication `CandidateOnly`; candidate combinational intent, source provenance and target qualification remain `NotEstablished`. [Handoff receipt](../../artifacts/csharp-hls/m0-8080-capture-20261202/getlow-u16-live-v2/getlow-u16-live-handoff-receipt-v1.json).
+ - **M1/M5/M7 `GetHigh` exact captured root:** Reused exact Core capture SHA `fb8da335c72210c852ba77c6a7d9d3e5aceb7a7facc46bb3f4688452c7bd171d` and bound a new typed companion/context to captured `Utils.GetHigh(int)` (source SHA `1f8e84a067973e2629bf33d8ae128984a25ade69bab9c21fec1e0b114caf77b6`, span UTF-16 `892/110`). Fresh v13 route and ordinary Studio loader passed: attached capture `bc45c55fdd5f09c16417f926505ed272c09623ebc81dfaa99431c26d36591a40`, request `7067776ace835c6d1c00695b86c80fd8ced8484f5ce1858a7c7f1ad6d40ba801`, route receipt `39506f8a4bccc3057ed53232241413ce93f108b01413903554d35f1733052a8c`, manifest `7141ed11865a0d71844c14a417db516e25e92306412e5a9ceb8734a9f3f6cec7`, snapshot `5cebba7177b30578704bafee2e8c1a157b3f7ec2cb18c3ab877aa7e63981378e`. Canonical HWIR SHA `856804b2aadfe502847b635316e4c31a72dd32f7d9f1ef3ee7050f149f5e4f2e`; preview SHA `af7bf4f5773eafe6340b95fa8904d39ee1721c8df6da39973dcb86a52a62ba0b`; RTL SHA `2257ba683528e20b741c20ef906324fb90801260aa2339e5934e21b7bb8d74c2`. Source→HWIR is `Partial` (12 validated rows), Source→RTL `Unmapped`, RTL `CandidateOnly`. Independent Icarus 12.0 passed 1,792 vectors and detected a shift-offset mutant. Target qualification remains `NotEstablished`; generator/source provenance labels remain `StructuralOnly / NotEstablished`. Full [handoff receipt](../../artifacts/csharp-hls/m0-8080-capture-20261202/gethigh-live-v1/gethigh-live-handoff-receipt-v1.json). Fresh HardwareBridge capture still refuses `CWHLS3001`; this GetHigh route reused the existing exact Core capture and does not close that external gate.
+ - **M1/M5/M7 `GetValue` exact captured root:** Reused the same exact Core capture and bound captured `Utils.GetValue(byte hi, byte lo): ushort`, span UTF-16 `1250/113`, to a new typed v13 request. Request `6858e2390237e6e3c8d5311fadb0e8be7daa7c879f420c07d8f94cd06df009ff`; attached capture `9080389945520059e73ba14f87ad60c098adf9b252d9ac09a8852094f336197f`; route receipt `c4bfa3fa20049e2c6bdbb91fc99f70c6d89967d8ede9562fd501612883e74cc6`; manifest `ce122d2305b32db91324188f534999513a4261c8dcfe28f0f658ba595429b7ed`. Canonical HWIR `419b4c6d38b785f8f91348135e6ae379d3da987aaa3793652a7174b5dfd06d77` differs from preview SHA `a8231809da6d4a1d29dca424a88bd6b4125e977044936602dc032b9e0d6584ee`; Source→HWIR `Partial` (12 rows), Source→RTL `Unmapped`, RTL `CandidateOnly`. Standard Studio loader passed. Icarus passed all 65,536 byte pairs and detected swapped bytes; CWINT06 Release passed 69,056-vector differential, mutation, and refusal/replay checks. Candidate intent and provenance remain unqualified; target qualification `NotEstablished`. Full [GetValue handoff receipt](../../artifacts/csharp-hls/m0-8080-capture-20261202/getvalue-live-v1/getvalue-live-handoff-receipt-v1.json). New HB capture still refuses `CWHLS3001`.
+ - **Cross-host graph root and v11 runtime:** Core validates canonical Windows drive-rooted paths lexically and checks containment without rewriting capture bytes. Rebuilt Core CLI SHA-256 `2ffa6c4c8c4a2c423070072e9badd8244416c8878f9f2007f9d2ca18fbee712b` accepted unchanged capture bytes on Ubuntu; relative-root mutation refused `CWHLS3003`. Core producer image SHA-256 `3db859cb98e6bb45bbd852279f8fa8f24250dded0ef361cf299320267067ef28`, source snapshot `35a551ebb8ca9aa30dab7dc880cab5c3772ab658c4ddfdf6d0e7dbdaa2208fe6`; runtime lock SHA `dc0aed6b0f914feae55329d242ac8b32972b051f52f21b0dba07e2d428a8c9c5`, 334 files / 122,943,541 bytes. Reacquired Ubuntu 26.04 system tree matches signed source evidence (6,213 files / 2,804,573,794 bytes, SHA `0a4a7e553b60e1430ef78f3a4ca1a6852caa27779f6f96c4fdcd227ca72604e1`). Installed route v11 lock SHA `5342755d58d26b253838e29c5af95dac0c0c512e89fbb0c88796efe726aaed78`, 7,405 files / 997,823,580 bytes; Studio non-WinUI closure, route-profile and host-profile gates pass on clean install. After two refusals on an ephemeral `/run` reset, the successful live route held the same WSL distro instance so the wrapper could mint short-lived budget/pin attestation and finish producer + loader (Studio log SHA `d103bf5d6f345d6ee76a5a737aa3ab9708187d1b9ff669199f22fe7eee00abc4`). Host pins SHA `2c9249d47c362e338bffb9b45c4163a4892bd6398087a3eaa9f621e8ea82410b`; clean profile v3 SHA `5f97003e1c7dfaf859d341d82f516abd73b5a64c194785c96de34a4fc42a9480`. A sandbox-request outer host gate refusal for missing firtool pins is not an environment verdict. A fresh signed zero-output observation and exact capture attachment now exist (see adjacent M0 entry). CWINT05 Release suite now passes after Core canonicalizes the NuGet package root before containment validation; it exercised the `Example.Dependency/1.0.0` positive PackageReference, graph-root positive/escape refusal and new lexical Windows-root validation. Log: `TempEnv/cwint05-followup-20261202/cwint05.log`, 1,551,274 bytes, SHA `b6c8e98d315e44ab20ac49708935c19e2515ea971d4802f8b0c14aba8c977d79`. The production fix is in `CSharpHlsProjectCaptureV1.cs`; source test is in `tests/CircuitWeave.CWINT05.Cli/Program.cs`. A typed live request, canonical HWIR, candidate RTL, atomic publication and loader pass now exist; source identity and hardware intent are still not admitted. These artifacts do not establish target qualification or reproducible distribution.
+-- **M0 separate HardwareBridge blocker:** A fresh universal companion capture on clean HardwareBridge HEAD `ba3db063654a83cbefe4a551d178cb58d1bbd70f` refuses `CWHLS3001`. `Directory.Build.props` SHA `6663c9a5341b25cf874702d17dda96b363bc6652bd11f864dc32e8150e605048` differs from Core pin `71571d1d9e049febfd0d7b025984b566bc6b19ab13b4a86fbf4850279f221fa9`; `Directory.Build.targets` SHA `0d8d8fa9816b0288982c4416ea3d3c97349213d574724af2b6d848a6ec4bd533` differs from pin `f04194038e80d29464b02ae9eacae1ef1cfc80ca5a0f713de1f62b4debca0309`, while child `SdkRoslynHost.targets` still matches its pin. Refusal/import-review receipts are in [`m0-hardwarebridge-capture-refusal-20261202`](../../artifacts/csharp-hls/m0-hardwarebridge-capture-refusal-20261202/). Review is `Unreviewed / NotAdmitted`: 5 projects, 8 unique inputs / 9,844 bytes, six unresolved edges total: five implicit `Microsoft.NET.Sdk` imports and one ProjectReference outside the declared graph root; no evaluation or capture ran. Owner is universal HardwareBridge. Missing contract: explicit versioned capture lane and reviewed exact import/effect pins covering the current machine-local fixture props, conditional `ProjectReference AdditionalProperties`/child-global values, and conditional Roslyn PackageReference update; Core currently admits neither those props nor effects. The lane must bind whether fixtures are enabled and avoid `Exists()`-selected machine paths/stale Core HEAD defaults. The approved graph root must include the sibling `HybridCPU_Platform.Contracts` edge and account for pinned SDK implicit imports. Repeat evaluation/capture only after HB owner approval, Core accepts the matching bounded contract, and every changed import/effect pin is exact; do not promote observed hashes alone.
+-- **M0 broader static graph review:** Re-ran Core `review-imports` with graph root `C:\Users\Yuriy\Desktop\HybridCPU Compilers\Compilers`, so the static ProjectReference walk now includes the sibling `HybridCPU_Platform.Contracts` project instead of reporting it outside the root. The report binds six project files and nine inputs / 10,590 bytes; contracts project SHA-256 `7af725572ca982bf6c2e0ac19bfb2ace3f2e0f19d47c82ded475be0abb9ecce6`. Report SHA-256 `759abcb6f88f3d6936746baaea06c43e1bbe2aa2e9f5a6994c30d589125b3246`. It is still `Unreviewed / NotAdmitted`; all six implicit SDK imports remain unresolved and no MSBuild evaluation/capture was run. This improves the owner review packet but does not clear `CWHLS3001` or replace HB approval of pins/effects. [Review report](../../artifacts/csharp-hls/m0-hardwarebridge-capture-refusal-20261202/import-review-graphroot-compilers-v1.json).
++- **M0 separate HardwareBridge blocker:** A fresh Core Release CLI ProjectEvaluated capture retry on 2026-12-03 against clean universal HardwareBridge HEAD `ba3db063654a83cbefe4a551d178cb58d1bbd70f` refused `CWHLS3001` (exit 2; no capture file). `Directory.Build.props` observed SHA `6663c9a5341b25cf874702d17dda96b363bc6652bd11f864dc32e8150e605048` differs from Core pin `71571d1d9e049febfd0d7b025984b566bc6b19ab13b4a86fbf4850279f221fa9`; `Directory.Build.targets` SHA `0d8d8fa9816b0288982c4416ea3d3c97349213d574724af2b6d848a6ec4bd533` differs from `f04194038e80d29464b02ae9eacae1ef1cfc80ca5a0f713de1f62b4debca0309`. HardwareBridge owns approval for exact import/effect pins, conditional child globals/package update, and resolved SDK closure. Retry only after it approves and Core binds those exact pins; see [fresh receipt](../../artifacts/csharp-hls/m0-hardwarebridge-capture-refusal-20261203/capture-retry-receipt.json) and [proposed ADR-0022](../adr/ADR-0022-imported-msbuild-edge-effects.md).
++- **M0 static import evidence:** The v2 review includes six project files and nine inputs / 10,590 bytes, but retains six unresolved implicit SDK-import edges, no evaluation/capture, and `Unreviewed / NotAdmitted` with `closureComplete=false`; it is source evidence, not owner approval. [Review report](../../artifacts/csharp-hls/m0-hardwarebridge-capture-refusal-20261202/import-review-graphroot-compilers-sdk-11.0.100-v2.json), SHA-256 `3a754c79337c70b4a8885e7b88780effa79c03d8eb873a86cb4aa85cd73b28de`.
+ - **M0 explicit SDK bootstrap evidence:** Added static review schema v2 without changing the v1 report shape when SDK arguments are absent. The real HardwareBridge graph review pins the current local `.NET SDK 11.0.100` `Microsoft.NET.Sdk/Sdk.props` (2,616 bytes, SHA-256 `6f780a1a07bfb2558bd91cd55521781de6133b281c5115d238b6abcc4a4e5dd7`) and `Sdk.targets` (4,878 bytes, SHA-256 `f2bf9e519db99b5be9c12e27b335cb95a35149c48867cca914dba9f9bf5e1dfe`) as exact bytes. Report SHA-256 `3a754c79337c70b4a8885e7b88780effa79c03d8eb873a86cb4aa85cd73b28de`; six SDK imports remain unresolved, closure/evaluation/capture remain false, status `Unreviewed / NotAdmitted`. Local candidate bytes are not proof of SDK selection, authenticated provenance, import closure or HB approval. [v2 review](../../artifacts/csharp-hls/m0-hardwarebridge-capture-refusal-20261202/import-review-graphroot-compilers-sdk-11.0.100-v2.json).
+ - **M1 frontend:** The 8080 `Utils.GetValue(byte, byte)` captured-code slice passed all 65,536 octet input combinations using an independently compiled, differently named reference method. Checked conversion refused. The existing depth-five scalar return case also passed boundary/deterministic comparison, while depth six remains refused with `HWR0407`. This narrow fixture does not admit the whole captured project or establish RTL behavior.
+-- **M1/M5/M7 `GetHigh(ushort)` live exact root:** v13 route/producer/ordinary Studio loader passed over the existing exact capture. Request `e4a667a32a551d643af48dab40d9b3607cb5504018299873b4560a355e86f03b`, attached capture `62b74c22a9c91e10f34ee4fceaf0b2c69ad8c7e9ee67bc85a3df362556f83c8e`, route receipt `9f5dc25dd63718d743e70e80035ff066b823cf0115030fbc640808efc27855cb`, manifest `087a2832d27561a9f1683be6a95586426c2960ab76543997254e9b0e5a5c5e2d`. Canonical HWIR `b40c9450c62b722b104fc29a15c3fe6cfeac61603f2fb92d2b1bbe39614d4251` differs from preview `b33ebce13d9f8e5e19e0df3205cadb078c86c6840b7307f27d293d6f9f24f04a`; Source→HWIR `Partial` (13 rows), Source→RTL `Unmapped`, RTL `CandidateOnly`. Icarus passed 65,536 values and detected a shift-offset mutant. The saved `pwsh` handoff verifier independently checked all route/publication pins and byte-identical Core/Studio workspaces. Target qualification remains `NotEstablished`; [receipt](../../artifacts/csharp-hls/m0-8080-capture-20261202/gethigh-u16-live-v1/gethigh-u16-live-handoff-receipt-v1.json).
++- **M1/M5/M7 `GetHigh(ushort)` live exact root:** v13 route/producer/ordinary Studio loader passed over the existing exact capture. Request `e4a667a32a551d643af48dab40d9b3607cb5504018299873b4560a355e86f03b`, attached capture `62b74c22a9c91e10f34ee4fceaf0b2c69ad8c7e9ee67bc85a3df362556f83c8e`, route receipt `9f5dc25dd63718d743e70e80035ff066b823cf0115030fbc640808efc27855cb`, manifest `087a2832d27561a9f1683be6a95586426c2960ab76543997254e9b0e5a5c5e2d`. Canonical HWIR `b40c9450c62b722b104fc29a15c3fe6cfeac61603f2fb92d2b1bbe39614d4251` differs from preview `b33ebce13d9f8e5e19e0df3205cadb078c86c6840b7307f27d293d6f9f24f04a`; Source→HWIR `Partial` (13 rows), Source→RTL `Unmapped`, RTL `CandidateOnly`. Icarus passed 65,536 values and detected a shift-offset mutant. The saved `pwsh` handoff verifier independently checked all route/publication pins and byte-identical Core/Studio workspaces. Target qualification remains `NotEstablished`; [receipt](../../artifacts/csharp-hls/m0-8080-capture-20261202/gethigh-u16-live-v1/gethigh-u16-live-handoff-receipt-v1.json). Independent exact-source comparison compiles manifest-pinned `Utils.cs` and checks 65,536 outputs against this RTL; all pass, while the `[15:8]→[14:7]` mutant fails at `0x0080`. [Source/RTL equivalence receipt](../../artifacts/csharp-hls/m0-8080-capture-20261202/gethigh-u16-live-v1/source-rtl-equivalence-v1/source-rtl-equivalence-v1.json), SHA-256 `17e1fd8ddc78ef39f133dac730679b14db16539151a68fe57e5cf7aa603fe528`. Source→RTL lineage remains `Unmapped`; target qualification `NotEstablished`.
++- **M1/M5/M7 byte arithmetic boundary:** CWINT06 Release added a pure test-only projection for captured `Utils.Increment` return arithmetic: all 256 byte inputs pass an independent oracle; the `0x7f` mask mutant fails at `0x7f`; the full `Increment(byte, Registers)` fixture refuses `HWR0400` with no candidate. It does not lower the captured stateful method, and RTL is `NotRun`. [Receipt](../../../artifacts/csharp-hls/m0-8080-capture-20261202/increment-byte-projection-cwint06-20261203/increment-byte-projection-receipt.json), SHA-256 `3ed72d84be71492715a08c2b7e9e91f24a2cb16770f2b6a9e4a308b90de4992b`.
+ - **M1 `GetParity(byte)` evidence and refusal:** the raw ProjectEvaluated capture and published captured-source inventory contain the same pinned `Utils.cs` bytes (SHA `1f8e84a067973e2629bf33d8ae128984a25ade69bab9c21fec1e0b114caf77b6`, 2,501 bytes); all 256 captured table entries match an independent even-popcount reference. The field is mutable `static byte[]`; immutable ROM intent is not established. CWINT06's synthetic pinned-source case admits a same-fixture scalar bool comparison and refuses the `GetParity`-shaped array element with `HWR0407` and no candidate. The Release build passed (0 warnings/errors); the 69,056-vector suite and mutation/refusal replay passed (log SHA `288e93f542c6d8c8798eb8670ceaa85e8ffdaf58816a5620b9a867380d995875`). Exact captured-root producer refusal is now confirmed: span UTF-16 `1373/100`; the v13 route produced attached capture `55a7d903481f29f71ae18aff46bc42a9b00582ffdc54d203629067b65c401b2d`, request `8e6ea578f65cc4bbf2451dd13d9aa9e11a8f60b6a48d6afd74a7c82525480609`, and route receipt `ef6cf2e24d7a0fec0f82bbf68646991296c510166803e12da9000cc4d5022283`. Signed zero-output analyzer observation is recorded as `StructuralOnly / NotEstablished`. Exact root resolution passed; producer refused with `CWHLS2001` / `HWR0407` for array access. No candidate was produced. Earlier `CWHLS1017`, `CWHLS4001`, and initial bad-span `CWHLS1106` attempts are superseded. See the [exact route/producer refusal receipt](../../artifacts/csharp-hls/m0-8080-capture-20261202/getparity-exact-root-v1/exact-root-route-producer-refusal-v1.json). Proposed [ADR-0021](../adr/ADR-0021-immutable-combinational-rom-lookup.md) leaves HWIR unchanged; see [source verification](../../artifacts/csharp-hls/m0-8080-capture-20261202/gethigh-u16-live-v1/getparity-captured-source-verification-v1.json) and [frontend receipt](../../artifacts/csharp-hls/m0-8080-capture-20261202/gethigh-u16-live-v1/getparity-bounded-frontend-refusal-v1.json).
+ - **M2–M4 admission boundary:** [ADR-0020](../adr/ADR-0020-bounded-state-memory-timing-admission.md) accepts keeping `hwir/v0.1` and current exact scalar/clocked profiles while preserving refusal for implicit C# state/effects and memory/array access. It does not define CPU-wide behavior or introduce a new schema.
+ - **M6 publication:** Exact RTL location claims are refused without independent lineage evidence. Core and Studio non-WinUI readers enforce `Unmapped` for unsupported mappings. The native Studio loader admitted a live v4 receipt and matched request, producer, source, HWIR and RTL pins; negative mapping cases refused. Receipt SHA-256 is `b67a85238d0416246d1f5c713238899542627b22d980e9e2082df7c9101fc257`, request SHA-256 is `03571c0f405cf7a93119266a0c24fd1715b9d23bf38c10cf521d2c2c68e0055a`. A separate Icarus check for the v9 published unsigned 32-bit `hls-smoke-add` direct-wrap RTL fixture passed 263 vectors and detected an XOR mutant at vector 3. Receipt: `artifacts/csharp-hls/rtl-verifier-v4/finalhandoff9-live-rtl-check.json`, 1,936 bytes, SHA-256 `13d8a26ee14cc64d990b4f97e2d7db36bdc75ecb3251e1f5ed6c926a79f9ec2f`. These results are scoped to their fixtures and do not qualify 8080 RTL or target readiness. Details of the Studio run are in the [Studio non-WinUI status](../../../CircuitWeave-Studio-main/docs/current/STATUS.md).
++- **M6 backend-emission evidence (2026-12-03):** Core emits bounded `circuitweave.csharp-hls-backend-emission-evidence/v1` from the rechecked scalar workspace receipt and atomic receipt v5. It binds selected root, canonical HWIR, scalar-admission digest, MLIR SHA, firtool version/SHA, filelist and version/export audit digests, lowering digest and published RTL pin; receipt v5 requires it exactly when selected-root RTL is `CandidateOnly`. Core CLI Release build passed with 0 warnings/errors; CWINT05 Release passed codec positive and unsafe-filelist refusal. The retained producer fixture has atomic v5, `RTL=NotRun`, and a null emission pin. After the Studio non-WinUI reader learned to admit the valid body-expression inventory point, the standard loader admitted this fixture and matched request/producer/source/HWIR/RTL pins; mapping mutation refusals and null-emission preservation also passed. Log: [Studio v5 loader gate](../../../CircuitWeave-Studio-main/TempEnv/csharp-hls-v5-loader-20261203.log), 872 bytes, SHA-256 `A061322090AFFC79BDCB4CE9A01767FAC934B17533A180B74EF64CF41C0AAC8E`. WSL has cgroup v2 but neither dotnet nor firtool, so actual v5 candidate emission remains `NotRun`; Source→RTL remains `Unmapped`, independent verification `NotRun`, target qualification `NotEstablished`. Core logs: `TempEnv/cwint05-backend-emission-v5-20261203.log`, SHA-256 `C83CFD4D803C92C8FBF7C0E9075600A3DC1093EF2FEFA012BF46C407D46813DB`; retained publication `TempEnv/cwint05-backend-emission-v5-publication-run-20261203.log`; CLI build `TempEnv/csharp-hls-cli-v5-build-20261203.log`, SHA-256 `12869C38515AC5505598C31AC135977A28BBFBE408FB1E0E71845AFB7097B571`.
++- **M6 backend-emission digest cross-binding (2026-12-03):** The bounded producer response now exposes `scalarAdmissionSha256` and `loweringDigest` from the rechecked workspace receipt when RTL is `CandidateOnly`; Studio v5 admission compares both to the manifest-pinned emission evidence. Older non-emitted v1 responses may omit these additive fields. Core CLI build passed (0 errors; 387 warnings, predominantly existing XML-doc and nullable warnings) and CWINT05 Release passed with the new null/cross-binding assertions. Studio ToolProviders Smoke Release build passed with 0 warnings/errors. The standard loader gate accepted the retained v5 `RTL=NotRun` publication, then a synthetic `CandidateOnly` receipt traversed the backend-emission positive path and rejected mismatched scalar-admission and lowering digests. The synthetic fixture tests consumer contract only; actual candidate emission remains `NotRun` because the checked WSL distributions lack dotnet/firtool. Log: [Studio candidate-path gate](../../../CircuitWeave-Studio-main/TempEnv/csharp-hls-v5-candidate-positive-20261203.log), 1,120 bytes, SHA-256 `3562E9E0735F0B96E39415B4A1986BA0EBAAD42CA8EBE4CE574C637F6908765F`; latest Core CWINT05 log `TempEnv/cwint05-m6-pins-20261203.log`, SHA-256 `19EB538A2332038E0759C8358E68A85C9A22DC567BD18117402F45449ED2BDEA`; CLI build `TempEnv/csharp-hls-m6-pins-build-20261203.log`, SHA-256 `F7820F603810687FB249B8F979C9314057756955AC8A3096A0C8BA1E4C89BBDC`.
+ - **M6 Source→HWIR validator:** Core validates source-span hashes, UTF-16 coordinates, canonical HWIR endpoint uniqueness and `HwSourceOrigin`; CWINT05 positive and missing-ID/bad-span negatives pass (build log SHA `13607a7f2ee47c9994b186da0cc15e98040847e262406a9530fa62c8e7db368a`, run SHA `890bc15bc25c6828597d9c9bfca6527ba1f954ee767445d166d58b8fb3af771f`). The 2026-12-03 selected-root guard binds every retained `Primary` row to selected root path/SHA and symbol identity and requires declaration containment; missing Primary linkage returns `Unmapped`. CWINT05 Release positive/refusal run passed (log 24,968 bytes, SHA-256 `2d3e6b1cfde3eab05c804e47450773ca826b4ee0a50a7859a90db2f5f0dd9073`; [receipt](../../artifacts/csharp-hls/m0-8080-capture-20261202/m6-primary-root-mapping-check-20261203.json), SHA-256 `db2c531776149ac835ec7c9533cf39f0876d523d3a8a1837a7b050b2310e66d4`). This guard is built into v15 producer image `f18dbf9327c8628c3a6bb007e680e5b3e1265bff9e948993878a12a58da1fca1`, installed in Studio. Runtime/profile gates, exact-capture route and standard loader passed; the Studio loader also admitted all 6 `Partial` Source→HWIR rows and refused tampered/incomplete mapping evidence. The v15 atomic receipt binds request `4e1dbc0605dfda5066fea855e382ed8de4cb3a0777cb7176db6225a4bcb204b2` and producer identity to captured sources, canonical HWIR and CandidateOnly RTL; see the [handoff summary](../../artifacts/csharp-hls/m0-8080-capture-20261202/live-handoff-v15-summary-20261203.json). Source→RTL remains `Unmapped`, target qualification `NotEstablished`.
+ - **M6 Studio consumer validation:** The non-WinUI `CSharpHlsDesignIndexReader` revalidates v3 `Partial` rows against the manifest-admitted canonical HWIR artifact and captured source inventory/text, including endpoint uniqueness/origins, source/span digests, UTF-16 coordinates, full supported simple inventoried member signatures and declaration containment. Reader-path positive fixtures cover zero- and two-parameter methods; a second-parameter mismatch refuses. It also refuses duplicate HWIR properties, coordinated unknown-member rebinding, excess endpoints (>100,000), Unmapped-with-rows, Partial-without-rows, missing source inventory/text, and missing canonical HWIR bytes. Release ToolProviders Smoke build passed with 0 warnings/errors; standalone smoke against the saved GetHigh(ushort) v13 publication passed the real loader positive and tampered/incomplete mapping negatives. Source→RTL remains `Unmapped`. See [Studio current status](../../../CircuitWeave-Studio-main/docs/current/STATUS.md).
+ - **Runtime handoff:** The historical machine-local v10 bundle is present at `CircuitWeave-Studio-main\TempEnv\Relocated-AppData\CircuitWeaveStudio\CSharpHlsGeneratorRoute-finalhandoff10-2026-12-01`. It contains 7,423 files / 998,613,600 bytes; route lock SHA-256 is `d69b509f838105ada7c85b71275fe953ae4d62f792891a655081aad4ab0d75f6`. The lock binds source snapshot `773375d422faa20511aa512667894d29849c280e952f117847a5ef0b52cdd63c` and producer image `40ee58254c6c03bdeac628b9e7e862d244e4d61094a91f11d9852b9e8903ec34`. Installed host-pins SHA-256 is `d56d2525b5ade58efd21d711cefa105b84d0e551ef594d04e9df5b4ea0c6fd45`. This is a local installation record, not independently established upstream provenance or portable redistribution evidence.
+diff --git a/docs/implementation/CW_HLS_language_and_architecture_matrix_2026-12-01.md b/docs/implementation/CW_HLS_language_and_architecture_matrix_2026-12-01.md
+index 8e24938..86bb19e 100644
+--- a/docs/implementation/CW_HLS_language_and_architecture_matrix_2026-12-01.md
++++ b/docs/implementation/CW_HLS_language_and_architecture_matrix_2026-12-01.md
+@@ -1,9 +1,10 @@
+ # C# HLS language and architecture decision matrix
+ 
+-**Evidence basis:** Core working tree reviewed on 2026-12-02 at HEAD `c4c4b09624e55a54f73d31991e3b1cba65f52b13`, including local CWINT05 and CWINT06 changes. The modernization roadmap remains proposed. This matrix covers bounded source admission and the existing HWIR validator.
++**Evidence basis:** Core working tree reviewed on 2026-12-03 at HEAD `a2c0f51b121862ad658273d149f3e5832885ae03`, including local CWINT05 and CWINT06 changes. The modernization roadmap remains proposed. This matrix covers bounded source admission and the existing HWIR validator.
+ 
+ **Latest route evidence (2026-12-02):** The M6 validator is included in v13 producer image `b9244f251bc2a69a211af48bdd03f2971e0e0ef8822bdb861a3d1a2ae05f3433`; the same exact Core capture now has successful GetLow(int), GetLow(ushort), GetHigh(int), GetValue, and GetHigh(ushort) root-bound producer routes and ordinary Studio loader passes. All are `CandidateOnly`; Source→HWIR is `Partial`, Source→RTL `Unmapped`, and target qualification `NotEstablished`. See [GetHigh(ushort) receipt](../../artifacts/csharp-hls/m0-8080-capture-20261202/gethigh-u16-live-v1/gethigh-u16-live-handoff-receipt-v1.json), [GetValue receipt](../../artifacts/csharp-hls/m0-8080-capture-20261202/getvalue-live-v1/getvalue-live-handoff-receipt-v1.json), [GetHigh(int) receipt](../../artifacts/csharp-hls/m0-8080-capture-20261202/gethigh-live-v1/gethigh-live-handoff-receipt-v1.json), [GetLow(int) reconciliation v4](../../artifacts/csharp-hls/m0-8080-capture-20261202/semantic-candidate-getlow-v1/getlow-live-host-reconciliation-v4.json), and [GetLow(ushort) receipt](../../artifacts/csharp-hls/m0-8080-capture-20261202/getlow-u16-live-v2/getlow-u16-live-handoff-receipt-v1.json).
+-**Independent RTL check (2026-12-03):** The GetHigh(ushort) manifest-pinned candidate RTL was compared against all 65,536 outputs computed by compiling the exact captured `Utils.cs` bytes (SHA-256 `1f8e84a067973e2629bf33d8ae128984a25ade69bab9c21fec1e0b114caf77b6`) with inert stubs only for unrelated methods. Icarus Verilog 12.0 passed the full UInt16 domain; changing `[15:8]` to `[14:7]` failed at input `0x0080`. [Evidence receipt](../../artifacts/csharp-hls/m0-8080-capture-20261202/gethigh-u16-live-v1/source-rtl-equivalence-v1/source-rtl-equivalence-v1.json). This establishes functional equivalence for these RTL bytes only; Source→RTL remains `Unmapped`, RTL is `CandidateOnly`, and target qualification is `NotEstablished`.
++**Independent RTL check (2026-12-03):** The GetHigh(ushort) manifest-pinned candidate RTL was compared against all 65,536 outputs computed by compiling the exact captured `Utils.cs` bytes (SHA-256 `1f8e84a067973e2629bf33d8ae128984a25ade69bab9c21fec1e0b114caf77b6`) with inert stubs only for unrelated methods. Icarus Verilog 12.0 passed the full UInt16 domain; changing `[15:8]` to `[14:7]` failed at input `0x0080`. [Evidence receipt](../../artifacts/csharp-hls/m0-8080-capture-20261202/gethigh-u16-live-v1/source-rtl-equivalence-v1/source-rtl-equivalence-v1.json), SHA-256 `17e1fd8ddc78ef39f133dac730679b14db16539151a68fe57e5cf7aa603fe528`. This establishes functional equivalence for these RTL bytes only; Source→RTL remains `Unmapped`, RTL is `CandidateOnly`, and target qualification is `NotEstablished`.
++**Increment byte return-value projection (2026-12-03):** The exact captured `Utils.Increment(byte, Registers)` computes `(UInt16)(a + 1)` then `(byte)(result & 0xff)`, but also mutates Flags and has a non-scalar `Registers` argument. CWINT06 now tests only a separately named, pure `IncrementLowProjection(byte)`—Byte is unsigned u8; `a + 1` promotes to signed Int32 and ranges 1..256; the UInt16 cast is in range; `& 0xff` yields 0..255; final 0xff wraps to 0. All 256 inputs pass an independent wrap oracle; an `0x7f` mask mutant first fails at `0x7f`. The complete effectful method still refuses with `HWR0400` and produces no candidate. This is primitive coverage, not admission/lowering of the captured method; RTL is `NotRun`. [Receipt](../../../artifacts/csharp-hls/m0-8080-capture-20261202/increment-byte-projection-cwint06-20261203/increment-byte-projection-receipt.json), SHA-256 `3ed72d84be71492715a08c2b7e9e91f24a2cb16770f2b6a9e4a308b90de4992b`.
+ 
+ ## Bounded frontend admission today
+ 
+diff --git a/schemas/csharp-hls-receipt.v1.schema.json b/schemas/csharp-hls-receipt.v1.schema.json
+index 723b42d..0e17a81 100644
+--- a/schemas/csharp-hls-receipt.v1.schema.json
++++ b/schemas/csharp-hls-receipt.v1.schema.json
+@@ -580,6 +580,9 @@
+         "sha256": {
+           "$ref": "#/$defs/nullableDigest"
+         },
++        "scalarAdmissionSha256": {
++          "$ref": "#/$defs/nullableDigest"
++        },
+         "firtoolSha256": {
+           "$ref": "#/$defs/nullableDigest"
+         },
+@@ -594,6 +597,9 @@
+         },
+         "exportAuditSha256": {
+           "$ref": "#/$defs/nullableDigest"
++        },
++        "loweringDigest": {
++          "$ref": "#/$defs/nullableDigest"
+         }
+       }
+     },
+diff --git a/src/CircuitWeave.Cli/CSharpHlsProduceCommand.cs b/src/CircuitWeave.Cli/CSharpHlsProduceCommand.cs
+index 0adeba9..81346f2 100644
+--- a/src/CircuitWeave.Cli/CSharpHlsProduceCommand.cs
++++ b/src/CircuitWeave.Cli/CSharpHlsProduceCommand.cs
+@@ -522,6 +522,33 @@ internal static class CSharpHlsProduceCommand
+                 artifacts.Single(artifact => artifact.Id == id);
+             string? evidenceRtlId = selectedEvidenceRoot.RtlArtifactId;
+             string? evidenceRtlSha = selectedEvidenceRoot.RtlArtifactSha256;
++            CSharpHlsPublicationArtifactPinV1? backendEmissionPin = null;
++            if (selectedEvidenceRoot.RtlStatus == "CandidateOnly")
++            {
++                if (evidenceRtlId is null || evidenceRtlSha is null ||
++                    !rootRtlAttempts.TryGetValue(binding.BindingId, out CSharpHlsRtlAttemptV1? selectedEmission) ||
++                    selectedEmission.WorkspaceReceipt is not { } emissionReceipt ||
++                    emissionReceipt.CandidateRtl.Files is not { Count: 1 } emittedRtl ||
++                    emittedRtl[0].Sha256 != evidenceRtlSha ||
++                    emissionReceipt.CanonicalHwirSha256 != selectedEvidenceRoot.CanonicalHwirSha256 ||
++                    emissionReceipt.ModuleName != selectedEvidenceRoot.ModuleName)
++                    throw new InvalidDataException("Candidate RTL is not bound to the selected root's rechecked workspace receipt.");
++                CSharpHlsBackendEmissionEvidenceV1 emissionEvidence = new(
++                    CSharpHlsBackendEmissionEvidenceCodecV1.Schema, "CandidateOnly", binding.BindingId,
++                    CSharpHlsBackendEmissionEvidenceCodecV1.ContractVersion, emissionReceipt.ModuleName,
++                    new(selectedEvidenceRoot.DesignArtifactId!, emissionReceipt.CanonicalHwirSha256),
++                    emissionReceipt.ScalarAdmissionSha256, emissionReceipt.MlirSha256, "1.160.0",
++                    emissionReceipt.CirctExecutableSha256, emissionReceipt.FileListPath,
++                    emissionReceipt.FileListSha256, emissionReceipt.VersionAuditSha256,
++                    emissionReceipt.ExportAuditSha256, emissionReceipt.CandidateRtl.LoweringDigest!,
++                    new(evidenceRtlId, evidenceRtlSha));
++                byte[] emissionBytes = CSharpHlsBackendEmissionEvidenceCodecV1.Serialize(emissionEvidence);
++                string emissionSha = Sha(emissionBytes);
++                designArtifacts.Add(new(CSharpHlsBackendEmissionEvidenceCodecV1.ArtifactId,
++                    StudioArtifactKind.CandidateRunProvenance, CSharpHlsBackendEmissionEvidenceCodecV1.FileName,
++                    emissionBytes, emissionSha));
++                backendEmissionPin = new(CSharpHlsBackendEmissionEvidenceCodecV1.ArtifactId, emissionSha);
++            }
+             CSharpHlsPublicationEvidenceV3 publicationEvidence = new(
+                 CSharpHlsPublicationEvidenceCodecV3.Schema, "CandidateOnly", "NotRun",
+                 Sha(bytes), request.CaptureSha256, producerImageSha256, producerSourceSnapshotSha256,
+@@ -541,11 +568,11 @@ internal static class CSharpHlsProduceCommand
+             StudioSupplementArtifact publicationEvidenceArtifact = new(
+                 CSharpHlsPublicationEvidenceCodecV3.ArtifactId, StudioArtifactKind.CandidateRunProvenance,
+                 CSharpHlsPublicationEvidenceCodecV3.FileName, publicationEvidenceBytes, publicationEvidenceSha);
+-            byte[] atomicReceiptBytes = CSharpHlsAtomicProducerReceiptCodecV4.Serialize(publicationEvidence);
++            byte[] atomicReceiptBytes = CSharpHlsAtomicProducerReceiptCodecV5.Serialize(publicationEvidence, backendEmissionPin);
+             string atomicReceiptSha = Sha(atomicReceiptBytes);
+             StudioSupplementArtifact atomicReceiptArtifact = new(
+-                CSharpHlsAtomicProducerReceiptCodecV4.ArtifactId, StudioArtifactKind.CandidateRunProvenance,
+-                CSharpHlsAtomicProducerReceiptCodecV4.FileName, atomicReceiptBytes, atomicReceiptSha);
++                CSharpHlsAtomicProducerReceiptCodecV5.ArtifactId, StudioArtifactKind.CandidateRunProvenance,
++                CSharpHlsAtomicProducerReceiptCodecV5.FileName, atomicReceiptBytes, atomicReceiptSha);
+             var publication = new StudioCompilerPublicationRequest("csharp-hls-" + intent.SemanticId,
+                 "C# HLS candidate " + intent.ModuleName, "csharp-hls-" + parsed.SnapshotDigest![..12],
+                 validated.Validated, new HwTargetDescription(request.Target.Name, request.Target.Family,
+@@ -611,10 +638,14 @@ internal static class CSharpHlsProduceCommand
+                         mapping = designIndex.Roots.Single(r => r.RootId == binding.BindingId).RtlMapping,
+                         artifactId = selectedRtlArtifactId,
+                         sha256 = rtlArtifactSha,
++                        scalarAdmissionSha256 = rtlAttempt.Status == "CandidateOnly"
++                            ? rtlAttempt.WorkspaceReceipt?.ScalarAdmissionSha256 : null,
+                         firtoolSha256 = rtlAttempt.CirctExecutableSha256, mlirSha256 = rtlAttempt.MlirSha256,
+                         fileListSha256 = rtlAttempt.WorkspaceReceipt?.FileListSha256,
+                         versionAuditSha256 = rtlAttempt.WorkspaceReceipt?.VersionAuditSha256,
+-                        exportAuditSha256 = rtlAttempt.WorkspaceReceipt?.ExportAuditSha256 },
++                        exportAuditSha256 = rtlAttempt.WorkspaceReceipt?.ExportAuditSha256,
++                        loweringDigest = rtlAttempt.Status == "CandidateOnly"
++                            ? rtlAttempt.WorkspaceReceipt?.CandidateRtl.LoweringDigest : null },
+                     verification = new { status = "NotRun", independentlyVerified = false },
+                     manifestSha256 = manifestSha, studioSnapshotSha256 = studioSnapshotSha };
+             string placeholderSha = new('0', 64);
+@@ -656,8 +687,8 @@ internal static class CSharpHlsProduceCommand
+                 publicationEvidence = new { schema = CSharpHlsPublicationEvidenceCodecV3.Schema,
+                     artifactId = CSharpHlsPublicationEvidenceCodecV3.ArtifactId,
+                     sha256 = publicationEvidenceSha },
+-                atomicReceipt = new { schema = CSharpHlsAtomicProducerReceiptCodecV4.Schema,
+-                    artifactId = CSharpHlsAtomicProducerReceiptCodecV4.ArtifactId,
++                atomicReceipt = new { schema = CSharpHlsAtomicProducerReceiptCodecV5.Schema,
++                    artifactId = CSharpHlsAtomicProducerReceiptCodecV5.ArtifactId,
+                     sha256 = atomicReceiptSha },
+                 receipt = receiptView,
+                 sourceMaps = result.SourceMaps, independentlyVerified = false,
+diff --git a/src/CircuitWeave.Cli/CSharpHlsPublicationEvidenceV1.cs b/src/CircuitWeave.Cli/CSharpHlsPublicationEvidenceV1.cs
+index 4198222..2cb76e1 100644
+--- a/src/CircuitWeave.Cli/CSharpHlsPublicationEvidenceV1.cs
++++ b/src/CircuitWeave.Cli/CSharpHlsPublicationEvidenceV1.cs
+@@ -305,3 +305,50 @@ internal static class CSharpHlsAtomicProducerReceiptCodecV4
+         return bytes;
+     }
+ }
++
++internal sealed record CSharpHlsAtomicProducerReceiptV5(
++    string Schema, string Status, string VerificationStatus, string RequestSha256, string? CaptureSha256,
++    string ProducerImageSha256, string ProducerSourceSnapshotSha256, string SnapshotSha256, string CompanionSha256,
++    CSharpHlsPublicationArtifactPinV1 SourceInventory, CSharpHlsPublicationArtifactPinV1 CapturedSources,
++    CSharpHlsPublicationArtifactPinV1 SourceClassification, string RootId, string CanonicalHwirSha256,
++    CSharpHlsPublicationArtifactPinV1 Hwir, CSharpHlsPublicationArtifactPinV1 DesignIndex,
++    string? RtlStatus, string? RtlMapping, CSharpHlsPublicationArtifactPinV1? Rtl,
++    CSharpHlsPublicationArtifactPinV1 RtlLocationMap,
++    CSharpHlsPublicationArtifactPinV1? BackendEmission);
++
++internal static class CSharpHlsAtomicProducerReceiptCodecV5
++{
++    public const string Schema = "circuitweave.csharp-hls-atomic-receipt/v5";
++    public const string ArtifactId = CSharpHlsAtomicProducerReceiptCodecV4.ArtifactId;
++    public const string FileName = "csharp-hls-atomic-receipt.v5.json";
++    private static readonly JsonSerializerOptions Json = new()
++    {
++        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
++        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
++        WriteIndented = false,
++        MaxDepth = 8
++    };
++
++    public static byte[] Serialize(CSharpHlsPublicationEvidenceV3 evidence,
++        CSharpHlsPublicationArtifactPinV1? backendEmission)
++    {
++        ArgumentNullException.ThrowIfNull(evidence);
++        _ = CSharpHlsPublicationEvidenceCodecV3.Serialize(evidence);
++        if (evidence.RtlMapping != "Unmapped" ||
++            (evidence.RtlStatus == "CandidateOnly") != (backendEmission is not null) ||
++            backendEmission is not null &&
++                (backendEmission.ArtifactId != CSharpHlsBackendEmissionEvidenceCodecV1.ArtifactId ||
++                 backendEmission.Sha256.Length != 64 || backendEmission.Sha256.Any(ch => ch is not (>= '0' and <= '9' or >= 'a' and <= 'f'))))
++            throw new InvalidDataException("Atomic receipt v5 requires Unmapped RTL locations and a matching backend-emission pin exactly when candidate RTL is present.");
++        CSharpHlsAtomicProducerReceiptV5 receipt = new(Schema, evidence.Status, evidence.VerificationStatus,
++            evidence.RequestSha256, evidence.CaptureSha256, evidence.ProducerImageSha256,
++            evidence.ProducerSourceSnapshotSha256, evidence.SnapshotSha256, evidence.CompanionSha256,
++            evidence.SourceInventory, evidence.CapturedSources, evidence.SourceClassification, evidence.RootId,
++            evidence.CanonicalHwirSha256, evidence.Hwir, evidence.DesignIndex, evidence.RtlStatus,
++            evidence.RtlMapping, evidence.Rtl, evidence.RtlLocationMap, backendEmission);
++        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(receipt, Json);
++        if (bytes.Length is < 1 or > CSharpHlsProducerReceiptContractV1.MaximumBytes)
++            throw new InvalidDataException("CWHLS2003: Atomic producer receipt v5 exceeds its 512 KiB bound.");
++        return bytes;
++    }
++}
+diff --git a/tests/CircuitWeave.CWINT05.Cli/Program.cs b/tests/CircuitWeave.CWINT05.Cli/Program.cs
+index 3743ed1..30becf5 100644
+--- a/tests/CircuitWeave.CWINT05.Cli/Program.cs
++++ b/tests/CircuitWeave.CWINT05.Cli/Program.cs
+@@ -201,8 +201,40 @@ finally { File.Delete(requestPath); }
+ string positiveRequestPath = Path.Combine(Path.GetTempPath(), "cw-hls-positive-" + Guid.NewGuid().ToString("N") + ".json");
+ string publicationWorkspace = Path.Combine(Path.GetTempPath(), "cw-hls-publication-" + Guid.NewGuid().ToString("N"));
+ Directory.CreateDirectory(publicationWorkspace);
+-byte[] positiveSource = Encoding.UTF8.GetBytes("using CircuitWeave.Contracts; namespace HlsSmoke { public static class Logic { [HwClocked(\"clk\")] public static uint Tick(uint a) => a; [HwCombinational] public static uint Future([HwWidth(32)] uint a) => a; public static uint Add(uint a, uint b) => a <= b ? Helper.Add(a, b) : a; public static uint Subtract(uint a, uint b) => unchecked(a - b); public static uint NotEqual(uint a, uint b) => a != b ? a : b; public static uint Divide(uint a, uint b) => a / b; } [HwModule(\"FutureModule\")][HwIgnore(\"\")] public static class FutureType { [HwCombinational] public static uint Run(uint a) => a; [HwRegister(8)] public static int State; } }");
+-byte[] helperSource = Encoding.UTF8.GetBytes("#if NETCOREAPP1_0_OR_GREATER\nnamespace HlsSmoke { internal static class Helper { internal static uint Add(uint a, uint b) => unchecked(a + b); } }\n#else\n#error SDK compatibility defines were not captured exactly.\n#endif\n");
++byte[] positiveSource = Encoding.UTF8.GetBytes("""
++using CircuitWeave.Contracts;
++namespace HlsSmoke
++{
++public static class Logic
++{
++[HwClocked("clk")] public static uint Tick(uint a) => a;
++[HwCombinational] public static uint Future([HwWidth(32)] uint a) => a;
++public static uint Add(uint a, uint b) => a <= b ? Helper.Add(a, b) : a;
++public static uint Subtract(uint a, uint b) => unchecked(a - b);
++public static uint NotEqual(uint a, uint b) => a != b ? a : b;
++public static uint Divide(uint a, uint b) => a / b;
++}
++[HwModule("FutureModule")][HwIgnore("")]
++public static class FutureType
++{
++[HwCombinational] public static uint Run(uint a) => a;
++[HwRegister(8)] public static int State;
++}
++}
++""");
++byte[] helperSource = Encoding.UTF8.GetBytes("""
++#if NETCOREAPP1_0_OR_GREATER
++namespace HlsSmoke
++{
++internal static class Helper
++{
++internal static uint Add(uint a, uint b) => unchecked(a + b);
++}
++}
++#else
++#error SDK compatibility defines were not captured exactly.
++#endif
++""");
+ byte[] nonHardwareSource = [0xef, 0xbb, 0xbf, .. Encoding.UTF8.GetBytes("namespace HlsSmoke { [global::System.AttributeUsage(global::System.AttributeTargets.Class)] internal sealed class UiNoteAttribute : global::System.Attribute { } [UiNote] internal static class UiLabel { internal const string Value = \"source-only\"; } }")];
+ string Sha(byte[] data) => Convert.ToHexString(SHA256.HashData(data)).ToLowerInvariant();
+ string producerImageShaForTests = Sha("fixture-producer-image"u8.ToArray());
+@@ -4730,7 +4762,7 @@ Directory.Delete(missingIdentityWorkspace, true);
+           publicationEvidencePointer.GetProperty("sha256").GetString()?.Length == 64,
+         "producer response must identify the manifest-included bounded evidence artifact");
+     Check(atomicReceiptPointer.GetProperty("schema").GetString() ==
+-              "circuitweave.csharp-hls-atomic-receipt/v4" &&
++              "circuitweave.csharp-hls-atomic-receipt/v5" &&
+           atomicReceiptPointer.GetProperty("artifactId").GetString() == "csharp-hls-atomic-receipt" &&
+           atomicReceiptPointer.GetProperty("sha256").GetString()?.Length == 64,
+         "producer response must identify the bounded receipt committed inside the atomic artifact set");
+@@ -4781,6 +4813,10 @@ Directory.Delete(missingIdentityWorkspace, true);
+         "receipt must report all companion outcomes and discovered hardware-intent methods that lack an exact profile contract: " +
+             receiptView.GetProperty("rtl").GetRawText() + " roots=" + receiptView.GetProperty("rootResolution").GetRawText() +
+             $" checks=[rootCount:{receiptView.GetProperty("rootResolution").GetArrayLength()},tick:{receiptView.GetProperty("rootResolution").EnumerateArray().Single(r => r.GetProperty("rootId").GetString() == "hls-smoke-tick").GetProperty("start").GetInt32()}/{tickAttributeStart}+{receiptView.GetProperty("rootResolution").EnumerateArray().Single(r => r.GetProperty("rootId").GetString() == "hls-smoke-tick").GetProperty("length").GetInt32()}/{tickAttributeLength},rtlStatus:{receiptView.GetProperty("rtl").GetProperty("status").GetString()},hwir:{receiptView.GetProperty("hwir").GetRawText()},sourceMap:{receiptView.GetProperty("sourceMap").GetRawText()},toolchain:{receiptView.GetProperty("toolchain").GetRawText()}]");
++    if (receiptView.GetProperty("rtl").GetProperty("status").GetString() != "CandidateOnly")
++        Check(receiptView.GetProperty("rtl").GetProperty("scalarAdmissionSha256").ValueKind == JsonValueKind.Null &&
++              receiptView.GetProperty("rtl").GetProperty("loweringDigest").ValueKind == JsonValueKind.Null,
++            "bounded receipt must leave backend workspace digests null when RTL emission did not run");
+     byte[] stableManifestBeforeOversizeCheck = await File.ReadAllBytesAsync(acceptedPointerPath);
+     bool overBoundReceiptRefused = false;
+     try { _ = CSharpHlsProducerReceiptContractV1.SerializeBounded(new { payload = new string('x', 512 * 1024) }); }
+@@ -4899,6 +4935,50 @@ Directory.Delete(missingIdentityWorkspace, true);
+     catch (InvalidDataException) { exactV4ReceiptRefused = true; }
+     Check(exactV4ReceiptRefused,
+         "atomic receipt v4 must refuse ExactLocationCandidate without independent source-to-RTL equivalence evidence");
++    bool exactV5ReceiptRefused = false;
++    try
++    {
++        _ = CSharpHlsAtomicProducerReceiptCodecV5.Serialize(evidenceV3Model with
++        {
++            RtlStatus = "CandidateOnly", RtlMapping = "ExactLocationCandidate",
++            Rtl = evidenceV3Model.Rtl ?? new("rtl-000", new string('b', 64))
++        }, new(CSharpHlsBackendEmissionEvidenceCodecV1.ArtifactId, new string('a', 64)));
++    }
++    catch (InvalidDataException) { exactV5ReceiptRefused = true; }
++    Check(exactV5ReceiptRefused,
++        "atomic receipt v5 must preserve Unmapped even with backend-emission evidence");
++    bool v5EmissionPinRequiredForCandidate = false;
++    try
++    {
++        _ = CSharpHlsAtomicProducerReceiptCodecV5.Serialize(evidenceV3Model with
++        {
++            RtlStatus = "CandidateOnly", RtlMapping = "Unmapped",
++            Rtl = evidenceV3Model.Rtl ?? new("rtl-000", new string('b', 64))
++        }, null);
++    }
++    catch (InvalidDataException) { v5EmissionPinRequiredForCandidate = true; }
++    Check(v5EmissionPinRequiredForCandidate,
++        "atomic receipt v5 must require a backend-emission evidence pin when candidate RTL is present");
++    CSharpHlsBackendEmissionEvidenceV1 emissionFixture = new(
++        CSharpHlsBackendEmissionEvidenceCodecV1.Schema, "CandidateOnly", evidenceV3Model.RootId,
++        CSharpHlsBackendEmissionEvidenceCodecV1.ContractVersion, receiptView.GetProperty("root").GetProperty("module").GetString()!,
++        evidenceV3Model.Hwir, new string('1', 64), new string('2', 64), "1.160.0", new string('3', 64),
++        receiptView.GetProperty("root").GetProperty("module").GetString() + ".f", new string('4', 64),
++        new string('5', 64), new string('6', 64), new string('7', 64),
++        evidenceV3Model.Rtl ?? new("rtl-000", new string('8', 64)));
++    byte[] emissionFixtureBytes = CSharpHlsBackendEmissionEvidenceCodecV1.Serialize(emissionFixture);
++    using (JsonDocument emissionFixtureDocument = JsonDocument.Parse(emissionFixtureBytes))
++        Check(emissionFixtureDocument.RootElement.GetProperty("schema").GetString() == CSharpHlsBackendEmissionEvidenceCodecV1.Schema &&
++              emissionFixtureBytes.Length <= CSharpHlsBackendEmissionEvidenceCodecV1.MaximumBytes,
++            "backend-emission evidence codec must serialize bounded positive candidate handoff evidence");
++    bool unsafeEmissionFileListRefused = false;
++    try
++    {
++        _ = CSharpHlsBackendEmissionEvidenceCodecV1.Serialize(emissionFixture with { FileListPath = "../escape.f" });
++    }
++    catch (InvalidDataException) { unsafeEmissionFileListRefused = true; }
++    Check(unsafeEmissionFileListRefused,
++        "backend-emission evidence must refuse a path that escapes the fixed relative filelist contract");
+     bool exactCandidateWithoutRtlPinRefused = false;
+     try
+     {
+@@ -4941,12 +5021,50 @@ Directory.Delete(missingIdentityWorkspace, true);
+           atomicReceipt.GetProperty("capturedSources").GetProperty("sha256").GetString() ==
+               artifacts.EnumerateArray().Single(a => a.GetProperty("id").GetString() == "csharp-hls-captured-sources").GetProperty("sha256").GetString() &&
+           atomicReceipt.GetProperty("rtlMapping").GetString() == expectedRtlMapping &&
++          atomicReceipt.GetProperty("schema").GetString() == "circuitweave.csharp-hls-atomic-receipt/v5" &&
+           atomicReceipt.GetProperty("rtlLocationMap").GetProperty("artifactId").GetString() ==
+               CSharpHlsRtlLocationMapCodecV1.ArtifactId &&
+           atomicReceipt.GetProperty("verificationStatus").GetString() == "NotRun" &&
+           !atomicReceipt.TryGetProperty("manifestSha256", out _) &&
+           !atomicReceipt.TryGetProperty("studioSnapshotSha256", out _),
+         "atomic bounded receipt must bind the same request/producer and published artifact pins as the post-publication envelope without self-referential digests");
++    JsonElement emissionPin = atomicReceipt.GetProperty("backendEmission");
++    bool emissionEvidenceMatches = false;
++    if (atomicReceipt.GetProperty("rtlStatus").GetString() == "CandidateOnly")
++    {
++        Check(emissionPin.ValueKind == JsonValueKind.Object &&
++              emissionPin.GetProperty("artifactId").GetString() == CSharpHlsBackendEmissionEvidenceCodecV1.ArtifactId,
++            "atomic receipt v5 must pin backend-emission evidence for a candidate RTL output");
++        JsonElement emissionArtifact = artifacts.EnumerateArray().Single(a =>
++            a.GetProperty("id").GetString() == CSharpHlsBackendEmissionEvidenceCodecV1.ArtifactId);
++        byte[] emissionBytes = await File.ReadAllBytesAsync(ArtifactPath(CSharpHlsBackendEmissionEvidenceCodecV1.ArtifactId));
++        using JsonDocument emissionDocument = JsonDocument.Parse(emissionBytes);
++        JsonElement emission = emissionDocument.RootElement;
++        emissionEvidenceMatches = Sha(emissionBytes) == emissionArtifact.GetProperty("sha256").GetString() &&
++            Sha(emissionBytes) == emissionPin.GetProperty("sha256").GetString() &&
++            emissionBytes.Length == emissionArtifact.GetProperty("byteLength").GetInt32() &&
++            emissionBytes.Length <= CSharpHlsBackendEmissionEvidenceCodecV1.MaximumBytes &&
++            emission.GetProperty("schema").GetString() == CSharpHlsBackendEmissionEvidenceCodecV1.Schema &&
++            emission.GetProperty("status").GetString() == "CandidateOnly" &&
++            emission.GetProperty("rootId").GetString() == atomicReceipt.GetProperty("rootId").GetString() &&
++            emission.GetProperty("hwir").GetProperty("artifactId").GetString() == atomicReceipt.GetProperty("hwir").GetProperty("artifactId").GetString() &&
++            emission.GetProperty("hwir").GetProperty("sha256").GetString() == atomicReceipt.GetProperty("canonicalHwirSha256").GetString() &&
++            emission.GetProperty("rtl").GetProperty("artifactId").GetString() == atomicReceipt.GetProperty("rtl").GetProperty("artifactId").GetString() &&
++            emission.GetProperty("rtl").GetProperty("sha256").GetString() == atomicReceipt.GetProperty("rtl").GetProperty("sha256").GetString() &&
++            emission.GetProperty("scalarAdmissionSha256").GetString() == receiptView.GetProperty("rtl").GetProperty("scalarAdmissionSha256").GetString() &&
++            emission.GetProperty("loweringDigest").GetString() == receiptView.GetProperty("rtl").GetProperty("loweringDigest").GetString() &&
++            emission.GetProperty("firtoolSha256").GetString() == receiptView.GetProperty("rtl").GetProperty("firtoolSha256").GetString() &&
++            emission.GetProperty("mlirSha256").GetString()?.Length == 64 &&
++            emission.GetProperty("versionAuditSha256").GetString()?.Length == 64 &&
++            emission.GetProperty("exportAuditSha256").GetString()?.Length == 64 &&
++            atomicReceipt.GetProperty("rtlMapping").GetString() == "Unmapped" &&
++            atomicReceipt.GetProperty("verificationStatus").GetString() == "NotRun";
++    }
++    else
++        emissionEvidenceMatches = emissionPin.ValueKind == JsonValueKind.Null &&
++            !artifacts.EnumerateArray().Any(a => a.GetProperty("id").GetString() == CSharpHlsBackendEmissionEvidenceCodecV1.ArtifactId);
++    Check(emissionEvidenceMatches,
++        "backend-emission evidence must bind canonical HWIR, selected RTL and pinned firtool/audit digests without promoting mapping or verification");
+     JsonElement indexArtifact = artifacts.EnumerateArray().Single(a => a.GetProperty("id").GetString() == "csharp-hls-design-index");
+     byte[] designIndexBytes = await File.ReadAllBytesAsync(Path.Combine(publicationWorkspace,
+         indexArtifact.GetProperty("relativePath").GetString()!));
+diff --git a/tests/CircuitWeave.CWINT06.BoundedRoslyn/Program.cs b/tests/CircuitWeave.CWINT06.BoundedRoslyn/Program.cs
+index 7a82701..b27242f 100644
+--- a/tests/CircuitWeave.CWINT06.BoundedRoslyn/Program.cs
++++ b/tests/CircuitWeave.CWINT06.BoundedRoslyn/Program.cs
+@@ -330,6 +330,90 @@ foreach (HardwareFrontendResult r in new[] { addition, subtraction, signExtensio
+             .OfType<HwOperationNode>().All(n => n.Origin?.Line is > 0 && n.Origin?.Column is > 0),
+         "Operation-level source locations missing");
+ }
++// Test-only projection of the byte return-value arithmetic from captured
++// Utils.Increment. It deliberately omits the captured method's Flags effects.
++const string incrementProjectionSource = """
++    using System;
++    namespace GoldenShape
++    {
++        public sealed class Registers { public Flags Flags { get; } = new(); }
++        public sealed class Flags
++        {
++            public void CalcZeroFlag(ushort value) { }
++            public void CalcSignFlag(ushort value) { }
++            public void CalcParityFlag(byte value) { }
++            public void CalcAuxCarryFlag(byte value, byte mask) { }
++        }
++        public static class Words
++        {
++            public static byte IncrementLowProjection(byte a)
++            {
++                UInt16 result = (UInt16)(a + 1);
++                return (byte)(result & 0xff);
++            }
++            public static byte Increment(byte a, Registers state)
++            {
++                UInt16 result = (UInt16)(a + 1);
++                state.Flags.CalcZeroFlag(result);
++                state.Flags.CalcSignFlag(result);
++                byte bRes = (byte)(result & 0xff);
++                state.Flags.CalcParityFlag(bRes);
++                state.Flags.CalcAuxCarryFlag(bRes, 0x0F);
++                return bRes;
++            }
++        }
++    }
++    """;
++var incrementProjectionInputs = new PinnedRoslynCandidateInputs(Path,
++    AssemblyName + "_IncrementProjection", Encoding.UTF8.GetBytes(incrementProjectionSource), coreBytes);
++HardwareFrontendResult incrementProjection = Extract(incrementProjectionInputs,
++    Binding(incrementProjectionInputs, "IncrementLowProjection", ["System.Byte"], "System.Byte", 8), pins);
++Check(incrementProjection.Admission.Verdict == HwAdmissionVerdict.Admitted &&
++      incrementProjection.CandidateDesign is not null,
++    "Test-only Increment return-value projection must remain admitted: " +
++    string.Join("; ", incrementProjection.Admission.Diagnostics.Select(d => d.Code + ":" + d.Message)));
++HwValidationResult incrementProjectionValidation = new FailClosedHardwareIrValidator()
++    .Validate(incrementProjection.CandidateDesign!);
++Check(incrementProjectionValidation.Accepted,
++    "Test-only Increment return-value projection failed HWIR validation.");
++for (int value = 0; value <= byte.MaxValue; value++)
++{
++    byte expected = value == byte.MaxValue ? (byte)0 : (byte)(value + 1);
++    byte actual = (byte)Evaluate(incrementProjection.CandidateDesign!, new BigInteger(value));
++    Check(actual == expected,
++        $"Test-only Increment projection differs from independent wrap oracle at 0x{value:x2}.");
++}
++
++string incrementMaskMutantSource = incrementProjectionSource.Replace(
++    "return (byte)(result & 0xff);", "return (byte)(result & 0x7f);", StringComparison.Ordinal);
++var incrementMaskMutantInputs = new PinnedRoslynCandidateInputs(Path,
++    AssemblyName + "_IncrementMaskMutant", Encoding.UTF8.GetBytes(incrementMaskMutantSource), coreBytes);
++HardwareFrontendResult incrementMaskMutant = Extract(incrementMaskMutantInputs,
++    Binding(incrementMaskMutantInputs, "IncrementLowProjection", ["System.Byte"], "System.Byte", 8), pins);
++Check(incrementMaskMutant.Admission.Verdict == HwAdmissionVerdict.Admitted &&
++      incrementMaskMutant.CandidateDesign is not null,
++    "The bounded mask mutant should lower so the independent vector oracle can detect it.");
++int firstIncrementMaskMismatch = -1;
++for (int value = 0; value <= byte.MaxValue; value++)
++{
++    byte expected = value == byte.MaxValue ? (byte)0 : (byte)(value + 1);
++    byte actual = (byte)Evaluate(incrementMaskMutant.CandidateDesign!, new BigInteger(value));
++    if (actual != expected)
++    {
++        firstIncrementMaskMismatch = value;
++        break;
++    }
++}
++Check(firstIncrementMaskMismatch == 0x7f,
++    $"The 0x7f mask mutant must first fail at 0x7f, got 0x{firstIncrementMaskMismatch:x2}.");
++
++HardwareFrontendResult incrementEffectRefusal = Refuses("Increment", incrementProjectionSource,
++    ["System.Byte", "GoldenShape.Registers"], "System.Byte", 8);
++Check(incrementEffectRefusal.Admission.Diagnostics.Any(d => d.Code == "HWR0400") &&
++      incrementEffectRefusal.CandidateDesign is null,
++    "Captured Increment(byte, Registers) must keep refusing the non-scalar state/effect boundary with HWR0400.");
++Console.WriteLine("INCREMENT projection: 256/256 PASS; 0x7f mask mutant first mismatch=0x7f; stateful Registers method HWR0400 REFUSED");
++
+ Refuses("CheckedByte", Original, ["System.Int32"], "System.Byte", 8);
+ HardwareFrontendResult checkedGetLow = Refuses("CheckedGetLow", Original.Replace(
+     "public static byte GetLow(int value) => unchecked((byte)(value & 0xff));",

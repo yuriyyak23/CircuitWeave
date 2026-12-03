@@ -305,3 +305,50 @@ internal static class CSharpHlsAtomicProducerReceiptCodecV4
         return bytes;
     }
 }
+
+internal sealed record CSharpHlsAtomicProducerReceiptV5(
+    string Schema, string Status, string VerificationStatus, string RequestSha256, string? CaptureSha256,
+    string ProducerImageSha256, string ProducerSourceSnapshotSha256, string SnapshotSha256, string CompanionSha256,
+    CSharpHlsPublicationArtifactPinV1 SourceInventory, CSharpHlsPublicationArtifactPinV1 CapturedSources,
+    CSharpHlsPublicationArtifactPinV1 SourceClassification, string RootId, string CanonicalHwirSha256,
+    CSharpHlsPublicationArtifactPinV1 Hwir, CSharpHlsPublicationArtifactPinV1 DesignIndex,
+    string? RtlStatus, string? RtlMapping, CSharpHlsPublicationArtifactPinV1? Rtl,
+    CSharpHlsPublicationArtifactPinV1 RtlLocationMap,
+    CSharpHlsPublicationArtifactPinV1? BackendEmission);
+
+internal static class CSharpHlsAtomicProducerReceiptCodecV5
+{
+    public const string Schema = "circuitweave.csharp-hls-atomic-receipt/v5";
+    public const string ArtifactId = CSharpHlsAtomicProducerReceiptCodecV4.ArtifactId;
+    public const string FileName = "csharp-hls-atomic-receipt.v5.json";
+    private static readonly JsonSerializerOptions Json = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
+        WriteIndented = false,
+        MaxDepth = 8
+    };
+
+    public static byte[] Serialize(CSharpHlsPublicationEvidenceV3 evidence,
+        CSharpHlsPublicationArtifactPinV1? backendEmission)
+    {
+        ArgumentNullException.ThrowIfNull(evidence);
+        _ = CSharpHlsPublicationEvidenceCodecV3.Serialize(evidence);
+        if (evidence.RtlMapping != "Unmapped" ||
+            (evidence.RtlStatus == "CandidateOnly") != (backendEmission is not null) ||
+            backendEmission is not null &&
+                (backendEmission.ArtifactId != CSharpHlsBackendEmissionEvidenceCodecV1.ArtifactId ||
+                 backendEmission.Sha256.Length != 64 || backendEmission.Sha256.Any(ch => ch is not (>= '0' and <= '9' or >= 'a' and <= 'f'))))
+            throw new InvalidDataException("Atomic receipt v5 requires Unmapped RTL locations and a matching backend-emission pin exactly when candidate RTL is present.");
+        CSharpHlsAtomicProducerReceiptV5 receipt = new(Schema, evidence.Status, evidence.VerificationStatus,
+            evidence.RequestSha256, evidence.CaptureSha256, evidence.ProducerImageSha256,
+            evidence.ProducerSourceSnapshotSha256, evidence.SnapshotSha256, evidence.CompanionSha256,
+            evidence.SourceInventory, evidence.CapturedSources, evidence.SourceClassification, evidence.RootId,
+            evidence.CanonicalHwirSha256, evidence.Hwir, evidence.DesignIndex, evidence.RtlStatus,
+            evidence.RtlMapping, evidence.Rtl, evidence.RtlLocationMap, backendEmission);
+        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(receipt, Json);
+        if (bytes.Length is < 1 or > CSharpHlsProducerReceiptContractV1.MaximumBytes)
+            throw new InvalidDataException("CWHLS2003: Atomic producer receipt v5 exceeds its 512 KiB bound.");
+        return bytes;
+    }
+}
