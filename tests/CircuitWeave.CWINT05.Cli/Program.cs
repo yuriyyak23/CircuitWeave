@@ -6,6 +6,7 @@ using CircuitWeave.Bindings;
 using CircuitWeave.HWIR;
 using CircuitWeave.Backend.Circt;
 using CircuitWeave.RoslynSandbox;
+using CircuitWeave.Verification;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -4068,6 +4069,46 @@ Check(semanticFactoryResult.Status == "Ready" && semanticFactoryResult.RequestBy
       semanticFactoryResult.RequestSha256 == Sha(semanticFactoryResult.RequestBytes) &&
       CSharpHlsRequestReaderV2.Read(semanticFactoryResult.RequestBytes, semanticFactoryResult.RequestSha256).Status == "Ready",
     $"Core semantic request factory must preserve a pinned capture and emit canonical request bytes: {semanticFactoryResult.Code} {semanticFactoryResult.Message}");
+byte[] mutableCaptureInput = new byte[semanticFactoryCaptureBytes.Length + 64 * 1024];
+semanticFactoryCaptureBytes.CopyTo(mutableCaptureInput, 0);
+Array.Fill(mutableCaptureInput, (byte)' ', semanticFactoryCaptureBytes.Length,
+    mutableCaptureInput.Length - semanticFactoryCaptureBytes.Length);
+string frozenCaptureSha256 = Sha(mutableCaptureInput);
+byte[] frozenCaptureSnapshot = CSharpHlsSemanticRequestFactoryV1.SnapshotCaptureBytes(mutableCaptureInput);
+string[] mutableRootParameterTypes = semanticFactoryContext.Root.ParameterTypes.ToArray();
+string[] originalRootParameterTypes = [.. mutableRootParameterTypes];
+byte[] mutableCompanionInput = semanticFactoryContext.CompanionBytes.ToArray();
+CSharpHlsSemanticRequestContextV1 mutableContextInput = semanticFactoryContext with
+{
+    Root = semanticFactoryContext.Root with { ParameterTypes = mutableRootParameterTypes },
+    CompanionBytes = mutableCompanionInput
+};
+CSharpHlsSemanticRequestContextV1 frozenContextSnapshot =
+    CSharpHlsSemanticRequestFactoryV1.SnapshotContext(mutableContextInput);
+mutableCaptureInput[^1] = (byte)'\t';
+mutableRootParameterTypes[0] = "mutated-after-snapshot";
+mutableCompanionInput[0] ^= 0x01;
+CSharpHlsSemanticRequestFactoryResultV1 frozenInputResult =
+    CSharpHlsSemanticRequestFactoryV1.CreateFromCaptureSnapshot(
+        frozenCaptureSnapshot, frozenCaptureSha256, frozenContextSnapshot);
+CSharpHlsRequestResultV2 frozenInputRequest = frozenInputResult.RequestBytes is null
+    ? new("Refused", frozenInputResult.Code, frozenInputResult.Message)
+    : CSharpHlsRequestReaderV2.Read(frozenInputResult.RequestBytes, frozenInputResult.RequestSha256!);
+Check(mutableCaptureInput[^1] != frozenCaptureSnapshot[^1] &&
+      mutableRootParameterTypes[0] != frozenContextSnapshot.Root.ParameterTypes[0] &&
+      mutableCompanionInput[0] != frozenContextSnapshot.CompanionBytes[0] &&
+      frozenInputResult.Status == "Ready" && frozenInputRequest.Status == "Ready" &&
+      frozenInputRequest.Request?.CaptureSha256 == frozenCaptureSha256 &&
+      frozenInputRequest.Request?.Root.ParameterTypes.SequenceEqual(originalRootParameterTypes) == true,
+    "semantic request factory must use frozen capture bytes and root parameter arrays after caller buffers are mutated");
+CSharpHlsSemanticRequestFactoryResultV1 oversizedRootParameterResult = CSharpHlsSemanticRequestFactoryV1.Create(
+    semanticFactoryCaptureBytes, Sha(semanticFactoryCaptureBytes), semanticFactoryContext with
+    {
+        Root = semanticFactoryContext.Root with { ParameterTypes = Enumerable.Repeat("int", 17).ToArray() }
+    });
+Check(oversizedRootParameterResult.Status == "Refused" && oversizedRootParameterResult.Code == "CWHLS1002" &&
+      oversizedRootParameterResult.RequestBytes is null,
+    "semantic request context snapshot must refuse a root parameter list above the request's 16-entry bound before cloning it");
 byte[] otherSdkCaptureBytes = JsonSerializer.SerializeToUtf8Bytes(
     semanticFactoryCapture with { SdkVersion = "11.0.999" },
     new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
@@ -5326,6 +5367,43 @@ Directory.Delete(missingIdentityWorkspace, true);
                 new { name = "source", sha256 = attachSourceSha }, new { name = "canonical-hwir", sha256 = attachHwirSha },
                 new { name = "rtl", sha256 = attachRtlPin.GetProperty("sha256").GetString() }, new { name = "source-mapping-index", sha256 = attachIndexSha } }
         });
+        var finiteProofFiles = new Dictionary<string, byte[]>(StringComparer.Ordinal)
+        {
+            ["candidate-rtl.sv"] = Encoding.UTF8.GetBytes("module m; assign result = value[7:0]; endmodule\n"),
+            ["canonical-hwir.json"] = Encoding.UTF8.GetBytes("{\"schemaVersion\":\"hwir/v0.1\"}"),
+            ["source-expected.mem"] = new byte[262144],
+            ["hwir-expected.mem"] = new byte[262144],
+            ["tb.sv"] = Encoding.UTF8.GetBytes("module tb; endmodule\n"),
+            ["source-hwir.log"] = Encoding.UTF8.GetBytes("PASS 65536/65536 values\n"),
+            ["hwir-rtl.log"] = Encoding.UTF8.GetBytes("PASS 65536/65536 values\n"),
+            ["rtl-mutant.sv"] = Encoding.UTF8.GetBytes("module m; assign result = value[6:0]; endmodule\n"),
+            ["rtl-mutant.log"] = Encoding.UTF8.GetBytes("DETECTED at 0x0080\n"),
+            ["verify-exhaustive.ps1"] = Encoding.UTF8.GetBytes("# independently pinned verifier fixture\n")
+        };
+        JsonArray finiteProofRows = new();
+        foreach ((string name, byte[] bytes) in finiteProofFiles)
+            finiteProofRows.Add(new JsonObject { ["path"] = name, ["sha256"] = Sha(bytes) });
+        JsonObject finiteProofEvidence = new()
+        {
+            ["rtl"] = new JsonObject { ["artifactSha256"] = Sha(finiteProofFiles["candidate-rtl.sv"]) },
+            ["hwir"] = new JsonObject { ["artifactSha256"] = Sha(finiteProofFiles["canonical-hwir.json"]) },
+            ["verifier"] = new JsonObject { ["scriptSha256"] = Sha(finiteProofFiles["verify-exhaustive.ps1"]) },
+            ["equivalence"] = new JsonObject
+            {
+                ["sourceToHwir"] = new JsonObject { ["logSha256"] = Sha(finiteProofFiles["source-hwir.log"]) },
+                ["hwirToRtl"] = new JsonObject { ["logSha256"] = Sha(finiteProofFiles["hwir-rtl.log"]) },
+                ["mutant"] = new JsonObject { ["negativeLogSha256"] = Sha(finiteProofFiles["rtl-mutant.log"]) },
+                ["files"] = finiteProofRows
+            }
+        };
+        CSharpHlsAttachRtlLineageCommand.ValidateFiniteUInt16ProofArtifacts(finiteProofEvidence, finiteProofFiles);
+        Check(true, "finite UInt16 source→HWIR→RTL proof contract must accept complete byte-identical positive vectors and a detected width mutant");
+        finiteProofFiles["hwir-expected.mem"][0] = 1;
+        bool finiteVectorMismatchRefused = false;
+        try { CSharpHlsAttachRtlLineageCommand.ValidateFiniteUInt16ProofArtifacts(finiteProofEvidence, finiteProofFiles); }
+        catch (InvalidDataException) { finiteVectorMismatchRefused = true; }
+        Check(finiteVectorMismatchRefused,
+            "finite UInt16 source→HWIR→RTL proof contract must refuse a single mismatched HWIR reference vector");
         await File.WriteAllBytesAsync(attachEvidencePath, attachEvidenceBytes);
         byte[] beforeAttachPublication = await File.ReadAllBytesAsync(acceptedPointerPath);
         int lineageAttachExit = await CircuitWeave.Cli.Program.Main(["csharp-hls", "attach-rtl-lineage", "--publication", acceptedPointerPath,
@@ -5795,6 +5873,146 @@ Check(checkedGetHighFrontend.Admission.Verdict == HwAdmissionVerdict.Refused &&
       checkedGetHighFrontend.CandidateDesign is null &&
       checkedGetHighFrontend.Admission.Diagnostics.Any(diagnostic => diagnostic.Code == "HWR0404"),
     "checked byte narrowing in GetHigh must refuse instead of inheriting unchecked wrap semantics");
+byte[] getHighU16Source = Encoding.UTF8.GetBytes(
+    "namespace HlsGetHighU16Smoke { public static class Logic { " +
+    "public static byte GetHigh(ushort value) => (byte)((value >> 8) & 0xff); " +
+    "public static byte CheckedGetHigh(ushort value) => checked((byte)((value >> 8) & 0xff)); " +
+    "} }");
+string getHighU16Text = Encoding.UTF8.GetString(getHighU16Source);
+var getHighU16Inputs = new PinnedRoslynCandidateInputs("get-high-u16.cs", "HlsGetHighU16Smoke",
+    [("get-high-u16.cs", getHighU16Source, Sha(getHighU16Source))], metadataRows);
+string getHighU16Digest = getHighU16Inputs.ComputeInputsDigest(hlsToolchain);
+CSharpHlsCompanionRootV1 GetHighU16Binding(string member) =>
+    new("hls-get-high-u16-" + member.ToLowerInvariant(), "HlsGetHighU16Smoke", "get-high-u16.cs",
+        Sha(getHighU16Source),
+        getHighU16Text.IndexOf("public static byte " + member, StringComparison.Ordinal),
+        getHighU16Text.IndexOf(';', getHighU16Text.IndexOf("public static byte " + member, StringComparison.Ordinal)) -
+            getHighU16Text.IndexOf("public static byte " + member, StringComparison.Ordinal) + 1,
+        "HlsGetHighU16Smoke.Logic", member, "method", 0, ["System.UInt16"], "System.Byte",
+        "hls_get_high_u16_" + member.ToLowerInvariant(), "hls-get-high-u16-" + member.ToLowerInvariant(),
+        8, "unsigned", "wrap", 0, 1);
+var getHighU16Companion = new CSharpHlsCompanionSetV1(CSharpHlsCompanionSchemas.V1,
+    CSharpHlsCompanionSchemas.ScalarProfileV1, getHighU16Digest,
+    [GetHighU16Binding("GetHigh"), GetHighU16Binding("CheckedGetHigh")]);
+var getHighU16Resolution = CSharpHlsCompanionResolverV1.Resolve(
+    CSharpHlsCompanionSchemas.SerializeCanonical(getHighU16Companion), getHighU16Digest,
+    "https://example.invalid/cw-hls-get-high-u16-smoke", "0123456789abcdef0123456789abcdef01234567",
+    getHighU16Inputs, hlsToolchain);
+HardwareBindingEntry getHighU16Binding = getHighU16Resolution.Bindings.Single(binding =>
+    binding.BindingId == "hls-get-high-u16-gethigh");
+var getHighU16Frontend = new BoundedRoslynHardwareFrontend(getHighU16Inputs).Extract(
+    getHighU16Inputs.CreateRequest(hlsToolchain,
+        "HlsGetHighU16Smoke.Logic.GetHigh(System.UInt16):System.Byte"), getHighU16Binding);
+HwModule? getHighU16Module = getHighU16Frontend.CandidateDesign?.Modules.SingleOrDefault();
+HwNode[] getHighU16Nodes = getHighU16Module?.Nodes.ToArray() ?? [];
+HwOperationNode[] getHighU16Ops = getHighU16Nodes.OfType<HwOperationNode>().ToArray();
+HwConstantNode[] getHighU16Constants = getHighU16Nodes.OfType<HwConstantNode>().ToArray();
+HwOperationNode? getHighU16ZeroExtend = getHighU16Ops.SingleOrDefault(node =>
+    node.Opcode == "zext" && node.Operands.SequenceEqual(["value"]) &&
+    node.ResultType == new HwBitVectorType(32, HwSignedness.Unsigned));
+HwOperationNode? getHighU16PromotionBitcast = getHighU16Ops.SingleOrDefault(node =>
+    node.Opcode == "bitcast" && getHighU16ZeroExtend is not null &&
+    node.Operands.SequenceEqual([getHighU16ZeroExtend.Id]) &&
+    node.ResultType == new HwBitVectorType(32, HwSignedness.Signed));
+HwOperationNode? getHighU16ShiftInputBitcast = getHighU16Ops.SingleOrDefault(node =>
+    node.Opcode == "bitcast" && getHighU16PromotionBitcast is not null &&
+    node.Operands.SequenceEqual([getHighU16PromotionBitcast.Id]) &&
+    node.ResultType == new HwBitVectorType(32, HwSignedness.Unsigned));
+HwConstantNode? getHighU16ShiftAmount = getHighU16Constants.SingleOrDefault(node =>
+    node.BitPattern == "00000000000000000000000000001000" &&
+    node.Type == new HwBitVectorType(32, HwSignedness.Signed));
+HwOperationNode? getHighU16ShiftAmountBitcast = getHighU16Ops.SingleOrDefault(node =>
+    node.Opcode == "bitcast" && getHighU16ShiftAmount is not null &&
+    node.Operands.SequenceEqual([getHighU16ShiftAmount.Id]) &&
+    node.ResultType == new HwBitVectorType(32, HwSignedness.Unsigned));
+HwOperationNode? getHighU16Shift = getHighU16Ops.SingleOrDefault(node =>
+    node.Opcode == "ashr32_mask5" && getHighU16ShiftInputBitcast is not null &&
+    getHighU16ShiftAmountBitcast is not null &&
+    node.Operands.SequenceEqual([getHighU16ShiftInputBitcast.Id, getHighU16ShiftAmountBitcast.Id]) &&
+    node.ResultType == new HwBitVectorType(32, HwSignedness.Unsigned));
+HwOperationNode? getHighU16ShiftResultBitcast = getHighU16Ops.SingleOrDefault(node =>
+    node.Opcode == "bitcast" && getHighU16Shift is not null &&
+    node.Operands.SequenceEqual([getHighU16Shift.Id]) &&
+    node.ResultType == new HwBitVectorType(32, HwSignedness.Signed));
+HwConstantNode? getHighU16Mask = getHighU16Constants.SingleOrDefault(node =>
+    node.BitPattern == "00000000000000000000000011111111" &&
+    node.Type == new HwBitVectorType(32, HwSignedness.Signed));
+HwOperationNode? getHighU16And = getHighU16Ops.SingleOrDefault(node =>
+    node.Opcode == "and" && getHighU16ShiftResultBitcast is not null && getHighU16Mask is not null &&
+    node.Operands.SequenceEqual([getHighU16ShiftResultBitcast.Id, getHighU16Mask.Id]) &&
+    node.ResultType == new HwBitVectorType(32, HwSignedness.Signed));
+HwOperationNode? getHighU16Truncate = getHighU16Ops.SingleOrDefault(node =>
+    node.Opcode == "trunc" && getHighU16And is not null &&
+    node.Operands.SequenceEqual([getHighU16And.Id]) &&
+    node.ResultType == new HwBitVectorType(8, HwSignedness.Signed));
+HwOperationNode? getHighU16OutputBitcast = getHighU16Ops.SingleOrDefault(node =>
+    node.Opcode == "bitcast" && getHighU16Truncate is not null &&
+    node.Operands.SequenceEqual([getHighU16Truncate.Id]) &&
+    node.ResultType == new HwBitVectorType(8, HwSignedness.Unsigned));
+bool getHighU16ShapeMatches = getHighU16Module is not null &&
+    getHighU16Module.Ports.Any(port => port.Name == "value" && port.Direction == HwPortDirection.Input &&
+        port.Type == new HwBitVectorType(16, HwSignedness.Unsigned)) &&
+    getHighU16Module.Ports.Any(port => port.Name == "result" && port.Direction == HwPortDirection.Output &&
+        port.Type == new HwBitVectorType(8, HwSignedness.Unsigned)) &&
+    getHighU16Module.Contract is { Kind: HwModuleKind.Combinational, Reset: null, Memory: null,
+        Overflow: HwOverflowMode.Wrap, Faults: HwFaultSemantics.None,
+        Timing: { LatencyCycles: 0, InitiationInterval: 1, ClockDomain: null } } &&
+    getHighU16Module.Instances.Count == 0 &&
+    getHighU16Nodes.All(node => node is HwOperationNode or HwConstantNode or HwOutputDriveNode) &&
+    getHighU16Nodes.OfType<HwOutputDriveNode>().Count() == 1 &&
+    getHighU16Ops.Length == 9 && getHighU16Constants.Length == 2 &&
+    getHighU16Ops.All(node => node.Overflow == HwOverflowMode.Wrap && node.Faults == HwFaultSemantics.None) &&
+    getHighU16ZeroExtend is not null && getHighU16PromotionBitcast is not null &&
+    getHighU16ShiftInputBitcast is not null && getHighU16ShiftAmountBitcast is not null &&
+    getHighU16Shift is not null && getHighU16ShiftResultBitcast is not null &&
+    getHighU16And is not null && getHighU16Truncate is not null && getHighU16OutputBitcast is not null;
+var getHighU16Values = new Dictionary<string, HwScalarValue>(StringComparer.Ordinal);
+byte EvaluateGetHighU16(ushort input)
+{
+    HwModule module = getHighU16Module ?? throw new InvalidOperationException("GetHigh(ushort) candidate module is missing.");
+    getHighU16Values.Clear();
+    getHighU16Values["value"] = new(new HwBitVectorType(16, HwSignedness.Unsigned), input);
+    foreach (HwNode node in module.Nodes)
+    {
+        switch (node)
+        {
+            case HwConstantNode constant:
+                getHighU16Values[constant.Id] = new(constant.Type, Convert.ToUInt32(constant.BitPattern, 2));
+                break;
+            case HwOperationNode operation:
+                getHighU16Values[operation.Id] = HwScalarReferenceEvaluator.Evaluate(operation,
+                    operation.Operands.Select(id => getHighU16Values[id]).ToArray());
+                break;
+            case HwOutputDriveNode:
+                break;
+            default:
+                throw new InvalidOperationException($"Unexpected GetHigh(ushort) node kind {node.GetType().Name}.");
+        }
+    }
+    HwOutputDriveNode output = module.Nodes.OfType<HwOutputDriveNode>().Single();
+    return (byte)getHighU16Values[output.Value].Bits;
+}
+bool getHighU16OracleMatchesAllInputs = Enumerable.Range(ushort.MinValue, ushort.MaxValue + 1)
+    .All(raw =>
+    {
+        ushort value = (ushort)raw;
+        byte source = (byte)((value >> 8) & 0xff);
+        byte independent = (byte)(((uint)value >> 8) & 0xff);
+        return source == independent && EvaluateGetHighU16(value) == source;
+    });
+Check(getHighU16Resolution.Status == "Resolved" &&
+      getHighU16Frontend.Admission.Verdict == HwAdmissionVerdict.Admitted &&
+      getHighU16ShapeMatches && getHighU16OracleMatchesAllInputs,
+    $"GetHigh(ushort) must model C# small-integral promotion as u16 zero-extension then signed Int32 arithmetic shift and byte truncation over all UInt16 inputs: verdict={getHighU16Frontend.Admission.Verdict}, shape={getHighU16ShapeMatches}, oracle={getHighU16OracleMatchesAllInputs}, diagnostics={string.Join(" | ", getHighU16Frontend.Admission.Diagnostics.Select(d => d.Code + ":" + d.Message))}");
+HardwareBindingEntry checkedGetHighU16Binding = getHighU16Resolution.Bindings.Single(binding =>
+    binding.BindingId == "hls-get-high-u16-checkedgethigh");
+var checkedGetHighU16Frontend = new BoundedRoslynHardwareFrontend(getHighU16Inputs).Extract(
+    getHighU16Inputs.CreateRequest(hlsToolchain,
+        "HlsGetHighU16Smoke.Logic.CheckedGetHigh(System.UInt16):System.Byte"), checkedGetHighU16Binding);
+Check(checkedGetHighU16Frontend.Admission.Verdict == HwAdmissionVerdict.Refused &&
+      checkedGetHighU16Frontend.CandidateDesign is null &&
+      checkedGetHighU16Frontend.Admission.Diagnostics.Any(diagnostic => diagnostic.Code == "HWR0404"),
+    "checked byte narrowing in GetHigh(ushort) must refuse instead of silently adopting wrap semantics");
 byte[] promotionSource = Encoding.UTF8.GetBytes(
     "namespace HlsPromotionSmoke { public static class Logic { " +
     "public static int AddByteAndInt(byte a, int b) => unchecked(a + b); " +

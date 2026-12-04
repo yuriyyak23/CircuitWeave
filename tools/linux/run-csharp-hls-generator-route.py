@@ -6,7 +6,9 @@ the budget+observer wrapper in this same process tree, verifies and attaches the
 signed result, and creates the semantic request from the exact attached capture.
 """
 import argparse
+import base64
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -16,11 +18,15 @@ import stat
 import subprocess
 import sys
 import tempfile
+import zipfile
 
 MAX_CAPTURE = 384 * 1024 * 1024
+MAX_GENERATOR_REQUEST = 768 * 1024 * 1024
 MAX_CONTEXT = 12 * 1024 * 1024
 MAX_PINS = 64 * 1024
 MAX_RECEIPT = 128 * 1024
+MAX_OBSERVATION_BUNDLE_BYTES = 1024 * 1024 * 1024
+MAX_OBSERVATION_SOURCE_BYTES_PER_NODE = 16 * 1024 * 1024
 MAX_PROJECT_NODES = 64
 MAX_PROJECT_DEPTH = 6
 MAX_TOTAL_GENERATED_SOURCES = 8192
@@ -245,6 +251,140 @@ def atomic_new(path: Path, data: bytes) -> None:
             pass
 
 
+def build_observation_bundle(steps, observations, receipt_bytes):
+    """Build deterministic, bounded raw generator evidence bound to receipt step pins."""
+    if not isinstance(steps, list) or not steps or len(steps) > MAX_PROJECT_NODES + 1:
+        raise ValueError("observation bundle step count is empty or outside its bound")
+    if not isinstance(observations, list) or len(observations) != len(steps):
+        raise ValueError("observation bundle evidence count differs from the route receipt")
+    route_receipt_sha = sha(receipt_bytes)
+    receipt = json.loads(receipt_bytes, object_pairs_hook=unique_object)
+    if (not isinstance(receipt, dict) or receipt.get("schema") != SCHEMA or
+            receipt.get("steps") != steps):
+        raise ValueError("observation bundle is not bound to the exact v2 route receipt steps")
+    validate_step_chain(steps, receipt.get("captureSha256", ""), receipt.get("attachedCaptureSha256", ""))
+    key_id = receipt.get("attestationKeyId")
+    if not isinstance(key_id, str) or not key_id:
+        raise ValueError("observation bundle route receipt is missing its attestation key identity")
+
+    payloads = []
+    bundle_steps = []
+    total_bytes = 0
+    for index, (step, observed) in enumerate(zip(steps, observations, strict=True)):
+        if not isinstance(observed, dict) or set(observed) != {"generatorRequest", "manifest", "attestation"}:
+            raise ValueError("observation bundle step is missing a required raw evidence document")
+        names = {
+            "generatorRequest": f"nodes/{index:02d}/generator-request.json",
+            "manifest": f"nodes/{index:02d}/manifest.json",
+            "attestation": f"nodes/{index:02d}/attestation.json",
+        }
+        file_rows = {}
+        for key, path in names.items():
+            data = observed[key]
+            if not isinstance(data, bytes) or not data:
+                raise ValueError("observation bundle contains a missing or invalid evidence document")
+            limit = MAX_CAPTURE if key == "generatorRequest" else 24 * 1024 * 1024 if key == "manifest" else 1024 * 1024
+            if len(data) > limit:
+                raise ValueError("observation bundle evidence document exceeds its byte bound")
+            total_bytes += len(data)
+            if total_bytes > MAX_OBSERVATION_BUNDLE_BYTES:
+                raise ValueError("observation bundle uncompressed contents exceed the 1 GiB bound")
+            file_rows[key] = {"path": path, "byteLength": len(data), "sha256": sha(data)}
+            payloads.append((path, data))
+
+        request_sha = file_rows["generatorRequest"]["sha256"]
+        manifest_sha = file_rows["manifest"]["sha256"]
+        attestation_sha = file_rows["attestation"]["sha256"]
+        if (request_sha != step["generatorRequestSha256"] or
+                manifest_sha != step["manifestSha256"] or
+                attestation_sha != step["attestationSha256"]):
+            raise ValueError("observation bundle document SHA differs from its route receipt step pin")
+        manifest = json.loads(observed["manifest"], object_pairs_hook=unique_object)
+        if (not isinstance(manifest, dict) or
+                manifest.get("schema") != "circuitweave.csharp-hls-generated-source-manifest/v1" or
+                manifest.get("sandboxRequestSha256") != step["requestDigest"] or
+                manifest.get("inputSnapshotSha256") != step["inputSnapshotSha256"] or
+                manifest.get("evidence") != "StructuralOnly" or
+                manifest.get("execution") != "NotEstablished"):
+            raise ValueError("observation bundle manifest does not match the route request and evidence pins")
+        sources = manifest.get("sources")
+        if (not isinstance(sources, list) or len(sources) != step["generatedSourceCount"] or
+                len(sources) > 2048 or step["zeroOutputObserved"] is not (len(sources) == 0)):
+            raise ValueError("observation bundle source count differs from its route receipt step")
+        seen_paths = set()
+        total_source_bytes = 0
+        for source in sources:
+            if not isinstance(source, dict):
+                raise ValueError("observation bundle generated source entry is malformed")
+            source_path = source.get("path")
+            source_sha = source.get("sha256")
+            encoded = source.get("base64")
+            if (not isinstance(source_path, str) or not source_path or source_path in seen_paths or
+                    not isinstance(source_sha, str) or not isinstance(encoded, str)):
+                raise ValueError("observation bundle generated source identity is missing or duplicated")
+            seen_paths.add(source_path)
+            try:
+                source_bytes = base64.b64decode(encoded, validate=True)
+            except (ValueError, TypeError) as error:
+                raise ValueError("observation bundle generated source bytes are not valid base64") from error
+            if sha(source_bytes) != digest(source_sha, "generated source SHA-256"):
+                raise ValueError("observation bundle generated source bytes differ from their manifest SHA")
+            total_source_bytes += len(source_bytes)
+            if total_source_bytes > MAX_OBSERVATION_SOURCE_BYTES_PER_NODE:
+                raise ValueError("observation bundle generated source payload exceeds its 16 MiB node bound")
+
+        attestation = json.loads(observed["attestation"], object_pairs_hook=unique_object)
+        if (not isinstance(attestation, dict) or
+                attestation.get("schema") != "circuitweave.roslyn-generator-execution-attestation/v1" or
+                attestation.get("requestDocumentSha256") != request_sha or
+                attestation.get("requestDigest") != step["requestDigest"] or
+                attestation.get("inputSnapshotSha256") != step["inputSnapshotSha256"] or
+                attestation.get("manifestSha256") != manifest_sha or
+                attestation.get("hostBudgetAttestationSha256") != step["hostBudgetAttestationSha256"] or
+                attestation.get("keyId") != key_id or
+                attestation.get("generatedSourceCount") != len(sources) or
+                attestation.get("isolationReceiptSha256") != step["isolationReceiptSha256"]):
+            raise ValueError("observation bundle signed attestation differs from its route receipt step")
+        bundle_steps.append({
+            "index": index,
+            "projectId": step["projectId"],
+            "inputCaptureSha256": step["inputCaptureSha256"],
+            "generatorRequestSha256": request_sha,
+            "requestDigest": step["requestDigest"],
+            "inputSnapshotSha256": step["inputSnapshotSha256"],
+            "manifestSha256": manifest_sha,
+            "attestationSha256": attestation_sha,
+            "generatedSourceCount": len(sources),
+            "zeroOutputObserved": len(sources) == 0,
+            "attachedCaptureSha256": step["attachedCaptureSha256"],
+            "files": file_rows,
+        })
+
+    bundle_doc = {
+        "schema": "circuitweave.csharp-hls-generator-observation-bundle/v1",
+        "routeReceiptSha256": route_receipt_sha,
+        "steps": bundle_steps,
+    }
+    bundle_json = (json.dumps(bundle_doc, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+    total_bytes += len(bundle_json)
+    if total_bytes > MAX_OBSERVATION_BUNDLE_BYTES:
+        raise ValueError("observation bundle uncompressed contents exceed the 1 GiB bound")
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w", compression=zipfile.ZIP_STORED, allowZip64=True) as archive:
+        entries = [("bundle.json", bundle_json), *payloads]
+        for name, data in entries:
+            info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_STORED
+            info.create_system = 3
+            info.external_attr = (stat.S_IFREG | 0o600) << 16
+            info.flag_bits = 0
+            archive.writestr(info, data)
+    result = stream.getvalue()
+    if len(result) > MAX_OBSERVATION_BUNDLE_BYTES:
+        raise ValueError("observation bundle archive exceeds the 1 GiB bound")
+    return result
+
+
 def run_generator_node(project_id, index, capture_path, input_capture_sha, pins_path, work,
                        args, cli_sha, pub_sha):
     suffix = f"{index:02d}"
@@ -258,7 +398,7 @@ def run_generator_node(project_id, index, capture_path, input_capture_sha, pins_
     if project_id is not None:
         request_command.extend(["--project-id", project_id])
     req_result = run_json(request_command)
-    req_bytes = read_bytes(req, MAX_CAPTURE, "frozen generator request")
+    req_bytes = read_bytes(req, MAX_GENERATOR_REQUEST, "frozen generator request")
     req_sha = sha(req_bytes)
     if req_result.get("status") != "GeneratorRequestCreated" or req_result.get("requestDocumentSha256") != req_sha:
         raise ValueError("Core generator-request response does not bind its frozen output")
@@ -344,7 +484,12 @@ def run_generator_node(project_id, index, capture_path, input_capture_sha, pins_
         "execution": observe.get("execution"),
         "attachedCaptureSha256": attached_sha,
     }
-    return attached, attached_sha, step
+    observation = {
+        "generatorRequest": req_bytes,
+        "manifest": manifest_bytes,
+        "attestation": attestation_bytes,
+    }
+    return attached, attached_sha, step, observation
 
 
 def main() -> int:
@@ -375,6 +520,7 @@ def main() -> int:
     parser.add_argument("--attached-capture-output", required=True, type=Path)
     parser.add_argument("--request-output", required=True, type=Path)
     parser.add_argument("--receipt-output", required=True, type=Path)
+    parser.add_argument("--observation-bundle-output", required=True, type=Path)
     args = parser.parse_args()
 
     try:
@@ -418,11 +564,13 @@ def main() -> int:
             raise ValueError("Core CLI differs from its deployment SHA-256 pin")
         capture_doc = json.loads(capture, object_pairs_hook=unique_object)
         plan = analyzer_node_plan(capture_doc)
-        for output in (args.attached_capture_output, args.request_output, args.receipt_output):
+        outputs = (args.attached_capture_output, args.request_output, args.receipt_output,
+                   args.observation_bundle_output)
+        for output in outputs:
             if (output.exists() or output.is_symlink() or not output.parent.is_dir() or
                 output.parent.resolve(strict=True) != output.parent):
                 raise ValueError("all route outputs must be distinct new files in existing directories")
-        if len({args.attached_capture_output, args.request_output, args.receipt_output}) != 3:
+        if len(set(outputs)) != len(outputs):
             raise ValueError("route outputs must be distinct")
 
         with tempfile.TemporaryDirectory(prefix="cwhls-route-", dir=args.work_root) as temporary:
@@ -436,13 +584,15 @@ def main() -> int:
             shutil.copyfile(args.context, ctx)
             shutil.copyfile(args.host_pins, hpins)
             steps = []
+            observations = []
             current_capture = cap
             current_capture_sha = capture_sha
             for index, project_id in enumerate(plan):
-                current_capture, current_capture_sha, step = run_generator_node(
+                current_capture, current_capture_sha, step, observation = run_generator_node(
                     project_id, index, current_capture, current_capture_sha, hpins,
                     work, args, cli_sha, pub_sha)
                 steps.append(step)
+                observations.append(observation)
             attached = current_capture
             attached_bytes = read_bytes(current_capture, MAX_CAPTURE, "final attached capture")
             attached_sha = sha(attached_bytes)
@@ -465,7 +615,7 @@ def main() -> int:
             factory_result = run_json([str(args.dotnet), str(args.core_cli), "csharp-hls", "request-from-capture",
                 "--capture", str(attached), "--capture-sha256", attached_sha,
                 "--context", str(bound_ctx), "--output", str(final_request), *semantic_trust])
-            request_bytes = read_bytes(final_request, MAX_CAPTURE, "final semantic request")
+            request_bytes = read_bytes(final_request, MAX_GENERATOR_REQUEST, "final semantic request")
             final_sha = sha(request_bytes)
             if factory_result.get("status") != "Ready" or factory_result.get("requestSha256") != final_sha:
                 raise ValueError("Core semantic factory response does not bind its final request")
@@ -489,6 +639,8 @@ def main() -> int:
             receipt_bytes = (json.dumps(receipt, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
             if len(receipt_bytes) > MAX_RECEIPT:
                 raise ValueError("generator route receipt exceeds its 128 KiB bound")
+            observation_bundle_bytes = build_observation_bundle(steps, observations, receipt_bytes)
+            observation_bundle_sha = sha(observation_bundle_bytes)
             created = []
             try:
                 atomic_new(args.attached_capture_output, attached_bytes)
@@ -497,6 +649,8 @@ def main() -> int:
                 created.append(args.request_output)
                 atomic_new(args.receipt_output, receipt_bytes)
                 created.append(args.receipt_output)
+                atomic_new(args.observation_bundle_output, observation_bundle_bytes)
+                created.append(args.observation_bundle_output)
             except Exception:
                 for path in created:
                     try:
@@ -507,6 +661,8 @@ def main() -> int:
         print(json.dumps({"status": "Ready", "code": "CWHLS4000",
             "attachedCaptureSha256": attached_sha, "finalHlsRequestSha256": final_sha,
             "receiptSha256": sha(receipt_bytes),
+            "observationBundleSha256": observation_bundle_sha,
+            "observationBundleBytes": len(observation_bundle_bytes),
             "generatedSourceCount": total_generated_sources,
             "zeroOutputObserved": total_generated_sources == 0}, separators=(",", ":")))
         return 0

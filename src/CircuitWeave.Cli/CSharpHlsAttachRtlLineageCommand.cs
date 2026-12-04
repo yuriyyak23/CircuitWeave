@@ -11,11 +11,14 @@ namespace CircuitWeave.Cli;
 /// <summary>Attaches independently produced, candidate-only source→HWIR→RTL evidence to a new publication copy.</summary>
 internal static class CSharpHlsAttachRtlLineageCommand
 {
-    private const string EvidenceSchema = "circuitweave.csharp-hls-source-hwir-rtl-evidence/v1";
-    private const string EvidenceId = "csharp-hls-source-hwir-rtl-evidence";
+    private const string EvidenceSchemaV1 = "circuitweave.csharp-hls-source-hwir-rtl-evidence/v1";
+    private const string EvidenceSchemaV2 = "circuitweave.csharp-hls-source-hwir-rtl-evidence/v2";
+    private const string EvidenceIdV1 = "csharp-hls-source-hwir-rtl-evidence";
+    private const string EvidenceIdV2 = "csharp-hls-source-hwir-rtl-evidence-v2";
     private const string OriginalIndexId = "csharp-hls-source-hwir-design-index";
     private const string OriginalIndexFile = "csharp-hls-source-hwir-design-index.v3.json";
-    private const string EvidenceFile = "csharp-hls-source-hwir-rtl-evidence.v1.json";
+    private const string EvidenceFileV1 = "csharp-hls-source-hwir-rtl-evidence.v1.json";
+    private const string EvidenceFileV2 = "csharp-hls-source-hwir-rtl-evidence.v2.json";
     private const string PublicationEvidenceSchema = "circuitweave.csharp-hls-publication-evidence/v4";
     private const string AtomicSchema = "circuitweave.csharp-hls-atomic-receipt/v6";
     private const int MaxManifestBytes = 4 * 1024 * 1024;
@@ -62,6 +65,9 @@ internal static class CSharpHlsAttachRtlLineageCommand
             byte[] evidenceBytes = ReadBounded(Path.GetFullPath(args[5]), MaxEvidenceBytes);
             JsonObject evidence = ParseObject(evidenceBytes, "lineage evidence");
             ValidateEvidence(evidence);
+            bool exhaustiveFiniteDomainEvidence = GetString(evidence, "schema") == EvidenceSchemaV2;
+            string evidenceId = exhaustiveFiniteDomainEvidence ? EvidenceIdV2 : EvidenceIdV1;
+            string evidenceFile = exhaustiveFiniteDomainEvidence ? EvidenceFileV2 : EvidenceFileV1;
             List<Artifact> proofArtifacts = ReadProofArtifacts(Path.GetDirectoryName(Path.GetFullPath(args[5]))!, evidence);
             ValidateProofArtifactBindings(evidence, proofArtifacts);
             JsonObject selectedRoot = ValidatePinsAndSelectRoot(evidence, receipt, publicationEvidence, Get);
@@ -80,7 +86,7 @@ internal static class CSharpHlsAttachRtlLineageCommand
             string mapSha = Sha(newMapBytes);
             string evidenceSha = Sha(evidenceBytes);
 
-            JsonObject evidencePin = new() { ["artifactId"] = EvidenceId, ["sha256"] = evidenceSha };
+            JsonObject evidencePin = new() { ["artifactId"] = evidenceId, ["sha256"] = evidenceSha };
             publicationEvidence["schema"] = PublicationEvidenceSchema;
             publicationEvidence["rtlMapping"] = "ExactLocationCandidate";
             publicationEvidence["sourceHwirRtlEvidence"] = evidencePin.DeepClone();
@@ -102,7 +108,7 @@ internal static class CSharpHlsAttachRtlLineageCommand
             artifacts["csharp-hls-rtl-location-map"] = Get("csharp-hls-rtl-location-map") with { Bytes = newMapBytes };
             artifacts["csharp-hls-publication-evidence"] = publicationArtifact with { FileName = "csharp-hls-publication-evidence.v4.json", Bytes = publicationV4Bytes };
             artifacts["csharp-hls-atomic-receipt"] = receiptArtifact with { FileName = "csharp-hls-atomic-receipt.v6.json", Bytes = receiptV6Bytes };
-            artifacts[EvidenceId] = new(EvidenceId, "candidateRunProvenance", EvidenceFile, evidence, evidenceBytes);
+            artifacts[evidenceId] = new(evidenceId, "candidateRunProvenance", evidenceFile, evidence, evidenceBytes);
             artifacts[OriginalIndexId] = new(OriginalIndexId, "candidateRunProvenance", OriginalIndexFile,
                 ParseObject(oldIndexBytes, "original design index"), oldIndexBytes);
             artifacts["csharp-hls-publication-evidence-v3"] = new("csharp-hls-publication-evidence-v3", "candidateRunProvenance",
@@ -122,7 +128,7 @@ internal static class CSharpHlsAttachRtlLineageCommand
                 row["relativePath"] = "snapshots/" + snapshotDigest + "/" + a.FileName;
                 row["sha256"] = Sha(a.Bytes);
                 row["byteLength"] = a.Bytes.LongLength;
-                row["mediaType"] = a.Id == EvidenceId || a.Id.StartsWith("csharp-hls-atomic-receipt", StringComparison.Ordinal) ||
+                row["mediaType"] = a.Id is EvidenceIdV1 or EvidenceIdV2 || a.Id.StartsWith("csharp-hls-atomic-receipt", StringComparison.Ordinal) ||
                     a.Id.StartsWith("csharp-hls-publication-evidence", StringComparison.Ordinal) ? "application/json" :
                     FindManifestArtifact(artifactRows, a.Id)?["mediaType"]?.GetValue<string>() ?? "application/json";
                 updatedRows.Add(row);
@@ -330,6 +336,11 @@ internal static class CSharpHlsAttachRtlLineageCommand
             string path = GetString(rows[i]!.AsObject(), "path");
             if (!files.TryAdd(path, artifacts[i].Bytes)) throw new InvalidDataException("Evidence proof file paths are duplicated.");
         }
+        if (GetString(evidence, "schema") == EvidenceSchemaV2)
+        {
+            ValidateFiniteUInt16ProofArtifacts(evidence, files);
+            return;
+        }
         string[] required = ["candidate-rtl.sv", "getlow-miter.sv", "hwir-reference.sv", "low-7-mutant.sv",
             "mutant-model.log", "mutant-model.ys", "mutant-verify.log", "mutant-verify.ys", "positive.log",
             "positive.ys", "verify-csharp-hls-add-rtl.py"];
@@ -356,6 +367,44 @@ internal static class CSharpHlsAttachRtlLineageCommand
             !System.Text.RegularExpressions.Regex.IsMatch(mutantModel, @"\\value\s+\S*\s*(?:128|80)\b",
                 System.Text.RegularExpressions.RegexOptions.IgnoreCase))
             throw new InvalidDataException("GetLow proof logs do not contain the claimed positive proof and 0x80 mutant counterexample.");
+    }
+
+    internal static void ValidateFiniteUInt16ProofArtifacts(JsonObject evidence, Dictionary<string, byte[]> files)
+    {
+        string[] required = ["candidate-rtl.sv", "canonical-hwir.json", "source-expected.mem", "hwir-expected.mem",
+            "tb.sv", "source-hwir.log", "hwir-rtl.log", "rtl-mutant.sv", "rtl-mutant.log", "verify-exhaustive.ps1"];
+        if (files.Count != required.Length || required.Any(path => !files.ContainsKey(path)))
+            throw new InvalidDataException("Finite UInt16 proof file inventory is incomplete or unsupported.");
+
+        string FileSha(string path) => Sha(files[path]);
+        JsonObject sourceToHwir = evidence["equivalence"]!["sourceToHwir"]!.AsObject();
+        JsonObject hwirToRtl = evidence["equivalence"]!["hwirToRtl"]!.AsObject();
+        JsonObject mutant = evidence["equivalence"]!["mutant"]!.AsObject();
+        if (FileSha("candidate-rtl.sv") != GetString(evidence["rtl"]!.AsObject(), "artifactSha256") ||
+            FileSha("canonical-hwir.json") != GetString(evidence["hwir"]!.AsObject(), "artifactSha256") ||
+            FileSha("source-hwir.log") != GetString(sourceToHwir, "logSha256") ||
+            FileSha("hwir-rtl.log") != GetString(hwirToRtl, "logSha256") ||
+            FileSha("rtl-mutant.log") != GetString(mutant, "negativeLogSha256") ||
+            FileSha("verify-exhaustive.ps1") != GetString(evidence["verifier"]!.AsObject(), "scriptSha256"))
+            throw new InvalidDataException("Finite UInt16 proof role digests do not match the manifest-bound support files.");
+        string candidateRtl = new UTF8Encoding(false, true).GetString(files["candidate-rtl.sv"]);
+        string mutantRtl = new UTF8Encoding(false, true).GetString(files["rtl-mutant.sv"]);
+        const string expectedSlice = "value[7:0]";
+        if (System.Text.RegularExpressions.Regex.Matches(candidateRtl, System.Text.RegularExpressions.Regex.Escape(expectedSlice)).Count != 1 ||
+            mutantRtl != candidateRtl.Replace(expectedSlice, "value[6:0]", StringComparison.Ordinal))
+            throw new InvalidDataException("Finite UInt16 negative proof must use only the declared low-byte width mutant of the pinned candidate RTL.");
+        if (files["source-expected.mem"].Length != 262144 || files["hwir-expected.mem"].Length != 262144 ||
+            !CryptographicOperations.FixedTimeEquals(SHA256.HashData(files["source-expected.mem"]), SHA256.HashData(files["hwir-expected.mem"])) ||
+            !files["source-expected.mem"].AsSpan().SequenceEqual(files["hwir-expected.mem"]))
+            throw new InvalidDataException("Finite UInt16 proof vectors must contain identical 65,536-value source and HWIR outputs.");
+
+        string sourceHwirLog = new UTF8Encoding(false, true).GetString(files["source-hwir.log"]);
+        string hwirRtlLog = new UTF8Encoding(false, true).GetString(files["hwir-rtl.log"]);
+        string rtlMutantLog = new UTF8Encoding(false, true).GetString(files["rtl-mutant.log"]);
+        if (!sourceHwirLog.Contains("PASS 65536/65536 values", StringComparison.Ordinal) ||
+            !hwirRtlLog.Contains("PASS 65536/65536 values", StringComparison.Ordinal) ||
+            !rtlMutantLog.Contains("DETECTED at 0x0080", StringComparison.Ordinal))
+            throw new InvalidDataException("Finite UInt16 proof logs do not establish both complete positive comparisons and the declared width-mutant counterexample.");
     }
 
     private static void ValidateCapturedSource(JsonObject source, JsonObject inventory, JsonObject captured)
@@ -509,7 +558,9 @@ internal static class CSharpHlsAttachRtlLineageCommand
 
     private static void ValidateEvidence(JsonObject e)
     {
-        if (GetString(e, "schema") != EvidenceSchema || GetString(e, "status") != "Verified" || GetString(e, "qualification") != "CandidateOnly")
+        string schema = GetString(e, "schema");
+        bool finiteUInt16Evidence = schema == EvidenceSchemaV2;
+        if (schema is not (EvidenceSchemaV1 or EvidenceSchemaV2) || GetString(e, "status") != "Verified" || GetString(e, "qualification") != "CandidateOnly")
             throw new InvalidDataException("Evidence schema/status/qualification is not admitted.");
         foreach (string f in new[] { "requestSha256", "captureSha256", "producerImageSha256", "producerSourceSnapshotSha256", "snapshotSha256", "companionSha256" }) Digest(GetString(e, f), f);
         JsonObject source = e["source"] as JsonObject ?? throw new InvalidDataException("Source evidence missing.");
@@ -550,10 +601,35 @@ internal static class CSharpHlsAttachRtlLineageCommand
             hwir["outputPort"]!["width"]!.GetValue<int>() != rtl["output"]!["width"]!.GetValue<int>() ||
             GetString(hwir["outputPort"]!.AsObject(), "signedness") != GetString(rtl["output"]!.AsObject(), "signedness"))
             throw new InvalidDataException("Source, HWIR and RTL output endpoint identities disagree.");
-        if (GetString(e["equivalence"]!.AsObject(), "status") != "PASS" || GetString(e["equivalence"]!.AsObject(), "relation") != "canonical-HWIR-output-to-selected-RTL-output")
+        JsonObject equivalence = e["equivalence"]!.AsObject();
+        if (GetString(equivalence, "status") != "PASS")
             throw new InvalidDataException("Evidence has no passing bounded source-HWIR-RTL relation.");
-        foreach (JsonNode? file in e["equivalence"]!["files"]!.AsArray()) Digest(GetString(file!.AsObject(), "sha256"), "equivalence.files.sha256");
+        if (finiteUInt16Evidence)
+        {
+            if (GetString(equivalence, "relation") != "captured-source-to-canonical-HWIR-to-selected-RTL-output" ||
+                GetString(equivalence, "inputDomain") != "All UInt16 input values 0x0000–0xffff" ||
+                equivalence["vectors"]?.GetValue<int>() != 65536 || parameters.Count != 1 ||
+                GetString(parameters[0]!.AsObject(), "type") != "System.UInt16" ||
+                GetString(sourceToHwirEvidence(equivalence), "status") != "PASS" ||
+                GetString(hwirToRtlEvidence(equivalence), "status") != "PASS")
+                throw new InvalidDataException("Finite UInt16 evidence must prove both exact 65,536-value source→HWIR and HWIR→RTL comparisons.");
+            JsonObject mutant = equivalence["mutant"] as JsonObject ?? throw new InvalidDataException("Finite UInt16 mutant evidence is missing.");
+            Digest(GetString(sourceToHwirEvidence(equivalence), "logSha256"), "equivalence.sourceToHwir.logSha256");
+            Digest(GetString(hwirToRtlEvidence(equivalence), "logSha256"), "equivalence.hwirToRtl.logSha256");
+            if (GetString(mutant, "status") != "DETECTED" || GetString(mutant, "detectedAt") != "0x0080")
+                throw new InvalidDataException("Finite UInt16 evidence must detect the declared low-byte width mutant at 0x0080.");
+            Digest(GetString(mutant, "negativeLogSha256"), "equivalence.mutant.negativeLogSha256");
+        }
+        else if (GetString(equivalence, "relation") != "canonical-HWIR-output-to-selected-RTL-output")
+            throw new InvalidDataException("Evidence relation is outside the v1 source-HWIR-RTL contract.");
+        foreach (JsonNode? file in equivalence["files"]!.AsArray()) Digest(GetString(file!.AsObject(), "sha256"), "equivalence.files.sha256");
     }
+
+    private static JsonObject sourceToHwirEvidence(JsonObject equivalence) =>
+        equivalence["sourceToHwir"] as JsonObject ?? throw new InvalidDataException("Finite UInt16 source→HWIR evidence is missing.");
+
+    private static JsonObject hwirToRtlEvidence(JsonObject equivalence) =>
+        equivalence["hwirToRtl"] as JsonObject ?? throw new InvalidDataException("Finite UInt16 HWIR→RTL evidence is missing.");
 
     private sealed record RtlPort(string Direction, string Name, int Width, string Signedness, int Line, int Column);
 

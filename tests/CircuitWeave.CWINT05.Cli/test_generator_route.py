@@ -1,6 +1,7 @@
 """Linux smoke checks for the root-only C# HLS generator route entrypoint."""
 import hashlib
 import importlib.util
+import base64
 import json
 import os
 from pathlib import Path
@@ -53,6 +54,7 @@ class GeneratorRouteSmoke(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("--capture-sha256", result.stdout)
         self.assertIn("--receipt-output", result.stdout)
+        self.assertIn("--observation-bundle-output", result.stdout)
 
     def test_analyzer_plan_is_dependency_first_and_includes_root_last(self):
         capture = {"snapshot": {
@@ -98,6 +100,90 @@ class GeneratorRouteSmoke(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "evidence state"):
             ROUTE_MODULE.validate_step_chain([elevated], "a" * 64, "c" * 64)
 
+    def test_observation_bundle_retains_exact_documents_and_detects_stale_or_mutated_pins(self):
+        request = b'{"schema":"generator-request/v1"}\n'
+        generated = b"internal static class G { }\n"
+        manifest = json.dumps({
+            "schema": "circuitweave.csharp-hls-generated-source-manifest/v1",
+            "inputSnapshotSha256": "3" * 64,
+            "sandboxRequestSha256": "2" * 64,
+            "evidence": "StructuralOnly",
+            "execution": "NotEstablished",
+            "sources": [{
+                "path": "G.g.cs", "hintName": "G.g.cs", "generatorTypeIdentity": "A.G",
+                "analyzerPath": "a.dll", "analyzerSha256": "9" * 64,
+                "sha256": hashlib.sha256(generated).hexdigest(),
+                "base64": base64.b64encode(generated).decode("ascii"),
+            }],
+        }, separators=(",", ":")).encode()
+        request_sha = hashlib.sha256(request).hexdigest()
+        manifest_sha = hashlib.sha256(manifest).hexdigest()
+        attestation = json.dumps({
+            "schema": "circuitweave.roslyn-generator-execution-attestation/v1",
+            "requestDocumentSha256": request_sha,
+            "requestDigest": "2" * 64,
+            "inputSnapshotSha256": "3" * 64,
+            "manifestSha256": manifest_sha,
+            "hostBudgetAttestationSha256": "6" * 64,
+            "keyId": "test-key",
+            "generatedSourceCount": 1,
+            "isolationReceiptSha256": "7" * 64,
+        }, separators=(",", ":")).encode()
+        attestation_sha = hashlib.sha256(attestation).hexdigest()
+        step = {
+            "projectId": "leaf", "inputCaptureSha256": "a" * 64,
+            "generatorRequestSha256": request_sha, "requestDigest": "2" * 64,
+            "inputSnapshotSha256": "3" * 64, "manifestSha256": manifest_sha,
+            "attestationSha256": attestation_sha, "hostBudgetAttestationSha256": "6" * 64,
+            "isolationReceiptSha256": "7" * 64, "generatedSourceCount": 1,
+            "zeroOutputObserved": False, "evidence": "StructuralOnly",
+            "execution": "NotEstablished", "attachedCaptureSha256": "b" * 64,
+        }
+        receipt = json.dumps({"schema": ROUTE_MODULE.SCHEMA, "captureSha256": "a" * 64,
+            "attachedCaptureSha256": "b" * 64, "attestationKeyId": "test-key", "steps": [step]},
+            separators=(",", ":")).encode()
+        observed = [{"generatorRequest": request, "manifest": manifest, "attestation": attestation}]
+        result = ROUTE_MODULE.build_observation_bundle([step], observed, receipt)
+        self.assertEqual(result, ROUTE_MODULE.build_observation_bundle([step], observed, receipt))
+        import io
+        import zipfile
+        with zipfile.ZipFile(io.BytesIO(result)) as archive:
+            self.assertEqual(archive.namelist(), [
+                "bundle.json", "nodes/00/generator-request.json", "nodes/00/manifest.json",
+                "nodes/00/attestation.json",
+            ])
+            self.assertEqual(archive.read("nodes/00/generator-request.json"), request)
+            self.assertEqual(archive.read("nodes/00/manifest.json"), manifest)
+            self.assertEqual(archive.read("nodes/00/attestation.json"), attestation)
+            bundle = json.loads(archive.read("bundle.json"))
+            self.assertEqual(bundle["schema"], "circuitweave.csharp-hls-generator-observation-bundle/v1")
+            self.assertEqual(bundle["steps"][0]["projectId"], "leaf")
+            self.assertEqual(bundle["steps"][0]["generatedSourceCount"], 1)
+
+        stale = dict(step, manifestSha256="f" * 64)
+        stale_receipt = json.dumps({"schema": ROUTE_MODULE.SCHEMA, "captureSha256": "a" * 64,
+            "attachedCaptureSha256": "b" * 64, "attestationKeyId": "test-key", "steps": [stale]},
+            separators=(",", ":")).encode()
+        with self.assertRaisesRegex(ValueError, "SHA differs from its route receipt step pin"):
+            ROUTE_MODULE.build_observation_bundle([stale], observed, stale_receipt)
+        mutated_manifest = manifest.replace(base64.b64encode(generated), base64.b64encode(b"mutated"))
+        mutated_sha = hashlib.sha256(mutated_manifest).hexdigest()
+        mutated_step = dict(step, manifestSha256=mutated_sha)
+        mutated_attestation = json.loads(attestation)
+        mutated_attestation["manifestSha256"] = mutated_sha
+        mutated_attestation_bytes = json.dumps(mutated_attestation, separators=(",", ":")).encode()
+        mutated_step["attestationSha256"] = hashlib.sha256(mutated_attestation_bytes).hexdigest()
+        mutated_attestation["hostBudgetAttestationSha256"] = "6" * 64
+        mutated_attestation["keyId"] = "test-key"
+        mutated_receipt = json.dumps({"schema": ROUTE_MODULE.SCHEMA, "captureSha256": "a" * 64,
+            "attachedCaptureSha256": "b" * 64, "attestationKeyId": "test-key", "steps": [mutated_step]},
+            separators=(",", ":")).encode()
+        with self.assertRaisesRegex(ValueError, "generated source bytes differ"):
+            ROUTE_MODULE.build_observation_bundle([mutated_step], [{
+                "generatorRequest": request, "manifest": mutated_manifest,
+                "attestation": mutated_attestation_bytes,
+            }], mutated_receipt)
+
     @unittest.skipUnless(os.name == "posix" and hasattr(os, "geteuid") and os.geteuid() == 0,
                          "requires root in the qualified Linux host")
     def test_duplicate_project_reference_id_refuses_before_child_processes(self):
@@ -132,7 +218,8 @@ class GeneratorRouteSmoke(unittest.TestCase):
             pins = base / "pins.json"
             context.write_bytes(b"{}")
             pins.write_bytes(b"{}")
-            outputs = [base / "attached.json", base / "request.json", base / "receipt.json"]
+            outputs = [base / "attached.json", base / "request.json", base / "receipt.json",
+                      base / "observation-bundle.zip"]
 
             def digest(path: Path) -> str:
                 return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -150,7 +237,7 @@ class GeneratorRouteSmoke(unittest.TestCase):
                 "--trusted-public-key", str(public_key), "--trusted-public-key-sha256", digest(public_key),
                 "--producer-image-sha256", zero, "--producer-source-snapshot-sha256", zero,
                 "--attached-capture-output", str(outputs[0]), "--request-output", str(outputs[1]),
-                "--receipt-output", str(outputs[2])]
+                "--receipt-output", str(outputs[2]), "--observation-bundle-output", str(outputs[3])]
             result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                     text=True, timeout=15, check=False)
             self.assertEqual(result.returncode, 2, result.stdout + result.stderr)

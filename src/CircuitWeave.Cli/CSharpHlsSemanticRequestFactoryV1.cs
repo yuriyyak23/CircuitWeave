@@ -62,16 +62,57 @@ public static class CSharpHlsSemanticRequestFactoryV1
         CSharpHlsSemanticRequestContextV1 context,
         CSharpHlsGeneratorAttestationTrustV1? generatorTrust = null)
     {
+        if (captureBytes.Length is < 1 or > CSharpHlsRequestReaderV2.MaxRequestBytes ||
+            !IsSha256(expectedCaptureSha256))
+            return Refuse("CWHLS1001", "Capture size or externally pinned capture SHA-256 is invalid.");
+
+        // The caller may have supplied a span over a mutable array. Freeze it once so the
+        // external pin, parsed capture and request lineage all refer to the same bytes.
+        byte[] captureSnapshot = SnapshotCaptureBytes(captureBytes);
+        return CreateFromCaptureSnapshot(captureSnapshot, expectedCaptureSha256, context, generatorTrust);
+    }
+
+    internal static byte[] SnapshotCaptureBytes(ReadOnlySpan<byte> captureBytes) => captureBytes.ToArray();
+
+    internal static CSharpHlsSemanticRequestContextV1 SnapshotContext(CSharpHlsSemanticRequestContextV1 context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        CSharpHlsRootSelectorV1? root = context.Root;
+        if (root?.ParameterTypes is { } parameterTypes)
+        {
+            if (parameterTypes.Count > 16)
+                throw new InvalidDataException("Root selector exceeds the 16-parameter snapshot bound.");
+            root = root with { ParameterTypes = parameterTypes.ToArray() };
+        }
+        return context with
+        {
+            Root = root!,
+            CompanionBytes = context.CompanionBytes is { Length: > 0 and <= MaxCompanionBytes } companionBytes
+                ? companionBytes.ToArray()
+                : context.CompanionBytes
+        };
+    }
+
+    internal static CSharpHlsSemanticRequestFactoryResultV1 CreateFromCaptureSnapshot(
+        byte[] captureSnapshot,
+        string expectedCaptureSha256,
+        CSharpHlsSemanticRequestContextV1 context,
+        CSharpHlsGeneratorAttestationTrustV1? generatorTrust = null,
+        bool capturePinAlreadyVerified = false)
+    {
         try
         {
-            ArgumentNullException.ThrowIfNull(context);
-            if (captureBytes.Length is < 1 or > CSharpHlsRequestReaderV2.MaxRequestBytes ||
-                !IsSha256(expectedCaptureSha256) ||
-                !CryptographicOperations.FixedTimeEquals(SHA256.HashData(captureBytes), Convert.FromHexString(expectedCaptureSha256)))
+            ArgumentNullException.ThrowIfNull(captureSnapshot);
+            if (captureSnapshot.Length is < 1 or > CSharpHlsRequestReaderV2.MaxRequestBytes ||
+                !IsSha256(expectedCaptureSha256))
                 return Refuse("CWHLS1001", "Capture size or externally pinned capture SHA-256 is invalid.");
+            if (!capturePinAlreadyVerified &&
+                !CryptographicOperations.FixedTimeEquals(SHA256.HashData(captureSnapshot), Convert.FromHexString(expectedCaptureSha256)))
+                return Refuse("CWHLS1001", "Capture size or externally pinned capture SHA-256 is invalid.");
+            context = SnapshotContext(context);
 
-            RejectDuplicateProperties(captureBytes);
-            CSharpHlsProjectCaptureResultV1? capture = JsonSerializer.Deserialize<CSharpHlsProjectCaptureResultV1>(captureBytes, StrictJson);
+            RejectDuplicateProperties(captureSnapshot);
+            CSharpHlsProjectCaptureResultV1? capture = JsonSerializer.Deserialize<CSharpHlsProjectCaptureResultV1>(captureSnapshot, StrictJson);
             if (capture is not null) CSharpHlsProjectCaptureV1.ValidateBuildImportClosure(capture);
             if (capture is null || capture.SchemaVersion is not (CSharpHlsProjectCaptureV1.Schema or CSharpHlsProjectCaptureV1.SchemaWithHostAttestation or CSharpHlsProjectCaptureV1.SchemaWithCompilerProfile or CSharpHlsProjectCaptureV1.SchemaWithGraphRoot or CSharpHlsProjectCaptureV1.SchemaWithSdkRoslynFalseProfile or CSharpHlsProjectCaptureV1.SchemaWithProjectLanguageVersion or CSharpHlsProjectCaptureV1.SchemaWithProjectOutputType or CSharpHlsProjectCaptureV1.SchemaWithNuGetBuildEffects or CSharpHlsProjectCaptureV1.SchemaWithProjectEdgeMetadata or CSharpHlsProjectCaptureV1.SchemaWithFrameworkReferenceProfile or CSharpHlsProjectCaptureV1.SchemaWithIncomingGlobalProperties) ||
                 capture.Status != "CapturedSdkEvaluatedCompileItems" || capture.Coverage != "ProjectEvaluated" ||
@@ -114,7 +155,7 @@ public static class CSharpHlsSemanticRequestFactoryV1
                 requestSnapshot, context.Root, context.Intent, context.Target, context.Toolchain,
                 context.SourceIdentity,
                 new CSharpHlsCompanionPayloadV1(context.CompanionSha256.ToLowerInvariant(),
-                    Convert.ToBase64String(context.CompanionBytes)), Sha256(captureBytes));
+                    Convert.ToBase64String(context.CompanionBytes)), expectedCaptureSha256.ToLowerInvariant());
             byte[] requestBytes = CSharpHlsRequestReaderV2.SerializeCanonical(request);
             CSharpHlsRequestResultV2 validation = CSharpHlsRequestReaderV2.Read(requestBytes, Sha256(requestBytes));
             if (validation.Status != "Ready")
@@ -139,17 +180,23 @@ public static class CSharpHlsSemanticRequestFactoryV1
         try
         {
             if (captureBytes.Length is < 1 or > CSharpHlsRequestReaderV2.MaxRequestBytes ||
-                !IsSha256(expectedCaptureSha256) ||
-                !CryptographicOperations.FixedTimeEquals(SHA256.HashData(captureBytes), Convert.FromHexString(expectedCaptureSha256)))
+                !IsSha256(expectedCaptureSha256))
                 return BindRefuse("CWHLS1001", "Capture size or externally pinned capture SHA-256 is invalid.");
             if (contextBytes.Length is < 1 or > MaxSemanticContextBytes)
                 return BindRefuse("CWHLS1002", "Semantic context size is outside its bound.");
 
-            RejectDuplicateProperties(captureBytes);
-            RejectDuplicateProperties(contextBytes);
-            CSharpHlsProjectCaptureResultV1? capture = JsonSerializer.Deserialize<CSharpHlsProjectCaptureResultV1>(captureBytes, StrictJson);
+            // Both inputs are caller-backed spans. Pin and parse only owned snapshots to avoid
+            // time-of-check/time-of-use disagreement when their backing arrays are mutable.
+            byte[] captureSnapshot = captureBytes.ToArray();
+            byte[] contextSnapshot = contextBytes.ToArray();
+            if (!CryptographicOperations.FixedTimeEquals(SHA256.HashData(captureSnapshot), Convert.FromHexString(expectedCaptureSha256)))
+                return BindRefuse("CWHLS1001", "Capture size or externally pinned capture SHA-256 is invalid.");
+
+            RejectDuplicateProperties(captureSnapshot);
+            RejectDuplicateProperties(contextSnapshot);
+            CSharpHlsProjectCaptureResultV1? capture = JsonSerializer.Deserialize<CSharpHlsProjectCaptureResultV1>(captureSnapshot, StrictJson);
             if (capture is not null) CSharpHlsProjectCaptureV1.ValidateBuildImportClosure(capture);
-            CSharpHlsSemanticRequestContextV1? context = JsonSerializer.Deserialize<CSharpHlsSemanticRequestContextV1>(contextBytes, StrictJson);
+            CSharpHlsSemanticRequestContextV1? context = JsonSerializer.Deserialize<CSharpHlsSemanticRequestContextV1>(contextSnapshot, StrictJson);
             if (capture is null || capture.SchemaVersion is not (CSharpHlsProjectCaptureV1.Schema or CSharpHlsProjectCaptureV1.SchemaWithHostAttestation or CSharpHlsProjectCaptureV1.SchemaWithCompilerProfile or CSharpHlsProjectCaptureV1.SchemaWithGraphRoot or CSharpHlsProjectCaptureV1.SchemaWithSdkRoslynFalseProfile or CSharpHlsProjectCaptureV1.SchemaWithProjectLanguageVersion or CSharpHlsProjectCaptureV1.SchemaWithProjectOutputType or CSharpHlsProjectCaptureV1.SchemaWithNuGetBuildEffects or CSharpHlsProjectCaptureV1.SchemaWithProjectEdgeMetadata or CSharpHlsProjectCaptureV1.SchemaWithFrameworkReferenceProfile or CSharpHlsProjectCaptureV1.SchemaWithIncomingGlobalProperties) ||
                 capture.Status != "CapturedSdkEvaluatedCompileItems" || capture.Coverage != "ProjectEvaluated" ||
                 capture.Snapshot is null || capture.Snapshot.Coverage != capture.Coverage ||
@@ -190,7 +237,7 @@ public static class CSharpHlsSemanticRequestFactoryV1
                 context.ProfileId, context.Configuration, requestSnapshot, context.Root, context.Intent,
                 context.Target, context.Toolchain, context.SourceIdentity,
                 new CSharpHlsCompanionPayloadV1(context.CompanionSha256.ToLowerInvariant(),
-                    Convert.ToBase64String(context.CompanionBytes)), Sha256(captureBytes));
+                    Convert.ToBase64String(context.CompanionBytes)), expectedCaptureSha256.ToLowerInvariant());
             byte[] provisionalBytes = CSharpHlsRequestReaderV2.SerializeCanonical(provisional);
             CSharpHlsRequestResultV2 inspected = CSharpHlsRequestReaderV2.ReadForCompanionBinding(
                 provisionalBytes, Sha256(provisionalBytes));
@@ -205,8 +252,8 @@ public static class CSharpHlsSemanticRequestFactoryV1
                 CompanionBytes = reboundCompanion,
                 CompanionSha256 = Sha256(reboundCompanion)
             };
-            CSharpHlsSemanticRequestFactoryResultV1 finalCheck = Create(captureBytes, expectedCaptureSha256, rebound,
-                generatorTrust);
+            CSharpHlsSemanticRequestFactoryResultV1 finalCheck = CreateFromCaptureSnapshot(captureSnapshot,
+                expectedCaptureSha256, rebound, generatorTrust, capturePinAlreadyVerified: true);
             if (finalCheck.Status != "Ready") return BindRefuse(finalCheck.Code, finalCheck.Message);
             byte[] canonicalContext = JsonSerializer.SerializeToUtf8Bytes(rebound, StrictJson);
             return new("Ready", "CWHLS2010", "Companion snapshot digest rebound to the exact observed capture.",
