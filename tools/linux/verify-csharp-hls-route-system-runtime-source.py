@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -27,6 +28,8 @@ MAX_EXPANDED_BYTES = 256 * 1024 * 1024
 MAX_MEMBERS = 16
 MAX_DESCRIPTOR_BYTES = 2 * 1024 * 1024
 MAX_MANIFEST_BYTES = 1024 * 1024
+MAX_ROUTE_LOCK_BYTES = 16 * 1024 * 1024
+MAX_ROUTE_COMPONENT_BYTES = 32 * 1024 * 1024
 MAX_INDEX_BYTES = 128 * 1024 * 1024
 MAX_PARAGRAPH_BYTES = 2 * 1024 * 1024
 SHA256 = re.compile(r"\A[0-9a-f]{64}\Z")
@@ -397,15 +400,156 @@ def verify_snapshot(snapshot_path: Path, manifest_path: Path, gpgv: str = "gpgv"
             "packageCount": len(bindings), "repositoryCount": len(repo_by_id), "indexCount": len(indices)}
 
 
+def read_route_file(root: Path, relative: str, max_bytes: int) -> bytes:
+    name = safe_member_name(relative)
+    current = root
+    for part in name.split("/"):
+        current = current / part
+        try:
+            mode = current.lstat().st_mode
+        except OSError as error:
+            raise ValueError("route-bound system artifact is missing: " + relative) from error
+        if stat.S_ISLNK(mode):
+            raise ValueError("route-bound system artifact traverses a symbolic link: " + relative)
+    if not stat.S_ISREG(mode) or current.stat().st_size < 1 or current.stat().st_size > max_bytes:
+        raise ValueError("route-bound system artifact is not a bounded regular file: " + relative)
+    raw = current.read_bytes()
+    if len(raw) != current.stat().st_size:
+        raise ValueError("route-bound system artifact changed while being read: " + relative)
+    return raw
+
+
+def verify_route_binding(route_root: Path, expected_route_lock_sha256: str,
+                         snapshot_path: Path, manifest_path: Path, verification: dict) -> dict:
+    """Bind verified Ubuntu evidence to files in a runtime tree and its parent route lock."""
+    expected_route_lock_sha256 = expected_route_lock_sha256.lower()
+    if not SHA256.fullmatch(expected_route_lock_sha256):
+        raise ValueError("route lock SHA-256 pin is malformed")
+    if not route_root.is_absolute():
+        raise ValueError("route root must be absolute")
+    try:
+        root_mode = route_root.lstat().st_mode
+    except OSError as error:
+        raise ValueError("route root is missing") from error
+    if not stat.S_ISDIR(root_mode) or stat.S_ISLNK(root_mode):
+        raise ValueError("route root must be a non-symlink directory")
+
+    route_container = route_root.parent
+    try:
+        container_mode = route_container.lstat().st_mode
+    except OSError as error:
+        raise ValueError("route container is missing") from error
+    if not stat.S_ISDIR(container_mode) or stat.S_ISLNK(container_mode):
+        raise ValueError("route container must be a non-symlink directory")
+    route_lock_relative = "csharp-hls-generator-route-runtime-lock.json"
+    route_lock_raw = read_route_file(route_container, route_lock_relative, MAX_ROUTE_LOCK_BYTES)
+    route_lock_sha = digest(route_lock_raw)
+    if route_lock_sha != expected_route_lock_sha256:
+        raise ValueError("route lock bytes differ from the external SHA-256 pin")
+    route_lock = parse_json(route_lock_raw, "route lock")
+    require_exact_object(route_lock, {"schema", "runtime", "rid", "sourceHead", "sourceSnapshotSha256",
+                                      "producerImageSha256", "components", "fileCount", "totalBytes",
+                                      "files", "pathEncoding"}, "route lock")
+    if (route_lock["schema"] != "circuitweave.studio.csharp-hls-generator-route-runtime-lock/v9" or
+            route_lock["runtime"] != "csharp-hls-generator-route-runtime" or route_lock["rid"] != "linux-x64"):
+        raise ValueError("route lock is not the supported linux-x64 v9 contract")
+    components = route_lock["components"]
+    if not isinstance(components, dict) or "system" not in components:
+        raise ValueError("route lock has no system-runtime component")
+    system = require_exact_object(components["system"], {
+        "lockSha256", "lockPath", "manifestSha256", "manifestPath", "receiptSha256", "receiptPath",
+        "treeSha256", "distribution", "release", "architecture", "sourceEvidenceSha256",
+        "sourceEvidencePath", "sourceSnapshotSha256", "repositorySignerFingerprint",
+        "packageFileInventoryPath", "packageFileInventorySha256"}, "route system component")
+
+    rows = route_lock["files"]
+    if (not isinstance(rows, list) or not isinstance(route_lock["fileCount"], int) or
+            isinstance(route_lock["fileCount"], bool) or len(rows) != route_lock["fileCount"] or
+            not isinstance(route_lock["totalBytes"], int) or isinstance(route_lock["totalBytes"], bool)):
+        raise ValueError("route lock file inventory totals are malformed")
+    row_by_path = {}
+    total_bytes = 0
+    for row in rows:
+        require_exact_object(row, {"path", "bytes", "sha256", "executable"}, "route lock file row")
+        path, size, file_sha = row["path"], row["bytes"], row["sha256"]
+        if (not isinstance(path, str) or not path or path in row_by_path or
+                not isinstance(size, int) or isinstance(size, bool) or size < 0 or
+                not isinstance(file_sha, str) or not SHA256.fullmatch(file_sha) or
+                not isinstance(row["executable"], bool)):
+            raise ValueError("route lock file row is duplicated or malformed")
+        row_by_path[path] = row
+        total_bytes += size
+    if total_bytes != route_lock["totalBytes"]:
+        raise ValueError("route lock total bytes differ from its file inventory")
+
+    bindings = {
+        "manifestPath": ("manifestSha256", manifest_path, MAX_MANIFEST_BYTES),
+        "sourceEvidencePath": ("sourceEvidenceSha256", snapshot_path, MAX_TAR_BYTES),
+        "receiptPath": ("receiptSha256", None, MAX_ROUTE_COMPONENT_BYTES),
+        "lockPath": ("lockSha256", None, MAX_ROUTE_COMPONENT_BYTES),
+        "packageFileInventoryPath": ("packageFileInventorySha256", None, MAX_ROUTE_COMPONENT_BYTES),
+    }
+    component_bytes = {}
+    root_resolved = route_root.resolve(strict=True)
+    for path_field, (sha_field, supplied_path, byte_bound) in bindings.items():
+        relative = system[path_field]
+        safe_member_name(relative)
+        expected_file = (root_resolved / Path(*relative.split("/"))).resolve(strict=True)
+        if expected_file != root_resolved / Path(*relative.split("/")):
+            raise ValueError("route-bound system path resolves through a link: " + relative)
+        if supplied_path is not None and supplied_path.resolve(strict=True) != expected_file:
+            raise ValueError("verified source input is not the file named by the route lock: " + relative)
+        raw = read_route_file(root_resolved, relative, byte_bound)
+        file_sha = digest(raw)
+        row = row_by_path.get(relative)
+        if row is None or row["bytes"] != len(raw) or row["sha256"] != file_sha or system[sha_field] != file_sha:
+            raise ValueError("route lock, system component and file bytes do not agree: " + relative)
+        component_bytes[path_field] = raw
+
+    receipt = parse_json(component_bytes["receiptPath"], "system acquisition receipt")
+    if (not isinstance(receipt, dict) or receipt.get("schema") != "circuitweave.csharp-hls-route-system-runtime-acquisition/v9" or
+            receipt.get("manifestSha256") != system["manifestSha256"] or
+            receipt.get("sourceEvidenceSha256") != system["sourceEvidenceSha256"] or
+            receipt.get("sourceSnapshotSha256") != system["sourceSnapshotSha256"] or
+            receipt.get("treeSha256") != system["treeSha256"] or
+            receipt.get("repositorySignerFingerprint") != system["repositorySignerFingerprint"] or
+            receipt.get("distribution") != system["distribution"] or receipt.get("release") != system["release"] or
+            receipt.get("architecture") != system["architecture"]):
+        raise ValueError("system acquisition receipt does not agree with route component pins")
+    if (system["distribution"] != "ubuntu" or system["release"] != "26.04" or
+            system["architecture"] != "amd64" or
+            system["manifestSha256"] != verification["packageManifestSha256"] or
+            system["sourceEvidenceSha256"] != digest(component_bytes["sourceEvidencePath"]) or
+            system["sourceSnapshotSha256"] != verification["sourceSnapshotSha256"]):
+        raise ValueError("verified Ubuntu source evidence does not agree with route component pins")
+    if (snapshot_path.resolve(strict=True) != root_resolved / Path(*system["sourceEvidencePath"].split("/")) or
+            manifest_path.resolve(strict=True) != root_resolved / Path(*system["manifestPath"].split("/"))):
+        raise ValueError("source verifier inputs are not the route-locked files")
+    return {"status": "Verified", "routeLockSha256": route_lock_sha,
+            "sourceHead": route_lock["sourceHead"], "sourceSnapshotSha256": route_lock["sourceSnapshotSha256"],
+            "producerImageSha256": route_lock["producerImageSha256"],
+            "systemRuntimeTreeSha256": system["treeSha256"], "systemRuntimeSourceSnapshotSha256": system["sourceSnapshotSha256"],
+            "boundArtifactCount": len(bindings)}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--snapshot", required=True, type=Path)
     parser.add_argument("--manifest", required=True, type=Path)
+    parser.add_argument("--route-root", type=Path,
+                        help="optional installed runtime directory; its parent must contain the route lock")
+    parser.add_argument("--route-lock-sha256",
+                        help="external SHA-256 pin required with --route-root")
     parser.add_argument("--gpgv", default="gpgv")
     args = parser.parse_args()
+    if (args.route_root is None) != (args.route_lock_sha256 is None):
+        parser.error("--route-root and --route-lock-sha256 must be supplied together")
     if not shutil.which(args.gpgv):
         parser.error("gpgv executable was not found")
     result = verify_snapshot(args.snapshot, args.manifest, args.gpgv)
+    if args.route_root is not None:
+        result["routeBinding"] = verify_route_binding(args.route_root, args.route_lock_sha256,
+                                                       args.snapshot, args.manifest, result)
     print(json.dumps(result, separators=(",", ":")))
     return 0
 

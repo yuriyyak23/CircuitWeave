@@ -110,6 +110,67 @@ class SourceEvidenceVerifierTests(unittest.TestCase):
              mock.patch.object(verifier.subprocess, "run", side_effect=self.fake_gpgv):
             return verifier.verify_snapshot(self.snapshot, self.manifest, "gpgv")
 
+    def make_route_fixture(self):
+        route_container = self.root / "installed-route"
+        root = route_container / "runtime"
+        system_root = root / "provenance/system-runtime"
+        system_root.mkdir(parents=True)
+        manifest_path = system_root / "inputs.v1.json"
+        snapshot_path = system_root / "source-evidence.tar.gz"
+        manifest_path.write_bytes(self.manifest_bytes)
+        snapshot_path.write_bytes(self.tar_bytes)
+        receipt_path = system_root / "acquisition-receipt.json"
+        system_lock_path = system_root / "system-lock.json"
+        inventory_path = system_root / "package-file-inventory.v1.json"
+        receipt = {
+            "schema": "circuitweave.csharp-hls-route-system-runtime-acquisition/v9",
+            "manifestSha256": sha(self.manifest_bytes), "sourceEvidenceSha256": sha(self.tar_bytes),
+            "sourceSnapshotSha256": self.descriptor["sourceSnapshotSha256"],
+            "treeSha256": "d" * 64, "repositorySignerFingerprint": verifier.UBUNTU_ARCHIVE_FINGERPRINT,
+            "distribution": "ubuntu", "release": "26.04", "architecture": "amd64",
+        }
+        receipt_path.write_bytes(compact(receipt))
+        system_lock_path.write_bytes(b"[]")
+        inventory_path.write_bytes(b"{}")
+        paths = {
+            "manifestPath": "provenance/system-runtime/inputs.v1.json",
+            "sourceEvidencePath": "provenance/system-runtime/source-evidence.tar.gz",
+            "receiptPath": "provenance/system-runtime/acquisition-receipt.json",
+            "lockPath": "provenance/system-runtime/system-lock.json",
+            "packageFileInventoryPath": "provenance/system-runtime/package-file-inventory.v1.json",
+        }
+        artifacts = {
+            paths["manifestPath"]: (manifest_path, "manifestSha256"),
+            paths["sourceEvidencePath"]: (snapshot_path, "sourceEvidenceSha256"),
+            paths["receiptPath"]: (receipt_path, "receiptSha256"),
+            paths["lockPath"]: (system_lock_path, "lockSha256"),
+            paths["packageFileInventoryPath"]: (inventory_path, "packageFileInventorySha256"),
+        }
+        system = {
+            "lockSha256": sha(system_lock_path.read_bytes()), "manifestSha256": sha(self.manifest_bytes),
+            "receiptSha256": sha(receipt_path.read_bytes()), "treeSha256": "d" * 64,
+            "distribution": "ubuntu", "release": "26.04", "architecture": "amd64",
+            "sourceEvidenceSha256": sha(self.tar_bytes), "sourceSnapshotSha256": self.descriptor["sourceSnapshotSha256"],
+            "repositorySignerFingerprint": verifier.UBUNTU_ARCHIVE_FINGERPRINT,
+            "packageFileInventorySha256": sha(inventory_path.read_bytes()), **paths,
+        }
+        rows = []
+        for relative, (path, sha_field) in artifacts.items():
+            raw = path.read_bytes()
+            rows.append({"path": relative, "bytes": len(raw), "sha256": sha(raw), "executable": False})
+        route_lock = {
+            "schema": "circuitweave.studio.csharp-hls-generator-route-runtime-lock/v9",
+            "runtime": "csharp-hls-generator-route-runtime", "rid": "linux-x64",
+            "sourceHead": "a" * 40, "sourceSnapshotSha256": "b" * 64,
+            "producerImageSha256": "c" * 64,
+            "components": {"core": {}, "capture": {}, "system": system, "python": {}, "cgroupHelper": {}},
+            "fileCount": len(rows), "totalBytes": sum(row["bytes"] for row in rows),
+            "files": rows, "pathEncoding": "percent-utf8-upper-hex-v1",
+        }
+        route_lock_raw = compact(route_lock)
+        (route_container / "csharp-hls-generator-route-runtime-lock.json").write_bytes(route_lock_raw)
+        return root, snapshot_path, manifest_path, sha(route_lock_raw)
+
     @staticmethod
     def fake_gpgv(args, **kwargs):
         if "--keyring" not in args:
@@ -221,6 +282,36 @@ class SourceEvidenceVerifierTests(unittest.TestCase):
     def test_keyring_hash_is_external_trust_pin(self):
         self.assertEqual("80a36b0a6de2f69f49d2df75ef473ccde121e9e190b9ea01d20a4f63778d5c31",
                          verifier.UBUNTU_ARCHIVE_KEYRING_SHA256)
+
+    def test_route_binding_joins_external_lock_and_all_system_component_files(self):
+        root, snapshot, manifest, route_lock_sha = self.make_route_fixture()
+        with mock.patch.object(verifier, "UBUNTU_ARCHIVE_KEYRING_SHA256", sha(self.keyring)), \
+             mock.patch.object(verifier.subprocess, "run", side_effect=self.fake_gpgv):
+            source_result = verifier.verify_snapshot(snapshot, manifest, "gpgv")
+        result = verifier.verify_route_binding(root, route_lock_sha, snapshot, manifest, source_result)
+        self.assertEqual("Verified", result["status"])
+        self.assertEqual(route_lock_sha, result["routeLockSha256"])
+        self.assertEqual(5, result["boundArtifactCount"])
+
+    def test_route_binding_rejects_stale_route_lock_pin(self):
+        root, snapshot, manifest, route_lock_sha = self.make_route_fixture()
+        source_result = {"packageManifestSha256": sha(self.manifest_bytes),
+                         "sourceSnapshotSha256": self.descriptor["sourceSnapshotSha256"]}
+        with self.assertRaisesRegex(ValueError, "external SHA-256 pin"):
+            verifier.verify_route_binding(root, "0" * 64, snapshot, manifest, source_result)
+
+        route_lock = root.parent / "csharp-hls-generator-route-runtime-lock.json"
+        route_lock.write_bytes(route_lock.read_bytes() + b" ")
+        with self.assertRaisesRegex(ValueError, "external SHA-256 pin"):
+            verifier.verify_route_binding(root, route_lock_sha, snapshot, manifest, source_result)
+
+    def test_route_binding_rejects_component_bytes_changed_after_lock(self):
+        root, snapshot, manifest, route_lock_sha = self.make_route_fixture()
+        source_result = {"packageManifestSha256": sha(self.manifest_bytes),
+                         "sourceSnapshotSha256": self.descriptor["sourceSnapshotSha256"]}
+        manifest.write_bytes(manifest.read_bytes() + b" ")
+        with self.assertRaisesRegex(ValueError, "route lock, system component and file bytes"):
+            verifier.verify_route_binding(root, route_lock_sha, snapshot, manifest, source_result)
 
     @unittest.skipUnless(platform.system() == "Linux" and REAL_EVIDENCE.is_file() and REAL_MANIFEST.is_file()
                          and shutil.which("gpgv"), "real WSL Ubuntu evidence is not mounted in this environment")

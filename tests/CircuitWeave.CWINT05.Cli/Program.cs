@@ -427,6 +427,118 @@ try
                   attribute.GetProperty("name").GetString() == "Condition" &&
                   attribute.GetProperty("value").GetString() == "'$(TargetFramework)' == 'net11.0'")),
         "static import review must expose Update selectors and metadata as unresolved edges/facts without evaluating or admitting them");
+
+    byte[] updateReviewBytes = await File.ReadAllBytesAsync(updateReviewOutput);
+    string updateReviewSha = Sha(updateReviewBytes);
+    string effectCrosswalkOutput = Path.Combine(importedBuildRoot, "import-effect-crosswalk.json");
+    TextWriter effectStdoutOriginal = Console.Out;
+    using var effectStdout = new StringWriter(System.Globalization.CultureInfo.InvariantCulture);
+    int effectExit;
+    try
+    {
+        Console.SetOut(effectStdout);
+        effectExit = await CircuitWeave.Cli.Program.Main(["csharp-hls", "review-import-effects", "--review", updateReviewOutput,
+            "--review-sha256", updateReviewSha, "--output", effectCrosswalkOutput]);
+    }
+    finally { Console.SetOut(effectStdoutOriginal); }
+    using JsonDocument effectDocument = JsonDocument.Parse(await File.ReadAllBytesAsync(effectCrosswalkOutput));
+    JsonElement crosswalk = effectDocument.RootElement;
+    JsonElement[] effects = crosswalk.GetProperty("effects").EnumerateArray().ToArray();
+    JsonElement projectUpdateEffect = effects.Single(effect => effect.GetProperty("itemType").GetString() == "ProjectReference");
+    JsonElement packageUpdateEffect = effects.Single(effect => effect.GetProperty("itemType").GetString() == "PackageReference");
+    Check(effectExit == 0 && crosswalk.GetProperty("schema").GetString() == "circuitweave.csharp-hls-import-effect-crosswalk/v1" &&
+          crosswalk.GetProperty("reviewSha256").GetString() == updateReviewSha && crosswalk.GetProperty("effectCount").GetInt32() == 2 &&
+          crosswalk.GetProperty("reviewStatus").GetString() == "Unreviewed" && crosswalk.GetProperty("admissionStatus").GetString() == "NotAdmitted" &&
+          !crosswalk.GetProperty("evaluationInvoked").GetBoolean() && !crosswalk.GetProperty("captureProduced").GetBoolean() &&
+          !crosswalk.GetProperty("closureComplete").GetBoolean() &&
+          projectUpdateEffect.GetProperty("sourceFileSha256").GetString() == Sha(File.ReadAllBytes(importedBuildTargets)) &&
+          projectUpdateEffect.GetProperty("condition").ValueKind == JsonValueKind.Null &&
+           projectUpdateEffect.GetProperty("conditionFacts").EnumerateArray().Any(fact =>
+               fact.GetProperty("element").GetString() == "ItemGroup" &&
+               fact.GetProperty("condition").GetString() == "'$(UseBridge)' == 'true'") &&
+          projectUpdateEffect.GetProperty("conditionResult").GetString() == "Unknown" &&
+          projectUpdateEffect.GetProperty("matchCardinality").GetString() == "Unknown" &&
+          projectUpdateEffect.GetProperty("updateOrder").GetString() == "Unknown" &&
+          projectUpdateEffect.GetProperty("directAttributes").EnumerateArray().Any(attribute =>
+              attribute.GetProperty("name").GetString() == "Update" &&
+              attribute.GetProperty("value").GetString() == "@(ProjectReference->WithMetadataValue('Filename', 'HardwareBridge.Hwir'))") &&
+          projectUpdateEffect.GetProperty("childMetadataFacts").EnumerateArray().Any(fact =>
+              fact.GetProperty("element").GetString() == "AdditionalProperties" &&
+              fact.GetProperty("text").GetString() == "Configuration=$(BridgeConfig);EnableFeature=$(EnableFeature)") &&
+          packageUpdateEffect.GetProperty("condition").GetString() == "'$(TargetFramework)' == 'net11.0'" &&
+          packageUpdateEffect.GetProperty("conditionResult").GetString() == "Unknown" &&
+          packageUpdateEffect.GetProperty("packageResolution").GetString() == "Unknown" &&
+          packageUpdateEffect.GetProperty("packageRestoreResult").GetString() == "Unknown" &&
+          !crosswalk.GetRawText().Contains("base64", StringComparison.OrdinalIgnoreCase),
+        "static Update crosswalk must preserve source facts and Unknown results without embedding full input bytes");
+
+    string staleCrosswalkOutput = Path.Combine(importedBuildRoot, "stale-effect-crosswalk.json");
+    TextWriter staleErrorOriginal = Console.Error;
+    using var staleError = new StringWriter(System.Globalization.CultureInfo.InvariantCulture);
+    int staleEffectExit;
+    try
+    {
+        Console.SetError(staleError);
+        staleEffectExit = await CircuitWeave.Cli.Program.Main(["csharp-hls", "review-import-effects", "--review", updateReviewOutput,
+            "--review-sha256", new string('0', 64), "--output", staleCrosswalkOutput]);
+    }
+    finally { Console.SetError(staleErrorOriginal); }
+    Check(staleEffectExit == 2 && !File.Exists(staleCrosswalkOutput) && staleError.ToString().Contains("CWHLS3014", StringComparison.Ordinal),
+        "static Update crosswalk must refuse a stale external review SHA before output creation");
+
+    JsonNode promotedReview = JsonNode.Parse(updateReviewBytes)!;
+    promotedReview["reviewStatus"] = "Reviewed";
+    byte[] promotedReviewBytes = JsonSerializer.SerializeToUtf8Bytes(promotedReview);
+    string promotedReviewPath = Path.Combine(importedBuildRoot, "promoted-import-review.json");
+    await File.WriteAllBytesAsync(promotedReviewPath, promotedReviewBytes);
+    string promotedCrosswalkOutput = Path.Combine(importedBuildRoot, "promoted-effect-crosswalk.json");
+    int promotedEffectExit = await CircuitWeave.Cli.Program.Main(["csharp-hls", "review-import-effects", "--review", promotedReviewPath,
+        "--review-sha256", Sha(promotedReviewBytes), "--output", promotedCrosswalkOutput]);
+    Check(promotedEffectExit == 2 && !File.Exists(promotedCrosswalkOutput),
+        "static Update crosswalk must refuse a promoted review state before output creation");
+
+    JsonNode mismatchedSourceReview = JsonNode.Parse(updateReviewBytes)!;
+    JsonObject mismatchedSourceInput = mismatchedSourceReview["inputs"]!.AsArray().Select(node => node!.AsObject())
+        .Single(input => input["path"]!.GetValue<string>() == Path.GetFullPath(importedBuildTargets));
+    mismatchedSourceInput["base64"] = Convert.ToBase64String(Encoding.UTF8.GetBytes("bytes differ from the pinned source SHA"));
+    byte[] mismatchedSourceReviewBytes = JsonSerializer.SerializeToUtf8Bytes(mismatchedSourceReview);
+    string mismatchedSourceReviewPath = Path.Combine(importedBuildRoot, "mismatched-source-import-review.json");
+    await File.WriteAllBytesAsync(mismatchedSourceReviewPath, mismatchedSourceReviewBytes);
+    string mismatchedSourceCrosswalkOutput = Path.Combine(importedBuildRoot, "mismatched-source-effect-crosswalk.json");
+    TextWriter mismatchedSourceErrorOriginal = Console.Error;
+    using var mismatchedSourceError = new StringWriter(System.Globalization.CultureInfo.InvariantCulture);
+    int mismatchedSourceExit;
+    try
+    {
+        Console.SetError(mismatchedSourceError);
+        mismatchedSourceExit = await CircuitWeave.Cli.Program.Main(["csharp-hls", "review-import-effects", "--review", mismatchedSourceReviewPath,
+            "--review-sha256", Sha(mismatchedSourceReviewBytes), "--output", mismatchedSourceCrosswalkOutput]);
+    }
+    finally { Console.SetError(mismatchedSourceErrorOriginal); }
+    Check(mismatchedSourceExit == 2 && !File.Exists(mismatchedSourceCrosswalkOutput) &&
+          mismatchedSourceError.ToString().Contains("CWHLS3014", StringComparison.Ordinal),
+        "static Update crosswalk must refuse source base64 bytes that do not match their pinned length/SHA");
+
+    JsonNode mismatchedProjectReview = JsonNode.Parse(updateReviewBytes)!;
+    JsonObject mismatchedProjectRow = mismatchedProjectReview["projects"]!.AsArray()[0]!.AsObject();
+    mismatchedProjectRow["sha256"] = new string('0', 64);
+    byte[] mismatchedProjectReviewBytes = JsonSerializer.SerializeToUtf8Bytes(mismatchedProjectReview);
+    string mismatchedProjectReviewPath = Path.Combine(importedBuildRoot, "mismatched-project-import-review.json");
+    await File.WriteAllBytesAsync(mismatchedProjectReviewPath, mismatchedProjectReviewBytes);
+    string mismatchedProjectCrosswalkOutput = Path.Combine(importedBuildRoot, "mismatched-project-effect-crosswalk.json");
+    TextWriter mismatchedProjectErrorOriginal = Console.Error;
+    using var mismatchedProjectError = new StringWriter(System.Globalization.CultureInfo.InvariantCulture);
+    int mismatchedProjectExit;
+    try
+    {
+        Console.SetError(mismatchedProjectError);
+        mismatchedProjectExit = await CircuitWeave.Cli.Program.Main(["csharp-hls", "review-import-effects", "--review", mismatchedProjectReviewPath,
+            "--review-sha256", Sha(mismatchedProjectReviewBytes), "--output", mismatchedProjectCrosswalkOutput]);
+    }
+    finally { Console.SetError(mismatchedProjectErrorOriginal); }
+    Check(mismatchedProjectExit == 2 && !File.Exists(mismatchedProjectCrosswalkOutput) &&
+          mismatchedProjectError.ToString().Contains("CWHLS3014", StringComparison.Ordinal),
+        "static Update crosswalk must refuse a project-row SHA that disagrees with its source input pin");
 }
 finally
 {
@@ -3901,7 +4013,14 @@ using (ECDsa graphAttestationKey = ECDsa.Create(ECCurve.NamedCurves.nistP256))
     Check(trustedZeroGraphFactory.Status == "Ready" && trustedZeroGraphFactory.RequestBytes is not null &&
           trustedZeroGraphRequest?.Status == "Ready" &&
           trustedZeroGraphRequest.Request?.Snapshot.GeneratorAttestation == modernZeroRootAttestation &&
-          trustedZeroGraphRequest.Request.Snapshot.ProjectReferences?.Single().GeneratorAttestation == modernZeroLeafAttestation,
+          trustedZeroGraphRequest.Request.Snapshot.ProjectReferences?.Single().GeneratorAttestation == modernZeroLeafAttestation &&
+          trustedZeroGraphRequest.Request.Snapshot.GeneratorObservation == signedZeroGraphSnapshot.GeneratorObservation &&
+          trustedZeroGraphRequest.Request.Snapshot.GeneratorObservation is
+              { Evidence: "StructuralOnly", Execution: "NotEstablished" } &&
+          trustedZeroGraphRequest.Request.Snapshot.ProjectReferences?.Single().GeneratorObservation ==
+              modernZeroObservedLeaf.GeneratorObservation &&
+          trustedZeroGraphRequest.Request.Snapshot.ProjectReferences?.Single().GeneratorObservation is
+              { Evidence: "StructuralOnly", Execution: "NotEstablished" },
         $"semantic factory must admit trusted signed zero-output attestations for the root and ProjectReference nodes: {trustedZeroGraphFactory.Code} {trustedZeroGraphFactory.Message}");
 
     CSharpHlsSemanticRequestFactoryResultV1 missingZeroGraphTrustFactory =
@@ -4009,6 +4128,76 @@ using (ECDsa graphAttestationKey = ECDsa.Create(ECCurve.NamedCurves.nistP256))
     Check(forgedTrustCliExit == 2 && !File.Exists(forgedTrustCliOutputPath) &&
           forgedTrustCliError.ToString().Contains("CWHLS1017", StringComparison.Ordinal),
         "request-from-capture CLI must refuse a forged zero-output ProjectReference signature with CWHLS1017");
+
+    CSharpHlsRequestV2 trustedZeroRequest = trustedZeroGraphRequest!.Request!;
+    CSharpHlsRequestV2 forgedProducerZeroRequest = trustedZeroRequest with
+    {
+        Snapshot = trustedZeroRequest.Snapshot with
+        {
+            ProjectReferences = [trustedZeroRequest.Snapshot.ProjectReferences!.Single() with
+            {
+                GeneratorAttestation = CorruptZeroSignature(
+                    trustedZeroRequest.Snapshot.ProjectReferences.Single().GeneratorAttestation!)
+            }]
+        }
+    };
+    byte[] forgedProducerZeroRequestBytes = CSharpHlsRequestReaderV2.SerializeCanonical(forgedProducerZeroRequest);
+    CSharpHlsRequestResultV2 forgedProducerZeroParsed = CSharpHlsRequestReaderV2.Read(
+        forgedProducerZeroRequestBytes, Sha(forgedProducerZeroRequestBytes));
+    Check(forgedProducerZeroParsed.Status == "Ready" && forgedProducerZeroParsed.Request is not null,
+        "request reader Ready must be understood as structural validation, not a cryptographic trust decision");
+
+    string missingProducerZeroRequestPath = Path.Combine(projectRoot, "producer-zero-missing-attestation-key-request.json");
+    string missingProducerZeroWorkspace = Path.Combine(projectRoot, "producer-zero-missing-attestation-key-workspace");
+    Directory.CreateDirectory(missingProducerZeroWorkspace);
+    await File.WriteAllBytesAsync(missingProducerZeroRequestPath, trustedZeroGraphFactory.RequestBytes!);
+    TextWriter missingProducerZeroErrorOriginal = Console.Error;
+    using var missingProducerZeroError = new StringWriter(System.Globalization.CultureInfo.InvariantCulture);
+    int missingProducerZeroExit;
+    try
+    {
+        Console.SetError(missingProducerZeroError);
+        missingProducerZeroExit = await CircuitWeave.Cli.Program.Main(["csharp-hls", "produce",
+            "--request", missingProducerZeroRequestPath,
+            "--request-sha256", Sha(trustedZeroGraphFactory.RequestBytes!),
+            "--workspace", missingProducerZeroWorkspace,
+            "--producer-image-sha256", new string('a', 64),
+            "--producer-source-snapshot-sha256", new string('b', 64)]);
+    }
+    finally { Console.SetError(missingProducerZeroErrorOriginal); }
+    Check(missingProducerZeroExit == 2 &&
+          missingProducerZeroError.ToString().Contains("CWHLS1017", StringComparison.Ordinal) &&
+          !File.Exists(Path.Combine(missingProducerZeroWorkspace, "studio.project.json")) &&
+          !Directory.EnumerateFileSystemEntries(missingProducerZeroWorkspace, "*", SearchOption.AllDirectories).Any(),
+        "producer must refuse trusted zero-output lineage when pinned generator trust-key options are omitted");
+
+    string forgedProducerZeroRequestPath = Path.Combine(projectRoot, "producer-zero-forged-attestation-request.json");
+    string forgedProducerZeroWorkspace = Path.Combine(projectRoot, "producer-zero-forged-attestation-workspace");
+    Directory.CreateDirectory(forgedProducerZeroWorkspace);
+    await File.WriteAllBytesAsync(forgedProducerZeroRequestPath, forgedProducerZeroRequestBytes);
+    TextWriter forgedProducerZeroErrorOriginal = Console.Error;
+    using var forgedProducerZeroError = new StringWriter(System.Globalization.CultureInfo.InvariantCulture);
+    int forgedProducerZeroExit;
+    try
+    {
+        Console.SetError(forgedProducerZeroError);
+        forgedProducerZeroExit = await CircuitWeave.Cli.Program.Main(["csharp-hls", "produce",
+            "--request", forgedProducerZeroRequestPath,
+            "--request-sha256", Sha(forgedProducerZeroRequestBytes),
+            "--workspace", forgedProducerZeroWorkspace,
+            "--producer-image-sha256", new string('a', 64),
+            "--producer-source-snapshot-sha256", new string('b', 64),
+            "--generator-attestation-public-key", trustedZeroPublicKeyPath,
+            "--generator-attestation-public-key-sha256", Sha(zeroGraphAttestationPublicKey),
+            "--generator-attestation-key-id", zeroGraphAttestationKeyId]);
+    }
+    finally { Console.SetError(forgedProducerZeroErrorOriginal); }
+    Check(forgedProducerZeroExit == 2 &&
+          forgedProducerZeroError.ToString().Contains("CWHLS1017", StringComparison.Ordinal) &&
+          forgedProducerZeroError.ToString().Contains("generator execution signature, key pin", StringComparison.Ordinal) &&
+          !File.Exists(Path.Combine(forgedProducerZeroWorkspace, "studio.project.json")) &&
+          !Directory.EnumerateFileSystemEntries(forgedProducerZeroWorkspace, "*", SearchOption.AllDirectories).Any(),
+        "producer must reject a structurally valid but forged zero-output signature before publication with CWHLS1017");
 }
 var semanticFactorySnapshot = graphWithNodeInputsSnapshot with
 {
@@ -5404,13 +5593,43 @@ Directory.Delete(missingIdentityWorkspace, true);
         catch (InvalidDataException) { finiteVectorMismatchRefused = true; }
         Check(finiteVectorMismatchRefused,
             "finite UInt16 source→HWIR→RTL proof contract must refuse a single mismatched HWIR reference vector");
+
+        // A signed verifier receipt is a separate trust layer: it binds the exact external route,
+        // source/HWIR/RTL, verifier/tool and both positive plus negative result digests.
+        using (ECDsa verifierKey = ECDsa.Create(ECCurve.NamedCurves.nistP256))
+        {
+            byte[] verifierPublicPem = Encoding.UTF8.GetBytes(verifierKey.ExportSubjectPublicKeyInfoPem());
+            string verifierKeyId = "cwint05-independent-verifier-v1";
+            CSharpHlsVerifierAttestationBindingV1 verifierBinding = new(
+                new string('1', 64), new string('2', 64), new string('3', 64), new string('4', 64),
+                new string('5', 64), new string('6', 64), new string('7', 64), new string('8', 64),
+                new string('9', 64), new string('a', 64), new string('b', 64), new string('c', 64),
+                new string('d', 64), 65536, "PASS");
+            CSharpHlsVerifierAttestationV1 signedVerifierReceipt = CSharpHlsVerifierAttestationV1Codec.Sign(
+                verifierKeyId, verifierKey.ExportPkcs8PrivateKeyPem(), verifierBinding, DateTimeOffset.UtcNow);
+            byte[] signedVerifierBytes = CSharpHlsVerifierAttestationV1Codec.SerializeCanonical(signedVerifierReceipt);
+            bool signedVerifierAccepted = CSharpHlsVerifierAttestationV1Codec.VerifyBound(
+                CSharpHlsVerifierAttestationV1Codec.Read(signedVerifierBytes), verifierKeyId, verifierPublicPem,
+                Sha(verifierPublicPem), verifierBinding, DateTimeOffset.UtcNow);
+            CSharpHlsVerifierAttestationBindingV1 alteredVerifierBinding = verifierBinding with { RtlSha256 = new string('e', 64) };
+            bool alteredVerifierRtlRefused = !CSharpHlsVerifierAttestationV1Codec.VerifyBound(
+                CSharpHlsVerifierAttestationV1Codec.Read(signedVerifierBytes), verifierKeyId, verifierPublicPem,
+                Sha(verifierPublicPem), alteredVerifierBinding, DateTimeOffset.UtcNow);
+            using ECDsa forgedVerifierKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            byte[] forgedKeyPem = Encoding.UTF8.GetBytes(forgedVerifierKey.ExportSubjectPublicKeyInfoPem());
+            bool wrongVerifierKeyRefused = !CSharpHlsVerifierAttestationV1Codec.VerifyBound(
+                CSharpHlsVerifierAttestationV1Codec.Read(signedVerifierBytes), verifierKeyId, forgedKeyPem,
+                Sha(forgedKeyPem), verifierBinding, DateTimeOffset.UtcNow);
+            Check(signedVerifierAccepted && alteredVerifierRtlRefused && wrongVerifierKeyRefused,
+                "signed independent-verifier receipt must admit exact pins and refuse altered RTL binding or an untrusted key");
+        }
         await File.WriteAllBytesAsync(attachEvidencePath, attachEvidenceBytes);
         byte[] beforeAttachPublication = await File.ReadAllBytesAsync(acceptedPointerPath);
         int lineageAttachExit = await CircuitWeave.Cli.Program.Main(["csharp-hls", "attach-rtl-lineage", "--publication", acceptedPointerPath,
             "--evidence", attachEvidencePath, "--output", attachOutput]);
-        Check(lineageAttachExit == 0 && File.Exists(Path.Combine(attachOutput, "studio.project.json")) &&
+        Check(lineageAttachExit == 2 && !Directory.Exists(attachOutput) &&
               (await File.ReadAllBytesAsync(acceptedPointerPath)).SequenceEqual(beforeAttachPublication),
-            "attach-rtl-lineage must create a separate v6 candidate snapshot and preserve the v5 publication bytes");
+            "attach-rtl-lineage must refuse unsigned legacy evidence before mapping and preserve the v5 publication bytes");
         JsonObject badSignatureEvidence = JsonNode.Parse(attachEvidenceBytes)!.AsObject();
         badSignatureEvidence["source"]!["parameters"]![0]!["type"] = "System.Int32";
         string badSignatureEvidencePath = attachEvidencePath + ".bad-signature.json";
@@ -5420,7 +5639,7 @@ Directory.Delete(missingIdentityWorkspace, true);
             "--evidence", badSignatureEvidencePath, "--output", badSignatureOutput]);
         Check(badSignatureExit == 2 && !Directory.Exists(badSignatureOutput) &&
               (await File.ReadAllBytesAsync(acceptedPointerPath)).SequenceEqual(beforeAttachPublication),
-            "attach-rtl-lineage must refuse a claimed parameter type that disagrees with the captured declaration before output creation");
+            "attach-rtl-lineage must refuse unsigned v1 evidence before accepting parameter claims or creating output");
         JsonObject badReturnEvidence = JsonNode.Parse(attachEvidenceBytes)!.AsObject();
         badReturnEvidence["source"]!["returnType"] = "System.Int32";
         string badReturnEvidencePath = attachEvidencePath + ".bad-return.json";
@@ -5430,7 +5649,7 @@ Directory.Delete(missingIdentityWorkspace, true);
             "--evidence", badReturnEvidencePath, "--output", badReturnOutput]);
         Check(badReturnExit == 2 && !Directory.Exists(badReturnOutput) &&
               (await File.ReadAllBytesAsync(acceptedPointerPath)).SequenceEqual(beforeAttachPublication),
-            "attach-rtl-lineage must refuse a claimed return type that disagrees with the captured declaration before output creation");
+            "attach-rtl-lineage must refuse unsigned v1 evidence before accepting return claims or creating output");
         JsonObject badSymbolEvidence = JsonNode.Parse(attachEvidenceBytes)!.AsObject();
         badSymbolEvidence["source"]!["symbol"] = "DifferentContainingType." + attachSymbol.Split('.').Last();
         string badSymbolEvidencePath = attachEvidencePath + ".bad-symbol.json";
@@ -5440,7 +5659,7 @@ Directory.Delete(missingIdentityWorkspace, true);
             "--evidence", badSymbolEvidencePath, "--output", badSymbolOutput]);
         Check(badSymbolExit == 2 && !Directory.Exists(badSymbolOutput) &&
               (await File.ReadAllBytesAsync(acceptedPointerPath)).SequenceEqual(beforeAttachPublication),
-            "attach-rtl-lineage must refuse a source symbol whose containing type disagrees with the original source-HWIR mapping");
+            "attach-rtl-lineage must refuse unsigned v1 evidence before accepting source-symbol claims or creating output");
         JsonObject badRtlPortEvidence = JsonNode.Parse(attachEvidenceBytes)!.AsObject();
         badRtlPortEvidence["source"]!["parameters"]![0]!["rtlPort"] = "missing_input";
         badRtlPortEvidence["rtl"]!["inputs"]![0]!["port"] = "missing_input";
@@ -5451,23 +5670,7 @@ Directory.Delete(missingIdentityWorkspace, true);
             "--evidence", badRtlPortEvidencePath, "--output", badRtlPortOutput]);
         Check(badRtlPortExit == 2 && !Directory.Exists(badRtlPortOutput) &&
               (await File.ReadAllBytesAsync(acceptedPointerPath)).SequenceEqual(beforeAttachPublication),
-            "attach-rtl-lineage must refuse an evidence input port absent from the pinned candidate RTL");
-        using (JsonDocument attachedManifest = JsonDocument.Parse(await File.ReadAllBytesAsync(Path.Combine(attachOutput, "studio.project.json"))))
-        {
-            JsonElement attachedArtifacts = attachedManifest.RootElement.GetProperty("artifacts");
-            JsonElement attachedAtomicRow = attachedArtifacts.EnumerateArray().Single(a => a.GetProperty("id").GetString() == "csharp-hls-atomic-receipt");
-            byte[] attachedAtomicBytes = await File.ReadAllBytesAsync(Path.Combine(attachOutput, attachedAtomicRow.GetProperty("relativePath").GetString()!));
-            using JsonDocument attachedAtomic = JsonDocument.Parse(attachedAtomicBytes);
-            Check(attachedAtomic.RootElement.GetProperty("schema").GetString() == "circuitweave.csharp-hls-atomic-receipt/v6" &&
-                  attachedAtomic.RootElement.GetProperty("rtlMapping").GetString() == "ExactLocationCandidate" &&
-                  attachedAtomic.RootElement.GetProperty("verificationStatus").GetString() == "NotRun" &&
-                  attachedAtomic.RootElement.GetProperty("sourceHwirRtlEvidence").GetProperty("artifactId").GetString() ==
-                      "csharp-hls-source-hwir-rtl-evidence",
-                "v6 receipt must pin the evidence while retaining NotRun verification status");
-            Check(attachedArtifacts.EnumerateArray().Any(a => a.GetProperty("id").GetString() == "csharp-hls-source-hwir-design-index" &&
-                  a.GetProperty("relativePath").GetString()!.EndsWith("/csharp-hls-source-hwir-design-index.v3.json", StringComparison.Ordinal)),
-                "v6 publication must retain the byte-identical pre-attach design-index used by the evidence source-mapping pin");
-        }
+            "attach-rtl-lineage must refuse unsigned v1 evidence before accepting RTL endpoint claims or creating output");
         JsonObject badAttachEvidence = JsonNode.Parse(attachEvidenceBytes)!.AsObject();
         badAttachEvidence["requestSha256"] = new string('0', 64);
         string badAttachEvidencePath = attachEvidencePath + ".bad.json";
@@ -5483,9 +5686,38 @@ Directory.Delete(missingIdentityWorkspace, true);
         Check(existingAttachDestinationExit == 2 && Directory.GetFileSystemEntries(attachRejectedOutput).Length == 0,
             "attach-rtl-lineage must refuse an existing destination before writing");
         Directory.Delete(attachRejectedOutput);
+
+        string collisionRoot = Path.Combine(Path.GetTempPath(), "cw-hls-rtl-lineage-collision-" + Guid.NewGuid().ToString("N"));
+        string collisionOutput = collisionRoot + "-output";
+        Directory.CreateDirectory(Path.Combine(collisionRoot, "one"));
+        Directory.CreateDirectory(Path.Combine(collisionRoot, "two"));
+        byte[] collisionPayload = Encoding.UTF8.GetBytes("bounded collision fixture");
+        string firstCollisionFile = Path.Combine(collisionRoot, "one", "shared.bin");
+        string secondCollisionFile = Path.Combine(collisionRoot, "two", "shared.bin");
+        await File.WriteAllBytesAsync(firstCollisionFile, collisionPayload);
+        await File.WriteAllBytesAsync(secondCollisionFile, collisionPayload);
+        JsonArray collisionRows = new()
+        {
+            new JsonObject { ["id"] = "first", ["kind"] = "fixture", ["relativePath"] = "one/shared.bin", ["sha256"] = Sha(collisionPayload), ["byteLength"] = collisionPayload.Length },
+            new JsonObject { ["id"] = "second", ["kind"] = "fixture", ["relativePath"] = "two/shared.bin", ["sha256"] = Sha(collisionPayload), ["byteLength"] = collisionPayload.Length }
+        };
+        string collisionManifest = Path.Combine(collisionRoot, "studio.project.json");
+        await File.WriteAllBytesAsync(collisionManifest, JsonSerializer.SerializeToUtf8Bytes(new { schemaVersion = "cwstudio.project/v1", artifacts = collisionRows }));
+        int collisionExit = await CircuitWeave.Cli.Program.Main(["csharp-hls", "attach-rtl-lineage", "--publication", collisionManifest,
+            "--evidence", Path.Combine(collisionRoot, "missing-evidence.json"), "--output", collisionOutput]);
+        Check(collisionExit == 2 && !Directory.Exists(collisionOutput),
+            "attach-rtl-lineage must reject distinct artifact paths that collide in the output snapshot");
+        Directory.Delete(collisionRoot, recursive: true);
+
+        Check(CircuitWeave.Cli.CSharpHlsAttachRtlLineageCommand.IsBoundedArtifactTotal(8, 2, 10) &&
+              CircuitWeave.Cli.CSharpHlsAttachRtlLineageCommand.IsBoundedArtifactTotal(0, 0, 0) &&
+              !CircuitWeave.Cli.CSharpHlsAttachRtlLineageCommand.IsBoundedArtifactTotal(8, 3, 10) &&
+              !CircuitWeave.Cli.CSharpHlsAttachRtlLineageCommand.IsBoundedArtifactTotal(long.MaxValue, 1, long.MaxValue) &&
+              !CircuitWeave.Cli.CSharpHlsAttachRtlLineageCommand.IsBoundedArtifactTotal(-1, 0, 10),
+            "attach-rtl-lineage aggregate artifact budget must accept its exact bound and refuse overflow/negative totals");
+
         File.Delete(attachEvidencePath); File.Delete(badAttachEvidencePath); File.Delete(badSignatureEvidencePath); File.Delete(badReturnEvidencePath);
         File.Delete(badSymbolEvidencePath); File.Delete(badRtlPortEvidencePath);
-        Directory.Delete(attachOutput, recursive: true);
     }
     Check(CircuitWeave.Cli.CSharpHlsProduceCommand.TryFindUniqueResultAssignment(
               "module AddWord(input logic [7:0] a, output logic [7:0] result);\nassign result = a;\nendmodule\n",

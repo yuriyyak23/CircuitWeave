@@ -13,25 +13,40 @@ internal static class CSharpHlsAttachRtlLineageCommand
 {
     private const string EvidenceSchemaV1 = "circuitweave.csharp-hls-source-hwir-rtl-evidence/v1";
     private const string EvidenceSchemaV2 = "circuitweave.csharp-hls-source-hwir-rtl-evidence/v2";
+    private const string EvidenceSchemaV3 = "circuitweave.csharp-hls-source-hwir-rtl-evidence/v3";
     private const string EvidenceIdV1 = "csharp-hls-source-hwir-rtl-evidence";
     private const string EvidenceIdV2 = "csharp-hls-source-hwir-rtl-evidence-v2";
     private const string OriginalIndexId = "csharp-hls-source-hwir-design-index";
     private const string OriginalIndexFile = "csharp-hls-source-hwir-design-index.v3.json";
     private const string EvidenceFileV1 = "csharp-hls-source-hwir-rtl-evidence.v1.json";
     private const string EvidenceFileV2 = "csharp-hls-source-hwir-rtl-evidence.v2.json";
+    private const string EvidenceFileV3 = "csharp-hls-source-hwir-rtl-evidence.v3.json";
     private const string PublicationEvidenceSchema = "circuitweave.csharp-hls-publication-evidence/v4";
     private const string AtomicSchema = "circuitweave.csharp-hls-atomic-receipt/v6";
     private const int MaxManifestBytes = 4 * 1024 * 1024;
     private const int MaxArtifactBytes = 32 * 1024 * 1024;
     private const int MaxEvidenceBytes = 512 * 1024;
+    private const int MaxManifestArtifacts = 256;
+    private const int MaxSnapshotArtifacts = 320;
+    private const long MaxSnapshotArtifactBytes = 128L * 1024 * 1024;
+    private const long MaxProofArtifactBytes = 32L * 1024 * 1024;
 
     public static int Run(string[] args)
     {
         try
         {
-            if (args.Length != 8 || args[0] != "csharp-hls" || args[1] != "attach-rtl-lineage" ||
+            if (args.Length < 8 || (args.Length - 8) % 2 != 0 || args[0] != "csharp-hls" || args[1] != "attach-rtl-lineage" ||
                 args[2] != "--publication" || args[4] != "--evidence" || args[6] != "--output")
-                throw new InvalidDataException("Usage: csharp-hls attach-rtl-lineage --publication <v5 studio.project.json> --evidence <verified JSON> --output <new publication directory>");
+                throw new InvalidDataException("Usage: csharp-hls attach-rtl-lineage --publication <studio.project.json> --evidence <verified JSON> --output <new publication directory> [--verifier-attestation-public-key <pem> --verifier-attestation-public-key-sha256 <sha256> --verifier-attestation-key-id <id>]");
+
+            Dictionary<string, string> optional = new(StringComparer.Ordinal);
+            for (int i = 8; i < args.Length; i += 2)
+                if (args[i] is not ("--verifier-attestation-public-key" or "--verifier-attestation-public-key-sha256" or "--verifier-attestation-key-id") ||
+                    !optional.TryAdd(args[i], args[i + 1]))
+                    throw new InvalidDataException("Unknown or duplicate verifier trust option.");
+            string[] trustNames = ["--verifier-attestation-public-key", "--verifier-attestation-public-key-sha256", "--verifier-attestation-key-id"];
+            bool anyTrust = trustNames.Any(optional.ContainsKey), allTrust = trustNames.All(optional.ContainsKey);
+            if (anyTrust != allTrust) throw new InvalidDataException("Verifier attestation trust options must be supplied as a complete group.");
 
             string manifestPath = Path.GetFullPath(args[3]);
             string sourceRoot = Path.GetDirectoryName(manifestPath)!;
@@ -65,12 +80,19 @@ internal static class CSharpHlsAttachRtlLineageCommand
             byte[] evidenceBytes = ReadBounded(Path.GetFullPath(args[5]), MaxEvidenceBytes);
             JsonObject evidence = ParseObject(evidenceBytes, "lineage evidence");
             ValidateEvidence(evidence);
-            bool exhaustiveFiniteDomainEvidence = GetString(evidence, "schema") == EvidenceSchemaV2;
-            string evidenceId = exhaustiveFiniteDomainEvidence ? EvidenceIdV2 : EvidenceIdV1;
-            string evidenceFile = exhaustiveFiniteDomainEvidence ? EvidenceFileV2 : EvidenceFileV1;
+            string evidenceSchema = GetString(evidence, "schema");
+            bool signedVerifierEvidence = evidenceSchema == EvidenceSchemaV3;
+            bool exhaustiveFiniteDomainEvidence = evidenceSchema is EvidenceSchemaV2 or EvidenceSchemaV3;
+            if (!signedVerifierEvidence || !allTrust)
+                throw new InvalidDataException("CWHLS2003: new lineage mappings require evidence v3 and an externally pinned independent-verifier key; unsigned v1/v2 evidence cannot create a mapping.");
+            string evidenceId = evidenceSchema switch { EvidenceSchemaV3 => "csharp-hls-source-hwir-rtl-evidence-v3", EvidenceSchemaV2 => EvidenceIdV2, _ => EvidenceIdV1 };
+            string evidenceFile = evidenceSchema switch { EvidenceSchemaV3 => EvidenceFileV3, EvidenceSchemaV2 => EvidenceFileV2, _ => EvidenceFileV1 };
             List<Artifact> proofArtifacts = ReadProofArtifacts(Path.GetDirectoryName(Path.GetFullPath(args[5]))!, evidence);
             ValidateProofArtifactBindings(evidence, proofArtifacts);
             JsonObject selectedRoot = ValidatePinsAndSelectRoot(evidence, receipt, publicationEvidence, Get);
+            Artifact? verifierAttestationArtifact = signedVerifierEvidence
+                ? VerifyAndReadVerifierAttestation(evidence, receipt, optional[trustNames[0]], optional[trustNames[1]], optional[trustNames[2]])
+                : null;
             ValidateRtlEndpoints(evidence, Get);
             byte[] oldIndexBytes = Get("csharp-hls-design-index").Bytes;
             if (GetString(evidence["hwir"] as JsonObject ?? throw new InvalidDataException("HWIR evidence is missing."), "sourceMappingArtifactId") != "csharp-hls-design-index" ||
@@ -117,6 +139,10 @@ internal static class CSharpHlsAttachRtlLineageCommand
                 "csharp-hls-atomic-receipt.v5.json", receipt, receiptArtifact.Bytes);
             foreach (Artifact proofArtifact in proofArtifacts)
                 artifacts.Add(proofArtifact.Id, proofArtifact);
+            if (verifierAttestationArtifact is not null)
+                artifacts.Add(verifierAttestationArtifact.Id, verifierAttestationArtifact);
+
+            ValidateSnapshotArtifactSet(artifacts);
 
             byte[] snapshotPayload = BuildSnapshotPayload(artifacts, out string snapshotDigest);
             JsonArray updatedRows = new();
@@ -128,7 +154,7 @@ internal static class CSharpHlsAttachRtlLineageCommand
                 row["relativePath"] = "snapshots/" + snapshotDigest + "/" + a.FileName;
                 row["sha256"] = Sha(a.Bytes);
                 row["byteLength"] = a.Bytes.LongLength;
-                row["mediaType"] = a.Id is EvidenceIdV1 or EvidenceIdV2 || a.Id.StartsWith("csharp-hls-atomic-receipt", StringComparison.Ordinal) ||
+                row["mediaType"] = a.Id is EvidenceIdV1 or EvidenceIdV2 or "csharp-hls-source-hwir-rtl-evidence-v3" or "csharp-hls-independent-verifier-attestation" || a.Id.StartsWith("csharp-hls-atomic-receipt", StringComparison.Ordinal) ||
                     a.Id.StartsWith("csharp-hls-publication-evidence", StringComparison.Ordinal) ? "application/json" :
                     FindManifestArtifact(artifactRows, a.Id)?["mediaType"]?.GetValue<string>() ?? "application/json";
                 updatedRows.Add(row);
@@ -162,7 +188,8 @@ internal static class CSharpHlsAttachRtlLineageCommand
                 studioSnapshot = snapshotDigest,
                 publicationEvidence = new { schema = PublicationEvidenceSchema, artifactId = "csharp-hls-publication-evidence", sha256 = publicationV4Sha },
                 atomicReceipt = new { schema = AtomicSchema, artifactId = "csharp-hls-atomic-receipt", sha256 = receiptV6Sha },
-                rtl = new { mapping = "ExactLocationCandidate" }, verification = new { status = "NotRun", independentlyVerified = false }
+                rtl = new { mapping = "ExactLocationCandidate" }, verification = new { status = "NotRun", independentlyVerified = false },
+                externalVerifierAttestation = new { validated = signedVerifierEvidence, artifactId = verifierAttestationArtifact?.Id }
             }));
             _ = snapshotPayload;
             return 0;
@@ -176,9 +203,34 @@ internal static class CSharpHlsAttachRtlLineageCommand
 
     private sealed record Artifact(string Id, string Kind, string FileName, JsonObject Json, byte[] Bytes);
 
+    internal static bool IsBoundedArtifactTotal(long currentBytes, long nextBytes, long maxBytes) =>
+        currentBytes >= 0 && nextBytes >= 0 && maxBytes >= 0 && currentBytes <= maxBytes && nextBytes <= maxBytes - currentBytes;
+
+    private static void ValidateSnapshotArtifactSet(Dictionary<string, Artifact> artifacts)
+    {
+        if (artifacts.Count is < 1 or > MaxSnapshotArtifacts)
+            throw new InvalidDataException("Snapshot artifact count exceeds its bound.");
+        long totalBytes = 0;
+        HashSet<string> fileNames = new(StringComparer.OrdinalIgnoreCase);
+        foreach (Artifact artifact in artifacts.Values)
+        {
+            if (string.IsNullOrWhiteSpace(artifact.FileName) || Path.GetFileName(artifact.FileName) != artifact.FileName ||
+                artifact.FileName is "." or ".." || !fileNames.Add(artifact.FileName))
+                throw new InvalidDataException("Snapshot artifact file names are unsafe or collide.");
+            if (!IsBoundedArtifactTotal(totalBytes, artifact.Bytes.LongLength, MaxSnapshotArtifactBytes))
+                throw new InvalidDataException("Snapshot artifact aggregate exceeds its byte bound.");
+            totalBytes += artifact.Bytes.LongLength;
+        }
+    }
+
     private static Dictionary<string, Artifact> ReadArtifacts(string root, JsonArray rows)
     {
+        if (rows.Count is < 1 or > MaxManifestArtifacts)
+            throw new InvalidDataException("Manifest artifact count exceeds its bound.");
         Dictionary<string, Artifact> result = new(StringComparer.Ordinal);
+        HashSet<string> inputPaths = new(StringComparer.OrdinalIgnoreCase);
+        HashSet<string> fileNames = new(StringComparer.OrdinalIgnoreCase);
+        long totalBytes = 0;
         foreach (JsonNode? item in rows)
         {
             JsonObject row = item as JsonObject ?? throw new InvalidDataException("Malformed manifest artifact row.");
@@ -188,14 +240,19 @@ internal static class CSharpHlsAttachRtlLineageCommand
                 throw new InvalidDataException("Unsafe manifest artifact path.");
             string full = Path.GetFullPath(Path.Combine(root, relative.Replace('/', Path.DirectorySeparatorChar)));
             if (!IsWithin(full, root) || !File.Exists(full)) throw new InvalidDataException("Manifest artifact is missing or escapes publication: " + id);
+            if (!inputPaths.Add(full)) throw new InvalidDataException("Manifest artifact paths are duplicated.");
             RejectLinkedPath(full);
             byte[] bytes = ReadBounded(full, MaxArtifactBytes);
+            if (!IsBoundedArtifactTotal(totalBytes, bytes.LongLength, MaxSnapshotArtifactBytes))
+                throw new InvalidDataException("Manifest artifact aggregate exceeds its byte bound.");
+            totalBytes += bytes.LongLength;
             if (GetString(row, "sha256") != Sha(bytes) || row["byteLength"]?.GetValue<long>() != bytes.LongLength)
                 throw new InvalidDataException("Manifest artifact SHA/length mismatch: " + id);
             JsonObject parsed;
             try { parsed = JsonNode.Parse(bytes) as JsonObject ?? new JsonObject(); }
             catch (JsonException) { parsed = new JsonObject(); }
             string fileName = Path.GetFileName(relative);
+            if (!fileNames.Add(fileName)) throw new InvalidDataException("Manifest artifact output file names collide.");
             string kind = GetString(row, "kind");
             if (!result.TryAdd(id, new(id, kind, fileName, parsed, bytes))) throw new InvalidDataException("Duplicate manifest artifact ID.");
         }
@@ -309,6 +366,7 @@ internal static class CSharpHlsAttachRtlLineageCommand
         JsonArray files = evidence["equivalence"]!["files"]!.AsArray();
         if (files.Count is < 1 or > 64) throw new InvalidDataException("Evidence proof file list exceeds its bound.");
         List<Artifact> result = new(files.Count);
+        long totalBytes = 0;
         for (int i = 0; i < files.Count; i++)
         {
             JsonObject row = files[i]!.AsObject();
@@ -319,6 +377,9 @@ internal static class CSharpHlsAttachRtlLineageCommand
             if (!IsWithin(full, evidenceDirectory) || !File.Exists(full)) throw new InvalidDataException("Evidence proof file is missing.");
             RejectLinkedPath(full);
             byte[] bytes = ReadBounded(full, MaxArtifactBytes);
+            if (!IsBoundedArtifactTotal(totalBytes, bytes.LongLength, MaxProofArtifactBytes))
+                throw new InvalidDataException("Proof artifact aggregate exceeds its byte bound.");
+            totalBytes += bytes.LongLength;
             if (Sha(bytes) != GetString(row, "sha256")) throw new InvalidDataException("Evidence proof file SHA mismatch: " + relative);
             string id = "csharp-hls-source-hwir-rtl-proof-" + i.ToString("D2", System.Globalization.CultureInfo.InvariantCulture);
             string fileName = "source-hwir-rtl-proof-" + i.ToString("D2", System.Globalization.CultureInfo.InvariantCulture) + ".bin";
@@ -336,7 +397,7 @@ internal static class CSharpHlsAttachRtlLineageCommand
             string path = GetString(rows[i]!.AsObject(), "path");
             if (!files.TryAdd(path, artifacts[i].Bytes)) throw new InvalidDataException("Evidence proof file paths are duplicated.");
         }
-        if (GetString(evidence, "schema") == EvidenceSchemaV2)
+        if (GetString(evidence, "schema") is EvidenceSchemaV2 or EvidenceSchemaV3)
         {
             ValidateFiniteUInt16ProofArtifacts(evidence, files);
             return;
@@ -556,12 +617,46 @@ internal static class CSharpHlsAttachRtlLineageCommand
         map["snapshotSha256"] = GetString(evidence, "snapshotSha256"); map["companionSha256"] = GetString(evidence, "companionSha256");
     }
 
+    private static Artifact VerifyAndReadVerifierAttestation(JsonObject evidence, JsonObject receipt,
+        string publicKeyPath, string expectedPublicKeySha256, string trustedKeyId)
+    {
+        RejectLinkedAncestors(publicKeyPath);
+        byte[] publicKeyPem = ReadBounded(Path.GetFullPath(publicKeyPath), 16 * 1024);
+        byte[] attestationBytes;
+        try { attestationBytes = Convert.FromBase64String(GetString(evidence, "verifierAttestationBase64")); }
+        catch (FormatException) { throw new InvalidDataException("Verifier attestation envelope is not valid base64."); }
+        CSharpHlsVerifierAttestationV1 attestation = CSharpHlsVerifierAttestationV1Codec.Read(attestationBytes);
+        JsonObject source = evidence["source"]!.AsObject(), hwir = evidence["hwir"]!.AsObject();
+        JsonObject rtl = evidence["rtl"]!.AsObject(), verifier = evidence["verifier"]!.AsObject();
+        JsonObject equivalence = evidence["equivalence"]!.AsObject();
+        JsonObject sourceToHwir = equivalence["sourceToHwir"]!.AsObject();
+        JsonObject hwirToRtl = equivalence["hwirToRtl"]!.AsObject();
+        JsonObject mutant = equivalence["mutant"]!.AsObject();
+        CSharpHlsVerifierAttestationBindingV1 binding = new(
+            GetString(receipt, "requestSha256"), GetString(receipt, "captureSha256"),
+            GetString(receipt, "producerImageSha256"), GetString(receipt, "producerSourceSnapshotSha256"),
+            GetString(source, "sha256"), GetString(hwir, "artifactSha256"), GetString(hwir, "validatorDigest"),
+            GetString(rtl, "artifactSha256"), GetString(verifier, "scriptSha256"),
+            Sha(CanonicalJson(verifier)), GetString(sourceToHwir, "logSha256"),
+            GetString(hwirToRtl, "logSha256"), GetString(mutant, "negativeLogSha256"),
+            equivalence["vectors"]?.GetValue<int>() ?? -1, "PASS");
+        if (!CSharpHlsVerifierAttestationV1Codec.VerifyBound(attestation, trustedKeyId, publicKeyPem,
+                expectedPublicKeySha256, binding, DateTimeOffset.UtcNow))
+            throw new InvalidDataException("CWHLS2003: independent verifier attestation signature, freshness, key pin or artifact binding is invalid.");
+        return new("csharp-hls-independent-verifier-attestation", "candidateRunProvenance",
+            "csharp-hls-independent-verifier-attestation.v1.json", new JsonObject(), attestationBytes);
+    }
+
     private static void ValidateEvidence(JsonObject e)
     {
         string schema = GetString(e, "schema");
-        bool finiteUInt16Evidence = schema == EvidenceSchemaV2;
-        if (schema is not (EvidenceSchemaV1 or EvidenceSchemaV2) || GetString(e, "status") != "Verified" || GetString(e, "qualification") != "CandidateOnly")
+        bool finiteUInt16Evidence = schema is EvidenceSchemaV2 or EvidenceSchemaV3;
+        if (schema is not (EvidenceSchemaV1 or EvidenceSchemaV2 or EvidenceSchemaV3) || GetString(e, "status") != "Verified" || GetString(e, "qualification") != "CandidateOnly")
             throw new InvalidDataException("Evidence schema/status/qualification is not admitted.");
+        if (schema == EvidenceSchemaV3 && string.IsNullOrEmpty(GetString(e, "verifierAttestationBase64")))
+            throw new InvalidDataException("Evidence v3 requires a signed independent-verifier receipt.");
+        if (schema != EvidenceSchemaV3 && e.ContainsKey("verifierAttestationBase64"))
+            throw new InvalidDataException("Signed verifier receipts are admitted only with evidence schema v3.");
         foreach (string f in new[] { "requestSha256", "captureSha256", "producerImageSha256", "producerSourceSnapshotSha256", "snapshotSha256", "companionSha256" }) Digest(GetString(e, f), f);
         JsonObject source = e["source"] as JsonObject ?? throw new InvalidDataException("Source evidence missing.");
         JsonObject hwir = e["hwir"] as JsonObject ?? throw new InvalidDataException("HWIR evidence missing.");

@@ -1,0 +1,87 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://circuitweave.dev/schemas/csharp-hls-import-effect-crosswalk.v1.schema.json",
+  "title": "CircuitWeave C# HLS static imported item-update crosswalk v1",
+  "description": "A bounded, source-located inventory of literal ProjectReference/PackageReference Update facts. It performs no MSBuild evaluation and cannot grant capture or admission.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "reviewSha256", "reviewSchema", "reviewStatus", "admissionStatus", "evaluationInvoked", "captureProduced", "closureComplete", "effectCount", "effects", "limitations"],
+  "properties": {
+    "schema": {"const": "circuitweave.csharp-hls-import-effect-crosswalk/v1"},
+    "reviewSha256": {"$ref": "#/$defs/sha256"},
+    "reviewSchema": {"enum": ["circuitweave.csharp-hls-import-review/v1", "circuitweave.csharp-hls-import-review/v2"]},
+    "reviewStatus": {"const": "Unreviewed"},
+    "admissionStatus": {"const": "NotAdmitted"},
+    "evaluationInvoked": {"const": false},
+    "captureProduced": {"const": false},
+    "closureComplete": {"const": false},
+    "effectCount": {"type": "integer", "minimum": 0, "maximum": 256},
+    "effects": {"type": "array", "maxItems": 256, "items": {"$ref": "#/$defs/effect"}},
+    "limitations": {"type": "array", "minItems": 2, "maxItems": 8, "items": {"type": "string", "minLength": 1, "maxLength": 2048}}
+  },
+  "$defs": {
+    "sha256": {"type": "string", "pattern": "^[A-Fa-f0-9]{64}$"},
+    "path": {"type": "string", "minLength": 1, "maxLength": 4096},
+    "attribute": {
+      "type": "object", "additionalProperties": false,
+      "required": ["name", "value"],
+      "properties": {"name": {"type": "string", "minLength": 1, "maxLength": 256}, "value": {"type": "string", "maxLength": 8192}}
+    },
+    "metadataFact": {
+      "type": "object", "additionalProperties": false,
+      "required": ["elementPath", "element", "line", "condition", "text", "attributes"],
+      "properties": {
+        "elementPath": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "element": {"type": "string", "minLength": 1, "maxLength": 256},
+        "line": {"type": "integer", "minimum": 1, "maximum": 1048576},
+        "condition": {"type": ["string", "null"], "maxLength": 8192},
+        "text": {"type": ["string", "null"], "maxLength": 16384},
+        "attributes": {"type": "array", "maxItems": 64, "items": {"$ref": "#/$defs/attribute"}}
+      }
+    },
+    "effect": {
+      "type": "object", "additionalProperties": false,
+      "required": ["sourcePath", "sourceFileSha256", "ownerProjectPath", "ownerProjectSha256", "line", "itemType", "selector", "condition", "conditionFacts", "conditionResult", "matchCardinality", "updateOrder", "packageResolution", "packageRestoreResult", "reviewStatus", "directAttributes", "childMetadataFacts", "unresolvedReason"],
+      "properties": {
+        "sourcePath": {"$ref": "#/$defs/path"},
+        "sourceFileSha256": {"$ref": "#/$defs/sha256"},
+        "ownerProjectPath": {"$ref": "#/$defs/path"},
+        "ownerProjectSha256": {"$ref": "#/$defs/sha256"},
+        "line": {"type": "integer", "minimum": 1, "maximum": 1048576},
+        "itemType": {"enum": ["ProjectReference", "PackageReference"]},
+        "selector": {"type": "string", "minLength": 1, "maxLength": 8192},
+        "condition": {"type": ["string", "null"], "maxLength": 8192},
+        "conditionFacts": {"type": "array", "maxItems": 128, "items": {"$ref": "#/$defs/conditionFact"}},
+        "conditionResult": {"const": "Unknown"},
+        "matchCardinality": {"const": "Unknown"},
+        "updateOrder": {"const": "Unknown"},
+        "packageResolution": {"enum": ["Unknown", "NotApplicable"]},
+        "packageRestoreResult": {"enum": ["Unknown", "NotApplicable"]},
+        "reviewStatus": {"const": "Unreviewed"},
+        "directAttributes": {"type": "array", "maxItems": 64, "items": {"$ref": "#/$defs/attribute"}},
+        "childMetadataFacts": {"type": "array", "maxItems": 128, "items": {"$ref": "#/$defs/metadataFact"}},
+        "unresolvedReason": {"type": "string", "minLength": 1, "maxLength": 4096}
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"itemType": {"const": "PackageReference"}}, "required": ["itemType"]},
+          "then": {"properties": {"packageResolution": {"const": "Unknown"}, "packageRestoreResult": {"const": "Unknown"}}}
+        },
+        {
+          "if": {"properties": {"itemType": {"const": "ProjectReference"}}, "required": ["itemType"]},
+          "then": {"properties": {"packageResolution": {"const": "NotApplicable"}, "packageRestoreResult": {"const": "NotApplicable"}}}
+        }
+      ]
+    },
+    "conditionFact": {
+      "type": "object", "additionalProperties": false,
+      "required": ["elementPath", "element", "line", "condition"],
+      "properties": {
+        "elementPath": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "element": {"type": "string", "minLength": 1, "maxLength": 256},
+        "line": {"type": "integer", "minimum": 1, "maximum": 1048576},
+        "condition": {"type": "string", "minLength": 1, "maxLength": 8192}
+      }
+    }
+  }
+}
