@@ -1,5 +1,7 @@
 # M2 transition semantics study
 
+**Current boundary · 2026-12-04:** This is a research record, not an accepted CPU model. The observed CLR transitions below remain `ResearchOnly`; no frontend/HWIR admission follows from them. ADR-0020 still bounds state, memory and timing admission; ADR-0021 describes only a future immutable-ROM profile; ADR-0022 covers imported MSBuild edge effects. Current M0 capture remains blocked on the universal HardwareBridge contract. For live pins and the latest M6 replay, see [Core STATUS](../current/STATUS.md) and [implementation progress](CW_HLS_Progress_and_Gaps_2026-11-29.md).
+
 ## Exact captured CPU Step/reset boundary — 2026-12-03
 
 The scratch harness under `TempEnv/m2-step-research-20261203` recompiles seven exact captured files after verifying each SHA-256 against the retained source pins. Its receipt is [step-boundary-receipt.json](../../artifacts/csharp-hls/m2-cpu-step-boundary-20261203/step-boundary-receipt.json), SHA-256 `9d2fe003d2b4f132514a3ecb2a6bdb9cf7fd35d32a1d23ae236ba818d1d891fb`. The receipt also pins harness `Program.cs` SHA-256 `dd7cfa075dcb985edd3c68c9c33e18238b336d9bc8470beb89dfff8298f1a4fb`, project SHA-256 `4641e7f73a200c1b26e18853529b100b203a5457d492469e0ec606dc2016fc76`, command, .NET runtime 11.0.0, SDK 11.0.100 and Windows 10.0.26300. `dotnet run --project TempEnv/m2-step-research-20261203/StepBoundaryStudy.csproj -c Release` exited 0: NOP returns 4 and increments PC once; after `Cpu.Reset`, a queued value `0x05` persists, the bus interrupt-enabled flag remains true, and `Step` reads `Memory[0x05]` as `DCR_B` (returns 5, B becomes `0xff`, PC becomes 1). The supplied Memory is unchanged by reset. Unsupported opcode `0x0c` returns fallback 4 and leaves PC/B unchanged. HLT returns 7 without PC advance and leaves no persistent halted state, so repeated `Step` dispatches the same opcode. EI invokes its bus callback synchronously while PC is still 0, then advances it to 1; if the callback throws, the bus flag stays changed while PC increment is skipped. A queued byte is dispatched even when `Bus.InterruptEnabled` is false. A CALL at `SP=1` writes the first return-address byte to memory[0], then throws on its next negative index; PC and SP remain unchanged, and the first memory write is not rolled back. Captured `OUT` returns 8 and advances PC by two; `IN_D8` returns 10 and advances PC by one, despite both having TODO port bodies. The API returns `Int32` and has no cycle accumulator property.
@@ -107,9 +109,9 @@ No schema version, codec, digest domain or existing profile changes in this rese
 - Canonical serialization, compatibility and digest-domain tests before proposing any HWIR version change.
 - A separate RTL check and separate target qualification; candidate generation is not signoff.
 
-## Next action
+## Next gate
 
-Select one small state subsystem only after inspecting its exact captured source graph and effect inventory. Complete the transition table and reference model first. Submit a separate ADR for review with the chosen state boundary, compatibility plan, refusal diagnostics and runnable acceptance tests. Until that decision is accepted, keep `Increment`, `Decrement`, memory helpers and CPU-wide lowering refused.
+First obtain the owner-approved complete M0 capture/import closure. Then select one bounded state subsystem, complete its transition table and independent reference model, and review a separate ADR covering state boundary, compatibility, refusal diagnostics and executable acceptance tests. Until the applicable decision and contract are accepted, keep `Increment`, `Decrement`, memory helpers and CPU-wide lowering refused.
 
 ## Exact captured `DCR_M` memory transition · 2026-12-04
 

@@ -8,6 +8,10 @@ namespace CircuitWeave.Cli;
 /// <summary>Validates a retained Studio handoff as a bounded replay, without asserting external trust.</summary>
 internal static class CSharpHlsRetainedHandoffValidatorV1
 {
+    private const string HandoffV2Schema = "circuitweave.studio.csharp-hls-retained-live-handoff/v2";
+    private const string HandoffV3Schema = "circuitweave.studio.csharp-hls-retained-live-handoff/v3";
+    private const string LoaderReceiptSchema = "circuitweave.studio.loader-acceptance/v1";
+    private const string LoaderTrustLabel = "Smoke observation from StudioWorkspaceLoader; not an independent trust or provenance attestation.";
     private const long MaxTotalBytes = 256L * 1024 * 1024;
     private const int MaxFileBytes = 64 * 1024 * 1024;
     private const int MaxFiles = 256;
@@ -89,12 +93,13 @@ internal static class CSharpHlsRetainedHandoffValidatorV1
         }
     }
 
-    private sealed class Validator
+    internal sealed class Validator
     {
         private readonly string _handoffPath;
         private readonly string _root;
         private long _total;
         private int _files;
+        private bool _strictV3;
         private readonly Dictionary<string, byte[]> _cache = new(StringComparer.OrdinalIgnoreCase);
         private readonly List<object> _checks = new();
 
@@ -108,8 +113,21 @@ internal static class CSharpHlsRetainedHandoffValidatorV1
         public JsonObject Validate()
         {
             byte[] handoffBytes = ReadAbsolute(_handoffPath, 2 * 1024 * 1024);
+            if (DeclaresV3Handoff(handoffBytes)) RejectDuplicateProperties(handoffBytes, "retained handoff v3");
             JsonObject h = ParseObject(handoffBytes, "retained handoff");
-            Require(S(h, "schema") == "circuitweave.studio.csharp-hls-retained-live-handoff/v2", "Unsupported retained handoff schema.");
+            string handoffSchema = S(h, "schema");
+            bool handoffV3 = handoffSchema == HandoffV3Schema;
+            _strictV3 = handoffV3;
+            Require(IsSupportedRetainedHandoffSchema(handoffSchema), "Unsupported retained handoff schema.");
+            if (handoffV3)
+            {
+                RequireOnlyProperties(h, "retained handoff v3", "schema", "status", "qualification", "requestSha256", "captureSha256", "producerImageSha256", "producerSourceSnapshotSha256", "routeReceiptSha256", "atomicReceiptSha256", "producerResponse", "producerReceipt", "hostReceipt", "generatorRouteReceipt", "generatorRouteInputEvidence", "generatorObservationBundle", "publication", "rtlStatus", "rtlMapping", "verification", "loaderReceipt");
+                if (h.ContainsKey("loaderReceipt"))
+                {
+                    JsonObject pin = Obj(h["loaderReceipt"]!);
+                    RequireOnlyProperties(pin, "loader receipt pin", "path", "byteLength", "sha256");
+                }
+            }
             Require(S(h, "status") == "CandidateOnly" && S(h, "qualification") == "CandidateOnly", "Handoff qualification must remain CandidateOnly.");
             string req = Digest(h, "requestSha256"), capture = Digest(h, "captureSha256"), image = Digest(h, "producerImageSha256"), source = Digest(h, "producerSourceSnapshotSha256");
             string routeSha = Digest(h, "routeReceiptSha256"), atomicSha = Digest(h, "atomicReceiptSha256");
@@ -152,8 +170,12 @@ internal static class CSharpHlsRetainedHandoffValidatorV1
             JsonObject bundlePin = Obj(h["generatorObservationBundle"]!);
             byte[] zip = ReadPinBytes(bundlePin, "observation bundle", MaxFileBytes);
             VerifyZip(zip, route, routeSha);
-            ValidatePublication(Obj(h["publication"]!), route, req, capture, image, source, atomicSha, responseCanonicalHwir);
+            string loaderStatus = "EvidenceUnavailable";
+            ValidatePublication(Obj(h["publication"]!), route, req, capture, image, source, atomicSha, responseCanonicalHwir,
+                handoffV3 ? h["loaderReceipt"] : null, PinSha(h["producerReceipt"]!), out loaderStatus);
 
+            var unavailable = new JsonArray("original source capture bytes", "semantic-context bytes", "producer compiler source-snapshot bytes", "host-budget attestation bytes");
+            if (loaderStatus == "EvidenceUnavailable") unavailable.Add("Studio loader receipt");
             return new JsonObject
             {
                 ["schema"] = "circuitweave.core.retained-handoff-validation/v1",
@@ -162,13 +184,15 @@ internal static class CSharpHlsRetainedHandoffValidatorV1
                 ["identities"] = new JsonObject { ["requestSha256"] = req, ["captureSha256"] = capture, ["producerImageSha256"] = image, ["producerSourceSnapshotSha256"] = source, ["routeReceiptSha256"] = routeSha },
                 ["checks"] = JsonSerializer.SerializeToNode(_checks),
                 ["limits"] = new JsonObject { ["filesRead"] = _files, ["bytesRead"] = _total, ["maxFiles"] = MaxFiles, ["maxTotalBytes"] = MaxTotalBytes },
-                ["freshCapture"] = "NotRun", ["studioLoader"] = "EvidenceUnavailable", ["targetQualification"] = "NotEstablished",
-                ["evidenceUnavailable"] = new JsonArray("original source capture bytes", "semantic-context bytes", "producer compiler source-snapshot bytes", "Studio loader receipt", "host-budget attestation bytes")
+                ["freshCapture"] = "NotRun", ["studioLoader"] = loaderStatus, ["targetQualification"] = "NotEstablished",
+                ["evidenceUnavailable"] = unavailable
             };
         }
 
-        private void ValidatePublication(JsonObject publication, JsonObject route, string req, string capture, string image, string source, string atomicSha, string responseCanonicalHwir)
+        private void ValidatePublication(JsonObject publication, JsonObject route, string req, string capture, string image, string source, string atomicSha, string responseCanonicalHwir,
+            JsonNode? loaderReceiptPin, string producerReceiptSha, out string loaderStatus)
         {
+            loaderStatus = "EvidenceUnavailable";
             JsonArray rows = publication["files"] as JsonArray ?? throw new InvalidDataException("Publication files missing.");
             Require(rows.Count <= MaxFiles, "Publication file count exceeds bound.");
             long total = 0;
@@ -195,10 +219,20 @@ internal static class CSharpHlsRetainedHandoffValidatorV1
                 Require(byPath.TryGetValue(path, out byte[]? content), "Manifest artifact is absent from publication rows: " + id);
                 Require(content!.LongLength == L(artifact, "byteLength") && Hash(content).Equals(S(artifact, "sha256"), StringComparison.OrdinalIgnoreCase), "Manifest artifact pin mismatch: " + id);
             }
+            // The atomic receipt is the cross-artifact index. Checking that each manifest
+            // row is self-consistent is insufficient unless its receipt pins resolve to
+            // the same manifest entries (and therefore to the published bytes).
             JsonObject atomicArtifact = artifacts.Select(n => Obj(n!)).Single(a => S(a, "id") == "csharp-hls-atomic-receipt");
-            Require(S(atomicArtifact, "sha256").Equals(atomicSha, StringComparison.OrdinalIgnoreCase), "Atomic receipt SHA pin mismatch.");
             string atomicPath = "publication/" + SafeRelative(S(atomicArtifact, "relativePath"));
             JsonObject atomic = ParseObject(byPath[atomicPath], "atomic receipt");
+            foreach (string pinName in new[] { "sourceInventory", "capturedSources", "sourceClassification", "hwir", "designIndex" })
+            {
+                ValidateAtomicArtifactPin(atomic, artifacts, pinName, required: true);
+            }
+            // RTL artifacts are conditional: NotRun/Refused publications may omit them.
+            foreach (string pinName in new[] { "rtl", "rtlLocationMap", "backendEmission" })
+                ValidateAtomicArtifactPin(atomic, artifacts, pinName, required: S(atomic, "rtlStatus") == "CandidateOnly");
+            Require(S(atomicArtifact, "sha256").Equals(atomicSha, StringComparison.OrdinalIgnoreCase), "Atomic receipt SHA pin mismatch.");
             Require(S(atomic, "status") == "CandidateOnly" && S(atomic, "verificationStatus") == "NotRun" && S(atomic, "rtlMapping") == "Unmapped", "Atomic receipt qualification changed.");
             Require(S(atomic, "requestSha256") == req && S(atomic, "captureSha256") == capture && S(atomic, "producerImageSha256") == image && S(atomic, "producerSourceSnapshotSha256") == source, "Atomic receipt identity mismatch.");
             Require(S(atomic, "snapshotSha256").Equals(S(publication, "snapshotSha256"), StringComparison.OrdinalIgnoreCase), "Atomic receipt/publication snapshot SHA mismatch.");
@@ -212,7 +246,100 @@ internal static class CSharpHlsRetainedHandoffValidatorV1
             string previewSha = S(preview, "sha256");
             Require(!previewSha.Equals(canonicalHwir, StringComparison.OrdinalIgnoreCase), "Canonical HWIR and preview SHA domains unexpectedly coincide.");
             Require(S(route, "finalHlsRequestSha256").Equals(req, StringComparison.OrdinalIgnoreCase), "Publication request does not join route receipt.");
+            if (loaderReceiptPin is not null)
+            {
+                ValidateLoaderReceipt(loaderReceiptPin, publication, manifest, artifacts, byPath, req, capture, image, source, atomicSha, producerReceiptSha);
+                loaderStatus = "SmokeObserved";
+            }
             _checks.Add(new { id = "publication-manifest-and-artifact-pins", status = "Verified", canonicalHwirSha256 = canonicalHwir, previewSha256 = previewSha });
+        }
+
+        private void ValidateLoaderReceipt(JsonNode pin, JsonObject publication, JsonObject manifest, JsonArray manifestArtifacts,
+            Dictionary<string, byte[]> publicationFiles, string req, string capture, string image, string source, string atomicSha, string producerReceiptSha)
+        {
+            byte[] receiptBytes = ReadPinBytes(pin, "Studio loader receipt", MaxJsonBytes);
+            JsonObject receipt = ValidateLoaderReceiptEnvelopeIdentity(receiptBytes, req, capture, image, source, atomicSha, producerReceiptSha);
+            JsonObject receiptPublication = Obj(receipt["publication"]!);
+            RequireOnlyProperties(receiptPublication, "loader receipt publication", "path", "manifestByteLength", "manifestSha256");
+            Require(S(receiptPublication, "path") == S(publication, "manifestPath") &&
+                L(receiptPublication, "manifestByteLength") == publicationFiles[S(publication, "manifestPath")].LongLength &&
+                S(receiptPublication, "manifestSha256").Equals(S(publication, "manifestSha256"), StringComparison.OrdinalIgnoreCase),
+                "Studio loader receipt publication manifest join failed.");
+            JsonObject loader = Obj(receipt["loader"]!);
+            RequireOnlyProperties(loader, "loader receipt loader", "projectId", "sourceInventoryPresent", "capturedSourceCount", "hardwareIrPresent", "systemVerilogPresent", "artifacts");
+            JsonArray rows = loader["artifacts"] as JsonArray ?? throw new InvalidDataException("Studio loader artifact rows missing.");
+            Require(rows.Count == manifestArtifacts.Count, "Studio loader artifact inventory count differs from manifest.");
+            var manifestById = new Dictionary<string, JsonObject>(StringComparer.Ordinal);
+            foreach (JsonNode? item in manifestArtifacts)
+            {
+                JsonObject artifact = Obj(item!);
+                Require(manifestById.TryAdd(S(artifact, "id"), artifact), "Duplicate manifest artifact id.");
+            }
+            var loaderIds = new HashSet<string>(StringComparer.Ordinal);
+            foreach (JsonNode? item in rows)
+            {
+                JsonObject row = Obj(item!); string id = S(row, "id");
+                RequireOnlyProperties(row, "loader receipt artifact", "id", "kind", "sha256", "byteLength");
+                Require(loaderIds.Add(id), "Duplicate Studio loader artifact row.");
+                if (!manifestById.TryGetValue(id, out JsonObject? artifact)) throw new InvalidDataException("Studio loader artifact row is absent from manifest.");
+                Require(S(row, "kind").Equals(S(artifact!, "kind"), StringComparison.OrdinalIgnoreCase) && L(row, "byteLength") == L(artifact!, "byteLength") &&
+                    S(row, "sha256").Equals(S(artifact!, "sha256"), StringComparison.OrdinalIgnoreCase), "Studio loader artifact row differs from manifest: " + id);
+            }
+            bool inventory = manifestById.ContainsKey("csharp-hls-source-inventory");
+            bool captured = manifestById.ContainsKey("csharp-hls-captured-sources");
+            bool hwir = manifestArtifacts.Any(n => S(Obj(n!), "kind").Equals("hardwareIr", StringComparison.OrdinalIgnoreCase));
+            bool rtl = manifestArtifacts.Any(n => S(Obj(n!), "kind").Equals("systemVerilog", StringComparison.OrdinalIgnoreCase));
+            Require(loader["sourceInventoryPresent"]?.GetValue<bool>() == inventory &&
+                loader["hardwareIrPresent"]?.GetValue<bool>() == hwir && loader["systemVerilogPresent"]?.GetValue<bool>() == rtl,
+                "Studio loader presence observations differ from manifest artifacts.");
+            int capturedCount = 0;
+            if (captured)
+            {
+                string capturedArtifactPath = "publication/" + SafeRelative(S(manifestById["csharp-hls-captured-sources"], "relativePath"));
+                JsonObject capturedSnapshot = ParseObject(publicationFiles[capturedArtifactPath], "captured source snapshot");
+                JsonArray capturedFiles = capturedSnapshot["files"] as JsonArray ?? throw new InvalidDataException("Captured source snapshot files missing.");
+                capturedCount = capturedFiles.Count;
+            }
+            Require(L(loader, "capturedSourceCount") == capturedCount, "Studio loader captured-source count is inconsistent with manifest source snapshot.");
+            Require(S(loader, "projectId") == S(manifest, "projectId"), "Studio loader project identity differs from manifest.");
+            _checks.Add(new { id = "studio-loader-receipt-manifest-identity", status = "SmokeObserved", authenticatedExternalTrust = false });
+        }
+
+        internal static bool IsSupportedRetainedHandoffSchema(string schema) => schema is HandoffV2Schema or HandoffV3Schema;
+
+        internal static JsonObject ValidateLoaderReceiptEnvelopeIdentity(byte[] bytes, string requestSha, string captureSha,
+            string imageSha, string sourceSnapshotSha, string atomicSha, string producerReceiptSha)
+        {
+            RejectDuplicateProperties(bytes, "Studio loader receipt");
+            JsonObject receipt = ParseObjectForSchema(bytes, "Studio loader receipt", strictV3: true);
+            RequireOnlyProperties(receipt, "Studio loader receipt", "schema", "status", "publication", "producer", "loader", "trust");
+            Require(S(receipt, "schema") == LoaderReceiptSchema, "Unsupported Studio loader receipt schema.");
+            Require(S(receipt, "status") == "Accepted", "Studio loader receipt is not Accepted.");
+            Require(S(receipt, "trust") == LoaderTrustLabel, "Studio loader receipt trust classification is unsupported.");
+            JsonObject identity = Obj(receipt["producer"]!);
+            RequireOnlyProperties(identity, "loader receipt producer", "requestSha256", "captureSha256", "producerImageSha256", "producerSourceSnapshotSha256", "atomicReceiptSha256", "receiptSha256");
+            Require(S(identity, "requestSha256").Equals(requestSha, StringComparison.OrdinalIgnoreCase) &&
+                S(identity, "captureSha256").Equals(captureSha, StringComparison.OrdinalIgnoreCase) &&
+                S(identity, "producerImageSha256").Equals(imageSha, StringComparison.OrdinalIgnoreCase) &&
+                S(identity, "producerSourceSnapshotSha256").Equals(sourceSnapshotSha, StringComparison.OrdinalIgnoreCase) &&
+                S(identity, "atomicReceiptSha256").Equals(atomicSha, StringComparison.OrdinalIgnoreCase) &&
+                S(identity, "receiptSha256").Equals(producerReceiptSha, StringComparison.OrdinalIgnoreCase),
+                "Studio loader receipt producer identity join failed.");
+            return receipt;
+        }
+
+        internal static void ValidateAtomicArtifactPin(JsonObject atomic, JsonArray artifacts, string pinName, bool required)
+        {
+            if (atomic[pinName] is null)
+            {
+                Require(!required, "Atomic receipt artifact pin missing: " + pinName);
+                return;
+            }
+            JsonObject pin = Obj(atomic[pinName]!);
+            string artifactId = S(pin, "artifactId");
+            JsonObject target = artifacts.Select(n => Obj(n!)).SingleOrDefault(a => S(a, "id") == artifactId)
+                ?? throw new InvalidDataException("Atomic receipt artifact pin does not resolve: " + pinName);
+            Require(S(target, "sha256").Equals(Digest(pin, "sha256"), StringComparison.OrdinalIgnoreCase), "Atomic receipt/manifest artifact SHA join failed: " + pinName);
         }
 
         private void VerifyZip(byte[] zipBytes, JsonObject route, string routeSha)
@@ -354,7 +481,48 @@ internal static class CSharpHlsRetainedHandoffValidatorV1
             return string.Join('/', parts);
         }
 
-        private static JsonObject ParseObject(byte[] bytes, string label) => JsonNode.Parse(bytes) as JsonObject ?? throw new InvalidDataException(label + " is not a JSON object.");
+        private JsonObject ParseObject(byte[] bytes, string label)
+        {
+            return ParseObjectForSchema(bytes, label, _strictV3);
+        }
+        internal static JsonObject ParseObjectForSchema(byte[] bytes, string label, bool strictV3)
+        {
+            if (strictV3) RejectDuplicateProperties(bytes, label);
+            return JsonNode.Parse(bytes) as JsonObject ?? throw new InvalidDataException(label + " is not a JSON object.");
+        }
+        private static bool DeclaresV3Handoff(byte[] bytes)
+        {
+            using JsonDocument document = JsonDocument.Parse(bytes);
+            if (document.RootElement.ValueKind != JsonValueKind.Object) return false;
+            foreach (JsonProperty property in document.RootElement.EnumerateObject())
+                if (property.NameEquals("schema") && property.Value.ValueKind == JsonValueKind.String && property.Value.GetString() == "circuitweave.studio.csharp-hls-retained-live-handoff/v3") return true;
+            return false;
+        }
+        private static void RejectDuplicateProperties(byte[] bytes, string label)
+        {
+            using JsonDocument document = JsonDocument.Parse(bytes);
+            Check(document.RootElement, label);
+            static void Check(JsonElement element, string path)
+            {
+                if (element.ValueKind == JsonValueKind.Object)
+                {
+                    var names = new HashSet<string>(StringComparer.Ordinal);
+                    foreach (JsonProperty property in element.EnumerateObject())
+                    {
+                        if (!names.Add(property.Name)) throw new InvalidDataException($"Duplicate JSON property in {path}: {property.Name}");
+                        Check(property.Value, path + "." + property.Name);
+                    }
+                }
+                else if (element.ValueKind == JsonValueKind.Array)
+                    foreach (JsonElement item in element.EnumerateArray()) Check(item, path + "[]");
+            }
+        }
+        private static void RequireOnlyProperties(JsonObject value, string label, params string[] allowed)
+        {
+            var set = new HashSet<string>(allowed, StringComparer.Ordinal);
+            foreach (KeyValuePair<string, JsonNode?> property in value)
+                Require(set.Contains(property.Key), $"Unknown property in {label}: {property.Key}");
+        }
         private static JsonObject Obj(JsonNode n) => n as JsonObject ?? throw new InvalidDataException("Expected JSON object.");
         private static string S(JsonObject o, string key, bool required = true) => o[key]?.GetValue<string>() ?? (required ? throw new InvalidDataException("Missing string " + key) : null)!;
         private static string Digest(JsonObject o, string key) { string x = S(o, key); if (x.Length != 64 || !x.All(Uri.IsHexDigit)) throw new InvalidDataException("Invalid SHA-256 " + key); return x; }

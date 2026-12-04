@@ -1,6 +1,11 @@
 {
+  "recordType": "HistoricalCompatibilityBaseline",
   "reviewDate": "2026-11-26",
   "base": "66ffa4af96c3a8dbb1fb65f8cb8b31b1c3acae2c",
+  "scope": "Partial repository-wide compatibility baseline at the recorded revisions; not the current C# HLS paired status.",
+  "currentHlsStatus": "STATUS.md",
+  "currentHlsCompatibility": "COMPATIBILITY.md",
+  "currentPairedQualification": "NOT ESTABLISHED",
   "review": "PARTIAL",
   "execution": "NOT RUN",
   "owners": {

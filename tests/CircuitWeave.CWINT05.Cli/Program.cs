@@ -7291,6 +7291,90 @@ finally
     Directory.Delete(ownedParent, recursive: true); // Test-owned temp sandbox only.
 }
 
+// Regression for the retained handoff's atomic receipt → manifest artifact SHA join.
+// NotRun/Refused receipts may omit conditional RTL pins; required core pins must resolve.
+{
+    JsonObject atomic = JsonNode.Parse("{\"sourceInventory\":{\"artifactId\":\"source-inventory\",\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}")!.AsObject();
+    JsonArray manifest = JsonNode.Parse("[{\"id\":\"source-inventory\",\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}]")!.AsArray();
+    CSharpHlsRetainedHandoffValidatorV1.Validator.ValidateAtomicArtifactPin(atomic, manifest, "sourceInventory", required: true);
+
+    JsonArray mismatchedManifest = JsonNode.Parse("[{\"id\":\"source-inventory\",\"sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}]")!.AsArray();
+    bool mismatchRefused = false;
+    try { CSharpHlsRetainedHandoffValidatorV1.Validator.ValidateAtomicArtifactPin(atomic, mismatchedManifest, "sourceInventory", required: true); }
+    catch (InvalidDataException ex) when (ex.Message.Contains("SHA join failed", StringComparison.Ordinal)) { mismatchRefused = true; }
+    Check(mismatchRefused, "atomic receipt/manifest SHA mismatch must be refused");
+
+    CSharpHlsRetainedHandoffValidatorV1.Validator.ValidateAtomicArtifactPin(new JsonObject(), new JsonArray(), "rtl", required: false);
+    bool missingCorePinRefused = false;
+    try { CSharpHlsRetainedHandoffValidatorV1.Validator.ValidateAtomicArtifactPin(new JsonObject(), new JsonArray(), "sourceInventory", required: true); }
+    catch (InvalidDataException ex) when (ex.Message.Contains("artifact pin missing", StringComparison.Ordinal)) { missingCorePinRefused = true; }
+    Check(missingCorePinRefused, "required atomic receipt pin must be refused when absent");
+    Console.WriteLine("CW-INT-05 retained handoff atomic manifest pins: positive/mismatch/conditional-absent verified");
+}
+
+// Keep the receipt identity contract test independent of retained machine-local artifacts.
+{
+    const string HandoffV2 = "circuitweave.studio.csharp-hls-retained-live-handoff/v2";
+    const string HandoffV3 = "circuitweave.studio.csharp-hls-retained-live-handoff/v3";
+    const string LoaderTrust = "Smoke observation from StudioWorkspaceLoader; not an independent trust or provenance attestation.";
+    Check(CSharpHlsRetainedHandoffValidatorV1.Validator.IsSupportedRetainedHandoffSchema(HandoffV2) &&
+        CSharpHlsRetainedHandoffValidatorV1.Validator.IsSupportedRetainedHandoffSchema(HandoffV3) &&
+        !CSharpHlsRetainedHandoffValidatorV1.Validator.IsSupportedRetainedHandoffSchema("circuitweave.studio.csharp-hls-retained-live-handoff/v1"),
+        "retained handoff v2 compatibility and v3 support must be explicit");
+
+    byte[] validPinnedJson = Encoding.UTF8.GetBytes("{\"schema\":\"fixture/v1\",\"nested\":{\"value\":1}}");
+    _ = CSharpHlsRetainedHandoffValidatorV1.Validator.ParseObjectForSchema(validPinnedJson, "fixture", strictV3: true);
+    byte[] duplicatePinnedJson = Encoding.UTF8.GetBytes("{\"schema\":\"fixture/v1\",\"nested\":{\"value\":1,\"value\":2}}");
+    bool v3DuplicateRefused = false;
+    try { _ = CSharpHlsRetainedHandoffValidatorV1.Validator.ParseObjectForSchema(duplicatePinnedJson, "fixture", strictV3: true); }
+    catch (InvalidDataException ex) when (ex.Message.Contains("Duplicate JSON property", StringComparison.Ordinal)) { v3DuplicateRefused = true; }
+    Check(v3DuplicateRefused, "v3 must refuse duplicate properties recursively in every parsed pinned JSON document");
+    _ = CSharpHlsRetainedHandoffValidatorV1.Validator.ParseObjectForSchema(duplicatePinnedJson, "fixture", strictV3: false);
+    Console.WriteLine("CW-INT-05 retained handoff parsed pinned JSON duplicate-key policy: v3 strict, v2 compatible");
+
+    string req = new('1', 64), capture = new('2', 64), image = new('3', 64), source = new('4', 64), atomicSha = new('5', 64), producerSha = new('6', 64);
+    JsonObject receipt = new()
+    {
+        ["schema"] = "circuitweave.studio.loader-acceptance/v1",
+        ["status"] = "Accepted",
+        ["trust"] = LoaderTrust,
+        ["producer"] = new JsonObject
+        {
+            ["requestSha256"] = req, ["captureSha256"] = capture, ["producerImageSha256"] = image,
+            ["producerSourceSnapshotSha256"] = source, ["atomicReceiptSha256"] = atomicSha, ["receiptSha256"] = producerSha
+        }
+    };
+    byte[] receiptBytes = JsonSerializer.SerializeToUtf8Bytes(receipt);
+    _ = CSharpHlsRetainedHandoffValidatorV1.Validator.ValidateLoaderReceiptEnvelopeIdentity(receiptBytes, req, capture, image, source, atomicSha, producerSha);
+
+    foreach ((string property, string expected) in new[]
+    {
+        ("requestSha256", req), ("captureSha256", capture), ("producerImageSha256", image),
+        ("producerSourceSnapshotSha256", source), ("atomicReceiptSha256", atomicSha), ("receiptSha256", producerSha)
+    })
+    {
+        JsonObject mutated = (JsonObject)receipt.DeepClone();
+        mutated["producer"]![property] = new string('f', 64);
+        bool refused = false;
+        try { CSharpHlsRetainedHandoffValidatorV1.Validator.ValidateLoaderReceiptEnvelopeIdentity(JsonSerializer.SerializeToUtf8Bytes(mutated), req, capture, image, source, atomicSha, producerSha); }
+        catch (InvalidDataException ex) when (ex.Message.Contains("identity join failed", StringComparison.Ordinal)) { refused = true; }
+        Check(refused, "loader receipt must refuse mutated producer identity pin " + property);
+    }
+    JsonObject wrongSchema = (JsonObject)receipt.DeepClone();
+    wrongSchema["schema"] = "circuitweave.studio.loader-acceptance/v2";
+    bool schemaRefused = false;
+    try { CSharpHlsRetainedHandoffValidatorV1.Validator.ValidateLoaderReceiptEnvelopeIdentity(JsonSerializer.SerializeToUtf8Bytes(wrongSchema), req, capture, image, source, atomicSha, producerSha); }
+    catch (InvalidDataException ex) when (ex.Message.Contains("Unsupported Studio loader receipt schema", StringComparison.Ordinal)) { schemaRefused = true; }
+    Check(schemaRefused, "unknown loader receipt schema must be refused");
+    JsonObject unknownField = (JsonObject)receipt.DeepClone();
+    unknownField["unexpected"] = true;
+    bool fieldRefused = false;
+    try { CSharpHlsRetainedHandoffValidatorV1.Validator.ValidateLoaderReceiptEnvelopeIdentity(JsonSerializer.SerializeToUtf8Bytes(unknownField), req, capture, image, source, atomicSha, producerSha); }
+    catch (InvalidDataException ex) when (ex.Message.Contains("Unknown property", StringComparison.Ordinal)) { fieldRefused = true; }
+    Check(fieldRefused, "unknown loader receipt field must be refused");
+    Console.WriteLine("CW-INT-05 retained handoff v3 loader receipt identity: exact pins/schema verified; v2 supported");
+}
+
 sealed class FixtureRoslynGeneratorSandboxHost(RoslynGeneratorSandboxResult result) : IRoslynGeneratorSandboxHost
 {
     public Task<RoslynGeneratorSandboxResult> ExecuteAsync(RoslynGeneratorSandboxRequest request,
