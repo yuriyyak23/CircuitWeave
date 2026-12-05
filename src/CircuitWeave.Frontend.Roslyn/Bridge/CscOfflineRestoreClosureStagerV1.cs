@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.Json;
 
 namespace CircuitWeave.Frontend.Roslyn.Bridge;
 
@@ -51,6 +52,7 @@ public static class CscOfflineRestoreClosureStagerV1
             manifestHash = Hash(request.ManifestBytes.Span);
             if (!FixedHex(manifestHash, request.ExpectedManifestSha256))
                 throw new InvalidDataException("Manifest SHA-256 differs from the external pin.");
+            RejectDuplicateJsonProperties(request.ManifestBytes.Span);
             Manifest manifest = JsonSerializer.Deserialize<Manifest>(request.ManifestBytes.Span, JsonOptions)
                 ?? throw new InvalidDataException("Manifest is empty.");
             sdk = manifest.SdkVersion;
@@ -69,6 +71,7 @@ public static class CscOfflineRestoreClosureStagerV1
             var plan = new List<(FilePin Pin, string Source, string Destination)>();
             foreach (FilePin pin in manifest.Files)
             {
+                OrdinaryRoot(request.SourceRoot);
                 string source = SafeUnder(sourceRoot, pin.SourceRelativePath);
                 string destination = SafeUnder(destinationRoot, pin.StageRelativePath);
                 NoReparsePath(source, sourceRoot);
@@ -80,6 +83,8 @@ public static class CscOfflineRestoreClosureStagerV1
             sourceOk = true;
             foreach (var item in plan)
             {
+                OrdinaryRoot(request.SandboxRoot);
+                NoReparsePath(item.Source, sourceRoot);
                 string parent = Path.GetDirectoryName(item.Destination)!;
                 MakeDirectories(destinationRoot, parent);
                 NoReparsePath(parent, destinationRoot);
@@ -113,7 +118,7 @@ public static class CscOfflineRestoreClosureStagerV1
 
     private static void ValidateManifest(Manifest m)
     {
-        if (m.Schema != Schema || m.Status != "CandidateOfflineRestoreClosurePin" || string.IsNullOrWhiteSpace(m.SdkVersion) ||
+        if (m is null || m.Files.IsDefault || m.Schema != Schema || m.Status != "CandidateOfflineRestoreClosurePin" || string.IsNullOrWhiteSpace(m.SdkVersion) ||
             string.IsNullOrWhiteSpace(m.RuntimeVersion) || m.Architecture != "x64" || string.IsNullOrWhiteSpace(m.NuGetPackagesRelativePath) ||
             m.Files.IsDefaultOrEmpty || m.Files.Length > MaximumFiles || m.TotalBytes is < 0 or > MaximumTotalBytes)
             throw new InvalidDataException("Manifest identity or bounds are invalid.");
@@ -123,8 +128,9 @@ public static class CscOfflineRestoreClosureStagerV1
         long total = 0;
         foreach (FilePin f in m.Files)
         {
-            if (f.Group is not ("sdk" or "host" or "shared-framework" or "reference-pack" or "sdk-manifest" or "nuget-package") ||
-                f.Bytes < 0 || f.Sha256.Length != 64 || !f.Sha256.All(Uri.IsHexDigit)) throw new InvalidDataException("Invalid file row.");
+            if (f is null || f.Group is not ("sdk" or "host" or "shared-framework" or "reference-pack" or "sdk-manifest" or "nuget-package") ||
+                f.Bytes < 0 || f.Sha256 is null || f.Sha256.Length != 64 || !f.Sha256.All(Uri.IsHexDigit) ||
+                f.SourceRelativePath is null || f.StageRelativePath is null) throw new InvalidDataException("Invalid file row.");
             if (!src.Add(SafeRelative(f.SourceRelativePath)) || !dst.Add(SafeRelative(f.StageRelativePath))) throw new InvalidDataException("Duplicate file path.");
             total = checked(total + f.Bytes);
             if (total > MaximumTotalBytes) throw new InvalidDataException("Closure exceeds total byte limit.");
@@ -207,6 +213,25 @@ public static class CscOfflineRestoreClosureStagerV1
         foreach (string entry in Directory.EnumerateFileSystemEntries(root, "*", SearchOption.AllDirectories))
             if ((File.GetAttributes(entry) & FileAttributes.ReparsePoint) != 0) throw new InvalidDataException("Refusing cleanup across reparse point.");
         Directory.Delete(root, recursive: true);
+    }
+    private static void RejectDuplicateJsonProperties(ReadOnlySpan<byte> json)
+    {
+        var stack = new Stack<HashSet<string>?>();
+        var reader = new Utf8JsonReader(json, new JsonReaderOptions { CommentHandling = JsonCommentHandling.Disallow, AllowTrailingCommas = false, MaxDepth = 64 });
+        while (reader.Read())
+        {
+            switch (reader.TokenType)
+            {
+                case JsonTokenType.StartObject: stack.Push(new HashSet<string>(StringComparer.Ordinal)); break;
+                case JsonTokenType.StartArray: stack.Push(null); break;
+                case JsonTokenType.EndObject:
+                case JsonTokenType.EndArray: stack.Pop(); break;
+                case JsonTokenType.PropertyName:
+                    if (stack.Count == 0 || stack.Peek() is not { } names || !names.Add(reader.GetString()!))
+                        throw new InvalidDataException("Manifest contains duplicate or misplaced JSON properties.");
+                    break;
+            }
+        }
     }
     private static void MakeDirectories(string root, string parent)
     {
