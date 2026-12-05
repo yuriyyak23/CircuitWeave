@@ -6,6 +6,6 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../../src/CircuitWeave.Cli/CSharpHlsRunPolicyReaderV1.cs" Link="CSharpHlsRunPolicyReaderV1.cs" />
+    <ProjectReference Include="../../src/CircuitWeave.Cli/CircuitWeave.Cli.csproj" />
   </ItemGroup>
 </Project>

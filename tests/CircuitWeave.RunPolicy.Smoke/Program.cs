@@ -91,7 +91,7 @@ try
         try
         {
             Console.SetError(capturedError);
-            exitCode = CSharpHlsProduceCommand.Run([
+            exitCode = await CircuitWeave.Cli.Program.Main([
                 "csharp-hls", "produce", "--request", Path.Combine(transportRoot, "missing-request.json"),
                 "--request-sha256", new string('a', 64), "--workspace", workspace,
                 "--validation-mode", mode, "--run-policy-session", Path.Combine(args[0], "csharp-hls-run-policy-v1-session-prototype.json"),
