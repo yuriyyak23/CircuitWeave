@@ -1,0 +1,36 @@
+using CircuitWeave.Cli;
+using System.Text;
+using System.Text.Json.Nodes;
+
+if (args.Length != 1)
+    throw new ArgumentException("Supply the directory containing the shared Studio policy fixtures.");
+byte[] sessionBytes = File.ReadAllBytes(Path.Combine(args[0], "csharp-hls-run-policy-v1-session-prototype.json"));
+byte[] resultBytes = File.ReadAllBytes(Path.Combine(args[0], "csharp-hls-run-policy-v1-result-prototype.json"));
+if (!CSharpHlsRunPolicyReaderV1.TryReadSession(sessionBytes, "Prototype", out var session, out _) ||
+    !CSharpHlsRunPolicyReaderV1.TryReadResult(resultBytes, session!, out _, out _))
+    throw new InvalidOperationException("The shared policy pair was refused.");
+if (CSharpHlsRunPolicyReaderV1.TryReadSession(sessionBytes, "Engineering", out _, out _))
+    throw new InvalidOperationException("A mismatched mode was accepted.");
+string duplicate = Encoding.UTF8.GetString(sessionBytes).Replace("\"runId\":", "\"runId\":\"duplicate\",\"runId\":");
+if (CSharpHlsRunPolicyReaderV1.TryReadSession(Encoding.UTF8.GetBytes(duplicate), "Prototype", out _, out _))
+    throw new InvalidOperationException("A duplicate member was accepted.");
+
+void RefuseResult(string label, Action<JsonObject> mutate)
+{
+    var document = JsonNode.Parse(resultBytes)!.AsObject();
+    mutate(document);
+    if (CSharpHlsRunPolicyReaderV1.TryReadResult(Encoding.UTF8.GetBytes(document.ToJsonString()), session!, out _, out _))
+        throw new InvalidOperationException($"The reader accepted {label}.");
+}
+
+RefuseResult("an unknown version", result => result["schemaVersion"] = "v999");
+RefuseResult("an effective mode substitution", result => result["effectiveMode"] = "Engineering");
+RefuseResult("a different run", result => result["runId"] = "other");
+RefuseResult("a status promotion", result => result["disposition"] = "Verified");
+RefuseResult("a mandatory unknown field", result => result["unexpected"] = true);
+RefuseResult("an integrity warning", result => result["checks"] = JsonNode.Parse("""[{"id":"integrity","reason":"Integrity","outcome":"Warning"}]"""));
+RefuseResult("duplicate stage identifiers", result => result["stageResults"] = JsonNode.Parse("""[{"id":"rtl","outcome":"Passed"},{"id":"rtl","outcome":"NotRun"}]"""));
+RefuseResult("an unknown stage outcome", result => result["stageResults"] = JsonNode.Parse("""[{"id":"rtl","outcome":"Unknown"}]"""));
+if (CSharpHlsRunPolicyReaderV1.TryReadSession(new byte[1024 * 1024 + 1], "Prototype", out _, out _))
+    throw new InvalidOperationException("An oversized policy session was accepted.");
+Console.WriteLine("Core policy reader: shared pair and 11 refusals passed.");
