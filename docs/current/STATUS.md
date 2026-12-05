@@ -1,5 +1,7 @@
 # Current CircuitWeave HLS status
 
+**U4 assigned-local branch merge · 2026-12-06** — The bounded frontend admits a single uninitialized scalar local assigned in both arms and immediately returned. The isolated CWINT06 Release harness compared 340,224 vectors against a compiled C# reference, detected swapped mux inputs and refused side effects, checked overflow and unsupported branch shapes. The harness exited 0; RTL remains `NotRun`. The result applies to this bounded shape and canonical HWIR v0.1.
+
 **U7 digest-domain fixture · 2026-12-06** — The P06 signed-stage fixture accepts its matching payload and ordered output-set aggregate. It refuses substitution of the aggregate for the raw payload SHA, substitution in the opposite direction, and a path/digest order mutation. `dotnet run --project tests/CircuitWeave.P06.VerificationLadder/CircuitWeave.P06.VerificationLadder.csproj -c Release --no-restore` exited 0. Symlink cases and native/formal verification remained `NotRun`. The cross-gate EVID-01 integration remains open.
 
 **Historical state checked · 2026-12-05**

@@ -648,7 +648,23 @@ byte[] assignedMergeSource = Encoding.UTF8.GetBytes("""
             if (condition < 0) merged = checked((byte)(left + right)); else merged = right;
             return merged;
         }
-        private static byte SideEffect(byte value) => value;
+        public static byte MergeInitializedLocal(sbyte condition, byte left, byte right) {
+            byte merged = left;
+            if (condition < 0) merged = unchecked((byte)(left + right)); else merged = right;
+            return merged;
+        }
+        public static byte MergeWithPostProcessing(sbyte condition, byte left, byte right) {
+            byte merged;
+            if (condition < 0) merged = left; else merged = right;
+            return unchecked((byte)(merged + 1));
+        }
+        public static byte MergeWithExtraArmStatement(sbyte condition, byte left, byte right) {
+            byte merged;
+            if (condition < 0) { merged = left; merged = right; } else merged = right;
+            return merged;
+        }
+        private static byte sideEffectState;
+        private static byte SideEffect(byte value) { sideEffectState++; return value; }
     } }
     """);
 PinnedRoslynCandidateInputs assignedMergeInputs = new(Path, AssemblyName + "_AssignedMerge", assignedMergeSource, coreBytes);
@@ -656,6 +672,15 @@ HardwareFrontendResult assignedMerge = Extract(assignedMergeInputs,
     Binding(assignedMergeInputs, "MergeAssignedBranch", ["System.SByte", "System.Byte", "System.Byte"], "System.Byte", 8, "unsigned"), pins);
 Check(assignedMerge.Admission.Verdict == HwAdmissionVerdict.Admitted && assignedMerge.CandidateDesign is not null,
     "Single assigned scalar branch merge is admitted: " + string.Join(" | ", assignedMerge.Admission.Diagnostics.Select(d => d.Code + ":" + d.Message)));
+HwDesign assignedMergeSwappedArms = assignedMerge.CandidateDesign! with
+{
+    Modules = assignedMerge.CandidateDesign!.Modules.Select(module => module with
+    {
+        Nodes = module.Nodes.Select(node => node is HwOperationNode { Opcode: "mux" } mux
+            ? mux with { Operands = [mux.Operands[0], mux.Operands[2], mux.Operands[1]] }
+            : node).ToArray()
+    }).ToArray()
+};
 CSharpCompilation assignedMergeReferenceCompilation = CSharpCompilation.Create(
     AssemblyName + "_AssignedMergeReference",
     [CSharpSyntaxTree.ParseText(Encoding.UTF8.GetString(assignedMergeSource), path: Path)],
@@ -663,20 +688,42 @@ CSharpCompilation assignedMergeReferenceCompilation = CSharpCompilation.Create(
 using MemoryStream assignedMergePe = new();
 Check(assignedMergeReferenceCompilation.Emit(assignedMergePe).Success, "Independent branch-merge C# reference compiles.");
 Assembly assignedMergeAssembly = Assembly.Load(assignedMergePe.ToArray());
-MethodInfo assignedMergeMethod = assignedMergeAssembly.GetType("GoldenShape.Words")!.GetMethod("MergeAssignedBranch")!;
-for (int c = sbyte.MinValue; c <= sbyte.MaxValue; c++)
+Func<sbyte, byte, byte, byte> assignedMergeMethod =
+    assignedMergeAssembly.GetType("GoldenShape.Words")!.GetMethod("MergeAssignedBranch")!
+        .CreateDelegate<Func<sbyte, byte, byte, byte>>();
+int[] branchMergeConditions = [sbyte.MinValue, -1, 0, 1, sbyte.MaxValue];
+int[] branchMergeBoundaries = [0, 1, 2, 0x7f, 0x80, 0xfe, 0xff];
+foreach (int c in branchMergeConditions)
 for (int a = 0; a <= byte.MaxValue; a++)
 for (int b = 0; b <= byte.MaxValue; b++)
 {
-    byte expected = (byte)assignedMergeMethod.Invoke(null, [(sbyte)c, (byte)a, (byte)b])!;
+    byte expected = assignedMergeMethod((sbyte)c, (byte)a, (byte)b);
     byte actual = (byte)Evaluate(assignedMerge.CandidateDesign!, c, a, b);
     Check(actual == expected, "Assigned branch-merge differs from independent C# reference.");
 }
+for (int c = sbyte.MinValue; c <= sbyte.MaxValue; c++)
+foreach (int a in branchMergeBoundaries)
+foreach (int b in branchMergeBoundaries)
+{
+    byte expected = assignedMergeMethod((sbyte)c, (byte)a, (byte)b);
+    byte actual = (byte)Evaluate(assignedMerge.CandidateDesign!, c, a, b);
+    Check(actual == expected, "Assigned branch-merge differs at selector/data boundary from independent C# reference.");
+}
+Check(Evaluate(assignedMergeSwappedArms, sbyte.MinValue, 1, 2) !=
+      assignedMergeMethod(sbyte.MinValue, 1, 2),
+    "Independent C# oracle detects a swapped branch-merge mux edge.");
+Console.WriteLine("ASSIGNED BRANCH MERGE: 340224 boundary/exhaustive vectors PASS; swapped-mux mutation detected; unsupported shapes refused");
 HardwareFrontendResult differentLocals = Refuses("MergeDifferentLocals", Encoding.UTF8.GetString(assignedMergeSource),
     ["System.SByte", "System.Byte", "System.Byte"], "System.Byte", 8);
 HardwareFrontendResult effectMerge = Refuses("MergeWithEffect", Encoding.UTF8.GetString(assignedMergeSource),
     ["System.SByte", "System.Byte", "System.Byte"], "System.Byte", 8);
 HardwareFrontendResult checkedMerge = Refuses("MergeChecked", Encoding.UTF8.GetString(assignedMergeSource),
+    ["System.SByte", "System.Byte", "System.Byte"], "System.Byte", 8);
+Refuses("MergeInitializedLocal", Encoding.UTF8.GetString(assignedMergeSource),
+    ["System.SByte", "System.Byte", "System.Byte"], "System.Byte", 8);
+Refuses("MergeWithPostProcessing", Encoding.UTF8.GetString(assignedMergeSource),
+    ["System.SByte", "System.Byte", "System.Byte"], "System.Byte", 8);
+Refuses("MergeWithExtraArmStatement", Encoding.UTF8.GetString(assignedMergeSource),
     ["System.SByte", "System.Byte", "System.Byte"], "System.Byte", 8);
 
 HardwareFrontendResult threeLevelIfResult = Extract(threeLevelIfInputs,

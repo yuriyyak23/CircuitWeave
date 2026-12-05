@@ -9,12 +9,34 @@ byte[] resultBytes = File.ReadAllBytes(Path.Combine(args[0], "csharp-hls-run-pol
 if (!CSharpHlsRunPolicyReaderV1.TryReadSession(sessionBytes, "Prototype", out var session, out _) ||
     !CSharpHlsRunPolicyReaderV1.TryReadResult(resultBytes, session!, out var parsed, out _))
     throw new InvalidOperationException("The shared policy pair was refused.");
+if (!CSharpHlsRunPolicyReaderV1.TryResolve(sessionBytes, resultBytes,
+        CSharpHlsRunPolicyReaderV1.ValidationMode.Prototype, out var resolution, out _) ||
+    resolution!.RequestedMode != CSharpHlsRunPolicyReaderV1.ValidationMode.Prototype ||
+    resolution.EffectiveMode != CSharpHlsRunPolicyReaderV1.ValidationMode.Prototype)
+    throw new InvalidOperationException("The typed resolver did not preserve the explicitly requested mode.");
 if (parsed!.Checks.Count != 1 || parsed.Checks[0].Reason != CSharpHlsRunPolicyReaderV1.DiagnosticReason.Provenance ||
     parsed.Checks[0].Outcome != CSharpHlsRunPolicyReaderV1.CheckOutcome.Warning ||
     parsed.Stages.Count != 1 || parsed.Stages[0].Outcome != CSharpHlsRunPolicyReaderV1.StageOutcome.NotRun)
     throw new InvalidOperationException("Typed check or stage outcomes did not survive parsing.");
 if (CSharpHlsRunPolicyReaderV1.TryReadSession(sessionBytes, "Engineering", out _, out _))
     throw new InvalidOperationException("A mismatched mode was accepted.");
+if (CSharpHlsRunPolicyReaderV1.TryResolve(sessionBytes, resultBytes,
+        CSharpHlsRunPolicyReaderV1.ValidationMode.Engineering, out _, out var modeRefusal) ||
+    modeRefusal != CSharpHlsRunPolicyReaderV1.PolicyRefusal.SessionModeMismatch)
+    throw new InvalidOperationException("The typed resolver did not report the session mode mismatch.");
+if (CSharpHlsRunPolicyReaderV1.TryResolve(sessionBytes, resultBytes, (CSharpHlsRunPolicyReaderV1.ValidationMode)99,
+        out _, out var invalidModeRefusal) || invalidModeRefusal != CSharpHlsRunPolicyReaderV1.PolicyRefusal.InvalidRequestedMode)
+    throw new InvalidOperationException("The typed resolver accepted an undefined requested mode.");
+if (CSharpHlsRunPolicyReaderV1.TryResolve("{}"u8, resultBytes,
+        CSharpHlsRunPolicyReaderV1.ValidationMode.Prototype, out _, out var invalidSessionRefusal) ||
+    invalidSessionRefusal != CSharpHlsRunPolicyReaderV1.PolicyRefusal.InvalidSessionEnvelope)
+    throw new InvalidOperationException("The typed resolver did not identify an invalid session envelope.");
+var unknownVersionResult = JsonNode.Parse(Encoding.UTF8.GetString(resultBytes))!.AsObject();
+unknownVersionResult["schemaVersion"] = "circuitweave.csharp-hls-run-policy/v999";
+if (CSharpHlsRunPolicyReaderV1.TryResolve(sessionBytes, Encoding.UTF8.GetBytes(unknownVersionResult.ToJsonString()),
+        CSharpHlsRunPolicyReaderV1.ValidationMode.Prototype, out _, out var invalidResultRefusal) ||
+    invalidResultRefusal != CSharpHlsRunPolicyReaderV1.PolicyRefusal.InvalidResultEnvelope)
+    throw new InvalidOperationException("The typed resolver did not identify an incompatible result envelope.");
 string duplicate = Encoding.UTF8.GetString(sessionBytes).Replace("\"runId\":", "\"runId\":\"duplicate\",\"runId\":");
 if (CSharpHlsRunPolicyReaderV1.TryReadSession(Encoding.UTF8.GetBytes(duplicate), "Prototype", out _, out _))
     throw new InvalidOperationException("A duplicate member was accepted.");
@@ -39,6 +61,18 @@ RefuseResult("a numeric diagnostic reason", result => result["checks"] = JsonNod
 RefuseResult("an undefined numeric check outcome", result => result["checks"] = JsonNode.Parse("""[{"id":"source","reason":"Semantic","outcome":"99"}]"""));
 RefuseResult("a case variant diagnostic reason", result => result["checks"] = JsonNode.Parse("""[{"id":"source","reason":"semantic","outcome":"Passed"}]"""));
 RefuseResult("a numeric stage outcome", result => result["stageResults"] = JsonNode.Parse("""[{"id":"rtl","outcome":"1"}]"""));
+var promotedResult = JsonNode.Parse(Encoding.UTF8.GetString(resultBytes))!.AsObject();
+promotedResult["disposition"] = "Verified";
+if (CSharpHlsRunPolicyReaderV1.TryResolve(sessionBytes, Encoding.UTF8.GetBytes(promotedResult.ToJsonString()),
+        CSharpHlsRunPolicyReaderV1.ValidationMode.Prototype, out _, out var promotionRefusal) ||
+    promotionRefusal != CSharpHlsRunPolicyReaderV1.PolicyRefusal.AdmissionPromotion)
+    throw new InvalidOperationException("The typed resolver did not identify attempted admission.");
+var otherRunResult = JsonNode.Parse(Encoding.UTF8.GetString(resultBytes))!.AsObject();
+otherRunResult["runId"] = "other";
+if (CSharpHlsRunPolicyReaderV1.TryResolve(sessionBytes, Encoding.UTF8.GetBytes(otherRunResult.ToJsonString()),
+        CSharpHlsRunPolicyReaderV1.ValidationMode.Prototype, out _, out var runRefusal) ||
+    runRefusal != CSharpHlsRunPolicyReaderV1.PolicyRefusal.ResultSessionMismatch)
+    throw new InvalidOperationException("The typed resolver did not identify a result session mismatch.");
 if (CSharpHlsRunPolicyReaderV1.TryReadSession(new byte[1024 * 1024 + 1], "Prototype", out _, out _))
     throw new InvalidOperationException("An oversized policy session was accepted.");
-Console.WriteLine("Core policy reader: shared pair, typed outcomes, and 14 refusals passed.");
+Console.WriteLine("Core policy reader: shared v1 pair and typed mode/refusal resolution passed.");

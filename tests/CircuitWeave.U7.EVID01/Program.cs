@@ -1,0 +1,79 @@
+using System.Security.Cryptography;
+using System.Text;
+using CircuitWeave.Bindings;
+using CircuitWeave.Verification;
+using CircuitWeave.Verification.IndependentLadder;
+
+static void Check(bool value, string message)
+{
+    if (!value) throw new InvalidOperationException(message);
+}
+static string Hash(ReadOnlySpan<byte> bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+static string H(char c) => new string(c, 64);
+static void Refuse(Action action, string message)
+{
+    try { action(); }
+    catch (InvalidOperationException) { return; }
+    throw new InvalidOperationException(message);
+}
+
+var root = Path.Combine(Path.GetTempPath(), "cw-u7-evid01-" + Guid.NewGuid().ToString("N"));
+Directory.CreateDirectory(root);
+try
+{
+    var fileA = Path.Combine(root, "proof-a.bin");
+    var fileB = Path.Combine(root, "proof-b.bin");
+    byte[] bytesA = Encoding.UTF8.GetBytes("synthetic independently emitted proof artifact A");
+    byte[] bytesB = Encoding.UTF8.GetBytes("synthetic independently emitted proof artifact B");
+    File.WriteAllBytes(fileA, bytesA);
+    File.WriteAllBytes(fileB, bytesB);
+    var files = new[]
+    {
+        new VerificationRtlFile("proof-a.bin", Hash(bytesA)),
+        new VerificationRtlFile("proof-b.bin", Hash(bytesB))
+    };
+    byte[] rawOutput = Encoding.UTF8.GetBytes("synthetic raw stdout receipt; not the artifact set");
+    string artifactSet = ImmutableVerificationEvidence.HashText(string.Concat(files
+        .OrderBy(x => x.RelativePath, StringComparer.Ordinal)
+        .Select(x => x.RelativePath + "\0" + x.Sha256 + "\n")));
+    Check(Hash(rawOutput) != artifactSet, "fixture must keep raw payload and ordered artifact-set domains distinct");
+
+    var evidence = new VerificationEvidence("ev-golden-01", VerificationStage.GoldenVectors,
+        VerificationDisposition.Passed, H('a'), H('b'), H('c'), H('d'), "fixture-command", 0,
+        artifactSet, null)
+    {
+        TargetDigest = H('e'), LockDigest = H('f'), InputSha256 = H('1'),
+        OutputSha256 = Hash(rawOutput), ToolBinarySha256 = H('2'), ToolVersion = "fixture-1",
+        AuthorityId = "independent-fixture-review", AuthorityEvidenceSha256 = H('3')
+    };
+
+    var mapped = P06P02ReceiptMappingV1.Map(evidence, rawOutput, root, files);
+    var read = P06P02ReceiptMappingV1.ReadAndValidate(mapped.Payload, mapped.Reference);
+    Check(mapped.Reference.Digest == Hash(mapped.Payload), "P02 reference pins exact versioned mapping bytes");
+    Check(read.RawOutputSha256 == Hash(rawOutput) && read.ArtifactSetSha256 == artifactSet,
+        "receipt preserves raw-output and ordered-artifact digest domains separately");
+    Check(read.RawOutputSha256 != read.ArtifactSetSha256,
+        "receipt never aliases raw payload SHA to aggregate artifact SHA");
+
+    Refuse(() => P06P02ReceiptMappingV1.Map(evidence with { OutputSha256 = artifactSet },
+        rawOutput, root, files), "aggregate substituted for raw output SHA must refuse");
+    Refuse(() => P06P02ReceiptMappingV1.Map(evidence with { ArtifactDigest = Hash(rawOutput) },
+        rawOutput, root, files), "raw output SHA substituted for artifact aggregate must refuse");
+    Refuse(() => P06P02ReceiptMappingV1.Map(evidence, Encoding.UTF8.GetBytes("mutated raw output"),
+        root, files), "mutated raw output bytes must refuse");
+    Refuse(() => P06P02ReceiptMappingV1.ReadAndValidate(mapped.Payload,
+        mapped.Reference with { RtlDigest = H('9') }), "wrong P02 scope must refuse");
+    Refuse(() => P06P02ReceiptMappingV1.Map(evidence with { Disposition = VerificationDisposition.NotRun },
+        rawOutput, root, files), "NotRun must not map as evidence");
+
+    File.WriteAllText(fileA, "stale artifact bytes");
+    Refuse(() => P06P02ReceiptMappingV1.Map(evidence, rawOutput, root, files),
+        "stale artifact bytes must refuse before receipt mapping");
+
+    Console.WriteLine("U7 EVID-01 P06/P02 receipt mapping v1 synthetic checks passed.");
+    Console.WriteLine("P08 promotion, signed authority verification, native tools, and qualification: NotRun.");
+}
+finally
+{
+    Directory.Delete(root, recursive: true);
+}

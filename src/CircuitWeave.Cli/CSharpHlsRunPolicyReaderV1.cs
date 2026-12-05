@@ -5,6 +5,18 @@ namespace CircuitWeave.Cli;
 
 internal static class CSharpHlsRunPolicyReaderV1
 {
+    internal enum ValidationMode { Prototype, Engineering, Qualification }
+    internal enum PolicyRefusal
+    {
+        InvalidRequestedMode,
+        InvalidSessionEnvelope,
+        SessionModeMismatch,
+        InvalidResultEnvelope,
+        ResultSessionMismatch,
+        EffectiveModeMismatch,
+        AdmissionPromotion
+    }
+
     internal enum DiagnosticReason
     {
         RequiredInput,
@@ -32,6 +44,102 @@ internal static class CSharpHlsRunPolicyReaderV1
     internal sealed record Result(Session Session, string EffectiveMode, string Disposition,
         IReadOnlyList<(string Id, DiagnosticReason Reason, CheckOutcome Outcome)> Checks,
         IReadOnlyList<(string Id, StageOutcome Outcome)> Stages);
+
+    internal sealed record Resolution(ValidationMode RequestedMode, ValidationMode EffectiveMode,
+        Session Session, Result Result);
+
+    /// <summary>
+    /// Resolves the versioned policy pair against an explicit caller request. This is a
+    /// reader-only boundary: it does not select a mode for legacy commands or activate a host route.
+    /// </summary>
+    public static bool TryResolve(ReadOnlySpan<byte> sessionBytes, ReadOnlySpan<byte> resultBytes,
+        ValidationMode requestedMode, out Resolution? resolution, out PolicyRefusal? refusal)
+    {
+        resolution = null;
+        refusal = null;
+        if (!Enum.IsDefined(requestedMode))
+            return Refuse(PolicyRefusal.InvalidRequestedMode, out refusal);
+
+        string mode = requestedMode.ToString();
+        if (!TryReadSession(sessionBytes, mode, out Session? session, out string? sessionError))
+        {
+            PolicyRefusal reason = sessionError == "invalid session or mode mismatch"
+                ? (HasRequestedMode(sessionBytes, out string? suppliedMode) && suppliedMode != mode
+                    ? PolicyRefusal.SessionModeMismatch
+                    : PolicyRefusal.InvalidSessionEnvelope)
+                : PolicyRefusal.InvalidSessionEnvelope;
+            return Refuse(reason, out refusal);
+        }
+
+        if (!TryReadResult(resultBytes, session!, out Result? result, out string? resultError))
+        {
+            PolicyRefusal reason = ResultRefusal(resultBytes, session!, resultError);
+            return Refuse(reason, out refusal);
+        }
+
+        if (!Enum.TryParse(result!.EffectiveMode, ignoreCase: false, out ValidationMode effective) ||
+            !Enum.IsDefined(effective))
+            return Refuse(PolicyRefusal.EffectiveModeMismatch, out refusal);
+        resolution = new(requestedMode, effective, session!, result!);
+        return true;
+    }
+
+    private static PolicyRefusal ResultRefusal(ReadOnlySpan<byte> bytes, Session expected, string? error)
+    {
+        if (error == "invalid result, session mismatch, or attempted admission")
+        {
+            try
+            {
+                using JsonDocument document = JsonDocument.Parse(bytes.ToArray());
+                JsonElement root = document.RootElement;
+                if (root.ValueKind == JsonValueKind.Object && !HasDuplicate(root))
+                {
+                    if (root.TryGetProperty("effectiveMode", out JsonElement effective) &&
+                        effective.ValueKind == JsonValueKind.String && effective.GetString() != expected.RequestedMode)
+                        return PolicyRefusal.EffectiveModeMismatch;
+                    if (root.TryGetProperty("disposition", out JsonElement disposition) &&
+                        disposition.ValueKind == JsonValueKind.String && disposition.GetString() != "CandidateOnly")
+                        return PolicyRefusal.AdmissionPromotion;
+                    if (DifferentString(root, "runId", expected.RunId) ||
+                        DifferentString(root, "requestedMode", expected.RequestedMode) ||
+                        DifferentString(root, "snapshotSha256", expected.SnapshotSha256) ||
+                        DifferentString(root, "producerId", expected.ProducerId) ||
+                        DifferentString(root, "semanticProfile", expected.SemanticProfile))
+                        return PolicyRefusal.ResultSessionMismatch;
+                }
+            }
+            catch (JsonException) { }
+        }
+        return PolicyRefusal.InvalidResultEnvelope;
+    }
+
+    private static bool DifferentString(JsonElement value, string name, string expected) =>
+        value.TryGetProperty(name, out JsonElement property) && property.ValueKind == JsonValueKind.String &&
+        property.GetString() != expected;
+
+    private static bool HasRequestedMode(ReadOnlySpan<byte> bytes, out string? mode)
+    {
+        mode = null;
+        try
+        {
+            using JsonDocument document = JsonDocument.Parse(bytes.ToArray());
+            if (document.RootElement.ValueKind == JsonValueKind.Object &&
+                document.RootElement.TryGetProperty("requestedMode", out JsonElement value) &&
+                value.ValueKind == JsonValueKind.String)
+            {
+                mode = value.GetString();
+                return true;
+            }
+        }
+        catch (JsonException) { }
+        return false;
+    }
+
+    private static bool Refuse(PolicyRefusal reason, out PolicyRefusal? refusal)
+    {
+        refusal = reason;
+        return false;
+    }
 
     public static bool TryReadSession(ReadOnlySpan<byte> bytes, string callerMode,
         out Session? session, out string? error)
