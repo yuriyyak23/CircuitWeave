@@ -1,0 +1,54 @@
+# 04. CircuitWeave.Studio — пофазный план
+
+Владелец Studio, не TraceWeave-Studio. [Общий план](README.md) · [политика](01_POLICY.md). Базовые документы: [general C# HLS import 01–07](https://github.com/yuriyyak23/CircuitWeave.Studio/tree/11a8d96772a7df53e84d81747cf1e70b5b226685/docs/roadmap/general-csharp-hls-import), [Studio/Core refactoring](https://github.com/yuriyyak23/CircuitWeave.Studio/blob/11a8d96772a7df53e84d81747cf1e70b5b226685/docs/roadmap/STUDIO_CORE_REFACTORING_ROADMAP.md), [blockers](https://github.com/yuriyyak23/CircuitWeave.Studio/blob/11a8d96772a7df53e84d81747cf1e70b5b226685/docs/current/BLOCKERS.md).
+
+## U0-ST — baseline и договорённость
+- [ ] Зафиксировать Windows managed build, non-WinUI reader/host smoke, UIv2 native и внешние инструменты как разные ворота; текущие локальные и retained наблюдения не являются fresh 8080. Инвентарь WSL/изоляции/доступных tools, режимы отсутствия.
+- [ ] Согласовать Core-owned policy contract и compatibility tests, не создавать самостоятельный compiler или verifier. Существующие загрузчики и строгие команды неизменны.
+- Выход: матрица baseline и совместимости.
+
+## U1-ST — выбор режима и управление запуском
+- [ ] Wizard/host profile: Prototype, Engineering, Qualification, пояснение на русском и фактический предел результата. Предлагать Prototype для новой локальной экспериментальной сессии; явный выбор до запуска. Qualification не переключается автоматически при ошибке. UI может запросить дополнительные проверки, но не отключить обязательные semantic/integrity/security.
+- [ ] Передавать mode/policyVersion в согласованный Core route, получать effectiveMode и check results, фиксировать в session; неизвестная версия или несовпадающий режим — отказ, старый host не должен незаметно исполнять relaxed profile.
+- [ ] Локальная свежесобранная версия Core/HB допускается в P с автоматической регистрацией фактических SHA; E snapshot lock; Q утверждённые host pins. Не ослаблять OS isolation, limits и explicit tool launch.
+- Выход: UI/host unit tests для выбора, legacy profile, unknown mode, attempted promotion, refusal Q без fallback, cancellation.
+
+## U2-ST — входы проекта (import phases 01–03/07)
+- [ ] .sln/.csproj, TFM/configuration, выбранный root и external intent, доступные реальные capture facts; предупреждения неполной цепочки SDK/approval не прячут отсутствующие references или generated code. Не исправлять самостоятельно граф MSBuild или source map.
+- [ ] Отображать per-node diagnostics, actual versions, dirty state и snapshot identity; action restore/capture только по явной команде в безопасном окружении. Не объявлять отсутствие генератора по факту его незапуска.
+- Выход: свежий P 8080 request передан в Core и отражён в UI, либо сохранён точный отказ. Нужен HB U2 и Core U2.
+
+## U3-ST — публикация и просмотр (import phases 04–06, M6-P/M8-P)
+- [ ] CSharpHlsProducerReceiptReader и CSharpHlsPublicationHandoff: versioned P envelope через обычный StudioWorkspaceLoader, сохраняющий manifest integrity, role/kind/root/top, atomic revision guards; не вводить второй permissive loader.
+- [ ] Просматривать candidate HWIR и RTL при отсутствии полного retained package, signed verification или source→RTL mapping. Не строить фиктивную карту: Unmapped / NotRun / NotEstablished видны по отдельности. Для не созданного RTL показывать диагностический результат и доступный HWIR.
+- [ ] UIv2 project button: успех только после loader commit; previous workspace остаётся при refusal/cancel/error; при параллельной загрузке stale result не заменяет новый. P/E/Q результаты изолированы по session/publication IDs, не смешивать кэш.
+- Выход: non-WinUI consumer tests и отдельный native GUI проход реального 8080, exact selected top, свежий manifest и RTL candidate. Неполный proof package не мешает просмотру; wrong digest/role/root, traversal, stale publication и attempted Verified — отказ. Не считать non-WinUI smoke native GUI.
+
+## U4–U6-ST — восемь стадий и семантические срезы
+| Стадия | Задачи и границы |
+|---|---|
+| 01 Sources | Actual captured sources, roots, CFG/callgraph, scope и причины unsupported; частичный mapping не достраивать |
+| 02 Bindings & IP | Intent, версии, hard constraints/objectives/preferences, IP width/timing/clock/memory contracts; запрос изменения → новая Core build |
+| 03 HWIR | Отдельные behavioral/scheduled/structural projections только от Core; graph/diagnostics и точный source link где есть |
+| 04 Optimization | Schedule Explorer, resources, pass journal, alternatives и объяснения infeasible; estimated/actual отдельно |
+| 05 SystemVerilog | Producer-owned Design Set, exact top, include/define/unit ordering; missing RTL не скрывает HWIR |
+| 06 Simulation | Выбор Golden/HWIR/RTL/device по capability, общие stimuli и trace relation; независимость наблюдений |
+| 07 Verification | V0–V7, scope, контрпримеры, NotRun/Refused/Passed; подпись и independent evidence только если фактически проверены |
+| 08 Physical Design | Явный target/constraints/tool availability, measured/estimated PPA и scoped outcome; не повышать report-only |
+
+U4 зависит от CW S1/S2, U5 от CW S3–S5, U6 от CW S6/S7, только для соответствующих viewers. Структурный дизайн не нуждается в фиктивных behavioral/schedule stages. Не обязывать пользователя проходить все восемь стадий для просмотра.
+
+## U7-ST — Engineering, жизненный цикл и производительность
+- [ ] Replay фиксированного снимка, режим/lock/version compatibility, cold/warm load, large graph paging, repeated/cancelled runs; no mixed publications.
+- [ ] M9: Starting→Running→Cancelling→CleaningUp→terminal, gate до фактического завершения process tree и cleanup. Progress из telemetry, иначе indeterminate; timeout/refusal честны. Безопасность внешних инструментов одинакова в P/E/Q, не запускать их автоматически из неподтверждённого файла.
+- [ ] M10/M11/M12: DSE, сравнение scoped alternatives, schedule explorer и общий simulation workspace, кэш чтения по immutable IDs, никаких синтетических метрик PPA. M14 Windows/WSL capabilities registry, tool unavailable NotRun.
+- Выход: повторяемые тесты producer/consumer, lifecycle negative, stale/corrupt/mixed inputs, explicit external action и actual exit. Замер времени без фиктивной оценки ускорения.
+
+## U8-ST — Qualification
+- [ ] Утверждённый host profile, чистое deployment и проверенная custody/изоляция по существующим требованиям. Новый полный M6-Q/M8-Q handoff одного запуска и независимые Core receipts; Studio читает, не утверждает сама.
+- [ ] Сопоставить evidence roles, digest domains и exact selection mapping. Не переносить старый GetLow proof или retained replay на новую publication. Target qualification отдельно по FPGA/ASIC и соответствующим native flows.
+- Выход: точная ревизия, native UI и loader/security gates, scoped verification state. Q refusal не удаляет доступный предыдущий P workspace и не превращается в успех.
+
+## Развёртывание
+
+UI и reader сначала за выключенным новым маршрутом, paired fixture, реальный Core route, затем явный Prototype opt-in; старый strict профиль доступен всегда. Не менять Golden/producer artifacts на стороне UI. Все этапы — план, не отчёт о прохождении.

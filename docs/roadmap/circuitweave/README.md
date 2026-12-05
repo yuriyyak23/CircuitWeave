@@ -35,3 +35,7 @@ The [external-tools-first roadmap](09_External_Tool_Adoption_2026-11-10.md) assi
 - [Historical CW-INT dependency proposal](CW_INT_Backlog.v1.json) and [current local execution matrix](../../../artifacts/processor-20261114/integration-20261121/integration-matrix.json)
 
 These additions do not grant RTL/Physical acceptance and do not supersede P02/P06 proof authority or the existing P0–P10/P15 traceability.
+
+## Единый план рефакторинга · 2026-12-06
+
+[Prototype / Engineering / Qualification и пофазные планы трёх проектов](../unified-refactoring/README.md) — новый предложенный порядок реализации и разделение экспериментального маршрута и строгой приёмки. Не отменяет семантические контракты, независимую квалификацию, прежние ID и исторические свидетельства; изменения runtime требуют отдельных ADR/PR.

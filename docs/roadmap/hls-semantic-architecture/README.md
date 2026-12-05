@@ -55,3 +55,7 @@ Phases 01–03 can be specified in parallel against reviewed common types and ef
 The review of a document does not promote any artifact. Existing P02/P06 evidence authority, CW-INT gates, immutable publications, exact capture and fail-closed semantics remain in force. No claim that the entire C# runtime, HybridCPU or arbitrary ASIC/FPGA targets are supported. Missing large evidence is recorded as unavailable, not manufactured or assumed failed. The package deliberately does not change schema versions, runtime code, test statuses or toolchain pins.
 
 Language: English to align with the Core Whitebook and existing integration packages. All new identifiers, example profiles and diagnostics are conceptual until owners approve their schemas.
+
+## Единый план рефакторинга · 2026-12-06
+
+[Prototype / Engineering / Qualification и пофазные планы трёх проектов](../unified-refactoring/README.md) — новый предложенный порядок реализации и разделение экспериментального маршрута и строгой приёмки. Не отменяет семантические контракты, независимую квалификацию, прежние ID и исторические свидетельства; изменения runtime требуют отдельных ADR/PR.

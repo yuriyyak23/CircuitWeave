@@ -1,0 +1,66 @@
+# 05. Сопоставление планов и критерии исполнения
+
+[Общий план](README.md). Новые U0–U8 описывают порядок рефакторинга, а не новые номера исходных требований. P0–P10 исторических milestones, P00–P14/P15 пакеты и Studio P0–P10 — разные пространства имён. Аналогично M0–M14 modernization и M0–M5 из CW-INT cross-project acceptance — не одно и то же.
+
+## Карта старых требований
+
+| Исходная группа | Новые фазы | Что сохраняется |
+|---|---|---|
+| P0–P2 / WP01–03 / G0–G1 | U0–U2, U8 | source inventory, manifest/lock/resolver, exact symbol/body, строгий допуск |
+| P3–P5 / WP04–07 / G2–G4 | U3–U6 | bounded Roslyn, HWIR/components, actual CIRCT |
+| P6 / WP08 / G5 | U3 optional, U7, U8 | независимые Golden/RTL/formal и mutation, P02/P06 authority |
+| P7–P8 / WP09–11 / G6 | U5–U6, U8 | scheduler, state, SRF, IP и temporal contracts |
+| P9–P10 / WP12 / G8 | U6–U8 | CPU scalar slice, FPGA pilot, exact scope; ASIC отдельная цель |
+| WP13 / G7 / .NET11 / P15 | U0/U7/U8 | действительный toolchain, CI, cache, source-anchored traceability |
+| P00–P14/P15 | U0 regression, U1–U8 per scope | существующие adapters/test fixtures, сохранение evidence; P15 не заменён новым roadmap |
+| CW-INT-01/02/03/04/05 | U0–U3, U8 | portable boundaries, graph transport, independent source verifier, composition root |
+| CW-INT-06/07/08/09 | U3–U6 | general semantic frontend, pass planning, native RTL, candidate publishing |
+| CW-INT-10/11/12 | U7/U8, U3 optional | independent inputs, native tools, immutable acceptance |
+| CW-INT-13/14/15/16 | U5–U8 | state/CPU, mandatory isolation, FPGA/ASIC target gates |
+| Automation seams S1–S3 | U0–U2 | cross-repo assembly, facts→verified source, manifest/coordinator |
+| Automation seams S4–S6 | U3–U5/U7/U8 | frontend, passes/backend, independent proof |
+| Automation seams S7–S9 | U3/U6–U8 | isolated EDA, physical provider, immutable stage DAG |
+| M0 | U2 M0-P; U8 M0-Q | фактические inputs vs полная доказанная цепочка |
+| M1/M2 | U4 + U3 scalar | semantic frontend и architecture levels |
+| M3/M4/M5 | U5/U6 | time, memory, constraints/IP |
+| M6/M7 | U3/U7/U8 | optional P observations, independent corpus, Q proofs |
+| M8/M9 | U3/U6/U7/U8 | atomic Design Set, Studio, actual process lifecycle |
+| M10/M11/M12 | U5–U7 | measured optimization, cache, profiles/simulation/DSE |
+| M13/M14 | U6/U7 research/providers | ABI/CIL вне критического пути, capability-based tools |
+| Semantic 00/01/02/03/04/05/06/07 | U0–U1/U4/U5/U5/U5/U3+U6/U7+U8/U4–U8 | A/B/T/M/S/H/V gates и S0–S8 сохраняют зависимости |
+| EXT-00…08 / EXT-C00…11 | U0/U3/U6–U8 | external engines не владеют семантикой или доказательством |
+| HB-INT-01…06, HB R01–R16 | U0–U8, [HB](02_HARDWAREBRIDGE.md) | capture/provenance, independent replay, portable build, publication |
+| Studio import 01–07, Studio P0–P2 modernization и 8 views | U0–U8, [Studio](04_STUDIO.md) | intent/capture/frontend/publication/host/acceptance/HB; view stages не фазы U |
+
+Исходные [P0–P10/G0–G8](../circuitweave/README.md), [CW-INT](../circuitweave/12_CW_INT_Execution_Packages.md), [M0–M14](../circuitweave/EXTERNAL_REVIEW_MODERNIZATION_2026-11-29.md), [semantic delivery](../hls-semantic-architecture/07_Delivery_and_Acceptance.md), [P15](../circuitweave/P15_Traceability.md) сохраняют исходные ID, область, старые receipts. Изменение — приоритеты и допуск кандидата; строгие acceptance критерии не удаляются. Не объединять численные исторические estimates в сроки нового плана.
+
+## Сквозная матрица приёмки (все результаты пока NotRun для новой политики)
+
+| Сценарий | P | E | Q |
+|---|---|---|---|
+| Корректный локальный SDK без owner pin, фактические inputs есть | CandidateOnly + warning | Только фиксированный совместимый session lock, scope записан | Refused до утверждения |
+| sdkClosureComplete=false, но необходимые inputs определены | CandidateOnly + warning | Ограниченный replay, gap visible | CWHLS3011, без exact binding |
+| Реальный SDK import/restore не разрешён | Refused для зависимого root | Refused | Refused |
+| Фактический output генератора, нет подписи | CandidateOnly | Scope observation + input identity | Действующие signature gates |
+| Необходимые generated sources отсутствуют / zero-output не наблюдался | Refused | Refused | CWHLS1017 |
+| Wrong hash конкретного payload, unknown schema, ambiguous root, traversal | Refused | Refused | Refused |
+| Неподдержанная C# или illegal HWIR/schedule | Refused для root | Refused | Refused |
+| Нет полного retained handoff, валидная candidate publication | Viewer доступен, replay NotRun | Viewer доступен, gate по scope | Q replay/acceptance blocked, не повышать статус |
+| Отсутствует изолированный native runtime | NotRun/Blocked для действия | NotRun/Blocked | NotRun/Blocked |
+| Попытка повысить CandidateOnly через локальный hash или GUI | Refused | Refused | Refused без независимого решения |
+
+### Контрольные точки выполнения
+
+- [ ] U0: три baseline SHA, согласованные owners, список фактических красных gates и ADR decision.
+- [ ] U1: policy unit/paired contract tests; прежние strict positive/negative; никакого silent fallback. P15 coverage и legacy schema не повреждены.
+- [ ] U2: fresh real 8080 restore/capture/semantic request с exact selected root, полным набором **необходимых** данных, фактическими hashes и отдельными gaps. Synthetic fixture недостаточен.
+- [ ] U3: actual HWIR/RTL candidate и атомарная Studio публикация одного real run, обычный loader + отдельный native GUI test; missing full evidence разрешён, wrong digest rejected. Для HWIR-only отметить частичный результат.
+- [ ] U4–U6: semantic S1–S7 per-slice. Benchmark corpus ALU/CRC/shifter/divider/FIR/matrix/popcount/FIFO/regfile/arbiter/UART/AXI-stream/cache/small RISC/8080/HybridCPU — каждый с supported/refused scope, independent reference, negative/mutation. Не выводить CPU closure из количества fixtures.
+- [ ] U7: paired exact snapshots, serial/parallel и cold/warm equivalence, corruption/stale/cache tests, real CI per repository, independent execution relation and mutation. V0–V7 записаны раздельно.
+- [ ] U8: exact 8080 Q capture, same-run M6/M8 package, independent P02/P06, applicable target gates, actual commands/exits and scope. No-Go сохраняется при любом отсутствующем обязательном подтверждении.
+
+## Управление PR и статусами
+
+Для каждой задачи Ux-HB/CW/ST: ссылка на прежний ID, ответственный владелец, dependency, фактическая baseline/HEAD, изменённые пути и version/migration, команды, exits, позитив/отказ/мутация, публикация и доказанный scope, невыполненные проверки и rollback. В STATUS соответствующего проекта записать P/E/Q отдельно, дату и точную ревизию; не переписывать прошлые receipts и не изменять registry для искусственного PASS.
+
+Порядок межрепозиторных изменений: Core policy ADR/reader contract → HB/Studio совместимые readers/test fixtures → HB writer/capture → Core producer → Studio route/UI → cross-repo integration. Independent verification и семантические fixtures готовятся параллельно. План хранится централизованно в Core; отдельные implementation PR в соответствующих репозиториях будут ссылаться на него. Не менять веточные защиты, Golden или чужие исходники в документационном PR.
