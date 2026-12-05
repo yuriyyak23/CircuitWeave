@@ -7639,6 +7639,82 @@ finally
     catch (InvalidDataException ex) when (ex.Message.Contains("differs from the atomic receipt", StringComparison.Ordinal)) { mappingMismatchRefused = true; }
     Check(mappingMismatchRefused, "v3 handoff RTL mapping must match the atomic receipt");
     Console.WriteLine("CW-INT-05 retained handoff atomic manifest pins and backend-emission root/HWIR/RTL joins: positive/mismatch/status conditional verified");
+
+    const string validatorRootId = "validator-digest-root";
+    const string validatorDesignArtifactId = "csharp-hls-design-validator-digest-root";
+    const string validatorCanonicalSha = "19171f11b731d2dbec1c8b8bdaaad34b723cb9ae531362efcc2af05d1815fbd2";
+    const string validatorDigestSha = "26bb41a818991f82910bcb5ec350bdfb63f64773393ad638a5f716a3b8e1b40a";
+    const string validatorPreviewSha = "528743dd0399f5e999072969f189f1d024f4fdf1b7c7cebadbecd2197ffdffc1";
+    const string validatorManifestSha = "123abc5a123abc5a123abc5a123abc5a123abc5a123abc5a123abc5a123abc5a";
+    JsonObject DigestDesignIndex(string rootValidatorDigest) => new()
+    {
+        ["schema"] = CSharpHlsDesignIndexCodecV1.Schema,
+        ["roots"] = new JsonArray(new JsonObject
+        {
+            ["rootId"] = validatorRootId,
+            ["designArtifactId"] = validatorDesignArtifactId,
+            ["designArtifactSha256"] = validatorCanonicalSha,
+            ["canonicalHwirSha256"] = validatorCanonicalSha,
+            ["validatorDigest"] = rootValidatorDigest
+        })
+    };
+    JsonObject validatorAtomic = new()
+    {
+        ["rootId"] = validatorRootId,
+        ["canonicalHwirSha256"] = validatorCanonicalSha,
+        ["hwir"] = new JsonObject { ["artifactId"] = validatorDesignArtifactId, ["sha256"] = validatorCanonicalSha },
+        ["designIndex"] = new JsonObject { ["artifactId"] = "csharp-hls-design-index", ["sha256"] = string.Empty }
+    };
+    JsonObject validatorProducerReceipt = new()
+    {
+        ["manifestSha256"] = validatorManifestSha,
+        ["hwir"] = new JsonObject
+        {
+            ["canonicalSha256"] = validatorCanonicalSha,
+            ["validatorDigest"] = validatorDigestSha,
+            ["artifactId"] = "hwir",
+            ["previewSha256"] = validatorPreviewSha
+        }
+    };
+    JsonObject validatorDesignIndex = DigestDesignIndex(validatorDigestSha);
+    byte[] validatorDesignIndexBytes = JsonSerializer.SerializeToUtf8Bytes(validatorDesignIndex);
+    string validatorDesignIndexSha = Sha(validatorDesignIndexBytes);
+    validatorAtomic["designIndex"]!["sha256"] = validatorDesignIndexSha;
+    JsonArray validatorDesignIndexManifest = new()
+    {
+        new JsonObject
+        {
+            ["id"] = "csharp-hls-design-index",
+            ["kind"] = "candidateRunProvenance",
+            ["relativePath"] = "design-index.json",
+            ["sha256"] = validatorDesignIndexSha
+        }
+    };
+    CSharpHlsRetainedHandoffValidatorV1.Validator.ValidateAtomicArtifactPin(
+        validatorAtomic, validatorDesignIndexManifest, "designIndex", required: true);
+    CSharpHlsRetainedHandoffValidatorV1.Validator.ValidateProducerHwirDigestJoin(
+        validatorProducerReceipt, validatorAtomic, validatorDesignIndex, validatorPreviewSha);
+
+    JsonObject repinnedWrongValidatorIndex = DigestDesignIndex(new string('4', 64));
+    byte[] repinnedWrongValidatorBytes = JsonSerializer.SerializeToUtf8Bytes(repinnedWrongValidatorIndex);
+    string repinnedWrongValidatorSha = Sha(repinnedWrongValidatorBytes);
+    validatorAtomic["designIndex"]!["sha256"] = repinnedWrongValidatorSha;
+    validatorDesignIndexManifest[0]!["sha256"] = repinnedWrongValidatorSha;
+    CSharpHlsRetainedHandoffValidatorV1.Validator.ValidateAtomicArtifactPin(
+        validatorAtomic, validatorDesignIndexManifest, "designIndex", required: true);
+    bool repinnedWrongValidatorDigestRefused = false;
+    try
+    {
+        CSharpHlsRetainedHandoffValidatorV1.Validator.ValidateProducerHwirDigestJoin(
+            validatorProducerReceipt, validatorAtomic, repinnedWrongValidatorIndex, validatorPreviewSha);
+    }
+    catch (InvalidDataException ex) when (ex.Message.Contains("validator digest does not match", StringComparison.Ordinal))
+    {
+        repinnedWrongValidatorDigestRefused = true;
+    }
+    Check(repinnedWrongValidatorDigestRefused,
+        "retained producer receipt must refuse a wrong design-index validator digest even after design-index bytes and manifest SHA are recomputed");
+    Console.WriteLine("CW-INT-05 retained handoff producer validator digest ↔ manifest-pinned design-index root: positive/repinned mismatch verified");
 }
 
 // Keep the receipt identity contract test independent of retained machine-local artifacts.

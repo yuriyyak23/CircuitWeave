@@ -171,7 +171,7 @@ internal static class CSharpHlsRetainedHandoffValidatorV1
             byte[] zip = ReadPinBytes(bundlePin, "observation bundle", MaxFileBytes);
             VerifyZip(zip, route, routeSha);
             string loaderStatus = "EvidenceUnavailable";
-            ValidatePublication(Obj(h["publication"]!), route, req, capture, image, source, atomicSha, responseCanonicalHwir,
+            ValidatePublication(Obj(h["publication"]!), route, req, capture, image, source, atomicSha, responseCanonicalHwir, producer,
                 handoffV3 ? h : null,
                 handoffV3 ? h["loaderReceipt"] : null, PinSha(h["producerReceipt"]!), out loaderStatus);
 
@@ -191,6 +191,7 @@ internal static class CSharpHlsRetainedHandoffValidatorV1
         }
 
         private void ValidatePublication(JsonObject publication, JsonObject route, string req, string capture, string image, string source, string atomicSha, string responseCanonicalHwir,
+            JsonObject producerReceipt,
             JsonObject? handoffV3,
             JsonNode? loaderReceiptPin, string producerReceiptSha, out string loaderStatus)
         {
@@ -256,6 +257,16 @@ internal static class CSharpHlsRetainedHandoffValidatorV1
             JsonObject preview = artifacts.Select(n => Obj(n!)).Single(a => S(a, "id") == "hwir");
             string previewSha = S(preview, "sha256");
             Require(!previewSha.Equals(canonicalHwir, StringComparison.OrdinalIgnoreCase), "Canonical HWIR and preview SHA domains unexpectedly coincide.");
+            JsonObject designIndexPin = Obj(atomic["designIndex"]!);
+            string designIndexArtifactId = S(designIndexPin, "artifactId");
+            JsonObject designIndexArtifact = artifacts.Select(n => Obj(n!)).Single(a => S(a, "id") == designIndexArtifactId);
+            string designIndexPath = "publication/" + SafeRelative(S(designIndexArtifact, "relativePath"));
+            Require(byPath.TryGetValue(designIndexPath, out byte[]? designIndexBytes), "Manifest-pinned design index is absent from publication files.");
+            JsonObject designIndex = ParseObject(designIndexBytes!, "design index");
+            Require(Digest(producerReceipt, "manifestSha256").Equals(
+                S(publication, "manifestSha256"), StringComparison.OrdinalIgnoreCase),
+                "Producer receipt manifest SHA does not match the retained publication.");
+            ValidateProducerHwirDigestJoin(producerReceipt, atomic, designIndex, previewSha);
             Require(S(route, "finalHlsRequestSha256").Equals(req, StringComparison.OrdinalIgnoreCase), "Publication request does not join route receipt.");
             if (loaderReceiptPin is not null)
             {
@@ -263,6 +274,47 @@ internal static class CSharpHlsRetainedHandoffValidatorV1
                 loaderStatus = "SmokeObserved";
             }
             _checks.Add(new { id = "publication-manifest-and-artifact-pins", status = "Verified", canonicalHwirSha256 = canonicalHwir, previewSha256 = previewSha });
+        }
+
+        internal static void ValidateProducerHwirDigestJoin(JsonObject producerReceipt, JsonObject atomicReceipt,
+            JsonObject designIndex, string manifestPreviewSha256)
+        {
+            Require(S(designIndex, "schema") is "circuitweave.csharp-hls-design-index/v1" or
+                "circuitweave.csharp-hls-design-index/v2" or "circuitweave.csharp-hls-design-index/v3",
+                "Unsupported manifest-pinned design index schema.");
+            Digest(producerReceipt, "manifestSha256");
+            Digest(atomicReceipt, "canonicalHwirSha256");
+            Digest(Obj(atomicReceipt["hwir"]!), "sha256");
+            Require(manifestPreviewSha256.Length == 64 && manifestPreviewSha256.All(Uri.IsHexDigit),
+                "Invalid SHA-256 manifest HWIR preview SHA.");
+
+            JsonObject atomicHwir = Obj(atomicReceipt["hwir"]!);
+            string canonicalHwir = S(atomicReceipt, "canonicalHwirSha256");
+            Require(S(atomicHwir, "sha256").Equals(canonicalHwir, StringComparison.OrdinalIgnoreCase),
+                "Atomic receipt canonical HWIR pin is inconsistent.");
+            JsonObject designIndexPin = Obj(atomicReceipt["designIndex"]!);
+            Require(S(designIndexPin, "artifactId") == "csharp-hls-design-index",
+                "Atomic receipt design-index artifact identity is unsupported.");
+
+            JsonArray roots = designIndex["roots"] as JsonArray ??
+                throw new InvalidDataException("Manifest-pinned design index roots are missing.");
+            string rootId = S(atomicReceipt, "rootId");
+            JsonObject[] matchingRoots = roots.Select(Obj).Where(root => S(root, "rootId") == rootId).ToArray();
+            Require(matchingRoots.Length == 1, "Atomic receipt root does not identify exactly one design-index root.");
+            JsonObject selectedRoot = matchingRoots[0];
+            Require(S(selectedRoot, "designArtifactId") == S(atomicHwir, "artifactId") &&
+                Digest(selectedRoot, "designArtifactSha256").Equals(canonicalHwir, StringComparison.OrdinalIgnoreCase) &&
+                Digest(selectedRoot, "canonicalHwirSha256").Equals(canonicalHwir, StringComparison.OrdinalIgnoreCase),
+                "Manifest-pinned design-index root does not match the atomic canonical HWIR pin.");
+
+            JsonObject receiptHwir = Obj(producerReceipt["hwir"]!);
+            Require(S(receiptHwir, "artifactId") == "hwir" &&
+                Digest(receiptHwir, "canonicalSha256").Equals(canonicalHwir, StringComparison.OrdinalIgnoreCase),
+                "Producer receipt canonical HWIR digest does not match the atomic receipt.");
+            Require(Digest(receiptHwir, "previewSha256").Equals(manifestPreviewSha256, StringComparison.OrdinalIgnoreCase),
+                "Producer receipt preview SHA does not match the manifest HWIR preview artifact.");
+            Require(Digest(receiptHwir, "validatorDigest").Equals(Digest(selectedRoot, "validatorDigest"), StringComparison.OrdinalIgnoreCase),
+                "Producer receipt validator digest does not match the manifest-pinned design index root.");
         }
 
         private void ValidateLoaderReceipt(JsonNode pin, JsonObject publication, JsonObject manifest, JsonArray manifestArtifacts,
