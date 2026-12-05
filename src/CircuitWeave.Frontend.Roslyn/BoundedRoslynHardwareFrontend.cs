@@ -1087,6 +1087,8 @@ internal sealed class BoundedScalarOperationLowerer
             if (body is not IBlockOperation block)
                 throw new BoundedRoslynCandidateException("HWR0609", "Not a straight-line semantic block.");
             string? returned = null;
+            ISymbol? mergeLocal = null;
+            string? mergeValue = null;
             foreach (IOperation statement in block.Operations)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -1102,10 +1104,28 @@ internal sealed class BoundedScalarOperationLowerer
                         }
                         break;
                     case IReturnOperation ret when returned is null && ret.ReturnedValue is not null:
-                        returned = Value(ret.ReturnedValue, values, method);
+                        if (mergeLocal is not null && mergeValue is not null && ret.ReturnedValue is ILocalReferenceOperation local &&
+                            SymbolEqualityComparer.Default.Equals(local.Local, mergeLocal)) returned = mergeValue;
+                        else if (mergeLocal is null) returned = Value(ret.ReturnedValue, values, method);
                         break;
                     case IConditionalOperation conditional when returned is null:
                     {
+                        if (conditional.WhenFalse is not null &&
+                            RoslynScalarOperationFacts.TryGetAssignedLocalBranchMerge(conditional,
+                                out ILocalSymbol? target, out IOperation? trueValue, out IOperation? falseValue))
+                        {
+                            if (mergeLocal is not null || !SymbolEqualityComparer.Default.Equals(target!.Type, method.ReturnType) ||
+                                block.Operations.LastOrDefault() is not IReturnOperation { ReturnedValue: ILocalReferenceOperation resultLocal } ||
+                                !SymbolEqualityComparer.Default.Equals(resultLocal.Local, target))
+                                throw new BoundedRoslynCandidateException("HWR0609", "Only one assigned local matching the final scalar return is supported.");
+                            string selector = Value(conditional.Condition, values, method);
+                            string whenTrue = Value(trueValue!, values, method);
+                            string whenFalse = Value(falseValue!, values, method);
+                            mergeValue = Emit("mux", [selector, whenTrue, whenFalse],
+                                BoundedRoslynHardwareFrontend.ScalarType(method.ReturnType), method, conditional);
+                            mergeLocal = target;
+                            break;
+                        }
                         if (!RoslynScalarOperationFacts.TryGetDirectIfReturnTree(conditional,
                                 method.ReturnType, out _, out _))
                             throw new BoundedRoslynCandidateException("HWR0609",

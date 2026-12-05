@@ -211,6 +211,16 @@ try
             pin.ExactCommandLine, 0, claimedOutput,
             ImmutableVerificationEvidence.Sha256(claimedOutput),
             [new VerificationRtlFile(stageOutputName, stageOutputSha)]);
+        // The tool payload identity and the path-ordered output-set identity
+        // are separate digest domains and must not be interchanged.
+        Check(fakeRun.OutputSha256 != stageArtifact,
+            "raw verifier payload SHA differs from ordered output artifact aggregate");
+        Check(ImmutableVerificationEvidence.Sha256(claimedOutput) == fakeRun.OutputSha256 &&
+              ImmutableVerificationEvidence.Sha256(File.ReadAllBytes(stageOutput)) == stageOutputSha,
+            "independently recomputed payload and output artifact identities match their own domains");
+        var reorderedAggregate = Sha(stageOutputSha + "\0" + stageOutputName + "\n");
+        Check(reorderedAggregate != stageArtifact,
+            "swapping path and digest changes the ordered aggregate");
         var formalDocument = new SignedVerificationAuthorityDocument(
             SignedVerificationAuthorityDocument.Schema, "stage-attestation",
             "p06-fixture-issuer", binding.BindingId, "BoundedFormal",
@@ -236,6 +246,15 @@ try
         Check(await signedGates.VerifyAsync(VerificationStage.BoundedFormal,
             material, pin, fakeRun, stageArtifact, CancellationToken.None) is not null,
             "signed fixture formal stage receipt transport");
+        Check(await signedGates.VerifyAsync(VerificationStage.BoundedFormal,
+            material, pin, fakeRun with { OutputSha256 = stageArtifact }, stageArtifact,
+            CancellationToken.None) is null,
+            "output-set aggregate cannot substitute for raw verifier payload SHA");
+        Check(await signedGates.VerifyAsync(VerificationStage.BoundedFormal,
+            material, pin, fakeRun, fakeRun.OutputSha256, CancellationToken.None) is null &&
+            await signedGates.VerifyAsync(VerificationStage.BoundedFormal,
+                material, pin, fakeRun, reorderedAggregate, CancellationToken.None) is null,
+            "raw payload or swapped path/digest cannot substitute for the output-set aggregate");
         var checkedStage = await signedGates.VerifyAsync(
             VerificationStage.BoundedFormal, material, pin, fakeRun,
             stageArtifact, CancellationToken.None);

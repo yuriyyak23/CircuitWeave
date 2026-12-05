@@ -1,5 +1,7 @@
 # Current CircuitWeave HLS status
 
+**U7 digest-domain fixture · 2026-12-06** — The P06 signed-stage fixture accepts its matching payload and ordered output-set aggregate. It refuses substitution of the aggregate for the raw payload SHA, substitution in the opposite direction, and a path/digest order mutation. `dotnet run --project tests/CircuitWeave.P06.VerificationLadder/CircuitWeave.P06.VerificationLadder.csproj -c Release --no-restore` exited 0. Symlink cases and native/formal verification remained `NotRun`. The cross-gate EVID-01 integration remains open.
+
 **Historical state checked · 2026-12-05**
 Core HEAD is `9e7cf0f0d33e26a4016782c4d2505baddcd51b24`; Studio HEAD is `466db3f93b343e46fbcf2cb7cb849d5863fe3bd0`; universal HardwareBridge HEAD is now `c0c790b0e35c8f17a4c54abc553f94db71ddba06`. At the exact-current candidate build, the Core tree included those Core and Studio commits, the dirty retained-handoff validator and CW-INT-05 test changes, and the then-current status documents. The producer snapshot was separately identity-checked; later documentation-only updates below do not change its image identity. Studio source tree is clean. No commit was created.
 

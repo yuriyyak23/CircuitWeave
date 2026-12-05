@@ -84,6 +84,13 @@ const string Original = """
             public static byte CheckedByte(int value) => checked((byte)value);
             public static byte GetLow(int value) => unchecked((byte)(value & 0xff));
             public static byte GetLowU16(ushort value) => (byte)(value & 0xff);
+            public static byte MergeAssignedBranch(sbyte condition, byte left, byte right)
+            {
+                byte merged;
+                if (condition < 0) merged = unchecked((byte)(left + right));
+                else merged = unchecked((byte)(left - right));
+                return merged;
+            }
             public static byte CheckedGetLowU16(ushort value) => checked((byte)(value & 0xff));
             public static ushort JoinOctets(byte upperByte, byte lowerByte) =>
                 unchecked((ushort)((upperByte << 8) | lowerByte));
@@ -618,6 +625,53 @@ byte[] threeLevelIfSource = Encoding.UTF8.GetBytes("""
     """);
 PinnedRoslynCandidateInputs threeLevelIfInputs = new(Path,
     AssemblyName + "_ThreeLevelIf", threeLevelIfSource, coreBytes);
+byte[] assignedMergeSource = Encoding.UTF8.GetBytes("""
+    namespace GoldenShape { public static class Words {
+        public static byte MergeAssignedBranch(sbyte condition, byte left, byte right) {
+            byte merged;
+            if (condition < 0) merged = unchecked((byte)(left + right));
+            else merged = unchecked((byte)(left - right));
+            return merged;
+        }
+        public static byte MergeDifferentLocals(sbyte condition, byte left, byte right) {
+            byte a; byte b;
+            if (condition < 0) a = left; else b = right;
+            return a;
+        }
+        public static byte MergeWithEffect(sbyte condition, byte left, byte right) {
+            byte merged;
+            if (condition < 0) merged = left; else merged = right;
+            return SideEffect(merged);
+        }
+        private static byte SideEffect(byte value) => value;
+    } }
+    """);
+PinnedRoslynCandidateInputs assignedMergeInputs = new(Path, AssemblyName + "_AssignedMerge", assignedMergeSource, coreBytes);
+HardwareFrontendResult assignedMerge = Extract(assignedMergeInputs,
+    Binding(assignedMergeInputs, "MergeAssignedBranch", ["System.SByte", "System.Byte", "System.Byte"], "System.Byte", 8, "unsigned"), pins);
+Check(assignedMerge.Admission.Verdict == HwAdmissionVerdict.Admitted && assignedMerge.CandidateDesign is not null,
+    "Single assigned scalar branch merge is admitted: " + string.Join(" | ", assignedMerge.Admission.Diagnostics.Select(d => d.Code + ":" + d.Message)));
+CSharpCompilation assignedMergeReferenceCompilation = CSharpCompilation.Create(
+    AssemblyName + "_AssignedMergeReference",
+    [CSharpSyntaxTree.ParseText(Encoding.UTF8.GetString(assignedMergeSource), path: Path)],
+    [MetadataReference.CreateFromImage(coreBytes)], new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+using MemoryStream assignedMergePe = new();
+Check(assignedMergeReferenceCompilation.Emit(assignedMergePe).Success, "Independent branch-merge C# reference compiles.");
+Assembly assignedMergeAssembly = Assembly.Load(assignedMergePe.ToArray());
+MethodInfo assignedMergeMethod = assignedMergeAssembly.GetType("GoldenShape.Words")!.GetMethod("MergeAssignedBranch")!;
+for (int c = sbyte.MinValue; c <= sbyte.MaxValue; c++)
+for (int a = 0; a <= byte.MaxValue; a++)
+for (int b = 0; b <= byte.MaxValue; b++)
+{
+    byte expected = (byte)assignedMergeMethod.Invoke(null, [(sbyte)c, (byte)a, (byte)b])!;
+    byte actual = (byte)Evaluate(assignedMerge.CandidateDesign!, c, a, b);
+    Check(actual == expected, "Assigned branch-merge differs from independent C# reference.");
+}
+HardwareFrontendResult differentLocals = Refuses("MergeDifferentLocals", Encoding.UTF8.GetString(assignedMergeSource),
+    ["System.SByte", "System.Byte", "System.Byte"], "System.Byte", 8);
+HardwareFrontendResult effectMerge = Refuses("MergeWithEffect", Encoding.UTF8.GetString(assignedMergeSource),
+    ["System.SByte", "System.Byte", "System.Byte"], "System.Byte", 8);
+
 HardwareFrontendResult threeLevelIfResult = Extract(threeLevelIfInputs,
     Binding(threeLevelIfInputs, "SelectThreeLevel",
         ["System.Int32", "System.Int32", "System.Int32", "System.UInt32"],

@@ -6,6 +6,30 @@ namespace CircuitWeave.Frontend.Roslyn;
 /// <summary>Shared, fail-closed predicates for scalar expression shapes admitted by the bounded frontend.</summary>
 internal static class RoslynScalarOperationFacts
 {
+    public static bool TryGetAssignedLocalBranchMerge(IConditionalOperation conditional,
+        out ILocalSymbol? target, out IOperation? whenTrue, out IOperation? whenFalse)
+    {
+        target = null;
+        whenTrue = null;
+        whenFalse = null;
+        IOperation? trueStatement = SingleIfBranchStatement(conditional.WhenTrue);
+        IOperation? falseStatement = conditional.WhenFalse is null ? null : SingleIfBranchStatement(conditional.WhenFalse);
+        if (trueStatement is not ISimpleAssignmentOperation trueAssignment ||
+            falseStatement is not ISimpleAssignmentOperation falseAssignment ||
+            trueAssignment.Target is not ILocalReferenceOperation trueTarget ||
+            falseAssignment.Target is not ILocalReferenceOperation falseTarget ||
+            !SymbolEqualityComparer.Default.Equals(trueTarget.Local, falseTarget.Local) ||
+            trueAssignment.IsRef || falseAssignment.IsRef ||
+            !IsScalar(trueAssignment.Value.Type) || !IsScalar(falseAssignment.Value.Type) ||
+            !SymbolEqualityComparer.Default.Equals(trueAssignment.Value.Type, trueTarget.Type) ||
+            !SymbolEqualityComparer.Default.Equals(falseAssignment.Value.Type, trueTarget.Type))
+            return false;
+        target = trueTarget.Local;
+        whenTrue = trueAssignment.Value;
+        whenFalse = falseAssignment.Value;
+        return true;
+    }
+
     public const int MaxDirectIfReturnDepth = 5;
     public const int MaxDirectIfReturnConditionals = (1 << MaxDirectIfReturnDepth) - 1;
 
