@@ -326,6 +326,7 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
                 RoslynScalarOperationFacts.TryGetBoundedIntegralConstantSwitch(integralSwitchExpression,
                     method.ReturnType, out _) && returns == 1 &&
                 IsBoundedIntegralConstantSwitchTree(graph.Blocks, integralSwitchExpression);
+            bool assignedLocalBranchMerge = IsAssignedLocalBranchMerge(body, method.ReturnType);
             bool straightLine = returns == 1 && reached.All(b => b.ConditionKind == ControlFlowConditionKind.None) &&
                 reached.Any(b => b.FallThroughSuccessor?.Destination is { } next &&
                     next.Ordinal <= b.Ordinal && next.Kind != BasicBlockKind.Exit) == false;
@@ -337,9 +338,10 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
                 returns == returnCount && IsSingleDirectIfReturnTree(graph.Blocks,
                     directIfReturn, conditionalCount, returnCount);
             if (!straightLine && !conditionalDiamond && !directIfReturnTree &&
-                !pureShortCircuitExpression && !scalarConditionalExpression && !scalarSwitchExpression)
+                !pureShortCircuitExpression && !scalarConditionalExpression && !scalarSwitchExpression &&
+                !assignedLocalBranchMerge)
                 Error(RoslynCfgDiagnosticCodes.UnprovenControlFlow,
-                    "Only straight-line returns, scalar conditional-expression returns, a bounded depth-five direct if/else return tree, a switch expression with up to four distinct exact integral constants and a final discard, or a pure Boolean short-circuit expression are admitted.");
+                    "Only straight-line returns, scalar conditional-expression returns, a single assigned-local scalar branch merge, a bounded depth-five direct if/else return tree, a switch expression with up to four distinct exact integral constants and a final discard, or a pure Boolean short-circuit expression are admitted.");
 
             if (declaration.Body is not null)
             {
@@ -354,6 +356,24 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
             }
         }
         return Report(errors, binding);
+    }
+
+    private static bool IsAssignedLocalBranchMerge(IOperation? body, ITypeSymbol returnType)
+    {
+        if (body is not IBlockOperation { Operations.Length: 3 } block ||
+            block.Operations[0] is not IVariableDeclarationGroupOperation declarations ||
+            declarations.Declarations.Length != 1 || declarations.Declarations[0].Declarators.Length != 1 ||
+            declarations.Declarations[0].Declarators[0] is not { Initializer: null } declarator ||
+            block.Operations[1] is not IConditionalOperation conditional ||
+            !RoslynScalarOperationFacts.IsConditionalSelector(conditional.Condition) ||
+            !RoslynScalarOperationFacts.TryGetAssignedLocalBranchMerge(conditional,
+                out ILocalSymbol? target, out _, out _) ||
+            !SymbolEqualityComparer.Default.Equals(declarator.Symbol, target) ||
+            !SymbolEqualityComparer.Default.Equals(target!.Type, returnType) ||
+            block.Operations[2] is not IReturnOperation { ReturnedValue: ILocalReferenceOperation returned } ||
+            !SymbolEqualityComparer.Default.Equals(returned.Local, target))
+            return false;
+        return true;
     }
 
     private static bool IsSingleConditionalDiamond(IReadOnlyList<BasicBlock> blocks, IConditionalOperation conditional)

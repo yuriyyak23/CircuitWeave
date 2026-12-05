@@ -7,8 +7,12 @@ if (args.Length != 1)
 byte[] sessionBytes = File.ReadAllBytes(Path.Combine(args[0], "csharp-hls-run-policy-v1-session-prototype.json"));
 byte[] resultBytes = File.ReadAllBytes(Path.Combine(args[0], "csharp-hls-run-policy-v1-result-prototype.json"));
 if (!CSharpHlsRunPolicyReaderV1.TryReadSession(sessionBytes, "Prototype", out var session, out _) ||
-    !CSharpHlsRunPolicyReaderV1.TryReadResult(resultBytes, session!, out _, out _))
+    !CSharpHlsRunPolicyReaderV1.TryReadResult(resultBytes, session!, out var parsed, out _))
     throw new InvalidOperationException("The shared policy pair was refused.");
+if (parsed!.Checks.Count != 1 || parsed.Checks[0].Reason != CSharpHlsRunPolicyReaderV1.DiagnosticReason.Provenance ||
+    parsed.Checks[0].Outcome != CSharpHlsRunPolicyReaderV1.CheckOutcome.Warning ||
+    parsed.Stages.Count != 1 || parsed.Stages[0].Outcome != CSharpHlsRunPolicyReaderV1.StageOutcome.NotRun)
+    throw new InvalidOperationException("Typed check or stage outcomes did not survive parsing.");
 if (CSharpHlsRunPolicyReaderV1.TryReadSession(sessionBytes, "Engineering", out _, out _))
     throw new InvalidOperationException("A mismatched mode was accepted.");
 string duplicate = Encoding.UTF8.GetString(sessionBytes).Replace("\"runId\":", "\"runId\":\"duplicate\",\"runId\":");
@@ -31,6 +35,10 @@ RefuseResult("a mandatory unknown field", result => result["unexpected"] = true)
 RefuseResult("an integrity warning", result => result["checks"] = JsonNode.Parse("""[{"id":"integrity","reason":"Integrity","outcome":"Warning"}]"""));
 RefuseResult("duplicate stage identifiers", result => result["stageResults"] = JsonNode.Parse("""[{"id":"rtl","outcome":"Passed"},{"id":"rtl","outcome":"NotRun"}]"""));
 RefuseResult("an unknown stage outcome", result => result["stageResults"] = JsonNode.Parse("""[{"id":"rtl","outcome":"Unknown"}]"""));
+RefuseResult("a numeric diagnostic reason", result => result["checks"] = JsonNode.Parse("""[{"id":"source","reason":"5","outcome":"Passed"}]"""));
+RefuseResult("an undefined numeric check outcome", result => result["checks"] = JsonNode.Parse("""[{"id":"source","reason":"Semantic","outcome":"99"}]"""));
+RefuseResult("a case variant diagnostic reason", result => result["checks"] = JsonNode.Parse("""[{"id":"source","reason":"semantic","outcome":"Passed"}]"""));
+RefuseResult("a numeric stage outcome", result => result["stageResults"] = JsonNode.Parse("""[{"id":"rtl","outcome":"1"}]"""));
 if (CSharpHlsRunPolicyReaderV1.TryReadSession(new byte[1024 * 1024 + 1], "Prototype", out _, out _))
     throw new InvalidOperationException("An oversized policy session was accepted.");
-Console.WriteLine("Core policy reader: shared pair and 11 refusals passed.");
+Console.WriteLine("Core policy reader: shared pair, typed outcomes, and 14 refusals passed.");

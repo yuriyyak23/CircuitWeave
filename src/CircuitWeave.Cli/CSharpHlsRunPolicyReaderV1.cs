@@ -5,6 +5,19 @@ namespace CircuitWeave.Cli;
 
 internal static class CSharpHlsRunPolicyReaderV1
 {
+    internal enum DiagnosticReason
+    {
+        RequiredInput,
+        Semantic,
+        Integrity,
+        Schema,
+        Isolation,
+        Provenance,
+        Qualification
+    }
+
+    internal enum CheckOutcome { Passed, Warning, Refused, NotRun }
+    internal enum StageOutcome { NotRun, Passed, Refused, Failed, Cancelled, Timeout }
     private const string Schema = "circuitweave.csharp-hls-run-policy/v1";
     private const int MaximumBytes = 1024 * 1024;
     private static readonly HashSet<string> Modes = ["Prototype", "Engineering", "Qualification"];
@@ -17,8 +30,8 @@ internal static class CSharpHlsRunPolicyReaderV1
         string ProducerId, string SemanticProfile);
 
     internal sealed record Result(Session Session, string EffectiveMode, string Disposition,
-        IReadOnlyList<(string Id, string Reason, string Outcome)> Checks,
-        IReadOnlyList<(string Id, string Outcome)> Stages);
+        IReadOnlyList<(string Id, DiagnosticReason Reason, CheckOutcome Outcome)> Checks,
+        IReadOnlyList<(string Id, StageOutcome Outcome)> Stages);
 
     public static bool TryReadSession(ReadOnlySpan<byte> bytes, string callerMode,
         out Session? session, out string? error)
@@ -104,35 +117,35 @@ internal static class CSharpHlsRunPolicyReaderV1
 
     private static bool Sha256(string value) => value.Length == 64 && value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
 
-    private static bool Checks(JsonElement value, string mode, out IReadOnlyList<(string Id, string Reason, string Outcome)> checks)
+    private static bool Checks(JsonElement value, string mode, out IReadOnlyList<(string Id, DiagnosticReason Reason, CheckOutcome Outcome)> checks)
     {
         checks = [];
         if (value.ValueKind != JsonValueKind.Array) return false;
         var ids = new HashSet<string>(StringComparer.Ordinal);
-        var rows = new List<(string, string, string)>();
+        var rows = new List<(string, DiagnosticReason, CheckOutcome)>();
         foreach (var row in value.EnumerateArray())
         {
             if (!Exact(row, "id", "reason", "outcome") || !String(row, "id", out string id) || !ids.Add(id) ||
-                !String(row, "reason", out string reason) || !Reasons.Contains(reason) ||
-                !String(row, "outcome", out string outcome) || !CheckOutcomes.Contains(outcome) ||
+                !String(row, "reason", out string reason) || !Reasons.Contains(reason) || !Enum.TryParse(reason, ignoreCase: false, out DiagnosticReason typedReason) || !Enum.IsDefined(typedReason) ||
+                !String(row, "outcome", out string outcome) || !CheckOutcomes.Contains(outcome) || !Enum.TryParse(outcome, ignoreCase: false, out CheckOutcome typedOutcome) || !Enum.IsDefined(typedOutcome) ||
                 outcome == "Warning" && (!new[] { "Provenance", "Qualification" }.Contains(reason) || mode == "Qualification")) return false;
-            rows.Add((id, reason, outcome));
+            rows.Add((id, typedReason, typedOutcome));
         }
         checks = rows;
         return true;
     }
 
-    private static bool Stages(JsonElement value, out IReadOnlyList<(string Id, string Outcome)> stages)
+    private static bool Stages(JsonElement value, out IReadOnlyList<(string Id, StageOutcome Outcome)> stages)
     {
         stages = [];
         if (value.ValueKind != JsonValueKind.Array) return false;
         var ids = new HashSet<string>(StringComparer.Ordinal);
-        var rows = new List<(string, string)>();
+        var rows = new List<(string, StageOutcome)>();
         foreach (var row in value.EnumerateArray())
         {
             if (!Exact(row, "id", "outcome") || !String(row, "id", out string id) || !ids.Add(id) ||
-                !String(row, "outcome", out string outcome) || !StageOutcomes.Contains(outcome)) return false;
-            rows.Add((id, outcome));
+                !String(row, "outcome", out string outcome) || !StageOutcomes.Contains(outcome) || !Enum.TryParse(outcome, ignoreCase: false, out StageOutcome typedOutcome) || !Enum.IsDefined(typedOutcome)) return false;
+            rows.Add((id, typedOutcome));
         }
         stages = rows;
         return true;
