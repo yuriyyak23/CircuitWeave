@@ -34,6 +34,8 @@ public sealed record VerificationEvidence(string EvidenceId, VerificationStage S
     public string OracleSourceDigest { get; init; } = "";
     public string InputSha256 { get; init; } = "";
     public string OutputSha256 { get; init; } = "";
+    /// <summary>Bounded bytes returned by the independent P06 tool run. The digest alone cannot replay or inspect raw evidence.</summary>
+    public byte[] RawOutputPayload { get; init; } = [];
     public string? ToolVersion { get; init; }
     public string? DiagnosticCode { get; init; }
     /// <summary>Qualified checker authority; absent for unqualified tool output.</summary>

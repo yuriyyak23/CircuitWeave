@@ -7,12 +7,12 @@ using CircuitWeave.Contracts;
 namespace CircuitWeave.Verification.IndependentLadder;
 
 /// <summary>
-/// Versioned, deterministic bridge payload for a separately reviewed P06→P02
-/// adapter. Its content hash is the P02 raw-payload digest; ArtifactSetSha256
-/// remains the independent ordered file-set digest. This mapper grants no
-/// admission and does not authenticate the authority fields it carries.
+/// Research-only, versioned bridge fixture for evaluating a future P06→P02
+/// adapter. This is intentionally internal and is not wired to the production
+/// coordinator or any admission gate. Its content hash is only a proposed P02
+/// payload digest; it cannot grant admission or authenticate a signer.
 /// </summary>
-public static class P06P02ReceiptMappingV1
+internal static class P06P02ReceiptMappingV1
 {
     public const string Schema = "cw.p06-p02.receipt-map/v1";
 
@@ -23,6 +23,8 @@ public static class P06P02ReceiptMappingV1
 
     public sealed record Receipt(
         string Schema,
+        string BindingId,
+        string SourceSymbolSha256,
         string EvidenceId,
         string Stage,
         string Disposition,
@@ -34,39 +36,53 @@ public static class P06P02ReceiptMappingV1
         string LockSha256,
         string InputSha256,
         string RawOutputSha256,
+        string RawOutputPayloadBase64,
         string ArtifactSetSha256,
         string ToolBinarySha256,
         string ToolVersion,
         string AuthorityId,
-        string AuthorityEvidenceSha256);
+        string AuthorityEvidenceSha256,
+        string AuthorityEvidenceBase64,
+        VerificationEvidence P06Evidence);
 
     public sealed record MappedReceipt(HwEvidenceReference Reference, byte[] Payload,
         Receipt Descriptor);
 
     /// <summary>
-    /// Maps one passed, qualified P06 stage into a content-addressed P02 receipt
-    /// reference. Caller must persist Payload at Reference.Digest and provide it
-    /// to the normal P02 reader/verifier; this function is not that verifier.
+    /// Maps one passed P06 stage into a research receipt reference. The result
+    /// must never bypass the normal P02 reader/verifier and is not production-ready.
     /// </summary>
-    public static MappedReceipt Map(VerificationEvidence evidence, ReadOnlySpan<byte> rawOutputPayload,
-        string artifactRoot, IReadOnlyList<VerificationRtlFile> artifacts)
+    public static MappedReceipt Map(VerificationEvidence evidence, string bindingId,
+        string sourceSymbolSha256, ReadOnlySpan<byte> rawOutputPayload,
+        ReadOnlySpan<byte> authorityEvidencePayload, string artifactRoot,
+        IReadOnlyList<VerificationRtlFile> artifacts)
     {
         ArgumentNullException.ThrowIfNull(evidence);
         if (evidence.Disposition != VerificationDisposition.Passed ||
             evidence.Stage is VerificationStage.SourceIdentity or VerificationStage.HardwareAdmission or VerificationStage.CanonicalHwir ||
             evidence.ArtifactDigest is null ||
+            string.IsNullOrWhiteSpace(bindingId) || !IsSha256(sourceSymbolSha256) ||
+            !ImmutableVerificationEvidence.IsAuthenticId(evidence) ||
             string.IsNullOrWhiteSpace(evidence.EvidenceId) ||
             string.IsNullOrWhiteSpace(evidence.ToolVersion) ||
-            string.IsNullOrWhiteSpace(evidence.AuthorityId))
-            throw new InvalidOperationException("Only passed P06 stages with output artifacts and independent authority can be mapped.");
+            string.IsNullOrWhiteSpace(evidence.AuthorityId) ||
+            authorityEvidencePayload.IsEmpty ||
+            Sha256(authorityEvidencePayload) != evidence.AuthorityEvidenceSha256)
+            throw new InvalidOperationException("Only passed P06 stages with output artifacts and authority references can be mapped.");
 
         string rawOutputSha256 = Sha256(rawOutputPayload);
+        if (rawOutputPayload.IsEmpty || rawOutputPayload.Length > 16_777_216 ||
+            !rawOutputPayload.SequenceEqual(evidence.RawOutputPayload) ||
+            evidence.OutputSha256 != rawOutputSha256)
+            throw new InvalidOperationException("Raw P06 output bytes are absent, oversized, or do not match the retained evidence.");
         string artifactSetSha256 = HashFiles(artifactRoot, artifacts);
-        if (evidence.OutputSha256 != rawOutputSha256 || evidence.ArtifactDigest != artifactSetSha256)
+        if (evidence.ArtifactDigest != artifactSetSha256)
             throw new InvalidOperationException("P06 raw output or ordered artifact-set digest changed before P02 mapping.");
 
         Receipt descriptor = new(
             Schema,
+            bindingId,
+            sourceSymbolSha256,
             evidence.EvidenceId,
             evidence.Stage.ToString(),
             evidence.Disposition.ToString(),
@@ -78,11 +94,14 @@ public static class P06P02ReceiptMappingV1
             evidence.LockDigest,
             evidence.InputSha256,
             rawOutputSha256,
+            Convert.ToBase64String(rawOutputPayload),
             artifactSetSha256,
             evidence.ToolBinarySha256,
             evidence.ToolVersion,
             evidence.AuthorityId,
-            evidence.AuthorityEvidenceSha256 ?? "");
+            evidence.AuthorityEvidenceSha256 ?? "",
+            Convert.ToBase64String(authorityEvidencePayload),
+            evidence);
 
         foreach (string digest in new[]
         {
@@ -102,23 +121,70 @@ public static class P06P02ReceiptMappingV1
         return new MappedReceipt(reference, payload, descriptor);
     }
 
-    public static Receipt ReadAndValidate(ReadOnlySpan<byte> payload, HwEvidenceReference reference)
+    public static Receipt ReadAndValidate(ReadOnlySpan<byte> payload, HwEvidenceReference reference,
+        string expectedBindingId, string expectedSourceSymbolSha256)
     {
         ArgumentNullException.ThrowIfNull(reference);
         if (payload.IsEmpty || !IsSha256(reference.Digest) || Sha256(payload) != reference.Digest)
             throw new InvalidOperationException("P02 reference must pin the exact mapping payload bytes.");
         Receipt? descriptor = JsonSerializer.Deserialize<Receipt>(payload, JsonOptions);
-        if (descriptor is null || descriptor.Schema != Schema ||
+        if (descriptor is null ||
+            !payload.SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(descriptor, JsonOptions)) ||
+            descriptor.Schema != Schema || descriptor.BindingId != expectedBindingId ||
+            descriptor.SourceSymbolSha256 != expectedSourceSymbolSha256 ||
             descriptor.EvidenceId != reference.EvidenceId ||
             descriptor.SourceSha256 != reference.SourceDigest ||
             descriptor.HwirSha256 != reference.HwirDigest ||
             descriptor.RtlSha256 != reference.RtlDigest ||
             descriptor.ToolchainSha256 != reference.ToolchainDigest ||
             descriptor.Disposition != VerificationDisposition.Passed.ToString() ||
-            !Enum.TryParse(descriptor.Stage, out VerificationStage stage) ||
-            Level(stage) != reference.Level)
+            !Enum.TryParse(descriptor.Stage, ignoreCase: false, out VerificationStage stage) ||
+            !Enum.IsDefined(stage) || Enum.GetName(stage) != descriptor.Stage || !IsMappableStage(stage) ||
+            Level(stage) != reference.Level ||
+            !ImmutableVerificationEvidence.IsAuthenticId(descriptor.P06Evidence) ||
+            descriptor.P06Evidence.EvidenceId != descriptor.EvidenceId ||
+            descriptor.P06Evidence.Stage != stage ||
+            descriptor.P06Evidence.Disposition != VerificationDisposition.Passed ||
+            descriptor.P06Evidence.SourceDigest != descriptor.SourceSha256 ||
+            descriptor.P06Evidence.HwirDigest != descriptor.HwirSha256 ||
+            descriptor.P06Evidence.RtlDigest != descriptor.RtlSha256 ||
+            descriptor.P06Evidence.ToolchainDigest != descriptor.ToolchainSha256 ||
+            descriptor.P06Evidence.TargetDigest != descriptor.TargetSha256 ||
+            descriptor.P06Evidence.LockDigest != descriptor.LockSha256 ||
+            descriptor.P06Evidence.InputSha256 != descriptor.InputSha256 ||
+            descriptor.P06Evidence.ToolBinarySha256 != descriptor.ToolBinarySha256 ||
+            descriptor.P06Evidence.OutputSha256 != descriptor.RawOutputSha256 ||
+            !IsRawOutputPayloadValid(descriptor.RawOutputPayloadBase64, descriptor.RawOutputSha256) ||
+            descriptor.P06Evidence.ArtifactDigest != descriptor.ArtifactSetSha256 ||
+            descriptor.P06Evidence.AuthorityId != descriptor.AuthorityId ||
+            descriptor.P06Evidence.AuthorityEvidenceSha256 != descriptor.AuthorityEvidenceSha256 ||
+            !IsSha256(descriptor.AuthorityEvidenceSha256) ||
+            !IsSha256(descriptor.SourceSymbolSha256) ||
+            !IsAuthorityPayloadValid(descriptor.AuthorityEvidenceBase64, descriptor.AuthorityEvidenceSha256))
             throw new InvalidOperationException("Receipt mapping identity, scope, or status does not match the P02 reference.");
         return descriptor;
+    }
+
+    private static bool IsMappableStage(VerificationStage stage) => stage is
+        VerificationStage.GoldenVectors or VerificationStage.RtlSimulation or
+        VerificationStage.BoundedFormal or VerificationStage.RtlEquivalence or
+        VerificationStage.CycleEquivalence or VerificationStage.RetireTraceEquivalence or
+        VerificationStage.Synthesis or VerificationStage.TimingAndArea;
+
+    private static bool IsAuthorityPayloadValid(string base64, string sha256)
+    {
+        try { return Sha256(Convert.FromBase64String(base64)) == sha256; }
+        catch (FormatException) { return false; }
+    }
+
+    private static bool IsRawOutputPayloadValid(string base64, string sha256)
+    {
+        try
+        {
+            byte[] bytes = Convert.FromBase64String(base64);
+            return bytes.Length is > 0 and <= 16_777_216 && Sha256(bytes) == sha256;
+        }
+        catch (FormatException) { return false; }
     }
 
     private static HwProofLevel Level(VerificationStage stage) => stage switch
@@ -144,7 +210,7 @@ public static class P06P02ReceiptMappingV1
             artifacts.Select(x => x.RelativePath).Distinct(StringComparer.Ordinal).Count() != artifacts.Count)
             throw new InvalidOperationException("Bounded, unique artifact pins are required.");
         string fullRoot = Path.GetFullPath(root);
-        if (!Directory.Exists(fullRoot) || (File.GetAttributes(fullRoot) & FileAttributes.ReparsePoint) != 0)
+        if (!Directory.Exists(fullRoot) || HasReparseAncestor(fullRoot))
             throw new InvalidOperationException("Artifact root is missing or redirected.");
         string prefix = fullRoot.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
         StringBuilder canonical = new();
@@ -155,7 +221,9 @@ public static class P06P02ReceiptMappingV1
                 throw new InvalidOperationException("Artifact path is not a confined relative path.");
             string path = Path.GetFullPath(Path.Combine(fullRoot, artifact.RelativePath));
             if (!path.StartsWith(prefix, StringComparison.Ordinal) || !File.Exists(path) ||
-                (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                HasReparseAncestor(Path.GetDirectoryName(path)!) ||
+                (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0 ||
+                new FileInfo(path).Length > 32 * 1024 * 1024)
                 throw new InvalidOperationException("Artifact is missing, redirected, or outside its root.");
             string actual = Sha256(File.ReadAllBytes(path));
             if (actual != artifact.Sha256)
@@ -163,5 +231,16 @@ public static class P06P02ReceiptMappingV1
             canonical.Append(artifact.RelativePath).Append('\0').Append(artifact.Sha256).Append('\n');
         }
         return ImmutableVerificationEvidence.HashText(canonical.ToString());
+    }
+
+    private static bool HasReparseAncestor(string path)
+    {
+        string? current = Path.GetFullPath(path);
+        while (current is not null)
+        {
+            if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0) return true;
+            current = Path.GetDirectoryName(current);
+        }
+        return false;
     }
 }

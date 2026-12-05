@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text;
 using CircuitWeave.Frontend.Roslyn.Bridge;
 
 int checks = 0;
@@ -50,6 +51,27 @@ try
     var bad = CscOfflineRestoreClosureStagerV1.Stage(new(bytes, new string('0', 64), source, sandbox, refusedDest));
     Must(bad.Status == "Refused" && bad.SourcePinsVerified == "NotPassed" && !Directory.EnumerateFileSystemEntries(refusedDest).Any(),
         "wrong external manifest pin refuses before copying");
+
+    string duplicateProperty = Encoding.UTF8.GetString(bytes).Replace("\"SdkVersion\":\"11.0.100\"", "\"SdkVersion\":\"11.0.100\",\"SdkVersion\":\"11.0.100\"", StringComparison.Ordinal);
+    byte[] duplicateBytes = Encoding.UTF8.GetBytes(duplicateProperty);
+    string duplicateDest = Path.Combine(sandbox, "duplicate-property"); Directory.CreateDirectory(duplicateDest);
+    var duplicate = CscOfflineRestoreClosureStagerV1.Stage(new(duplicateBytes, Sha(duplicateBytes), source, sandbox, duplicateDest));
+    Must(duplicate.Status == "Refused" && !Directory.EnumerateFileSystemEntries(duplicateDest).Any(),
+        "duplicate JSON properties refused before copying");
+
+    string invalidSegment = Encoding.UTF8.GetString(bytes).Replace("dotnet/sdk/11.0.100/MSBuild.dll", "dotnet/CON.txt", StringComparison.Ordinal);
+    byte[] invalidBytes = Encoding.UTF8.GetBytes(invalidSegment);
+    string invalidDest = Path.Combine(sandbox, "windows-alias"); Directory.CreateDirectory(invalidDest);
+    var invalid = CscOfflineRestoreClosureStagerV1.Stage(new(invalidBytes, Sha(invalidBytes), source, sandbox, invalidDest));
+    Must(invalid.Status == "Refused" && !Directory.EnumerateFileSystemEntries(invalidDest).Any(),
+        "Windows reserved device path refused before copying");
+
+    string trailingDot = Encoding.UTF8.GetString(bytes).Replace("dotnet/sdk/11.0.100/MSBuild.dll", "dotnet/sdk/11.0.100./MSBuild.dll", StringComparison.Ordinal);
+    byte[] dotBytes = Encoding.UTF8.GetBytes(trailingDot);
+    string dotDest = Path.Combine(sandbox, "trailing-dot"); Directory.CreateDirectory(dotDest);
+    var dot = CscOfflineRestoreClosureStagerV1.Stage(new(dotBytes, Sha(dotBytes), source, sandbox, dotDest));
+    Must(dot.Status == "Refused" && !Directory.EnumerateFileSystemEntries(dotDest).Any(),
+        "Windows trailing-dot path alias refused before copying");
     Console.WriteLine($"OFFLINE_RESTORE_CLOSURE_STAGER PASS checks={checks} root={root}");
     return 0;
 }

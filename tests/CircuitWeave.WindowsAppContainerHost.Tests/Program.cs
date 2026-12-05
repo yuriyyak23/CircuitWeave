@@ -4,6 +4,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Security.AccessControl;
 using System.Security.Cryptography;
+using System.Security.Principal;
 using System.Reflection.PortableExecutable;
 using System.Text;
 using System.Text.Json;
@@ -42,6 +43,16 @@ if (!Directory.Exists(runtime) || fxr.Length == 0) throw new DirectoryNotFoundEx
 
 var lease = WindowsAppContainerProcessHostV1.CreateFreshSandbox();
 string root = lease.Path;
+string privateRootAcl = GetDirectoryAclSddl(root);
+string currentUserSid = WindowsIdentity.GetCurrent().User?.Value ?? throw new InvalidDataException("Current user SID missing.");
+string systemSid = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null).Value;
+if (!privateRootAcl.Contains("D:P", StringComparison.Ordinal) ||
+    !privateRootAcl.Contains(currentUserSid, StringComparison.Ordinal) ||
+    !privateRootAcl.Contains(systemSid, StringComparison.Ordinal) ||
+    privateRootAcl.Contains(";;;WD)", StringComparison.Ordinal) ||
+    privateRootAcl.Contains(";;;AU)", StringComparison.Ordinal))
+    throw new InvalidOperationException("Fresh sandbox root does not have the expected protected private ACL: " + privateRootAcl);
+Console.WriteLine("PASS fresh sandbox root has a protected DACL limited to its owner and SYSTEM.");
 string tools = Path.Combine(root, "toolchain");
 string app = Path.Combine(root, "app");
 string output = Path.Combine(root, "output");
@@ -93,6 +104,25 @@ try
     if (alteredLease.Status != "Refused" || alteredLease.Diagnostics.All(message => !message.Contains("marker is missing or altered", StringComparison.Ordinal)))
         throw new InvalidOperationException("Altered sandbox lease marker was not refused.");
     Console.WriteLine("PASS altered sandbox lease marker refused before launch.");
+    WindowsAppContainerProcessHostV1.Result alteredRootAcl;
+    try
+    {
+        DirectorySecurity changed = new DirectoryInfo(root).GetAccessControl(AccessControlSections.Access);
+        changed.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.AuthenticatedUserSid, null),
+            FileSystemRights.ReadAndExecute, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+            PropagationFlags.None, AccessControlType.Allow));
+        new DirectoryInfo(root).SetAccessControl(changed);
+        alteredRootAcl = WindowsAppContainerProcessHostV1.Run(request);
+    }
+    finally
+    {
+        DirectorySecurity restore = new();
+        restore.SetSecurityDescriptorSddlForm(privateRootAcl, AccessControlSections.Access);
+        new DirectoryInfo(root).SetAccessControl(restore);
+    }
+    if (alteredRootAcl.Status != "Refused" || alteredRootAcl.Diagnostics.All(message => !message.Contains("Sandbox root ACL was altered", StringComparison.Ordinal)))
+        throw new InvalidOperationException("Altered sandbox root ACL was not refused.");
+    Console.WriteLine("PASS altered sandbox root ACL refused before launch and original DACL restored.");
     WindowsAppContainerProcessHostV1.Result unlistedJunction = WindowsAppContainerProcessHostV1.Run(
         request with { DirectoryJunctions = [] });
     if (unlistedJunction.Status != "Refused" || unlistedJunction.Diagnostics.All(message => !message.Contains("unlisted reparse point", StringComparison.Ordinal)))

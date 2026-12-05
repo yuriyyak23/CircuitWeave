@@ -47,7 +47,8 @@ public sealed class IndependentVerificationRunner(
             string? reason = null, string? artifact = null, string? command = null,
             int? exit = null, string? output = null, string? version = null, string? toolBinary = null,
             string? authority = null, string? authorityEvidence = null,
-            string? oracleAuthority = null, string? oracleAuthorityEvidence = null)
+            string? oracleAuthority = null, string? oracleAuthorityEvidence = null,
+            byte[]? rawOutputPayload = null)
         {
             VerificationEvidence entry = new VerificationEvidence("", stage, status, source, hwir, rtl, toolchain,
                 command, exit, artifact, reason)
@@ -58,6 +59,7 @@ public sealed class IndependentVerificationRunner(
                 AuthorityId = authority, AuthorityEvidenceSha256 = authorityEvidence,
                 OracleAuthorityId = oracleAuthority,
                 OracleAuthorityEvidenceSha256 = oracleAuthorityEvidence,
+                RawOutputPayload = rawOutputPayload?.ToArray() ?? [],
                 DiagnosticCode = code
             };
             entry = entry with { EvidenceId = ImmutableVerificationEvidence.ComputeId(entry) };
@@ -366,7 +368,8 @@ public sealed class IndependentVerificationRunner(
                     Put(VerificationStage.RtlSimulation, VerificationDisposition.Passed,
                         artifact: digest, command: run.ExactCommandLine,
                         exit: run.ExitCode, output: run.OutputSha256,
-                        version: run.ToolVersion, toolBinary: run.ToolSha256);
+                        version: run.ToolVersion, toolBinary: run.ToolSha256,
+                        rawOutputPayload: run.OutputPayload);
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
                 catch (Exception ex)
@@ -437,6 +440,7 @@ public sealed class IndependentVerificationRunner(
                     artifact: digest, command: run.ExactCommandLine,
                     exit: run.ExitCode, output: run.OutputSha256,
                     version: run.ToolVersion, toolBinary: run.ToolSha256,
+                    rawOutputPayload: run.OutputPayload,
                     authority: certified.AuthorityId,
                     authorityEvidence: certified.AuthorityEvidenceSha256);
             }

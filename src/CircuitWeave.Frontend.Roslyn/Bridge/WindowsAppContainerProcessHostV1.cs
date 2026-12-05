@@ -99,9 +99,10 @@ public static class WindowsAppContainerProcessHostV1
     /// <summary>A fresh, direct TEMP child directory owned by this host's caller.</summary>
     public sealed class SandboxLease
     {
-        internal SandboxLease(string root, string nonce) { Root = root; Nonce = nonce; }
+        internal SandboxLease(string root, string nonce, string privateAclSddl) { Root = root; Nonce = nonce; PrivateAclSddl = privateAclSddl; }
         internal string Root { get; }
         internal string Nonce { get; }
+        internal string PrivateAclSddl { get; }
         internal bool Active { get; set; } = true;
 
         /// <summary>Path for staging; do not place user data in this disposable root.</summary>
@@ -211,9 +212,33 @@ public static class WindowsAppContainerProcessHostV1
         string temp = System.IO.Path.TrimEndingDirectorySeparator(System.IO.Path.GetFullPath(System.IO.Path.GetTempPath()));
         string root = System.IO.Path.Combine(temp, "cw-appcontainer-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
-        string nonce = Guid.NewGuid().ToString("N");
-        File.WriteAllText(System.IO.Path.Combine(root, RootMarker), nonce, Encoding.ASCII);
-        return new SandboxLease(root, nonce);
+        try
+        {
+            if ((File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0 ||
+                !System.IO.Path.GetDirectoryName(root)!.Equals(temp, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Fresh sandbox root is not an ordinary direct TEMP child.");
+            SecurityIdentifier user = WindowsIdentity.GetCurrent().User ??
+                throw new InvalidDataException("Current Windows user SID is unavailable.");
+            SecurityIdentifier system = new(WellKnownSidType.LocalSystemSid, null);
+            DirectorySecurity privateAcl = new();
+            privateAcl.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+            privateAcl.SetOwner(user);
+            privateAcl.AddAccessRule(new FileSystemAccessRule(user, FileSystemRights.FullControl,
+                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+            privateAcl.AddAccessRule(new FileSystemAccessRule(system, FileSystemRights.FullControl,
+                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+            new DirectoryInfo(root).SetAccessControl(privateAcl);
+            string sddl = new DirectoryInfo(root).GetAccessControl(AccessControlSections.Access)
+                .GetSecurityDescriptorSddlForm(AccessControlSections.Access);
+            string nonce = Guid.NewGuid().ToString("N");
+            File.WriteAllText(System.IO.Path.Combine(root, RootMarker), nonce, Encoding.ASCII);
+            return new SandboxLease(root, nonce, sddl);
+        }
+        catch
+        {
+            try { Directory.Delete(root, recursive: true); } catch { }
+            throw;
+        }
     }
 
     /// <summary>
@@ -803,6 +828,10 @@ public static class WindowsAppContainerProcessHostV1
         if (!lease.Active || !System.IO.Path.GetDirectoryName(root)!.Equals(temp, StringComparison.OrdinalIgnoreCase) ||
             (File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0)
             throw new InvalidDataException("Sandbox lease is stale, moved, or not a direct ordinary TEMP child.");
+        string actualAcl = new DirectoryInfo(root).GetAccessControl(AccessControlSections.Access)
+            .GetSecurityDescriptorSddlForm(AccessControlSections.Access);
+        if (!actualAcl.Equals(lease.PrivateAclSddl, StringComparison.Ordinal))
+            throw new InvalidDataException("Sandbox root ACL was altered after lease creation.");
         string marker = System.IO.Path.Combine(root, RootMarker);
         if (!File.Exists(marker) || (File.GetAttributes(marker) & FileAttributes.ReparsePoint) != 0 ||
             !File.ReadAllText(marker, Encoding.ASCII).Equals(lease.Nonce, StringComparison.Ordinal))
