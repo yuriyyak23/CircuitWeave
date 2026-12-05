@@ -10,3 +10,7 @@ Roadmap documents preserve plans and dated observations. Verify a claim against 
 
 - [External-review modernization and refactoring plan (2026-11-29)](circuitweave/EXTERNAL_REVIEW_MODERNIZATION_2026-11-29.md) — proposed work and evidence boundaries.
 - [C# HLS semantic architecture — phased design proposals](hls-semantic-architecture/README.md) — proposed execution/time/memory contracts, behavioral and scheduled representations, scheduling, CIRCT integration and independent acceptance.
+
+## Единый план рефакторинга · 2026-12-06
+
+[Prototype / Engineering / Qualification и пофазные планы трёх проектов](unified-refactoring/README.md) — новый предложенный порядок реализации и разделение экспериментального маршрута и строгой приёмки. Не отменяет семантические контракты, независимую квалификацию, прежние ID и исторические свидетельства; изменения runtime требуют отдельных ADR/PR.
