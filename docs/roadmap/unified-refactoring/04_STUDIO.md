@@ -18,7 +18,7 @@
 - [ ] Отображать per-node diagnostics, actual versions, dirty state и snapshot identity; action restore/capture только по явной команде в безопасном окружении. Не объявлять отсутствие генератора по факту его незапуска.
 - Выход: свежий P 8080 request передан в Core и отражён в UI, либо сохранён точный отказ. Нужен HB U2 и Core U2.
 
-## U3-ST — публикация и просмотр (import phases 04–06, M6-P/M8-P)
+## U3-ST — публикация и просмотр M8-P (import phases 04–06; M6-P verification по запросу)
 - [ ] CSharpHlsProducerReceiptReader и CSharpHlsPublicationHandoff: versioned P envelope через обычный StudioWorkspaceLoader, сохраняющий manifest integrity, role/kind/root/top, atomic revision guards; не вводить второй permissive loader.
 - [ ] Просматривать candidate HWIR и RTL при отсутствии полного retained package, signed verification или source→RTL mapping. Не строить фиктивную карту: Unmapped / NotRun / NotEstablished видны по отдельности. Для не созданного RTL показывать диагностический результат и доступный HWIR.
 - [ ] UIv2 project button: успех только после loader commit; previous workspace остаётся при refusal/cancel/error; при параллельной загрузке stale result не заменяет новый. P/E/Q результаты изолированы по session/publication IDs, не смешивать кэш.
@@ -52,3 +52,9 @@ U4 зависит от CW S1/S2, U5 от CW S3–S5, U6 от CW S6/S7, толь�
 ## Развёртывание
 
 UI и reader сначала за выключенным новым маршрутом, paired fixture, реальный Core route, затем явный Prototype opt-in; старый strict профиль доступен всегда. Не менять Golden/producer artifacts на стороне UI. Все этапы — план, не отчёт о прохождении.
+
+## Уточнение интерфейса и развёртывания
+
+[07](07_EXECUTION_PACKAGES.md): U1-ST1 consumer-first, U3-ST1 ordinary loader, U3-ST2 actual native project-button. Legacy profile и публикации неизменны; новое окно может предлагать Prototype, но не повторять отказавший Q запуск скрыто. Producer echo effectiveMode/policyVersion, capability negotiation на каждой использованной границе; неподдерживаемая обязательная версия отказывает, optional projection unavailable. Пользователь выбирает дополнительные independent checks (simulation/formal/lineage) только как усиление; нельзя выключить exact top/role/byte/schema/semantics/security. Показать фактическое состояние каждой стадии и scope (HWIR-only, RTL NotRun, verification NotRun, partial source mapping); не блокировать просмотр валидного кандидата из-за отсутствующего независимого proof, но не открывать повреждённый bundle. Previous workspace неизменён при fail/cancel; P/E/Q session locks and cache isolation. Qualification в UI — запрос строгого процесса, не badge принятого оборудования.
+
+[08](08_SEMANTIC_SLICES.md): показывать шесть orthogonal intent modes отдельно от трёх trust modes, constraints vs objectives/preferences, actual schedule/alias/memory model and counterexample только из versioned producer. Не пытаться вычислять hardware semantics в GUI. Stage 05→08 exact Design Set/top/current revision. Lifecycle и изоляция обязательны уже при первом P native tool launch (U3), U7 расширяет проверку: progress telemetry/indeterminate, cancellation holds gate through cleanup, bounded paging and accessibility. WSL alone not sandbox. Для physical P/E только видимый unqualified эксперимент; Q acceptance read-only authority.
