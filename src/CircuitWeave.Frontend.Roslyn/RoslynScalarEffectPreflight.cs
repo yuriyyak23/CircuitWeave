@@ -93,9 +93,12 @@ public sealed class RoslynScalarEffectPreflight
                         Scalar(conditional.Type) &&
                         SymbolEqualityComparer.Default.Equals(conditional.WhenTrue.Type, conditional.Type) &&
                         SymbolEqualityComparer.Default.Equals(conditional.WhenFalse.Type, conditional.Type);
+                    bool assignedLocalMerge = conditional.Syntax is IfStatementSyntax &&
+                        RoslynScalarOperationFacts.TryGetAssignedLocalBranchMerge(conditional,
+                            out ILocalSymbol? assignedLocal, out _, out _) && Scalar(assignedLocal?.Type);
                     if (conditional.WhenFalse is null ||
                         !RoslynScalarOperationFacts.IsConditionalSelector(conditional.Condition) ||
-                        (!directIfReturn && !scalarConditional))
+                        (!directIfReturn && !scalarConditional && !assignedLocalMerge))
                         Error("HWR0407", "Only scalar conditional expressions or depth-five direct if/else return trees selected by built-in scalar comparisons or pure Boolean selector expressions are supported.", operation);
                     break;
                 case IBinaryOperation shortCircuit when
@@ -104,10 +107,16 @@ public sealed class RoslynScalarEffectPreflight
                         Error("HWR0405", "Only built-in Boolean && and || without overloaded operators are supported.", operation);
                     break;
                 case IVariableDeclaratorOperation variable:
-                    if (variable.Initializer is null || !Scalar(variable.Symbol.Type) ||
+                    if (!Scalar(variable.Symbol.Type) ||
                         variable.Symbol.IsConst && !variable.Symbol.HasConstantValue ||
                         variable.Symbol.RefKind != RefKind.None)
                         Error("HWR0402", "Only initialized scalar locals and scalar compile-time constants are supported.", operation);
+                    break;
+                case ISimpleAssignmentOperation assignment:
+                    if (assignment.Target is not ILocalReferenceOperation localTarget ||
+                        assignment.IsRef || !Scalar(localTarget.Type) ||
+                        !SymbolEqualityComparer.Default.Equals(localTarget.Type, assignment.Value.Type))
+                        Error("HWR0402", "Only exact-type assignments to scalar locals are supported.", operation);
                     break;
                 case IInvocationOperation invocation:
                     IMethodSymbol referencedTarget = invocation.TargetMethod;

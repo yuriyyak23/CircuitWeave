@@ -12,14 +12,15 @@ internal static class RoslynScalarOperationFacts
         target = null;
         whenTrue = null;
         whenFalse = null;
-        IOperation? trueStatement = SingleIfBranchStatement(conditional.WhenTrue);
-        IOperation? falseStatement = conditional.WhenFalse is null ? null : SingleIfBranchStatement(conditional.WhenFalse);
+        IOperation? trueStatement = UnwrapAssignmentStatement(SingleIfBranchStatement(conditional.WhenTrue));
+        IOperation? falseStatement = conditional.WhenFalse is null ? null :
+            UnwrapAssignmentStatement(SingleIfBranchStatement(conditional.WhenFalse));
         if (trueStatement is not ISimpleAssignmentOperation trueAssignment ||
             falseStatement is not ISimpleAssignmentOperation falseAssignment ||
             trueAssignment.Target is not ILocalReferenceOperation trueTarget ||
             falseAssignment.Target is not ILocalReferenceOperation falseTarget ||
             !SymbolEqualityComparer.Default.Equals(trueTarget.Local, falseTarget.Local) ||
-            trueAssignment.IsRef || falseAssignment.IsRef ||
+            trueAssignment.IsRef || falseAssignment.IsRef || trueTarget.Local.RefKind != RefKind.None ||
             !IsScalar(trueAssignment.Value.Type) || !IsScalar(falseAssignment.Value.Type) ||
             !SymbolEqualityComparer.Default.Equals(trueAssignment.Value.Type, trueTarget.Type) ||
             !SymbolEqualityComparer.Default.Equals(falseAssignment.Value.Type, trueTarget.Type))
@@ -47,6 +48,13 @@ internal static class RoslynScalarOperationFacts
         IBlockOperation { Operations.Length: 1 } block => block.Operations[0],
         IBlockOperation => null,
         _ => operation
+    };
+
+    private static IOperation? UnwrapAssignmentStatement(IOperation? operation) => operation switch
+    {
+        IExpressionStatementOperation { Operation: ISimpleAssignmentOperation assignment } => assignment,
+        ISimpleAssignmentOperation assignment => assignment,
+        _ => null
     };
 
     public static bool TryGetBoundedIntegralConstantSwitch(IOperation? operation, ITypeSymbol returnType,

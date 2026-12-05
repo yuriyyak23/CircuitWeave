@@ -634,7 +634,7 @@ byte[] assignedMergeSource = Encoding.UTF8.GetBytes("""
             return merged;
         }
         public static byte MergeDifferentLocals(sbyte condition, byte left, byte right) {
-            byte a; byte b;
+            byte a = left; byte b = right;
             if (condition < 0) a = left; else b = right;
             return a;
         }
@@ -642,6 +642,11 @@ byte[] assignedMergeSource = Encoding.UTF8.GetBytes("""
             byte merged;
             if (condition < 0) merged = left; else merged = right;
             return SideEffect(merged);
+        }
+        public static byte MergeChecked(sbyte condition, byte left, byte right) {
+            byte merged;
+            if (condition < 0) merged = checked((byte)(left + right)); else merged = right;
+            return merged;
         }
         private static byte SideEffect(byte value) => value;
     } }
@@ -670,6 +675,8 @@ for (int b = 0; b <= byte.MaxValue; b++)
 HardwareFrontendResult differentLocals = Refuses("MergeDifferentLocals", Encoding.UTF8.GetString(assignedMergeSource),
     ["System.SByte", "System.Byte", "System.Byte"], "System.Byte", 8);
 HardwareFrontendResult effectMerge = Refuses("MergeWithEffect", Encoding.UTF8.GetString(assignedMergeSource),
+    ["System.SByte", "System.Byte", "System.Byte"], "System.Byte", 8);
+HardwareFrontendResult checkedMerge = Refuses("MergeChecked", Encoding.UTF8.GetString(assignedMergeSource),
     ["System.SByte", "System.Byte", "System.Byte"], "System.Byte", 8);
 
 HardwareFrontendResult threeLevelIfResult = Extract(threeLevelIfInputs,

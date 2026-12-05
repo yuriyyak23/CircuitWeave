@@ -1089,6 +1089,7 @@ internal sealed class BoundedScalarOperationLowerer
             string? returned = null;
             ISymbol? mergeLocal = null;
             string? mergeValue = null;
+            var uninitializedLocals = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
             foreach (IOperation statement in block.Operations)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -1098,15 +1099,17 @@ internal sealed class BoundedScalarOperationLowerer
                         foreach (IVariableDeclaratorOperation variable in
                             declarations.Declarations.SelectMany(x => x.Declarators))
                         {
-                            if (variable.Initializer is null || values.ContainsKey(variable.Symbol))
-                                throw new BoundedRoslynCandidateException("HWR0609", "Uninitialized/reassigned local.");
-                            values.Add(variable.Symbol, Value(variable.Initializer.Value, values, method));
+                            if (values.ContainsKey(variable.Symbol) || uninitializedLocals.Contains(variable.Symbol))
+                                throw new BoundedRoslynCandidateException("HWR0609", "Reassigned local.");
+                            if (variable.Initializer is null) uninitializedLocals.Add(variable.Symbol);
+                            else values.Add(variable.Symbol, Value(variable.Initializer.Value, values, method));
                         }
                         break;
                     case IReturnOperation ret when returned is null && ret.ReturnedValue is not null:
                         if (mergeLocal is not null && mergeValue is not null && ret.ReturnedValue is ILocalReferenceOperation local &&
                             SymbolEqualityComparer.Default.Equals(local.Local, mergeLocal)) returned = mergeValue;
-                        else if (mergeLocal is null) returned = Value(ret.ReturnedValue, values, method);
+                        else if (mergeLocal is null && uninitializedLocals.Count == 0)
+                            returned = Value(ret.ReturnedValue, values, method);
                         break;
                     case IConditionalOperation conditional when returned is null:
                     {
@@ -1114,7 +1117,8 @@ internal sealed class BoundedScalarOperationLowerer
                             RoslynScalarOperationFacts.TryGetAssignedLocalBranchMerge(conditional,
                                 out ILocalSymbol? target, out IOperation? trueValue, out IOperation? falseValue))
                         {
-                            if (mergeLocal is not null || !SymbolEqualityComparer.Default.Equals(target!.Type, method.ReturnType) ||
+                            if (mergeLocal is not null || !uninitializedLocals.SetEquals([target!]) ||
+                                !SymbolEqualityComparer.Default.Equals(target!.Type, method.ReturnType) ||
                                 block.Operations.LastOrDefault() is not IReturnOperation { ReturnedValue: ILocalReferenceOperation resultLocal } ||
                                 !SymbolEqualityComparer.Default.Equals(resultLocal.Local, target))
                                 throw new BoundedRoslynCandidateException("HWR0609", "Only one assigned local matching the final scalar return is supported.");
@@ -1124,6 +1128,7 @@ internal sealed class BoundedScalarOperationLowerer
                             mergeValue = Emit("mux", [selector, whenTrue, whenFalse],
                                 BoundedRoslynHardwareFrontend.ScalarType(method.ReturnType), method, conditional);
                             mergeLocal = target;
+                            uninitializedLocals.Clear();
                             break;
                         }
                         if (!RoslynScalarOperationFacts.TryGetDirectIfReturnTree(conditional,
