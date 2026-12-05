@@ -11,6 +11,8 @@ import zipfile
 from pathlib import Path
 
 DATA = "docs/roadmap/circuitweave/P15_Traceability.v1.json"
+ROADMAP_DIRECTORY = "docs/roadmap/circuitweave"
+MAIN_REF = "origin/master"
 P15 = ("docs/whitebook/**", "docs/roadmap/**",
        "docs/architecture/NORMATIVE_GAP_*.md",
        "tests/CircuitWeave.P15.DocAudit/**",
@@ -79,19 +81,16 @@ def safe_file(root, relative):
     return path
 
 
-def git_blob_sha1(path):
-    contents = path.read_bytes()
-    return hashlib.sha1(b"blob " + str(len(contents)).encode("ascii") +
-                        b"\x00" + contents).hexdigest()
-
-
 def verify_blob(root, row, path_key, digest_key):
     file = safe_file(root, row[path_key])
     expected = row.get(digest_key)
     need(isinstance(expected, str) and
          re.fullmatch(r"[0-9a-f]{40}", expected) is not None,
          "P15E_SCHEMA", row["id"] + " lacks a pinned blob ID")
-    need(git_blob_sha1(file) == expected, "P15E_STALE_IMPLEMENTATION",
+    # Hash the worktree file using Git's checkout-path attributes, including
+    # line-ending normalization. Hashing HEAD would miss local byte changes.
+    actual = git(root, "hash-object", "--path=" + row[path_key], "--", row[path_key])
+    need(actual == expected, "P15E_STALE_IMPLEMENTATION",
          row["id"] + ": " + row[path_key] + " changed")
     return file.read_text(encoding="utf-8")
 
@@ -162,20 +161,30 @@ def validate_claims(data):
 
 def validate_page_inventory(data, root):
     pages = data["repo_page_inventory"]
-    for directory, key, prefix in (
-        ("docs/whitebook", "whitebook", "WB"),
-        ("docs/roadmap", "roadmap", "RM")):
-        actual = {str(p.relative_to(root)).replace("\\", "/") for p in
+    supplement = data["repo_roadmap_supplement"]
+    need(supplement["schema"] == "cw-p15-roadmap-supplement/v1",
+         "P15E_SCHEMA", "Unknown roadmap supplement version")
+    for directory, inventories in (
+        ("docs/whitebook", ((pages["whitebook"], "UNVERIFIED_MISSING_SOURCE", set(range(19))),)),
+        (ROADMAP_DIRECTORY, ((pages["roadmap"], "REPO_ONLY", set(range(9)) | {10}),
+                             (supplement["pages"], "REPO_ONLY", None)))):
+        actual = {p.relative_to(root).as_posix() for p in
                   (Path(root) / directory).glob("[0-9][0-9]_*.md")}
-        entries = pages[key]
-        listed = {row["path"] for row in entries}
-        need(len(listed) == len(entries) and actual == listed,
-             "P15E_PAGE_DRIFT", directory + " chapter coverage changed")
-        for row in entries:
-            safe_file(root, row["path"])
-            need(row["coverage"] ==
-                 ("UNVERIFIED_MISSING_SOURCE" if prefix == "WB" else "REPO_ONLY"),
-                 "P15E_NORMATIVE_UNPROVEN", row["path"] + " overstates parity")
+        listed = set()
+        for entries, coverage, chapters in inventories:
+            found = set()
+            for row in entries:
+                path = row["path"]
+                need(path in actual and path not in listed,
+                     "P15E_PAGE_DRIFT", directory + ": unexpected or repeated chapter " + path)
+                listed.add(path)
+                found.add(int(Path(path).name[:2]))
+                safe_file(root, path)
+                need(row["coverage"] == coverage, "P15E_NORMATIVE_UNPROVEN",
+                     path + " overstates parity")
+            need(chapters is None or (found == chapters and len(entries) == len(chapters)),
+                 "P15E_PAGE_DRIFT", directory + " historical chapters changed")
+        need(actual == listed, "P15E_PAGE_DRIFT", directory + " chapter coverage changed")
 
 
 def validate_doc_links(root, name):
@@ -250,7 +259,7 @@ def git(root, *argv):
 
 
 def validate_live(data, root):
-    current = git(root, "rev-parse", "origin/main")
+    current = git(root, "rev-parse", MAIN_REF)
     def ancestor(old, new):
         run = subprocess.run(("git", "merge-base", "--is-ancestor", old, new),
                              cwd=root, capture_output=True)
@@ -261,10 +270,10 @@ def validate_live(data, root):
     head = git(root, "rev-parse", "HEAD")
     if head == current:
         return []
-    merge_base = git(root, "merge-base", "origin/main", "HEAD")
+    merge_base = git(root, "merge-base", current, "HEAD")
     need(merge_base == current, "P15E_STALE_BASE",
          "Review branch is not based on actual latest main")
-    changed = git(root, "diff", "--name-only", "origin/main...HEAD").splitlines()
+    changed = git(root, "diff", "--name-only", current + "...HEAD").splitlines()
     need(changed, "P15E_OWNERSHIP", "Empty P15 change set")
     for path in changed:
         need(any(match(p, path) for p in P15) and

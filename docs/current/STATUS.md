@@ -1,7 +1,17 @@
 # Current CircuitWeave HLS status
 
-**State verified · 2026-12-05**
+**Historical state checked · 2026-12-05**
 Core HEAD is `9e7cf0f0d33e26a4016782c4d2505baddcd51b24`; Studio HEAD is `466db3f93b343e46fbcf2cb7cb849d5863fe3bd0`; universal HardwareBridge HEAD is now `c0c790b0e35c8f17a4c54abc553f94db71ddba06`. At the exact-current candidate build, the Core tree included those Core and Studio commits, the dirty retained-handoff validator and CW-INT-05 test changes, and the then-current status documents. The producer snapshot was separately identity-checked; later documentation-only updates below do not change its image identity. Studio source tree is clean. No commit was created.
+
+## U0 baseline refresh · 2026-12-06
+
+Core HEAD at review was `8292c0664369d351c3c26be2097440f3ab47f00b`. Validation modes are proposed for Core, HardwareBridge and Studio owner review. [ADR-0023](../adr/ADR-0023-validation-modes.md)
+
+Core CLI Release built with exit 0, 3,866 warnings and zero errors. The strict CLI refused incomplete closure and unsupported evaluation with `CWHLS3011`. The retained 8080 capture without generator evidence was refused with `CWHLS1017`. Managed CWINT06 passed 134,748 differential vectors and its mutation, refusal and replay checks. The S1 reference fixture ran 16,777,216 vectors and detected both mutations. [U0 report](../../artifacts/csharp-hls/unified-refactoring-u0-20261206/report.md) · [U4 S1](../../artifacts/csharp-hls/unified-refactoring-u0-20261206/u4-s1.md)
+
+The P15 chapter relocation test passed. The full suite remains open with 11 passes, two failures and one error. Live audit returned `P15E_STALE_IMPLEMENTATION` for `G1-EVIDENCE-003`. Separate inventory found 39 stale payload paths, 36 missing pinned blobs and an absent historical baseline commit. [P15 stale pins](../../artifacts/csharp-hls/unified-refactoring-u0-20261206/p15-stale-pins.json)
+
+The ordinary Studio workspace loader accepted the retained synthetic `HlsSmoke.Logic.Add` publication and refused a copy with one modified RTL byte. Fresh 8080 capture, HWIR, RTL and publication loading remain `NotRun`. Native Studio GUI acceptance remains `NotRun`. [Loader results](../../artifacts/csharp-hls/unified-refactoring-u0-20261206/studio-retained-add-loader.json)
 
 **M11 cache scope research · 2026-12-05:** A `ResearchOnly` study records the existing opt-in in-process P09 HWIR module cache and separate byte-bounded EXT16 candidate cache, and defines distinct future domains for capture, generator observations, producer outputs, and receipts. No end-to-end C# HLS producer cache is approved or implemented. P09 has an entry-count bound but no aggregate serialized-byte budget or single-flight contract; a cache hit cannot replace validators, loader, signature, or target evidence. A future producer cache remains gated on admitted M0 graph and generator evidence. See [M11 cache semantics study](../implementation/CW_HLS_M11_cache_semantics_study_2026-12-05.md). No wire format or runtime behavior changed.
 

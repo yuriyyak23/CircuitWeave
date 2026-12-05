@@ -45,8 +45,8 @@
       "source_doc": "docs/roadmap/circuitweave/08_Audit_Implementation_Gates.md",
       "whitebook_ref": "docs/whitebook/README.md",
       "limitation": "Bounded implementation/test coverage only; not independently accepted full CPU/RTL proof.",
-      "implementation_git_blob_sha1": "c3441c0d6ece7cf936d2092177a3341dae6f6144",
-      "test_git_blob_sha1": "ffa4e0a912b1826e28bc48963d0c256b33ceac9a"
+      "implementation_git_blob_sha1": "be9d2861c319eb4590e6d6dfba91c741d5f2aab1",
+      "test_git_blob_sha1": "9a994d39f79fe0ddaa2b4f0cd5509615c26e96fe"
     },
     {
       "id": "G0-PAGES-003",
@@ -62,8 +62,8 @@
       "acceptance": "GO_DOCS_ONLY",
       "source_doc": "docs/roadmap/circuitweave/08_Audit_Implementation_Gates.md",
       "whitebook_ref": "docs/whitebook/README.md",
-      "implementation_git_blob_sha1": "c3441c0d6ece7cf936d2092177a3341dae6f6144",
-      "test_git_blob_sha1": "ffa4e0a912b1826e28bc48963d0c256b33ceac9a"
+      "implementation_git_blob_sha1": "be9d2861c319eb4590e6d6dfba91c741d5f2aab1",
+      "test_git_blob_sha1": "9a994d39f79fe0ddaa2b4f0cd5509615c26e96fe"
     },
     {
       "id": "G0-SNAPSHOT-002",
@@ -79,8 +79,8 @@
       "source_doc": "docs/roadmap/circuitweave/08_Audit_Implementation_Gates.md",
       "whitebook_ref": "docs/whitebook/README.md",
       "limitation": "Bounded implementation/test coverage only; not independently accepted full CPU/RTL proof.",
-      "implementation_git_blob_sha1": "c3441c0d6ece7cf936d2092177a3341dae6f6144",
-      "test_git_blob_sha1": "ffa4e0a912b1826e28bc48963d0c256b33ceac9a"
+      "implementation_git_blob_sha1": "be9d2861c319eb4590e6d6dfba91c741d5f2aab1",
+      "test_git_blob_sha1": "9a994d39f79fe0ddaa2b4f0cd5509615c26e96fe"
     },
     {
       "id": "G1-EVIDENCE-003",
@@ -763,6 +763,23 @@
       },
       {
         "path": "docs/roadmap/circuitweave/10_Studio_Integration.md",
+        "coverage": "REPO_ONLY"
+      }
+    ]
+  },
+  "repo_roadmap_supplement": {
+    "schema": "cw-p15-roadmap-supplement/v1",
+    "pages": [
+      {
+        "path": "docs/roadmap/circuitweave/09_External_Tool_Adoption_2026-11-10.md",
+        "coverage": "REPO_ONLY"
+      },
+      {
+        "path": "docs/roadmap/circuitweave/11_Compiler_Pipeline_Automation_Master_Plan.md",
+        "coverage": "REPO_ONLY"
+      },
+      {
+        "path": "docs/roadmap/circuitweave/12_CW_INT_Execution_Packages.md",
         "coverage": "REPO_ONLY"
       }
     ]

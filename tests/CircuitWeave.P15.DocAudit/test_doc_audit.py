@@ -147,6 +147,28 @@ class TraceabilityAuditTests(unittest.TestCase):
         self.refuses("P15E_NORMATIVE_UNPROVEN",
                      lambda: audit.validate_matrix(bad, ROOT))
 
+    def test_roadmap_relocation_and_supplement(self):
+        audit.validate_page_inventory(self.data, ROOT)
+
+        bad = copy.deepcopy(self.data)
+        chapter = bad["repo_page_inventory"]["roadmap"][0]
+        chapter["path"] = chapter["path"].replace("/circuitweave/", "/")
+        self.refuses("P15E_PAGE_DRIFT", lambda: audit.validate_page_inventory(bad, ROOT))
+
+        bad = copy.deepcopy(self.data)
+        historical = bad["repo_page_inventory"]["roadmap"]
+        supplement = bad["repo_roadmap_supplement"]["pages"]
+        historical[0], supplement[0] = supplement[0], historical[0]
+        self.refuses("P15E_PAGE_DRIFT", lambda: audit.validate_page_inventory(bad, ROOT))
+
+        bad = copy.deepcopy(self.data)
+        bad["repo_roadmap_supplement"]["pages"].pop()
+        self.refuses("P15E_PAGE_DRIFT", lambda: audit.validate_page_inventory(bad, ROOT))
+
+        bad = copy.deepcopy(self.data)
+        bad["repo_roadmap_supplement"]["schema"] = "cw-p15-roadmap-supplement/v2"
+        self.refuses("P15E_SCHEMA", lambda: audit.validate_page_inventory(bad, ROOT))
+
 
 if __name__ == "__main__":
     unittest.main()

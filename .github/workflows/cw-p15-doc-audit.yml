@@ -22,7 +22,7 @@ jobs:
           fetch-depth: 0
       - name: Fetch actual master revision
         run: git fetch --no-tags origin master
-      - name: Run 12 positive, negative, mutation and deterministic tests
+      - name: Run positive, negative, mutation and deterministic tests
         run: python3 -m unittest discover -s tests/CircuitWeave.P15.DocAudit -p 'test_*.py' -v
       - name: Verify pinned source/test blobs and parallel write ownership
         run: python3 tests/CircuitWeave.P15.DocAudit/audit.py --root . --live

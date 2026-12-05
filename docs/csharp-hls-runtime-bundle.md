@@ -1,6 +1,8 @@
 # C# HLS runtime handoff
 
-**Current state checked 2026-12-05.** Core owns capture binding, canonical request and atomic publication. Studio owns versioned runtime acquisition, host profile, installation and publication loading. HardwareBridge owns its exact-evaluation contract. Current revisions, gate logs and dated statuses are in [Core STATUS](current/STATUS.md) and [Studio STATUS](../../CircuitWeave-Studio-main/docs/current/STATUS.md).
+**Ownership and pinned route checked · 2026-12-05.** Core owns capture binding, canonical request and atomic publication. Studio owns versioned runtime acquisition, host profile, installation and publication loading. HardwareBridge owns its exact-evaluation contract. Current revisions, gate logs and dated statuses are in [Core STATUS](current/STATUS.md) and [Studio STATUS](../../CircuitWeave-Studio-main/docs/current/STATUS.md).
+
+**Scoped loader replay · 2026-12-06** — The ordinary Studio loader accepted the retained synthetic `HlsSmoke.Logic.Add` publication. A one-byte RTL mutation in a temporary copy triggered the expected SHA-256 refusal. Fresh 8080 U3 and native GUI remain `NotRun`. [U0 report](../artifacts/csharp-hls/unified-refactoring-u0-20261206/report.md)
 
 ## Latest M6/M8 route checkpoint · current Core and Studio HEADs · 2026-12-05
 
