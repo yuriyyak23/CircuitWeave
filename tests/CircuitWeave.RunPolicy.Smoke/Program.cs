@@ -75,4 +75,35 @@ if (CSharpHlsRunPolicyReaderV1.TryResolve(sessionBytes, Encoding.UTF8.GetBytes(o
     throw new InvalidOperationException("The typed resolver did not identify a result session mismatch.");
 if (CSharpHlsRunPolicyReaderV1.TryReadSession(new byte[1024 * 1024 + 1], "Prototype", out _, out _))
     throw new InvalidOperationException("An oversized policy session was accepted.");
-Console.WriteLine("Core policy reader: shared v1 pair and typed mode/refusal resolution passed.");
+
+string transportRoot = Path.Combine(Path.GetTempPath(), "cw-policy-transport-" + Guid.NewGuid().ToString("N"));
+Directory.CreateDirectory(transportRoot);
+try
+{
+    string workspace = Path.Combine(transportRoot, "workspace");
+    Directory.CreateDirectory(workspace);
+    string resultPath = Path.Combine(transportRoot, "result.json");
+    foreach (string mode in new[] { "Prototype", "Engineering", "Qualification" })
+    {
+        using var capturedError = new StringWriter(System.Globalization.CultureInfo.InvariantCulture);
+        TextWriter originalError = Console.Error;
+        int exitCode;
+        try
+        {
+            Console.SetError(capturedError);
+            exitCode = CSharpHlsProduceCommand.Run([
+                "csharp-hls", "produce", "--request", Path.Combine(transportRoot, "missing-request.json"),
+                "--request-sha256", new string('a', 64), "--workspace", workspace,
+                "--validation-mode", mode, "--run-policy-session", Path.Combine(args[0], "csharp-hls-run-policy-v1-session-prototype.json"),
+                "--run-policy-result", resultPath]);
+        }
+        finally { Console.SetError(originalError); }
+
+        if (exitCode != 2 || !capturedError.ToString().Contains("CWHLS2010", StringComparison.Ordinal) ||
+            File.Exists(resultPath) || Directory.EnumerateFileSystemEntries(workspace).Any())
+            throw new InvalidOperationException($"The {mode} policy transport must fail closed before reading the request or changing publication state.");
+    }
+}
+finally { Directory.Delete(transportRoot, recursive: true); }
+
+Console.WriteLine("Core policy reader: shared v1 pair, typed resolution, and fail-closed CLI transport passed.");

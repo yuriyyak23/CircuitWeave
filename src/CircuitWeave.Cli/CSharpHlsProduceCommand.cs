@@ -211,28 +211,6 @@ internal static class CSharpHlsProduceCommand
             { status = "Refused", code = "CWHLS2010", message = "Experimental policy publication is not enabled until its result is atomically bound to the publication." }));
             return 2;
         }
-        string? policySessionPath = null;
-        string? policyResultPath = null;
-        CSharpHlsRunPolicyReaderV1.Session? policySession = null;
-        if (hasAnyPolicyOption)
-        {
-            try
-            {
-                policySessionPath = Path.GetFullPath(optional["--run-policy-session"]);
-                policyResultPath = Path.GetFullPath(optional["--run-policy-result"]);
-                if (!File.Exists(policySessionPath) || Directory.Exists(policyResultPath) || File.Exists(policyResultPath) ||
-                    !Directory.Exists(Path.GetDirectoryName(policyResultPath)))
-                    throw new InvalidDataException("Policy session must exist and result must name a new file in an existing directory.");
-                byte[] sessionBytes = File.ReadAllBytes(policySessionPath);
-                if (!CSharpHlsRunPolicyReaderV1.TryReadSession(sessionBytes, "Prototype", out policySession, out _))
-                    throw new InvalidDataException("Policy session is invalid or does not request Prototype.");
-            }
-            catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException)
-            {
-                Console.Error.WriteLine(JsonSerializer.Serialize(new { status = "Refused", code = "CWHLS2010", message = ex.Message }));
-                return 2;
-            }
-        }
         bool signedOptions = hasAllAttestationOptions;
         string? producerImageSha256 = hasAllImageIdentity ? optional["--producer-image-sha256"].ToLowerInvariant() : null;
         string? producerSourceSnapshotSha256 = hasAllImageIdentity ? optional["--producer-source-snapshot-sha256"].ToLowerInvariant() : null;
@@ -245,7 +223,6 @@ internal static class CSharpHlsProduceCommand
             return 2;
         }
         string path = Path.GetFullPath(args[3]);
-        string? pendingPolicyResultPath = null;
         try
         {
             byte[] bytes = File.ReadAllBytes(path);
@@ -255,10 +232,6 @@ internal static class CSharpHlsProduceCommand
                 Console.WriteLine(JsonSerializer.Serialize(new { status = parsed.Status, code = parsed.Code, message = parsed.Message }));
                 return 2;
             }
-            if (policySession is not null &&
-                (policySession.SnapshotSha256 != parsed.SnapshotDigest || policySession.SemanticProfile != parsed.Request!.ProfileId ||
-                 policySession.ProducerId != "CircuitWeave.Cli.CSharpHlsProduceCommand"))
-                throw new InvalidDataException("Policy session snapshot, producer identity, or semantic profile does not match the frozen request.");
             if (!hasAllImageIdentity)
                 throw new InvalidDataException("CWHLS2003: producer image and source snapshot SHA-256 pins are required for publication receipts.");
             CSharpHlsRequestV2 request = parsed.Request;
@@ -693,40 +666,6 @@ internal static class CSharpHlsProduceCommand
             byte[] receiptBoundPreflight = SerializeBoundedReceipt(CreateReceiptPayload(
                 placeholderSha, placeholderSha, designIndexSha, sourceClassificationSha,
                 selectedRtlArtifactId is null ? null : placeholderSha, placeholderSha, placeholderSha));
-            if (policySession is not null && policyResultPath is not null)
-            {
-                var policyResult = new
-                {
-                    schemaVersion = "circuitweave.csharp-hls-run-policy/v1",
-                    runId = policySession.RunId,
-                    requestedMode = policySession.RequestedMode,
-                    effectiveMode = "Prototype",
-                    snapshotSha256 = policySession.SnapshotSha256,
-                    producerId = policySession.ProducerId,
-                    semanticProfile = policySession.SemanticProfile,
-                    disposition = "CandidateOnly",
-                    checks = new[]
-                    {
-                        new { id = "request", reason = "RequiredInput", outcome = "Passed" },
-                        new { id = "validated-hwir", reason = "Semantic", outcome = "Passed" },
-                        new { id = "published-artifact-digests", reason = "Integrity", outcome = "Passed" },
-                        new { id = "independent-verification", reason = "Provenance", outcome = "Warning" }
-                    },
-                    stageResults = new[]
-                    {
-                        new { id = "canonical-hwir", outcome = "Passed" },
-                        new { id = "rtl-emission", outcome = selectedRtlArtifactId is null ? "NotRun" : "Passed" },
-                        new { id = "atomic-publication", outcome = "Passed" }
-                    }
-                };
-                byte[] policyResultBytes = JsonSerializer.SerializeToUtf8Bytes(policyResult);
-                if (policyResultBytes.Length > 1024 * 1024)
-                    throw new InvalidDataException("Policy result exceeds the v1 envelope size limit.");
-                pendingPolicyResultPath = policyResultPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
-                using var policyStream = new FileStream(pendingPolicyResultPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-                policyStream.Write(policyResultBytes);
-                policyStream.Flush(flushToDisk: true);
-            }
             StudioPublicationReceipt receipt = new StudioSnapshotPublisher().PublishAsync(
                 publication, Path.GetFullPath(args[7])).GetAwaiter().GetResult();
             byte[] manifestBytes = File.ReadAllBytes(receipt.StableManifestPath);
@@ -754,11 +693,6 @@ internal static class CSharpHlsProduceCommand
             byte[] receiptBytes = SerializeBoundedReceipt(receiptPayload);
             if (receiptBytes.Length != receiptBoundPreflight.Length)
                 throw new InvalidDataException("CWHLS2003: Producer receipt size changed after publication preflight.");
-            if (pendingPolicyResultPath is not null && policyResultPath is not null)
-            {
-                File.Move(pendingPolicyResultPath, policyResultPath);
-                pendingPolicyResultPath = null;
-            }
             using JsonDocument receiptDocument = JsonDocument.Parse(receiptBytes);
             JsonElement receiptView = receiptDocument.RootElement.Clone();
             Console.WriteLine(JsonSerializer.Serialize(new { status = "CandidateOnly", code = "CWHLS0000",
@@ -777,7 +711,6 @@ internal static class CSharpHlsProduceCommand
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or InvalidOperationException)
         {
-            if (pendingPolicyResultPath is not null && File.Exists(pendingPolicyResultPath)) File.Delete(pendingPolicyResultPath);
             Console.Error.WriteLine(JsonSerializer.Serialize(new { status = "Refused", code = "CWHLS2003", message = ex.Message }));
             return 2;
         }

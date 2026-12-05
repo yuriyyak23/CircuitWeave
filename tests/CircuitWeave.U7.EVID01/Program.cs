@@ -88,6 +88,15 @@ try
     Refuse(() => P06P02ReceiptMappingV1.Map(evidence with { Disposition = VerificationDisposition.NotRun },
         bindingId, symbol, rawOutput, authorityPayload, root, files),
         "NotRun must not map as evidence");
+    Refuse(() => P06P02ReceiptMappingV1.Map(evidence, bindingId, symbol, rawOutput,
+        authorityPayload, root, new[] { new VerificationRtlFile("../proof-a.bin", Hash(bytesA)) }),
+        "artifact traversal must refuse");
+    Refuse(() => P06P02ReceiptMappingV1.Map(evidence, bindingId, symbol, rawOutput,
+        authorityPayload, root, new[] { files[0], files[0] }),
+        "duplicate artifact path must refuse");
+    Refuse(() => P06P02ReceiptMappingV1.Map(evidence, bindingId, symbol, rawOutput,
+        authorityPayload, root, new[] { new VerificationRtlFile(fileA, Hash(bytesA)) }),
+        "absolute artifact path must refuse");
     byte[] unknownProperty = Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(mapped.Payload)
         .Replace("{\"schema\":", "{\"ignored\":true,\"schema\":", StringComparison.Ordinal));
     Refuse(() => P06P02ReceiptMappingV1.ReadAndValidate(unknownProperty,

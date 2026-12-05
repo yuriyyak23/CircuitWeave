@@ -45,12 +45,7 @@ var lease = WindowsAppContainerProcessHostV1.CreateFreshSandbox();
 string root = lease.Path;
 string privateRootAcl = GetDirectoryAclSddl(root);
 string currentUserSid = WindowsIdentity.GetCurrent().User?.Value ?? throw new InvalidDataException("Current user SID missing.");
-string systemSid = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null).Value;
-if (!privateRootAcl.Contains("D:P", StringComparison.Ordinal) ||
-    !privateRootAcl.Contains(currentUserSid, StringComparison.Ordinal) ||
-    !privateRootAcl.Contains(systemSid, StringComparison.Ordinal) ||
-    privateRootAcl.Contains(";;;WD)", StringComparison.Ordinal) ||
-    privateRootAcl.Contains(";;;AU)", StringComparison.Ordinal))
+if (!HasPrivateSandboxAcl(root, currentUserSid))
     throw new InvalidOperationException("Fresh sandbox root does not have the expected protected private ACL: " + privateRootAcl);
 Console.WriteLine("PASS fresh sandbox root has a protected DACL limited to its owner and SYSTEM.");
 string tools = Path.Combine(root, "toolchain");
@@ -502,6 +497,23 @@ static string GetFileAclSddl(string path) => new FileInfo(path).GetAccessControl
 
 static string GetDirectoryAclSddl(string path) => new DirectoryInfo(path).GetAccessControl(AccessControlSections.Access)
     .GetSecurityDescriptorSddlForm(AccessControlSections.Access);
+
+static bool HasPrivateSandboxAcl(string path, string expectedOwnerSid)
+{
+    DirectorySecurity security = new DirectoryInfo(path).GetAccessControl(AccessControlSections.Access | AccessControlSections.Owner);
+    SecurityIdentifier expectedOwner = new(expectedOwnerSid);
+    SecurityIdentifier system = new(WellKnownSidType.LocalSystemSid, null);
+    AuthorizationRuleCollection rules = security.GetAccessRules(includeExplicit: true, includeInherited: true,
+        targetType: typeof(SecurityIdentifier));
+    var actual = rules.Cast<FileSystemAccessRule>().ToArray();
+    return security.AreAccessRulesProtected && security.GetOwner(typeof(SecurityIdentifier)).Equals(expectedOwner) &&
+        actual.Length == 2 && actual.All(rule => rule.AccessControlType == AccessControlType.Allow &&
+            rule.FileSystemRights == FileSystemRights.FullControl &&
+            rule.InheritanceFlags == (InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit) &&
+            rule.PropagationFlags == PropagationFlags.None) &&
+        actual.Any(rule => rule.IdentityReference.Equals(expectedOwner)) &&
+        actual.Any(rule => rule.IdentityReference.Equals(system));
+}
 
 static void CleanupExternalAliasParent(string aliasPath, string expectedTarget)
 {
