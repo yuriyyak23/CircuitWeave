@@ -1,0 +1,142 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+
+namespace CircuitWeave.Cli;
+
+internal static class CSharpHlsRunPolicyReaderV1
+{
+    private const string Schema = "circuitweave.csharp-hls-run-policy/v1";
+    private const int MaximumBytes = 1024 * 1024;
+    private static readonly HashSet<string> Modes = ["Prototype", "Engineering", "Qualification"];
+    private static readonly HashSet<string> Reasons =
+        ["RequiredInput", "Semantic", "Integrity", "Schema", "Isolation", "Provenance", "Qualification"];
+    private static readonly HashSet<string> CheckOutcomes = ["Passed", "Warning", "Refused", "NotRun"];
+    private static readonly HashSet<string> StageOutcomes = ["NotRun", "Passed", "Refused", "Failed", "Cancelled", "Timeout"];
+
+    internal sealed record Session(string RunId, string RequestedMode, string SnapshotSha256,
+        string ProducerId, string SemanticProfile);
+
+    internal sealed record Result(Session Session, string EffectiveMode, string Disposition,
+        IReadOnlyList<(string Id, string Reason, string Outcome)> Checks,
+        IReadOnlyList<(string Id, string Outcome)> Stages);
+
+    public static bool TryReadSession(ReadOnlySpan<byte> bytes, string callerMode,
+        out Session? session, out string? error)
+    {
+        session = null;
+        error = null;
+        if (!Modes.Contains(callerMode)) return Refuse("unknown caller mode", out error);
+        if (!TryParse(bytes, out JsonDocument? document, out error)) return false;
+        using (document!)
+        {
+            JsonElement root = document!.RootElement;
+            if (!Exact(root, "schemaVersion", "runId", "requestedMode", "snapshotSha256", "producerId", "semanticProfile") ||
+                !String(root, "schemaVersion", out string schema) || schema != Schema ||
+                !String(root, "requestedMode", out string mode) || !Modes.Contains(mode) || mode != callerMode ||
+                !String(root, "snapshotSha256", out string digest) || !Sha256(digest) ||
+                !String(root, "runId", out string run) || !String(root, "producerId", out string producer) ||
+                !String(root, "semanticProfile", out string profile))
+                return Refuse("invalid session or mode mismatch", out error);
+            session = new(run, mode, digest, producer, profile);
+            return true;
+        }
+    }
+
+    public static bool TryReadResult(ReadOnlySpan<byte> bytes, Session expected,
+        out Result? result, out string? error)
+    {
+        result = null;
+        error = null;
+        if (!TryParse(bytes, out JsonDocument? document, out error)) return false;
+        using (document!)
+        {
+            JsonElement root = document!.RootElement;
+            if (!Exact(root, "schemaVersion", "runId", "requestedMode", "effectiveMode", "snapshotSha256",
+                    "producerId", "semanticProfile", "disposition", "checks", "stageResults") ||
+                !String(root, "schemaVersion", out string schema) || schema != Schema ||
+                !String(root, "runId", out string run) || !String(root, "requestedMode", out string requested) ||
+                !String(root, "effectiveMode", out string effective) || !String(root, "snapshotSha256", out string digest) ||
+                !String(root, "producerId", out string producer) || !String(root, "semanticProfile", out string profile) ||
+                !String(root, "disposition", out string disposition) || disposition != "CandidateOnly" ||
+                !Modes.Contains(requested) || effective != expected.RequestedMode ||
+                new Session(run, requested, digest, producer, profile) != expected ||
+                !Checks(root.GetProperty("checks"), effective, out var checks) ||
+                !Stages(root.GetProperty("stageResults"), out var stages))
+                return Refuse("invalid result, session mismatch, or attempted admission", out error);
+            result = new(expected, effective, disposition, checks, stages);
+            return true;
+        }
+    }
+
+    private static bool TryParse(ReadOnlySpan<byte> bytes, out JsonDocument? document, out string? error)
+    {
+        document = null;
+        error = null;
+        if (bytes.Length is 0 or > MaximumBytes) return Refuse("payload size is invalid", out error);
+        try { document = JsonDocument.Parse(bytes.ToArray(), new JsonDocumentOptions { MaxDepth = 16, CommentHandling = JsonCommentHandling.Disallow }); }
+        catch (JsonException) { return Refuse("malformed JSON", out error); }
+        if (HasDuplicate(document.RootElement)) { document.Dispose(); document = null; return Refuse("duplicate JSON member", out error); }
+        return true;
+    }
+
+    private static bool HasDuplicate(JsonElement value)
+    {
+        if (value.ValueKind == JsonValueKind.Object)
+        {
+            var names = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var property in value.EnumerateObject()) if (!names.Add(property.Name) || HasDuplicate(property.Value)) return true;
+        }
+        else if (value.ValueKind == JsonValueKind.Array)
+            foreach (var item in value.EnumerateArray()) if (HasDuplicate(item)) return true;
+        return false;
+    }
+
+    private static bool Exact(JsonElement value, params string[] names) => value.ValueKind == JsonValueKind.Object &&
+        value.EnumerateObject().Count() == names.Length && names.All(name => value.TryGetProperty(name, out _));
+
+    private static bool String(JsonElement value, string name, out string text)
+    {
+        text = string.Empty;
+        if (!value.TryGetProperty(name, out var property) || property.ValueKind != JsonValueKind.String) return false;
+        text = property.GetString()!;
+        return text.Length > 0 && text.Trim() == text;
+    }
+
+    private static bool Sha256(string value) => value.Length == 64 && value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
+
+    private static bool Checks(JsonElement value, string mode, out IReadOnlyList<(string Id, string Reason, string Outcome)> checks)
+    {
+        checks = [];
+        if (value.ValueKind != JsonValueKind.Array) return false;
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        var rows = new List<(string, string, string)>();
+        foreach (var row in value.EnumerateArray())
+        {
+            if (!Exact(row, "id", "reason", "outcome") || !String(row, "id", out string id) || !ids.Add(id) ||
+                !String(row, "reason", out string reason) || !Reasons.Contains(reason) ||
+                !String(row, "outcome", out string outcome) || !CheckOutcomes.Contains(outcome) ||
+                outcome == "Warning" && (!new[] { "Provenance", "Qualification" }.Contains(reason) || mode == "Qualification")) return false;
+            rows.Add((id, reason, outcome));
+        }
+        checks = rows;
+        return true;
+    }
+
+    private static bool Stages(JsonElement value, out IReadOnlyList<(string Id, string Outcome)> stages)
+    {
+        stages = [];
+        if (value.ValueKind != JsonValueKind.Array) return false;
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        var rows = new List<(string, string)>();
+        foreach (var row in value.EnumerateArray())
+        {
+            if (!Exact(row, "id", "outcome") || !String(row, "id", out string id) || !ids.Add(id) ||
+                !String(row, "outcome", out string outcome) || !StageOutcomes.Contains(outcome)) return false;
+            rows.Add((id, outcome));
+        }
+        stages = rows;
+        return true;
+    }
+
+    private static bool Refuse(string message, out string? error) { error = message; return false; }
+}
