@@ -172,6 +172,7 @@ internal static class CSharpHlsRetainedHandoffValidatorV1
             VerifyZip(zip, route, routeSha);
             string loaderStatus = "EvidenceUnavailable";
             ValidatePublication(Obj(h["publication"]!), route, req, capture, image, source, atomicSha, responseCanonicalHwir,
+                handoffV3 ? h : null,
                 handoffV3 ? h["loaderReceipt"] : null, PinSha(h["producerReceipt"]!), out loaderStatus);
 
             var unavailable = new JsonArray("original source capture bytes", "semantic-context bytes", "producer compiler source-snapshot bytes", "host-budget attestation bytes");
@@ -190,6 +191,7 @@ internal static class CSharpHlsRetainedHandoffValidatorV1
         }
 
         private void ValidatePublication(JsonObject publication, JsonObject route, string req, string capture, string image, string source, string atomicSha, string responseCanonicalHwir,
+            JsonObject? handoffV3,
             JsonNode? loaderReceiptPin, string producerReceiptSha, out string loaderStatus)
         {
             loaderStatus = "EvidenceUnavailable";
@@ -225,15 +227,24 @@ internal static class CSharpHlsRetainedHandoffValidatorV1
             JsonObject atomicArtifact = artifacts.Select(n => Obj(n!)).Single(a => S(a, "id") == "csharp-hls-atomic-receipt");
             string atomicPath = "publication/" + SafeRelative(S(atomicArtifact, "relativePath"));
             JsonObject atomic = ParseObject(byPath[atomicPath], "atomic receipt");
+            string atomicRtlStatus = S(atomic, "rtlStatus");
+            Require(IsSupportedAtomicRtlStatus(atomicRtlStatus),
+                "Atomic receipt RTL status is unsupported.");
             foreach (string pinName in new[] { "sourceInventory", "capturedSources", "sourceClassification", "hwir", "designIndex" })
             {
                 ValidateAtomicArtifactPin(atomic, artifacts, pinName, required: true);
             }
-            // RTL artifacts are conditional: NotRun/Refused publications may omit them.
-            foreach (string pinName in new[] { "rtl", "rtlLocationMap", "backendEmission" })
-                ValidateAtomicArtifactPin(atomic, artifacts, pinName, required: S(atomic, "rtlStatus") == "CandidateOnly");
+            // The location map is always present; emitted RTL and its backend evidence
+            // are present exactly when RTL generation succeeded as CandidateOnly.
+            ValidateAtomicArtifactPin(atomic, artifacts, "rtlLocationMap", required: true);
+            foreach (string pinName in new[] { "rtl", "backendEmission" })
+                ValidateAtomicArtifactPin(atomic, artifacts, pinName, required: atomicRtlStatus == "CandidateOnly");
+            if (atomicRtlStatus == "CandidateOnly")
+                ValidateBackendEmissionEvidence(atomic, artifacts, byPath);
             Require(S(atomicArtifact, "sha256").Equals(atomicSha, StringComparison.OrdinalIgnoreCase), "Atomic receipt SHA pin mismatch.");
             Require(S(atomic, "status") == "CandidateOnly" && S(atomic, "verificationStatus") == "NotRun" && S(atomic, "rtlMapping") == "Unmapped", "Atomic receipt qualification changed.");
+            if (handoffV3 is not null)
+                ValidateHandoffAtomicRtlState(handoffV3, atomic);
             Require(S(atomic, "requestSha256") == req && S(atomic, "captureSha256") == capture && S(atomic, "producerImageSha256") == image && S(atomic, "producerSourceSnapshotSha256") == source, "Atomic receipt identity mismatch.");
             Require(S(atomic, "snapshotSha256").Equals(S(publication, "snapshotSha256"), StringComparison.OrdinalIgnoreCase), "Atomic receipt/publication snapshot SHA mismatch.");
             string canonicalHwir = Digest(atomic, "canonicalHwirSha256");
@@ -335,12 +346,79 @@ internal static class CSharpHlsRetainedHandoffValidatorV1
                 Require(!required, "Atomic receipt artifact pin missing: " + pinName);
                 return;
             }
+            Require(required, "Atomic receipt artifact pin is present without candidate RTL status: " + pinName);
             JsonObject pin = Obj(atomic[pinName]!);
             string artifactId = S(pin, "artifactId");
             JsonObject target = artifacts.Select(n => Obj(n!)).SingleOrDefault(a => S(a, "id") == artifactId)
                 ?? throw new InvalidDataException("Atomic receipt artifact pin does not resolve: " + pinName);
             Require(S(target, "sha256").Equals(Digest(pin, "sha256"), StringComparison.OrdinalIgnoreCase), "Atomic receipt/manifest artifact SHA join failed: " + pinName);
+            (string? expectedId, string expectedKind) = ExpectedAtomicArtifactRole(pinName);
+            Require(expectedId is null || artifactId == expectedId,
+                "Atomic receipt pin resolves to an artifact with the wrong role: " + pinName);
+            Require(S(target, "kind").Equals(expectedKind, StringComparison.OrdinalIgnoreCase),
+                "Atomic receipt pin resolves to an artifact with the wrong kind: " + pinName);
         }
+
+        internal void ValidateBackendEmissionEvidence(JsonObject atomic, JsonArray artifacts,
+            Dictionary<string, byte[]> publicationFiles)
+        {
+            JsonObject emissionPin = Obj(atomic["backendEmission"]!);
+            string emissionArtifactId = S(emissionPin, "artifactId");
+            JsonObject emissionArtifact = artifacts.Select(n => Obj(n!))
+                .Single(a => S(a, "id") == emissionArtifactId);
+            string emissionPath = "publication/" + SafeRelative(S(emissionArtifact, "relativePath"));
+            if (!publicationFiles.TryGetValue(emissionPath, out byte[]? emissionBytes) || emissionBytes is null)
+                throw new InvalidDataException("Pinned backend-emission evidence is absent from the retained publication.");
+            Require(emissionBytes.Length <= CSharpHlsBackendEmissionEvidenceCodecV1.MaximumBytes &&
+                Hash(emissionBytes).Equals(Digest(emissionPin, "sha256"), StringComparison.OrdinalIgnoreCase),
+                "Pinned backend-emission evidence bytes or SHA mismatch.");
+            RejectDuplicateProperties(emissionBytes, "backend-emission evidence");
+            JsonObject emission = ParseObject(emissionBytes, "backend-emission evidence");
+            RequireOnlyProperties(emission, "backend-emission evidence", "schema", "status", "rootId",
+                "contractVersion", "moduleName", "hwir", "scalarAdmissionSha256", "mlirSha256",
+                "firtoolVersion", "firtoolSha256", "fileListPath", "fileListSha256", "versionAuditSha256",
+                "exportAuditSha256", "loweringDigest", "rtl");
+            Require(S(emission, "schema") == CSharpHlsBackendEmissionEvidenceCodecV1.Schema &&
+                S(emission, "status") == "CandidateOnly" && S(emission, "rootId") == S(atomic, "rootId"),
+                "Backend-emission evidence schema, status, or root does not match the atomic receipt.");
+
+            JsonObject evidenceHwir = Obj(emission["hwir"]!);
+            JsonObject atomicHwir = Obj(atomic["hwir"]!);
+            RequireOnlyProperties(evidenceHwir, "backend-emission HWIR pin", "artifactId", "sha256");
+            Require(S(evidenceHwir, "artifactId") == S(atomicHwir, "artifactId") &&
+                S(evidenceHwir, "sha256").Equals(S(atomicHwir, "sha256"), StringComparison.OrdinalIgnoreCase) &&
+                S(evidenceHwir, "sha256").Equals(Digest(atomic, "canonicalHwirSha256"), StringComparison.OrdinalIgnoreCase),
+                "Backend-emission HWIR pin does not match the atomic receipt's canonical HWIR artifact.");
+
+            JsonObject evidenceRtl = Obj(emission["rtl"]!);
+            JsonObject atomicRtl = Obj(atomic["rtl"]!);
+            RequireOnlyProperties(evidenceRtl, "backend-emission RTL pin", "artifactId", "sha256");
+            Require(S(evidenceRtl, "artifactId") == S(atomicRtl, "artifactId") &&
+                S(evidenceRtl, "sha256").Equals(S(atomicRtl, "sha256"), StringComparison.OrdinalIgnoreCase),
+                "Backend-emission RTL pin does not match the atomic receipt's published RTL artifact.");
+        }
+
+        private static (string? ArtifactId, string Kind) ExpectedAtomicArtifactRole(string pinName) => pinName switch
+        {
+            "sourceInventory" => ("csharp-hls-source-inventory", "sourceInventory"),
+            "capturedSources" => ("csharp-hls-captured-sources", "capturedSources"),
+            "sourceClassification" => ("csharp-hls-source-classification", "candidateRunProvenance"),
+            "hwir" => (null, "hardwareIr"),
+            "designIndex" => ("csharp-hls-design-index", "candidateRunProvenance"),
+            "rtl" => (null, "systemVerilog"),
+            "rtlLocationMap" => ("csharp-hls-rtl-location-map", "candidateRunProvenance"),
+            "backendEmission" => ("csharp-hls-backend-emission-evidence", "candidateRunProvenance"),
+            _ => throw new InvalidDataException("Atomic receipt artifact pin has an unsupported role: " + pinName)
+        };
+
+        internal static void ValidateHandoffAtomicRtlState(JsonObject handoff, JsonObject atomic)
+        {
+            Require(S(handoff, "rtlStatus") == S(atomic, "rtlStatus") &&
+                S(handoff, "rtlMapping") == S(atomic, "rtlMapping"),
+                "Retained handoff RTL status or mapping differs from the atomic receipt.");
+        }
+
+        internal static bool IsSupportedAtomicRtlStatus(string? status) => status is "CandidateOnly" or "NotRun" or "Refused";
 
         private void VerifyZip(byte[] zipBytes, JsonObject route, string routeSha)
         {

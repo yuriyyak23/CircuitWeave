@@ -12,6 +12,8 @@ Large logs, proofs and evidence may be stored outside Git because of size. Missi
 
 ## Work packages and acceptance
 
+M0 has a proposed exact evaluation and Core binding candidate, `1.0.0-rc.1`, for owner review under ADR-0022. Production recapture depends on an authenticated HardwareBridge decision for the actual contract, implementation, profile and accepted input bytes. See the [M0 owner packet](../../artifacts/csharp-hls/m0-exact-capture-v1-20261205/owner-review.md).
+
 | ID / owner | Disposition and work | Exit criteria / dependencies |
 |---|---|---|
 | M0 / Core + Studio | **Extend** versioned, fail-closed capture and producer handoff. Keep Golden unchanged, hardware intent external, exact source/symbol/span/digest and compilation graph identity. Capture selected TFM/configuration/defines, references and per-node generated/analyzer inputs. Generators only by explicit isolated, bounded, attestable execution; no implicit restore or duplicate Studio compiler. | Replay fresh .csproj UI route with pinned runtime/profile and ancestry; validate success, refusal, stale/missing inputs, cancellation and prior publication preservation. Explicitly document unsupported project patterns. Existing selected route is not blanket project support. |

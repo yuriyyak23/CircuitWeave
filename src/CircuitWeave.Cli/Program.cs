@@ -21,6 +21,8 @@ public static class Program
             return CSharpHlsRetainedHandoffValidatorV1.Run(args);
         if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "request-from-capture")
             return CSharpHlsSemanticRequestCommand.Run(args);
+        if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "exact-capture-bind")
+            return CSharpHlsExactCaptureBindingV1.Run(args);
         if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "bind-companion")
             return CSharpHlsCompanionBindCommand.Run(args);
         if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "capture-project")
@@ -67,6 +69,8 @@ public static class Program
                   csharp-hls review-import-effects --review <review-v1-or-v2.json> --review-sha256 <external-pin> --output <new-crosswalk.json>
                       Static Update fact crosswalk only; item matching, conditions, update order and package restore remain Unknown/NotAdmitted.
                   csharp-hls request-from-capture --capture <capture.json> --capture-sha256 <sha256> --context <semantic-context-v1.json> --output <new-request.json> [--generator-attestation-public-key <pinned-public.pem> --generator-attestation-public-key-sha256 <sha256> --generator-attestation-key-id <id>]
+                  csharp-hls exact-capture-bind --evaluation <evaluation.json> --evaluation-sha256 <sha256> --contract <contract.md> --contract-sha256 <sha256> --contract-manifest <pins.json> --contract-manifest-sha256 <sha256> --evidence-root <pack-dir> --capture <capture.json> --capture-sha256 <sha256> --context <semantic-context-v1.json> --context-sha256 <sha256> --request <request.json> --request-sha256 <sha256> --output <new-binding.json>
+                      Verify candidate evaluation bytes against Core capture, typed context and canonical request; result remains CandidateOnly/NotEstablished.
                   csharp-hls bind-companion --capture <observed-capture.json> --capture-sha256 <sha256> --context <semantic-context-v1.json> --output <new-bound-context.json> [--generator-attestation-public-key <pinned-public.pem> --generator-attestation-public-key-sha256 <sha256> --generator-attestation-key-id <id>]
                   csharp-hls generator-request --capture <capture.json> --capture-sha256 <sha256> --pins <host-pins.json> --output <new-request.json> [--project-id <captured-leaf-project-id>]
                   csharp-hls generator-host-pins --runtime-root <sdk-root> --driver-root <core-root> --bwrap <absolute-file> --cpu-quota-micros <n> --cpu-period-micros <n> --memory-bytes <n> --processes <n> --wall-ms <n> --max-generated-sources <n> --max-generated-bytes <n> --max-output-bytes <n> --output <new-host-pins.json>

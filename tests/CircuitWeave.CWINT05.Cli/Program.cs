@@ -262,6 +262,190 @@ RoslynSandboxIsolationReceipt SandboxReceipt(RoslynGeneratorSandboxRequest reque
 };
 string projectRoot = Path.Combine(Path.GetTempPath(), "cw-hls-sdk-project-" + Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(projectRoot);
+string exactGeneratorCrosswalkRoot = Path.Combine(projectRoot, "exact-generator-crosswalk");
+string exactGeneratorProjectRoot = Path.Combine(exactGeneratorCrosswalkRoot, "GeneratorInputs");
+string exactGeneratorEvidenceRoot = Path.Combine(exactGeneratorCrosswalkRoot, "evidence");
+string exactGeneratorSdkDirectory = Path.Combine(exactGeneratorCrosswalkRoot, "dotnet", "sdk", "11.0.100");
+Directory.CreateDirectory(exactGeneratorProjectRoot);
+Directory.CreateDirectory(exactGeneratorEvidenceRoot);
+Directory.CreateDirectory(exactGeneratorSdkDirectory);
+string exactGeneratorInputsDirectory = Path.Combine(exactGeneratorProjectRoot, "inputs");
+Directory.CreateDirectory(exactGeneratorInputsDirectory);
+var exactGeneratorFixtureInputs = new (string Kind, string ItemType, string Category, string FileName, string Content)[]
+{
+    ("analyzer", "Analyzer", "analyzers/project", "FixtureAnalyzer.dll", "analyzer bytes"),
+    ("additional-file", "AdditionalFiles", "additional", "a.rules", ""),
+    ("additional-file", "AdditionalFiles", "additional", "z.rules", "rule bytes"),
+    ("analyzer-config", "AnalyzerConfigFiles", "analyzer-configs", "project.editorconfig", "config bytes"),
+    ("embedded-file", "EmbeddedFiles", "embedded", "embedded.xml", "embedded bytes")
+};
+var exactGeneratorInputFiles = exactGeneratorFixtureInputs.Select((item, index) =>
+{
+    byte[] bytes = Encoding.UTF8.GetBytes(item.Content);
+    string physicalPath = Path.Combine(exactGeneratorInputsDirectory, item.FileName);
+    File.WriteAllBytes(physicalPath, bytes);
+    string capturedPath = item.Category + "/inputs/" + item.FileName;
+    CSharpHlsSnapshotFileV1 captured = new(capturedPath, Sha(bytes), Convert.ToBase64String(bytes));
+    string evidenceRelativePath = "generator-inputs/" + index.ToString(System.Globalization.CultureInfo.InvariantCulture) + ".bin";
+    string evidencePath = Path.Combine(exactGeneratorEvidenceRoot, evidenceRelativePath.Replace('/', Path.DirectorySeparatorChar));
+    Directory.CreateDirectory(Path.GetDirectoryName(evidencePath)!);
+    File.WriteAllBytes(evidencePath, bytes);
+    var evaluated = new CSharpHlsExactCaptureBindingV1.EvaluationInput(physicalPath,
+        item.ItemType + "/inputs/" + item.FileName, "generator-input", index, bytes.LongLength, Sha(bytes), evidenceRelativePath);
+    return (Fixture: item, Captured: captured, Evaluated: evaluated, PhysicalPath: physicalPath, Bytes: bytes);
+}).ToArray();
+CSharpHlsGeneratorInputCaptureV1 exactGeneratorCaptureInputs = new(
+    exactGeneratorInputFiles.Where(file => file.Fixture.ItemType == "Analyzer").Select(file => file.Captured).ToArray(),
+    exactGeneratorInputFiles.Where(file => file.Fixture.ItemType == "AdditionalFiles").Select(file => file.Captured).ToArray(),
+    exactGeneratorInputFiles.Where(file => file.Fixture.ItemType is "AnalyzerConfigFiles" or "EditorConfigFiles").Select(file => file.Captured).ToArray(),
+    exactGeneratorInputFiles.Where(file => file.Fixture.ItemType == "EmbeddedFiles").Select(file => file.Captured).ToArray());
+JsonElement exactGeneratorLineage = JsonSerializer.SerializeToElement(new
+{
+    schema = "hardwarebridge.csharp-hls-generator-lineage/v1",
+    inputStatus = "Pinned",
+    inputs = exactGeneratorInputFiles.Select((file, index) => new
+    {
+        kind = file.Fixture.Kind,
+        itemType = file.Fixture.ItemType,
+        include = "inputs/" + file.Fixture.FileName,
+        path = file.PhysicalPath,
+        inputId = file.PhysicalPath,
+        sha256 = Sha(file.Bytes),
+        byteLength = file.Bytes.LongLength,
+        order = exactGeneratorInputFiles.Take(index).Count(previous => previous.Fixture.ItemType == file.Fixture.ItemType),
+        evaluatedMetadata = new Dictionary<string, string>()
+    }).ToArray(),
+    generatedOutputs = new { status = "EvidenceUnavailable", reason = "Evaluation does not execute generators." },
+    zeroOutputObservation = new { status = "EvidenceUnavailable", reason = "Evaluation does not observe generator outputs." }
+});
+IReadOnlySet<string> exactGeneratorCrosswalked = CSharpHlsExactCaptureBindingV1.ValidateGeneratorLineageCrosswalk(
+    "hybridcpu.hardwarebridge.csharp-hls-exact-evaluation/v2", exactGeneratorLineage,
+    exactGeneratorProjectRoot, exactGeneratorSdkDirectory, exactGeneratorCaptureInputs,
+    exactGeneratorInputFiles.Select(file => file.Evaluated).ToArray(), exactGeneratorEvidenceRoot);
+Check(exactGeneratorCrosswalked.Count == exactGeneratorFixtureInputs.Length,
+    "exact evaluation v2 per-node generator input identities must byte-crosswalk all Core analyzer/additional/config/embedded inputs, including zero-byte auxiliary files");
+Console.WriteLine("CW-INT-05 exact evaluation v2 generator input crosswalk: byte identities and canonical order pinned");
+
+JsonObject exactGeneratorTamperedLineage = JsonNode.Parse(exactGeneratorLineage.GetRawText())!.AsObject();
+exactGeneratorTamperedLineage["inputs"]![0]!["sha256"] = new string('0', 64);
+bool exactGeneratorTamperRefused = false;
+try
+{
+    _ = CSharpHlsExactCaptureBindingV1.ValidateGeneratorLineageCrosswalk(
+        "hybridcpu.hardwarebridge.csharp-hls-exact-evaluation/v2", JsonSerializer.SerializeToElement(exactGeneratorTamperedLineage),
+        exactGeneratorProjectRoot, exactGeneratorSdkDirectory, exactGeneratorCaptureInputs,
+        exactGeneratorInputFiles.Select(file => file.Evaluated).ToArray(), exactGeneratorEvidenceRoot);
+}
+catch (InvalidDataException) { exactGeneratorTamperRefused = true; }
+Check(exactGeneratorTamperRefused,
+    "exact evaluation v2 generator input crosswalk must refuse a changed analyzer input digest");
+
+JsonObject exactGeneratorFalseZeroLineage = JsonNode.Parse(exactGeneratorLineage.GetRawText())!.AsObject();
+exactGeneratorFalseZeroLineage["zeroOutputObservation"]!["status"] = "NotApplicable";
+bool exactGeneratorFalseZeroRefused = false;
+try
+{
+    _ = CSharpHlsExactCaptureBindingV1.ValidateGeneratorLineageCrosswalk(
+        "hybridcpu.hardwarebridge.csharp-hls-exact-evaluation/v2", JsonSerializer.SerializeToElement(exactGeneratorFalseZeroLineage),
+        exactGeneratorProjectRoot, exactGeneratorSdkDirectory, exactGeneratorCaptureInputs,
+        exactGeneratorInputFiles.Select(file => file.Evaluated).ToArray(), exactGeneratorEvidenceRoot);
+}
+catch (InvalidDataException) { exactGeneratorFalseZeroRefused = true; }
+Check(exactGeneratorFalseZeroRefused,
+    "exact evaluation EvidenceUnavailable must never be treated as a zero-output observation");
+
+JsonObject exactGeneratorReorderedLineage = JsonNode.Parse(exactGeneratorLineage.GetRawText())!.AsObject();
+JsonArray exactGeneratorReorderedRows = exactGeneratorReorderedLineage["inputs"]!.AsArray();
+JsonObject exactGeneratorFirstAuxiliary = exactGeneratorReorderedRows[1]!.DeepClone().AsObject();
+JsonObject exactGeneratorSecondAuxiliary = exactGeneratorReorderedRows[2]!.DeepClone().AsObject();
+exactGeneratorFirstAuxiliary["order"] = 1;
+exactGeneratorSecondAuxiliary["order"] = 0;
+exactGeneratorReorderedRows[1] = exactGeneratorSecondAuxiliary;
+exactGeneratorReorderedRows[2] = exactGeneratorFirstAuxiliary;
+bool exactGeneratorOrderRefused = false;
+try
+{
+    _ = CSharpHlsExactCaptureBindingV1.ValidateGeneratorLineageCrosswalk(
+        "hybridcpu.hardwarebridge.csharp-hls-exact-evaluation/v2", JsonSerializer.SerializeToElement(exactGeneratorReorderedLineage),
+        exactGeneratorProjectRoot, exactGeneratorSdkDirectory, exactGeneratorCaptureInputs,
+        exactGeneratorInputFiles.Select(file => file.Evaluated).ToArray(), exactGeneratorEvidenceRoot);
+}
+catch (InvalidDataException) { exactGeneratorOrderRefused = true; }
+Check(exactGeneratorOrderRefused,
+    "exact evaluation v2 must refuse generator input order that differs from the canonical Core capture ordering");
+
+JsonObject exactGeneratorMetadataLineage = JsonNode.Parse(exactGeneratorLineage.GetRawText())!.AsObject();
+exactGeneratorMetadataLineage["inputs"]![0]!["evaluatedMetadata"]!["CustomMetadata"] = "unrepresented";
+bool exactGeneratorMetadataRefused = false;
+try
+{
+    _ = CSharpHlsExactCaptureBindingV1.ValidateGeneratorLineageCrosswalk(
+        "hybridcpu.hardwarebridge.csharp-hls-exact-evaluation/v2", JsonSerializer.SerializeToElement(exactGeneratorMetadataLineage),
+        exactGeneratorProjectRoot, exactGeneratorSdkDirectory, exactGeneratorCaptureInputs,
+        exactGeneratorInputFiles.Select(file => file.Evaluated).ToArray(), exactGeneratorEvidenceRoot);
+}
+catch (InvalidDataException) { exactGeneratorMetadataRefused = true; }
+Check(exactGeneratorMetadataRefused,
+    "exact evaluation v2 must refuse item metadata that the Core capture/request wire does not retain");
+
+CSharpHlsGeneratorInputCaptureV1 exactGeneratorDependencyCapture = exactGeneratorCaptureInputs with
+{
+    AnalyzerDependencies = [new("analyzers/dependencies/Analyzer.Dependency.dll", Sha("dependency"u8.ToArray()), Convert.ToBase64String("dependency"u8.ToArray()))]
+};
+bool exactGeneratorDependencyRefused = false;
+try
+{
+    _ = CSharpHlsExactCaptureBindingV1.ValidateGeneratorLineageCrosswalk(
+        "hybridcpu.hardwarebridge.csharp-hls-exact-evaluation/v2", exactGeneratorLineage,
+        exactGeneratorProjectRoot, exactGeneratorSdkDirectory, exactGeneratorDependencyCapture,
+        exactGeneratorInputFiles.Select(file => file.Evaluated).ToArray(), exactGeneratorEvidenceRoot);
+}
+catch (InvalidDataException) { exactGeneratorDependencyRefused = true; }
+Check(exactGeneratorDependencyRefused,
+    "exact evaluation v2 must refuse analyzer dependency bytes absent from evaluated per-node items");
+
+CSharpHlsGeneratorInputCaptureV1 exactGeneratorNuGetEffectsCapture = exactGeneratorCaptureInputs with
+{ NuGetBuildEffects = noAddedNuGetEffectProfile };
+bool exactGeneratorNuGetEffectsRefused = false;
+try
+{
+    _ = CSharpHlsExactCaptureBindingV1.ValidateGeneratorLineageCrosswalk(
+        "hybridcpu.hardwarebridge.csharp-hls-exact-evaluation/v2", exactGeneratorLineage,
+        exactGeneratorProjectRoot, exactGeneratorSdkDirectory, exactGeneratorNuGetEffectsCapture,
+        exactGeneratorInputFiles.Select(file => file.Evaluated).ToArray(), exactGeneratorEvidenceRoot);
+}
+catch (InvalidDataException) { exactGeneratorNuGetEffectsRefused = true; }
+Check(exactGeneratorNuGetEffectsRefused,
+    "exact evaluation v2 must refuse NuGet analyzer build effects outside the per-node generator-input inventory");
+
+JsonElement exactGeneratorNoInputsLineage = JsonSerializer.SerializeToElement(new
+{
+    schema = "hardwarebridge.csharp-hls-generator-lineage/v1",
+    inputStatus = "NoInputsObserved",
+    inputs = Array.Empty<object>(),
+    generatedOutputs = new { status = "NotApplicable", reason = "The child node has no analyzer." },
+    zeroOutputObservation = new { status = "NotApplicable", reason = "The child node has no analyzer." }
+});
+Check(CSharpHlsExactCaptureBindingV1.ValidateGeneratorLineageCrosswalk(
+    "hybridcpu.hardwarebridge.csharp-hls-exact-evaluation/v2", exactGeneratorNoInputsLineage,
+    exactGeneratorProjectRoot, exactGeneratorSdkDirectory, null, [], exactGeneratorEvidenceRoot).Count == 0,
+    "exact evaluation v2 must preserve explicit NoInputsObserved for a child project node");
+Check(CSharpHlsExactCaptureBindingV1.ValidateGeneratorLineageCrosswalk(
+    "hybridcpu.hardwarebridge.csharp-hls-exact-evaluation/v1", JsonSerializer.SerializeToElement(Array.Empty<object>()),
+    exactGeneratorProjectRoot, exactGeneratorSdkDirectory, null, [], exactGeneratorEvidenceRoot).Count == 0,
+    "exact evaluation v1 empty generatorLineage remains backward compatible");
+bool exactGeneratorLegacyNonemptyRefused = false;
+try
+{
+    _ = CSharpHlsExactCaptureBindingV1.ValidateGeneratorLineageCrosswalk(
+        "hybridcpu.hardwarebridge.csharp-hls-exact-evaluation/v1", JsonSerializer.SerializeToElement(Array.Empty<object>()),
+        exactGeneratorProjectRoot, exactGeneratorSdkDirectory, exactGeneratorCaptureInputs,
+        exactGeneratorInputFiles.Select(file => file.Evaluated).ToArray(), exactGeneratorEvidenceRoot);
+}
+catch (InvalidDataException) { exactGeneratorLegacyNonemptyRefused = true; }
+Check(exactGeneratorLegacyNonemptyRefused,
+    "legacy v1 empty generatorLineage must not be used to bind nonempty captured generator inputs");
+
 string projectPath = Path.Combine(projectRoot, "HlsSmoke.csproj");
 Directory.CreateDirectory(Path.Combine(projectRoot, "lib"));
 File.Copy(typeof(HwClockedAttribute).Assembly.Location,
@@ -7292,24 +7476,169 @@ finally
 }
 
 // Regression for the retained handoff's atomic receipt → manifest artifact SHA join.
-// NotRun/Refused receipts may omit conditional RTL pins; required core pins must resolve.
+// NotRun/Refused receipts must omit RTL pins; required core pins must resolve.
 {
-    JsonObject atomic = JsonNode.Parse("{\"sourceInventory\":{\"artifactId\":\"source-inventory\",\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}")!.AsObject();
-    JsonArray manifest = JsonNode.Parse("[{\"id\":\"source-inventory\",\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}]")!.AsArray();
+    JsonObject atomic = JsonNode.Parse("{\"sourceInventory\":{\"artifactId\":\"csharp-hls-source-inventory\",\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}")!.AsObject();
+    JsonArray manifest = JsonNode.Parse("[{\"id\":\"csharp-hls-source-inventory\",\"kind\":\"sourceInventory\",\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}]")!.AsArray();
     CSharpHlsRetainedHandoffValidatorV1.Validator.ValidateAtomicArtifactPin(atomic, manifest, "sourceInventory", required: true);
 
-    JsonArray mismatchedManifest = JsonNode.Parse("[{\"id\":\"source-inventory\",\"sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}]")!.AsArray();
+    JsonArray mismatchedManifest = JsonNode.Parse("[{\"id\":\"csharp-hls-source-inventory\",\"kind\":\"sourceInventory\",\"sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}]")!.AsArray();
     bool mismatchRefused = false;
     try { CSharpHlsRetainedHandoffValidatorV1.Validator.ValidateAtomicArtifactPin(atomic, mismatchedManifest, "sourceInventory", required: true); }
     catch (InvalidDataException ex) when (ex.Message.Contains("SHA join failed", StringComparison.Ordinal)) { mismatchRefused = true; }
     Check(mismatchRefused, "atomic receipt/manifest SHA mismatch must be refused");
+
+    JsonArray wrongKindManifest = JsonNode.Parse("[{\"id\":\"csharp-hls-source-inventory\",\"kind\":\"hardwareIr\",\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}]")!.AsArray();
+    bool wrongKindRefused = false;
+    try { CSharpHlsRetainedHandoffValidatorV1.Validator.ValidateAtomicArtifactPin(atomic, wrongKindManifest, "sourceInventory", required: true); }
+    catch (InvalidDataException ex) when (ex.Message.Contains("wrong kind", StringComparison.Ordinal)) { wrongKindRefused = true; }
+    Check(wrongKindRefused, "atomic receipt must reject a same-SHA artifact with the wrong manifest kind");
+
+    JsonArray wrongRoleManifest = JsonNode.Parse("[{\"id\":\"different-source-inventory\",\"kind\":\"sourceInventory\",\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}]")!.AsArray();
+    bool wrongRoleRefused = false;
+    try { CSharpHlsRetainedHandoffValidatorV1.Validator.ValidateAtomicArtifactPin(atomic, wrongRoleManifest, "sourceInventory", required: true); }
+    catch (InvalidDataException ex) when (ex.Message.Contains("does not resolve", StringComparison.Ordinal)) { wrongRoleRefused = true; }
+    Check(wrongRoleRefused, "atomic receipt must reject a pin that does not resolve to its manifest role");
 
     CSharpHlsRetainedHandoffValidatorV1.Validator.ValidateAtomicArtifactPin(new JsonObject(), new JsonArray(), "rtl", required: false);
     bool missingCorePinRefused = false;
     try { CSharpHlsRetainedHandoffValidatorV1.Validator.ValidateAtomicArtifactPin(new JsonObject(), new JsonArray(), "sourceInventory", required: true); }
     catch (InvalidDataException ex) when (ex.Message.Contains("artifact pin missing", StringComparison.Ordinal)) { missingCorePinRefused = true; }
     Check(missingCorePinRefused, "required atomic receipt pin must be refused when absent");
-    Console.WriteLine("CW-INT-05 retained handoff atomic manifest pins: positive/mismatch/conditional-absent verified");
+    Check(CSharpHlsRetainedHandoffValidatorV1.Validator.IsSupportedAtomicRtlStatus("CandidateOnly") &&
+        CSharpHlsRetainedHandoffValidatorV1.Validator.IsSupportedAtomicRtlStatus("NotRun") &&
+        CSharpHlsRetainedHandoffValidatorV1.Validator.IsSupportedAtomicRtlStatus("Refused"),
+        "atomic receipt must support all producer codec RTL status values");
+    Check(!CSharpHlsRetainedHandoffValidatorV1.Validator.IsSupportedAtomicRtlStatus("Accepted") &&
+        !CSharpHlsRetainedHandoffValidatorV1.Validator.IsSupportedAtomicRtlStatus("Candidate") &&
+        !CSharpHlsRetainedHandoffValidatorV1.Validator.IsSupportedAtomicRtlStatus(null),
+        "atomic receipt must refuse unknown or absent RTL statuses");
+    bool candidateMissingRtlRefused = false;
+    try { CSharpHlsRetainedHandoffValidatorV1.Validator.ValidateAtomicArtifactPin(
+        new JsonObject { ["rtlStatus"] = "CandidateOnly" }, new JsonArray(), "rtl", required: true); }
+    catch (InvalidDataException ex) when (ex.Message.Contains("artifact pin missing", StringComparison.Ordinal)) { candidateMissingRtlRefused = true; }
+    Check(candidateMissingRtlRefused, "CandidateOnly atomic receipt requires its RTL pin");
+    JsonObject candidateRtl = new JsonObject
+    {
+        ["rtlStatus"] = "CandidateOnly",
+        ["rtl"] = new JsonObject { ["artifactId"] = "rtl-000", ["sha256"] = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }
+    };
+    bool candidateWithoutManifestRtlRefused = false;
+    try { CSharpHlsRetainedHandoffValidatorV1.Validator.ValidateAtomicArtifactPin(candidateRtl, new JsonArray(), "rtl", required: true); }
+    catch (InvalidDataException ex) when (ex.Message.Contains("does not resolve", StringComparison.Ordinal)) { candidateWithoutManifestRtlRefused = true; }
+    Check(candidateWithoutManifestRtlRefused, "CandidateOnly RTL pin must resolve to a manifest artifact");
+    JsonArray wrongRtlKindManifest = JsonNode.Parse("[{\"id\":\"rtl-000\",\"kind\":\"candidateRunProvenance\",\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}]")!.AsArray();
+    bool wrongRtlKindRefused = false;
+    try { CSharpHlsRetainedHandoffValidatorV1.Validator.ValidateAtomicArtifactPin(candidateRtl, wrongRtlKindManifest, "rtl", required: true); }
+    catch (InvalidDataException ex) when (ex.Message.Contains("wrong kind", StringComparison.Ordinal)) { wrongRtlKindRefused = true; }
+    Check(wrongRtlKindRefused, "CandidateOnly RTL must resolve to a systemVerilog artifact");
+    CSharpHlsRetainedHandoffValidatorV1.Validator.ValidateAtomicArtifactPin(
+        new JsonObject { ["rtlStatus"] = "NotRun" }, new JsonArray(), "rtl", required: false);
+    CSharpHlsRetainedHandoffValidatorV1.Validator.ValidateAtomicArtifactPin(
+        new JsonObject { ["rtlStatus"] = "Refused" }, new JsonArray(), "rtl", required: false);
+    bool notRunMissingLocationMapRefused = false;
+    try { CSharpHlsRetainedHandoffValidatorV1.Validator.ValidateAtomicArtifactPin(
+        new JsonObject { ["rtlStatus"] = "NotRun" }, new JsonArray(), "rtlLocationMap", required: true); }
+    catch (InvalidDataException ex) when (ex.Message.Contains("artifact pin missing", StringComparison.Ordinal)) { notRunMissingLocationMapRefused = true; }
+    Check(notRunMissingLocationMapRefused, "NotRun atomic receipt still requires its RTL location map");
+    bool nonCandidateRtlRefused = false;
+    try { CSharpHlsRetainedHandoffValidatorV1.Validator.ValidateAtomicArtifactPin(
+        new JsonObject { ["rtl"] = new JsonObject { ["artifactId"] = "rtl-000", ["sha256"] = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" } },
+        new JsonArray(), "rtl", required: false); }
+    catch (InvalidDataException ex) when (ex.Message.Contains("present without candidate RTL status", StringComparison.Ordinal)) { nonCandidateRtlRefused = true; }
+    Check(nonCandidateRtlRefused, "NotRun/Refused atomic receipt must refuse an RTL artifact pin");
+
+    const string rootId = "root-candidate-a";
+    const string hwirArtifactId = "hwir-root-candidate-a";
+    const string rtlArtifactId = "rtl-000";
+    const string hwirSha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const string rtlSha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const string relativeEmissionPath = "csharp-hls-backend-emission-evidence.json";
+    byte[] EmissionBytes(string evidenceRootId, string evidenceHwirSha = hwirSha, string evidenceRtlSha = rtlSha) =>
+        JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            schema = CSharpHlsBackendEmissionEvidenceCodecV1.Schema,
+            status = "CandidateOnly",
+            rootId = evidenceRootId,
+            contractVersion = "1.0.0",
+            moduleName = "candidate_a",
+            hwir = new { artifactId = hwirArtifactId, sha256 = evidenceHwirSha },
+            scalarAdmissionSha256 = new string('c', 64),
+            mlirSha256 = new string('d', 64),
+            firtoolVersion = "1.160.0",
+            firtoolSha256 = new string('e', 64),
+            fileListPath = "candidate_a.f",
+            fileListSha256 = new string('f', 64),
+            versionAuditSha256 = new string('1', 64),
+            exportAuditSha256 = new string('2', 64),
+            loweringDigest = new string('3', 64),
+            rtl = new { artifactId = rtlArtifactId, sha256 = evidenceRtlSha }
+        });
+    void ValidateEmissionFixture(byte[] evidenceBytes)
+    {
+        string evidenceSha = Sha(evidenceBytes);
+        JsonObject candidateAtomic = new()
+        {
+            ["rtlStatus"] = "CandidateOnly",
+            ["rootId"] = rootId,
+            ["canonicalHwirSha256"] = hwirSha,
+            ["hwir"] = new JsonObject { ["artifactId"] = hwirArtifactId, ["sha256"] = hwirSha },
+            ["rtl"] = new JsonObject { ["artifactId"] = rtlArtifactId, ["sha256"] = rtlSha },
+            ["backendEmission"] = new JsonObject
+            {
+                ["artifactId"] = "csharp-hls-backend-emission-evidence",
+                ["sha256"] = evidenceSha
+            }
+        };
+        JsonArray emissionManifest = new()
+        {
+            new JsonObject
+            {
+                ["id"] = "csharp-hls-backend-emission-evidence",
+                ["kind"] = "candidateRunProvenance",
+                ["relativePath"] = relativeEmissionPath,
+                ["sha256"] = evidenceSha
+            }
+        };
+        var publicationFiles = new Dictionary<string, byte[]>(StringComparer.Ordinal)
+        {
+            ["publication/" + relativeEmissionPath] = evidenceBytes
+        };
+        var emissionValidator = new CSharpHlsRetainedHandoffValidatorV1.Validator(
+            Path.Combine(Path.GetTempPath(), "cw-hls-backend-emission-fixture.json"));
+        emissionValidator.ValidateBackendEmissionEvidence(candidateAtomic, emissionManifest, publicationFiles);
+    }
+    ValidateEmissionFixture(EmissionBytes(rootId));
+    bool backendRootMismatchRefused = false;
+    try { ValidateEmissionFixture(EmissionBytes("different-root")); }
+    catch (InvalidDataException ex) when (ex.Message.Contains("root does not match", StringComparison.Ordinal)) { backendRootMismatchRefused = true; }
+    Check(backendRootMismatchRefused,
+        "retained backend-emission evidence must bind its root to the atomic receipt after manifest SHA is recomputed");
+    bool backendHwirMismatchRefused = false;
+    try { ValidateEmissionFixture(EmissionBytes(rootId, new string('4', 64))); }
+    catch (InvalidDataException ex) when (ex.Message.Contains("HWIR pin does not match", StringComparison.Ordinal)) { backendHwirMismatchRefused = true; }
+    Check(backendHwirMismatchRefused,
+        "retained backend-emission evidence must bind canonical HWIR identity to the atomic receipt");
+    bool backendRtlMismatchRefused = false;
+    try { ValidateEmissionFixture(EmissionBytes(rootId, evidenceRtlSha: new string('5', 64))); }
+    catch (InvalidDataException ex) when (ex.Message.Contains("RTL pin does not match", StringComparison.Ordinal)) { backendRtlMismatchRefused = true; }
+    Check(backendRtlMismatchRefused,
+        "retained backend-emission evidence must bind candidate RTL identity to the atomic receipt");
+
+    JsonObject matchingHandoff = JsonNode.Parse("{\"rtlStatus\":\"CandidateOnly\",\"rtlMapping\":\"Unmapped\"}")!.AsObject();
+    JsonObject matchingAtomic = JsonNode.Parse("{\"rtlStatus\":\"CandidateOnly\",\"rtlMapping\":\"Unmapped\"}")!.AsObject();
+    CSharpHlsRetainedHandoffValidatorV1.Validator.ValidateHandoffAtomicRtlState(matchingHandoff, matchingAtomic);
+    JsonObject statusMismatchHandoff = JsonNode.Parse("{\"rtlStatus\":\"NotRun\",\"rtlMapping\":\"Unmapped\"}")!.AsObject();
+    bool statusMismatchRefused = false;
+    try { CSharpHlsRetainedHandoffValidatorV1.Validator.ValidateHandoffAtomicRtlState(statusMismatchHandoff, matchingAtomic); }
+    catch (InvalidDataException ex) when (ex.Message.Contains("differs from the atomic receipt", StringComparison.Ordinal)) { statusMismatchRefused = true; }
+    Check(statusMismatchRefused, "v3 handoff RTL status must match the atomic receipt");
+    JsonObject mappingMismatchHandoff = JsonNode.Parse("{\"rtlStatus\":\"CandidateOnly\",\"rtlMapping\":\"Mapped\"}")!.AsObject();
+    bool mappingMismatchRefused = false;
+    try { CSharpHlsRetainedHandoffValidatorV1.Validator.ValidateHandoffAtomicRtlState(mappingMismatchHandoff, matchingAtomic); }
+    catch (InvalidDataException ex) when (ex.Message.Contains("differs from the atomic receipt", StringComparison.Ordinal)) { mappingMismatchRefused = true; }
+    Check(mappingMismatchRefused, "v3 handoff RTL mapping must match the atomic receipt");
+    Console.WriteLine("CW-INT-05 retained handoff atomic manifest pins and backend-emission root/HWIR/RTL joins: positive/mismatch/status conditional verified");
 }
 
 // Keep the receipt identity contract test independent of retained machine-local artifacts.
