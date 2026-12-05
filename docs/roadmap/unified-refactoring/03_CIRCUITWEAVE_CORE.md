@@ -19,7 +19,7 @@
 - [ ] Из существующих capture/request моделей переиспользовать least compatible version; если данных нельзя представить, версионировать контракт с HB и Studio. Не терять metadata silently.
 - Выход: свежий 8080 request с фактическим capture SHA, TFM/configuration, точной точкой входа, диагностикой пробелов. Неподдерживаемые roots видимы. Нельзя выдавать synthetic GetLow за свежий capture.
 
-## U3-CW — M6-P/M8-P: сквозной кандидат (CW-INT-05/06/08/09/14)
+## U3-CW — сквозной кандидат M8-P и необязательная M6-P verification (CW-INT-05/06/08/09/14)
 - [ ] Использовать текущий Roslyn → bounded validated HWIR и реально работающий CIRCT candidate path. Найти поддерживаемый метод реального 8080 (например GetLow/GetHigh, если текущий вход удовлетворяет профилю); не переносить историческое доказательство. Если RTL не поддержан, опубликовать HWIR с явным NotRun/Refused RTL; полного U3 RTL gate это не закрывает.
 - [ ] Один stage artifact DAG, manifest и атомарная публикация, точный root/design/top. Сохранить Canonical HWIR digest, validatorDigest и raw preview/artifact SHA как разные поля. Привязка request/capture/producer фактическая.
 - [ ] CSharpHlsRetainedHandoffValidatorV1 остаётся отдельным строгим replay; отсутствие полного retained handoff не блокирует корректную P-публикацию. Сохранять имеющиеся файлы и NotRun/Unmapped/NotEstablished, никаких фиктивных pins. Предыдущий pointer остаётся при ошибке.
@@ -58,3 +58,11 @@
 ## Развёртывание
 
 Новые readers → paired HB fixture → producer route → Studio consumer → явное включение. На каждом шаге legacy regression, positive/negative, commands/exits и immutable output. Откат новым feature switch; никакой правки доказательств задним числом. В этом PR только план, не runtime/ADR approval/schema edits.
+
+## Уточнение работ после аудита
+
+[07](07_EXECUTION_PACKAGES.md) разделяет U1-CW1 (policy/reader) и U1-CW2 (session/coordinator/bindings). P candidate route не объявляет independently admitted strict lock и не вызывает accepted coordinator с фиктивным evidence. Exact symbol/source/assembly/target semantic identity сохраняется; два distinct bindings, overload/metadata-only negative tests; отсутствие required verifier блокирует strict acceptance, не отдельную P publication. HWC0709 production backend gate сохраняется; reuse existing native candidate SPI, без нового production emitter.
+
+[08](08_SEMANTIC_SLICES.md) — обязательная детализация U4–U6: A/B/T/M/S/H/V, six intent modes, S0–S8 dependencies, explicit fault/state/alias/collision/schedule checker. ADR-0021 GetParity не разрешён в P без собственных gates, включая complete required closure и предусмотренное свидетельство генераторов. При выборе нового профиля нельзя ограничиться сменой policyVersion. Независимые тесты нового lowering обязательны при разработке; M6-P verification конкретного запуска необязательна.
+
+U7-E2 закрывает EVID-01 реальным positive P02/P06/P08 join и отрицательными digest/scope подстановками, не общим обещанием. В U8-CW-Q separate evidence/replay/acceptance: M6 independent proof, M8 publication/retained packet. Physical CW-INT-15/16 остаются строгими раздельными воротами. U0-C исправляет P15 chapter relocation и сохраняет отрицательные тесты в отдельном PR.

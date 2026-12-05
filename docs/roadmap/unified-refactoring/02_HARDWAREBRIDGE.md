@@ -45,3 +45,9 @@
 ## Миграция и откат
 
 Сначала versioned consumer, затем writer и feature opt-in; старые strict команды и receipts неизменны. Откатить новый маршрут можно отключением профиля; не менять старые schemas, Golden, branch protection или pins ради зелёной отметки. Все пункты — план работ, не выполненные тесты.
+
+## Уточнение U2: маршрут реальных данных, а не ослабление exact evaluator
+
+См. [U2-HB1/HB2](07_EXECUTION_PACKAGES.md). Первым PR исследовать существующие bounded capture/project evaluation и Csc observation, записать реальные команды/данные и выбрать минимальный safe route. ADR-0022 остаётся proposed для exact imports: новая P оценка требует отдельно утверждённого ограничения исполнения, не правки allowlist. MSBuild evaluation и выполнение targets/Csc — разные действия, последнее только с явным разрешением и изоляцией. Actual Compile/Reference/Update/conditions/order/child globals могут быть получены из штатной оценки; если необходимые compile inputs возникают лишь при targets, либо наблюдать фактический Csc в контролируемой копии, либо Refused/NotRun. Не обещать, что обычный restore сам создаёт полную цепочку. Сохранить package/SDK versions, selected compile assets, generator dependency load closure and outputs; различать analyzer diagnostic-only и generator по фактическому совместимому наблюдению, не имени DLL. При неизвестной генерации нужного кода — отказ.
+
+P snapshot обязателен для фактически используемых байтов; неполнота внешней provenance только warning. E lock не выдаётся за owner approval; Q pins не перезаписывать. Для ROM/alias/stateful профиля полный требуемый source/effect closure — условие семантики [08](08_SEMANTIC_SLICES.md). HB не утверждает её выполненной только по неполному P capture. Граница HB-CW: paired v1/segmented indices and witnesses, source/closure/capture/request digest domains, actual Csc link отдельно; stage/re-hash не OS isolation. Никаких новых wire schemas в этом PR.

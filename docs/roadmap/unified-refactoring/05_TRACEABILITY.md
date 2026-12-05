@@ -64,3 +64,62 @@
 Для каждой задачи Ux-HB/CW/ST: ссылка на прежний ID, ответственный владелец, dependency, фактическая baseline/HEAD, изменённые пути и version/migration, команды, exits, позитив/отказ/мутация, публикация и доказанный scope, невыполненные проверки и rollback. В STATUS соответствующего проекта записать P/E/Q отдельно, дату и точную ревизию; не переписывать прошлые receipts и не изменять registry для искусственного PASS.
 
 Порядок межрепозиторных изменений: Core policy ADR/reader contract → HB/Studio совместимые readers/test fixtures → HB writer/capture → Core producer → Studio route/UI → cross-repo integration. Independent verification и семантические fixtures готовятся параллельно. План хранится централизованно в Core; отдельные implementation PR в соответствующих репозиториях будут ссылаться на него. Не менять веточные защиты, Golden или чужие исходники в документационном PR.
+
+## Сопоставление требований P15 на уровне ID
+
+Ниже — план работ, не изменение статусов [реестра P15](../circuitweave/P15_Traceability.v1.json). 36 ID из текущего JSON учтены ровно по одному; конкретные implementation/test blob pins остаются исходным источником. Группы строк содержат одинаковый путь работ, не утверждают эквивалентность требований.
+
+| P15 requirement IDs | План исполнения |
+|---|---|
+| G0-NORM-001, G0-PAGES-003, G0-SNAPSHOT-002 | U0-C/U8, normative gap + audited coverage and baseline |
+| G1-EVIDENCE-003 | U7-E2/U8-CW-Q, actual independent evidence join |
+| G1-LOCK-001, G1-V03-002 | U1-CW2/U8, manifest/lock compatibility and strict admission |
+| G2-CANON-001 | U3-CW1/U6, canonical bytes and version |
+| G3-CFG-002, G3-CLOSURE-001 | U2-CW1/U4, exact closure and CFG |
+| G4-EMIT-002, G4-TOOL-001 | U3-CW2/U7-E3, actual CIRCT and isolation |
+| G5-FORMAL-002, G5-VERIFY-001 | U7-E2/U8-CW-Q, independent proof |
+| G6-STATE-001 | U5/U6/U8, explicit temporal semantics, no full CPU claim |
+| G7-EXEC-002, G7-PLANNER-001 | U4–U7, deterministic pass execution |
+| G8-CPU-CONTRACT-003 | U5/U6/U8, exact retire contracts |
+| G8-STUDIO-002 | U3-ST1/U7, immutable publication |
+| G8-TARGET-001 | U8-FPGA/U8-ASIC, actual target acceptance |
+| P0-SOURCE-001 | U2/U3, actual root/source identities |
+| P1-LOCK-001, P2-RESOLVE-001 | U1-CW2/U8, lock freshness and exact resolver |
+| P3-GENERAL-002, P3-PROJECTION-001 | U3/U4, generic compiler and legacy regression |
+| P4-COMPONENT-002, P4-SCALAR-001 | U3/U6, typed structural components and validator |
+| P5-CIRCT-001, P5-CLI-002 | U3-CW2/U6, actual candidate backend and CLI |
+| P6-LADDER-001, P6-ORCH-003, P6-SCALAR-002 | U7/U8, independent reference/ladder and real coordinator |
+| P7-SCHED-001 | U5, state/schedule admission |
+| P8-IP-001, P8-SRF-002 | U5/U6, IP/SRF/ports, independent evidence |
+| P9-CPU-001 | U6/U8, CPU closure |
+| P10-PILOT-001 | U8-FPGA, target pilot |
+
+## Различать исторические release gates
+
+| R | [v0.2 releases](../circuitweave/05_Releases.md) | [Automation releases](../circuitweave/11_Compiler_Pipeline_Automation_Master_Plan.md) |
+|---|---|---|
+| R0 | contracts/docs/skeleton — U0 | clean baseline — U0/U7 |
+| R1 | binding/exact identity — U1/U2 | genuine source-derived candidate — U3, original verifier requirements сохраняются |
+| R2 | scalar RTL independent — U7/U8 | accepted scalar — U7/U8 |
+| R3 | clocked/scheduler — U5 | sequential slice — U5/U8 |
+| R4 | memory provider/SRF — U5/U6 | FPGA — U8-FPGA |
+| R5 | scalar CPU slice — U6 | Processor subsystem — U6/U8 |
+| R6 | FPGA pilot — U8-FPGA | ASIC — U8-ASIC |
+
+M0-P/M8-P — дополнительные локальные результаты, не автоматическое закрытие R1 original Q gate. M6-P — по запросу независимое наблюдение, не синоним emission. Сохранить original R0–R6 No-Go; v0.2 не обещает full CPU/ASIC. [07](07_EXECUTION_PACKAGES.md) включает все 16 CW-INT зависимостей, [08](08_SEMANTIC_SLICES.md) развивает все A/B/T/M/S/H/V gates и S0–S8, включая V0–V7.
+
+## Проверка глав новой семантической карты
+
+| Источник | Где детализирован |
+|---|---|
+| 00 A0–A2 | S0, owners/intent taxonomy and ADR |
+| 01 B1 | S1/S2, CFG/SSA and effects |
+| 02 T1–T3 | S3/S7, six modes, transition and channels |
+| 03 M1–M3 | S4, logical regions/alias/ports |
+| 04 S1 | S5, schedule constraint/certificate |
+| 05 H1–H3 | S6, canonical materialization/Design Set/rollback |
+| 06 V1–V3 | V0–V7, independent scenario/evidence |
+| 07 S0–S8, INV-01–20 | All slices, corpus, optimization/cache/DSE and Studio projections |
+| REFERENCES | Provider feasibility probes, exact release/ADR, no automatic adoption |
+
+INV-01–05 + 15–18: S0/S1/S2/S6; INV-06–08: S3–S6; INV-09–11: V/physical; INV-12–14: policy + U3/U7; INV-19–20: E/Q evidence + S8. Source-specific acceptance details remain in original chapters. No coverage percentage or implemented claim. [Audit](06_AUDIT_2026-12-06.md).
