@@ -82,7 +82,12 @@ try
 {
     string workspace = Path.Combine(transportRoot, "workspace");
     Directory.CreateDirectory(workspace);
+    string priorPublication = Path.Combine(workspace, "manifest.json");
+    byte[] priorPublicationBytes = "prior-publication"u8.ToArray();
+    File.WriteAllBytes(priorPublication, priorPublicationBytes);
     string resultPath = Path.Combine(transportRoot, "result.json");
+    byte[] priorResultBytes = "prior-result"u8.ToArray();
+    File.WriteAllBytes(resultPath, priorResultBytes);
     foreach (string mode in new[] { "Prototype", "Engineering", "Qualification" })
     {
         using var capturedError = new StringWriter(System.Globalization.CultureInfo.InvariantCulture);
@@ -100,10 +105,51 @@ try
         finally { Console.SetError(originalError); }
 
         if (exitCode != 2 || !capturedError.ToString().Contains("CWHLS2010", StringComparison.Ordinal) ||
-            File.Exists(resultPath) || Directory.EnumerateFileSystemEntries(workspace).Any())
+            !File.ReadAllBytes(resultPath).SequenceEqual(priorResultBytes) ||
+            !File.ReadAllBytes(priorPublication).SequenceEqual(priorPublicationBytes) ||
+            Directory.EnumerateFileSystemEntries(workspace).Count() != 1)
             throw new InvalidOperationException($"The {mode} policy transport must fail closed before reading the request or changing publication state.");
+    }
+
+    // Missing or incomplete policy arguments must also fail before request access.
+    using (var capturedError = new StringWriter(System.Globalization.CultureInfo.InvariantCulture))
+    {
+        TextWriter originalError = Console.Error;
+        int exitCode;
+        try
+        {
+            Console.SetError(capturedError);
+            exitCode = await CircuitWeave.Cli.Program.Main([
+                "csharp-hls", "produce", "--request", Path.Combine(transportRoot, "missing-request.json"),
+                "--request-sha256", new string('a', 64), "--workspace", workspace,
+                "--validation-mode", "Prototype"]);
+        }
+        finally { Console.SetError(originalError); }
+        if (exitCode != 2 || !capturedError.ToString().Contains("CWHLS2010", StringComparison.Ordinal) ||
+            !File.ReadAllBytes(resultPath).SequenceEqual(priorResultBytes) ||
+            !File.ReadAllBytes(priorPublication).SequenceEqual(priorPublicationBytes))
+            throw new InvalidOperationException("Incomplete policy arguments must refuse without changing prior publication state.");
+    }
+
+    // The pre-policy legacy CLI route remains intact and reaches its established input failure.
+    using (var capturedError = new StringWriter(System.Globalization.CultureInfo.InvariantCulture))
+    {
+        TextWriter originalError = Console.Error;
+        int exitCode;
+        try
+        {
+            Console.SetError(capturedError);
+            exitCode = await CircuitWeave.Cli.Program.Main([
+                "csharp-hls", "produce", "--request", Path.Combine(transportRoot, "missing-request.json"),
+                "--request-sha256", new string('a', 64), "--workspace", workspace]);
+        }
+        finally { Console.SetError(originalError); }
+        if (exitCode != 2 || !capturedError.ToString().Contains("CWHLS2003", StringComparison.Ordinal) ||
+            !File.ReadAllBytes(resultPath).SequenceEqual(priorResultBytes) ||
+            !File.ReadAllBytes(priorPublication).SequenceEqual(priorPublicationBytes))
+            throw new InvalidOperationException("The legacy route must retain its established refusal code and preserve prior publication state.");
     }
 }
 finally { Directory.Delete(transportRoot, recursive: true); }
 
-Console.WriteLine("Core policy reader: shared v1 pair, typed resolution, and fail-closed CLI transport passed.");
+Console.WriteLine("Core policy reader: shared v1 pair, typed resolution, no-write policy refusals, and strict legacy transport passed.");

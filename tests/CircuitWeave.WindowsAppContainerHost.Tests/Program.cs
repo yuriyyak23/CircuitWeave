@@ -91,6 +91,15 @@ try
         ungrantedNuGetCacheResult.AppContainerProfileDeleted)
         throw new InvalidOperationException("Out-of-sandbox NUGET_PACKAGES environment path was not refused before process creation.");
     Console.WriteLine("PASS NUGET_PACKAGES environment path outside explicit sandbox read grants refused before launch.");
+    var ungrantedProgramFiles = baseRequest with
+    {
+        Environment = baseRequest.Environment.Add("PROGRAMFILES(X86)", Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86))
+    };
+    WindowsAppContainerProcessHostV1.Result ungrantedProgramFilesResult = WindowsAppContainerProcessHostV1.Run(ungrantedProgramFiles);
+    if (ungrantedProgramFilesResult.Status != "Refused" || ungrantedProgramFilesResult.ExitCode is not null ||
+        ungrantedProgramFilesResult.AppContainerProfileDeleted)
+        throw new InvalidOperationException("Out-of-sandbox PROGRAMFILES(X86) environment path was not refused before process creation.");
+    Console.WriteLine("PASS PROGRAMFILES(X86) environment path outside explicit sandbox read grants refused before launch.");
     var request = baseRequest with
     {
         DirectoryJunctions = [new("app/authorized-output-junction", "output")],
@@ -282,6 +291,7 @@ try
     if (!SHA256.HashData(outsideBefore).SequenceEqual(SHA256.HashData(File.ReadAllBytes(outside))))
         throw new InvalidOperationException("Outside sentinel changed during AppContainer execution.");
     Console.WriteLine("PASS capability-free AppContainer: explicit junction write allowed; outside TEMP read/write and loopback denied.");
+    Console.WriteLine("APP_CONTAINER_KNOWN_FOLDERS " + result.GetProperty("nugetEnvironment").GetRawText());
     Console.WriteLine("APP_CONTAINER_RESULT " + JsonSerializer.Serialize(run));
 
     using var sdkVersionProcess = new Process
@@ -375,6 +385,7 @@ try
             .Add("DOTNET_CLI_HOME", userProfile)
             .Add("USERPROFILE", userProfile).Add("APPDATA", userProfile)
             .Add("LOCALAPPDATA", localAppData).Add("TEMP", temp).Add("TMP", temp)
+        .Add("PROGRAMFILES(X86)", stagedSdkRoot).Add("PROGRAMFILES", stagedSdkRoot)
             .Add("NUGET_PACKAGES", Path.Combine(stagedSdkRoot, "nuget", "packages")),
         [new(stagedSdkRoot), new(restoreProject)], [new(output), new(temp), new(localAppData), new(userProfile)], 120, 1536L << 20);
     WindowsAppContainerProcessHostV1.Result restoreRun = WindowsAppContainerProcessHostV1.Run(restoreRequest);
@@ -601,7 +612,10 @@ static WindowsAppContainerProcessHostV1.Request Request(WindowsAppContainerProce
             .Add("DOTNET_ROOT", tools)
             .Add("DOTNET_ROOT_X64", tools)
             .Add("DOTNET_MULTILEVEL_LOOKUP", "0")
-            .Add("DOTNET_CLI_TELEMETRY_OPTOUT", "1"),
+        .Add("DOTNET_CLI_TELEMETRY_OPTOUT", "1")
+        .Add("USERPROFILE", userProfile)
+        .Add("APPDATA", userProfile)
+        .Add("LOCALAPPDATA", localAppData),
         [new(tools), new(app)], [new(output), new(temp), new(localAppData), new(userProfile)], 30, 512L << 20);
 
 static string GetFileAclSddl(string path) => new FileInfo(path).GetAccessControl(AccessControlSections.Access)
@@ -791,7 +805,15 @@ static int Probe(string mode, string[] probeArgs)
         outsideReadDenied,
         loopbackDenied,
         networkDiagnostic,
-        processId = Environment.ProcessId
+        processId = Environment.ProcessId,
+        nugetEnvironment = new
+        {
+            appData = Environment.GetEnvironmentVariable("APPDATA"),
+            localAppData = Environment.GetEnvironmentVariable("LOCALAPPDATA"),
+            userProfile = Environment.GetEnvironmentVariable("USERPROFILE"),
+            specialFolders = Enum.GetValues<Environment.SpecialFolder>()
+                .Select(folder => new { id = (int)folder, name = folder.ToString(), path = Environment.GetFolderPath(folder) })
+        }
     }));
     return 0;
 }

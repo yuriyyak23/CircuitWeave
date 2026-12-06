@@ -561,10 +561,10 @@ public static class WindowsAppContainerProcessHostV1
                 throw new InvalidDataException("Sanitized environment contains an invalid variable.");
             if (name is not ("DOTNET_ROOT" or "DOTNET_ROOT_X64" or "DOTNET_MULTILEVEL_LOOKUP" or
                 "DOTNET_CLI_TELEMETRY_OPTOUT" or "DOTNET_SKIP_FIRST_TIME_EXPERIENCE" or "DOTNET_CLI_HOME" or "NUGET_PACKAGES" or
-                "USERPROFILE" or "APPDATA" or "LOCALAPPDATA" or "TEMP" or "TMP") &&
+                "USERPROFILE" or "APPDATA" or "LOCALAPPDATA" or "TEMP" or "TMP" or "PROGRAMFILES(X86)" or "PROGRAMFILES") &&
                 !name.StartsWith("CW_", StringComparison.Ordinal))
                 throw new InvalidDataException("Only explicit .NET runtime variables and CircuitWeave probe variables are allowed.");
-            if (name is "DOTNET_CLI_HOME" or "NUGET_PACKAGES" or "USERPROFILE" or "APPDATA" or "LOCALAPPDATA" or "TEMP" or "TMP")
+            if (name is "DOTNET_CLI_HOME" or "NUGET_PACKAGES" or "USERPROFILE" or "APPDATA" or "LOCALAPPDATA" or "TEMP" or "TMP" or "PROGRAMFILES(X86)" or "PROGRAMFILES")
             {
                 string path = System.IO.Path.GetFullPath(value);
                 bool writeHome = name is "DOTNET_CLI_HOME" or "USERPROFILE" or "APPDATA" or "LOCALAPPDATA" or "TEMP" or "TMP";

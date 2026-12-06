@@ -94,6 +94,12 @@ try
     Refuse(() => P06P02ReceiptMappingV1.Map(evidence, bindingId, symbol, rawOutput,
         authorityPayload, root, new[] { files[0], files[0] }),
         "duplicate artifact path must refuse");
+    if (OperatingSystem.IsWindows())
+        Refuse(() => P06P02ReceiptMappingV1.Map(evidence, bindingId, symbol, rawOutput,
+            authorityPayload, root, new[]
+            {
+                files[0], new VerificationRtlFile("PROOF-A.BIN", Hash(bytesA))
+            }), "Windows case-aliased artifact path must refuse");
     Refuse(() => P06P02ReceiptMappingV1.Map(evidence, bindingId, symbol, rawOutput,
         authorityPayload, root, new[] { new VerificationRtlFile(fileA, Hash(bytesA)) }),
         "absolute artifact path must refuse");

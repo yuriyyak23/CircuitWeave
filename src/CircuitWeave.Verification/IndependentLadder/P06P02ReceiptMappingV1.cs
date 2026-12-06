@@ -205,9 +205,11 @@ internal static class P06P02ReceiptMappingV1
 
     private static string HashFiles(string root, IReadOnlyList<VerificationRtlFile> artifacts)
     {
+        StringComparer pathComparer = OperatingSystem.IsWindows()
+            ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
         if (string.IsNullOrWhiteSpace(root) || artifacts is null || artifacts.Count is < 1 or > 128 ||
             artifacts.Any(x => x is null || string.IsNullOrWhiteSpace(x.RelativePath) || !IsSha256(x.Sha256)) ||
-            artifacts.Select(x => x.RelativePath).Distinct(StringComparer.Ordinal).Count() != artifacts.Count)
+            artifacts.Select(x => x.RelativePath).Distinct(pathComparer).Count() != artifacts.Count)
             throw new InvalidOperationException("Bounded, unique artifact pins are required.");
         string fullRoot = Path.GetFullPath(root);
         if (!Directory.Exists(fullRoot) || HasReparseAncestor(fullRoot))
