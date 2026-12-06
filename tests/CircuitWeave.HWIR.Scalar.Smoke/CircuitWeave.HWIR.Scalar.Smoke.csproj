@@ -1,4 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup><OutputType>Exe</OutputType></PropertyGroup>
-  <ItemGroup><ProjectReference Include="../../src/CircuitWeave.HWIR/CircuitWeave.HWIR.csproj" /></ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/CircuitWeave.HWIR/CircuitWeave.HWIR.csproj" />
+    <ProjectReference Include="../../src/CircuitWeave.Verification/CircuitWeave.Verification.csproj" />
+    <None Include="Fixtures/core-run-20261206-candidate-handoff-v2.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>

@@ -20,6 +20,9 @@ using CircuitWeave.HWIR;
 if (args.Length == 1 && args[0] == "exact-file-grant-policy-probe")
     return ExactFileGrantPolicyProbe();
 
+if ((args.Length is 5 or 7) && args[0] == "msbuild-import-observer-probe")
+    return MsBuildImportObservationProbe.Run(args[1..]);
+
 if (args.Length == 9 && args[0] == "capture-project-probe")
 {
     string captureOutputPath = args[5];
@@ -65,7 +68,7 @@ if (args.Length == 9 && args[0] == "capture-project-probe")
 
 if (args.Length > 0 && args[0] is "appcontainer-probe" or "appcontainer-sleep-probe" or
     "appcontainer-file-write-probe" or "appcontainer-file-write-fail-probe" or "appcontainer-alias-probe" or
-    "appcontainer-root-anchor-probe")
+    "appcontainer-root-anchor-probe" or "appcontainer-identity-probe")
 {
     try { return Probe(args[0], args[1..]); }
     catch (Exception ex)
@@ -169,6 +172,58 @@ try
             throw new InvalidOperationException("Sandbox anchor grant did not permit attributes-only traversal: " +
                 rootAnchorDocument.RootElement);
     Console.WriteLine("PASS AppContainer can inspect the exact private sandbox-root attributes but cannot list it; root DACL is restored.");
+    string identityMarker = Path.Combine(output, "suspended-child-identity.json");
+    WindowsAppContainerProcessHostV1.SuspendedChildIdentity? observedIdentity = null;
+    var identityRequest = baseRequest with
+    {
+        Arguments = ["appcontainer-identity-probe", identityMarker],
+        DirectoryJunctions = [new("app/authorized-output-junction", "output")],
+        Environment = baseRequest.Environment.Add("CW_PROBE_JUNCTION_OUTPUT", outputJunction),
+        SuspendedChildCreated = identity =>
+        {
+            if (File.Exists(identityMarker))
+                throw new InvalidOperationException("Child wrote its marker before the suspended-child hook.");
+            using Process child = Process.GetProcessById(checked((int)identity.ProcessId));
+            if (child.HasExited || child.StartTime.ToUniversalTime().ToFileTimeUtc() != identity.CreationTimeFileTimeUtc)
+                throw new InvalidOperationException("Suspended-child identity did not match the live process start time.");
+            observedIdentity = identity;
+        }
+    };
+    WindowsAppContainerProcessHostV1.Result identityRun = WindowsAppContainerProcessHostV1.Run(identityRequest);
+    if (identityRun.Status != "CandidateOnly" || identityRun.ExitCode != 0 || !File.Exists(identityMarker) ||
+        observedIdentity is null || !identityRun.AppContainerProfileDeleted || !identityRun.JobClosed ||
+        !identityRun.AclsRestored)
+        throw new InvalidOperationException("Suspended-child identity handoff failed: " +
+            string.Join(" | ", identityRun.Diagnostics) + " | result=" + JsonSerializer.Serialize(identityRun));
+    using (JsonDocument identityDocument = JsonDocument.Parse(File.ReadAllBytes(identityMarker)))
+        if (identityDocument.RootElement.GetProperty("processId").GetUInt32() != observedIdentity.ProcessId)
+            throw new InvalidOperationException("Suspended-child callback identity did not map to the launched child PID.");
+    Console.WriteLine("PASS host identity hook observed the exact AppContainer child while suspended, before its marker write.");
+
+    string callbackFailureMarker = Path.Combine(output, "suspended-child-callback-failure.json");
+    WindowsAppContainerProcessHostV1.SuspendedChildIdentity? failedCallbackIdentity = null;
+    WindowsAppContainerProcessHostV1.Result callbackFailureRun = WindowsAppContainerProcessHostV1.Run(baseRequest with
+    {
+        Arguments = ["appcontainer-identity-probe", callbackFailureMarker],
+        DirectoryJunctions = [new("app/authorized-output-junction", "output")],
+        Environment = baseRequest.Environment.Add("CW_PROBE_JUNCTION_OUTPUT", outputJunction),
+        SuspendedChildCreated = identity =>
+        {
+            failedCallbackIdentity = identity;
+            if (File.Exists(callbackFailureMarker))
+                throw new InvalidOperationException("Child ran before the failing hook.");
+            throw new InvalidOperationException("intentional suspended-child callback failure");
+        }
+    });
+    if (callbackFailureRun.Status != "Refused" || callbackFailureRun.ExitCode is not null ||
+        File.Exists(callbackFailureMarker) || failedCallbackIdentity is null ||
+        callbackFailureRun.Diagnostics.All(message => !message.Contains("Suspended child identity callback failed", StringComparison.Ordinal)) ||
+        !callbackFailureRun.AppContainerProfileDeleted || !callbackFailureRun.JobClosed ||
+        !callbackFailureRun.AclsRestored || IsSameProcessRunning(failedCallbackIdentity))
+        throw new InvalidOperationException("Throwing suspended-child callback did not fail closed and clean up the child: " +
+            string.Join(" | ", callbackFailureRun.Diagnostics) + " | result=" + JsonSerializer.Serialize(callbackFailureRun));
+    Console.WriteLine("PASS throwing identity hook prevented resume and terminated/cleaned the assigned child.");
+
     var ungrantedNuGetCache = baseRequest with
     {
         Environment = baseRequest.Environment.Add("NUGET_PACKAGES", Path.GetTempPath())
@@ -508,6 +563,167 @@ try
         assetsSha256 = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(assetsFile))),
         stagedSdk.ClosureCompleteness, stagedSdk.Provenance
     }));
+
+    string importFixture = Path.Combine(restoreProject, "import-observer-fixture");
+    Directory.CreateDirectory(importFixture);
+    string importProject = Path.Combine(importFixture, "ImportProbe.proj");
+    string firstImport = Path.Combine(importFixture, "First.props");
+    string secondImport = Path.Combine(importFixture, "Second.props");
+    string sharedImport = Path.Combine(importFixture, "Shared.props");
+    File.WriteAllText(importProject,
+        "<Project><PropertyGroup><IncludeShared>true</IncludeShared></PropertyGroup>" +
+        "<Import Project=\"First.props\" /><Import Project=\"Second.props\" /></Project>",
+        new UTF8Encoding(false));
+    File.WriteAllText(firstImport,
+        "<Project><Import Project=\"Shared.props\" Condition=\"'$(IncludeShared)' == 'true'\" />" +
+        "<Import Project=\"MissingNested.props\" Condition=\"Exists('MissingNested.props')\" /></Project>",
+        new UTF8Encoding(false));
+    File.WriteAllText(secondImport,
+        "<Project><Import Project=\"Shared.props\" Condition=\"'$(IncludeShared)' == 'true'\" /></Project>",
+        new UTF8Encoding(false));
+    File.WriteAllText(sharedImport, "<Project><PropertyGroup><ProbeImport>present</ProbeImport></PropertyGroup></Project>",
+        new UTF8Encoding(false));
+    string observerRunnerDirectory = Path.Combine(restoreProject, "msbuild-import-observer-runner");
+    CopyDirectory(Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory), observerRunnerDirectory);
+    string observerRunnerAssembly = Path.Combine(observerRunnerDirectory, "CircuitWeave.WindowsAppContainerHost.Tests.dll");
+    string observerOutput = Path.Combine(output, "synthetic-msbuild-import-observation.json");
+    byte[] importProjectBytes = File.ReadAllBytes(importProject);
+    byte[] sharedImportBytes = File.ReadAllBytes(sharedImport);
+    byte[] observerRequest = JsonSerializer.SerializeToUtf8Bytes(new
+    {
+        schema = "circuitweave.msbuild-import-observation-request/v1",
+        sdkVersion,
+        sdkManifestSha256 = stagedSdk.ManifestSha256,
+        projectRelativePath = Path.GetRelativePath(root, importProject).Replace('\\', '/'),
+        projectBytes = importProjectBytes.LongLength,
+        projectSha256 = Convert.ToHexStringLower(SHA256.HashData(importProjectBytes)),
+        expectedImportRelativePath = Path.GetRelativePath(root, sharedImport).Replace('\\', '/'),
+        expectedImportBytes = sharedImportBytes.LongLength,
+        expectedImportSha256 = Convert.ToHexStringLower(SHA256.HashData(sharedImportBytes)),
+        maxResolvedImports = 128,
+        maxInputBytes = 8 * 1024 * 1024,
+        maxTotalInputBytes = 32 * 1024 * 1024,
+        maxOutputBytes = 1024 * 1024,
+        prohibitedActions = new[] { "Build", "targets", "restore", "Csc" }
+    });
+    string observerRequestSha256 = Convert.ToHexStringLower(SHA256.HashData(observerRequest));
+    WindowsAppContainerProcessHostV1.Result importObserverRun = WindowsAppContainerProcessHostV1.Run(
+        restoreRequest with
+        {
+            Arguments = [observerRunnerAssembly, "msbuild-import-observer-probe", importProject,
+                stagedSdkRoot, sdkVersion, observerOutput],
+            WorkingDirectory = restoreProject,
+            ActiveProcessLimit = 1,
+            TimeoutSeconds = 120,
+            JobMemoryLimitBytes = 1536L << 20
+        });
+    if (importObserverRun.Status != "CandidateOnly" || importObserverRun.ExitCode != 0 || importObserverRun.TimedOut ||
+        !importObserverRun.AppContainerProfileDeleted || !importObserverRun.JobClosed || !importObserverRun.AclsRestored ||
+        !File.Exists(observerOutput))
+        throw new InvalidOperationException("Synthetic ProjectCollection import observer failed in AppContainer: " +
+            JsonSerializer.Serialize(importObserverRun));
+    byte[] observerOutputBytes = File.ReadAllBytes(observerOutput);
+    if (observerOutputBytes.Length > 1024 * 1024)
+        throw new InvalidDataException("Synthetic ProjectCollection observer output exceeded its parent-side bound.");
+    string importEvidenceDirectory = Path.Combine(Directory.GetCurrentDirectory(), "TempEnv",
+        "msbuild-import-observation-appcontainer-" + DateTime.UtcNow.ToString("yyyyMMddTHHmmssfffZ", System.Globalization.CultureInfo.InvariantCulture));
+    Directory.CreateDirectory(importEvidenceDirectory);
+    File.WriteAllBytes(Path.Combine(importEvidenceDirectory, "request.json"), observerRequest);
+    File.WriteAllBytes(Path.Combine(importEvidenceDirectory, "observation.json"), observerOutputBytes);
+    using (JsonDocument observedImports = JsonDocument.Parse(observerOutputBytes))
+    {
+        JsonElement observation = observedImports.RootElement;
+        JsonElement resolvedImports = observation.GetProperty("resolvedImports");
+        JsonElement attempts = observation.GetProperty("rootImportAttempts");
+        JsonElement allAttempts = observation.GetProperty("importAttempts");
+        bool expectedImportSeen = resolvedImports.EnumerateArray().Count(row =>
+            row.GetProperty("importedRelativePath").GetString() == Path.GetRelativePath(root, sharedImport).Replace('\\', '/') &&
+            row.GetProperty("importedBytes").GetInt64() == sharedImportBytes.LongLength &&
+            row.GetProperty("importedSha256").GetString() == Convert.ToHexStringLower(SHA256.HashData(sharedImportBytes))) == 2;
+        bool missingNestedAttemptNotResolved = allAttempts.EnumerateArray().Any(row =>
+            row.GetProperty("importerRelativePath").GetString() == Path.GetRelativePath(root, firstImport).Replace('\\', '/') &&
+            row.GetProperty("expression").GetString() == "MissingNested.props" &&
+            row.GetProperty("condition").GetString()?.Contains("Exists", StringComparison.OrdinalIgnoreCase) == true &&
+            row.GetProperty("resolvedEdge").ValueKind == JsonValueKind.False &&
+            row.GetProperty("diagnosticConditionValue").ValueKind == JsonValueKind.False);
+        bool nestedConditionalMatched = allAttempts.EnumerateArray().Count(row =>
+            row.GetProperty("expression").GetString() == "Shared.props" &&
+            row.GetProperty("condition").GetString()?.Contains("IncludeShared", StringComparison.Ordinal) == true &&
+            row.GetProperty("diagnosticConditionValue").ValueKind == JsonValueKind.True &&
+            row.GetProperty("resolvedEdge").ValueKind == JsonValueKind.True) == 2;
+        if (observation.GetProperty("schema").GetString() != "circuitweave.msbuild-import-observation/v2" ||
+            observation.GetProperty("status").GetString() != "Observed" ||
+            observation.GetProperty("scope").GetString() != "ResolvedEdgesOnly" ||
+            observation.GetProperty("sdkClosure").GetString() != "NotEstablished" ||
+            observation.GetProperty("importAttemptCoverage").GetString() != "LoadedImportXmlSitesObserved" ||
+            observation.GetProperty("sdkVersion").GetString() != sdkVersion ||
+            observation.GetProperty("targetExecutionRequested").GetBoolean() ||
+            observation.GetProperty("cscRequested").GetBoolean() || resolvedImports.GetArrayLength() != 4 ||
+            allAttempts.GetArrayLength() != 5 || attempts.GetArrayLength() != 2 ||
+            !expectedImportSeen || !missingNestedAttemptNotResolved || !nestedConditionalMatched)
+            throw new InvalidDataException("Synthetic ProjectCollection output did not match the bounded resolved-edge-only expectation. " +
+                "resolvedImportCount=" + resolvedImports.GetArrayLength() + "; attemptCount=" + allAttempts.GetArrayLength() +
+                "; expectedImportSeen=" + expectedImportSeen + "; missingNestedAttemptNotResolved=" + missingNestedAttemptNotResolved +
+                "; nestedConditionalMatched=" + nestedConditionalMatched + "; observation=" +
+                (observerOutputBytes.Length <= 16 * 1024 ? Encoding.UTF8.GetString(observerOutputBytes) : "<response over diagnostic bound>"));
+    }
+    File.WriteAllText(secondImport,
+        "<Project><Import Project=\"Shared.props\" Condition=\"'$(IncludeShared)' == 'true'\" />" +
+        "<Import Project=\"Shared.props\" Condition=\"'$(IncludeShared)' == 'true'\" /></Project>",
+        new UTF8Encoding(false));
+    string ambiguousObserverOutput = Path.Combine(output, "synthetic-msbuild-import-observation-ambiguous.json");
+    WindowsAppContainerProcessHostV1.Result ambiguousObserverRun = WindowsAppContainerProcessHostV1.Run(
+        restoreRequest with
+        {
+            Arguments = [observerRunnerAssembly, "msbuild-import-observer-probe", importProject,
+                stagedSdkRoot, sdkVersion, ambiguousObserverOutput],
+            WorkingDirectory = restoreProject,
+            ActiveProcessLimit = 1,
+            TimeoutSeconds = 120,
+            JobMemoryLimitBytes = 1536L << 20
+        });
+    if (ambiguousObserverRun.Status != "CandidateOnly" || ambiguousObserverRun.ExitCode != 0 ||
+        ambiguousObserverRun.TimedOut || !ambiguousObserverRun.AppContainerProfileDeleted ||
+        !ambiguousObserverRun.JobClosed || !ambiguousObserverRun.AclsRestored || !File.Exists(ambiguousObserverOutput))
+        throw new InvalidOperationException("Ambiguous nested-import observation did not fail closed in AppContainer: " +
+            JsonSerializer.Serialize(ambiguousObserverRun));
+    byte[] ambiguousObserverBytes = File.ReadAllBytes(ambiguousObserverOutput);
+    using (JsonDocument ambiguousObservation = JsonDocument.Parse(ambiguousObserverBytes))
+    {
+        JsonElement ambiguousRoot = ambiguousObservation.RootElement;
+        bool ambiguousDuplicate = ambiguousRoot.GetProperty("importAttempts").EnumerateArray().Any(row =>
+            row.GetProperty("importerRelativePath").GetString() == Path.GetRelativePath(root, secondImport).Replace('\\', '/') &&
+            row.GetProperty("expression").GetString() == "Shared.props" &&
+            row.GetProperty("edgeCorrelation").GetString() == "Ambiguous" &&
+            row.GetProperty("resolvedEdge").ValueKind == JsonValueKind.Null);
+        if (ambiguousRoot.GetProperty("status").GetString() != "Incomplete" ||
+            ambiguousRoot.GetProperty("scope").GetString() != "ResolvedEdgesOnly" ||
+            ambiguousRoot.GetProperty("sdkClosureComplete").GetBoolean() ||
+            ambiguousRoot.GetProperty("importAttemptCoverage").GetString() != "IncompleteAmbiguousCorrelation" ||
+            !ambiguousDuplicate)
+            throw new InvalidDataException("Duplicate same-line import sites were not represented as an incomplete correlation.");
+    }
+    byte[] observerHostReceipt = JsonSerializer.SerializeToUtf8Bytes(new
+    {
+        schema = "circuitweave.msbuild-import-observation-host-receipt/v1",
+        status = "CandidateOnly",
+        requestSha256 = observerRequestSha256,
+        responseBytes = observerOutputBytes.Length,
+        responseSha256 = Convert.ToHexStringLower(SHA256.HashData(observerOutputBytes)),
+        isolation = importObserverRun.Isolation,
+        execution = importObserverRun.Execution,
+        admission = importObserverRun.Admission,
+        importObserverRun.ExitCode,
+        importObserverRun.TimedOut,
+        importObserverRun.AppContainerProfileDeleted,
+        importObserverRun.JobClosed,
+        importObserverRun.AclsRestored,
+        closure = "NotEstablished",
+        productionCaptureChanged = false
+    });
+    File.WriteAllBytes(Path.Combine(importEvidenceDirectory, "host-receipt.json"), observerHostReceipt);
+    Console.WriteLine("PASS synthetic ProjectCollection resolved-import probe ran inside capability-free AppContainer; SDK closure remains NotEstablished. " + importEvidenceDirectory);
+
     if (Environment.GetEnvironmentVariable("CW_RUN_8080_OFFLINE_RESTORE") == "1")
     {
         string sourceSnapshot = Environment.GetEnvironmentVariable("CW_8080_SNAPSHOT") ??
@@ -515,6 +731,10 @@ try
         string packageInput = Environment.GetEnvironmentVariable("CW_8080_PACKAGE") ??
             throw new InvalidOperationException("CW_8080_PACKAGE is required for the isolated 8080 restore.");
         string sourceTreeSha256 = ComputeTreeSha256(sourceSnapshot);
+        if (sourceTreeSha256 != "2b683885b75fed35339b020296989d57fab913a8a74824ce872dc40de54d9d21")
+            throw new InvalidDataException("Frozen 8080 snapshot hash differs from the authorized post-boundary tree pin.");
+        if (sdkVersion != "11.0.100" || stagedSdk.ManifestSha256 != "9f7b5e622535e5793b946c8b1669fcb90123f91f8aae56e59a5c45cd88b6b171")
+            throw new InvalidDataException("Staged SDK version/manifest differs from the verified observer input pin.");
         string sandboxSource = Path.Combine(restoreProject, "8080-source");
         CopyDirectory(sourceSnapshot, sandboxSource);
         if (ComputeTreeSha256(sandboxSource) != sourceTreeSha256)
@@ -523,6 +743,8 @@ try
         Directory.CreateDirectory(offlineFeed);
         string feedPackage = Path.Combine(offlineFeed, Path.GetFileName(packageInput));
         string packageInputSha256 = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(packageInput)));
+        if (packageInputSha256 != "8bf2e244848021a81502e342d7ae282f60f04c9d57a8c4e2ea5219293941fc71")
+            throw new InvalidDataException("Offline package bytes differ from the authorized package pin.");
         File.Copy(packageInput, feedPackage);
         string feedPackageSha256 = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(feedPackage)));
         if (packageInputSha256 != feedPackageSha256)
@@ -600,10 +822,15 @@ try
         string buildOutput = Path.Combine(output, "8080-build-output");
         string buildLog = Path.Combine(output, "8080-build.log");
         string generatedOutput = Path.Combine(buildOutput, "generated");
+        string? cscProbeInputDirectory = Environment.GetEnvironmentVariable("CW_8080_CSC_PROBE_DIR");
+        string? cscProbeDirectory = null;
+        string? cscProbeTargetPath = null;
+        string? cscProbeTargetSha256 = null;
+        byte[]? cscProbeInputsManifestBytes = null;
         Directory.CreateDirectory(buildOutput);
-        string[] buildArgs =
+        List<string> buildArgumentList =
         [
-            "build", projectPath, "--no-restore", "--configuration", "Release", "--verbosity", "diagnostic",
+            "build", projectPath, "--no-restore", "--framework", "net11.0", "--configuration", "Release", "--verbosity", "diagnostic",
             "-p:BaseIntermediateOutputPath=" + projectObj + Path.DirectorySeparatorChar,
             "-p:MSBuildProjectExtensionsPath=" + projectObj + Path.DirectorySeparatorChar,
             "-p:BaseOutputPath=" + buildOutput + Path.DirectorySeparatorChar,
@@ -613,16 +840,223 @@ try
             "-p:EmitCompilerGeneratedFiles=true", "-p:CompilerGeneratedFilesOutputPath=" + generatedOutput,
             "-flp:logfile=" + buildLog + ";verbosity=diagnostic"
         ];
+        ImmutableDictionary<string, string> buildEnvironment = projectRestoreRequest.Environment;
+        if (!string.IsNullOrWhiteSpace(cscProbeInputDirectory))
+        {
+            string probeInputRoot = Path.GetFullPath(cscProbeInputDirectory);
+            EnsureNoReparsePath(probeInputRoot);
+            cscProbeDirectory = Path.Combine(output, "csc-launch-probe");
+            Directory.CreateDirectory(cscProbeDirectory);
+            string[] probeFiles = ["CscLaunchProbe.exe", "CscLaunchProbe.dll", "CscLaunchProbe.deps.json", "CscLaunchProbe.runtimeconfig.json"];
+            var probePins = new List<object>();
+            foreach (string name in probeFiles)
+            {
+                string source = Path.Combine(probeInputRoot, name);
+                EnsureNoReparsePath(source);
+                byte[] bytes = File.ReadAllBytes(source);
+                if (bytes.Length is < 1 or > 16 * 1024 * 1024)
+                    throw new InvalidDataException("CscLaunchProbe input is missing, empty or oversized: " + name);
+                string sha256 = Convert.ToHexStringLower(SHA256.HashData(bytes));
+                string destination = Path.Combine(cscProbeDirectory, name);
+                File.WriteAllBytes(destination, bytes);
+                if (Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(destination))) != sha256)
+                    throw new InvalidDataException("Staged CscLaunchProbe bytes differ from their source pin: " + name);
+                probePins.Add(new { path = name, bytes = bytes.Length, sha256 });
+            }
+            cscProbeInputsManifestBytes = JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                schema = "circuitweave.8080-csc-launch-probe-inputs/v1",
+                files = probePins
+            });
+            cscProbeTargetPath = Path.Combine(stagedSdkRoot, "sdk", "11.0.100", "Roslyn", "bincore", "csc.exe");
+            EnsureNoReparsePath(cscProbeTargetPath);
+            cscProbeTargetSha256 = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(cscProbeTargetPath)));
+            string probeLogDirectory = Path.Combine(output, "csc-launch-logs");
+            string probeResponseDirectory = Path.Combine(output, "csc-launch-responses");
+            Directory.CreateDirectory(probeLogDirectory);
+            Directory.CreateDirectory(probeResponseDirectory);
+            buildArgumentList.Add("-p:CscToolPath=" + cscProbeDirectory);
+            buildArgumentList.Add("-p:CscToolExe=CscLaunchProbe.exe");
+            buildEnvironment = buildEnvironment
+                .SetItem("CW_CSC_PROBE_TARGET_PATH", cscProbeTargetPath)
+                .SetItem("CW_CSC_PROBE_EXPECTED_PATH", cscProbeTargetPath)
+                .SetItem("CW_CSC_PROBE_EXPECTED_SHA256", cscProbeTargetSha256)
+                .SetItem("CW_CSC_PROBE_LOG_DIRECTORY", probeLogDirectory)
+                .SetItem("CW_CSC_PROBE_RSP_DIRECTORY", probeResponseDirectory);
+        }
+        string[] buildArgs = buildArgumentList.ToArray();
+        var buildRootGlobals = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < buildArgs.Length; i++)
+        {
+            string argument = buildArgs[i];
+            if (argument is "--configuration" or "--framework")
+            {
+                if (i + 1 >= buildArgs.Length) throw new InvalidDataException("Build argv omitted a value for " + argument);
+                string propertyName = argument == "--configuration" ? "Configuration" : "TargetFramework";
+                if (!buildRootGlobals.TryAdd(propertyName, buildArgs[++i]))
+                    throw new InvalidDataException("Build argv duplicated root global property " + propertyName);
+                continue;
+            }
+            if (!argument.StartsWith("-p:", StringComparison.OrdinalIgnoreCase)) continue;
+            int equals = argument.IndexOf('=', 3);
+            if (equals <= 3) throw new InvalidDataException("Build argv has malformed property assignment: " + argument);
+            string name = argument[3..equals];
+            string value = argument[(equals + 1)..];
+            if (!buildRootGlobals.TryAdd(name, value))
+                throw new InvalidDataException("Build argv duplicated root global property " + name);
+        }
+        if (buildRootGlobals.GetValueOrDefault("TargetFramework") != "net11.0" ||
+            buildRootGlobals.GetValueOrDefault("Configuration") != "Release" ||
+            buildRootGlobals.Count < 11)
+            throw new InvalidDataException("Could not reconstruct the exact build root globals for the selected TFM/configuration.");
+        byte[] buildGlobalPropertiesBytes = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            schema = "circuitweave.msbuild-root-global-properties/v1",
+            properties = buildRootGlobals.Select(pair => new { name = pair.Key, value = pair.Value }).ToArray()
+        });
+        if (buildGlobalPropertiesBytes.Length > 64 * 1024)
+            throw new InvalidDataException("Build root globals exceeded the observer request bound.");
+        string buildGlobalPropertiesSha256 = Convert.ToHexStringLower(SHA256.HashData(buildGlobalPropertiesBytes));
         byte[] buildRequestBytes = JsonSerializer.SerializeToUtf8Bytes(new
         {
             schema = "circuitweave.8080-build-request/v1", sourceTreeSha256, requestSha256,
-            arguments = buildArgs, activeProcessLimit = 4, jobMemoryLimitBytes = 1536L << 20,
+            arguments = buildArgs, globalPropertiesSha256 = buildGlobalPropertiesSha256,
+            cscProbeInputsSha256 = cscProbeInputsManifestBytes is null ? null : Convert.ToHexStringLower(SHA256.HashData(cscProbeInputsManifestBytes)),
+            cscProbeTargetSha256, activeProcessLimit = 4, jobMemoryLimitBytes = 1536L << 20,
             network = "AppContainerCapabilityFree"
         });
+        if (File.Exists(projectAssets) && File.Exists(Path.Combine(projectObj, "emu8080.Core.csproj.nuget.g.props")) &&
+            File.Exists(Path.Combine(projectObj, "emu8080.Core.csproj.nuget.g.targets")))
+        {
+            string projectSha256 = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(projectPath)));
+            string projectAssetsSha256 = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(projectAssets)));
+            string nugetPropsPath = Path.Combine(projectObj, "emu8080.Core.csproj.nuget.g.props");
+            string nugetTargetsPath = Path.Combine(projectObj, "emu8080.Core.csproj.nuget.g.targets");
+            object[] generatedNuGetFiles = [
+                new { relativePath = Path.GetRelativePath(root, nugetPropsPath).Replace('\\', '/'),
+                    bytes = new FileInfo(nugetPropsPath).Length, sha256 = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(nugetPropsPath))) },
+                new { relativePath = Path.GetRelativePath(root, nugetTargetsPath).Replace('\\', '/'),
+                    bytes = new FileInfo(nugetTargetsPath).Length, sha256 = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(nugetTargetsPath))) }
+            ];
+            string observerGlobalsPath = Path.Combine(restoreProject, "8080-msbuild-root-globals.json");
+            string observerRequestPath = Path.Combine(restoreProject, "8080-msbuild-import-observation-request.json");
+            string observerOutputPath = Path.Combine(output, "8080-msbuild-import-observation.json");
+            File.WriteAllBytes(observerGlobalsPath, buildGlobalPropertiesBytes);
+            byte[] observerRequestBytes = JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                schema = "circuitweave.8080-msbuild-import-observation-request/v1",
+                runId = runArtifactsDirectory is null ? "not-artifacted" : Path.GetFileName(runArtifactsDirectory),
+                sourceSnapshotRelativePath = Path.GetRelativePath(Directory.GetCurrentDirectory(), sourceSnapshot).Replace('\\', '/'),
+                sourceTreeSha256, packageInputSha256, projectSha256, sdkVersion,
+                sdkManifestSha256 = stagedSdk.ManifestSha256,
+                projectAssetsRelativePath = Path.GetRelativePath(root, projectAssets).Replace('\\', '/'),
+                projectAssetsSha256,
+                generatedNuGetFiles,
+                targetFramework = buildRootGlobals["TargetFramework"],
+                configuration = buildRootGlobals["Configuration"],
+                buildRequestSha256 = Convert.ToHexStringLower(SHA256.HashData(buildRequestBytes)),
+                globalPropertiesSha256 = buildGlobalPropertiesSha256,
+                globalProperties = buildRootGlobals.Select(pair => new { name = pair.Key, value = pair.Value }).ToArray(),
+                requestedOperation = "ProjectCollection.LoadProjectOnly",
+                targetsRequested = false,
+                buildRequested = false,
+                restoreRequested = false,
+                cscRequested = false,
+                maxResolvedImports = 512,
+                maxImportAttempts = 512,
+                maxInputBytes = 8 * 1024 * 1024,
+                maxTotalInputBytes = 64 * 1024 * 1024,
+                maxOutputBytes = 4 * 1024 * 1024,
+                closure = "NotEstablished",
+                sdkClosureComplete = false
+            });
+            if (observerRequestBytes.Length > 128 * 1024)
+                throw new InvalidDataException("8080 observer request exceeded its byte bound.");
+            File.WriteAllBytes(observerRequestPath, observerRequestBytes);
+            string fresh8080ObserverRunnerAssembly = Path.Combine(observerRunnerDirectory, "CircuitWeave.WindowsAppContainerHost.Tests.dll");
+            WindowsAppContainerProcessHostV1.Result fresh8080ObserverRun = WindowsAppContainerProcessHostV1.Run(
+                projectRestoreRequest with
+                {
+                    Arguments = [fresh8080ObserverRunnerAssembly, "msbuild-import-observer-probe", projectPath,
+                        stagedSdkRoot, sdkVersion, observerOutputPath, observerGlobalsPath, observerRequestPath],
+                    WorkingDirectory = stagedSdkRoot,
+                    ActiveProcessLimit = 1,
+                    TimeoutSeconds = 120,
+                    JobMemoryLimitBytes = 1536L << 20
+                });
+            if (fresh8080ObserverRun.Status != "CandidateOnly" || fresh8080ObserverRun.ExitCode != 0 || fresh8080ObserverRun.TimedOut ||
+                !fresh8080ObserverRun.AppContainerProfileDeleted || !fresh8080ObserverRun.JobClosed || !fresh8080ObserverRun.AclsRestored ||
+                !File.Exists(observerOutputPath))
+                throw new InvalidOperationException("Fresh 8080 ProjectCollection observer refused or failed; target build was not launched. " +
+                    JsonSerializer.Serialize(fresh8080ObserverRun));
+            byte[] fresh8080ObserverOutputBytes = File.ReadAllBytes(observerOutputPath);
+            if (fresh8080ObserverOutputBytes.Length > 4 * 1024 * 1024)
+                throw new InvalidDataException("Fresh 8080 ProjectCollection observation exceeded its output bound.");
+            using (JsonDocument observedProject = JsonDocument.Parse(fresh8080ObserverOutputBytes))
+            {
+                JsonElement observed = observedProject.RootElement;
+                if (observed.GetProperty("scope").GetString() != "ResolvedEdgesOnly" ||
+                    observed.GetProperty("sdkClosure").GetString() != "NotEstablished" ||
+                    observed.GetProperty("sdkClosureComplete").GetBoolean() ||
+                    observed.GetProperty("observationRequestSha256").GetString() != Convert.ToHexStringLower(SHA256.HashData(observerRequestBytes)) ||
+                    observed.GetProperty("sourceTreeSha256").GetString() != sourceTreeSha256 ||
+                    observed.GetProperty("packageInputSha256").GetString() != packageInputSha256 ||
+                    observed.GetProperty("projectSha256").GetString() != projectSha256 ||
+                    observed.GetProperty("sdkManifestSha256").GetString() != stagedSdk.ManifestSha256 ||
+                    observed.GetProperty("projectAssetsSha256").GetString() != projectAssetsSha256 ||
+                    observed.GetProperty("buildRequestSha256").GetString() != Convert.ToHexStringLower(SHA256.HashData(buildRequestBytes)) ||
+                    observed.GetProperty("effectiveTargetFramework").GetString() != "net11.0" ||
+                    observed.GetProperty("effectiveConfiguration").GetString() != "Release" ||
+                    observed.GetProperty("resolvedImportCount").GetInt32() is < 1 or > 512 ||
+                    observed.GetProperty("globalProperties").GetArrayLength() != buildRootGlobals.Count ||
+                    !observed.GetProperty("resolvedImports").EnumerateArray().Any(row =>
+                        row.GetProperty("importedRelativePath").GetString() == Path.GetRelativePath(root, nugetPropsPath).Replace('\\', '/')))
+                    throw new InvalidDataException("Fresh 8080 ProjectCollection receipt failed root-global, assets, import or closure binding.");
+                string[] observedGlobals = observed.GetProperty("globalProperties").EnumerateArray()
+                    .Select(pair => pair.GetProperty("name").GetString() + "=" + pair.GetProperty("value").GetString())
+                    .ToArray();
+                string[] expectedGlobals = buildRootGlobals.Select(pair => pair.Key + "=" + pair.Value).ToArray();
+                if (!observedGlobals.SequenceEqual(expectedGlobals, StringComparer.Ordinal))
+                    throw new InvalidDataException("ProjectCollection observer did not echo the exact sorted build root global properties.");
+            }
+            byte[] observerHostReceiptBytes = JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                schema = "circuitweave.8080-msbuild-import-observation-host-receipt/v1",
+                status = "CandidateOnly",
+                requestSha256 = Convert.ToHexStringLower(SHA256.HashData(observerRequestBytes)),
+                responseBytes = fresh8080ObserverOutputBytes.Length,
+                responseSha256 = Convert.ToHexStringLower(SHA256.HashData(fresh8080ObserverOutputBytes)),
+                sourceTreeSha256, packageInputSha256, projectSha256,
+                sdkManifestSha256 = stagedSdk.ManifestSha256,
+                projectAssetsSha256,
+                buildRequestSha256 = Convert.ToHexStringLower(SHA256.HashData(buildRequestBytes)),
+                globalPropertiesSha256 = buildGlobalPropertiesSha256,
+                fresh8080ObserverRun.ExitCode, fresh8080ObserverRun.TimedOut,
+                fresh8080ObserverRun.Isolation, fresh8080ObserverRun.Execution, fresh8080ObserverRun.Admission,
+                fresh8080ObserverRun.AppContainerProfileDeleted, fresh8080ObserverRun.JobClosed, fresh8080ObserverRun.AclsRestored,
+                closure = "NotEstablished", sdkClosureComplete = false
+            });
+            if (runArtifactsDirectory is not null)
+            {
+                PersistArtifactTo(Path.Combine(runArtifactsDirectory, "8080-msbuild-root-globals.json"), buildGlobalPropertiesBytes);
+                PersistArtifactTo(Path.Combine(runArtifactsDirectory, "8080-msbuild-import-observation-request.json"), observerRequestBytes);
+                PersistArtifactTo(Path.Combine(runArtifactsDirectory, "8080-msbuild-import-observation.json"), fresh8080ObserverOutputBytes);
+                PersistArtifactTo(Path.Combine(runArtifactsDirectory, "8080-msbuild-import-observation-host-receipt.json"), observerHostReceiptBytes);
+            }
+            Console.WriteLine("APP_CONTAINER_8080_PROJECTCOLLECTION_OBSERVER " + Encoding.UTF8.GetString(observerHostReceiptBytes));
+        }
+        else
+        {
+            throw new InvalidDataException("Fresh 8080 ProjectCollection observer requires project.assets.json and both generated NuGet props/targets; target build was not launched.");
+        }
         if (runArtifactsDirectory is not null)
+        {
             PersistArtifactTo(Path.Combine(runArtifactsDirectory, "8080-build-request.json"), buildRequestBytes);
+            if (cscProbeInputsManifestBytes is not null)
+                PersistArtifactTo(Path.Combine(runArtifactsDirectory, "csc-launch-probe-inputs.json"), cscProbeInputsManifestBytes);
+        }
         WindowsAppContainerProcessHostV1.Result buildRun = WindowsAppContainerProcessHostV1.Run(
-            projectRestoreRequest with { Arguments = buildArgs.ToImmutableArray(), ActiveProcessLimit = 4 });
+            projectRestoreRequest with { Arguments = buildArgs.ToImmutableArray(), Environment = buildEnvironment, ActiveProcessLimit = 4 });
         if (buildRun.Status == "CandidateOnly" && buildRun.ExitCode == 0)
             EnsureSnapshotFilesUnchanged(sourceSnapshot, sandboxSource, "after build");
         if (runArtifactsDirectory is not null && File.Exists(buildLog))
@@ -650,15 +1084,85 @@ try
                 PersistArtifactTo(Path.Combine(generatedDestination, relative), File.ReadAllBytes(generatedFile));
             }
         }
-        string cscInvocationLine = File.ReadLines(buildLog).FirstOrDefault(line => line.Contains("csc.exe /noconfig", StringComparison.OrdinalIgnoreCase))
-            ?? throw new InvalidDataException("The diagnostic build log did not contain the actual Csc command line.");
-        string cscCommandLine = cscInvocationLine[cscInvocationLine.IndexOf("csc.exe /noconfig", StringComparison.OrdinalIgnoreCase)..];
+        string cscToolToken = cscProbeDirectory is null ? "csc.exe" : "CscLaunchProbe.exe";
+        string cscInvocationLine = File.ReadLines(buildLog).FirstOrDefault(line =>
+            line.Contains(cscToolToken + " /noconfig", StringComparison.OrdinalIgnoreCase))
+            ?? throw new InvalidDataException("The diagnostic build log did not contain the actual Csc tool command line.");
+        string cscCommandLine = cscInvocationLine[cscInvocationLine.IndexOf(cscToolToken + " /noconfig", StringComparison.OrdinalIgnoreCase)..];
         cscCommandLine = Regex.Replace(cscCommandLine, @" \([^\r\n]*TaskId:\d+\)$", string.Empty, RegexOptions.CultureInvariant);
         byte[] cscCommandBytes = Encoding.UTF8.GetBytes(cscCommandLine);
         string cscCommandSha256 = Convert.ToHexStringLower(SHA256.HashData(cscCommandBytes));
-        string[] cscArgv = Native.CommandLineToArgv(cscCommandLine);
+        string[] wrapperArgv = Native.CommandLineToArgv(cscCommandLine);
+        string[] cscArgv = wrapperArgv;
+        byte[]? cscProbeObservationBytes = null;
+        string? cscProbeObservationSha256 = null;
+        if (cscProbeDirectory is not null)
+        {
+            if (wrapperArgv.Length < 2 || !Path.GetFileName(wrapperArgv[0]).Equals("CscLaunchProbe.exe", StringComparison.OrdinalIgnoreCase) ||
+                !wrapperArgv[1].Equals("/noconfig", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Diagnostic Csc line did not retain the expected launch-probe tool prefix.");
+            string probeLogDirectory = Path.Combine(output, "csc-launch-logs");
+            string probeResponseDirectory = Path.Combine(output, "csc-launch-responses");
+            string[] probeLogs = Directory.GetFiles(probeLogDirectory, "csc-launch-*.jsonl", SearchOption.TopDirectoryOnly);
+            string[] responseCopies = Directory.GetFiles(probeResponseDirectory, "csc-launch-*.rsp", SearchOption.TopDirectoryOnly);
+            if (probeLogs.Length != 1 || responseCopies.Length != 1)
+                throw new InvalidDataException("Instrumented 8080 build did not produce exactly one Csc probe log and response snapshot.");
+            string copiedLogName = "csc-launch-observation.jsonl";
+            string copiedResponseName = "csc-launch-response.rsp";
+            byte[] probeLogBytes = File.ReadAllBytes(probeLogs[0]);
+            byte[] responseBytes = File.ReadAllBytes(responseCopies[0]);
+            if (runArtifactsDirectory is not null)
+            {
+                PersistArtifactTo(Path.Combine(runArtifactsDirectory, copiedLogName), probeLogBytes);
+                PersistArtifactTo(Path.Combine(runArtifactsDirectory, copiedResponseName), responseBytes);
+            }
+            JsonElement[] probeRows = File.ReadLines(probeLogs[0]).Select(line => JsonDocument.Parse(line).RootElement.Clone()).ToArray();
+            if (probeRows.Length != 3 || probeRows[0].GetProperty("record").GetString() != "launch" ||
+                probeRows[1].GetProperty("record").GetString() != "response-snapshot" ||
+                probeRows[2].GetProperty("record").GetString() != "result" ||
+                !probeRows[0].GetProperty("targetPathPinMatched").GetBoolean() ||
+                !probeRows[0].GetProperty("targetHashPinMatched").GetBoolean() ||
+                probeRows[0].GetProperty("targetExecutableSha256").GetString() != cscProbeTargetSha256 ||
+                !probeRows[2].GetProperty("childStarted").GetBoolean() ||
+                probeRows[2].GetProperty("childExitCode").GetInt32() != 0 ||
+                !probeRows[1].GetProperty("sourceHeldReadOnlyUntilChildExit").GetBoolean())
+                throw new InvalidDataException("Csc launch probe did not prove a pinned child launch with held response bytes and successful exit.");
+            string[] observedWrapperArgs = probeRows[0].GetProperty("arguments").EnumerateArray()
+                .Select(argument => argument.GetString() ?? string.Empty).ToArray();
+            if (observedWrapperArgs.Length != 2 || !observedWrapperArgs[0].Equals("/noconfig", StringComparison.OrdinalIgnoreCase) ||
+                !observedWrapperArgs[1].StartsWith('@'))
+                throw new InvalidDataException("Csc launch probe did not receive exactly one bounded response-file argument.");
+            if (responseBytes.Length != probeRows[1].GetProperty("responseBytes").GetInt64() ||
+                Convert.ToHexStringLower(SHA256.HashData(responseBytes)) != probeRows[1].GetProperty("responseSha256").GetString())
+                throw new InvalidDataException("Copied Csc response bytes differ from the launch probe pin.");
+            string responseText = new UTF8Encoding(false, true).GetString(responseBytes);
+            if (responseText.Length > 0 && responseText[0] == '\uFEFF') responseText = responseText[1..];
+            string[] responseArgv = Native.CommandLineToArgv(responseText);
+            if (responseArgv.Length == 0 || responseArgv.Any(argument => argument.StartsWith('@')))
+                throw new InvalidDataException("Captured Csc response file is empty or contains an unsupported nested response file.");
+            string[] expandedObservedArgs = [observedWrapperArgs[0], .. responseArgv];
+            if (!expandedObservedArgs.SequenceEqual(wrapperArgv.Skip(1), StringComparer.OrdinalIgnoreCase))
+                throw new InvalidDataException("Csc diagnostic expansion differs from the launch-probe response bytes.");
+            cscArgv = [cscProbeTargetPath!, .. expandedObservedArgs];
+            cscProbeObservationBytes = JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                schema = "circuitweave.8080-csc-launch-observation/v1",
+                status = "PinnedLaunchObserved",
+                evidenceLimit = "This proves the pinned compiler child launch and stable response-file bytes, not Csc consumption, source reads or complete process history.",
+                targetPath = "staged-sdk/sdk/11.0.100/Roslyn/bincore/csc.exe",
+                targetSha256 = cscProbeTargetSha256,
+                argumentsMatchDiagnosticTask = true,
+                childExitCode = 0,
+                observationLog = new { path = copiedLogName, sha256 = Convert.ToHexStringLower(SHA256.HashData(probeLogBytes)), bytes = probeLogBytes.Length },
+                response = new { path = copiedResponseName, sha256 = Convert.ToHexStringLower(SHA256.HashData(responseBytes)), bytes = responseBytes.Length },
+                cscProcessObservation = "NotRun"
+            });
+            cscProbeObservationSha256 = Convert.ToHexStringLower(SHA256.HashData(cscProbeObservationBytes));
+            if (runArtifactsDirectory is not null)
+                PersistArtifactTo(Path.Combine(runArtifactsDirectory, "csc-launch-observation.json"), cscProbeObservationBytes);
+        }
         if (cscArgv.Length < 2 || !Path.GetFileName(cscArgv[0]).Equals("csc.exe", StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException("CommandLineToArgvW did not produce the expected Csc argv.");
+            throw new InvalidDataException("Captured inputs did not resolve to the pinned Csc compiler argv.");
         byte[] cscArgvBytes = JsonSerializer.SerializeToUtf8Bytes(cscArgv);
         string cscArgvSha256 = Convert.ToHexStringLower(SHA256.HashData(cscArgvBytes));
         if (runArtifactsDirectory is not null)
@@ -709,7 +1213,7 @@ try
             throw new InvalidDataException("Csc source input rows are empty or duplicate.");
         var sdkPinByStagePath = sdkPins.ToDictionary(pin => pin.StageRelativePath, StringComparer.OrdinalIgnoreCase);
         var metadataInputRows = new List<(string Path, byte[] Bytes, string Sha256)>();
-        foreach (string referenceArgument in cscArgv.Skip(1).Select(argument => GetOptionValue(argument, "/reference:")))
+        foreach (string? referenceArgument in cscArgv.Skip(1).Select(argument => GetOptionValue(argument, "/reference:")))
         {
             if (referenceArgument is null) continue;
             string referencePath = Path.GetFullPath(referenceArgument);
@@ -728,7 +1232,7 @@ try
                 PersistArtifactTo(Path.Combine(cscInputsDestination, metadataPath.Replace('/', Path.DirectorySeparatorChar)), metadataBytes);
         }
         var analyzerInputRows = new List<(string Path, byte[] Bytes, string Sha256)>();
-        foreach (string analyzerArgument in cscArgv.Skip(1).Select(argument => GetOptionValue(argument, "/analyzer:")))
+        foreach (string? analyzerArgument in cscArgv.Skip(1).Select(argument => GetOptionValue(argument, "/analyzer:")))
         {
             if (analyzerArgument is null) continue;
             string analyzerPath = Path.GetFullPath(analyzerArgument);
@@ -850,13 +1354,19 @@ try
                 throw new InvalidDataException("Core SDK project capture does not bind the exact restored project bytes.");
             JsonElement capturedSources = captureRoot.GetProperty("snapshot").GetProperty("sources");
             sdkProjectCaptureSourceCount = capturedSources.GetArrayLength();
-            string[] graphSourcePins = capturedSources.EnumerateArray()
-                .Select(source => (source.GetProperty("sha256").GetString() ?? string.Empty) + ":" +
-                    Convert.FromBase64String(source.GetProperty("base64").GetString() ?? string.Empty).Length)
-                .Order(StringComparer.Ordinal).ToArray();
-            string[] cscSourcePins = sourceInputRows.Select(source => source.Sha256 + ":" + source.Bytes.Length)
-                .Order(StringComparer.Ordinal).ToArray();
-            sdkProjectCscSourceSetMatches = graphSourcePins.SequenceEqual(cscSourcePins, StringComparer.Ordinal);
+            string[] graphSourcePins = capturedSources.EnumerateArray().Select(source =>
+            {
+                string path = source.GetProperty("path").GetString() ?? string.Empty;
+                string cscPath = path.StartsWith("sdk-generated/", StringComparison.Ordinal)
+                    ? "emu8080.Core/obj/" + path["sdk-generated/".Length..]
+                    : "emu8080.Core/" + path;
+                string sha256 = source.GetProperty("sha256").GetString() ?? string.Empty;
+                int bytes = Convert.FromBase64String(source.GetProperty("base64").GetString() ?? string.Empty).Length;
+                return cscPath + ":" + sha256 + ":" + bytes;
+            }).Order(StringComparer.OrdinalIgnoreCase).ToArray();
+            string[] cscSourcePins = sourceInputRows.Select(source => source.Path + ":" + source.Sha256 + ":" + source.Bytes.Length)
+                .Order(StringComparer.OrdinalIgnoreCase).ToArray();
+            sdkProjectCscSourceSetMatches = graphSourcePins.SequenceEqual(cscSourcePins, StringComparer.OrdinalIgnoreCase);
             if (runArtifactsDirectory is not null)
                 PersistArtifactTo(Path.Combine(runArtifactsDirectory, "sdk-project-capture.json"), sdkProjectCaptureBytes);
         }
@@ -1101,8 +1611,20 @@ try
             PersistArtifactTo(Path.Combine(runArtifactsDirectory, "8080-restore-receipt.json"), requestReceipt);
             byte[] runManifest = JsonSerializer.SerializeToUtf8Bytes(new
             {
-                schema = "circuitweave.8080-captured-run/v4",
+                schema = "circuitweave.8080-captured-run/v5",
                 runId = Path.GetFileName(runArtifactsDirectory),
+                msbuildImportObservation = File.Exists(Path.Combine(runArtifactsDirectory, "8080-msbuild-import-observation.json")) ? new
+                {
+                    schema = "circuitweave.8080-msbuild-import-observation-manifest-ref/v1",
+                    status = "CandidateOnly",
+                    scope = "ResolvedEdgesOnly",
+                    sdkClosure = "NotEstablished",
+                    sdkClosureComplete = false,
+                    globalProperties = ManifestArtifactRef(runArtifactsDirectory, "8080-msbuild-root-globals.json"),
+                    request = ManifestArtifactRef(runArtifactsDirectory, "8080-msbuild-import-observation-request.json"),
+                    response = ManifestArtifactRef(runArtifactsDirectory, "8080-msbuild-import-observation.json"),
+                    hostReceipt = ManifestArtifactRef(runArtifactsDirectory, "8080-msbuild-import-observation-host-receipt.json")
+                } : null,
                 restoreRequest = new
                 {
                     path = "8080-restore-request.json", sha256 = requestSha256, bytes = receiptRequest.Length,
@@ -1149,6 +1671,30 @@ try
                 cscCommand = new { path = "csc-command-line.txt", sha256 = cscCommandSha256, bytes = cscCommandBytes.Length },
                 cscArgv = new { path = "csc-argv.json", sha256 = cscArgvSha256, bytes = cscArgvBytes.Length, argumentCount = cscArgv.Length },
                 cscInputs = new { path = "csc-inputs/csc-input-capture.json", sha256 = cscInputsManifestSha256 },
+                cscLaunchProbeInputs = cscProbeInputsManifestBytes is null ? null : new
+                {
+                    path = "csc-launch-probe-inputs.json",
+                    sha256 = Convert.ToHexStringLower(SHA256.HashData(cscProbeInputsManifestBytes)),
+                    bytes = cscProbeInputsManifestBytes.Length
+                },
+                cscLaunchObservation = cscProbeObservationBytes is null ? null : new
+                {
+                    path = "csc-launch-observation.json", sha256 = cscProbeObservationSha256,
+                    bytes = cscProbeObservationBytes.Length, status = "PinnedLaunchObserved",
+                    cscProcessObservation = "NotRun"
+                },
+                cscLaunchObservationLog = cscProbeObservationBytes is null ? null : new
+                {
+                    path = "csc-launch-observation.jsonl",
+                    sha256 = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(Path.Combine(runArtifactsDirectory!, "csc-launch-observation.jsonl")))),
+                    bytes = new FileInfo(Path.Combine(runArtifactsDirectory!, "csc-launch-observation.jsonl")).Length
+                },
+                cscLaunchResponse = cscProbeObservationBytes is null ? null : new
+                {
+                    path = "csc-launch-response.rsp",
+                    sha256 = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(Path.Combine(runArtifactsDirectory!, "csc-launch-response.rsp")))),
+                    bytes = new FileInfo(Path.Combine(runArtifactsDirectory!, "csc-launch-response.rsp")).Length
+                },
                 generatorObservation = new { path = "generator-observation.json", sha256 = Convert.ToHexStringLower(SHA256.HashData(generatorObservationBytes)) },
                 buildReceipt = new { path = "8080-build-receipt.json", sha256 = Convert.ToHexStringLower(SHA256.HashData(buildReceipt)) },
                 roslynResult = new { path = "roslyn-result.json", sha256 = Convert.ToHexStringLower(SHA256.HashData(roslynResultBytes)) },
@@ -1398,6 +1944,18 @@ static bool HasPrivateSandboxAcl(string path, string expectedOwnerSid)
         actual.Any(rule => rule.IdentityReference.Equals(system));
 }
 
+static bool IsSameProcessRunning(WindowsAppContainerProcessHostV1.SuspendedChildIdentity? identity)
+{
+    if (identity is null) return false;
+    try
+    {
+        using Process process = Process.GetProcessById(checked((int)identity.ProcessId));
+        return !process.HasExited && process.StartTime.ToUniversalTime().ToFileTimeUtc() == identity.CreationTimeFileTimeUtc;
+    }
+    catch (ArgumentException) { return false; }
+    catch (InvalidOperationException) { return false; }
+}
+
 static void CleanupExternalAliasParent(string aliasPath, string expectedTarget)
 {
     string alias = Path.GetFullPath(aliasPath);
@@ -1503,6 +2061,12 @@ static int Probe(string mode, string[] probeArgs)
             attributesReadable, directoryListingDenied, boundaryAccepted, boundaryEscapeDenied, boundaryReparseDenied
         }));
         return attributesReadable && directoryListingDenied && boundaryAccepted && boundaryEscapeDenied && boundaryReparseDenied ? 0 : 42;
+    }
+    if (mode == "appcontainer-identity-probe")
+    {
+        if (probeArgs.Length != 1) return 64;
+        File.WriteAllText(probeArgs[0], JsonSerializer.Serialize(new { processId = Environment.ProcessId }));
+        return 0;
     }
     if (probeArgs.Length != 3)
     {
@@ -1671,6 +2235,22 @@ static bool IsPathUnder(string path, string root)
         !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal);
 }
 
+static void EnsureNoReparsePath(string path)
+{
+    string fullPath = Path.GetFullPath(path);
+    string root = Path.GetPathRoot(fullPath) ?? throw new InvalidDataException("Path has no root.");
+    string current = root;
+    foreach (string segment in fullPath[root.Length..].Split(Path.DirectorySeparatorChar,
+                 StringSplitOptions.RemoveEmptyEntries))
+    {
+        current = Path.Combine(current, segment);
+        if (!File.Exists(current) && !Directory.Exists(current))
+            throw new FileNotFoundException("Expected probe input path does not exist.", current);
+        if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+            throw new InvalidDataException("Csc probe input path contains a reparse point: " + current);
+    }
+}
+
 static void PersistArtifact(string destinationEnvironmentVariable, byte[] bytes)
 {
     string? configured = Environment.GetEnvironmentVariable(destinationEnvironmentVariable);
@@ -1719,6 +2299,13 @@ static void PersistArtifactTo(string configured, byte[] bytes)
     }
     else
         File.WriteAllBytes(destination, bytes);
+}
+
+static object ManifestArtifactRef(string runDirectory, string fileName)
+{
+    string path = Path.Combine(runDirectory, fileName);
+    byte[] bytes = File.ReadAllBytes(path);
+    return new { path = fileName, bytes = bytes.LongLength, sha256 = Convert.ToHexStringLower(SHA256.HashData(bytes)) };
 }
 
 static bool IsOrdinaryTree(string root)

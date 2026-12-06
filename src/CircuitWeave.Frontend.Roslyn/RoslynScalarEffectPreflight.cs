@@ -48,6 +48,35 @@ public sealed class RoslynScalarEffectPreflight
             } &&
             expression.Span == body.Syntax.Span &&
             expression.SyntaxTree == body.Syntax.SyntaxTree;
+        RoslynScalarOperationFacts.TryGetEarlyReturnGuardSequence(body, method.ReturnType,
+            out IReadOnlyList<(IConditionalOperation Guard, IOperation ReturnValue)>? earlyReturnGuards,
+            out _);
+        RoslynScalarOperationFacts.TryGetBoundedScalarForLoop(body, method.ReturnType,
+            out _, out _, out IForLoopOperation? boundedForLoop, out _,
+            out IIncrementOrDecrementOperation? boundedForIncrement, out _, out _);
+        bool tupleLocalCopy = RoslynScalarOperationFacts.TryGetScalarTupleLocalCopy(body, method, out var tupleShape);
+        bool IsSingleAssignedLocalConditionalUpdate(IConditionalOperation conditional)
+        {
+            if (body is not IBlockOperation { Operations.Length: 3 } block ||
+                block.Operations[0] is not IVariableDeclarationGroupOperation declarations ||
+                declarations.Declarations.Length != 1 || declarations.Declarations[0].Declarators.Length != 1 ||
+                declarations.Declarations[0].Declarators[0] is not
+                    { Initializer.Value: { } initializer } declarator ||
+                !ReferenceEquals(block.Operations[1], conditional) || conditional.WhenFalse is not null ||
+                !RoslynScalarOperationFacts.IsConditionalSelector(conditional.Condition) ||
+                !RoslynScalarOperationFacts.TryGetAssignedLocalConditionalUpdate(conditional,
+                    out ILocalSymbol? target, out IReadOnlyList<ISimpleAssignmentOperation>? assignments) ||
+                !SymbolEqualityComparer.Default.Equals(declarator.Symbol, target) ||
+                !SymbolEqualityComparer.Default.Equals(target!.Type, method.ReturnType) ||
+                !SymbolEqualityComparer.Default.Equals(initializer.Type, method.ReturnType) ||
+                assignments!.Any(assignment =>
+                    !SymbolEqualityComparer.Default.Equals(assignment.Value.Type, method.ReturnType)) ||
+                block.Operations[2] is not IReturnOperation { ReturnedValue: ILocalReferenceOperation returned } ||
+                !SymbolEqualityComparer.Default.Equals(returned.Local, target) ||
+                !SymbolEqualityComparer.Default.Equals(returned.Type, method.ReturnType))
+                return false;
+            return true;
+        }
         if (body is not IBlockOperation and not IMethodBodyOperation && !ownedExpressionBody)
             Error("HWR0401", "Expected an owned block, method body, or exact expression body.");
         HashSet<IOperation> seen = new HashSet<IOperation>(ReferenceEqualityComparer.Instance);
@@ -68,6 +97,17 @@ public sealed class RoslynScalarEffectPreflight
                 case IArgumentOperation:
                 case IExpressionStatementOperation:
                 case IParenthesizedOperation:
+                    break;
+                case IForLoopOperation loop:
+                    if (!ReferenceEquals(loop, boundedForLoop))
+                        Error("HWR0410", "Only the exact bounded static for-loop scalar recurrence is supported.", operation);
+                    break;
+                case ILoopOperation:
+                    Error("HWR0410", "Only the exact bounded static for-loop scalar recurrence is supported.", operation);
+                    break;
+                case IIncrementOrDecrementOperation increment:
+                    if (!ReferenceEquals(increment, boundedForIncrement))
+                        Error("HWR0410", "Only the proven loop induction increment is supported.", operation);
                     break;
                 case ISwitchExpressionOperation switchExpression:
                     if (!RoslynScalarOperationFacts.TryGetBoundedIntegralConstantSwitch(switchExpression,
@@ -96,9 +136,14 @@ public sealed class RoslynScalarEffectPreflight
                     bool assignedLocalMerge = conditional.Syntax is IfStatementSyntax &&
                         RoslynScalarOperationFacts.TryGetAssignedLocalBranchMerge(conditional,
                             out ILocalSymbol? assignedLocal, out _, out _) && Scalar(assignedLocal?.Type);
-                    if (conditional.WhenFalse is null ||
-                        !RoslynScalarOperationFacts.IsConditionalSelector(conditional.Condition) ||
-                        (!directIfReturn && !scalarConditional && !assignedLocalMerge))
+                    bool assignedLocalConditionalUpdate = conditional.Syntax is IfStatementSyntax &&
+                        IsSingleAssignedLocalConditionalUpdate(conditional);
+                    bool earlyReturn = earlyReturnGuards?.Any(guard =>
+                        ReferenceEquals(conditional, guard.Guard)) == true;
+                    if ((conditional.WhenFalse is null && !earlyReturn && !assignedLocalConditionalUpdate) ||
+                        (!earlyReturn && !RoslynScalarOperationFacts.IsConditionalSelector(conditional.Condition)) ||
+                        (!directIfReturn && !scalarConditional && !assignedLocalMerge &&
+                            !assignedLocalConditionalUpdate && !earlyReturn))
                         Error("HWR0407", "Only scalar conditional expressions or depth-five direct if/else return trees selected by built-in scalar comparisons or pure Boolean selector expressions are supported.", operation);
                     break;
                 case IBinaryOperation shortCircuit when
@@ -107,12 +152,14 @@ public sealed class RoslynScalarEffectPreflight
                         Error("HWR0405", "Only built-in Boolean && and || without overloaded operators are supported.", operation);
                     break;
                 case IVariableDeclaratorOperation variable:
-                    if (!Scalar(variable.Symbol.Type) ||
+                    if (!(tupleLocalCopy && (SymbolEqualityComparer.Default.Equals(variable.Symbol, tupleShape!.Original) ||
+                                              SymbolEqualityComparer.Default.Equals(variable.Symbol, tupleShape.Copy))) && !Scalar(variable.Symbol.Type) ||
                         variable.Symbol.IsConst && !variable.Symbol.HasConstantValue ||
                         variable.Symbol.RefKind != RefKind.None)
                         Error("HWR0402", "Only initialized scalar locals and scalar compile-time constants are supported.", operation);
                     break;
                 case ISimpleAssignmentOperation assignment:
+                    if (tupleLocalCopy && ReferenceEquals(assignment.Value, tupleShape!.ReassignmentValue)) break;
                     if (assignment.Target is not ILocalReferenceOperation localTarget ||
                         assignment.IsRef || !Scalar(localTarget.Type) ||
                         !SymbolEqualityComparer.Default.Equals(localTarget.Type, assignment.Value.Type))
@@ -133,6 +180,7 @@ public sealed class RoslynScalarEffectPreflight
                         calls.Add(target.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat));
                     break;
                 case IConversionOperation conversion:
+                    if (tupleLocalCopy && ReferenceEquals(conversion, tupleShape!.ReassignmentValue)) break;
                     if (conversion.Conversion.IsUserDefined ||
                         !Scalar(conversion.Operand.Type) || !Scalar(conversion.Type) ||
                         conversion.IsChecked)
@@ -192,7 +240,9 @@ public sealed class RoslynScalarEffectPreflight
                         Error("HWR0405", "Unsupported, checked, overloaded or width-changing binary/shift operation.", operation);
                     break;
                 case ILocalReferenceOperation local:
-                    if (!Scalar(local.Type))
+                    if (!Scalar(local.Type) && !(tupleLocalCopy &&
+                        (SymbolEqualityComparer.Default.Equals(local.Local, tupleShape!.Original) ||
+                         SymbolEqualityComparer.Default.Equals(local.Local, tupleShape.Copy))))
                         Error("HWR0402", "Non-scalar local reference.", operation);
                     break;
                 case IParameterReferenceOperation parameter:
@@ -203,9 +253,15 @@ public sealed class RoslynScalarEffectPreflight
                     // A C# const is substituted by Roslyn as a compile-time value. The
                     // referenced metadata assembly is already byte-pinned by the input
                     // snapshot; admitting it does not create a runtime field read.
+                    if (tupleLocalCopy && ReferenceEquals(field, tupleShape!.ReturnedField)) break;
                     if (!field.Field.IsConst || !field.Field.IsStatic || !field.Field.HasConstantValue ||
                         field.Instance is not null || !Scalar(field.Type))
                         Error("HWR0407", "Only static compile-time scalar constants are supported.", operation);
+                    break;
+                case ITupleOperation tuple:
+                    if (!tupleLocalCopy || (!ReferenceEquals(tuple, tupleShape!.Initializer) &&
+                                             !ReferenceEquals(tuple, tupleShape.Reassignment)))
+                        Error("HWR0402", "Only the exact supported scalar tuple local copy shape is supported.", operation);
                     break;
                 case ILiteralOperation literal:
                     if (!Scalar(literal.Type))
@@ -214,6 +270,20 @@ public sealed class RoslynScalarEffectPreflight
                 default:
                     Error("HWR0407", $"Unsupported C# operation '{operation.Kind}'.", operation);
                     break;
+            }
+            if (operation is IConditionalOperation constantIf &&
+                constantIf.Syntax is IfStatementSyntax &&
+                constantIf.Condition.ConstantValue is { HasValue: true, Value: bool conditionValue } &&
+                constantIf.WhenFalse is not null &&
+                RoslynScalarOperationFacts.TryGetDirectIfReturnTree(constantIf, method.ReturnType,
+                    out _, out _))
+            {
+                // A direct if/else return with Roslyn-proven Boolean condition
+                // has one unreachable arm. Preflight only the condition and
+                // reachable arm, matching frontend lowering and C# semantics.
+                Visit(constantIf.Condition);
+                Visit(conditionValue ? constantIf.WhenTrue : constantIf.WhenFalse);
+                return;
             }
             foreach (IOperation child in operation.ChildOperations)
                 Visit(child);

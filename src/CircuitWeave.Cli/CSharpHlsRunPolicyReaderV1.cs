@@ -31,7 +31,9 @@ internal static class CSharpHlsRunPolicyReaderV1
     internal enum CheckOutcome { Passed, Warning, Refused, NotRun }
     internal enum StageOutcome { NotRun, Passed, Refused, Failed, Cancelled, Timeout }
     private const string Schema = "circuitweave.csharp-hls-run-policy/v1";
-    private const int MaximumBytes = 1024 * 1024;
+    private const int MaximumBytes = 64 * 1024;
+    private const int MaximumStringLength = 256;
+    private const int MaximumRows = 128;
     private static readonly HashSet<string> Modes = ["Prototype", "Engineering", "Qualification"];
     private static readonly HashSet<string> Reasons =
         ["RequiredInput", "Semantic", "Integrity", "Schema", "Isolation", "Provenance", "Qualification"];
@@ -262,7 +264,7 @@ internal static class CSharpHlsRunPolicyReaderV1
         document = null;
         error = null;
         if (bytes.Length is 0 or > MaximumBytes) return Refuse("payload size is invalid", out error);
-        try { document = JsonDocument.Parse(bytes.ToArray(), new JsonDocumentOptions { MaxDepth = 16, CommentHandling = JsonCommentHandling.Disallow }); }
+        try { document = JsonDocument.Parse(bytes.ToArray(), new JsonDocumentOptions { MaxDepth = 8, CommentHandling = JsonCommentHandling.Disallow }); }
         catch (JsonException) { return Refuse("malformed JSON", out error); }
         if (HasDuplicate(document.RootElement)) { document.Dispose(); document = null; return Refuse("duplicate JSON member", out error); }
         return true;
@@ -288,7 +290,7 @@ internal static class CSharpHlsRunPolicyReaderV1
         text = string.Empty;
         if (!value.TryGetProperty(name, out var property) || property.ValueKind != JsonValueKind.String) return false;
         text = property.GetString()!;
-        return text.Length > 0 && text.Trim() == text;
+        return text.Length > 0 && text.Length <= MaximumStringLength && text.Trim() == text;
     }
 
     private static bool Sha256(string value) => value.Length == 64 && value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
@@ -296,7 +298,7 @@ internal static class CSharpHlsRunPolicyReaderV1
     private static bool Checks(JsonElement value, string mode, out IReadOnlyList<(string Id, DiagnosticReason Reason, CheckOutcome Outcome)> checks)
     {
         checks = [];
-        if (value.ValueKind != JsonValueKind.Array) return false;
+        if (value.ValueKind != JsonValueKind.Array || value.GetArrayLength() > MaximumRows) return false;
         var ids = new HashSet<string>(StringComparer.Ordinal);
         var rows = new List<(string, DiagnosticReason, CheckOutcome)>();
         foreach (var row in value.EnumerateArray())
@@ -314,7 +316,7 @@ internal static class CSharpHlsRunPolicyReaderV1
     private static bool Stages(JsonElement value, out IReadOnlyList<(string Id, StageOutcome Outcome)> stages)
     {
         stages = [];
-        if (value.ValueKind != JsonValueKind.Array) return false;
+        if (value.ValueKind != JsonValueKind.Array || value.GetArrayLength() > MaximumRows) return false;
         var ids = new HashSet<string>(StringComparer.Ordinal);
         var rows = new List<(string, StageOutcome)>();
         foreach (var row in value.EnumerateArray())

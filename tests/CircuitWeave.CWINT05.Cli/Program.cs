@@ -2569,6 +2569,11 @@ var staleSpanResolution = CSharpHlsCompanionResolverV1.Resolve(staleSpanCompanio
 Check(staleSpanResolution.Status == "Refused" && staleSpanResolution.Code == "CWHLS1106",
     "companion resolver must refuse a declaration span that differs from the exact Roslyn overload");
 string? firtoolPath = Environment.GetEnvironmentVariable("CWINT05_FIRTOOL");
+// When no native tool is configured, exercise the production route with a
+// syntactically valid pin to a deliberately absent executable. A qualified
+// isolated ToolBridge must be required before this path can be launched.
+if (string.IsNullOrWhiteSpace(firtoolPath) && OperatingSystem.IsLinux())
+    firtoolPath = Path.Combine(Path.GetTempPath(), "cw-int05-firtool-pin-only-" + Guid.NewGuid().ToString("N"));
 var hlsProducerToolchain = new CSharpHlsToolchainV1(CSharpHlsRequestReaderV2.BuildSdkVersion,
     "15.0", typeof(Microsoft.CodeAnalysis.CSharp.CSharpCompilation).Assembly.GetName().Version!.ToString(),
     CirctExecutablePath: string.IsNullOrWhiteSpace(firtoolPath) ? null : firtoolPath,
@@ -5041,11 +5046,11 @@ try
               mapping.SourcePath == expectedChildCompilerPath && mapping.SourceSymbol == "HlsChild.Helper.Add"),
         $"a companion root owned by a referenced assembly must resolve, lower and retain its exact child source mapping: status={childRootEntry.Status}, code={childRootEntry.Code}, message={childRootEntry.Message}, source={childRootEntry.SourcePath}, mappings={string.Join(";", childRootEntry.SourceHwirMappings.Select(mapping => mapping.SourcePath + "=" + mapping.SourceSymbol))}");
     if (OperatingSystem.IsLinux() && !string.IsNullOrWhiteSpace(firtoolPath))
-        Check(childRootEntry.RtlStatus == "CandidateOnly" && childRootEntry.RtlMapping == "Unmapped" &&
-              childRootEntry.RtlArtifactId is not null && childRootEntry.RtlArtifactSha256?.Length == 64 &&
-              graphArtifacts.EnumerateArray().Any(artifact => artifact.GetProperty("id").GetString() == childRootEntry.RtlArtifactId &&
-                  artifact.GetProperty("sha256").GetString() == childRootEntry.RtlArtifactSha256),
-            $"pinned firtool child RTL failed: status={childRootEntry.RtlStatus}, mapping={childRootEntry.RtlMapping}, code={childRootEntry.RtlCode}, artifact={childRootEntry.RtlArtifactId}, path={firtoolPath}");
+        Check(childRootEntry.RtlStatus == "NotRun" && childRootEntry.RtlCode == "CWHLS2105" &&
+              childRootEntry.RtlArtifactId is null && childRootEntry.RtlMapping == "Unmapped" &&
+              graphArtifacts.EnumerateArray().Any(artifact => artifact.GetProperty("id").GetString() == childRootEntry.DesignArtifactId &&
+                  artifact.GetProperty("sha256").GetString() == childRootEntry.DesignArtifactSha256),
+            $"a firtool pin must not launch or claim RTL without the qualified isolated ToolBridge, while validated HWIR remains published: status={childRootEntry.RtlStatus}, code={childRootEntry.RtlCode}, hwir={childRootEntry.DesignArtifactId}, path={firtoolPath}");
     Check(graphDesignIndex.Roots.Single(root => root.RootId.StartsWith("discovered-intent-", StringComparison.Ordinal) &&
               root.SourcePath == expectedChildCompilerPath) is { Status: "NeedsContract", Code: "CWHLS1201" } &&
           graphDesignIndex.Roots.Any(root => root.RootId == "hls-graph-add" && root.Status == "CandidateHwirPublished"),
@@ -5272,7 +5277,7 @@ Directory.Delete(missingIdentityWorkspace, true);
           (await File.ReadAllBytesAsync(acceptedPointerPath)).SequenceEqual(acceptedPointerBytes),
         "a refused toolchain pin must leave the previously accepted Studio pointer byte-for-byte intact");
     await File.WriteAllBytesAsync(positiveRequestPath, positiveBytes);
-    bool nativeFirtoolEnabled = OperatingSystem.IsLinux() && !string.IsNullOrWhiteSpace(firtoolPath);
+    bool firtoolPinSupplied = !string.IsNullOrWhiteSpace(firtoolPath);
     string expectedRtlMapping = "Unmapped";
     using JsonDocument producerOutput = JsonDocument.Parse(positiveOutput.ToString());
     JsonElement receiptView = producerOutput.RootElement.GetProperty("receipt");
@@ -5315,8 +5320,8 @@ Directory.Delete(missingIdentityWorkspace, true);
           receiptView.GetProperty("hwir").GetProperty("previewSha256").GetString()?.Length == 64 &&
           receiptView.GetProperty("sourceMap").GetProperty("previewSha256").GetString()?.Length == 64 &&
           receiptView.GetProperty("rtl").GetProperty("mapping").GetString() == expectedRtlMapping &&
-          receiptView.GetProperty("rtl").GetProperty("status").GetString() ==
-              (OperatingSystem.IsLinux() && !string.IsNullOrWhiteSpace(firtoolPath) ? "CandidateOnly" : "NotRun") &&
+          receiptView.GetProperty("rtl").GetProperty("status").GetString() == "NotRun" &&
+          (!firtoolPinSupplied || receiptView.GetProperty("rtl").GetProperty("code").GetString() == "CWHLS2105") &&
           receiptView.GetProperty("manifestSha256").GetString()?.Length == 64 &&
           receiptView.GetProperty("rootResolution").GetArrayLength() == 9 &&
           receiptView.GetProperty("rootResolution").EnumerateArray().Any(r => r.GetProperty("rootId").GetString() == "hls-smoke-add" &&
@@ -5641,17 +5646,15 @@ Directory.Delete(missingIdentityWorkspace, true);
         row.CanonicalHwirSha256 is null && row.HwirOutputNodeId is null && row.RtlArtifactId is null &&
         row.RtlArtifactSha256 is null && row.RtlModule is null && row.RtlSignal is null &&
         row.RtlLine is null && row.RtlColumn is null);
-    bool candidateRtlPreserved = !nativeFirtoolEnabled ||
-        (designIndex.Roots.Single(root => root.RootId == "hls-smoke-add") is
-            { RtlStatus: "CandidateOnly", RtlArtifactId: not null, RtlArtifactSha256.Length: 64 } root &&
-         artifacts.EnumerateArray().Any(a => a.GetProperty("id").GetString() == root.RtlArtifactId &&
-             a.GetProperty("sha256").GetString() == root.RtlArtifactSha256));
-    Check(allPublishedLocationsUnmapped && candidateRtlPreserved &&
+    bool noRtlClaimedWithoutIsolation = designIndex.Roots.Where(root => root.Status == "CandidateHwirPublished")
+        .All(root => root.RtlStatus == "NotRun" && root.RtlCode == "CWHLS2105" && root.RtlArtifactId is null &&
+            root.RtlArtifactSha256 is null);
+    Check(allPublishedLocationsUnmapped && noRtlClaimedWithoutIsolation &&
           evidence.GetProperty("rtlMapping").GetString() == addLocation.Status &&
           atomicReceipt.GetProperty("rtlMapping").GetString() == addLocation.Status &&
           designIndex.Roots.All(root => root.RtlMapping ==
               rtlLocationMap.Roots.Single(row => row.RootId == root.RootId).Status),
-        "producer must leave RTL lineage Unmapped without independent equivalence evidence while retaining candidate RTL artifacts");
+        "producer must leave RTL lineage Unmapped and avoid claiming RTL without a qualified isolated native ToolBridge");
     if (atomicReceipt.GetProperty("rtlStatus").GetString() == "CandidateOnly")
     {
         string attachRoot = atomicReceipt.GetProperty("rootId").GetString()!;
@@ -5940,14 +5943,11 @@ Directory.Delete(missingIdentityWorkspace, true);
         "one publication must index each independent root to a SHA-pinned canonical HWIR artifact and preserve refused roots");
     CSharpHlsDesignIndexEntryV1[] rtlRootEntries = designIndex.Roots
         .Where(r => r.Status == "CandidateHwirPublished").ToArray();
-    Check(nativeFirtoolEnabled
-            ? rtlRootEntries.Count(r => r.RtlStatus == "CandidateOnly") == 3 &&
-              rtlRootEntries.All(r => r.RtlStatus == "CandidateOnly" && r.RtlArtifactId is not null &&
-                  artifacts.EnumerateArray().Any(a => a.GetProperty("id").GetString() == r.RtlArtifactId &&
-                      a.GetProperty("kind").GetString() == "systemVerilog" &&
-                      a.GetProperty("sha256").GetString() == r.RtlArtifactSha256))
-            : rtlRootEntries.All(r => r.RtlStatus == "NotRun" && r.RtlArtifactId is null),
-        "each independent scalar root must have its own firtool candidate artifact and design-index SHA, or an explicit NotRun status");
+    Check(rtlRootEntries.All(r => r.RtlStatus == "NotRun" && r.RtlCode == "CWHLS2105" &&
+            r.RtlArtifactId is null && r.RtlArtifactSha256 is null) &&
+          rtlRootEntries.All(r => artifacts.EnumerateArray().Any(a => a.GetProperty("id").GetString() == r.DesignArtifactId &&
+              a.GetProperty("kind").GetString() == "hardwareIr" && a.GetProperty("sha256").GetString() == r.DesignArtifactSha256)),
+        "every accepted root must retain validated HWIR while pinned firtool alone leaves RTL explicitly NotRun");
     CSharpHlsDesignIndexEntryV1 addDesignIndex = designIndex.Roots.Single(r => r.RootId == "hls-smoke-add");
     string helperTextForMapping = Encoding.UTF8.GetString(helperSource);
     CSharpHlsSourceHwirMappingV1 helperMapping = addDesignIndex.SourceHwirMappings.Single(m =>
@@ -6663,6 +6663,21 @@ Check(ifReturnResolution.Status == "Resolved" && ifReturnFrontend.Admission.Verd
       ifReturnFrontend.CandidateDesign!.Modules.Single().Nodes.OfType<HwOperationNode>()
           .Any(node => node.Id == ifMux.Operands[0] && node.Opcode == "lt_unsigned"),
     "bounded if/else direct returns must lower uint comparison and two pure return expressions to an unsigned mux");
+HardwareBindingEntry missingElseBinding = ifReturnResolution.Bindings.Single(binding => binding.BindingId == "hls-if-missingelse");
+var missingElseFrontend = new BoundedRoslynHardwareFrontend(ifReturnInputs).Extract(
+    ifReturnInputs.CreateRequest(hlsToolchain,
+        "HlsIfSmoke.Logic.MissingElse(System.UInt32,System.UInt32,System.Boolean):System.UInt32"), missingElseBinding);
+HwOperationNode? missingElseMux = missingElseFrontend.CandidateDesign?.Modules.Single().Nodes.OfType<HwOperationNode>()
+    .SingleOrDefault(node => node.Opcode == "mux");
+HwValidationResult? missingElseValidation = missingElseFrontend.CandidateDesign is null
+    ? null : new ScalarCombinationalHardwareIrValidator().Validate(missingElseFrontend.CandidateDesign);
+Check(missingElseFrontend.Admission.Verdict == HwAdmissionVerdict.Admitted &&
+      missingElseFrontend.Admission.Symbol is { Member: "MissingElse", ParameterTypes.Count: 3 } &&
+      missingElseFrontend.SourceMaps.Any(source => source.Member == "MissingElse" && source.Path == "if-return.cs") &&
+      missingElseValidation is { Accepted: true, Validated: not null } &&
+      missingElseMux is { Operands.Count: 3 } && missingElseMux.Operands[0] == "choose" &&
+      missingElseMux.Operands[1] == "a" && missingElseMux.Operands[2] == "b",
+    "conditional return with a following fallback return must produce validated mux HWIR and preserve its exact source identity/map");
 HardwareBindingEntry nestedBinding = ifReturnResolution.Bindings.Single(binding => binding.BindingId == "hls-if-nested");
 var nestedFrontend = new BoundedRoslynHardwareFrontend(ifReturnInputs).Extract(
     ifReturnInputs.CreateRequest(hlsToolchain,
@@ -6683,8 +6698,7 @@ Check(nestedFrontend.Admission.Verdict == HwAdmissionVerdict.Admitted && nestedM
           node.Id == innerNestedMux.Operands[0] && node.Opcode == "lt_unsigned"),
     "depth-two nested if/else must prove a tree CFG and preserve outer/inner mux selectors and leaf order");
 foreach ((string member, string selector) in new[]
-         { ("MissingElse", "HlsIfSmoke.Logic.MissingElse(System.UInt32,System.UInt32,System.Boolean):System.UInt32"),
-           ("ContinueAfterIf", "HlsIfSmoke.Logic.ContinueAfterIf(System.UInt32,System.UInt32,System.Boolean):System.UInt32"),
+         { ("ContinueAfterIf", "HlsIfSmoke.Logic.ContinueAfterIf(System.UInt32,System.UInt32,System.Boolean):System.UInt32"),
            ("MissingLeafElse", "HlsIfSmoke.Logic.MissingLeafElse(System.UInt32,System.UInt32,System.UInt32):System.UInt32"),
            ("SideEffectBranch", "HlsIfSmoke.Logic.SideEffectBranch(System.UInt32,System.UInt32,System.Boolean):System.UInt32") })
 {
@@ -7402,7 +7416,7 @@ Check(invalidNullableExit == 2 && !File.Exists(invalidNullableCapturePath),
 Directory.Delete(compilerProfileRoot, recursive: true);
 Console.WriteLine("CW-INT-05 real DI + cancellation/refusal: Passed; pinned RTL: " +
     (OperatingSystem.IsLinux() && !string.IsNullOrWhiteSpace(firtoolPath)
-        ? "firtool 1.160.0 candidate emitted" : "NotRun") + "; independent verifier: NotRun");
+        ? "NotRun (qualified isolated ToolBridge unavailable)" : "NotRun") + "; independent verifier: NotRun");
 
 string ownedParent = Path.Combine(Path.GetTempPath(), "cw-int05-inspect-" + Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(ownedParent);

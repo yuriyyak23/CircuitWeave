@@ -1098,6 +1098,8 @@ public sealed class BoundedRoslynHardwareFrontend(PinnedRoslynCandidateInputs in
 
 internal sealed class BoundedScalarOperationLowerer
 {
+    private const int DefaultNodeBudget = 64;
+    private const int BoundedLoopNodeBudget = 256;
     private readonly CSharpCompilation compilation;
     private readonly HardwareBindingSource source;
     private readonly CancellationToken cancellationToken;
@@ -1105,6 +1107,7 @@ internal sealed class BoundedScalarOperationLowerer
     private readonly List<HwNode> _nodes = [];
     private readonly HashSet<IMethodSymbol> _active = new(SymbolEqualityComparer.Default);
     private int _serial;
+    private int _nodeBudget = DefaultNodeBudget;
 
     public BoundedScalarOperationLowerer(CSharpCompilation compilation, HardwareBindingSource source,
         CancellationToken cancellationToken, IReadOnlyList<RoslynProjectCompilationNode>? projectGraph = null)
@@ -1143,10 +1146,62 @@ internal sealed class BoundedScalarOperationLowerer
                 : (model.GetOperation(declaration, cancellationToken) as IMethodBodyOperation)?.ExpressionBody;
             if (body is not IBlockOperation block)
                 throw new BoundedRoslynCandidateException("HWR0609", "Not a straight-line semantic block.");
+            if (RoslynScalarOperationFacts.TryGetScalarTupleLocalCopy(body, method, out var tupleShape))
+            {
+                string first = Value(tupleShape!.Initializer.Elements[0], values, method);
+                string second = Value(tupleShape.Initializer.Elements[1], values, method);
+                values[tupleShape.Original] = first;
+                values[tupleShape.Copy] = first;
+                // Preserve both scalarized components as independent local bindings.
+                var tupleSecond = new Dictionary<ISymbol, string>(values, SymbolEqualityComparer.Default);
+                tupleSecond[tupleShape.Original] = second;
+                tupleSecond[tupleShape.Copy] = second;
+                string replacementFirst = Value(tupleShape.Reassignment.Elements[0], values, method);
+                string replacementSecond = Value(tupleShape.Reassignment.Elements[1], tupleSecond, method);
+                values[tupleShape.Original] = replacementFirst;
+                tupleSecond[tupleShape.Original] = replacementSecond;
+                return tupleShape.ReturnedField.Field.Name == "Item1" ? values[tupleShape.Copy] : tupleSecond[tupleShape.Copy];
+            }
+            if (RoslynScalarOperationFacts.TryGetBoundedScalarForLoop(body, method.ReturnType,
+                    out ILocalSymbol? accumulator, out IOperation? accumulatorInitializer,
+                    out IForLoopOperation? boundedForLoop, out ILocalSymbol? induction,
+                    out _, out ISimpleAssignmentOperation? update, out int iterationCount))
+            {
+                _nodeBudget = BoundedLoopNodeBudget;
+                values[accumulator!] = Value(accumulatorInitializer!, values, method);
+                HwBitVectorType inductionType = BoundedRoslynHardwareFrontend.ScalarType(induction!.Type);
+                for (int iteration = 0; iteration < iterationCount; iteration++)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var iterationValues = new Dictionary<ISymbol, string>(values, SymbolEqualityComparer.Default)
+                    {
+                        [induction] = Constant(iteration, inductionType, method, boundedForLoop!)
+                    };
+                    values[accumulator!] = Value(update!.Value, iterationValues, method);
+                }
+                return values[accumulator!];
+            }
+            if (RoslynScalarOperationFacts.TryGetEarlyReturnGuardSequence(body, method.ReturnType,
+                    out IReadOnlyList<(IConditionalOperation Guard, IOperation ReturnValue)>? earlyGuards,
+                    out IOperation? fallthroughValue))
+            {
+                string result = Value(fallthroughValue!, values, method);
+                for (int i = earlyGuards!.Count - 1; i >= 0; i--)
+                {
+                    (IConditionalOperation guard, IOperation returnValue) = earlyGuards[i];
+                    string selector = Value(guard.Condition, values, method);
+                    string whenTrue = Value(returnValue, values, method);
+                    result = Emit("mux", [selector, whenTrue, result],
+                        BoundedRoslynHardwareFrontend.ScalarType(method.ReturnType), method, guard);
+                }
+                return result;
+            }
             string? returned = null;
             ISymbol? mergeLocal = null;
             string? mergeValue = null;
+            int assignedBranchMergeCount = 0;
             var uninitializedLocals = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+            int straightLineReassignmentCount = 0;
             foreach (IOperation statement in block.Operations)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -1162,30 +1217,99 @@ internal sealed class BoundedScalarOperationLowerer
                             else values.Add(variable.Symbol, Value(variable.Initializer.Value, values, method));
                         }
                         break;
+                    case IExpressionStatementOperation { Operation: ISimpleAssignmentOperation assignment }
+                        when returned is null:
+                    {
+                        // Bounded SSA renaming: initialized scalar locals may be rebound
+                        // in a straight-line block. The symbol map holds the current HW
+                        // value, so later reads resolve to the newest emitted expression.
+                        if (mergeLocal is not null || uninitializedLocals.Count != 0 ||
+                            straightLineReassignmentCount >= 32 || assignment.IsRef ||
+                            assignment.Target is not ILocalReferenceOperation localTarget ||
+                            localTarget.Local.RefKind != RefKind.None || localTarget.Local.IsConst ||
+                            !values.ContainsKey(localTarget.Local) ||
+                            !SymbolEqualityComparer.Default.Equals(localTarget.Local.Type, localTarget.Type) ||
+                            !SymbolEqualityComparer.Default.Equals(localTarget.Type, assignment.Value.Type) ||
+                            assignment.Value.Type is null)
+                            throw new BoundedRoslynCandidateException("HWR0609",
+                                "Only initialized exact-type scalar-local reassignment is supported in a bounded straight-line block.");
+
+                        _ = BoundedRoslynHardwareFrontend.ScalarType(localTarget.Local.Type);
+                        values[localTarget.Local] = Value(assignment.Value, values, method);
+                        straightLineReassignmentCount++;
+                        break;
+                    }
                     case IReturnOperation ret when returned is null && ret.ReturnedValue is not null:
-                        if (mergeLocal is not null && mergeValue is not null && ret.ReturnedValue is ILocalReferenceOperation local &&
-                            SymbolEqualityComparer.Default.Equals(local.Local, mergeLocal)) returned = mergeValue;
+                        if (mergeLocal is not null && mergeValue is not null &&
+                            SymbolEqualityComparer.Default.Equals(ret.ReturnedValue.Type, method.ReturnType) &&
+                            RoslynScalarOperationFacts.ReferencesLocal(ret.ReturnedValue, (ILocalSymbol)mergeLocal))
+                        {
+                            Dictionary<ISymbol, string> mergedValues = new(values, SymbolEqualityComparer.Default)
+                            {
+                                [mergeLocal] = mergeValue
+                            };
+                            returned = Value(ret.ReturnedValue, mergedValues, method);
+                        }
                         else if (mergeLocal is null && uninitializedLocals.Count == 0)
                             returned = Value(ret.ReturnedValue, values, method);
                         break;
                     case IConditionalOperation conditional when returned is null:
                     {
+                        if (conditional.WhenFalse is null &&
+                            RoslynScalarOperationFacts.TryGetAssignedLocalConditionalUpdate(conditional,
+                                out ILocalSymbol? updateTarget,
+                                out IReadOnlyList<ISimpleAssignmentOperation>? updateAssignments))
+                        {
+                            if (mergeLocal is not null || uninitializedLocals.Count != 0 ||
+                                !values.TryGetValue(updateTarget!, out string? previousValue) ||
+                                !SymbolEqualityComparer.Default.Equals(updateTarget!.Type, method.ReturnType) ||
+                                block.Operations.Length != 3 ||
+                                block.Operations[2] is not IReturnOperation
+                                    { ReturnedValue: ILocalReferenceOperation finalLocal } ||
+                                !SymbolEqualityComparer.Default.Equals(finalLocal.Local, updateTarget))
+                                throw new BoundedRoslynCandidateException("HWR0609",
+                                    "Only one initialized exact-type local may be updated by one bounded conditional assignment sequence before its direct return.");
+
+                            string selector = Value(conditional.Condition, values, method);
+                            string updatedValue = LowerAssignedLocalBranch(updateAssignments!, updateTarget!, values, method);
+                            mergeValue = Emit("mux", [selector, updatedValue, previousValue],
+                                BoundedRoslynHardwareFrontend.ScalarType(method.ReturnType), method, conditional);
+                            mergeLocal = updateTarget;
+                            break;
+                        }
                         if (conditional.WhenFalse is not null &&
                             RoslynScalarOperationFacts.TryGetAssignedLocalBranchMerge(conditional,
-                                out ILocalSymbol? target, out IOperation? trueValue, out IOperation? falseValue))
+                                out ILocalSymbol? target,
+                                out IReadOnlyList<ISimpleAssignmentOperation>? trueAssignments,
+                                out IReadOnlyList<ISimpleAssignmentOperation>? falseAssignments))
                         {
-                            if (mergeLocal is not null || !uninitializedLocals.SetEquals([target!]) ||
+                            bool uninitializedMerge = uninitializedLocals.SetEquals([target!]) &&
+                                !values.ContainsKey(target!);
+                            bool initializedMerge = uninitializedLocals.Count == 0 &&
+                                values.ContainsKey(target!);
+                            bool firstMerge = assignedBranchMergeCount == 0 && mergeLocal is null &&
+                                mergeValue is null && (uninitializedMerge || initializedMerge);
+                            bool secondMerge = assignedBranchMergeCount == 1 && mergeLocal is not null &&
+                                mergeValue is not null && uninitializedLocals.Count == 0 &&
+                                SymbolEqualityComparer.Default.Equals(mergeLocal, target) &&
+                                block.Operations.Length == 4;
+                            if ((!firstMerge && !secondMerge) ||
                                 !SymbolEqualityComparer.Default.Equals(target!.Type, method.ReturnType) ||
-                                block.Operations.LastOrDefault() is not IReturnOperation { ReturnedValue: ILocalReferenceOperation resultLocal } ||
-                                !SymbolEqualityComparer.Default.Equals(resultLocal.Local, target))
-                                throw new BoundedRoslynCandidateException("HWR0609", "Only one assigned local matching the final scalar return is supported.");
-                            string selector = Value(conditional.Condition, values, method);
-                            string whenTrue = Value(trueValue!, values, method);
-                            string whenFalse = Value(falseValue!, values, method);
+                                block.Operations.LastOrDefault() is not IReturnOperation { ReturnedValue: { } finalValue } ||
+                                !SymbolEqualityComparer.Default.Equals(finalValue.Type, method.ReturnType) ||
+                                !RoslynScalarOperationFacts.ReferencesLocal(finalValue, target))
+                                throw new BoundedRoslynCandidateException("HWR0609", "Only one or two sequential merges of the same assigned local used by the final exact-type scalar return are supported.");
+                            Dictionary<ISymbol, string> incomingValues = new(values, SymbolEqualityComparer.Default);
+                            if (secondMerge)
+                                incomingValues[target!] = mergeValue!;
+                            string selector = Value(conditional.Condition, incomingValues, method);
+                            string whenTrue = LowerAssignedLocalBranch(trueAssignments!, target!, incomingValues, method);
+                            string whenFalse = LowerAssignedLocalBranch(falseAssignments!, target!, incomingValues, method);
                             mergeValue = Emit("mux", [selector, whenTrue, whenFalse],
                                 BoundedRoslynHardwareFrontend.ScalarType(method.ReturnType), method, conditional);
                             mergeLocal = target;
                             uninitializedLocals.Clear();
+                            assignedBranchMergeCount++;
                             break;
                         }
                         if (!RoslynScalarOperationFacts.TryGetDirectIfReturnTree(conditional,
@@ -1208,6 +1332,24 @@ internal sealed class BoundedScalarOperationLowerer
         finally { _active.Remove(method); }
     }
 
+    private string LowerAssignedLocalBranch(IReadOnlyList<ISimpleAssignmentOperation> assignments,
+        ILocalSymbol target, Dictionary<ISymbol, string> incomingValues, IMethodSymbol owner)
+    {
+        Dictionary<ISymbol, string> branchValues = new(incomingValues, SymbolEqualityComparer.Default);
+        foreach (ISimpleAssignmentOperation assignment in assignments)
+        {
+            if (assignment.Target is not ILocalReferenceOperation localTarget ||
+                !SymbolEqualityComparer.Default.Equals(localTarget.Local, target))
+                throw new BoundedRoslynCandidateException("HWR0609",
+                    "Assigned-local branch changed its proven target during lowering.");
+            branchValues[target] = Value(assignment.Value, branchValues, owner);
+        }
+        return branchValues.TryGetValue(target, out string? value)
+            ? value
+            : throw new BoundedRoslynCandidateException("HWR0609",
+                "Assigned-local branch did not produce its target value.");
+    }
+
     private string LowerDirectIfReturnTree(IConditionalOperation conditional,
         Dictionary<ISymbol, string> values, IMethodSymbol owner)
     {
@@ -1216,6 +1358,13 @@ internal sealed class BoundedScalarOperationLowerer
             RoslynScalarOperationFacts.SingleIfBranchStatement(conditional.WhenFalse);
         if (conditional.WhenFalse is null || whenTrue is null || whenFalse is null)
             throw new BoundedRoslynCandidateException("HWR0609", "Malformed direct if/else return tree.");
+        if (conditional.Condition.ConstantValue is { HasValue: true, Value: bool constantCondition })
+        {
+            // Roslyn's semantic constant is the proof that one branch is
+            // unreachable. Do not lower it: dead code may contain operations
+            // outside this candidate profile and cannot affect C# execution.
+            return LowerDirectIfReturnBranch(constantCondition ? whenTrue : whenFalse, values, owner);
+        }
         string selector = Value(conditional.Condition, values, owner);
         string trueResult = LowerDirectIfReturnBranch(whenTrue, values, owner);
         string falseResult = LowerDirectIfReturnBranch(whenFalse, values, owner);
@@ -1236,8 +1385,8 @@ internal sealed class BoundedScalarOperationLowerer
     private string Value(IOperation op, Dictionary<ISymbol, string> values, IMethodSymbol owner)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (_nodes.Count >= 64)
-            throw new BoundedRoslynCandidateException("HWR0610", "HWIR 64-node budget exceeded.");
+        if (_nodes.Count >= _nodeBudget)
+            throw new BoundedRoslynCandidateException("HWR0610", $"HWIR {_nodeBudget}-node budget exceeded.");
         switch (op)
         {
             case ISwitchExpressionOperation switchExpression when
@@ -1479,6 +1628,8 @@ internal sealed class BoundedScalarOperationLowerer
 
     private string Constant(object? value, HwBitVectorType type, IMethodSymbol owner, IOperation op)
     {
+        if (_nodes.Count >= _nodeBudget)
+            throw new BoundedRoslynCandidateException("HWR0610", $"HWIR {_nodeBudget}-node budget exceeded.");
         BigInteger bits = value switch
         {
             byte v => v, sbyte v => v, short v => v, ushort v => v,
@@ -1505,6 +1656,8 @@ internal sealed class BoundedScalarOperationLowerer
     private string Emit(string opcode, IReadOnlyList<string> operands, HwBitVectorType type,
         IMethodSymbol owner, IOperation operation)
     {
+        if (_nodes.Count >= _nodeBudget)
+            throw new BoundedRoslynCandidateException("HWR0610", $"HWIR {_nodeBudget}-node budget exceeded.");
         string id = NextId();
         _nodes.Add(new HwOperationNode(id, opcode, operands.ToArray(), type,
             HwOverflowMode.Wrap, HwFaultSemantics.None, Origin(owner, operation)));

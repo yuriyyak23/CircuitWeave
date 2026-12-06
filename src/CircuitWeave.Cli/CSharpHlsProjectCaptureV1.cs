@@ -1091,6 +1091,8 @@ public static class CSharpHlsProjectCaptureV1
             capturedFilePins.Add(assetsPin);
         HashSet<string> sourceNames = new(StringComparer.OrdinalIgnoreCase);
         long sourceTotal = 0;
+        Dictionary<string, CSharpHlsMsBuildGeneratedCompileSourceV1> sdkGeneratedSources =
+            initialEvaluation.GeneratedCompileSources.ToDictionary(source => source.Path, StringComparer.Ordinal);
         foreach (string evaluatedPath in initialEvaluation.CompileFiles)
         {
             string fullPath = Path.GetFullPath(evaluatedPath);
@@ -1098,6 +1100,21 @@ public static class CSharpHlsProjectCaptureV1
                 throw new InvalidDataException("Evaluated Compile source escapes the project root or is not a .cs file: " + evaluatedPath);
             EnsureNoReparse(fullPath);
             string relative = Path.GetRelativePath(projectRoot, fullPath).Replace('\\', '/');
+            if (relative.StartsWith("obj/", StringComparison.OrdinalIgnoreCase))
+            {
+                string generatedPath = SdkGeneratedSourcePrefix + relative[4..];
+                if (!sdkGeneratedSources.TryGetValue(generatedPath, out CSharpHlsMsBuildGeneratedCompileSourceV1? generated))
+                    throw new InvalidDataException("Restored project obj contains an unmodeled Compile source: " + relative);
+                FileInfo generatedInfo = new(fullPath);
+                if (!generatedInfo.Exists || generatedInfo.Length is < 1 or > MaxSourceFileBytes)
+                    throw new InvalidDataException("Restored SDK-generated Compile source is missing, empty or oversized: " + relative);
+                byte[] generatedBytes = File.ReadAllBytes(fullPath);
+                if (generatedBytes.Length != generatedInfo.Length || Sha(generatedBytes) != generated.Sha256 ||
+                    !generatedBytes.AsSpan().SequenceEqual(Convert.FromBase64String(generated.Base64)))
+                    throw new InvalidDataException("Restored project SDK-generated Compile bytes differ from the pinned SDK evaluation: " + relative);
+                capturedFilePins.Add((fullPath, generated.Sha256));
+                continue;
+            }
             if (!SafeRelative(relative) || !sourceNames.Add(relative))
                 throw new InvalidDataException("Unsafe or duplicate Compile path: " + relative);
             FileInfo info = new(fullPath);

@@ -53,6 +53,12 @@ public static class WindowsAppContainerProcessHostV1
     public sealed record FileWriteGrant(string Path);
     public sealed record ExternalWorkingDirectoryAliasGrant(string AliasPath, string TargetRelativePath);
 
+    /// <summary>
+    /// In-memory identity of a newly created process, captured while its primary thread
+    /// is suspended and after it has been assigned to the host-owned job.
+    /// </summary>
+    public sealed record SuspendedChildIdentity(uint ProcessId, long CreationTimeFileTimeUtc);
+
     public sealed record Request(
         SandboxLease Sandbox,
         string ApplicationPath,
@@ -82,6 +88,14 @@ public static class WindowsAppContainerProcessHostV1
         /// receives list/write rights.
         /// </summary>
         public ExternalWorkingDirectoryAliasGrant? ExternalWorkingDirectoryAlias { get; init; }
+
+        /// <summary>
+        /// Optional synchronous host-owned hook for binding an already-armed observer to this
+        /// suspended child. The hook runs after job assignment and before ResumeThread. If it
+        /// throws, the job is terminated and the child is never resumed. The identity is not
+        /// included in the serialized host result.
+        /// </summary>
+        public Action<SuspendedChildIdentity>? SuspendedChildCreated { get; init; }
     }
 
     public sealed record Result(
@@ -169,6 +183,15 @@ public static class WindowsAppContainerProcessHostV1
         public IntPtr hThread;
         public uint dwProcessId;
         public uint dwThreadId;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeFileTime
+    {
+        public uint LowDateTime;
+        public uint HighDateTime;
+
+        public readonly long ToInt64() => ((long)HighDateTime << 32) | LowDateTime;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -342,6 +365,16 @@ public static class WindowsAppContainerProcessHostV1
             processCreated = true;
             if (!Native.AssignProcessToJobObject(job, process.hProcess))
                 throw LastWin32("AssignProcessToJobObject");
+            if (request.SuspendedChildCreated is { } suspendedChildCreated)
+            {
+                SuspendedChildIdentity identity = ReadSuspendedChildIdentity(process);
+                try { suspendedChildCreated(identity); }
+                catch (Exception ex) when (ex is not OutOfMemoryException)
+                {
+                    throw new InvalidOperationException(
+                        "Suspended child identity callback failed: " + ex.GetType().Name);
+                }
+            }
             if (Native.ResumeThread(process.hThread) == uint.MaxValue)
                 throw LastWin32("ResumeThread");
             processResumed = true;
@@ -449,6 +482,18 @@ public static class WindowsAppContainerProcessHostV1
             passed ? "AppContainerCapabilityFree" : "NotEstablished",
             "NotEstablished", "NotAdmitted", exitCode, timedOut,
             profileDeleted, jobClosed, aclsRestored, externalAliasRemoved, sidText, diagnostics.ToImmutable());
+    }
+
+    private static SuspendedChildIdentity ReadSuspendedChildIdentity(ProcessInformation process)
+    {
+        if (process.dwProcessId == 0 || process.hProcess == IntPtr.Zero ||
+            !Native.GetProcessTimes(process.hProcess, out NativeFileTime creationTime,
+                out _, out _, out _))
+            throw LastWin32("GetProcessTimes(suspended child)");
+        long creationFileTime = creationTime.ToInt64();
+        if (creationFileTime <= 0)
+            throw new InvalidDataException("Suspended child creation time was invalid.");
+        return new(process.dwProcessId, creationFileTime);
     }
 
     private static void ValidateRequest(Request request)
@@ -1089,6 +1134,11 @@ public static class WindowsAppContainerProcessHostV1
         [DllImport("kernel32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
         internal static extern bool GetExitCodeProcess(IntPtr process, out uint exitCode);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        internal static extern bool GetProcessTimes(IntPtr process, out NativeFileTime creationTime,
+            out NativeFileTime exitTime, out NativeFileTime kernelTime, out NativeFileTime userTime);
 
         [DllImport("kernel32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]

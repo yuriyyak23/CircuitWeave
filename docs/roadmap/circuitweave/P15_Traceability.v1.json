@@ -46,7 +46,7 @@
       "whitebook_ref": "docs/whitebook/README.md",
       "limitation": "Bounded implementation/test coverage only; not independently accepted full CPU/RTL proof.",
       "implementation_git_blob_sha1": "be9d2861c319eb4590e6d6dfba91c741d5f2aab1",
-      "test_git_blob_sha1": "31e92f95677419576090ce3e056e5113d68dfb56"
+      "test_git_blob_sha1": "3fd9ac1ad39f702d4699b8131156b92a23417ca8"
     },
     {
       "id": "G0-PAGES-003",
@@ -63,7 +63,7 @@
       "source_doc": "docs/roadmap/circuitweave/08_Audit_Implementation_Gates.md",
       "whitebook_ref": "docs/whitebook/README.md",
       "implementation_git_blob_sha1": "be9d2861c319eb4590e6d6dfba91c741d5f2aab1",
-      "test_git_blob_sha1": "31e92f95677419576090ce3e056e5113d68dfb56"
+      "test_git_blob_sha1": "3fd9ac1ad39f702d4699b8131156b92a23417ca8"
     },
     {
       "id": "G0-SNAPSHOT-002",
@@ -80,7 +80,7 @@
       "whitebook_ref": "docs/whitebook/README.md",
       "limitation": "Bounded implementation/test coverage only; not independently accepted full CPU/RTL proof.",
       "implementation_git_blob_sha1": "be9d2861c319eb4590e6d6dfba91c741d5f2aab1",
-      "test_git_blob_sha1": "31e92f95677419576090ce3e056e5113d68dfb56"
+      "test_git_blob_sha1": "3fd9ac1ad39f702d4699b8131156b92a23417ca8"
     },
     {
       "id": "G1-EVIDENCE-003",
@@ -96,8 +96,8 @@
       "acceptance": "CANDIDATE_ONLY",
       "source_doc": "docs/roadmap/circuitweave/08_Audit_Implementation_Gates.md",
       "whitebook_ref": "docs/whitebook/09_Verification.md",
-      "implementation_git_blob_sha1": "352901b6ab9ff0fd0c360758575b63873f42f8b2",
-      "test_git_blob_sha1": "d457eee9e4e8b7ffb4daf57db5d73528a39669f5"
+      "implementation_git_blob_sha1": "34a4532e7dd872353b684c5470a12ee00de0796f",
+      "test_git_blob_sha1": "919fc9d8f96692c8ff0728b95dd809dee0bd783a"
     },
     {
       "id": "G1-LOCK-001",
@@ -113,8 +113,8 @@
       "source_doc": "docs/roadmap/circuitweave/08_Audit_Implementation_Gates.md",
       "whitebook_ref": "docs/whitebook/15_Bindings_Manifest.md",
       "limitation": "Bounded implementation/test coverage only; not independently accepted full CPU/RTL proof.",
-      "implementation_git_blob_sha1": "1cb0bc3ddd73e11cf50c975f0df8fbc24af0b292",
-      "test_git_blob_sha1": "984da0e786157b68d018ab0df83e6441f845e932"
+      "implementation_git_blob_sha1": "379792673c9577a94dcd5140a644418a9d199718",
+      "test_git_blob_sha1": "cd36fa9d003be8f4b475c803ae7cc6ae04cf4b5d"
     },
     {
       "id": "G1-V03-002",
@@ -124,7 +124,7 @@
       "symbol_token": "ParseV03(string json)",
       "test_path": "tests/CircuitWeave.P01.Bindings.Schema/Program.cs",
       "test_token": "HardwareManifestCodec.ParseV03(canonical)",
-      "negative_case": "Explicit refused/negative or mutation witness: HardwareManifestCodec.ParseV03(canonical)",
+      "negative_case": "ParseV03 refuses a case-folded duplicate schemaVersion with HardwareManifestDiagnosticCodes.DuplicateField (P01 Program.cs RejectManifest case)",
       "limitation": "Bounded current implementation only; no independently proven full CPU or accepted RTL.",
       "status": "CANDIDATE_ONLY",
       "acceptance": "CANDIDATE_ONLY",
@@ -385,8 +385,8 @@
       "source_doc": "docs/roadmap/circuitweave/01_Milestones.md",
       "whitebook_ref": "docs/whitebook/15_Bindings_Manifest.md",
       "limitation": "Bounded implementation/test coverage only; not independently accepted full CPU/RTL proof.",
-      "implementation_git_blob_sha1": "1cb0bc3ddd73e11cf50c975f0df8fbc24af0b292",
-      "test_git_blob_sha1": "984da0e786157b68d018ab0df83e6441f845e932"
+      "implementation_git_blob_sha1": "379792673c9577a94dcd5140a644418a9d199718",
+      "test_git_blob_sha1": "cd36fa9d003be8f4b475c803ae7cc6ae04cf4b5d"
     },
     {
       "id": "P2-RESOLVE-001",
@@ -402,8 +402,8 @@
       "source_doc": "docs/roadmap/circuitweave/01_Milestones.md",
       "whitebook_ref": "docs/whitebook/18_Authoring_and_Resolution_Pipeline.md",
       "limitation": "Bounded implementation/test coverage only; not independently accepted full CPU/RTL proof.",
-      "implementation_git_blob_sha1": "352901b6ab9ff0fd0c360758575b63873f42f8b2",
-      "test_git_blob_sha1": "d457eee9e4e8b7ffb4daf57db5d73528a39669f5"
+      "implementation_git_blob_sha1": "34a4532e7dd872353b684c5470a12ee00de0796f",
+      "test_git_blob_sha1": "919fc9d8f96692c8ff0728b95dd809dee0bd783a"
     },
     {
       "id": "P3-GENERAL-002",

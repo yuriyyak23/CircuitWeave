@@ -2,9 +2,9 @@
 
 **Статус:** план рефакторинга. Три режима приняты заказчиком как направление развития; изменение действующих контрактов и допуск новых семантических профилей требуют отдельных ADR и проверяемых PR. Ни один этап не объявлен выполненным. Текущий статус — [STATUS](../../current/STATUS.md).
 
-## Исходное состояние U0 · 2026-12-06
+## Исходное состояние U0 · 2026-12-06 (исторический срез)
 
-Проверены строгий Core CLI, portable capture HardwareBridge, загрузка сохранённой публикации Add и независимые фикстуры U4/P15. U1 ждёт согласования ADR владельцами Core, HardwareBridge и Studio. Свежий снимок 8080 и native GUI gate остаются `NotRun`. [Отчёт U0](../../../artifacts/csharp-hls/unified-refactoring-u0-20261206/report.md) · [ADR-0023](../../adr/ADR-0023-validation-modes.md)
+Проверены строгий Core CLI, portable capture HardwareBridge, загрузка сохранённой публикации Add и независимые фикстуры U4/P15. На дату среза U1 ждал согласования ADR владельцами Core, HardwareBridge и Studio; свежий снимок 8080 и native GUI gate были `NotRun`. Для более позднего состояния и новой same-run диагностики 8080 см. [current STATUS](../../current/STATUS.md) и [исполнительные пакеты](07_EXECUTION_PACKAGES.md). Native GUI gate полного U3 остаётся `NotRun`. [Исторический отчёт U0](../../../artifacts/csharp-hls/unified-refactoring-u0-20261206/report.md) · [ADR-0023](../../adr/ADR-0023-validation-modes.md)
 
 ## Основание и вывод анализа
 

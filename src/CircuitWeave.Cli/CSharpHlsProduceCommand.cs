@@ -726,67 +726,12 @@ internal static class CSharpHlsProduceCommand
     private static CSharpHlsRtlAttemptV1 EmitSelectedRootRtl(HwValidatedDesign design,
         CSharpHlsToolchainV1 toolchain)
     {
-        if (toolchain.CirctExecutablePath is null || toolchain.CirctExecutableSha256 is null)
-            return new("NotRun", "CWHLS2100", "No qualified firtool pin was supplied.");
-        if (!OperatingSystem.IsLinux())
-            return new("NotRun", "CWHLS2101", "The qualified firtool candidate path requires a supported Linux host.");
-
-        // The general HWIR validator admits profiles the scalar CIRCT lowerer
-        // does not. Re-admit here and pass that validator's digest-bearing
-        // value to the lowerer, which independently repeats the same check.
-        HwValidationResult scalarValidation = new ScalarCombinationalHardwareIrValidator()
-            .Validate(design.Design);
-        if (!scalarValidation.Accepted || scalarValidation.Validated is null)
-            return new("Refused", "CWHLS2102",
-                "Selected root is outside hwp-scalar-v1: " +
-                BoundMessage(string.Join("; ", scalarValidation.Diagnostics.Select(d => d.Code + " " + d.Message))));
-        design = scalarValidation.Validated;
-
-        string tempRoot = Path.GetFullPath(Path.GetTempPath());
-        string workspace = Path.GetFullPath(Path.Combine(tempRoot, "cw-hls-circt-" + Guid.NewGuid().ToString("N")));
-        string tempPrefix = tempRoot.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
-        if (!workspace.StartsWith(tempPrefix, StringComparison.Ordinal))
-            return new("Refused", "CWHLS2103", "Temporary CIRCT workspace escaped the system temporary root.");
-        Directory.CreateDirectory(workspace);
-        try
-        {
-            EnsureNoReparse(workspace);
-            var bridge = new PinnedProcessToolBridge(
-                [new PinnedTool("firtool", toolchain.CirctExecutablePath, toolchain.CirctExecutableSha256)],
-                new ToolBridgeSecurityOptions { MaxConcurrentProcesses = 1, MaximumTimeout = TimeSpan.FromMinutes(2) });
-            CirctScalarCandidateArtifacts emitted = new CirctScalarCandidateEmitter(bridge)
-                .EmitCandidateAsync(design, workspace, "firtool").GetAwaiter().GetResult();
-            CirctCandidateWorkspace.Receipt materialized = CirctCandidateWorkspace.Materialize(design,
-                emitted, workspace);
-            CirctCandidateWorkspace.RecheckAgainstDesign(design, materialized, workspace);
-            return new("CandidateOnly", "CWHLS0000", "Pinned firtool 1.160.0 emitted candidate RTL; source locations are candidate metadata.",
-                materialized.CandidateRtl, emitted.CirctExecutableSha256, emitted.MlirSha256, materialized);
-        }
-        catch (CirctScalarCandidateException ex)
-        {
-            return new("Refused", ex.Code, BoundMessage(ex.Message));
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or
-            InvalidOperationException or TimeoutException or System.ComponentModel.Win32Exception)
-        {
-            return new("Refused", "CWHLS2104", BoundMessage("Pinned firtool emission failed: " + ex.Message));
-        }
-        finally
-        {
-            EnsureNoReparse(workspace);
-            Directory.Delete(workspace, recursive: true);
-        }
-    }
-
-    private static void EnsureNoReparse(string path)
-    {
-        DirectoryInfo? current = new(Path.GetFullPath(path));
-        while (current is not null)
-        {
-            if ((current.Attributes & FileAttributes.ReparsePoint) != 0)
-                throw new InvalidDataException("Reparse point in temporary CIRCT workspace: " + path);
-            current = current.Parent;
-        }
+        // A pinned executable identifies bytes; it does not isolate execution.
+        // Keep the candidate emitter available to its library callers, but do
+        // not let the production publisher launch native tools until an
+        // approved isolation-aware ToolBridge is wired into this route.
+        return new("NotRun", "CWHLS2105",
+            "RTL was not run because no qualified isolation-aware native ToolBridge is available.");
     }
 
     private static string BoundMessage(string value) => value.Length <= CSharpHlsDesignIndexCodecV1.MaxDiagnosticMessageLength

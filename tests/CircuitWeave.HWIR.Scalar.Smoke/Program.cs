@@ -1,5 +1,7 @@
 using CircuitWeave.Contracts;
 using CircuitWeave.HWIR;
+using CircuitWeave.Verification;
+using System.Numerics;
 
 static void Check(bool condition, string message)
 {
@@ -38,7 +40,7 @@ var validator = new ScalarCombinationalHardwareIrValidator();
 var actual = validator.Validate(design);
 Check(actual.Accepted && actual.Validated is not null &&
       actual.Validated.CanonicalDigest.Length == 64, "canonical scalar candidate accepted");
-Check(actual.Validated.CanonicalDigest == validator.Validate(design).Validated!.CanonicalDigest,
+Check(actual.Validated!.CanonicalDigest == validator.Validate(design).Validated!.CanonicalDigest,
     "deterministic replay");
 var prototype = new FailClosedHardwareIrValidator().ValidatePrototypeCandidate(
     design with { Modules = [module with { Origin = origin with { Commit = "NotEstablished" } }] });
@@ -95,6 +97,45 @@ Check(handoffRoundTrip.Handoff == handoff &&
       handoffRoundTrip.Candidate.CandidateDesignDigest == binding.CandidateDesignDigest &&
       handoffRoundTrip.Binding == binding && handoffRoundTrip.Binding.CanonicalHwirStatus == "NotRun",
     "v2 handoff atomically binds semantic CandidateOnly bytes to exact source and Roslyn identity");
+byte[] retainedCoreStudioVector = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory,
+    "Fixtures", "core-run-20261206-candidate-handoff-v2.json"));
+Check(Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(retainedCoreStudioVector)) ==
+      "5b31455abe3dda477c349851c33dc9fec56f6d682a59596988ebaadcb00f5033",
+    "retained cross-repository vector hash is unchanged");
+var retainedVectorResult = PrototypeCandidateHandoffV2Codec.Deserialize(retainedCoreStudioVector);
+Check(PrototypeCandidateHandoffV2Codec.Serialize(retainedVectorResult.Handoff)
+        .AsSpan().SequenceEqual(retainedCoreStudioVector) &&
+      retainedVectorResult.Candidate.Status == "CandidateOnly" &&
+      retainedVectorResult.Binding.CanonicalHwirStatus == "NotRun" &&
+      retainedVectorResult.Binding.SourceRevision == "NotEstablished",
+    "retained Core handoff vector round-trips byte-for-byte without status promotion");
+var retainedStrictValidation = new FailClosedHardwareIrValidator().Validate(retainedVectorResult.Candidate.Design);
+Check(!retainedStrictValidation.Accepted && retainedStrictValidation.Validated is null &&
+      retainedStrictValidation.Diagnostics.Any(d => d.Code == "HWI0301"),
+    "fresh 8080 GetLow candidate remains refused by strict canonical validation while source commit is NotEstablished");
+Check(retainedVectorResult.Binding.SourcePath == "emu8080.Core/Utils.cs" &&
+      retainedVectorResult.Binding.DeclaringType == "emu8080.Core.Utils" &&
+      retainedVectorResult.Binding.MethodSignature == "GetLow(System.UInt16):System.Byte" &&
+      retainedVectorResult.Binding.SourceFileSha256 == "1f8e84a067973e2629bf33d8ae128984a25ade69bab9c21fec1e0b114caf77b6",
+    "retained candidate is bound to the exact selected 8080 method and captured source bytes");
+var retainedModule = retainedVectorResult.Candidate.Design.Modules.Single();
+for (int input = 0; input <= ushort.MaxValue; input++)
+{
+    BigInteger actualByte = EvaluateCandidate(retainedModule, (ushort)input);
+    byte referenceByte = unchecked((byte)((ushort)input & 0xff));
+    Check(actualByte == referenceByte, $"Captured GetLow HWIR/reference mismatch at 0x{input:X4}.");
+}
+var mutatedModule = retainedModule with
+{
+    Nodes = retainedModule.Nodes.Select(n => n is HwOperationNode { Id: "n0003" } op
+        ? op with { Opcode = "or" }
+        : n).ToArray()
+};
+bool mutationCaught = Enumerable.Range(0, ushort.MaxValue + 1)
+    .Any(input => EvaluateCandidate(mutatedModule, (ushort)input) !=
+        unchecked((byte)((ushort)input & 0xff)));
+Check(mutationCaught, "full-domain GetLow oracle catches an AND-to-OR mutation");
+Console.WriteLine("Captured GetLow CandidateOnly HWIR matches all 65,536 UInt16 inputs and rejects an AND-to-OR mutation.");
 try
 {
     _ = PrototypeCandidateHandoffV2Codec.Create(candidate,
@@ -127,6 +168,31 @@ void Refuses(HwDesign candidate, string expected)
     Check(!result.Accepted && result.Validated is null &&
         result.Diagnostics.Any(d => d.Code == expected),
         $"Expected {expected}, got {string.Join(", ", result.Diagnostics.Select(d => d.Code))}");
+}
+
+static BigInteger EvaluateCandidate(HwModule module, ushort input)
+{
+    var inputPort = module.Ports.Single(p => p.Name == "value" && p.Direction == HwPortDirection.Input);
+    var values = new Dictionary<string, HwScalarValue>(StringComparer.Ordinal)
+    {
+        [inputPort.Name] = new(inputPort.Type, new BigInteger(input))
+    };
+    foreach (HwNode node in module.Nodes)
+    {
+        switch (node)
+        {
+            case HwConstantNode constant:
+                values.Add(constant.Id, new HwScalarValue(constant.Type,
+                    new BigInteger(Convert.ToUInt64(constant.BitPattern, 2))));
+                break;
+            case HwOperationNode operation:
+                HwScalarValue[] operands = operation.Operands.Select(id => values[id]).ToArray();
+                values.Add(operation.Id, HwScalarReferenceEvaluator.Evaluate(operation, operands));
+                break;
+        }
+    }
+    var drive = module.Nodes.OfType<HwOutputDriveNode>().Single(d => d.OutputPort == "result");
+    return values[drive.Value].Bits;
 }
 HwDesign With(HwModule modified) => design with { Modules = [modified] };
 Refuses(With(module with { Origin = null }), "HWI0201");
