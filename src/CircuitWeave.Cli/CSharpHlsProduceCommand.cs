@@ -208,7 +208,7 @@ internal static class CSharpHlsProduceCommand
         if (hasAnyPolicyOption)
         {
             Console.Error.WriteLine(JsonSerializer.Serialize(new
-            { status = "Refused", code = "CWHLS2010", message = "Experimental policy publication is not enabled until its result is atomically bound to the publication." }));
+            { status = "Refused", code = "CWHLS2010", message = "Prototype policy publication requires a verifiable isolation receipt bound to this producer execution; no such receipt is available. The session/result pair and publication are left untouched." }));
             return 2;
         }
         bool signedOptions = hasAllAttestationOptions;

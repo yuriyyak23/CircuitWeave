@@ -102,6 +102,7 @@ public static class CirctCandidateWorkspace
         FileStream? ownedSv = null;
         FileStream? ownedList = null;
         bool committed = false;
+        Exception? materializationFailure = null;
         try
         {
             try
@@ -111,21 +112,21 @@ public static class CirctCandidateWorkspace
             }
             catch (IOException error)
             {
-                throw new CirctScalarCandidateException("HWC0716",
-                    "Exclusive candidate-file creation refused: " + error.GetType().Name);
+                throw WorkspaceRefusal("Exclusive candidate-file creation refused: " +
+                    error.GetType().Name, error);
             }
             catch (Win32Exception error)
             {
                 // CreateFileW reports an occupied path as a Win32Exception,
                 // while FileStream.CreateNew reports IOException. Keep the
                 // public refusal contract identical on both platforms.
-                throw new CirctScalarCandidateException("HWC0716",
-                    "Exclusive candidate-file creation refused: " + error.GetType().Name);
+                throw WorkspaceRefusal("Exclusive candidate-file creation refused: " +
+                    error.GetType().Name, error);
             }
             catch (UnauthorizedAccessException error)
             {
-                throw new CirctScalarCandidateException("HWC0716",
-                    "Candidate workspace access refused: " + error.GetType().Name);
+                throw WorkspaceRefusal("Candidate workspace access refused: " +
+                    error.GetType().Name, error);
             }
 
             // Read the real on-disk bytes back, rather than hashing an assumed
@@ -160,16 +161,23 @@ public static class CirctCandidateWorkspace
             committed = true;
             return receipt;
         }
+        catch (Exception error)
+        {
+            materializationFailure = error;
+            throw;
+        }
         finally
         {
-            // A failed/cancelled materialization must not strand half a candidate.
-            // Delete by the retained file handle, never by a pathname that may
-            // have been replaced by another process. On platforms without a
-            // handle-based delete primitive, leave partial output for inspection.
+            // Best-effort rollback for failed/cancelled materialization. Delete
+            // through the retained file handle, never a pathname that may have
+            // been replaced. If the platform or filesystem rejects handle-based
+            // deletion, leave the partial output for inspection.
             if (!committed)
             {
-                TryDeleteOwned(ownedSv);
-                TryDeleteOwned(ownedList);
+                string? rollbackFailure = JoinFailures(
+                    TryDeleteOwned(ownedSv), TryDeleteOwned(ownedList));
+                if (rollbackFailure is not null && materializationFailure is not null)
+                    materializationFailure.Data["CandidateWorkspace.RollbackFailure"] = rollbackFailure;
             }
             ownedSv?.Dispose();
             ownedList?.Dispose();
@@ -308,9 +316,11 @@ public static class CirctCandidateWorkspace
             file.Flush(flushToDisk: true);
             return file;
         }
-        catch
+        catch (Exception error)
         {
-            TryDeleteOwned(file);
+            string? rollbackFailure = TryDeleteOwned(file);
+            if (rollbackFailure is not null)
+                error.Data["CandidateWorkspace.RollbackFailure"] = rollbackFailure;
             file.Dispose();
             throw;
         }
@@ -338,18 +348,38 @@ public static class CirctCandidateWorkspace
         return new FileStream(handle, FileAccess.Write, 4096, isAsync: false);
     }
 
-    private static void TryDeleteOwned(FileStream? file)
+    private static string? TryDeleteOwned(FileStream? file)
     {
-        if (file is null || !OperatingSystem.IsWindows()) return;
+        if (file is null) return null;
+        if (!OperatingSystem.IsWindows())
+            return "Identity-bound deletion is unavailable on this platform; partial output was retained.";
         FileDispositionInfo disposition = new() { DeleteFile = true };
         try
         {
-            _ = SetFileInformationByHandle(file.SafeFileHandle, 4,
-                ref disposition, (uint)Marshal.SizeOf<FileDispositionInfo>());
+            if (SetFileInformationByHandle(file.SafeFileHandle, 4,
+                    ref disposition, (uint)Marshal.SizeOf<FileDispositionInfo>()))
+                return null;
+            return "SetFileInformationByHandle failed with Win32 error " +
+                Marshal.GetLastWin32Error() + "; partial output may remain.";
         }
-        catch (ObjectDisposedException) { }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
+        catch (Exception error) when (error is ObjectDisposedException or IOException or
+            UnauthorizedAccessException)
+        {
+            return "Handle-based deletion failed with " + error.GetType().Name +
+                "; partial output may remain.";
+        }
+    }
+
+    private static string? JoinFailures(string? first, string? second) =>
+        first is null ? second : second is null ? first : first + " " + second;
+
+    private static CirctScalarCandidateException WorkspaceRefusal(string message,
+        Exception original)
+    {
+        CirctScalarCandidateException refusal = new("HWC0716", message);
+        if (original.Data["CandidateWorkspace.RollbackFailure"] is string rollbackFailure)
+            refusal.Data["CandidateWorkspace.RollbackFailure"] = rollbackFailure;
+        return refusal;
     }
 
     [StructLayout(LayoutKind.Sequential)]

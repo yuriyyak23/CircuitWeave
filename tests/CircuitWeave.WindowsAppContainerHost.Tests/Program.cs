@@ -745,6 +745,27 @@ try
         if (validated8080.Validated.Status != "CandidateOnly" ||
             !validated8080.Validated.ProvenanceGaps.Contains("git-commit"))
             throw new InvalidDataException("Prototype HWIR validation lost its explicit provenance gap.");
+        byte[] roslynRequestBytes = JsonSerializer.SerializeToUtf8Bytes(roslynRequest);
+        byte[] capturedGetLowBytes = sourceInputRows.Single(row => row.Path == "emu8080.Core/Utils.cs").Bytes;
+        PrototypeCandidateBindingV2 prototypeBinding = PrototypeCandidateBindingFactoryV2.Create(
+            roslynPrototype, sourceTreeSha256,
+            Convert.ToHexStringLower(SHA256.HashData(roslynRequestBytes)),
+            typeof(BoundedRoslynHardwareFrontend).Assembly.GetName().Name + "/" +
+                typeof(BoundedRoslynHardwareFrontend).Assembly.GetName().Version,
+            capturedGetLowBytes);
+        byte[] prototypeBindingBytes = PrototypeCandidateBindingV2Codec.Serialize(prototypeBinding);
+        if (PrototypeCandidateBindingV2Codec.Deserialize(prototypeBindingBytes) != prototypeBinding)
+            throw new InvalidDataException("Prototype 8080 source/symbol binding did not round-trip canonically.");
+        try
+        {
+            PrototypeCandidateBindingFactoryV2.Create(roslynPrototype, sourceTreeSha256,
+                Convert.ToHexStringLower(SHA256.HashData(roslynRequestBytes)),
+                typeof(BoundedRoslynHardwareFrontend).Assembly.GetName().Name + "/" +
+                    typeof(BoundedRoslynHardwareFrontend).Assembly.GetName().Version,
+                capturedGetLowBytes.Concat(new byte[] { 0 }).ToArray());
+            throw new InvalidDataException("Prototype 8080 binding accepted source bytes changed after Roslyn selection.");
+        }
+        catch (HwCanonicalException exception) when (exception.Code == "HWI0411") { }
         string hwirSchema = File.ReadAllText(Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(),
             "schemas", "hwir.v0.1.schema.json")));
         if (!hwirSchema.Contains("^[0-9a-f]{40}$", StringComparison.Ordinal) ||
@@ -753,7 +774,6 @@ try
             throw new InvalidDataException("Canonical HWIR v0.1 source.commit constraint changed or unexpectedly accepts the unestablished commit.");
         string roslynOutcome = "Passed";
         int roslynStageExitCode = 0;
-        byte[] roslynRequestBytes = JsonSerializer.SerializeToUtf8Bytes(roslynRequest);
         byte[] roslynResultBytes = JsonSerializer.SerializeToUtf8Bytes(new
         {
             schema = "circuitweave.8080-roslyn-candidate-result/v1",
@@ -767,6 +787,7 @@ try
             canonicalHwirStatus = "NotRun",
             canonicalHwirReason = "HWIR v0.1 schema requires a 40-hex source commit; source revision is NotEstablished.",
             candidateDesignDigest = validated8080.Validated.CandidateDesignDigest,
+            prototypeBinding,
             roslynResult.Admission.Verdict, roslynResult.Admission.LanguageProfile,
             roslynResult.Admission.TypedBodyDigest,
             symbol = roslynResult.Admission.Symbol is null ? null : new

@@ -144,6 +144,7 @@ try
         finally { Console.SetError(originalError); }
 
         if (exitCode != 2 || !capturedError.ToString().Contains("CWHLS2010", StringComparison.Ordinal) ||
+            mode == "Prototype" && !capturedError.ToString().Contains("verifiable isolation receipt bound to this producer execution", StringComparison.Ordinal) ||
             !File.ReadAllBytes(resultPath).SequenceEqual(priorResultBytes) ||
             !File.ReadAllBytes(priorPublication).SequenceEqual(priorPublicationBytes) ||
             Directory.EnumerateFileSystemEntries(workspace).Count() != 1)

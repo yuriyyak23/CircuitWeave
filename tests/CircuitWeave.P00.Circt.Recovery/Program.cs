@@ -295,11 +295,24 @@ var rollbackRoot = Path.Combine(args[3], "cw-int08-rollback");
 Directory.CreateDirectory(rollbackRoot);
 var protectedFileList = Path.Combine(rollbackRoot, "scalar_addw.f");
 File.WriteAllText(protectedFileList, "protected-existing-filelist");
-Refuses(() => CirctCandidateWorkspace.Materialize(
-    golden.ValidatedHwir, first, rollbackRoot), "HWC0716");
-Check(!File.Exists(Path.Combine(rollbackRoot, "scalar_addw.sv")) &&
+CirctScalarCandidateException rollbackRefusal;
+try
+{
+    CirctCandidateWorkspace.Materialize(golden.ValidatedHwir, first, rollbackRoot);
+    throw new Exception("Expected refusal HWC0716");
+}
+catch (CirctScalarCandidateException error) when (error.Code == "HWC0716")
+{
+    rollbackRefusal = error;
+}
+bool partialOutputRemains = File.Exists(Path.Combine(rollbackRoot, "scalar_addw.sv"));
+Check((OperatingSystem.IsWindows() ? !partialOutputRemains : partialOutputRemains) &&
     File.ReadAllText(protectedFileList) == "protected-existing-filelist",
-    "failed materialization rolls back only its own earlier output");
+    "failed materialization rolls back by handle where supported and preserves foreign paths");
+if (!OperatingSystem.IsWindows())
+    Check(rollbackRefusal.Data["CandidateWorkspace.RollbackFailure"] is string rollbackDiagnostic &&
+        rollbackDiagnostic.Contains("partial output was retained", StringComparison.Ordinal),
+        "platform without identity-bound deletion reports retained partial output on original refusal");
 
 // Two publishers contending for the same fixed output names must produce one
 // complete winner. The losing invocation must not remove or alter the winner's

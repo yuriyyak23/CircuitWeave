@@ -29,7 +29,6 @@ public static class PrototypeCandidateBindingV2Codec
     public const string Schema = "circuitweave.hwir-prototype-candidate-binding/v2";
     private const int MaxBytes = 16 * 1024;
     private const string SymbolDomain = "CircuitWeave/HWIR/prototype-owned-symbol/v1\n";
-
     public static PrototypeCandidateBindingV2 Create(HwPrototypeValidatedDesign candidate,
         string sourceSnapshotSha256, string requestSha256, string producerIdentity,
         string sourcePath, string declaringType, string methodSignature, ReadOnlySpan<byte> sourceBytes)
