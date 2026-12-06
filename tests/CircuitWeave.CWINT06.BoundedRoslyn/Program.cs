@@ -2544,6 +2544,56 @@ const string boundedLoopSource = """
             for (int i = 0; i < 16; i++) acc = unchecked((byte)(acc + delta + i));
             return acc;
         }
+        public static byte LoopPair0(byte seed, byte carry) {
+            byte acc = seed, state = carry;
+            for (int i = 0; i < 0; i++) { acc = unchecked((byte)(acc + state + i)); state = unchecked((byte)(state ^ acc)); }
+            return acc;
+        }
+        public static byte LoopPair1(byte seed, byte carry) {
+            byte acc = seed, state = carry;
+            for (int i = 0; i < 1; i++) { acc = unchecked((byte)(acc + state + i)); state = unchecked((byte)(state ^ acc)); }
+            return acc;
+        }
+        public static byte LoopPair16(byte seed, byte carry) {
+            byte acc = seed, state = carry;
+            for (int i = 0; i < 16; i++) { acc = unchecked((byte)(acc + state + i)); state = unchecked((byte)(state ^ acc)); }
+            return acc;
+        }
+        public static byte LoopPairThirdLocal(byte seed, byte carry) {
+            byte acc = seed, state = carry, spare = 1;
+            for (int i = 0; i < 2; i++) { acc = unchecked((byte)(acc + state)); state = unchecked((byte)(state ^ acc)); spare = unchecked((byte)(spare + i)); }
+            return acc;
+        }
+        public static byte LoopPairWrongTarget(byte seed, byte carry) {
+            byte acc = seed, state = carry;
+            for (int i = 0; i < 2; i++) { acc = unchecked((byte)(acc + state)); acc = unchecked((byte)(state ^ acc)); }
+            return acc;
+        }
+        public static byte LoopPairExtraStatement(byte seed, byte carry) {
+            byte acc = seed, state = carry;
+            for (int i = 0; i < 2; i++) { acc = unchecked((byte)(acc + state)); state = unchecked((byte)(state ^ acc)); acc = unchecked((byte)(acc + 1)); }
+            return acc;
+        }
+        public static byte LoopPairChecked(byte seed, byte carry) {
+            byte acc = seed, state = carry;
+            for (int i = 0; i < 2; i++) { acc = checked((byte)(acc + state)); state = unchecked((byte)(state ^ acc)); }
+            return acc;
+        }
+        public static byte LoopPairFaulting(byte seed, byte carry) {
+            byte acc = seed, state = carry;
+            for (int i = 0; i < 2; i++) { acc = unchecked((byte)(acc + state / i)); state = unchecked((byte)(state ^ acc)); }
+            return acc;
+        }
+        public static byte LoopPairEffectful(byte seed, byte carry) {
+            byte acc = seed, state = carry;
+            for (int i = 0; i < 2; i++) { acc = unchecked((byte)(acc + SideEffect(state))); state = unchecked((byte)(state ^ acc)); }
+            return acc;
+        }
+        public static byte LoopPairRuntimeBound(int count, byte seed, byte carry) {
+            byte acc = seed, state = carry;
+            for (int i = 0; i < count; i++) { acc = unchecked((byte)(acc + state)); state = unchecked((byte)(state ^ acc)); }
+            return acc;
+        }
         public static sbyte LoopSigned(sbyte seed, sbyte delta) {
             sbyte acc = seed;
             for (int i = 0; i < 3; i++) acc = unchecked((sbyte)(acc + delta - i));
@@ -2691,6 +2741,12 @@ HardwareFrontendResult loop1 = Extract(boundedLoopInputs,
     Binding(boundedLoopInputs, "Loop1", ["System.Byte", "System.Byte"], "System.Byte", 8, "unsigned"), pins);
 HardwareFrontendResult loop16 = Extract(boundedLoopInputs,
     Binding(boundedLoopInputs, "Loop16", ["System.Byte", "System.Byte"], "System.Byte", 8, "unsigned"), pins);
+HardwareFrontendResult loopPair0 = Extract(boundedLoopInputs,
+    Binding(boundedLoopInputs, "LoopPair0", ["System.Byte", "System.Byte"], "System.Byte", 8, "unsigned"), pins);
+HardwareFrontendResult loopPair1 = Extract(boundedLoopInputs,
+    Binding(boundedLoopInputs, "LoopPair1", ["System.Byte", "System.Byte"], "System.Byte", 8, "unsigned"), pins);
+HardwareFrontendResult loopPair16 = Extract(boundedLoopInputs,
+    Binding(boundedLoopInputs, "LoopPair16", ["System.Byte", "System.Byte"], "System.Byte", 8, "unsigned"), pins);
 HardwareFrontendResult loopSigned = Extract(boundedLoopInputs,
     Binding(boundedLoopInputs, "LoopSigned", ["System.SByte", "System.SByte"], "System.SByte", 8, "signed"), pins);
 HardwareFrontendResult loopInt16 = Extract(boundedLoopInputs,
@@ -2724,6 +2780,9 @@ void CheckLoopCanonicalRoundTrip(string name, HardwareFrontendResult result)
 CheckLoopCanonicalRoundTrip("Int16", loopInt16);
 CheckLoopCanonicalRoundTrip("UInt16", loopUInt16);
 CheckLoopCanonicalRoundTrip("Int64", loopInt64);
+CheckLoopCanonicalRoundTrip("two-recurrence LoopPair0", loopPair0);
+CheckLoopCanonicalRoundTrip("two-recurrence LoopPair1", loopPair1);
+CheckLoopCanonicalRoundTrip("two-recurrence LoopPair16", loopPair16);
 CheckLoopCanonicalRoundTrip("post-merge scalar return expression", postProcessedMerge);
 CheckLoopCanonicalRoundTrip("single-arm initialized-local conditional update", singleArmUpdate);
 CheckLoopCanonicalRoundTrip("single-arm initialized-local signed conditional update", singleArmSignedUpdate);
@@ -2823,6 +2882,12 @@ Func<byte, byte, byte> loop1Method = boundedLoopAssembly.GetType("GoldenShape.Wo
     .CreateDelegate<Func<byte, byte, byte>>();
 Func<byte, byte, byte> loop16Method = boundedLoopAssembly.GetType("GoldenShape.Words")!.GetMethod("Loop16")!
     .CreateDelegate<Func<byte, byte, byte>>();
+Func<byte, byte, byte> loopPair0Method = boundedLoopAssembly.GetType("GoldenShape.Words")!.GetMethod("LoopPair0")!
+    .CreateDelegate<Func<byte, byte, byte>>();
+Func<byte, byte, byte> loopPair1Method = boundedLoopAssembly.GetType("GoldenShape.Words")!.GetMethod("LoopPair1")!
+    .CreateDelegate<Func<byte, byte, byte>>();
+Func<byte, byte, byte> loopPair16Method = boundedLoopAssembly.GetType("GoldenShape.Words")!.GetMethod("LoopPair16")!
+    .CreateDelegate<Func<byte, byte, byte>>();
 Func<sbyte, sbyte, sbyte> loopSignedMethod = boundedLoopAssembly.GetType("GoldenShape.Words")!.GetMethod("LoopSigned")!
     .CreateDelegate<Func<sbyte, sbyte, sbyte>>();
 Func<short, short, short> loopInt16Method = boundedLoopAssembly.GetType("GoldenShape.Words")!.GetMethod("LoopInt16")!
@@ -2855,6 +2920,64 @@ for (int delta = 0; delta <= byte.MaxValue; delta++)
         "Sixteen-iteration bounded loop differs from independent C# oracle.");
     boundedLoopVectors += 3;
 }
+int twoRecurrenceLoopVectors = 0;
+for (int seed = 0; seed <= byte.MaxValue; seed++)
+for (int carry = 0; carry <= byte.MaxValue; carry++)
+{
+    Check((byte)Evaluate(loopPair0.CandidateDesign!, seed, carry) == loopPair0Method((byte)seed, (byte)carry),
+        "Zero-iteration two-recurrence loop differs from independent C# oracle.");
+    Check((byte)Evaluate(loopPair1.CandidateDesign!, seed, carry) == loopPair1Method((byte)seed, (byte)carry),
+        "One-iteration two-recurrence loop differs from independent C# oracle.");
+    Check((byte)Evaluate(loopPair16.CandidateDesign!, seed, carry) == loopPair16Method((byte)seed, (byte)carry),
+        "Sixteen-iteration two-recurrence loop differs from independent C# oracle.");
+    twoRecurrenceLoopVectors += 3;
+}
+HwOperationNode[] pairLoopAdds = loopPair16.CandidateDesign!.Modules.Single().Nodes
+    .OfType<HwOperationNode>().Where(node => node.Opcode == "add").ToArray();
+HwOperationNode pairLoopAddMutation = pairLoopAdds[^1];
+HwDesign pairLoopFirstRecurrenceMutant = loopPair16.CandidateDesign! with
+{
+    Modules = loopPair16.CandidateDesign!.Modules.Select(module => module with
+    {
+        Nodes = module.Nodes.Select(node => node is HwOperationNode operation &&
+                operation.Id == pairLoopAddMutation.Id
+            ? operation with { Opcode = "sub" }
+            : node).ToArray()
+    }).ToArray()
+};
+Check(Enumerable.Range(0, 256).Any(seed => Enumerable.Range(0, 256).Any(carry =>
+        (byte)Evaluate(pairLoopFirstRecurrenceMutant, seed, carry) !=
+        loopPair16Method((byte)seed, (byte)carry))),
+    "Independent C# oracle detects mutation of the first loop-carried recurrence.");
+HwOperationNode[] pairLoopXors = loopPair16.CandidateDesign!.Modules.Single().Nodes
+    .OfType<HwOperationNode>().Where(node => node.Opcode == "xor").ToArray();
+Check(pairLoopXors.Length == 16, "Two-recurrence loop emits one second-state update per iteration.");
+HwOperationNode pairLoopSecondRecurrenceMutation = pairLoopXors[^2];
+HwDesign pairLoopSecondRecurrenceMutant = loopPair16.CandidateDesign! with
+{
+    Modules = loopPair16.CandidateDesign!.Modules.Select(module => module with
+    {
+        Nodes = module.Nodes.Select(node => node is HwOperationNode operation &&
+                operation.Id == pairLoopSecondRecurrenceMutation.Id
+            ? operation with { Opcode = "or" }
+            : node).ToArray()
+    }).ToArray()
+};
+Check(Enumerable.Range(0, 256).Any(seed => Enumerable.Range(0, 256).Any(carry =>
+        (byte)Evaluate(pairLoopSecondRecurrenceMutant, seed, carry) !=
+        loopPair16Method((byte)seed, (byte)carry))),
+    "Independent C# oracle detects mutation of the second loop-carried recurrence.");
+string loopPairReorderedSource = boundedLoopSource.Replace(
+    "acc = unchecked((byte)(acc + state + i)); state = unchecked((byte)(state ^ acc));",
+    "state = unchecked((byte)(state ^ acc)); acc = unchecked((byte)(acc + state + i));",
+    StringComparison.Ordinal);
+PinnedRoslynCandidateInputs loopPairReorderedInputs = new(Path, AssemblyName + "_LoopPairReordered",
+    Encoding.UTF8.GetBytes(loopPairReorderedSource), coreBytes);
+HardwareFrontendResult loopPairReordered = Extract(loopPairReorderedInputs,
+    Binding(loopPairReorderedInputs, "LoopPair16", ["System.Byte", "System.Byte"], "System.Byte", 8, "unsigned"), pins);
+Check(loopPairReordered.Admission.Verdict == HwAdmissionVerdict.Refused &&
+      loopPairReordered.CandidateDesign is null,
+    "Assignment-order mutation is refused rather than reinterpreted as the admitted recurrence profile.");
 int signedLoopVectors = 0;
 for (int seed = sbyte.MinValue; seed <= sbyte.MaxValue; seed++)
 for (int delta = sbyte.MinValue; delta <= sbyte.MaxValue; delta++)
@@ -2979,8 +3102,12 @@ Check(Enumerable.Range(0, 256).Any(seed => Enumerable.Range(0, 256).Any(delta =>
     "Independent C# oracle distinguishes off-by-one, wrong-step and wrong-initial-value recurrences.");
 foreach (string unsupportedBoundedLoop in new[]
          { "Loop17", "LoopOffByOne", "LoopWrongStep", "LoopWrongInitial", "LoopWrongDirection",
-             "LoopWhile", "LoopBreak", "LoopContinue", "LoopExtraWrite", "LoopEffect", "LoopChecked", "LoopFaulting" })
+             "LoopWhile", "LoopBreak", "LoopContinue", "LoopExtraWrite", "LoopEffect", "LoopChecked", "LoopFaulting",
+             "LoopPairThirdLocal", "LoopPairWrongTarget", "LoopPairExtraStatement", "LoopPairChecked",
+             "LoopPairFaulting", "LoopPairEffectful" })
     Refuses(unsupportedBoundedLoop, boundedLoopSource, ["System.Byte", "System.Byte"], "System.Byte", 8);
+Refuses("LoopPairRuntimeBound", boundedLoopSource,
+    ["System.Int32", "System.Byte", "System.Byte"], "System.Byte", 8);
 Refuses("LoopSignedChecked", boundedLoopSource,
     ["System.SByte", "System.SByte"], "System.SByte", 8, "signed");
 Refuses("LoopInt16Checked", boundedLoopSource,
@@ -2998,6 +3125,7 @@ Refuses("LoopInt64Checked", boundedLoopSource,
 Refuses("LoopRuntimeBound", boundedLoopSource,
     ["System.Byte", "System.Byte", "System.Byte"], "System.Byte", 8);
 Console.WriteLine($"S2 finite scalar for-loop: {boundedLoopVectors} independent C# oracle vectors PASS across 0/1/16 iterations; off-by-one, step and initial-value mutations detected; unsupported loops refused");
+Console.WriteLine($"S2 two-local finite recurrence: {twoRecurrenceLoopVectors} independent C# oracle vectors PASS across 0/1/16 iterations; both recurrence mutations detected; assignment-order mutation, third/wrong target/extra/checked/faulting/effectful/dynamic variants refused");
 Console.WriteLine($"S2 signed-byte recurrence: {signedLoopVectors} independent C# oracle vectors PASS across the full signed-byte input domain; checked narrowing refused");
 Console.WriteLine($"S2 int16 recurrence: {int16LoopVectors} independent C# oracle boundary vectors PASS; checked narrowing refused");
 Console.WriteLine($"S2 uint16 recurrence: {uint16LoopVectors} independent C# oracle boundary vectors PASS; checked narrowing refused");

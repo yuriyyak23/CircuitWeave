@@ -569,6 +569,7 @@ try
     string importProject = Path.Combine(importFixture, "ImportProbe.proj");
     string firstImport = Path.Combine(importFixture, "First.props");
     string secondImport = Path.Combine(importFixture, "Second.props");
+    string secondOnlyImport = Path.Combine(importFixture, "SecondOnly.props");
     string sharedImport = Path.Combine(importFixture, "Shared.props");
     File.WriteAllText(importProject,
         "<Project><PropertyGroup><IncludeShared>true</IncludeShared></PropertyGroup>" +
@@ -579,7 +580,10 @@ try
         "<Import Project=\"MissingNested.props\" Condition=\"Exists('MissingNested.props')\" /></Project>",
         new UTF8Encoding(false));
     File.WriteAllText(secondImport,
-        "<Project><Import Project=\"Shared.props\" /></Project>",
+        "<Project><Import Project=\"SecondOnly.props\" /></Project>",
+        new UTF8Encoding(false));
+    File.WriteAllText(secondOnlyImport,
+        "<Project><PropertyGroup><SecondImport>present</SecondImport></PropertyGroup></Project>",
         new UTF8Encoding(false));
     File.WriteAllText(sharedImport, "<Project><PropertyGroup><ProbeImport>present</ProbeImport></PropertyGroup></Project>",
         new UTF8Encoding(false));
@@ -639,7 +643,9 @@ try
         bool expectedImportSeen = resolvedImports.EnumerateArray().Count(row =>
             row.GetProperty("importedRelativePath").GetString() == Path.GetRelativePath(root, sharedImport).Replace('\\', '/') &&
             row.GetProperty("importedBytes").GetInt64() == sharedImportBytes.LongLength &&
-            row.GetProperty("importedSha256").GetString() == Convert.ToHexStringLower(SHA256.HashData(sharedImportBytes))) == 2;
+            row.GetProperty("importedSha256").GetString() == Convert.ToHexStringLower(SHA256.HashData(sharedImportBytes))) == 1;
+        bool secondImportSeen = resolvedImports.EnumerateArray().Any(row =>
+            row.GetProperty("importedRelativePath").GetString() == Path.GetRelativePath(root, secondOnlyImport).Replace('\\', '/'));
         bool missingNestedAttemptNotResolved = allAttempts.EnumerateArray().Any(row =>
             row.GetProperty("importerRelativePath").GetString() == Path.GetRelativePath(root, firstImport).Replace('\\', '/') &&
             row.GetProperty("expression").GetString() == "MissingNested.props" &&
@@ -663,10 +669,11 @@ try
             observation.GetProperty("targetExecutionRequested").GetBoolean() ||
             observation.GetProperty("cscRequested").GetBoolean() || resolvedImports.GetArrayLength() != 4 ||
             allAttempts.GetArrayLength() != 5 || attempts.GetArrayLength() != 2 ||
-            !expectedImportSeen || !missingNestedAttemptNotResolved || !nestedConditionalMatched)
+            !expectedImportSeen || !secondImportSeen || !missingNestedAttemptNotResolved || !nestedConditionalMatched)
             throw new InvalidDataException("Synthetic ProjectCollection output did not match the bounded resolved-edge-only expectation. " +
                 "resolvedImportCount=" + resolvedImports.GetArrayLength() + "; attemptCount=" + allAttempts.GetArrayLength() +
-                "; expectedImportSeen=" + expectedImportSeen + "; missingNestedAttemptNotResolved=" + missingNestedAttemptNotResolved +
+                "; expectedImportSeen=" + expectedImportSeen + "; secondImportSeen=" + secondImportSeen +
+                "; missingNestedAttemptNotResolved=" + missingNestedAttemptNotResolved +
                 "; nestedConditionalMatched=" + nestedConditionalMatched + "; observation=" +
                 (observerOutputBytes.Length <= 16 * 1024 ? Encoding.UTF8.GetString(observerOutputBytes) : "<response over diagnostic bound>"));
     }

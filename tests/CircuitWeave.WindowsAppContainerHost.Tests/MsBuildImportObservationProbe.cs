@@ -265,8 +265,8 @@ internal static class MsBuildImportObservationProbe
             var attempts = rawAttempts.Select(row =>
             {
                 int resolvedCount = row.Site is { } site ? resolvedBySite.GetValueOrDefault(site) : 0;
-                bool ambiguous = row.Site is null ||
-                    (resolvedCount > 0 && attemptSiteCounts.GetValueOrDefault(row.Site!) != 1);
+                bool ambiguous = row.Site is null || attemptSiteCounts.GetValueOrDefault(row.Site!) != 1 ||
+                    resolvedCount > 1;
                 return new
                 {
                     importerRelativePath = row.Site?.ImporterRelativePath,
