@@ -38,6 +38,26 @@ internal static class CSharpHlsRunPolicyReaderV1
     private static readonly HashSet<string> CheckOutcomes = ["Passed", "Warning", "Refused", "NotRun"];
     private static readonly HashSet<string> StageOutcomes = ["NotRun", "Passed", "Refused", "Failed", "Cancelled", "Timeout"];
 
+    internal static string RunIdForRequest(string requestSha256)
+    {
+        if (!Sha256(requestSha256)) throw new ArgumentException("Request SHA-256 is required.", nameof(requestSha256));
+        return "csharp-hls-produce-v1-" + requestSha256;
+    }
+
+    internal static string ProducerIdForPins(string producerImageSha256, string producerSourceSnapshotSha256)
+    {
+        if (!Sha256(producerImageSha256) || !Sha256(producerSourceSnapshotSha256))
+            throw new ArgumentException("Producer image and source snapshot SHA-256 pins are required.");
+        return "csharp-hls-produce-v1:" + producerImageSha256 + ":" + producerSourceSnapshotSha256;
+    }
+
+    internal static bool MatchesRequest(Session session, string requestSha256, string snapshotSha256,
+        string producerId, string semanticProfile) =>
+        session.RunId == RunIdForRequest(requestSha256) &&
+        session.SnapshotSha256 == snapshotSha256 &&
+        session.ProducerId == producerId &&
+        session.SemanticProfile == semanticProfile;
+
     internal sealed record Session(string RunId, string RequestedMode, string SnapshotSha256,
         string ProducerId, string SemanticProfile);
 
@@ -81,6 +101,29 @@ internal static class CSharpHlsRunPolicyReaderV1
             !Enum.IsDefined(effective))
             return Refuse(PolicyRefusal.EffectiveModeMismatch, out refusal);
         resolution = new(requestedMode, effective, session!, result!);
+        return true;
+    }
+
+    /// <summary>Resolves policy and binds the pair to the exact request, frozen snapshot, producer and semantic profile.</summary>
+    public static bool TryResolveBound(ReadOnlySpan<byte> sessionBytes, ReadOnlySpan<byte> resultBytes,
+        ValidationMode requestedMode, string requestSha256, string snapshotSha256,
+        string producerId, string semanticProfile, out Resolution? resolution, out PolicyRefusal? refusal)
+    {
+        resolution = null;
+        refusal = null;
+        if (!Sha256(requestSha256) || !Sha256(snapshotSha256) ||
+            !TryResolve(sessionBytes, resultBytes, requestedMode, out resolution, out refusal))
+        {
+            resolution = null;
+            refusal ??= PolicyRefusal.InvalidSessionEnvelope;
+            return false;
+        }
+        if (!MatchesRequest(resolution!.Session, requestSha256, snapshotSha256, producerId, semanticProfile))
+        {
+            resolution = null;
+            refusal = PolicyRefusal.ResultSessionMismatch;
+            return false;
+        }
         return true;
     }
 
@@ -187,6 +230,31 @@ internal static class CSharpHlsRunPolicyReaderV1
             result = new(expected, effective, disposition, checks, stages);
             return true;
         }
+    }
+
+    /// <summary>Creates a closed v1 result envelope and validates it against its session before publication.</summary>
+    public static byte[] CreateResultBytes(Session session, IReadOnlyList<(string Id, DiagnosticReason Reason, CheckOutcome Outcome)> checks,
+        IReadOnlyList<(string Id, StageOutcome Outcome)> stages)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+        ArgumentNullException.ThrowIfNull(checks);
+        ArgumentNullException.ThrowIfNull(stages);
+        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            schemaVersion = Schema,
+            runId = session.RunId,
+            requestedMode = session.RequestedMode,
+            effectiveMode = session.RequestedMode,
+            snapshotSha256 = session.SnapshotSha256,
+            producerId = session.ProducerId,
+            semanticProfile = session.SemanticProfile,
+            disposition = "CandidateOnly",
+            checks = checks.Select(x => new { id = x.Id, reason = x.Reason.ToString(), outcome = x.Outcome.ToString() }).ToArray(),
+            stageResults = stages.Select(x => new { id = x.Id, outcome = x.Outcome.ToString() }).ToArray()
+        });
+        if (!TryReadResult(bytes, session, out _, out _))
+            throw new InvalidDataException("Generated run-policy result does not satisfy its closed v1 contract.");
+        return bytes;
     }
 
     private static bool TryParse(ReadOnlySpan<byte> bytes, out JsonDocument? document, out string? error)

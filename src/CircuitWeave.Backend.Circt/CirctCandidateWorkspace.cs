@@ -1,6 +1,9 @@
 using System.Security.Cryptography;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
+using Microsoft.Win32.SafeHandles;
 using CircuitWeave.Backend;
 using CircuitWeave.HWIR;
 using CircuitWeave.ToolBridge;
@@ -96,18 +99,26 @@ public static class CirctCandidateWorkspace
         string svPath = Path.Combine(root, svName);
         string listPath = Path.Combine(root, listName);
         cancellationToken.ThrowIfCancellationRequested();
-        bool createdSv = false;
-        bool createdList = false;
+        FileStream? ownedSv = null;
+        FileStream? ownedList = null;
         bool committed = false;
         try
         {
             try
             {
-                WriteNew(svPath, svBytes, cancellationToken, () => createdSv = true);
-                WriteNew(listPath, listBytes, cancellationToken, () => createdList = true);
+                ownedSv = WriteNew(svPath, svBytes, cancellationToken);
+                ownedList = WriteNew(listPath, listBytes, cancellationToken);
             }
             catch (IOException error)
             {
+                throw new CirctScalarCandidateException("HWC0716",
+                    "Exclusive candidate-file creation refused: " + error.GetType().Name);
+            }
+            catch (Win32Exception error)
+            {
+                // CreateFileW reports an occupied path as a Win32Exception,
+                // while FileStream.CreateNew reports IOException. Keep the
+                // public refusal contract identical on both platforms.
                 throw new CirctScalarCandidateException("HWC0716",
                     "Exclusive candidate-file creation refused: " + error.GetType().Name);
             }
@@ -152,12 +163,16 @@ public static class CirctCandidateWorkspace
         finally
         {
             // A failed/cancelled materialization must not strand half a candidate.
-            // Delete only paths whose CreateNew succeeded in this invocation.
+            // Delete by the retained file handle, never by a pathname that may
+            // have been replaced by another process. On platforms without a
+            // handle-based delete primitive, leave partial output for inspection.
             if (!committed)
             {
-                TryDeleteOwned(svPath, createdSv);
-                TryDeleteOwned(listPath, createdList);
+                TryDeleteOwned(ownedSv);
+                TryDeleteOwned(ownedList);
             }
+            ownedSv?.Dispose();
+            ownedList?.Dispose();
         }
     }
 
@@ -282,24 +297,77 @@ public static class CirctCandidateWorkspace
     private static bool IsSha256(string? value) =>
         value is { Length: 64 } && value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
 
-    private static void WriteNew(string path, byte[] bytes, CancellationToken token,
-        Action created)
+    private static FileStream WriteNew(string path, byte[] bytes, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        using FileStream file = new(path, FileMode.CreateNew,
-            FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough);
-        created();
-        file.Write(bytes);
-        file.Flush(flushToDisk: true);
+        FileStream file = CreateOwnedFile(path);
+        try
+        {
+            token.ThrowIfCancellationRequested();
+            file.Write(bytes);
+            file.Flush(flushToDisk: true);
+            return file;
+        }
+        catch
+        {
+            TryDeleteOwned(file);
+            file.Dispose();
+            throw;
+        }
     }
 
-    private static void TryDeleteOwned(string path, bool owned)
+    private static FileStream CreateOwnedFile(string path)
     {
-        if (!owned) return;
-        try { File.Delete(path); }
+        if (!OperatingSystem.IsWindows())
+            return new FileStream(path, FileMode.CreateNew, FileAccess.Write,
+                FileShare.None, 4096, FileOptions.WriteThrough);
+
+        const uint GenericWrite = 0x40000000;
+        const uint DeleteAccess = 0x00010000;
+        const uint ShareRead = 0x00000001;
+        const uint CreateNew = 1;
+        const uint WriteThrough = 0x80000000;
+        SafeFileHandle handle = CreateFileW(path, GenericWrite | DeleteAccess,
+            ShareRead, IntPtr.Zero, CreateNew, WriteThrough, IntPtr.Zero);
+        if (handle.IsInvalid)
+        {
+            int error = Marshal.GetLastWin32Error();
+            handle.Dispose();
+            throw new Win32Exception(error);
+        }
+        return new FileStream(handle, FileAccess.Write, 4096, isAsync: false);
+    }
+
+    private static void TryDeleteOwned(FileStream? file)
+    {
+        if (file is null || !OperatingSystem.IsWindows()) return;
+        FileDispositionInfo disposition = new() { DeleteFile = true };
+        try
+        {
+            _ = SetFileInformationByHandle(file.SafeFileHandle, 4,
+                ref disposition, (uint)Marshal.SizeOf<FileDispositionInfo>());
+        }
+        catch (ObjectDisposedException) { }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
     }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FileDispositionInfo
+    {
+        [MarshalAs(UnmanagedType.Bool)] public bool DeleteFile;
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern SafeFileHandle CreateFileW(string fileName,
+        uint desiredAccess, uint shareMode, IntPtr securityAttributes,
+        uint creationDisposition, uint flagsAndAttributes, IntPtr templateFile);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetFileInformationByHandle(SafeFileHandle file,
+        int fileInformationClass, ref FileDispositionInfo fileInformation,
+        uint bufferSize);
 
     private static byte[] ReadChecked(string root, string relative, int maximum,
         CancellationToken token)

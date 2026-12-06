@@ -301,6 +301,42 @@ Check(!File.Exists(Path.Combine(rollbackRoot, "scalar_addw.sv")) &&
     File.ReadAllText(protectedFileList) == "protected-existing-filelist",
     "failed materialization rolls back only its own earlier output");
 
+// Two publishers contending for the same fixed output names must produce one
+// complete winner. The losing invocation must not remove or alter the winner's
+// files while unwinding its CreateNew refusal.
+var concurrentRoot = Path.Combine(args[3], "cw-int08-concurrent");
+Directory.CreateDirectory(concurrentRoot);
+using (var startPublishers = new ManualResetEventSlim(false))
+{
+    Task<(CirctCandidateWorkspace.Receipt? Receipt, Exception? Error)> Publish() =>
+        Task.Run(() =>
+        {
+            startPublishers.Wait();
+            try
+            {
+                return (Receipt: (CirctCandidateWorkspace.Receipt?)
+                    CirctCandidateWorkspace.Materialize(
+                        golden.ValidatedHwir, first, concurrentRoot), Error: (Exception?)null);
+            }
+            catch (Exception error) { return (Receipt: null, Error: error); }
+        });
+    Task<(CirctCandidateWorkspace.Receipt? Receipt, Exception? Error)> one = Publish();
+    Task<(CirctCandidateWorkspace.Receipt? Receipt, Exception? Error)> two = Publish();
+    startPublishers.Set();
+    var outcomes = await Task.WhenAll(one, two);
+    Check(outcomes.Count(o => o.Receipt is not null) == 1 &&
+        outcomes.Count(o => o.Error is CirctScalarCandidateException
+            { Code: "HWC0716" }) == 1,
+        "Concurrent fixed-path publishers have exactly one winner and one typed refusal");
+    var winner = outcomes.Single(o => o.Receipt is not null).Receipt!;
+    CirctCandidateWorkspace.Recheck(winner, concurrentRoot);
+    Check(File.ReadAllText(Path.Combine(concurrentRoot, "scalar_addw.f")) ==
+        "scalar_addw.sv\n" &&
+        SHA256.HashData(File.ReadAllBytes(Path.Combine(concurrentRoot, "scalar_addw.sv")))
+            .SequenceEqual(SHA256.HashData(Encoding.UTF8.GetBytes(first.SystemVerilogText))),
+        "Losing concurrent publisher preserves the winner's exact committed bytes");
+}
+
 // CW-INT-08 partial delivery: actual P00 native CIRCT output is sealed
 // into an owned candidate workspace. This does NOT enable production native
 // execution (CW-INT-14 isolation remains required) or promote any RTL.

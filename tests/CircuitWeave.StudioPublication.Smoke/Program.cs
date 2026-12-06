@@ -45,11 +45,14 @@ StudioSupplementArtifact trace = StudioTraceExportCodec.Retire("retire-golden", 
      new RetireTraceEvent(1, 0, 4, 6, "scalar", "r2=6", "", "")]);
 StudioSupplementArtifact extra = new StudioSupplementArtifact("wave-rtl", StudioArtifactKind.VcdWaveform,
     "simulation.vcd", vcd, Sha(vcd));
+byte[] policyResultBytes = Encoding.UTF8.GetBytes("{\"schemaVersion\":\"circuitweave.csharp-hls-run-policy/v1\",\"runId\":\"bound-run\",\"requestedMode\":\"Prototype\",\"effectiveMode\":\"Prototype\",\"snapshotSha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"producerId\":\"bound-producer\",\"semanticProfile\":\"scalar-static-root-v1\",\"disposition\":\"CandidateOnly\",\"checks\":[],\"stageResults\":[]}");
+StudioSupplementArtifact policyResultArtifact = new("csharp-hls-run-policy", StudioArtifactKind.CandidateRunProvenance,
+    "csharp-hls-run-policy.v1.json", policyResultBytes, Sha(policyResultBytes));
 StudioCompilerPublicationRequest request = new StudioCompilerPublicationRequest(
     "hybridcpu-demo", "HybridCPU synthetic", "build_001", validated, target,
     [new CompilationStageRecord(CompilationStage.HardwareIrValidation,
         CompilationStageStatus.Completed, "synthetic test-owned design; no independent admission")],
-    backend, [extra, trace]);
+    backend, [extra, trace, policyResultArtifact]);
 
 string root = Path.Combine(Path.GetTempPath(), "cw-studio-publish-" + Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(root);
@@ -80,6 +83,14 @@ try
         "VCD published as trace artifact");
     Check(artifacts.Any(x => x.GetProperty("kind").GetString() == "retireTrace"),
         "Golden retire events marked as unqualified");
+    JsonElement policyArtifact = artifacts.Single(x => x.GetProperty("id").GetString() == "csharp-hls-run-policy");
+    string policyRelativePath = policyArtifact.GetProperty("relativePath").GetString()!;
+    byte[] publishedPolicyResult = await File.ReadAllBytesAsync(Path.Combine(root,
+        policyRelativePath.Replace('/', Path.DirectorySeparatorChar)));
+    Check(policyArtifact.GetProperty("kind").GetString() == "candidateRunProvenance" &&
+        Sha(publishedPolicyResult) == policyArtifact.GetProperty("sha256").GetString() &&
+        publishedPolicyResult.SequenceEqual(policyResultBytes),
+        "policy result bytes are indexed and hash-bound in the atomically selected immutable snapshot");
     foreach (JsonElement item in artifacts)
     {
         string relative = item.GetProperty("relativePath").GetString()!;

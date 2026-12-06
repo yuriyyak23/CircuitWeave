@@ -18,6 +18,45 @@ if (parsed!.Checks.Count != 1 || parsed.Checks[0].Reason != CSharpHlsRunPolicyRe
     parsed.Checks[0].Outcome != CSharpHlsRunPolicyReaderV1.CheckOutcome.Warning ||
     parsed.Stages.Count != 1 || parsed.Stages[0].Outcome != CSharpHlsRunPolicyReaderV1.StageOutcome.NotRun)
     throw new InvalidOperationException("Typed check or stage outcomes did not survive parsing.");
+const string requestPin = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+const string producerImagePin = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
+const string producerSourcePin = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+string requestRunId = CSharpHlsRunPolicyReaderV1.RunIdForRequest(requestPin);
+string producerId = CSharpHlsRunPolicyReaderV1.ProducerIdForPins(producerImagePin, producerSourcePin);
+var boundSession = session! with { RunId = requestRunId, ProducerId = producerId,
+    SnapshotSha256 = requestPin, SemanticProfile = "scalar-static-root-v1" };
+if (!CSharpHlsRunPolicyReaderV1.MatchesRequest(boundSession, requestPin, requestPin,
+        producerId, "scalar-static-root-v1") ||
+    CSharpHlsRunPolicyReaderV1.MatchesRequest(boundSession, "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        requestPin, producerId, "scalar-static-root-v1") ||
+    CSharpHlsRunPolicyReaderV1.MatchesRequest(boundSession, requestPin, requestPin,
+        "substituted-producer", "scalar-static-root-v1"))
+    throw new InvalidOperationException("The policy session did not bind exact request, producer, snapshot and semantic profile identities.");
+byte[] generatedResult = CSharpHlsRunPolicyReaderV1.CreateResultBytes(boundSession,
+    [ ("typed-semantics", CSharpHlsRunPolicyReaderV1.DiagnosticReason.Semantic,
+        CSharpHlsRunPolicyReaderV1.CheckOutcome.Passed),
+      ("independent-provenance", CSharpHlsRunPolicyReaderV1.DiagnosticReason.Provenance,
+        CSharpHlsRunPolicyReaderV1.CheckOutcome.Warning),
+      ("process-isolation", CSharpHlsRunPolicyReaderV1.DiagnosticReason.Isolation,
+        CSharpHlsRunPolicyReaderV1.CheckOutcome.NotRun) ],
+    [("rtl-emission", CSharpHlsRunPolicyReaderV1.StageOutcome.NotRun)]);
+if (!CSharpHlsRunPolicyReaderV1.TryReadResult(generatedResult, boundSession, out var generatedView, out _) ||
+    generatedView!.EffectiveMode != "Prototype" || generatedView.Disposition != "CandidateOnly" ||
+    generatedView.Checks.Single(c => c.Id == "process-isolation").Outcome != CSharpHlsRunPolicyReaderV1.CheckOutcome.NotRun)
+    throw new InvalidOperationException("Generated result did not preserve candidate-only Prototype status and honest unrun checks.");
+byte[] boundSessionBytes = Encoding.UTF8.GetBytes(System.Text.Json.JsonSerializer.Serialize(new
+{
+    schemaVersion = "circuitweave.csharp-hls-run-policy/v1", runId = boundSession.RunId,
+    requestedMode = boundSession.RequestedMode, snapshotSha256 = boundSession.SnapshotSha256,
+    producerId = boundSession.ProducerId, semanticProfile = boundSession.SemanticProfile
+}));
+if (!CSharpHlsRunPolicyReaderV1.TryResolveBound(boundSessionBytes, generatedResult,
+        CSharpHlsRunPolicyReaderV1.ValidationMode.Prototype, requestPin, requestPin, producerId,
+        "scalar-static-root-v1", out _, out _) ||
+    CSharpHlsRunPolicyReaderV1.TryResolveBound(boundSessionBytes, generatedResult,
+        CSharpHlsRunPolicyReaderV1.ValidationMode.Prototype, requestPin, requestPin, producerId,
+        "substituted-profile", out _, out _))
+    throw new InvalidOperationException("Bound policy resolution accepted an identity substitution or refused the exact request binding.");
 if (CSharpHlsRunPolicyReaderV1.TryReadSession(sessionBytes, "Engineering", out _, out _))
     throw new InvalidOperationException("A mismatched mode was accepted.");
 if (CSharpHlsRunPolicyReaderV1.TryResolve(sessionBytes, resultBytes,

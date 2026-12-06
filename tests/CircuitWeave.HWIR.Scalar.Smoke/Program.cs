@@ -51,6 +51,22 @@ var envelopeRoundTrip = PrototypeCandidateEnvelopeV1Codec.Deserialize(envelopeBy
 Check(envelopeRoundTrip == envelope && envelopeRoundTrip.CanonicalHwirStatus == "NotRun" &&
       envelopeRoundTrip.SourceRevision == "NotEstablished",
     "versioned provenance envelope round-trips without claiming canonical HWIR");
+byte[] selectedSource = "public static byte GetLow(ushort value) => (byte)value;"u8.ToArray();
+var binding = PrototypeCandidateBindingV2Codec.Create(candidate,
+    new string('b', 64), new string('c', 64), "CircuitWeave.Core/Prototype",
+    "emu8080.Core/Utils.cs", "emu8080.Core.Utils",
+    "GetLow(System.UInt16):System.Byte", selectedSource);
+var bindingBytes = PrototypeCandidateBindingV2Codec.Serialize(binding);
+Check(PrototypeCandidateBindingV2Codec.Deserialize(bindingBytes) == binding &&
+      binding.SourceFileSha256 == Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(selectedSource)) &&
+      binding.SelectedSymbolSha256.Length == 64 && binding.CanonicalHwirStatus == "NotRun",
+    "v2 binding joins candidate, exact source bytes, owned symbol identity, and run hashes while remaining CandidateOnly");
+try
+{
+    PrototypeCandidateBindingV2Codec.Serialize(binding with { MethodSignature = "GetHigh(System.UInt16):System.Byte" });
+    throw new Exception("prototype binding allowed changing the selected method without recomputing its digest");
+}
+catch (HwCanonicalException e) when (e.Code == "HWI0411") { }
 try
 {
     PrototypeCandidateEnvelopeV1Codec.Serialize(envelope with { CanonicalHwirStatus = "Passed" });
