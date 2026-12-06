@@ -44,6 +44,22 @@ internal static class CanonicalHwirCodec
 
     public static string ComputeSha256(HwDesign design) => Hash(Encode(design));
 
+    // Prototype artifacts use the same deterministic field encoding as v0.1 inside
+    // a separately versioned CandidateOnly envelope. They are never emitted through
+    // the strict serializer, which requires HwValidatedDesign.
+    internal static byte[] EncodePrototypeCandidate(HwPrototypeValidatedDesign candidate)
+    {
+        ArgumentNullException.ThrowIfNull(candidate);
+        HwPrototypeValidationResult check = new FailClosedHardwareIrValidator()
+            .ValidatePrototypeCandidate(candidate.Design);
+        if (!check.Accepted || check.Validated is not { } validated ||
+            candidate.Status != "CandidateOnly" ||
+            validated.CandidateDesignDigest != candidate.CandidateDesignDigest ||
+            !validated.ProvenanceGaps.SequenceEqual(candidate.ProvenanceGaps, StringComparer.Ordinal))
+            throw Refuse("HWI0404", "Prototype candidate changed after validation.");
+        return Encode(candidate.Design);
+    }
+
     private static string Hash(byte[] bytes)
     {
         byte[] prefix = Encoding.UTF8.GetBytes(Prefix);

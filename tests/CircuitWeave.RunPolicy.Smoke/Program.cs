@@ -18,6 +18,17 @@ if (parsed!.Checks.Count != 1 || parsed.Checks[0].Reason != CSharpHlsRunPolicyRe
     parsed.Checks[0].Outcome != CSharpHlsRunPolicyReaderV1.CheckOutcome.Warning ||
     parsed.Stages.Count != 1 || parsed.Stages[0].Outcome != CSharpHlsRunPolicyReaderV1.StageOutcome.NotRun)
     throw new InvalidOperationException("Typed check or stage outcomes did not survive parsing.");
+if (!CSharpHlsCurrentProcessIsolationV1.IsCapabilityFreeAppContainer(true, 0) ||
+    CSharpHlsCurrentProcessIsolationV1.IsCapabilityFreeAppContainer(false, 0) ||
+    CSharpHlsCurrentProcessIsolationV1.IsCapabilityFreeAppContainer(true, 1) ||
+    CSharpHlsCurrentProcessIsolationV1.IsCapabilityFreeAppContainer(true, -1))
+    throw new InvalidOperationException("Only an AppContainer token with a well-formed empty capability list may establish Prototype isolation.");
+var currentIsolation = CSharpHlsCurrentProcessIsolationV1.Inspect();
+if (!OperatingSystem.IsWindows() && currentIsolation.Status != "NotEstablished" ||
+    currentIsolation.Status == "AppContainerCapabilityFree" &&
+    !CSharpHlsCurrentProcessIsolationV1.IsCapabilityFreeAppContainer(currentIsolation.IsAppContainer,
+        currentIsolation.CapabilityCount ?? -1))
+    throw new InvalidOperationException("Current-process isolation evidence is inconsistent.");
 const string requestPin = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const string producerImagePin = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
 const string producerSourcePin = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";

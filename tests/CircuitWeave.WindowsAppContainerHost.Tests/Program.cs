@@ -756,6 +756,9 @@ try
         byte[] prototypeBindingBytes = PrototypeCandidateBindingV2Codec.Serialize(prototypeBinding);
         if (PrototypeCandidateBindingV2Codec.Deserialize(prototypeBindingBytes) != prototypeBinding)
             throw new InvalidDataException("Prototype 8080 source/symbol binding did not round-trip canonically.");
+        if (prototypeBinding.SourceFileSha256 != sourceInputRows.Single(row => row.Path == "emu8080.Core/Utils.cs").Sha256 ||
+            prototypeBinding.RoslynSymbolSha256 != roslynResult.Admission.Symbol?.SymbolDigest)
+            throw new InvalidDataException("Prototype binding did not preserve the exact Csc source-byte pin and Roslyn symbol digest.");
         try
         {
             PrototypeCandidateBindingFactoryV2.Create(roslynPrototype, sourceTreeSha256,

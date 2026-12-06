@@ -27,9 +27,10 @@ public static class PrototypeCandidateBindingFactoryV2
 
         // Roslyn hashes decoded syntax text while the binding separately preserves
         // raw snapshot bytes (which may include a UTF-8 BOM).
+        string decodedSource = System.Text.Encoding.UTF8.GetString(sourceBytes);
+        if (decodedSource.Length > 0 && decodedSource[0] == '\uFEFF') decodedSource = decodedSource[1..];
         string decodedSourceDigest = RoslynHardwareSymbolFingerprint.ComputeSourceDigest(
-            Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(
-                System.Text.Encoding.UTF8.GetString(sourceBytes), path: identity.Path));
+            Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(decodedSource, path: identity.Path));
         if (identity.Commit != "NotEstablished" || identity.SourceDigest != decodedSourceDigest)
             throw Refuse("Captured raw source bytes do not match the selected Roslyn source digest.");
 
@@ -42,7 +43,7 @@ public static class PrototypeCandidateBindingFactoryV2
         string signature = identity.Member + "(" + string.Join(",", identity.ParameterTypes) + "):" + identity.ReturnType;
         return PrototypeCandidateBindingV2Codec.Create(candidate, sourceSnapshotSha256,
             requestSha256, producerIdentity, identity.Path.Replace('\\', '/'),
-            identity.DeclaringType, signature, sourceBytes);
+            identity.DeclaringType, signature, sourceBytes, identity.SymbolDigest ?? "");
     }
 
     private static HwCanonicalException Refuse(string message) => new("HWI0411", message);

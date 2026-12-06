@@ -22,7 +22,8 @@ public sealed record PrototypeCandidateBindingV2(
     string DeclaringType,
     string MethodSignature,
     string SourceFileSha256,
-    string SelectedSymbolSha256);
+    string SelectedSymbolSha256,
+    string RoslynSymbolSha256);
 
 public static class PrototypeCandidateBindingV2Codec
 {
@@ -31,7 +32,8 @@ public static class PrototypeCandidateBindingV2Codec
     private const string SymbolDomain = "CircuitWeave/HWIR/prototype-owned-symbol/v1\n";
     public static PrototypeCandidateBindingV2 Create(HwPrototypeValidatedDesign candidate,
         string sourceSnapshotSha256, string requestSha256, string producerIdentity,
-        string sourcePath, string declaringType, string methodSignature, ReadOnlySpan<byte> sourceBytes)
+        string sourcePath, string declaringType, string methodSignature, ReadOnlySpan<byte> sourceBytes,
+        string roslynSymbolSha256 = "NotEstablished")
     {
         ArgumentNullException.ThrowIfNull(candidate);
         if (candidate.Status != "CandidateOnly" || candidate.ProvenanceGaps is null ||
@@ -44,7 +46,8 @@ public static class PrototypeCandidateBindingV2Codec
         string symbolSha = ComputeSelectedSymbolSha256(sourcePath, declaringType, methodSignature, fileSha);
         var binding = new PrototypeCandidateBindingV2(Schema, "CandidateOnly",
             candidate.CandidateDesignDigest, sourceSnapshotSha256, requestSha256, producerIdentity,
-            "NotEstablished", "NotRun", sourcePath, declaringType, methodSignature, fileSha, symbolSha);
+            "NotEstablished", "NotRun", sourcePath, declaringType, methodSignature, fileSha, symbolSha,
+            roslynSymbolSha256);
         Validate(binding);
         return binding;
     }
@@ -74,7 +77,8 @@ public static class PrototypeCandidateBindingV2Codec
             w.WriteString("sourceRevision", value.SourceRevision); w.WriteString("canonicalHwirStatus", value.CanonicalHwirStatus);
             w.WriteString("sourcePath", value.SourcePath); w.WriteString("declaringType", value.DeclaringType);
             w.WriteString("methodSignature", value.MethodSignature); w.WriteString("sourceFileSha256", value.SourceFileSha256);
-            w.WriteString("selectedSymbolSha256", value.SelectedSymbolSha256); w.WriteEndObject();
+            w.WriteString("selectedSymbolSha256", value.SelectedSymbolSha256);
+            w.WriteString("roslynSymbolSha256", value.RoslynSymbolSha256); w.WriteEndObject();
         }
         return stream.ToArray();
     }
@@ -86,15 +90,15 @@ public static class PrototypeCandidateBindingV2Codec
         {
             using var doc = JsonDocument.Parse(bytes.ToArray(), new JsonDocumentOptions { MaxDepth = 4 });
             var root = doc.RootElement;
-            if (root.ValueKind != JsonValueKind.Object || root.EnumerateObject().Count() != 13)
-                throw Refuse("Binding must contain exactly thirteen properties.");
+            if (root.ValueKind != JsonValueKind.Object || root.EnumerateObject().Count() != 14)
+                throw Refuse("Binding must contain exactly fourteen properties.");
             string Read(string key) => root.TryGetProperty(key, out var item) && item.ValueKind == JsonValueKind.String
                 ? item.GetString()! : throw Refuse($"Missing {key}.");
             var value = new PrototypeCandidateBindingV2(Read("schema"), Read("status"),
                 Read("candidateDesignDigest"), Read("sourceSnapshotSha256"), Read("requestSha256"),
                 Read("producerIdentity"), Read("sourceRevision"), Read("canonicalHwirStatus"),
                 Read("sourcePath"), Read("declaringType"), Read("methodSignature"),
-                Read("sourceFileSha256"), Read("selectedSymbolSha256"));
+                Read("sourceFileSha256"), Read("selectedSymbolSha256"), Read("roslynSymbolSha256"));
             Validate(value);
             if (!Serialize(value).AsSpan().SequenceEqual(bytes)) throw Refuse("Binding is not canonical JSON.");
             return value;
@@ -107,7 +111,9 @@ public static class PrototypeCandidateBindingV2Codec
         if (v.Schema != Schema || v.Status != "CandidateOnly" || v.SourceRevision != "NotEstablished" ||
             v.CanonicalHwirStatus != "NotRun" || !Digest(v.CandidateDesignDigest) ||
             !Digest(v.SourceSnapshotSha256) || !Digest(v.RequestSha256) || !Digest(v.SourceFileSha256) ||
-            !Digest(v.SelectedSymbolSha256) || string.IsNullOrWhiteSpace(v.ProducerIdentity) ||
+            !Digest(v.SelectedSymbolSha256) ||
+            !(v.RoslynSymbolSha256 == "NotEstablished" || Digest(v.RoslynSymbolSha256)) ||
+            string.IsNullOrWhiteSpace(v.ProducerIdentity) ||
             v.ProducerIdentity.Length > 512 || v.ProducerIdentity.Any(char.IsControl))
             throw Refuse("Binding identity, hashes, or non-promotable status is invalid.");
         ValidateText(v.SourcePath, nameof(v.SourcePath), 2048);

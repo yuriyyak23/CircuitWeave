@@ -51,6 +51,33 @@ var envelopeRoundTrip = PrototypeCandidateEnvelopeV1Codec.Deserialize(envelopeBy
 Check(envelopeRoundTrip == envelope && envelopeRoundTrip.CanonicalHwirStatus == "NotRun" &&
       envelopeRoundTrip.SourceRevision == "NotEstablished",
     "versioned provenance envelope round-trips without claiming canonical HWIR");
+var candidatePayload = PrototypeCandidatePayloadV1Codec.Create(candidate);
+byte[] candidateArtifactBytes = PrototypeCandidatePayloadV1Codec.Serialize(candidatePayload);
+var candidateRoundTrip = PrototypeCandidatePayloadV1Codec.Deserialize(candidateArtifactBytes);
+Check(candidateRoundTrip.Artifact == candidatePayload &&
+      candidateRoundTrip.Candidate.CandidateDesignDigest == candidate.CandidateDesignDigest &&
+      candidateRoundTrip.Candidate.Status == "CandidateOnly" &&
+      candidatePayload.Schema == "circuitweave.hwir-prototype-payload/v1" &&
+      candidatePayload.PayloadEncoding == "hwir-v0.1-candidate-json/base64" &&
+      candidatePayload.SourceRevision == "NotEstablished",
+    "versioned candidate payload preserves exact deterministic bytes and revalidates semantic digest");
+var strictCandidate = new FailClosedHardwareIrValidator().Validate(candidateRoundTrip.Candidate.Design);
+Check(!strictCandidate.Accepted && strictCandidate.Validated is null &&
+      strictCandidate.Diagnostics.Any(d => d.Code == "HWI0301"),
+    "prototype payload cannot bypass strict v0.1 provenance validation");
+try
+{
+    _ = new CanonicalHwirSerializer().Deserialize(candidateArtifactBytes);
+    throw new Exception("prototype envelope was accepted as strict canonical HWIR");
+}
+catch (HwCanonicalException e) when (e.Code == "HWI0400") { }
+try
+{
+    _ = PrototypeCandidatePayloadV1Codec.Deserialize(candidateArtifactBytes
+        .AsSpan(0, candidateArtifactBytes.Length - 1).ToArray());
+    throw new Exception("truncated prototype artifact was accepted");
+}
+catch (HwCanonicalException e) when (e.Code == "HWI0412") { }
 byte[] selectedSource = "public static byte GetLow(ushort value) => (byte)value;"u8.ToArray();
 var binding = PrototypeCandidateBindingV2Codec.Create(candidate,
     new string('b', 64), new string('c', 64), "CircuitWeave.Core/Prototype",
