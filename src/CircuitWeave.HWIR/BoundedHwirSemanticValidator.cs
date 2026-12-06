@@ -23,9 +23,16 @@ internal sealed class BoundedHwirSemanticValidator : IHardwareIrValidator
     /// Validates candidate semantics while retaining an explicit NotEstablished Git commit.
     /// The returned design is not accepted by the strict Validate path or a qualification lock.
     /// </summary>
-    public HwValidationResult ValidatePrototypeCandidate(HwDesign design,
-        CancellationToken cancellationToken = default) =>
-        ValidateCore(design, allowPrototypeProvenanceGap: true, cancellationToken);
+    public HwPrototypeValidationResult ValidatePrototypeCandidate(HwDesign design,
+        CancellationToken cancellationToken = default)
+    {
+        HwValidationResult result = ValidateCore(design, allowPrototypeProvenanceGap: true,
+            cancellationToken);
+        return result.Accepted && result.Validated is { } validated
+            ? new(true, new HwPrototypeValidatedDesign(validated.Design, validated.CanonicalDigest,
+                "CandidateOnly", ["git-commit"]), [])
+            : new(false, null, result.Diagnostics);
+    }
 
     private HwValidationResult ValidateCore(HwDesign design, bool allowPrototypeProvenanceGap,
         CancellationToken cancellationToken)

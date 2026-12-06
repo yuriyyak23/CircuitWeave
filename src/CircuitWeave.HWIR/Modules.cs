@@ -21,6 +21,13 @@ public sealed record HwValidatedDesign(HwDesign Design, string CanonicalDigest,
 public sealed record HwValidationResult(bool Accepted, HwValidatedDesign? Validated,
     IReadOnlyList<HwDiagnostic> Diagnostics);
 
+/// <summary>Prototype validation output cannot be passed to strict passes or RTL backends.</summary>
+public sealed record HwPrototypeValidatedDesign(HwDesign Design, string CandidateDesignDigest,
+    string Status, IReadOnlyList<string> ProvenanceGaps);
+
+public sealed record HwPrototypeValidationResult(bool Accepted,
+    HwPrototypeValidatedDesign? Validated, IReadOnlyList<HwDiagnostic> Diagnostics);
+
 public interface IHardwareIrValidator
 {
     HwValidationResult Validate(HwDesign design, CancellationToken cancellationToken = default);
@@ -46,7 +53,7 @@ public sealed class FailClosedHardwareIrValidator : IHardwareIrValidator
         => new BoundedHwirSemanticValidator().Validate(design, cancellationToken);
 
     /// <summary>Prototype-only semantic validation; provenance remains explicitly unestablished.</summary>
-    public HwValidationResult ValidatePrototypeCandidate(HwDesign design,
+    public HwPrototypeValidationResult ValidatePrototypeCandidate(HwDesign design,
         CancellationToken cancellationToken = default) =>
         new BoundedHwirSemanticValidator().ValidatePrototypeCandidate(design, cancellationToken);
 }

@@ -737,14 +737,20 @@ try
         HwValidationResult strict8080 = hwirValidator.Validate(roslynResult.CandidateDesign!);
         if (strict8080.Accepted || !strict8080.Diagnostics.Any(diagnostic => diagnostic.Code == "HWI0301"))
             throw new InvalidDataException("Strict HWIR validation must continue refusing the unestablished Git commit.");
-        HwValidationResult validated8080 = hwirValidator
+        HwPrototypeValidationResult validated8080 = hwirValidator
             .ValidatePrototypeCandidate(roslynResult.CandidateDesign!);
         if (!validated8080.Accepted || validated8080.Validated is null)
             throw new InvalidDataException("Prototype 8080 HWIR semantic validation refused: " +
                 string.Join(" | ", validated8080.Diagnostics.Select(diagnostic => diagnostic.Code + ": " + diagnostic.Message)));
-        byte[] canonical8080Hwir = new CanonicalHwirSerializer().Serialize(validated8080.Validated);
-        string canonical8080HwirSha256 = Convert.ToHexStringLower(SHA256.HashData(canonical8080Hwir));
-        PersistArtifact("CW_8080_HWIR_DEST", canonical8080Hwir);
+        if (validated8080.Validated.Status != "CandidateOnly" ||
+            !validated8080.Validated.ProvenanceGaps.Contains("git-commit"))
+            throw new InvalidDataException("Prototype HWIR validation lost its explicit provenance gap.");
+        string hwirSchema = File.ReadAllText(Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(),
+            "schemas", "hwir.v0.1.schema.json")));
+        if (!hwirSchema.Contains("^[0-9a-f]{40}$", StringComparison.Ordinal) ||
+            Regex.IsMatch(roslynResult.CandidateDesign!.Modules.Single().Origin!.Commit,
+                "^[0-9a-f]{40}$", RegexOptions.CultureInvariant))
+            throw new InvalidDataException("Canonical HWIR v0.1 source.commit constraint changed or unexpectedly accepts the unestablished commit.");
         string roslynOutcome = "Passed";
         int roslynStageExitCode = 0;
         byte[] roslynRequestBytes = JsonSerializer.SerializeToUtf8Bytes(roslynRequest);
@@ -758,7 +764,9 @@ try
             requestSha256 = Convert.ToHexStringLower(SHA256.HashData(roslynRequestBytes)),
             sourceRevision = roslynPrototype.SourceRevision, provenanceGaps = roslynPrototype.ProvenanceGaps,
             candidateStatus = roslynPrototype.Status, generatorObservation = "ObservedZeroForThisRun",
-            canonicalHwirSha256 = canonical8080HwirSha256,
+            canonicalHwirStatus = "NotRun",
+            canonicalHwirReason = "HWIR v0.1 schema requires a 40-hex source commit; source revision is NotEstablished.",
+            candidateDesignDigest = validated8080.Validated.CandidateDesignDigest,
             roslynResult.Admission.Verdict, roslynResult.Admission.LanguageProfile,
             roslynResult.Admission.TypedBodyDigest,
             symbol = roslynResult.Admission.Symbol is null ? null : new

@@ -1026,18 +1026,32 @@ public sealed class BoundedRoslynHardwareFrontend(PinnedRoslynCandidateInputs in
                 [], contract, origin);
             HwDesign design = new("hwir/v0.1", module.Id, [module], toolchain, []);
             FailClosedHardwareIrValidator validator = new();
-            HwValidationResult validation = allowPrototypeProvenanceGap
-                ? validator.ValidatePrototypeCandidate(design, cancellationToken)
-                : validator.Validate(design, cancellationToken);
-            if (!validation.Accepted || validation.Validated is null)
+            bool accepted;
+            string? validatedDigest;
+            IReadOnlyList<HwDiagnostic> validationDiagnostics;
+            if (allowPrototypeProvenanceGap)
+            {
+                HwPrototypeValidationResult validation = validator.ValidatePrototypeCandidate(design, cancellationToken);
+                accepted = validation.Accepted;
+                validatedDigest = validation.Validated?.CandidateDesignDigest;
+                validationDiagnostics = validation.Diagnostics;
+            }
+            else
+            {
+                HwValidationResult validation = validator.Validate(design, cancellationToken);
+                accepted = validation.Accepted;
+                validatedDigest = validation.Validated?.CanonicalDigest;
+                validationDiagnostics = validation.Diagnostics;
+            }
+            if (!accepted || validatedDigest is null)
                 throw new BoundedRoslynCandidateException("HWR0606", "HWIR semantic validation refused: " +
-                    string.Join("; ", validation.Diagnostics.Select(d => d.Code + ": " + d.Message)));
+                    string.Join("; ", validationDiagnostics.Select(d => d.Code + ": " + d.Message)));
             HwSourceSymbolIdentity identity = new(source.Repository, source.Commit, source.Path,
                 source.Assembly ?? inputs.AssemblyName, source.Type, source.Member, source.MemberKind,
                 source.ParameterTypes, source.ReturnType, source.GenericArity,
                 exact.SourceDigest, exact.SymbolDigest);
             HardwareAdmissionReport admitted = new(HwAdmissionVerdict.Admitted, [],
-                identity, binding.Policy.LanguageProfile, validation.Validated.CanonicalDigest);
+                identity, binding.Policy.LanguageProfile, validatedDigest);
             // Source-node line and column live on node.Origin; these mappings are advisory.
             HwSourceOrigin[] maps = module.Nodes.Where(n => n.Origin is not null)
                 .Select(n => n.Origin!).Prepend(origin).Distinct().ToArray();

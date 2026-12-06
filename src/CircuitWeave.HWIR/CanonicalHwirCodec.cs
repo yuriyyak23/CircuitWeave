@@ -41,6 +41,7 @@ internal static class CanonicalHwirCodec
         return bytes;
     }
 
+
     public static string ComputeSha256(HwDesign design) => Hash(Encode(design));
 
     private static string Hash(byte[] bytes)
