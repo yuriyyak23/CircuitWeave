@@ -17,6 +17,18 @@ internal sealed class BoundedHwirSemanticValidator : IHardwareIrValidator
     private const int MaxWidth = 256;
 
     public HwValidationResult Validate(HwDesign design, CancellationToken cancellationToken = default)
+        => ValidateCore(design, allowPrototypeProvenanceGap: false, cancellationToken);
+
+    /// <summary>
+    /// Validates candidate semantics while retaining an explicit NotEstablished Git commit.
+    /// The returned design is not accepted by the strict Validate path or a qualification lock.
+    /// </summary>
+    public HwValidationResult ValidatePrototypeCandidate(HwDesign design,
+        CancellationToken cancellationToken = default) =>
+        ValidateCore(design, allowPrototypeProvenanceGap: true, cancellationToken);
+
+    private HwValidationResult ValidateCore(HwDesign design, bool allowPrototypeProvenanceGap,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(design);
         cancellationToken.ThrowIfCancellationRequested();
@@ -56,7 +68,7 @@ internal sealed class BoundedHwirSemanticValidator : IHardwareIrValidator
         foreach (HwModule? module in design.Modules.OrderBy(m => m.Id, StringComparer.Ordinal))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            CheckModule(module, modules, profile, Error, cancellationToken);
+            CheckModule(module, modules, profile, Error, cancellationToken, allowPrototypeProvenanceGap);
         }
 
         if (errors.Count != 0) return new(false, null, errors);
@@ -78,13 +90,15 @@ internal sealed class BoundedHwirSemanticValidator : IHardwareIrValidator
 
     private static bool IsHex(char c) => c is >= '0' and <= '9' or >= 'a' and <= 'f';
 
-    private static bool ValidOrigin(HwSourceOrigin? origin, HwSourceOrigin? moduleOrigin = null) =>
+    private static bool ValidOrigin(HwSourceOrigin? origin, HwSourceOrigin? moduleOrigin = null,
+        bool allowPrototypeProvenanceGap = false) =>
         origin is not null &&
         (origin.Role == HwSourceRole.Primary ||
             origin.Role == HwSourceRole.DependencyBody && moduleOrigin is not null &&
             origin.Repository == moduleOrigin.Repository && origin.Commit == moduleOrigin.Commit) &&
         !string.IsNullOrWhiteSpace(origin.Repository) &&
-        origin.Commit is { Length: 40 } && origin.Commit.All(IsHex) &&
+        (origin.Commit is { Length: 40 } && origin.Commit.All(IsHex) ||
+            allowPrototypeProvenanceGap && origin.Commit == "NotEstablished") &&
         !string.IsNullOrWhiteSpace(origin.Path) &&
         !string.IsNullOrWhiteSpace(origin.Assembly) &&
         !string.IsNullOrWhiteSpace(origin.Type) &&
@@ -93,10 +107,11 @@ internal sealed class BoundedHwirSemanticValidator : IHardwareIrValidator
         ((origin.Line is null && origin.Column is null) || (origin.Line is > 0 && origin.Column is > 0));
 
     private static void CheckModule(HwModule m, Dictionary<string,HwModule> modules,
-        string profile, Action<string,string> error, CancellationToken ct)
+        string profile, Action<string,string> error, CancellationToken ct,
+        bool allowPrototypeProvenanceGap)
     {
         void Error(string code, string message) => error(code, $"Module '{m.Id}': {message}");
-        if (!ValidOrigin(m.Origin))
+        if (!ValidOrigin(m.Origin, allowPrototypeProvenanceGap: allowPrototypeProvenanceGap))
             Error("HWI0301", "Pinned primary source provenance is required.");
         if (m.ArchitecturalTags is { Count: > 0 })
             Error("HWI0308", "Architecture-specific tags are not assigned semantics by this profile.");
@@ -193,7 +208,7 @@ internal sealed class BoundedHwirSemanticValidator : IHardwareIrValidator
             // A composed module may contain nodes projected from multiple exact
             // source declarations. Bind each node origin independently rather
             // than forcing it to equal the module's primary origin.
-            if (n.Origin is not null && !ValidOrigin(n.Origin, m.Origin))
+            if (n.Origin is not null && !ValidOrigin(n.Origin, m.Origin, allowPrototypeProvenanceGap))
                 Error("HWI0301", $"Node '{n.Id}' has an invalid/unbound source origin.");
             HwBitVectorType? type = n switch
             {

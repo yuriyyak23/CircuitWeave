@@ -13,6 +13,22 @@ using Microsoft.CodeAnalysis.Operations;
 
 namespace CircuitWeave.Frontend.Roslyn;
 
+/// <summary>Prototype-only extraction. Provenance gaps are data, and this result is never a lock.</summary>
+public sealed record PrototypeRoslynCandidateResult(string Status, string SourceRevision,
+    IReadOnlyList<string> ProvenanceGaps, HardwareFrontendResult Extraction,
+    IReadOnlyList<HwDiagnostic> Diagnostics)
+{
+    internal static PrototypeRoslynCandidateResult Refused(string code, string message)
+    {
+        HardwareFrontendResult extraction = new(
+            new HardwareAdmissionReport(HwAdmissionVerdict.Refused,
+                [new HwDiagnostic(code, HwDiagnosticSeverity.Error, message)], null, "hwp-scalar-v1"),
+            null, []);
+        return new("Refused", "NotEstablished", ["git-commit"], extraction,
+            extraction.Admission.Diagnostics);
+    }
+}
+
 public sealed record PinnedRoslynTypeDeclarationV1(string Symbol, string Kind,
     string RelativePath, int StartLine, int StartColumn, string AssemblyName = "");
 public sealed record PinnedRoslynMethodDeclarationV1(string ContainingType, string MemberId,
@@ -876,7 +892,29 @@ public sealed class BoundedRoslynCandidateException(string code, string message,
 public sealed class BoundedRoslynHardwareFrontend(PinnedRoslynCandidateInputs inputs) : IHardwareFrontend
 {
     public HardwareFrontendResult Extract(HardwareSourceRequest request,
+        HardwareBindingEntry binding, CancellationToken cancellationToken = default) =>
+        ExtractCore(request, binding, allowPrototypeProvenanceGap: false, cancellationToken);
+
+    /// <summary>
+    /// Explicit local P path. It can return only a typed CandidateOnly result and records
+    /// missing repository provenance; it does not change the strict IHardwareFrontend path.
+    /// </summary>
+    public PrototypeRoslynCandidateResult ExtractPrototypeCandidate(HardwareSourceRequest request,
         HardwareBindingEntry binding, CancellationToken cancellationToken = default)
+    {
+        if (binding?.Source?.Commit != "NotEstablished")
+            return PrototypeRoslynCandidateResult.Refused("HWR0619",
+                "Prototype candidate must explicitly declare Commit=NotEstablished.");
+        HardwareFrontendResult result = ExtractCore(request, binding,
+            allowPrototypeProvenanceGap: true, cancellationToken);
+        return result.Admission.Verdict == HwAdmissionVerdict.Admitted && result.CandidateDesign is not null
+            ? new("CandidateOnly", "NotEstablished", ["git-commit"], result, [])
+            : new("Refused", "NotEstablished", ["git-commit"], result, result.Admission.Diagnostics);
+    }
+
+    private HardwareFrontendResult ExtractCore(HardwareSourceRequest request,
+        HardwareBindingEntry binding, bool allowPrototypeProvenanceGap,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(binding);
@@ -936,8 +974,10 @@ public sealed class BoundedRoslynHardwareFrontend(PinnedRoslynCandidateInputs in
             if (compilation.GetDiagnostics(cancellationToken)
                 .Any(d => d.Severity == DiagnosticSeverity.Error))
                 throw new BoundedRoslynCandidateException("HWR0603", "Pinned Csc compilation has diagnostics.");
-            ExactRoslynMethodResolution exact =
-                new RoslynHardwareSymbolResolver().ResolveWithEvidence(compilation, source);
+            RoslynHardwareSymbolResolver symbolResolver = new();
+            ExactRoslynMethodResolution exact = allowPrototypeProvenanceGap
+                ? symbolResolver.ResolvePrototypeCandidateWithEvidence(compilation, source)
+                : symbolResolver.ResolveWithEvidence(compilation, source);
             IMethodSymbol method = exact.Method;
             SyntaxTree tree = method.DeclaringSyntaxReferences.Single().SyntaxTree;
             Dictionary<string, string> pins = inputs.SourceTreePins();
@@ -985,7 +1025,10 @@ public sealed class BoundedRoslynHardwareFrontend(PinnedRoslynCandidateInputs in
                 ports, [.. nodes, new HwOutputDriveNode("out_driver", "result", value, origin)],
                 [], contract, origin);
             HwDesign design = new("hwir/v0.1", module.Id, [module], toolchain, []);
-            HwValidationResult validation = new FailClosedHardwareIrValidator().Validate(design, cancellationToken);
+            FailClosedHardwareIrValidator validator = new();
+            HwValidationResult validation = allowPrototypeProvenanceGap
+                ? validator.ValidatePrototypeCandidate(design, cancellationToken)
+                : validator.Validate(design, cancellationToken);
             if (!validation.Accepted || validation.Validated is null)
                 throw new BoundedRoslynCandidateException("HWR0606", "HWIR semantic validation refused: " +
                     string.Join("; ", validation.Diagnostics.Select(d => d.Code + ": " + d.Message)));

@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using CircuitWeave.Bindings;
+using CircuitWeave.Bindings.Resolution;
 using CircuitWeave.Verification;
 using CircuitWeave.Verification.IndependentLadder;
 
@@ -33,7 +34,29 @@ try
         new VerificationRtlFile("proof-b.bin", Hash(bytesB))
     };
     byte[] rawOutput = Encoding.UTF8.GetBytes("synthetic raw stdout receipt; not the artifact set");
-    byte[] authorityPayload = Encoding.UTF8.GetBytes("synthetic signed-authority evidence bytes");
+    // A real, correctly signed P06 authority document is still not a P02 authority
+    // receipt. Keep both authority domains explicit in this cross-gate fixture.
+    var p06Authority = new SignedVerificationAuthorityDocument(
+        SignedVerificationAuthorityDocument.Schema, "stage-attestation",
+        "fixture-p06-authority", "synthetic.scalar.fixture", "GoldenVectors",
+        H('a'), H('4'), H('f'), H('0'), H('b'), H('c'), H('e'), H('2'), H('d'),
+        "fixture-1", "tool --check", H('5'), H('6'), "scalar-combinational", null,
+        H('7'), "", "", "");
+    using var fixtureAuthorityKey = System.Security.Cryptography.ECDsa.Create(
+        System.Security.Cryptography.ECCurve.NamedCurves.nistP256);
+    byte[] authoritySignature = fixtureAuthorityKey.SignData(p06Authority.SigningBytes(),
+        System.Security.Cryptography.HashAlgorithmName.SHA256,
+        System.Security.Cryptography.DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+    p06Authority = p06Authority with { SignatureBase64 = Convert.ToBase64String(authoritySignature) };
+    byte[] authorityPayload = p06Authority.CanonicalBytes();
+    Check(fixtureAuthorityKey.VerifyData(p06Authority.SigningBytes(), authoritySignature,
+        System.Security.Cryptography.HashAlgorithmName.SHA256,
+        System.Security.Cryptography.DSASignatureFormat.IeeeP1363FixedFieldConcatenation),
+        "P06 fixture authority signature must verify in its own domain");
+    Check(SignedVerificationAuthorityDocument.ParseCanonical(authorityPayload) is not null,
+        "P06 fixture authority receipt must be canonical");
+    Check(SignedBindingEvidenceAuthorityReceipt.ParseCanonical(authorityPayload) is null,
+        "a signed P06 authority document must not be interpreted as a P02 authority receipt");
     string artifactSet = ImmutableVerificationEvidence.HashText(string.Concat(files
         .OrderBy(x => x.RelativePath, StringComparer.Ordinal)
         .Select(x => x.RelativePath + "\0" + x.Sha256 + "\n")));

@@ -107,6 +107,59 @@ Refuses(() => resolver.ResolveExactMethod(compilation, source with
     Commit = "main"
 }), HardwareBindingDiagnosticCodes.StaleSource);
 
+// Prototype identity is a separate API: content-addressed at source and symbol level,
+// explicitly carries a provenance gap, and remains unacceptable to the strict resolver.
+HardwareBindingSource prototypeSource = source with { Commit = "NotEstablished" };
+prototypeSource = prototypeSource with
+{
+    SymbolDigest = RoslynHardwareSymbolFingerprint.ComputeSymbolDigest(method,
+        prototypeSource, fingerprint)
+};
+ExactRoslynMethodResolution prototypeSelection =
+    resolver.ResolvePrototypeCandidateWithEvidence(compilation, prototypeSource);
+Check(SymbolEqualityComparer.Default.Equals(prototypeSelection.Method, method) &&
+      prototypeSelection.SourceDigest == fingerprint &&
+      prototypeSelection.SymbolDigest == prototypeSource.SymbolDigest,
+    "prototype candidate resolves the exact content-pinned method");
+Refuses(() => resolver.ResolveWithEvidence(compilation, prototypeSource),
+    HardwareBindingDiagnosticCodes.StaleSource);
+Refuses(() => resolver.ResolvePrototypeCandidateWithEvidence(compilation,
+    prototypeSource with { SourceDigest = new string('f', 64) }),
+    HardwareBindingDiagnosticCodes.StaleSource);
+Refuses(() => resolver.ResolvePrototypeCandidateWithEvidence(compilation,
+    prototypeSource with { SymbolDigest = new string('f', 64) }),
+    HardwareBindingDiagnosticCodes.StaleSource);
+
+CSharpCompilation ambiguous = Compile("""
+    namespace Demo { public static class Scalar {
+      public static ulong AddWord(ulong a, ulong b) => a;
+      public static ulong AddWord(ulong a, ulong b) => b;
+    } }
+    """);
+string ambiguousDigest = RoslynHardwareSymbolFingerprint.ComputeSourceDigest(
+    ambiguous.SyntaxTrees.Single());
+HardwareBindingSource ambiguousSource = prototypeSource with
+{
+    SourceDigest = ambiguousDigest,
+    SymbolDigest = new string('0', 64)
+};
+IMethodSymbol ambiguousMethod = ambiguous.GetTypeByMetadataName("Demo.Scalar")!
+    .GetMembers("AddWord").OfType<IMethodSymbol>().First();
+ambiguousSource = ambiguousSource with
+{
+    SymbolDigest = RoslynHardwareSymbolFingerprint.ComputeSymbolDigest(
+        ambiguousMethod, ambiguousSource, ambiguousDigest)
+};
+Refuses(() => resolver.ResolvePrototypeCandidateWithEvidence(ambiguous, ambiguousSource),
+    HardwareBindingDiagnosticCodes.AmbiguousSymbol);
+
+CSharpCompilation metadataOnly = CSharpCompilation.Create("Consumer", [],
+    [MetadataReference.CreateFromFile(typeof(object).Assembly.Location),
+     MetadataReference.CreateFromImage(Emit(compilation))],
+    new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+Refuses(() => resolver.ResolvePrototypeCandidateWithEvidence(metadataOnly, prototypeSource),
+    HardwareBindingDiagnosticCodes.BodyNotOwned);
+
 CSharpCompilation changedCompilation = Compile(code.Replace("a + b", "a - b"));
 Refuses(() => resolver.ResolveExactMethod(changedCompilation, source),
     HardwareBindingDiagnosticCodes.StaleSource);
@@ -127,3 +180,11 @@ HardwareBindingSource noBodySource = source with
 Refuses(() => resolver.ResolveExactMethod(declarationOnly, noBodySource),
     HardwareBindingDiagnosticCodes.BodyNotOwned);
 Console.WriteLine("Roslyn exact-selector G1c smoke PASS (synthetic compilation, NOT owned Golden closure/RTL proof).");
+
+static byte[] Emit(CSharpCompilation compilation)
+{
+    using var stream = new MemoryStream();
+    var result = compilation.Emit(stream);
+    if (!result.Success) throw new InvalidDataException("Fixture emit failed.");
+    return stream.ToArray();
+}

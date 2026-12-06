@@ -44,6 +44,11 @@ public sealed class FailClosedHardwareIrValidator : IHardwareIrValidator
 {
     public HwValidationResult Validate(HwDesign design, CancellationToken cancellationToken = default)
         => new BoundedHwirSemanticValidator().Validate(design, cancellationToken);
+
+    /// <summary>Prototype-only semantic validation; provenance remains explicitly unestablished.</summary>
+    public HwValidationResult ValidatePrototypeCandidate(HwDesign design,
+        CancellationToken cancellationToken = default) =>
+        new BoundedHwirSemanticValidator().ValidatePrototypeCandidate(design, cancellationToken);
 }
 
 public sealed class CanonicalHwirSerializer : IHardwareCanonicalSerializer

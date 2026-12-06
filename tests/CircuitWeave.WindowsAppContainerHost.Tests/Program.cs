@@ -14,6 +14,7 @@ using CircuitWeave.Contracts;
 using CircuitWeave.Frontend;
 using CircuitWeave.Frontend.Roslyn;
 using CircuitWeave.Frontend.Roslyn.Bridge;
+using CircuitWeave.HWIR;
 
 if (args.Length == 1 && args[0] == "exact-file-grant-policy-probe")
     return ExactFileGrantPolicyProbe();
@@ -568,15 +569,23 @@ try
         cscCommandLine = Regex.Replace(cscCommandLine, @" \([^\r\n]*TaskId:\d+\)$", string.Empty, RegexOptions.CultureInvariant);
         byte[] cscCommandBytes = Encoding.UTF8.GetBytes(cscCommandLine);
         string cscCommandSha256 = Convert.ToHexStringLower(SHA256.HashData(cscCommandBytes));
+        string[] cscArgv = Native.CommandLineToArgv(cscCommandLine);
+        if (cscArgv.Length < 2 || !Path.GetFileName(cscArgv[0]).Equals("csc.exe", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("CommandLineToArgvW did not produce the expected Csc argv.");
+        byte[] cscArgvBytes = JsonSerializer.SerializeToUtf8Bytes(cscArgv);
+        string cscArgvSha256 = Convert.ToHexStringLower(SHA256.HashData(cscArgvBytes));
         if (runArtifactsDirectory is not null)
+        {
             PersistArtifactTo(Path.Combine(runArtifactsDirectory, "csc-command-line.txt"), cscCommandBytes);
+            PersistArtifactTo(Path.Combine(runArtifactsDirectory, "csc-argv.json"), cscArgvBytes);
+        }
         byte[] generatorObservationBytes = JsonSerializer.SerializeToUtf8Bytes(new
         {
             schema = "circuitweave.8080-generator-output-observation/v1",
             buildRequestSha256 = Convert.ToHexStringLower(SHA256.HashData(buildRequestBytes)),
             buildLogSha256 = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(buildLog))),
             buildLogArtifact = "8080-build.log",
-            cscCommandSha256,
+            cscCommandSha256, cscArgvSha256,
             emitCompilerGeneratedFiles = true,
             outputDirectory = "8080-build-output/generated",
             status = generatedFiles.Length == 0 ? "ObservedZeroForThisRun" : "BytesCaptured",
@@ -590,10 +599,10 @@ try
         if (!string.IsNullOrWhiteSpace(cscInputsDestination))
             PersistArtifactTo(Path.Combine(cscInputsDestination, "csc-command-line.txt"), cscCommandBytes);
         var sourceInputRows = new List<(string Path, byte[] Bytes, string Sha256)>();
-        foreach (Match sourceMatch in Regex.Matches(cscCommandLine, "\\\"(?<quoted>[^\\\"]+\\.cs)\\\"|(?<plain>[^\\s\\\"]+\\.cs)(?=\\s|$)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+        foreach (string sourceArgument in cscArgv.Skip(1).Where(argument =>
+                     argument.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) &&
+                     !argument.StartsWith("/", StringComparison.Ordinal) && !argument.StartsWith("-", StringComparison.Ordinal)))
         {
-            string sourceArgument = sourceMatch.Groups["quoted"].Success
-                ? sourceMatch.Groups["quoted"].Value : sourceMatch.Groups["plain"].Value;
             string sourceFile = Path.GetFullPath(Path.IsPathFullyQualified(sourceArgument)
                 ? sourceArgument : Path.Combine(Path.GetDirectoryName(projectPath)!, sourceArgument));
             string inputPath;
@@ -613,9 +622,10 @@ try
             throw new InvalidDataException("Csc source input rows are empty or duplicate.");
         var sdkPinByStagePath = sdkPins.ToDictionary(pin => pin.StageRelativePath, StringComparer.OrdinalIgnoreCase);
         var metadataInputRows = new List<(string Path, byte[] Bytes, string Sha256)>();
-        foreach (Match referenceMatch in Regex.Matches(cscCommandLine, @"/reference:(?<path>[^\s]+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+        foreach (string referenceArgument in cscArgv.Skip(1).Select(argument => GetOptionValue(argument, "/reference:")))
         {
-            string referencePath = Path.GetFullPath(referenceMatch.Groups["path"].Value);
+            if (referenceArgument is null) continue;
+            string referencePath = Path.GetFullPath(referenceArgument);
             if (!IsPathUnder(referencePath, stagedSdkRoot))
                 throw new InvalidDataException("Csc metadata reference is outside the frozen SDK closure: " + referencePath);
             string stageRelativePath = Path.GetRelativePath(stagedSdkRoot, referencePath).Replace('\\', '/');
@@ -631,9 +641,10 @@ try
                 PersistArtifactTo(Path.Combine(cscInputsDestination, metadataPath.Replace('/', Path.DirectorySeparatorChar)), metadataBytes);
         }
         var analyzerInputRows = new List<(string Path, byte[] Bytes, string Sha256)>();
-        foreach (Match analyzerMatch in Regex.Matches(cscCommandLine, @"/analyzer:(?<path>[^\s]+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+        foreach (string analyzerArgument in cscArgv.Skip(1).Select(argument => GetOptionValue(argument, "/analyzer:")))
         {
-            string analyzerPath = Path.GetFullPath(analyzerMatch.Groups["path"].Value);
+            if (analyzerArgument is null) continue;
+            string analyzerPath = Path.GetFullPath(analyzerArgument);
             if (!IsPathUnder(analyzerPath, stagedSdkRoot))
                 throw new InvalidDataException("Csc analyzer is outside the frozen SDK closure: " + analyzerPath);
             string stageRelativePath = Path.GetRelativePath(stagedSdkRoot, analyzerPath).Replace('\\', '/');
@@ -648,9 +659,10 @@ try
             if (!string.IsNullOrWhiteSpace(cscInputsDestination))
                 PersistArtifactTo(Path.Combine(cscInputsDestination, analyzerCapturePath.Replace('/', Path.DirectorySeparatorChar)), analyzerBytes);
         }
-        Match defineMatch = Regex.Match(cscCommandLine, @"/define:(?<symbols>[^\s]+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-        string[] cscDefines = defineMatch.Success
-            ? defineMatch.Groups["symbols"].Value.Split(';', StringSplitOptions.RemoveEmptyEntries)
+        string? defineValue = cscArgv.Skip(1).Select(argument => GetOptionValue(argument, "/define:"))
+            .FirstOrDefault(value => value is not null);
+        string[] cscDefines = defineValue is not null
+            ? defineValue.Split(';', StringSplitOptions.RemoveEmptyEntries)
                 .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray()
             : [];
         if (metadataInputRows.Count == 0 || analyzerInputRows.Count == 0 || cscDefines.Length == 0)
@@ -662,16 +674,18 @@ try
             buildLogSha256 = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(buildLog))),
             buildLogArtifact = "8080-build.log",
             cscCommandSha256, cscCommandArtifact = "csc-inputs/csc-command-line.txt",
+            cscArgvSha256, cscArgvArtifact = "csc-argv.json",
             projectSha256 = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(projectPath))),
             targetFramework = "net" + Environment.Version.Major + ".0", configuration = "Release",
-            languageVersion = Regex.Match(cscCommandLine, @"/langversion:(?<version>[^\s]+)").Groups["version"].Value,
+            languageVersion = cscArgv.Skip(1).Select(argument => GetOptionValue(argument, "/langversion:"))
+                .FirstOrDefault(value => value is not null),
             defines = cscDefines,
             nullable = "disabled-by-absence-of-nullable-option",
             implicitUsings = "disabled-by-absence-of-GlobalUsings.g.cs",
             outputType = "Library", compileItemMode = "SdkDefaults",
             compiler = new { path = "sdk/11.0.100/Roslyn/bincore/csc.exe", version = "5.12.0-1.26529.118" },
             generatedSources = new { status = generatedFiles.Length == 0 ? "ObservedZeroForThisRun" : "BytesCaptured", fileCount = generatedFiles.Length, generatedManifestSha256 },
-            additionalFiles = Regex.Matches(cscCommandLine, @"/additionalfile:", RegexOptions.IgnoreCase).Count,
+            additionalFiles = cscArgv.Skip(1).Count(argument => GetOptionValue(argument, "/additionalfile:") is not null),
             sourceInputs = sourceInputRows.Select(row => new { row.Path, bytes = row.Bytes.Length, row.Sha256 }),
             metadataReferences = metadataInputRows.Select(row => new { row.Path, bytes = row.Bytes.Length, row.Sha256 }),
             analyzers = analyzerInputRows.Select(row => new { row.Path, bytes = row.Bytes.Length, row.Sha256 })
@@ -708,17 +722,31 @@ try
             Policy = new HardwareBindingPolicy { LanguageProfile = "hwp-scalar-v1", Target = "portable" },
             Evidence = []
         };
-        HardwareFrontendResult roslynResult = new BoundedRoslynHardwareFrontend(pinnedRoslynInputs)
-            .Extract(roslynRequest, roslynBinding);
-        bool roslynCandidatePassed = roslynResult.Admission.Verdict == HwAdmissionVerdict.Admitted &&
+        PrototypeRoslynCandidateResult roslynPrototype = new BoundedRoslynHardwareFrontend(pinnedRoslynInputs)
+            .ExtractPrototypeCandidate(roslynRequest, roslynBinding);
+        HardwareFrontendResult roslynResult = roslynPrototype.Extraction;
+        bool roslynCandidatePassed = roslynPrototype.Status == "CandidateOnly" &&
+            roslynPrototype.SourceRevision == "NotEstablished" &&
+            roslynPrototype.ProvenanceGaps.Contains("git-commit") &&
+            roslynResult.Admission.Verdict == HwAdmissionVerdict.Admitted &&
             roslynResult.CandidateDesign?.Modules.Count == 1;
-        bool roslynIdentityRefused = roslynResult.Admission.Verdict == HwAdmissionVerdict.Refused &&
-            roslynResult.Admission.Diagnostics.Any(diagnostic => diagnostic.Code == "HWB0002");
-        if (!roslynCandidatePassed && !roslynIdentityRefused)
-            throw new InvalidDataException("Roslyn candidate stage neither admitted the exact method nor refused the known missing identity pins: " +
-                string.Join(" | ", roslynResult.Admission.Diagnostics.Select(diagnostic => diagnostic.Code + ": " + diagnostic.Message)));
-        string roslynOutcome = roslynCandidatePassed ? "Passed" : "Refused";
-        int roslynStageExitCode = roslynCandidatePassed ? 0 : 2;
+        if (!roslynCandidatePassed)
+            throw new InvalidDataException("Prototype Roslyn candidate did not resolve and lower the exact captured 8080 method: " +
+                string.Join(" | ", roslynPrototype.Diagnostics.Select(diagnostic => diagnostic.Code + ": " + diagnostic.Message)));
+        FailClosedHardwareIrValidator hwirValidator = new();
+        HwValidationResult strict8080 = hwirValidator.Validate(roslynResult.CandidateDesign!);
+        if (strict8080.Accepted || !strict8080.Diagnostics.Any(diagnostic => diagnostic.Code == "HWI0301"))
+            throw new InvalidDataException("Strict HWIR validation must continue refusing the unestablished Git commit.");
+        HwValidationResult validated8080 = hwirValidator
+            .ValidatePrototypeCandidate(roslynResult.CandidateDesign!);
+        if (!validated8080.Accepted || validated8080.Validated is null)
+            throw new InvalidDataException("Prototype 8080 HWIR semantic validation refused: " +
+                string.Join(" | ", validated8080.Diagnostics.Select(diagnostic => diagnostic.Code + ": " + diagnostic.Message)));
+        byte[] canonical8080Hwir = new CanonicalHwirSerializer().Serialize(validated8080.Validated);
+        string canonical8080HwirSha256 = Convert.ToHexStringLower(SHA256.HashData(canonical8080Hwir));
+        PersistArtifact("CW_8080_HWIR_DEST", canonical8080Hwir);
+        string roslynOutcome = "Passed";
+        int roslynStageExitCode = 0;
         byte[] roslynRequestBytes = JsonSerializer.SerializeToUtf8Bytes(roslynRequest);
         byte[] roslynResultBytes = JsonSerializer.SerializeToUtf8Bytes(new
         {
@@ -728,7 +756,9 @@ try
             stageExitCode = roslynStageExitCode,
             cscInputsManifestSha256, generatorObservationSha256 = Convert.ToHexStringLower(SHA256.HashData(generatorObservationBytes)),
             requestSha256 = Convert.ToHexStringLower(SHA256.HashData(roslynRequestBytes)),
-            sourceRevision = "NotEstablished", generatorObservation = "ObservedZeroForThisRun",
+            sourceRevision = roslynPrototype.SourceRevision, provenanceGaps = roslynPrototype.ProvenanceGaps,
+            candidateStatus = roslynPrototype.Status, generatorObservation = "ObservedZeroForThisRun",
+            canonicalHwirSha256 = canonical8080HwirSha256,
             roslynResult.Admission.Verdict, roslynResult.Admission.LanguageProfile,
             roslynResult.Admission.TypedBodyDigest,
             symbol = roslynResult.Admission.Symbol is null ? null : new
@@ -747,14 +777,12 @@ try
         PersistArtifact("CW_8080_ROSLYN_REQUEST_DEST", roslynRequestBytes);
         PersistArtifact("CW_8080_ROSLYN_RESULT_DEST", roslynResultBytes);
         Console.WriteLine("APP_CONTAINER_8080_ROSLYN_RESULT " + Encoding.UTF8.GetString(roslynResultBytes));
-        Console.WriteLine(roslynCandidatePassed
-            ? "PASS Roslyn extracted the exact pinned 8080 GetLow(ushort) method from Csc input bytes."
-            : "REFUSED Roslyn exact-method candidate stage: source repository/commit identity pins are unavailable; stageExitCode=2.");
+        Console.WriteLine("PASS CandidateOnly Roslyn extracted GetLow(ushort) from captured Csc bytes and validated canonical HWIR; source commit remains NotEstablished.");
         Console.WriteLine("APP_CONTAINER_8080_CSC_INPUTS " + JsonSerializer.Serialize(new
         {
             cscInputsManifestSha256, cscCommandSha256, sourceCount = sourceInputRows.Count,
             metadataReferenceCount = metadataInputRows.Count, metadataBytes = metadataInputRows.Sum(row => row.Bytes.Length),
-            analyzerCount = analyzerInputRows.Count, additionalFileCount = Regex.Matches(cscCommandLine, @"/additionalfile:", RegexOptions.IgnoreCase).Count,
+            analyzerCount = analyzerInputRows.Count, additionalFileCount = cscArgv.Skip(1).Count(argument => GetOptionValue(argument, "/additionalfile:") is not null),
             defineCount = cscDefines.Length, defines = cscDefines,
             roslynVerdict = roslynResult.Admission.Verdict, roslynRequestSha256 = Convert.ToHexStringLower(SHA256.HashData(roslynRequestBytes))
         }));
@@ -775,6 +803,7 @@ try
             cscLogSha256 = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(buildLog))),
             cscLogArtifact = "8080-build.log",
             cscCommandSha256, cscCommandArtifact = "csc-command-line.txt",
+            cscArgvSha256, cscArgvArtifact = "csc-argv.json",
             cscInputsManifestSha256,
             generatorObservationSha256 = Convert.ToHexStringLower(SHA256.HashData(generatorObservationBytes)),
             assemblyBytes = File.Exists(builtAssembly) ? new FileInfo(builtAssembly).Length : 0,
@@ -828,6 +857,7 @@ try
                 buildRequestSha256 = Convert.ToHexStringLower(SHA256.HashData(buildRequestBytes)),
                 buildLog = new { path = "8080-build.log", sha256 = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(buildLog))), bytes = new FileInfo(buildLog).Length },
                 cscCommand = new { path = "csc-command-line.txt", sha256 = cscCommandSha256, bytes = cscCommandBytes.Length },
+                cscArgv = new { path = "csc-argv.json", sha256 = cscArgvSha256, bytes = cscArgvBytes.Length, argumentCount = cscArgv.Length },
                 cscInputs = new { path = "csc-inputs/csc-input-capture.json", sha256 = cscInputsManifestSha256 },
                 generatorObservation = new { path = "generator-observation.json", sha256 = Convert.ToHexStringLower(SHA256.HashData(generatorObservationBytes)) },
                 buildReceipt = new { path = "8080-build-receipt.json", sha256 = Convert.ToHexStringLower(SHA256.HashData(buildReceipt)) },
@@ -1313,6 +1343,16 @@ static string? Get8080DirectoryDestination(string environmentVariable, string ru
     return Environment.GetEnvironmentVariable(environmentVariable);
 }
 
+static string? GetOptionValue(string argument, string optionPrefix)
+{
+    string dashPrefix = "-" + optionPrefix[1..];
+    if (argument.StartsWith(optionPrefix, StringComparison.OrdinalIgnoreCase))
+        return argument[optionPrefix.Length..];
+    if (argument.StartsWith(dashPrefix, StringComparison.OrdinalIgnoreCase))
+        return argument[dashPrefix.Length..];
+    return null;
+}
+
 static void PersistArtifactTo(string configured, byte[] bytes)
 {
     string artifactsRoot = Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), "artifacts"));
@@ -1362,6 +1402,33 @@ static void CreateJunction(string link, string target)
 
 static class Native
 {
+    [System.Runtime.InteropServices.DllImport("shell32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode,
+        SetLastError = true, ExactSpelling = true)]
+    private static extern IntPtr CommandLineToArgvW(string commandLine, out int argumentCount);
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true, ExactSpelling = true)]
+    private static extern IntPtr LocalFree(IntPtr memory);
+
+    internal static string[] CommandLineToArgv(string commandLine)
+    {
+        IntPtr argv = CommandLineToArgvW(commandLine, out int count);
+        if (argv == IntPtr.Zero)
+            throw new System.ComponentModel.Win32Exception(System.Runtime.InteropServices.Marshal.GetLastWin32Error(),
+                "CommandLineToArgvW failed to tokenize the captured Csc command line.");
+        try
+        {
+            string[] values = new string[count];
+            for (int index = 0; index < count; index++)
+            {
+                IntPtr value = System.Runtime.InteropServices.Marshal.ReadIntPtr(argv, index * IntPtr.Size);
+                values[index] = System.Runtime.InteropServices.Marshal.PtrToStringUni(value)
+                    ?? throw new InvalidDataException("CommandLineToArgvW returned a null argument.");
+            }
+            return values;
+        }
+        finally { _ = LocalFree(argv); }
+    }
+
     [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode,
         SetLastError = true, ExactSpelling = true)]
     [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]

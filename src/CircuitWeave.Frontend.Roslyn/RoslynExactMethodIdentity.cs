@@ -90,12 +90,30 @@ public sealed class RoslynHardwareSymbolResolver : IRoslynHardwareSymbolResolver
 
     public ExactRoslynMethodResolution ResolveWithEvidence(Compilation compilation,
         HardwareBindingSource source)
+        => ResolveWithEvidence(compilation, source, allowPrototypeGap: false);
+
+    /// <summary>
+    /// Resolves an exact body from immutable captured compiler bytes for a P candidate.
+    /// The literal NotEstablished commit is an explicit provenance gap; this result must
+    /// never be used to create or satisfy a strict binding lock.
+    /// </summary>
+    public ExactRoslynMethodResolution ResolvePrototypeCandidateWithEvidence(Compilation compilation,
+        HardwareBindingSource source)
+    {
+        if (source.Commit != "NotEstablished")
+            Refuse(HardwareBindingDiagnosticCodes.StaleSource,
+                "Prototype candidate identity requires the explicit NotEstablished commit marker.");
+        return ResolveWithEvidence(compilation, source, allowPrototypeGap: true);
+    }
+
+    private ExactRoslynMethodResolution ResolveWithEvidence(Compilation compilation,
+        HardwareBindingSource source, bool allowPrototypeGap)
     {
         ArgumentNullException.ThrowIfNull(compilation);
         ArgumentNullException.ThrowIfNull(source);
 
         if (string.IsNullOrWhiteSpace(source.Repository) ||
-            !IsCommit(source.Commit) || !ValidPath(source.Path) ||
+            !(IsCommit(source.Commit) || allowPrototypeGap && source.Commit == "NotEstablished") || !ValidPath(source.Path) ||
             string.IsNullOrWhiteSpace(source.Assembly) ||
             !RoslynHardwareSymbolFingerprint.IsSha256(source.SourceDigest) ||
             !RoslynHardwareSymbolFingerprint.IsSha256(source.SymbolDigest))

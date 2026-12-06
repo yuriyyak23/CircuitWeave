@@ -111,24 +111,38 @@ try
             throw new InvalidOperationException($"The {mode} policy transport must fail closed before reading the request or changing publication state.");
     }
 
-    // Missing or incomplete policy arguments must also fail before request access.
-    using (var capturedError = new StringWriter(System.Globalization.CultureInfo.InvariantCulture))
+    // Every partial policy tuple and every unrecognized mode must fail before request access.
+    foreach (string[] incompletePolicyArgs in new[]
     {
+        new[] { "--validation-mode", "Prototype" },
+        new[] { "--run-policy-session", Path.Combine(args[0], "csharp-hls-run-policy-v1-session-prototype.json") },
+        new[] { "--run-policy-result", resultPath },
+        new[] { "--validation-mode", "Prototype", "--run-policy-session", Path.Combine(args[0], "csharp-hls-run-policy-v1-session-prototype.json") },
+        new[] { "--validation-mode", "Prototype", "--run-policy-result", resultPath },
+        new[] { "--run-policy-session", Path.Combine(args[0], "csharp-hls-run-policy-v1-session-prototype.json"), "--run-policy-result", resultPath },
+        new[] { "--validation-mode", "prototype", "--run-policy-session", Path.Combine(args[0], "csharp-hls-run-policy-v1-session-prototype.json"), "--run-policy-result", resultPath },
+        new[] { "--validation-mode", "Engineering", "--run-policy-session", Path.Combine(args[0], "csharp-hls-run-policy-v1-session-prototype.json"), "--run-policy-result", resultPath }
+    })
+    {
+        var call = new[]
+        {
+            "csharp-hls", "produce", "--request", Path.Combine(transportRoot, "missing-request.json"),
+            "--request-sha256", new string('a', 64), "--workspace", workspace
+        }.Concat(incompletePolicyArgs).ToArray();
         TextWriter originalError = Console.Error;
         int exitCode;
         try
         {
+            using var capturedError = new StringWriter(System.Globalization.CultureInfo.InvariantCulture);
             Console.SetError(capturedError);
-            exitCode = await CircuitWeave.Cli.Program.Main([
-                "csharp-hls", "produce", "--request", Path.Combine(transportRoot, "missing-request.json"),
-                "--request-sha256", new string('a', 64), "--workspace", workspace,
-                "--validation-mode", "Prototype"]);
+            exitCode = await CircuitWeave.Cli.Program.Main(call);
+            if (exitCode != 2 || !capturedError.ToString().Contains("CWHLS2010", StringComparison.Ordinal) ||
+                !File.ReadAllBytes(resultPath).SequenceEqual(priorResultBytes) ||
+                !File.ReadAllBytes(priorPublication).SequenceEqual(priorPublicationBytes) ||
+                Directory.EnumerateFileSystemEntries(workspace).Count() != 1)
+                throw new InvalidOperationException("Incomplete, unsupported, or unknown policy arguments must refuse without reading the request or changing publication state.");
         }
         finally { Console.SetError(originalError); }
-        if (exitCode != 2 || !capturedError.ToString().Contains("CWHLS2010", StringComparison.Ordinal) ||
-            !File.ReadAllBytes(resultPath).SequenceEqual(priorResultBytes) ||
-            !File.ReadAllBytes(priorPublication).SequenceEqual(priorPublicationBytes))
-            throw new InvalidOperationException("Incomplete policy arguments must refuse without changing prior publication state.");
     }
 
     // The pre-policy legacy CLI route remains intact and reaches its established input failure.
