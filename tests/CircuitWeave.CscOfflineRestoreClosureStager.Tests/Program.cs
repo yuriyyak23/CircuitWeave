@@ -44,6 +44,20 @@ try
         "synthetic SDK/refpack/NuGet restore closure staged and rehashed");
     Must(result.ClosureCompleteness == "NotEstablished" && result.Provenance == "NotEstablished",
         "synthetic closure cannot assert completeness or provenance");
+    string volumeRoot = Path.GetPathRoot(Path.GetFullPath(source))!;
+    string volumeDest = Path.Combine(sandbox, "volume-root-source"); Directory.CreateDirectory(volumeDest);
+    var volumeRows = rows.Select(row => row with
+    {
+        SourceRelativePath = Path.GetRelativePath(volumeRoot, Path.Combine(source, row.SourceRelativePath.Replace('/', Path.DirectorySeparatorChar))).Replace('\\', '/')
+    }).ToImmutableArray();
+    byte[] volumeManifest = JsonSerializer.SerializeToUtf8Bytes(new
+    {
+        manifest.Schema, manifest.Status, manifest.SdkVersion, manifest.RuntimeVersion, manifest.Architecture,
+        manifest.NuGetPackagesRelativePath, Files = volumeRows, manifest.TotalBytes
+    });
+    var volumeResult = CscOfflineRestoreClosureStagerV1.Stage(new(volumeManifest, Sha(volumeManifest), volumeRoot, sandbox, volumeDest));
+    Must(volumeResult.Status == "CandidateOnly" && volumeResult.SourcePinsVerified == "Passed" && volumeResult.DestinationPinsVerified == "Passed",
+        "volume-root source is handled without path escape false positives");
     Must(File.ReadAllBytes(Path.Combine(dest, "nuget/packages/synthetic/1.0.0/synthetic.nupkg")).SequenceEqual(blobs["nuget/packages/synthetic/1.0.0/synthetic.nupkg"].Bytes),
         "offline package cache bytes preserved under staged NUGET_PACKAGES root");
 

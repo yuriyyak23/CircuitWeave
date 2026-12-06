@@ -293,6 +293,91 @@ try
     if (sdkVersionProcess.ExitCode != 0 || !Version.TryParse(sdkVersion, out _))
         throw new InvalidOperationException("Could not resolve selected .NET SDK version: " + sdkVersionError);
     string sdk = Path.Combine(systemDotnet, "sdk", sdkVersion);
+    string stagedSdkRoot = Path.Combine(root, "staged-sdk-closure");
+    Directory.CreateDirectory(stagedSdkRoot);
+    var sdkPins = new List<CscOfflineRestoreClosureStagerV1.FilePin>();
+    void PinFile(string sourcePath, string stagePath, string group)
+    {
+        string full = Path.GetFullPath(sourcePath);
+        string sourceRelative = Path.GetRelativePath(Path.GetPathRoot(full)!, full).Replace('\\', '/');
+        var info = new FileInfo(full);
+        sdkPins.Add(new(group, sourceRelative, stagePath.Replace('\\', '/'), info.Length,
+            Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(full)))));
+    }
+    void PinTree(string sourceDirectory, string stagePrefix, string group)
+    {
+        foreach (string file in Directory.EnumerateFiles(sourceDirectory, "*", SearchOption.AllDirectories))
+            PinFile(file, stagePrefix + "/" + Path.GetRelativePath(sourceDirectory, file).Replace('\\', '/'), group);
+    }
+    string sdkManifest = Path.Combine(systemDotnet, "sdk-manifests", sdkVersion);
+    string fxrSource = Directory.GetDirectories(Path.Combine(systemDotnet, "host", "fxr"))
+        .OrderByDescending(path => Version.TryParse(Path.GetFileName(path), out Version? version) ? version : new Version(0, 0)).First();
+    string fxrVersion = Path.GetFileName(fxrSource);
+    string runtimeSource = Path.Combine(systemDotnet, "shared", "Microsoft.NETCore.App", Environment.Version.ToString());
+    string referencePackRoot = Path.Combine(systemDotnet, "packs", "Microsoft.NETCore.App.Ref");
+    string referencePack = Directory.GetDirectories(referencePackRoot)
+        .OrderByDescending(path => Version.TryParse(Path.GetFileName(path), out Version? version) ? version : new Version(0, 0))
+        .First(path => Directory.Exists(Path.Combine(path, "ref", "net" + Environment.Version.Major + ".0")));
+    string referencePackVersion = Path.GetFileName(referencePack);
+    PinFile(Path.Combine(systemDotnet, "dotnet.exe"), "dotnet.exe", "host");
+    PinTree(fxrSource, "host/fxr/" + fxrVersion, "host");
+    PinTree(sdk, "sdk/" + sdkVersion, "sdk");
+    if (Directory.Exists(sdkManifest)) PinTree(sdkManifest, "sdk-manifests/" + sdkVersion, "sdk-manifest");
+    PinTree(runtimeSource, "shared/Microsoft.NETCore.App/" + Environment.Version, "shared-framework");
+    PinTree(Path.Combine(referencePack, "ref", "net" + Environment.Version.Major + ".0"),
+        "packs/Microsoft.NETCore.App.Ref/" + referencePackVersion + "/ref/net" + Environment.Version.Major + ".0", "reference-pack");
+    string packageCache = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nuget", "packages");
+    string seedPackage = Directory.EnumerateFiles(packageCache, "*.nupkg", SearchOption.AllDirectories).First();
+    PinFile(seedPackage, "nuget/packages/.synthetic-seed/" + Path.GetFileName(seedPackage), "nuget-package");
+    long pinnedBytes = sdkPins.Sum(pin => pin.Bytes);
+    var sdkManifestPin = new CscOfflineRestoreClosureStagerV1.Manifest(CscOfflineRestoreClosureStagerV1.Schema,
+        "CandidateOfflineRestoreClosurePin", sdkVersion, Environment.Version.ToString(), "x64", "nuget/packages",
+        sdkPins.ToImmutableArray(), pinnedBytes);
+    byte[] sdkManifestBytes = JsonSerializer.SerializeToUtf8Bytes(sdkManifestPin);
+    CscOfflineRestoreClosureStagerV1.Result stagedSdk = CscOfflineRestoreClosureStagerV1.Stage(
+        new(sdkManifestBytes, Convert.ToHexStringLower(SHA256.HashData(sdkManifestBytes)),
+            Path.GetPathRoot(Path.GetFullPath(Path.Combine(systemDotnet, "dotnet.exe")))!, root, stagedSdkRoot));
+    if (stagedSdk.Status != "CandidateOnly" || stagedSdk.FileCount != sdkPins.Count ||
+        stagedSdk.DestinationPinsVerified != "Passed" || stagedSdk.ClosureCompleteness != "NotEstablished" ||
+        stagedSdk.Provenance != "NotEstablished")
+        throw new InvalidOperationException("Synthetic SDK closure staging failed: " + string.Join(" | ", stagedSdk.Diagnostics));
+    Console.WriteLine("PASS synthetic .NET SDK/reference pack/NuGet seed closure staged and rehashed; completeness/provenance remain NotEstablished.");
+    string restoreProject = Path.Combine(root, "restore-input");
+    Directory.CreateDirectory(restoreProject);
+    string restoreObj = Path.Combine(output, "offline-restore-obj");
+    Directory.CreateDirectory(restoreObj);
+    File.WriteAllText(Path.Combine(restoreProject, "RestoreProbe.csproj"),
+        "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net" + Environment.Version.Major + ".0</TargetFramework></PropertyGroup></Project>", new UTF8Encoding(false));
+    File.WriteAllText(Path.Combine(restoreProject, "NuGet.Config"),
+        "<configuration><packageSources><clear /></packageSources></configuration>", new UTF8Encoding(false));
+    var restoreRequest = new WindowsAppContainerProcessHostV1.Request(lease,
+        Path.Combine(stagedSdkRoot, "dotnet.exe"),
+        ["restore", Path.Combine(restoreProject, "RestoreProbe.csproj"), "--configfile", Path.Combine(restoreProject, "NuGet.Config"),
+            "--verbosity", "minimal", "-p:BaseIntermediateOutputPath=" + restoreObj + Path.DirectorySeparatorChar,
+            "-p:MSBuildProjectExtensionsPath=" + restoreObj + Path.DirectorySeparatorChar],
+        restoreProject,
+        ImmutableDictionary<string, string>.Empty
+            .Add("DOTNET_ROOT", stagedSdkRoot).Add("DOTNET_ROOT_X64", stagedSdkRoot)
+            .Add("DOTNET_MULTILEVEL_LOOKUP", "0").Add("DOTNET_CLI_TELEMETRY_OPTOUT", "1")
+            .Add("DOTNET_SKIP_FIRST_TIME_EXPERIENCE", "1")
+            .Add("DOTNET_CLI_HOME", userProfile)
+            .Add("NUGET_PACKAGES", Path.Combine(stagedSdkRoot, "nuget", "packages")),
+        [new(stagedSdkRoot), new(restoreProject)], [new(output), new(temp), new(localAppData), new(userProfile)], 120, 1536L << 20);
+    WindowsAppContainerProcessHostV1.Result restoreRun = WindowsAppContainerProcessHostV1.Run(restoreRequest);
+    string assetsFile = Path.Combine(restoreObj, "project.assets.json");
+    if (restoreRun.Status != "CandidateOnly" || restoreRun.ExitCode != 0 || restoreRun.TimedOut || !File.Exists(assetsFile) ||
+        !restoreRun.AppContainerProfileDeleted || !restoreRun.JobClosed || !restoreRun.AclsRestored)
+        throw new InvalidOperationException("Synthetic offline restore failed in AppContainer: " +
+            string.Join(" | ", restoreRun.Diagnostics) + " | result=" + JsonSerializer.Serialize(restoreRun));
+    Console.WriteLine("PASS synthetic SDK restore completed offline inside capability-free AppContainer.");
+    Console.WriteLine("APP_CONTAINER_OFFLINE_RESTORE_RESULT " + JsonSerializer.Serialize(new
+    {
+        restoreRun.Status, restoreRun.ExitCode, restoreRun.Isolation, restoreRun.Execution, restoreRun.Admission,
+        manifestSha256 = stagedSdk.ManifestSha256, stagedSdk.FileCount, stagedSdk.TotalBytes,
+        assetsBytes = new FileInfo(assetsFile).Length,
+        assetsSha256 = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(assetsFile))),
+        stagedSdk.ClosureCompleteness, stagedSdk.Provenance
+    }));
     string compilerDirectory = Path.Combine(tools, "roslyn");
     CopyDirectory(Path.Combine(sdk, "Roslyn", "bincore"), compilerDirectory);
     string refPack = Directory.GetDirectories(Path.Combine(systemDotnet, "packs", "Microsoft.NETCore.App.Ref"))

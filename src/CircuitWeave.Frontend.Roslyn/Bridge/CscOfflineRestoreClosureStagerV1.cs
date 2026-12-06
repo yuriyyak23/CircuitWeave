@@ -59,7 +59,7 @@ public static class CscOfflineRestoreClosureStagerV1
             string sourceRoot = OrdinaryRoot(request.SourceRoot);
             string sandboxRoot = OrdinaryRoot(request.SandboxRoot);
             string destinationRoot = OrdinaryRoot(request.DestinationRoot);
-            if (!Under(destinationRoot, sandboxRoot) || SameOrUnder(destinationRoot, sourceRoot) || SameOrUnder(sourceRoot, destinationRoot))
+            if (!Under(destinationRoot, sandboxRoot) || SameOrUnder(sourceRoot, destinationRoot))
                 throw new InvalidDataException("Destination must be below sandbox and disjoint from source.");
             NoReparsePath(destinationRoot, sandboxRoot);
             if (Directory.EnumerateFileSystemEntries(destinationRoot).Any())
@@ -73,6 +73,8 @@ public static class CscOfflineRestoreClosureStagerV1
                 OrdinaryRoot(request.SourceRoot);
                 string source = SafeUnder(sourceRoot, pin.SourceRelativePath);
                 string destination = SafeUnder(destinationRoot, pin.StageRelativePath);
+                if (SameOrUnder(source, destinationRoot))
+                    throw new InvalidDataException("Pinned source file is inside the destination tree.");
                 NoReparsePath(source, sourceRoot);
                 var info = new FileInfo(source);
                 if (!info.Exists || (info.Attributes & FileAttributes.ReparsePoint) != 0 || info.Length != pin.Bytes || !FixedHex(HashFile(source), pin.Sha256))
@@ -193,7 +195,12 @@ public static class CscOfflineRestoreClosureStagerV1
         if (!Under(full, root)) throw new InvalidDataException("Path escaped root.");
         return full;
     }
-    private static bool Under(string path, string root) => path.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+    private static bool Under(string path, string root)
+    {
+        string normalizedRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
+        string prefix = normalizedRoot.EndsWith(Path.DirectorySeparatorChar) ? normalizedRoot : normalizedRoot + Path.DirectorySeparatorChar;
+        return path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
+    }
     private static bool SameOrUnder(string path, string root) => string.Equals(path, root, StringComparison.OrdinalIgnoreCase) || Under(path, root);
     private static void NoReparsePath(string path, string root)
     {
