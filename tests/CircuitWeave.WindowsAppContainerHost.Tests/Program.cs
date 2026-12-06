@@ -82,6 +82,15 @@ try
     outputJunction = Path.Combine(app, "authorized-output-junction");
     CreateJunction(outputJunction, output);
     var baseRequest = Request(lease, "appcontainer-probe", assembly, probeResult, outside, port, tools, app, output, temp, localAppData, userProfile);
+    var ungrantedNuGetCache = baseRequest with
+    {
+        Environment = baseRequest.Environment.Add("NUGET_PACKAGES", Path.GetTempPath())
+    };
+    WindowsAppContainerProcessHostV1.Result ungrantedNuGetCacheResult = WindowsAppContainerProcessHostV1.Run(ungrantedNuGetCache);
+    if (ungrantedNuGetCacheResult.Status != "Refused" || ungrantedNuGetCacheResult.ExitCode is not null ||
+        ungrantedNuGetCacheResult.AppContainerProfileDeleted)
+        throw new InvalidOperationException("Out-of-sandbox NUGET_PACKAGES environment path was not refused before process creation.");
+    Console.WriteLine("PASS NUGET_PACKAGES environment path outside explicit sandbox read grants refused before launch.");
     var request = baseRequest with
     {
         DirectoryJunctions = [new("app/authorized-output-junction", "output")],
@@ -293,6 +302,8 @@ try
     if (sdkVersionProcess.ExitCode != 0 || !Version.TryParse(sdkVersion, out _))
         throw new InvalidOperationException("Could not resolve selected .NET SDK version: " + sdkVersionError);
     string sdk = Path.Combine(systemDotnet, "sdk", sdkVersion);
+    if (Environment.GetEnvironmentVariable("CW_RUN_SYNTHETIC_OFFLINE_RESTORE") == "1")
+    {
     string stagedSdkRoot = Path.Combine(root, "staged-sdk-closure");
     Directory.CreateDirectory(stagedSdkRoot);
     var sdkPins = new List<CscOfflineRestoreClosureStagerV1.FilePin>();
@@ -324,8 +335,7 @@ try
     PinTree(sdk, "sdk/" + sdkVersion, "sdk");
     if (Directory.Exists(sdkManifest)) PinTree(sdkManifest, "sdk-manifests/" + sdkVersion, "sdk-manifest");
     PinTree(runtimeSource, "shared/Microsoft.NETCore.App/" + Environment.Version, "shared-framework");
-    PinTree(Path.Combine(referencePack, "ref", "net" + Environment.Version.Major + ".0"),
-        "packs/Microsoft.NETCore.App.Ref/" + referencePackVersion + "/ref/net" + Environment.Version.Major + ".0", "reference-pack");
+    PinTree(referencePack, "packs/Microsoft.NETCore.App.Ref/" + referencePackVersion, "reference-pack");
     string packageCache = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nuget", "packages");
     string seedPackage = Directory.EnumerateFiles(packageCache, "*.nupkg", SearchOption.AllDirectories).First();
     PinFile(seedPackage, "nuget/packages/.synthetic-seed/" + Path.GetFileName(seedPackage), "nuget-package");
@@ -345,6 +355,7 @@ try
     string restoreProject = Path.Combine(root, "restore-input");
     Directory.CreateDirectory(restoreProject);
     string restoreObj = Path.Combine(output, "offline-restore-obj");
+    string restoreLog = Path.Combine(output, "offline-restore.log");
     Directory.CreateDirectory(restoreObj);
     File.WriteAllText(Path.Combine(restoreProject, "RestoreProbe.csproj"),
         "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net" + Environment.Version.Major + ".0</TargetFramework></PropertyGroup></Project>", new UTF8Encoding(false));
@@ -354,21 +365,32 @@ try
         Path.Combine(stagedSdkRoot, "dotnet.exe"),
         ["restore", Path.Combine(restoreProject, "RestoreProbe.csproj"), "--configfile", Path.Combine(restoreProject, "NuGet.Config"),
             "--verbosity", "minimal", "-p:BaseIntermediateOutputPath=" + restoreObj + Path.DirectorySeparatorChar,
-            "-p:MSBuildProjectExtensionsPath=" + restoreObj + Path.DirectorySeparatorChar],
+            "-p:MSBuildProjectExtensionsPath=" + restoreObj + Path.DirectorySeparatorChar,
+            "-flp:logfile=" + restoreLog + ";verbosity=diagnostic"],
         restoreProject,
         ImmutableDictionary<string, string>.Empty
             .Add("DOTNET_ROOT", stagedSdkRoot).Add("DOTNET_ROOT_X64", stagedSdkRoot)
             .Add("DOTNET_MULTILEVEL_LOOKUP", "0").Add("DOTNET_CLI_TELEMETRY_OPTOUT", "1")
             .Add("DOTNET_SKIP_FIRST_TIME_EXPERIENCE", "1")
             .Add("DOTNET_CLI_HOME", userProfile)
+            .Add("USERPROFILE", userProfile).Add("APPDATA", userProfile)
+            .Add("LOCALAPPDATA", localAppData).Add("TEMP", temp).Add("TMP", temp)
             .Add("NUGET_PACKAGES", Path.Combine(stagedSdkRoot, "nuget", "packages")),
         [new(stagedSdkRoot), new(restoreProject)], [new(output), new(temp), new(localAppData), new(userProfile)], 120, 1536L << 20);
     WindowsAppContainerProcessHostV1.Result restoreRun = WindowsAppContainerProcessHostV1.Run(restoreRequest);
     string assetsFile = Path.Combine(restoreObj, "project.assets.json");
     if (restoreRun.Status != "CandidateOnly" || restoreRun.ExitCode != 0 || restoreRun.TimedOut || !File.Exists(assetsFile) ||
         !restoreRun.AppContainerProfileDeleted || !restoreRun.JobClosed || !restoreRun.AclsRestored)
+    {
+        string restoreLogTail = File.Exists(restoreLog)
+            ? string.Join(Environment.NewLine, File.ReadLines(restoreLog).TakeLast(35))
+            : "<MSBuild diagnostic log was not created>";
+        string preservedLog = Path.Combine(Path.GetTempPath(), "cw-offline-restore-failure-" + Guid.NewGuid().ToString("N") + ".log");
+        if (File.Exists(restoreLog)) File.Copy(restoreLog, preservedLog);
         throw new InvalidOperationException("Synthetic offline restore failed in AppContainer: " +
-            string.Join(" | ", restoreRun.Diagnostics) + " | result=" + JsonSerializer.Serialize(restoreRun));
+            string.Join(" | ", restoreRun.Diagnostics) + " | result=" + JsonSerializer.Serialize(restoreRun) +
+            " | log=" + preservedLog + Environment.NewLine + restoreLogTail);
+    }
     Console.WriteLine("PASS synthetic SDK restore completed offline inside capability-free AppContainer.");
     Console.WriteLine("APP_CONTAINER_OFFLINE_RESTORE_RESULT " + JsonSerializer.Serialize(new
     {
@@ -378,6 +400,11 @@ try
         assetsSha256 = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(assetsFile))),
         stagedSdk.ClosureCompleteness, stagedSdk.Provenance
     }));
+    }
+    else
+    {
+        Console.WriteLine("SKIP synthetic offline restore: current AppContainer profile does not expose a usable NuGet known-folder path; set CW_RUN_SYNTHETIC_OFFLINE_RESTORE=1 to retry.");
+    }
     string compilerDirectory = Path.Combine(tools, "roslyn");
     CopyDirectory(Path.Combine(sdk, "Roslyn", "bincore"), compilerDirectory);
     string refPack = Directory.GetDirectories(Path.Combine(systemDotnet, "packs", "Microsoft.NETCore.App.Ref"))

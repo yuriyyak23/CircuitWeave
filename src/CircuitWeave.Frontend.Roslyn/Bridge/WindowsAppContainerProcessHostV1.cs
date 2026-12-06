@@ -560,8 +560,18 @@ public static class WindowsAppContainerProcessHostV1
                 value is null || value.Length > 8192 || value.IndexOf('\0') >= 0)
                 throw new InvalidDataException("Sanitized environment contains an invalid variable.");
             if (name is not ("DOTNET_ROOT" or "DOTNET_ROOT_X64" or "DOTNET_MULTILEVEL_LOOKUP" or
-                "DOTNET_CLI_TELEMETRY_OPTOUT") && !name.StartsWith("CW_", StringComparison.Ordinal))
+                "DOTNET_CLI_TELEMETRY_OPTOUT" or "DOTNET_SKIP_FIRST_TIME_EXPERIENCE" or "DOTNET_CLI_HOME" or "NUGET_PACKAGES" or
+                "USERPROFILE" or "APPDATA" or "LOCALAPPDATA" or "TEMP" or "TMP") &&
+                !name.StartsWith("CW_", StringComparison.Ordinal))
                 throw new InvalidDataException("Only explicit .NET runtime variables and CircuitWeave probe variables are allowed.");
+            if (name is "DOTNET_CLI_HOME" or "NUGET_PACKAGES" or "USERPROFILE" or "APPDATA" or "LOCALAPPDATA" or "TEMP" or "TMP")
+            {
+                string path = System.IO.Path.GetFullPath(value);
+                bool writeHome = name is "DOTNET_CLI_HOME" or "USERPROFILE" or "APPDATA" or "LOCALAPPDATA" or "TEMP" or "TMP";
+                ImmutableArray<DirectoryGrant> grants = writeHome ? request.WriteRoots : request.ReadRoots;
+                if (!IsUnder(path, root) || !Directory.Exists(path) || !grants.Any(grant => IsUnder(path, grant.Path)))
+                    throw new InvalidDataException(name + " must resolve inside a matching explicit sandbox ACL grant.");
+            }
         }
     }
 
