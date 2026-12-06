@@ -213,7 +213,9 @@ internal static class MsBuildImportObservationProbe
                     var site = new ImportSite(importerRelativePath, line, projectExpression);
                     resolvedBySite[site] = resolvedBySite.GetValueOrDefault(site) + 1;
                 }
-                object? importedXml = importedProject?.GetType().GetProperty("Xml")?.GetValue(importedProject);
+                object? importedXml = importedProject;
+                if (importedXml?.GetType().GetProperty("Imports") is null)
+                    importedXml = importedProject?.GetType().GetProperty("Xml")?.GetValue(importedProject);
                 if (importedXml is not null) importXmlByPath.TryAdd(importedPath, importedXml);
                 imports.Add(new
                 {
@@ -272,6 +274,8 @@ internal static class MsBuildImportObservationProbe
                     expression = row.Expression,
                     condition = row.Condition,
                     diagnosticConditionValue = row.ConditionValue,
+                    conditionEvaluation = row.Condition.Length == 0 ? "EmptyCondition" :
+                        row.ConditionValue is null ? "Unavailable" : "PostEvaluationProjectApi",
                     expandedExpression = row.Expanded,
                     resolvedEdgeCount = resolvedCount,
                     resolvedEdge = ambiguous ? (bool?)null : resolvedCount > 0,

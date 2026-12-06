@@ -1181,6 +1181,33 @@ internal sealed class BoundedScalarOperationLowerer
                 }
                 return values[accumulator!];
             }
+            if (RoslynScalarOperationFacts.TryGetBoundedScalarForLoopWithTwoRecurrences(body, method.ReturnType,
+                    out ILocalSymbol? firstAccumulator, out IOperation? firstInitializer,
+                    out ILocalSymbol? secondAccumulator, out IOperation? secondInitializer,
+                    out IForLoopOperation? twoRecurrenceLoop, out ILocalSymbol? twoRecurrenceInduction,
+                    out _, out ISimpleAssignmentOperation? firstUpdate, out ISimpleAssignmentOperation? secondUpdate,
+                    out int twoRecurrenceCount))
+            {
+                _nodeBudget = BoundedLoopNodeBudget;
+                values[firstAccumulator!] = Value(firstInitializer!, values, method);
+                values[secondAccumulator!] = Value(secondInitializer!, values, method);
+                HwBitVectorType inductionType = BoundedRoslynHardwareFrontend.ScalarType(
+                    twoRecurrenceInduction!.Type);
+                for (int iteration = 0; iteration < twoRecurrenceCount; iteration++)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var iterationValues = new Dictionary<ISymbol, string>(values, SymbolEqualityComparer.Default)
+                    {
+                        [twoRecurrenceInduction] = Constant(iteration, inductionType, method, twoRecurrenceLoop!)
+                    };
+                    string firstNext = Value(firstUpdate!.Value, iterationValues, method);
+                    values[firstAccumulator!] = firstNext;
+                    iterationValues[firstAccumulator!] = firstNext;
+                    string secondNext = Value(secondUpdate!.Value, iterationValues, method);
+                    values[secondAccumulator!] = secondNext;
+                }
+                return values[firstAccumulator!];
+            }
             if (RoslynScalarOperationFacts.TryGetEarlyReturnGuardSequence(body, method.ReturnType,
                     out IReadOnlyList<(IConditionalOperation Guard, IOperation ReturnValue)>? earlyGuards,
                     out IOperation? fallthroughValue))

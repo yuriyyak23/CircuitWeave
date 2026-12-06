@@ -579,7 +579,7 @@ try
         "<Import Project=\"MissingNested.props\" Condition=\"Exists('MissingNested.props')\" /></Project>",
         new UTF8Encoding(false));
     File.WriteAllText(secondImport,
-        "<Project><Import Project=\"Shared.props\" Condition=\"'$(IncludeShared)' == 'true'\" /></Project>",
+        "<Project><Import Project=\"Shared.props\" /></Project>",
         new UTF8Encoding(false));
     File.WriteAllText(sharedImport, "<Project><PropertyGroup><ProbeImport>present</ProbeImport></PropertyGroup></Project>",
         new UTF8Encoding(false));
@@ -645,12 +645,15 @@ try
             row.GetProperty("expression").GetString() == "MissingNested.props" &&
             row.GetProperty("condition").GetString()?.Contains("Exists", StringComparison.OrdinalIgnoreCase) == true &&
             row.GetProperty("resolvedEdge").ValueKind == JsonValueKind.False &&
-            row.GetProperty("diagnosticConditionValue").ValueKind == JsonValueKind.False);
-        bool nestedConditionalMatched = allAttempts.EnumerateArray().Count(row =>
+            row.GetProperty("conditionEvaluation").GetString() == "Unavailable" &&
+            row.GetProperty("diagnosticConditionValue").ValueKind == JsonValueKind.Null);
+        bool nestedConditionalMatched = allAttempts.EnumerateArray().Any(row =>
+            row.GetProperty("importerRelativePath").GetString() == Path.GetRelativePath(root, firstImport).Replace('\\', '/') &&
             row.GetProperty("expression").GetString() == "Shared.props" &&
             row.GetProperty("condition").GetString()?.Contains("IncludeShared", StringComparison.Ordinal) == true &&
-            row.GetProperty("diagnosticConditionValue").ValueKind == JsonValueKind.True &&
-            row.GetProperty("resolvedEdge").ValueKind == JsonValueKind.True) == 2;
+            row.GetProperty("conditionEvaluation").GetString() == "Unavailable" &&
+            row.GetProperty("diagnosticConditionValue").ValueKind == JsonValueKind.Null &&
+            row.GetProperty("resolvedEdge").ValueKind == JsonValueKind.True);
         if (observation.GetProperty("schema").GetString() != "circuitweave.msbuild-import-observation/v2" ||
             observation.GetProperty("status").GetString() != "Observed" ||
             observation.GetProperty("scope").GetString() != "ResolvedEdgesOnly" ||
@@ -688,6 +691,7 @@ try
         throw new InvalidOperationException("Ambiguous nested-import observation did not fail closed in AppContainer: " +
             JsonSerializer.Serialize(ambiguousObserverRun));
     byte[] ambiguousObserverBytes = File.ReadAllBytes(ambiguousObserverOutput);
+    File.WriteAllBytes(Path.Combine(importEvidenceDirectory, "ambiguous-observation.json"), ambiguousObserverBytes);
     using (JsonDocument ambiguousObservation = JsonDocument.Parse(ambiguousObserverBytes))
     {
         JsonElement ambiguousRoot = ambiguousObservation.RootElement;

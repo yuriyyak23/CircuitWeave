@@ -54,6 +54,10 @@ public sealed class RoslynScalarEffectPreflight
         RoslynScalarOperationFacts.TryGetBoundedScalarForLoop(body, method.ReturnType,
             out _, out _, out IForLoopOperation? boundedForLoop, out _,
             out IIncrementOrDecrementOperation? boundedForIncrement, out _, out _);
+        if (boundedForLoop is null)
+            RoslynScalarOperationFacts.TryGetBoundedScalarForLoopWithTwoRecurrences(body, method.ReturnType,
+                out _, out _, out _, out _, out boundedForLoop, out _, out boundedForIncrement,
+                out _, out _, out _);
         bool tupleLocalCopy = RoslynScalarOperationFacts.TryGetScalarTupleLocalCopy(body, method, out var tupleShape);
         bool IsSingleAssignedLocalConditionalUpdate(IConditionalOperation conditional)
         {

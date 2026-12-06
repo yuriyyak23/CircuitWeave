@@ -202,6 +202,107 @@ internal static class RoslynScalarOperationFacts
         return true;
     }
 
+    public static bool TryGetBoundedScalarForLoopWithTwoRecurrences(IOperation? body, ITypeSymbol returnType,
+        out ILocalSymbol? firstAccumulator, out IOperation? firstInitializer,
+        out ILocalSymbol? secondAccumulator, out IOperation? secondInitializer,
+        out IForLoopOperation? loop, out ILocalSymbol? induction,
+        out IIncrementOrDecrementOperation? increment,
+        out ISimpleAssignmentOperation? firstUpdate, out ISimpleAssignmentOperation? secondUpdate,
+        out int iterationCount)
+    {
+        firstAccumulator = null;
+        firstInitializer = null;
+        secondAccumulator = null;
+        secondInitializer = null;
+        loop = null;
+        induction = null;
+        increment = null;
+        firstUpdate = null;
+        secondUpdate = null;
+        iterationCount = 0;
+        if (body is not IBlockOperation { Operations.Length: 3 } block ||
+            block.Operations[0] is not IVariableDeclarationGroupOperation declarations ||
+            declarations.Declarations.Length != 1 || declarations.Declarations[0].Declarators.Length != 2 ||
+            declarations.Declarations[0].Declarators[0] is not
+                { Initializer: { Value: { } initializer0 } } firstVariable ||
+            declarations.Declarations[0].Declarators[1] is not
+                { Initializer: { Value: { } initializer1 } } secondVariable ||
+            block.Operations[1] is not IForLoopOperation forLoop ||
+            block.Operations[2] is not IReturnOperation { ReturnedValue: ILocalReferenceOperation returned } ||
+            !SymbolEqualityComparer.Default.Equals(firstVariable.Symbol, returned.Local) ||
+            !SymbolEqualityComparer.Default.Equals(firstVariable.Symbol.Type, returnType) ||
+            !SymbolEqualityComparer.Default.Equals(secondVariable.Symbol.Type, returnType) ||
+            !SymbolEqualityComparer.Default.Equals(initializer0.Type, returnType) ||
+            !SymbolEqualityComparer.Default.Equals(initializer1.Type, returnType) ||
+            SymbolEqualityComparer.Default.Equals(firstVariable.Symbol, secondVariable.Symbol) ||
+            firstVariable.Symbol.RefKind != RefKind.None || secondVariable.Symbol.RefKind != RefKind.None ||
+            firstVariable.Symbol.IsConst || secondVariable.Symbol.IsConst ||
+            !TryGetTwoLoopAssignments(forLoop.Body, firstVariable.Symbol, secondVariable.Symbol,
+                out ISimpleAssignmentOperation? assignment0, out ISimpleAssignmentOperation? assignment1) ||
+            forLoop.LoopKind != LoopKind.For ||
+            forLoop.Syntax is not Microsoft.CodeAnalysis.CSharp.Syntax.ForStatementSyntax
+                { Condition: not null, Initializers.Count: 0, Incrementors.Count: 1 } ||
+            forLoop.Condition is not IBinaryOperation condition ||
+            condition.OperatorKind != BinaryOperatorKind.LessThan || condition.OperatorMethod is not null ||
+            condition.LeftOperand is not ILocalReferenceOperation inductionReference ||
+            !IsInt32(inductionReference.Local.Type) || !IsInt32(condition.RightOperand.Type) ||
+            condition.RightOperand.ConstantValue is not { HasValue: true, Value: int bound } ||
+            bound is < 0 or > MaxStaticForIterations || forLoop.ConditionLocals.Length != 0 ||
+            forLoop.Locals.Length != 1 || forLoop.Before.Length != 1 ||
+            forLoop.Before[0] is not IVariableDeclarationGroupOperation inductionDeclaration ||
+            inductionDeclaration.Declarations.Length != 1 || inductionDeclaration.Declarations[0].Declarators.Length != 1 ||
+            inductionDeclaration.Declarations[0].Declarators[0] is not
+                { Initializer: { Value.ConstantValue: { HasValue: true, Value: int start } } } inductionVariable ||
+            start != 0 || !SymbolEqualityComparer.Default.Equals(inductionVariable.Symbol, inductionReference.Local) ||
+            !SymbolEqualityComparer.Default.Equals(forLoop.Locals[0], inductionVariable.Symbol) ||
+            forLoop.AtLoopBottom.Length != 1 ||
+            UnwrapIncrement(forLoop.AtLoopBottom[0]) is not { Kind: OperationKind.Increment, IsChecked: false,
+                OperatorMethod: null, Target: ILocalReferenceOperation incrementTarget } incrementOperation ||
+            !SymbolEqualityComparer.Default.Equals(incrementTarget.Local, inductionVariable.Symbol) ||
+            !IsScalar(returnType))
+            return false;
+
+        firstAccumulator = firstVariable.Symbol;
+        firstInitializer = initializer0;
+        secondAccumulator = secondVariable.Symbol;
+        secondInitializer = initializer1;
+        loop = forLoop;
+        induction = inductionVariable.Symbol;
+        increment = incrementOperation;
+        firstUpdate = assignment0;
+        secondUpdate = assignment1;
+        iterationCount = bound;
+        return true;
+    }
+
+    private static bool TryGetTwoLoopAssignments(IOperation body, ILocalSymbol first, ILocalSymbol second,
+        out ISimpleAssignmentOperation? firstUpdate, out ISimpleAssignmentOperation? secondUpdate)
+    {
+        firstUpdate = null;
+        secondUpdate = null;
+        IOperation[]? statements = body switch
+        {
+            IBlockOperation block => block.Operations.ToArray(),
+            _ => null
+        };
+        if (statements is not { Length: 2 } ||
+            statements[0] is not IExpressionStatementOperation { Operation: ISimpleAssignmentOperation firstAssignment } ||
+            statements[1] is not IExpressionStatementOperation { Operation: ISimpleAssignmentOperation secondAssignment } ||
+            firstAssignment.IsRef || secondAssignment.IsRef ||
+            firstAssignment.Target is not ILocalReferenceOperation firstTarget ||
+            secondAssignment.Target is not ILocalReferenceOperation secondTarget ||
+            !SymbolEqualityComparer.Default.Equals(firstTarget.Local, first) ||
+            !SymbolEqualityComparer.Default.Equals(secondTarget.Local, second) ||
+            !SymbolEqualityComparer.Default.Equals(firstTarget.Type, first.Type) ||
+            !SymbolEqualityComparer.Default.Equals(secondTarget.Type, second.Type) ||
+            !SymbolEqualityComparer.Default.Equals(firstAssignment.Value.Type, first.Type) ||
+            !SymbolEqualityComparer.Default.Equals(secondAssignment.Value.Type, second.Type))
+            return false;
+        firstUpdate = firstAssignment;
+        secondUpdate = secondAssignment;
+        return true;
+    }
+
     private static bool IsInt32(ITypeSymbol? type) => type?.SpecialType == SpecialType.System_Int32;
 
     private static IIncrementOrDecrementOperation? UnwrapIncrement(IOperation operation) => operation switch

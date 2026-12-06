@@ -356,6 +356,17 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
                     out ISimpleAssignmentOperation? loopUpdate, out _) && returns == 1 &&
                 IsSingleBoundedScalarForLoop(graph.Blocks, body, accumulator!, accumulatorInitializer!,
                     forLoop!, induction!, loopIncrement!, loopUpdate!);
+            bool boundedScalarForLoopWithTwoRecurrences =
+                RoslynScalarOperationFacts.TryGetBoundedScalarForLoopWithTwoRecurrences(body,
+                    method.ReturnType, out ILocalSymbol? firstAccumulator, out IOperation? firstInitializer,
+                    out ILocalSymbol? secondAccumulator, out IOperation? secondInitializer,
+                    out IForLoopOperation? twoRecurrenceLoop, out ILocalSymbol? twoRecurrenceInduction,
+                    out IIncrementOrDecrementOperation? twoRecurrenceIncrement,
+                    out ISimpleAssignmentOperation? firstUpdate, out ISimpleAssignmentOperation? secondUpdate,
+                    out _) && returns == 1 &&
+                IsTwoRecurrenceBoundedScalarForLoop(graph.Blocks, body, firstAccumulator!, firstInitializer!,
+                    secondAccumulator!, secondInitializer!, twoRecurrenceLoop!, twoRecurrenceInduction!,
+                    twoRecurrenceIncrement!, firstUpdate!, secondUpdate!);
             bool straightLine = returns == 1 && reached.All(b => b.ConditionKind == ControlFlowConditionKind.None) &&
                 reached.Any(b => b.FallThroughSuccessor?.Destination is { } next &&
                     next.Ordinal <= b.Ordinal && next.Kind != BasicBlockKind.Exit) == false;
@@ -371,9 +382,9 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
             if (!straightLine && !conditionalDiamond && !directIfReturnTree &&
                 !pureShortCircuitExpression && !scalarConditionalExpression && !scalarSwitchExpression &&
                 !assignedLocalBranchMerge && !assignedLocalConditionalUpdate &&
-                !earlyReturnGuardSequence && !boundedScalarForLoop)
+                !earlyReturnGuardSequence && !boundedScalarForLoop && !boundedScalarForLoopWithTwoRecurrences)
                 Error(RoslynCfgDiagnosticCodes.UnprovenControlFlow,
-                    "Only straight-line returns, scalar conditional-expression returns, one or two exact assigned-local scalar branch merges, an initialized-local conditional update, up to four top-level early-return guards with a scalar fallthrough return, a single statically bounded scalar for-loop recurrence, a bounded depth-five direct if/else return tree, a switch expression with up to four distinct exact integral constants and a final discard, or a pure Boolean short-circuit expression are admitted.");
+                    "Only straight-line returns, scalar conditional-expression returns, one or two exact assigned-local scalar branch merges, an initialized-local conditional update, up to four top-level early-return guards with a scalar fallthrough return, a single statically bounded scalar for-loop recurrence, or one exact two-local recurrence under the same static loop bounds, a bounded depth-five direct if/else return tree, a switch expression with up to four distinct exact integral constants and a final discard, or a pure Boolean short-circuit expression are admitted.");
 
             if (declaration.Body is not null)
             {
@@ -1185,6 +1196,88 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
 
         return Destination(entry.FallThroughSuccessor, ControlFlowBranchSemantics.Regular) == accumulatorInit &&
             Destination(accumulatorInit.FallThroughSuccessor, ControlFlowBranchSemantics.Regular) == inductionInit &&
+            Destination(inductionInit.FallThroughSuccessor, ControlFlowBranchSemantics.Regular) == condition &&
+            Destination(condition.FallThroughSuccessor, ControlFlowBranchSemantics.Regular) == iteration &&
+            Destination(condition.ConditionalSuccessor, ControlFlowBranchSemantics.Regular) == result &&
+            Destination(iteration.FallThroughSuccessor, ControlFlowBranchSemantics.Regular) == condition &&
+            Destination(result.FallThroughSuccessor, ControlFlowBranchSemantics.Return) == exit;
+    }
+
+    private static bool IsTwoRecurrenceBoundedScalarForLoop(IReadOnlyList<BasicBlock> blocks, IOperation body,
+        ILocalSymbol firstAccumulator, IOperation firstInitializer,
+        ILocalSymbol secondAccumulator, IOperation secondInitializer,
+        IForLoopOperation loop, ILocalSymbol induction, IIncrementOrDecrementOperation increment,
+        ISimpleAssignmentOperation firstUpdate, ISimpleAssignmentOperation secondUpdate)
+    {
+        if (body is not IBlockOperation { Operations.Length: 3 } sourceBlock ||
+            sourceBlock.Operations[2] is not IReturnOperation { ReturnedValue: ILocalReferenceOperation returned } ||
+            !SymbolEqualityComparer.Default.Equals(returned.Local, firstAccumulator) ||
+            blocks.Count != 7 || blocks.Any(block => !block.IsReachable) || loop.Before.Length != 1 ||
+            loop.Before[0] is not IVariableDeclarationGroupOperation inductionDeclaration ||
+            inductionDeclaration.Declarations.Length != 1 || inductionDeclaration.Declarations[0].Declarators.Length != 1 ||
+            inductionDeclaration.Declarations[0].Declarators[0].Initializer is not { } inductionInitializer)
+            return false;
+
+        static BasicBlock? Destination(ControlFlowBranch? branch, ControlFlowBranchSemantics semantics) =>
+            branch?.Semantics == semantics ? branch.Destination : null;
+        static bool SameSyntax(IOperation? left, IOperation? right)
+        {
+            if (left is null || right is null) return false;
+            var leftSyntax = left.Syntax;
+            var rightSyntax = right.Syntax;
+            return leftSyntax?.SyntaxTree is { } leftTree && rightSyntax?.SyntaxTree is { } rightTree &&
+                leftTree == rightTree && leftSyntax.Span == rightSyntax.Span;
+        }
+        static ISimpleAssignmentOperation? Assignment(IOperation operation) => operation switch
+        {
+            IExpressionStatementOperation { Operation: ISimpleAssignmentOperation assignment } => assignment,
+            ISimpleAssignmentOperation assignment => assignment,
+            _ => null
+        };
+        static IIncrementOrDecrementOperation? Increment(IOperation operation) => operation switch
+        {
+            IExpressionStatementOperation { Operation: IIncrementOrDecrementOperation increment } => increment,
+            IIncrementOrDecrementOperation increment => increment,
+            _ => null
+        };
+
+        BasicBlock entry = blocks[0], recurrenceInit = blocks[1], inductionInit = blocks[2],
+            condition = blocks[3], iteration = blocks[4], result = blocks[5], exit = blocks[6];
+        if (entry.Kind != BasicBlockKind.Entry || entry.Operations.Length != 0 || entry.BranchValue is not null ||
+            recurrenceInit.Kind != BasicBlockKind.Block || recurrenceInit.Operations.Length != 2 ||
+            recurrenceInit.BranchValue is not null ||
+            Assignment(recurrenceInit.Operations[0]) is not { Target: ILocalReferenceOperation firstTarget,
+                Value: { } firstValue } ||
+            !SymbolEqualityComparer.Default.Equals(firstTarget.Local, firstAccumulator) ||
+            !SameSyntax(firstValue, firstInitializer) ||
+            Assignment(recurrenceInit.Operations[1]) is not { Target: ILocalReferenceOperation secondTarget,
+                Value: { } secondValue } ||
+            !SymbolEqualityComparer.Default.Equals(secondTarget.Local, secondAccumulator) ||
+            !SameSyntax(secondValue, secondInitializer) ||
+            inductionInit.Kind != BasicBlockKind.Block || inductionInit.Operations.Length != 1 ||
+            inductionInit.BranchValue is not null ||
+            Assignment(inductionInit.Operations[0]) is not { Target: ILocalReferenceOperation inductionTarget,
+                Value: { } inductionValue } ||
+            !SymbolEqualityComparer.Default.Equals(inductionTarget.Local, induction) ||
+            !SameSyntax(inductionValue, inductionInitializer.Value) ||
+            condition.Kind != BasicBlockKind.Block || condition.Operations.Length != 0 ||
+            condition.ConditionKind != ControlFlowConditionKind.WhenFalse ||
+            condition.BranchValue is not { } conditionValue || !SameSyntax(conditionValue, loop.Condition) ||
+            iteration.Kind != BasicBlockKind.Block || iteration.Operations.Length != 3 ||
+            iteration.BranchValue is not null ||
+            Assignment(iteration.Operations[0]) is not { } blockFirstUpdate ||
+            !SameSyntax(blockFirstUpdate, firstUpdate) ||
+            Assignment(iteration.Operations[1]) is not { } blockSecondUpdate ||
+            !SameSyntax(blockSecondUpdate, secondUpdate) ||
+            Increment(iteration.Operations[2]) is not { } blockIncrement ||
+            !SameSyntax(blockIncrement, increment) ||
+            result.Kind != BasicBlockKind.Block || result.Operations.Length != 0 ||
+            result.BranchValue is not { } resultValue || !SameSyntax(resultValue, returned) ||
+            exit.Kind != BasicBlockKind.Exit || exit.Operations.Length != 0 || exit.BranchValue is not null)
+            return false;
+
+        return Destination(entry.FallThroughSuccessor, ControlFlowBranchSemantics.Regular) == recurrenceInit &&
+            Destination(recurrenceInit.FallThroughSuccessor, ControlFlowBranchSemantics.Regular) == inductionInit &&
             Destination(inductionInit.FallThroughSuccessor, ControlFlowBranchSemantics.Regular) == condition &&
             Destination(condition.FallThroughSuccessor, ControlFlowBranchSemantics.Regular) == iteration &&
             Destination(condition.ConditionalSuccessor, ControlFlowBranchSemantics.Regular) == result &&
