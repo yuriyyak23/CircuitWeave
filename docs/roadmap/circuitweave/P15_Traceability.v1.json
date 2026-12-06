@@ -46,7 +46,7 @@
       "whitebook_ref": "docs/whitebook/README.md",
       "limitation": "Bounded implementation/test coverage only; not independently accepted full CPU/RTL proof.",
       "implementation_git_blob_sha1": "be9d2861c319eb4590e6d6dfba91c741d5f2aab1",
-      "test_git_blob_sha1": "9a994d39f79fe0ddaa2b4f0cd5509615c26e96fe"
+      "test_git_blob_sha1": "31e92f95677419576090ce3e056e5113d68dfb56"
     },
     {
       "id": "G0-PAGES-003",
@@ -63,7 +63,7 @@
       "source_doc": "docs/roadmap/circuitweave/08_Audit_Implementation_Gates.md",
       "whitebook_ref": "docs/whitebook/README.md",
       "implementation_git_blob_sha1": "be9d2861c319eb4590e6d6dfba91c741d5f2aab1",
-      "test_git_blob_sha1": "9a994d39f79fe0ddaa2b4f0cd5509615c26e96fe"
+      "test_git_blob_sha1": "31e92f95677419576090ce3e056e5113d68dfb56"
     },
     {
       "id": "G0-SNAPSHOT-002",
@@ -80,7 +80,7 @@
       "whitebook_ref": "docs/whitebook/README.md",
       "limitation": "Bounded implementation/test coverage only; not independently accepted full CPU/RTL proof.",
       "implementation_git_blob_sha1": "be9d2861c319eb4590e6d6dfba91c741d5f2aab1",
-      "test_git_blob_sha1": "9a994d39f79fe0ddaa2b4f0cd5509615c26e96fe"
+      "test_git_blob_sha1": "31e92f95677419576090ce3e056e5113d68dfb56"
     },
     {
       "id": "G1-EVIDENCE-003",
@@ -140,8 +140,8 @@
       "implementation_path": "src/CircuitWeave.HWIR/Modules.cs",
       "symbol_token": "byte[] Serialize(",
       "test_path": "tests/CircuitWeave.P03.HwirCanonical/Program.cs",
-      "test_token": "HWI0404",
-      "negative_case": "Explicit mutation or refusal witness: HWI0404",
+      "test_token": "catch (HwCanonicalException e) { Check(e.Code==\"HWI0404\",\"stale digest code\"); }",
+      "negative_case": "Stale canonical digest is refused with HWI0404",
       "status": "CANDIDATE_ONLY",
       "acceptance": "CANDIDATE_ONLY",
       "source_doc": "docs/roadmap/circuitweave/08_Audit_Implementation_Gates.md",
@@ -157,8 +157,8 @@
       "implementation_path": "src/CircuitWeave.Frontend.Roslyn/RoslynAdmission.cs",
       "symbol_token": "HardwareAdmissionReport AnalyzeBody(",
       "test_path": "tests/CircuitWeave.P05.RoslynCfg/Program.cs",
-      "test_token": "HWR0407",
-      "negative_case": "Explicit refused/negative or mutation witness: HWR0407",
+      "test_token": "Refuses(\"HWR0407\", \"public static ulong Run(ulong x) { if (x == 0) return 1; return x; }\");",
+      "negative_case": "Statement-level branch shape is refused by the Roslyn frontend",
       "limitation": "Bounded current implementation only; no independently proven full CPU or accepted RTL.",
       "status": "CANDIDATE_ONLY",
       "acceptance": "CANDIDATE_ONLY",
@@ -412,8 +412,8 @@
       "implementation_path": "src/CircuitWeave.Frontend.Roslyn/RoslynAdmission.cs",
       "symbol_token": "HardwareFrontendResult Extract(",
       "test_path": "tests/CircuitWeave.P05.RoslynCfg/Program.cs",
-      "test_token": "HWR0407",
-      "negative_case": "Explicit mutation or refusal witness: HWR0407",
+      "test_token": "Refuses(\"HWR0407\", \"public static ulong Run(ulong x) { var a = new ulong[4]; return x; }\");",
+      "negative_case": "Unsupported array allocation is refused by the Roslyn frontend",
       "status": "CANDIDATE_ONLY",
       "acceptance": "CANDIDATE_ONLY",
       "source_doc": "docs/roadmap/circuitweave/01_Milestones.md",
@@ -463,8 +463,8 @@
       "implementation_path": "src/CircuitWeave.HWIR/ScalarCombinationalHardwareIrValidator.cs",
       "symbol_token": "HwValidationResult Validate(",
       "test_path": "tests/CircuitWeave.P03.HwirCanonical/Program.cs",
-      "test_token": "HWI0306",
-      "negative_case": "Explicit mutation or refusal witness: HWI0306",
+      "test_token": "new HwMemoryContract(16,8,2,2,1,HwReadDuringWrite.Undefined,\"clk\",false)),..nodes]}),\"HWI0306\");",
+      "negative_case": "Unsupported memory contract is refused with HWI0306",
       "status": "CANDIDATE_ONLY",
       "acceptance": "CANDIDATE_ONLY",
       "source_doc": "docs/roadmap/circuitweave/01_Milestones.md",
@@ -497,8 +497,8 @@
       "implementation_path": "src/CircuitWeave.Cli/CandidateCliWorkflow.cs",
       "symbol_token": "RunAsync(string[] args)",
       "test_path": "tests/CircuitWeave.P14.Cli/Program.cs",
-      "test_token": "HWC1407",
-      "negative_case": "Explicit refused/negative or mutation witness: HWC1407",
+      "test_token": "Require(wrongDigest.Exit == 2 && Code(wrongDigest.Report) == \"HWC1407\",",
+      "negative_case": "Tampered HWIR digest is refused by the CLI validator",
       "limitation": "Bounded current implementation only; no independently proven full CPU or accepted RTL.",
       "status": "CANDIDATE_ONLY",
       "acceptance": "CANDIDATE_ONLY",

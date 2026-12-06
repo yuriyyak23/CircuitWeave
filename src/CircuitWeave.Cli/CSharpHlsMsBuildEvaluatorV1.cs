@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using CircuitWeave.Contracts;
+using CircuitWeave.Frontend.Roslyn.Bridge;
 
 namespace CircuitWeave.Cli;
 
@@ -69,6 +70,7 @@ internal static class CSharpHlsMsBuildEvaluatorV1
         string? projectExtensionsPathForEvaluation = null,
         IReadOnlyList<CSharpHlsProjectGlobalPropertyV1>? incomingGlobalProperties = null)
     {
+        using IDisposable pathBoundary = AppContainerPathBoundaryV1.BeginCaptureScope();
         string runtimeRoot = string.IsNullOrWhiteSpace(pinnedDotnetRoot)
             ? DotnetRoot : Path.GetFullPath(pinnedDotnetRoot);
         if (!Path.IsPathFullyQualified(runtimeRoot) || !Directory.Exists(runtimeRoot))
@@ -79,8 +81,7 @@ internal static class CSharpHlsMsBuildEvaluatorV1
         if (!File.Exists(dotnetHost) || !File.Exists(msbuildDll) || !Directory.Exists(Path.Combine(sdkDirectory, "Sdks")))
             throw new InvalidDataException("Pinned .NET SDK/MSBuild is not installed beside the active runtime: " + pinnedSdkVersion);
 
-        string evaluationRoot = Path.Combine(Path.GetTempPath(), "cw-hls-msbuild-evaluation-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(evaluationRoot);
+        string evaluationRoot = AppContainerPathBoundaryV1.CreateTemporaryDirectory("hls-eval-");
             string evaluationAppData = Path.Combine(evaluationRoot, "appdata");
             string evaluationLocalAppData = Path.Combine(evaluationRoot, "localappdata");
             Directory.CreateDirectory(evaluationAppData);
@@ -235,8 +236,12 @@ internal static class CSharpHlsMsBuildEvaluatorV1
             if (stdout.Length > MaxOutputChars || stderr.Length > 64 * 1024)
                 throw new InvalidDataException("Pinned SDK evaluation output exceeded its bound.");
             if (process.ExitCode != 0)
+            {
+                string detail = string.IsNullOrWhiteSpace(stderr) ? stdout : stderr;
+                if (detail.Length > 2048) detail = detail[..2048];
                 throw new InvalidDataException("Pinned SDK evaluation refused project: " +
-                    (stderr.Length <= 2048 ? stderr : stderr[..2048]));
+                    $"exit={process.ExitCode}; output={(string.IsNullOrWhiteSpace(detail) ? "<empty>" : detail)}");
+            }
 
             using JsonDocument output = JsonDocument.Parse(stdout, new JsonDocumentOptions { MaxDepth = 12 });
             JsonElement properties = output.RootElement.GetProperty("Properties");
@@ -487,13 +492,8 @@ internal static class CSharpHlsMsBuildEvaluatorV1
 
     private static void EnsureNoReparse(string path)
     {
-        DirectoryInfo? current = new(Path.GetFullPath(path));
-        while (current is not null)
-        {
-            if ((current.Attributes & FileAttributes.ReparsePoint) != 0)
-                throw new InvalidDataException("Reparse point in isolated MSBuild evaluation path: " + path);
-            current = current.Parent;
-        }
+        AppContainerPathBoundaryV1.EnsureNoReparse(path,
+            "Reparse point in isolated MSBuild evaluation path");
     }
 
     private static StringComparison PathComparison => OperatingSystem.IsWindows()

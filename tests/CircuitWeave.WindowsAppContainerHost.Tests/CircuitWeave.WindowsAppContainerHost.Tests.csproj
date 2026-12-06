@@ -8,5 +8,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj" />
+    <ProjectReference Include="../../src/CircuitWeave.Cli/CircuitWeave.Cli.csproj" />
   </ItemGroup>
 </Project>

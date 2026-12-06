@@ -7,16 +7,37 @@ import audit
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def pin_current_sources(data):
+    """Use current Git blobs for isolated validator mutation tests only.
+
+    The production CLI still checks the committed registry pins verbatim. This
+    fixture helper lets each negative mutation reach its intended validation
+    gate even while that historical registry is stale on the current checkout.
+    """
+    for row in data["requirements"]:
+        for path_key, digest_key in (
+                ("implementation_path", "implementation_git_blob_sha1"),
+                ("test_path", "test_git_blob_sha1")):
+            path = row.get(path_key)
+            if path:
+                row[digest_key] = audit.git(
+                    ROOT, "hash-object", "--path=" + path, "--", path)
+    return data
+
+
+CURRENT_SOURCE_PINS = pin_current_sources(audit.load(ROOT))
+
+
 class TraceabilityAuditTests(unittest.TestCase):
     def setUp(self):
-        self.data = audit.load(ROOT)
+        self.data = copy.deepcopy(CURRENT_SOURCE_PINS)
 
     def refuses(self, code, fn):
         with self.assertRaises(audit.Refusal) as ctx:
             fn()
         self.assertEqual(code, ctx.exception.code)
 
-    def test_positive_replay_and_complete_inventory(self):
+    def test_positive_replay_and_complete_inventory_with_current_source_pins(self):
         one = audit.validate_matrix(self.data, ROOT)
         two = audit.validate_matrix(copy.deepcopy(self.data), ROOT)
         self.assertEqual(one, two)
@@ -25,6 +46,13 @@ class TraceabilityAuditTests(unittest.TestCase):
         self.assertEqual(10, len(self.data["repo_page_inventory"]["roadmap"]))
         self.assertEqual("UNVERIFIED_MISSING_SOURCE",
                          self.data["normative"]["coverage"])
+
+    def test_committed_historical_pins_still_fail_closed_on_current_tree(self):
+        historical = audit.load(ROOT)
+        with self.assertRaises(audit.Refusal) as ctx:
+            audit.validate_matrix(historical, ROOT)
+        self.assertEqual("P15E_STALE_IMPLEMENTATION", ctx.exception.code)
+        self.assertIn("G1-EVIDENCE-003", str(ctx.exception))
 
     def test_missing_normative_source_cannot_be_marked_complete(self):
         for coverage in ("FULL_PARITY", "SOURCE_PRESENT_UNRECONCILED"):

@@ -10,6 +10,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using CircuitWeave.Bindings;
+using CircuitWeave.Cli;
 using CircuitWeave.Contracts;
 using CircuitWeave.Frontend;
 using CircuitWeave.Frontend.Roslyn;
@@ -19,12 +20,60 @@ using CircuitWeave.HWIR;
 if (args.Length == 1 && args[0] == "exact-file-grant-policy-probe")
     return ExactFileGrantPolicyProbe();
 
+if (args.Length == 9 && args[0] == "capture-project-probe")
+{
+    string captureOutputPath = args[5];
+    string captureReceiptPath = args[8];
+    try
+    {
+        CSharpHlsProjectCaptureResultV1 capturedProject = CSharpHlsProjectCaptureV1.Capture(
+            args[1], args[2], args[3], args[4], CSharpHlsRequestReaderV2.BuildSdkVersion, args[6], args[7]);
+        byte[] capturedProjectBytes = JsonSerializer.SerializeToUtf8Bytes(capturedProject,
+            new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = false });
+        if (capturedProjectBytes.Length > CSharpHlsRequestReaderV2.MaxRequestBytes || File.Exists(captureOutputPath))
+            throw new InvalidDataException("Project capture output is oversized or already exists.");
+        File.WriteAllBytes(captureOutputPath, capturedProjectBytes);
+        byte[] captureReceiptBytes = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            schema = "circuitweave.8080-sdk-project-capture-probe/v1", status = "Captured",
+            schemaVersion = capturedProject.SchemaVersion, captureStatus = capturedProject.Status,
+            capturedProject.Coverage, capturedProject.TargetFramework, capturedProject.Configuration,
+            capturedProject.SdkVersion, capturedProject.ProjectSha256,
+            sourceCount = capturedProject.Snapshot.Sources.Count,
+            metadataReferenceCount = capturedProject.Snapshot.MetadataReferences.Count,
+            captureBytes = capturedProjectBytes.Length,
+            captureSha256 = Convert.ToHexStringLower(SHA256.HashData(capturedProjectBytes))
+        });
+        File.WriteAllBytes(captureReceiptPath, captureReceiptBytes);
+        return 0;
+    }
+    catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or
+        ArgumentException or System.Xml.XmlException or JsonException or InvalidOperationException)
+    {
+        byte[] refusedReceipt = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            schema = "circuitweave.8080-sdk-project-capture-probe/v1", status = "Refused",
+            code = "CWHLS3001", exceptionType = ex.GetType().Name,
+            message = ex.Message.Length <= 4096 ? ex.Message : ex.Message[..4096],
+            temp = Environment.GetEnvironmentVariable("TEMP"), tmp = Environment.GetEnvironmentVariable("TMP"),
+            resolvedTemp = Path.GetTempPath(), localAppData = Environment.GetEnvironmentVariable("LOCALAPPDATA")
+        });
+        File.WriteAllBytes(captureReceiptPath, refusedReceipt);
+        return 2;
+    }
+}
+
 if (args.Length > 0 && args[0] is "appcontainer-probe" or "appcontainer-sleep-probe" or
-    "appcontainer-file-write-probe" or "appcontainer-file-write-fail-probe" or "appcontainer-alias-probe")
+    "appcontainer-file-write-probe" or "appcontainer-file-write-fail-probe" or "appcontainer-alias-probe" or
+    "appcontainer-root-anchor-probe")
 {
     try { return Probe(args[0], args[1..]); }
     catch (Exception ex)
     {
+        if (args[0] == "appcontainer-root-anchor-probe" && args.Length >= 3)
+        {
+            try { File.WriteAllText(args[2], JsonSerializer.Serialize(new { probeException = ex.ToString() })); } catch { }
+        }
         string? result = Environment.GetEnvironmentVariable("CW_PROBE_RESULT");
         if (!string.IsNullOrEmpty(result))
         {
@@ -98,6 +147,28 @@ try
     outputJunction = Path.Combine(app, "authorized-output-junction");
     CreateJunction(outputJunction, output);
     var baseRequest = Request(lease, "appcontainer-probe", assembly, probeResult, outside, port, tools, app, output, temp, localAppData, userProfile);
+    string rootAnchorResult = Path.Combine(output, "root-anchor-result.json");
+    WindowsAppContainerProcessHostV1.Result rootAnchorRun = WindowsAppContainerProcessHostV1.Run(baseRequest with
+    {
+        Arguments = ["appcontainer-root-anchor-probe", root, rootAnchorResult, outside, outputJunction],
+        DirectoryJunctions = [new("app/authorized-output-junction", "output")],
+        Environment = baseRequest.Environment.Add("CW_PROBE_JUNCTION_OUTPUT", outputJunction)
+    });
+    if (rootAnchorRun.Status != "CandidateOnly" || rootAnchorRun.ExitCode != 0 || !rootAnchorRun.AclsRestored ||
+        !HasPrivateSandboxAcl(root, currentUserSid) || !File.Exists(rootAnchorResult))
+        throw new InvalidOperationException("Sandbox anchor probe failed or its original private DACL was not restored: " +
+            JsonSerializer.Serialize(rootAnchorRun) + "; probe=" +
+            (File.Exists(rootAnchorResult) ? File.ReadAllText(rootAnchorResult) :
+                File.Exists(probeResult) ? File.ReadAllText(probeResult) : "no probe diagnostic file"));
+    using (JsonDocument rootAnchorDocument = JsonDocument.Parse(File.ReadAllBytes(rootAnchorResult)))
+        if (!rootAnchorDocument.RootElement.GetProperty("attributesReadable").GetBoolean() ||
+            !rootAnchorDocument.RootElement.GetProperty("directoryListingDenied").GetBoolean() ||
+            !rootAnchorDocument.RootElement.GetProperty("boundaryAccepted").GetBoolean() ||
+            !rootAnchorDocument.RootElement.GetProperty("boundaryEscapeDenied").GetBoolean() ||
+            !rootAnchorDocument.RootElement.GetProperty("boundaryReparseDenied").GetBoolean())
+            throw new InvalidOperationException("Sandbox anchor grant did not permit attributes-only traversal: " +
+                rootAnchorDocument.RootElement);
+    Console.WriteLine("PASS AppContainer can inspect the exact private sandbox-root attributes but cannot list it; root DACL is restored.");
     var ungrantedNuGetCache = baseRequest with
     {
         Environment = baseRequest.Environment.Add("NUGET_PACKAGES", Path.GetTempPath())
@@ -462,7 +533,10 @@ try
             new UTF8Encoding(false));
         string projectPath = Path.Combine(sandboxSource, "emu8080.Core", "emu8080.Core.csproj");
         if (!File.Exists(projectPath)) throw new FileNotFoundException("Frozen emu8080.Core project was not found.", projectPath);
-        string projectObj = Path.Combine(output, "8080-restore-obj");
+        // Keep restore outputs on the isolated build copy, beside the project, so
+        // SDK capture can bind the exact project.assets.json without mutating the
+        // frozen source snapshot or guessing a machine-local assets location.
+        string projectObj = Path.Combine(sandboxSource, "emu8080.Core", "obj");
         string projectPackages = Path.Combine(output, "8080-restore-packages");
         string projectLog = Path.Combine(output, "8080-offline-restore.log");
         Directory.CreateDirectory(projectObj);
@@ -485,9 +559,15 @@ try
             arguments = projectArgs,
             network = "AppContainerCapabilityFree"
         });
+        if (runArtifactsDirectory is not null)
+        {
+            PersistArtifactTo(Path.Combine(runArtifactsDirectory, "8080-restore-request.json"), receiptRequest);
+            PersistArtifactTo(Path.Combine(runArtifactsDirectory, "8080-NuGet.Config"), File.ReadAllBytes(offlineConfig));
+            PersistArtifactTo(Path.Combine(runArtifactsDirectory, "emu8080.Core.csproj"), File.ReadAllBytes(projectPath));
+        }
         string requestSha256 = Convert.ToHexStringLower(SHA256.HashData(receiptRequest));
         var projectRestoreRequest = new WindowsAppContainerProcessHostV1.Request(lease,
-            Path.Combine(stagedSdkRoot, "dotnet.exe"), projectArgs.ToImmutableArray(), Path.GetDirectoryName(projectPath)!,
+            Path.Combine(stagedSdkRoot, "dotnet.exe"), projectArgs.ToImmutableArray(), stagedSdkRoot,
             ImmutableDictionary<string, string>.Empty
                 .Add("DOTNET_ROOT", stagedSdkRoot).Add("DOTNET_ROOT_X64", stagedSdkRoot)
                 .Add("DOTNET_MULTILEVEL_LOOKUP", "0").Add("DOTNET_CLI_TELEMETRY_OPTOUT", "1")
@@ -497,7 +577,7 @@ try
                 .Add("LOCALAPPDATA", localAppData).Add("TEMP", temp).Add("TMP", temp)
                 .Add("PROGRAMFILES(X86)", stagedSdkRoot).Add("PROGRAMFILES", stagedSdkRoot)
                 .Add("NUGET_PACKAGES", projectPackages),
-            [new(stagedSdkRoot), new(restoreProject)], [new(output), new(temp), new(localAppData), new(userProfile)],
+            [new(stagedSdkRoot)], [new(restoreProject), new(output), new(temp), new(localAppData), new(userProfile)],
             120, 1536L << 20);
         WindowsAppContainerProcessHostV1.Result projectRestoreRun = WindowsAppContainerProcessHostV1.Run(projectRestoreRequest);
         string projectAssets = Path.Combine(projectObj, "project.assets.json");
@@ -512,8 +592,11 @@ try
             throw new InvalidOperationException("Isolated 8080 offline restore failed: " + JsonSerializer.Serialize(projectRestoreRun) +
                 " | log=" + projectLog + Environment.NewLine + tail);
         }
+        EnsureSnapshotFilesUnchanged(sourceSnapshot, sandboxSource, "after restore");
         PersistArtifact("CW_8080_ASSETS_DEST", File.ReadAllBytes(projectAssets));
         PersistArtifact("CW_8080_RESTORE_LOG_DEST", File.ReadAllBytes(projectLog));
+        if (runArtifactsDirectory is not null)
+            PersistArtifactTo(Path.Combine(runArtifactsDirectory, "project.assets.json"), File.ReadAllBytes(projectAssets));
         string buildOutput = Path.Combine(output, "8080-build-output");
         string buildLog = Path.Combine(output, "8080-build.log");
         string generatedOutput = Path.Combine(buildOutput, "generated");
@@ -536,8 +619,12 @@ try
             arguments = buildArgs, activeProcessLimit = 4, jobMemoryLimitBytes = 1536L << 20,
             network = "AppContainerCapabilityFree"
         });
+        if (runArtifactsDirectory is not null)
+            PersistArtifactTo(Path.Combine(runArtifactsDirectory, "8080-build-request.json"), buildRequestBytes);
         WindowsAppContainerProcessHostV1.Result buildRun = WindowsAppContainerProcessHostV1.Run(
             projectRestoreRequest with { Arguments = buildArgs.ToImmutableArray(), ActiveProcessLimit = 4 });
+        if (buildRun.Status == "CandidateOnly" && buildRun.ExitCode == 0)
+            EnsureSnapshotFilesUnchanged(sourceSnapshot, sandboxSource, "after build");
         if (runArtifactsDirectory is not null && File.Exists(buildLog))
             PersistArtifactTo(Path.Combine(runArtifactsDirectory, "8080-build.log"), File.ReadAllBytes(buildLog));
         if (File.Exists(buildLog)) PersistArtifact("CW_8080_BUILD_LOG_DEST", File.ReadAllBytes(buildLog));
@@ -695,6 +782,102 @@ try
         string? cscInputsDirectory = Get8080DirectoryDestination("CW_8080_CSC_INPUTS_DEST", "csc-inputs");
         if (cscInputsDirectory is not null)
             PersistArtifactTo(Path.Combine(cscInputsDirectory, "csc-input-capture.json"), cscInputsManifestBytes);
+        string captureRunnerSource = Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory);
+        string captureRunnerSourceSha256 = ComputeTreeSha256(captureRunnerSource);
+        string captureRunnerSandbox = Path.Combine(restoreProject, "circuitweave-capture-runner");
+        CopyDirectory(captureRunnerSource, captureRunnerSandbox);
+        if (ComputeTreeSha256(captureRunnerSandbox) != captureRunnerSourceSha256)
+            throw new InvalidDataException("Staged Core project-capture runner bytes changed before AppContainer execution.");
+        string captureRunnerAssembly = Path.Combine(captureRunnerSandbox, "CircuitWeave.WindowsAppContainerHost.Tests.dll");
+        if (!File.Exists(captureRunnerAssembly))
+            throw new FileNotFoundException("Core project-capture probe assembly was not built.", captureRunnerAssembly);
+        string sdkReferencePack = Path.Combine(stagedSdkRoot, "packs", "Microsoft.NETCore.App.Ref", "11.0.0", "ref", "net11.0");
+        string sdkProjectCapturePath = Path.Combine(output, "8080-sdk-project-capture.json");
+        string sdkProjectCaptureReceiptPath = Path.Combine(output, "8080-sdk-project-capture-probe-receipt.json");
+        string[] captureProjectArguments =
+        [
+            captureRunnerAssembly, "capture-project-probe", projectPath, "net11.0", "Release",
+            sdkReferencePack, sdkProjectCapturePath, stagedSdkRoot, sandboxSource, sdkProjectCaptureReceiptPath
+        ];
+        byte[] captureProjectRequestBytes = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            schema = "circuitweave.8080-sdk-project-capture-request/v1",
+            sourceTreeSha256, projectSha256 = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(projectPath))),
+            restoreAssetsSha256 = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(projectAssets))),
+            cscInputsManifestSha256, captureRunnerSourceSha256, sdkManifestSha256 = stagedSdk.ManifestSha256,
+            targetFramework = "net11.0", configuration = "Release", arguments = captureProjectArguments,
+            isolation = "AppContainerCapabilityFree", activeProcessLimit = 4, jobMemoryLimitBytes = 1536L << 20
+        });
+        string captureProjectRequestSha256 = Convert.ToHexStringLower(SHA256.HashData(captureProjectRequestBytes));
+        if (runArtifactsDirectory is not null)
+            PersistArtifactTo(Path.Combine(runArtifactsDirectory, "8080-sdk-project-capture-request.json"), captureProjectRequestBytes);
+        WindowsAppContainerProcessHostV1.Result captureProjectRun = WindowsAppContainerProcessHostV1.Run(
+            projectRestoreRequest with
+            {
+                Arguments = captureProjectArguments.ToImmutableArray(),
+                WorkingDirectory = stagedSdkRoot,
+                ActiveProcessLimit = 4
+            });
+        byte[]? sdkProjectCaptureProbeReceiptBytes = File.Exists(sdkProjectCaptureReceiptPath)
+            ? File.ReadAllBytes(sdkProjectCaptureReceiptPath) : null;
+        JsonDocument? sdkProjectCaptureProbeReceipt = sdkProjectCaptureProbeReceiptBytes is null
+            ? null : JsonDocument.Parse(sdkProjectCaptureProbeReceiptBytes);
+        string? sdkProjectCaptureProbeStatus = sdkProjectCaptureProbeReceipt?.RootElement.GetProperty("status").GetString();
+        string? sdkProjectCaptureRefusalCode = sdkProjectCaptureProbeReceipt?.RootElement.TryGetProperty("code", out JsonElement refusalCode) == true
+            ? refusalCode.GetString() : null;
+        string? sdkProjectCaptureRefusalMessage = sdkProjectCaptureProbeReceipt?.RootElement.TryGetProperty("message", out JsonElement refusalMessage) == true
+            ? refusalMessage.GetString() : null;
+        bool sdkProjectCaptureCaptured = captureProjectRun.Status == "CandidateOnly" && captureProjectRun.ExitCode == 0 &&
+            !captureProjectRun.TimedOut && sdkProjectCaptureProbeStatus == "Captured" && File.Exists(sdkProjectCapturePath) &&
+            captureProjectRun.AppContainerProfileDeleted && captureProjectRun.JobClosed && captureProjectRun.AclsRestored;
+        if (runArtifactsDirectory is not null && sdkProjectCaptureProbeReceiptBytes is not null)
+            PersistArtifactTo(Path.Combine(runArtifactsDirectory, "sdk-project-capture-probe-receipt.json"), sdkProjectCaptureProbeReceiptBytes);
+        byte[]? sdkProjectCaptureBytes = sdkProjectCaptureCaptured ? File.ReadAllBytes(sdkProjectCapturePath) : null;
+        string? sdkProjectCaptureSha256 = sdkProjectCaptureBytes is null
+            ? null : Convert.ToHexStringLower(SHA256.HashData(sdkProjectCaptureBytes));
+        string? sdkProjectCaptureSchema = null;
+        string? sdkProjectCaptureDisposition = null;
+        int sdkProjectCaptureSourceCount = 0;
+        bool? sdkProjectCscSourceSetMatches = null;
+        if (sdkProjectCaptureBytes is not null)
+        {
+            using JsonDocument capturedProject = JsonDocument.Parse(sdkProjectCaptureBytes);
+            JsonElement captureRoot = capturedProject.RootElement;
+            sdkProjectCaptureSchema = captureRoot.GetProperty("schemaVersion").GetString();
+            sdkProjectCaptureDisposition = captureRoot.GetProperty("status").GetString();
+            string capturedProjectSha256 = captureRoot.GetProperty("projectSha256").GetString() ?? string.Empty;
+            if (capturedProjectSha256 != Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(projectPath))))
+                throw new InvalidDataException("Core SDK project capture does not bind the exact restored project bytes.");
+            JsonElement capturedSources = captureRoot.GetProperty("snapshot").GetProperty("sources");
+            sdkProjectCaptureSourceCount = capturedSources.GetArrayLength();
+            string[] graphSourcePins = capturedSources.EnumerateArray()
+                .Select(source => (source.GetProperty("sha256").GetString() ?? string.Empty) + ":" +
+                    Convert.FromBase64String(source.GetProperty("base64").GetString() ?? string.Empty).Length)
+                .Order(StringComparer.Ordinal).ToArray();
+            string[] cscSourcePins = sourceInputRows.Select(source => source.Sha256 + ":" + source.Bytes.Length)
+                .Order(StringComparer.Ordinal).ToArray();
+            sdkProjectCscSourceSetMatches = graphSourcePins.SequenceEqual(cscSourcePins, StringComparer.Ordinal);
+            if (runArtifactsDirectory is not null)
+                PersistArtifactTo(Path.Combine(runArtifactsDirectory, "sdk-project-capture.json"), sdkProjectCaptureBytes);
+        }
+        byte[] sdkProjectCaptureObservationBytes = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            schema = "circuitweave.8080-sdk-project-capture-observation/v1",
+            requestSha256 = captureProjectRequestSha256, requestArtifact = "8080-sdk-project-capture-request.json",
+            status = sdkProjectCaptureCaptured ? "Captured" : sdkProjectCaptureProbeStatus == "Refused" ? "Refused" : "NotRun",
+            processHostStatus = captureProjectRun.Status, captureProjectRun.ExitCode, captureProjectRun.TimedOut,
+            captureProjectRun.Isolation, captureProjectRun.Execution, captureProjectRun.Admission,
+            captureProjectRun.AppContainerProfileDeleted, captureProjectRun.JobClosed, captureProjectRun.AclsRestored,
+            captureRunnerSourceSha256, cscInputsManifestSha256, sourceTreeSha256,
+            sdkProjectCaptureRefusalCode, sdkProjectCaptureRefusalMessage,
+            sdkProjectCaptureArtifact = sdkProjectCaptureCaptured ? "sdk-project-capture.json" : null,
+            sdkProjectCaptureSha256, sdkProjectCaptureSchema, sdkProjectCaptureDisposition,
+            sdkProjectCaptureSourceCount, cscSourceRows = sourceInputRows.Count, sdkProjectCscSourceSetMatches,
+            cscProcessObservation = "NotRun"
+        });
+        string sdkProjectCaptureObservationSha256 = Convert.ToHexStringLower(SHA256.HashData(sdkProjectCaptureObservationBytes));
+        if (runArtifactsDirectory is not null)
+            PersistArtifactTo(Path.Combine(runArtifactsDirectory, "sdk-project-capture-observation.json"), sdkProjectCaptureObservationBytes);
         var sourceRowsForRoslyn = sourceInputRows.Select(row => (row.Path, row.Bytes, row.Sha256)).ToArray();
         var metadataRowsForRoslyn = metadataInputRows.Select(row => (row.Path, row.Bytes, row.Sha256)).ToArray();
         var pinnedRoslynInputs = new PinnedRoslynCandidateInputs("emu8080.Core/Utils.cs", "emu8080.Core",
@@ -759,6 +942,19 @@ try
         if (prototypeBinding.SourceFileSha256 != sourceInputRows.Single(row => row.Path == "emu8080.Core/Utils.cs").Sha256 ||
             prototypeBinding.RoslynSymbolSha256 != roslynResult.Admission.Symbol?.SymbolDigest)
             throw new InvalidDataException("Prototype binding did not preserve the exact Csc source-byte pin and Roslyn symbol digest.");
+        PrototypeCandidateHandoffV2 prototypeHandoff = PrototypeCandidateHandoffV2Codec.Create(
+            validated8080.Validated, prototypeBinding);
+        byte[] prototypeHandoffBytes = PrototypeCandidateHandoffV2Codec.Serialize(prototypeHandoff);
+        var decodedPrototypeHandoff = PrototypeCandidateHandoffV2Codec.Deserialize(prototypeHandoffBytes);
+        if (decodedPrototypeHandoff.Handoff != prototypeHandoff ||
+            decodedPrototypeHandoff.Candidate.CandidateDesignDigest != prototypeBinding.CandidateDesignDigest ||
+            decodedPrototypeHandoff.Binding != prototypeBinding ||
+            decodedPrototypeHandoff.Binding.SourceFileSha256 != sourceInputRows.Single(row => row.Path == "emu8080.Core/Utils.cs").Sha256 ||
+            decodedPrototypeHandoff.Binding.RoslynSymbolSha256 != roslynResult.Admission.Symbol?.SymbolDigest ||
+            decodedPrototypeHandoff.Binding.CanonicalHwirStatus != "NotRun" ||
+            decodedPrototypeHandoff.Binding.SourceRevision != "NotEstablished")
+            throw new InvalidDataException("Prototype handoff did not retain the exact 8080 candidate/source/Roslyn binding with its non-promotable statuses.");
+        string prototypeHandoffSha256 = Convert.ToHexStringLower(SHA256.HashData(prototypeHandoffBytes));
         try
         {
             PrototypeCandidateBindingFactoryV2.Create(roslynPrototype, sourceTreeSha256,
@@ -779,7 +975,7 @@ try
         int roslynStageExitCode = 0;
         byte[] roslynResultBytes = JsonSerializer.SerializeToUtf8Bytes(new
         {
-            schema = "circuitweave.8080-roslyn-candidate-result/v1",
+            schema = "circuitweave.8080-roslyn-candidate-result/v2",
             candidateOnly = true,
             outcome = roslynOutcome,
             stageExitCode = roslynStageExitCode,
@@ -791,6 +987,13 @@ try
             canonicalHwirReason = "HWIR v0.1 schema requires a 40-hex source commit; source revision is NotEstablished.",
             candidateDesignDigest = validated8080.Validated.CandidateDesignDigest,
             prototypeBinding,
+            candidateHandoff = new
+            {
+                path = "candidate-handoff.json", schema = prototypeHandoff.Schema,
+                sha256 = prototypeHandoffSha256, bytes = prototypeHandoffBytes.Length,
+                status = "CandidateOnly", canonicalHwirStatus = "NotRun",
+                sourceRevision = "NotEstablished"
+            },
             roslynResult.Admission.Verdict, roslynResult.Admission.LanguageProfile,
             roslynResult.Admission.TypedBodyDigest,
             symbol = roslynResult.Admission.Symbol is null ? null : new
@@ -808,6 +1011,7 @@ try
         });
         PersistArtifact("CW_8080_ROSLYN_REQUEST_DEST", roslynRequestBytes);
         PersistArtifact("CW_8080_ROSLYN_RESULT_DEST", roslynResultBytes);
+        PersistArtifact("CW_8080_ROSLYN_HANDOFF_DEST", prototypeHandoffBytes);
         Console.WriteLine("APP_CONTAINER_8080_ROSLYN_RESULT " + Encoding.UTF8.GetString(roslynResultBytes));
         Console.WriteLine("PASS CandidateOnly Roslyn extracted and semantically checked GetLow(ushort) from captured Csc bytes; canonical HWIR remains NotRun because v0.1 requires a pinned commit.");
         Console.WriteLine("APP_CONTAINER_8080_CSC_INPUTS " + JsonSerializer.Serialize(new
@@ -822,13 +1026,14 @@ try
             File.Exists(buildLog) && File.Exists(builtAssembly) && buildRun.AppContainerProfileDeleted &&
             buildRun.JobClosed && buildRun.AclsRestored;
         string sourceTreeSha256After = ComputeTreeSha256(sourceSnapshot);
-        string sandboxSourceTreeSha256After = ComputeTreeSha256(sandboxSource);
-        if (sourceTreeSha256After != sourceTreeSha256 || sandboxSourceTreeSha256After != sourceTreeSha256)
+        if (sourceTreeSha256After != sourceTreeSha256)
             throw new InvalidDataException("Frozen external or sandbox 8080 source snapshot changed during the restore/build run.");
+        EnsureSnapshotFilesUnchanged(sourceSnapshot, sandboxSource, "at end of run");
         byte[] buildReceipt = JsonSerializer.SerializeToUtf8Bytes(new
         {
             schema = "circuitweave.8080-build-receipt/v1",
             requestSha256 = Convert.ToHexStringLower(SHA256.HashData(buildRequestBytes)),
+            requestBytes = buildRequestBytes.Length, requestArtifact = "8080-build-request.json",
             sourceTreeSha256, sourceTreeSha256After,
             buildRun.Status, buildRun.ExitCode, buildRun.Isolation, buildRun.Execution, buildRun.Admission,
             buildRun.AppContainerProfileDeleted, buildRun.JobClosed, buildRun.AclsRestored,
@@ -837,7 +1042,19 @@ try
             cscCommandSha256, cscCommandArtifact = "csc-command-line.txt",
             cscArgvSha256, cscArgvArtifact = "csc-argv.json",
             cscInputsManifestSha256,
+            projectAssetsBytes = new FileInfo(projectAssets).Length,
+            projectAssetsSha256 = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(projectAssets))),
+            projectAssetsArtifact = "project.assets.json",
+            projectFileSha256 = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(projectPath))),
+            projectFileBytes = new FileInfo(projectPath).Length,
+            projectFileArtifact = "emu8080.Core.csproj",
             generatorObservationSha256 = Convert.ToHexStringLower(SHA256.HashData(generatorObservationBytes)),
+            sdkProjectCaptureRequestSha256 = captureProjectRequestSha256,
+            sdkProjectCaptureStatus = sdkProjectCaptureCaptured ? "Captured" : captureProjectRun.ExitCode == 2 ? "Refused" : "NotRun",
+            sdkProjectCaptureObservationSha256,
+            sdkProjectCaptureSha256, sdkProjectCaptureSchema, sdkProjectCaptureDisposition,
+            sdkProjectCaptureSourceCount, cscSourceRows = sourceInputRows.Count, sdkProjectCscSourceSetMatches,
+            cscProcessObservation = "NotRun",
             assemblyBytes = File.Exists(builtAssembly) ? new FileInfo(builtAssembly).Length : 0,
             assemblySha256 = File.Exists(builtAssembly) ? Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(builtAssembly))) : null,
             generatedOutputFiles = generatedFiles.Length,
@@ -852,6 +1069,7 @@ try
             PersistArtifactTo(Path.Combine(runArtifactsDirectory, "8080-build-receipt.json"), buildReceipt);
             PersistArtifactTo(Path.Combine(runArtifactsDirectory, "generator-observation.json"), generatorObservationBytes);
             PersistArtifactTo(Path.Combine(runArtifactsDirectory, "roslyn-result.json"), roslynResultBytes);
+            PersistArtifactTo(Path.Combine(runArtifactsDirectory, "candidate-handoff.json"), prototypeHandoffBytes);
         }
         if (!buildPassed)
         {
@@ -883,17 +1101,63 @@ try
             PersistArtifactTo(Path.Combine(runArtifactsDirectory, "8080-restore-receipt.json"), requestReceipt);
             byte[] runManifest = JsonSerializer.SerializeToUtf8Bytes(new
             {
-                schema = "circuitweave.8080-captured-run/v1",
+                schema = "circuitweave.8080-captured-run/v4",
                 runId = Path.GetFileName(runArtifactsDirectory),
+                restoreRequest = new
+                {
+                    path = "8080-restore-request.json", sha256 = requestSha256, bytes = receiptRequest.Length,
+                    configPath = "8080-NuGet.Config",
+                    configSha256 = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(offlineConfig))),
+                    projectPath = "emu8080.Core.csproj",
+                    projectSha256 = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(projectPath)))
+                },
                 restoreReceipt = new { path = "8080-restore-receipt.json", sha256 = Convert.ToHexStringLower(SHA256.HashData(requestReceipt)) },
-                buildRequestSha256 = Convert.ToHexStringLower(SHA256.HashData(buildRequestBytes)),
+                buildRequest = new
+                {
+                    path = "8080-build-request.json", sha256 = Convert.ToHexStringLower(SHA256.HashData(buildRequestBytes)),
+                    bytes = buildRequestBytes.Length
+                },
+                projectAssets = new
+                {
+                    path = "project.assets.json", sha256 = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(projectAssets))),
+                    bytes = new FileInfo(projectAssets).Length
+                },
+                project = new
+                {
+                    path = "emu8080.Core.csproj", sha256 = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(projectPath))),
+                    bytes = new FileInfo(projectPath).Length
+                },
+                sdkProjectCaptureObservation = new
+                {
+                    path = "sdk-project-capture-observation.json", sha256 = sdkProjectCaptureObservationSha256,
+                    bytes = sdkProjectCaptureObservationBytes.Length,
+                    status = sdkProjectCaptureCaptured ? "Captured" : captureProjectRun.ExitCode == 2 ? "Refused" : "NotRun"
+                },
+                sdkProjectCaptureRequest = new
+                {
+                    path = "8080-sdk-project-capture-request.json", sha256 = captureProjectRequestSha256,
+                    bytes = captureProjectRequestBytes.Length
+                },
+                sdkProjectCapture = sdkProjectCaptureCaptured ? new
+                {
+                    path = "sdk-project-capture.json", sha256 = sdkProjectCaptureSha256,
+                    bytes = sdkProjectCaptureBytes!.Length, schema = sdkProjectCaptureSchema,
+                    status = sdkProjectCaptureDisposition, sourceCount = sdkProjectCaptureSourceCount,
+                    cscSourceSetMatches = sdkProjectCscSourceSetMatches
+                } : null,
                 buildLog = new { path = "8080-build.log", sha256 = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(buildLog))), bytes = new FileInfo(buildLog).Length },
                 cscCommand = new { path = "csc-command-line.txt", sha256 = cscCommandSha256, bytes = cscCommandBytes.Length },
                 cscArgv = new { path = "csc-argv.json", sha256 = cscArgvSha256, bytes = cscArgvBytes.Length, argumentCount = cscArgv.Length },
                 cscInputs = new { path = "csc-inputs/csc-input-capture.json", sha256 = cscInputsManifestSha256 },
                 generatorObservation = new { path = "generator-observation.json", sha256 = Convert.ToHexStringLower(SHA256.HashData(generatorObservationBytes)) },
                 buildReceipt = new { path = "8080-build-receipt.json", sha256 = Convert.ToHexStringLower(SHA256.HashData(buildReceipt)) },
-                roslynResult = new { path = "roslyn-result.json", sha256 = Convert.ToHexStringLower(SHA256.HashData(roslynResultBytes)) }
+                roslynResult = new { path = "roslyn-result.json", sha256 = Convert.ToHexStringLower(SHA256.HashData(roslynResultBytes)) },
+                candidateHandoff = new
+                {
+                    path = "candidate-handoff.json", sha256 = prototypeHandoffSha256,
+                    bytes = prototypeHandoffBytes.Length, status = "CandidateOnly",
+                    canonicalHwirStatus = "NotRun", sourceRevision = "NotEstablished"
+                }
             });
             PersistArtifactTo(Path.Combine(runArtifactsDirectory, "run-manifest.json"), runManifest);
         }
@@ -1207,6 +1471,39 @@ static int ExactFileGrantPolicyProbe()
 
 static int Probe(string mode, string[] probeArgs)
 {
+    if (mode == "appcontainer-root-anchor-probe")
+    {
+        if (probeArgs.Length != 4) return 64;
+        string root = probeArgs[0];
+        string rootProbeResultPath = probeArgs[1];
+        string boundaryOutsideProbePath = probeArgs[2];
+        string outputJunction = probeArgs[3];
+        bool attributesReadable = (File.GetAttributes(root) & FileAttributes.ReparsePoint) == 0;
+        bool directoryListingDenied = false;
+        try { _ = Directory.GetFileSystemEntries(root); }
+        catch (UnauthorizedAccessException) { directoryListingDenied = true; }
+        catch (IOException) { directoryListingDenied = true; }
+        bool boundaryAccepted = false, boundaryEscapeDenied = false, boundaryReparseDenied = false;
+        using (AppContainerPathBoundaryV1.BeginCaptureScope())
+        {
+            boundaryAccepted = true;
+            try { AppContainerPathBoundaryV1.EnsureNoReparse(boundaryOutsideProbePath, "Sandbox boundary probe"); }
+            catch (InvalidDataException ex) when (ex.Message.Contains("escaped the host-issued", StringComparison.Ordinal))
+            { boundaryEscapeDenied = true; }
+            try
+            {
+                AppContainerPathBoundaryV1.EnsureNoReparse(
+                    Path.Combine(outputJunction, Path.GetFileName(rootProbeResultPath)), "Sandbox boundary probe");
+            }
+            catch (InvalidDataException ex) when (ex.Message.Contains("Reparse point", StringComparison.Ordinal))
+            { boundaryReparseDenied = true; }
+        }
+        File.WriteAllText(rootProbeResultPath, JsonSerializer.Serialize(new
+        {
+            attributesReadable, directoryListingDenied, boundaryAccepted, boundaryEscapeDenied, boundaryReparseDenied
+        }));
+        return attributesReadable && directoryListingDenied && boundaryAccepted && boundaryEscapeDenied && boundaryReparseDenied ? 0 : 42;
+    }
     if (probeArgs.Length != 3)
     {
         File.WriteAllText(Environment.GetEnvironmentVariable("CW_PROBE_RESULT")!, JsonSerializer.Serialize(new { args = probeArgs }));
@@ -1345,6 +1642,24 @@ static string ComputeTreeSha256(string root)
         .OrderBy(row => row.path, StringComparer.OrdinalIgnoreCase)
         .ToArray();
     return Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(rows)));
+}
+
+static void EnsureSnapshotFilesUnchanged(string frozenSnapshot, string buildCopy, string checkpoint)
+{
+    string snapshotRoot = Path.GetFullPath(frozenSnapshot);
+    string buildRoot = Path.GetFullPath(buildCopy);
+    foreach (string sourcePath in Directory.EnumerateFiles(snapshotRoot, "*", SearchOption.AllDirectories))
+    {
+        string relative = Path.GetRelativePath(snapshotRoot, sourcePath);
+        string copyPath = Path.Combine(buildRoot, relative);
+        if (!File.Exists(copyPath))
+            throw new InvalidDataException($"Frozen input disappeared from the isolated build copy {checkpoint}: {relative}");
+        FileInfo source = new(sourcePath);
+        FileInfo copy = new(copyPath);
+        if (source.Length != copy.Length ||
+            !SHA256.HashData(File.ReadAllBytes(sourcePath)).SequenceEqual(SHA256.HashData(File.ReadAllBytes(copyPath))))
+            throw new InvalidDataException($"Frozen input bytes changed in the isolated build copy {checkpoint}: {relative}");
+    }
 }
 
 static bool IsPathUnder(string path, string root)

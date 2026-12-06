@@ -88,6 +88,27 @@ Check(PrototypeCandidateBindingV2Codec.Deserialize(bindingBytes) == binding &&
       binding.SourceFileSha256 == Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(selectedSource)) &&
       binding.SelectedSymbolSha256.Length == 64 && binding.CanonicalHwirStatus == "NotRun",
     "v2 binding joins candidate, exact source bytes, owned symbol identity, and run hashes while remaining CandidateOnly");
+var handoff = PrototypeCandidateHandoffV2Codec.Create(candidate, binding);
+byte[] handoffBytes = PrototypeCandidateHandoffV2Codec.Serialize(handoff);
+var handoffRoundTrip = PrototypeCandidateHandoffV2Codec.Deserialize(handoffBytes);
+Check(handoffRoundTrip.Handoff == handoff &&
+      handoffRoundTrip.Candidate.CandidateDesignDigest == binding.CandidateDesignDigest &&
+      handoffRoundTrip.Binding == binding && handoffRoundTrip.Binding.CanonicalHwirStatus == "NotRun",
+    "v2 handoff atomically binds semantic CandidateOnly bytes to exact source and Roslyn identity");
+try
+{
+    _ = PrototypeCandidateHandoffV2Codec.Create(candidate,
+        binding with { CandidateDesignDigest = new string('d', 64) });
+    throw new Exception("candidate handoff accepted a binding for another candidate digest");
+}
+catch (HwCanonicalException e) when (e.Code == "HWI0413") { }
+try
+{
+    _ = PrototypeCandidateHandoffV2Codec.Deserialize(handoffBytes
+        .AsSpan(0, handoffBytes.Length - 1).ToArray());
+    throw new Exception("truncated candidate handoff was accepted");
+}
+catch (HwCanonicalException e) when (e.Code == "HWI0413") { }
 try
 {
     PrototypeCandidateBindingV2Codec.Serialize(binding with { MethodSignature = "GetHigh(System.UInt16):System.Byte" });

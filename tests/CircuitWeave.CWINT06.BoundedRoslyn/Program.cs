@@ -84,6 +84,7 @@ const string Original = """
             public static byte CheckedByte(int value) => checked((byte)value);
             public static byte GetLow(int value) => unchecked((byte)(value & 0xff));
             public static byte GetLowU16(ushort value) => (byte)(value & 0xff);
+            public static byte ExtractLowOctet(ushort value) => (byte)(value & 0xff);
             public static byte MergeAssignedBranch(sbyte condition, byte left, byte right)
             {
                 byte merged;
@@ -186,6 +187,191 @@ HardwareFrontendResult Refuses(string name, string content, string[] parameters,
 byte[] multiRoot = Encoding.UTF8.GetBytes("namespace GoldenShape { public static class Words { public static uint AddWord(uint a, uint b) => Helper.Add(a, b); } }");
 byte[] multiHelper = Encoding.UTF8.GetBytes("namespace GoldenShape { public static class Helper { public static uint Add(uint a, uint b) => unchecked(a + b); } }");
 string Sha(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+// Reuse the immutable Golden evidence already pinned by the AddWordImmediate
+// candidate test. Inputs are read-only; the generic frontend receives these
+// exact captured source bytes, while PE and vectors remain independent oracles.
+DirectoryInfo? coreRoot = new(AppContext.BaseDirectory);
+while (coreRoot is not null &&
+       !File.Exists(System.IO.Path.Combine(coreRoot.FullName,
+           "artifacts/processor-20261114/addword-immediate-golden-oracle-20261124/input/ScalarAluOps.pinned-blob.cs")))
+    coreRoot = coreRoot.Parent;
+Check(coreRoot is not null, "Could not locate pinned AddWordImmediate evidence under Core artifacts");
+string addiwEvidenceRoot = System.IO.Path.Combine(coreRoot!.FullName,
+    "artifacts/processor-20261114/addword-immediate-golden-oracle-20261124");
+string addiwSourcePath = System.IO.Path.Combine(addiwEvidenceRoot, "input/ScalarAluOps.pinned-blob.cs");
+string addiwPePath = System.IO.Path.Combine(addiwEvidenceRoot, "input/HybridCPU_ISE.dll");
+string addiwVectorPath = System.IO.Path.Combine(addiwEvidenceRoot, "output/golden-vectors.txt");
+byte[] addiwGoldenSource = File.ReadAllBytes(addiwSourcePath);
+byte[] addiwGoldenPeBytes = File.ReadAllBytes(addiwPePath);
+byte[] addiwGoldenVectorBytes = File.ReadAllBytes(addiwVectorPath);
+string coreLibraryReferenceSha256 = Sha(coreBytes);
+Check(Sha(addiwGoldenSource) == "f1726c298722496f1218aeee41de7c8f75c79c26a36c0e606cae7e8b5123c5fe" &&
+      Sha(addiwGoldenPeBytes) == "dc7f02ca3bc714f9e6a83b9de3c03b8dd6da64794eb477b2c5b057d7b7d10dc0" &&
+      Sha(addiwGoldenVectorBytes) == "e6db8057a1f284b797ba7cfb5d92bf3ae33a3af087acb31255e4faa178d9b199",
+    "Pinned AddWordImmediate source/PE/vector bytes changed");
+using JsonDocument addiwOracle = JsonDocument.Parse(File.ReadAllBytes(
+    System.IO.Path.Combine(addiwEvidenceRoot, "oracle.json")));
+Check(addiwOracle.RootElement.GetProperty("method").GetString() == "AddWordImmediate" &&
+      addiwOracle.RootElement.GetProperty("token").GetString() == "0x06001833" &&
+      addiwOracle.RootElement.GetProperty("mvid").GetGuid() == Guid.Parse("0c68887d-128e-4a50-add2-d38aafc99d72") &&
+      addiwOracle.RootElement.GetProperty("count").GetInt32() == 8292,
+    "Pinned AddWordImmediate actual-PE oracle identity changed");
+const string addiwGoldenSourcePath =
+    "HybridCPU_ISE/CloseToHSL/Core/Execution/Scalar/ALU/ScalarAluOps.cs";
+const string addiwGoldenRepository = "https://github.com/yuriyyak23/HybridCPU-v2";
+const string addiwGoldenCommit = "6946ccab9d888f7dae0a4d8e18480f436138acd9";
+var addiwGoldenInputs = new PinnedRoslynCandidateInputs(addiwGoldenSourcePath,
+    "CW_INT06_PinnedGoldenScalarAluOps", addiwGoldenSource, coreBytes);
+string addiwGoldenType = "YAKSys_Hybrid_CPU.Core.ScalarAluOps";
+string[] addiwGoldenParameters = ["System.UInt64", "System.Int64"];
+CSharpCompilation addiwGoldenCompilation = CompilePinned(addiwGoldenInputs);
+Diagnostic[] addiwGoldenErrors = addiwGoldenCompilation.GetDiagnostics()
+    .Where(d => d.Severity == DiagnosticSeverity.Error).ToArray();
+Check(addiwGoldenErrors.Length > 0 && addiwGoldenErrors.All(d =>
+        (d.Id is "CS0246" or "CS0103") && d.GetMessage().Contains("Processor", StringComparison.Ordinal)),
+    "Pinned source's known unrelated Processor.CPU_Core context errors changed: " +
+    string.Join("; ", addiwGoldenErrors.Select(d => d.ToString()).Take(4)));
+IMethodSymbol addiwGoldenMethodSymbol = addiwGoldenCompilation.GetTypeByMetadataName(addiwGoldenType)!
+    .GetMembers("AddWordImmediate").OfType<IMethodSymbol>().Single(method =>
+        method.Parameters.Select(parameter => RoslynHardwareSymbolFingerprint.CanonicalType(parameter.Type))
+            .SequenceEqual(addiwGoldenParameters, StringComparer.Ordinal) &&
+        RoslynHardwareSymbolFingerprint.CanonicalType(method.ReturnType) == "System.UInt64");
+HardwareBindingSource addiwGoldenSourceIdentity = new()
+{
+    Repository = addiwGoldenRepository, Commit = addiwGoldenCommit, Path = addiwGoldenSourcePath,
+    Assembly = "CW_INT06_PinnedGoldenScalarAluOps", Type = addiwGoldenType,
+    Member = "AddWordImmediate", MemberKind = "method",
+    ParameterTypes = addiwGoldenParameters, ReturnType = "System.UInt64", GenericArity = 0
+};
+string addiwGoldenTreeDigest = RoslynHardwareSymbolFingerprint.ComputeSourceDigest(
+    addiwGoldenCompilation.SyntaxTrees.Single());
+addiwGoldenSourceIdentity = addiwGoldenSourceIdentity with
+{
+    SourceDigest = addiwGoldenTreeDigest,
+    SymbolDigest = RoslynHardwareSymbolFingerprint.ComputeSymbolDigest(
+        addiwGoldenMethodSymbol, addiwGoldenSourceIdentity, addiwGoldenTreeDigest)
+};
+HardwareBindingEntry addiwGoldenBinding = new()
+{
+    BindingId = "cw-int06-pinned-golden-addwordimmediate", Source = addiwGoldenSourceIdentity,
+    Hardware = new HardwareBindingHardware
+    {
+        Kind = "combinational", SemanticId = "test-only-pinned-golden-addiw",
+        ModuleName = "test_pinned_golden_addiw", ResultWidth = 64,
+        Signedness = "unsigned", Overflow = "wrap", LatencyCycles = 0,
+        InitiationInterval = 1
+    },
+    Policy = new HardwareBindingPolicy { LanguageProfile = "hwp-scalar-v1" }
+};
+HardwareFrontendResult addiwGoldenGeneric = Extract(addiwGoldenInputs, addiwGoldenBinding, pins);
+Check(addiwGoldenGeneric.Admission.Verdict == HwAdmissionVerdict.Refused &&
+      addiwGoldenGeneric.CandidateDesign is null &&
+      addiwGoldenGeneric.Admission.Diagnostics.Any(d => d.Code == "HWR0603"),
+    "Generic frontend must refuse pinned Golden source with unrelated compilation errors");
+Assembly addiwGoldenAssembly = Assembly.Load(addiwGoldenPeBytes);
+Check(addiwGoldenAssembly.ManifestModule.ModuleVersionId == Guid.Parse("0c68887d-128e-4a50-add2-d38aafc99d72"),
+    "Pinned AddWordImmediate PE MVID changed");
+MethodInfo addiwGoldenMethod = addiwGoldenAssembly.GetType(
+        "YAKSys_Hybrid_CPU.Core.ScalarAluOps", true)!.GetMethod("AddWordImmediate",
+        BindingFlags.NonPublic | BindingFlags.Static)!;
+Check(addiwGoldenMethod.MetadataToken == 0x06001833 &&
+      addiwGoldenMethod.ReturnType == typeof(ulong) &&
+      addiwGoldenMethod.GetParameters().Select(p => p.ParameterType)
+          .SequenceEqual([typeof(ulong), typeof(long)]),
+    "Pinned AddWordImmediate PE MethodDef signature changed");
+Func<ulong, long, ulong> addiwGoldenDelegate =
+    addiwGoldenMethod.CreateDelegate<Func<ulong, long, ulong>>();
+int addiwGoldenVectorCount = 0;
+foreach (string vectorLine in File.ReadLines(addiwVectorPath))
+{
+    ulong[] row = vectorLine.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+        .Select(value => Convert.ToUInt64(value, 16)).ToArray();
+    Check(row.Length == 3, $"Malformed pinned AddWordImmediate vector at {addiwGoldenVectorCount}");
+    ulong actualPe = addiwGoldenDelegate(row[0], unchecked((long)row[1]));
+    Check(actualPe == row[2],
+        $"Pinned Golden PE/vector oracle mismatch at vector {addiwGoldenVectorCount}");
+    addiwGoldenVectorCount++;
+}
+Check(addiwGoldenVectorCount == 8292,
+    $"Expected 8292 pinned AddWordImmediate vectors, found {addiwGoldenVectorCount}");
+// Diagnostic experiment: bind the same exact source bytes against the exact
+// pinned oracle PE to see whether its unrelated Processor.CPU_Core symbols can
+// be resolved without a synthetic stub. This is an explicit-file compile
+// context, not a reconstruction of the original Csc/MSBuild closure.
+string systemRuntimeReferencePath = System.IO.Path.Combine(
+    System.IO.Path.GetDirectoryName(typeof(object).Assembly.Location)!, "System.Runtime.dll");
+byte[] systemRuntimeReferenceBytes = File.ReadAllBytes(systemRuntimeReferencePath);
+string systemRuntimeReferenceSha256 = Sha(systemRuntimeReferenceBytes);
+var addiwGoldenPeContextInputs = new PinnedRoslynCandidateInputs(addiwGoldenSourcePath,
+    "CW_INT06_PinnedGoldenScalarAluOps",
+    [(addiwGoldenSourcePath, addiwGoldenSource, Sha(addiwGoldenSource))],
+    [("refs/HybridCPU_ISE.dll", addiwGoldenPeBytes, Sha(addiwGoldenPeBytes)),
+     ("refs/System.Runtime.dll", systemRuntimeReferenceBytes, systemRuntimeReferenceSha256),
+     ("refs/core.dll", coreBytes, Sha(coreBytes))]);
+CSharpCompilation addiwGoldenPeContextCompilation = CompilePinned(addiwGoldenPeContextInputs);
+Diagnostic[] addiwGoldenPeContextErrors = addiwGoldenPeContextCompilation.GetDiagnostics()
+    .Where(d => d.Severity == DiagnosticSeverity.Error).ToArray();
+HardwareFrontendResult addiwGoldenPeContextCandidate = Extract(addiwGoldenPeContextInputs,
+    addiwGoldenBinding, pins);
+int addiwGoldenPeContextVectors = 0;
+int addiwGoldenPeContextMutationVector = -1;
+string? addiwGoldenPeContextDesignSha256 = null;
+if (addiwGoldenPeContextCandidate.Admission.Verdict == HwAdmissionVerdict.Admitted &&
+    addiwGoldenPeContextCandidate.CandidateDesign is HwDesign addiwGoldenPeContextDesign)
+{
+    Check(addiwGoldenPeContextErrors.Length == 0,
+        "Generic candidate admitted despite errors in the explicit pinned-PE compile context");
+    Check(new FailClosedHardwareIrValidator().Validate(addiwGoldenPeContextDesign).Accepted,
+        "Generic candidate from explicit pinned-PE context failed HWIR validation");
+    addiwGoldenPeContextDesignSha256 = new CanonicalHwirSerializer()
+        .ComputeSha256(addiwGoldenPeContextDesign);
+    foreach (string vectorLine in File.ReadLines(addiwVectorPath))
+    {
+        ulong[] row = vectorLine.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+            .Select(value => Convert.ToUInt64(value, 16)).ToArray();
+        Check((ulong)Evaluate(addiwGoldenPeContextDesign, row[0], unchecked((long)row[1])) == row[2],
+            $"Exact-source generic candidate with pinned-PE context diverged at vector {addiwGoldenPeContextVectors}");
+        addiwGoldenPeContextVectors++;
+    }
+    Check(addiwGoldenPeContextVectors == addiwGoldenVectorCount,
+        "Generic pinned-PE context did not consume the complete independent vector set");
+    HwModule genericAddiwModule = addiwGoldenPeContextDesign.Modules.Single();
+    HwOperationNode genericAddOperation = genericAddiwModule.Nodes.OfType<HwOperationNode>()
+        .FirstOrDefault(operation => operation.Opcode == "add") ??
+        throw new InvalidOperationException("Generic AddWordImmediate candidate has no add operation to mutate.");
+    HwDesign mutatedGenericAddiw = addiwGoldenPeContextDesign with
+    {
+        Modules = [genericAddiwModule with
+        {
+            Nodes = genericAddiwModule.Nodes.Select(node => node is HwOperationNode operation &&
+                operation.Id == genericAddOperation.Id ? operation with { Opcode = "xor" } : node).ToArray()
+        }]
+    };
+    Check(new FailClosedHardwareIrValidator().Validate(mutatedGenericAddiw).Accepted,
+        "Generic AddWordImmediate xor mutation must remain structurally valid for the independent oracle check");
+    int mutatedVectorIndex = 0;
+    foreach (string vectorLine in File.ReadLines(addiwVectorPath))
+    {
+        ulong[] row = vectorLine.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+            .Select(value => Convert.ToUInt64(value, 16)).ToArray();
+        if ((ulong)Evaluate(mutatedGenericAddiw, row[0], unchecked((long)row[1])) != row[2])
+        {
+            addiwGoldenPeContextMutationVector = mutatedVectorIndex;
+            break;
+        }
+        mutatedVectorIndex++;
+    }
+    Check(addiwGoldenPeContextMutationVector >= 0,
+        "Independent pinned PE vectors did not detect the generic AddWordImmediate operation mutation");
+}
+else
+{
+    Check(addiwGoldenPeContextCandidate.CandidateDesign is null,
+        "Explicit pinned-PE compile context refusal leaked a candidate design");
+}
+string addiwGoldenPeContextErrorSample = string.Join(" | ", addiwGoldenPeContextErrors.Take(3)
+    .Select(diagnostic => diagnostic.Id + ":" + diagnostic.GetMessage()));
+Console.WriteLine($"A10 pinned Golden AddWordImmediate: exact-source-only=REFUSED (HWR0603); exact source + pinned PE metadata context={(addiwGoldenPeContextCandidate.Admission.Verdict == HwAdmissionVerdict.Admitted ? "ADMITTED" : "REFUSED")} ({addiwGoldenPeContextErrors.Length} compiler errors, {addiwGoldenPeContextVectors}/{addiwGoldenVectorCount} independent PE vectors, candidate design SHA-256={addiwGoldenPeContextDesignSha256 ?? "NotProduced"}, System.Runtime ref SHA-256={systemRuntimeReferenceSha256}, System.Private.CoreLib ref SHA-256={coreLibraryReferenceSha256}, xor mutation mismatch vector={addiwGoldenPeContextMutationVector}); first diagnostics={addiwGoldenPeContextErrorSample}; actual PE MethodDef 0x06001833 matches all {addiwGoldenVectorCount}/{addiwGoldenVectorCount}; original Csc closure parity=NotEstablished.");
 var sourceRows = new[] { (Path, multiRoot, Sha(multiRoot)), ("owned/Helper.cs", multiHelper, Sha(multiHelper)) };
 var metadataRows = new[] { ("refs/core.dll", coreBytes, Sha(coreBytes)) };
 var multi = new PinnedRoslynCandidateInputs(Path, AssemblyName, sourceRows, metadataRows);
@@ -278,6 +464,57 @@ HardwareBindingEntry sext = Binding(input, "SignExtendWord",
 HardwareFrontendResult addition = Extract(input, add, pins);
 HardwareFrontendResult subtraction = Extract(input, sub, pins);
 HardwareFrontendResult signExtension = Extract(input, sext, pins);
+
+// A10 probe: generic lowering of the exact AddWordImmediate expression shape
+// admitted by ScalarWordDispatchEvidence. This is a test-only source fixture;
+// GoldenAddWordCandidateCompiler parity is deliberately not claimed here.
+const string addWordImmediateProbeSource = """
+    namespace GoldenShape
+    {
+        public static class Words
+        {
+            public static ulong SignExtendWord(uint word) => unchecked((ulong)(long)(int)word);
+            public static ulong AddWordImmediate(ulong op1, long signedImmediate)
+            {
+                uint sum = unchecked((uint)op1 + (uint)signedImmediate);
+                return SignExtendWord(sum);
+            }
+        }
+    }
+    """;
+byte[] addWordImmediateProbeBytes = Encoding.UTF8.GetBytes(addWordImmediateProbeSource);
+var addWordImmediateProbeInputs = new PinnedRoslynCandidateInputs(
+    "owned/AddWordImmediateProbe.cs", "CW_INT06_AddWordImmediateProbe",
+    addWordImmediateProbeBytes, coreBytes);
+HardwareBindingEntry addWordImmediateProbeBinding = Binding(addWordImmediateProbeInputs,
+    "AddWordImmediate", ["System.UInt64", "System.Int64"], "System.UInt64", 64);
+HardwareFrontendResult addWordImmediateProbe = Extract(addWordImmediateProbeInputs,
+    addWordImmediateProbeBinding, pins);
+Check(addWordImmediateProbe.Admission.Verdict == HwAdmissionVerdict.Admitted &&
+      addWordImmediateProbe.CandidateDesign is not null,
+    "Generic AddWordImmediate source-shape probe outcome changed: " +
+    string.Join("; ", addWordImmediateProbe.Admission.Diagnostics.Select(d => d.Code + ":" + d.Message)));
+HwValidationResult addWordImmediateProbeValidation =
+    new FailClosedHardwareIrValidator().Validate(addWordImmediateProbe.CandidateDesign!);
+Check(addWordImmediateProbeValidation.Accepted && addWordImmediateProbeValidation.Validated is not null,
+    "Generic AddWordImmediate source-shape probe failed HWIR validation");
+Func<ulong, long, ulong> addWordImmediateProbeReference = (op1, signedImmediate) =>
+    unchecked((ulong)(long)(int)unchecked((uint)op1 + (uint)signedImmediate));
+ulong[] addWordImmediateProbeWords = [0UL, 1UL, 0x7fff_ffffUL, 0x8000_0000UL,
+    0xffff_ffffUL, 0x1_0000_0000UL, ulong.MaxValue];
+long[] addWordImmediateProbeImmediates = [long.MinValue, int.MinValue, -1, 0, 1,
+    int.MaxValue, (long)uint.MaxValue, long.MaxValue];
+int addWordImmediateProbeVectors = 0;
+foreach (ulong op1 in addWordImmediateProbeWords)
+foreach (long immediate in addWordImmediateProbeImmediates)
+{
+    Check((ulong)Evaluate(addWordImmediateProbe.CandidateDesign!, op1, immediate) ==
+          addWordImmediateProbeReference(op1, immediate),
+        $"Generic AddWordImmediate source-shape differential failed op1=0x{op1:x16}, immediate={immediate}");
+    addWordImmediateProbeVectors++;
+}
+Console.WriteLine($"A10 generic AddWordImmediate source-shape probe: ADMITTED; validated; {addWordImmediateProbeVectors}/{addWordImmediateProbeVectors} edge vectors PASS; Golden specialized parity=NotRun (its fixture exercises GoldenAddWordCandidateCompiler, not this generic frontend).");
+
 var extraSpecs = new (string Name, string[] Parameters, string ReturnType, int Width, string Sign)[]
 {
     ("ShiftLeft32", ["System.UInt32", "System.Int32"], "System.UInt32", 32, "unsigned"),
@@ -319,6 +556,7 @@ var extraSpecs = new (string Name, string[] Parameters, string ReturnType, int W
     ("WrapByte", ["System.Int32"], "System.Byte", 8, "unsigned"),
     ("GetLow", ["System.Int32"], "System.Byte", 8, "unsigned"),
     ("GetLowU16", ["System.UInt16"], "System.Byte", 8, "unsigned"),
+    ("ExtractLowOctet", ["System.UInt16"], "System.Byte", 8, "unsigned"),
     ("JoinOctets", ["System.Byte", "System.Byte"], "System.UInt16", 16, "unsigned")
 };
 Dictionary<string, HardwareFrontendResult> extras = extraSpecs.ToDictionary(s => s.Name,
@@ -1163,6 +1401,7 @@ Check(new FailClosedHardwareIrValidator().Validate(wrongGetLowMask).Accepted,
 Check((byte)Evaluate(wrongGetLowMask, -1) != independentGetLow(-1),
     "Independent low-byte differential did not detect a truncated mask mutation");
 HwDesign getLowU16 = extras["GetLowU16"].CandidateDesign!;
+HwDesign extractLowOctet = extras["ExtractLowOctet"].CandidateDesign!;
 const string independentGetLowU16Source = "namespace IndependentReference { public static class BitLogic { " +
     "public static byte ProjectLowByte(ushort input) => unchecked((byte)((uint)input & 0xffu)); } }";
 SyntaxTree independentGetLowU16Tree = CSharpSyntaxTree.ParseText(independentGetLowU16Source,
@@ -1184,7 +1423,10 @@ for (int value = 0; value <= ushort.MaxValue; value++)
     Check((byte)Evaluate(getLowU16, lowWord) == independentGetLowU16(lowWord),
         "GetLowU16 differed from independent unsigned-mask reference at 0x" +
         lowWord.ToString("x4", System.Globalization.CultureInfo.InvariantCulture));
-    vectors++;
+    Check((byte)Evaluate(extractLowOctet, lowWord) == independentGetLowU16(lowWord),
+        "Renamed ushort-to-byte scalar lowering differed from independent unsigned-mask reference at 0x" +
+        lowWord.ToString("x4", System.Globalization.CultureInfo.InvariantCulture));
+    vectors += 2;
 }
 HwModule getLowU16Module = getLowU16.Modules.Single();
 HwConstantNode getLowU16Mask = getLowU16Module.Nodes.OfType<HwConstantNode>().Single(x =>

@@ -220,6 +220,7 @@ public static class WindowsAppContainerProcessHostV1
             if ((File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0 ||
                 !System.IO.Path.GetDirectoryName(root)!.Equals(temp, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("Fresh sandbox root is not an ordinary direct TEMP child.");
+            EnsureOrdinaryAncestorChain(root);
             SecurityIdentifier user = WindowsIdentity.GetCurrent().User ??
                 throw new InvalidDataException("Current Windows user SID is unavailable.");
             SecurityIdentifier system = new(WellKnownSidType.LocalSystemSid, null);
@@ -275,6 +276,7 @@ public static class WindowsAppContainerProcessHostV1
                 throw new InvalidOperationException("CreateAppContainerProfile failed: HRESULT 0x" + createHr.ToString("X8"));
             sidText = SidText(sid);
             var packageSid = new SecurityIdentifier(sid);
+            ApplySandboxPathAnchorGrant(request, packageSid, snapshots);
             ApplyGrantSnapshots(request, packageSid, snapshots);
             if (request.ExternalWorkingDirectoryAlias is not null)
             {
@@ -692,6 +694,22 @@ public static class WindowsAppContainerProcessHostV1
         }
     }
 
+    private static void ApplySandboxPathAnchorGrant(Request request, SecurityIdentifier sid,
+        List<AclSnapshot> snapshots)
+    {
+        // Core capture rejects reparse points by checking every path component. The AppContainer
+        // root is intentionally private, so give this package SID only enough access to inspect
+        // that exact directory's security descriptor, attributes and traverse it. Do not inherit
+        // the rule and do not grant directory listing or data access. The original DACL is restored.
+        string root = System.IO.Path.GetFullPath(request.Sandbox.Root);
+        DirectorySecurity security = new DirectoryInfo(root).GetAccessControl(AccessControlSections.Access);
+        snapshots.Add(new(root, security.GetSecurityDescriptorSddlForm(AccessControlSections.Access), IsFile: false));
+        security.AddAccessRule(new FileSystemAccessRule(sid,
+            FileSystemRights.Traverse | FileSystemRights.ReadAttributes | FileSystemRights.ReadPermissions,
+            InheritanceFlags.None, PropagationFlags.None, AccessControlType.Allow));
+        new DirectoryInfo(root).SetAccessControl(security);
+    }
+
     private static (string AliasPath, string TargetPath) CreateExternalWorkingDirectoryAlias(
         Request request, SecurityIdentifier sid, List<AclSnapshot> snapshots)
     {
@@ -829,6 +847,9 @@ public static class WindowsAppContainerProcessHostV1
             ["PATH"] = Environment.GetFolderPath(Environment.SpecialFolder.System)
         };
         foreach ((string key, string value) in request.Environment) values[key] = value;
+        // This is a host-owned boundary; a request cannot replace it with an arbitrary root.
+        values[AppContainerPathBoundaryV1.SandboxRootEnvironmentVariable] =
+            System.IO.Path.GetFullPath(request.Sandbox.Root);
         var block = new StringBuilder();
         foreach ((string key, string value) in values) block.Append(key).Append('=').Append(value).Append('\0');
         block.Append('\0');
@@ -842,6 +863,7 @@ public static class WindowsAppContainerProcessHostV1
         if (!lease.Active || !System.IO.Path.GetDirectoryName(root)!.Equals(temp, StringComparison.OrdinalIgnoreCase) ||
             (File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0)
             throw new InvalidDataException("Sandbox lease is stale, moved, or not a direct ordinary TEMP child.");
+        EnsureOrdinaryAncestorChain(root);
         string actualAcl = new DirectoryInfo(root).GetAccessControl(AccessControlSections.Access)
             .GetSecurityDescriptorSddlForm(AccessControlSections.Access);
         if (!actualAcl.Equals(lease.PrivateAclSddl, StringComparison.Ordinal))
@@ -850,6 +872,22 @@ public static class WindowsAppContainerProcessHostV1
         if (!File.Exists(marker) || (File.GetAttributes(marker) & FileAttributes.ReparsePoint) != 0 ||
             !File.ReadAllText(marker, Encoding.ASCII).Equals(lease.Nonce, StringComparison.Ordinal))
             throw new InvalidDataException("Fresh TEMP sandbox marker is missing or altered.");
+    }
+
+    private static void EnsureOrdinaryAncestorChain(string path)
+    {
+        FileSystemInfo? current = Directory.Exists(path) ? new DirectoryInfo(path) : new FileInfo(path);
+        while (current is not null)
+        {
+            if ((current.Attributes & FileAttributes.ReparsePoint) != 0)
+                throw new InvalidDataException("Sandbox path ancestry contains a reparse point: " + path);
+            current = current switch
+            {
+                FileInfo file => file.Directory,
+                DirectoryInfo directory => directory.Parent,
+                _ => null
+            };
+        }
     }
 
     private static void EnsureNoUnlistedReparsePoint(string directory, string root,

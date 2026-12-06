@@ -7,6 +7,7 @@ using System.Text.Json;
 using System.Xml;
 using System.Xml.Linq;
 using CircuitWeave.Frontend.Roslyn;
+using CircuitWeave.Frontend.Roslyn.Bridge;
 using CircuitWeave.Contracts;
 
 namespace CircuitWeave.Cli;
@@ -508,6 +509,7 @@ public static class CSharpHlsProjectCaptureV1
         string targetFramework, string configuration, string referencePackPath, string sdkVersion,
         string? pinnedDotnetRoot = null, string? pinnedGraphRoot = null)
     {
+        using IDisposable pathBoundary = AppContainerPathBoundaryV1.BeginCaptureScope();
         if (targetFramework is not ("net10.0" or "net11.0"))
             throw new InvalidDataException("Top-level C# HLS capture requires the pinned net10.0 or net11.0 target framework.");
         string? graphRoot = null;
@@ -2626,18 +2628,8 @@ public static class CSharpHlsProjectCaptureV1
 
     private static void EnsureNoReparse(string path)
     {
-        FileSystemInfo? current = Directory.Exists(path) ? new DirectoryInfo(path) : new FileInfo(path);
-        while (current is not null)
-        {
-            if ((current.Attributes & FileAttributes.ReparsePoint) != 0)
-                throw new InvalidDataException("Reparse points are not allowed in captured project inputs: " + path);
-            current = current switch
-            {
-                FileInfo file => file.Directory,
-                DirectoryInfo directory => directory.Parent,
-                _ => null
-            };
-        }
+        AppContainerPathBoundaryV1.EnsureNoReparse(path,
+            "Reparse points are not allowed in captured project inputs");
     }
 
     private static void VerifyCapturedFilePin(string path, string expectedSha256)
