@@ -785,7 +785,7 @@ try
         PersistArtifact("CW_8080_ROSLYN_REQUEST_DEST", roslynRequestBytes);
         PersistArtifact("CW_8080_ROSLYN_RESULT_DEST", roslynResultBytes);
         Console.WriteLine("APP_CONTAINER_8080_ROSLYN_RESULT " + Encoding.UTF8.GetString(roslynResultBytes));
-        Console.WriteLine("PASS CandidateOnly Roslyn extracted GetLow(ushort) from captured Csc bytes and validated canonical HWIR; source commit remains NotEstablished.");
+        Console.WriteLine("PASS CandidateOnly Roslyn extracted and semantically checked GetLow(ushort) from captured Csc bytes; canonical HWIR remains NotRun because v0.1 requires a pinned commit.");
         Console.WriteLine("APP_CONTAINER_8080_CSC_INPUTS " + JsonSerializer.Serialize(new
         {
             cscInputsManifestSha256, cscCommandSha256, sourceCount = sourceInputRows.Count,

@@ -289,6 +289,18 @@ Check(first.VersionToolAudit is not null && first.ExportToolAudit is not null &&
     first.ExportToolAudit.StdoutSha256 == first.SystemVerilogSha256 &&
     first.VersionToolAudit.ToolId == first.ExportToolAudit.ToolId,
     "Positive native P10 ToolBridge must return both matching process audits.");
+// A conflict on the second owned output happens after the SV was created.
+// Roll back only this invocation's partial file and preserve the foreign path.
+var rollbackRoot = Path.Combine(args[3], "cw-int08-rollback");
+Directory.CreateDirectory(rollbackRoot);
+var protectedFileList = Path.Combine(rollbackRoot, "scalar_addw.f");
+File.WriteAllText(protectedFileList, "protected-existing-filelist");
+Refuses(() => CirctCandidateWorkspace.Materialize(
+    golden.ValidatedHwir, first, rollbackRoot), "HWC0716");
+Check(!File.Exists(Path.Combine(rollbackRoot, "scalar_addw.sv")) &&
+    File.ReadAllText(protectedFileList) == "protected-existing-filelist",
+    "failed materialization rolls back only its own earlier output");
+
 // CW-INT-08 partial delivery: actual P00 native CIRCT output is sealed
 // into an owned candidate workspace. This does NOT enable production native
 // execution (CW-INT-14 isolation remains required) or promote any RTL.

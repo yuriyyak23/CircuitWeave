@@ -40,6 +40,23 @@ Check(actual.Accepted && actual.Validated is not null &&
       actual.Validated.CanonicalDigest.Length == 64, "canonical scalar candidate accepted");
 Check(actual.Validated.CanonicalDigest == validator.Validate(design).Validated!.CanonicalDigest,
     "deterministic replay");
+var prototype = new FailClosedHardwareIrValidator().ValidatePrototypeCandidate(
+    design with { Modules = [module with { Origin = origin with { Commit = "NotEstablished" } }] });
+if (!prototype.Accepted || prototype.Validated is not { Status: "CandidateOnly" } candidate)
+    throw new Exception("prototype candidate keeps unestablished revision explicit");
+var envelope = PrototypeCandidateEnvelopeV1Codec.Create(candidate,
+    new string('b', 64), new string('c', 64), "CircuitWeave.Core/Prototype");
+var envelopeBytes = PrototypeCandidateEnvelopeV1Codec.Serialize(envelope);
+var envelopeRoundTrip = PrototypeCandidateEnvelopeV1Codec.Deserialize(envelopeBytes);
+Check(envelopeRoundTrip == envelope && envelopeRoundTrip.CanonicalHwirStatus == "NotRun" &&
+      envelopeRoundTrip.SourceRevision == "NotEstablished",
+    "versioned provenance envelope round-trips without claiming canonical HWIR");
+try
+{
+    PrototypeCandidateEnvelopeV1Codec.Serialize(envelope with { CanonicalHwirStatus = "Passed" });
+    throw new Exception("prototype envelope promoted canonical HWIR status");
+}
+catch (HwCanonicalException e) when (e.Code == "HWI0410") { }
 void Refuses(HwDesign candidate, string expected)
 {
     var result = validator.Validate(candidate);
@@ -55,10 +72,10 @@ var locatedNodes = nodes.Select(n => n is HwOperationNode op
 Check(validator.Validate(With(module with { Nodes = locatedNodes })).Accepted,
     "exact primary origin may carry operation coordinates");
 Refuses(With(module with { Nodes = nodes.Select(n => n is HwOperationNode op && op.Id == "sum"
-    ? op with { Origin = origin with { IdentityDigest = new string('b', 64), Line = 25, Column = 12 } }
+    ? op with { Origin = origin with { IdentityDigest = new string('b', 63), Line = 25, Column = 12 } }
     : n).ToArray() }), "HWI0201");
 Refuses(With(module with { Nodes = nodes.Select(n => n is HwOperationNode op && op.Id == "sum"
-    ? op with { Origin = origin with { Role = HwSourceRole.DependencyBody, Line = 25, Column = 12 } }
+    ? op with { Origin = origin with { Commit = new string('b', 40), Line = 25, Column = 12 } }
     : n).ToArray() }), "HWI0201");
 Refuses(With(module with { Nodes = nodes.Select(n => n is HwOperationNode op && op.Id == "sum"
     ? op with { Origin = origin with { Line = 25, Column = null } }

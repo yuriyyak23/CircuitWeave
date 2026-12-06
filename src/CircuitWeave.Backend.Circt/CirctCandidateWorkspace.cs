@@ -96,52 +96,69 @@ public static class CirctCandidateWorkspace
         string svPath = Path.Combine(root, svName);
         string listPath = Path.Combine(root, listName);
         cancellationToken.ThrowIfCancellationRequested();
+        bool createdSv = false;
+        bool createdList = false;
+        bool committed = false;
         try
         {
-            WriteNew(svPath, svBytes, cancellationToken);
-            WriteNew(listPath, listBytes, cancellationToken);
-        }
-        catch (IOException error)
-        {
-            throw new CirctScalarCandidateException("HWC0716",
-                "Exclusive candidate-file creation refused: " + error.GetType().Name);
-        }
-        catch (UnauthorizedAccessException error)
-        {
-            throw new CirctScalarCandidateException("HWC0716",
-                "Candidate workspace access refused: " + error.GetType().Name);
-        }
+            try
+            {
+                WriteNew(svPath, svBytes, cancellationToken, () => createdSv = true);
+                WriteNew(listPath, listBytes, cancellationToken, () => createdList = true);
+            }
+            catch (IOException error)
+            {
+                throw new CirctScalarCandidateException("HWC0716",
+                    "Exclusive candidate-file creation refused: " + error.GetType().Name);
+            }
+            catch (UnauthorizedAccessException error)
+            {
+                throw new CirctScalarCandidateException("HWC0716",
+                    "Candidate workspace access refused: " + error.GetType().Name);
+            }
 
-        // Read the real on-disk bytes back, rather than hashing an assumed
-        // process stdout or returning the unverifiable in-memory candidate.
-        byte[] actualSv = ReadChecked(root, svName, MaxRtlBytes, cancellationToken);
-        byte[] actualList = ReadChecked(root, listName, 4096, cancellationToken);
-        if (!actualSv.AsSpan().SequenceEqual(svBytes) ||
-            !actualList.AsSpan().SequenceEqual(listBytes))
-            Refuse("HWC0716", "Candidate changed during workspace materialization.");
-        string svHash = Hash(actualSv);
-        string listHash = Hash(actualList);
-        string lowering = ComputeLoweringDigest(canonical, design.CanonicalDigest,
-            lowered.ContentDigest, emitted.CirctExecutableSha256,
-            emitted.VersionToolAudit!.ToolId, emitted.VersionToolAudit.StdoutSha256!,
-            svName, svHash, listName, listHash);
+            // Read the real on-disk bytes back, rather than hashing an assumed
+            // process stdout or returning the unverifiable in-memory candidate.
+            byte[] actualSv = ReadChecked(root, svName, MaxRtlBytes, cancellationToken);
+            byte[] actualList = ReadChecked(root, listName, 4096, cancellationToken);
+            if (!actualSv.AsSpan().SequenceEqual(svBytes) ||
+                !actualList.AsSpan().SequenceEqual(listBytes))
+                Refuse("HWC0716", "Candidate changed during workspace materialization.");
+            string svHash = Hash(actualSv);
+            string listHash = Hash(actualList);
+            string lowering = ComputeLoweringDigest(canonical, design.CanonicalDigest,
+                lowered.ContentDigest, emitted.CirctExecutableSha256,
+                emitted.VersionToolAudit!.ToolId, emitted.VersionToolAudit.StdoutSha256!,
+                svName, svHash, listName, listHash);
 
-        // HardwareBackendResult.Accepted is the historical SPI emission bit;
-        // it does not mean independently accepted RTL or Verified binding.
-        HardwareBackendResult candidate = new(true,
-            [new RtlSourceFile(svName, Encoding.UTF8.GetString(actualSv), svHash)],
-            [], lowering);
-        Receipt receipt = new(candidate, listName, listHash,
-            canonical, design.CanonicalDigest, lowered.ContentDigest,
-            emitted.CirctExecutableSha256, module.Name)
+            // HardwareBackendResult.Accepted is the historical SPI emission bit;
+            // it does not mean independently accepted RTL or Verified binding.
+            HardwareBackendResult candidate = new(true,
+                [new RtlSourceFile(svName, Encoding.UTF8.GetString(actualSv), svHash)],
+                [], lowering);
+            Receipt receipt = new(candidate, listName, listHash,
+                canonical, design.CanonicalDigest, lowered.ContentDigest,
+                emitted.CirctExecutableSha256, module.Name)
+            {
+                VersionToolAudit = emitted.VersionToolAudit,
+                ExportToolAudit = emitted.ExportToolAudit,
+                VersionAuditSha256 = emitted.VersionToolAudit!.DeterministicDigest,
+                ExportAuditSha256 = emitted.ExportToolAudit!.DeterministicDigest
+            };
+            RecheckAgainstDesign(design, receipt, root, cancellationToken);
+            committed = true;
+            return receipt;
+        }
+        finally
         {
-            VersionToolAudit = emitted.VersionToolAudit,
-            ExportToolAudit = emitted.ExportToolAudit,
-            VersionAuditSha256 = emitted.VersionToolAudit!.DeterministicDigest,
-            ExportAuditSha256 = emitted.ExportToolAudit!.DeterministicDigest
-        };
-        RecheckAgainstDesign(design, receipt, root, cancellationToken);
-        return receipt;
+            // A failed/cancelled materialization must not strand half a candidate.
+            // Delete only paths whose CreateNew succeeded in this invocation.
+            if (!committed)
+            {
+                TryDeleteOwned(svPath, createdSv);
+                TryDeleteOwned(listPath, createdList);
+            }
+        }
     }
 
     /// <summary>Check live bytes, filelist and symlinks again before consuming a candidate.</summary>
@@ -265,13 +282,23 @@ public static class CirctCandidateWorkspace
     private static bool IsSha256(string? value) =>
         value is { Length: 64 } && value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
 
-    private static void WriteNew(string path, byte[] bytes, CancellationToken token)
+    private static void WriteNew(string path, byte[] bytes, CancellationToken token,
+        Action created)
     {
         token.ThrowIfCancellationRequested();
         using FileStream file = new(path, FileMode.CreateNew,
             FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough);
+        created();
         file.Write(bytes);
         file.Flush(flushToDisk: true);
+    }
+
+    private static void TryDeleteOwned(string path, bool owned)
+    {
+        if (!owned) return;
+        try { File.Delete(path); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
     }
 
     private static byte[] ReadChecked(string root, string relative, int maximum,

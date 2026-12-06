@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using CircuitWeave.Contracts;
 
 namespace CircuitWeave.HWIR;
@@ -29,7 +31,9 @@ internal sealed class BoundedHwirSemanticValidator : IHardwareIrValidator
         HwValidationResult result = ValidateCore(design, allowPrototypeProvenanceGap: true,
             cancellationToken);
         return result.Accepted && result.Validated is { } validated
-            ? new(true, new HwPrototypeValidatedDesign(validated.Design, validated.CanonicalDigest,
+            ? new(true, new HwPrototypeValidatedDesign(validated.Design,
+                Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(
+                    "CircuitWeave/HWIR/prototype-candidate/v1\n" + validated.CanonicalDigest))),
                 "CandidateOnly", ["git-commit"]), [])
             : new(false, null, result.Diagnostics);
     }
