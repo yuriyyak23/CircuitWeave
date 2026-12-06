@@ -67,6 +67,9 @@ public static class WindowsAppContainerProcessHostV1
         /// <summary>Cancellation stops the whole assigned Job Object and is always a refusal.</summary>
         public CancellationToken CancellationToken { get; init; }
 
+        /// <summary>A bounded kill-on-close process tree; defaults to a single process.</summary>
+        public int ActiveProcessLimit { get; init; } = 1;
+
         /// <summary>Exact sandbox-relative directory junctions allowed inside granted trees.</summary>
         public ImmutableArray<DirectoryJunctionGrant> DirectoryJunctions { get; init; } = [];
 
@@ -309,7 +312,7 @@ public static class WindowsAppContainerProcessHostV1
                 BasicLimitInformation = new JobBasicLimitInformation
                 {
                     LimitFlags = JobLimitActiveProcess | JobLimitJobMemory | JobLimitKillOnClose,
-                    ActiveProcessLimit = 1
+                    ActiveProcessLimit = checked((uint)request.ActiveProcessLimit)
                 },
                 JobMemoryLimit = new UIntPtr(checked((ulong)request.JobMemoryLimitBytes))
             };
@@ -467,8 +470,9 @@ public static class WindowsAppContainerProcessHostV1
         if (request.Arguments.IsDefault || request.Arguments.Length > 4096 ||
             request.Arguments.Any(value => value is null || value.Length > 32_768 || value.IndexOf('\0') >= 0))
             throw new InvalidDataException("Argument vector is malformed or outside supported bounds.");
-        if (request.TimeoutSeconds is < 1 or > 600 || request.JobMemoryLimitBytes is < (64L << 20) or > (16L << 30))
-            throw new InvalidDataException("Timeout or job memory limit is outside its supported bound.");
+        if (request.TimeoutSeconds is < 1 or > 600 || request.JobMemoryLimitBytes is < (64L << 20) or > (16L << 30) ||
+            request.ActiveProcessLimit is < 1 or > 16)
+            throw new InvalidDataException("Timeout, process-tree bound, or job memory limit is outside its supported bound.");
         if (request.ReadRoots.IsDefaultOrEmpty || request.WriteRoots.IsDefaultOrEmpty ||
             request.ReadRoots.Length + request.WriteRoots.Length > 64)
             throw new InvalidDataException("Explicit bounded read and write ACL roots are required.");
@@ -567,7 +571,7 @@ public static class WindowsAppContainerProcessHostV1
             if (name is "DOTNET_CLI_HOME" or "NUGET_PACKAGES" or "USERPROFILE" or "APPDATA" or "LOCALAPPDATA" or "TEMP" or "TMP" or "PROGRAMFILES(X86)" or "PROGRAMFILES")
             {
                 string path = System.IO.Path.GetFullPath(value);
-                bool writeHome = name is "DOTNET_CLI_HOME" or "USERPROFILE" or "APPDATA" or "LOCALAPPDATA" or "TEMP" or "TMP";
+                bool writeHome = name is "DOTNET_CLI_HOME" or "NUGET_PACKAGES" or "USERPROFILE" or "APPDATA" or "LOCALAPPDATA" or "TEMP" or "TMP";
                 ImmutableArray<DirectoryGrant> grants = writeHome ? request.WriteRoots : request.ReadRoots;
                 if (!IsUnder(path, root) || !Directory.Exists(path) || !grants.Any(grant => IsUnder(path, grant.Path)))
                     throw new InvalidDataException(name + " must resolve inside a matching explicit sandbox ACL grant.");
