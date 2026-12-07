@@ -3,6 +3,7 @@ using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using CircuitWeave.Bindings;
 using CircuitWeave.Backend;
 using CircuitWeave.Backend.Circt;
@@ -13,6 +14,7 @@ using CircuitWeave.HWIR;
 using CircuitWeave.ToolBridge;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.FlowAnalysis;
 using Microsoft.CodeAnalysis.Operations;
 
@@ -92,6 +94,35 @@ const string Original = """
                 if (true) return value ^ 0x5a5a5a5au;
                 else return (new uint[1])[0];
             }
+            public static uint NestedConstantReturnBranch(uint value)
+            {
+                if (value != 0u)
+                {
+                    if (true) return value ^ 0x5a5a5a5au;
+                    else return (new uint[1])[0];
+                }
+                else return value;
+            }
+            public static uint SwitchStatement(uint value)
+            {
+                switch (value)
+                {
+                    case 0u: return 0x13579bdfu;
+                    case 1u: return value ^ 0x5a5a5a5au;
+                    default: return unchecked(value + 7u);
+                }
+            }
+            public static byte SwitchAssignedMerge(byte selector)
+            {
+                byte selected;
+                switch (selector)
+                {
+                    case 0: selected = 0x15; break;
+                    case 1: selected = unchecked((byte)(selector ^ 0x5a)); break;
+                    default: selected = unchecked((byte)(selector + 7)); break;
+                }
+                return unchecked((byte)(selected ^ 0x33));
+            }
             public static int AtLeastSigned(int a, int b) => a >= b ? a : b;
             public static int MaxSigned(int a, int b) => a > b ? a : b;
             public static bool SignedLessThanUnsigned(int signedValue, uint unsignedValue) => signedValue < unsignedValue;
@@ -109,6 +140,12 @@ const string Original = """
             public static bool NotBoolean(bool value) => !value;
             public static bool LogicalAnd(bool left, bool right) => left && right;
             public static bool LogicalOr(bool left, bool right) => left || right;
+            public static int ShortCircuitRhsCalls;
+            public static int ShortCircuitRhsDivisor;
+            public static bool FalseAndCountingRhs() =>
+                false && (++ShortCircuitRhsCalls + (1 / ShortCircuitRhsDivisor) > 0);
+            public static bool TrueOrCountingRhs() =>
+                true || (++ShortCircuitRhsCalls + (1 / ShortCircuitRhsDivisor) > 0);
             public static bool NestedBoolean(bool a, bool b, bool c) => !(a && (b || !c)) || (a == c && b != c);
             public static long Negate64(long value) => unchecked(-value);
             public static char MinChar(char a, char b) => a <= b ? a : b;
@@ -435,6 +472,2277 @@ else
 string addiwGoldenPeContextErrorSample = string.Join(" | ", addiwGoldenPeContextErrors.Take(3)
     .Select(diagnostic => diagnostic.Id + ":" + diagnostic.GetMessage()));
 Console.WriteLine($"A10 pinned Golden AddWordImmediate: exact-source-only=REFUSED (HWR0603); exact source + pinned PE metadata context={(addiwGoldenPeContextCandidate.Admission.Verdict == HwAdmissionVerdict.Admitted ? "ADMITTED" : "REFUSED")} ({addiwGoldenPeContextErrors.Length} compiler errors, {addiwGoldenPeContextVectors}/{addiwGoldenVectorCount} independent PE vectors, candidate design SHA-256={addiwGoldenPeContextDesignSha256 ?? "NotProduced"}, System.Runtime ref SHA-256={systemRuntimeReferenceSha256}, System.Private.CoreLib ref SHA-256={coreLibraryReferenceSha256}, xor mutation mismatch vector={addiwGoldenPeContextMutationVector}); first diagnostics={addiwGoldenPeContextErrorSample}; actual PE MethodDef 0x06001833 matches all {addiwGoldenVectorCount}/{addiwGoldenVectorCount}; original Csc closure parity=NotEstablished.");
+
+// U4/A10 SRAIW differential reuses the exact pinned source and PE established
+// above for AddWordImmediate, while selecting the distinct SRAIW MethodDef.
+const string sraiwName = "ShiftRightArithmeticWordImmediate";
+const string sraiwRepositoryRelativePath =
+    "artifacts/processor-20261114/shiftright-arithmetic-word-immediate-20261124";
+string sraiwEvidenceRoot = System.IO.Path.Combine(coreRoot.FullName, sraiwRepositoryRelativePath);
+string sraiwVectorPath = System.IO.Path.Combine(sraiwEvidenceRoot, "output/golden-vectors.txt");
+byte[] sraiwVectorBytes = File.ReadAllBytes(sraiwVectorPath);
+Check(Sha(sraiwVectorBytes) == "6441381636dfb27c9fe0086ecaf273734d91cdfd8a67fe8adff624b4b2e8cbaa",
+    "Pinned SRAIW actual-PE vector bytes changed.");
+using JsonDocument sraiwOracleMetadata = JsonDocument.Parse(File.ReadAllBytes(
+    System.IO.Path.Combine(sraiwEvidenceRoot, "oracle.stdout")));
+Check(sraiwOracleMetadata.RootElement.GetProperty("method").GetString() == sraiwName &&
+      sraiwOracleMetadata.RootElement.GetProperty("token").GetString() == "0x0600183e" &&
+      sraiwOracleMetadata.RootElement.GetProperty("mvid").GetGuid() == Guid.Parse("0c68887d-128e-4a50-add2-d38aafc99d72") &&
+      sraiwOracleMetadata.RootElement.GetProperty("count").GetInt32() == 8362 &&
+      sraiwOracleMetadata.RootElement.GetProperty("peSha256").GetString() == Sha(addiwGoldenPeBytes),
+    "Pinned SRAIW actual-PE oracle identity changed.");
+IMethodSymbol sraiwMethodSymbol = addiwGoldenPeContextCompilation.GetTypeByMetadataName(addiwGoldenType)!
+    .GetMembers(sraiwName).OfType<IMethodSymbol>().Single(method =>
+        method.Parameters.Select(parameter => RoslynHardwareSymbolFingerprint.CanonicalType(parameter.Type))
+            .SequenceEqual(addiwGoldenParameters, StringComparer.Ordinal) &&
+        RoslynHardwareSymbolFingerprint.CanonicalType(method.ReturnType) == "System.UInt64");
+HardwareBindingSource sraiwSourceIdentity = addiwGoldenSourceIdentity with
+{
+    Member = sraiwName,
+    ParameterTypes = ["System.UInt64", "System.Int64"],
+    ReturnType = "System.UInt64"
+};
+string sraiwTreeDigest = RoslynHardwareSymbolFingerprint.ComputeSourceDigest(
+    addiwGoldenPeContextCompilation.SyntaxTrees.Single());
+sraiwSourceIdentity = sraiwSourceIdentity with
+{
+    SourceDigest = sraiwTreeDigest,
+    SymbolDigest = RoslynHardwareSymbolFingerprint.ComputeSymbolDigest(
+        sraiwMethodSymbol, sraiwSourceIdentity, sraiwTreeDigest)
+};
+HardwareBindingEntry sraiwGenericBinding = addiwGoldenBinding with
+{
+    BindingId = "cw-int06-pinned-golden-sraiw-generic",
+    Source = sraiwSourceIdentity,
+    Hardware = addiwGoldenBinding.Hardware with
+    {
+        SemanticId = "test-only-pinned-golden-sraiw-generic",
+        ModuleName = "test_pinned_golden_sraiw"
+    }
+};
+HardwareFrontendResult sraiwGeneric = Extract(addiwGoldenPeContextInputs, sraiwGenericBinding, pins);
+Check(sraiwGeneric.Admission.Verdict == HwAdmissionVerdict.Admitted &&
+      sraiwGeneric.CandidateDesign is not null,
+    "Generic SRAIW Roslyn candidate refused: " +
+    string.Join(" | ", sraiwGeneric.Admission.Diagnostics.Select(d => d.Code + ":" + d.Message)));
+HwDesign sraiwGenericDesign = sraiwGeneric.CandidateDesign!;
+Check(new FailClosedHardwareIrValidator().Validate(sraiwGenericDesign).Accepted,
+    "Generic SRAIW Roslyn candidate failed strict HWIR validation.");
+Assembly sraiwGoldenAssembly = Assembly.Load(addiwGoldenPeBytes);
+MethodInfo sraiwGoldenMethod = sraiwGoldenAssembly.GetType(addiwGoldenType, true)!
+    .GetMethod(sraiwName, BindingFlags.NonPublic | BindingFlags.Static)!;
+Check(sraiwGoldenMethod.MetadataToken == 0x0600183e &&
+      sraiwGoldenMethod.ReturnType == typeof(ulong) &&
+      sraiwGoldenMethod.GetParameters().Select(parameter => parameter.ParameterType)
+          .SequenceEqual([typeof(ulong), typeof(long)]),
+    "Pinned SRAIW PE MethodDef signature changed.");
+Func<ulong, long, ulong> sraiwGoldenDelegate =
+    sraiwGoldenMethod.CreateDelegate<Func<ulong, long, ulong>>();
+using MemoryStream sraiwSourceOraclePe = new();
+Check(addiwGoldenPeContextCompilation.Emit(sraiwSourceOraclePe).Success,
+    "Exact pinned SRAIW source failed independent Roslyn C# oracle emission.");
+Assembly sraiwSourceOracleAssembly = Assembly.Load(sraiwSourceOraclePe.ToArray());
+Func<ulong, long, ulong> sraiwSourceOracle = sraiwSourceOracleAssembly.GetType(addiwGoldenType)!
+    .GetMethod(sraiwName, BindingFlags.NonPublic | BindingFlags.Static)!
+    .CreateDelegate<Func<ulong, long, ulong>>();
+HardwareBindingsManifest sraiwManifest = HardwareManifestCodec.LoadFile(
+    System.IO.Path.Combine(sraiwEvidenceRoot, "input/shiftright-arithmetic-word-immediate.bindings.v0.2.json"));
+HardwareBindingEntry sraiwSpecializedBinding = sraiwManifest.Bindings.Single(entry =>
+    entry.BindingId == "hybridcpu.scalar.shiftrightarithmeticwordimmediate.v1");
+GoldenAddWordCandidate sraiwSpecializedCandidate = new GoldenAddWordCandidateCompiler()
+    .CompileShiftRightArithmeticWordImmediate(addiwGoldenSource, sraiwSpecializedBinding,
+        sraiwManifest.Toolchain);
+HwDesign sraiwSpecializedDesign = sraiwSpecializedCandidate.ValidatedHwir.Design;
+Check(new FailClosedHardwareIrValidator().Validate(sraiwSpecializedDesign).Accepted,
+    "Specialized SRAIW Golden candidate failed strict HWIR validation.");
+int sraiwPinnedVectorCount = 0;
+foreach (string vectorLine in File.ReadLines(sraiwVectorPath))
+{
+    ulong[] row = vectorLine.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+        .Select(value => Convert.ToUInt64(value, 16)).ToArray();
+    Check(row.Length == 3 && sraiwGoldenDelegate(row[0], unchecked((long)row[1])) == row[2],
+        $"Pinned SRAIW PE/vector oracle mismatch at vector {sraiwPinnedVectorCount}.");
+    ulong generic = (ulong)Evaluate(sraiwGenericDesign, row[0], unchecked((long)row[1]));
+    ulong specialized = (ulong)Evaluate(sraiwSpecializedDesign, row[0], unchecked((long)row[1]));
+    ulong sourceOracle = sraiwSourceOracle(row[0], unchecked((long)row[1]));
+    Check(generic == row[2] && specialized == row[2] && sourceOracle == row[2],
+        $"SRAIW generic/specialized/source C# parity mismatch at pinned PE vector {sraiwPinnedVectorCount}.");
+    sraiwPinnedVectorCount++;
+}
+Check(sraiwPinnedVectorCount == 8362,
+    $"Expected 8,362 pinned SRAIW PE vectors; found {sraiwPinnedVectorCount}.");
+static ulong SraiwIndependentFormula(ulong op1, long signedImmediate)
+{
+    uint low32 = unchecked((uint)op1);
+    int signedLow32 = unchecked((int)low32);
+    int shift = (int)(unchecked((ulong)signedImmediate) & 31UL);
+    int shifted = signedLow32 >> shift;
+    return unchecked((ulong)(long)shifted);
+}
+ulong[] sraiwOp1Boundaries = [0UL, 1UL, 0x7fffffffUL, 0x80000000UL,
+    0xffffffffUL, 0x100000000UL, 0x1234567880000000UL, ulong.MaxValue];
+long[] sraiwCountBoundaries = [0, 1, 2, 15, 16, 30, 31, 32, 33, 63, 64,
+    -1, -2, -31, -32, long.MinValue, long.MaxValue];
+int sraiwBoundaryVectors = 0;
+foreach (ulong op1 in sraiwOp1Boundaries)
+foreach (long count in sraiwCountBoundaries)
+{
+    ulong expected = SraiwIndependentFormula(op1, count);
+    Check((ulong)Evaluate(sraiwGenericDesign, op1, count) == expected &&
+          (ulong)Evaluate(sraiwSpecializedDesign, op1, count) == expected &&
+          sraiwGoldenDelegate(op1, count) == expected && sraiwSourceOracle(op1, count) == expected,
+        $"SRAIW boundary mismatch op1=0x{op1:x16}, immediate={count}.");
+    sraiwBoundaryVectors++;
+}
+
+// Differential mutations challenge the emitted generic HWIR semantics.
+HwModule sraiwGenericModule = sraiwGenericDesign.Modules.Single();
+HwOperationNode[] sraiwArithmeticShifts = sraiwGenericModule.Nodes.OfType<HwOperationNode>()
+    .Where(operation => operation.Opcode == "ashr32_mask5").ToArray();
+Check(sraiwArithmeticShifts.Length == 1, "Generic SRAIW must emit exactly one arithmetic 32-bit masked shift.");
+string sraiwArithmeticShiftId = sraiwArithmeticShifts[0].Id;
+HwDesign sraiwLogicalShiftMutant = sraiwGenericDesign with
+{
+    Modules = sraiwGenericDesign.Modules.Select(module => module with
+    {
+        Nodes = module.Nodes.Select(node => node is HwOperationNode operation &&
+            operation.Id == sraiwArithmeticShiftId ? operation with { Opcode = "lshr32_mask5" } : node).ToArray()
+    }).ToArray()
+};
+Check(sraiwOp1Boundaries.Any(op1 => sraiwCountBoundaries.Any(count =>
+        (ulong)Evaluate(sraiwLogicalShiftMutant, op1, count) != SraiwIndependentFormula(op1, count))),
+    "SRAIW independent formula detects ashr32_mask5 to lshr32_mask5 mutation.");
+HwConstantNode[] sraiwMaskConstants = sraiwGenericModule.Nodes.OfType<HwConstantNode>()
+    .Where(constant => Convert.ToUInt64(constant.BitPattern, 2) == 31UL).ToArray();
+Check(sraiwMaskConstants.Length == 1, "Generic SRAIW must encode one exact low-five-bit mask constant.");
+string sraiwMaskId = sraiwMaskConstants[0].Id;
+HwDesign sraiwMask6Mutant = sraiwGenericDesign with
+{
+    Modules = sraiwGenericDesign.Modules.Select(module => module with
+    {
+        Nodes = module.Nodes.Select(node => node switch
+        {
+            HwConstantNode constant when constant.Id == sraiwMaskId =>
+                constant with { BitPattern = Convert.ToString(63, 2).PadLeft(constant.Type.Width, '0') },
+            HwOperationNode operation when operation.Id == sraiwArithmeticShiftId =>
+                operation with { Opcode = "ashr32_mask6" },
+            _ => node
+        }).ToArray()
+    }).ToArray()
+};
+Check(sraiwOp1Boundaries.Any(op1 => sraiwCountBoundaries.Any(count =>
+        (ulong)Evaluate(sraiwMask6Mutant, op1, count) != SraiwIndependentFormula(op1, count))),
+    "SRAIW independent formula detects mask5 to mask6 mutation.");
+HwOperationNode[] sraiwSignExtensions = sraiwGenericModule.Nodes.OfType<HwOperationNode>()
+    .Where(operation => operation.Opcode == "sext").ToArray();
+Check(sraiwSignExtensions.Length > 0, "Generic SRAIW must emit low-word sign extension.");
+HashSet<string> sraiwSignExtensionIds = sraiwSignExtensions.Select(operation => operation.Id)
+    .ToHashSet(StringComparer.Ordinal);
+HwDesign sraiwZeroExtensionMutant = sraiwGenericDesign with
+{
+    Modules = sraiwGenericDesign.Modules.Select(module => module with
+    {
+        Nodes = module.Nodes.Select(node => node is HwOperationNode operation &&
+            sraiwSignExtensionIds.Contains(operation.Id) ? operation with { Opcode = "zext" } : node).ToArray()
+    }).ToArray()
+};
+Check(sraiwOp1Boundaries.Any(op1 => sraiwCountBoundaries.Any(count =>
+        (ulong)Evaluate(sraiwZeroExtensionMutant, op1, count) != SraiwIndependentFormula(op1, count))),
+    "SRAIW independent formula detects removal of sign extension.");
+
+string sraiwRenamedName = sraiwName + "Renamed";
+byte[] sraiwRenamedSource = Encoding.UTF8.GetBytes(PinnedRoslynCandidateInputs.DecodeUtf8Source(addiwGoldenSource)
+    .Replace(sraiwName, sraiwRenamedName, StringComparison.Ordinal));
+PinnedRoslynCandidateInputs sraiwRenamedInputs = new(addiwGoldenSourcePath,
+    "CW_INT06_PinnedGoldenScalarAluOps_RenamedSraiw",
+    [(addiwGoldenSourcePath, sraiwRenamedSource, Sha(sraiwRenamedSource))],
+    [("refs/HybridCPU_ISE.dll", addiwGoldenPeBytes, Sha(addiwGoldenPeBytes)),
+     ("refs/System.Runtime.dll", systemRuntimeReferenceBytes, systemRuntimeReferenceSha256),
+     ("refs/core.dll", coreBytes, Sha(coreBytes))]);
+CSharpCompilation sraiwRenamedCompilation = CompilePinned(sraiwRenamedInputs);
+Check(!sraiwRenamedCompilation.GetDiagnostics().Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error),
+    "Renamed SRAIW exact-body C# source has compilation errors.");
+IMethodSymbol sraiwRenamedSymbol = sraiwRenamedCompilation.GetTypeByMetadataName(addiwGoldenType)!
+    .GetMembers(sraiwRenamedName).OfType<IMethodSymbol>().Single();
+HardwareBindingSource sraiwRenamedIdentity = sraiwSourceIdentity with
+{
+    Member = sraiwRenamedName,
+    Assembly = "CW_INT06_PinnedGoldenScalarAluOps_RenamedSraiw",
+    SourceDigest = RoslynHardwareSymbolFingerprint.ComputeSourceDigest(
+        sraiwRenamedCompilation.SyntaxTrees.Single())
+};
+sraiwRenamedIdentity = sraiwRenamedIdentity with
+{
+    SymbolDigest = RoslynHardwareSymbolFingerprint.ComputeSymbolDigest(
+        sraiwRenamedSymbol, sraiwRenamedIdentity, sraiwRenamedIdentity.SourceDigest)
+};
+HardwareBindingEntry sraiwRenamedBinding = sraiwGenericBinding with
+{
+    BindingId = "cw-int06-pinned-golden-sraiw-renamed",
+    Source = sraiwRenamedIdentity,
+    Hardware = sraiwGenericBinding.Hardware with { ModuleName = "test_pinned_golden_sraiw_renamed" }
+};
+HardwareFrontendResult sraiwRenamedGeneric = Extract(sraiwRenamedInputs, sraiwRenamedBinding, pins);
+Check(sraiwRenamedGeneric.Admission.Verdict == HwAdmissionVerdict.Admitted &&
+      sraiwRenamedGeneric.CandidateDesign is not null,
+    "Generic Roslyn lowering depended on the SRAIW method name: " +
+    string.Join(" | ", sraiwRenamedGeneric.Admission.Diagnostics.Select(d => d.Code + ":" + d.Message)));
+foreach (string vectorLine in File.ReadLines(sraiwVectorPath))
+{
+    ulong[] row = vectorLine.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+        .Select(value => Convert.ToUInt64(value, 16)).ToArray();
+    Check((ulong)Evaluate(sraiwRenamedGeneric.CandidateDesign!, row[0], unchecked((long)row[1])) == row[2],
+        "Renamed generic SRAIW body diverged from pinned Golden PE vector.");
+}
+try
+{
+    _ = new GoldenAddWordCandidateCompiler().CompileShiftRightArithmeticWordImmediate(
+        addiwGoldenSource, sraiwSpecializedBinding with { Source = sraiwRenamedIdentity },
+        sraiwManifest.Toolchain);
+    throw new InvalidOperationException("Specialized exact SRAIW binder accepted a renamed method identity.");
+}
+catch (GoldenAddWordCandidateException exception) when (exception.Code == "HWG0602") { }
+Console.WriteLine($"A10 SRAIW direct parity: generic IOperation, specialized Golden, pinned PE and independent compiled C# source matched {sraiwPinnedVectorCount} actual-PE vectors + {sraiwBoundaryVectors} signed/high-bit boundaries; ashr/lshr, mask6, and zero-extension mutations detected; renamed generic body admitted and specialized exact binder refused it.");
+
+const string srliwName = "ShiftRightLogicalWordImmediate";
+string srliwEvidenceRoot = System.IO.Path.Combine(coreRoot.FullName,
+    "artifacts/processor-20261114/shiftright-logical-word-immediate-20261124");
+string srliwVectorPath = System.IO.Path.Combine(srliwEvidenceRoot, "output/golden-vectors.txt");
+byte[] srliwVectorBytes = File.ReadAllBytes(srliwVectorPath);
+Check(Sha(srliwVectorBytes) == "6296d46a610978d528ababc930c5da266c1813383079ea976d7c157fa571cf45",
+    "Pinned SRLIW actual-PE vector bytes changed.");
+using JsonDocument srliwOracleMetadata = JsonDocument.Parse(File.ReadAllBytes(
+    System.IO.Path.Combine(srliwEvidenceRoot, "oracle.stdout")));
+Check(srliwOracleMetadata.RootElement.GetProperty("method").GetString() == srliwName &&
+      srliwOracleMetadata.RootElement.GetProperty("token").GetString() == "0x0600183d" &&
+      srliwOracleMetadata.RootElement.GetProperty("mvid").GetGuid() == Guid.Parse("0c68887d-128e-4a50-add2-d38aafc99d72") &&
+      srliwOracleMetadata.RootElement.GetProperty("count").GetInt32() == 8362 &&
+      srliwOracleMetadata.RootElement.GetProperty("peSha256").GetString() == Sha(addiwGoldenPeBytes),
+    "Pinned SRLIW actual-PE oracle identity changed.");
+IMethodSymbol srliwMethodSymbol = addiwGoldenPeContextCompilation.GetTypeByMetadataName(addiwGoldenType)!
+    .GetMembers(srliwName).OfType<IMethodSymbol>().Single(method =>
+        method.Parameters.Select(parameter => RoslynHardwareSymbolFingerprint.CanonicalType(parameter.Type))
+            .SequenceEqual(addiwGoldenParameters, StringComparer.Ordinal) &&
+        RoslynHardwareSymbolFingerprint.CanonicalType(method.ReturnType) == "System.UInt64");
+HardwareBindingSource srliwSourceIdentity = addiwGoldenSourceIdentity with { Member = srliwName };
+string srliwTreeDigest = RoslynHardwareSymbolFingerprint.ComputeSourceDigest(
+    addiwGoldenPeContextCompilation.SyntaxTrees.Single());
+srliwSourceIdentity = srliwSourceIdentity with
+{
+    SourceDigest = srliwTreeDigest,
+    SymbolDigest = RoslynHardwareSymbolFingerprint.ComputeSymbolDigest(
+        srliwMethodSymbol, srliwSourceIdentity, srliwTreeDigest)
+};
+HardwareBindingEntry srliwGenericBinding = addiwGoldenBinding with
+{
+    BindingId = "cw-int06-pinned-golden-srliw-generic",
+    Source = srliwSourceIdentity,
+    Hardware = addiwGoldenBinding.Hardware with
+    {
+        SemanticId = "test-only-pinned-golden-srliw-generic",
+        ModuleName = "test_pinned_golden_srliw"
+    }
+};
+HardwareFrontendResult srliwGeneric = Extract(addiwGoldenPeContextInputs, srliwGenericBinding, pins);
+Check(srliwGeneric.Admission.Verdict == HwAdmissionVerdict.Admitted &&
+      srliwGeneric.CandidateDesign is not null,
+    "Generic SRLIW Roslyn candidate refused: " +
+    string.Join(" | ", srliwGeneric.Admission.Diagnostics.Select(d => d.Code + ":" + d.Message)));
+HwDesign srliwGenericDesign = srliwGeneric.CandidateDesign!;
+Check(new FailClosedHardwareIrValidator().Validate(srliwGenericDesign).Accepted,
+    "Generic SRLIW Roslyn candidate failed strict HWIR validation.");
+MethodInfo srliwGoldenMethod = sraiwGoldenAssembly.GetType(addiwGoldenType, true)!
+    .GetMethod(srliwName, BindingFlags.NonPublic | BindingFlags.Static)!;
+Check(srliwGoldenMethod.MetadataToken == 0x0600183d &&
+      srliwGoldenMethod.ReturnType == typeof(ulong) &&
+      srliwGoldenMethod.GetParameters().Select(parameter => parameter.ParameterType)
+          .SequenceEqual([typeof(ulong), typeof(long)]),
+    "Pinned SRLIW PE MethodDef signature changed.");
+Func<ulong, long, ulong> srliwGoldenDelegate =
+    srliwGoldenMethod.CreateDelegate<Func<ulong, long, ulong>>();
+Func<ulong, long, ulong> srliwSourceOracle = sraiwSourceOracleAssembly.GetType(addiwGoldenType)!
+    .GetMethod(srliwName, BindingFlags.NonPublic | BindingFlags.Static)!
+    .CreateDelegate<Func<ulong, long, ulong>>();
+HardwareBindingsManifest srliwManifest = HardwareManifestCodec.LoadFile(
+    System.IO.Path.Combine(srliwEvidenceRoot, "input/shiftright-logical-word-immediate.bindings.v0.2.json"));
+HardwareBindingEntry srliwSpecializedBinding = srliwManifest.Bindings.Single(entry =>
+    entry.BindingId == "hybridcpu.scalar.shiftrightlogicalwordimmediate.v1");
+GoldenAddWordCandidate srliwSpecializedCandidate = new GoldenAddWordCandidateCompiler()
+    .CompileShiftRightLogicalWordImmediate(addiwGoldenSource, srliwSpecializedBinding,
+        srliwManifest.Toolchain);
+HwDesign srliwSpecializedDesign = srliwSpecializedCandidate.ValidatedHwir.Design;
+Check(new FailClosedHardwareIrValidator().Validate(srliwSpecializedDesign).Accepted,
+    "Specialized SRLIW Golden candidate failed strict HWIR validation.");
+int srliwPinnedVectorCount = 0;
+foreach (string vectorLine in File.ReadLines(srliwVectorPath))
+{
+    ulong[] row = vectorLine.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+        .Select(value => Convert.ToUInt64(value, 16)).ToArray();
+    Check(row.Length == 3 && srliwGoldenDelegate(row[0], unchecked((long)row[1])) == row[2],
+        $"Pinned SRLIW PE/vector oracle mismatch at vector {srliwPinnedVectorCount}.");
+    ulong generic = (ulong)Evaluate(srliwGenericDesign, row[0], unchecked((long)row[1]));
+    ulong specialized = (ulong)Evaluate(srliwSpecializedDesign, row[0], unchecked((long)row[1]));
+    ulong sourceOracle = srliwSourceOracle(row[0], unchecked((long)row[1]));
+    Check(generic == row[2] && specialized == row[2] && sourceOracle == row[2],
+        $"SRLIW generic/specialized/source C# parity mismatch at pinned PE vector {srliwPinnedVectorCount}.");
+    srliwPinnedVectorCount++;
+}
+Check(srliwPinnedVectorCount == 8362,
+    $"Expected 8,362 pinned SRLIW PE vectors; found {srliwPinnedVectorCount}.");
+static ulong SrliwIndependentFormula(ulong op1, long signedImmediate)
+{
+    uint low32 = unchecked((uint)op1);
+    int shift = (int)(unchecked((ulong)signedImmediate) & 31UL);
+    uint logical = low32 >> shift;
+    return unchecked((ulong)(long)unchecked((int)logical));
+}
+ulong[] srliwOp1Boundaries = [0UL, 1UL, 0x7fffffffUL, 0x80000000UL,
+    0xffffffffUL, 0x100000000UL, 0x1234567880000000UL, ulong.MaxValue];
+long[] srliwCountBoundaries = [0, 1, 2, 15, 16, 30, 31, 32, 33, 63, 64,
+    -1, -2, -31, -32, long.MinValue, long.MaxValue];
+int srliwBoundaryVectors = 0;
+foreach (ulong op1 in srliwOp1Boundaries)
+foreach (long count in srliwCountBoundaries)
+{
+    ulong expected = SrliwIndependentFormula(op1, count);
+    Check((ulong)Evaluate(srliwGenericDesign, op1, count) == expected &&
+          (ulong)Evaluate(srliwSpecializedDesign, op1, count) == expected &&
+          srliwGoldenDelegate(op1, count) == expected && srliwSourceOracle(op1, count) == expected,
+        $"SRLIW boundary mismatch op1=0x{op1:x16}, immediate={count}.");
+    srliwBoundaryVectors++;
+}
+Check(srliwGoldenDelegate(0x80000000UL, 1) == 0x0000000040000000UL &&
+      srliwGoldenDelegate(0xffffffffUL, 1) == 0x000000007fffffffUL,
+    "SRLIW logical low-word shift results must be sign-extended to U64.");
+
+HwModule srliwGenericModule = srliwGenericDesign.Modules.Single();
+HwOperationNode[] srliwLogicalShifts = srliwGenericModule.Nodes.OfType<HwOperationNode>()
+    .Where(operation => operation.Opcode == "lshr32_mask5").ToArray();
+Check(srliwLogicalShifts.Length == 1, "Generic SRLIW must emit exactly one logical 32-bit masked shift.");
+string srliwShiftId = srliwLogicalShifts[0].Id;
+HwDesign srliwArithmeticShiftMutant = srliwGenericDesign with
+{
+    Modules = srliwGenericDesign.Modules.Select(module => module with
+    {
+        Nodes = module.Nodes.Select(node => node is HwOperationNode operation &&
+            operation.Id == srliwShiftId ? operation with { Opcode = "ashr32_mask5" } : node).ToArray()
+    }).ToArray()
+};
+Check(srliwOp1Boundaries.Any(op1 => srliwCountBoundaries.Any(count =>
+        (ulong)Evaluate(srliwArithmeticShiftMutant, op1, count) != SrliwIndependentFormula(op1, count))),
+    "SRLIW independent formula detects lshr32_mask5 to ashr32_mask5 mutation.");
+HwConstantNode[] srliwMaskConstants = srliwGenericModule.Nodes.OfType<HwConstantNode>()
+    .Where(constant => Convert.ToUInt64(constant.BitPattern, 2) == 31UL).ToArray();
+Check(srliwMaskConstants.Length == 1, "Generic SRLIW must encode one exact low-five-bit mask constant.");
+string srliwMaskId = srliwMaskConstants[0].Id;
+HwDesign srliwMask6Mutant = srliwGenericDesign with
+{
+    Modules = srliwGenericDesign.Modules.Select(module => module with
+    {
+        Nodes = module.Nodes.Select(node => node switch
+        {
+            HwConstantNode constant when constant.Id == srliwMaskId =>
+                constant with { BitPattern = Convert.ToString(63, 2).PadLeft(constant.Type.Width, '0') },
+            HwOperationNode operation when operation.Id == srliwShiftId =>
+                operation with { Opcode = "lshr32_mask6" },
+            _ => node
+        }).ToArray()
+    }).ToArray()
+};
+Check(srliwOp1Boundaries.Any(op1 => srliwCountBoundaries.Any(count =>
+        (ulong)Evaluate(srliwMask6Mutant, op1, count) != SrliwIndependentFormula(op1, count))),
+    "SRLIW independent formula detects mask5 to mask6 mutation.");
+HwOperationNode[] srliwSignExtensions = srliwGenericModule.Nodes.OfType<HwOperationNode>()
+    .Where(operation => operation.Opcode == "sext").ToArray();
+Check(srliwSignExtensions.Length > 0, "Generic SRLIW must sign-extend the shifted low word to U64.");
+HashSet<string> srliwSignExtensionIds = srliwSignExtensions.Select(operation => operation.Id)
+    .ToHashSet(StringComparer.Ordinal);
+HwDesign srliwZeroExtensionMutant = srliwGenericDesign with
+{
+    Modules = srliwGenericDesign.Modules.Select(module => module with
+    {
+        Nodes = module.Nodes.Select(node => node is HwOperationNode operation &&
+            srliwSignExtensionIds.Contains(operation.Id) ? operation with { Opcode = "zext" } : node).ToArray()
+    }).ToArray()
+};
+Check(srliwOp1Boundaries.Any(op1 => srliwCountBoundaries.Any(count =>
+        (ulong)Evaluate(srliwZeroExtensionMutant, op1, count) != SrliwIndependentFormula(op1, count))),
+    "SRLIW independent formula detects replacement of final sign extension with zero extension.");
+
+string srliwRenamedName = srliwName + "Renamed";
+byte[] srliwRenamedSource = Encoding.UTF8.GetBytes(PinnedRoslynCandidateInputs.DecodeUtf8Source(addiwGoldenSource)
+    .Replace(srliwName, srliwRenamedName, StringComparison.Ordinal));
+const string srliwRenamedAssembly = "CW_INT06_PinnedGoldenScalarAluOps_RenamedSrliw";
+PinnedRoslynCandidateInputs srliwRenamedInputs = new(addiwGoldenSourcePath,
+    srliwRenamedAssembly,
+    [(addiwGoldenSourcePath, srliwRenamedSource, Sha(srliwRenamedSource))],
+    [("refs/HybridCPU_ISE.dll", addiwGoldenPeBytes, Sha(addiwGoldenPeBytes)),
+     ("refs/System.Runtime.dll", systemRuntimeReferenceBytes, systemRuntimeReferenceSha256),
+     ("refs/core.dll", coreBytes, Sha(coreBytes))]);
+CSharpCompilation srliwRenamedCompilation = CompilePinned(srliwRenamedInputs);
+Check(!srliwRenamedCompilation.GetDiagnostics().Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error),
+    "Renamed SRLIW exact-body C# source has compilation errors.");
+IMethodSymbol srliwRenamedSymbol = srliwRenamedCompilation.GetTypeByMetadataName(addiwGoldenType)!
+    .GetMembers(srliwRenamedName).OfType<IMethodSymbol>().Single();
+HardwareBindingSource srliwRenamedIdentity = srliwSourceIdentity with
+{
+    Member = srliwRenamedName,
+    Assembly = srliwRenamedAssembly,
+    SourceDigest = RoslynHardwareSymbolFingerprint.ComputeSourceDigest(
+        srliwRenamedCompilation.SyntaxTrees.Single())
+};
+srliwRenamedIdentity = srliwRenamedIdentity with
+{
+    SymbolDigest = RoslynHardwareSymbolFingerprint.ComputeSymbolDigest(
+        srliwRenamedSymbol, srliwRenamedIdentity, srliwRenamedIdentity.SourceDigest)
+};
+HardwareBindingEntry srliwRenamedBinding = srliwGenericBinding with
+{
+    BindingId = "cw-int06-pinned-golden-srliw-renamed",
+    Source = srliwRenamedIdentity,
+    Hardware = srliwGenericBinding.Hardware with { ModuleName = "test_pinned_golden_srliw_renamed" }
+};
+HardwareFrontendResult srliwRenamedGeneric = Extract(srliwRenamedInputs, srliwRenamedBinding, pins);
+Check(srliwRenamedGeneric.Admission.Verdict == HwAdmissionVerdict.Admitted &&
+      srliwRenamedGeneric.CandidateDesign is not null,
+    "Generic Roslyn lowering depended on the SRLIW method name: " +
+    string.Join(" | ", srliwRenamedGeneric.Admission.Diagnostics.Select(d => d.Code + ":" + d.Message)));
+foreach (string vectorLine in File.ReadLines(srliwVectorPath))
+{
+    ulong[] row = vectorLine.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+        .Select(value => Convert.ToUInt64(value, 16)).ToArray();
+    Check((ulong)Evaluate(srliwRenamedGeneric.CandidateDesign!, row[0], unchecked((long)row[1])) == row[2],
+        "Renamed generic SRLIW body diverged from pinned Golden PE vector.");
+}
+try
+{
+    _ = new GoldenAddWordCandidateCompiler().CompileShiftRightLogicalWordImmediate(
+        addiwGoldenSource, srliwSpecializedBinding with { Source = srliwRenamedIdentity },
+        srliwManifest.Toolchain);
+    throw new InvalidOperationException("Specialized exact SRLIW binder accepted a renamed method identity.");
+}
+catch (GoldenAddWordCandidateException exception) when (exception.Code == "HWG0602") { }
+Console.WriteLine($"A10 SRLIW direct parity: generic IOperation, specialized Golden, pinned PE and independent compiled C# source matched {srliwPinnedVectorCount} actual-PE vectors + {srliwBoundaryVectors} signed/high-bit boundaries; lshr/ashr, mask6, and sext/zext mutations detected; renamed generic body admitted and specialized exact binder refused it.");
+
+const string slliwName = "ShiftLeftWordImmediate";
+string slliwEvidenceRoot = System.IO.Path.Combine(coreRoot.FullName,
+    "artifacts/processor-20261114/shiftleft-word-immediate-golden-20261124");
+string slliwVectorPath = System.IO.Path.Combine(slliwEvidenceRoot, "output/golden-vectors.txt");
+byte[] slliwVectorBytes = File.ReadAllBytes(slliwVectorPath);
+Check(Sha(slliwVectorBytes) == "6417035f49ef1506eea45bf9274a8b3c2fddd97c25f2815dd0ef15fe6db7b5ff",
+    "Pinned SLLIW actual-PE vector bytes changed.");
+using JsonDocument slliwOracleMetadata = JsonDocument.Parse(File.ReadAllBytes(
+    System.IO.Path.Combine(slliwEvidenceRoot, "oracle.json")));
+Check(slliwOracleMetadata.RootElement.GetProperty("method").GetString() == slliwName &&
+      slliwOracleMetadata.RootElement.GetProperty("token").GetString() == "0x0600183c" &&
+      slliwOracleMetadata.RootElement.GetProperty("mvid").GetGuid() == Guid.Parse("0c68887d-128e-4a50-add2-d38aafc99d72") &&
+      slliwOracleMetadata.RootElement.GetProperty("count").GetInt32() == 8362 &&
+      slliwOracleMetadata.RootElement.GetProperty("peSha256").GetString() == Sha(addiwGoldenPeBytes),
+    "Pinned SLLIW actual-PE oracle identity changed.");
+IMethodSymbol slliwMethodSymbol = addiwGoldenPeContextCompilation.GetTypeByMetadataName(addiwGoldenType)!
+    .GetMembers(slliwName).OfType<IMethodSymbol>().Single(method =>
+        method.Parameters.Select(parameter => RoslynHardwareSymbolFingerprint.CanonicalType(parameter.Type))
+            .SequenceEqual(addiwGoldenParameters, StringComparer.Ordinal) &&
+        RoslynHardwareSymbolFingerprint.CanonicalType(method.ReturnType) == "System.UInt64");
+HardwareBindingSource slliwSourceIdentity = addiwGoldenSourceIdentity with { Member = slliwName };
+string slliwTreeDigest = RoslynHardwareSymbolFingerprint.ComputeSourceDigest(
+    addiwGoldenPeContextCompilation.SyntaxTrees.Single());
+slliwSourceIdentity = slliwSourceIdentity with
+{
+    SourceDigest = slliwTreeDigest,
+    SymbolDigest = RoslynHardwareSymbolFingerprint.ComputeSymbolDigest(
+        slliwMethodSymbol, slliwSourceIdentity, slliwTreeDigest)
+};
+HardwareBindingEntry slliwGenericBinding = addiwGoldenBinding with
+{
+    BindingId = "cw-int06-pinned-golden-slliw-generic",
+    Source = slliwSourceIdentity,
+    Hardware = addiwGoldenBinding.Hardware with
+    {
+        SemanticId = "test-only-pinned-golden-slliw-generic",
+        ModuleName = "test_pinned_golden_slliw"
+    }
+};
+HardwareFrontendResult slliwGeneric = Extract(addiwGoldenPeContextInputs, slliwGenericBinding, pins);
+Check(slliwGeneric.Admission.Verdict == HwAdmissionVerdict.Admitted &&
+      slliwGeneric.CandidateDesign is not null,
+    "Generic SLLIW Roslyn candidate refused: " +
+    string.Join(" | ", slliwGeneric.Admission.Diagnostics.Select(d => d.Code + ":" + d.Message)));
+HwDesign slliwGenericDesign = slliwGeneric.CandidateDesign!;
+Check(new FailClosedHardwareIrValidator().Validate(slliwGenericDesign).Accepted,
+    "Generic SLLIW Roslyn candidate failed strict HWIR validation.");
+MethodInfo slliwGoldenMethod = sraiwGoldenAssembly.GetType(addiwGoldenType, true)!
+    .GetMethod(slliwName, BindingFlags.NonPublic | BindingFlags.Static)!;
+Check(slliwGoldenMethod.MetadataToken == 0x0600183c &&
+      slliwGoldenMethod.ReturnType == typeof(ulong) &&
+      slliwGoldenMethod.GetParameters().Select(parameter => parameter.ParameterType)
+          .SequenceEqual([typeof(ulong), typeof(long)]),
+    "Pinned SLLIW PE MethodDef signature changed.");
+Func<ulong, long, ulong> slliwGoldenDelegate =
+    slliwGoldenMethod.CreateDelegate<Func<ulong, long, ulong>>();
+Func<ulong, long, ulong> slliwSourceOracle = sraiwSourceOracleAssembly.GetType(addiwGoldenType)!
+    .GetMethod(slliwName, BindingFlags.NonPublic | BindingFlags.Static)!
+    .CreateDelegate<Func<ulong, long, ulong>>();
+HardwareBindingsManifest slliwManifest = HardwareManifestCodec.LoadFile(
+    System.IO.Path.Combine(slliwEvidenceRoot, "input/shiftleft-word-immediate.bindings.v0.2.json"));
+HardwareBindingEntry slliwSpecializedBinding = slliwManifest.Bindings.Single(entry =>
+    entry.BindingId == "hybridcpu.scalar.shiftleftwordimmediate.v1");
+GoldenAddWordCandidate slliwSpecializedCandidate = new GoldenAddWordCandidateCompiler()
+    .CompileShiftLeftWordImmediate(addiwGoldenSource, slliwSpecializedBinding,
+        slliwManifest.Toolchain);
+HwDesign slliwSpecializedDesign = slliwSpecializedCandidate.ValidatedHwir.Design;
+Check(new FailClosedHardwareIrValidator().Validate(slliwSpecializedDesign).Accepted,
+    "Specialized SLLIW Golden candidate failed strict HWIR validation.");
+int slliwPinnedVectorCount = 0;
+foreach (string vectorLine in File.ReadLines(slliwVectorPath))
+{
+    ulong[] row = vectorLine.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+        .Select(value => Convert.ToUInt64(value, 16)).ToArray();
+    Check(row.Length == 3 && slliwGoldenDelegate(row[0], unchecked((long)row[1])) == row[2],
+        $"Pinned SLLIW PE/vector oracle mismatch at vector {slliwPinnedVectorCount}.");
+    ulong generic = (ulong)Evaluate(slliwGenericDesign, row[0], unchecked((long)row[1]));
+    ulong specialized = (ulong)Evaluate(slliwSpecializedDesign, row[0], unchecked((long)row[1]));
+    ulong sourceOracle = slliwSourceOracle(row[0], unchecked((long)row[1]));
+    Check(generic == row[2] && specialized == row[2] && sourceOracle == row[2],
+        $"SLLIW generic/specialized/source C# parity mismatch at pinned PE vector {slliwPinnedVectorCount}.");
+    slliwPinnedVectorCount++;
+}
+Check(slliwPinnedVectorCount == 8362,
+    $"Expected 8,362 pinned SLLIW PE vectors; found {slliwPinnedVectorCount}.");
+static ulong SlliwIndependentFormula(ulong op1, long signedImmediate)
+{
+    uint low32 = unchecked((uint)op1);
+    int shift = (int)(unchecked((ulong)signedImmediate) & 31UL);
+    uint shifted = unchecked(low32 << shift);
+    return unchecked((ulong)(long)unchecked((int)shifted));
+}
+ulong[] slliwOp1Boundaries = [0UL, 1UL, 0x7fffffffUL, 0x80000000UL,
+    0xffffffffUL, 0x100000000UL, 0x1234567880000000UL, ulong.MaxValue];
+long[] slliwCountBoundaries = [0, 1, 2, 15, 16, 30, 31, 32, 33, 63, 64,
+    -1, -2, -31, -32, long.MinValue, long.MaxValue];
+int slliwBoundaryVectors = 0;
+foreach (ulong op1 in slliwOp1Boundaries)
+foreach (long count in slliwCountBoundaries)
+{
+    ulong expected = SlliwIndependentFormula(op1, count);
+    Check((ulong)Evaluate(slliwGenericDesign, op1, count) == expected &&
+          (ulong)Evaluate(slliwSpecializedDesign, op1, count) == expected &&
+          slliwGoldenDelegate(op1, count) == expected && slliwSourceOracle(op1, count) == expected,
+        $"SLLIW boundary mismatch op1=0x{op1:x16}, immediate={count}.");
+    slliwBoundaryVectors++;
+}
+
+HwModule slliwGenericModule = slliwGenericDesign.Modules.Single();
+HwOperationNode[] slliwLeftShifts = slliwGenericModule.Nodes.OfType<HwOperationNode>()
+    .Where(operation => operation.Opcode == "shl32_mask5").ToArray();
+Check(slliwLeftShifts.Length == 1, "Generic SLLIW must emit exactly one 32-bit masked left shift.");
+string slliwShiftId = slliwLeftShifts[0].Id;
+HwDesign slliwRightShiftMutant = slliwGenericDesign with
+{
+    Modules = slliwGenericDesign.Modules.Select(module => module with
+    {
+        Nodes = module.Nodes.Select(node => node is HwOperationNode operation &&
+            operation.Id == slliwShiftId ? operation with { Opcode = "lshr32_mask5" } : node).ToArray()
+    }).ToArray()
+};
+Check(slliwOp1Boundaries.Any(op1 => slliwCountBoundaries.Any(count =>
+        (ulong)Evaluate(slliwRightShiftMutant, op1, count) != SlliwIndependentFormula(op1, count))),
+    "SLLIW independent formula detects shl32_mask5 to lshr32_mask5 mutation.");
+HwConstantNode[] slliwMaskConstants = slliwGenericModule.Nodes.OfType<HwConstantNode>()
+    .Where(constant => Convert.ToUInt64(constant.BitPattern, 2) == 31UL).ToArray();
+Check(slliwMaskConstants.Length == 1, "Generic SLLIW must encode one exact low-five-bit mask constant.");
+string slliwMaskId = slliwMaskConstants[0].Id;
+HwDesign slliwMask6Mutant = slliwGenericDesign with
+{
+    Modules = slliwGenericDesign.Modules.Select(module => module with
+    {
+        Nodes = module.Nodes.Select(node => node switch
+        {
+            HwConstantNode constant when constant.Id == slliwMaskId =>
+                constant with { BitPattern = Convert.ToString(63, 2).PadLeft(constant.Type.Width, '0') },
+            HwOperationNode operation when operation.Id == slliwShiftId =>
+                operation with { Opcode = "shl32_mask6" },
+            _ => node
+        }).ToArray()
+    }).ToArray()
+};
+Check(slliwOp1Boundaries.Any(op1 => slliwCountBoundaries.Any(count =>
+        (ulong)Evaluate(slliwMask6Mutant, op1, count) != SlliwIndependentFormula(op1, count))),
+    "SLLIW independent formula detects mask5 to mask6 mutation.");
+HwOperationNode[] slliwSignExtensions = slliwGenericModule.Nodes.OfType<HwOperationNode>()
+    .Where(operation => operation.Opcode == "sext").ToArray();
+Check(slliwSignExtensions.Length > 0, "Generic SLLIW must sign-extend the shifted low word to U64.");
+HashSet<string> slliwSignExtensionIds = slliwSignExtensions.Select(operation => operation.Id)
+    .ToHashSet(StringComparer.Ordinal);
+HwDesign slliwZeroExtensionMutant = slliwGenericDesign with
+{
+    Modules = slliwGenericDesign.Modules.Select(module => module with
+    {
+        Nodes = module.Nodes.Select(node => node is HwOperationNode operation &&
+            slliwSignExtensionIds.Contains(operation.Id) ? operation with { Opcode = "zext" } : node).ToArray()
+    }).ToArray()
+};
+Check(slliwOp1Boundaries.Any(op1 => slliwCountBoundaries.Any(count =>
+        (ulong)Evaluate(slliwZeroExtensionMutant, op1, count) != SlliwIndependentFormula(op1, count))),
+    "SLLIW independent formula detects replacement of final sign extension with zero extension.");
+HwOperationNode[] slliwLowWordTruncations = slliwGenericModule.Nodes.OfType<HwOperationNode>()
+    .Where(operation => operation.Opcode == "trunc" && operation.Operands.Count == 1 &&
+        operation.Operands[0] == "op1" && operation.ResultType.Width == 32).ToArray();
+Check(slliwLowWordTruncations.Length == 1,
+    "Generic SLLIW must truncate op1 to the low 32-bit word exactly once.");
+string slliwLowWordTruncationId = slliwLowWordTruncations[0].Id;
+string slliwWrongLowWordPort = slliwGenericModule.Ports
+    .Single(port => port.Direction == HwPortDirection.Input && port.Name != "op1").Name;
+HwDesign slliwWrongLowWordMutant = slliwGenericDesign with
+{
+    Modules = slliwGenericDesign.Modules.Select(module => module with
+    {
+        Nodes = module.Nodes.Select(node => node is HwOperationNode operation &&
+            operation.Id == slliwLowWordTruncationId ? operation with { Operands = [slliwWrongLowWordPort] } : node).ToArray()
+    }).ToArray()
+};
+Check(slliwOp1Boundaries.Any(op1 => slliwCountBoundaries.Any(count =>
+        (ulong)Evaluate(slliwWrongLowWordMutant, op1, count) != SlliwIndependentFormula(op1, count))),
+    "SLLIW independent formula detects wrong-lowword source mutation.");
+
+string slliwRenamedName = slliwName + "Renamed";
+byte[] slliwRenamedSource = Encoding.UTF8.GetBytes(PinnedRoslynCandidateInputs.DecodeUtf8Source(addiwGoldenSource)
+    .Replace(slliwName, slliwRenamedName, StringComparison.Ordinal));
+const string slliwRenamedAssembly = "CW_INT06_PinnedGoldenScalarAluOps_RenamedSlliw";
+PinnedRoslynCandidateInputs slliwRenamedInputs = new(addiwGoldenSourcePath,
+    slliwRenamedAssembly,
+    [(addiwGoldenSourcePath, slliwRenamedSource, Sha(slliwRenamedSource))],
+    [("refs/HybridCPU_ISE.dll", addiwGoldenPeBytes, Sha(addiwGoldenPeBytes)),
+     ("refs/System.Runtime.dll", systemRuntimeReferenceBytes, systemRuntimeReferenceSha256),
+     ("refs/core.dll", coreBytes, Sha(coreBytes))]);
+CSharpCompilation slliwRenamedCompilation = CompilePinned(slliwRenamedInputs);
+Check(!slliwRenamedCompilation.GetDiagnostics().Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error),
+    "Renamed SLLIW exact-body C# source has compilation errors.");
+IMethodSymbol slliwRenamedSymbol = slliwRenamedCompilation.GetTypeByMetadataName(addiwGoldenType)!
+    .GetMembers(slliwRenamedName).OfType<IMethodSymbol>().Single();
+HardwareBindingSource slliwRenamedIdentity = slliwSourceIdentity with
+{
+    Member = slliwRenamedName,
+    Assembly = slliwRenamedAssembly,
+    SourceDigest = RoslynHardwareSymbolFingerprint.ComputeSourceDigest(
+        slliwRenamedCompilation.SyntaxTrees.Single())
+};
+slliwRenamedIdentity = slliwRenamedIdentity with
+{
+    SymbolDigest = RoslynHardwareSymbolFingerprint.ComputeSymbolDigest(
+        slliwRenamedSymbol, slliwRenamedIdentity, slliwRenamedIdentity.SourceDigest)
+};
+HardwareBindingEntry slliwRenamedBinding = slliwGenericBinding with
+{
+    BindingId = "cw-int06-pinned-golden-slliw-renamed",
+    Source = slliwRenamedIdentity,
+    Hardware = slliwGenericBinding.Hardware with { ModuleName = "test_pinned_golden_slliw_renamed" }
+};
+HardwareFrontendResult slliwRenamedGeneric = Extract(slliwRenamedInputs, slliwRenamedBinding, pins);
+Check(slliwRenamedGeneric.Admission.Verdict == HwAdmissionVerdict.Admitted &&
+      slliwRenamedGeneric.CandidateDesign is not null,
+    "Generic Roslyn lowering depended on the SLLIW method name: " +
+    string.Join(" | ", slliwRenamedGeneric.Admission.Diagnostics.Select(d => d.Code + ":" + d.Message)));
+foreach (string vectorLine in File.ReadLines(slliwVectorPath))
+{
+    ulong[] row = vectorLine.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+        .Select(value => Convert.ToUInt64(value, 16)).ToArray();
+    Check((ulong)Evaluate(slliwRenamedGeneric.CandidateDesign!, row[0], unchecked((long)row[1])) == row[2],
+        "Renamed generic SLLIW body diverged from pinned Golden PE vector.");
+}
+try
+{
+    _ = new GoldenAddWordCandidateCompiler().CompileShiftLeftWordImmediate(
+        addiwGoldenSource, slliwSpecializedBinding with { Source = slliwRenamedIdentity },
+        slliwManifest.Toolchain);
+    throw new InvalidOperationException("Specialized exact SLLIW binder accepted a renamed method identity.");
+}
+catch (GoldenAddWordCandidateException exception) when (exception.Code == "HWG0602") { }
+Console.WriteLine($"A10 SLLIW direct parity: generic IOperation, specialized Golden, pinned PE and independent compiled C# source matched {slliwPinnedVectorCount} actual-PE vectors + {slliwBoundaryVectors} signed/high-bit boundaries; shl/lshr, mask6, sext/zext and wrong-lowword mutations detected; renamed generic body admitted and specialized exact binder refused it.");
+
+const string sllwName = "ShiftLeftWord";
+string sllwEvidenceRoot = System.IO.Path.Combine(coreRoot.FullName,
+    "artifacts/processor-20261114/shiftleft-word-20261124-sllw");
+string sllwVectorPath = System.IO.Path.Combine(sllwEvidenceRoot, "output/golden-vectors.txt");
+byte[] sllwVectorBytes = File.ReadAllBytes(sllwVectorPath);
+Check(Sha(sllwVectorBytes) == "7667460badb1cf6225e495f7235c626742e6c61f276b3a31256d5de4271106dd",
+    "Pinned SLLW actual-PE vector bytes changed.");
+using JsonDocument sllwReceipt = JsonDocument.Parse(File.ReadAllBytes(
+    System.IO.Path.Combine(sllwEvidenceRoot, "receipt.json")));
+JsonElement sllwGolden = sllwReceipt.RootElement.GetProperty("golden");
+Check(sllwReceipt.RootElement.GetProperty("operation").GetString() == "ShiftLeftWord (SLLW)" &&
+      sllwGolden.GetProperty("methodDef").GetString() == "0x0600183b" &&
+      sllwGolden.GetProperty("mvid").GetGuid() == Guid.Parse("0c68887d-128e-4a50-add2-d38aafc99d72") &&
+      sllwGolden.GetProperty("signature").GetString() == "UInt64(UInt64,UInt64)" &&
+      sllwGolden.GetProperty("sourceSha256").GetString() == Sha(addiwGoldenSource) &&
+      sllwGolden.GetProperty("peSha256").GetString() == Sha(addiwGoldenPeBytes) &&
+      sllwReceipt.RootElement.GetProperty("vectors").GetProperty("count").GetInt32() == 8372 &&
+      sllwReceipt.RootElement.GetProperty("vectors").GetProperty("vectorSha256").GetString() == Sha(sllwVectorBytes),
+    "Pinned SLLW Golden receipt/source/PE/vector identity changed.");
+IMethodSymbol sllwMethodSymbol = addiwGoldenPeContextCompilation.GetTypeByMetadataName(addiwGoldenType)!
+    .GetMembers(sllwName).OfType<IMethodSymbol>().Single(method =>
+        method.Parameters.Select(parameter => RoslynHardwareSymbolFingerprint.CanonicalType(parameter.Type))
+            .SequenceEqual(["System.UInt64", "System.UInt64"], StringComparer.Ordinal) &&
+        RoslynHardwareSymbolFingerprint.CanonicalType(method.ReturnType) == "System.UInt64");
+HardwareBindingSource sllwSourceIdentity = addiwGoldenSourceIdentity with
+{
+    Member = sllwName,
+    ParameterTypes = ["System.UInt64", "System.UInt64"]
+};
+string sllwTreeDigest = RoslynHardwareSymbolFingerprint.ComputeSourceDigest(
+    addiwGoldenPeContextCompilation.SyntaxTrees.Single());
+sllwSourceIdentity = sllwSourceIdentity with
+{
+    SourceDigest = sllwTreeDigest,
+    SymbolDigest = RoslynHardwareSymbolFingerprint.ComputeSymbolDigest(sllwMethodSymbol,
+        sllwSourceIdentity, sllwTreeDigest)
+};
+HardwareBindingEntry sllwGenericBinding = addiwGoldenBinding with
+{
+    BindingId = "cw-int06-pinned-golden-sllw-generic",
+    Source = sllwSourceIdentity,
+    Hardware = addiwGoldenBinding.Hardware with
+    {
+        SemanticId = "test-only-pinned-golden-sllw-generic",
+        ModuleName = "test_pinned_golden_sllw"
+    }
+};
+HardwareFrontendResult sllwGeneric = Extract(addiwGoldenPeContextInputs, sllwGenericBinding, pins);
+Check(sllwGeneric.Admission.Verdict == HwAdmissionVerdict.Admitted && sllwGeneric.CandidateDesign is not null,
+    "Generic SLLW Roslyn candidate refused: " +
+    string.Join(" | ", sllwGeneric.Admission.Diagnostics.Select(d => d.Code + ":" + d.Message)));
+HwDesign sllwGenericDesign = sllwGeneric.CandidateDesign!;
+Check(new FailClosedHardwareIrValidator().Validate(sllwGenericDesign).Accepted,
+    "Generic SLLW Roslyn candidate failed strict HWIR validation.");
+MethodInfo sllwGoldenMethod = sraiwGoldenAssembly.GetType(addiwGoldenType, true)!
+    .GetMethod(sllwName, BindingFlags.NonPublic | BindingFlags.Static)!;
+Check(sllwGoldenMethod.MetadataToken == 0x0600183b && sllwGoldenMethod.ReturnType == typeof(ulong) &&
+      sllwGoldenMethod.GetParameters().Select(parameter => parameter.ParameterType)
+          .SequenceEqual([typeof(ulong), typeof(ulong)]),
+    "Pinned SLLW PE MethodDef signature changed.");
+Func<ulong, ulong, ulong> sllwGoldenDelegate = sllwGoldenMethod.CreateDelegate<Func<ulong, ulong, ulong>>();
+Func<ulong, ulong, ulong> sllwSourceOracle = sraiwSourceOracleAssembly.GetType(addiwGoldenType)!
+    .GetMethod(sllwName, BindingFlags.NonPublic | BindingFlags.Static)!
+    .CreateDelegate<Func<ulong, ulong, ulong>>();
+HardwareBindingsManifest sllwManifest = HardwareManifestCodec.LoadFile(
+    System.IO.Path.Combine(sllwEvidenceRoot, "input/shiftleft-word.bindings.v0.2.json"));
+HardwareBindingEntry sllwSpecializedBinding = sllwManifest.Bindings.Single(entry =>
+    entry.BindingId == "hybridcpu.scalar.shiftleftword.v1");
+GoldenAddWordCandidate sllwSpecializedCandidate = new GoldenAddWordCandidateCompiler()
+    .CompileShiftLeftWord(addiwGoldenSource, sllwSpecializedBinding, sllwManifest.Toolchain);
+HwDesign sllwSpecializedDesign = sllwSpecializedCandidate.ValidatedHwir.Design;
+Check(new FailClosedHardwareIrValidator().Validate(sllwSpecializedDesign).Accepted,
+    "Specialized SLLW Golden candidate failed strict HWIR validation.");
+int sllwPinnedVectorCount = 0;
+foreach (string vectorLine in File.ReadLines(sllwVectorPath))
+{
+    ulong[] row = vectorLine.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+        .Select(value => Convert.ToUInt64(value, 16)).ToArray();
+    Check(row.Length == 3 && sllwGoldenDelegate(row[0], row[1]) == row[2],
+        $"Pinned SLLW PE/vector oracle mismatch at vector {sllwPinnedVectorCount}.");
+    ulong generic = (ulong)Evaluate(sllwGenericDesign, row[0], row[1]);
+    ulong specialized = (ulong)Evaluate(sllwSpecializedDesign, row[0], row[1]);
+    Check(generic == row[2] && specialized == row[2] && sllwSourceOracle(row[0], row[1]) == row[2],
+        $"SLLW generic/specialized/source C# parity mismatch at pinned PE vector {sllwPinnedVectorCount}.");
+    sllwPinnedVectorCount++;
+}
+Check(sllwPinnedVectorCount == 8372, $"Expected 8,372 pinned SLLW PE vectors; found {sllwPinnedVectorCount}.");
+static ulong SllwIndependentFormula(ulong op1, ulong op2)
+{
+    uint low32 = unchecked((uint)op1);
+    uint shifted = unchecked(low32 << (int)(op2 & 31UL));
+    return unchecked((ulong)(long)unchecked((int)shifted));
+}
+ulong[] sllwOp1Boundaries = [0UL, 1UL, 0x7fffffffUL, 0x80000000UL, 0xffffffffUL,
+    0x100000000UL, 0x1234567880000000UL, ulong.MaxValue];
+ulong[] sllwCountBoundaries = [0, 1, 2, 15, 16, 30, 31, 32, 33, 63, 64,
+    0x8000000000000000UL, 0xffffffffffffffffUL];
+int sllwBoundaryVectors = 0;
+foreach (ulong op1 in sllwOp1Boundaries)
+foreach (ulong count in sllwCountBoundaries)
+{
+    ulong expected = SllwIndependentFormula(op1, count);
+    Check((ulong)Evaluate(sllwGenericDesign, op1, count) == expected &&
+          (ulong)Evaluate(sllwSpecializedDesign, op1, count) == expected &&
+          sllwGoldenDelegate(op1, count) == expected && sllwSourceOracle(op1, count) == expected,
+        $"SLLW boundary mismatch op1=0x{op1:x16}, op2=0x{count:x16}.");
+    sllwBoundaryVectors++;
+}
+HwModule sllwGenericModule = sllwGenericDesign.Modules.Single();
+HwOperationNode[] sllwShifts = sllwGenericModule.Nodes.OfType<HwOperationNode>()
+    .Where(operation => operation.Opcode == "shl32_mask5").ToArray();
+Check(sllwShifts.Length == 1, "Generic SLLW must emit exactly one 32-bit masked left shift.");
+string sllwShiftId = sllwShifts[0].Id;
+HwDesign sllwLogicalRightMutant = sllwGenericDesign with
+{
+    Modules = sllwGenericDesign.Modules.Select(module => module with
+    {
+        Nodes = module.Nodes.Select(node => node is HwOperationNode operation && operation.Id == sllwShiftId
+            ? operation with { Opcode = "lshr32_mask5" } : node).ToArray()
+    }).ToArray()
+};
+Check(sllwOp1Boundaries.Any(op1 => sllwCountBoundaries.Any(count =>
+        (ulong)Evaluate(sllwLogicalRightMutant, op1, count) != SllwIndependentFormula(op1, count))),
+    "SLLW independent oracle detects left/right shift mutation.");
+HwConstantNode[] sllwMaskConstants = sllwGenericModule.Nodes.OfType<HwConstantNode>()
+    .Where(constant => Convert.ToUInt64(constant.BitPattern, 2) == 31UL).ToArray();
+Check(sllwMaskConstants.Length == 1, "Generic SLLW must encode one exact low-five-bit mask constant.");
+string sllwMaskId = sllwMaskConstants[0].Id;
+HwDesign sllwMask6Mutant = sllwGenericDesign with
+{
+    Modules = sllwGenericDesign.Modules.Select(module => module with
+    {
+        Nodes = module.Nodes.Select(node => node switch
+        {
+            HwConstantNode constant when constant.Id == sllwMaskId =>
+                constant with { BitPattern = Convert.ToString(63, 2).PadLeft(constant.Type.Width, '0') },
+            HwOperationNode operation when operation.Id == sllwShiftId => operation with { Opcode = "shl32_mask6" },
+            _ => node
+        }).ToArray()
+    }).ToArray()
+};
+Check(sllwOp1Boundaries.Any(op1 => sllwCountBoundaries.Any(count =>
+        (ulong)Evaluate(sllwMask6Mutant, op1, count) != SllwIndependentFormula(op1, count))),
+    "SLLW independent oracle detects mask5 to mask6 mutation.");
+HwOperationNode[] sllwExtensions = sllwGenericModule.Nodes.OfType<HwOperationNode>()
+    .Where(operation => operation.Opcode == "sext").ToArray();
+Check(sllwExtensions.Length > 0, "Generic SLLW must sign-extend the shifted low word to U64.");
+HashSet<string> sllwExtensionIds = sllwExtensions.Select(operation => operation.Id).ToHashSet(StringComparer.Ordinal);
+HwDesign sllwZeroExtendMutant = sllwGenericDesign with
+{
+    Modules = sllwGenericDesign.Modules.Select(module => module with
+    {
+        Nodes = module.Nodes.Select(node => node is HwOperationNode operation && sllwExtensionIds.Contains(operation.Id)
+            ? operation with { Opcode = "zext" } : node).ToArray()
+    }).ToArray()
+};
+Check(sllwOp1Boundaries.Any(op1 => sllwCountBoundaries.Any(count =>
+        (ulong)Evaluate(sllwZeroExtendMutant, op1, count) != SllwIndependentFormula(op1, count))),
+    "SLLW independent oracle detects zero-extension mutation.");
+HwOperationNode[] sllwTruncations = sllwGenericModule.Nodes.OfType<HwOperationNode>()
+    .Where(operation => operation.Opcode == "trunc" && operation.Operands.Count == 1 &&
+        operation.Operands[0] == "op1" && operation.ResultType.Width == 32).ToArray();
+Check(sllwTruncations.Length == 1, "Generic SLLW must truncate op1 to the low word exactly once.");
+string sllwAlternatePort = sllwGenericModule.Ports
+    .Single(port => port.Direction == HwPortDirection.Input && port.Name != "op1").Name;
+HwDesign sllwWrongLowWordMutant = sllwGenericDesign with
+{
+    Modules = sllwGenericDesign.Modules.Select(module => module with
+    {
+        Nodes = module.Nodes.Select(node => node is HwOperationNode operation && operation.Id == sllwTruncations[0].Id
+            ? operation with { Operands = [sllwAlternatePort] } : node).ToArray()
+    }).ToArray()
+};
+Check(sllwOp1Boundaries.Any(op1 => sllwCountBoundaries.Any(count =>
+        (ulong)Evaluate(sllwWrongLowWordMutant, op1, count) != SllwIndependentFormula(op1, count))),
+    "SLLW independent oracle detects wrong-lowword mutation.");
+string sllwRenamedName = sllwName + "Renamed";
+byte[] sllwRenamedSource = Encoding.UTF8.GetBytes(PinnedRoslynCandidateInputs.DecodeUtf8Source(addiwGoldenSource)
+    .Replace(sllwName, sllwRenamedName, StringComparison.Ordinal));
+const string sllwRenamedAssembly = "CW_INT06_PinnedGoldenScalarAluOps_RenamedSllw";
+PinnedRoslynCandidateInputs sllwRenamedInputs = new(addiwGoldenSourcePath, sllwRenamedAssembly,
+    [(addiwGoldenSourcePath, sllwRenamedSource, Sha(sllwRenamedSource))],
+    [("refs/HybridCPU_ISE.dll", addiwGoldenPeBytes, Sha(addiwGoldenPeBytes)),
+     ("refs/System.Runtime.dll", systemRuntimeReferenceBytes, systemRuntimeReferenceSha256),
+     ("refs/core.dll", coreBytes, Sha(coreBytes))]);
+CSharpCompilation sllwRenamedCompilation = CompilePinned(sllwRenamedInputs);
+Check(!sllwRenamedCompilation.GetDiagnostics().Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error),
+    "Renamed SLLW body source has compilation errors.");
+IMethodSymbol sllwRenamedSymbol = sllwRenamedCompilation.GetTypeByMetadataName(addiwGoldenType)!
+    .GetMembers(sllwRenamedName).OfType<IMethodSymbol>().Single();
+HardwareBindingSource sllwRenamedIdentity = sllwSourceIdentity with
+{
+    Member = sllwRenamedName,
+    Assembly = sllwRenamedAssembly,
+    SourceDigest = RoslynHardwareSymbolFingerprint.ComputeSourceDigest(sllwRenamedCompilation.SyntaxTrees.Single())
+};
+sllwRenamedIdentity = sllwRenamedIdentity with
+{
+    SymbolDigest = RoslynHardwareSymbolFingerprint.ComputeSymbolDigest(sllwRenamedSymbol,
+        sllwRenamedIdentity, sllwRenamedIdentity.SourceDigest)
+};
+HardwareBindingEntry sllwRenamedBinding = sllwGenericBinding with
+{
+    BindingId = "cw-int06-pinned-golden-sllw-renamed",
+    Source = sllwRenamedIdentity,
+    Hardware = sllwGenericBinding.Hardware with { ModuleName = "test_pinned_golden_sllw_renamed" }
+};
+HardwareFrontendResult sllwRenamedGeneric = Extract(sllwRenamedInputs, sllwRenamedBinding, pins);
+Check(sllwRenamedGeneric.Admission.Verdict == HwAdmissionVerdict.Admitted &&
+      sllwRenamedGeneric.CandidateDesign is not null,
+    "Generic Roslyn lowering depended on SLLW method name: " +
+    string.Join(" | ", sllwRenamedGeneric.Admission.Diagnostics.Select(d => d.Code + ":" + d.Message)));
+foreach (string vectorLine in File.ReadLines(sllwVectorPath))
+{
+    ulong[] row = vectorLine.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+        .Select(value => Convert.ToUInt64(value, 16)).ToArray();
+    Check((ulong)Evaluate(sllwRenamedGeneric.CandidateDesign!, row[0], row[1]) == row[2],
+        "Renamed generic SLLW body diverged from pinned Golden PE vector.");
+}
+try
+{
+    _ = new GoldenAddWordCandidateCompiler().CompileShiftLeftWord(addiwGoldenSource,
+        sllwSpecializedBinding with { Source = sllwRenamedIdentity }, sllwManifest.Toolchain);
+    throw new InvalidOperationException("Specialized exact SLLW binder accepted renamed method identity.");
+}
+catch (GoldenAddWordCandidateException exception) when (exception.Code == "HWG0602") { }
+Console.WriteLine($"A10 SLLW direct parity: generic IOperation, specialized Golden, pinned PE and independent compiled C# source matched {sllwPinnedVectorCount} actual-PE vectors + {sllwBoundaryVectors} high/sign-bit boundaries; shift, mask6, sext/zext and wrong-lowword mutations detected; renamed generic body admitted and specialized exact binder refused it.");
+const string srlwName = "ShiftRightLogicalWord";
+string srlwEvidenceRoot = System.IO.Path.Combine(coreRoot.FullName,
+    "artifacts/processor-20261114/shiftright-logical-word-20261124-srlw");
+string srlwVectorPath = System.IO.Path.Combine(srlwEvidenceRoot, "output/golden-vectors.txt");
+byte[] srlwVectorBytes = File.ReadAllBytes(srlwVectorPath);
+Check(Sha(srlwVectorBytes) == "c2e6c560475ba752bc6199d5119edbb87577471409516cb92e893fee56d98335",
+    "Pinned SRLW actual-PE vector bytes changed.");
+using JsonDocument srlwReceipt = JsonDocument.Parse(File.ReadAllBytes(
+    System.IO.Path.Combine(srlwEvidenceRoot, "receipt.json")));
+JsonElement srlwGolden = srlwReceipt.RootElement.GetProperty("golden");
+Check(srlwReceipt.RootElement.GetProperty("operation").GetString() == "ShiftRightLogicalWord (SRLW)" &&
+      srlwGolden.GetProperty("methodDef").GetString() == "0x0600183f" &&
+      srlwGolden.GetProperty("mvid").GetGuid() == Guid.Parse("0c68887d-128e-4a50-add2-d38aafc99d72") &&
+      srlwGolden.GetProperty("signature").GetString() == "UInt64(UInt64,UInt64)" &&
+      srlwGolden.GetProperty("sourceSha256").GetString() == Sha(addiwGoldenSource) &&
+      srlwGolden.GetProperty("peSha256").GetString() == Sha(addiwGoldenPeBytes) &&
+      srlwReceipt.RootElement.GetProperty("vectors").GetProperty("count").GetInt32() == 8372 &&
+      srlwReceipt.RootElement.GetProperty("vectors").GetProperty("vectorSha256").GetString() == Sha(srlwVectorBytes),
+    "Pinned SRLW Golden receipt/source/PE/vector identity changed.");
+IMethodSymbol srlwMethodSymbol = addiwGoldenPeContextCompilation.GetTypeByMetadataName(addiwGoldenType)!
+    .GetMembers(srlwName).OfType<IMethodSymbol>().Single(method =>
+        method.Parameters.Select(parameter => RoslynHardwareSymbolFingerprint.CanonicalType(parameter.Type))
+            .SequenceEqual(["System.UInt64", "System.UInt64"], StringComparer.Ordinal) &&
+        RoslynHardwareSymbolFingerprint.CanonicalType(method.ReturnType) == "System.UInt64");
+HardwareBindingSource srlwSourceIdentity = addiwGoldenSourceIdentity with
+{
+    Member = srlwName,
+    ParameterTypes = ["System.UInt64", "System.UInt64"]
+};
+string srlwTreeDigest = RoslynHardwareSymbolFingerprint.ComputeSourceDigest(
+    addiwGoldenPeContextCompilation.SyntaxTrees.Single());
+srlwSourceIdentity = srlwSourceIdentity with
+{
+    SourceDigest = srlwTreeDigest,
+    SymbolDigest = RoslynHardwareSymbolFingerprint.ComputeSymbolDigest(srlwMethodSymbol,
+        srlwSourceIdentity, srlwTreeDigest)
+};
+HardwareBindingEntry srlwGenericBinding = addiwGoldenBinding with
+{
+    BindingId = "cw-int06-pinned-golden-srlw-generic",
+    Source = srlwSourceIdentity,
+    Hardware = addiwGoldenBinding.Hardware with
+    {
+        SemanticId = "test-only-pinned-golden-srlw-generic",
+        ModuleName = "test_pinned_golden_srlw"
+    }
+};
+HardwareFrontendResult srlwGeneric = Extract(addiwGoldenPeContextInputs, srlwGenericBinding, pins);
+Check(srlwGeneric.Admission.Verdict == HwAdmissionVerdict.Admitted && srlwGeneric.CandidateDesign is not null,
+    "Generic SRLW Roslyn candidate refused: " +
+    string.Join(" | ", srlwGeneric.Admission.Diagnostics.Select(d => d.Code + ":" + d.Message)));
+HwDesign srlwGenericDesign = srlwGeneric.CandidateDesign!;
+Check(new FailClosedHardwareIrValidator().Validate(srlwGenericDesign).Accepted,
+    "Generic SRLW Roslyn candidate failed strict HWIR validation.");
+MethodInfo srlwGoldenMethod = sraiwGoldenAssembly.GetType(addiwGoldenType, true)!
+    .GetMethod(srlwName, BindingFlags.NonPublic | BindingFlags.Static)!;
+Check(srlwGoldenMethod.MetadataToken == 0x0600183f && srlwGoldenMethod.ReturnType == typeof(ulong) &&
+      srlwGoldenMethod.GetParameters().Select(parameter => parameter.ParameterType)
+          .SequenceEqual([typeof(ulong), typeof(ulong)]),
+    "Pinned SRLW PE MethodDef signature changed.");
+Func<ulong, ulong, ulong> srlwGoldenDelegate = srlwGoldenMethod.CreateDelegate<Func<ulong, ulong, ulong>>();
+Func<ulong, ulong, ulong> srlwSourceOracle = sraiwSourceOracleAssembly.GetType(addiwGoldenType)!
+    .GetMethod(srlwName, BindingFlags.NonPublic | BindingFlags.Static)!
+    .CreateDelegate<Func<ulong, ulong, ulong>>();
+HardwareBindingsManifest srlwManifest = HardwareManifestCodec.LoadFile(
+    System.IO.Path.Combine(srlwEvidenceRoot, "input/shiftright-logical-word.bindings.v0.2.json"));
+HardwareBindingEntry srlwSpecializedBinding = srlwManifest.Bindings.Single(entry =>
+    entry.BindingId == "hybridcpu.scalar.shiftrightlogicalword.v1");
+GoldenAddWordCandidate srlwSpecializedCandidate = new GoldenAddWordCandidateCompiler()
+    .CompileShiftRightLogicalWord(addiwGoldenSource, srlwSpecializedBinding, srlwManifest.Toolchain);
+HwDesign srlwSpecializedDesign = srlwSpecializedCandidate.ValidatedHwir.Design;
+Check(new FailClosedHardwareIrValidator().Validate(srlwSpecializedDesign).Accepted,
+    "Specialized SRLW Golden candidate failed strict HWIR validation.");
+int srlwPinnedVectorCount = 0;
+foreach (string vectorLine in File.ReadLines(srlwVectorPath))
+{
+    ulong[] row = vectorLine.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+        .Select(value => Convert.ToUInt64(value, 16)).ToArray();
+    Check(row.Length == 3 && srlwGoldenDelegate(row[0], row[1]) == row[2],
+        $"Pinned SRLW PE/vector oracle mismatch at vector {srlwPinnedVectorCount}.");
+    ulong generic = (ulong)Evaluate(srlwGenericDesign, row[0], row[1]);
+    ulong specialized = (ulong)Evaluate(srlwSpecializedDesign, row[0], row[1]);
+    Check(generic == row[2] && specialized == row[2] && srlwSourceOracle(row[0], row[1]) == row[2],
+        $"SRLW generic/specialized/source C# parity mismatch at pinned PE vector {srlwPinnedVectorCount}.");
+    srlwPinnedVectorCount++;
+}
+Check(srlwPinnedVectorCount == 8372, $"Expected 8,372 pinned SRLW PE vectors; found {srlwPinnedVectorCount}.");
+static ulong SrlwIndependentFormula(ulong op1, ulong op2)
+{
+    uint low32 = unchecked((uint)op1);
+    uint shifted = low32 >> (int)(op2 & 31UL);
+    return unchecked((ulong)(long)unchecked((int)shifted));
+}
+ulong[] srlwOp1Boundaries = [0UL, 1UL, 0x7fffffffUL, 0x80000000UL, 0xffffffffUL,
+    0x100000000UL, 0x1234567880000000UL, ulong.MaxValue];
+ulong[] srlwCountBoundaries = [0, 1, 2, 15, 16, 30, 31, 32, 33, 63, 64,
+    0x8000000000000000UL, 0xffffffffffffffffUL];
+int srlwBoundaryVectors = 0;
+foreach (ulong op1 in srlwOp1Boundaries)
+foreach (ulong count in srlwCountBoundaries)
+{
+    ulong expected = SrlwIndependentFormula(op1, count);
+    Check((ulong)Evaluate(srlwGenericDesign, op1, count) == expected &&
+          (ulong)Evaluate(srlwSpecializedDesign, op1, count) == expected &&
+          srlwGoldenDelegate(op1, count) == expected && srlwSourceOracle(op1, count) == expected,
+        $"SRLW boundary mismatch op1=0x{op1:x16}, op2=0x{count:x16}.");
+    srlwBoundaryVectors++;
+}
+HwModule srlwGenericModule = srlwGenericDesign.Modules.Single();
+HwOperationNode[] srlwShifts = srlwGenericModule.Nodes.OfType<HwOperationNode>()
+    .Where(operation => operation.Opcode == "lshr32_mask5").ToArray();
+Check(srlwShifts.Length == 1, "Generic SRLW must emit exactly one 32-bit masked logical right shift.");
+string srlwShiftId = srlwShifts[0].Id;
+HwDesign srlwLogicalRightMutant = srlwGenericDesign with
+{
+    Modules = srlwGenericDesign.Modules.Select(module => module with
+    {
+        Nodes = module.Nodes.Select(node => node is HwOperationNode operation && operation.Id == srlwShiftId
+            ? operation with { Opcode = "ashr32_mask5" } : node).ToArray()
+    }).ToArray()
+};
+Check(srlwOp1Boundaries.Any(op1 => srlwCountBoundaries.Any(count =>
+        (ulong)Evaluate(srlwLogicalRightMutant, op1, count) != SrlwIndependentFormula(op1, count))),
+    "SRLW independent oracle detects logical/arithmetic shift mutation.");
+HwConstantNode[] srlwMaskConstants = srlwGenericModule.Nodes.OfType<HwConstantNode>()
+    .Where(constant => Convert.ToUInt64(constant.BitPattern, 2) == 31UL).ToArray();
+Check(srlwMaskConstants.Length == 1, "Generic SRLW must encode one exact low-five-bit mask constant.");
+string srlwMaskId = srlwMaskConstants[0].Id;
+HwDesign srlwMask6Mutant = srlwGenericDesign with
+{
+    Modules = srlwGenericDesign.Modules.Select(module => module with
+    {
+        Nodes = module.Nodes.Select(node => node switch
+        {
+            HwConstantNode constant when constant.Id == srlwMaskId =>
+                constant with { BitPattern = Convert.ToString(63, 2).PadLeft(constant.Type.Width, '0') },
+            HwOperationNode operation when operation.Id == srlwShiftId => operation with { Opcode = "lshr32_mask6" },
+            _ => node
+        }).ToArray()
+    }).ToArray()
+};
+Check(srlwOp1Boundaries.Any(op1 => srlwCountBoundaries.Any(count =>
+        (ulong)Evaluate(srlwMask6Mutant, op1, count) != SrlwIndependentFormula(op1, count))),
+    "SRLW independent oracle detects mask5 to mask6 mutation.");
+HwOperationNode[] srlwExtensions = srlwGenericModule.Nodes.OfType<HwOperationNode>()
+    .Where(operation => operation.Opcode == "sext").ToArray();
+Check(srlwExtensions.Length > 0, "Generic SRLW must sign-extend the shifted low word to U64.");
+HashSet<string> srlwExtensionIds = srlwExtensions.Select(operation => operation.Id).ToHashSet(StringComparer.Ordinal);
+HwDesign srlwZeroExtendMutant = srlwGenericDesign with
+{
+    Modules = srlwGenericDesign.Modules.Select(module => module with
+    {
+        Nodes = module.Nodes.Select(node => node is HwOperationNode operation && srlwExtensionIds.Contains(operation.Id)
+            ? operation with { Opcode = "zext" } : node).ToArray()
+    }).ToArray()
+};
+Check(srlwOp1Boundaries.Any(op1 => srlwCountBoundaries.Any(count =>
+        (ulong)Evaluate(srlwZeroExtendMutant, op1, count) != SrlwIndependentFormula(op1, count))),
+    "SRLW independent oracle detects zero-extension mutation.");
+HwOperationNode[] srlwTruncations = srlwGenericModule.Nodes.OfType<HwOperationNode>()
+    .Where(operation => operation.Opcode == "trunc" && operation.Operands.Count == 1 &&
+        operation.Operands[0] == "op1" && operation.ResultType.Width == 32).ToArray();
+Check(srlwTruncations.Length == 1, "Generic SRLW must truncate op1 to the low word exactly once.");
+string srlwAlternatePort = srlwGenericModule.Ports
+    .Single(port => port.Direction == HwPortDirection.Input && port.Name != "op1").Name;
+HwDesign srlwWrongLowWordMutant = srlwGenericDesign with
+{
+    Modules = srlwGenericDesign.Modules.Select(module => module with
+    {
+        Nodes = module.Nodes.Select(node => node is HwOperationNode operation && operation.Id == srlwTruncations[0].Id
+            ? operation with { Operands = [srlwAlternatePort] } : node).ToArray()
+    }).ToArray()
+};
+Check(srlwOp1Boundaries.Any(op1 => srlwCountBoundaries.Any(count =>
+        (ulong)Evaluate(srlwWrongLowWordMutant, op1, count) != SrlwIndependentFormula(op1, count))),
+    "SRLW independent oracle detects wrong-lowword mutation.");
+string srlwRenamedName = srlwName + "Renamed";
+byte[] srlwRenamedSource = Encoding.UTF8.GetBytes(PinnedRoslynCandidateInputs.DecodeUtf8Source(addiwGoldenSource)
+    .Replace(srlwName, srlwRenamedName, StringComparison.Ordinal));
+const string srlwRenamedAssembly = "CW_INT06_PinnedGoldenScalarAluOps_RenamedSrlw";
+PinnedRoslynCandidateInputs srlwRenamedInputs = new(addiwGoldenSourcePath, srlwRenamedAssembly,
+    [(addiwGoldenSourcePath, srlwRenamedSource, Sha(srlwRenamedSource))],
+    [("refs/HybridCPU_ISE.dll", addiwGoldenPeBytes, Sha(addiwGoldenPeBytes)),
+     ("refs/System.Runtime.dll", systemRuntimeReferenceBytes, systemRuntimeReferenceSha256),
+     ("refs/core.dll", coreBytes, Sha(coreBytes))]);
+CSharpCompilation srlwRenamedCompilation = CompilePinned(srlwRenamedInputs);
+Check(!srlwRenamedCompilation.GetDiagnostics().Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error),
+    "Renamed SRLW body source has compilation errors.");
+IMethodSymbol srlwRenamedSymbol = srlwRenamedCompilation.GetTypeByMetadataName(addiwGoldenType)!
+    .GetMembers(srlwRenamedName).OfType<IMethodSymbol>().Single();
+HardwareBindingSource srlwRenamedIdentity = srlwSourceIdentity with
+{
+    Member = srlwRenamedName,
+    Assembly = srlwRenamedAssembly,
+    SourceDigest = RoslynHardwareSymbolFingerprint.ComputeSourceDigest(srlwRenamedCompilation.SyntaxTrees.Single())
+};
+srlwRenamedIdentity = srlwRenamedIdentity with
+{
+    SymbolDigest = RoslynHardwareSymbolFingerprint.ComputeSymbolDigest(srlwRenamedSymbol,
+        srlwRenamedIdentity, srlwRenamedIdentity.SourceDigest)
+};
+HardwareBindingEntry srlwRenamedBinding = srlwGenericBinding with
+{
+    BindingId = "cw-int06-pinned-golden-srlw-renamed",
+    Source = srlwRenamedIdentity,
+    Hardware = srlwGenericBinding.Hardware with { ModuleName = "test_pinned_golden_srlw_renamed" }
+};
+HardwareFrontendResult srlwRenamedGeneric = Extract(srlwRenamedInputs, srlwRenamedBinding, pins);
+Check(srlwRenamedGeneric.Admission.Verdict == HwAdmissionVerdict.Admitted &&
+      srlwRenamedGeneric.CandidateDesign is not null,
+    "Generic Roslyn lowering depended on SRLW method name: " +
+    string.Join(" | ", srlwRenamedGeneric.Admission.Diagnostics.Select(d => d.Code + ":" + d.Message)));
+foreach (string vectorLine in File.ReadLines(srlwVectorPath))
+{
+    ulong[] row = vectorLine.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+        .Select(value => Convert.ToUInt64(value, 16)).ToArray();
+    Check((ulong)Evaluate(srlwRenamedGeneric.CandidateDesign!, row[0], row[1]) == row[2],
+        "Renamed generic SRLW body diverged from pinned Golden PE vector.");
+}
+try
+{
+    _ = new GoldenAddWordCandidateCompiler().CompileShiftRightLogicalWord(addiwGoldenSource,
+        srlwSpecializedBinding with { Source = srlwRenamedIdentity }, srlwManifest.Toolchain);
+    throw new InvalidOperationException("Specialized exact SRLW binder accepted renamed method identity.");
+}
+catch (GoldenAddWordCandidateException exception) when (exception.Code == "HWG0602") { }
+Console.WriteLine($"A10 SRLW direct parity: generic IOperation, specialized Golden, pinned PE and independent compiled C# source matched {srlwPinnedVectorCount} actual-PE vectors + {srlwBoundaryVectors} high/sign-bit boundaries; shift, mask6, sext/zext and wrong-lowword mutations detected; renamed generic body admitted and specialized exact binder refused it.");
+const string srawName = "ShiftRightArithmeticWord";
+string srawEvidenceRoot = System.IO.Path.Combine(coreRoot.FullName,
+    "artifacts/processor-20261114/shiftright-arithmetic-word-20261124-sraw");
+string srawVectorPath = System.IO.Path.Combine(srawEvidenceRoot, "output/golden-vectors.txt");
+byte[] srawVectorBytes = File.ReadAllBytes(srawVectorPath);
+Check(Sha(srawVectorBytes) == "708045552abfcc3911a9d146fe2ef11180f0c20a8f8d94e857499c145a6efe07",
+    "Pinned SRAW actual-PE vector bytes changed.");
+using JsonDocument srawReceipt = JsonDocument.Parse(File.ReadAllBytes(
+    System.IO.Path.Combine(srawEvidenceRoot, "receipt.json")));
+JsonElement srawGolden = srawReceipt.RootElement.GetProperty("golden");
+Check(srawReceipt.RootElement.GetProperty("operation").GetString() == "ShiftRightArithmeticWord (SRAW)" &&
+      srawGolden.GetProperty("methodDef").GetString() == "0x06001840" &&
+      srawGolden.GetProperty("mvid").GetGuid() == Guid.Parse("0c68887d-128e-4a50-add2-d38aafc99d72") &&
+      srawGolden.GetProperty("signature").GetString() == "UInt64(UInt64,UInt64)" &&
+      srawGolden.GetProperty("sourceSha256").GetString() == Sha(addiwGoldenSource) &&
+      srawGolden.GetProperty("peSha256").GetString() == Sha(addiwGoldenPeBytes) &&
+      addiwGoldenSource.Length == 23334 && addiwGoldenPeBytes.Length == 5500416 &&
+      srawVectorBytes.Length == 435344 &&
+      srawReceipt.RootElement.GetProperty("vectors").GetProperty("count").GetInt32() == 8372 &&
+      srawReceipt.RootElement.GetProperty("vectors").GetProperty("vectorSha256").GetString() == Sha(srawVectorBytes),
+    "Pinned SRAW Golden receipt/source/PE/vector identity changed.");
+IMethodSymbol srawMethodSymbol = addiwGoldenPeContextCompilation.GetTypeByMetadataName(addiwGoldenType)!
+    .GetMembers(srawName).OfType<IMethodSymbol>().Single(method =>
+        method.Parameters.Select(parameter => RoslynHardwareSymbolFingerprint.CanonicalType(parameter.Type))
+            .SequenceEqual(["System.UInt64", "System.UInt64"], StringComparer.Ordinal) &&
+        RoslynHardwareSymbolFingerprint.CanonicalType(method.ReturnType) == "System.UInt64");
+HardwareBindingSource srawSourceIdentity = addiwGoldenSourceIdentity with
+{
+    Member = srawName,
+    ParameterTypes = ["System.UInt64", "System.UInt64"]
+};
+string srawTreeDigest = RoslynHardwareSymbolFingerprint.ComputeSourceDigest(
+    addiwGoldenPeContextCompilation.SyntaxTrees.Single());
+srawSourceIdentity = srawSourceIdentity with
+{
+    SourceDigest = srawTreeDigest,
+    SymbolDigest = RoslynHardwareSymbolFingerprint.ComputeSymbolDigest(srawMethodSymbol,
+        srawSourceIdentity, srawTreeDigest)
+};
+HardwareBindingEntry srawGenericBinding = addiwGoldenBinding with
+{
+    BindingId = "cw-int06-pinned-golden-sraw-generic",
+    Source = srawSourceIdentity,
+    Hardware = addiwGoldenBinding.Hardware with
+    {
+        SemanticId = "test-only-pinned-golden-sraw-generic",
+        ModuleName = "test_pinned_golden_sraw"
+    }
+};
+HardwareFrontendResult srawGeneric = Extract(addiwGoldenPeContextInputs, srawGenericBinding, pins);
+Check(srawGeneric.Admission.Verdict == HwAdmissionVerdict.Admitted && srawGeneric.CandidateDesign is not null,
+    "Generic SRAW Roslyn candidate refused: " +
+    string.Join(" | ", srawGeneric.Admission.Diagnostics.Select(d => d.Code + ":" + d.Message)));
+HwDesign srawGenericDesign = srawGeneric.CandidateDesign!;
+Check(new FailClosedHardwareIrValidator().Validate(srawGenericDesign).Accepted,
+    "Generic SRAW Roslyn candidate failed strict HWIR validation.");
+MethodInfo srawGoldenMethod = sraiwGoldenAssembly.GetType(addiwGoldenType, true)!
+    .GetMethod(srawName, BindingFlags.NonPublic | BindingFlags.Static)!;
+Check(srawGoldenMethod.MetadataToken == 0x06001840 && srawGoldenMethod.ReturnType == typeof(ulong) &&
+      srawGoldenMethod.GetParameters().Select(parameter => parameter.ParameterType)
+          .SequenceEqual([typeof(ulong), typeof(ulong)]),
+    "Pinned SRAW PE MethodDef signature changed.");
+Func<ulong, ulong, ulong> srawGoldenDelegate = srawGoldenMethod.CreateDelegate<Func<ulong, ulong, ulong>>();
+Func<ulong, ulong, ulong> srawSourceOracle = sraiwSourceOracleAssembly.GetType(addiwGoldenType)!
+    .GetMethod(srawName, BindingFlags.NonPublic | BindingFlags.Static)!
+    .CreateDelegate<Func<ulong, ulong, ulong>>();
+HardwareBindingsManifest srawManifest = HardwareManifestCodec.LoadFile(
+    System.IO.Path.Combine(srawEvidenceRoot, "input/shiftright-arithmetic-word.bindings.v0.2.json"));
+HardwareBindingEntry srawSpecializedBinding = srawManifest.Bindings.Single(entry =>
+    entry.BindingId == "hybridcpu.scalar.shiftrightarithmeticword.v1");
+GoldenAddWordCandidate srawSpecializedCandidate = new GoldenAddWordCandidateCompiler()
+    .CompileShiftRightArithmeticWord(addiwGoldenSource, srawSpecializedBinding, srawManifest.Toolchain);
+HwDesign srawSpecializedDesign = srawSpecializedCandidate.ValidatedHwir.Design;
+Check(new FailClosedHardwareIrValidator().Validate(srawSpecializedDesign).Accepted,
+    "Specialized SRAW Golden candidate failed strict HWIR validation.");
+int srawPinnedVectorCount = 0;
+foreach (string vectorLine in File.ReadLines(srawVectorPath))
+{
+    ulong[] row = vectorLine.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+        .Select(value => Convert.ToUInt64(value, 16)).ToArray();
+    Check(row.Length == 3 && srawGoldenDelegate(row[0], row[1]) == row[2],
+        $"Pinned SRAW PE/vector oracle mismatch at vector {srawPinnedVectorCount}.");
+    ulong generic = (ulong)Evaluate(srawGenericDesign, row[0], row[1]);
+    ulong specialized = (ulong)Evaluate(srawSpecializedDesign, row[0], row[1]);
+    Check(generic == row[2] && specialized == row[2] && srawSourceOracle(row[0], row[1]) == row[2],
+        $"SRAW generic/specialized/source C# parity mismatch at pinned PE vector {srawPinnedVectorCount}.");
+    srawPinnedVectorCount++;
+}
+Check(srawPinnedVectorCount == 8372, $"Expected 8,372 pinned SRAW PE vectors; found {srawPinnedVectorCount}.");
+static ulong SrawIndependentFormula(ulong op1, ulong op2)
+{
+    uint low32 = unchecked((uint)op1);
+    int signedLow32 = unchecked((int)low32);
+    int shifted = signedLow32 >> (int)(op2 & 31UL);
+    return unchecked((ulong)(long)shifted);
+}
+ulong[] srawOp1Boundaries = [0UL, 1UL, 0x7fffffffUL, 0x80000000UL, 0xffffffffUL,
+    0x100000000UL, 0x1234567880000000UL, ulong.MaxValue];
+ulong[] srawCountBoundaries = [0, 1, 2, 15, 16, 30, 31, 32, 33, 63, 64,
+    0x8000000000000000UL, 0xffffffffffffffffUL];
+int srawBoundaryVectors = 0;
+foreach (ulong op1 in srawOp1Boundaries)
+foreach (ulong count in srawCountBoundaries)
+{
+    ulong expected = SrawIndependentFormula(op1, count);
+    Check((ulong)Evaluate(srawGenericDesign, op1, count) == expected &&
+          (ulong)Evaluate(srawSpecializedDesign, op1, count) == expected &&
+          srawGoldenDelegate(op1, count) == expected && srawSourceOracle(op1, count) == expected,
+        $"SRAW boundary mismatch op1=0x{op1:x16}, op2=0x{count:x16}.");
+    srawBoundaryVectors++;
+}
+HwModule srawGenericModule = srawGenericDesign.Modules.Single();
+HwOperationNode[] srawShifts = srawGenericModule.Nodes.OfType<HwOperationNode>()
+    .Where(operation => operation.Opcode == "ashr32_mask5").ToArray();
+Check(srawShifts.Length == 1, "Generic SRAW must emit exactly one 32-bit masked arithmetic right shift.");
+string srawShiftId = srawShifts[0].Id;
+HwDesign srawLogicalRightMutant = srawGenericDesign with
+{
+    Modules = srawGenericDesign.Modules.Select(module => module with
+    {
+        Nodes = module.Nodes.Select(node => node is HwOperationNode operation && operation.Id == srawShiftId
+            ? operation with { Opcode = "lshr32_mask5" } : node).ToArray()
+    }).ToArray()
+};
+Check(srawOp1Boundaries.Any(op1 => srawCountBoundaries.Any(count =>
+        (ulong)Evaluate(srawLogicalRightMutant, op1, count) != SrawIndependentFormula(op1, count))),
+    "SRAW independent oracle detects arithmetic/logical shift mutation.");
+HwConstantNode[] srawMaskConstants = srawGenericModule.Nodes.OfType<HwConstantNode>()
+    .Where(constant => Convert.ToUInt64(constant.BitPattern, 2) == 31UL).ToArray();
+Check(srawMaskConstants.Length == 1, "Generic SRAW must encode one exact low-five-bit mask constant.");
+string srawMaskId = srawMaskConstants[0].Id;
+HwDesign srawMask6Mutant = srawGenericDesign with
+{
+    Modules = srawGenericDesign.Modules.Select(module => module with
+    {
+        Nodes = module.Nodes.Select(node => node switch
+        {
+            HwConstantNode constant when constant.Id == srawMaskId =>
+                constant with { BitPattern = Convert.ToString(63, 2).PadLeft(constant.Type.Width, '0') },
+            HwOperationNode operation when operation.Id == srawShiftId => operation with { Opcode = "ashr32_mask6" },
+            _ => node
+        }).ToArray()
+    }).ToArray()
+};
+Check(srawOp1Boundaries.Any(op1 => srawCountBoundaries.Any(count =>
+        (ulong)Evaluate(srawMask6Mutant, op1, count) != SrawIndependentFormula(op1, count))),
+    "SRAW independent oracle detects mask5 to mask6 mutation.");
+HwOperationNode[] srawExtensions = srawGenericModule.Nodes.OfType<HwOperationNode>()
+    .Where(operation => operation.Opcode == "sext").ToArray();
+Check(srawExtensions.Length > 0, "Generic SRAW must sign-extend the shifted low word to U64.");
+HashSet<string> srawExtensionIds = srawExtensions.Select(operation => operation.Id).ToHashSet(StringComparer.Ordinal);
+HwDesign srawZeroExtendMutant = srawGenericDesign with
+{
+    Modules = srawGenericDesign.Modules.Select(module => module with
+    {
+        Nodes = module.Nodes.Select(node => node is HwOperationNode operation && srawExtensionIds.Contains(operation.Id)
+            ? operation with { Opcode = "zext" } : node).ToArray()
+    }).ToArray()
+};
+Check(srawOp1Boundaries.Any(op1 => srawCountBoundaries.Any(count =>
+        (ulong)Evaluate(srawZeroExtendMutant, op1, count) != SrawIndependentFormula(op1, count))),
+    "SRAW independent oracle detects zero-extension mutation.");
+HwOperationNode[] srawTruncations = srawGenericModule.Nodes.OfType<HwOperationNode>()
+    .Where(operation => operation.Opcode == "trunc" && operation.Operands.Count == 1 &&
+        operation.Operands[0] == "op1" && operation.ResultType.Width == 32).ToArray();
+Check(srawTruncations.Length == 1, "Generic SRAW must truncate op1 to the low word exactly once.");
+string srawAlternatePort = srawGenericModule.Ports
+    .Single(port => port.Direction == HwPortDirection.Input && port.Name != "op1").Name;
+HwDesign srawWrongLowWordMutant = srawGenericDesign with
+{
+    Modules = srawGenericDesign.Modules.Select(module => module with
+    {
+        Nodes = module.Nodes.Select(node => node is HwOperationNode operation && operation.Id == srawTruncations[0].Id
+            ? operation with { Operands = [srawAlternatePort] } : node).ToArray()
+    }).ToArray()
+};
+Check(srawOp1Boundaries.Any(op1 => srawCountBoundaries.Any(count =>
+        (ulong)Evaluate(srawWrongLowWordMutant, op1, count) != SrawIndependentFormula(op1, count))),
+    "SRAW independent oracle detects wrong-lowword mutation.");
+string srawRenamedName = srawName + "Renamed";
+byte[] srawRenamedSource = Encoding.UTF8.GetBytes(PinnedRoslynCandidateInputs.DecodeUtf8Source(addiwGoldenSource)
+    .Replace(srawName, srawRenamedName, StringComparison.Ordinal));
+const string srawRenamedAssembly = "CW_INT06_PinnedGoldenScalarAluOps_RenamedSraw";
+PinnedRoslynCandidateInputs srawRenamedInputs = new(addiwGoldenSourcePath, srawRenamedAssembly,
+    [(addiwGoldenSourcePath, srawRenamedSource, Sha(srawRenamedSource))],
+    [("refs/HybridCPU_ISE.dll", addiwGoldenPeBytes, Sha(addiwGoldenPeBytes)),
+     ("refs/System.Runtime.dll", systemRuntimeReferenceBytes, systemRuntimeReferenceSha256),
+     ("refs/core.dll", coreBytes, Sha(coreBytes))]);
+CSharpCompilation srawRenamedCompilation = CompilePinned(srawRenamedInputs);
+Check(!srawRenamedCompilation.GetDiagnostics().Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error),
+    "Renamed SRAW body source has compilation errors.");
+IMethodSymbol srawRenamedSymbol = srawRenamedCompilation.GetTypeByMetadataName(addiwGoldenType)!
+    .GetMembers(srawRenamedName).OfType<IMethodSymbol>().Single();
+HardwareBindingSource srawRenamedIdentity = srawSourceIdentity with
+{
+    Member = srawRenamedName,
+    Assembly = srawRenamedAssembly,
+    SourceDigest = RoslynHardwareSymbolFingerprint.ComputeSourceDigest(srawRenamedCompilation.SyntaxTrees.Single())
+};
+srawRenamedIdentity = srawRenamedIdentity with
+{
+    SymbolDigest = RoslynHardwareSymbolFingerprint.ComputeSymbolDigest(srawRenamedSymbol,
+        srawRenamedIdentity, srawRenamedIdentity.SourceDigest)
+};
+HardwareBindingEntry srawRenamedBinding = srawGenericBinding with
+{
+    BindingId = "cw-int06-pinned-golden-sraw-renamed",
+    Source = srawRenamedIdentity,
+    Hardware = srawGenericBinding.Hardware with { ModuleName = "test_pinned_golden_sraw_renamed" }
+};
+HardwareFrontendResult srawRenamedGeneric = Extract(srawRenamedInputs, srawRenamedBinding, pins);
+Check(srawRenamedGeneric.Admission.Verdict == HwAdmissionVerdict.Admitted &&
+      srawRenamedGeneric.CandidateDesign is not null,
+    "Generic Roslyn lowering depended on SRAW method name: " +
+    string.Join(" | ", srawRenamedGeneric.Admission.Diagnostics.Select(d => d.Code + ":" + d.Message)));
+foreach (string vectorLine in File.ReadLines(srawVectorPath))
+{
+    ulong[] row = vectorLine.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+        .Select(value => Convert.ToUInt64(value, 16)).ToArray();
+    Check((ulong)Evaluate(srawRenamedGeneric.CandidateDesign!, row[0], row[1]) == row[2],
+        "Renamed generic SRAW body diverged from pinned Golden PE vector.");
+}
+try
+{
+    _ = new GoldenAddWordCandidateCompiler().CompileShiftRightArithmeticWord(addiwGoldenSource,
+        srawSpecializedBinding with { Source = srawRenamedIdentity }, srawManifest.Toolchain);
+    throw new InvalidOperationException("Specialized exact SRAW binder accepted renamed method identity.");
+}
+catch (GoldenAddWordCandidateException exception) when (exception.Code == "HWG0602") { }
+Console.WriteLine($"A10 SRAW direct parity: generic IOperation, specialized Golden, pinned PE and independent compiled C# source matched {srawPinnedVectorCount} actual-PE vectors + {srawBoundaryVectors} high/sign-bit boundaries; shift, mask6, sext/zext and wrong-lowword mutations detected; renamed generic body admitted and specialized exact binder refused it.");
+const string mulwName = "MultiplyWord";
+string mulwEvidenceRoot = System.IO.Path.Combine(coreRoot.FullName,
+    "artifacts/processor-20261114/multiplyword-current-core-20261124");
+string mulwVectorPath = System.IO.Path.Combine(mulwEvidenceRoot, "output/golden-vectors.txt");
+byte[] mulwVectorBytes = File.ReadAllBytes(mulwVectorPath);
+Check(Sha(mulwVectorBytes) == "c546ef5791760cd96042eef6a591a73cb2057d5bca20bfe48a04154eba839d8f" &&
+      mulwVectorBytes.Length == 422892 && addiwGoldenSource.Length == 23334 && addiwGoldenPeBytes.Length == 5500416 &&
+      Sha(addiwGoldenSource) == "f1726c298722496f1218aeee41de7c8f75c79c26a36c0e606cae7e8b5123c5fe" &&
+      Sha(addiwGoldenPeBytes) == "dc7f02ca3bc714f9e6a83b9de3c03b8dd6da64794eb477b2c5b057d7b7d10dc0",
+    "Pinned MULW source/PE/vector byte pins changed.");
+IMethodSymbol mulwMethodSymbol = addiwGoldenPeContextCompilation.GetTypeByMetadataName(addiwGoldenType)!
+    .GetMembers(mulwName).OfType<IMethodSymbol>().Single(method =>
+        method.Parameters.Select(parameter => RoslynHardwareSymbolFingerprint.CanonicalType(parameter.Type))
+            .SequenceEqual(["System.UInt64", "System.UInt64"], StringComparer.Ordinal) &&
+        RoslynHardwareSymbolFingerprint.CanonicalType(method.ReturnType) == "System.UInt64");
+HardwareBindingSource mulwSourceIdentity = addiwGoldenSourceIdentity with
+{
+    Member = mulwName,
+    ParameterTypes = ["System.UInt64", "System.UInt64"]
+};
+string mulwTreeDigest = RoslynHardwareSymbolFingerprint.ComputeSourceDigest(
+    addiwGoldenPeContextCompilation.SyntaxTrees.Single());
+mulwSourceIdentity = mulwSourceIdentity with
+{
+    SourceDigest = mulwTreeDigest,
+    SymbolDigest = RoslynHardwareSymbolFingerprint.ComputeSymbolDigest(mulwMethodSymbol,
+        mulwSourceIdentity, mulwTreeDigest)
+};
+HardwareBindingEntry mulwGenericBinding = addiwGoldenBinding with
+{
+    BindingId = "cw-int06-pinned-golden-mulw-generic",
+    Source = mulwSourceIdentity,
+    Hardware = addiwGoldenBinding.Hardware with
+    {
+        SemanticId = "test-only-pinned-golden-mulw-generic",
+        ModuleName = "test_pinned_golden_mulw"
+    }
+};
+HardwareFrontendResult mulwGeneric = Extract(addiwGoldenPeContextInputs, mulwGenericBinding, pins);
+Check(mulwGeneric.Admission.Verdict == HwAdmissionVerdict.Admitted && mulwGeneric.CandidateDesign is not null,
+    "Generic MULW Roslyn candidate refused: " +
+    string.Join(" | ", mulwGeneric.Admission.Diagnostics.Select(d => d.Code + ":" + d.Message)));
+HwDesign mulwGenericDesign = mulwGeneric.CandidateDesign!;
+Check(new FailClosedHardwareIrValidator().Validate(mulwGenericDesign).Accepted,
+    "Generic MULW Roslyn candidate failed strict HWIR validation.");
+MethodInfo mulwGoldenMethod = sraiwGoldenAssembly.GetType(addiwGoldenType, true)!
+    .GetMethod(mulwName, BindingFlags.NonPublic | BindingFlags.Static)!;
+Check(sraiwGoldenAssembly.ManifestModule.ModuleVersionId == Guid.Parse("0c68887d-128e-4a50-add2-d38aafc99d72") &&
+      mulwGoldenMethod.MetadataToken == 0x06001836 && mulwGoldenMethod.ReturnType == typeof(ulong) &&
+      mulwGoldenMethod.GetParameters().Select(parameter => parameter.ParameterType)
+          .SequenceEqual([typeof(ulong), typeof(ulong)]),
+    "Pinned MULW PE MethodDef signature changed.");
+Func<ulong, ulong, ulong> mulwGoldenDelegate = mulwGoldenMethod.CreateDelegate<Func<ulong, ulong, ulong>>();
+Func<ulong, ulong, ulong> mulwSourceOracle = sraiwSourceOracleAssembly.GetType(addiwGoldenType)!
+    .GetMethod(mulwName, BindingFlags.NonPublic | BindingFlags.Static)!
+    .CreateDelegate<Func<ulong, ulong, ulong>>();
+HardwareBindingsManifest mulwManifest = HardwareManifestCodec.LoadFile(
+    System.IO.Path.Combine(mulwEvidenceRoot, "input/bindings.multiplyword.v0.2.json"));
+HardwareBindingEntry mulwSpecializedBinding = mulwManifest.Bindings.Single(entry =>
+    entry.BindingId == "hybridcpu.scalar.multiplyword.v1");
+GoldenAddWordCandidate mulwSpecializedCandidate = new GoldenAddWordCandidateCompiler()
+    .CompileMultiplyWord(addiwGoldenSource, mulwSpecializedBinding, mulwManifest.Toolchain);
+HwDesign mulwSpecializedDesign = mulwSpecializedCandidate.ValidatedHwir.Design;
+Check(new FailClosedHardwareIrValidator().Validate(mulwSpecializedDesign).Accepted,
+    "Specialized MULW Golden candidate failed strict HWIR validation.");
+int mulwPinnedVectorCount = 0;
+foreach (string vectorLine in File.ReadLines(mulwVectorPath))
+{
+    ulong[] row = vectorLine.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+        .Select(value => Convert.ToUInt64(value, 16)).ToArray();
+    Check(row.Length == 3 && mulwGoldenDelegate(row[0], row[1]) == row[2],
+        $"Pinned MULW PE/vector oracle mismatch at vector {mulwPinnedVectorCount}.");
+    ulong generic = (ulong)Evaluate(mulwGenericDesign, row[0], row[1]);
+    ulong specialized = (ulong)Evaluate(mulwSpecializedDesign, row[0], row[1]);
+    Check(generic == row[2] && specialized == row[2] && mulwSourceOracle(row[0], row[1]) == row[2],
+        $"MULW generic/specialized/source C# parity mismatch at pinned PE vector {mulwPinnedVectorCount}.");
+    mulwPinnedVectorCount++;
+}
+Check(mulwPinnedVectorCount == 8292, $"Expected 8,292 pinned MULW PE vectors; found {mulwPinnedVectorCount}.");
+static ulong MulwIndependentFormula(ulong op1, ulong op2)
+{
+    uint product = unchecked((uint)((ulong)(uint)op1 * (uint)op2));
+    return unchecked((ulong)(long)unchecked((int)product));
+}
+ulong[] mulwOp1Boundaries = [0UL, 1UL, 0x7fffffffUL, 0x80000000UL, 0xffffffffUL,
+    0x100000000UL, 0x1234567880000000UL, ulong.MaxValue];
+ulong[] mulwOp2Boundaries = [0UL, 1UL, 2UL, 3UL, 0x7fffffffUL, 0x80000000UL, 0xffffffffUL,
+    0x100000000UL, 0x1234567880000000UL, ulong.MaxValue, 0x00000000ffffffffUL,
+    0xffffffffffffffffUL, 0x8000000000000000UL, 0x7fffffffffffffffUL, 0xdeadbeefcafebabeUL,
+    0x0000000100000001UL, 0xffffffff00000001UL];
+int mulwBoundaryVectors = 0;
+foreach (ulong op1 in mulwOp1Boundaries)
+foreach (ulong op2 in mulwOp2Boundaries)
+{
+    ulong expected = MulwIndependentFormula(op1, op2);
+    Check((ulong)Evaluate(mulwGenericDesign, op1, op2) == expected &&
+          (ulong)Evaluate(mulwSpecializedDesign, op1, op2) == expected &&
+          mulwGoldenDelegate(op1, op2) == expected && mulwSourceOracle(op1, op2) == expected,
+        $"MULW boundary mismatch op1=0x{op1:x16}, op2=0x{op2:x16}.");
+    mulwBoundaryVectors++;
+}
+HwModule mulwGenericModule = mulwGenericDesign.Modules.Single();
+HwOperationNode[] mulwProducts = mulwGenericModule.Nodes.OfType<HwOperationNode>()
+    .Where(operation => operation.Opcode == "mul").ToArray();
+Check(mulwProducts.Length == 1, "Generic MULW must emit exactly one multiply operation.");
+string mulwProductId = mulwProducts[0].Id;
+HwDesign mulwAddMutant = mulwGenericDesign with
+{
+    Modules = mulwGenericDesign.Modules.Select(module => module with
+    {
+        Nodes = module.Nodes.Select(node => node is HwOperationNode operation && operation.Id == mulwProductId
+            ? operation with { Opcode = "add" } : node).ToArray()
+    }).ToArray()
+};
+Check(mulwOp1Boundaries.Any(op1 => mulwOp2Boundaries.Any(op2 =>
+        (ulong)Evaluate(mulwAddMutant, op1, op2) != MulwIndependentFormula(op1, op2))),
+    "MULW independent oracle detects multiply-to-add mutation.");
+HwOperationNode[] mulwExtensions = mulwGenericModule.Nodes.OfType<HwOperationNode>()
+    .Where(operation => operation.Opcode == "sext").ToArray();
+Check(mulwExtensions.Length > 0, "Generic MULW must sign-extend the wrapped low product word to U64.");
+HashSet<string> mulwExtensionIds = mulwExtensions.Select(operation => operation.Id).ToHashSet(StringComparer.Ordinal);
+HwDesign mulwZeroExtendMutant = mulwGenericDesign with
+{
+    Modules = mulwGenericDesign.Modules.Select(module => module with
+    {
+        Nodes = module.Nodes.Select(node => node is HwOperationNode operation && mulwExtensionIds.Contains(operation.Id)
+            ? operation with { Opcode = "zext" } : node).ToArray()
+    }).ToArray()
+};
+Check(mulwOp1Boundaries.Any(op1 => mulwOp2Boundaries.Any(op2 =>
+        (ulong)Evaluate(mulwZeroExtendMutant, op1, op2) != MulwIndependentFormula(op1, op2))),
+    "MULW independent oracle detects zero-extension mutation.");
+HwOperationNode[] mulwTruncations = mulwGenericModule.Nodes.OfType<HwOperationNode>()
+    .Where(operation => operation.Opcode == "trunc" && operation.Operands.Count == 1 &&
+        (operation.Operands[0] == "op1" || operation.Operands[0] == "op2") && operation.ResultType.Width == 32).ToArray();
+Check(mulwTruncations.Length == 2, "Generic MULW must truncate both inputs to low words exactly once.");
+HwOperationNode mulwWrongLowWordTarget = mulwTruncations[0];
+string mulwAlternatePort = mulwGenericModule.Ports
+    .Single(port => port.Direction == HwPortDirection.Input && port.Name != mulwWrongLowWordTarget.Operands[0]).Name;
+HwDesign mulwWrongLowWordMutant = mulwGenericDesign with
+{
+    Modules = mulwGenericDesign.Modules.Select(module => module with
+    {
+        Nodes = module.Nodes.Select(node => node is HwOperationNode operation && operation.Id == mulwWrongLowWordTarget.Id
+            ? operation with { Operands = [mulwAlternatePort] } : node).ToArray()
+    }).ToArray()
+};
+Check(mulwOp1Boundaries.Any(op1 => mulwOp2Boundaries.Any(op2 =>
+        (ulong)Evaluate(mulwWrongLowWordMutant, op1, op2) != MulwIndependentFormula(op1, op2))),
+    "MULW independent oracle detects wrong-lowword source mutation.");string mulwRenamedName = mulwName + "Renamed";
+byte[] mulwRenamedSource = Encoding.UTF8.GetBytes(PinnedRoslynCandidateInputs.DecodeUtf8Source(addiwGoldenSource)
+    .Replace(mulwName, mulwRenamedName, StringComparison.Ordinal));
+const string mulwRenamedAssembly = "CW_INT06_PinnedGoldenScalarAluOps_RenamedMulw";
+PinnedRoslynCandidateInputs mulwRenamedInputs = new(addiwGoldenSourcePath, mulwRenamedAssembly,
+    [(addiwGoldenSourcePath, mulwRenamedSource, Sha(mulwRenamedSource))],
+    [("refs/HybridCPU_ISE.dll", addiwGoldenPeBytes, Sha(addiwGoldenPeBytes)),
+     ("refs/System.Runtime.dll", systemRuntimeReferenceBytes, systemRuntimeReferenceSha256),
+     ("refs/core.dll", coreBytes, Sha(coreBytes))]);
+CSharpCompilation mulwRenamedCompilation = CompilePinned(mulwRenamedInputs);
+Check(!mulwRenamedCompilation.GetDiagnostics().Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error),
+    "Renamed MULW body source has compilation errors.");
+IMethodSymbol mulwRenamedSymbol = mulwRenamedCompilation.GetTypeByMetadataName(addiwGoldenType)!
+    .GetMembers(mulwRenamedName).OfType<IMethodSymbol>().Single();
+HardwareBindingSource mulwRenamedIdentity = mulwSourceIdentity with
+{
+    Member = mulwRenamedName,
+    Assembly = mulwRenamedAssembly,
+    SourceDigest = RoslynHardwareSymbolFingerprint.ComputeSourceDigest(mulwRenamedCompilation.SyntaxTrees.Single())
+};
+mulwRenamedIdentity = mulwRenamedIdentity with
+{
+    SymbolDigest = RoslynHardwareSymbolFingerprint.ComputeSymbolDigest(mulwRenamedSymbol,
+        mulwRenamedIdentity, mulwRenamedIdentity.SourceDigest)
+};
+HardwareBindingEntry mulwRenamedBinding = mulwGenericBinding with
+{
+    BindingId = "cw-int06-pinned-golden-mulw-renamed",
+    Source = mulwRenamedIdentity,
+    Hardware = mulwGenericBinding.Hardware with { ModuleName = "test_pinned_golden_mulw_renamed" }
+};
+HardwareFrontendResult mulwRenamedGeneric = Extract(mulwRenamedInputs, mulwRenamedBinding, pins);
+Check(mulwRenamedGeneric.Admission.Verdict == HwAdmissionVerdict.Admitted &&
+      mulwRenamedGeneric.CandidateDesign is not null,
+    "Generic Roslyn lowering depended on MULW method name: " +
+    string.Join(" | ", mulwRenamedGeneric.Admission.Diagnostics.Select(d => d.Code + ":" + d.Message)));
+foreach (string vectorLine in File.ReadLines(mulwVectorPath))
+{
+    ulong[] row = vectorLine.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+        .Select(value => Convert.ToUInt64(value, 16)).ToArray();
+    Check((ulong)Evaluate(mulwRenamedGeneric.CandidateDesign!, row[0], row[1]) == row[2],
+        "Renamed generic MULW body diverged from pinned Golden PE vector.");
+}
+try
+{
+    _ = new GoldenAddWordCandidateCompiler().CompileMultiplyWord(addiwGoldenSource,
+        mulwSpecializedBinding with { Source = mulwRenamedIdentity }, mulwManifest.Toolchain);
+    throw new InvalidOperationException("Specialized exact MULW binder accepted renamed method identity.");
+}
+catch (GoldenAddWordCandidateException exception) when (exception.Code == "HWG0602") { }
+Console.WriteLine($"A10 MULW direct parity: generic IOperation, specialized Golden, pinned PE and independent compiled C# source matched {mulwPinnedVectorCount} actual-PE vectors + {mulwBoundaryVectors} high/sign-bit boundaries; multiply/add, sext/zext and wrong-lowword mutations detected; renamed generic body admitted and specialized exact binder refused it.");
+// DIVW uses the generic, exact typed guarded-division profile. Keep the
+// archived source/PE/vector byte identities independent of its unverified
+// repository commit provenance.
+string divwEvidenceRoot = System.IO.Path.Combine(coreRoot.FullName,
+    "artifacts/processor-20261114/divideword-current-core-20261124");
+byte[] divwVectorBytes = File.ReadAllBytes(System.IO.Path.Combine(divwEvidenceRoot,
+    "actual-pinned-pe-vectors-final.txt"));
+byte[] divwSourceBytes = File.ReadAllBytes(System.IO.Path.Combine(divwEvidenceRoot, "ScalarAluOps.cs"));
+byte[] divwPeBytes = File.ReadAllBytes(System.IO.Path.Combine(divwEvidenceRoot, "HybridCPU_ISE.dll"));
+Check(Sha(divwSourceBytes) == "f1726c298722496f1218aeee41de7c8f75c79c26a36c0e606cae7e8b5123c5fe" &&
+      Sha(divwPeBytes) == "dc7f02ca3bc714f9e6a83b9de3c03b8dd6da64794eb477b2c5b057d7b7d10dc0" &&
+      Sha(divwVectorBytes) == "7bebaa6fd19257a1f72610eae3a3173e4a45c467e7ef157209edae4cb64480c5" &&
+      divwVectorBytes.Length == 442052,
+    "Pinned DIVW source/PE/vector bytes changed.");
+HardwareBindingSource divwSourceIdentity = addiwGoldenSourceIdentity with
+{
+    Member = "DivideWord",
+    ParameterTypes = ["System.UInt64", "System.UInt64"]
+};
+IMethodSymbol divwMethodSymbol = addiwGoldenPeContextCompilation.GetTypeByMetadataName(addiwGoldenType)!
+    .GetMembers("DivideWord").OfType<IMethodSymbol>().Single(method =>
+        method.Parameters.Select(parameter => RoslynHardwareSymbolFingerprint.CanonicalType(parameter.Type))
+            .SequenceEqual(["System.UInt64", "System.UInt64"], StringComparer.Ordinal) &&
+        RoslynHardwareSymbolFingerprint.CanonicalType(method.ReturnType) == "System.UInt64");
+string divwTreeDigest = RoslynHardwareSymbolFingerprint.ComputeSourceDigest(
+    addiwGoldenPeContextCompilation.SyntaxTrees.Single());
+divwSourceIdentity = divwSourceIdentity with
+{
+    SourceDigest = divwTreeDigest,
+    SymbolDigest = RoslynHardwareSymbolFingerprint.ComputeSymbolDigest(divwMethodSymbol,
+        divwSourceIdentity, divwTreeDigest)
+};
+HardwareBindingEntry divwGenericBinding = addiwGoldenBinding with
+{
+    BindingId = "cw-int06-pinned-golden-divw-generic",
+    Source = divwSourceIdentity,
+    Hardware = addiwGoldenBinding.Hardware with
+    {
+        SemanticId = "test-only-pinned-golden-divw-generic",
+        ModuleName = "test_pinned_golden_divw"
+    }
+};
+HardwareFrontendResult divwGeneric = Extract(addiwGoldenPeContextInputs, divwGenericBinding, pins);
+Check(divwGeneric.Admission.Verdict == HwAdmissionVerdict.Admitted && divwGeneric.CandidateDesign is not null,
+    "Generic DIVW Roslyn candidate refused: " +
+    string.Join(" | ", divwGeneric.Admission.Diagnostics.Select(d => d.Code + ":" + d.Message)));
+HwDesign divwGenericDesign = divwGeneric.CandidateDesign!;
+Check(new FailClosedHardwareIrValidator().Validate(divwGenericDesign).Accepted,
+    "Generic DIVW Roslyn candidate failed strict HWIR validation.");
+MethodInfo divwGoldenMethod = addiwGoldenAssembly.GetType(addiwGoldenType, true)!
+    .GetMethod("DivideWord", BindingFlags.NonPublic | BindingFlags.Static)!;
+Check(divwGoldenMethod.MetadataToken == 0x06001837 &&
+      divwGoldenMethod.ReturnType == typeof(ulong) &&
+      divwGoldenMethod.GetParameters().Select(parameter => parameter.ParameterType)
+          .SequenceEqual([typeof(ulong), typeof(ulong)]),
+    "Pinned DIVW PE MethodDef signature changed.");
+Func<ulong, ulong, ulong> divwGoldenDelegate = divwGoldenMethod.CreateDelegate<Func<ulong, ulong, ulong>>();
+Func<ulong, ulong, ulong> divwSourceOracle = sraiwSourceOracleAssembly.GetType(addiwGoldenType)!
+    .GetMethod("DivideWord", BindingFlags.NonPublic | BindingFlags.Static)!
+    .CreateDelegate<Func<ulong, ulong, ulong>>();
+HardwareBindingsManifest divwManifest = HardwareManifestCodec.LoadFile(
+    System.IO.Path.Combine(divwEvidenceRoot, "DivideWord.bindings.v0.1.json"));
+HardwareBindingEntry divwSpecializedBinding = divwManifest.Bindings.Single(entry =>
+    entry.BindingId == "hybridcpu.scalar.divideword.v1");
+HwDesign divwSpecializedDesign = new GoldenAddWordCandidateCompiler()
+    .CompileDivideWord(divwSourceBytes, divwSpecializedBinding, divwManifest.Toolchain)
+    .ValidatedHwir.Design;
+Check(new FailClosedHardwareIrValidator().Validate(divwSpecializedDesign).Accepted,
+    "Specialized DIVW candidate failed strict HWIR validation.");
+int divwPinnedVectorCount = 0;
+foreach (string vectorLine in File.ReadLines(System.IO.Path.Combine(divwEvidenceRoot,
+             "actual-pinned-pe-vectors-final.txt")))
+{
+    ulong[] row = vectorLine.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+        .Select(value => Convert.ToUInt64(value, 16)).ToArray();
+    Check(row.Length == 3 && divwGoldenDelegate(row[0], row[1]) == row[2],
+        $"Pinned DIVW PE/vector oracle mismatch at vector {divwPinnedVectorCount}.");
+    Check((ulong)Evaluate(divwGenericDesign, row[0], row[1]) == row[2] &&
+          (ulong)Evaluate(divwSpecializedDesign, row[0], row[1]) == row[2] &&
+          divwSourceOracle(row[0], row[1]) == row[2],
+        $"DIVW generic/specialized/source parity mismatch at vector {divwPinnedVectorCount}.");
+    divwPinnedVectorCount++;
+}
+Check(divwPinnedVectorCount == 8501, $"Expected 8,501 pinned DIVW vectors; found {divwPinnedVectorCount}.");
+HwOperationNode[] divwNodes = divwGenericDesign.Modules.Single().Nodes.OfType<HwOperationNode>()
+    .Where(node => node.Opcode == "divw32_trunc0").ToArray();
+Check(divwNodes.Length == 1, "Generic DIVW must authorize exactly one total signed-word divide operation.");
+string divwNodeId = divwNodes[0].Id;
+HwDesign divwWrongOpcode = divwGenericDesign with
+{
+    Modules = divwGenericDesign.Modules.Select(module => module with
+    {
+        Nodes = module.Nodes.Select(node => node is HwOperationNode operation && operation.Id == divwNodeId
+            ? operation with { Opcode = "divuw32_divzero_ones" } : node).ToArray()
+    }).ToArray()
+};
+Check((ulong)Evaluate(divwWrongOpcode, 0xffffffffUL, 2UL) != divwGoldenDelegate(0xffffffffUL, 2UL),
+    "Independent pinned PE oracle did not detect the DIVW wrong-signedness mutation.");
+string divwSourceText = PinnedRoslynCandidateInputs.DecodeUtf8Source(addiwGoldenSource);
+HardwareFrontendResult CompileDivwMutation(string label, string mutatedText)
+{
+    Check(mutatedText != divwSourceText, $"DIVW {label} mutation fixture did not apply.");
+    byte[] mutatedBytes = Encoding.UTF8.GetBytes(mutatedText);
+    PinnedRoslynCandidateInputs mutatedInputs = new(addiwGoldenSourcePath,
+        "CW_INT06_PinnedGoldenScalarAluOps",
+        [(addiwGoldenSourcePath, mutatedBytes, Sha(mutatedBytes))],
+        [("refs/HybridCPU_ISE.dll", addiwGoldenPeBytes, Sha(addiwGoldenPeBytes)),
+         ("refs/System.Runtime.dll", systemRuntimeReferenceBytes, systemRuntimeReferenceSha256),
+         ("refs/core.dll", coreBytes, Sha(coreBytes))]);
+    CSharpCompilation mutatedCompilation = CompilePinned(mutatedInputs);
+    Check(!mutatedCompilation.GetDiagnostics().Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error),
+        $"Mutated DIVW {label} source failed compilation unexpectedly.");
+    HardwareBindingSource mutatedIdentity = divwSourceIdentity with
+    {
+        SourceDigest = RoslynHardwareSymbolFingerprint.ComputeSourceDigest(mutatedCompilation.SyntaxTrees.Single()),
+        SymbolDigest = ""
+    };
+    IMethodSymbol mutatedSymbol = mutatedCompilation.GetTypeByMetadataName(addiwGoldenType)!
+        .GetMembers("DivideWord").OfType<IMethodSymbol>().Single();
+    mutatedIdentity = mutatedIdentity with
+    {
+        SymbolDigest = RoslynHardwareSymbolFingerprint.ComputeSymbolDigest(mutatedSymbol,
+            mutatedIdentity, mutatedIdentity.SourceDigest)
+    };
+    return Extract(mutatedInputs, divwGenericBinding with { Source = mutatedIdentity }, pins);
+}
+void CheckDivwMutationRefused(string label, string mutatedText)
+{
+    HardwareFrontendResult mutated = CompileDivwMutation(label, mutatedText);
+    Check(mutated.Admission.Verdict == HwAdmissionVerdict.Refused && mutated.CandidateDesign is null,
+        $"Generic DIVW profile accepted {label} mutation.");
+}
+CheckDivwMutationRefused("divisor-zero guard", divwSourceText.Replace("if (divisor == 0)",
+    "if (divisor == 1)", StringComparison.Ordinal));
+CheckDivwMutationRefused("divisor-zero return value", divwSourceText.Replace(
+    "return ulong.MaxValue;", "return 0UL;", StringComparison.Ordinal));
+CheckDivwMutationRefused("signed overflow guard", divwSourceText.Replace(
+    "if (dividend == int.MinValue && divisor == -1)",
+    "if (dividend == int.MinValue && divisor == 1)", StringComparison.Ordinal));
+CheckDivwMutationRefused("signed overflow return value", divwSourceText.Replace(
+    "return SignExtendWord(unchecked((uint)int.MinValue));", "return 0UL;", StringComparison.Ordinal));
+string zeroGuardBlock = "            if (divisor == 0)\n            {\n                return ulong.MaxValue;\n            }\n\n";
+string overflowGuardBlock = "            if (dividend == int.MinValue && divisor == -1)\n            {\n                return SignExtendWord(unchecked((uint)int.MinValue));\n            }\n\n";
+CheckDivwMutationRefused("guard order", divwSourceText.Replace(zeroGuardBlock + overflowGuardBlock,
+    overflowGuardBlock + zeroGuardBlock, StringComparison.Ordinal));
+CheckDivwMutationRefused("low-word truncation width", divwSourceText.Replace(
+    "int dividend = unchecked((int)(uint)op1);",
+    "int dividend = unchecked((int)(ushort)op1);", StringComparison.Ordinal));
+CheckDivwMutationRefused("final signed extension", divwSourceText.Replace(
+    "return unchecked((ulong)(long)quotient);",
+    "return unchecked((ulong)(uint)quotient);", StringComparison.Ordinal));
+CheckDivwMutationRefused("overflow helper body", divwSourceText.Replace(
+    "unchecked((ulong)(long)(int)word)", "unchecked((ulong)(uint)word)", StringComparison.Ordinal));
+string divwRenamedHelperSource = divwSourceText
+    .Replace("SignExtendWord(", "ExtendLowWord(", StringComparison.Ordinal);
+HardwareFrontendResult divwRenamedHelper = CompileDivwMutation("renamed overflow helper", divwRenamedHelperSource);
+Check(divwRenamedHelper.Admission.Verdict == HwAdmissionVerdict.Admitted &&
+      divwRenamedHelper.CandidateDesign is not null,
+    "Generic DIVW profile must accept a renamed helper with the same typed sign-extension body.");
+foreach ((ulong op1, ulong op2) in new (ulong, ulong)[]
+         { (0UL, 0UL), (0x80000000UL, 0xffffffffUL), (0xffffffffUL, 2UL), (ulong.MaxValue, 0x80000000UL) })
+    Check((ulong)Evaluate(divwRenamedHelper.CandidateDesign!, op1, op2) == divwGoldenDelegate(op1, op2),
+        "Renamed DIVW overflow helper changed pinned source behavior.");
+HardwareFrontendResult arbitraryDivide = Refuses("ArbitrarySignedDivide",
+    "namespace GoldenShape { public static class Words { public static int ArbitrarySignedDivide(int a, int b) => a / b; } }",
+    ["System.Int32", "System.Int32"], "System.Int32", 32, "signed");
+Check(arbitraryDivide.Admission.Verdict == HwAdmissionVerdict.Refused,
+    "Generic frontend admitted an unrelated arbitrary signed integer division.");
+Console.WriteLine($"A10 DIVW exact guarded parity: generic Roslyn, specialized HWIR, pinned PE and compiled C# source matched {divwPinnedVectorCount} vectors; altered overflow guard refused, wrong signedness mutation rejected.");
+
+string divuwEvidenceRoot = System.IO.Path.Combine(coreRoot.FullName,
+    "artifacts/processor-20261114/divideunsignedword-current-core-20261124");
+byte[] divuwVectorBytes = File.ReadAllBytes(System.IO.Path.Combine(divuwEvidenceRoot,
+    "actual-pinned-pe-vectors-final.txt"));
+byte[] divuwSourceBytes = File.ReadAllBytes(System.IO.Path.Combine(divuwEvidenceRoot, "ScalarAluOps.cs"));
+byte[] divuwPeBytes = File.ReadAllBytes(System.IO.Path.Combine(divuwEvidenceRoot, "HybridCPU_ISE.dll"));
+Check(Sha(divuwSourceBytes) == "f1726c298722496f1218aeee41de7c8f75c79c26a36c0e606cae7e8b5123c5fe" &&
+      Sha(divuwPeBytes) == "dc7f02ca3bc714f9e6a83b9de3c03b8dd6da64794eb477b2c5b057d7b7d10dc0" &&
+      Sha(divuwVectorBytes) == "a9c554baca896ac84e90798bec8e37bcb16ec310282a83e1759c127899c95e58" &&
+      divuwSourceBytes.Length == 23334 && divuwPeBytes.Length == 5500416 &&
+      divuwVectorBytes.Length == 442052,
+    "Pinned DIVUW source/PE/vector bytes changed.");
+using JsonDocument divuwOracleMetadata = JsonDocument.Parse(File.ReadAllBytes(
+    System.IO.Path.Combine(divuwEvidenceRoot, "oracle.json")));
+Check(divuwOracleMetadata.RootElement.GetProperty("method").GetString() == "DivideUnsignedWord" &&
+      divuwOracleMetadata.RootElement.GetProperty("methodDef").GetString() == "0x06001838" &&
+      divuwOracleMetadata.RootElement.GetProperty("mvid").GetGuid() ==
+          Guid.Parse("0c68887d-128e-4a50-add2-d38aafc99d72") &&
+      divuwOracleMetadata.RootElement.GetProperty("sourceSha256").GetString() == Sha(divuwSourceBytes) &&
+      divuwOracleMetadata.RootElement.GetProperty("peSha256").GetString() == Sha(divuwPeBytes) &&
+      divuwOracleMetadata.RootElement.GetProperty("vectorOutputSha256").GetString() == Sha(divuwVectorBytes) &&
+      divuwOracleMetadata.RootElement.GetProperty("vectorCount").GetInt32() == 8501,
+    "Pinned DIVUW oracle method/token/MVID/byte identity changed.");
+HardwareBindingSource divuwSourceIdentity = addiwGoldenSourceIdentity with
+{
+    Member = "DivideUnsignedWord",
+    ParameterTypes = ["System.UInt64", "System.UInt64"]
+};
+IMethodSymbol divuwMethodSymbol = addiwGoldenPeContextCompilation.GetTypeByMetadataName(addiwGoldenType)!
+    .GetMembers("DivideUnsignedWord").OfType<IMethodSymbol>().Single(method =>
+        method.Parameters.Select(parameter => RoslynHardwareSymbolFingerprint.CanonicalType(parameter.Type))
+            .SequenceEqual(["System.UInt64", "System.UInt64"], StringComparer.Ordinal) &&
+        RoslynHardwareSymbolFingerprint.CanonicalType(method.ReturnType) == "System.UInt64");
+string divuwTreeDigest = RoslynHardwareSymbolFingerprint.ComputeSourceDigest(
+    addiwGoldenPeContextCompilation.SyntaxTrees.Single());
+divuwSourceIdentity = divuwSourceIdentity with
+{
+    SourceDigest = divuwTreeDigest,
+    SymbolDigest = RoslynHardwareSymbolFingerprint.ComputeSymbolDigest(divuwMethodSymbol,
+        divuwSourceIdentity, divuwTreeDigest)
+};
+HardwareBindingEntry divuwGenericBinding = addiwGoldenBinding with
+{
+    BindingId = "cw-int06-pinned-golden-divuw-generic",
+    Source = divuwSourceIdentity,
+    Hardware = addiwGoldenBinding.Hardware with
+    {
+        SemanticId = "test-only-pinned-golden-divuw-generic",
+        ModuleName = "test_pinned_golden_divuw"
+    }
+};
+HardwareFrontendResult divuwGeneric = Extract(addiwGoldenPeContextInputs, divuwGenericBinding, pins);
+Check(divuwGeneric.Admission.Verdict == HwAdmissionVerdict.Admitted && divuwGeneric.CandidateDesign is not null,
+    "Generic DIVUW Roslyn candidate refused: " +
+    string.Join(" | ", divuwGeneric.Admission.Diagnostics.Select(d => d.Code + ":" + d.Message)));
+HwDesign divuwGenericDesign = divuwGeneric.CandidateDesign!;
+Check(new FailClosedHardwareIrValidator().Validate(divuwGenericDesign).Accepted,
+    "Generic DIVUW Roslyn candidate failed strict HWIR validation.");
+MethodInfo divuwGoldenMethod = addiwGoldenAssembly.GetType(addiwGoldenType, true)!
+    .GetMethod("DivideUnsignedWord", BindingFlags.NonPublic | BindingFlags.Static)!;
+Check(divuwGoldenMethod.MetadataToken == 0x06001838 &&
+      addiwGoldenAssembly.ManifestModule.ModuleVersionId == Guid.Parse("0c68887d-128e-4a50-add2-d38aafc99d72") &&
+      divuwGoldenMethod.ReturnType == typeof(ulong) &&
+      divuwGoldenMethod.GetParameters().Select(parameter => parameter.ParameterType)
+          .SequenceEqual([typeof(ulong), typeof(ulong)]),
+    "Pinned DIVUW PE MethodDef signature changed.");
+Func<ulong, ulong, ulong> divuwGoldenDelegate = divuwGoldenMethod.CreateDelegate<Func<ulong, ulong, ulong>>();
+Func<ulong, ulong, ulong> divuwSourceOracle = sraiwSourceOracleAssembly.GetType(addiwGoldenType)!
+    .GetMethod("DivideUnsignedWord", BindingFlags.NonPublic | BindingFlags.Static)!
+    .CreateDelegate<Func<ulong, ulong, ulong>>();
+HardwareBindingsManifest divuwManifest = HardwareManifestCodec.LoadFile(
+    System.IO.Path.Combine(divuwEvidenceRoot, "DivideUnsignedWord.bindings.v0.1.json"));
+HardwareBindingEntry divuwSpecializedBinding = divuwManifest.Bindings.Single(entry =>
+    entry.BindingId == "hybridcpu.scalar.divideunsignedword.v1");
+HwDesign divuwSpecializedDesign = new GoldenAddWordCandidateCompiler()
+    .CompileDivideUnsignedWord(divuwSourceBytes, divuwSpecializedBinding, divuwManifest.Toolchain)
+    .ValidatedHwir.Design;
+Check(new FailClosedHardwareIrValidator().Validate(divuwSpecializedDesign).Accepted,
+    "Specialized DIVUW candidate failed strict HWIR validation.");
+int divuwPinnedVectorCount = 0;
+foreach (string vectorLine in File.ReadLines(System.IO.Path.Combine(divuwEvidenceRoot,
+             "actual-pinned-pe-vectors-final.txt")))
+{
+    ulong[] row = vectorLine.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+        .Select(value => Convert.ToUInt64(value, 16)).ToArray();
+    Check(row.Length == 3 && divuwGoldenDelegate(row[0], row[1]) == row[2],
+        $"Pinned DIVUW PE/vector oracle mismatch at vector {divuwPinnedVectorCount}.");
+    Check((ulong)Evaluate(divuwGenericDesign, row[0], row[1]) == row[2] &&
+          (ulong)Evaluate(divuwSpecializedDesign, row[0], row[1]) == row[2] &&
+          divuwSourceOracle(row[0], row[1]) == row[2],
+        $"DIVUW generic/specialized/source parity mismatch at vector {divuwPinnedVectorCount}.");
+    divuwPinnedVectorCount++;
+}
+Check(divuwPinnedVectorCount == 8501, $"Expected 8,501 pinned DIVUW vectors; found {divuwPinnedVectorCount}.");
+ulong[] divuwBoundaries = [0UL, 1UL, 2UL, 0x7fffffffUL, 0x80000000UL, 0xffffffffUL,
+    0x100000000UL, 0x100000001UL, 0x7fffffff00000000UL, ulong.MaxValue];
+foreach (ulong op1 in divuwBoundaries)
+foreach (ulong op2 in divuwBoundaries)
+{
+    ulong expected = divuwGoldenDelegate(op1, op2);
+    Check((ulong)Evaluate(divuwGenericDesign, op1, op2) == expected &&
+          (ulong)Evaluate(divuwSpecializedDesign, op1, op2) == expected &&
+          divuwSourceOracle(op1, op2) == expected,
+        $"DIVUW boundary parity mismatch op1=0x{op1:x16}, op2=0x{op2:x16}.");
+}
+string divuwSourceText = PinnedRoslynCandidateInputs.DecodeUtf8Source(divuwSourceBytes);
+HardwareFrontendResult CompileDivuwMutation(string label, string mutatedText)
+{
+    Check(mutatedText != divuwSourceText, $"DIVUW {label} mutation fixture did not apply.");
+    byte[] mutatedBytes = Encoding.UTF8.GetBytes(mutatedText);
+    PinnedRoslynCandidateInputs mutatedInputs = new(addiwGoldenSourcePath,
+        "CW_INT06_PinnedGoldenScalarAluOps",
+        [(addiwGoldenSourcePath, mutatedBytes, Sha(mutatedBytes))],
+        [("refs/HybridCPU_ISE.dll", addiwGoldenPeBytes, Sha(addiwGoldenPeBytes)),
+         ("refs/System.Runtime.dll", systemRuntimeReferenceBytes, systemRuntimeReferenceSha256),
+         ("refs/core.dll", coreBytes, Sha(coreBytes))]);
+    CSharpCompilation mutatedCompilation = CompilePinned(mutatedInputs);
+    Check(!mutatedCompilation.GetDiagnostics().Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error),
+        $"Mutated DIVUW {label} source failed compilation unexpectedly.");
+    HardwareBindingSource mutatedIdentity = divuwSourceIdentity with
+    {
+        SourceDigest = RoslynHardwareSymbolFingerprint.ComputeSourceDigest(mutatedCompilation.SyntaxTrees.Single()),
+        SymbolDigest = ""
+    };
+    IMethodSymbol mutatedSymbol = mutatedCompilation.GetTypeByMetadataName(addiwGoldenType)!
+        .GetMembers("DivideUnsignedWord").OfType<IMethodSymbol>().Single();
+    mutatedIdentity = mutatedIdentity with
+    {
+        SymbolDigest = RoslynHardwareSymbolFingerprint.ComputeSymbolDigest(mutatedSymbol,
+            mutatedIdentity, mutatedIdentity.SourceDigest)
+    };
+    return Extract(mutatedInputs, divuwGenericBinding with { Source = mutatedIdentity }, pins);
+}
+void CheckDivuwMutationRefused(string label, string mutatedText)
+{
+    HardwareFrontendResult mutated = CompileDivuwMutation(label, mutatedText);
+    Check(mutated.Admission.Verdict == HwAdmissionVerdict.Refused && mutated.CandidateDesign is null,
+        $"Generic DIVUW profile accepted {label} mutation.");
+}
+CheckDivuwMutationRefused("divisor-zero guard", divuwSourceText.Replace("if (divisor == 0)",
+    "if (divisor == 1)", StringComparison.Ordinal));
+CheckDivuwMutationRefused("divisor-zero return", divuwSourceText.Replace(
+    "return ulong.MaxValue;", "return 0UL;", StringComparison.Ordinal));
+CheckDivuwMutationRefused("low-word truncation width", divuwSourceText.Replace(
+    "uint dividend = unchecked((uint)op1);",
+    "uint dividend = unchecked((ushort)op1);", StringComparison.Ordinal));
+CheckDivuwMutationRefused("unsigned quotient signedness", divuwSourceText.Replace(
+    "uint quotient = dividend / divisor;",
+    "uint quotient = unchecked((uint)((int)dividend / (int)divisor));", StringComparison.Ordinal));
+CheckDivuwMutationRefused("result helper body", divuwSourceText.Replace(
+    "unchecked((ulong)(long)(int)word)", "unchecked((ulong)(uint)word)", StringComparison.Ordinal));
+string divuwRenamedHelperSource = divuwSourceText.Replace("SignExtendWord(", "ExtendLowWord(",
+    StringComparison.Ordinal);
+HardwareFrontendResult divuwRenamedHelper = CompileDivuwMutation("renamed helper", divuwRenamedHelperSource);
+Check(divuwRenamedHelper.Admission.Verdict == HwAdmissionVerdict.Admitted &&
+      divuwRenamedHelper.CandidateDesign is not null,
+    "Generic DIVUW must admit the same exact sign-extension helper under a different name.");
+foreach ((ulong op1, ulong op2) in new (ulong, ulong)[]
+         { (0UL, 0UL), (0x80000000UL, 1UL), (0xffffffffUL, 3UL), (ulong.MaxValue, 0x100000000UL) })
+    Check((ulong)Evaluate(divuwRenamedHelper.CandidateDesign!, op1, op2) == divuwGoldenDelegate(op1, op2),
+        "Renamed DIVUW helper changed pinned source behavior.");
+HardwareFrontendResult arbitraryUnsignedDivide = Refuses("ArbitraryUnsignedDivide",
+    "namespace GoldenShape { public static class Words { public static uint ArbitraryUnsignedDivide(uint a, uint b) => a / b; } }",
+    ["System.UInt32", "System.UInt32"], "System.UInt32", 32);
+Check(arbitraryUnsignedDivide.Admission.Verdict == HwAdmissionVerdict.Refused,
+    "Generic frontend admitted an unrelated arbitrary uint division.");
+Console.WriteLine($"A10 DIVUW exact guarded parity: generic Roslyn, specialized HWIR, pinned PE and compiled C# source matched {divuwPinnedVectorCount} vectors + {divuwBoundaries.Length * divuwBoundaries.Length} boundaries; PE token/MVID, truncation width, guard, signedness and helper mutations checked; renamed helper admitted.");
+
+// REMW and REMUW are expanded into the existing division/multiply/subtract
+// primitives. This pins the same captured source/PE input set as DIVW/DIVUW,
+// then verifies the composite result against both the pinned PE and a separate
+// Roslyn-compiled C# source oracle. It does not introduce a remainder opcode.
+Check(Sha(divuwSourceBytes) == "f1726c298722496f1218aeee41de7c8f75c79c26a36c0e606cae7e8b5123c5fe" &&
+      Sha(divuwPeBytes) == "dc7f02ca3bc714f9e6a83b9de3c03b8dd6da64794eb477b2c5b057d7b7d10dc0" &&
+      Sha(divuwVectorBytes) == "a9c554baca896ac84e90798bec8e37bcb16ec310282a83e1759c127899c95e58" &&
+      divuwSourceBytes.Length == 23334 && divuwPeBytes.Length == 5500416 &&
+      divuwVectorBytes.Length == 442052,
+    "Pinned REMW/REMUW source, PE or deterministic input-vector bytes changed.");
+MethodInfo remwGoldenMethod = addiwGoldenAssembly.GetType(addiwGoldenType, true)!
+    .GetMethod("RemainderWord", BindingFlags.NonPublic | BindingFlags.Static)!;
+MethodInfo remuwGoldenMethod = addiwGoldenAssembly.GetType(addiwGoldenType, true)!
+    .GetMethod("RemainderUnsignedWord", BindingFlags.NonPublic | BindingFlags.Static)!;
+Check(remwGoldenMethod.MetadataToken == 0x06001839 && remwGoldenMethod.ReturnType == typeof(ulong) &&
+      remwGoldenMethod.GetParameters().Select(parameter => parameter.ParameterType)
+          .SequenceEqual([typeof(ulong), typeof(ulong)]),
+    "Pinned REMW PE MethodDef token or signature changed.");
+Check(remuwGoldenMethod.MetadataToken == 0x0600183a && remuwGoldenMethod.ReturnType == typeof(ulong) &&
+      remuwGoldenMethod.GetParameters().Select(parameter => parameter.ParameterType)
+          .SequenceEqual([typeof(ulong), typeof(ulong)]),
+    "Pinned REMUW PE MethodDef token or signature changed.");
+Check(addiwGoldenAssembly.ManifestModule.ModuleVersionId == Guid.Parse("0c68887d-128e-4a50-add2-d38aafc99d72"),
+    "Pinned REMW/REMUW PE MVID changed.");
+Func<ulong, ulong, ulong> remwGoldenDelegate = remwGoldenMethod.CreateDelegate<Func<ulong, ulong, ulong>>();
+Func<ulong, ulong, ulong> remuwGoldenDelegate = remuwGoldenMethod.CreateDelegate<Func<ulong, ulong, ulong>>();
+Func<ulong, ulong, ulong> remwSourceOracle = sraiwSourceOracleAssembly.GetType(addiwGoldenType)!
+    .GetMethod("RemainderWord", BindingFlags.NonPublic | BindingFlags.Static)!
+    .CreateDelegate<Func<ulong, ulong, ulong>>();
+Func<ulong, ulong, ulong> remuwSourceOracle = sraiwSourceOracleAssembly.GetType(addiwGoldenType)!
+    .GetMethod("RemainderUnsignedWord", BindingFlags.NonPublic | BindingFlags.Static)!
+    .CreateDelegate<Func<ulong, ulong, ulong>>();
+
+HardwareBindingSource remwSourceIdentity = addiwGoldenSourceIdentity with
+{
+    Member = "RemainderWord",
+    ParameterTypes = ["System.UInt64", "System.UInt64"]
+};
+IMethodSymbol remwMethodSymbol = addiwGoldenPeContextCompilation.GetTypeByMetadataName(addiwGoldenType)!
+    .GetMembers("RemainderWord").OfType<IMethodSymbol>().Single(method =>
+        method.Parameters.Select(parameter => RoslynHardwareSymbolFingerprint.CanonicalType(parameter.Type))
+            .SequenceEqual(["System.UInt64", "System.UInt64"], StringComparer.Ordinal) &&
+        RoslynHardwareSymbolFingerprint.CanonicalType(method.ReturnType) == "System.UInt64");
+string remwTreeDigest = RoslynHardwareSymbolFingerprint.ComputeSourceDigest(
+    addiwGoldenPeContextCompilation.SyntaxTrees.Single());
+remwSourceIdentity = remwSourceIdentity with
+{
+    SourceDigest = remwTreeDigest,
+    SymbolDigest = RoslynHardwareSymbolFingerprint.ComputeSymbolDigest(remwMethodSymbol,
+        remwSourceIdentity, remwTreeDigest)
+};
+HardwareBindingSource remuwSourceIdentity = remwSourceIdentity with { Member = "RemainderUnsignedWord" };
+IMethodSymbol remuwMethodSymbol = addiwGoldenPeContextCompilation.GetTypeByMetadataName(addiwGoldenType)!
+    .GetMembers("RemainderUnsignedWord").OfType<IMethodSymbol>().Single(method =>
+        method.Parameters.Select(parameter => RoslynHardwareSymbolFingerprint.CanonicalType(parameter.Type))
+            .SequenceEqual(["System.UInt64", "System.UInt64"], StringComparer.Ordinal) &&
+        RoslynHardwareSymbolFingerprint.CanonicalType(method.ReturnType) == "System.UInt64");
+remuwSourceIdentity = remuwSourceIdentity with
+{
+    SymbolDigest = RoslynHardwareSymbolFingerprint.ComputeSymbolDigest(remuwMethodSymbol,
+        remuwSourceIdentity, remwTreeDigest)
+};
+HardwareBindingEntry remwGenericBinding = addiwGoldenBinding with
+{
+    BindingId = "cw-int06-pinned-golden-remw-generic",
+    Source = remwSourceIdentity,
+    Hardware = addiwGoldenBinding.Hardware with
+    {
+        SemanticId = "test-only-pinned-golden-remw-generic",
+        ModuleName = "test_pinned_golden_remw"
+    }
+};
+HardwareBindingEntry remuwGenericBinding = remwGenericBinding with
+{
+    BindingId = "cw-int06-pinned-golden-remuw-generic",
+    Source = remuwSourceIdentity,
+    Hardware = remwGenericBinding.Hardware with
+    {
+        SemanticId = "test-only-pinned-golden-remuw-generic",
+        ModuleName = "test_pinned_golden_remuw"
+    }
+};
+HardwareFrontendResult remwGeneric = Extract(addiwGoldenPeContextInputs, remwGenericBinding, pins);
+HardwareFrontendResult remuwGeneric = Extract(addiwGoldenPeContextInputs, remuwGenericBinding, pins);
+Check(remwGeneric.Admission.Verdict == HwAdmissionVerdict.Admitted && remwGeneric.CandidateDesign is not null,
+    "Generic REMW Roslyn candidate refused: " +
+    string.Join(" | ", remwGeneric.Admission.Diagnostics.Select(d => d.Code + ":" + d.Message)));
+Check(remuwGeneric.Admission.Verdict == HwAdmissionVerdict.Admitted && remuwGeneric.CandidateDesign is not null,
+    "Generic REMUW Roslyn candidate refused: " +
+    string.Join(" | ", remuwGeneric.Admission.Diagnostics.Select(d => d.Code + ":" + d.Message)));
+HwDesign remwGenericDesign = remwGeneric.CandidateDesign!;
+HwDesign remuwGenericDesign = remuwGeneric.CandidateDesign!;
+Check(new FailClosedHardwareIrValidator().Validate(remwGenericDesign).Accepted &&
+      new FailClosedHardwareIrValidator().Validate(remuwGenericDesign).Accepted,
+    "Generic REMW/REMUW composed candidate failed strict HWIR validation.");
+foreach ((string profile, HwDesign design, string divideOpcode, string signedness, int canonicalByteLength,
+          string expectedRawSha256, string expectedCanonicalDigest) in new[]
+         {
+             ("REMW", remwGenericDesign, "divw32_trunc0", "signed", 21576,
+                 "d94aadae776eeff33240dc647343544d4d37e6f7f473a42eda158c834f8edbc7",
+                 "c6f6c57827e01bb9bda2681fe39679e4d905d40996447f36962292652b41512f"),
+             ("REMUW", remuwGenericDesign, "divuw32_divzero_ones", "unsigned", 12222,
+                 "894c970c4ab0b9ee246bf0f75ec84b7f1e492bb9da08386bcfb2f4c40369140c",
+                 "cbef5bc651b9e6ce653539b829763244a52c3d00d2903666dfa077a3637042df")
+         })
+{
+    HwOperationNode[] operations = design.Modules.Single().Nodes.OfType<HwOperationNode>().ToArray();
+    string opcodeSummary = string.Join(",", operations.Select(node => node.Opcode));
+    Check(operations.Count(node => node.Opcode == divideOpcode) == 1 &&
+          operations.Count(node => node.Opcode == "mul") == 1 &&
+          operations.Any(node => node.Opcode == "sub") &&
+          !operations.Any(node => node.Opcode.Contains("rem", StringComparison.OrdinalIgnoreCase)),
+        $"{profile} must lower through exactly one {signedness} DIV, one MUL, and the remainder SUB without a remainder opcode; actual=[{opcodeSummary}].");
+    Check(design.Modules.Single().Ports.Single(port => port.Direction == HwPortDirection.Output).Type ==
+          new HwBitVectorType(64), $"{profile} result must retain its exact u64 output width.");
+    CanonicalHwirSerializer remSerializer = new();
+    FailClosedHardwareIrValidator remValidator = new();
+    byte[] remBytes = remSerializer.Serialize(remValidator.Validate(design).Validated!);
+    Check(remBytes.Length == canonicalByteLength && Sha(remBytes) == expectedRawSha256 &&
+          remSerializer.ComputeSha256(design) == expectedCanonicalDigest,
+        $"{profile} canonical composed HWIR pin changed: size={remBytes.Length}, raw={Sha(remBytes)}, digest={remSerializer.ComputeSha256(design)}.");
+    HwDesign remDecoded = remSerializer.Deserialize(remBytes);
+    HwValidationResult remRoundTrip = remValidator.Validate(remDecoded);
+    Check(remRoundTrip.Accepted && remRoundTrip.Validated is not null &&
+          remBytes.SequenceEqual(remSerializer.Serialize(remRoundTrip.Validated)),
+        $"{profile} canonical HWIR bytes failed validate/deserialize/reserialize equality.");
+    Console.WriteLine($"A10 {profile} canonical composed HWIR: {remBytes.Length} bytes SHA-256 {Sha(remBytes)}; validator digest {remSerializer.ComputeSha256(design)}.");
+}
+
+int remwPinnedVectorCount = 0;
+foreach (string vectorLine in File.ReadLines(System.IO.Path.Combine(divuwEvidenceRoot,
+             "actual-pinned-pe-vectors-final.txt")))
+{
+    ulong[] row = vectorLine.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+        .Select(value => Convert.ToUInt64(value, 16)).ToArray();
+    Check(row.Length == 3 && remwGoldenDelegate(row[0], row[1]) == remwSourceOracle(row[0], row[1]) &&
+          (ulong)Evaluate(remwGenericDesign, row[0], row[1]) == remwGoldenDelegate(row[0], row[1]),
+        $"Pinned REMW PE/source/candidate mismatch at vector {remwPinnedVectorCount}.");
+    Check(remuwGoldenDelegate(row[0], row[1]) == remuwSourceOracle(row[0], row[1]) &&
+          (ulong)Evaluate(remuwGenericDesign, row[0], row[1]) == remuwGoldenDelegate(row[0], row[1]),
+        $"Pinned REMUW PE/source/candidate mismatch at vector {remwPinnedVectorCount}.");
+    remwPinnedVectorCount++;
+}
+Check(remwPinnedVectorCount == 8501, $"Expected 8,501 pinned REMW/REMUW input pairs; found {remwPinnedVectorCount}.");
+ulong[] remBoundaries = [0UL, 1UL, 2UL, 0x7fffffffUL, 0x80000000UL, 0xffffffffUL,
+    0x100000000UL, 0x100000001UL, 0x7fffffff00000000UL, ulong.MaxValue];
+foreach (ulong op1 in remBoundaries)
+foreach (ulong op2 in remBoundaries)
+{
+    Check((ulong)Evaluate(remwGenericDesign, op1, op2) == remwGoldenDelegate(op1, op2) &&
+          remwSourceOracle(op1, op2) == remwGoldenDelegate(op1, op2),
+        $"REMW boundary parity mismatch op1=0x{op1:x16}, op2=0x{op2:x16}.");
+    Check((ulong)Evaluate(remuwGenericDesign, op1, op2) == remuwGoldenDelegate(op1, op2) &&
+          remuwSourceOracle(op1, op2) == remuwGoldenDelegate(op1, op2),
+        $"REMUW boundary parity mismatch op1=0x{op1:x16}, op2=0x{op2:x16}.");
+}
+Check(remwGoldenDelegate(0x80000000UL, 0xffffffffUL) == 0UL &&
+      remwGoldenDelegate(0x1234567880000000UL, 0UL) == 0xffffffff80000000UL &&
+      remuwGoldenDelegate(0x1234567880000000UL, 0UL) == 0xffffffff80000000UL,
+    "REMW/REMUW explicit signed overflow or zero-divisor semantics changed.");
+
+string remSourceText = PinnedRoslynCandidateInputs.DecodeUtf8Source(divuwSourceBytes);
+HardwareFrontendResult CompileRemMutation(string label, string mutatedText, string rootMethodName,
+    HardwareBindingEntry rootBinding)
+{
+    Check(mutatedText != remSourceText, $"REMW/REMUW {label} mutation fixture did not apply.");
+    byte[] mutatedBytes = Encoding.UTF8.GetBytes(mutatedText);
+    PinnedRoslynCandidateInputs mutatedInputs = new(addiwGoldenSourcePath,
+        "CW_INT06_PinnedGoldenScalarAluOps",
+        [(addiwGoldenSourcePath, mutatedBytes, Sha(mutatedBytes))],
+        [("refs/HybridCPU_ISE.dll", addiwGoldenPeBytes, Sha(addiwGoldenPeBytes)),
+         ("refs/System.Runtime.dll", systemRuntimeReferenceBytes, systemRuntimeReferenceSha256),
+         ("refs/core.dll", coreBytes, Sha(coreBytes))]);
+    CSharpCompilation mutatedCompilation = CompilePinned(mutatedInputs);
+    Check(!mutatedCompilation.GetDiagnostics().Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error),
+        $"REMW/REMUW {label} source failed compilation unexpectedly.");
+    HardwareBindingSource mutatedIdentity = rootBinding.Source with
+    {
+        Member = rootMethodName,
+        SourceDigest = RoslynHardwareSymbolFingerprint.ComputeSourceDigest(mutatedCompilation.SyntaxTrees.Single()),
+        SymbolDigest = ""
+    };
+    IMethodSymbol mutatedSymbol = mutatedCompilation.GetTypeByMetadataName(addiwGoldenType)!
+        .GetMembers(rootMethodName).OfType<IMethodSymbol>().Single(method =>
+            method.Parameters.Select(parameter => RoslynHardwareSymbolFingerprint.CanonicalType(parameter.Type))
+                .SequenceEqual(["System.UInt64", "System.UInt64"], StringComparer.Ordinal) &&
+            RoslynHardwareSymbolFingerprint.CanonicalType(method.ReturnType) == "System.UInt64");
+    mutatedIdentity = mutatedIdentity with
+    {
+        SymbolDigest = RoslynHardwareSymbolFingerprint.ComputeSymbolDigest(mutatedSymbol,
+            mutatedIdentity, mutatedIdentity.SourceDigest)
+    };
+    return Extract(mutatedInputs, rootBinding with { Source = mutatedIdentity }, pins);
+}
+void CheckRemwMutationRefused(string label, string mutatedText, string rootMethodName = "RemainderWord")
+{
+    HardwareFrontendResult mutated = CompileRemMutation(label, mutatedText, rootMethodName, remwGenericBinding);
+    Check(mutated.Admission.Verdict == HwAdmissionVerdict.Refused && mutated.CandidateDesign is null,
+        $"Generic REMW profile accepted {label} mutation.");
+}
+void CheckRemuwMutationRefused(string label, string mutatedText, string rootMethodName = "RemainderUnsignedWord")
+{
+    HardwareFrontendResult mutated = CompileRemMutation(label, mutatedText, rootMethodName, remuwGenericBinding);
+    Check(mutated.Admission.Verdict == HwAdmissionVerdict.Refused && mutated.CandidateDesign is null,
+        $"Generic REMUW profile accepted {label} mutation.");
+}
+CheckRemwMutationRefused("zero-divisor guard", remSourceText.Replace("if (divisor == 0)",
+    "if (divisor == 1)", StringComparison.Ordinal));
+CheckRemwMutationRefused("zero-divisor return", remSourceText.Replace(
+    "return SignExtendWord(unchecked((uint)dividend));", "return 0UL;", StringComparison.Ordinal));
+CheckRemwMutationRefused("signed overflow guard", remSourceText.Replace(
+    "if (dividend == int.MinValue && divisor == -1)",
+    "if (dividend == int.MinValue && divisor == 1)", StringComparison.Ordinal));
+CheckRemwMutationRefused("signed overflow return", remSourceText.Replace(
+    "return 0;", "return 1;", StringComparison.Ordinal));
+CheckRemwMutationRefused("low-word truncation width", remSourceText.Replace(
+    "int dividend = unchecked((int)(uint)op1);", "int dividend = unchecked((int)(ushort)op1);",
+    StringComparison.Ordinal));
+CheckRemwMutationRefused("remainder operator", remSourceText.Replace(
+    "int remainder = dividend % divisor;", "int remainder = dividend / divisor;", StringComparison.Ordinal));
+CheckRemwMutationRefused("signed result extension", remSourceText.Replace(
+    "return unchecked((ulong)(long)remainder);", "return unchecked((ulong)(uint)remainder);",
+    StringComparison.Ordinal));
+CheckRemwMutationRefused("sign-extension helper body", remSourceText.Replace(
+    "unchecked((ulong)(long)(int)word)", "unchecked((ulong)(uint)word)", StringComparison.Ordinal));
+CheckRemuwMutationRefused("zero-divisor guard", remSourceText.Replace("if (divisor == 0)",
+    "if (divisor == 1)", StringComparison.Ordinal));
+CheckRemuwMutationRefused("zero-divisor return", remSourceText.Replace(
+    "return SignExtendWord(dividend);", "return 0UL;", StringComparison.Ordinal));
+CheckRemuwMutationRefused("low-word truncation width", remSourceText.Replace(
+    "uint dividend = unchecked((uint)op1);", "uint dividend = unchecked((ushort)op1);",
+    StringComparison.Ordinal));
+CheckRemuwMutationRefused("remainder operator", remSourceText.Replace(
+    "uint remainder = dividend % divisor;", "uint remainder = dividend / divisor;", StringComparison.Ordinal));
+CheckRemuwMutationRefused("unsigned result extension", remSourceText.Replace(
+    "return SignExtendWord(remainder);", "return unchecked((ulong)remainder);", StringComparison.Ordinal));
+CheckRemuwMutationRefused("sign-extension helper body", remSourceText.Replace(
+    "unchecked((ulong)(long)(int)word)", "unchecked((ulong)(uint)word)", StringComparison.Ordinal));
+
+string remwRenamedMethodText = remSourceText.Replace("RemainderWord(", "SignedResidue(", StringComparison.Ordinal);
+HardwareFrontendResult remwRenamedMethod = CompileRemMutation("renamed signed method", remwRenamedMethodText,
+    "SignedResidue", remwGenericBinding);
+Check(remwRenamedMethod.Admission.Verdict == HwAdmissionVerdict.Admitted &&
+      remwRenamedMethod.CandidateDesign is not null,
+    "Generic REMW must admit the same exact typed guarded body under a different method name.");
+string remuwRenamedMethodText = remSourceText.Replace("RemainderUnsignedWord(", "UnsignedResidue(", StringComparison.Ordinal);
+HardwareFrontendResult remuwRenamedMethod = CompileRemMutation("renamed unsigned method", remuwRenamedMethodText,
+    "UnsignedResidue", remuwGenericBinding);
+Check(remuwRenamedMethod.Admission.Verdict == HwAdmissionVerdict.Admitted &&
+      remuwRenamedMethod.CandidateDesign is not null,
+    "Generic REMUW must admit the same exact typed guarded body under a different method name.");
+string remRenamedHelperText = remSourceText.Replace("SignExtendWord(", "ExtendLowWord(",
+    StringComparison.Ordinal);
+HardwareFrontendResult remwRenamedHelper = CompileRemMutation("renamed signed extension helper",
+    remRenamedHelperText, "RemainderWord", remwGenericBinding);
+HardwareFrontendResult remuwRenamedHelper = CompileRemMutation("renamed unsigned extension helper",
+    remRenamedHelperText, "RemainderUnsignedWord", remuwGenericBinding);
+Check(remwRenamedHelper.Admission.Verdict == HwAdmissionVerdict.Admitted &&
+      remwRenamedHelper.CandidateDesign is not null &&
+      remuwRenamedHelper.Admission.Verdict == HwAdmissionVerdict.Admitted &&
+      remuwRenamedHelper.CandidateDesign is not null,
+    "Generic REMW/REMUW must match the exact extension-helper body independent of its name.");
+foreach ((ulong op1, ulong op2) in new (ulong, ulong)[]
+         { (0UL, 0UL), (0x80000000UL, 0xffffffffUL), (0xffffffffUL, 2UL), (ulong.MaxValue, 0x80000000UL) })
+{
+    Check((ulong)Evaluate(remwRenamedMethod.CandidateDesign!, op1, op2) == remwGoldenDelegate(op1, op2),
+        "Renamed REMW method changed signed result semantics.");
+    Check((ulong)Evaluate(remuwRenamedMethod.CandidateDesign!, op1, op2) == remuwGoldenDelegate(op1, op2),
+        "Renamed REMUW method changed unsigned result semantics.");
+    Check((ulong)Evaluate(remwRenamedHelper.CandidateDesign!, op1, op2) == remwGoldenDelegate(op1, op2) &&
+          (ulong)Evaluate(remuwRenamedHelper.CandidateDesign!, op1, op2) == remuwGoldenDelegate(op1, op2),
+        "Renamed REMW/REMUW extension helper changed candidate semantics.");
+}
+HardwareFrontendResult arbitrarySignedRemainder = Refuses("ArbitrarySignedRemainder",
+    "namespace GoldenShape { public static class Words { public static int ArbitrarySignedRemainder(int a, int b) => a % b; } }",
+    ["System.Int32", "System.Int32"], "System.Int32", 32, "signed");
+HardwareFrontendResult arbitraryUnsignedRemainder = Refuses("ArbitraryUnsignedRemainder",
+    "namespace GoldenShape { public static class Words { public static uint ArbitraryUnsignedRemainder(uint a, uint b) => a % b; } }",
+    ["System.UInt32", "System.UInt32"], "System.UInt32", 32);
+Check(arbitrarySignedRemainder.Admission.Verdict == HwAdmissionVerdict.Refused &&
+      arbitraryUnsignedRemainder.Admission.Verdict == HwAdmissionVerdict.Refused,
+    "Generic frontend admitted an unrelated arbitrary signed/unsigned remainder expression.");
+Console.WriteLine($"A10 REMW/REMUW exact guarded parity: generic Roslyn composite HWIR, pinned PE, and compiled C# source matched {remwPinnedVectorCount} archived input pairs + {remBoundaries.Length * remBoundaries.Length} boundaries; division-zero, signed overflow, truncation/helper/operator mutations refused; renamed methods admitted; arbitrary % refused.");
+
+// Pin and independently exercise the actual canonical HWIR wire bytes for the
+// two bounded divide candidates. This remains a candidate-profile check; it
+// does not bind either artifact to a fresh producer run or authorize RTL.
+void CheckCanonicalDivideRoundTrip(string profile, HwDesign design, string operation,
+    string oppositeOperation, Func<ulong, ulong, ulong> oracle, string expectedRawSha256,
+    string expectedCanonicalDigest)
+{
+    CanonicalHwirSerializer serializer = new();
+    FailClosedHardwareIrValidator validator = new();
+    HwValidationResult admission = validator.Validate(design);
+    Check(admission.Accepted && admission.Validated is not null,
+        $"{profile} candidate was not strictly admitted before canonical serialization.");
+    byte[] canonicalBytes = serializer.Serialize(admission.Validated!);
+    string rawByteSha256 = Sha(canonicalBytes);
+    string canonicalDigest = serializer.ComputeSha256(design);
+    Check(rawByteSha256 == expectedRawSha256 && canonicalDigest == expectedCanonicalDigest,
+        $"{profile} canonical HWIR byte/digest pin changed: raw={rawByteSha256}; digest={canonicalDigest}.");
+    HwDesign decoded = serializer.Deserialize(canonicalBytes);
+    HwValidationResult decodedAdmission = validator.Validate(decoded);
+    Check(decodedAdmission.Accepted && decodedAdmission.Validated is not null &&
+          canonicalBytes.SequenceEqual(serializer.Serialize(decodedAdmission.Validated)) &&
+          canonicalBytes.SequenceEqual(serializer.Serialize(admission.Validated!)),
+        $"{profile} canonical HWIR failed validate/deserialize/reserialize byte equality.");
+    Console.WriteLine($"A10 {profile} canonical HWIR bytes: {canonicalBytes.Length} bytes; raw SHA-256 {rawByteSha256}; validator canonical digest {canonicalDigest}.");
+
+    byte[] MutateCanonicalJson(Action<JsonObject> mutate)
+    {
+        JsonObject root = JsonNode.Parse(canonicalBytes)!.AsObject();
+        mutate(root);
+        byte[] changed = Encoding.UTF8.GetBytes(root.ToJsonString());
+        _ = serializer.Deserialize(changed); // Mutation stays canonical wire JSON.
+        return changed;
+    }
+
+    void CheckMutationRefused(string label, Action<JsonObject> mutate)
+    {
+        byte[] changed = MutateCanonicalJson(mutate);
+        HwValidationResult result = validator.Validate(serializer.Deserialize(changed));
+        Check(!result.Accepted && result.Validated is null,
+            $"{profile} canonical HWIR validator accepted {label} mutation.");
+    }
+
+    JsonObject Operation(JsonObject root) => root["modules"]!.AsArray()[0]!["nodes"]!.AsArray()
+        .Select(node => node!.AsObject())
+        .Single(node => node["kind"]!.GetValue<string>() == "op" &&
+                        node["opcode"]!.GetValue<string>() == operation);
+    byte[] opcodeMutation = MutateCanonicalJson(root => Operation(root)["opcode"] = oppositeOperation);
+    HwDesign opcodeChanged = serializer.Deserialize(opcodeMutation);
+    HwValidationResult opcodeAdmission = validator.Validate(opcodeChanged);
+    Check(opcodeAdmission.Accepted && opcodeAdmission.Validated is not null &&
+          (ulong)Evaluate(opcodeChanged, 0x80000000UL, 3UL) != oracle(0x80000000UL, 3UL),
+        $"{profile} signedness opcode mutation was not detected against the pinned PE oracle.");
+    CheckMutationRefused("result width", root =>
+    {
+        JsonObject resultType = Operation(root)["resultType"]!.AsObject();
+        resultType["width"] = resultType["width"]!.GetValue<int>() - 1;
+    });
+    CheckMutationRefused("operand edge", root =>
+        Operation(root)["operands"]!.AsArray()[0] = "__missing_hwir_node__");
+    CheckMutationRefused("constant bit pattern", root =>
+    {
+        JsonObject constant = root["modules"]!.AsArray()[0]!["nodes"]!.AsArray()
+            .Select(node => node!.AsObject())
+            .First(node => node["kind"]!.GetValue<string>() == "const");
+        string bits = constant["bitPattern"]!.GetValue<string>();
+        constant["bitPattern"] = new string('g', bits.Length);
+    });
+    Console.WriteLine($"A10 {profile} canonical HWIR round-trip and exact byte pins: PASS; signedness opcode mutation detected by pinned PE parity, malformed width/edge/constant mutations refused by validator.");
+}
+
+CheckCanonicalDivideRoundTrip("DIVW", divwGenericDesign, "divw32_trunc0", "divuw32_divzero_ones",
+    divwGoldenDelegate, "18e89caaf0241ef6ee084860d5934b332e0928a9a91b746d197d3b46b08a0eda",
+    "4e4550acf5334666d4c24e32fae5fa12d00f4bca95bd570fbcef1fb2ad40aec0");
+CheckCanonicalDivideRoundTrip("DIVUW", divuwGenericDesign, "divuw32_divzero_ones", "divw32_trunc0",
+    divuwGoldenDelegate, "93bac6b3f060bc3a8cc8dda758df87a89ef82f9f9365ba227e2a3b4c73a2e930",
+    "476ab6f17db963757008d74d13ac34994c6849f2edb661b316cfa34aa0547a6e");
+
 var sourceRows = new[] { (Path, multiRoot, Sha(multiRoot)), ("owned/Helper.cs", multiHelper, Sha(multiHelper)) };
 var metadataRows = new[] { ("refs/core.dll", coreBytes, Sha(coreBytes)) };
 var multi = new PinnedRoslynCandidateInputs(Path, AssemblyName, sourceRows, metadataRows);
@@ -596,6 +2904,8 @@ var extraSpecs = new (string Name, string[] Parameters, string ReturnType, int W
     ("NotBoolean", ["System.Boolean"], "System.Boolean", 1, "unsigned"),
     ("LogicalAnd", ["System.Boolean", "System.Boolean"], "System.Boolean", 1, "unsigned"),
     ("LogicalOr", ["System.Boolean", "System.Boolean"], "System.Boolean", 1, "unsigned"),
+    ("FalseAndCountingRhs", [], "System.Boolean", 1, "unsigned"),
+    ("TrueOrCountingRhs", [], "System.Boolean", 1, "unsigned"),
     ("NestedBoolean", ["System.Boolean", "System.Boolean", "System.Boolean"], "System.Boolean", 1, "unsigned"),
     ("Negate64", ["System.Int64"], "System.Int64", 64, "signed"),
     ("ConditionalZeroIfEqualZero", ["System.UInt64", "System.UInt64"], "System.UInt64", 64, "unsigned"),
@@ -620,6 +2930,9 @@ var extraSpecs = new (string Name, string[] Parameters, string ReturnType, int W
     ("SelectByBitwiseConditions", ["System.UInt32", "System.UInt32", "System.UInt32"], "System.UInt32", 32, "unsigned"),
     ("SelectByShortCircuitConditions", ["System.UInt32", "System.UInt32", "System.UInt32"], "System.UInt32", 32, "unsigned"),
     ("ConstantTrueBranch", ["System.UInt32"], "System.UInt32", 32, "unsigned"),
+    ("NestedConstantReturnBranch", ["System.UInt32"], "System.UInt32", 32, "unsigned"),
+    ("SwitchStatement", ["System.UInt32"], "System.UInt32", 32, "unsigned"),
+    ("SwitchAssignedMerge", ["System.Byte"], "System.Byte", 8, "unsigned"),
     ("MinChar", ["System.Char", "System.Char"], "System.Char", 16, "unsigned"),
     ("AddChars", ["System.Char", "System.Char"], "System.Int32", 32, "signed"),
     ("WrapByte", ["System.Int32"], "System.Byte", 8, "unsigned"),
@@ -1055,6 +3368,57 @@ byte[] assignedMergeSource = Encoding.UTF8.GetBytes("""
             } else {
                 merged = unchecked((sbyte)(merged ^ right));
             }
+            return merged;
+        }
+        public static sbyte MergeSequentialInitializedSignedThree(bool firstCondition, bool secondCondition, bool thirdCondition, sbyte left, sbyte right) {
+            sbyte merged = left;
+            if (firstCondition) merged = unchecked((sbyte)(merged + 1)); else merged = unchecked((sbyte)(merged ^ 0x55));
+            if (secondCondition) merged = unchecked((sbyte)(merged + right)); else merged = unchecked((sbyte)(merged ^ right));
+            if (thirdCondition) merged = unchecked((sbyte)(merged - left)); else merged = unchecked((sbyte)(merged ^ 0x33));
+            return merged;
+        }
+        public static sbyte MergeSequentialInitializedSignedFour(bool firstCondition, bool secondCondition, bool thirdCondition, bool fourthCondition, sbyte left, sbyte right) {
+            sbyte merged = left;
+            if (firstCondition) merged = unchecked((sbyte)(merged + 1)); else merged = unchecked((sbyte)(merged ^ 0x55));
+            if (secondCondition) merged = unchecked((sbyte)(merged + right)); else merged = unchecked((sbyte)(merged ^ right));
+            if (thirdCondition) merged = unchecked((sbyte)(merged - left)); else merged = unchecked((sbyte)(merged ^ 0x33));
+            if (fourthCondition) merged = unchecked((sbyte)(merged + 7)); else merged = unchecked((sbyte)(merged ^ 0x22));
+            return merged;
+        }
+        public static sbyte MergeSequentialInitializedSignedThreeExtraStatement(bool firstCondition, bool secondCondition, bool thirdCondition, sbyte left, sbyte right) {
+            sbyte merged = left;
+            if (firstCondition) merged = unchecked((sbyte)(merged + 1)); else merged = unchecked((sbyte)(merged ^ 0x55));
+            if (secondCondition) merged = unchecked((sbyte)(merged + right)); else merged = unchecked((sbyte)(merged ^ right));
+            if (thirdCondition) merged = unchecked((sbyte)(merged - left)); else merged = unchecked((sbyte)(merged ^ 0x33));
+            merged = unchecked((sbyte)(merged + 0));
+            return merged;
+        }
+        public static sbyte MergeSequentialInitializedSignedThreeChecked(bool firstCondition, bool secondCondition, bool thirdCondition, sbyte left, sbyte right) {
+            sbyte merged = left;
+            if (firstCondition) merged = unchecked((sbyte)(merged + 1)); else merged = unchecked((sbyte)(merged ^ 0x55));
+            if (secondCondition) merged = unchecked((sbyte)(merged + right)); else merged = unchecked((sbyte)(merged ^ right));
+            if (thirdCondition) merged = checked((sbyte)(merged - left)); else merged = unchecked((sbyte)(merged ^ 0x33));
+            return merged;
+        }
+        public static sbyte MergeSequentialInitializedSignedThreeFaulting(bool firstCondition, bool secondCondition, bool thirdCondition, sbyte left, sbyte right) {
+            sbyte merged = left;
+            if (firstCondition) merged = unchecked((sbyte)(merged + 1)); else merged = unchecked((sbyte)(merged ^ 0x55));
+            if (secondCondition) merged = unchecked((sbyte)(merged + right)); else merged = unchecked((sbyte)(merged ^ right));
+            if (thirdCondition) merged = unchecked((sbyte)(merged / right)); else merged = unchecked((sbyte)(merged ^ 0x33));
+            return merged;
+        }
+        public static sbyte MergeSequentialInitializedSignedThreeEffectful(bool firstCondition, bool secondCondition, bool thirdCondition, sbyte left, sbyte right) {
+            sbyte merged = left;
+            if (firstCondition) merged = unchecked((sbyte)(merged + 1)); else merged = unchecked((sbyte)(merged ^ 0x55));
+            if (secondCondition) merged = unchecked((sbyte)(merged + right)); else merged = unchecked((sbyte)(merged ^ right));
+            if (thirdCondition) merged = SideEffectSigned(merged); else merged = unchecked((sbyte)(merged ^ 0x33));
+            return merged;
+        }
+        public static sbyte MergeSequentialInitializedSignedThreeDifferentTarget(bool firstCondition, bool secondCondition, bool thirdCondition, sbyte left, sbyte right) {
+            sbyte merged = left, other = right;
+            if (firstCondition) merged = unchecked((sbyte)(merged + 1)); else merged = unchecked((sbyte)(merged ^ 0x55));
+            if (secondCondition) merged = unchecked((sbyte)(merged + right)); else merged = unchecked((sbyte)(merged ^ right));
+            if (thirdCondition) other = unchecked((sbyte)(other - left)); else other = unchecked((sbyte)(other ^ 0x33));
             return merged;
         }
         public static sbyte MergeSequentialInitializedSignedPostProcessing(bool firstCondition, bool secondCondition, sbyte left, sbyte right) {
@@ -1808,7 +4172,7 @@ Check(sequentialInitializedSignedRoundTrip.Accepted && sequentialInitializedSign
     "Two sequential signed merges pass canonical HWIR serialize/deserialize/revalidate round-trip.");
 foreach (string refusedMethod in new[]
          {
-             "MergeSequentialThirdSigned", "MergeSequentialDifferentLocalSigned",
+             "MergeSequentialDifferentLocalSigned",
              "MergeSequentialCheckedSigned", "MergeSequentialFaultingSigned",
              "MergeSequentialEffectfulSigned", "MergeSequentialExtraStatementSigned"
          })
@@ -1840,6 +4204,98 @@ bool emptyBodyMergeAdmission = (bool)assignedMergeAdmissionProbe.Invoke(null,
 Check(!emptyBodyMergeAdmission,
     "An invalid empty scalar body is rejected cleanly before assigned-merge indexing.");
 Console.WriteLine($"S1 two sequential initialized signed merges: {sequentialInitializedSignedMergeVectors} Boolean×Boolean×sbyte×sbyte oracle vectors PASS; signed output and canonical HWIR round-trip PASS; both mux polarities and second-merge recurrence mutations detected; third/different-target/checked/faulting/effectful/extra-statement forms refused.");
+HardwareFrontendResult sequentialThreeMerge = Extract(assignedMergeInputs,
+    Binding(assignedMergeInputs, "MergeSequentialInitializedSignedThree",
+        ["System.Boolean", "System.Boolean", "System.Boolean", "System.SByte", "System.SByte"], "System.SByte", 8, "signed"), pins);
+Check(sequentialThreeMerge.Admission.Verdict == HwAdmissionVerdict.Admitted &&
+      sequentialThreeMerge.CandidateDesign is not null,
+    "Exactly three sequential same-local signed merges are admitted: " +
+    string.Join(" | ", sequentialThreeMerge.Admission.Diagnostics.Select(d => d.Code + ":" + d.Message)));
+Func<bool, bool, bool, sbyte, sbyte, sbyte> sequentialThreeMethod =
+    assignedMergeAssembly.GetType("GoldenShape.Words")!.GetMethod("MergeSequentialInitializedSignedThree")!
+        .CreateDelegate<Func<bool, bool, bool, sbyte, sbyte, sbyte>>();
+int sequentialThreeVectors = 0;
+for (int left = sbyte.MinValue; left <= sbyte.MaxValue; left++)
+for (int right = sbyte.MinValue; right <= sbyte.MaxValue; right++)
+for (int selectors = 0; selectors < 8; selectors++)
+{
+    bool first = (selectors & 1) != 0, second = (selectors & 2) != 0, third = (selectors & 4) != 0;
+    sbyte expected = sequentialThreeMethod(first, second, third, (sbyte)left, (sbyte)right);
+    sbyte actual = unchecked((sbyte)(byte)Evaluate(sequentialThreeMerge.CandidateDesign!,
+        first ? 1 : 0, second ? 1 : 0, third ? 1 : 0, left, right));
+    Check(actual == expected, "Three sequential signed branch merges differ from independent C# execution.");
+    sequentialThreeVectors++;
+}
+HwOperationNode[] sequentialThreeMuxes = sequentialThreeMerge.CandidateDesign!.Modules.Single().Nodes
+    .OfType<HwOperationNode>().Where(node => node.Opcode == "mux").ToArray();
+Check(sequentialThreeMuxes.Length == 3, "Three source merges lower to exactly three muxes.");
+foreach (HwOperationNode selectedMux in sequentialThreeMuxes)
+{
+    HwDesign mutation = sequentialThreeMerge.CandidateDesign! with
+    {
+        Modules = sequentialThreeMerge.CandidateDesign!.Modules.Select(module => module with
+        {
+            Nodes = module.Nodes.Select(node => node is HwOperationNode mux && mux.Id == selectedMux.Id
+                ? mux with { Operands = [mux.Operands[0], mux.Operands[2], mux.Operands[1]] } : node).ToArray()
+        }).ToArray()
+    };
+    Check(Enumerable.Range(sbyte.MinValue, 256).Any(left =>
+            Enumerable.Range(sbyte.MinValue, 256).Any(right =>
+                Enumerable.Range(0, 8).Any(bits =>
+                {
+                    bool first = (bits & 1) != 0, second = (bits & 2) != 0, third = (bits & 4) != 0;
+                    return unchecked((sbyte)(byte)Evaluate(mutation, first ? 1 : 0, second ? 1 : 0,
+                        third ? 1 : 0, left, right)) != sequentialThreeMethod(first, second, third,
+                        (sbyte)left, (sbyte)right);
+                }))), "Independent oracle detects each of the three mux-polarity mutations.");
+}
+var sequentialThreeValidated = new FailClosedHardwareIrValidator().Validate(sequentialThreeMerge.CandidateDesign!);
+Check(sequentialThreeValidated.Accepted && sequentialThreeValidated.Validated is not null,
+    "Three sequential signed merges pass fail-closed HWIR validation.");
+var sequentialThreeSerializer = new CanonicalHwirSerializer();
+byte[] sequentialThreeBytes = sequentialThreeSerializer.Serialize(sequentialThreeValidated.Validated!);
+HwValidationResult sequentialThreeRoundTrip = new FailClosedHardwareIrValidator().Validate(
+    sequentialThreeSerializer.Deserialize(sequentialThreeBytes));
+Check(sequentialThreeRoundTrip.Accepted && sequentialThreeRoundTrip.Validated is not null &&
+      sequentialThreeBytes.SequenceEqual(sequentialThreeSerializer.Serialize(sequentialThreeRoundTrip.Validated!)),
+    "Three sequential signed merges pass canonical HWIR byte round-trip.");
+foreach (string refusedThreeMethod in new[]
+         {
+             "MergeSequentialInitializedSignedFour", "MergeSequentialInitializedSignedThreeChecked",
+             "MergeSequentialInitializedSignedThreeFaulting", "MergeSequentialInitializedSignedThreeEffectful",
+             "MergeSequentialInitializedSignedThreeDifferentTarget",
+             "MergeSequentialInitializedSignedThreeExtraStatement"
+         })
+{
+    HardwareFrontendResult refusal = Extract(assignedMergeInputs,
+        Binding(assignedMergeInputs, refusedThreeMethod,
+            refusedThreeMethod.EndsWith("Four", StringComparison.Ordinal)
+                ? ["System.Boolean", "System.Boolean", "System.Boolean", "System.Boolean", "System.SByte", "System.SByte"]
+                : ["System.Boolean", "System.Boolean", "System.Boolean", "System.SByte", "System.SByte"],
+            "System.SByte", 8, "signed"), pins);
+    Check(refusal.Admission.Verdict == HwAdmissionVerdict.Refused && refusal.CandidateDesign is null,
+        $"Unsupported three-merge variant {refusedThreeMethod} is refused.");
+}
+Console.WriteLine($"S1 three sequential initialized signed merges: {sequentialThreeVectors} Boolean×Boolean×Boolean×sbyte×sbyte oracle vectors PASS; three mux mutations detected; canonical HWIR round-trip PASS; fourth/different-target/checked/faulting/effectful variants refused.");
+HardwareFrontendResult sequentialThreePost = Extract(assignedMergeInputs,
+    Binding(assignedMergeInputs, "MergeSequentialInitializedSignedThirdPostProcessing",
+        ["System.Boolean", "System.Boolean", "System.SByte", "System.SByte"], "System.SByte", 8, "signed"), pins);
+Check(sequentialThreePost.Admission.Verdict == HwAdmissionVerdict.Admitted &&
+      sequentialThreePost.CandidateDesign is not null,
+    "Three exact merges may feed the already-supported pure post-merge expression.");
+Func<bool, bool, sbyte, sbyte, sbyte> sequentialThreePostMethod =
+    assignedMergeAssembly.GetType("GoldenShape.Words")!.GetMethod("MergeSequentialInitializedSignedThirdPostProcessing")!
+        .CreateDelegate<Func<bool, bool, sbyte, sbyte, sbyte>>();
+foreach (int left in new[] { -128, -1, 0, 1, 127 })
+foreach (int right in new[] { -128, -1, 0, 1, 127 })
+foreach (int selectors in new[] { 0, 1, 2, 3 })
+{
+    bool first = (selectors & 1) != 0, second = (selectors & 2) != 0;
+    sbyte expected = sequentialThreePostMethod(first, second, (sbyte)left, (sbyte)right);
+    sbyte actual = unchecked((sbyte)(byte)Evaluate(sequentialThreePost.CandidateDesign!,
+        first ? 1 : 0, second ? 1 : 0, left, right));
+    Check(actual == expected, "Three-merge post-processing differs from the independent C# oracle.");
+}
 HardwareFrontendResult sequentialPostProcessedMerge = Extract(assignedMergeInputs,
     Binding(assignedMergeInputs, "MergeSequentialInitializedSignedPostProcessing",
         ["System.Boolean", "System.Boolean", "System.SByte", "System.SByte"], "System.SByte", 8, "signed"), pins);
@@ -1888,7 +4344,6 @@ foreach (string refusedPostMergeMethod in new[]
              "MergeSequentialInitializedSignedCheckedPostProcessing",
              "MergeSequentialInitializedSignedFaultingPostProcessing",
              "MergeSequentialInitializedSignedEffectfulPostProcessing",
-             "MergeSequentialInitializedSignedThirdPostProcessing",
              "MergeSequentialInitializedSignedExtraPostProcessing"
          })
 {
@@ -1899,7 +4354,7 @@ foreach (string refusedPostMergeMethod in new[]
           refusedPostMerge.CandidateDesign is null,
         $"Unsupported two-merge post-processing form {refusedPostMergeMethod} is refused.");
 }
-Console.WriteLine($"S1 two merges + scalar post-expression: {sequentialPostProcessedVectors} Boolean×Boolean×sbyte×sbyte independent C# oracle vectors PASS; final add mutation detected; third merge and checked/faulting/effectful return expressions refused.");
+Console.WriteLine($"S1 two merges + scalar post-expression: {sequentialPostProcessedVectors} Boolean×Boolean×sbyte×sbyte independent C# oracle vectors PASS; final add mutation detected; checked/faulting/effectful return expressions refused; exact three-merge post-expression checked separately.");
 HardwareFrontendResult sequentialUninitializedMerge = Extract(assignedMergeInputs,
     Binding(assignedMergeInputs, "MergeTwice",
         ["System.SByte", "System.Byte", "System.Byte"], "System.Byte", 8, "unsigned"), pins);
@@ -2544,6 +4999,61 @@ const string boundedLoopSource = """
             for (int i = 0; i < 16; i++) acc = unchecked((byte)(acc + delta + i));
             return acc;
         }
+        public static byte Descending0(byte seed, byte delta) {
+            byte acc = seed;
+            for (int i = 0; i > 0; i--) acc = unchecked((byte)(acc + delta + i));
+            return acc;
+        }
+        public static byte Descending1(byte seed, byte delta) {
+            byte acc = seed;
+            for (int i = 1; i > 0; i--) acc = unchecked((byte)(acc + delta + i));
+            return acc;
+        }
+        public static byte Descending16(byte seed, byte delta) {
+            byte acc = seed;
+            for (int i = 16; i > 0; i--) acc = unchecked((byte)(acc + delta + i));
+            return acc;
+        }
+        public static byte Descending17(byte seed, byte delta) {
+            byte acc = seed;
+            for (int i = 17; i > 0; i--) acc = unchecked((byte)(acc + delta + i));
+            return acc;
+        }
+        public static byte DescendingRuntimeStart(int count, byte seed, byte delta) {
+            byte acc = seed;
+            for (int i = count; i > 0; i--) acc = unchecked((byte)(acc + delta + i));
+            return acc;
+        }
+        public static byte DescendingWrongBound(byte seed, byte delta) {
+            byte acc = seed;
+            for (int i = 16; i > 1; i--) acc = unchecked((byte)(acc + delta + i));
+            return acc;
+        }
+        public static byte DescendingWrongComparator(byte seed, byte delta) {
+            byte acc = seed;
+            for (int i = 16; i >= 0; i--) acc = unchecked((byte)(acc + delta + i));
+            return acc;
+        }
+        public static byte DescendingWrongStep(byte seed, byte delta) {
+            byte acc = seed;
+            for (int i = 16; i > 0; i -= 1) acc = unchecked((byte)(acc + delta + i));
+            return acc;
+        }
+        public static byte DescendingPrefix(byte seed, byte delta) {
+            byte acc = seed;
+            for (int i = 16; i > 0; --i) acc = unchecked((byte)(acc + delta + i));
+            return acc;
+        }
+        public static byte DescendingCheckedStep(byte seed, byte delta) {
+            byte acc = seed;
+            for (int i = 16; i > 0; i = checked(i - 1)) acc = unchecked((byte)(acc + delta + i));
+            return acc;
+        }
+        public static byte DescendingEffectfulStep(byte seed, byte delta) {
+            byte acc = seed;
+            for (int i = 16; i > 0; SideEffect(ref i)) acc = unchecked((byte)(acc + delta + i));
+            return acc;
+        }
         public static byte LoopPair0(byte seed, byte carry) {
             byte acc = seed, state = carry;
             for (int i = 0; i < 0; i++) { acc = unchecked((byte)(acc + state + i)); state = unchecked((byte)(state ^ acc)); }
@@ -2557,6 +5067,251 @@ const string boundedLoopSource = """
         public static byte LoopPair16(byte seed, byte carry) {
             byte acc = seed, state = carry;
             for (int i = 0; i < 16; i++) { acc = unchecked((byte)(acc + state + i)); state = unchecked((byte)(state ^ acc)); }
+            return acc;
+        }
+        public static byte LoopPairReturnSecond0(byte seed, byte carry) {
+            byte acc = seed, state = carry;
+            for (int i = 0; i < 0; i++) { acc = unchecked((byte)(acc + state + i)); state = unchecked((byte)(state ^ acc)); }
+            return state;
+        }
+        public static byte LoopPairReturnSecond1(byte seed, byte carry) {
+            byte acc = seed, state = carry;
+            for (int i = 0; i < 1; i++) { acc = unchecked((byte)(acc + state + i)); state = unchecked((byte)(state ^ acc)); }
+            return state;
+        }
+        public static byte LoopPairReturnSecond16(byte seed, byte carry) {
+            byte acc = seed, state = carry;
+            for (int i = 0; i < 16; i++) { acc = unchecked((byte)(acc + state + i)); state = unchecked((byte)(state ^ acc)); }
+            return state;
+        }
+        public static byte DescendingPair0(byte seed, byte carry) {
+            byte acc = seed, state = carry;
+            for (int i = 0; i > 0; i--) { acc = unchecked((byte)(acc + state + i)); state = unchecked((byte)(state ^ acc)); }
+            return acc;
+        }
+        public static byte DescendingPair1(byte seed, byte carry) {
+            byte acc = seed, state = carry;
+            for (int i = 1; i > 0; i--) { acc = unchecked((byte)(acc + state + i)); state = unchecked((byte)(state ^ acc)); }
+            return acc;
+        }
+        public static byte DescendingPair16(byte seed, byte carry) {
+            byte acc = seed, state = carry;
+            for (int i = 16; i > 0; i--) { acc = unchecked((byte)(acc + state + i)); state = unchecked((byte)(state ^ acc)); }
+            return acc;
+        }
+        public static byte DescendingPairReturnSecond0(byte seed, byte carry) {
+            byte acc = seed, state = carry;
+            for (int i = 0; i > 0; i--) { acc = unchecked((byte)(acc + state + i)); state = unchecked((byte)(state ^ acc)); }
+            return state;
+        }
+        public static byte DescendingPairReturnSecond1(byte seed, byte carry) {
+            byte acc = seed, state = carry;
+            for (int i = 1; i > 0; i--) { acc = unchecked((byte)(acc + state + i)); state = unchecked((byte)(state ^ acc)); }
+            return state;
+        }
+        public static byte DescendingPairReturnSecond16(byte seed, byte carry) {
+            byte acc = seed, state = carry;
+            for (int i = 16; i > 0; i--) { acc = unchecked((byte)(acc + state + i)); state = unchecked((byte)(state ^ acc)); }
+            return state;
+        }
+        public static byte LoopPairReturnExpression0(byte seed, byte carry) {
+            byte acc = seed, state = carry;
+            for (int i = 0; i < 0; i++) { acc = unchecked((byte)(acc + state + i)); state = unchecked((byte)(state ^ acc)); }
+            return unchecked((byte)(acc - state));
+        }
+        public static byte LoopPairReturnExpression1(byte seed, byte carry) {
+            byte acc = seed, state = carry;
+            for (int i = 0; i < 1; i++) { acc = unchecked((byte)(acc + state + i)); state = unchecked((byte)(state ^ acc)); }
+            return unchecked((byte)(acc - state));
+        }
+        public static byte LoopPairReturnExpression16(byte seed, byte carry) {
+            byte acc = seed, state = carry;
+            for (int i = 0; i < 16; i++) { acc = unchecked((byte)(acc + state + i)); state = unchecked((byte)(state ^ acc)); }
+            return unchecked((byte)(acc - state));
+        }
+        public static byte DescendingPairReturnExpression0(byte seed, byte carry) {
+            byte acc = seed, state = carry;
+            for (int i = 0; i > 0; i--) { acc = unchecked((byte)(acc + state + i)); state = unchecked((byte)(state ^ acc)); }
+            return unchecked((byte)(acc - state));
+        }
+        public static byte DescendingPairReturnExpression1(byte seed, byte carry) {
+            byte acc = seed, state = carry;
+            for (int i = 1; i > 0; i--) { acc = unchecked((byte)(acc + state + i)); state = unchecked((byte)(state ^ acc)); }
+            return unchecked((byte)(acc - state));
+        }
+        public static byte DescendingPairReturnExpression16(byte seed, byte carry) {
+            byte acc = seed, state = carry;
+            for (int i = 16; i > 0; i--) { acc = unchecked((byte)(acc + state + i)); state = unchecked((byte)(state ^ acc)); }
+            return unchecked((byte)(acc - state));
+        }
+        public static bool LoopBoolReturnExpression0(bool seed, bool carry) {
+            bool acc = seed, state = carry;
+            for (int i = 0; i < 0; i++) { acc = acc ^ state; state = state ^ acc; }
+            return acc == state;
+        }
+        public static bool LoopBoolReturnExpression1(bool seed, bool carry) {
+            bool acc = seed, state = carry;
+            for (int i = 0; i < 1; i++) { acc = acc ^ state; state = state ^ acc; }
+            return acc == state;
+        }
+        public static bool LoopBoolReturnExpression16(bool seed, bool carry) {
+            bool acc = seed, state = carry;
+            for (int i = 0; i < 16; i++) { acc = acc ^ state; state = state ^ acc; }
+            return acc == state;
+        }
+        public static bool DescendingBoolReturnExpression0(bool seed, bool carry) {
+            bool acc = seed, state = carry;
+            for (int i = 0; i > 0; i--) { acc = acc ^ state; state = state ^ acc; }
+            return acc == state;
+        }
+        public static bool DescendingBoolReturnExpression1(bool seed, bool carry) {
+            bool acc = seed, state = carry;
+            for (int i = 1; i > 0; i--) { acc = acc ^ state; state = state ^ acc; }
+            return acc == state;
+        }
+        public static bool DescendingBoolReturnExpression16(bool seed, bool carry) {
+            bool acc = seed, state = carry;
+            for (int i = 16; i > 0; i--) { acc = acc ^ state; state = state ^ acc; }
+            return acc == state;
+        }
+        public static byte LoopPairReturnExpressionParameter(byte seed, byte carry) {
+            byte acc = seed, state = carry;
+            for (int i = 0; i < 2; i++) { acc = unchecked((byte)(acc + state)); state = unchecked((byte)(state ^ acc)); }
+            return unchecked((byte)(acc - state + seed));
+        }
+        public static byte LoopPairReturnExpressionThirdLocal(byte seed, byte carry) {
+            byte acc = seed, state = carry, spare = 1;
+            for (int i = 0; i < 2; i++) { acc = unchecked((byte)(acc + state)); state = unchecked((byte)(state ^ acc)); }
+            return unchecked((byte)(acc - state + spare));
+        }
+        public static byte LoopPairReturnExpressionInduction(byte seed, byte carry) {
+            byte acc = seed, state = carry, i = 0;
+            for (int step = 0; step < 2; step++) { acc = unchecked((byte)(acc + state)); state = unchecked((byte)(state ^ acc)); }
+            return unchecked((byte)(acc - state + (byte)i));
+        }
+        public static byte LoopPairReturnExpressionChecked(byte seed, byte carry) {
+            byte acc = seed, state = carry;
+            for (int i = 0; i < 2; i++) { acc = unchecked((byte)(acc + state)); state = unchecked((byte)(state ^ acc)); }
+            return checked((byte)(acc + state));
+        }
+        public static byte LoopPairReturnExpressionFaulting(byte seed, byte carry) {
+            byte acc = seed, state = carry;
+            for (int i = 0; i < 2; i++) { acc = unchecked((byte)(acc + state)); state = unchecked((byte)(state ^ acc)); }
+            return unchecked((byte)(acc / state));
+        }
+        public static byte LoopPairReturnExpressionEffectful(byte seed, byte carry) {
+            byte acc = seed, state = carry;
+            for (int i = 0; i < 2; i++) { acc = unchecked((byte)(acc + state)); state = unchecked((byte)(state ^ acc)); }
+            return unchecked((byte)(acc + SideEffect(state)));
+        }
+        public static byte LoopPairReturnSecondThirdLocal(byte seed, byte carry) {
+            byte acc = seed, state = carry, spare = 1;
+            for (int i = 0; i < 2; i++) { acc = unchecked((byte)(acc + state)); state = unchecked((byte)(state ^ acc)); spare = unchecked((byte)(spare + i)); }
+            return state;
+        }
+        public static byte LoopPairReturnSecondEffectful(byte seed, byte carry) {
+            byte acc = seed, state = carry;
+            for (int i = 0; i < 2; i++) { acc = unchecked((byte)(acc + SideEffect(state))); state = unchecked((byte)(state ^ acc)); }
+            return state;
+        }
+        public static byte LoopPairReturnSecondExtraWrite(byte seed, byte carry) {
+            byte acc = seed, state = carry;
+            for (int i = 0; i < 2; i++) { acc = unchecked((byte)(acc + state)); state = unchecked((byte)(state ^ acc)); acc = unchecked((byte)(acc + 1)); }
+            return state;
+        }
+        public static sbyte LoopPairSigned0(sbyte seed, sbyte carry) {
+            sbyte acc = seed, state = carry;
+            for (int i = 0; i < 0; i++) { acc = unchecked((sbyte)(acc + state + i)); state = unchecked((sbyte)(state ^ acc)); }
+            return acc;
+        }
+        public static sbyte LoopPairSigned1(sbyte seed, sbyte carry) {
+            sbyte acc = seed, state = carry;
+            for (int i = 0; i < 1; i++) { acc = unchecked((sbyte)(acc + state + i)); state = unchecked((sbyte)(state ^ acc)); }
+            return acc;
+        }
+        public static sbyte LoopPairSigned16(sbyte seed, sbyte carry) {
+            sbyte acc = seed, state = carry;
+            for (int i = 0; i < 16; i++) { acc = unchecked((sbyte)(acc + state + i)); state = unchecked((sbyte)(state ^ acc)); }
+            return acc;
+        }
+        public static sbyte LoopPairSignedChecked(sbyte seed, sbyte carry) {
+            sbyte acc = seed, state = carry;
+            for (int i = 0; i < 16; i++) { acc = checked((sbyte)(acc + state + i)); state = unchecked((sbyte)(state ^ acc)); }
+            return acc;
+        }
+        public static sbyte LoopPairSignedExtraWrite(sbyte seed, sbyte carry) {
+            sbyte acc = seed, state = carry, spare = 0;
+            for (int i = 0; i < 16; i++) { acc = unchecked((sbyte)(acc + state + i)); state = unchecked((sbyte)(state ^ acc)); spare = unchecked((sbyte)(spare + i)); }
+            return acc;
+        }
+        public static sbyte LoopPairSignedEffect(sbyte seed, sbyte carry) {
+            sbyte acc = seed, state = carry;
+            for (int i = 0; i < 16; i++) { acc = unchecked((sbyte)(acc + SideEffect((byte)state) + i)); state = unchecked((sbyte)(state ^ acc)); }
+            return acc;
+        }
+        public static sbyte DescendingPairSigned0(sbyte seed, sbyte carry) {
+            sbyte acc = seed, state = carry;
+            for (int i = 0; i > 0; i--) { acc = unchecked((sbyte)(acc + state + i)); state = unchecked((sbyte)(state ^ acc)); }
+            return acc;
+        }
+        public static sbyte DescendingPairSigned1(sbyte seed, sbyte carry) {
+            sbyte acc = seed, state = carry;
+            for (int i = 1; i > 0; i--) { acc = unchecked((sbyte)(acc + state + i)); state = unchecked((sbyte)(state ^ acc)); }
+            return acc;
+        }
+        public static sbyte DescendingPairSigned16(sbyte seed, sbyte carry) {
+            sbyte acc = seed, state = carry;
+            for (int i = 16; i > 0; i--) { acc = unchecked((sbyte)(acc + state + i)); state = unchecked((sbyte)(state ^ acc)); }
+            return acc;
+        }
+        public static sbyte DescendingPairSignedChecked(sbyte seed, sbyte carry) {
+            sbyte acc = seed, state = carry;
+            for (int i = 16; i > 0; i--) { acc = checked((sbyte)(acc + state + i)); state = unchecked((sbyte)(state ^ acc)); }
+            return acc;
+        }
+        public static sbyte DescendingPairSignedExtraWrite(sbyte seed, sbyte carry) {
+            sbyte acc = seed, state = carry, spare = 0;
+            for (int i = 16; i > 0; i--) { acc = unchecked((sbyte)(acc + state + i)); state = unchecked((sbyte)(state ^ acc)); spare = unchecked((sbyte)(spare + i)); }
+            return acc;
+        }
+        public static sbyte DescendingPairSignedEffect(sbyte seed, sbyte carry) {
+            sbyte acc = seed, state = carry;
+            for (int i = 16; i > 0; i--) { acc = unchecked((sbyte)(acc + SideEffect((byte)state) + i)); state = unchecked((sbyte)(state ^ acc)); }
+            return acc;
+        }
+        public static byte DescendingPair17(byte seed, byte carry) {
+            byte acc = seed, state = carry;
+            for (int i = 17; i > 0; i--) { acc = unchecked((byte)(acc + state + i)); state = unchecked((byte)(state ^ acc)); }
+            return acc;
+        }
+        public static byte DescendingPairRuntimeStart(int count, byte seed, byte carry) {
+            byte acc = seed, state = carry;
+            for (int i = count; i > 0; i--) { acc = unchecked((byte)(acc + state + i)); state = unchecked((byte)(state ^ acc)); }
+            return acc;
+        }
+        public static byte DescendingPairWrongBound(byte seed, byte carry) {
+            byte acc = seed, state = carry;
+            for (int i = 16; i > 1; i--) { acc = unchecked((byte)(acc + state + i)); state = unchecked((byte)(state ^ acc)); }
+            return acc;
+        }
+        public static byte DescendingPairWrongComparator(byte seed, byte carry) {
+            byte acc = seed, state = carry;
+            for (int i = 16; i >= 0; i--) { acc = unchecked((byte)(acc + state + i)); state = unchecked((byte)(state ^ acc)); }
+            return acc;
+        }
+        public static byte DescendingPairWrongStep(byte seed, byte carry) {
+            byte acc = seed, state = carry;
+            for (int i = 16; i > 0; i -= 1) { acc = unchecked((byte)(acc + state + i)); state = unchecked((byte)(state ^ acc)); }
+            return acc;
+        }
+        public static byte DescendingPairPrefix(byte seed, byte carry) {
+            byte acc = seed, state = carry;
+            for (int i = 16; i > 0; --i) { acc = unchecked((byte)(acc + state + i)); state = unchecked((byte)(state ^ acc)); }
+            return acc;
+        }
+        public static byte DescendingPairCheckedStep(byte seed, byte carry) {
+            byte acc = seed, state = carry;
+            for (int i = 16; i > 0; i = checked(i - 1)) { acc = unchecked((byte)(acc + state + i)); state = unchecked((byte)(state ^ acc)); }
             return acc;
         }
         public static byte LoopPairThirdLocal(byte seed, byte carry) {
@@ -2627,6 +5382,36 @@ const string boundedLoopSource = """
         public static uint LoopUInt32(uint seed, uint delta) {
             uint acc = seed;
             for (int i = 0; i < 3; i++) acc = unchecked(acc + delta + (uint)i);
+            return acc;
+        }
+        public static uint Crc32ByteUpdate(uint crc, byte value) {
+            uint acc = crc ^ (uint)value;
+            for (int i = 0; i < 8; i++)
+                acc = (acc >> 1) ^ (0xEDB88320u & (0u - (acc & 1u)));
+            return acc;
+        }
+        public static uint Crc32ByteUpdate17(uint crc, byte value) {
+            uint acc = crc ^ (uint)value;
+            for (int i = 0; i < 17; i++)
+                acc = (acc & 1u) != 0u ? (acc >> 1) ^ 0xEDB88320u : acc >> 1;
+            return acc;
+        }
+        public static uint Crc32ByteUpdateRuntime(uint crc, byte value, int count) {
+            uint acc = crc ^ (uint)value;
+            for (int i = 0; i < count; i++)
+                acc = (acc & 1u) != 0u ? (acc >> 1) ^ 0xEDB88320u : acc >> 1;
+            return acc;
+        }
+        public static uint Crc32ByteUpdateChecked(uint crc, byte value) {
+            uint acc = crc ^ (uint)value;
+            for (int i = 0; i < 8; i++)
+                acc = checked(acc + ((acc & 1u) != 0u ? (acc >> 1) ^ 0xEDB88320u : acc >> 1));
+            return acc;
+        }
+        public static uint Crc32ByteUpdateEffectful(uint crc, byte value) {
+            uint acc = crc ^ (uint)value;
+            for (int i = 0; i < 8; i++)
+                acc = ((acc & 1u) != 0u ? (acc >> 1) ^ 0xEDB88320u : acc >> 1) ^ SideEffect(value);
             return acc;
         }
         public static uint LoopUInt32Checked(uint seed, uint delta) {
@@ -2731,6 +5516,7 @@ const string boundedLoopSource = """
         }
         public static byte State;
         private static byte SideEffect(byte value) { State++; return value; }
+        private static void SideEffect(ref int value) { State++; value--; }
     } }
     """;
 PinnedRoslynCandidateInputs boundedLoopInputs = new(Path, AssemblyName + "_BoundedLoop",
@@ -2741,12 +5527,72 @@ HardwareFrontendResult loop1 = Extract(boundedLoopInputs,
     Binding(boundedLoopInputs, "Loop1", ["System.Byte", "System.Byte"], "System.Byte", 8, "unsigned"), pins);
 HardwareFrontendResult loop16 = Extract(boundedLoopInputs,
     Binding(boundedLoopInputs, "Loop16", ["System.Byte", "System.Byte"], "System.Byte", 8, "unsigned"), pins);
+HardwareFrontendResult descendingLoop0 = Extract(boundedLoopInputs,
+    Binding(boundedLoopInputs, "Descending0", ["System.Byte", "System.Byte"], "System.Byte", 8, "unsigned"), pins);
+HardwareFrontendResult descendingLoop1 = Extract(boundedLoopInputs,
+    Binding(boundedLoopInputs, "Descending1", ["System.Byte", "System.Byte"], "System.Byte", 8, "unsigned"), pins);
+HardwareFrontendResult descendingLoop16 = Extract(boundedLoopInputs,
+    Binding(boundedLoopInputs, "Descending16", ["System.Byte", "System.Byte"], "System.Byte", 8, "unsigned"), pins);
 HardwareFrontendResult loopPair0 = Extract(boundedLoopInputs,
     Binding(boundedLoopInputs, "LoopPair0", ["System.Byte", "System.Byte"], "System.Byte", 8, "unsigned"), pins);
 HardwareFrontendResult loopPair1 = Extract(boundedLoopInputs,
     Binding(boundedLoopInputs, "LoopPair1", ["System.Byte", "System.Byte"], "System.Byte", 8, "unsigned"), pins);
 HardwareFrontendResult loopPair16 = Extract(boundedLoopInputs,
     Binding(boundedLoopInputs, "LoopPair16", ["System.Byte", "System.Byte"], "System.Byte", 8, "unsigned"), pins);
+HardwareFrontendResult descendingPair0 = Extract(boundedLoopInputs,
+    Binding(boundedLoopInputs, "DescendingPair0", ["System.Byte", "System.Byte"], "System.Byte", 8, "unsigned"), pins);
+HardwareFrontendResult descendingPair1 = Extract(boundedLoopInputs,
+    Binding(boundedLoopInputs, "DescendingPair1", ["System.Byte", "System.Byte"], "System.Byte", 8, "unsigned"), pins);
+HardwareFrontendResult descendingPair16 = Extract(boundedLoopInputs,
+    Binding(boundedLoopInputs, "DescendingPair16", ["System.Byte", "System.Byte"], "System.Byte", 8, "unsigned"), pins);
+HardwareFrontendResult loopPairReturnSecond0 = Extract(boundedLoopInputs,
+    Binding(boundedLoopInputs, "LoopPairReturnSecond0", ["System.Byte", "System.Byte"], "System.Byte", 8, "unsigned"), pins);
+HardwareFrontendResult loopPairReturnSecond1 = Extract(boundedLoopInputs,
+    Binding(boundedLoopInputs, "LoopPairReturnSecond1", ["System.Byte", "System.Byte"], "System.Byte", 8, "unsigned"), pins);
+HardwareFrontendResult loopPairReturnSecond16 = Extract(boundedLoopInputs,
+    Binding(boundedLoopInputs, "LoopPairReturnSecond16", ["System.Byte", "System.Byte"], "System.Byte", 8, "unsigned"), pins);
+HardwareFrontendResult descendingPairReturnSecond0 = Extract(boundedLoopInputs,
+    Binding(boundedLoopInputs, "DescendingPairReturnSecond0", ["System.Byte", "System.Byte"], "System.Byte", 8, "unsigned"), pins);
+HardwareFrontendResult descendingPairReturnSecond1 = Extract(boundedLoopInputs,
+    Binding(boundedLoopInputs, "DescendingPairReturnSecond1", ["System.Byte", "System.Byte"], "System.Byte", 8, "unsigned"), pins);
+HardwareFrontendResult descendingPairReturnSecond16 = Extract(boundedLoopInputs,
+    Binding(boundedLoopInputs, "DescendingPairReturnSecond16", ["System.Byte", "System.Byte"], "System.Byte", 8, "unsigned"), pins);
+HardwareFrontendResult loopPairReturnExpression0 = Extract(boundedLoopInputs,
+    Binding(boundedLoopInputs, "LoopPairReturnExpression0", ["System.Byte", "System.Byte"], "System.Byte", 8, "unsigned"), pins);
+HardwareFrontendResult loopPairReturnExpression1 = Extract(boundedLoopInputs,
+    Binding(boundedLoopInputs, "LoopPairReturnExpression1", ["System.Byte", "System.Byte"], "System.Byte", 8, "unsigned"), pins);
+HardwareFrontendResult loopPairReturnExpression16 = Extract(boundedLoopInputs,
+    Binding(boundedLoopInputs, "LoopPairReturnExpression16", ["System.Byte", "System.Byte"], "System.Byte", 8, "unsigned"), pins);
+HardwareFrontendResult descendingPairReturnExpression0 = Extract(boundedLoopInputs,
+    Binding(boundedLoopInputs, "DescendingPairReturnExpression0", ["System.Byte", "System.Byte"], "System.Byte", 8, "unsigned"), pins);
+HardwareFrontendResult descendingPairReturnExpression1 = Extract(boundedLoopInputs,
+    Binding(boundedLoopInputs, "DescendingPairReturnExpression1", ["System.Byte", "System.Byte"], "System.Byte", 8, "unsigned"), pins);
+HardwareFrontendResult descendingPairReturnExpression16 = Extract(boundedLoopInputs,
+    Binding(boundedLoopInputs, "DescendingPairReturnExpression16", ["System.Byte", "System.Byte"], "System.Byte", 8, "unsigned"), pins);
+HardwareFrontendResult loopBoolReturnExpression0 = Extract(boundedLoopInputs,
+    Binding(boundedLoopInputs, "LoopBoolReturnExpression0", ["System.Boolean", "System.Boolean"], "System.Boolean", 1, "unsigned"), pins);
+HardwareFrontendResult loopBoolReturnExpression1 = Extract(boundedLoopInputs,
+    Binding(boundedLoopInputs, "LoopBoolReturnExpression1", ["System.Boolean", "System.Boolean"], "System.Boolean", 1, "unsigned"), pins);
+HardwareFrontendResult loopBoolReturnExpression16 = Extract(boundedLoopInputs,
+    Binding(boundedLoopInputs, "LoopBoolReturnExpression16", ["System.Boolean", "System.Boolean"], "System.Boolean", 1, "unsigned"), pins);
+HardwareFrontendResult descendingBoolReturnExpression0 = Extract(boundedLoopInputs,
+    Binding(boundedLoopInputs, "DescendingBoolReturnExpression0", ["System.Boolean", "System.Boolean"], "System.Boolean", 1, "unsigned"), pins);
+HardwareFrontendResult descendingBoolReturnExpression1 = Extract(boundedLoopInputs,
+    Binding(boundedLoopInputs, "DescendingBoolReturnExpression1", ["System.Boolean", "System.Boolean"], "System.Boolean", 1, "unsigned"), pins);
+HardwareFrontendResult descendingBoolReturnExpression16 = Extract(boundedLoopInputs,
+    Binding(boundedLoopInputs, "DescendingBoolReturnExpression16", ["System.Boolean", "System.Boolean"], "System.Boolean", 1, "unsigned"), pins);
+HardwareFrontendResult loopPairSigned0 = Extract(boundedLoopInputs,
+    Binding(boundedLoopInputs, "LoopPairSigned0", ["System.SByte", "System.SByte"], "System.SByte", 8, "signed"), pins);
+HardwareFrontendResult loopPairSigned1 = Extract(boundedLoopInputs,
+    Binding(boundedLoopInputs, "LoopPairSigned1", ["System.SByte", "System.SByte"], "System.SByte", 8, "signed"), pins);
+HardwareFrontendResult loopPairSigned16 = Extract(boundedLoopInputs,
+    Binding(boundedLoopInputs, "LoopPairSigned16", ["System.SByte", "System.SByte"], "System.SByte", 8, "signed"), pins);
+HardwareFrontendResult descendingPairSigned0 = Extract(boundedLoopInputs,
+    Binding(boundedLoopInputs, "DescendingPairSigned0", ["System.SByte", "System.SByte"], "System.SByte", 8, "signed"), pins);
+HardwareFrontendResult descendingPairSigned1 = Extract(boundedLoopInputs,
+    Binding(boundedLoopInputs, "DescendingPairSigned1", ["System.SByte", "System.SByte"], "System.SByte", 8, "signed"), pins);
+HardwareFrontendResult descendingPairSigned16 = Extract(boundedLoopInputs,
+    Binding(boundedLoopInputs, "DescendingPairSigned16", ["System.SByte", "System.SByte"], "System.SByte", 8, "signed"), pins);
 HardwareFrontendResult loopSigned = Extract(boundedLoopInputs,
     Binding(boundedLoopInputs, "LoopSigned", ["System.SByte", "System.SByte"], "System.SByte", 8, "signed"), pins);
 HardwareFrontendResult loopInt16 = Extract(boundedLoopInputs,
@@ -2755,6 +5601,8 @@ HardwareFrontendResult loopUInt16 = Extract(boundedLoopInputs,
     Binding(boundedLoopInputs, "LoopUInt16", ["System.UInt16", "System.UInt16"], "System.UInt16", 16, "unsigned"), pins);
 HardwareFrontendResult loopUInt32 = Extract(boundedLoopInputs,
     Binding(boundedLoopInputs, "LoopUInt32", ["System.UInt32", "System.UInt32"], "System.UInt32", 32, "unsigned"), pins);
+HardwareFrontendResult crc32ByteUpdate = Extract(boundedLoopInputs,
+    Binding(boundedLoopInputs, "Crc32ByteUpdate", ["System.UInt32", "System.Byte"], "System.UInt32", 32, "unsigned"), pins);
 HardwareFrontendResult loopInt32 = Extract(boundedLoopInputs,
     Binding(boundedLoopInputs, "LoopInt32", ["System.Int32", "System.Int32"], "System.Int32", 32, "signed"), pins);
 HardwareFrontendResult loopUInt64 = Extract(boundedLoopInputs,
@@ -2783,6 +5631,31 @@ CheckLoopCanonicalRoundTrip("Int64", loopInt64);
 CheckLoopCanonicalRoundTrip("two-recurrence LoopPair0", loopPair0);
 CheckLoopCanonicalRoundTrip("two-recurrence LoopPair1", loopPair1);
 CheckLoopCanonicalRoundTrip("two-recurrence LoopPair16", loopPair16);
+CheckLoopCanonicalRoundTrip("descending two-recurrence DescendingPair0", descendingPair0);
+CheckLoopCanonicalRoundTrip("descending two-recurrence DescendingPair1", descendingPair1);
+CheckLoopCanonicalRoundTrip("descending two-recurrence DescendingPair16", descendingPair16);
+CheckLoopCanonicalRoundTrip("two-recurrence LoopPairReturnSecond0", loopPairReturnSecond0);
+CheckLoopCanonicalRoundTrip("two-recurrence LoopPairReturnSecond1", loopPairReturnSecond1);
+CheckLoopCanonicalRoundTrip("two-recurrence LoopPairReturnSecond16", loopPairReturnSecond16);
+CheckLoopCanonicalRoundTrip("descending two-recurrence DescendingPairReturnSecond0", descendingPairReturnSecond0);
+CheckLoopCanonicalRoundTrip("descending two-recurrence DescendingPairReturnSecond1", descendingPairReturnSecond1);
+CheckLoopCanonicalRoundTrip("descending two-recurrence DescendingPairReturnSecond16", descendingPairReturnSecond16);
+CheckLoopCanonicalRoundTrip("two-recurrence LoopPairReturnExpression0", loopPairReturnExpression0);
+CheckLoopCanonicalRoundTrip("two-recurrence LoopPairReturnExpression1", loopPairReturnExpression1);
+CheckLoopCanonicalRoundTrip("descending two-recurrence DescendingPairReturnExpression0", descendingPairReturnExpression0);
+CheckLoopCanonicalRoundTrip("descending two-recurrence DescendingPairReturnExpression1", descendingPairReturnExpression1);
+CheckLoopCanonicalRoundTrip("boolean two-recurrence LoopBoolReturnExpression0", loopBoolReturnExpression0);
+CheckLoopCanonicalRoundTrip("boolean two-recurrence LoopBoolReturnExpression1", loopBoolReturnExpression1);
+CheckLoopCanonicalRoundTrip("boolean two-recurrence LoopBoolReturnExpression16", loopBoolReturnExpression16);
+CheckLoopCanonicalRoundTrip("descending boolean two-recurrence DescendingBoolReturnExpression0", descendingBoolReturnExpression0);
+CheckLoopCanonicalRoundTrip("descending boolean two-recurrence DescendingBoolReturnExpression1", descendingBoolReturnExpression1);
+CheckLoopCanonicalRoundTrip("descending boolean two-recurrence DescendingBoolReturnExpression16", descendingBoolReturnExpression16);
+CheckLoopCanonicalRoundTrip("signed two-recurrence LoopPairSigned0", loopPairSigned0);
+CheckLoopCanonicalRoundTrip("signed two-recurrence LoopPairSigned1", loopPairSigned1);
+CheckLoopCanonicalRoundTrip("signed two-recurrence LoopPairSigned16", loopPairSigned16);
+CheckLoopCanonicalRoundTrip("descending signed two-recurrence DescendingPairSigned0", descendingPairSigned0);
+CheckLoopCanonicalRoundTrip("descending signed two-recurrence DescendingPairSigned1", descendingPairSigned1);
+CheckLoopCanonicalRoundTrip("descending signed two-recurrence DescendingPairSigned16", descendingPairSigned16);
 CheckLoopCanonicalRoundTrip("post-merge scalar return expression", postProcessedMerge);
 CheckLoopCanonicalRoundTrip("single-arm initialized-local conditional update", singleArmUpdate);
 CheckLoopCanonicalRoundTrip("single-arm initialized-local signed conditional update", singleArmSignedUpdate);
@@ -2809,6 +5682,10 @@ foreach ((string Name, HardwareFrontendResult Result) item in new[]
         $"Bounded loop {item.Name} canonical HWIR bytes survive validated deserialize/reserialize round-trip.");
 }
 Console.WriteLine("S2 Loop0/Loop1/Loop16: validated canonical HWIR bytes round-trip exactly");
+foreach ((string Name, HardwareFrontendResult Result) item in new[]
+         { ("Descending0", descendingLoop0), ("Descending1", descendingLoop1), ("Descending16", descendingLoop16) })
+    CheckLoopCanonicalRoundTrip(item.Name, item.Result);
+Console.WriteLine("S2 Descending0/Descending1/Descending16: validated canonical HWIR bytes round-trip exactly");
 Check(loopSigned.Admission.Verdict == HwAdmissionVerdict.Admitted && loopSigned.CandidateDesign is not null,
     "Bounded signed-byte loop with unchecked narrowing is admitted: " +
     string.Join(" | ", loopSigned.Admission.Diagnostics.Select(d => d.Code + ":" + d.Message)));
@@ -2840,6 +5717,7 @@ Check(loopUInt32RoundTrip.Accepted && loopUInt32RoundTrip.Validated is not null 
       loopUInt32Bytes.SequenceEqual(loopUInt32Serializer.Serialize(loopUInt32RoundTrip.Validated!)),
     "UInt32 loop canonical HWIR bytes survive validated deserialize/reserialize round-trip.");
 Console.WriteLine("S2 LoopUInt32: validated canonical HWIR byte round-trip PASS");
+CheckLoopCanonicalRoundTrip("Crc32ByteUpdate", crc32ByteUpdate);
 Check(loopInt32.Admission.Verdict == HwAdmissionVerdict.Admitted && loopInt32.CandidateDesign is not null,
     "Bounded int32 loop with unchecked overflow is admitted: " +
     string.Join(" | ", loopInt32.Admission.Diagnostics.Select(d => d.Code + ":" + d.Message)));
@@ -2876,11 +5754,44 @@ using MemoryStream boundedLoopPe = new();
 Check(boundedLoopReferenceCompilation.Emit(boundedLoopPe).Success,
     "Independent bounded-loop C# reference compiles.");
 Assembly boundedLoopAssembly = Assembly.Load(boundedLoopPe.ToArray());
+const string crc32BranchOracleSource = """
+    namespace IndependentCrcOracle {
+        public static class Crc32 {
+            public static uint Update(uint crc, byte value) {
+                uint acc = crc ^ value;
+                for (int bit = 0; bit < 8; bit++) {
+                    uint shifted = acc >> 1;
+                    if ((acc & 1u) != 0u) acc = shifted ^ 0xEDB88320u;
+                    else acc = shifted;
+                }
+                return acc;
+            }
+        }
+    }
+    """;
+CSharpCompilation crc32OracleCompilation = CSharpCompilation.Create(
+    AssemblyName + "_IndependentCrc32BranchOracle",
+    [CSharpSyntaxTree.ParseText(crc32BranchOracleSource, path: "independent-crc32-oracle.cs")],
+    [MetadataReference.CreateFromImage(coreBytes)],
+    new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, checkOverflow: false));
+using MemoryStream crc32OraclePe = new();
+Check(crc32OracleCompilation.Emit(crc32OraclePe).Success,
+    "Separate branch-form CRC32 C# oracle compiles.");
+Assembly crc32OracleAssembly = Assembly.Load(crc32OraclePe.ToArray());
+Func<uint, byte, uint> crc32BranchOracle = crc32OracleAssembly
+    .GetType("IndependentCrcOracle.Crc32")!.GetMethod("Update")!
+    .CreateDelegate<Func<uint, byte, uint>>();
 Func<byte, byte, byte> loop0Method = boundedLoopAssembly.GetType("GoldenShape.Words")!.GetMethod("Loop0")!
     .CreateDelegate<Func<byte, byte, byte>>();
 Func<byte, byte, byte> loop1Method = boundedLoopAssembly.GetType("GoldenShape.Words")!.GetMethod("Loop1")!
     .CreateDelegate<Func<byte, byte, byte>>();
 Func<byte, byte, byte> loop16Method = boundedLoopAssembly.GetType("GoldenShape.Words")!.GetMethod("Loop16")!
+    .CreateDelegate<Func<byte, byte, byte>>();
+Func<byte, byte, byte> descendingLoop0Method = boundedLoopAssembly.GetType("GoldenShape.Words")!.GetMethod("Descending0")!
+    .CreateDelegate<Func<byte, byte, byte>>();
+Func<byte, byte, byte> descendingLoop1Method = boundedLoopAssembly.GetType("GoldenShape.Words")!.GetMethod("Descending1")!
+    .CreateDelegate<Func<byte, byte, byte>>();
+Func<byte, byte, byte> descendingLoop16Method = boundedLoopAssembly.GetType("GoldenShape.Words")!.GetMethod("Descending16")!
     .CreateDelegate<Func<byte, byte, byte>>();
 Func<byte, byte, byte> loopPair0Method = boundedLoopAssembly.GetType("GoldenShape.Words")!.GetMethod("LoopPair0")!
     .CreateDelegate<Func<byte, byte, byte>>();
@@ -2888,6 +5799,56 @@ Func<byte, byte, byte> loopPair1Method = boundedLoopAssembly.GetType("GoldenShap
     .CreateDelegate<Func<byte, byte, byte>>();
 Func<byte, byte, byte> loopPair16Method = boundedLoopAssembly.GetType("GoldenShape.Words")!.GetMethod("LoopPair16")!
     .CreateDelegate<Func<byte, byte, byte>>();
+Func<byte, byte, byte> descendingPair0Method = boundedLoopAssembly.GetType("GoldenShape.Words")!.GetMethod("DescendingPair0")!
+    .CreateDelegate<Func<byte, byte, byte>>();
+Func<byte, byte, byte> descendingPair1Method = boundedLoopAssembly.GetType("GoldenShape.Words")!.GetMethod("DescendingPair1")!
+    .CreateDelegate<Func<byte, byte, byte>>();
+Func<byte, byte, byte> descendingPair16Method = boundedLoopAssembly.GetType("GoldenShape.Words")!.GetMethod("DescendingPair16")!
+    .CreateDelegate<Func<byte, byte, byte>>();
+Func<byte, byte, byte> loopPairReturnSecond0Method = boundedLoopAssembly.GetType("GoldenShape.Words")!.GetMethod("LoopPairReturnSecond0")!
+    .CreateDelegate<Func<byte, byte, byte>>();
+Func<byte, byte, byte> loopPairReturnSecond1Method = boundedLoopAssembly.GetType("GoldenShape.Words")!.GetMethod("LoopPairReturnSecond1")!
+    .CreateDelegate<Func<byte, byte, byte>>();
+Func<byte, byte, byte> loopPairReturnSecond16Method = boundedLoopAssembly.GetType("GoldenShape.Words")!.GetMethod("LoopPairReturnSecond16")!
+    .CreateDelegate<Func<byte, byte, byte>>();
+Func<byte, byte, byte> descendingPairReturnSecond0Method = boundedLoopAssembly.GetType("GoldenShape.Words")!.GetMethod("DescendingPairReturnSecond0")!
+    .CreateDelegate<Func<byte, byte, byte>>();
+Func<byte, byte, byte> descendingPairReturnSecond1Method = boundedLoopAssembly.GetType("GoldenShape.Words")!.GetMethod("DescendingPairReturnSecond1")!
+    .CreateDelegate<Func<byte, byte, byte>>();
+Func<byte, byte, byte> descendingPairReturnSecond16Method = boundedLoopAssembly.GetType("GoldenShape.Words")!.GetMethod("DescendingPairReturnSecond16")!
+    .CreateDelegate<Func<byte, byte, byte>>();
+Func<byte, byte, byte> loopPairReturnExpression0Method = boundedLoopAssembly.GetType("GoldenShape.Words")!.GetMethod("LoopPairReturnExpression0")!
+    .CreateDelegate<Func<byte, byte, byte>>();
+Func<byte, byte, byte> loopPairReturnExpression1Method = boundedLoopAssembly.GetType("GoldenShape.Words")!.GetMethod("LoopPairReturnExpression1")!
+    .CreateDelegate<Func<byte, byte, byte>>();
+Func<byte, byte, byte> descendingPairReturnExpression0Method = boundedLoopAssembly.GetType("GoldenShape.Words")!.GetMethod("DescendingPairReturnExpression0")!
+    .CreateDelegate<Func<byte, byte, byte>>();
+Func<byte, byte, byte> descendingPairReturnExpression1Method = boundedLoopAssembly.GetType("GoldenShape.Words")!.GetMethod("DescendingPairReturnExpression1")!
+    .CreateDelegate<Func<byte, byte, byte>>();
+Func<bool, bool, bool> loopBoolReturnExpression0Method = boundedLoopAssembly.GetType("GoldenShape.Words")!.GetMethod("LoopBoolReturnExpression0")!
+    .CreateDelegate<Func<bool, bool, bool>>();
+Func<bool, bool, bool> loopBoolReturnExpression1Method = boundedLoopAssembly.GetType("GoldenShape.Words")!.GetMethod("LoopBoolReturnExpression1")!
+    .CreateDelegate<Func<bool, bool, bool>>();
+Func<bool, bool, bool> loopBoolReturnExpression16Method = boundedLoopAssembly.GetType("GoldenShape.Words")!.GetMethod("LoopBoolReturnExpression16")!
+    .CreateDelegate<Func<bool, bool, bool>>();
+Func<bool, bool, bool> descendingBoolReturnExpression0Method = boundedLoopAssembly.GetType("GoldenShape.Words")!.GetMethod("DescendingBoolReturnExpression0")!
+    .CreateDelegate<Func<bool, bool, bool>>();
+Func<bool, bool, bool> descendingBoolReturnExpression1Method = boundedLoopAssembly.GetType("GoldenShape.Words")!.GetMethod("DescendingBoolReturnExpression1")!
+    .CreateDelegate<Func<bool, bool, bool>>();
+Func<bool, bool, bool> descendingBoolReturnExpression16Method = boundedLoopAssembly.GetType("GoldenShape.Words")!.GetMethod("DescendingBoolReturnExpression16")!
+    .CreateDelegate<Func<bool, bool, bool>>();
+Func<sbyte, sbyte, sbyte> loopPairSigned0Method = boundedLoopAssembly.GetType("GoldenShape.Words")!.GetMethod("LoopPairSigned0")!
+    .CreateDelegate<Func<sbyte, sbyte, sbyte>>();
+Func<sbyte, sbyte, sbyte> loopPairSigned1Method = boundedLoopAssembly.GetType("GoldenShape.Words")!.GetMethod("LoopPairSigned1")!
+    .CreateDelegate<Func<sbyte, sbyte, sbyte>>();
+Func<sbyte, sbyte, sbyte> loopPairSigned16Method = boundedLoopAssembly.GetType("GoldenShape.Words")!.GetMethod("LoopPairSigned16")!
+    .CreateDelegate<Func<sbyte, sbyte, sbyte>>();
+Func<sbyte, sbyte, sbyte> descendingPairSigned0Method = boundedLoopAssembly.GetType("GoldenShape.Words")!.GetMethod("DescendingPairSigned0")!
+    .CreateDelegate<Func<sbyte, sbyte, sbyte>>();
+Func<sbyte, sbyte, sbyte> descendingPairSigned1Method = boundedLoopAssembly.GetType("GoldenShape.Words")!.GetMethod("DescendingPairSigned1")!
+    .CreateDelegate<Func<sbyte, sbyte, sbyte>>();
+Func<sbyte, sbyte, sbyte> descendingPairSigned16Method = boundedLoopAssembly.GetType("GoldenShape.Words")!.GetMethod("DescendingPairSigned16")!
+    .CreateDelegate<Func<sbyte, sbyte, sbyte>>();
 Func<sbyte, sbyte, sbyte> loopSignedMethod = boundedLoopAssembly.GetType("GoldenShape.Words")!.GetMethod("LoopSigned")!
     .CreateDelegate<Func<sbyte, sbyte, sbyte>>();
 Func<short, short, short> loopInt16Method = boundedLoopAssembly.GetType("GoldenShape.Words")!.GetMethod("LoopInt16")!
@@ -2920,6 +5881,19 @@ for (int delta = 0; delta <= byte.MaxValue; delta++)
         "Sixteen-iteration bounded loop differs from independent C# oracle.");
     boundedLoopVectors += 3;
 }
+int descendingLoopVectors = 0;
+for (int seed = 0; seed <= byte.MaxValue; seed++)
+for (int delta = 0; delta <= byte.MaxValue; delta++)
+{
+    Check((byte)Evaluate(descendingLoop0.CandidateDesign!, seed, delta) == descendingLoop0Method((byte)seed, (byte)delta),
+        "Zero-iteration descending bounded loop differs from independent C# oracle.");
+    Check((byte)Evaluate(descendingLoop1.CandidateDesign!, seed, delta) == descendingLoop1Method((byte)seed, (byte)delta),
+        "One-iteration descending bounded loop differs from independent C# oracle.");
+    Check((byte)Evaluate(descendingLoop16.CandidateDesign!, seed, delta) == descendingLoop16Method((byte)seed, (byte)delta),
+        "Sixteen-iteration descending bounded loop differs from independent C# oracle.");
+    descendingLoopVectors += 3;
+}
+Console.WriteLine($"S2 descending scalar loops: {descendingLoopVectors} oracle vectors PASS (induction values N..1); canonical HWIR round-trip PASS.");
 int twoRecurrenceLoopVectors = 0;
 for (int seed = 0; seed <= byte.MaxValue; seed++)
 for (int carry = 0; carry <= byte.MaxValue; carry++)
@@ -2978,6 +5952,352 @@ HardwareFrontendResult loopPairReordered = Extract(loopPairReorderedInputs,
 Check(loopPairReordered.Admission.Verdict == HwAdmissionVerdict.Refused &&
       loopPairReordered.CandidateDesign is null,
     "Assignment-order mutation is refused rather than reinterpreted as the admitted recurrence profile.");
+int descendingTwoRecurrenceVectors = 0;
+for (int seed = 0; seed <= byte.MaxValue; seed++)
+for (int carry = 0; carry <= byte.MaxValue; carry++)
+{
+    Check((byte)Evaluate(descendingPair0.CandidateDesign!, seed, carry) == descendingPair0Method((byte)seed, (byte)carry),
+        "Zero-iteration descending two-recurrence loop differs from independent C# oracle.");
+    Check((byte)Evaluate(descendingPair1.CandidateDesign!, seed, carry) == descendingPair1Method((byte)seed, (byte)carry),
+        "One-iteration descending two-recurrence loop differs from independent C# oracle.");
+    Check((byte)Evaluate(descendingPair16.CandidateDesign!, seed, carry) == descendingPair16Method((byte)seed, (byte)carry),
+        "Sixteen-iteration descending two-recurrence loop differs from independent C# oracle.");
+    descendingTwoRecurrenceVectors += 3;
+}
+HwOperationNode[] descendingPairAdds = descendingPair16.CandidateDesign!.Modules.Single().Nodes
+    .OfType<HwOperationNode>().Where(node => node.Opcode == "add").ToArray();
+HwOperationNode descendingPairAddMutation = descendingPairAdds[^1];
+HwDesign descendingPairFirstRecurrenceMutant = descendingPair16.CandidateDesign! with
+{
+    Modules = descendingPair16.CandidateDesign!.Modules.Select(module => module with
+    {
+        Nodes = module.Nodes.Select(node => node is HwOperationNode operation &&
+                operation.Id == descendingPairAddMutation.Id
+            ? operation with { Opcode = "sub" }
+            : node).ToArray()
+    }).ToArray()
+};
+Check(Enumerable.Range(0, 256).Any(seed => Enumerable.Range(0, 256).Any(carry =>
+        (byte)Evaluate(descendingPairFirstRecurrenceMutant, seed, carry) !=
+        descendingPair16Method((byte)seed, (byte)carry))),
+    "Independent C# oracle detects a descending first-recurrence mutation.");
+HwOperationNode[] descendingPairXors = descendingPair16.CandidateDesign!.Modules.Single().Nodes
+    .OfType<HwOperationNode>().Where(node => node.Opcode == "xor").ToArray();
+HwOperationNode descendingPairXorMutation = descendingPairXors[^2];
+HwDesign descendingPairSecondRecurrenceMutant = descendingPair16.CandidateDesign! with
+{
+    Modules = descendingPair16.CandidateDesign!.Modules.Select(module => module with
+    {
+        Nodes = module.Nodes.Select(node => node is HwOperationNode operation &&
+                operation.Id == descendingPairXorMutation.Id
+            ? operation with { Opcode = "or" }
+            : node).ToArray()
+    }).ToArray()
+};
+Check(Enumerable.Range(0, 256).Any(seed => Enumerable.Range(0, 256).Any(carry =>
+        (byte)Evaluate(descendingPairSecondRecurrenceMutant, seed, carry) !=
+        descendingPair16Method((byte)seed, (byte)carry))),
+    "Independent C# oracle detects a descending second-recurrence mutation.");
+string descendingPairReorderedSource = boundedLoopSource.Replace(
+    "acc = unchecked((byte)(acc + state + i)); state = unchecked((byte)(state ^ acc));",
+    "state = unchecked((byte)(state ^ acc)); acc = unchecked((byte)(acc + state + i));",
+    StringComparison.Ordinal);
+PinnedRoslynCandidateInputs descendingPairReorderedInputs = new(Path, AssemblyName + "_DescendingPairReordered",
+    Encoding.UTF8.GetBytes(descendingPairReorderedSource), coreBytes);
+HardwareFrontendResult descendingPairReordered = Extract(descendingPairReorderedInputs,
+    Binding(descendingPairReorderedInputs, "DescendingPair16", ["System.Byte", "System.Byte"], "System.Byte", 8, "unsigned"), pins);
+Check(descendingPairReordered.Admission.Verdict == HwAdmissionVerdict.Refused &&
+      descendingPairReordered.CandidateDesign is null,
+    "Descending recurrence assignment-order mutation is refused.");
+Console.WriteLine($"S2 descending two-recurrence loops: {descendingTwoRecurrenceVectors} independent C# oracle vectors PASS; both recurrence mutations detected; canonical HWIR round-trip PASS.");
+int secondRecurrenceReturnVectors = 0;
+for (int seed = 0; seed <= byte.MaxValue; seed++)
+for (int carry = 0; carry <= byte.MaxValue; carry++)
+{
+    Check((byte)Evaluate(loopPairReturnSecond0.CandidateDesign!, seed, carry) ==
+          loopPairReturnSecond0Method((byte)seed, (byte)carry),
+        "Zero-iteration loop returning the second recurrence differs from independent C# oracle.");
+    Check((byte)Evaluate(loopPairReturnSecond1.CandidateDesign!, seed, carry) ==
+          loopPairReturnSecond1Method((byte)seed, (byte)carry),
+        "One-iteration loop returning the second recurrence differs from independent C# oracle.");
+    Check((byte)Evaluate(loopPairReturnSecond16.CandidateDesign!, seed, carry) ==
+          loopPairReturnSecond16Method((byte)seed, (byte)carry),
+        "Sixteen-iteration loop returning the second recurrence differs from independent C# oracle.");
+    Check((byte)Evaluate(descendingPairReturnSecond0.CandidateDesign!, seed, carry) ==
+          descendingPairReturnSecond0Method((byte)seed, (byte)carry),
+        "Zero-iteration descending loop returning the second recurrence differs from independent C# oracle.");
+    Check((byte)Evaluate(descendingPairReturnSecond1.CandidateDesign!, seed, carry) ==
+          descendingPairReturnSecond1Method((byte)seed, (byte)carry),
+        "One-iteration descending loop returning the second recurrence differs from independent C# oracle.");
+    Check((byte)Evaluate(descendingPairReturnSecond16.CandidateDesign!, seed, carry) ==
+          descendingPairReturnSecond16Method((byte)seed, (byte)carry),
+        "Sixteen-iteration descending loop returning the second recurrence differs from independent C# oracle.");
+    secondRecurrenceReturnVectors += 6;
+}
+Check(Enumerable.Range(0, 256).Any(seed => Enumerable.Range(0, 256).Any(carry =>
+        (byte)Evaluate(loopPairReturnSecond16.CandidateDesign!, seed, carry) ==
+            loopPairReturnSecond16Method((byte)seed, (byte)carry) &&
+        (byte)Evaluate(loopPair16.CandidateDesign!, seed, carry) !=
+            loopPairReturnSecond16Method((byte)seed, (byte)carry))),
+    "Independent oracle detects returning the first instead of the selected second recurrence in ascending loop.");
+Check(Enumerable.Range(0, 256).Any(seed => Enumerable.Range(0, 256).Any(carry =>
+        (byte)Evaluate(descendingPairReturnSecond16.CandidateDesign!, seed, carry) ==
+            descendingPairReturnSecond16Method((byte)seed, (byte)carry) &&
+        (byte)Evaluate(descendingPair16.CandidateDesign!, seed, carry) !=
+            descendingPairReturnSecond16Method((byte)seed, (byte)carry))),
+    "Independent oracle detects returning the first instead of the selected second recurrence in descending loop.");
+HardwareFrontendResult secondReturnThirdLocal = Extract(boundedLoopInputs,
+    Binding(boundedLoopInputs, "LoopPairReturnSecondThirdLocal", ["System.Byte", "System.Byte"], "System.Byte", 8, "unsigned"), pins);
+HardwareFrontendResult secondReturnEffectful = Extract(boundedLoopInputs,
+    Binding(boundedLoopInputs, "LoopPairReturnSecondEffectful", ["System.Byte", "System.Byte"], "System.Byte", 8, "unsigned"), pins);
+HardwareFrontendResult secondReturnExtraWrite = Extract(boundedLoopInputs,
+    Binding(boundedLoopInputs, "LoopPairReturnSecondExtraWrite", ["System.Byte", "System.Byte"], "System.Byte", 8, "unsigned"), pins);
+foreach ((string Name, HardwareFrontendResult Result) rejectedSecondReturn in new[]
+         { ("third local", secondReturnThirdLocal), ("effectful recurrence", secondReturnEffectful),
+           ("extra loop write", secondReturnExtraWrite) })
+    Check(rejectedSecondReturn.Result.Admission.Verdict == HwAdmissionVerdict.Refused &&
+          rejectedSecondReturn.Result.CandidateDesign is null,
+        $"Second-recurrence return profile refuses {rejectedSecondReturn.Name}.");
+Console.WriteLine($"S2 two-recurrence return target: {secondRecurrenceReturnVectors} independent byte-pair oracle checks PASS across both directions and N=0/1/16; wrong-first-return mutations detected; third-local/effect/extra-write refusals PASS; canonical HWIR round-trip PASS.");
+int postLoopReturnExpressionVectors = 0;
+for (int seed = 0; seed <= byte.MaxValue; seed++)
+for (int carry = 0; carry <= byte.MaxValue; carry++)
+{
+    Check((byte)Evaluate(loopPairReturnExpression0.CandidateDesign!, seed, carry) ==
+          loopPairReturnExpression0Method((byte)seed, (byte)carry),
+        "Zero-iteration loop post-expression differs from independent C# oracle.");
+    Check((byte)Evaluate(loopPairReturnExpression1.CandidateDesign!, seed, carry) ==
+          loopPairReturnExpression1Method((byte)seed, (byte)carry),
+        "One-iteration loop post-expression differs from independent C# oracle.");
+    Check((byte)Evaluate(descendingPairReturnExpression0.CandidateDesign!, seed, carry) ==
+          descendingPairReturnExpression0Method((byte)seed, (byte)carry),
+        "Zero-iteration descending loop post-expression differs from independent C# oracle.");
+    Check((byte)Evaluate(descendingPairReturnExpression1.CandidateDesign!, seed, carry) ==
+          descendingPairReturnExpression1Method((byte)seed, (byte)carry),
+        "One-iteration descending loop post-expression differs from independent C# oracle.");
+    postLoopReturnExpressionVectors += 4;
+}
+int postLoopBoolExpressionVectors = 0;
+foreach (bool seed in new[] { false, true })
+foreach (bool carry in new[] { false, true })
+{
+    Check(Evaluate(loopBoolReturnExpression0.CandidateDesign!, seed ? BigInteger.One : BigInteger.Zero,
+              carry ? BigInteger.One : BigInteger.Zero) ==
+          (loopBoolReturnExpression0Method(seed, carry) ? BigInteger.One : BigInteger.Zero),
+        "Zero-iteration boolean loop post-expression differs from independent C# oracle.");
+    Check(Evaluate(loopBoolReturnExpression1.CandidateDesign!, seed ? BigInteger.One : BigInteger.Zero,
+              carry ? BigInteger.One : BigInteger.Zero) ==
+          (loopBoolReturnExpression1Method(seed, carry) ? BigInteger.One : BigInteger.Zero),
+        "One-iteration boolean loop post-expression differs from independent C# oracle.");
+    Check(Evaluate(loopBoolReturnExpression16.CandidateDesign!, seed ? BigInteger.One : BigInteger.Zero,
+              carry ? BigInteger.One : BigInteger.Zero) ==
+          (loopBoolReturnExpression16Method(seed, carry) ? BigInteger.One : BigInteger.Zero),
+        "Sixteen-iteration boolean loop post-expression differs from independent C# oracle.");
+    Check(Evaluate(descendingBoolReturnExpression0.CandidateDesign!, seed ? BigInteger.One : BigInteger.Zero,
+              carry ? BigInteger.One : BigInteger.Zero) ==
+          (descendingBoolReturnExpression0Method(seed, carry) ? BigInteger.One : BigInteger.Zero),
+        "Zero-iteration descending boolean loop post-expression differs from independent C# oracle.");
+    Check(Evaluate(descendingBoolReturnExpression1.CandidateDesign!, seed ? BigInteger.One : BigInteger.Zero,
+              carry ? BigInteger.One : BigInteger.Zero) ==
+          (descendingBoolReturnExpression1Method(seed, carry) ? BigInteger.One : BigInteger.Zero),
+        "One-iteration descending boolean loop post-expression differs from independent C# oracle.");
+    Check(Evaluate(descendingBoolReturnExpression16.CandidateDesign!, seed ? BigInteger.One : BigInteger.Zero,
+              carry ? BigInteger.One : BigInteger.Zero) ==
+          (descendingBoolReturnExpression16Method(seed, carry) ? BigInteger.One : BigInteger.Zero),
+        "Sixteen-iteration descending boolean loop post-expression differs from independent C# oracle.");
+    postLoopBoolExpressionVectors += 6;
+}
+string swappedPostLoopReturnSource = boundedLoopSource.Replace(
+    "return unchecked((byte)(acc - state));",
+    "return unchecked((byte)(state - acc));", StringComparison.Ordinal);
+PinnedRoslynCandidateInputs swappedPostLoopReturnInputs = new(Path,
+    AssemblyName + "_SwappedPostLoopReturn", Encoding.UTF8.GetBytes(swappedPostLoopReturnSource), coreBytes);
+HardwareFrontendResult swappedPostLoopReturn = Extract(swappedPostLoopReturnInputs,
+    Binding(swappedPostLoopReturnInputs, "LoopPairReturnExpression1",
+        ["System.Byte", "System.Byte"], "System.Byte", 8, "unsigned"), pins);
+Check(Enumerable.Range(0, 256).Any(seed => Enumerable.Range(0, 256).Any(carry =>
+        (byte)Evaluate(swappedPostLoopReturn.CandidateDesign!, seed, carry) !=
+        loopPairReturnExpression1Method((byte)seed, (byte)carry))),
+    "Independent C# oracle detects swapped post-loop byte expression operands.");
+string mutatedBoolReturnSource = boundedLoopSource.Replace(
+    "return acc == state;", "return acc != state;", StringComparison.Ordinal);
+PinnedRoslynCandidateInputs mutatedBoolReturnInputs = new(Path,
+    AssemblyName + "_MutatedBoolPostLoopReturn", Encoding.UTF8.GetBytes(mutatedBoolReturnSource), coreBytes);
+HardwareFrontendResult mutatedBoolReturn = Extract(mutatedBoolReturnInputs,
+    Binding(mutatedBoolReturnInputs, "LoopBoolReturnExpression16",
+        ["System.Boolean", "System.Boolean"], "System.Boolean", 1, "unsigned"), pins);
+Check(Evaluate(mutatedBoolReturn.CandidateDesign!, BigInteger.One, BigInteger.Zero) !=
+      (loopBoolReturnExpression16Method(true, false) ? BigInteger.One : BigInteger.Zero),
+    "Independent C# oracle detects post-loop boolean expression mutation.");
+HardwareFrontendResult postLoopReturnParameter = Extract(boundedLoopInputs,
+    Binding(boundedLoopInputs, "LoopPairReturnExpressionParameter",
+        ["System.Byte", "System.Byte"], "System.Byte", 8, "unsigned"), pins);
+HardwareFrontendResult postLoopReturnThirdLocal = Extract(boundedLoopInputs,
+    Binding(boundedLoopInputs, "LoopPairReturnExpressionThirdLocal",
+        ["System.Byte", "System.Byte"], "System.Byte", 8, "unsigned"), pins);
+HardwareFrontendResult postLoopReturnInduction = Extract(boundedLoopInputs,
+    Binding(boundedLoopInputs, "LoopPairReturnExpressionInduction",
+        ["System.Byte", "System.Byte"], "System.Byte", 8, "unsigned"), pins);
+HardwareFrontendResult postLoopReturnChecked = Extract(boundedLoopInputs,
+    Binding(boundedLoopInputs, "LoopPairReturnExpressionChecked",
+        ["System.Byte", "System.Byte"], "System.Byte", 8, "unsigned"), pins);
+HardwareFrontendResult postLoopReturnFaulting = Extract(boundedLoopInputs,
+    Binding(boundedLoopInputs, "LoopPairReturnExpressionFaulting",
+        ["System.Byte", "System.Byte"], "System.Byte", 8, "unsigned"), pins);
+HardwareFrontendResult postLoopReturnEffectful = Extract(boundedLoopInputs,
+    Binding(boundedLoopInputs, "LoopPairReturnExpressionEffectful",
+        ["System.Byte", "System.Byte"], "System.Byte", 8, "unsigned"), pins);
+foreach ((string Name, HardwareFrontendResult Result) rejectedPostLoopExpression in new[]
+         { ("parameter reference", postLoopReturnParameter), ("third local", postLoopReturnThirdLocal),
+           ("induction variable", postLoopReturnInduction),
+           ("checked narrowing", postLoopReturnChecked), ("faulting division", postLoopReturnFaulting),
+           ("effectful call", postLoopReturnEffectful) })
+    Check(rejectedPostLoopExpression.Result.Admission.Verdict == HwAdmissionVerdict.Refused &&
+          rejectedPostLoopExpression.Result.CandidateDesign is null,
+        $"Two-recurrence loop post-expression refuses {rejectedPostLoopExpression.Name}.");
+foreach ((string Name, HardwareFrontendResult Result) budgetLimitedPostLoopExpression in new[]
+         { ("ascending N=16 byte expression", loopPairReturnExpression16),
+           ("descending N=16 byte expression", descendingPairReturnExpression16) })
+    Check(budgetLimitedPostLoopExpression.Result.Admission.Verdict == HwAdmissionVerdict.Refused &&
+          budgetLimitedPostLoopExpression.Result.CandidateDesign is null &&
+          budgetLimitedPostLoopExpression.Result.Admission.Diagnostics.Any(d => d.Code == "HWR0610"),
+        $"Two-recurrence loop refuses {budgetLimitedPostLoopExpression.Name} at the existing node budget.");
+Console.WriteLine($"S2 two-recurrence post-loop return expression: {postLoopReturnExpressionVectors} byte-pair + {postLoopBoolExpressionVectors} boolean-pair independent oracle checks PASS; byte directions N=0/1 and both boolean directions N=0/1/16; byte operand-swap and boolean-expression mutations detected; parameter/third-local/external-loop-counter-local/checked/fault/effect refusals PASS; byte N=16 profiles refused at the existing 256-node budget; canonical HWIR round-trip PASS.");
+int signedTwoRecurrenceVectors = 0;
+for (int seed = sbyte.MinValue; seed <= sbyte.MaxValue; seed++)
+for (int carry = sbyte.MinValue; carry <= sbyte.MaxValue; carry++)
+{
+    sbyte signedSeed = (sbyte)seed;
+    sbyte signedCarry = (sbyte)carry;
+    Check(unchecked((sbyte)(byte)Evaluate(loopPairSigned0.CandidateDesign!, signedSeed, signedCarry)) ==
+          loopPairSigned0Method(signedSeed, signedCarry),
+        "Zero-iteration signed two-recurrence loop differs from independent C# oracle.");
+    Check(unchecked((sbyte)(byte)Evaluate(loopPairSigned1.CandidateDesign!, signedSeed, signedCarry)) ==
+          loopPairSigned1Method(signedSeed, signedCarry),
+        "One-iteration signed two-recurrence loop differs from independent C# oracle.");
+    Check(unchecked((sbyte)(byte)Evaluate(loopPairSigned16.CandidateDesign!, signedSeed, signedCarry)) ==
+          loopPairSigned16Method(signedSeed, signedCarry),
+        "Sixteen-iteration signed two-recurrence loop differs from independent C# oracle.");
+    signedTwoRecurrenceVectors += 3;
+}
+HwOperationNode[] signedPairAdds = loopPairSigned16.CandidateDesign!.Modules.Single().Nodes
+    .OfType<HwOperationNode>().Where(node => node.Opcode == "add").ToArray();
+HwOperationNode signedPairAddMutation = signedPairAdds[^1];
+HwDesign signedPairFirstRecurrenceMutant = loopPairSigned16.CandidateDesign! with
+{
+    Modules = loopPairSigned16.CandidateDesign!.Modules.Select(module => module with
+    {
+        Nodes = module.Nodes.Select(node => node is HwOperationNode operation &&
+                operation.Id == signedPairAddMutation.Id
+            ? operation with { Opcode = "sub" }
+            : node).ToArray()
+    }).ToArray()
+};
+Check(Enumerable.Range(sbyte.MinValue, 256).Any(seed => Enumerable.Range(sbyte.MinValue, 256).Any(carry =>
+        unchecked((sbyte)(byte)Evaluate(signedPairFirstRecurrenceMutant, seed, carry)) !=
+        loopPairSigned16Method((sbyte)seed, (sbyte)carry))),
+    "Independent C# oracle detects a signed first-recurrence mutation.");
+HwOperationNode[] signedPairXors = loopPairSigned16.CandidateDesign!.Modules.Single().Nodes
+    .OfType<HwOperationNode>().Where(node => node.Opcode == "xor").ToArray();
+Check(signedPairXors.Length == 16, "Signed two-recurrence loop emits one second-state update per iteration.");
+HwOperationNode signedPairXorMutation = signedPairXors[^2];
+HwDesign signedPairSecondRecurrenceMutant = loopPairSigned16.CandidateDesign! with
+{
+    Modules = loopPairSigned16.CandidateDesign!.Modules.Select(module => module with
+    {
+        Nodes = module.Nodes.Select(node => node is HwOperationNode operation &&
+                operation.Id == signedPairXorMutation.Id
+            ? operation with { Opcode = "or" }
+            : node).ToArray()
+    }).ToArray()
+};
+Check(Enumerable.Range(sbyte.MinValue, 256).Any(seed => Enumerable.Range(sbyte.MinValue, 256).Any(carry =>
+        unchecked((sbyte)(byte)Evaluate(signedPairSecondRecurrenceMutant, seed, carry)) !=
+        loopPairSigned16Method((sbyte)seed, (sbyte)carry))),
+    "Independent C# oracle detects a signed second-recurrence mutation.");
+string signedPairReorderedSource = boundedLoopSource.Replace(
+    "for (int i = 0; i < 16; i++) { acc = unchecked((sbyte)(acc + state + i)); state = unchecked((sbyte)(state ^ acc)); }",
+    "for (int i = 0; i < 16; i++) { state = unchecked((sbyte)(state ^ acc)); acc = unchecked((sbyte)(acc + state + i)); }",
+    StringComparison.Ordinal);
+Check(signedPairReorderedSource != boundedLoopSource,
+    "Signed two-recurrence assignment-order mutation fixture changed the source.");
+Refuses("LoopPairSigned16", signedPairReorderedSource,
+    ["System.SByte", "System.SByte"], "System.SByte", 8, "signed");
+Refuses("LoopPairSignedChecked", boundedLoopSource,
+    ["System.SByte", "System.SByte"], "System.SByte", 8, "signed");
+Refuses("LoopPairSignedExtraWrite", boundedLoopSource,
+    ["System.SByte", "System.SByte"], "System.SByte", 8, "signed");
+Refuses("LoopPairSignedEffect", boundedLoopSource,
+    ["System.SByte", "System.SByte"], "System.SByte", 8, "signed");
+Console.WriteLine($"S2 signed two-recurrence loops: {signedTwoRecurrenceVectors} independent C# oracle vectors PASS across all sbyte pairs at N=0/1/16; both recurrence mutations detected; order/checked/extra/effect refusals PASS; canonical HWIR round-trip PASS.");
+int descendingSignedTwoRecurrenceVectors = 0;
+for (int seed = sbyte.MinValue; seed <= sbyte.MaxValue; seed++)
+for (int carry = sbyte.MinValue; carry <= sbyte.MaxValue; carry++)
+{
+    sbyte signedSeed = (sbyte)seed;
+    sbyte signedCarry = (sbyte)carry;
+    Check(unchecked((sbyte)(byte)Evaluate(descendingPairSigned0.CandidateDesign!, signedSeed, signedCarry)) ==
+          descendingPairSigned0Method(signedSeed, signedCarry),
+        "Zero-iteration descending signed two-recurrence loop differs from independent C# oracle.");
+    Check(unchecked((sbyte)(byte)Evaluate(descendingPairSigned1.CandidateDesign!, signedSeed, signedCarry)) ==
+          descendingPairSigned1Method(signedSeed, signedCarry),
+        "One-iteration descending signed two-recurrence loop differs from independent C# oracle.");
+    Check(unchecked((sbyte)(byte)Evaluate(descendingPairSigned16.CandidateDesign!, signedSeed, signedCarry)) ==
+          descendingPairSigned16Method(signedSeed, signedCarry),
+        "Sixteen-iteration descending signed two-recurrence loop differs from independent C# oracle.");
+    descendingSignedTwoRecurrenceVectors += 3;
+}
+HwOperationNode[] descendingSignedPairAdds = descendingPairSigned16.CandidateDesign!.Modules.Single().Nodes
+    .OfType<HwOperationNode>().Where(node => node.Opcode == "add").ToArray();
+HwOperationNode descendingSignedPairAddMutation = descendingSignedPairAdds[^1];
+HwDesign descendingSignedPairFirstRecurrenceMutant = descendingPairSigned16.CandidateDesign! with
+{
+    Modules = descendingPairSigned16.CandidateDesign!.Modules.Select(module => module with
+    {
+        Nodes = module.Nodes.Select(node => node is HwOperationNode operation &&
+                operation.Id == descendingSignedPairAddMutation.Id
+            ? operation with { Opcode = "sub" }
+            : node).ToArray()
+    }).ToArray()
+};
+Check(Enumerable.Range(sbyte.MinValue, 256).Any(seed => Enumerable.Range(sbyte.MinValue, 256).Any(carry =>
+        unchecked((sbyte)(byte)Evaluate(descendingSignedPairFirstRecurrenceMutant, seed, carry)) !=
+        descendingPairSigned16Method((sbyte)seed, (sbyte)carry))),
+    "Independent C# oracle detects a descending signed first-recurrence mutation.");
+HwOperationNode[] descendingSignedPairXors = descendingPairSigned16.CandidateDesign!.Modules.Single().Nodes
+    .OfType<HwOperationNode>().Where(node => node.Opcode == "xor").ToArray();
+Check(descendingSignedPairXors.Length == 16,
+    "Descending signed two-recurrence loop emits one second-state update per iteration.");
+HwOperationNode descendingSignedPairXorMutation = descendingSignedPairXors[^2];
+HwDesign descendingSignedPairSecondRecurrenceMutant = descendingPairSigned16.CandidateDesign! with
+{
+    Modules = descendingPairSigned16.CandidateDesign!.Modules.Select(module => module with
+    {
+        Nodes = module.Nodes.Select(node => node is HwOperationNode operation &&
+                operation.Id == descendingSignedPairXorMutation.Id
+            ? operation with { Opcode = "or" }
+            : node).ToArray()
+    }).ToArray()
+};
+Check(Enumerable.Range(sbyte.MinValue, 256).Any(seed => Enumerable.Range(sbyte.MinValue, 256).Any(carry =>
+        unchecked((sbyte)(byte)Evaluate(descendingSignedPairSecondRecurrenceMutant, seed, carry)) !=
+        descendingPairSigned16Method((sbyte)seed, (sbyte)carry))),
+    "Independent C# oracle detects a descending signed second-recurrence mutation.");
+string descendingSignedPairReorderedSource = boundedLoopSource.Replace(
+    "for (int i = 16; i > 0; i--) { acc = unchecked((sbyte)(acc + state + i)); state = unchecked((sbyte)(state ^ acc)); }",
+    "for (int i = 16; i > 0; i--) { state = unchecked((sbyte)(state ^ acc)); acc = unchecked((sbyte)(acc + state + i)); }",
+    StringComparison.Ordinal);
+Check(descendingSignedPairReorderedSource != boundedLoopSource,
+    "Descending signed two-recurrence assignment-order mutation fixture changed the source.");
+Refuses("DescendingPairSigned16", descendingSignedPairReorderedSource,
+    ["System.SByte", "System.SByte"], "System.SByte", 8, "signed");
+Refuses("DescendingPairSignedChecked", boundedLoopSource,
+    ["System.SByte", "System.SByte"], "System.SByte", 8, "signed");
+Refuses("DescendingPairSignedExtraWrite", boundedLoopSource,
+    ["System.SByte", "System.SByte"], "System.SByte", 8, "signed");
+Refuses("DescendingPairSignedEffect", boundedLoopSource,
+    ["System.SByte", "System.SByte"], "System.SByte", 8, "signed");
+Console.WriteLine($"S2 descending signed two-recurrence loops: {descendingSignedTwoRecurrenceVectors} independent C# oracle vectors PASS across all sbyte pairs at N=0/1/16; both recurrence mutations detected; order/checked/extra/effect refusals PASS; canonical HWIR round-trip PASS.");
 int signedLoopVectors = 0;
 for (int seed = sbyte.MinValue; seed <= sbyte.MaxValue; seed++)
 for (int delta = sbyte.MinValue; delta <= sbyte.MaxValue; delta++)
@@ -3018,6 +6338,98 @@ foreach (uint delta in uint32Boundaries)
         "UInt32 bounded loop differs from independent C# oracle at a boundary pair.");
     uint32LoopVectors++;
 }
+uint[] crc32Boundaries = [0u, 1u, 0x7fffffffu, 0x80000000u,
+    0xfffffffeu, 0xffffffffu, 0xedb88320u, 0x12345678u];
+int crc32BoundaryVectors = 0;
+foreach (uint crc in crc32Boundaries)
+for (int value = 0; value <= byte.MaxValue; value++)
+{
+    Check((uint)Evaluate(crc32ByteUpdate.CandidateDesign!, crc, value) ==
+          crc32BranchOracle(crc, (byte)value),
+        "CRC32 byte update differs from separate branch-form C# oracle on a boundary byte pair.");
+    crc32BoundaryVectors++;
+}
+uint crc32State = 0x9e3779b9u;
+uint NextCrc32State()
+{
+    crc32State ^= crc32State << 13;
+    crc32State ^= crc32State >> 17;
+    crc32State ^= crc32State << 5;
+    return crc32State;
+}
+const int Crc32DeterministicPairCount = 131072;
+for (int index = 0; index < Crc32DeterministicPairCount; index++)
+{
+    uint crc = NextCrc32State();
+    byte value = (byte)(NextCrc32State() >> 24);
+    Check((uint)Evaluate(crc32ByteUpdate.CandidateDesign!, crc, value) ==
+          crc32BranchOracle(crc, value),
+        $"CRC32 byte update differs from separate branch-form C# oracle at deterministic pair {index}.");
+}
+HwModule crc32Module = crc32ByteUpdate.CandidateDesign!.Modules.Single();
+HwConstantNode[] crc32PolynomialConstants = crc32Module.Nodes.OfType<HwConstantNode>()
+    .Where(node => node.Type.Width == 32 &&
+        Convert.ToUInt32(node.BitPattern, 2) == 0xedb88320u).ToArray();
+Check(crc32PolynomialConstants.Length == 8,
+    "The eight unrolled CRC32 iterations each retain the exact IEEE polynomial constant.");
+HashSet<string> crc32PolynomialIds = crc32PolynomialConstants.Select(node => node.Id)
+    .ToHashSet(StringComparer.Ordinal);
+HwDesign crc32PolynomialMutant = crc32ByteUpdate.CandidateDesign! with
+{
+    Modules = crc32ByteUpdate.CandidateDesign!.Modules.Select(module => module with
+    {
+        Nodes = module.Nodes.Select(node => node is HwConstantNode constant &&
+            crc32PolynomialIds.Contains(constant.Id)
+                ? constant with { BitPattern = Convert.ToString(0x04c11db7u, 2).PadLeft(32, '0') }
+                : node).ToArray()
+    }).ToArray()
+};
+Check(crc32Boundaries.Any(crc => Enumerable.Range(0, 256).Any(value =>
+        (uint)Evaluate(crc32PolynomialMutant, crc, value) != crc32BranchOracle(crc, (byte)value))),
+    "Independent branch-form oracle detects the CRC polynomial mutation.");
+HwOperationNode[] crc32LogicalShifts = crc32Module.Nodes.OfType<HwOperationNode>()
+    .Where(node => node.Opcode == "lshr32_mask5").ToArray();
+Check(crc32LogicalShifts.Length == 8,
+    "The eight unrolled CRC32 iterations each retain a logical U32 right shift.");
+HashSet<string> crc32ShiftIds = crc32LogicalShifts.Select(node => node.Id)
+    .ToHashSet(StringComparer.Ordinal);
+HwDesign crc32ShiftMutant = crc32ByteUpdate.CandidateDesign! with
+{
+    Modules = crc32ByteUpdate.CandidateDesign!.Modules.Select(module => module with
+    {
+        Nodes = module.Nodes.Select(node => node is HwOperationNode operation &&
+            crc32ShiftIds.Contains(operation.Id)
+                ? operation with { Opcode = "ashr32_mask5" }
+                : node).ToArray()
+    }).ToArray()
+};
+Check(crc32Boundaries.Any(crc => Enumerable.Range(0, 256).Any(value =>
+        (uint)Evaluate(crc32ShiftMutant, crc, value) != crc32BranchOracle(crc, (byte)value))),
+    "Independent branch-form oracle detects the logical-to-arithmetic shift mutation.");
+HwOperationNode[] crc32MaskSubtractions = crc32Module.Nodes.OfType<HwOperationNode>()
+    .Where(node => node.Opcode == "sub").ToArray();
+Check(crc32MaskSubtractions.Length == 8,
+    "The eight unrolled CRC32 iterations each retain the exact zero-minus-low-bit mask.");
+HashSet<string> crc32PolarityMaskIds = crc32MaskSubtractions.Select(node => node.Operands[0])
+    .ToHashSet(StringComparer.Ordinal);
+Check(crc32PolarityMaskIds.All(id => crc32Module.Nodes.OfType<HwConstantNode>().Any(constant =>
+        constant.Id == id && constant.Type.Width == 32 && Convert.ToUInt32(constant.BitPattern, 2) == 0)),
+    "Each CRC32 branch-polarity mask starts from the exact unsigned zero constant.");
+HwDesign crc32BranchPolarityMutant = crc32ByteUpdate.CandidateDesign! with
+{
+    Modules = crc32ByteUpdate.CandidateDesign!.Modules.Select(module => module with
+    {
+        Nodes = module.Nodes.Select(node => node is HwConstantNode constant &&
+            crc32PolarityMaskIds.Contains(constant.Id)
+                ? constant with { BitPattern = Convert.ToString(1, 2).PadLeft(32, '0') }
+                : node).ToArray()
+    }).ToArray()
+};
+Check(crc32Boundaries.Any(crc => Enumerable.Range(0, 256).Any(value =>
+        (uint)Evaluate(crc32BranchPolarityMutant, crc, value) != crc32BranchOracle(crc, (byte)value))),
+    "Independent branch-form oracle detects inversion of the CRC low-bit polarity mask.");
+Console.WriteLine("S2 Crc32ByteUpdate: polynomial, logical-shift and branch-polarity mutations all detected by independent C# oracle.");
+Console.WriteLine($"S2 Crc32ByteUpdate: {crc32BoundaryVectors} boundary + {Crc32DeterministicPairCount} deterministic independent branch-form C# oracle pairs PASS; validated canonical HWIR byte round-trip PASS.");
 int[] int32Boundaries = [int.MinValue, int.MinValue + 1, -2, -1, 0, 1, 2,
     int.MaxValue - 2, int.MaxValue - 1, int.MaxValue];
 int int32LoopVectors = 0;
@@ -3102,11 +6514,17 @@ Check(Enumerable.Range(0, 256).Any(seed => Enumerable.Range(0, 256).Any(delta =>
     "Independent C# oracle distinguishes off-by-one, wrong-step and wrong-initial-value recurrences.");
 foreach (string unsupportedBoundedLoop in new[]
          { "Loop17", "LoopOffByOne", "LoopWrongStep", "LoopWrongInitial", "LoopWrongDirection",
+             "Descending17", "DescendingWrongBound", "DescendingWrongComparator", "DescendingWrongStep",
+             "DescendingPrefix", "DescendingCheckedStep", "DescendingEffectfulStep",
              "LoopWhile", "LoopBreak", "LoopContinue", "LoopExtraWrite", "LoopEffect", "LoopChecked", "LoopFaulting",
              "LoopPairThirdLocal", "LoopPairWrongTarget", "LoopPairExtraStatement", "LoopPairChecked",
+             "DescendingPair17", "DescendingPairWrongBound", "DescendingPairWrongComparator",
+             "DescendingPairWrongStep", "DescendingPairPrefix", "DescendingPairCheckedStep",
              "LoopPairFaulting", "LoopPairEffectful" })
     Refuses(unsupportedBoundedLoop, boundedLoopSource, ["System.Byte", "System.Byte"], "System.Byte", 8);
 Refuses("LoopPairRuntimeBound", boundedLoopSource,
+    ["System.Int32", "System.Byte", "System.Byte"], "System.Byte", 8);
+Refuses("DescendingPairRuntimeStart", boundedLoopSource,
     ["System.Int32", "System.Byte", "System.Byte"], "System.Byte", 8);
 Refuses("LoopSignedChecked", boundedLoopSource,
     ["System.SByte", "System.SByte"], "System.SByte", 8, "signed");
@@ -3124,6 +6542,32 @@ Refuses("LoopInt64Checked", boundedLoopSource,
     ["System.Int64", "System.Int64"], "System.Int64", 64, "signed");
 Refuses("LoopRuntimeBound", boundedLoopSource,
     ["System.Byte", "System.Byte", "System.Byte"], "System.Byte", 8);
+Refuses("DescendingRuntimeStart", boundedLoopSource,
+    ["System.Int32", "System.Byte", "System.Byte"], "System.Byte", 8);
+foreach ((string Name, string[] Parameters) unsupportedCrcLoop in new[]
+{
+    ("Crc32ByteUpdate17", new[] { "System.UInt32", "System.Byte" }),
+    ("Crc32ByteUpdateRuntime", new[] { "System.UInt32", "System.Byte", "System.Int32" }),
+    ("Crc32ByteUpdateChecked", new[] { "System.UInt32", "System.Byte" }),
+    ("Crc32ByteUpdateEffectful", new[] { "System.UInt32", "System.Byte" })
+})
+    Check(Refuses(unsupportedCrcLoop.Name, boundedLoopSource, unsupportedCrcLoop.Parameters,
+            "System.UInt32", 32).CandidateDesign is null,
+        $"Unsupported CRC32 loop form {unsupportedCrcLoop.Name} must refuse.");
+foreach (string unsupportedCrcLoop in new[] { "Loop17", "LoopRuntimeBound", "LoopUInt32Checked", "LoopEffect" })
+{
+    string[] parameters = unsupportedCrcLoop switch
+    {
+        "LoopRuntimeBound" => ["System.Byte", "System.Byte", "System.Byte"],
+        "LoopUInt32Checked" => ["System.UInt32", "System.UInt32"],
+        _ => ["System.Byte", "System.Byte"]
+    };
+    string returnType = unsupportedCrcLoop == "LoopUInt32Checked" ? "System.UInt32" : "System.Byte";
+    int width = unsupportedCrcLoop == "LoopUInt32Checked" ? 32 : 8;
+    Check(Refuses(unsupportedCrcLoop, boundedLoopSource, parameters, returnType, width)
+            .CandidateDesign is null,
+        $"Existing loop corpus refusal {unsupportedCrcLoop} remains active beside CRC32.");
+}
 Console.WriteLine($"S2 finite scalar for-loop: {boundedLoopVectors} independent C# oracle vectors PASS across 0/1/16 iterations; off-by-one, step and initial-value mutations detected; unsupported loops refused");
 Console.WriteLine($"S2 two-local finite recurrence: {twoRecurrenceLoopVectors} independent C# oracle vectors PASS across 0/1/16 iterations; both recurrence mutations detected; assignment-order mutation, third/wrong target/extra/checked/faulting/effectful/dynamic variants refused");
 Console.WriteLine($"S2 signed-byte recurrence: {signedLoopVectors} independent C# oracle vectors PASS across the full signed-byte input domain; checked narrowing refused");
@@ -3216,6 +6660,32 @@ const string tupleLocalCopySource = """
                 original = (replacementFirst, replacementSecond);
                 return copy.Item2;
             }
+            public static sbyte CopyTupleSByteFirst(sbyte first, sbyte second, sbyte replacement) {
+                var original = (first, second);
+                var copy = original;
+                original = (replacement, second);
+                return copy.Item1;
+            }
+            public static sbyte CopyTupleSByteSecond(sbyte first, sbyte second, sbyte replacement) {
+                var original = (first, second);
+                var copy = original;
+                original = (first, replacement);
+                return copy.Item2;
+            }
+            public static sbyte CopyTupleSByteByteFirst(sbyte first, byte second,
+                sbyte replacementFirst, byte replacementSecond) {
+                var original = (first, second);
+                var copy = original;
+                original = (replacementFirst, replacementSecond);
+                return copy.Item1;
+            }
+            public static byte CopyTupleSByteByteSecond(sbyte first, byte second,
+                sbyte replacementFirst, byte replacementSecond) {
+                var original = (first, second);
+                var copy = original;
+                original = (replacementFirst, replacementSecond);
+                return copy.Item2;
+            }
             public static sbyte CopyTupleByteSByteConverted(byte first, sbyte second,
                 byte replacementFirst, sbyte replacementSecond) {
                 var original = (first, second);
@@ -3240,6 +6710,30 @@ const string tupleLocalCopySource = """
                 return copy.Item2;
             }
             public static (byte, sbyte) IdentityByteSByte((byte, sbyte) value) => value;
+            public static byte CopyTupleSByteByteConverted(sbyte first, byte second,
+                sbyte replacementFirst, byte replacementSecond) {
+                var original = (first, second);
+                var copy = original;
+                original = ((sbyte)replacementSecond, replacementSecond);
+                return copy.Item2;
+            }
+            public static byte CopyTupleSByteByteMutated(sbyte first, byte second,
+                sbyte replacementFirst, byte replacementSecond) {
+                var original = (first, second);
+                var copy = original;
+                copy.Item2 = replacementSecond;
+                original = (replacementFirst, replacementSecond);
+                return copy.Item2;
+            }
+            public static byte CopyTupleSByteByteEscaped(sbyte first, byte second,
+                sbyte replacementFirst, byte replacementSecond) {
+                var original = (first, second);
+                var copy = original;
+                copy = IdentitySByteByte(copy);
+                original = (replacementFirst, replacementSecond);
+                return copy.Item2;
+            }
+            public static (sbyte, byte) IdentitySByteByte((sbyte, byte) value) => value;
             public static byte CopyTupleThree(byte first, byte second, byte replacement) {
                 var original = (first, second, replacement);
                 var copy = original;
@@ -3283,10 +6777,26 @@ HardwareFrontendResult copyTupleByteSByteFirst = Extract(tupleLocalCopyInputs,
 HardwareFrontendResult copyTupleByteSByteSecond = Extract(tupleLocalCopyInputs,
     Binding(tupleLocalCopyInputs, "CopyTupleByteSByteSecond",
         ["System.Byte", "System.SByte", "System.Byte", "System.SByte"], "System.SByte", 8, "signed"), pins);
+HardwareFrontendResult copyTupleSByteFirst = Extract(tupleLocalCopyInputs,
+    Binding(tupleLocalCopyInputs, "CopyTupleSByteFirst",
+        ["System.SByte", "System.SByte", "System.SByte"], "System.SByte", 8, "signed"), pins);
+HardwareFrontendResult copyTupleSByteSecond = Extract(tupleLocalCopyInputs,
+    Binding(tupleLocalCopyInputs, "CopyTupleSByteSecond",
+        ["System.SByte", "System.SByte", "System.SByte"], "System.SByte", 8, "signed"), pins);
+HardwareFrontendResult copyTupleSByteByteFirst = Extract(tupleLocalCopyInputs,
+    Binding(tupleLocalCopyInputs, "CopyTupleSByteByteFirst",
+        ["System.SByte", "System.Byte", "System.SByte", "System.Byte"], "System.SByte", 8, "signed"), pins);
+HardwareFrontendResult copyTupleSByteByteSecond = Extract(tupleLocalCopyInputs,
+    Binding(tupleLocalCopyInputs, "CopyTupleSByteByteSecond",
+        ["System.SByte", "System.Byte", "System.SByte", "System.Byte"], "System.Byte", 8, "unsigned"), pins);
 CheckLoopCanonicalRoundTrip("two-element tuple copy Item1", copyTupleFirst);
 CheckLoopCanonicalRoundTrip("two-element tuple copy Item2", copyTupleSecond);
 CheckLoopCanonicalRoundTrip("heterogeneous byte/sbyte tuple copy Item1", copyTupleByteSByteFirst);
 CheckLoopCanonicalRoundTrip("heterogeneous byte/sbyte tuple copy Item2", copyTupleByteSByteSecond);
+CheckLoopCanonicalRoundTrip("homogeneous sbyte tuple copy Item1", copyTupleSByteFirst);
+CheckLoopCanonicalRoundTrip("homogeneous sbyte tuple copy Item2", copyTupleSByteSecond);
+CheckLoopCanonicalRoundTrip("heterogeneous sbyte/byte tuple copy Item1", copyTupleSByteByteFirst);
+CheckLoopCanonicalRoundTrip("heterogeneous sbyte/byte tuple copy Item2", copyTupleSByteByteSecond);
 CSharpCompilation tupleLocalCopyCompilation = CSharpCompilation.Create(
     AssemblyName + "_TupleLocalCopyReference",
     [CSharpSyntaxTree.ParseText(tupleLocalCopySource, path: Path)],
@@ -3303,6 +6813,14 @@ Func<byte, sbyte, byte, sbyte, byte> copyTupleByteSByteFirstMethod = tupleLocalC
     .GetMethod("CopyTupleByteSByteFirst")!.CreateDelegate<Func<byte, sbyte, byte, sbyte, byte>>();
 Func<byte, sbyte, byte, sbyte, sbyte> copyTupleByteSByteSecondMethod = tupleLocalCopyAssembly.GetType("GoldenShape.Words")!
     .GetMethod("CopyTupleByteSByteSecond")!.CreateDelegate<Func<byte, sbyte, byte, sbyte, sbyte>>();
+Func<sbyte, sbyte, sbyte, sbyte> copyTupleSByteFirstMethod = tupleLocalCopyAssembly.GetType("GoldenShape.Words")!
+    .GetMethod("CopyTupleSByteFirst")!.CreateDelegate<Func<sbyte, sbyte, sbyte, sbyte>>();
+Func<sbyte, sbyte, sbyte, sbyte> copyTupleSByteSecondMethod = tupleLocalCopyAssembly.GetType("GoldenShape.Words")!
+    .GetMethod("CopyTupleSByteSecond")!.CreateDelegate<Func<sbyte, sbyte, sbyte, sbyte>>();
+Func<sbyte, byte, sbyte, byte, sbyte> copyTupleSByteByteFirstMethod = tupleLocalCopyAssembly.GetType("GoldenShape.Words")!
+    .GetMethod("CopyTupleSByteByteFirst")!.CreateDelegate<Func<sbyte, byte, sbyte, byte, sbyte>>();
+Func<sbyte, byte, sbyte, byte, byte> copyTupleSByteByteSecondMethod = tupleLocalCopyAssembly.GetType("GoldenShape.Words")!
+    .GetMethod("CopyTupleSByteByteSecond")!.CreateDelegate<Func<sbyte, byte, sbyte, byte, byte>>();
 for (int original = 0; original <= byte.MaxValue; original++)
 for (int replacement = 0; replacement <= byte.MaxValue; replacement++)
 {
@@ -3329,6 +6847,31 @@ for (int secondBits = 0; secondBits <= byte.MaxValue; secondBits++)
           copyTupleByteSByteSecondMethod(byteValue, signedValue, replacementByte, replacementSigned),
         "Heterogeneous tuple value-copy Item2 differs from C# after original reassignment.");
 }
+for (int firstBits = 0; firstBits <= byte.MaxValue; firstBits++)
+for (int secondBits = 0; secondBits <= byte.MaxValue; secondBits++)
+{
+    sbyte firstSigned = unchecked((sbyte)firstBits);
+    sbyte secondSigned = unchecked((sbyte)secondBits);
+    sbyte replacementSigned = unchecked((sbyte)(firstBits ^ 0xa5));
+    byte secondUnsigned = (byte)secondBits;
+    byte replacementUnsigned = (byte)(secondBits ^ 0x5a);
+    Check(unchecked((sbyte)(byte)Evaluate(copyTupleSByteFirst.CandidateDesign!, firstSigned,
+              secondSigned, replacementSigned)) ==
+          copyTupleSByteFirstMethod(firstSigned, secondSigned, replacementSigned),
+        "Signed tuple value-copy Item1 differs from C# after original reassignment.");
+    Check(unchecked((sbyte)(byte)Evaluate(copyTupleSByteSecond.CandidateDesign!, firstSigned,
+              secondSigned, replacementSigned)) ==
+          copyTupleSByteSecondMethod(firstSigned, secondSigned, replacementSigned),
+        "Signed tuple value-copy Item2 differs from C# after original reassignment.");
+    Check(unchecked((sbyte)(byte)Evaluate(copyTupleSByteByteFirst.CandidateDesign!, firstSigned,
+              secondUnsigned, replacementSigned, replacementUnsigned)) ==
+          copyTupleSByteByteFirstMethod(firstSigned, secondUnsigned, replacementSigned, replacementUnsigned),
+        "Heterogeneous sbyte/byte tuple value-copy Item1 differs from C# after original reassignment.");
+    Check((byte)Evaluate(copyTupleSByteByteSecond.CandidateDesign!, firstSigned,
+              secondUnsigned, replacementSigned, replacementUnsigned) ==
+          copyTupleSByteByteSecondMethod(firstSigned, secondUnsigned, replacementSigned, replacementUnsigned),
+        "Heterogeneous sbyte/byte tuple value-copy Item2 differs from C# after original reassignment.");
+}
 Check(copyTupleByteSByteFirstMethod(0x12, -0x56, 0xa5, -37) == 0x12 &&
       copyTupleByteSByteSecondMethod(0x12, -0x56, 0xa5, -37) == -0x56,
     "Heterogeneous tuple copy oracle preserves unsigned and signed copied lanes across reassignment.");
@@ -3343,7 +6886,531 @@ foreach (string unsupportedMixedTuple in new[]
          { "CopyTupleByteSByteConverted", "CopyTupleByteSByteMutated", "CopyTupleByteSByteEscaped" })
     Refuses(unsupportedMixedTuple, tupleLocalCopySource,
         ["System.Byte", "System.SByte", "System.Byte", "System.SByte"], "System.SByte", 8, "signed");
-Console.WriteLine("S2 two-element local tuple copy: 131072 homogeneous and 131072 heterogeneous byte/sbyte independent C# oracle vectors PASS; conversion/mutation/escape/nested/wide/user-struct forms refused");
+foreach (string unsupportedReverseTuple in new[]
+         { "CopyTupleSByteByteConverted", "CopyTupleSByteByteMutated", "CopyTupleSByteByteEscaped" })
+    Refuses(unsupportedReverseTuple, tupleLocalCopySource,
+        ["System.SByte", "System.Byte", "System.SByte", "System.Byte"], "System.Byte", 8);
+Console.WriteLine("S2 two-element local tuple copy: 131072 homogeneous byte, 131072 byte/sbyte, 131072 homogeneous sbyte, and 131072 sbyte/byte independent C# oracle vectors PASS; conversion/mutation/escape/nested/wide/user-struct forms refused");
+
+var tuple16Scalars = new[]
+{
+    (CSharpType: "short", MetadataType: "System.Int16", Signedness: "signed",
+        Values: new (object Boxed, BigInteger Number)[]
+        {
+            ((object)short.MinValue, new BigInteger(short.MinValue)),
+            ((object)(short)-1, new BigInteger(-1)),
+            ((object)(short)0, BigInteger.Zero),
+            ((object)(short)1, BigInteger.One),
+            ((object)short.MaxValue, new BigInteger(short.MaxValue))
+        }),
+    (CSharpType: "ushort", MetadataType: "System.UInt16", Signedness: "unsigned",
+        Values: new (object Boxed, BigInteger Number)[]
+        {
+            ((object)(ushort)0, BigInteger.Zero),
+            ((object)(ushort)1, BigInteger.One),
+            ((object)(ushort)32767, new BigInteger(32767)),
+            ((object)(ushort)32768, new BigInteger(32768)),
+            ((object)ushort.MaxValue, new BigInteger(ushort.MaxValue))
+        }),
+    (CSharpType: "char", MetadataType: "System.Char", Signedness: "unsigned",
+        Values: new (object Boxed, BigInteger Number)[]
+        {
+            ((object)char.MinValue, BigInteger.Zero),
+            ((object)(char)1, BigInteger.One),
+            ((object)(char)32767, new BigInteger(32767)),
+            ((object)(char)32768, new BigInteger(32768)),
+            ((object)char.MaxValue, new BigInteger(char.MaxValue))
+        })
+};
+StringBuilder tuple16SourceBuilder = new("namespace GoldenShape { public static class Words {");
+tuple16SourceBuilder.Append("public struct Pair16 { public short First; public char Second; }");
+for (int firstLane = 0; firstLane < tuple16Scalars.Length; firstLane++)
+for (int secondLane = 0; secondLane < tuple16Scalars.Length; secondLane++)
+for (int returnLane = 0; returnLane < 2; returnLane++)
+{
+    var firstType = tuple16Scalars[firstLane];
+    var secondType = tuple16Scalars[secondLane];
+    bool homogeneous = firstLane == secondLane;
+    string methodName = $"CopyTuple16_{firstLane}_{secondLane}_{returnLane + 1}";
+    string parameters = homogeneous
+        ? $"{firstType.CSharpType} first, {secondType.CSharpType} second, {firstType.CSharpType} replacement"
+        : $"{firstType.CSharpType} first, {secondType.CSharpType} second, {firstType.CSharpType} replacementFirst, {secondType.CSharpType} replacementSecond";
+    string replacement = homogeneous
+        ? (returnLane == 0 ? "(replacement, second)" : "(first, replacement)")
+        : "(replacementFirst, replacementSecond)";
+    string returnType = returnLane == 0 ? firstType.CSharpType : secondType.CSharpType;
+    tuple16SourceBuilder.Append($"public static {returnType} {methodName}({parameters}) {{ var original = (first, second); var copy = original; original = {replacement}; return copy.Item{returnLane + 1}; }}");
+}
+tuple16SourceBuilder.Append("public static char CopyTuple16Converted(short first, char second, short replacementFirst, char replacementSecond) { var original = (first, second); var copy = original; original = ((short)replacementSecond, replacementSecond); return copy.Item2; }");
+tuple16SourceBuilder.Append("public static char CopyTuple16Mutated(short first, char second, short replacementFirst, char replacementSecond) { var original = (first, second); var copy = original; copy.Item2 = replacementSecond; original = (replacementFirst, replacementSecond); return copy.Item2; }");
+tuple16SourceBuilder.Append("public static char CopyTuple16Escaped(short first, char second, short replacementFirst, char replacementSecond) { var original = (first, second); var copy = original; copy = IdentityTuple16(copy); original = (replacementFirst, replacementSecond); return copy.Item2; }");
+tuple16SourceBuilder.Append("public static (short, char) IdentityTuple16((short, char) value) => value;");
+tuple16SourceBuilder.Append("public static char CopyTuple16Nested(short first, char second, ushort third) { var original = (first, (second, third)); var copy = original; original = (first, (second, third)); return copy.Item2.Item1; }");
+tuple16SourceBuilder.Append("public static char CopyTuple16Wide(short first, char second, ushort third) { var original = (first, second, third); var copy = original; original = (first, second, third); return copy.Item2; }");
+tuple16SourceBuilder.Append("public static char CopyTuple16UserStruct(short first, char second, short replacement) { var original = new Pair16 { First = first, Second = second }; var copy = original; original.First = replacement; return copy.Second; }");
+tuple16SourceBuilder.Append("} }");
+string tuple16Source = tuple16SourceBuilder.ToString();
+PinnedRoslynCandidateInputs tuple16Inputs = new(Path, AssemblyName + "_Tuple16Copy",
+    Encoding.UTF8.GetBytes(tuple16Source), coreBytes);
+HardwareFrontendResult[,] tuple16FirstCandidates = new HardwareFrontendResult[3, 3];
+HardwareFrontendResult[,] tuple16SecondCandidates = new HardwareFrontendResult[3, 3];
+for (int firstLane = 0; firstLane < tuple16Scalars.Length; firstLane++)
+for (int secondLane = 0; secondLane < tuple16Scalars.Length; secondLane++)
+for (int returnLane = 0; returnLane < 2; returnLane++)
+{
+    var firstType = tuple16Scalars[firstLane];
+    var secondType = tuple16Scalars[secondLane];
+    bool homogeneous = firstLane == secondLane;
+    string methodName = $"CopyTuple16_{firstLane}_{secondLane}_{returnLane + 1}";
+    string[] parameterTypes = homogeneous
+        ? [firstType.MetadataType, secondType.MetadataType, firstType.MetadataType]
+        : [firstType.MetadataType, secondType.MetadataType, firstType.MetadataType, secondType.MetadataType];
+    var returnType = returnLane == 0 ? firstType : secondType;
+    HardwareFrontendResult candidate = Extract(tuple16Inputs,
+        Binding(tuple16Inputs, methodName, parameterTypes, returnType.MetadataType, 16, returnType.Signedness), pins);
+    Check(candidate.Admission.Verdict == HwAdmissionVerdict.Admitted && candidate.CandidateDesign is not null,
+        $"Exact two-lane 16-bit tuple candidate {methodName} must be admitted: {string.Join(";", candidate.Admission.Diagnostics.Select(d => d.Code))}");
+    CheckLoopCanonicalRoundTrip(methodName, candidate);
+    if (returnLane == 0) tuple16FirstCandidates[firstLane, secondLane] = candidate;
+    else tuple16SecondCandidates[firstLane, secondLane] = candidate;
+}
+CSharpCompilation tuple16OracleCompilation = CSharpCompilation.Create(
+    AssemblyName + "_Tuple16CopyReference", [CSharpSyntaxTree.ParseText(tuple16Source, path: Path)],
+    [MetadataReference.CreateFromImage(coreBytes)], new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+using MemoryStream tuple16OraclePe = new();
+Check(tuple16OracleCompilation.Emit(tuple16OraclePe).Success, "Independent 16-bit tuple C# oracle compiles.");
+Assembly tuple16OracleAssembly = Assembly.Load(tuple16OraclePe.ToArray());
+static BigInteger Tuple16ResultBits(object? boxed, string csharpType) => csharpType switch
+{
+    "short" => unchecked((ushort)(short)boxed!),
+    "ushort" => (ushort)boxed!,
+    "char" => (char)boxed!,
+    _ => throw new InvalidOperationException("Unknown 16-bit tuple lane type " + csharpType)
+};
+int tuple16Vectors = 0;
+for (int firstLane = 0; firstLane < tuple16Scalars.Length; firstLane++)
+for (int secondLane = 0; secondLane < tuple16Scalars.Length; secondLane++)
+for (int firstIndex = 0; firstIndex < tuple16Scalars[firstLane].Values.Length; firstIndex++)
+for (int secondIndex = 0; secondIndex < tuple16Scalars[secondLane].Values.Length; secondIndex++)
+{
+    var firstType = tuple16Scalars[firstLane];
+    var secondType = tuple16Scalars[secondLane];
+    var firstValue = firstType.Values[firstIndex];
+    var secondValue = secondType.Values[secondIndex];
+    var replacementFirst = firstType.Values[(firstIndex + 1) % firstType.Values.Length];
+    var replacementSecond = secondType.Values[(secondIndex + 1) % secondType.Values.Length];
+    bool homogeneous = firstLane == secondLane;
+    for (int returnLane = 0; returnLane < 2; returnLane++)
+    {
+        string methodName = $"CopyTuple16_{firstLane}_{secondLane}_{returnLane + 1}";
+        MethodInfo method = tuple16OracleAssembly.GetType("GoldenShape.Words")!.GetMethod(methodName)!;
+        object[] oracleArguments = homogeneous
+            ? [firstValue.Boxed, secondValue.Boxed, (returnLane == 0 ? replacementFirst : replacementSecond).Boxed]
+            : [firstValue.Boxed, secondValue.Boxed, replacementFirst.Boxed, replacementSecond.Boxed];
+        BigInteger[] candidateArguments = homogeneous
+            ? [firstValue.Number, secondValue.Number, (returnLane == 0 ? replacementFirst : replacementSecond).Number]
+            : [firstValue.Number, secondValue.Number, replacementFirst.Number, replacementSecond.Number];
+        HardwareFrontendResult candidate = returnLane == 0
+            ? tuple16FirstCandidates[firstLane, secondLane]
+            : tuple16SecondCandidates[firstLane, secondLane];
+        BigInteger expected = Tuple16ResultBits(method.Invoke(null, oracleArguments),
+            (returnLane == 0 ? firstType : secondType).CSharpType);
+        Check(Evaluate(candidate.CandidateDesign!, candidateArguments) == expected,
+            $"16-bit tuple oracle mismatch for pair {firstType.CSharpType}/{secondType.CSharpType}, lane {returnLane + 1}, boundary {firstIndex}/{secondIndex}.");
+        tuple16Vectors++;
+    }
+}
+HwDesign tuple16LaneSwapMutant = tuple16FirstCandidates[0, 0].CandidateDesign! with
+{
+    Modules = tuple16FirstCandidates[0, 0].CandidateDesign!.Modules.Select(module =>
+    {
+        HwOutputDriveNode output = module.Nodes.OfType<HwOutputDriveNode>().Single();
+        HwPortContract otherInput = module.Ports.Single(port => port.Direction == HwPortDirection.Input &&
+            port.Name == "second" &&
+            port.Type == module.Ports.Single(candidate => candidate.Direction == HwPortDirection.Output).Type &&
+            port.Name != output.Value);
+        return module with
+        {
+            Nodes = module.Nodes.Select(node => node is HwOutputDriveNode drive
+                ? drive with { Value = otherInput.Name } : node).ToArray()
+        };
+    }).ToArray()
+};
+Check(new FailClosedHardwareIrValidator().Validate(tuple16LaneSwapMutant).Accepted,
+    "Swapping a homogeneous 16-bit tuple output lane must remain a structurally valid mutant.");
+BigInteger tuple16SwapExpected = Tuple16ResultBits(tuple16OracleAssembly.GetType("GoldenShape.Words")!
+    .GetMethod("CopyTuple16_0_0_1")!.Invoke(null, [(short)1, (short)32767, (short)2]), "short");
+Check(Evaluate(tuple16LaneSwapMutant, 1, 32767, 2) != tuple16SwapExpected,
+    "Independent C# oracle detects a homogeneous 16-bit tuple lane swap mutation.");
+foreach (string methodName in new[]
+         { "CopyTuple16Converted", "CopyTuple16Mutated", "CopyTuple16Escaped" })
+    Refuses(methodName, tuple16Source, ["System.Int16", "System.Char", "System.Int16", "System.Char"], "System.Char", 16);
+foreach (string methodName in new[] { "CopyTuple16Nested", "CopyTuple16Wide" })
+    Refuses(methodName, tuple16Source, ["System.Int16", "System.Char", "System.UInt16"], "System.Char", 16);
+Refuses("CopyTuple16UserStruct", tuple16Source,
+    ["System.Int16", "System.Char", "System.Int16"], "System.Char", 16);
+Check(tuple16Vectors == 450,
+    $"Expected 450 16-bit tuple boundary vectors across all nine lane pairs and return lanes; got {tuple16Vectors}.");
+Console.WriteLine("S2 16-bit tuple lanes: 450 independent C# boundary vectors across short/ushort/char pairs PASS; all 18 candidates canonical-round-tripped; lane-swap mutation detected; conversion/mutation/escape/nested/wide/user-struct forms refused");
+
+var tuple32Scalars = new[]
+{
+    (CSharpType: "byte", MetadataType: "System.Byte", Width: 8, Signedness: "unsigned",
+        Values: new (object Boxed, BigInteger Number)[]
+        {
+            ((object)(byte)0, BigInteger.Zero), ((object)(byte)1, BigInteger.One),
+            ((object)(byte)127, new BigInteger(127)), ((object)(byte)128, new BigInteger(128)),
+            ((object)byte.MaxValue, new BigInteger(byte.MaxValue))
+        }),
+    (CSharpType: "sbyte", MetadataType: "System.SByte", Width: 8, Signedness: "signed",
+        Values: new (object Boxed, BigInteger Number)[]
+        {
+            ((object)sbyte.MinValue, new BigInteger(sbyte.MinValue)), ((object)(sbyte)-1, new BigInteger(-1)),
+            ((object)(sbyte)0, BigInteger.Zero), ((object)(sbyte)1, BigInteger.One),
+            ((object)sbyte.MaxValue, new BigInteger(sbyte.MaxValue))
+        }),
+    (CSharpType: "short", MetadataType: "System.Int16", Width: 16, Signedness: "signed",
+        Values: new (object Boxed, BigInteger Number)[]
+        {
+            ((object)short.MinValue, new BigInteger(short.MinValue)), ((object)(short)-1, new BigInteger(-1)),
+            ((object)(short)0, BigInteger.Zero), ((object)(short)1, BigInteger.One),
+            ((object)short.MaxValue, new BigInteger(short.MaxValue))
+        }),
+    (CSharpType: "ushort", MetadataType: "System.UInt16", Width: 16, Signedness: "unsigned",
+        Values: new (object Boxed, BigInteger Number)[]
+        {
+            ((object)(ushort)0, BigInteger.Zero), ((object)(ushort)1, BigInteger.One),
+            ((object)(ushort)32767, new BigInteger(32767)), ((object)(ushort)32768, new BigInteger(32768)),
+            ((object)ushort.MaxValue, new BigInteger(ushort.MaxValue))
+        }),
+    (CSharpType: "char", MetadataType: "System.Char", Width: 16, Signedness: "unsigned",
+        Values: new (object Boxed, BigInteger Number)[]
+        {
+            ((object)char.MinValue, BigInteger.Zero), ((object)(char)1, BigInteger.One),
+            ((object)(char)32767, new BigInteger(32767)), ((object)(char)32768, new BigInteger(32768)),
+            ((object)char.MaxValue, new BigInteger(char.MaxValue))
+        }),
+    (CSharpType: "int", MetadataType: "System.Int32", Width: 32, Signedness: "signed",
+        Values: new (object Boxed, BigInteger Number)[]
+        {
+            ((object)int.MinValue, new BigInteger(int.MinValue)), ((object)(int)-1, new BigInteger(-1)),
+            ((object)(int)0, BigInteger.Zero), ((object)(int)1, BigInteger.One),
+            ((object)int.MaxValue, new BigInteger(int.MaxValue))
+        }),
+    (CSharpType: "uint", MetadataType: "System.UInt32", Width: 32, Signedness: "unsigned",
+        Values: new (object Boxed, BigInteger Number)[]
+        {
+            ((object)(uint)0, BigInteger.Zero), ((object)(uint)1, BigInteger.One),
+            ((object)0x7fff_ffffu, new BigInteger(0x7fff_ffffu)),
+            ((object)0x8000_0000u, new BigInteger(0x8000_0000u)),
+            ((object)uint.MaxValue, new BigInteger(uint.MaxValue))
+        })
+};
+StringBuilder tuple32SourceBuilder = new("namespace GoldenShape { public static class Words {");
+tuple32SourceBuilder.Append("public struct Pair32 { public int First; public uint Second; }");
+for (int firstLane = 0; firstLane < tuple32Scalars.Length; firstLane++)
+for (int secondLane = 0; secondLane < tuple32Scalars.Length; secondLane++)
+for (int returnLane = 0; returnLane < 2; returnLane++)
+{
+    var firstType = tuple32Scalars[firstLane];
+    var secondType = tuple32Scalars[secondLane];
+    bool homogeneous = firstLane == secondLane;
+    string methodName = $"CopyTuple32_{firstLane}_{secondLane}_{returnLane + 1}";
+    string parameters = homogeneous
+        ? $"{firstType.CSharpType} first, {secondType.CSharpType} second, {firstType.CSharpType} replacement"
+        : $"{firstType.CSharpType} first, {secondType.CSharpType} second, {firstType.CSharpType} replacementFirst, {secondType.CSharpType} replacementSecond";
+    string replacement = homogeneous
+        ? (returnLane == 0 ? "(replacement, second)" : "(first, replacement)")
+        : "(replacementFirst, replacementSecond)";
+    string returnType = returnLane == 0 ? firstType.CSharpType : secondType.CSharpType;
+    tuple32SourceBuilder.Append($"public static {returnType} {methodName}({parameters}) {{ var original = (first, second); var copy = original; original = {replacement}; return copy.Item{returnLane + 1}; }}");
+}
+tuple32SourceBuilder.Append("public static uint CopyTuple32Converted(int first, uint second, int replacementFirst, uint replacementSecond) { var original = (first, second); var copy = original; original = ((int)replacementSecond, replacementSecond); return copy.Item2; }");
+tuple32SourceBuilder.Append("public static uint CopyTuple32Mutated(int first, uint second, int replacementFirst, uint replacementSecond) { var original = (first, second); var copy = original; copy.Item2 = replacementSecond; original = (replacementFirst, replacementSecond); return copy.Item2; }");
+tuple32SourceBuilder.Append("public static uint CopyTuple32Escaped(int first, uint second, int replacementFirst, uint replacementSecond) { var original = (first, second); var copy = original; copy = IdentityTuple32(copy); original = (replacementFirst, replacementSecond); return copy.Item2; }");
+tuple32SourceBuilder.Append("public static (int, uint) IdentityTuple32((int, uint) value) => value;");
+tuple32SourceBuilder.Append("public static uint CopyTuple32Nested(int first, uint second, int third) { var original = (first, (second, third)); var copy = original; original = (first, (second, third)); return copy.Item2.Item1; }");
+tuple32SourceBuilder.Append("public static uint CopyTuple32Wide(int first, uint second, uint third) { var original = (first, second, third); var copy = original; original = (first, second, third); return copy.Item2; }");
+tuple32SourceBuilder.Append("public static uint CopyTuple32UserStruct(int first, uint second, int replacement) { var original = new Pair32 { First = first, Second = second }; var copy = original; original.First = replacement; return copy.Second; }");
+tuple32SourceBuilder.Append("} }");
+string tuple32Source = tuple32SourceBuilder.ToString();
+PinnedRoslynCandidateInputs tuple32Inputs = new(Path, AssemblyName + "_Tuple32Copy",
+    Encoding.UTF8.GetBytes(tuple32Source), coreBytes);
+HardwareFrontendResult[,] tuple32FirstCandidates =
+    new HardwareFrontendResult[tuple32Scalars.Length, tuple32Scalars.Length];
+HardwareFrontendResult[,] tuple32SecondCandidates =
+    new HardwareFrontendResult[tuple32Scalars.Length, tuple32Scalars.Length];
+for (int firstLane = 0; firstLane < tuple32Scalars.Length; firstLane++)
+for (int secondLane = 0; secondLane < tuple32Scalars.Length; secondLane++)
+for (int returnLane = 0; returnLane < 2; returnLane++)
+{
+    var firstType = tuple32Scalars[firstLane];
+    var secondType = tuple32Scalars[secondLane];
+    bool homogeneous = firstLane == secondLane;
+    string methodName = $"CopyTuple32_{firstLane}_{secondLane}_{returnLane + 1}";
+    string[] parameterTypes = homogeneous
+        ? [firstType.MetadataType, secondType.MetadataType, firstType.MetadataType]
+        : [firstType.MetadataType, secondType.MetadataType, firstType.MetadataType, secondType.MetadataType];
+    var returnType = returnLane == 0 ? firstType : secondType;
+    HardwareFrontendResult candidate = Extract(tuple32Inputs,
+        Binding(tuple32Inputs, methodName, parameterTypes, returnType.MetadataType, returnType.Width,
+            returnType.Signedness), pins);
+    Check(candidate.Admission.Verdict == HwAdmissionVerdict.Admitted && candidate.CandidateDesign is not null,
+        $"Exact two-lane 32-bit tuple candidate {methodName} must be admitted: {string.Join(";", candidate.Admission.Diagnostics.Select(d => d.Code))}");
+    CheckLoopCanonicalRoundTrip(methodName, candidate);
+    if (returnLane == 0) tuple32FirstCandidates[firstLane, secondLane] = candidate;
+    else tuple32SecondCandidates[firstLane, secondLane] = candidate;
+}
+CSharpCompilation tuple32OracleCompilation = CSharpCompilation.Create(
+    AssemblyName + "_Tuple32CopyReference", [CSharpSyntaxTree.ParseText(tuple32Source, path: Path)],
+    [MetadataReference.CreateFromImage(coreBytes)], new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+using MemoryStream tuple32OraclePe = new();
+Check(tuple32OracleCompilation.Emit(tuple32OraclePe).Success, "Independent 32-bit tuple C# oracle compiles.");
+Assembly tuple32OracleAssembly = Assembly.Load(tuple32OraclePe.ToArray());
+static BigInteger Tuple32ResultBits(object? boxed, string csharpType) => csharpType switch
+{
+    "byte" => (byte)boxed!,
+    "sbyte" => unchecked((byte)(sbyte)boxed!),
+    "short" => unchecked((ushort)(short)boxed!),
+    "ushort" => (ushort)boxed!,
+    "char" => (char)boxed!,
+    "int" => unchecked((uint)(int)boxed!),
+    "uint" => (uint)boxed!,
+    _ => throw new InvalidOperationException("Unknown tuple lane type " + csharpType)
+};
+int tuple32Vectors = 0;
+for (int firstLane = 0; firstLane < tuple32Scalars.Length; firstLane++)
+for (int secondLane = 0; secondLane < tuple32Scalars.Length; secondLane++)
+for (int firstIndex = 0; firstIndex < tuple32Scalars[firstLane].Values.Length; firstIndex++)
+for (int secondIndex = 0; secondIndex < tuple32Scalars[secondLane].Values.Length; secondIndex++)
+{
+    var firstType = tuple32Scalars[firstLane];
+    var secondType = tuple32Scalars[secondLane];
+    var firstValue = firstType.Values[firstIndex];
+    var secondValue = secondType.Values[secondIndex];
+    var replacementFirst = firstType.Values[(firstIndex + 1) % firstType.Values.Length];
+    var replacementSecond = secondType.Values[(secondIndex + 1) % secondType.Values.Length];
+    bool homogeneous = firstLane == secondLane;
+    for (int returnLane = 0; returnLane < 2; returnLane++)
+    {
+        string methodName = $"CopyTuple32_{firstLane}_{secondLane}_{returnLane + 1}";
+        MethodInfo method = tuple32OracleAssembly.GetType("GoldenShape.Words")!.GetMethod(methodName)!;
+        object[] oracleArguments = homogeneous
+            ? [firstValue.Boxed, secondValue.Boxed, (returnLane == 0 ? replacementFirst : replacementSecond).Boxed]
+            : [firstValue.Boxed, secondValue.Boxed, replacementFirst.Boxed, replacementSecond.Boxed];
+        BigInteger[] candidateArguments = homogeneous
+            ? [firstValue.Number, secondValue.Number, (returnLane == 0 ? replacementFirst : replacementSecond).Number]
+            : [firstValue.Number, secondValue.Number, replacementFirst.Number, replacementSecond.Number];
+        HardwareFrontendResult candidate = returnLane == 0
+            ? tuple32FirstCandidates[firstLane, secondLane]
+            : tuple32SecondCandidates[firstLane, secondLane];
+        BigInteger expected = Tuple32ResultBits(method.Invoke(null, oracleArguments),
+            (returnLane == 0 ? firstType : secondType).CSharpType);
+        Check(Evaluate(candidate.CandidateDesign!, candidateArguments) == expected,
+            $"32-bit tuple oracle mismatch for pair {firstType.CSharpType}/{secondType.CSharpType}, lane {returnLane + 1}, boundary {firstIndex}/{secondIndex}.");
+        tuple32Vectors++;
+    }
+}
+HwDesign tuple32LaneSwapMutant = tuple32FirstCandidates[5, 5].CandidateDesign! with
+{
+    Modules = tuple32FirstCandidates[5, 5].CandidateDesign!.Modules.Select(module =>
+    {
+        HwOutputDriveNode output = module.Nodes.OfType<HwOutputDriveNode>().Single();
+        HwPortContract otherInput = module.Ports.Single(port => port.Direction == HwPortDirection.Input &&
+            port.Name == "second" &&
+            port.Type == module.Ports.Single(candidate => candidate.Direction == HwPortDirection.Output).Type &&
+            port.Name != output.Value);
+        return module with
+        {
+            Nodes = module.Nodes.Select(node => node is HwOutputDriveNode drive
+                ? drive with { Value = otherInput.Name } : node).ToArray()
+        };
+    }).ToArray()
+};
+Check(new FailClosedHardwareIrValidator().Validate(tuple32LaneSwapMutant).Accepted,
+    "Swapping a homogeneous 32-bit tuple output lane must remain a structurally valid mutant.");
+BigInteger tuple32SwapExpected = Tuple32ResultBits(tuple32OracleAssembly.GetType("GoldenShape.Words")!
+    .GetMethod("CopyTuple32_5_5_1")!.Invoke(null, [(int)1, (int)int.MaxValue, (int)2]), "int");
+Check(Evaluate(tuple32LaneSwapMutant, 1, int.MaxValue, 2) != tuple32SwapExpected,
+    "Independent C# oracle detects a homogeneous 32-bit tuple lane swap mutation.");
+foreach (string methodName in new[]
+         { "CopyTuple32Converted", "CopyTuple32Mutated", "CopyTuple32Escaped" })
+    Refuses(methodName, tuple32Source,
+        ["System.Int32", "System.UInt32", "System.Int32", "System.UInt32"], "System.UInt32", 32);
+Refuses("CopyTuple32Nested", tuple32Source,
+    ["System.Int32", "System.UInt32", "System.Int32"], "System.UInt32", 32);
+Refuses("CopyTuple32Wide", tuple32Source,
+    ["System.Int32", "System.UInt32", "System.UInt32"], "System.UInt32", 32);
+Refuses("CopyTuple32UserStruct", tuple32Source,
+    ["System.Int32", "System.UInt32", "System.Int32"], "System.UInt32", 32);
+Check(tuple32Vectors == 2450,
+    $"Expected 2450 32-bit tuple boundary vectors across all 49 lane pairs and return lanes; got {tuple32Vectors}.");
+Console.WriteLine("S2 32-bit tuple lanes: 2450 independent C# boundary vectors across the combined byte/sbyte/short/ushort/char/int/uint matrix PASS; all 98 candidates canonical-round-tripped; lane-swap mutation detected; conversion/mutation/escape/nested/wide/user-struct forms refused");
+
+var tuple64Signed = (CSharpType: "long", MetadataType: "System.Int64", Width: 64, Signedness: "signed",
+    Values: new (object Boxed, BigInteger Number)[]
+    {
+        ((object)long.MinValue, new BigInteger(long.MinValue)), ((object)(long)-1, new BigInteger(-1)),
+        ((object)(long)0, BigInteger.Zero), ((object)(long)1, BigInteger.One),
+        ((object)long.MaxValue, new BigInteger(long.MaxValue))
+    });
+var tuple64Unsigned = (CSharpType: "ulong", MetadataType: "System.UInt64", Width: 64, Signedness: "unsigned",
+    Values: new (object Boxed, BigInteger Number)[]
+    {
+        ((object)(ulong)0, BigInteger.Zero), ((object)(ulong)1, BigInteger.One),
+        ((object)0x7fff_ffff_ffff_fffful, new BigInteger(0x7fff_ffff_ffff_fffful)),
+        ((object)0x8000_0000_0000_0000ul, new BigInteger(0x8000_0000_0000_0000ul)),
+        ((object)ulong.MaxValue, new BigInteger(ulong.MaxValue))
+    });
+var tuple64Boolean = (CSharpType: "bool", MetadataType: "System.Boolean", Width: 1, Signedness: "unsigned",
+    Values: new (object Boxed, BigInteger Number)[]
+    {
+        ((object)false, BigInteger.Zero), ((object)true, BigInteger.One)
+    });
+var tuple64Scalars = tuple32Scalars.Append(tuple64Signed).Append(tuple64Unsigned).Append(tuple64Boolean).ToArray();
+StringBuilder tuple64SourceBuilder = new("namespace GoldenShape { public static class Words {");
+tuple64SourceBuilder.Append("public struct Pair64 { public long First; public ulong Second; }");
+for (int firstLane = 0; firstLane < tuple64Scalars.Length; firstLane++)
+for (int secondLane = 0; secondLane < tuple64Scalars.Length; secondLane++)
+for (int returnLane = 0; returnLane < 2; returnLane++)
+{
+    var firstType = tuple64Scalars[firstLane];
+    var secondType = tuple64Scalars[secondLane];
+    bool homogeneous = firstLane == secondLane;
+    string methodName = $"CopyTuple64_{firstLane}_{secondLane}_{returnLane + 1}";
+    string parameters = homogeneous
+        ? $"{firstType.CSharpType} first, {secondType.CSharpType} second, {firstType.CSharpType} replacement"
+        : $"{firstType.CSharpType} first, {secondType.CSharpType} second, {firstType.CSharpType} replacementFirst, {secondType.CSharpType} replacementSecond";
+    string replacement = homogeneous
+        ? (returnLane == 0 ? "(replacement, second)" : "(first, replacement)")
+        : "(replacementFirst, replacementSecond)";
+    string returnType = returnLane == 0 ? firstType.CSharpType : secondType.CSharpType;
+    tuple64SourceBuilder.Append($"public static {returnType} {methodName}({parameters}) {{ var original = (first, second); var copy = original; original = {replacement}; return copy.Item{returnLane + 1}; }}");
+}
+tuple64SourceBuilder.Append("public static ulong CopyTuple64Converted(long first, ulong second, long replacementFirst, ulong replacementSecond) { var original = (first, second); var copy = original; original = ((long)replacementSecond, replacementSecond); return copy.Item2; }");
+tuple64SourceBuilder.Append("public static ulong CopyTuple64Mutated(long first, ulong second, long replacementFirst, ulong replacementSecond) { var original = (first, second); var copy = original; copy.Item2 = replacementSecond; original = (replacementFirst, replacementSecond); return copy.Item2; }");
+tuple64SourceBuilder.Append("public static ulong CopyTuple64Escaped(long first, ulong second, long replacementFirst, ulong replacementSecond) { var original = (first, second); var copy = original; copy = IdentityTuple64(copy); original = (replacementFirst, replacementSecond); return copy.Item2; }");
+tuple64SourceBuilder.Append("public static (long, ulong) IdentityTuple64((long, ulong) value) => value;");
+tuple64SourceBuilder.Append("public static ulong CopyTuple64Nested(long first, ulong second, long third) { var original = (first, (second, third)); var copy = original; original = (first, (second, third)); return copy.Item2.Item1; }");
+tuple64SourceBuilder.Append("public static ulong CopyTuple64Wide(long first, ulong second, ulong third) { var original = (first, second, third); var copy = original; original = (first, second, third); return copy.Item2; }");
+tuple64SourceBuilder.Append("public static ulong CopyTuple64UserStruct(long first, ulong second, long replacement) { var original = new Pair64 { First = first, Second = second }; var copy = original; original.First = replacement; return copy.Second; }");
+tuple64SourceBuilder.Append("} }");
+string tuple64Source = tuple64SourceBuilder.ToString();
+PinnedRoslynCandidateInputs tuple64Inputs = new(Path, AssemblyName + "_Tuple64Copy",
+    Encoding.UTF8.GetBytes(tuple64Source), coreBytes);
+HardwareFrontendResult[,] tuple64FirstCandidates =
+    new HardwareFrontendResult[tuple64Scalars.Length, tuple64Scalars.Length];
+HardwareFrontendResult[,] tuple64SecondCandidates =
+    new HardwareFrontendResult[tuple64Scalars.Length, tuple64Scalars.Length];
+for (int firstLane = 0; firstLane < tuple64Scalars.Length; firstLane++)
+for (int secondLane = 0; secondLane < tuple64Scalars.Length; secondLane++)
+for (int returnLane = 0; returnLane < 2; returnLane++)
+{
+    var firstType = tuple64Scalars[firstLane];
+    var secondType = tuple64Scalars[secondLane];
+    bool homogeneous = firstLane == secondLane;
+    string methodName = $"CopyTuple64_{firstLane}_{secondLane}_{returnLane + 1}";
+    string[] parameterTypes = homogeneous
+        ? [firstType.MetadataType, secondType.MetadataType, firstType.MetadataType]
+        : [firstType.MetadataType, secondType.MetadataType, firstType.MetadataType, secondType.MetadataType];
+    var returnType = returnLane == 0 ? firstType : secondType;
+    HardwareFrontendResult candidate = Extract(tuple64Inputs,
+        Binding(tuple64Inputs, methodName, parameterTypes, returnType.MetadataType, returnType.Width,
+            returnType.Signedness), pins);
+    Check(candidate.Admission.Verdict == HwAdmissionVerdict.Admitted && candidate.CandidateDesign is not null,
+        $"Exact two-lane 64-bit tuple candidate {methodName} must be admitted: {string.Join(";", candidate.Admission.Diagnostics.Select(d => d.Code))}");
+    CheckLoopCanonicalRoundTrip(methodName, candidate);
+    if (returnLane == 0) tuple64FirstCandidates[firstLane, secondLane] = candidate;
+    else tuple64SecondCandidates[firstLane, secondLane] = candidate;
+}
+CSharpCompilation tuple64OracleCompilation = CSharpCompilation.Create(
+    AssemblyName + "_Tuple64CopyReference", [CSharpSyntaxTree.ParseText(tuple64Source, path: Path)],
+    [MetadataReference.CreateFromImage(coreBytes)], new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+using MemoryStream tuple64OraclePe = new();
+Check(tuple64OracleCompilation.Emit(tuple64OraclePe).Success, "Independent 64-bit tuple C# oracle compiles.");
+Assembly tuple64OracleAssembly = Assembly.Load(tuple64OraclePe.ToArray());
+static BigInteger Tuple64ResultBits(object? boxed, string csharpType) => csharpType switch
+{
+    "byte" => (byte)boxed!,
+    "sbyte" => unchecked((byte)(sbyte)boxed!),
+    "short" => unchecked((ushort)(short)boxed!),
+    "ushort" => (ushort)boxed!,
+    "char" => (char)boxed!,
+    "int" => unchecked((uint)(int)boxed!),
+    "uint" => (uint)boxed!,
+    "long" => unchecked((ulong)(long)boxed!),
+    "ulong" => (ulong)boxed!,
+    "bool" => (bool)boxed! ? BigInteger.One : BigInteger.Zero,
+    _ => throw new InvalidOperationException("Unknown tuple lane type " + csharpType)
+};
+int tuple64Vectors = 0;
+for (int firstLane = 0; firstLane < tuple64Scalars.Length; firstLane++)
+for (int secondLane = 0; secondLane < tuple64Scalars.Length; secondLane++)
+for (int firstIndex = 0; firstIndex < tuple64Scalars[firstLane].Values.Length; firstIndex++)
+for (int secondIndex = 0; secondIndex < tuple64Scalars[secondLane].Values.Length; secondIndex++)
+{
+    var firstType = tuple64Scalars[firstLane];
+    var secondType = tuple64Scalars[secondLane];
+    var firstValue = firstType.Values[firstIndex];
+    var secondValue = secondType.Values[secondIndex];
+    var replacementFirst = firstType.Values[(firstIndex + 1) % firstType.Values.Length];
+    var replacementSecond = secondType.Values[(secondIndex + 1) % secondType.Values.Length];
+    bool homogeneous = firstLane == secondLane;
+    for (int returnLane = 0; returnLane < 2; returnLane++)
+    {
+        string methodName = $"CopyTuple64_{firstLane}_{secondLane}_{returnLane + 1}";
+        MethodInfo method = tuple64OracleAssembly.GetType("GoldenShape.Words")!.GetMethod(methodName)!;
+        object[] oracleArguments = homogeneous
+            ? [firstValue.Boxed, secondValue.Boxed, (returnLane == 0 ? replacementFirst : replacementSecond).Boxed]
+            : [firstValue.Boxed, secondValue.Boxed, replacementFirst.Boxed, replacementSecond.Boxed];
+        BigInteger[] candidateArguments = homogeneous
+            ? [firstValue.Number, secondValue.Number, (returnLane == 0 ? replacementFirst : replacementSecond).Number]
+            : [firstValue.Number, secondValue.Number, replacementFirst.Number, replacementSecond.Number];
+        HardwareFrontendResult candidate = returnLane == 0
+            ? tuple64FirstCandidates[firstLane, secondLane]
+            : tuple64SecondCandidates[firstLane, secondLane];
+        BigInteger expected = Tuple64ResultBits(method.Invoke(null, oracleArguments),
+            (returnLane == 0 ? firstType : secondType).CSharpType);
+        Check(Evaluate(candidate.CandidateDesign!, candidateArguments) == expected,
+            $"64-bit tuple oracle mismatch for pair {firstType.CSharpType}/{secondType.CSharpType}, lane {returnLane + 1}, boundary {firstIndex}/{secondIndex}.");
+        tuple64Vectors++;
+    }
+}
+HwDesign tuple64LaneSwapMutant = tuple64FirstCandidates[7, 7].CandidateDesign! with
+{
+    Modules = tuple64FirstCandidates[7, 7].CandidateDesign!.Modules.Select(module =>
+    {
+        HwOutputDriveNode output = module.Nodes.OfType<HwOutputDriveNode>().Single();
+        HwPortContract otherInput = module.Ports.Single(port => port.Direction == HwPortDirection.Input &&
+            port.Name == "second" &&
+            port.Type == module.Ports.Single(candidate => candidate.Direction == HwPortDirection.Output).Type &&
+            port.Name != output.Value);
+        return module with
+        {
+            Nodes = module.Nodes.Select(node => node is HwOutputDriveNode drive
+                ? drive with { Value = otherInput.Name } : node).ToArray()
+        };
+    }).ToArray()
+};
+Check(new FailClosedHardwareIrValidator().Validate(tuple64LaneSwapMutant).Accepted,
+    "Swapping a homogeneous 64-bit tuple output lane must remain a structurally valid mutant.");
+BigInteger tuple64SwapExpected = Tuple64ResultBits(tuple64OracleAssembly.GetType("GoldenShape.Words")!
+    .GetMethod("CopyTuple64_7_7_1")!.Invoke(null, [(long)1, (long)long.MaxValue, (long)2]), "long");
+Check(Evaluate(tuple64LaneSwapMutant, 1, long.MaxValue, 2) != tuple64SwapExpected,
+    "Independent C# oracle detects a homogeneous 64-bit tuple lane swap mutation.");
+foreach (string methodName in new[]
+         { "CopyTuple64Converted", "CopyTuple64Mutated", "CopyTuple64Escaped" })
+    Refuses(methodName, tuple64Source,
+        ["System.Int64", "System.UInt64", "System.Int64", "System.UInt64"], "System.UInt64", 64);
+Refuses("CopyTuple64Nested", tuple64Source,
+    ["System.Int64", "System.UInt64", "System.Int64"], "System.UInt64", 64);
+Refuses("CopyTuple64Wide", tuple64Source,
+    ["System.Int64", "System.UInt64", "System.UInt64"], "System.UInt64", 64);
+Refuses("CopyTuple64UserStruct", tuple64Source,
+    ["System.Int64", "System.UInt64", "System.Int64"], "System.UInt64", 64);
+Check(tuple64Vectors == 4418,
+    $"Expected 4418 tuple boundary vectors across all 100 lane pairs and return lanes; got {tuple64Vectors}.");
+Console.WriteLine("S2 64-bit tuple lanes: 4418 independent C# boundary vectors across the full ten-scalar matrix PASS; all 200 candidates canonical-round-tripped; lane-swap mutation detected; conversion/mutation/escape/nested/wide/user-struct forms refused");
 
 HardwareFrontendResult differentLocals = Refuses("MergeDifferentLocals", Encoding.UTF8.GetString(assignedMergeSource),
     ["System.SByte", "System.Byte", "System.Byte"], "System.Byte", 8);
@@ -3706,6 +7773,41 @@ object Golden(string method, params object[] args) =>
     wordType.GetMethod(method, BindingFlags.Public | BindingFlags.Static)!
         .Invoke(null, args)!;
 
+foreach (string methodName in new[] { "FalseAndCountingRhs", "TrueOrCountingRhs" })
+{
+    HwDesign candidate = extras[methodName].CandidateDesign!;
+    wordType.GetField("ShortCircuitRhsCalls")?.SetValue(null, 0);
+    wordType.GetField("ShortCircuitRhsDivisor")?.SetValue(null, 0);
+    bool expected;
+    try { expected = (bool)Golden(methodName); }
+    catch (TargetInvocationException exception)
+    {
+        throw new InvalidOperationException($"Exact-source C# oracle evaluated the unreachable RHS for {methodName}.", exception);
+    }
+    Check((int)wordType.GetField("ShortCircuitRhsCalls")!.GetValue(null)! == 0,
+        $"Exact-source C# oracle evaluated the unreachable RHS for {methodName}.");
+    Check((Evaluate(candidate) != BigInteger.Zero) == expected,
+        $"Pruned short-circuit candidate disagrees with exact-source C# oracle for {methodName}.");
+    Check(candidate.Modules.Single().Nodes.OfType<HwOperationNode>().Count() == 0,
+        $"{methodName} candidate must contain no eagerly lowered RHS operations.");
+    Check(candidate.Modules.Single().Nodes.OfType<HwConstantNode>().Single().BitPattern ==
+          (expected ? "1" : "0"),
+        $"{methodName} must lower only to its Roslyn-proven Boolean constant.");
+    HwModule module = candidate.Modules.Single();
+    HwConstantNode constant = module.Nodes.OfType<HwConstantNode>().Single();
+    HwDesign wrongEagerResultMutation = candidate with
+    {
+        Modules = [module with
+        {
+            Nodes = module.Nodes.Select(node => node is HwConstantNode current && current.Id == constant.Id
+                ? current with { BitPattern = expected ? "0" : "1" } : node).ToArray()
+        }]
+    };
+    Check(Evaluate(wrongEagerResultMutation) != (expected ? BigInteger.One : BigInteger.Zero),
+        "Independent exact-source C# oracle missed the wrong eager short-circuit result mutation.");
+}
+Console.WriteLine("S1 constant-dead short-circuit RHS: false && / true || inline increment + divide-by-zero RHS matched exact-source C# oracle; counters stayed zero, RHS absent from candidate, wrong eager-result mutation detected.");
+
 // Straight-line scalar-local reassignments update SSA values, not hardware state.
 uint[] reassignmentBoundaries = [0, 1, 2, 0x7fff_ffff, 0x8000_0000, 0xffff_fffe, uint.MaxValue];
 int reassignmentVectors = 0;
@@ -3775,6 +7877,16 @@ static BigInteger Evaluate(HwDesign design, params BigInteger[] args)
         return (bits & (BigInteger.One << (width - 1))) != BigInteger.Zero
             ? bits - (BigInteger.One << width) : bits;
     }
+    static BigInteger Divw32(BigInteger dividendBits, BigInteger divisorBits)
+    {
+        BigInteger dividend = Signed(dividendBits, 32);
+        BigInteger divisor = Signed(divisorBits, 32);
+        if (divisor.IsZero) return uint.MaxValue;
+        if (dividend == int.MinValue && divisor == -1) return unchecked((uint)int.MinValue);
+        return (uint)(int)(dividend / divisor); // BigInteger division truncates toward zero.
+    }
+    static BigInteger Divuw32(BigInteger dividendBits, BigInteger divisorBits) =>
+        divisorBits.IsZero ? uint.MaxValue : (uint)(dividendBits / divisorBits);
     foreach (HwNode node in module.Nodes)
     {
         switch (node)
@@ -3792,6 +7904,8 @@ static BigInteger Evaluate(HwDesign design, params BigInteger[] args)
                     "add" => operands[0] + operands[1],
                     "sub" => operands[0] - operands[1],
                     "mul" => operands[0] * operands[1],
+                    "divw32_trunc0" => Divw32(operands[0], operands[1]),
+                    "divuw32_divzero_ones" => Divuw32(operands[0], operands[1]),
                     "and" => operands[0] & operands[1],
                     "or" => operands[0] | operands[1],
                     "xor" => operands[0] ^ operands[1],
@@ -3803,11 +7917,15 @@ static BigInteger Evaluate(HwDesign design, params BigInteger[] args)
                     "not" => ~operands[0],
                     "shl32_mask5" or "shl64_mask6" =>
                         operands[0] << (int)(operands[1] & (op.ResultType.Width - 1)),
+                    "shl32_mask6" => operands[0] << (int)(operands[1] & 63),
                     "lshr32_mask5" or "lshr64_mask6" =>
                         operands[0] >> (int)(operands[1] & (op.ResultType.Width - 1)),
+                    "lshr32_mask6" => operands[0] >> (int)(operands[1] & 63),
                     "ashr32_mask5" or "ashr64_mask6" =>
                         Signed(operands[0], op.ResultType.Width) >>
                             (int)(operands[1] & (op.ResultType.Width - 1)),
+                    "ashr32_mask6" => Signed(operands[0], op.ResultType.Width) >>
+                        (int)(operands[1] & 63),
                     "bitcast" or "trunc" or "zext" => operands[0],
                     "sext" => (operands[0] & (BigInteger.One <<
                         (types[op.Operands[0]].Width - 1))) != BigInteger.Zero
@@ -3859,6 +7977,233 @@ HardwareFrontendResult nestedDeadArmRefusal = Refuses("ConstantTrueBranch",
 Check(nestedDeadArmRefusal.CandidateDesign is null,
     "Constant-arm pruning must refuse a dead arm containing nested control flow");
 Console.WriteLine("S1 constant-arm proof: only Roslyn-proven reachable return lowered; unsupported dead arm pruned; dynamic and live-unsupported variants refused.");
+HardwareFrontendResult nestedConstantBranch = extras["NestedConstantReturnBranch"];
+Check(nestedConstantBranch.Admission.Verdict == HwAdmissionVerdict.Admitted &&
+      nestedConstantBranch.CandidateDesign is not null &&
+      nestedConstantBranch.CandidateDesign.Modules.Single().Nodes.OfType<HwOperationNode>()
+          .Count(operation => operation.Opcode == "mux") == 1,
+    "A constant nested dead arm must be pruned while the reachable outer selector remains lowered.");
+uint[] nestedConstantEdges = [0u, 1u, 2u, 7u, 0x80000000u, 0xffffffffu, 0x7fffffffu, 0x5a5a5a5au];
+foreach (uint value in nestedConstantEdges)
+    Check((uint)Evaluate(nestedConstantBranch.CandidateDesign!, value) ==
+          (uint)Golden("NestedConstantReturnBranch", value),
+        $"Nested constant-arm lowering differs from independent C# oracle at 0x{value:x8}.");
+uint nestedState = 0x1d872b41u;
+for (int i = 0; i < 2048; i++)
+{
+    nestedState ^= nestedState << 13;
+    nestedState ^= nestedState >> 17;
+    nestedState ^= nestedState << 5;
+    Check((uint)Evaluate(nestedConstantBranch.CandidateDesign!, nestedState) ==
+          (uint)Golden("NestedConstantReturnBranch", nestedState),
+        $"Nested constant-arm deterministic C# oracle mismatch at vector {i}.");
+}
+HwDesign nestedConstantMuxMutant = nestedConstantBranch.CandidateDesign! with
+{
+    Modules = nestedConstantBranch.CandidateDesign!.Modules.Select(module => module with
+    {
+        Nodes = module.Nodes.Select(node => node is HwOperationNode { Opcode: "mux" } mux
+            ? mux with { Operands = [mux.Operands[0], mux.Operands[2], mux.Operands[1]] }
+            : node).ToArray()
+    }).ToArray()
+};
+Check(nestedConstantEdges.Any(value =>
+        (uint)Evaluate(nestedConstantMuxMutant, value) != (uint)Golden("NestedConstantReturnBranch", value)),
+    "Independent C# oracle detects mutation of the nested constant tree's reachable return path.");
+string nestedDynamicSelector = Original.Replace(
+    "if (true) return value ^ 0x5a5a5a5au;",
+    "if (value == 0u) return value ^ 0x5a5a5a5au;",
+    StringComparison.Ordinal);
+HardwareFrontendResult nestedDynamicRefusal = Refuses("NestedConstantReturnBranch",
+    nestedDynamicSelector, ["System.UInt32"], "System.UInt32", 32);
+Check(nestedDynamicRefusal.CandidateDesign is null,
+    "A dynamic nested selector must not prune its unsupported array-return arm.");
+string nestedOppositeConstant = Original.Replace(
+    "if (true) return value ^ 0x5a5a5a5au;",
+    "if (false) return value ^ 0x5a5a5a5au;",
+    StringComparison.Ordinal);
+HardwareFrontendResult nestedLiveUnsupportedRefusal = Refuses("NestedConstantReturnBranch",
+    nestedOppositeConstant, ["System.UInt32"], "System.UInt32", 32);
+Check(nestedLiveUnsupportedRefusal.CandidateDesign is null,
+    "An opposite nested constant that exposes the unsupported array read must refuse.");
+Console.WriteLine("S1 nested constant-dead-arm tree: 2,056 independent C# oracle vectors PASS; reachable selector mux mutation detected; dynamic/live unsupported nested arms refused.");
+HwDesign switchStatementDesign = extras["SwitchStatement"].CandidateDesign!;
+uint[] switchStatementEdges = [0u, 1u, 2u, 3u, 7u, 0x7fffffffu, 0x80000000u, uint.MaxValue];
+uint switchStatementState = 0x9e3779b9u;
+foreach (uint value in switchStatementEdges)
+    Check((uint)Evaluate(switchStatementDesign, value) == (uint)Golden("SwitchStatement", value),
+        $"Switch statement independent oracle mismatch at 0x{value:x8}.");
+for (int i = 0; i < 2048; i++)
+{
+    switchStatementState ^= switchStatementState << 13;
+    switchStatementState ^= switchStatementState >> 17;
+    switchStatementState ^= switchStatementState << 5;
+    Check((uint)Evaluate(switchStatementDesign, switchStatementState) ==
+          (uint)Golden("SwitchStatement", switchStatementState),
+        $"Switch statement deterministic oracle mismatch at vector {i}.");
+}
+HwDesign switchStatementMuxMutant = switchStatementDesign with
+{
+    Modules = switchStatementDesign.Modules.Select(module => module with
+    {
+        Nodes = module.Nodes.Select(node => node is HwOperationNode { Opcode: "mux" } mux
+            ? mux with { Operands = [mux.Operands[0], mux.Operands[2], mux.Operands[1]] }
+            : node).ToArray()
+    }).ToArray()
+};
+Check(switchStatementEdges.Any(value =>
+        (uint)Evaluate(switchStatementMuxMutant, value) != (uint)Golden("SwitchStatement", value)),
+    "Independent C# oracle detects mutation of a switch statement arm selection.");
+string switchStatementMissingDefault = """
+    namespace GoldenShape { public static class Words {
+        public static uint SwitchStatement(uint value)
+        {
+            switch (value) { case 0u: return 0x13579bdfu; case 1u: return value ^ 0x5a5a5a5au; }
+            return value;
+        }
+    } }
+    """;
+HardwareFrontendResult switchStatementNoDefaultRefusal = Refuses("SwitchStatement",
+    switchStatementMissingDefault, ["System.UInt32"], "System.UInt32", 32);
+Check(switchStatementNoDefaultRefusal.CandidateDesign is null,
+    "A switch statement without a default return must refuse.");
+string switchStatementGuarded = Original.Replace(
+    "case 0u: return 0x13579bdfu;", "case 0u when value < 2u: return 0x13579bdfu;",
+    StringComparison.Ordinal);
+Check(Refuses("SwitchStatement", switchStatementGuarded, ["System.UInt32"], "System.UInt32", 32)
+        .CandidateDesign is null, "A guarded switch statement case must refuse.");
+string switchStatementGotoCase = Original.Replace(
+    "case 0u: return 0x13579bdfu;", "case 0u: goto case 1u;", StringComparison.Ordinal);
+Check(Refuses("SwitchStatement", switchStatementGotoCase, ["System.UInt32"], "System.UInt32", 32)
+        .CandidateDesign is null, "A switch statement goto-case body must refuse.");
+string switchStatementEffectfulSelector = Original.Replace(
+    "switch (value)", "switch (value++)", StringComparison.Ordinal);
+Check(Refuses("SwitchStatement", switchStatementEffectfulSelector,
+        ["System.UInt32"], "System.UInt32", 32).CandidateDesign is null,
+    "An effectful switch selector must refuse.");
+string switchStatementGroupedLabels = Original.Replace(
+    "case 0u: return 0x13579bdfu;", "case 0u: case 2u: return 0x13579bdfu;",
+    StringComparison.Ordinal);
+Check(Refuses("SwitchStatement", switchStatementGroupedLabels,
+        ["System.UInt32"], "System.UInt32", 32).CandidateDesign is null,
+    "Multiple labels in one switch section must refuse.");
+Console.WriteLine("S1 bounded switch statement: 2,056 independent C# oracle vectors PASS; arm-selection mutation detected; missing default, guard, goto-case, effectful selector, and grouped labels refused.");
+HwDesign switchAssignedMergeDesign = extras["SwitchAssignedMerge"].CandidateDesign!;
+var switchAssignedMergeOracle = wordType.GetMethod("SwitchAssignedMerge")!.CreateDelegate<Func<byte, byte>>();
+var switchAssignedMergeValidator = new FailClosedHardwareIrValidator();
+HwValidationResult switchAssignedMergeInitialValidation =
+    switchAssignedMergeValidator.Validate(switchAssignedMergeDesign);
+Check(switchAssignedMergeInitialValidation.Accepted &&
+      switchAssignedMergeInitialValidation.Validated is not null,
+    "Switch assigned-local merge candidate must pass fail-closed HWIR validation.");
+var switchAssignedMergeSerializer = new CanonicalHwirSerializer();
+byte[] switchAssignedMergeCanonical =
+    switchAssignedMergeSerializer.Serialize(switchAssignedMergeInitialValidation.Validated!);
+HwDesign switchAssignedMergeDecoded = switchAssignedMergeSerializer.Deserialize(switchAssignedMergeCanonical);
+HwValidationResult switchAssignedMergeRoundTripValidation =
+    switchAssignedMergeValidator.Validate(switchAssignedMergeDecoded);
+Check(switchAssignedMergeRoundTripValidation.Accepted &&
+      switchAssignedMergeRoundTripValidation.Validated is not null &&
+      switchAssignedMergeCanonical.AsSpan().SequenceEqual(
+          switchAssignedMergeSerializer.Serialize(switchAssignedMergeRoundTripValidation.Validated)),
+    "Switch assigned-local merge canonical HWIR bytes must round-trip exactly after validation.");
+for (int value = 0; value <= byte.MaxValue; value++)
+{
+    byte selector = (byte)value;
+    Check((byte)Evaluate(switchAssignedMergeDesign, selector) == switchAssignedMergeOracle(selector),
+        $"Switch assigned-local merge independent C# oracle mismatch at selector {selector}.");
+}
+HwDesign switchAssignedMergeMutation = switchAssignedMergeDesign with
+{
+    Modules = switchAssignedMergeDesign.Modules.Select(module => module with
+    {
+        Nodes = module.Nodes.Select(node => node is HwOperationNode { Opcode: "mux" } mux
+            ? mux with { Operands = [mux.Operands[0], mux.Operands[2], mux.Operands[1]] }
+            : node).ToArray()
+    }).ToArray()
+};
+Check(Enumerable.Range(0, 256).Select(value => (byte)value).Any(value =>
+        (byte)Evaluate(switchAssignedMergeMutation, value) != switchAssignedMergeOracle(value)),
+    "Independent C# oracle detects a switch-assigned-local mux-arm mutation.");
+string switchAssignedMissingDefault = Original.Replace(
+    "byte selected;", "byte selected = 0;", StringComparison.Ordinal)
+    .Replace("default: selected = unchecked((byte)(selector + 7)); break;", "",
+        StringComparison.Ordinal);
+Check(switchAssignedMissingDefault != Original &&
+      switchAssignedMissingDefault.Contains("byte selected = 0;", StringComparison.Ordinal) &&
+      !switchAssignedMissingDefault.Contains("default: selected =", StringComparison.Ordinal),
+    "Missing-default negative fixture mutation did not apply exactly.");
+Check(Refuses("SwitchAssignedMerge", switchAssignedMissingDefault,
+        ["System.Byte"], "System.Byte", 8).CandidateDesign is null,
+    "A switch-assigned-local merge without a final default must refuse.");
+string switchAssignedGroupedLabels = Original.Replace(
+    "case 0: selected = 0x15; break;", "case 0: case 2: selected = 0x15; break;",
+    StringComparison.Ordinal);
+Check(switchAssignedGroupedLabels != Original &&
+      switchAssignedGroupedLabels.Contains("case 0: case 2:", StringComparison.Ordinal),
+    "Grouped-label negative fixture mutation did not apply exactly.");
+Check(Refuses("SwitchAssignedMerge", switchAssignedGroupedLabels,
+        ["System.Byte"], "System.Byte", 8).CandidateDesign is null,
+    "Grouped switch labels must refuse the assigned-local merge profile.");
+string switchAssignedGuarded = Original.Replace(
+    "case 0: selected = 0x15; break;", "case 0 when selector < 2: selected = 0x15; break;",
+    StringComparison.Ordinal);
+Check(switchAssignedGuarded != Original &&
+      switchAssignedGuarded.Contains("case 0 when selector < 2:", StringComparison.Ordinal),
+    "Guarded-arm negative fixture mutation did not apply exactly.");
+Check(Refuses("SwitchAssignedMerge", switchAssignedGuarded,
+        ["System.Byte"], "System.Byte", 8).CandidateDesign is null,
+    "A guarded switch arm must refuse the assigned-local merge profile.");
+string switchAssignedGotoCase = Original.Replace(
+    "case 0: selected = 0x15; break;", "case 0: goto case 1;",
+    StringComparison.Ordinal);
+Check(switchAssignedGotoCase != Original &&
+      switchAssignedGotoCase.Contains("goto case 1;", StringComparison.Ordinal),
+    "Goto-case negative fixture mutation did not apply exactly.");
+Check(Refuses("SwitchAssignedMerge", switchAssignedGotoCase,
+        ["System.Byte"], "System.Byte", 8).CandidateDesign is null,
+    "A switch goto-case arm must refuse the assigned-local merge profile.");
+string switchAssignedDifferentTarget = Original.Replace(
+    "byte selected;", "byte selected; byte alternate;", StringComparison.Ordinal)
+    .Replace("case 0: selected = 0x15; break;",
+        "case 0: selected = 0x15; alternate = 0x22; break;", StringComparison.Ordinal)
+    .Replace("default: selected = unchecked((byte)(selector + 7)); break;",
+        "default: selected = unchecked((byte)(selector + 7)); alternate = 0x44; break;", StringComparison.Ordinal);
+Check(switchAssignedDifferentTarget != Original &&
+      switchAssignedDifferentTarget.Contains("byte selected; byte alternate;", StringComparison.Ordinal) &&
+      switchAssignedDifferentTarget.Contains("alternate = 0x22;", StringComparison.Ordinal) &&
+      switchAssignedDifferentTarget.Contains("alternate = 0x44;", StringComparison.Ordinal),
+    "Different-target negative fixture mutations did not all apply exactly.");
+Check(Refuses("SwitchAssignedMerge", switchAssignedDifferentTarget,
+        ["System.Byte"], "System.Byte", 8).CandidateDesign is null,
+    "An extra per-arm write to a different target must refuse.");
+string switchAssignedExtraWrite = Original.Replace(
+    "case 0: selected = 0x15; break;",
+    "case 0: selected = 0x15; selected = 0x16; break;", StringComparison.Ordinal);
+Check(switchAssignedExtraWrite != Original &&
+      switchAssignedExtraWrite.Contains("selected = 0x15; selected = 0x16;", StringComparison.Ordinal),
+    "Extra-write negative fixture mutation did not apply exactly.");
+Check(Refuses("SwitchAssignedMerge", switchAssignedExtraWrite,
+        ["System.Byte"], "System.Byte", 8).CandidateDesign is null,
+    "More than one write to the assigned-local merge target in one arm must refuse.");
+string switchAssignedEffectfulSelector = Original.Replace(
+    "switch (selector)", "switch (selector++)", StringComparison.Ordinal);
+Check(switchAssignedEffectfulSelector != Original &&
+      switchAssignedEffectfulSelector.Contains("switch (selector++)", StringComparison.Ordinal),
+    "Effectful-selector negative fixture mutation did not apply exactly.");
+Check(Refuses("SwitchAssignedMerge", switchAssignedEffectfulSelector,
+        ["System.Byte"], "System.Byte", 8).CandidateDesign is null,
+    "An effectful switch selector must refuse the assigned-local merge profile.");
+string switchAssignedFaultingArm = Original.Replace(
+    "default: selected = unchecked((byte)(selector + 7)); break;",
+    "default: selected = unchecked((byte)(10 / selector)); break;", StringComparison.Ordinal);
+Check(switchAssignedFaultingArm != Original &&
+      switchAssignedFaultingArm.Contains("10 / selector", StringComparison.Ordinal),
+    "Faulting-arm negative fixture mutation did not apply exactly.");
+Check(Refuses("SwitchAssignedMerge", switchAssignedFaultingArm,
+        ["System.Byte"], "System.Byte", 8).CandidateDesign is null,
+    "A faulting operation in a switch assignment arm must refuse.");
+Console.WriteLine("S1 bounded switch assigned-local merge: 256 independent C# oracle vectors PASS; arm mux mutation detected; missing default, grouped/guarded/goto-case arms, extra/different-target writes, effectful selector, and faulting arm refused.");
 static int ToSigned32(BigInteger bits) => unchecked((int)(uint)(bits & uint.MaxValue));
 static long ToSigned64(BigInteger bits) => unchecked((long)(ulong)(bits & ulong.MaxValue));
 uint[] edges = [0u, 1u, 2u, 7u, 0x80000000u, 0xffffffffu, 0x7fffffffu, 0x5a5a5a5au];
@@ -4003,6 +8348,649 @@ Check(new FailClosedHardwareIrValidator().Validate(wrongGetLowU16Mask).Accepted,
     "GetLowU16 mask mutation must remain structurally valid to exercise the independent oracle");
 Check((byte)Evaluate(wrongGetLowU16Mask, (ushort)0x0080) != independentGetLowU16(0x0080),
     "Independent GetLowU16 differential did not detect the 0xff-to-0x7f mask mutation");
+
+// U4 real-source semantic candidate: Roslyn receives all nine source rows and
+// 176 metadata references from the fresh Csc input capture. The request keeps
+// SourceRevision=NotEstablished and CandidateOnly; canonical HWIR remains NotRun.
+const string getHighRunId = "20261207T103735363Z-ec2ba5d8c053464fb4f501bc2b1fa153";
+string getHighRunRoot = System.IO.Path.Combine(coreRoot!.FullName,
+    "artifacts/csharp-hls/runs", getHighRunId);
+string getHighCapturedPath = System.IO.Path.Combine(getHighRunRoot,
+    "csc-inputs/emu8080.Core/Utils.cs");
+byte[] getHighCapturedBytes = File.ReadAllBytes(getHighCapturedPath);
+const string getHighUtilsSha256 = "1f8e84a067973e2629bf33d8ae128984a25ade69bab9c21fec1e0b114caf77b6";
+Check(Sha(getHighCapturedBytes) == getHighUtilsSha256,
+    "Fresh same-run Csc Utils.cs SHA-256 pin changed");
+string getHighCapturedText = Encoding.UTF8.GetString(getHighCapturedBytes);
+SyntaxTree getHighTree = CSharpSyntaxTree.ParseText(getHighCapturedText,
+    path: "emu8080.Core/Utils.cs");
+MethodDeclarationSyntax FindGetHighDeclaration(SyntaxTree tree, string name = "GetHigh") =>
+    tree.GetRoot().DescendantNodes().OfType<MethodDeclarationSyntax>()
+        .Single(method => method.Identifier.ValueText == name &&
+            method.ParameterList.Parameters is [{ Type: var parameterType }] &&
+            parameterType?.ToString() == "ushort" &&
+            method.ReturnType.ToString() == "byte");
+_ = FindGetHighDeclaration(getHighTree);
+string getHighCscCapturePath = System.IO.Path.Combine(getHighRunRoot,
+    "csc-inputs/csc-input-capture.json");
+byte[] getHighCscCaptureBytes = File.ReadAllBytes(getHighCscCapturePath);
+Check(Sha(getHighCscCaptureBytes) == "c7f937f83f3241c8f20133ae3eb6cdda3d8459f2f453496c2d53ef61a6cac06e",
+    "Fresh 8080 Csc input capture manifest SHA changed");
+using JsonDocument getHighCscCapture = JsonDocument.Parse(getHighCscCaptureBytes);
+List<(string Path, byte[] Bytes, string Sha256)> getHighCapturedSources = [];
+foreach (JsonElement row in getHighCscCapture.RootElement.GetProperty("sourceInputs").EnumerateArray())
+{
+    string relativePath = row.GetProperty("Path").GetString()!;
+    int byteCount = row.GetProperty("bytes").GetInt32();
+    string expectedSha = row.GetProperty("Sha256").GetString()!;
+    byte[] bytes = File.ReadAllBytes(System.IO.Path.Combine(getHighRunRoot,
+        "csc-inputs", relativePath.Replace('/', System.IO.Path.DirectorySeparatorChar)));
+    Check(bytes.Length == byteCount && Sha(bytes) == expectedSha,
+        "Frozen 8080 Csc source input pin mismatch: " + relativePath);
+    getHighCapturedSources.Add((relativePath, bytes, expectedSha));
+}
+List<(string Path, byte[] Bytes, string Sha256)> getHighCapturedReferences = [];
+foreach (JsonElement row in getHighCscCapture.RootElement.GetProperty("metadataReferences").EnumerateArray())
+{
+    string relativePath = row.GetProperty("Path").GetString()!;
+    int byteCount = row.GetProperty("bytes").GetInt32();
+    string expectedSha = row.GetProperty("Sha256").GetString()!;
+    byte[] bytes = File.ReadAllBytes(System.IO.Path.Combine(getHighRunRoot,
+        "csc-inputs", relativePath.Replace('/', System.IO.Path.DirectorySeparatorChar)));
+    Check(bytes.Length == byteCount && Sha(bytes) == expectedSha,
+        "Frozen 8080 Csc metadata reference pin mismatch: " + relativePath);
+    getHighCapturedReferences.Add((relativePath, bytes, expectedSha));
+}
+string[] getHighDefines = getHighCscCapture.RootElement.GetProperty("defines").EnumerateArray()
+    .Select(symbol => symbol.GetString()!).OrderBy(symbol => symbol, StringComparer.Ordinal).ToArray();
+
+Func<string, string, string, (PinnedRoslynCandidateInputs Inputs, HardwareBindingEntry Binding,
+    PrototypeRoslynCandidateResult Candidate)> BuildGetHighCandidate =
+    (string capturedUtilsText, string methodName, string suffix) =>
+{
+    byte[] utilsBytes = Encoding.UTF8.GetBytes(capturedUtilsText);
+    string sourcePath = "emu8080.Core/Utils.cs" + suffix;
+    List<(string Path, byte[] Bytes, string Sha256)> sourceRows = methodName == "ExtractHighOctet"
+        ? [(sourcePath, utilsBytes, Sha(utilsBytes))]
+        : getHighCapturedSources.Select(row => row.Path == "emu8080.Core/Utils.cs"
+            ? (sourcePath, utilsBytes, Sha(utilsBytes)) : row).ToList();
+    var candidateInputs = new PinnedRoslynCandidateInputs(sourcePath,
+        "CW_INT06_8080_GetHigh_" + methodName, sourceRows, getHighCapturedReferences,
+        getHighDefines, configuration: "ExplicitFilesOnly", languageVersion: "15.0",
+        outputType: "Library");
+    CSharpCompilation compileProbe = CompilePinned(candidateInputs);
+    string[] compileErrors = compileProbe.GetDiagnostics()
+        .Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)
+        .Select(diagnostic => diagnostic.ToString()).ToArray();
+    if (compileErrors.Length != 0)
+        throw new ArgumentException("Captured-source candidate compilation errors: " +
+            string.Join(" | ", compileErrors.Take(12)));
+    int exactMethodCount = compileProbe.GetTypeByMetadataName("emu8080.Core.Utils")?
+        .GetMembers(methodName).OfType<IMethodSymbol>().Count(method =>
+            method.Parameters.Length == 1 &&
+            method.Parameters[0].Type.SpecialType == SpecialType.System_UInt16 &&
+            method.ReturnType.SpecialType == SpecialType.System_Byte) ?? 0;
+    if (exactMethodCount != 1)
+        throw new ArgumentException($"Captured-source exact method count was {exactMethodCount} for {methodName}.");
+    HardwareBindingSource source = candidateInputs.DescribeSource(
+        "urn:circuitweave:candidate-run:" + getHighRunId, "NotEstablished",
+        "emu8080.Core.Utils", methodName, ["System.UInt16"], "System.Byte");
+    HardwareBindingEntry binding = new()
+    {
+        BindingId = "candidate-8080-" + methodName,
+        Source = source,
+        Hardware = new HardwareBindingHardware
+        {
+            Kind = "combinational", SemanticId = "8080-" + methodName,
+            ModuleName = "candidate_8080_" + methodName.ToLowerInvariant(), ResultWidth = 8,
+            Signedness = "unsigned", Overflow = "wrap", LatencyCycles = 0, InitiationInterval = 1
+        },
+        Policy = new HardwareBindingPolicy { LanguageProfile = "hwp-scalar-v1" }
+    };
+    string selector = source.Type + "." + source.Member + "(" +
+        string.Join(",", source.ParameterTypes) + "):" + source.ReturnType;
+    PrototypeRoslynCandidateResult candidate = new BoundedRoslynHardwareFrontend(candidateInputs)
+        .ExtractPrototypeCandidate(candidateInputs.CreateRequest(pins, selector), binding);
+    return (candidateInputs, binding, candidate);
+};
+string MutateGetHighMethod(string source, Func<string, string> mutate)
+{
+    SyntaxTree tree = CSharpSyntaxTree.ParseText(source, path: "emu8080.Core/Utils.cs");
+    MethodDeclarationSyntax method = FindGetHighDeclaration(tree);
+    string exactMethodBytesAsText = source.Substring(method.SpanStart, method.Span.Length);
+    string changed = mutate(exactMethodBytesAsText);
+    return source[..method.SpanStart] + changed + source[(method.SpanStart + method.Span.Length)..];
+}
+
+var originalGetHigh = BuildGetHighCandidate(getHighCapturedText, "GetHigh", "");
+HardwareFrontendResult getHighCandidate = originalGetHigh.Candidate.Extraction;
+Check(originalGetHigh.Candidate.Status == "CandidateOnly" &&
+      originalGetHigh.Candidate.SourceRevision == "NotEstablished" &&
+      getHighCandidate.Admission.Verdict == HwAdmissionVerdict.Admitted &&
+      getHighCandidate.CandidateDesign is not null,
+    "Prototype generic Roslyn refused exact captured GetHigh(ushort): " +
+    string.Join("; ", getHighCandidate.Admission.Diagnostics.Select(d => d.Code + ":" + d.Message)));
+
+SyntaxTree[] getHighOracleTrees = getHighCapturedSources.Select(row =>
+    CSharpSyntaxTree.ParseText(Encoding.UTF8.GetString(row.Bytes),
+        new CSharpParseOptions(LanguageVersion.CSharp15, preprocessorSymbols: getHighDefines),
+        path: "independent/" + row.Path)).ToArray();
+CSharpCompilation getHighOracleCompilation = CSharpCompilation.Create(
+    "CWINT06_8080_GetHigh_IndependentOracle",
+    getHighOracleTrees,
+    getHighCapturedReferences.Select(row => MetadataReference.CreateFromImage(row.Bytes)),
+    new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, deterministic: true,
+        checkOverflow: false));
+using MemoryStream getHighOracleImage = new();
+Check(getHighOracleCompilation.Emit(getHighOracleImage).Success,
+    "Independent exact-source GetHigh compilation failed");
+Func<ushort, byte> getHighOracle = Assembly.Load(getHighOracleImage.ToArray())
+    .GetType("emu8080.Core.Utils")!.GetMethods().Single(method =>
+        method.Name == "GetHigh" && method.GetParameters() is [{ ParameterType: var parameterType }] &&
+        parameterType == typeof(ushort))
+    .CreateDelegate<Func<ushort, byte>>();
+
+string renamedGetHighFullSource = MutateGetHighMethod(getHighCapturedText,
+    body => body.Replace("GetHigh", "ExtractHighOctet", StringComparison.Ordinal));
+MethodDeclarationSyntax renamedGetHighDeclaration = FindGetHighDeclaration(
+    CSharpSyntaxTree.ParseText(renamedGetHighFullSource), "ExtractHighOctet");
+string renamedGetHighIsolatedSource = "namespace emu8080.Core { public static class Utils {" +
+    renamedGetHighDeclaration.ToFullString() + "} }";
+var renamedGetHigh = BuildGetHighCandidate(renamedGetHighIsolatedSource,
+    "ExtractHighOctet", ".renamed-synthetic.cs");
+Check(renamedGetHigh.Candidate.Status == "CandidateOnly" &&
+      renamedGetHigh.Candidate.Extraction.Admission.Verdict == HwAdmissionVerdict.Admitted &&
+      renamedGetHigh.Candidate.Extraction.CandidateDesign is not null,
+    "Generic exact-shape GetHigh lowering changed under method rename");
+for (int value = 0; value <= ushort.MaxValue; value++)
+{
+    ushort inputValue = (ushort)value;
+    byte expected = getHighOracle(inputValue);
+    Check((byte)Evaluate(getHighCandidate.CandidateDesign!, inputValue) == expected,
+        $"8080 GetHigh candidate mismatch for input 0x{inputValue:x4}");
+    Check((byte)Evaluate(renamedGetHigh.Candidate.Extraction.CandidateDesign!, inputValue) == expected,
+        $"Renamed generic GetHigh candidate mismatch for input 0x{inputValue:x4}");
+    vectors += 2;
+}
+var wrongGetHighShift = BuildGetHighCandidate(
+    MutateGetHighMethod(getHighCapturedText,
+        body => body.Replace("value >> 8", "value >> 7", StringComparison.Ordinal)),
+    "GetHigh", ".shift7.cs");
+Check(wrongGetHighShift.Candidate.Status == "CandidateOnly" &&
+      wrongGetHighShift.Candidate.Extraction.Admission.Verdict == HwAdmissionVerdict.Admitted &&
+      (byte)Evaluate(wrongGetHighShift.Candidate.Extraction.CandidateDesign!, (ushort)0x0100) !=
+      getHighOracle(0x0100),
+    "GetHigh shift-by-seven mutation was not detected by the independent oracle");
+var wrongGetHighMask = BuildGetHighCandidate(
+    MutateGetHighMethod(getHighCapturedText,
+        body => body.Replace("0xff", "0x7f", StringComparison.Ordinal)),
+    "GetHigh", ".mask7f.cs");
+Check(wrongGetHighMask.Candidate.Status == "CandidateOnly" &&
+      wrongGetHighMask.Candidate.Extraction.Admission.Verdict == HwAdmissionVerdict.Admitted &&
+      (byte)Evaluate(wrongGetHighMask.Candidate.Extraction.CandidateDesign!, (ushort)0x8000) !=
+      getHighOracle(0x8000),
+    "GetHigh 0x7f mask mutation was not detected by the independent oracle");
+string missingGetHighNarrowing = MutateGetHighMethod(getHighCapturedText,
+    body => body.Replace("(byte)", "", StringComparison.Ordinal));
+bool missingNarrowingCompileRefused = false;
+string missingNarrowingCompileDiagnostic = "";
+try
+{
+    _ = BuildGetHighCandidate(missingGetHighNarrowing, "GetHigh", ".no-narrow.cs");
+}
+catch (ArgumentException exception)
+{
+    missingNarrowingCompileRefused = true;
+    missingNarrowingCompileDiagnostic = exception.Message;
+}
+Check(missingNarrowingCompileRefused && missingNarrowingCompileDiagnostic.Contains("CS0266", StringComparison.Ordinal),
+    "Removing the byte narrowing must be rejected by the captured-source compile with CS0266");
+Console.WriteLine("8080 GetHigh(ushort) exact-source semantic candidate: full captured Csc source/reference set passed 65,536 independent C# input comparisons; mutations checked. A separate isolated renamed-method shape matched the same oracle domain. CandidateOnly/sourceRevision=NotEstablished; no canonical HWIR or original Csc consumption established.");
+
+// U4 real-source semantic candidate: bind the byte-pair constructor from the
+// same fresh Csc source/reference capture used above. This remains CandidateOnly.
+SyntaxTree getValueTree = CSharpSyntaxTree.ParseText(getHighCapturedText,
+    path: "emu8080.Core/Utils.cs");
+MethodDeclarationSyntax FindGetValueDeclaration(SyntaxTree tree, string name = "GetValue") =>
+    tree.GetRoot().DescendantNodes().OfType<MethodDeclarationSyntax>()
+        .Single(method => method.Identifier.ValueText == name &&
+            method.ParameterList.Parameters is [{ Type: var firstType }, { Type: var secondType }] &&
+            firstType?.ToString() == "byte" && secondType?.ToString() == "byte" &&
+            method.ReturnType.ToString() == "ushort");
+MethodDeclarationSyntax getValueDeclaration = FindGetValueDeclaration(getValueTree);
+string MutateGetValueMethod(string source, Func<string, string> mutate)
+{
+    SyntaxTree tree = CSharpSyntaxTree.ParseText(source, path: "emu8080.Core/Utils.cs");
+    MethodDeclarationSyntax method = FindGetValueDeclaration(tree);
+    string declaration = source.Substring(method.SpanStart, method.Span.Length);
+    string changed = mutate(declaration);
+    return source[..method.SpanStart] + changed + source[(method.SpanStart + method.Span.Length)..];
+}
+(PinnedRoslynCandidateInputs Inputs, HardwareBindingEntry Binding,
+    PrototypeRoslynCandidateResult Candidate) BuildGetValueCandidate(
+        string utilsText, string methodName, string suffix, bool isolated = false)
+{
+    byte[] utilsBytes = Encoding.UTF8.GetBytes(utilsText);
+    string sourcePath = "emu8080.Core/Utils.cs" + suffix;
+    List<(string Path, byte[] Bytes, string Sha256)> sourceRows = isolated
+        ? [(sourcePath, utilsBytes, Sha(utilsBytes))]
+        : getHighCapturedSources.Select(row => row.Path == "emu8080.Core/Utils.cs"
+            ? (sourcePath, utilsBytes, Sha(utilsBytes)) : row).ToList();
+    var inputs = new PinnedRoslynCandidateInputs(sourcePath,
+        "CW_INT06_8080_GetValue_" + methodName, sourceRows, getHighCapturedReferences,
+        getHighDefines, configuration: "ExplicitFilesOnly", languageVersion: "15.0",
+        outputType: "Library");
+    CSharpCompilation compilation = CompilePinned(inputs);
+    string[] errors = compilation.GetDiagnostics()
+        .Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)
+        .Select(diagnostic => diagnostic.ToString()).ToArray();
+    if (errors.Length != 0)
+        throw new ArgumentException("Captured-source GetValue compilation errors: " +
+            string.Join(" | ", errors.Take(12)));
+    int exactMethodCount = compilation.GetTypeByMetadataName("emu8080.Core.Utils")?
+        .GetMembers(methodName).OfType<IMethodSymbol>().Count(method =>
+            method.Parameters.Length == 2 &&
+            method.Parameters.All(parameter => parameter.Type.SpecialType == SpecialType.System_Byte) &&
+            method.ReturnType.SpecialType == SpecialType.System_UInt16) ?? 0;
+    if (exactMethodCount != 1)
+        throw new ArgumentException($"Captured-source exact GetValue symbol count was {exactMethodCount} for {methodName}.");
+    HardwareBindingSource source = inputs.DescribeSource(
+        "urn:circuitweave:candidate-run:" + getHighRunId, "NotEstablished",
+        "emu8080.Core.Utils", methodName, ["System.Byte", "System.Byte"], "System.UInt16");
+    HardwareBindingEntry binding = new()
+    {
+        BindingId = "candidate-8080-" + methodName,
+        Source = source,
+        Hardware = new HardwareBindingHardware
+        {
+            Kind = "combinational", SemanticId = "8080-" + methodName,
+            ModuleName = "candidate_8080_" + methodName.ToLowerInvariant(), ResultWidth = 16,
+            Signedness = "unsigned", Overflow = "wrap", LatencyCycles = 0, InitiationInterval = 1
+        },
+        Policy = new HardwareBindingPolicy { LanguageProfile = "hwp-scalar-v1" }
+    };
+    string selector = source.Type + "." + source.Member + "(" +
+        string.Join(",", source.ParameterTypes) + "):" + source.ReturnType;
+    PrototypeRoslynCandidateResult result = new BoundedRoslynHardwareFrontend(inputs)
+        .ExtractPrototypeCandidate(inputs.CreateRequest(pins, selector), binding);
+    return (inputs, binding, result);
+}
+
+var originalGetValue = BuildGetValueCandidate(getHighCapturedText, "GetValue", "");
+HwDesign getValueCandidate = originalGetValue.Candidate.Extraction.CandidateDesign!;
+Check(originalGetValue.Candidate.Status == "CandidateOnly" &&
+      originalGetValue.Candidate.SourceRevision == "NotEstablished" &&
+      originalGetValue.Candidate.Extraction.Admission.Verdict == HwAdmissionVerdict.Admitted &&
+      getValueCandidate is not null,
+    "Prototype generic Roslyn refused exact captured GetValue(byte,byte): " +
+    string.Join("; ", originalGetValue.Candidate.Extraction.Admission.Diagnostics.Select(d => d.Code + ":" + d.Message)));
+Assembly getValueOracleAssembly = Assembly.Load(getHighOracleImage.ToArray());
+Func<byte, byte, ushort> getValueOracle = getValueOracleAssembly.GetType("emu8080.Core.Utils")!
+    .GetMethods().Single(method => method.Name == "GetValue" &&
+        method.GetParameters() is [{ ParameterType: var first }, { ParameterType: var second }] &&
+        first == typeof(byte) && second == typeof(byte) && method.ReturnType == typeof(ushort))
+    .CreateDelegate<Func<byte, byte, ushort>>();
+var renamedGetValueDecl = FindGetValueDeclaration(
+    CSharpSyntaxTree.ParseText(getHighCapturedText)).ToFullString()
+    .Replace("GetValue", "CombineBytes", StringComparison.Ordinal);
+var renamedGetValue = BuildGetValueCandidate(
+    "namespace emu8080.Core { public static class Utils {" + renamedGetValueDecl + "} }",
+    "CombineBytes", ".renamed-synthetic.cs", isolated: true);
+Check(renamedGetValue.Candidate.Status == "CandidateOnly" &&
+      renamedGetValue.Candidate.Extraction.Admission.Verdict == HwAdmissionVerdict.Admitted &&
+      renamedGetValue.Candidate.Extraction.CandidateDesign is not null,
+    "Generic GetValue-shaped lowering changed when the method name changed");
+for (int upper = 0; upper <= byte.MaxValue; upper++)
+for (int lower = 0; lower <= byte.MaxValue; lower++)
+{
+    byte hi = (byte)upper, lo = (byte)lower;
+    ushort expected = getValueOracle(hi, lo);
+    Check((ushort)Evaluate(getValueCandidate!, hi, lo) == expected,
+        $"Captured GetValue candidate mismatch for hi=0x{hi:x2}, lo=0x{lo:x2}");
+    Check((ushort)Evaluate(renamedGetValue.Candidate.Extraction.CandidateDesign!, hi, lo) == expected,
+        $"Renamed GetValue-shaped candidate mismatch for hi=0x{hi:x2}, lo=0x{lo:x2}");
+    vectors += 2;
+}
+var wrongGetValueShift = BuildGetValueCandidate(
+    MutateGetValueMethod(getHighCapturedText,
+        declaration => declaration.Replace("hi << 8", "hi << 7", StringComparison.Ordinal)),
+    "GetValue", ".shift7.cs");
+Check(wrongGetValueShift.Candidate.Status == "CandidateOnly" &&
+      wrongGetValueShift.Candidate.Extraction.Admission.Verdict == HwAdmissionVerdict.Admitted &&
+      (ushort)Evaluate(wrongGetValueShift.Candidate.Extraction.CandidateDesign!, (byte)1, (byte)0) !=
+      getValueOracle(1, 0),
+    "GetValue shift-by-seven mutation was not detected by the independent oracle");
+var wrongGetValueOr = BuildGetValueCandidate(
+    MutateGetValueMethod(getHighCapturedText,
+        declaration => declaration.Replace(" | lo", " & lo", StringComparison.Ordinal)),
+    "GetValue", ".and.cs");
+Check(wrongGetValueOr.Candidate.Status == "CandidateOnly" &&
+      wrongGetValueOr.Candidate.Extraction.Admission.Verdict == HwAdmissionVerdict.Admitted &&
+      (ushort)Evaluate(wrongGetValueOr.Candidate.Extraction.CandidateDesign!, (byte)1, (byte)1) !=
+      getValueOracle(1, 1),
+    "GetValue OR-to-AND mutation was not detected by the independent oracle");
+var narrowGetValue = BuildGetValueCandidate(
+    MutateGetValueMethod(getHighCapturedText,
+        declaration => declaration.Replace("(ushort)", "(byte)", StringComparison.Ordinal)),
+    "GetValue", ".byte-cast.cs");
+Check(narrowGetValue.Candidate.Status == "CandidateOnly" &&
+      narrowGetValue.Candidate.Extraction.Admission.Verdict == HwAdmissionVerdict.Admitted &&
+      (ushort)Evaluate(narrowGetValue.Candidate.Extraction.CandidateDesign!, (byte)1, (byte)0) !=
+      getValueOracle(1, 0),
+    "GetValue byte-width cast mutation was not detected by the independent oracle");
+bool missingGetValueCastRefused = false;
+string missingGetValueCastDiagnostic = "";
+try
+{
+    _ = BuildGetValueCandidate(MutateGetValueMethod(getHighCapturedText,
+        declaration => declaration.Replace("(ushort)", "", StringComparison.Ordinal)),
+        "GetValue", ".no-cast.cs");
+}
+catch (ArgumentException exception)
+{
+    missingGetValueCastRefused = true;
+    missingGetValueCastDiagnostic = exception.Message;
+}
+Check(missingGetValueCastRefused && missingGetValueCastDiagnostic.Contains("CS0266", StringComparison.Ordinal),
+    "Removing the ushort cast must be rejected by the captured-source compiler with CS0266");
+Console.WriteLine("8080 GetValue(byte,byte) exact-source semantic candidate: full captured Csc source/reference set passed 65,536 independent C# input pairs; shift/OR/cast-width mutations detected, missing cast rejected with CS0266. Separate isolated renamed-method shape matched the same oracle domain. CandidateOnly/sourceRevision=NotEstablished; canonical HWIR and original Csc consumption remain NotRun.");
+
+// Exact-source CandidateOnly selector-width matrix for the bounded switch
+// statement profile. These are explicit test source bytes, not 8080 project
+// members; full finite domains and independent C# execution check signed and
+// unsigned narrow selector interpretation without production name dispatch.
+const string switchSelectorSource = """
+    namespace CandidateSwitches
+    {
+        public static class ExactSource
+        {
+            public static sbyte Signed8(sbyte value)
+            {
+                switch (value)
+                {
+                    case -128: return 15;
+                    case -1: return -16;
+                    case 127: return 63;
+                    default: return value;
+                }
+            }
+            public static short Signed16(short value)
+            {
+                switch (value)
+                {
+                    case -32768: return 1;
+                    case -1: return -2;
+                    case 32767: return 3;
+                    default: return value;
+                }
+            }
+            public static char Character(char value)
+            {
+                switch (value)
+                {
+                    case '\0': return '\u0011';
+                    case 'A': return '\u1234';
+                    case '\uffff': return '\u5678';
+                    default: return value;
+                }
+            }
+        }
+    }
+    """;
+byte[] switchSelectorSourceBytes = Encoding.UTF8.GetBytes(switchSelectorSource);
+string switchSelectorSourceSha256 = Sha(switchSelectorSourceBytes);
+const string switchSelectorRepository = "urn:circuitweave:candidate-source:switch-selector-matrix";
+const string switchSelectorAssembly = "CW_INT06_U4_SwitchSelectorMatrix";
+const string switchSelectorPath = "candidate/SwitchSelectors.cs";
+(PinnedRoslynCandidateInputs Inputs, HardwareBindingEntry Binding,
+    PrototypeRoslynCandidateResult Candidate) BuildSwitchSelectorCandidate(
+        string sourceText, string methodName, string parameterType, string returnType,
+        int width, string signedness, string suffix = "")
+{
+    byte[] bytes = Encoding.UTF8.GetBytes(sourceText);
+    string sourcePath = switchSelectorPath + suffix;
+    var inputs = new PinnedRoslynCandidateInputs(sourcePath,
+        switchSelectorAssembly + "_" + methodName, [(sourcePath, bytes, Sha(bytes))],
+        [("refs/corelib.dll", coreBytes, Sha(coreBytes))], languageVersion: "15.0",
+        outputType: "Library");
+    HardwareBindingSource source = inputs.DescribeSource(
+        switchSelectorRepository, "NotEstablished", "CandidateSwitches.ExactSource",
+        methodName, [parameterType], returnType);
+    HardwareBindingEntry binding = new()
+    {
+        BindingId = "candidate-switch-" + methodName,
+        Source = source,
+        Hardware = new HardwareBindingHardware
+        {
+            Kind = "combinational", SemanticId = "candidate-switch-" + methodName,
+            ModuleName = "candidate_switch_" + methodName.ToLowerInvariant(), ResultWidth = width,
+            Signedness = signedness, Overflow = "wrap", LatencyCycles = 0, InitiationInterval = 1
+        },
+        Policy = new HardwareBindingPolicy { LanguageProfile = "hwp-scalar-v1" }
+    };
+    string selector = source.Type + "." + source.Member + "(" +
+        string.Join(",", source.ParameterTypes) + "):" + source.ReturnType;
+    PrototypeRoslynCandidateResult candidate = new BoundedRoslynHardwareFrontend(inputs)
+        .ExtractPrototypeCandidate(inputs.CreateRequest(pins, selector), binding);
+    Check(candidate.Status == "CandidateOnly" && candidate.SourceRevision == "NotEstablished" &&
+          candidate.Extraction.Admission.Verdict == HwAdmissionVerdict.Admitted &&
+          candidate.Extraction.CandidateDesign is not null,
+        $"Bounded switch selector {methodName} did not admit as CandidateOnly: " +
+        string.Join("; ", candidate.Extraction.Admission.Diagnostics.Select(d => d.Code + ":" + d.Message)));
+    return (inputs, binding, candidate);
+}
+var switchSelectorCompilation = CSharpCompilation.Create(
+    "CW_INT06_U4_SwitchSelector_IndependentOracle",
+    [CSharpSyntaxTree.ParseText(switchSelectorSource,
+        new CSharpParseOptions(LanguageVersion.CSharp15), switchSelectorPath, Encoding.UTF8)],
+    [MetadataReference.CreateFromImage(coreBytes)],
+    new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, deterministic: true,
+        checkOverflow: false));
+using MemoryStream switchSelectorOracleImage = new();
+Check(switchSelectorCompilation.Emit(switchSelectorOracleImage).Success,
+    "Exact-source switch selector C# oracle compilation failed");
+Type switchSelectorOracleType = Assembly.Load(switchSelectorOracleImage.ToArray())
+    .GetType("CandidateSwitches.ExactSource")!;
+Func<sbyte, sbyte> signed8SwitchOracle = switchSelectorOracleType.GetMethod("Signed8")!
+    .CreateDelegate<Func<sbyte, sbyte>>();
+Func<short, short> signed16SwitchOracle = switchSelectorOracleType.GetMethod("Signed16")!
+    .CreateDelegate<Func<short, short>>();
+Func<char, char> characterSwitchOracle = switchSelectorOracleType.GetMethod("Character")!
+    .CreateDelegate<Func<char, char>>();
+var signed8Switch = BuildSwitchSelectorCandidate(switchSelectorSource, "Signed8",
+    "System.SByte", "System.SByte", 8, "signed");
+var signed16Switch = BuildSwitchSelectorCandidate(switchSelectorSource, "Signed16",
+    "System.Int16", "System.Int16", 16, "signed");
+var characterSwitch = BuildSwitchSelectorCandidate(switchSelectorSource, "Character",
+    "System.Char", "System.Char", 16, "unsigned");
+int switchSelectorVectors = 0;
+for (int value = sbyte.MinValue; value <= sbyte.MaxValue; value++)
+{
+    sbyte switchInput8 = (sbyte)value;
+    sbyte actual = unchecked((sbyte)(byte)Evaluate(signed8Switch.Candidate.Extraction.CandidateDesign!, switchInput8));
+    Check(actual == signed8SwitchOracle(switchInput8), $"sbyte switch-selector oracle mismatch at {switchInput8}");
+    switchSelectorVectors++;
+}
+for (int value = short.MinValue; value <= short.MaxValue; value++)
+{
+    short switchInput16 = (short)value;
+    short actual = unchecked((short)(ushort)Evaluate(signed16Switch.Candidate.Extraction.CandidateDesign!, switchInput16));
+    Check(actual == signed16SwitchOracle(switchInput16), $"short switch-selector oracle mismatch at {switchInput16}");
+    switchSelectorVectors++;
+}
+for (int value = char.MinValue; value <= char.MaxValue; value++)
+{
+    char switchInputChar = (char)value;
+    char actual = (char)(ushort)Evaluate(characterSwitch.Candidate.Extraction.CandidateDesign!, switchInputChar);
+    Check(actual == characterSwitchOracle(switchInputChar), $"char switch-selector oracle mismatch at U+{(int)switchInputChar:X4}");
+    switchSelectorVectors++;
+}
+string signed8PositiveLabelMutation = switchSelectorSource.Replace(
+    """case -1: return -16;""", """case 1: return -16;""", StringComparison.Ordinal);
+var signed8Mutant = BuildSwitchSelectorCandidate(signed8PositiveLabelMutation, "Signed8",
+    "System.SByte", "System.SByte", 8, "signed", ".negative-label-to-positive.cs");
+Check(unchecked((sbyte)(byte)Evaluate(signed8Mutant.Candidate.Extraction.CandidateDesign!, (sbyte)-1)) !=
+      signed8SwitchOracle(-1),
+    "sbyte negative-case to positive-case mutation was not detected by the independent oracle");
+string characterNarrowLabelMutation = switchSelectorSource.Replace(
+    """case '\uffff': return '\u5678';""",
+    """case '\u00ff': return '\u5678';""",
+    StringComparison.Ordinal);
+Check(characterNarrowLabelMutation != switchSelectorSource,
+    "char max-case width mutation fixture did not change the exact source text");
+var characterNarrowMutant = BuildSwitchSelectorCandidate(characterNarrowLabelMutation, "Character",
+    "System.Char", "System.Char", 16, "unsigned", ".char-case-narrowed.cs");
+Check((char)(ushort)Evaluate(characterNarrowMutant.Candidate.Extraction.CandidateDesign!, char.MaxValue) !=
+      characterSwitchOracle(char.MaxValue),
+    "char U+FFFF-to-U+00FF case-label mutation was not detected by the independent oracle");
+Console.WriteLine($"Bounded switch selector CandidateOnly matrix: sbyte, short, and char full domains passed {switchSelectorVectors} exact-source C# oracle vectors; signed -1 and char-width mutations detected; source SHA-256={switchSelectorSourceSha256}; canonical HWIR=NotRun.");
+
+const string switchAssignedSelectorSource = """
+    namespace CandidateSwitches
+    {
+        public static class ExactSource
+        {
+            public static sbyte Signed8(sbyte selector)
+            {
+                sbyte selected;
+                switch (selector)
+                {
+                    case -128: selected = -8; break;
+                    case -1: selected = unchecked((sbyte)(selector + 1)); break;
+                    case 0: selected = 4; break;
+                    default: selected = unchecked((sbyte)(selector - 3)); break;
+                }
+                return unchecked((sbyte)(selected ^ 0x55));
+            }
+            public static short Signed16(short selector)
+            {
+                short selected;
+                switch (selector)
+                {
+                    case -32768: selected = -8; break;
+                    case -1: selected = unchecked((short)(selector + 1)); break;
+                    case 0: selected = 4; break;
+                    case 32767: selected = 7; break;
+                    default: selected = unchecked((short)(selector - 19)); break;
+                }
+                return unchecked((short)(selected ^ 0x5555));
+            }
+            public static char Character(char selector)
+            {
+                char selected;
+                switch (selector)
+                {
+                    case '\\0': selected = '\\u0011'; break;
+                    case '\\u00ff': selected = '\\u1234'; break;
+                    case '\\u8000': selected = '\\u4321'; break;
+                    case '\\uffff': selected = '\\u5678'; break;
+                    default: selected = unchecked((char)(selector + 13)); break;
+                }
+                return unchecked((char)(selected ^ 0x55aa));
+            }
+        }
+    }
+    """;
+byte[] switchAssignedSelectorBytes = Encoding.UTF8.GetBytes(switchAssignedSelectorSource);
+string switchAssignedSelectorSha256 = Sha(switchAssignedSelectorBytes);
+var switchAssignedSelectorCompilation = CSharpCompilation.Create(
+    "CW_INT06_U4_SwitchAssignedSelector_IndependentOracle",
+    [CSharpSyntaxTree.ParseText(switchAssignedSelectorSource,
+        new CSharpParseOptions(LanguageVersion.CSharp15), switchSelectorPath, Encoding.UTF8)],
+    [MetadataReference.CreateFromImage(coreBytes)],
+    new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, deterministic: true,
+        checkOverflow: false));
+using MemoryStream switchAssignedSelectorOracleImage = new();
+Check(switchAssignedSelectorCompilation.Emit(switchAssignedSelectorOracleImage).Success,
+    "Exact-source switch-assigned selector C# oracle compilation failed");
+Type switchAssignedSelectorOracleType = Assembly.Load(switchAssignedSelectorOracleImage.ToArray())
+    .GetType("CandidateSwitches.ExactSource")!;
+Func<sbyte, sbyte> switchAssignedSigned8Oracle = switchAssignedSelectorOracleType
+    .GetMethod("Signed8")!.CreateDelegate<Func<sbyte, sbyte>>();
+Func<short, short> switchAssignedSigned16Oracle = switchAssignedSelectorOracleType
+    .GetMethod("Signed16")!.CreateDelegate<Func<short, short>>();
+Func<char, char> switchAssignedCharacterOracle = switchAssignedSelectorOracleType
+    .GetMethod("Character")!.CreateDelegate<Func<char, char>>();
+var switchAssignedSigned8 = BuildSwitchSelectorCandidate(switchAssignedSelectorSource,
+    "Signed8", "System.SByte", "System.SByte", 8, "signed", ".assigned-merge.cs");
+var switchAssignedSigned16 = BuildSwitchSelectorCandidate(switchAssignedSelectorSource,
+    "Signed16", "System.Int16", "System.Int16", 16, "signed", ".assigned-merge.cs");
+var switchAssignedCharacter = BuildSwitchSelectorCandidate(switchAssignedSelectorSource,
+    "Character", "System.Char", "System.Char", 16, "unsigned", ".assigned-merge.cs");
+CanonicalHwirSerializer switchAssignedSelectorSerializer = new();
+FailClosedHardwareIrValidator switchAssignedSelectorValidator = new();
+foreach (HwDesign selectorDesign in new[]
+         {
+             switchAssignedSigned8.Candidate.Extraction.CandidateDesign!,
+             switchAssignedSigned16.Candidate.Extraction.CandidateDesign!,
+             switchAssignedCharacter.Candidate.Extraction.CandidateDesign!
+         })
+{
+    HwValidationResult selectorValidation = switchAssignedSelectorValidator.Validate(selectorDesign);
+    Check(selectorValidation.Accepted && selectorValidation.Validated is not null,
+        "Signed/char switch-assigned exact-source candidate must validate.");
+    byte[] selectorCanonical = switchAssignedSelectorSerializer.Serialize(selectorValidation.Validated!);
+    HwDesign selectorRoundTrip = switchAssignedSelectorSerializer.Deserialize(selectorCanonical);
+    HwValidationResult selectorRoundTripValidation = switchAssignedSelectorValidator.Validate(selectorRoundTrip);
+    Check(selectorRoundTripValidation.Accepted && selectorRoundTripValidation.Validated is not null &&
+          selectorCanonical.AsSpan().SequenceEqual(switchAssignedSelectorSerializer.Serialize(
+              selectorRoundTripValidation.Validated)),
+        "Signed/char switch-assigned canonical HWIR must round-trip byte-exactly.");
+}
+int switchAssignedSelectorVectors = 0;
+for (int value = sbyte.MinValue; value <= sbyte.MaxValue; value++)
+{
+    sbyte selector = (sbyte)value;
+    sbyte actual = unchecked((sbyte)(byte)Evaluate(
+        switchAssignedSigned8.Candidate.Extraction.CandidateDesign!, selector));
+    Check(actual == switchAssignedSigned8Oracle(selector),
+        $"sbyte switch-assigned selector oracle mismatch at {selector}.");
+    switchAssignedSelectorVectors++;
+}
+for (int value = short.MinValue; value <= short.MaxValue; value++)
+{
+    short selector = (short)value;
+    short actual = unchecked((short)(ushort)Evaluate(
+        switchAssignedSigned16.Candidate.Extraction.CandidateDesign!, selector));
+    Check(actual == switchAssignedSigned16Oracle(selector),
+        $"short switch-assigned selector oracle mismatch at {selector}.");
+    switchAssignedSelectorVectors++;
+}
+for (int value = char.MinValue; value <= char.MaxValue; value++)
+{
+    char selector = (char)value;
+    char actual = (char)(ushort)Evaluate(
+        switchAssignedCharacter.Candidate.Extraction.CandidateDesign!, selector);
+    Check(actual == switchAssignedCharacterOracle(selector),
+        $"char switch-assigned selector oracle mismatch at U+{(int)selector:X4}.");
+    switchAssignedSelectorVectors++;
+}
+HwDesign switchAssignedSigned8Mutant = switchAssignedSigned8.Candidate.Extraction.CandidateDesign! with
+{
+    Modules = switchAssignedSigned8.Candidate.Extraction.CandidateDesign!.Modules.Select(module => module with
+    {
+        Nodes = module.Nodes.Select(node => node is HwOperationNode { Opcode: "mux" } mux
+            ? mux with { Operands = [mux.Operands[0], mux.Operands[2], mux.Operands[1]] }
+            : node).ToArray()
+    }).ToArray()
+};
+Check(Enumerable.Range(sbyte.MinValue, 256).Select(value => (sbyte)value).Any(selector =>
+        unchecked((sbyte)(byte)Evaluate(switchAssignedSigned8Mutant, selector)) !=
+        switchAssignedSigned8Oracle(selector)),
+    "Independent exact-source C# oracle detects a signed switch-assigned mux-arm mutation.");
+string switchAssignedCharacterMutation = switchAssignedSelectorSource.Replace(
+    "case '\\uffff': selected = '\\u5678'; break;",
+    "case '\\u00ff': selected = '\\u5678'; break;", StringComparison.Ordinal);
+Check(switchAssignedCharacterMutation != switchAssignedSelectorSource,
+    "char switch-assigned width mutation fixture did not change exact source text.");
+var switchAssignedCharacterMutant = BuildSwitchSelectorCandidate(switchAssignedCharacterMutation,
+    "Character", "System.Char", "System.Char", 16, "unsigned",
+    ".assigned-merge-char-case-narrowed.cs");
+Check((char)(ushort)Evaluate(switchAssignedCharacterMutant.Candidate.Extraction.CandidateDesign!, char.MaxValue) !=
+      switchAssignedCharacterOracle(char.MaxValue),
+    "char U+FFFF-to-U+00FF assignment-case mutation was not detected.");
+Console.WriteLine($"Bounded switch-assigned selector CandidateOnly matrix: sbyte, short, and char full domains passed {switchAssignedSelectorVectors} exact-source C# oracle vectors; signed mux and char-width mutations detected; source SHA-256={switchAssignedSelectorSha256}; each candidate passed canonical HWIR round-trip.");
+
 foreach (uint x in edges)
 {
     Check((ulong)Evaluate(signExtension.CandidateDesign!, x) ==
@@ -4583,6 +9571,20 @@ Refuses("NestedLogicalAndWithEffect", "namespace GoldenShape { public static cla
     "public static bool NestedLogicalAndWithEffect(bool a, bool b) => a && (MayThrow() || b); " +
     "private static bool MayThrow() { throw new System.Exception(); } } }",
     ["System.Boolean", "System.Boolean"], "System.Boolean", 1);
+foreach (string body in new[]
+{
+    "public static int Calls; public static int Divisor; public static bool Dynamic(bool value) => value && (++Calls + (1 / Divisor) > 0);",
+    "public static int Calls; public static int Divisor; public static bool OppositeAnd() => true && (++Calls + (1 / Divisor) > 0);",
+    "public static int Calls; public static int Divisor; public static bool OppositeOr() => false || (++Calls + (1 / Divisor) > 0);"
+})
+{
+    string source = "namespace GoldenShape { public static class Words { " + body + " } }";
+    string method = body.Contains("Dynamic", StringComparison.Ordinal) ? "Dynamic" :
+        body.Contains("OppositeAnd", StringComparison.Ordinal) ? "OppositeAnd" : "OppositeOr";
+    string[] parameters = method == "Dynamic" ? ["System.Boolean"] : [];
+    Check(Refuses(method, source, parameters, "System.Boolean", 1).CandidateDesign is null,
+        $"Dynamic/opposite-constant effectful short-circuit form {method} must refuse.");
+}
 string overDepthBoolean = "namespace GoldenShape { public static class Words { " +
     "public static bool OverDepthBoolean(bool a) => a && (" + new string('!', 65) + "a); } }";
 Check(Refuses("OverDepthBoolean", overDepthBoolean, ["System.Boolean"], "System.Boolean", 1)

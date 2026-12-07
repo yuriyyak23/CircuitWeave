@@ -58,9 +58,15 @@ var expectedInputs = new[]
 };
 
 static string Sha(string value) => Convert.ToHexStringLower(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(value)));
-void CompleteValidRun(CscFileIoObservationReducer reducer, int child = cscPid)
+using var stagedLineageImages = new TemporaryProcessImageFixture();
+void CompleteValidRun(
+    CscFileIoObservationReducer reducer,
+    int child = cscPid,
+    int expectedParent = parentPid,
+    ulong expectedParentKey = parentProcessKey,
+    ulong childKey = cscProcessKey)
 {
-    reducer.Observe(new ProcessStarted(child, parentPid, cscProcessKey, parentProcessKey));
+    reducer.Observe(new ProcessStarted(child, expectedParent, childKey, expectedParentKey));
     reducer.Observe(new FileNameMapped(child, 1, responsePath));
     reducer.Observe(new FileOpened(child, 1));
     reducer.Observe(new FileRead(child, 1, 0, 64));
@@ -69,7 +75,7 @@ void CompleteValidRun(CscFileIoObservationReducer reducer, int child = cscPid)
     reducer.Observe(new FileNameMapped(child, 2, sourcePath));
     reducer.Observe(new FileOpened(child, 2));
     reducer.Observe(new FileRead(child, 2, 0, 256));
-    reducer.Observe(new ProcessStopped(child, 0, cscProcessKey));
+    reducer.Observe(new ProcessStopped(child, 0, childKey));
 }
 CscFileIoObservationReducer NewReducer(IReadOnlyList<ExpectedCompilerInput>? inputs = null) =>
     new(new CscFileIoObservationPolicy(parentPid, cscPid, inputs ?? expectedInputs, parentProcessKey));
@@ -132,6 +138,18 @@ var eventLoss = NewReducer();
 CompleteValidRun(eventLoss);
 eventLoss.Observe(new KernelEventsLost(1));
 Check(eventLoss.Complete().Refusal == "KernelEventsLost", "any kernel event loss refuses the observation");
+
+var truncatedIoEvent = NewReducer();
+CompleteValidRun(truncatedIoEvent);
+truncatedIoEvent.Observe(new KernelTraceTruncated("FileIORead"));
+Check(truncatedIoEvent.Complete().Refusal == "KernelEventPayloadTruncated",
+    "truncated ETW file-read payload refuses the observation");
+
+var mutatedInput = NewReducer();
+mutatedInput.Observe(new CompilerInputMutationDetected(sourcePath, Sha("source"), 256,
+    Sha("mutated-source"), 256));
+Check(mutatedInput.Complete().Refusal == "CompilerInputMutatedDuringObservation",
+    "changed allowlisted source SHA refuses the observation");
 
 var unreadInput = NewReducer();
 unreadInput.Observe(new ProcessStarted(cscPid, parentPid, cscProcessKey, parentProcessKey));
@@ -229,6 +247,185 @@ mismatchedHostedPid.BindHost(new HostedChildIdentity((uint)cscPid + 1, childCrea
 mismatchedHostedPid.ObserveStart(new NormalizedProcessStart(cscPid, parentPid, cscProcessKey,
     parentProcessKey, childCreationTime, executablePath));
 Check(mismatchedHostedPid.Refusal == "CscProcessIdentityMismatch", "host PID mismatch refused");
+
+// Test-only root->MSBuild->Csc lineage: callback identity pins the root PID+creation time,
+// each descendant must join by PID and unique parent key, and the final FileIO receipt
+// must name the same Csc PID/key and its exact parent from that tree.
+const int lineageRootPid = 5100;
+const int lineageBuildPid = 5101;
+const int lineageCscPid = 5102;
+const ulong lineageRootKey = 0x5100;
+const ulong lineageBuildKey = 0x5101;
+const ulong lineageCscKey = 0x5102;
+const long lineageRootCreation = 134_100_000_000_000_100;
+ProcessImagePin lineageRootPin = stagedLineageImages.StageAndHash("dotnet.exe", "root image bytes");
+ProcessImagePin lineageBuildPin = stagedLineageImages.StageAndHash("MSBuild.dll", "build image bytes");
+ProcessImagePin lineageCscPin = stagedLineageImages.StageAndHash("csc.dll", "Csc image bytes");
+string lineageRootImage = lineageRootPin.Path;
+string lineageBuildImage = lineageBuildPin.Path;
+string lineageCscImage = lineageCscPin.Path;
+string lineageRootSha = lineageRootPin.Sha256;
+string lineageCscSha = lineageCscPin.Sha256;
+CscProcessLineagePolicy lineagePolicy = new(parentPid, parentProcessKey,
+    lineageRootImage, lineageRootSha, lineageCscImage, lineageCscSha,
+    MaximumProcesses: 8, MaximumDepth: 4);
+CscProcessLineageReducer NewLineageReducer(int? callbackRootPid = null, long? callbackCreation = null)
+{
+    var reducer = new CscProcessLineageReducer(lineagePolicy);
+    reducer.BindHostRoot(new HostedChildIdentity((uint)(callbackRootPid ?? lineageRootPid),
+        callbackCreation ?? lineageRootCreation));
+    return reducer;
+}
+void CompleteValidLineage(CscProcessLineageReducer reducer,
+    int rootPid = lineageRootPid, int buildPid = lineageBuildPid, int compilerPid = lineageCscPid)
+{
+    reducer.ObserveStart(new NormalizedProcessStart(rootPid, parentPid, lineageRootKey,
+        parentProcessKey, lineageRootCreation, lineageRootImage, lineageRootPin.Sha256));
+    reducer.ObserveStart(new NormalizedProcessStart(buildPid, rootPid, lineageBuildKey,
+        lineageRootKey, lineageRootCreation + 1, lineageBuildImage, lineageBuildPin.Sha256));
+    reducer.ObserveStart(new NormalizedProcessStart(compilerPid, buildPid, lineageCscKey,
+        lineageBuildKey, lineageRootCreation + 2, lineageCscImage, lineageCscSha));
+    reducer.ObserveStop(new NormalizedProcessStop(compilerPid, lineageCscKey, 0));
+    reducer.ObserveStop(new NormalizedProcessStop(buildPid, lineageBuildKey, 0));
+    reducer.ObserveStop(new NormalizedProcessStop(rootPid, lineageRootKey, 0));
+}
+
+var validLineage = NewLineageReducer();
+CompleteValidLineage(validLineage);
+CscProcessLineageResult acceptedLineage = validLineage.Complete();
+Check(acceptedLineage.Accepted && acceptedLineage.Receipt!.RootProcessId == lineageRootPid &&
+      acceptedLineage.Receipt.RootCreationTimeFileTimeUtc == lineageRootCreation &&
+      acceptedLineage.Receipt.CscProcessId == lineageCscPid &&
+      acceptedLineage.Receipt.CscParentProcessId == lineageBuildPid &&
+      acceptedLineage.Receipt.Processes.Select(process => process.Depth).SequenceEqual([0, 1, 2]),
+    "root callback identity and bounded root-to-child-to-Csc lineage accepted");
+
+var rootStartBeforeCallback = new CscProcessLineageReducer(lineagePolicy);
+bool rootStartBuffered = rootStartBeforeCallback.ObserveStart(new NormalizedProcessStart(
+    lineageRootPid, parentPid, lineageRootKey, parentProcessKey, lineageRootCreation,
+    lineageRootImage, lineageRootPin.Sha256));
+bool rootCallbackMatched = rootStartBeforeCallback.BindHostRoot(new HostedChildIdentity(
+    (uint)lineageRootPid, lineageRootCreation));
+rootStartBeforeCallback.ObserveStart(new NormalizedProcessStart(lineageBuildPid, lineageRootPid,
+    lineageBuildKey, lineageRootKey, lineageRootCreation + 1, lineageBuildImage, lineageBuildPin.Sha256));
+rootStartBeforeCallback.ObserveStart(new NormalizedProcessStart(lineageCscPid, lineageBuildPid,
+    lineageCscKey, lineageBuildKey, lineageRootCreation + 2, lineageCscImage, lineageCscSha));
+rootStartBeforeCallback.ObserveStop(new NormalizedProcessStop(lineageCscPid, lineageCscKey, 0));
+rootStartBeforeCallback.ObserveStop(new NormalizedProcessStop(lineageBuildPid, lineageBuildKey, 0));
+rootStartBeforeCallback.ObserveStop(new NormalizedProcessStop(lineageRootPid, lineageRootKey, 0));
+Check(rootStartBuffered && rootCallbackMatched && rootStartBeforeCallback.Complete().Accepted,
+    "ETW root start is buffered until suspended-child PID and creation callback identity arrive");
+
+var rootStartCallbackMismatch = new CscProcessLineageReducer(lineagePolicy);
+rootStartCallbackMismatch.ObserveStart(new NormalizedProcessStart(lineageRootPid, parentPid,
+    lineageRootKey, parentProcessKey, lineageRootCreation, lineageRootImage, lineageRootPin.Sha256));
+Check(!rootStartCallbackMismatch.BindHostRoot(new HostedChildIdentity(
+        (uint)lineageRootPid, lineageRootCreation + 1)) &&
+      rootStartCallbackMismatch.Refusal == "HostRootCreationIdentityMismatch",
+    "buffered ETW root start with mismatched callback creation time is refused");
+
+var duplicateUnboundRootStart = new CscProcessLineageReducer(lineagePolicy);
+NormalizedProcessStart unboundRootStart = new(lineageRootPid, parentPid, lineageRootKey,
+    parentProcessKey, lineageRootCreation, lineageRootImage, lineageRootPin.Sha256);
+duplicateUnboundRootStart.ObserveStart(unboundRootStart);
+Check(!duplicateUnboundRootStart.ObserveStart(unboundRootStart with { ProcessKey = lineageRootKey + 1 }) &&
+      duplicateUnboundRootStart.Refusal == "DuplicateUnboundHostRootStart",
+    "duplicate root starts before host callback are refused as ambiguous");
+
+var wrongLineageRootPid = NewLineageReducer();
+wrongLineageRootPid.ObserveStart(new NormalizedProcessStart(lineageRootPid + 1, parentPid,
+    lineageRootKey, parentProcessKey, lineageRootCreation, lineageRootImage, lineageRootPin.Sha256));
+Check(wrongLineageRootPid.Complete().Refusal == "HostRootPidMismatch",
+    "root process PID mismatch against suspended-child callback refused");
+var wrongLineageRootCreation = NewLineageReducer();
+wrongLineageRootCreation.ObserveStart(new NormalizedProcessStart(lineageRootPid, parentPid,
+    lineageRootKey, parentProcessKey, lineageRootCreation + 1, lineageRootImage, lineageRootPin.Sha256));
+Check(wrongLineageRootCreation.Complete().Refusal == "HostRootCreationIdentityMismatch",
+    "root process creation-time mismatch against suspended-child callback refused");
+var wrongLineageParentPid = NewLineageReducer();
+wrongLineageParentPid.ObserveStart(new NormalizedProcessStart(lineageRootPid, parentPid,
+    lineageRootKey, parentProcessKey, lineageRootCreation, lineageRootImage, lineageRootPin.Sha256));
+wrongLineageParentPid.ObserveStart(new NormalizedProcessStart(lineageBuildPid, lineageRootPid + 1,
+    lineageBuildKey, lineageRootKey, lineageRootCreation + 1, lineageBuildImage, lineageBuildPin.Sha256));
+Check(wrongLineageParentPid.Complete().Refusal == "DescendantParentIdentityMismatch",
+    "descendant parent PID mismatch with a known parent process key refused");
+var wrongLineageParentKey = NewLineageReducer();
+wrongLineageParentKey.ObserveStart(new NormalizedProcessStart(lineageRootPid, parentPid,
+    lineageRootKey, parentProcessKey, lineageRootCreation, lineageRootImage, lineageRootPin.Sha256));
+wrongLineageParentKey.ObserveStart(new NormalizedProcessStart(lineageBuildPid, lineageRootPid,
+    lineageBuildKey, lineageRootKey + 1, lineageRootCreation + 1, lineageBuildImage, lineageBuildPin.Sha256));
+Check(wrongLineageParentKey.Complete().Refusal == "DescendantParentIdentityMismatch",
+    "descendant parent unique-key mismatch refused");
+var wrongLineageCscParent = NewLineageReducer();
+wrongLineageCscParent.ObserveStart(new NormalizedProcessStart(lineageRootPid, parentPid,
+    lineageRootKey, parentProcessKey, lineageRootCreation, lineageRootImage, lineageRootPin.Sha256));
+wrongLineageCscParent.ObserveStart(new NormalizedProcessStart(lineageBuildPid, lineageRootPid,
+    lineageBuildKey, lineageRootKey, lineageRootCreation + 1, lineageBuildImage, lineageBuildPin.Sha256));
+wrongLineageCscParent.ObserveStart(new NormalizedProcessStart(lineageCscPid, parentPid + 1,
+    lineageCscKey, parentProcessKey + 1, lineageRootCreation + 2, lineageCscImage, lineageCscSha));
+Check(wrongLineageCscParent.Complete().Refusal == "ExpectedCscDescendantNotObserved",
+    "matching Csc image outside the pinned root parent chain is not accepted");
+
+var wrongLineageImage = NewLineageReducer();
+wrongLineageImage.ObserveStart(new NormalizedProcessStart(lineageRootPid, parentPid,
+    lineageRootKey, parentProcessKey, lineageRootCreation, lineageRootImage, lineageRootPin.Sha256));
+wrongLineageImage.ObserveStart(new NormalizedProcessStart(lineageBuildPid, lineageRootPid,
+    lineageBuildKey, lineageRootKey, lineageRootCreation + 1, lineageBuildImage, lineageBuildPin.Sha256));
+wrongLineageImage.ObserveStart(new NormalizedProcessStart(lineageCscPid, lineageBuildPid,
+    lineageCscKey, lineageBuildKey, lineageRootCreation + 2, lineageCscImage, Sha("changed-csc-image")));
+Check(wrongLineageImage.Complete().Refusal == "CscDescendantImagePinMismatch",
+    "Csc descendant image SHA mismatch refused");
+var ambiguousLineage = NewLineageReducer();
+ambiguousLineage.ObserveStart(new NormalizedProcessStart(lineageRootPid, parentPid,
+    lineageRootKey, parentProcessKey, lineageRootCreation, lineageRootImage, lineageRootPin.Sha256));
+ambiguousLineage.ObserveStart(new NormalizedProcessStart(lineageBuildPid, lineageRootPid,
+    lineageBuildKey, lineageRootKey, lineageRootCreation + 1, lineageBuildImage, lineageBuildPin.Sha256));
+ambiguousLineage.ObserveStart(new NormalizedProcessStart(lineageCscPid, lineageBuildPid,
+    lineageCscKey, lineageBuildKey, lineageRootCreation + 2, lineageCscImage, lineageCscSha));
+ambiguousLineage.ObserveStart(new NormalizedProcessStart(lineageCscPid + 1, lineageBuildPid,
+    lineageCscKey + 1, lineageBuildKey, lineageRootCreation + 3, lineageCscImage, lineageCscSha));
+Check(ambiguousLineage.Complete().Refusal == "AmbiguousCscDescendantLineage",
+    "multiple exact pinned Csc descendants in one root lineage refused");
+var lostLineageEvents = NewLineageReducer();
+lostLineageEvents.ObserveEventsLost(2);
+Check(lostLineageEvents.Complete().Refusal == "KernelEventsLost",
+    "lost process/file-I/O events refuse lineage evidence");
+var truncatedLineageEvent = NewLineageReducer();
+truncatedLineageEvent.ObserveTruncatedEvent("ProcessStart");
+Check(truncatedLineageEvent.Complete().Refusal == "KernelEventPayloadTruncated",
+    "truncated process event payload refuses lineage evidence");
+
+var lineageReads = new CscFileIoObservationReducer(new CscFileIoObservationPolicy(
+    lineageBuildPid, lineageCscPid, expectedInputs, lineageBuildKey));
+CompleteValidRun(lineageReads, lineageCscPid, lineageBuildPid, lineageBuildKey, lineageCscKey);
+CscFileIoResult acceptedLineageReads = lineageReads.Complete();
+var candidateHostResult = new SyntheticHostOutcome("CandidateOnly", 0, false, false, true,
+    true, true, true, true);
+Check(HostedObservationAcceptance.TryAccept(acceptedLineage, acceptedLineageReads,
+        candidateHostResult, out _),
+    "exact Csc read receipt binds to the same descendant process and parent keys");
+var wrongLineageReadPid = new CscFileIoObservationReducer(new CscFileIoObservationPolicy(
+    lineageBuildPid, lineageCscPid + 1, expectedInputs, lineageBuildKey));
+CompleteValidRun(wrongLineageReadPid, lineageCscPid + 1, lineageBuildPid, lineageBuildKey, lineageCscKey);
+Check(!HostedObservationAcceptance.TryAccept(acceptedLineage, wrongLineageReadPid.Complete(),
+        candidateHostResult, out string wrongLineageReadPidRefusal) &&
+      wrongLineageReadPidRefusal == "CscReadObservationLineageMismatch",
+    "Csc FileIO child PID mismatch with selected descendant refused");
+var incompleteLineageReads = new CscFileIoObservationReducer(new CscFileIoObservationPolicy(
+    lineageBuildPid, lineageCscPid, expectedInputs, lineageBuildKey));
+incompleteLineageReads.Observe(new ProcessStarted(lineageCscPid, lineageBuildPid, lineageCscKey, lineageBuildKey));
+incompleteLineageReads.Observe(new FileNameMapped(lineageCscPid, 31, responsePath));
+incompleteLineageReads.Observe(new FileOpened(lineageCscPid, 31));
+incompleteLineageReads.Observe(new FileRead(lineageCscPid, 31, 0, 128));
+incompleteLineageReads.Observe(new FileNameMapped(lineageCscPid, 32, sourcePath));
+incompleteLineageReads.Observe(new FileOpened(lineageCscPid, 32));
+incompleteLineageReads.Observe(new FileRead(lineageCscPid, 32, 0, 128));
+incompleteLineageReads.Observe(new ProcessStopped(lineageCscPid, 0, lineageCscKey));
+Check(!HostedObservationAcceptance.TryAccept(acceptedLineage, incompleteLineageReads.Complete(),
+        candidateHostResult, out string incompleteLineageRefusal) &&
+      incompleteLineageRefusal == "ExpectedInputReadCoverageIncomplete",
+    "incomplete exact-descendant Csc input read coverage refused");
+
 var hostBoundForGate = new HostedChildCorrelation(parentPid, parentProcessKey, executablePath);
 hostBoundForGate.BindHost(new HostedChildIdentity((uint)cscPid, childCreationTime));
 hostBoundForGate.ObserveStart(new NormalizedProcessStart(cscPid, parentPid, cscProcessKey,

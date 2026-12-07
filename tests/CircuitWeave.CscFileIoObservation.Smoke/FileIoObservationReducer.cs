@@ -23,6 +23,13 @@ internal sealed record FileNameMapped(int ProcessId, ulong FileKey, string? Full
 internal sealed record FileOpened(int ProcessId, ulong FileKey) : KernelObservation;
 internal sealed record FileRead(int ProcessId, ulong FileKey, long Offset, long BytesRead) : KernelObservation;
 internal sealed record KernelEventsLost(int Count) : KernelObservation;
+internal sealed record KernelTraceTruncated(string EventName) : KernelObservation;
+internal sealed record CompilerInputMutationDetected(
+    string Path,
+    string BeforeSha256,
+    long BeforeBytes,
+    string AfterSha256,
+    long AfterBytes) : KernelObservation;
 
 internal sealed record ObservedCompilerInput(
     string Path,
@@ -113,6 +120,38 @@ internal sealed class CscFileIoObservationReducer
                     _eventsLost = checked(_eventsLost + lost.Count);
                     Refuse("KernelEventsLost");
                 }
+                break;
+
+            case KernelTraceTruncated truncated:
+                if (string.IsNullOrWhiteSpace(truncated.EventName)) Refuse("InvalidTruncatedEventName");
+                else Refuse("KernelEventPayloadTruncated");
+                break;
+
+            case CompilerInputMutationDetected mutation:
+                if (string.IsNullOrWhiteSpace(mutation.Path) ||
+                    !ShaPattern.IsMatch(mutation.BeforeSha256) || !ShaPattern.IsMatch(mutation.AfterSha256) ||
+                    mutation.BeforeBytes <= 0 || mutation.AfterBytes <= 0)
+                {
+                    Refuse("InvalidCompilerInputMutationRecord");
+                    break;
+                }
+                string mutationPath;
+                try { mutationPath = NormalizePath(mutation.Path); }
+                catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+                {
+                    Refuse("InvalidCompilerInputMutationPath");
+                    break;
+                }
+                if (!_expectedByPath.TryGetValue(mutationPath, out ExpectedCompilerInput? expectedMutation))
+                    Refuse("CompilerInputMutationOutsideAllowlist");
+                else if (!StringComparer.Ordinal.Equals(mutation.BeforeSha256, expectedMutation.Sha256) ||
+                         mutation.BeforeBytes != expectedMutation.Bytes)
+                    Refuse("CompilerInputMutationPreconditionMismatch");
+                else if (StringComparer.Ordinal.Equals(mutation.AfterSha256, expectedMutation.Sha256) &&
+                         mutation.AfterBytes == expectedMutation.Bytes)
+                    Refuse("CompilerInputMutationNotObserved");
+                else
+                    Refuse("CompilerInputMutatedDuringObservation");
                 break;
 
             case ProcessStarted started:

@@ -56,7 +56,7 @@
 - [ ] U2: fresh real 8080 restore/capture/semantic request с exact selected root, полным набором **необходимых** данных, фактическими hashes и отдельными gaps. Synthetic fixture недостаточен.
 - [ ] U3: actual HWIR/RTL candidate и атомарная Studio публикация одного real run, обычный loader + отдельный native GUI test; missing full evidence разрешён, wrong digest rejected. Для HWIR-only отметить частичный результат.
 - [ ] U4–U6: semantic S1–S7 per-slice. Benchmark corpus ALU/CRC/shifter/divider/FIR/matrix/popcount/FIFO/regfile/arbiter/UART/AXI-stream/cache/small RISC/8080/HybridCPU — каждый с supported/refused scope, independent reference, negative/mutation. Не выводить CPU closure из количества fixtures.
-- [ ] U7: paired exact snapshots, serial/parallel и cold/warm equivalence, corruption/stale/cache tests, real CI per repository, independent execution relation and mutation. V0–V7 записаны раздельно.
+- [ ] U7: paired exact snapshots, serial/parallel и cold/warm equivalence, corruption/stale/cache tests, real CI per repository, independent execution relation and mutation. V0–V7 записаны раздельно. U7-E2 fixture-only P06→P02 artifact-reader/verifier join and authority/scope/binding/lock/mutation refusals passed; full P02 admission gate with independent proof, U8/Q authority and V3–V7 actual execution remain open. Evidence: [STATUS](../../current/STATUS.md#u7-evid-01-p06p02-readerverifier-fixture--2026-12-07).
 - [ ] U8: exact 8080 Q capture, same-run M6/M8 package, independent P02/P06, applicable target gates, actual commands/exits and scope. No-Go сохраняется при любом отсутствующем обязательном подтверждении.
 
 ## Управление PR и статусами

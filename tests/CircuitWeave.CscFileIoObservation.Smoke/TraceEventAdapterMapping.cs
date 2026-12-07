@@ -17,9 +17,12 @@ internal sealed record CscProcessIdentityObservation(
 internal sealed record HostedChildIdentity(uint ProcessId, long CreationTimeFileTimeUtc);
 
 /// <summary>Normalized process-start event; creation time is required to defeat PID reuse.</summary>
+/// <summary>Normalized process start; ImageSha256 is a caller prelaunch pin, not an ETW payload field.</summary>
 internal sealed record NormalizedProcessStart(
     int ProcessId, int ParentProcessId, ulong ProcessKey, ulong ParentProcessKey,
-    long CreationTimeFileTimeUtc, string ImagePath);
+    long CreationTimeFileTimeUtc, string ImagePath, string? ImageSha256 = null);
+
+internal sealed record NormalizedProcessStop(int ProcessId, ulong ProcessKey, int ExitCode);
 
 internal sealed record SyntheticHostOutcome(
     string Status, int? ExitCode, bool TimedOut, bool Cancelled, bool InputHashesStable,
@@ -42,6 +45,30 @@ internal static class HostedObservationAcceptance
         if (host.Status != "CandidateOnly" || host.ExitCode != 0 || host.TimedOut || host.Cancelled ||
             !host.InputHashesStable ||
             !host.ProfileDeleted || !host.JobClosed || !host.AclsRestored || !host.AliasRemoved)
+        { refusal = "HostedChildExecutionOrCleanupNotEstablished"; return false; }
+        refusal = string.Empty;
+        return true;
+    }
+
+    public static bool TryAccept(
+        CscProcessLineageResult lineage,
+        CscFileIoResult observation,
+        SyntheticHostOutcome host,
+        out string refusal)
+    {
+        ArgumentNullException.ThrowIfNull(lineage);
+        ArgumentNullException.ThrowIfNull(observation);
+        ArgumentNullException.ThrowIfNull(host);
+        if (!lineage.Accepted) { refusal = lineage.Refusal ?? "CscProcessLineageRefused"; return false; }
+        if (!observation.Accepted) { refusal = observation.Refusal ?? "CscFileIoObservationRefused"; return false; }
+        CscProcessLineageReceipt process = lineage.Receipt!;
+        CscFileIoReceipt reads = observation.Receipt!;
+        if (reads.CscPid != process.CscProcessId || reads.CscProcessKey != process.CscProcessKey ||
+            reads.ParentPid != process.CscParentProcessId || reads.ParentProcessKey != process.CscParentProcessKey)
+        { refusal = "CscReadObservationLineageMismatch"; return false; }
+        if (host.Status != "CandidateOnly" || host.ExitCode != 0 || host.TimedOut || host.Cancelled ||
+            !host.InputHashesStable || !host.ProfileDeleted || !host.JobClosed ||
+            !host.AclsRestored || !host.AliasRemoved)
         { refusal = "HostedChildExecutionOrCleanupNotEstablished"; return false; }
         refusal = string.Empty;
         return true;

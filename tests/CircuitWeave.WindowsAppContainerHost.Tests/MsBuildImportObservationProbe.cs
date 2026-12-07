@@ -3,6 +3,8 @@ using System.Reflection;
 using System.Runtime.Loader;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Xml;
+using System.Xml.Linq;
 
 /// <summary>
 /// Diagnostic-only Microsoft.Build import observer. It is intentionally not wired
@@ -11,6 +13,8 @@ using System.Text.Json;
 internal static class MsBuildImportObservationProbe
 {
     private const int MaxImports = 512;
+    private const int MaxEvaluatedItems = 8192;
+    private const int MaxSelectedMetadata = 16;
     private const int MaxGlobalProperties = 128;
     private const int MaxGlobalPropertiesBytes = 64 * 1024;
     private const long MaxInputBytes = 8 * 1024 * 1024;
@@ -171,11 +175,15 @@ internal static class MsBuildImportObservationProbe
                 (globalProperties.GetValueOrDefault("TargetFramework") != effectiveTargetFramework ||
                  globalProperties.GetValueOrDefault("Configuration") != effectiveConfiguration))
                 throw new InvalidDataException("Evaluated TFM/configuration differs from the exact supplied build globals.");
+            var evaluationInventory = ObserveEvaluatedItems(projectType, project, projectPath,
+                sandboxRoot, ref totalInputBytes);
             var imports = new List<object>();
             var resolvedBySite = new Dictionary<ImportSite, int>();
             var importXmlByPath = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+            var observedXmlBytesByPath = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
             importXmlByPath[Path.GetFullPath(projectPath)] = projectType.GetProperty("Xml")?.GetValue(project)
                 ?? throw new InvalidDataException("Project XML was unavailable.");
+            observedXmlBytesByPath[Path.GetFullPath(projectPath)] = projectBytes;
             long importedBytesTotal = 0;
             object importValues = projectType.GetProperty("Imports")?.GetValue(project)
                 ?? throw new InvalidDataException("Project.Imports was unavailable.");
@@ -217,6 +225,7 @@ internal static class MsBuildImportObservationProbe
                 if (importedXml?.GetType().GetProperty("Imports") is null)
                     importedXml = importedProject?.GetType().GetProperty("Xml")?.GetValue(importedProject);
                 if (importedXml is not null) importXmlByPath.TryAdd(importedPath, importedXml);
+                observedXmlBytesByPath.TryAdd(importedPath, importedBytes);
                 imports.Add(new
                 {
                     importedRelativePath = Path.GetRelativePath(sandboxRoot, importedPath).Replace('\\', '/'),
@@ -262,32 +271,43 @@ internal static class MsBuildImportObservationProbe
             }
             var attemptSiteCounts = rawAttempts.Where(row => row.Site is not null)
                 .GroupBy(row => row.Site!).ToDictionary(group => group.Key, group => group.Count());
-            var attempts = rawAttempts.Select(row =>
+            object[] explicitAttempts = rawAttempts.Select(row =>
             {
                 int resolvedCount = row.Site is { } site ? resolvedBySite.GetValueOrDefault(site) : 0;
-                bool ambiguous = row.Site is null || attemptSiteCounts.GetValueOrDefault(row.Site!) != 1 ||
-                    resolvedCount > 1;
+                // A wildcard import may resolve to multiple edges from one unique XML site.
+                // Ambiguity is about source-site correlation, not the number of matched files.
+                bool ambiguous = row.Site is null || attemptSiteCounts.GetValueOrDefault(row.Site!) != 1;
                 return new
                 {
+                    declarationKind = "ExplicitImport",
                     importerRelativePath = row.Site?.ImporterRelativePath,
                     line = row.Site?.Line,
                     expression = row.Expression,
                     condition = row.Condition,
                     diagnosticConditionValue = row.ConditionValue,
                     conditionEvaluation = row.Condition.Length == 0 ? "EmptyCondition" :
-                        row.ConditionValue is null ? "Unavailable" : "PostEvaluationProjectApi",
+                        row.ConditionValue is null ? "Unavailable" : "PostEvaluationDiagnosticOnly",
                     expandedExpression = row.Expanded,
                     resolvedEdgeCount = resolvedCount,
                     resolvedEdge = ambiguous ? (bool?)null : resolvedCount > 0,
-                    edgeCorrelation = ambiguous ? "Ambiguous" : resolvedCount > 0 ? "Matched" : "NoResolvedEdge"
+                    edgeCorrelation = ambiguous ? "Ambiguous" : resolvedCount > 0 ? "Matched" : "NoResolvedEdge",
+                    attemptObservation = ambiguous ? "CorrelationAmbiguous" : resolvedCount > 0 ? "ResolvedEdgeObserved" : "NoResolvedEdgeObserved"
                 };
             }).ToArray();
-            string importAttemptCoverage = attempts.Any(row => row.edgeCorrelation == "Ambiguous")
-                ? "IncompleteAmbiguousCorrelation" : "LoadedImportXmlSitesObserved";
+            object[] sdkDeclarations = observedXmlBytesByPath.SelectMany(pair =>
+                ObserveSdkDeclarations(pair.Value, Path.GetRelativePath(sandboxRoot, pair.Key).Replace('\\', '/'),
+                    sandboxRoot, sdkDirectory, imports))
+                .Cast<object>().ToArray();
+            object[] attempts = explicitAttempts.Concat(sdkDeclarations).ToArray();
+            bool ambiguousCorrelation = explicitAttempts.Any(row =>
+                (string?)row.GetType().GetProperty("edgeCorrelation")?.GetValue(row) == "Ambiguous");
+            string importAttemptCoverage = ambiguousCorrelation
+                ? "IncompleteAmbiguousCorrelation"
+                : "LoadedImportDeclarationsObservedNoHistoricalAttemptProof";
             object payload = new
             {
                 schema = "circuitweave.msbuild-import-observation/v2",
-                status = importAttemptCoverage == "LoadedImportXmlSitesObserved" ? "Observed" : "Incomplete",
+                status = ambiguousCorrelation ? "Incomplete" : "Observed",
                 scope = "ResolvedEdgesOnly",
                 importAttemptCoverage,
                 sdkClosure = "NotEstablished",
@@ -308,6 +328,29 @@ internal static class MsBuildImportObservationProbe
                 globalPropertiesSource = globalPropertiesPath is null ? "SyntheticFixture" : "ExactBuildArgumentsSuppliedContext",
                 effectiveTargetFramework,
                 effectiveConfiguration,
+                evaluationCoverage = "LoadedRootOnly",
+                evaluatedProjectNodes = new[]
+                {
+                    new
+                    {
+                        projectRelativePath = Path.GetRelativePath(sandboxRoot, projectPath).Replace('\\', '/'),
+                        globalProperties = globalProperties.OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase)
+                            .Select(pair => new { name = pair.Key, value = pair.Value }).ToArray(),
+                        globalPropertiesSource = globalPropertiesPath is null ? "SyntheticFixture" : "ExactBuildArgumentsSuppliedContext",
+                        targetFramework = effectiveTargetFramework,
+                        configuration = effectiveConfiguration,
+                        evaluatedItems = evaluationInventory.Items,
+                        itemCount = evaluationInventory.ItemCount,
+                        itemInventoryCoverage = evaluationInventory.Coverage
+                    }
+                },
+                unobservedEvaluationFacts = new[]
+                {
+                    "ProjectReference child nodes and their effective global properties",
+                    "MSBuild target-time item mutations and execution order",
+                    "Complete Update/Remove item history and precedence",
+                    "Resolved Csc ReferencePath and actual Csc byte consumption"
+                },
                 generatedNuGetFiles = generatedInputRows,
                 msbuild = new
                 {
@@ -321,8 +364,9 @@ internal static class MsBuildImportObservationProbe
                 resolvedImportCount = imports.Count,
                 resolvedImports = imports,
                 importAttempts = attempts,
-                rootImportAttempts = attempts.Where(row => row.importerRelativePath ==
+                rootImportAttempts = attempts.Where(row => GetString(row, "importerRelativePath") ==
                     Path.GetRelativePath(sandboxRoot, projectPath).Replace('\\', '/')).ToArray(),
+                sdkDeclarations,
                 totalInputBytes,
                 resolvedImportBytes = importedBytesTotal,
                 targetExecutionRequested = false,
@@ -346,6 +390,97 @@ internal static class MsBuildImportObservationProbe
     private static string? GetString(object? value, string propertyName) =>
         value?.GetType().GetProperty(propertyName)?.GetValue(value) as string;
 
+    private sealed record ItemInventory(object[] Items, int ItemCount, string Coverage);
+
+    private static ItemInventory ObserveEvaluatedItems(Type projectType, object project, string projectPath,
+        string sandboxRoot, ref long totalInputBytes)
+    {
+        string[] selectedKinds = ["Compile", "Reference", "FrameworkReference", "PackageReference", "ProjectReference"];
+        string[] selectedMetadata = ["Aliases", "AutoGen", "DependentUpon", "Generated", "Link",
+            "Private", "ReferenceOutputAssembly", "SetTargetFramework", "AdditionalProperties",
+            "GlobalPropertiesToRemove", "DefiningProjectFullPath"];
+        MethodInfo getItems = projectType.GetMethod("GetItems", [typeof(string)])
+            ?? throw new InvalidDataException("Evaluated Project.GetItems(string) was unavailable.");
+        var result = new List<object>();
+        foreach (string itemType in selectedKinds)
+        {
+            object itemsForType = getItems.Invoke(project, [itemType])
+                ?? throw new InvalidDataException("Evaluated Project.GetItems returned null for " + itemType + ".");
+            foreach (object item in (IEnumerable)itemsForType)
+            {
+                if (result.Count >= MaxEvaluatedItems)
+                    throw new InvalidDataException("Evaluated Compile/Reference inventory exceeded its item bound.");
+                string include = GetString(item, "EvaluatedInclude") ??
+                    throw new InvalidDataException("Evaluated item has no Include identity.");
+                if (include.Length > 8192) throw new InvalidDataException("Evaluated item identity exceeded its string bound.");
+                MethodInfo? getMetadata = item.GetType().GetMethod("GetMetadataValue", [typeof(string)]);
+                if (getMetadata is null) throw new InvalidDataException("Evaluated item metadata reader was unavailable.");
+                var metadata = new List<object>();
+                foreach (string name in selectedMetadata)
+                {
+                    string? value = getMetadata.Invoke(item, [name]) as string;
+                    if (string.IsNullOrEmpty(value)) continue;
+                    if (value.Length > 8192) throw new InvalidDataException("Evaluated item metadata exceeded its string bound.");
+                    metadata.Add(new { name, value });
+                    if (metadata.Count > MaxSelectedMetadata)
+                        throw new InvalidDataException("Selected evaluated item metadata exceeded its bound.");
+                }
+                string? observedPath = null;
+                long? observedBytes = null;
+                string? observedSha256 = null;
+                string fileObservation = "NotAFilePath";
+                if (itemType.Equals("Compile", StringComparison.OrdinalIgnoreCase) ||
+                    itemType.Equals("Reference", StringComparison.OrdinalIgnoreCase))
+                {
+                    bool pathLike = Path.IsPathRooted(include) || include.Contains(Path.DirectorySeparatorChar) ||
+                        include.Contains(Path.AltDirectorySeparatorChar) ||
+                        include.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) ||
+                        include.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) ||
+                        include.EndsWith(".exe", StringComparison.OrdinalIgnoreCase);
+                    if (pathLike)
+                    {
+                        string candidate = Path.GetFullPath(Path.IsPathRooted(include)
+                            ? include : Path.Combine(Path.GetDirectoryName(projectPath)!, include));
+                        if (!IsInsideSandbox(sandboxRoot, candidate))
+                            fileObservation = "OutsideSandboxNotRead";
+                        else if (!File.Exists(candidate))
+                            fileObservation = "PathNotFoundAtEvaluationSnapshot";
+                        else
+                        {
+                            EnsureOrdinaryPath(sandboxRoot, candidate, mustExist: true);
+                            byte[] bytes = ReadBounded(candidate, MaxInputBytes);
+                            totalInputBytes = checked(totalInputBytes + bytes.LongLength);
+                            if (totalInputBytes > MaxTotalInputBytes)
+                                throw new InvalidDataException("Evaluated item bytes exceeded the total input byte bound.");
+                            observedPath = Path.GetRelativePath(sandboxRoot, candidate).Replace('\\', '/');
+                            observedBytes = bytes.LongLength;
+                            observedSha256 = Convert.ToHexStringLower(SHA256.HashData(bytes));
+                            fileObservation = "ExactSandboxFileBytesAtPostEvaluationRead";
+                        }
+                    }
+                }
+                result.Add(new
+                {
+                    itemType,
+                    evaluatedInclude = include,
+                    metadata,
+                    observedRelativePath = observedPath,
+                    observedBytes,
+                    observedSha256,
+                    fileObservation
+                });
+            }
+        }
+        return new ItemInventory(result.ToArray(), result.Count, "EvaluatedItemsOnlyNoCscOrTargetExecution");
+    }
+
+    private static bool IsInsideSandbox(string root, string path)
+    {
+        string relative = Path.GetRelativePath(root, Path.GetFullPath(path));
+        return relative != ".." && !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal) &&
+            !Path.IsPathRooted(relative);
+    }
+
     private static bool? TryConditionValue(MethodInfo? method, object project, string condition)
     {
         if (condition.Length == 0) return true;
@@ -362,6 +497,128 @@ internal static class MsBuildImportObservationProbe
     }
 
     private sealed record ImportSite(string ImporterRelativePath, int Line, string Expression);
+
+    private static IEnumerable<object> ObserveSdkDeclarations(byte[] xmlBytes, string importerRelativePath,
+        string sandboxRoot, string sdkDirectory, IReadOnlyList<object> resolvedImports)
+    {
+        using var stream = new MemoryStream(xmlBytes, writable: false);
+        using XmlReader reader = XmlReader.Create(stream, new XmlReaderSettings
+        {
+            DtdProcessing = DtdProcessing.Prohibit,
+            XmlResolver = null,
+            MaxCharactersInDocument = MaxInputBytes,
+            IgnoreComments = true,
+            IgnoreWhitespace = true
+        });
+        XDocument document = XDocument.Load(reader, LoadOptions.SetLineInfo);
+        XElement? root = document.Root;
+        if (root is null || !root.Name.LocalName.Equals("Project", StringComparison.OrdinalIgnoreCase))
+            yield break;
+
+        string? sdkAttribute = (string?)root.Attribute("Sdk");
+        if (!string.IsNullOrWhiteSpace(sdkAttribute))
+        {
+            IXmlLineInfo lineInfo = root;
+            foreach (string sdk in sdkAttribute.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                string[] nameAndVersion = sdk.Split('/', 2, StringSplitOptions.TrimEntries);
+                (int count, string correlation, string observation) = CorrelateRootSdkImports(
+                    importerRelativePath, nameAndVersion[0], nameAndVersion.Length == 2 ? nameAndVersion[1] : null,
+                    sandboxRoot, sdkDirectory, resolvedImports);
+                yield return new
+                {
+                    declarationKind = "ProjectSdkAttribute",
+                    importerRelativePath,
+                    line = lineInfo.HasLineInfo() ? lineInfo.LineNumber : (int?)null,
+                    expression = nameAndVersion[0],
+                    version = nameAndVersion.Length == 2 ? nameAndVersion[1] : null,
+                    condition = (string?)root.Attribute("Condition") ?? string.Empty,
+                    diagnosticConditionValue = (string?)root.Attribute("Condition") is { Length: > 0 } condition
+                        ? (bool?)null : true,
+                    conditionEvaluation = (string?)root.Attribute("Condition") is { Length: > 0 }
+                        ? "Unavailable" : "EmptyCondition",
+                    expandedExpression = (string?)null,
+                    resolvedEdgeCount = count,
+                    resolvedEdge = count == 2 ? (bool?)true : count == 0 ? (bool?)false : null,
+                    edgeCorrelation = correlation,
+                    attemptObservation = observation
+                };
+            }
+        }
+
+        foreach (XElement sdkElement in root.Descendants().Where(element =>
+                     element.Name.LocalName.Equals("Sdk", StringComparison.OrdinalIgnoreCase)))
+        {
+            string? name = (string?)sdkElement.Attribute("Name");
+            if (string.IsNullOrWhiteSpace(name)) continue;
+            IXmlLineInfo lineInfo = sdkElement;
+            string condition = (string?)sdkElement.Attribute("Condition") ?? string.Empty;
+            (int resolvedCount, string edgeCorrelation, string attemptObservation) =
+                CorrelateRootSdkImports(importerRelativePath, name, (string?)sdkElement.Attribute("Version"),
+                    sandboxRoot, sdkDirectory, resolvedImports);
+            yield return new
+            {
+                declarationKind = "SdkElement",
+                importerRelativePath,
+                line = lineInfo.HasLineInfo() ? lineInfo.LineNumber : (int?)null,
+                expression = name,
+                version = (string?)sdkElement.Attribute("Version"),
+                condition,
+                diagnosticConditionValue = condition.Length == 0 ? (bool?)true : null,
+                conditionEvaluation = condition.Length == 0 ? "EmptyCondition" : "Unavailable",
+                expandedExpression = (string?)null,
+                resolvedEdgeCount = resolvedCount,
+                resolvedEdge = resolvedCount == 2 ? (bool?)true : resolvedCount == 0 ? (bool?)false : null,
+                edgeCorrelation,
+                attemptObservation
+            };
+        }
+    }
+
+    internal static (int Count, string Correlation, string Observation) CorrelateRootSdkImports(
+        string importerRelativePath, string sdkName, string? declaredVersion, string sandboxRoot,
+        string sdkDirectory, IReadOnlyList<object> resolvedImports)
+    {
+        // Correlate only the ordinary unversioned root-SDK pattern. The observed root project must
+        // have imported both standard entry points from the exact pinned SDK directory. This is a
+        // bounded edge correlation, not evidence that the full SDK/import closure was observed.
+        if (!string.IsNullOrEmpty(declaredVersion) || string.IsNullOrWhiteSpace(sdkName) ||
+            sdkName is "." or ".." || Path.IsPathRooted(sdkName) ||
+            sdkName.IndexOfAny([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar]) >= 0 ||
+            sdkName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+            return (0, "NotCorrelated", "SdkDeclarationObservedResolutionNotCorrelated");
+
+        string sdkRoot = Path.GetFullPath(Path.Combine(sdkDirectory, "Sdks", sdkName));
+        string[] expected =
+        [
+            Path.GetFullPath(Path.Combine(sdkRoot, "Sdk", "Sdk.props")),
+            Path.GetFullPath(Path.Combine(sdkRoot, "Sdk", "Sdk.targets"))
+        ];
+        var observed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (object row in resolvedImports)
+        {
+            Type rowType = row.GetType();
+            string? rowImporter = rowType.GetProperty("importerRelativePath")?.GetValue(row) as string;
+            string? expression = rowType.GetProperty("projectExpression")?.GetValue(row) as string;
+            string? relativePath = rowType.GetProperty("importedRelativePath")?.GetValue(row) as string;
+            if (!string.Equals(rowImporter, importerRelativePath, StringComparison.Ordinal) ||
+                expression is not ("Sdk.props" or "Sdk.targets") || string.IsNullOrWhiteSpace(relativePath))
+                continue;
+            string importedPath = Path.GetFullPath(Path.Combine(sandboxRoot,
+                relativePath.Replace('/', Path.DirectorySeparatorChar)));
+            if (Path.GetRelativePath(sandboxRoot, importedPath).StartsWith("..", StringComparison.Ordinal) ||
+                !expected.Contains(importedPath, StringComparer.OrdinalIgnoreCase))
+                continue;
+            observed.Add(importedPath);
+        }
+
+        return observed.Count switch
+        {
+            2 => (2, "Matched", "ResolvedSdkRootPropsAndTargetsObserved"),
+            1 => (1, "Partial", "OnlyOneResolvedSdkRootEntryPointObserved"),
+            _ => (0, "NoResolvedEdge", "SdkDeclarationObservedNoResolvedRootEntryPoint")
+        };
+    }
 
     private static object LoadProjectWithGlobals(Type collectionType, object collection, string projectPath,
         Dictionary<string, string> globalProperties)

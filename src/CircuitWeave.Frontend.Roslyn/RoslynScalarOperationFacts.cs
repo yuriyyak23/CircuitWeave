@@ -1,4 +1,5 @@
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Operations;
 
 namespace CircuitWeave.Frontend.Roslyn;
@@ -9,6 +10,46 @@ internal static class RoslynScalarOperationFacts
     internal sealed record TupleLocalCopyShape(ILocalSymbol Original, ILocalSymbol Copy,
         ITupleOperation Initializer, ITupleOperation Reassignment, IOperation ReassignmentValue,
         IFieldReferenceOperation ReturnedField);
+
+    internal sealed record GuardedWordDivisionShape(
+        IVariableDeclaratorOperation DividendDeclaration,
+        IVariableDeclaratorOperation DivisorDeclaration,
+        IConditionalOperation DivideByZeroGuard,
+        IReturnOperation DivideByZeroReturn,
+        IConditionalOperation OverflowGuard,
+        IReturnOperation OverflowReturn,
+        IVariableDeclaratorOperation QuotientDeclaration,
+        IBinaryOperation Division,
+        IReturnOperation FinalReturn);
+
+    internal sealed record GuardedUnsignedWordDivisionShape(
+        IVariableDeclaratorOperation DividendDeclaration,
+        IVariableDeclaratorOperation DivisorDeclaration,
+        IConditionalOperation DivideByZeroGuard,
+        IReturnOperation DivideByZeroReturn,
+        IVariableDeclaratorOperation QuotientDeclaration,
+        IBinaryOperation Division,
+        IReturnOperation FinalReturn);
+
+    internal sealed record GuardedWordRemainderShape(
+        IVariableDeclaratorOperation DividendDeclaration,
+        IVariableDeclaratorOperation DivisorDeclaration,
+        IConditionalOperation RemainderByZeroGuard,
+        IReturnOperation RemainderByZeroReturn,
+        IConditionalOperation OverflowGuard,
+        IReturnOperation OverflowReturn,
+        IVariableDeclaratorOperation RemainderDeclaration,
+        IBinaryOperation Remainder,
+        IReturnOperation FinalReturn);
+
+    internal sealed record GuardedUnsignedWordRemainderShape(
+        IVariableDeclaratorOperation DividendDeclaration,
+        IVariableDeclaratorOperation DivisorDeclaration,
+        IConditionalOperation RemainderByZeroGuard,
+        IReturnOperation RemainderByZeroReturn,
+        IVariableDeclaratorOperation RemainderDeclaration,
+        IBinaryOperation Remainder,
+        IReturnOperation FinalReturn);
 
     public static bool TryGetScalarTupleLocalCopy(IOperation? body, IMethodSymbol method,
         out TupleLocalCopyShape? shape)
@@ -97,8 +138,14 @@ internal static class RoslynScalarOperationFacts
 
         static bool IsSupportedTupleType(INamedTypeSymbol type) =>
             type.TypeArguments.Length == 2 &&
-            type.TypeArguments[0].SpecialType == SpecialType.System_Byte &&
-            type.TypeArguments[1].SpecialType is SpecialType.System_Byte or SpecialType.System_SByte;
+            IsSupportedTupleLane(type.TypeArguments[0]) &&
+            IsSupportedTupleLane(type.TypeArguments[1]);
+
+        static bool IsSupportedTupleLane(ITypeSymbol type) =>
+            type.SpecialType is SpecialType.System_Byte or SpecialType.System_SByte or
+                SpecialType.System_UInt16 or SpecialType.System_Int16 or SpecialType.System_Char or
+                SpecialType.System_UInt32 or SpecialType.System_Int32 or
+                SpecialType.System_UInt64 or SpecialType.System_Int64 or SpecialType.System_Boolean;
 
         static bool SameTupleLanes(INamedTypeSymbol first, INamedTypeSymbol second) =>
             IsValueTuple2(first) && IsValueTuple2(second) &&
@@ -107,6 +154,379 @@ internal static class RoslynScalarOperationFacts
     }
     public const int MaxEarlyReturnGuards = 4;
     public const int MaxStaticForIterations = 16;
+
+    /// <summary>
+    /// Recognizes the complete guarded signed-word division profile. This is
+    /// operation-shape based and intentionally does not bind to a method name.
+    /// The only Divide operation admitted by the caller is the returned exact
+    /// operation node; the guard returns remain part of the source behavior.
+    /// </summary>
+    public static bool TryGetGuardedWordDivision(IOperation? body, IMethodSymbol method,
+        out GuardedWordDivisionShape? shape)
+    {
+        shape = null;
+        if (method.ReturnType.SpecialType != SpecialType.System_UInt64 || method.Parameters.Length != 2 ||
+            method.Parameters.Any(parameter => parameter.Type.SpecialType != SpecialType.System_UInt64))
+            return false;
+        IOperation[]? statements = body switch
+        {
+            IMethodBodyOperation { BlockBody: IBlockOperation block } => block.Operations.ToArray(),
+            IBlockOperation block => block.Operations.ToArray(),
+            _ => null
+        };
+        if (statements is not { Length: 6 } ||
+            statements[0] is not IVariableDeclarationGroupOperation
+                { Declarations.Length: 1, Declarations: [var dividendDeclaration] } ||
+            dividendDeclaration.Declarators.Length != 1 ||
+            dividendDeclaration.Declarators[0] is not
+                { Initializer.Value: { } dividendInitializer } dividendVariable ||
+            dividendVariable.Symbol.Type.SpecialType != SpecialType.System_Int32 ||
+            !TryLowSigned32Parameter(dividendInitializer, method.Parameters[0]) ||
+            statements[1] is not IVariableDeclarationGroupOperation
+                { Declarations.Length: 1, Declarations: [var divisorDeclaration] } ||
+            divisorDeclaration.Declarators.Length != 1 ||
+            divisorDeclaration.Declarators[0] is not
+                { Initializer.Value: { } divisorInitializer } divisorVariable ||
+            divisorVariable.Symbol.Type.SpecialType != SpecialType.System_Int32 ||
+            !TryLowSigned32Parameter(divisorInitializer, method.Parameters[1]) ||
+            statements[2] is not IConditionalOperation
+                { WhenFalse: null, Syntax: Microsoft.CodeAnalysis.CSharp.Syntax.IfStatementSyntax } zeroGuard ||
+            SingleIfBranchStatement(zeroGuard.WhenTrue) is not IReturnOperation
+                { ReturnedValue.Type.SpecialType: SpecialType.System_UInt64 } zeroReturn ||
+            !IsLocalConstantEquality(zeroGuard.Condition, divisorVariable.Symbol, 0) ||
+            !IsUnsigned64Constant(zeroReturn.ReturnedValue, ulong.MaxValue) ||
+            statements[3] is not IConditionalOperation
+                { WhenFalse: null, Syntax: Microsoft.CodeAnalysis.CSharp.Syntax.IfStatementSyntax } overflowGuard ||
+            SingleIfBranchStatement(overflowGuard.WhenTrue) is not IReturnOperation
+                { ReturnedValue.Type.SpecialType: SpecialType.System_UInt64 } overflowReturn ||
+            !IsIntMinDivisorMinusOneCondition(overflowGuard.Condition, dividendVariable.Symbol,
+                divisorVariable.Symbol) ||
+            !IsSignExtendedMinimumWordReturn(overflowReturn.ReturnedValue) ||
+            statements[4] is not IVariableDeclarationGroupOperation
+                { Declarations.Length: 1, Declarations: [var quotientDeclaration] } ||
+            quotientDeclaration.Declarators.Length != 1 ||
+            quotientDeclaration.Declarators[0] is not
+                { Initializer.Value: IBinaryOperation { OperatorKind: BinaryOperatorKind.Divide,
+                    OperatorMethod: null, IsChecked: false, IsLifted: false,
+                    Type.SpecialType: SpecialType.System_Int32,
+                    LeftOperand: ILocalReferenceOperation left,
+                    RightOperand: ILocalReferenceOperation right } division } quotientVariable ||
+            quotientVariable.Symbol.Type.SpecialType != SpecialType.System_Int32 ||
+            !SymbolEqualityComparer.Default.Equals(left.Local, dividendVariable.Symbol) ||
+            !SymbolEqualityComparer.Default.Equals(right.Local, divisorVariable.Symbol) ||
+            statements[5] is not IReturnOperation
+                { ReturnedValue: { Type.SpecialType: SpecialType.System_UInt64 } finalValue } finalReturn ||
+            !IsSignExtendedInt32Return(finalValue, quotientVariable.Symbol))
+            return false;
+
+        shape = new(dividendVariable, divisorVariable, zeroGuard, zeroReturn, overflowGuard,
+            overflowReturn, quotientVariable, division, finalReturn);
+        return true;
+    }
+
+    /// <summary>Recognizes only the complete guarded unsigned-word quotient source shape.</summary>
+    public static bool TryGetGuardedUnsignedWordDivision(IOperation? body, IMethodSymbol method,
+        out GuardedUnsignedWordDivisionShape? shape)
+    {
+        shape = null;
+        if (method.ReturnType.SpecialType != SpecialType.System_UInt64 || method.Parameters.Length != 2 ||
+            method.Parameters.Any(parameter => parameter.Type.SpecialType != SpecialType.System_UInt64))
+            return false;
+        IOperation[]? statements = body switch
+        {
+            IMethodBodyOperation { BlockBody: IBlockOperation block } => block.Operations.ToArray(),
+            IBlockOperation block => block.Operations.ToArray(),
+            _ => null
+        };
+        if (statements is not { Length: 5 } ||
+            statements[0] is not IVariableDeclarationGroupOperation
+                { Declarations.Length: 1, Declarations: [var dividendDeclaration] } ||
+            dividendDeclaration.Declarators.Length != 1 ||
+            dividendDeclaration.Declarators[0] is not
+                { Initializer.Value: { } dividendInitializer } dividendVariable ||
+            dividendVariable.Symbol.Type.SpecialType != SpecialType.System_UInt32 ||
+            !TryLowUnsigned32Parameter(dividendInitializer, method.Parameters[0]) ||
+            statements[1] is not IVariableDeclarationGroupOperation
+                { Declarations.Length: 1, Declarations: [var divisorDeclaration] } ||
+            divisorDeclaration.Declarators.Length != 1 ||
+            divisorDeclaration.Declarators[0] is not
+                { Initializer.Value: { } divisorInitializer } divisorVariable ||
+            divisorVariable.Symbol.Type.SpecialType != SpecialType.System_UInt32 ||
+            !TryLowUnsigned32Parameter(divisorInitializer, method.Parameters[1]) ||
+            statements[2] is not IConditionalOperation
+                { WhenFalse: null, Syntax: IfStatementSyntax } zeroGuard ||
+            SingleIfBranchStatement(zeroGuard.WhenTrue) is not IReturnOperation
+                { ReturnedValue.Type.SpecialType: SpecialType.System_UInt64 } zeroReturn ||
+            !IsUnsignedLocalConstantEquality(zeroGuard.Condition, divisorVariable.Symbol, 0) ||
+            !IsUnsigned64Constant(zeroReturn.ReturnedValue, ulong.MaxValue) ||
+            statements[3] is not IVariableDeclarationGroupOperation
+                { Declarations.Length: 1, Declarations: [var quotientDeclaration] } ||
+            quotientDeclaration.Declarators.Length != 1 ||
+            quotientDeclaration.Declarators[0] is not
+                { Initializer.Value: IBinaryOperation { OperatorKind: BinaryOperatorKind.Divide,
+                    OperatorMethod: null, IsChecked: false, IsLifted: false,
+                    Type.SpecialType: SpecialType.System_UInt32,
+                    LeftOperand: ILocalReferenceOperation left,
+                    RightOperand: ILocalReferenceOperation right } division } quotientVariable ||
+            quotientVariable.Symbol.Type.SpecialType != SpecialType.System_UInt32 ||
+            !SymbolEqualityComparer.Default.Equals(left.Local, dividendVariable.Symbol) ||
+            !SymbolEqualityComparer.Default.Equals(right.Local, divisorVariable.Symbol) ||
+            statements[4] is not IReturnOperation
+                { ReturnedValue.Type.SpecialType: SpecialType.System_UInt64 } finalReturn ||
+            !IsSignExtendedLocalWordReturn(finalReturn.ReturnedValue, quotientVariable.Symbol))
+            return false;
+
+        shape = new(dividendVariable, divisorVariable, zeroGuard, zeroReturn, quotientVariable,
+            division, finalReturn);
+        return true;
+    }
+
+    /// <summary>
+    /// Recognizes the complete guarded signed-word remainder profile. Admission
+    /// is based on the typed source body and not a method name; the remainder
+    /// operator is the only one admitted by the caller.
+    /// </summary>
+    public static bool TryGetGuardedWordRemainder(IOperation? body, IMethodSymbol method,
+        out GuardedWordRemainderShape? shape)
+    {
+        shape = null;
+        if (method.ReturnType.SpecialType != SpecialType.System_UInt64 || method.Parameters.Length != 2 ||
+            method.Parameters.Any(parameter => parameter.Type.SpecialType != SpecialType.System_UInt64))
+            return false;
+        IOperation[]? statements = body switch
+        {
+            IMethodBodyOperation { BlockBody: IBlockOperation block } => block.Operations.ToArray(),
+            IBlockOperation block => block.Operations.ToArray(),
+            _ => null
+        };
+        if (statements is not { Length: 6 } ||
+            statements[0] is not IVariableDeclarationGroupOperation
+                { Declarations.Length: 1, Declarations: [var dividendDeclaration] } ||
+            dividendDeclaration.Declarators.Length != 1 ||
+            dividendDeclaration.Declarators[0] is not
+                { Initializer.Value: { } dividendInitializer } dividendVariable ||
+            dividendVariable.Symbol.Type.SpecialType != SpecialType.System_Int32 ||
+            !TryLowSigned32Parameter(dividendInitializer, method.Parameters[0]) ||
+            statements[1] is not IVariableDeclarationGroupOperation
+                { Declarations.Length: 1, Declarations: [var divisorDeclaration] } ||
+            divisorDeclaration.Declarators.Length != 1 ||
+            divisorDeclaration.Declarators[0] is not
+                { Initializer.Value: { } divisorInitializer } divisorVariable ||
+            divisorVariable.Symbol.Type.SpecialType != SpecialType.System_Int32 ||
+            !TryLowSigned32Parameter(divisorInitializer, method.Parameters[1]) ||
+            statements[2] is not IConditionalOperation
+                { WhenFalse: null, Syntax: Microsoft.CodeAnalysis.CSharp.Syntax.IfStatementSyntax } zeroGuard ||
+            SingleIfBranchStatement(zeroGuard.WhenTrue) is not IReturnOperation
+                { ReturnedValue.Type.SpecialType: SpecialType.System_UInt64 } zeroReturn ||
+            !IsLocalConstantEquality(zeroGuard.Condition, divisorVariable.Symbol, 0) ||
+            !IsSignExtendedInt32LocalWordReturn(zeroReturn.ReturnedValue, dividendVariable.Symbol) ||
+            statements[3] is not IConditionalOperation
+                { WhenFalse: null, Syntax: Microsoft.CodeAnalysis.CSharp.Syntax.IfStatementSyntax } overflowGuard ||
+            SingleIfBranchStatement(overflowGuard.WhenTrue) is not IReturnOperation
+                { ReturnedValue.Type.SpecialType: SpecialType.System_UInt64 } overflowReturn ||
+            !IsIntMinDivisorMinusOneCondition(overflowGuard.Condition, dividendVariable.Symbol,
+                divisorVariable.Symbol) ||
+            !IsUnsigned64Constant(overflowReturn.ReturnedValue, 0) ||
+            statements[4] is not IVariableDeclarationGroupOperation
+                { Declarations.Length: 1, Declarations: [var remainderDeclaration] } ||
+            remainderDeclaration.Declarators.Length != 1 ||
+            remainderDeclaration.Declarators[0] is not
+                { Initializer.Value: IBinaryOperation { OperatorKind: BinaryOperatorKind.Remainder,
+                    OperatorMethod: null, IsChecked: false, IsLifted: false,
+                    Type.SpecialType: SpecialType.System_Int32,
+                    LeftOperand: ILocalReferenceOperation left,
+                    RightOperand: ILocalReferenceOperation right } remainder } remainderVariable ||
+            remainderVariable.Symbol.Type.SpecialType != SpecialType.System_Int32 ||
+            !SymbolEqualityComparer.Default.Equals(left.Local, dividendVariable.Symbol) ||
+            !SymbolEqualityComparer.Default.Equals(right.Local, divisorVariable.Symbol) ||
+            statements[5] is not IReturnOperation
+                { ReturnedValue: { Type.SpecialType: SpecialType.System_UInt64 } finalValue } finalReturn ||
+            !IsSignExtendedInt32Return(finalValue, remainderVariable.Symbol))
+            return false;
+
+        shape = new(dividendVariable, divisorVariable, zeroGuard, zeroReturn, overflowGuard,
+            overflowReturn, remainderVariable, remainder, finalReturn);
+        return true;
+    }
+
+    /// <summary>Recognizes only the full guarded unsigned-word remainder body.</summary>
+    public static bool TryGetGuardedUnsignedWordRemainder(IOperation? body, IMethodSymbol method,
+        out GuardedUnsignedWordRemainderShape? shape)
+    {
+        shape = null;
+        if (method.ReturnType.SpecialType != SpecialType.System_UInt64 || method.Parameters.Length != 2 ||
+            method.Parameters.Any(parameter => parameter.Type.SpecialType != SpecialType.System_UInt64))
+            return false;
+        IOperation[]? statements = body switch
+        {
+            IMethodBodyOperation { BlockBody: IBlockOperation block } => block.Operations.ToArray(),
+            IBlockOperation block => block.Operations.ToArray(),
+            _ => null
+        };
+        if (statements is not { Length: 5 } ||
+            statements[0] is not IVariableDeclarationGroupOperation
+                { Declarations.Length: 1, Declarations: [var dividendDeclaration] } ||
+            dividendDeclaration.Declarators.Length != 1 ||
+            dividendDeclaration.Declarators[0] is not
+                { Initializer.Value: { } dividendInitializer } dividendVariable ||
+            dividendVariable.Symbol.Type.SpecialType != SpecialType.System_UInt32 ||
+            !TryLowUnsigned32Parameter(dividendInitializer, method.Parameters[0]) ||
+            statements[1] is not IVariableDeclarationGroupOperation
+                { Declarations.Length: 1, Declarations: [var divisorDeclaration] } ||
+            divisorDeclaration.Declarators.Length != 1 ||
+            divisorDeclaration.Declarators[0] is not
+                { Initializer.Value: { } divisorInitializer } divisorVariable ||
+            divisorVariable.Symbol.Type.SpecialType != SpecialType.System_UInt32 ||
+            !TryLowUnsigned32Parameter(divisorInitializer, method.Parameters[1]) ||
+            statements[2] is not IConditionalOperation
+                { WhenFalse: null, Syntax: Microsoft.CodeAnalysis.CSharp.Syntax.IfStatementSyntax } zeroGuard ||
+            SingleIfBranchStatement(zeroGuard.WhenTrue) is not IReturnOperation
+                { ReturnedValue.Type.SpecialType: SpecialType.System_UInt64 } zeroReturn ||
+            !IsUnsignedLocalConstantEquality(zeroGuard.Condition, divisorVariable.Symbol, 0) ||
+            !IsSignExtendedLocalWordReturn(zeroReturn.ReturnedValue, dividendVariable.Symbol) ||
+            statements[3] is not IVariableDeclarationGroupOperation
+                { Declarations.Length: 1, Declarations: [var remainderDeclaration] } ||
+            remainderDeclaration.Declarators.Length != 1 ||
+            remainderDeclaration.Declarators[0] is not
+                { Initializer.Value: IBinaryOperation { OperatorKind: BinaryOperatorKind.Remainder,
+                    OperatorMethod: null, IsChecked: false, IsLifted: false,
+                    Type.SpecialType: SpecialType.System_UInt32,
+                    LeftOperand: ILocalReferenceOperation left,
+                    RightOperand: ILocalReferenceOperation right } remainder } remainderVariable ||
+            remainderVariable.Symbol.Type.SpecialType != SpecialType.System_UInt32 ||
+            !SymbolEqualityComparer.Default.Equals(left.Local, dividendVariable.Symbol) ||
+            !SymbolEqualityComparer.Default.Equals(right.Local, divisorVariable.Symbol) ||
+            statements[4] is not IReturnOperation
+                { ReturnedValue: { Type.SpecialType: SpecialType.System_UInt64 } } finalReturn ||
+            !IsSignExtendedLocalWordReturn(finalReturn.ReturnedValue, remainderVariable.Symbol))
+            return false;
+
+        shape = new(dividendVariable, divisorVariable, zeroGuard, zeroReturn,
+            remainderVariable, remainder, finalReturn);
+        return true;
+    }
+
+    private static bool TryLowUnsigned32Parameter(IOperation operation, IParameterSymbol parameter) =>
+        operation is IConversionOperation
+        {
+            Type.SpecialType: SpecialType.System_UInt32, OperatorMethod: null, IsChecked: false,
+            Operand: IParameterReferenceOperation reference
+        } && SymbolEqualityComparer.Default.Equals(reference.Parameter, parameter);
+
+    private static bool IsUnsignedLocalConstantEquality(IOperation operation, ILocalSymbol local, uint constant) =>
+        operation is IBinaryOperation
+        {
+            OperatorKind: BinaryOperatorKind.Equals, OperatorMethod: null, IsChecked: false,
+            IsLifted: false, Type.SpecialType: SpecialType.System_Boolean,
+            LeftOperand: ILocalReferenceOperation reference, RightOperand: { } right
+        } && SymbolEqualityComparer.Default.Equals(reference.Local, local) &&
+        right.ConstantValue is { HasValue: true, Value: uint value } && value == constant;
+
+    private static bool IsSignExtendedLocalWordReturn(IOperation? operation, ILocalSymbol quotient) =>
+        operation is IInvocationOperation
+        {
+            TargetMethod: { IsStatic: true, IsGenericMethod: false,
+                ReturnType.SpecialType: SpecialType.System_UInt64, Parameters.Length: 1 } target,
+            Arguments.Length: 1
+        } invocation && target.Parameters[0].Type.SpecialType == SpecialType.System_UInt32 &&
+        operation.Type?.SpecialType == SpecialType.System_UInt64 &&
+        invocation.Arguments[0].Value is ILocalReferenceOperation reference &&
+        SymbolEqualityComparer.Default.Equals(reference.Local, quotient) &&
+        HasExactSignExtensionBody(target);
+
+    private static bool IsSignExtendedInt32LocalWordReturn(IOperation? operation, ILocalSymbol value) =>
+        operation is IInvocationOperation
+        {
+            TargetMethod: { IsStatic: true, IsGenericMethod: false,
+                ReturnType.SpecialType: SpecialType.System_UInt64, Parameters.Length: 1 } target,
+            Arguments.Length: 1
+        } invocation && target.Parameters[0].Type.SpecialType == SpecialType.System_UInt32 &&
+        operation.Type?.SpecialType == SpecialType.System_UInt64 &&
+        invocation.Arguments[0].Value is IConversionOperation
+        {
+            Type.SpecialType: SpecialType.System_UInt32, OperatorMethod: null, IsChecked: false,
+            Operand: ILocalReferenceOperation reference
+        } && reference.Type?.SpecialType == SpecialType.System_Int32 &&
+        SymbolEqualityComparer.Default.Equals(reference.Local, value) &&
+        HasExactSignExtensionBody(target);
+
+    private static bool TryLowSigned32Parameter(IOperation operation, IParameterSymbol parameter) =>
+        operation is IConversionOperation
+        {
+            Type.SpecialType: SpecialType.System_Int32, OperatorMethod: null, IsChecked: false,
+            Operand: IConversionOperation
+            {
+                Type.SpecialType: SpecialType.System_UInt32, OperatorMethod: null, IsChecked: false,
+                Operand: IParameterReferenceOperation reference
+            }
+        } && SymbolEqualityComparer.Default.Equals(reference.Parameter, parameter);
+
+    private static bool IsLocalConstantEquality(IOperation operation, ILocalSymbol local, int constant) =>
+        operation is IBinaryOperation
+        {
+            OperatorKind: BinaryOperatorKind.Equals, OperatorMethod: null, IsChecked: false,
+            IsLifted: false, Type.SpecialType: SpecialType.System_Boolean,
+            LeftOperand: ILocalReferenceOperation reference, RightOperand: { } right
+        } && SymbolEqualityComparer.Default.Equals(reference.Local, local) &&
+        right.ConstantValue is { HasValue: true, Value: int value } && value == constant;
+
+    private static bool IsIntMinDivisorMinusOneCondition(IOperation operation,
+        ILocalSymbol dividend, ILocalSymbol divisor) =>
+        operation is IBinaryOperation
+        {
+            OperatorKind: BinaryOperatorKind.ConditionalAnd, OperatorMethod: null, IsChecked: false,
+            IsLifted: false, Type.SpecialType: SpecialType.System_Boolean,
+            LeftOperand: { } left, RightOperand: { } right
+        } && IsLocalConstantEquality(left, dividend, int.MinValue) &&
+        IsLocalConstantEquality(right, divisor, -1);
+
+    private static bool IsUnsigned64Constant(IOperation? operation, ulong expected) =>
+        operation?.Type?.SpecialType == SpecialType.System_UInt64 &&
+        operation.ConstantValue is { HasValue: true, Value: ulong value } && value == expected;
+
+    private static bool IsSignExtendedMinimumWordReturn(IOperation? operation) =>
+        operation is IInvocationOperation
+        {
+            TargetMethod: { IsStatic: true, IsGenericMethod: false,
+                ReturnType.SpecialType: SpecialType.System_UInt64, Parameters.Length: 1 } target,
+            Arguments.Length: 1
+        } invocation && target.Parameters[0].Type.SpecialType == SpecialType.System_UInt32 &&
+        operation.Type?.SpecialType == SpecialType.System_UInt64 &&
+        invocation.Arguments[0].Value.ConstantValue is { HasValue: true, Value: uint value } &&
+        value == 0x8000_0000u && HasExactSignExtensionBody(target);
+
+    private static bool HasExactSignExtensionBody(IMethodSymbol method)
+    {
+        if (method.DeclaringSyntaxReferences.Length != 1 ||
+            method.DeclaringSyntaxReferences[0].GetSyntax() is not MethodDeclarationSyntax declaration ||
+            declaration.ParameterList.Parameters.Count != 1 ||
+            method.Parameters.Length != 1 ||
+            method.Parameters[0].Type.SpecialType != SpecialType.System_UInt32 ||
+            method.ReturnType.SpecialType != SpecialType.System_UInt64 ||
+            method.IsGenericMethod || !method.IsStatic)
+            return false;
+
+        ExpressionSyntax? expression = declaration.ExpressionBody?.Expression ??
+            (declaration.Body?.Statements is [ReturnStatementSyntax { Expression: { } returned }]
+                ? returned : null);
+        string parameterName = method.Parameters[0].Name;
+        // The primitive signature fixes every cast as a built-in conversion;
+        // this exact syntax proves unchecked u32 -> i32 -> i64 -> u64 extension.
+        return expression is not null &&
+            expression.WithoutTrivia().ToString() ==
+            $"unchecked((ulong)(long)(int){parameterName})";
+    }
+
+    private static bool IsSignExtendedInt32Return(IOperation operation, ILocalSymbol quotient) =>
+        operation is IConversionOperation
+        {
+            Type.SpecialType: SpecialType.System_UInt64, OperatorMethod: null, IsChecked: false,
+            Operand: IConversionOperation
+            {
+                Type.SpecialType: SpecialType.System_Int64, OperatorMethod: null, IsChecked: false,
+                Operand: ILocalReferenceOperation reference
+            }
+        } && SymbolEqualityComparer.Default.Equals(reference.Local, quotient);
 
     public static bool TryGetEarlyReturnGuardSequence(IOperation? body, ITypeSymbol returnType,
         out IReadOnlyList<(IConditionalOperation Guard, IOperation ReturnValue)>? guards,
@@ -168,20 +588,19 @@ internal static class RoslynScalarOperationFacts
             forLoop.Syntax is not Microsoft.CodeAnalysis.CSharp.Syntax.ForStatementSyntax
                 { Condition: not null, Initializers.Count: 0, Incrementors.Count: 1 } ||
             forLoop.Condition is not IBinaryOperation condition ||
-            condition.OperatorKind != BinaryOperatorKind.LessThan || condition.OperatorMethod is not null ||
+            condition.OperatorMethod is not null ||
             condition.LeftOperand is not ILocalReferenceOperation inductionReference ||
             !IsInt32(inductionReference.Local.Type) || !IsInt32(condition.RightOperand.Type) ||
-            condition.RightOperand.ConstantValue is not { HasValue: true, Value: int bound } ||
-            bound is < 0 or > MaxStaticForIterations || forLoop.ConditionLocals.Length != 0 ||
+            forLoop.ConditionLocals.Length != 0 ||
             forLoop.Locals.Length != 1 || forLoop.Before.Length != 1 ||
             forLoop.Before[0] is not IVariableDeclarationGroupOperation inductionDeclaration ||
             inductionDeclaration.Declarations.Length != 1 || inductionDeclaration.Declarations[0].Declarators.Length != 1 ||
-            inductionDeclaration.Declarations[0].Declarators[0] is not
-                { Initializer: { Value.ConstantValue: { HasValue: true, Value: int start } } } inductionVariable ||
-            start != 0 || !SymbolEqualityComparer.Default.Equals(inductionVariable.Symbol, inductionReference.Local) ||
+            inductionDeclaration.Declarations[0].Declarators[0] is not { Initializer: { Value: { } inductionStart } } inductionVariable ||
+            inductionStart.ConstantValue is not { HasValue: true, Value: int start } ||
+            !SymbolEqualityComparer.Default.Equals(inductionVariable.Symbol, inductionReference.Local) ||
             !SymbolEqualityComparer.Default.Equals(forLoop.Locals[0], inductionVariable.Symbol) ||
             forLoop.AtLoopBottom.Length != 1 ||
-            UnwrapIncrement(forLoop.AtLoopBottom[0]) is not { Kind: OperationKind.Increment, IsChecked: false,
+            UnwrapIncrement(forLoop.AtLoopBottom[0]) is not { IsChecked: false,
                 OperatorMethod: null, Target: ILocalReferenceOperation incrementTarget } incrementOperation ||
             !SymbolEqualityComparer.Default.Equals(incrementTarget.Local, inductionVariable.Symbol) ||
             UnwrapSingleLoopStatement(forLoop.Body) is not ISimpleAssignmentOperation assignment ||
@@ -192,19 +611,30 @@ internal static class RoslynScalarOperationFacts
             !IsScalar(variable.Symbol.Type))
             return false;
 
+        int? constantBound = condition.RightOperand.ConstantValue is { HasValue: true, Value: int boundValue }
+            ? boundValue : null;
+        bool ascending = condition.OperatorKind == BinaryOperatorKind.LessThan &&
+            constantBound is >= 0 and <= MaxStaticForIterations && start == 0 &&
+            incrementOperation.Kind == OperationKind.Increment;
+        bool descending = condition.OperatorKind == BinaryOperatorKind.GreaterThan &&
+            constantBound == 0 && start is >= 0 and <= MaxStaticForIterations &&
+            incrementOperation.Kind == OperationKind.Decrement && incrementOperation.IsPostfix;
+        if (!ascending && !descending) return false;
+
         accumulator = variable.Symbol;
         accumulatorInitializer = initializer;
         loop = forLoop;
         induction = inductionVariable.Symbol;
         increment = incrementOperation;
         update = assignment;
-        iterationCount = bound;
+        iterationCount = ascending ? constantBound!.Value : start;
         return true;
     }
 
     public static bool TryGetBoundedScalarForLoopWithTwoRecurrences(IOperation? body, ITypeSymbol returnType,
         out ILocalSymbol? firstAccumulator, out IOperation? firstInitializer,
         out ILocalSymbol? secondAccumulator, out IOperation? secondInitializer,
+        out IOperation? returnedValue,
         out IForLoopOperation? loop, out ILocalSymbol? induction,
         out IIncrementOrDecrementOperation? increment,
         out ISimpleAssignmentOperation? firstUpdate, out ISimpleAssignmentOperation? secondUpdate,
@@ -214,6 +644,7 @@ internal static class RoslynScalarOperationFacts
         firstInitializer = null;
         secondAccumulator = null;
         secondInitializer = null;
+        returnedValue = null;
         loop = null;
         induction = null;
         increment = null;
@@ -228,8 +659,9 @@ internal static class RoslynScalarOperationFacts
             declarations.Declarations[0].Declarators[1] is not
                 { Initializer: { Value: { } initializer1 } } secondVariable ||
             block.Operations[1] is not IForLoopOperation forLoop ||
-            block.Operations[2] is not IReturnOperation { ReturnedValue: ILocalReferenceOperation returned } ||
-            !SymbolEqualityComparer.Default.Equals(firstVariable.Symbol, returned.Local) ||
+            block.Operations[2] is not IReturnOperation { ReturnedValue: { } result } ||
+            !SymbolEqualityComparer.Default.Equals(result.Type, returnType) ||
+            !UsesOnlyRecurrenceLocals(result, firstVariable.Symbol, secondVariable.Symbol) ||
             !SymbolEqualityComparer.Default.Equals(firstVariable.Symbol.Type, returnType) ||
             !SymbolEqualityComparer.Default.Equals(secondVariable.Symbol.Type, returnType) ||
             !SymbolEqualityComparer.Default.Equals(initializer0.Type, returnType) ||
@@ -242,8 +674,7 @@ internal static class RoslynScalarOperationFacts
             forLoop.LoopKind != LoopKind.For ||
             forLoop.Syntax is not Microsoft.CodeAnalysis.CSharp.Syntax.ForStatementSyntax
                 { Condition: not null, Initializers.Count: 0, Incrementors.Count: 1 } ||
-            forLoop.Condition is not IBinaryOperation condition ||
-            condition.OperatorKind != BinaryOperatorKind.LessThan || condition.OperatorMethod is not null ||
+            forLoop.Condition is not IBinaryOperation condition || condition.OperatorMethod is not null ||
             condition.LeftOperand is not ILocalReferenceOperation inductionReference ||
             !IsInt32(inductionReference.Local.Type) || !IsInt32(condition.RightOperand.Type) ||
             condition.RightOperand.ConstantValue is not { HasValue: true, Value: int bound } ||
@@ -253,26 +684,62 @@ internal static class RoslynScalarOperationFacts
             inductionDeclaration.Declarations.Length != 1 || inductionDeclaration.Declarations[0].Declarators.Length != 1 ||
             inductionDeclaration.Declarations[0].Declarators[0] is not
                 { Initializer: { Value.ConstantValue: { HasValue: true, Value: int start } } } inductionVariable ||
-            start != 0 || !SymbolEqualityComparer.Default.Equals(inductionVariable.Symbol, inductionReference.Local) ||
+            !SymbolEqualityComparer.Default.Equals(inductionVariable.Symbol, inductionReference.Local) ||
             !SymbolEqualityComparer.Default.Equals(forLoop.Locals[0], inductionVariable.Symbol) ||
             forLoop.AtLoopBottom.Length != 1 ||
-            UnwrapIncrement(forLoop.AtLoopBottom[0]) is not { Kind: OperationKind.Increment, IsChecked: false,
+            UnwrapIncrement(forLoop.AtLoopBottom[0]) is not { IsChecked: false,
                 OperatorMethod: null, Target: ILocalReferenceOperation incrementTarget } incrementOperation ||
             !SymbolEqualityComparer.Default.Equals(incrementTarget.Local, inductionVariable.Symbol) ||
             !IsScalar(returnType))
             return false;
 
+        int? constantBound = condition.RightOperand.ConstantValue is { HasValue: true, Value: int boundValue }
+            ? boundValue : null;
+        bool ascending = condition.OperatorKind == BinaryOperatorKind.LessThan &&
+            constantBound is >= 0 and <= MaxStaticForIterations && start == 0 &&
+            incrementOperation.Kind == OperationKind.Increment;
+        bool descending = condition.OperatorKind == BinaryOperatorKind.GreaterThan && constantBound == 0 &&
+            start is >= 0 and <= MaxStaticForIterations &&
+            incrementOperation.Kind == OperationKind.Decrement && incrementOperation.IsPostfix;
+        if (!ascending && !descending) return false;
+
         firstAccumulator = firstVariable.Symbol;
         firstInitializer = initializer0;
         secondAccumulator = secondVariable.Symbol;
         secondInitializer = initializer1;
+        returnedValue = result;
         loop = forLoop;
         induction = inductionVariable.Symbol;
         increment = incrementOperation;
         firstUpdate = assignment0;
         secondUpdate = assignment1;
-        iterationCount = bound;
+        iterationCount = ascending ? constantBound!.Value : start;
         return true;
+    }
+
+    private static bool UsesOnlyRecurrenceLocals(IOperation expression,
+        ILocalSymbol firstAccumulator, ILocalSymbol secondAccumulator)
+    {
+        if (expression.Type is null || !IsScalar(expression.Type)) return false;
+        bool referencesAccumulator = false;
+        Stack<IOperation> pending = new();
+        pending.Push(expression);
+        while (pending.TryPop(out IOperation? operation))
+        {
+            switch (operation)
+            {
+                case ILocalReferenceOperation local:
+                    if (!SymbolEqualityComparer.Default.Equals(local.Local, firstAccumulator) &&
+                        !SymbolEqualityComparer.Default.Equals(local.Local, secondAccumulator))
+                        return false;
+                    referencesAccumulator = true;
+                    break;
+                case IParameterReferenceOperation:
+                    return false;
+            }
+            foreach (IOperation child in operation.ChildOperations) pending.Push(child);
+        }
+        return referencesAccumulator;
     }
 
     private static bool TryGetTwoLoopAssignments(IOperation body, ILocalSymbol first, ILocalSymbol second,
@@ -479,6 +946,141 @@ internal static class RoslynScalarOperationFacts
     public static int IntegralConstantArmCount(ISwitchExpressionOperation operation) =>
         operation.Arms.Length - 1;
 
+    public static bool TryGetBoundedIntegralConstantSwitchStatement(IOperation? operation,
+        ITypeSymbol returnType, out ISwitchOperation switchStatement, out int constantCaseCount)
+    {
+        switchStatement = null!;
+        constantCaseCount = 0;
+        if (operation is not ISwitchOperation candidate ||
+            candidate.Syntax is not Microsoft.CodeAnalysis.CSharp.Syntax.SwitchStatementSyntax ||
+            !IsIntegral(candidate.Value.Type) || !IsScalarSwitchResult(returnType) ||
+            candidate.Cases.Length is < 2 or > 5)
+            return false;
+
+        int labelCount = candidate.Cases.Length - 1;
+        HashSet<object?> constants = [];
+        for (int i = 0; i < candidate.Cases.Length; i++)
+        {
+            ISwitchCaseOperation @case = candidate.Cases[i];
+            if (@case.Clauses.Length != 1 || @case.Body.Length != 1 ||
+                @case.Body[0] is not IReturnOperation { ReturnedValue: { } returnValue } ||
+                !SymbolEqualityComparer.Default.Equals(returnValue.Type, returnType))
+                return false;
+
+            if (i < labelCount)
+            {
+                if (@case.Clauses[0] is not ISingleValueCaseClauseOperation
+                    { Value.ConstantValue.HasValue: true } clause ||
+                    clause.Syntax is not Microsoft.CodeAnalysis.CSharp.Syntax.CaseSwitchLabelSyntax ||
+                    !SymbolEqualityComparer.Default.Equals(clause.Value.Type, candidate.Value.Type) ||
+                    !constants.Add(clause.Value.ConstantValue.Value))
+                    return false;
+            }
+            else if (@case.Clauses[0] is not IDefaultCaseClauseOperation ||
+                     @case.Clauses[0].Syntax is not Microsoft.CodeAnalysis.CSharp.Syntax.DefaultSwitchLabelSyntax)
+                return false;
+        }
+
+        switchStatement = candidate;
+        constantCaseCount = labelCount;
+        return true;
+    }
+
+    public static bool TryGetAssignedLocalSwitchMerge(ISwitchOperation operation,
+        ITypeSymbol resultType, out ILocalSymbol? target,
+        out IReadOnlyList<ISimpleAssignmentOperation>? assignments)
+    {
+        target = null;
+        assignments = null;
+        if (operation.Syntax is not Microsoft.CodeAnalysis.CSharp.Syntax.SwitchStatementSyntax ||
+            !IsIntegral(operation.Value.Type) || !IsScalarSwitchResult(resultType) ||
+            operation.Cases.Length is < 2 or > 5)
+            return false;
+
+        int constantCount = operation.Cases.Length - 1;
+        HashSet<object?> constants = [];
+        var caseAssignments = new ISimpleAssignmentOperation[operation.Cases.Length];
+        ILocalSymbol? commonTarget = null;
+        for (int i = 0; i < operation.Cases.Length; i++)
+        {
+            ISwitchCaseOperation @case = operation.Cases[i];
+            if (@case.Clauses.Length != 1 || @case.Body.Length != 2 ||
+                @case.Body[0] is not IExpressionStatementOperation
+                    { Operation: ISimpleAssignmentOperation assignment } ||
+                @case.Body[1] is not IBranchOperation { BranchKind: BranchKind.Break })
+                return false;
+
+            if (i < constantCount)
+            {
+                if (@case.Clauses[0] is not ISingleValueCaseClauseOperation
+                    { Value.ConstantValue.HasValue: true } clause ||
+                    clause.Syntax is not Microsoft.CodeAnalysis.CSharp.Syntax.CaseSwitchLabelSyntax ||
+                    !SymbolEqualityComparer.Default.Equals(clause.Value.Type, operation.Value.Type) ||
+                    !constants.Add(clause.Value.ConstantValue.Value))
+                    return false;
+            }
+            else if (@case.Clauses[0] is not IDefaultCaseClauseOperation ||
+                     @case.Clauses[0].Syntax is not Microsoft.CodeAnalysis.CSharp.Syntax.DefaultSwitchLabelSyntax)
+                return false;
+
+            if (assignment.IsRef || assignment.Target is not ILocalReferenceOperation localTarget ||
+                localTarget.Local.RefKind != RefKind.None || localTarget.Local.IsConst ||
+                !SymbolEqualityComparer.Default.Equals(localTarget.Type, resultType) ||
+                !SymbolEqualityComparer.Default.Equals(assignment.Value.Type, resultType))
+                return false;
+            if (commonTarget is null) commonTarget = localTarget.Local;
+            else if (!SymbolEqualityComparer.Default.Equals(commonTarget, localTarget.Local)) return false;
+            if (ReferencesLocal(assignment.Value, localTarget.Local)) return false;
+            caseAssignments[i] = assignment;
+        }
+
+        if (commonTarget is null) return false;
+        target = commonTarget;
+        assignments = caseAssignments;
+        return true;
+    }
+
+    public static bool TryGetAssignedLocalSwitchMerge(IOperation? body, ITypeSymbol resultType,
+        out IVariableDeclaratorOperation? declarator, out ISwitchOperation? switchOperation,
+        out ILocalSymbol? target, out IReadOnlyList<ISimpleAssignmentOperation>? assignments,
+        out IOperation? returned)
+    {
+        declarator = null;
+        switchOperation = null;
+        target = null;
+        assignments = null;
+        returned = null;
+        IBlockOperation? block = body switch
+        {
+            IMethodBodyOperation { BlockBody: IBlockOperation blockBody } => blockBody,
+            IBlockOperation directBlock => directBlock,
+            _ => null
+        };
+        if (block is not { Operations.Length: 3 } ||
+            block.Operations[0] is not IVariableDeclarationGroupOperation declarations ||
+            declarations.Declarations.Length != 1 || declarations.Declarations[0].Declarators.Length != 1 ||
+            declarations.Declarations[0].Declarators[0] is not { Initializer: null } local ||
+            block.Operations[1] is not ISwitchOperation candidate ||
+            block.Operations[2] is not IReturnOperation { ReturnedValue: { } returnValue } ||
+            !SymbolEqualityComparer.Default.Equals(local.Symbol.Type, resultType) ||
+            !SymbolEqualityComparer.Default.Equals(returnValue.Type, resultType) ||
+            !ReferencesLocal(returnValue, local.Symbol) ||
+            !TryGetAssignedLocalSwitchMerge(candidate, resultType, out ILocalSymbol? commonTarget,
+                out IReadOnlyList<ISimpleAssignmentOperation>? caseValues) ||
+            !SymbolEqualityComparer.Default.Equals(local.Symbol, commonTarget) ||
+            ReferencesLocal(candidate.Value, commonTarget!))
+            return false;
+        declarator = local;
+        switchOperation = candidate;
+        target = commonTarget;
+        assignments = caseValues;
+        returned = returnValue;
+        return true;
+    }
+
+    private static bool IsScalarSwitchResult(ITypeSymbol? type) => IsScalar(type) ||
+        type?.SpecialType == SpecialType.System_Char;
+
     public static bool IsIntegral(ITypeSymbol? type) => type?.SpecialType is
         SpecialType.System_Byte or SpecialType.System_SByte or SpecialType.System_Int16 or
         SpecialType.System_UInt16 or SpecialType.System_Int32 or SpecialType.System_UInt32 or
@@ -576,6 +1178,29 @@ internal static class RoslynScalarOperationFacts
                 _ => false
             };
         }
+    }
+
+    public static bool TryGetPrunedConstantShortCircuit(IOperation? operation,
+        out IBinaryOperation binary, out bool result)
+    {
+        while (operation is IParenthesizedOperation parenthesized)
+            operation = parenthesized.Operand;
+        if (operation is IBinaryOperation candidate && candidate.OperatorMethod is null &&
+            !candidate.IsChecked && candidate.Type?.SpecialType == SpecialType.System_Boolean &&
+            candidate.LeftOperand.Type?.SpecialType == SpecialType.System_Boolean &&
+            candidate.RightOperand.Type?.SpecialType == SpecialType.System_Boolean &&
+            (candidate.OperatorKind == BinaryOperatorKind.ConditionalAnd &&
+             candidate.LeftOperand.ConstantValue is { HasValue: true, Value: false } ||
+             candidate.OperatorKind == BinaryOperatorKind.ConditionalOr &&
+             candidate.LeftOperand.ConstantValue is { HasValue: true, Value: true }))
+        {
+            binary = candidate;
+            result = candidate.OperatorKind == BinaryOperatorKind.ConditionalOr;
+            return true;
+        }
+        binary = null!;
+        result = false;
+        return false;
     }
 
     public static bool IsConditionalSelector(IOperation? operation)

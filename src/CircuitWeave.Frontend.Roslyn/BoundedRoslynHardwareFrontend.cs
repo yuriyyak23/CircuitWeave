@@ -1106,6 +1106,14 @@ internal sealed class BoundedScalarOperationLowerer
     private readonly Dictionary<string, CSharpCompilation> _compilations;
     private readonly List<HwNode> _nodes = [];
     private readonly HashSet<IMethodSymbol> _active = new(SymbolEqualityComparer.Default);
+    private readonly HashSet<IBinaryOperation> _guardedWordDivisions =
+        new(ReferenceEqualityComparer.Instance);
+    private readonly HashSet<IBinaryOperation> _guardedUnsignedWordDivisions =
+        new(ReferenceEqualityComparer.Instance);
+    private readonly HashSet<IBinaryOperation> _guardedWordRemainders =
+        new(ReferenceEqualityComparer.Instance);
+    private readonly HashSet<IBinaryOperation> _guardedUnsignedWordRemainders =
+        new(ReferenceEqualityComparer.Instance);
     private int _serial;
     private int _nodeBudget = DefaultNodeBudget;
 
@@ -1146,6 +1154,116 @@ internal sealed class BoundedScalarOperationLowerer
                 : (model.GetOperation(declaration, cancellationToken) as IMethodBodyOperation)?.ExpressionBody;
             if (body is not IBlockOperation block)
                 throw new BoundedRoslynCandidateException("HWR0609", "Not a straight-line semantic block.");
+            if (RoslynScalarOperationFacts.TryGetGuardedWordRemainder(body, method, out var wordRemainder))
+            {
+                string dividend = Value(wordRemainder!.DividendDeclaration.Initializer!.Value, values, method);
+                string divisor = Value(wordRemainder.DivisorDeclaration.Initializer!.Value, values, method);
+                values[wordRemainder.DividendDeclaration.Symbol] = dividend;
+                values[wordRemainder.DivisorDeclaration.Symbol] = divisor;
+                if (!_guardedWordRemainders.Add(wordRemainder.Remainder))
+                    throw new BoundedRoslynCandidateException("HWR0609",
+                        "Guarded word remainder operation was already active.");
+                try
+                {
+                    values[wordRemainder.RemainderDeclaration.Symbol] = Value(wordRemainder.Remainder,
+                        values, method);
+                    string result = Value(wordRemainder.FinalReturn.ReturnedValue!, values, method);
+                    (IConditionalOperation Guard, IReturnOperation Return)[] guards =
+                    [
+                        (wordRemainder.RemainderByZeroGuard, wordRemainder.RemainderByZeroReturn),
+                        (wordRemainder.OverflowGuard, wordRemainder.OverflowReturn)
+                    ];
+                    for (int index = guards.Length - 1; index >= 0; index--)
+                    {
+                        string selector = Value(guards[index].Guard.Condition, values, method);
+                        string branchResult = Value(guards[index].Return.ReturnedValue!, values, method);
+                        result = Emit("mux", [selector, branchResult, result],
+                            BoundedRoslynHardwareFrontend.ScalarType(method.ReturnType), method,
+                            guards[index].Guard);
+                    }
+                    return result;
+                }
+                finally { _guardedWordRemainders.Remove(wordRemainder.Remainder); }
+            }
+            if (RoslynScalarOperationFacts.TryGetGuardedUnsignedWordRemainder(body, method,
+                    out var unsignedWordRemainder))
+            {
+                string dividend = Value(unsignedWordRemainder!.DividendDeclaration.Initializer!.Value,
+                    values, method);
+                string divisor = Value(unsignedWordRemainder.DivisorDeclaration.Initializer!.Value,
+                    values, method);
+                values[unsignedWordRemainder.DividendDeclaration.Symbol] = dividend;
+                values[unsignedWordRemainder.DivisorDeclaration.Symbol] = divisor;
+                if (!_guardedUnsignedWordRemainders.Add(unsignedWordRemainder.Remainder))
+                    throw new BoundedRoslynCandidateException("HWR0609",
+                        "Guarded unsigned word remainder operation was already active.");
+                try
+                {
+                    values[unsignedWordRemainder.RemainderDeclaration.Symbol] =
+                        Value(unsignedWordRemainder.Remainder, values, method);
+                    string result = Value(unsignedWordRemainder.FinalReturn.ReturnedValue!, values, method);
+                    string selector = Value(unsignedWordRemainder.RemainderByZeroGuard.Condition,
+                        values, method);
+                    string zeroResult = Value(unsignedWordRemainder.RemainderByZeroReturn.ReturnedValue!,
+                        values, method);
+                    return Emit("mux", [selector, zeroResult, result],
+                        BoundedRoslynHardwareFrontend.ScalarType(method.ReturnType), method,
+                        unsignedWordRemainder.RemainderByZeroGuard);
+                }
+                finally { _guardedUnsignedWordRemainders.Remove(unsignedWordRemainder.Remainder); }
+            }
+            if (RoslynScalarOperationFacts.TryGetGuardedWordDivision(body, method, out var wordDivision))
+            {
+                string dividend = Value(wordDivision!.DividendDeclaration.Initializer!.Value, values, method);
+                string divisor = Value(wordDivision.DivisorDeclaration.Initializer!.Value, values, method);
+                values[wordDivision.DividendDeclaration.Symbol] = dividend;
+                values[wordDivision.DivisorDeclaration.Symbol] = divisor;
+                if (!_guardedWordDivisions.Add(wordDivision.Division))
+                    throw new BoundedRoslynCandidateException("HWR0609", "Guarded word division operation was already active.");
+                try
+                {
+                    values[wordDivision.QuotientDeclaration.Symbol] = Value(wordDivision.Division, values, method);
+                    string result = Value(wordDivision.FinalReturn.ReturnedValue!, values, method);
+                    (IConditionalOperation Guard, IReturnOperation Return)[] guards =
+                    [
+                        (wordDivision.DivideByZeroGuard, wordDivision.DivideByZeroReturn),
+                        (wordDivision.OverflowGuard, wordDivision.OverflowReturn)
+                    ];
+                    for (int index = guards.Length - 1; index >= 0; index--)
+                    {
+                        string selector = Value(guards[index].Guard.Condition, values, method);
+                        string branchResult = Value(guards[index].Return.ReturnedValue!, values, method);
+                        result = Emit("mux", [selector, branchResult, result],
+                            BoundedRoslynHardwareFrontend.ScalarType(method.ReturnType), method,
+                            guards[index].Guard);
+                    }
+                    return result;
+                }
+                finally { _guardedWordDivisions.Remove(wordDivision.Division); }
+            }
+            if (RoslynScalarOperationFacts.TryGetGuardedUnsignedWordDivision(body, method,
+                    out var unsignedWordDivision))
+            {
+                string dividend = Value(unsignedWordDivision!.DividendDeclaration.Initializer!.Value, values, method);
+                string divisor = Value(unsignedWordDivision.DivisorDeclaration.Initializer!.Value, values, method);
+                values[unsignedWordDivision.DividendDeclaration.Symbol] = dividend;
+                values[unsignedWordDivision.DivisorDeclaration.Symbol] = divisor;
+                if (!_guardedUnsignedWordDivisions.Add(unsignedWordDivision.Division))
+                    throw new BoundedRoslynCandidateException("HWR0609",
+                        "Guarded unsigned word division operation was already active.");
+                try
+                {
+                    values[unsignedWordDivision.QuotientDeclaration.Symbol] =
+                        Value(unsignedWordDivision.Division, values, method);
+                    string result = Value(unsignedWordDivision.FinalReturn.ReturnedValue!, values, method);
+                    string selector = Value(unsignedWordDivision.DivideByZeroGuard.Condition, values, method);
+                    string zeroResult = Value(unsignedWordDivision.DivideByZeroReturn.ReturnedValue!, values, method);
+                    return Emit("mux", [selector, zeroResult, result],
+                        BoundedRoslynHardwareFrontend.ScalarType(method.ReturnType), method,
+                        unsignedWordDivision.DivideByZeroGuard);
+                }
+                finally { _guardedUnsignedWordDivisions.Remove(unsignedWordDivision.Division); }
+            }
             if (RoslynScalarOperationFacts.TryGetScalarTupleLocalCopy(body, method, out var tupleShape))
             {
                 string first = Value(tupleShape!.Initializer.Elements[0], values, method);
@@ -1165,7 +1283,8 @@ internal sealed class BoundedScalarOperationLowerer
             if (RoslynScalarOperationFacts.TryGetBoundedScalarForLoop(body, method.ReturnType,
                     out ILocalSymbol? accumulator, out IOperation? accumulatorInitializer,
                     out IForLoopOperation? boundedForLoop, out ILocalSymbol? induction,
-                    out _, out ISimpleAssignmentOperation? update, out int iterationCount))
+                out IIncrementOrDecrementOperation? loopIncrement,
+                out ISimpleAssignmentOperation? update, out int iterationCount))
             {
                 _nodeBudget = BoundedLoopNodeBudget;
                 values[accumulator!] = Value(accumulatorInitializer!, values, method);
@@ -1173,9 +1292,11 @@ internal sealed class BoundedScalarOperationLowerer
                 for (int iteration = 0; iteration < iterationCount; iteration++)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
+                    int inductionValue = loopIncrement!.Kind == OperationKind.Decrement
+                        ? iterationCount - iteration : iteration;
                     var iterationValues = new Dictionary<ISymbol, string>(values, SymbolEqualityComparer.Default)
                     {
-                        [induction] = Constant(iteration, inductionType, method, boundedForLoop!)
+                        [induction] = Constant(inductionValue, inductionType, method, boundedForLoop!)
                     };
                     values[accumulator!] = Value(update!.Value, iterationValues, method);
                 }
@@ -1184,8 +1305,10 @@ internal sealed class BoundedScalarOperationLowerer
             if (RoslynScalarOperationFacts.TryGetBoundedScalarForLoopWithTwoRecurrences(body, method.ReturnType,
                     out ILocalSymbol? firstAccumulator, out IOperation? firstInitializer,
                     out ILocalSymbol? secondAccumulator, out IOperation? secondInitializer,
+                    out IOperation? returnedValue,
                     out IForLoopOperation? twoRecurrenceLoop, out ILocalSymbol? twoRecurrenceInduction,
-                    out _, out ISimpleAssignmentOperation? firstUpdate, out ISimpleAssignmentOperation? secondUpdate,
+                    out IIncrementOrDecrementOperation? twoRecurrenceIncrement,
+                    out ISimpleAssignmentOperation? firstUpdate, out ISimpleAssignmentOperation? secondUpdate,
                     out int twoRecurrenceCount))
             {
                 _nodeBudget = BoundedLoopNodeBudget;
@@ -1196,9 +1319,11 @@ internal sealed class BoundedScalarOperationLowerer
                 for (int iteration = 0; iteration < twoRecurrenceCount; iteration++)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
+                    int inductionValue = twoRecurrenceIncrement!.Kind == OperationKind.Decrement
+                        ? twoRecurrenceCount - iteration : iteration;
                     var iterationValues = new Dictionary<ISymbol, string>(values, SymbolEqualityComparer.Default)
                     {
-                        [twoRecurrenceInduction] = Constant(iteration, inductionType, method, twoRecurrenceLoop!)
+                        [twoRecurrenceInduction] = Constant(inductionValue, inductionType, method, twoRecurrenceLoop!)
                     };
                     string firstNext = Value(firstUpdate!.Value, iterationValues, method);
                     values[firstAccumulator!] = firstNext;
@@ -1206,7 +1331,10 @@ internal sealed class BoundedScalarOperationLowerer
                     string secondNext = Value(secondUpdate!.Value, iterationValues, method);
                     values[secondAccumulator!] = secondNext;
                 }
-                return values[firstAccumulator!];
+                if (returnedValue is ILocalReferenceOperation returnedLocal &&
+                    values.TryGetValue(returnedLocal.Local, out string? returnedLocalValue))
+                    return returnedLocalValue;
+                return Value(returnedValue!, values, method);
             }
             if (RoslynScalarOperationFacts.TryGetEarlyReturnGuardSequence(body, method.ReturnType,
                     out IReadOnlyList<(IConditionalOperation Guard, IOperation ReturnValue)>? earlyGuards,
@@ -1266,6 +1394,71 @@ internal sealed class BoundedScalarOperationLowerer
                         straightLineReassignmentCount++;
                         break;
                     }
+                    case ISwitchOperation switchStatement when returned is null:
+                    {
+                        if (RoslynScalarOperationFacts.TryGetAssignedLocalSwitchMerge(body, method.ReturnType,
+                                out _, out ISwitchOperation? assignedSwitch,
+                                out ILocalSymbol? assignedTarget,
+                                out IReadOnlyList<ISimpleAssignmentOperation>? assignedValues,
+                                out _) && ReferenceEquals(assignedSwitch, switchStatement))
+                        {
+                            if (mergeLocal is not null || mergeValue is not null ||
+                                !uninitializedLocals.SetEquals([assignedTarget!]) ||
+                                values.ContainsKey(assignedTarget!) || block.Operations.Length != 3)
+                                throw new BoundedRoslynCandidateException("HWR0609",
+                                    "Only one exact uninitialized scalar local may be assigned once by each bounded switch arm before its return.",
+                                    switchStatement.Syntax.SyntaxTree.FilePath, switchStatement.Syntax.SpanStart,
+                                    switchStatement.Syntax.Span.Length);
+
+                            string assignedSelector = Value(switchStatement.Value, values, method);
+                            string assignedFallback = Value(assignedValues![^1].Value, values, method);
+                            for (int i = assignedValues.Count - 2; i >= 0; i--)
+                            {
+                                cancellationToken.ThrowIfCancellationRequested();
+                                ISingleValueCaseClauseOperation clause =
+                                    (ISingleValueCaseClauseOperation)switchStatement.Cases[i].Clauses[0];
+                                string constant = Value(clause.Value, values, method);
+                                string condition = Emit("eq", [assignedSelector, constant], new HwBitVectorType(1), method,
+                                    clause);
+                                string caseValue = Value(assignedValues[i].Value, values, method);
+                                assignedFallback = Emit("mux", [condition, caseValue, assignedFallback],
+                                    BoundedRoslynHardwareFrontend.ScalarType(assignedTarget!.Type), method,
+                                    switchStatement);
+                            }
+                            mergeLocal = assignedTarget;
+                            mergeValue = assignedFallback;
+                            uninitializedLocals.Remove(assignedTarget!);
+                            break;
+                        }
+
+                        if (!RoslynScalarOperationFacts.TryGetBoundedIntegralConstantSwitchStatement(
+                                switchStatement, method.ReturnType, out ISwitchOperation admittedSwitch,
+                                out int constantCaseCount) || !ReferenceEquals(admittedSwitch, switchStatement))
+                            throw new BoundedRoslynCandidateException("HWR0609",
+                                "Only an unguarded integral switch statement with one to four distinct exact-type scalar direct-return cases and one final default is supported.",
+                                switchStatement.Syntax.SyntaxTree.FilePath, switchStatement.Syntax.SpanStart,
+                                switchStatement.Syntax.Span.Length);
+
+                        string selector = Value(admittedSwitch.Value, values, method);
+                        IReturnOperation defaultReturn = (IReturnOperation)admittedSwitch.Cases[^1].Body[0];
+                        string fallback = Value(defaultReturn.ReturnedValue!, values, method);
+                        for (int i = constantCaseCount - 1; i >= 0; i--)
+                        {
+                            cancellationToken.ThrowIfCancellationRequested();
+                            ISingleValueCaseClauseOperation clause =
+                                (ISingleValueCaseClauseOperation)admittedSwitch.Cases[i].Clauses[0];
+                            IReturnOperation caseReturn = (IReturnOperation)admittedSwitch.Cases[i].Body[0];
+                            string constant = Value(clause.Value, values, method);
+                            string condition = Emit("eq", [selector, constant], new HwBitVectorType(1), method,
+                                clause);
+                            string caseValue = Value(caseReturn.ReturnedValue!, values, method);
+                            fallback = Emit("mux", [condition, caseValue, fallback],
+                                BoundedRoslynHardwareFrontend.ScalarType(method.ReturnType), method,
+                                admittedSwitch);
+                        }
+                        returned = fallback;
+                        break;
+                    }
                     case IReturnOperation ret when returned is null && ret.ReturnedValue is not null:
                         if (mergeLocal is not null && mergeValue is not null &&
                             SymbolEqualityComparer.Default.Equals(ret.ReturnedValue.Type, method.ReturnType) &&
@@ -1316,18 +1509,19 @@ internal sealed class BoundedScalarOperationLowerer
                                 values.ContainsKey(target!);
                             bool firstMerge = assignedBranchMergeCount == 0 && mergeLocal is null &&
                                 mergeValue is null && (uninitializedMerge || initializedMerge);
-                            bool secondMerge = assignedBranchMergeCount == 1 && mergeLocal is not null &&
+                            bool laterMerge = assignedBranchMergeCount is 1 or 2 && mergeLocal is not null &&
                                 mergeValue is not null && uninitializedLocals.Count == 0 &&
                                 SymbolEqualityComparer.Default.Equals(mergeLocal, target) &&
-                                block.Operations.Length == 4;
-                            if ((!firstMerge && !secondMerge) ||
+                                block.Operations.Length is 4 or 5 &&
+                                block.Operations.Length >= assignedBranchMergeCount + 3;
+                            if ((!firstMerge && !laterMerge) ||
                                 !SymbolEqualityComparer.Default.Equals(target!.Type, method.ReturnType) ||
                                 block.Operations.LastOrDefault() is not IReturnOperation { ReturnedValue: { } finalValue } ||
                                 !SymbolEqualityComparer.Default.Equals(finalValue.Type, method.ReturnType) ||
                                 !RoslynScalarOperationFacts.ReferencesLocal(finalValue, target))
-                                throw new BoundedRoslynCandidateException("HWR0609", "Only one or two sequential merges of the same assigned local used by the final exact-type scalar return are supported.");
+                                throw new BoundedRoslynCandidateException("HWR0609", "Only one to three sequential merges of the same assigned local used by the final exact-type scalar return are supported.");
                             Dictionary<ISymbol, string> incomingValues = new(values, SymbolEqualityComparer.Default);
-                            if (secondMerge)
+                            if (laterMerge)
                                 incomingValues[target!] = mergeValue!;
                             string selector = Value(conditional.Condition, incomingValues, method);
                             string whenTrue = LowerAssignedLocalBranch(trueAssignments!, target!, incomingValues, method);
@@ -1414,6 +1608,10 @@ internal sealed class BoundedScalarOperationLowerer
         cancellationToken.ThrowIfCancellationRequested();
         if (_nodes.Count >= _nodeBudget)
             throw new BoundedRoslynCandidateException("HWR0610", $"HWIR {_nodeBudget}-node budget exceeded.");
+        if (RoslynScalarOperationFacts.TryGetPrunedConstantShortCircuit(op,
+                out IBinaryOperation prunedShortCircuit, out bool shortCircuitResult) &&
+            ReferenceEquals(prunedShortCircuit, op))
+            return Constant(shortCircuitResult, BoundedRoslynHardwareFrontend.ScalarType(op.Type), owner, op);
         switch (op)
         {
             case ISwitchExpressionOperation switchExpression when
@@ -1480,6 +1678,65 @@ internal sealed class BoundedScalarOperationLowerer
                 return localValue;
             case IParenthesizedOperation parenthesis:
                 return Value(parenthesis.Operand, values, owner);
+            case IBinaryOperation binary when binary.OperatorKind == BinaryOperatorKind.Divide &&
+                _guardedWordDivisions.Contains(binary) && !binary.IsChecked && !binary.IsLifted &&
+                binary.OperatorMethod is null &&
+                binary.Type?.SpecialType == SpecialType.System_Int32 &&
+                binary.LeftOperand.Type?.SpecialType == SpecialType.System_Int32 &&
+                binary.RightOperand.Type?.SpecialType == SpecialType.System_Int32:
+            {
+                string left = Value(binary.LeftOperand, values, owner);
+                string right = Value(binary.RightOperand, values, owner);
+                HwBitVectorType u32 = new(32);
+                HwBitVectorType s32 = new(32, HwSignedness.Signed);
+                left = Emit("bitcast", [left], u32, owner, binary.LeftOperand);
+                right = Emit("bitcast", [right], u32, owner, binary.RightOperand);
+                string quotient = Emit("divw32_trunc0", [left, right], u32, owner, binary);
+                return Emit("bitcast", [quotient], s32, owner, binary);
+            }
+            case IBinaryOperation binary when binary.OperatorKind == BinaryOperatorKind.Divide &&
+                _guardedUnsignedWordDivisions.Contains(binary) && !binary.IsChecked && !binary.IsLifted &&
+                binary.OperatorMethod is null &&
+                binary.Type?.SpecialType == SpecialType.System_UInt32 &&
+                binary.LeftOperand.Type?.SpecialType == SpecialType.System_UInt32 &&
+                binary.RightOperand.Type?.SpecialType == SpecialType.System_UInt32:
+            {
+                string left = Value(binary.LeftOperand, values, owner);
+                string right = Value(binary.RightOperand, values, owner);
+                return Emit("divuw32_divzero_ones", [left, right], new HwBitVectorType(32), owner, binary);
+            }
+            case IBinaryOperation binary when binary.OperatorKind == BinaryOperatorKind.Remainder &&
+                _guardedWordRemainders.Contains(binary) && !binary.IsChecked && !binary.IsLifted &&
+                binary.OperatorMethod is null &&
+                binary.Type?.SpecialType == SpecialType.System_Int32 &&
+                binary.LeftOperand.Type?.SpecialType == SpecialType.System_Int32 &&
+                binary.RightOperand.Type?.SpecialType == SpecialType.System_Int32:
+            {
+                string left = Value(binary.LeftOperand, values, owner);
+                string right = Value(binary.RightOperand, values, owner);
+                HwBitVectorType u32 = new(32);
+                HwBitVectorType s32 = new(32, HwSignedness.Signed);
+                string leftBits = Emit("bitcast", [left], u32, owner, binary.LeftOperand);
+                string rightBits = Emit("bitcast", [right], u32, owner, binary.RightOperand);
+                string quotientBits = Emit("divw32_trunc0", [leftBits, rightBits], u32, owner, binary);
+                string quotient = Emit("bitcast", [quotientBits], s32, owner, binary);
+                string product = Emit("mul", [quotient, right], s32, owner, binary);
+                return Emit("sub", [left, product], s32, owner, binary);
+            }
+            case IBinaryOperation binary when binary.OperatorKind == BinaryOperatorKind.Remainder &&
+                _guardedUnsignedWordRemainders.Contains(binary) && !binary.IsChecked && !binary.IsLifted &&
+                binary.OperatorMethod is null &&
+                binary.Type?.SpecialType == SpecialType.System_UInt32 &&
+                binary.LeftOperand.Type?.SpecialType == SpecialType.System_UInt32 &&
+                binary.RightOperand.Type?.SpecialType == SpecialType.System_UInt32:
+            {
+                string left = Value(binary.LeftOperand, values, owner);
+                string right = Value(binary.RightOperand, values, owner);
+                HwBitVectorType u32 = new(32);
+                string quotient = Emit("divuw32_divzero_ones", [left, right], u32, owner, binary);
+                string product = Emit("mul", [quotient, right], u32, owner, binary);
+                return Emit("sub", [left, product], u32, owner, binary);
+            }
             case ILiteralOperation literal when literal.ConstantValue.HasValue:
                 return Constant(literal.ConstantValue.Value, BoundedRoslynHardwareFrontend.ScalarType(literal.Type), owner, op);
             case IConversionOperation conversion when !conversion.IsChecked &&

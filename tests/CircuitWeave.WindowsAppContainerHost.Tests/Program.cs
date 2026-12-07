@@ -16,12 +16,49 @@ using CircuitWeave.Frontend;
 using CircuitWeave.Frontend.Roslyn;
 using CircuitWeave.Frontend.Roslyn.Bridge;
 using CircuitWeave.HWIR;
+using CircuitWeave.WindowsAppContainerHost.Tests;
 
 if (args.Length == 1 && args[0] == "exact-file-grant-policy-probe")
     return ExactFileGrantPolicyProbe();
 
 if ((args.Length is 5 or 7) && args[0] == "msbuild-import-observer-probe")
     return MsBuildImportObservationProbe.Run(args[1..]);
+
+if (args.Length == 3 && args[0] == "csc-analyzer-crosswalk-fixture")
+{
+    using JsonDocument manifest = JsonDocument.Parse(File.ReadAllBytes(args[1]));
+    JsonElement rows = manifest.RootElement.GetProperty("analyzers");
+    CscAnalyzerImageV1[] images = rows.EnumerateArray().Select(row =>
+    {
+        string path = (row.TryGetProperty("path", out JsonElement pathElement) ? pathElement : row.GetProperty("Path"))
+            .GetString() ?? throw new InvalidDataException("Analyzer path is absent.");
+        string sha256 = (row.TryGetProperty("sha256", out JsonElement shaElement) ? shaElement : row.GetProperty("Sha256"))
+            .GetString() ?? throw new InvalidDataException("Analyzer SHA is absent.");
+        string manifestDirectory = Path.GetDirectoryName(Path.GetFullPath(args[1]))!;
+        if (Path.IsPathRooted(path) || path.Split(['/', '\\']).Any(part => part is ".." or "."))
+            throw new InvalidDataException("Analyzer fixture path is not a safe relative path.");
+        string filePath = Path.GetFullPath(Path.Combine(manifestDirectory, path.Replace('/', Path.DirectorySeparatorChar)));
+        if (!filePath.StartsWith(manifestDirectory + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Analyzer fixture path escapes its manifest root.");
+        return new CscAnalyzerImageV1(path, File.ReadAllBytes(filePath), sha256);
+    }).ToArray();
+    using JsonDocument projectCapture = JsonDocument.Parse(File.ReadAllBytes(args[2]));
+    JsonElement projectRows = projectCapture.RootElement.GetProperty("snapshot")
+        .GetProperty("generatorInputs").GetProperty("analyzers");
+    CscAnalyzerImageV1[] evaluatedProjectInputs = projectRows.EnumerateArray().Select(row =>
+    {
+        string path = row.GetProperty("path").GetString() ??
+            throw new InvalidDataException("Evaluated project analyzer path is absent.");
+        string sha256 = row.GetProperty("sha256").GetString() ??
+            throw new InvalidDataException("Evaluated project analyzer SHA is absent.");
+        string base64 = row.GetProperty("base64").GetString() ??
+            throw new InvalidDataException("Evaluated project analyzer bytes are absent.");
+        return new CscAnalyzerImageV1(path, Convert.FromBase64String(base64), sha256);
+    }).ToArray();
+    CscAnalyzerCrosswalkV1.RunFixtures(images, evaluatedProjectInputs);
+    Console.WriteLine("PASS Csc analyzer crosswalk: exact 8080 Csc and evaluated-project capture bytes plus complete/missing/hash/malformed fixtures; diagnostic-only, no attestation produced.");
+    return 0;
+}
 
 if (args.Length == 9 && args[0] == "capture-project-probe")
 {
@@ -571,9 +608,14 @@ try
     string secondImport = Path.Combine(importFixture, "Second.props");
     string secondOnlyImport = Path.Combine(importFixture, "SecondOnly.props");
     string sharedImport = Path.Combine(importFixture, "Shared.props");
+    string observedSource = Path.Combine(importFixture, "Observed.cs");
+    byte[] observedSourceBytes = "namespace ImportProbe; internal static class Observed { internal const int Value = 1; }"u8.ToArray();
+    File.WriteAllBytes(observedSource, observedSourceBytes);
     File.WriteAllText(importProject,
-        "<Project><PropertyGroup><IncludeShared>true</IncludeShared></PropertyGroup>" +
-        "<Import Project=\"First.props\" /><Import Project=\"Second.props\" /></Project>",
+        "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><IncludeShared>true</IncludeShared><TargetFramework>net11.0</TargetFramework><Configuration>Release</Configuration></PropertyGroup>" +
+        "<ItemGroup><Compile Include=\"Observed.cs\" /><Reference Include=\"System.Runtime\" /></ItemGroup>" +
+        "<Import Project=\"First.props\" /><Import Project=\"Second.props\" />" +
+        "<Import Project=\"Shared.props\" Condition=\"'$(IncludeShared)' == 'false'\" /></Project>",
         new UTF8Encoding(false));
     File.WriteAllText(firstImport,
         "<Project><Import Project=\"Shared.props\" Condition=\"'$(IncludeShared)' == 'true'\" />" +
@@ -638,6 +680,17 @@ try
     {
         JsonElement observation = observedImports.RootElement;
         JsonElement resolvedImports = observation.GetProperty("resolvedImports");
+        JsonElement evaluatedNode = observation.GetProperty("evaluatedProjectNodes").EnumerateArray().Single();
+        JsonElement evaluatedItems = evaluatedNode.GetProperty("evaluatedItems");
+        bool compileInventoryBound = evaluatedItems.EnumerateArray().Any(row =>
+            row.GetProperty("itemType").GetString() == "Compile" &&
+            row.GetProperty("evaluatedInclude").GetString() == "Observed.cs" &&
+            row.GetProperty("observedRelativePath").GetString() == Path.GetRelativePath(root, observedSource).Replace('\\', '/') &&
+            row.GetProperty("observedBytes").GetInt64() == observedSourceBytes.LongLength &&
+            row.GetProperty("observedSha256").GetString() == Convert.ToHexStringLower(SHA256.HashData(observedSourceBytes)) &&
+            row.GetProperty("fileObservation").GetString() == "ExactSandboxFileBytesAtPostEvaluationRead");
+        bool referenceInventoryPresent = evaluatedItems.EnumerateArray().Any(row =>
+            row.GetProperty("itemType").GetString() == "Reference" && row.GetProperty("evaluatedInclude").GetString() == "System.Runtime");
         JsonElement attempts = observation.GetProperty("rootImportAttempts");
         JsonElement allAttempts = observation.GetProperty("importAttempts");
         bool expectedImportSeen = resolvedImports.EnumerateArray().Count(row =>
@@ -651,31 +704,106 @@ try
             row.GetProperty("expression").GetString() == "MissingNested.props" &&
             row.GetProperty("condition").GetString()?.Contains("Exists", StringComparison.OrdinalIgnoreCase) == true &&
             row.GetProperty("resolvedEdge").ValueKind == JsonValueKind.False &&
-            row.GetProperty("conditionEvaluation").GetString() == "Unavailable" &&
-            row.GetProperty("diagnosticConditionValue").ValueKind == JsonValueKind.Null);
+            row.GetProperty("attemptObservation").GetString() == "NoResolvedEdgeObserved" &&
+            (row.GetProperty("conditionEvaluation").GetString() is "Unavailable" or "PostEvaluationDiagnosticOnly"));
         bool nestedConditionalMatched = allAttempts.EnumerateArray().Any(row =>
             row.GetProperty("importerRelativePath").GetString() == Path.GetRelativePath(root, firstImport).Replace('\\', '/') &&
             row.GetProperty("expression").GetString() == "Shared.props" &&
             row.GetProperty("condition").GetString()?.Contains("IncludeShared", StringComparison.Ordinal) == true &&
-            row.GetProperty("conditionEvaluation").GetString() == "Unavailable" &&
-            row.GetProperty("diagnosticConditionValue").ValueKind == JsonValueKind.Null &&
+            (row.GetProperty("conditionEvaluation").GetString() is "Unavailable" or "PostEvaluationDiagnosticOnly") &&
             row.GetProperty("resolvedEdge").ValueKind == JsonValueKind.True);
+        bool rootSdkDeclarationObserved = attempts.EnumerateArray().Any(row =>
+            row.GetProperty("declarationKind").GetString() == "ProjectSdkAttribute" &&
+            row.GetProperty("importerRelativePath").GetString() == Path.GetRelativePath(root, importProject).Replace('\\', '/') &&
+            row.GetProperty("expression").GetString() == "Microsoft.NET.Sdk" &&
+            row.GetProperty("resolvedEdgeCount").GetInt32() == 2 &&
+            row.GetProperty("resolvedEdge").ValueKind == JsonValueKind.True &&
+            row.GetProperty("edgeCorrelation").GetString() == "Matched" &&
+            row.GetProperty("attemptObservation").GetString() == "ResolvedSdkRootPropsAndTargetsObserved");
+        string importProjectRelative = Path.GetRelativePath(root, importProject).Replace('\\', '/');
+        string sdkDirectory = Path.Combine(stagedSdkRoot, "sdk", sdkVersion);
+        string sdkRootRelative = Path.GetRelativePath(root, Path.Combine(sdkDirectory, "Sdks", "Microsoft.NET.Sdk"))
+            .Replace('\\', '/');
+        object[] exactRootSdkImports =
+        [
+            new { importedRelativePath = sdkRootRelative + "/Sdk/Sdk.props", importerRelativePath = importProjectRelative,
+                projectExpression = "Sdk.props" },
+            new { importedRelativePath = sdkRootRelative + "/Sdk/Sdk.targets", importerRelativePath = importProjectRelative,
+                projectExpression = "Sdk.targets" }
+        ];
+        object[] mismatchedRootSdkImports =
+        [
+            new { importedRelativePath = "outside-sdk/Sdk/Sdk.props", importerRelativePath = importProjectRelative,
+                projectExpression = "Sdk.props" },
+            new { importedRelativePath = "outside-sdk/Sdk/Sdk.targets", importerRelativePath = importProjectRelative,
+                projectExpression = "Sdk.targets" }
+        ];
+        (int Count, string Correlation, string Observation) mismatchedSdkPath =
+            MsBuildImportObservationProbe.CorrelateRootSdkImports(importProjectRelative, "Microsoft.NET.Sdk", null,
+                root, sdkDirectory, mismatchedRootSdkImports);
+        (int Count, string Correlation, string Observation) versionedSdkDeclaration =
+            MsBuildImportObservationProbe.CorrelateRootSdkImports(importProjectRelative, "Microsoft.NET.Sdk", "11.0.100",
+                root, sdkDirectory, exactRootSdkImports);
+        if (mismatchedSdkPath.Count != 0 || mismatchedSdkPath.Correlation != "NoResolvedEdge" ||
+            versionedSdkDeclaration.Correlation != "NotCorrelated")
+            throw new InvalidDataException("Root SDK correlation accepted an out-of-root or unsupported versioned declaration.");
+        bool falseConditionDeclarationObserved = attempts.EnumerateArray().Any(row =>
+            row.GetProperty("declarationKind").GetString() == "ExplicitImport" &&
+            row.GetProperty("importerRelativePath").GetString() == Path.GetRelativePath(root, importProject).Replace('\\', '/') &&
+            row.GetProperty("condition").GetString()?.Contains("IncludeShared", StringComparison.Ordinal) == true &&
+            row.GetProperty("resolvedEdge").ValueKind == JsonValueKind.False &&
+            row.GetProperty("attemptObservation").GetString() == "NoResolvedEdgeObserved");
         if (observation.GetProperty("schema").GetString() != "circuitweave.msbuild-import-observation/v2" ||
             observation.GetProperty("status").GetString() != "Observed" ||
             observation.GetProperty("scope").GetString() != "ResolvedEdgesOnly" ||
+            observation.GetProperty("evaluationCoverage").GetString() != "LoadedRootOnly" ||
+            evaluatedNode.GetProperty("globalProperties").GetArrayLength() != 0 ||
+            evaluatedNode.GetProperty("targetFramework").GetString() != "net11.0" ||
+            evaluatedNode.GetProperty("configuration").GetString() != "Release" ||
+            !compileInventoryBound || !referenceInventoryPresent ||
+            observation.GetProperty("unobservedEvaluationFacts").GetArrayLength() < 4 ||
             observation.GetProperty("sdkClosure").GetString() != "NotEstablished" ||
-            observation.GetProperty("importAttemptCoverage").GetString() != "LoadedImportXmlSitesObserved" ||
+            observation.GetProperty("importAttemptCoverage").GetString() != "LoadedImportDeclarationsObservedNoHistoricalAttemptProof" ||
             observation.GetProperty("sdkVersion").GetString() != sdkVersion ||
             observation.GetProperty("targetExecutionRequested").GetBoolean() ||
-            observation.GetProperty("cscRequested").GetBoolean() || resolvedImports.GetArrayLength() != 4 ||
-            allAttempts.GetArrayLength() != 5 || attempts.GetArrayLength() != 2 ||
+            observation.GetProperty("cscRequested").GetBoolean() || resolvedImports.GetArrayLength() < 4 ||
+            attempts.GetArrayLength() < 4 || !rootSdkDeclarationObserved || !falseConditionDeclarationObserved ||
             !expectedImportSeen || !secondImportSeen || !missingNestedAttemptNotResolved || !nestedConditionalMatched)
             throw new InvalidDataException("Synthetic ProjectCollection output did not match the bounded resolved-edge-only expectation. " +
                 "resolvedImportCount=" + resolvedImports.GetArrayLength() + "; attemptCount=" + allAttempts.GetArrayLength() +
                 "; expectedImportSeen=" + expectedImportSeen + "; secondImportSeen=" + secondImportSeen +
                 "; missingNestedAttemptNotResolved=" + missingNestedAttemptNotResolved +
-                "; nestedConditionalMatched=" + nestedConditionalMatched + "; observation=" +
+            "; nestedConditionalMatched=" + nestedConditionalMatched + "; rootSdkDeclarationObserved=" + rootSdkDeclarationObserved +
+            "; falseConditionDeclarationObserved=" + falseConditionDeclarationObserved + "; observation=" +
                 (observerOutputBytes.Length <= 16 * 1024 ? Encoding.UTF8.GetString(observerOutputBytes) : "<response over diagnostic bound>"));
+        Console.WriteLine("PASS root SDK correlation matches exact props/targets and refuses wrong paths/versioned declarations; closure remains NotEstablished.");
+    }
+    byte[] changedObservedSourceBytes = "namespace ImportProbe; internal static class Observed { internal const int Value = 2; }"u8.ToArray();
+    File.WriteAllBytes(observedSource, changedObservedSourceBytes);
+    string changedInputObserverOutput = Path.Combine(output, "synthetic-msbuild-import-observation-changed-input.json");
+    WindowsAppContainerProcessHostV1.Result changedInputObserverRun = WindowsAppContainerProcessHostV1.Run(
+        restoreRequest with
+        {
+            Arguments = [observerRunnerAssembly, "msbuild-import-observer-probe", importProject,
+                stagedSdkRoot, sdkVersion, changedInputObserverOutput],
+            WorkingDirectory = restoreProject,
+            ActiveProcessLimit = 1,
+            TimeoutSeconds = 120,
+            JobMemoryLimitBytes = 1536L << 20
+        });
+    if (changedInputObserverRun.Status != "CandidateOnly" || changedInputObserverRun.ExitCode != 0 ||
+        changedInputObserverRun.TimedOut || !changedInputObserverRun.AppContainerProfileDeleted ||
+        !changedInputObserverRun.JobClosed || !changedInputObserverRun.AclsRestored || !File.Exists(changedInputObserverOutput))
+        throw new InvalidOperationException("Changed-input ProjectCollection diagnostic rerun failed: " + JsonSerializer.Serialize(changedInputObserverRun));
+    using (JsonDocument changedInputObservation = JsonDocument.Parse(File.ReadAllBytes(changedInputObserverOutput)))
+    {
+        bool changedSourceObserved = changedInputObservation.RootElement.GetProperty("evaluatedProjectNodes")
+            .EnumerateArray().Single().GetProperty("evaluatedItems").EnumerateArray().Any(row =>
+                row.GetProperty("itemType").GetString() == "Compile" &&
+                row.GetProperty("observedSha256").GetString() == Convert.ToHexStringLower(SHA256.HashData(changedObservedSourceBytes)) &&
+                row.GetProperty("observedSha256").GetString() != Convert.ToHexStringLower(SHA256.HashData(observedSourceBytes)));
+        if (!changedSourceObserved || changedInputObservation.RootElement.GetProperty("sdkClosureComplete").GetBoolean())
+            throw new InvalidDataException("Changed source bytes were not reported as a diagnostic delta or closure was promoted.");
     }
     File.WriteAllText(secondImport,
         "<Project><Import Project=\"Shared.props\" Condition=\"'$(IncludeShared)' == 'true'\" />" +
@@ -1006,7 +1134,16 @@ try
             using (JsonDocument observedProject = JsonDocument.Parse(fresh8080ObserverOutputBytes))
             {
                 JsonElement observed = observedProject.RootElement;
+                JsonElement evaluatedNodes = observed.GetProperty("evaluatedProjectNodes");
                 if (observed.GetProperty("scope").GetString() != "ResolvedEdgesOnly" ||
+                    observed.GetProperty("evaluationCoverage").GetString() != "LoadedRootOnly" ||
+                    evaluatedNodes.GetArrayLength() != 1 ||
+                    evaluatedNodes[0].GetProperty("projectRelativePath").GetString() != Path.GetRelativePath(root, projectPath).Replace('\\', '/') ||
+                    evaluatedNodes[0].GetProperty("targetFramework").GetString() != "net11.0" ||
+                    evaluatedNodes[0].GetProperty("configuration").GetString() != "Release" ||
+                    evaluatedNodes[0].GetProperty("globalProperties").GetArrayLength() != buildRootGlobals.Count ||
+                    evaluatedNodes[0].GetProperty("itemInventoryCoverage").GetString() != "EvaluatedItemsOnlyNoCscOrTargetExecution" ||
+                    observed.GetProperty("unobservedEvaluationFacts").GetArrayLength() < 4 ||
                     observed.GetProperty("sdkClosure").GetString() != "NotEstablished" ||
                     observed.GetProperty("sdkClosureComplete").GetBoolean() ||
                     observed.GetProperty("observationRequestSha256").GetString() != Convert.ToHexStringLower(SHA256.HashData(observerRequestBytes)) ||
@@ -1055,6 +1192,25 @@ try
                 PersistArtifactTo(Path.Combine(runArtifactsDirectory, "8080-msbuild-import-observation-host-receipt.json"), observerHostReceiptBytes);
             }
             Console.WriteLine("APP_CONTAINER_8080_PROJECTCOLLECTION_OBSERVER " + Encoding.UTF8.GetString(observerHostReceiptBytes));
+            if (Environment.GetEnvironmentVariable("CW_8080_OBSERVER_ONLY") == "1")
+            {
+                string evidenceDirectory = Path.Combine(Directory.GetCurrentDirectory(), "TempEnv",
+                    "8080-evaluated-items-observer-" + DateTime.UtcNow.ToString("yyyyMMddTHHmmssfffZ", System.Globalization.CultureInfo.InvariantCulture));
+                Directory.CreateDirectory(evidenceDirectory);
+                File.WriteAllBytes(Path.Combine(evidenceDirectory, "8080-msbuild-root-globals.json"), buildGlobalPropertiesBytes);
+                File.WriteAllBytes(Path.Combine(evidenceDirectory, "8080-msbuild-import-observation-request.json"), observerRequestBytes);
+                File.WriteAllBytes(Path.Combine(evidenceDirectory, "8080-msbuild-import-observation.json"), fresh8080ObserverOutputBytes);
+                File.WriteAllBytes(Path.Combine(evidenceDirectory, "8080-msbuild-import-observation-host-receipt.json"), observerHostReceiptBytes);
+                if (File.Exists(projectLog))
+                {
+                    byte[] restoreLogBytes = File.ReadAllBytes(projectLog);
+                    if (restoreLogBytes.Length > 2 * 1024 * 1024)
+                        restoreLogBytes = restoreLogBytes[(restoreLogBytes.Length - (2 * 1024 * 1024))..];
+                    File.WriteAllBytes(Path.Combine(evidenceDirectory, "8080-offline-restore.log"), restoreLogBytes);
+                }
+                Console.WriteLine("APP_CONTAINER_8080_OBSERVER_ONLY_EVIDENCE " + evidenceDirectory);
+                return 0;
+            }
         }
         else
         {
@@ -1350,6 +1506,9 @@ try
         byte[]? sdkProjectCaptureBytes = sdkProjectCaptureCaptured ? File.ReadAllBytes(sdkProjectCapturePath) : null;
         string? sdkProjectCaptureSha256 = sdkProjectCaptureBytes is null
             ? null : Convert.ToHexStringLower(SHA256.HashData(sdkProjectCaptureBytes));
+        byte[]? cscAnalyzerCrosswalkBytes = null;
+        string? cscAnalyzerCrosswalkSha256 = null;
+        string? cscAnalyzerCrosswalkStatus = null;
         string? sdkProjectCaptureSchema = null;
         string? sdkProjectCaptureDisposition = null;
         int sdkProjectCaptureSourceCount = 0;
@@ -1378,6 +1537,38 @@ try
             string[] cscSourcePins = sourceInputRows.Select(source => source.Path + ":" + source.Sha256 + ":" + source.Bytes.Length)
                 .Order(StringComparer.OrdinalIgnoreCase).ToArray();
             sdkProjectCscSourceSetMatches = graphSourcePins.SequenceEqual(cscSourcePins, StringComparer.OrdinalIgnoreCase);
+            using JsonDocument capturedProjectDocument = JsonDocument.Parse(sdkProjectCaptureBytes);
+            JsonElement generatorInputs = capturedProjectDocument.RootElement.GetProperty("snapshot").GetProperty("generatorInputs");
+            List<CscAnalyzerImageV1> projectAnalyzerImages = [];
+            foreach (string field in new[] { "analyzers", "analyzerDependencies" })
+            {
+                if (!generatorInputs.TryGetProperty(field, out JsonElement rows) || rows.ValueKind != JsonValueKind.Array)
+                    continue;
+                foreach (JsonElement row in rows.EnumerateArray())
+                    projectAnalyzerImages.Add(new CscAnalyzerImageV1(
+                        row.GetProperty("path").GetString() ?? string.Empty,
+                        Convert.FromBase64String(row.GetProperty("base64").GetString() ?? string.Empty),
+                        row.GetProperty("sha256").GetString() ?? string.Empty));
+            }
+            CscAnalyzerImageV1[] cscAnalyzerImages = analyzerInputRows.Select(row =>
+                new CscAnalyzerImageV1(row.Path, row.Bytes, row.Sha256)).ToArray();
+            CscAnalyzerCrosswalkV1 analyzerCrosswalk = CscAnalyzerCrosswalkV1.Create(cscAnalyzerImages, projectAnalyzerImages);
+            cscAnalyzerCrosswalkStatus = analyzerCrosswalk.Status;
+            cscAnalyzerCrosswalkBytes = JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                schema = "circuitweave.8080-csc-analyzer-crosswalk-observation/v1",
+                status = analyzerCrosswalk.Status,
+                accepted = false,
+                runId = runArtifactsDirectory is null ? null : Path.GetFileName(runArtifactsDirectory),
+                projectSha256 = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(projectPath))),
+                sdkProjectCaptureSha256,
+                cscInputsManifestSha256,
+                cscArgvSha256,
+                generatorInputs = analyzerCrosswalk
+            });
+            cscAnalyzerCrosswalkSha256 = Convert.ToHexStringLower(SHA256.HashData(cscAnalyzerCrosswalkBytes));
+            if (runArtifactsDirectory is not null)
+                PersistArtifactTo(Path.Combine(runArtifactsDirectory, "csc-analyzer-crosswalk-observation.json"), cscAnalyzerCrosswalkBytes);
             if (runArtifactsDirectory is not null)
                 PersistArtifactTo(Path.Combine(runArtifactsDirectory, "sdk-project-capture.json"), sdkProjectCaptureBytes);
         }
@@ -1682,6 +1873,15 @@ try
                 cscCommand = new { path = "csc-command-line.txt", sha256 = cscCommandSha256, bytes = cscCommandBytes.Length },
                 cscArgv = new { path = "csc-argv.json", sha256 = cscArgvSha256, bytes = cscArgvBytes.Length, argumentCount = cscArgv.Length },
                 cscInputs = new { path = "csc-inputs/csc-input-capture.json", sha256 = cscInputsManifestSha256 },
+                cscAnalyzerCrosswalk = cscAnalyzerCrosswalkBytes is null ? null : new
+                {
+                    path = "csc-analyzer-crosswalk-observation.json",
+                    sha256 = cscAnalyzerCrosswalkSha256,
+                    bytes = cscAnalyzerCrosswalkBytes.Length,
+                    status = cscAnalyzerCrosswalkStatus,
+                    accepted = false,
+                    dependencyClosure = "NotEvaluated"
+                },
                 cscLaunchProbeInputs = cscProbeInputsManifestBytes is null ? null : new
                 {
                     path = "csc-launch-probe-inputs.json",

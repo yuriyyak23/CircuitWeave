@@ -48,15 +48,33 @@ public sealed class RoslynScalarEffectPreflight
             } &&
             expression.Span == body.Syntax.Span &&
             expression.SyntaxTree == body.Syntax.SyntaxTree;
+        IOperation? directReturnedValue = body switch
+        {
+            IMethodBodyOperation { ExpressionBody: IBlockOperation { Operations: [IReturnOperation { ReturnedValue: { } value }] } } => value,
+            IMethodBodyOperation { BlockBody: IBlockOperation { Operations: [IReturnOperation { ReturnedValue: { } value }] } } => value,
+            IBlockOperation { Operations: [IReturnOperation { ReturnedValue: { } value }] } => value,
+            _ => null
+        };
+        bool IsDirectPrunedRoot(IBinaryOperation candidate) =>
+            ReferenceEquals(directReturnedValue, candidate) ||
+            directReturnedValue is IParenthesizedOperation { Operand: { } operand } && ReferenceEquals(operand, candidate);
         RoslynScalarOperationFacts.TryGetEarlyReturnGuardSequence(body, method.ReturnType,
             out IReadOnlyList<(IConditionalOperation Guard, IOperation ReturnValue)>? earlyReturnGuards,
             out _);
+        bool guardedWordDivision = RoslynScalarOperationFacts.TryGetGuardedWordDivision(body, method,
+            out RoslynScalarOperationFacts.GuardedWordDivisionShape? guardedWordDivisionShape);
+        bool guardedUnsignedWordDivision = RoslynScalarOperationFacts.TryGetGuardedUnsignedWordDivision(body, method,
+            out RoslynScalarOperationFacts.GuardedUnsignedWordDivisionShape? guardedUnsignedWordDivisionShape);
+        bool guardedWordRemainder = RoslynScalarOperationFacts.TryGetGuardedWordRemainder(body, method,
+            out RoslynScalarOperationFacts.GuardedWordRemainderShape? guardedWordRemainderShape);
+        bool guardedUnsignedWordRemainder = RoslynScalarOperationFacts.TryGetGuardedUnsignedWordRemainder(body,
+            method, out RoslynScalarOperationFacts.GuardedUnsignedWordRemainderShape? guardedUnsignedWordRemainderShape);
         RoslynScalarOperationFacts.TryGetBoundedScalarForLoop(body, method.ReturnType,
             out _, out _, out IForLoopOperation? boundedForLoop, out _,
             out IIncrementOrDecrementOperation? boundedForIncrement, out _, out _);
         if (boundedForLoop is null)
             RoslynScalarOperationFacts.TryGetBoundedScalarForLoopWithTwoRecurrences(body, method.ReturnType,
-                out _, out _, out _, out _, out boundedForLoop, out _, out boundedForIncrement,
+                out _, out _, out _, out _, out _, out boundedForLoop, out _, out boundedForIncrement,
                 out _, out _, out _);
         bool tupleLocalCopy = RoslynScalarOperationFacts.TryGetScalarTupleLocalCopy(body, method, out var tupleShape);
         bool IsSingleAssignedLocalConditionalUpdate(IConditionalOperation conditional)
@@ -81,6 +99,56 @@ public sealed class RoslynScalarEffectPreflight
                 return false;
             return true;
         }
+        HashSet<IConditionalOperation> assignedLocalMergeConditionals = new(ReferenceEqualityComparer.Instance);
+        bool IsExactAssignedLocalMergeSequence()
+        {
+            if (body is not IBlockOperation block || block.Operations.Length is < 3 or > 5 ||
+                block.Operations[0] is not IVariableDeclarationGroupOperation declarations ||
+                declarations.Declarations.Length != 1 || declarations.Declarations[0].Declarators.Length != 1 ||
+                block.Operations[^1] is not IReturnOperation { ReturnedValue: { } returned } ||
+                !SymbolEqualityComparer.Default.Equals(returned.Type, method.ReturnType)) return false;
+            ILocalSymbol target = declarations.Declarations[0].Declarators[0].Symbol;
+            if (!SymbolEqualityComparer.Default.Equals(target.Type, method.ReturnType) ||
+                declarations.Declarations[0].Declarators[0].Initializer is { Value.Type: { } initType } &&
+                !SymbolEqualityComparer.Default.Equals(initType, method.ReturnType) ||
+                !RoslynScalarOperationFacts.ReferencesLocal(returned, target)) return false;
+            for (int i = 1; i < block.Operations.Length - 1; i++)
+            {
+                if (block.Operations[i] is not IConditionalOperation conditional ||
+                    conditional.WhenFalse is null ||
+                    !RoslynScalarOperationFacts.IsConditionalSelector(conditional.Condition) ||
+                    !RoslynScalarOperationFacts.TryGetAssignedLocalBranchMerge(conditional,
+                        out ILocalSymbol? assignedTarget,
+                        out IReadOnlyList<ISimpleAssignmentOperation>? whenTrue,
+                        out IReadOnlyList<ISimpleAssignmentOperation>? whenFalse) ||
+                    !SymbolEqualityComparer.Default.Equals(assignedTarget, target) ||
+                    whenTrue!.Any(a => !SymbolEqualityComparer.Default.Equals(a.Value.Type, method.ReturnType)) ||
+                    whenFalse!.Any(a => !SymbolEqualityComparer.Default.Equals(a.Value.Type, method.ReturnType)))
+                    return false;
+                assignedLocalMergeConditionals.Add(conditional);
+            }
+            return assignedLocalMergeConditionals.Count == block.Operations.Length - 2;
+        }
+        if (!IsExactAssignedLocalMergeSequence()) assignedLocalMergeConditionals.Clear();
+        HashSet<ISwitchOperation> assignedLocalSwitchMerges = new(ReferenceEqualityComparer.Instance);
+        HashSet<IBranchOperation> assignedLocalSwitchBreaks = new(ReferenceEqualityComparer.Instance);
+        bool IsExactAssignedLocalSwitchMerge()
+        {
+            if (!RoslynScalarOperationFacts.TryGetAssignedLocalSwitchMerge(body, method.ReturnType,
+                    out _, out ISwitchOperation? switchOperation, out _,
+                    out IReadOnlyList<ISimpleAssignmentOperation>? assignments, out _))
+                return false;
+
+            foreach (ISwitchCaseOperation @case in switchOperation!.Cases)
+                assignedLocalSwitchBreaks.Add((IBranchOperation)@case.Body[1]);
+            assignedLocalSwitchMerges.Add(switchOperation);
+            return assignments!.Count == switchOperation.Cases.Length;
+        }
+        if (!IsExactAssignedLocalSwitchMerge())
+        {
+            assignedLocalSwitchMerges.Clear();
+            assignedLocalSwitchBreaks.Clear();
+        }
         if (body is not IBlockOperation and not IMethodBodyOperation && !ownedExpressionBody)
             Error("HWR0401", "Expected an owned block, method body, or exact expression body.");
         HashSet<IOperation> seen = new HashSet<IOperation>(ReferenceEqualityComparer.Instance);
@@ -102,6 +170,10 @@ public sealed class RoslynScalarEffectPreflight
                 case IExpressionStatementOperation:
                 case IParenthesizedOperation:
                     break;
+                case IBranchOperation branch:
+                    if (!assignedLocalSwitchBreaks.Contains(branch))
+                        Error("HWR0401", "Only the exact case-exit break in a proven assigned-local switch merge is supported.", operation);
+                    break;
                 case IForLoopOperation loop:
                     if (!ReferenceEquals(loop, boundedForLoop))
                         Error("HWR0410", "Only the exact bounded static for-loop scalar recurrence is supported.", operation);
@@ -120,6 +192,16 @@ public sealed class RoslynScalarEffectPreflight
                             "Only a scalar switch expression with one to four distinct exact integral constants followed by a final discard, no guards, and exact scalar return types is supported.",
                             operation);
                     break;
+                case ISwitchOperation switchStatement:
+                    if (!RoslynScalarOperationFacts.TryGetBoundedIntegralConstantSwitchStatement(
+                            switchStatement, method.ReturnType, out _, out _) &&
+                        !assignedLocalSwitchMerges.Contains(switchStatement))
+                        Error("HWR0409",
+                            "Only an unguarded integral switch statement with one to four distinct exact-type scalar direct-return cases, or one exact assigned-local arm per case, and one final default is supported.",
+                            operation);
+                    break;
+                case ISwitchCaseOperation:
+                case ICaseClauseOperation:
                 case ISwitchExpressionArmOperation:
                 case IDiscardPatternOperation:
                     break;
@@ -138,12 +220,21 @@ public sealed class RoslynScalarEffectPreflight
                         SymbolEqualityComparer.Default.Equals(conditional.WhenTrue.Type, conditional.Type) &&
                         SymbolEqualityComparer.Default.Equals(conditional.WhenFalse.Type, conditional.Type);
                     bool assignedLocalMerge = conditional.Syntax is IfStatementSyntax &&
-                        RoslynScalarOperationFacts.TryGetAssignedLocalBranchMerge(conditional,
-                            out ILocalSymbol? assignedLocal, out _, out _) && Scalar(assignedLocal?.Type);
+                        assignedLocalMergeConditionals.Contains(conditional);
                     bool assignedLocalConditionalUpdate = conditional.Syntax is IfStatementSyntax &&
                         IsSingleAssignedLocalConditionalUpdate(conditional);
                     bool earlyReturn = earlyReturnGuards?.Any(guard =>
                         ReferenceEquals(conditional, guard.Guard)) == true;
+                    earlyReturn |= guardedWordDivision &&
+                        (ReferenceEquals(conditional, guardedWordDivisionShape!.DivideByZeroGuard) ||
+                         ReferenceEquals(conditional, guardedWordDivisionShape.OverflowGuard));
+                    earlyReturn |= guardedUnsignedWordDivision &&
+                        ReferenceEquals(conditional, guardedUnsignedWordDivisionShape!.DivideByZeroGuard);
+                    earlyReturn |= guardedWordRemainder &&
+                        (ReferenceEquals(conditional, guardedWordRemainderShape!.RemainderByZeroGuard) ||
+                         ReferenceEquals(conditional, guardedWordRemainderShape.OverflowGuard));
+                    earlyReturn |= guardedUnsignedWordRemainder &&
+                        ReferenceEquals(conditional, guardedUnsignedWordRemainderShape!.RemainderByZeroGuard);
                     if ((conditional.WhenFalse is null && !earlyReturn && !assignedLocalConditionalUpdate) ||
                         (!earlyReturn && !RoslynScalarOperationFacts.IsConditionalSelector(conditional.Condition)) ||
                         (!directIfReturn && !scalarConditional && !assignedLocalMerge &&
@@ -152,7 +243,14 @@ public sealed class RoslynScalarEffectPreflight
                     break;
                 case IBinaryOperation shortCircuit when
                     shortCircuit.OperatorKind is BinaryOperatorKind.ConditionalAnd or BinaryOperatorKind.ConditionalOr:
-                    if (!RoslynScalarOperationFacts.IsPureShortCircuitBoolean(shortCircuit))
+                    if (!RoslynScalarOperationFacts.IsPureShortCircuitBoolean(shortCircuit) &&
+                        !(guardedWordDivision && ReferenceEquals(shortCircuit,
+                              guardedWordDivisionShape!.OverflowGuard.Condition)) &&
+                        !(guardedWordRemainder && ReferenceEquals(shortCircuit,
+                              guardedWordRemainderShape!.OverflowGuard.Condition)) &&
+                        !(RoslynScalarOperationFacts.TryGetPrunedConstantShortCircuit(shortCircuit,
+                              out IBinaryOperation pruned, out _) && ReferenceEquals(pruned, shortCircuit) &&
+                          IsDirectPrunedRoot(shortCircuit)))
                         Error("HWR0405", "Only built-in Boolean && and || without overloaded operators are supported.", operation);
                     break;
                 case IVariableDeclaratorOperation variable:
@@ -206,9 +304,39 @@ public sealed class RoslynScalarEffectPreflight
                         Error("HWR0408", "Unsupported, checked or width-changing unary operation.", operation);
                     break;
                 case IBinaryOperation binary:
+                    if (binary.OperatorKind == BinaryOperatorKind.Remainder && guardedWordRemainder &&
+                        ReferenceEquals(binary, guardedWordRemainderShape!.Remainder) &&
+                        binary.OperatorMethod is null && !binary.IsChecked && !binary.IsLifted &&
+                        binary.Type?.SpecialType == SpecialType.System_Int32 &&
+                        binary.LeftOperand.Type?.SpecialType == SpecialType.System_Int32 &&
+                        binary.RightOperand.Type?.SpecialType == SpecialType.System_Int32)
+                        break;
+                    if (binary.OperatorKind == BinaryOperatorKind.Remainder && guardedUnsignedWordRemainder &&
+                        ReferenceEquals(binary, guardedUnsignedWordRemainderShape!.Remainder) &&
+                        binary.OperatorMethod is null && !binary.IsChecked && !binary.IsLifted &&
+                        binary.Type?.SpecialType == SpecialType.System_UInt32 &&
+                        binary.LeftOperand.Type?.SpecialType == SpecialType.System_UInt32 &&
+                        binary.RightOperand.Type?.SpecialType == SpecialType.System_UInt32)
+                        break;
+                    if (binary.OperatorKind == BinaryOperatorKind.Divide && guardedUnsignedWordDivision &&
+                        ReferenceEquals(binary, guardedUnsignedWordDivisionShape!.Division) &&
+                        binary.OperatorMethod is null && !binary.IsChecked && !binary.IsLifted &&
+                        binary.Type?.SpecialType == SpecialType.System_UInt32 &&
+                        binary.LeftOperand.Type?.SpecialType == SpecialType.System_UInt32 &&
+                        binary.RightOperand.Type?.SpecialType == SpecialType.System_UInt32)
+                        break;
+                    if (binary.OperatorKind == BinaryOperatorKind.Divide && guardedWordDivision &&
+                        ReferenceEquals(binary, guardedWordDivisionShape!.Division) &&
+                        binary.OperatorMethod is null && !binary.IsChecked && !binary.IsLifted &&
+                        binary.Type?.SpecialType == SpecialType.System_Int32 &&
+                        binary.LeftOperand.Type?.SpecialType == SpecialType.System_Int32 &&
+                        binary.RightOperand.Type?.SpecialType == SpecialType.System_Int32)
+                        break;
                     if (binary.OperatorKind is BinaryOperatorKind.ConditionalAnd or BinaryOperatorKind.ConditionalOr)
                     {
-                        if (!RoslynScalarOperationFacts.IsPureShortCircuitBoolean(binary))
+                        if (!RoslynScalarOperationFacts.IsPureShortCircuitBoolean(binary) &&
+                            !(guardedWordDivision && ReferenceEquals(binary,
+                                  guardedWordDivisionShape!.OverflowGuard.Condition)))
                             Error("HWR0405", "Only built-in Boolean && and || without overloaded operators are supported.", operation);
                         break;
                     }
@@ -287,6 +415,17 @@ public sealed class RoslynScalarEffectPreflight
                 // reachable arm, matching frontend lowering and C# semantics.
                 Visit(constantIf.Condition);
                 Visit(conditionValue ? constantIf.WhenTrue : constantIf.WhenFalse);
+                return;
+            }
+            if (operation is IBinaryOperation constantShortCircuit &&
+                RoslynScalarOperationFacts.TryGetPrunedConstantShortCircuit(constantShortCircuit,
+                    out IBinaryOperation prunedShortCircuit, out _) &&
+                ReferenceEquals(prunedShortCircuit, constantShortCircuit) &&
+                IsDirectPrunedRoot(constantShortCircuit))
+            {
+                // Admission separately proves that Roslyn's CFG places every
+                // executable RHS operation only in the unreachable branch.
+                Visit(constantShortCircuit.LeftOperand);
                 return;
             }
             foreach (IOperation child in operation.ChildOperations)
