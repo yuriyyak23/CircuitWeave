@@ -60,6 +60,13 @@ if (args.Length == 3 && args[0] == "csc-analyzer-crosswalk-fixture")
     return 0;
 }
 
+if (args.Length == 1 && args[0] == "csc-analyzer-crosswalk-v2-fixture")
+{
+    CscAnalyzerCrosswalkV2ReaderFixtures.Run();
+    Console.WriteLine("PASS Csc analyzer crosswalk v2 structural reader: exact external pins and ordered rows plus refusal mutations; DiagnosticOnly/NotAdmitted, no request integration.");
+    return 0;
+}
+
 if (args.Length == 9 && args[0] == "capture-project-probe")
 {
     string captureOutputPath = args[5];

@@ -10,4 +10,9 @@
     <ProjectReference Include="../../src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj" />
     <ProjectReference Include="../../src/CircuitWeave.Cli/CircuitWeave.Cli.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <Content Include="../../schemas/fixtures/csc-analyzer-crosswalk-v2/positive-diagnostic.json"
+             Link="fixtures/csc-analyzer-crosswalk-v2/positive-diagnostic.json"
+             CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>

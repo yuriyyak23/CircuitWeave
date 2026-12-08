@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://circuitweave.dev/schemas/csharp-hls-csc-analyzer-crosswalk.v2.schema.json",
+  "title": "CircuitWeave diagnostic Csc analyzer crosswalk v2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema", "qualification", "admission", "pins", "cscAnalyzerRowsCoverage",
+    "evaluatedProjectAnalyzerCoverage", "dependencyClosure", "analyzers"
+  ],
+  "properties": {
+    "schema": { "const": "circuitweave.csharp-hls-csc-analyzer-crosswalk/v2" },
+    "qualification": { "const": "DiagnosticOnly" },
+    "admission": { "const": "NotAdmitted" },
+    "pins": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["runId", "runManifestSha256", "projectNodeId", "projectCaptureSha256", "cscInputCaptureSha256", "cscArgvSha256", "launchObservationSha256"],
+      "properties": {
+        "runId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "runManifestSha256": { "$ref": "#/$defs/sha256" },
+        "projectNodeId": { "type": "string", "minLength": 1, "maxLength": 1024 },
+        "projectCaptureSha256": { "$ref": "#/$defs/sha256" },
+        "cscInputCaptureSha256": { "$ref": "#/$defs/sha256" },
+        "cscArgvSha256": { "$ref": "#/$defs/sha256" },
+        "launchObservationSha256": { "$ref": "#/$defs/sha256" }
+      }
+    },
+    "cscAnalyzerRowsCoverage": { "const": "Complete" },
+    "evaluatedProjectAnalyzerCoverage": { "enum": ["Complete", "Incomplete"] },
+    "dependencyClosure": { "const": "NotEstablished" },
+    "analyzers": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 2048,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["ordinal", "path", "byteLength", "sha256", "role"],
+        "properties": {
+          "ordinal": { "type": "integer", "minimum": 0 },
+          "path": { "type": "string", "minLength": 1, "maxLength": 4096 },
+          "byteLength": { "type": "integer", "minimum": 1 },
+          "sha256": { "$ref": "#/$defs/sha256" },
+          "role": { "enum": ["DiagnosticAnalyzer", "SourceGenerator", "GeneratorSupportDependency"] }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+  }
+}
