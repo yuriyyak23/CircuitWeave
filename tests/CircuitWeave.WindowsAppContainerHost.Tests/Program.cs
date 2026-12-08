@@ -279,6 +279,23 @@ try
         ungrantedProgramFilesResult.AppContainerProfileDeleted)
         throw new InvalidOperationException("Out-of-sandbox PROGRAMFILES(X86) environment path was not refused before process creation.");
     Console.WriteLine("PASS PROGRAMFILES(X86) environment path outside explicit sandbox read grants refused before launch.");
+    string externalStartupHook = Path.Combine(Path.GetTempPath(), "cw-startup-hook-outside-grant-" + Guid.NewGuid().ToString("N") + ".dll");
+    File.WriteAllBytes(externalStartupHook, [0x4D, 0x5A]);
+    try
+    {
+        var ungrantedStartupHook = baseRequest with
+        {
+            Environment = baseRequest.Environment.Add("DOTNET_STARTUP_HOOKS", externalStartupHook)
+        };
+        WindowsAppContainerProcessHostV1.Result ungrantedStartupHookResult =
+            WindowsAppContainerProcessHostV1.Run(ungrantedStartupHook);
+        if (ungrantedStartupHookResult.Status != "Refused" || ungrantedStartupHookResult.ExitCode is not null ||
+            ungrantedStartupHookResult.AppContainerProfileDeleted)
+            throw new InvalidOperationException("Out-of-sandbox DOTNET_STARTUP_HOOKS path was not refused before launch: " +
+                JsonSerializer.Serialize(ungrantedStartupHookResult));
+        Console.WriteLine("PASS DOTNET_STARTUP_HOOKS path outside explicit read grants refused before launch.");
+    }
+    finally { if (File.Exists(externalStartupHook)) File.Delete(externalStartupHook); }
     var request = baseRequest with
     {
         DirectoryJunctions = [new("app/authorized-output-junction", "output")],
@@ -970,6 +987,7 @@ try
         string? cscLoadHookStagedPath = null;
         string? cscLoadObservationPath = null;
         string? cscLoadHookSha256 = null;
+        byte[]? cscLoadHookBytes = null;
         byte[]? cscLoadHookManifestBytes = null;
         byte[]? cscManagedAssemblyObservationBytes = null;
         string? cscManagedAssemblyObservationSha256 = null;
@@ -1041,14 +1059,14 @@ try
                 throw new InvalidDataException("Csc load observation requires the pinned Csc launch probe so its child PID and response snapshot can be joined.");
             string hookSource = Path.GetFullPath(cscLoadHookSource);
             EnsureNoReparsePath(hookSource);
-            byte[] hookBytes = File.ReadAllBytes(hookSource);
-            if (hookBytes.Length is < 1 or > 16 * 1024 * 1024)
+            cscLoadHookBytes = File.ReadAllBytes(hookSource);
+            if (cscLoadHookBytes.Length is < 1 or > 16 * 1024 * 1024)
                 throw new InvalidDataException("Csc startup hook image is missing, empty or oversized.");
-            cscLoadHookSha256 = Convert.ToHexStringLower(SHA256.HashData(hookBytes));
-            string hookDirectory = Path.Combine(output, "csc-load-observer");
+            cscLoadHookSha256 = Convert.ToHexStringLower(SHA256.HashData(cscLoadHookBytes));
+            string hookDirectory = Path.Combine(root, "csc-load-hook");
             Directory.CreateDirectory(hookDirectory);
             cscLoadHookStagedPath = Path.Combine(hookDirectory, "CircuitWeave.CscAssemblyLoadStartupHookV1.dll");
-            File.WriteAllBytes(cscLoadHookStagedPath, hookBytes);
+            File.WriteAllBytes(cscLoadHookStagedPath, cscLoadHookBytes);
             if (Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(cscLoadHookStagedPath))) != cscLoadHookSha256)
                 throw new InvalidDataException("Staged Csc startup hook bytes differ from their source pin.");
             cscLoadObservationPath = Path.Combine(output, "csc-managed-assembly-load-observation.json");
@@ -1057,8 +1075,8 @@ try
             cscLoadHookManifestBytes = JsonSerializer.SerializeToUtf8Bytes(new
             {
                 schema = "circuitweave.8080-csc-load-hook-input/v1",
-                hookPath = "csc-load-observer/CircuitWeave.CscAssemblyLoadStartupHookV1.dll",
-                hookBytes = hookBytes.Length,
+                hookPath = "csc-load-hook/CircuitWeave.CscAssemblyLoadStartupHookV1.dll",
+                hookBytes = cscLoadHookBytes.Length,
                 hookSha256 = cscLoadHookSha256,
                 outputPath = "csc-managed-assembly-load-observation.json",
                 qualification = "DiagnosticOnly"
@@ -1066,6 +1084,7 @@ try
             buildEnvironment = buildEnvironment
                 .SetItem("DOTNET_STARTUP_HOOKS", cscLoadHookStagedPath)
                 .SetItem("CW_CSC_LOAD_OBSERVATION_PATH", cscLoadObservationPath);
+            buildArgumentList.Add("-p:ReportAnalyzer=true");
         }
         string[] buildArgs = buildArgumentList.ToArray();
         var buildRootGlobals = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -1267,15 +1286,42 @@ try
             if (cscProbeInputsManifestBytes is not null)
                 PersistArtifactTo(Path.Combine(runArtifactsDirectory, "csc-launch-probe-inputs.json"), cscProbeInputsManifestBytes);
             if (cscLoadHookManifestBytes is not null)
+            {
                 PersistArtifactTo(Path.Combine(runArtifactsDirectory, "csc-load-hook-input.json"), cscLoadHookManifestBytes);
+                PersistArtifactTo(Path.Combine(runArtifactsDirectory, "csc-load-observer",
+                    "CircuitWeave.CscAssemblyLoadStartupHookV1.dll"), cscLoadHookBytes!);
+            }
         }
+        ImmutableArray<WindowsAppContainerProcessHostV1.DirectoryGrant> buildReadRoots = projectRestoreRequest.ReadRoots;
+        if (cscLoadHookStagedPath is not null)
+            buildReadRoots = buildReadRoots.Add(new WindowsAppContainerProcessHostV1.DirectoryGrant(
+                Path.GetDirectoryName(cscLoadHookStagedPath)!));
         WindowsAppContainerProcessHostV1.Result buildRun = WindowsAppContainerProcessHostV1.Run(
-            projectRestoreRequest with { Arguments = buildArgs.ToImmutableArray(), Environment = buildEnvironment, ActiveProcessLimit = 4 });
+            projectRestoreRequest with
+            {
+                Arguments = buildArgs.ToImmutableArray(), Environment = buildEnvironment,
+                ReadRoots = buildReadRoots, ActiveProcessLimit = 4
+            });
         if (buildRun.Status == "CandidateOnly" && buildRun.ExitCode == 0)
             EnsureSnapshotFilesUnchanged(sourceSnapshot, sandboxSource, "after build");
         if (runArtifactsDirectory is not null && File.Exists(buildLog))
             PersistArtifactTo(Path.Combine(runArtifactsDirectory, "8080-build.log"), File.ReadAllBytes(buildLog));
         if (File.Exists(buildLog)) PersistArtifact("CW_8080_BUILD_LOG_DEST", File.ReadAllBytes(buildLog));
+        if (!File.Exists(buildLog))
+        {
+            byte[] launchRefusal = JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                schema = "circuitweave.8080-build-launch-refusal/v1",
+                buildRequestSha256 = Convert.ToHexStringLower(SHA256.HashData(buildRequestBytes)),
+                buildRun.Status, buildRun.ExitCode, buildRun.TimedOut, buildRun.Isolation, buildRun.Execution,
+                buildRun.Admission, buildRun.Diagnostics,
+                expectedBuildLog = "8080-build.log"
+            });
+            if (runArtifactsDirectory is not null)
+                PersistArtifactTo(Path.Combine(runArtifactsDirectory, "8080-build-launch-refusal.json"), launchRefusal);
+            throw new InvalidOperationException("Isolated 8080 build did not create its diagnostic log: " +
+                Encoding.UTF8.GetString(launchRefusal));
+        }
         string builtAssembly = Path.Combine(buildOutput, "Release", "net" + Environment.Version.Major + ".0", "emu8080.Core.dll");
         if (File.Exists(builtAssembly)) PersistArtifact("CW_8080_ASSEMBLY_DEST", File.ReadAllBytes(builtAssembly));
         string[] generatedFiles = Directory.Exists(generatedOutput)
@@ -1374,8 +1420,6 @@ try
                 cscProcessObservation = "NotRun"
             });
             cscProbeObservationSha256 = Convert.ToHexStringLower(SHA256.HashData(cscProbeObservationBytes));
-            if (runArtifactsDirectory is not null)
-                PersistArtifactTo(Path.Combine(runArtifactsDirectory, "csc-launch-observation.json"), cscProbeObservationBytes);
         }
         if (cscLoadObservationPath is not null)
         {
@@ -1403,10 +1447,41 @@ try
                 terminal.GetProperty("environmentExitCodeAtEvent").GetInt32() != 0)
                 throw new InvalidDataException("Csc startup-hook observation did not join the pinned successful child process.");
             cscManagedAssemblyObservationSha256 = Convert.ToHexStringLower(SHA256.HashData(cscManagedAssemblyObservationBytes));
-            if (runArtifactsDirectory is not null)
-                PersistArtifactTo(Path.Combine(runArtifactsDirectory, "csc-managed-assembly-load-observation.json"),
-                    cscManagedAssemblyObservationBytes);
         }
+        if (cscProbeObservationBytes is not null)
+        {
+            if (cscManagedAssemblyObservationBytes is not null)
+            {
+                using JsonDocument launchObservation = JsonDocument.Parse(cscProbeObservationBytes);
+                JsonElement launchRoot = launchObservation.RootElement;
+                cscProbeObservationBytes = JsonSerializer.SerializeToUtf8Bytes(new
+                {
+                    schema = launchRoot.GetProperty("schema").GetString(),
+                    status = launchRoot.GetProperty("status").GetString(),
+                    evidenceLimit = launchRoot.GetProperty("evidenceLimit").GetString(),
+                    targetPath = launchRoot.GetProperty("targetPath").GetString(),
+                    targetSha256 = launchRoot.GetProperty("targetSha256").GetString(),
+                    argumentsMatchDiagnosticTask = launchRoot.GetProperty("argumentsMatchDiagnosticTask").GetBoolean(),
+                    childExitCode = launchRoot.GetProperty("childExitCode").GetInt32(),
+                    observationLog = launchRoot.GetProperty("observationLog").Clone(),
+                    response = launchRoot.GetProperty("response").Clone(),
+                    cscProcessObservation = "DiagnosticOnlyManagedAssemblyLoadsObserved",
+                    managedAssemblyLoadObservation = new
+                    {
+                        path = "csc-managed-assembly-load-observation.json",
+                        sha256 = cscManagedAssemblyObservationSha256,
+                        bytes = cscManagedAssemblyObservationBytes.Length,
+                        processId = cscLoadChildPid
+                    }
+                });
+                cscProbeObservationSha256 = Convert.ToHexStringLower(SHA256.HashData(cscProbeObservationBytes));
+            }
+            if (runArtifactsDirectory is not null)
+                PersistArtifactTo(Path.Combine(runArtifactsDirectory, "csc-launch-observation.json"), cscProbeObservationBytes);
+        }
+        if (cscManagedAssemblyObservationBytes is not null && runArtifactsDirectory is not null)
+            PersistArtifactTo(Path.Combine(runArtifactsDirectory, "csc-managed-assembly-load-observation.json"),
+                cscManagedAssemblyObservationBytes);
         if (cscArgv.Length < 2 || !Path.GetFileName(cscArgv[0]).Equals("csc.exe", StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("Captured inputs did not resolve to the pinned Csc compiler argv.");
         byte[] cscArgvBytes = JsonSerializer.SerializeToUtf8Bytes(cscArgv);
@@ -2019,7 +2094,31 @@ try
                 {
                     path = "csc-launch-observation.json", sha256 = cscProbeObservationSha256,
                     bytes = cscProbeObservationBytes.Length, status = "PinnedLaunchObserved",
-                    cscProcessObservation = "NotRun"
+                    cscProcessObservation = cscManagedAssemblyObservationSha256 is null
+                        ? "NotRun" : "DiagnosticOnlyManagedAssemblyLoadsObserved"
+                },
+                cscLoadHookInput = cscLoadHookManifestBytes is null ? null : new
+                {
+                    path = "csc-load-hook-input.json",
+                    sha256 = Convert.ToHexStringLower(SHA256.HashData(cscLoadHookManifestBytes)),
+                    bytes = cscLoadHookManifestBytes.Length
+                },
+                cscLoadHookAssembly = cscLoadHookBytes is null ? null : new
+                {
+                    path = "csc-load-observer/CircuitWeave.CscAssemblyLoadStartupHookV1.dll",
+                    sha256 = cscLoadHookSha256, bytes = cscLoadHookBytes.Length
+                },
+                cscManagedAssemblyLoadObservation = cscManagedAssemblyObservationBytes is null ? null : new
+                {
+                    path = "csc-managed-assembly-load-observation.json",
+                    sha256 = cscManagedAssemblyObservationSha256,
+                    bytes = cscManagedAssemblyObservationBytes.Length,
+                    processId = cscLoadChildPid
+                },
+                cscRuntimeLoadJoin = cscRuntimeLoadJoinBytes is null ? null : new
+                {
+                    path = "csc-runtime-load-join.json", sha256 = cscRuntimeLoadJoinSha256,
+                    bytes = cscRuntimeLoadJoinBytes.Length, status = "DiagnosticOnly"
                 },
                 cscLaunchObservationLog = cscProbeObservationBytes is null ? null : new
                 {
