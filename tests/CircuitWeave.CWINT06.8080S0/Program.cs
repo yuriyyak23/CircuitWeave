@@ -128,9 +128,17 @@ var inputs = new PinnedRoslynCandidateInputs(primaryPath, "emu8080.Core", source
     List<(string Path, byte[] Bytes, string Sha256)> candidateSources;
     if (isolatedRename)
     {
-        MethodDeclarationSyntax method = FindMethod(CSharpSyntaxTree.ParseText(utilsText), methodName);
+        string[] parameterNames = selectorParameterTypes.Split(',');
+        MethodDeclarationSyntax method = FindMethodExact(CSharpSyntaxTree.ParseText(utilsText), methodName,
+            parameterNames, returnType);
         string renamedDeclaration = method.ToFullString();
-        string renamedName = methodName == "GetHigh" ? "ExtractHighOctet" : "CombineBytes";
+        string renamedName = methodName switch
+        {
+            "GetHigh" => "ExtractHighOctet",
+            "GetLow" => "ExtractLowOctet",
+            "GetValue" => "CombineBytes",
+            _ => throw new InvalidOperationException("unexpected rename profile " + methodName)
+        };
         renamedDeclaration = renamedDeclaration.Replace(methodName, renamedName, StringComparison.Ordinal);
         byte[] isolatedBytes = Encoding.UTF8.GetBytes("namespace emu8080.Core { public static class Utils {" +
             renamedDeclaration + "} }");
@@ -192,14 +200,56 @@ var inputs = new PinnedRoslynCandidateInputs(primaryPath, "emu8080.Core", source
 
 MethodDeclarationSyntax FindMethod(SyntaxTree tree, string name)
 {
-    return tree.GetRoot().DescendantNodes().OfType<MethodDeclarationSyntax>().Single(method =>
-        method.Identifier.ValueText == name && (name is "GetHigh" or "ExtractHighOctet"
-            ? method.ParameterList.Parameters is [{ Type: var parameter }] && parameter?.ToString() == "ushort" &&
-              method.ReturnType.ToString() == "byte"
-            : method.ParameterList.Parameters is [{ Type: var upper }, { Type: var lower }] &&
-              upper?.ToString() == "byte" && lower?.ToString() == "byte" &&
-              method.ReturnType.ToString() == "ushort"));
+    string[] parameterTypes = name is "GetHigh" or "ExtractHighOctet" or "GetLow" or "ExtractLowOctet"
+        ? ["System.UInt16"] : ["System.Byte", "System.Byte"];
+    string returnType = name is "GetHigh" or "ExtractHighOctet" or "GetLow" or "ExtractLowOctet"
+        ? "System.Byte" : "System.UInt16";
+    return FindMethodExact(tree, name, parameterTypes, returnType);
 }
+
+MethodDeclarationSyntax FindMethodExact(SyntaxTree tree, string name, string[] parameterTypes, string returnType)
+{
+    string[] syntaxParameterTypes = parameterTypes.Select(type => type switch
+    {
+        "System.Byte" => "byte",
+        "System.UInt16" => "ushort",
+        _ => throw new InvalidOperationException("unexpected syntax scalar " + type)
+    }).ToArray();
+    string syntaxReturnType = returnType switch
+    {
+        "System.Byte" => "byte",
+        "System.UInt16" => "ushort",
+        _ => throw new InvalidOperationException("unexpected syntax return scalar " + returnType)
+    };
+    return tree.GetRoot().DescendantNodes().OfType<MethodDeclarationSyntax>().Single(method =>
+        method.Identifier.ValueText == name && method.ReturnType.ToString() == syntaxReturnType &&
+        method.ParameterList.Parameters.Select(parameter => parameter.Type?.ToString())
+            .SequenceEqual(syntaxParameterTypes));
+}
+
+HwDesign low = BuildCandidate("GetLow", "System.UInt16", "System.Byte", 8).Candidate.Extraction.CandidateDesign!;
+HwDesign lowRenamed = BuildCandidate("GetLow", "System.UInt16", "System.Byte", 8,
+    isolatedRename: true).Candidate.Extraction.CandidateDesign!;
+Func<ushort, byte> lowOracle = oracleAssembly.GetType("emu8080.Core.Utils")!
+    .GetMethods().Single(m => m.Name == "GetLow" && m.GetParameters() is [{ ParameterType: var t }] &&
+        t == typeof(ushort)).CreateDelegate<Func<ushort, byte>>();
+Func<ushort, byte> builtLow = builtAssembly.GetType("emu8080.Core.Utils")!
+    .GetMethods().Single(m => m.Name == "GetLow" && m.GetParameters() is [{ ParameterType: var t }] &&
+        t == typeof(ushort)).CreateDelegate<Func<ushort, byte>>();
+for (int value = 0; value <= ushort.MaxValue; value++)
+{
+    ushort input = (ushort)value;
+    byte expected = lowOracle(input);
+    Require((byte)Evaluate(low, input) == expected && (byte)Evaluate(lowRenamed, input) == expected &&
+            builtLow(input) == expected,
+        $"GetLow mismatch at 0x{input:x4}");
+}
+HwDesign lowMask = BuildCandidate("GetLow", "System.UInt16", "System.Byte", 8,
+    text => ReplaceMethod(text, "GetLow", "0xff", "0x7f")).Candidate.Extraction.CandidateDesign!;
+Require((byte)Evaluate(lowMask, (ushort)0x0080) != lowOracle(0x0080), "GetLow mask mutation was not detected");
+Require(CompileFails("GetLow", "System.UInt16", "System.Byte", 8,
+        ReplaceMethod(utilsText, "GetLow", "(byte)", ""), "CS0266"),
+    "removing GetLow narrowing must fail compilation with CS0266");
 
 HwDesign high = BuildCandidate("GetHigh", "System.UInt16", "System.Byte", 8).Candidate.Extraction.CandidateDesign!;
 HwDesign highRenamed = BuildCandidate("GetHigh", "System.UInt16", "System.Byte", 8, isolatedRename: true)
@@ -266,7 +316,7 @@ Require(CompileFails("GetValue", "System.Byte,System.Byte", "System.UInt16", 16,
         ReplaceMethod(utilsText, "GetValue", "(ushort)", ""), "CS0266"),
     "removing GetValue narrowing must fail compilation with CS0266");
 
-Console.WriteLine($"8080 fresh S0 PASS run={runId} capture={captureSha} sources={sourceRows.Count} refs={referenceRows.Count}; GetHigh ushort domain=65536; GetValue byte-pair domain=65536; candidate, independent C# oracle, and isolated build assembly agreed; renamed-shape, mutation, and CS0266 checks passed; CandidateOnly/sourceRevision=NotEstablished.");
+Console.WriteLine($"8080 fresh S0 PASS run={runId} capture={captureSha} sources={sourceRows.Count} refs={referenceRows.Count}; GetLow/GetHigh ushort domains=65536 each; GetValue byte-pair domain=65536; candidate, independent C# oracle, and isolated build assembly agreed; renamed-shape, mutation, and CS0266 checks passed; CandidateOnly/sourceRevision=NotEstablished.");
 
 bool CompileFails(string methodName, string parameterTypes, string returnType, int width,
     string changedUtils, string diagnosticCode)
