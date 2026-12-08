@@ -2,11 +2,59 @@ using CircuitWeave.Contracts;
 using CircuitWeave.HWIR;
 using CircuitWeave.Verification;
 using System.Numerics;
+using System.Text.Json.Nodes;
 
 static void Check(bool condition, string message)
 {
     if (!condition) throw new Exception(message);
 }
+
+static void VerifyResearchSourceOriginFixture()
+{
+    const string fixture = "Fixtures/source-origin-research-v1";
+    string root = Path.Combine(AppContext.BaseDirectory, fixture);
+    var pins = new ResearchSourceOriginPinsV1(
+        SidecarSha256: "bcdf7071dc07f24740f374186bad5e37c2f96ba246843ea8a22842a486ca9358",
+        RunManifestSha256: "1a8ef74e88df86f72a1041e030461565817c7e049e4e2bd9826c646c43d88900",
+        CscInputCaptureSha256: "8f9f6825974e52d8ff97bd48fe814b2b9e4e62f7bfcdcbbb9c672b56db1d9339",
+        ProjectSha256: "88ca3e5ac5d4b53b55305e3d1a368e32b5a0f55a0aa42be834419351470b31e6",
+        SourceSha256: "1f8e84a067973e2629bf33d8ae128984a25ade69bab9c21fec1e0b114caf77b6",
+        AssemblySha256: "1df944dfb698545546d3bf9cb045c38aafec7c32c593d1080adf03765d553389",
+        RunId: "20261207T235833626Z-a5ef955651824a65a1272615f7dfa3eb",
+        SourceRelativePath: "emu8080.Core/Utils.cs",
+        DeclaringType: "emu8080.Core.Utils",
+        MethodName: "GetLow",
+        ParameterType: "System.UInt16",
+        ReturnType: "System.Byte");
+    ResearchSourceOriginEvidenceV1 evidence = ResearchSourceOriginEvidenceVerifierV1.Verify(
+        Path.Combine(root, "sidecar.json"), Path.Combine(root, "run-manifest.json"),
+        Path.Combine(root, "csc-inputs/csc-input-capture.json"), Path.Combine(root, "emu8080.Core.csproj"),
+        Path.Combine(root, "csc-inputs"), Path.Combine(root, "emu8080.Core.dll"), pins);
+    Check(evidence.Status == "ResearchOnly" && evidence.SourceRevision == "NotEstablished" &&
+          evidence.MethodSignature == "GetLow(System.UInt16):System.Byte" &&
+          evidence.Disposition == "DoNotPromoteSourceRevisionOrCandidateOnly",
+        "pinned real 8080 source-origin evidence remains research-only and identifies the exact owned symbol");
+
+    ExpectRefusal("source SHA mutation", pins with { SourceSha256 = new string('0', 64) });
+    ExpectRefusal("assembly overload mismatch", pins with { ParameterType = "System.Int32" });
+    ExpectRefusal("source path traversal", pins with { SourceRelativePath = "../Utils.cs" });
+    Console.WriteLine("Pinned 8080 source-origin fixture PASS; byte, symbol, and traversal mutations refused.");
+
+    void ExpectRefusal(string label, ResearchSourceOriginPinsV1 altered)
+    {
+        try
+        {
+            _ = ResearchSourceOriginEvidenceVerifierV1.Verify(
+                Path.Combine(root, "sidecar.json"), Path.Combine(root, "run-manifest.json"),
+                Path.Combine(root, "csc-inputs/csc-input-capture.json"), Path.Combine(root, "emu8080.Core.csproj"),
+                Path.Combine(root, "csc-inputs"), Path.Combine(root, "emu8080.Core.dll"), altered);
+        }
+        catch (HwCanonicalException e) when (e.Code == "HWI0424") { return; }
+        throw new Exception($"Research source-origin verifier accepted {label}.");
+    }
+}
+
+VerifyResearchSourceOriginFixture();
 var u64 = new HwBitVectorType(64);
 var u32 = new HwBitVectorType(32);
 var s32 = new HwBitVectorType(32, HwSignedness.Signed);
@@ -37,6 +85,25 @@ var module = new HwModule("alu", "alu", ports, nodes, [], contract, origin);
 var toolchain = new HwToolchainIdentity("11.0.100", "15.0", "hwp-scalar-v1", "circt");
 var design = new HwDesign("hwir/v0.1", "alu", [module], toolchain, []);
 var validator = new ScalarCombinationalHardwareIrValidator();
+var sourceOriginFixture = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Fixtures", "8080-source-origin-partial-v1.json"));
+var sourceOrigin = PartialSourceOriginBindingV1Reader.Read(sourceOriginFixture);
+Check(sourceOrigin.Status == "PartialSourceOriginVerified" && sourceOrigin.Scope == "SourceTextOnly" &&
+    sourceOrigin.SourceRows.Count == 7 && sourceOrigin.SourceRevision == "NotEstablished" && !sourceOrigin.SdkClosureComplete,
+    "8080 source-origin reader retains source-only scope and overlay/compiler gaps");
+void SourceOriginRefuses(byte[] bytes, string label)
+{
+    try { _ = PartialSourceOriginBindingV1Reader.Read(bytes); throw new Exception("source-origin reader accepted " + label); }
+    catch (HwCanonicalException e) when (e.Code == "HWI0423") { }
+}
+var sourceOriginNode = JsonNode.Parse(sourceOriginFixture)!;
+sourceOriginNode["compilationIdentity"]!["sdkClosureComplete"] = true;
+SourceOriginRefuses(System.Text.Encoding.UTF8.GetBytes(sourceOriginNode.ToJsonString()), "promoted SDK closure mutation");
+sourceOriginNode = JsonNode.Parse(sourceOriginFixture)!;
+sourceOriginNode["bindings"]!["sourceRows"]![0]!["targetMatchesCapture"] = false;
+SourceOriginRefuses(System.Text.Encoding.UTF8.GetBytes(sourceOriginNode.ToJsonString()), "source-byte linkage mutation");
+sourceOriginNode = JsonNode.Parse(sourceOriginFixture)!;
+sourceOriginNode["bindings"]!["sourceRows"]![0]!["path"] = "../escape.cs";
+SourceOriginRefuses(System.Text.Encoding.UTF8.GetBytes(sourceOriginNode.ToJsonString()), "path traversal mutation");
 var actual = validator.Validate(design);
 Check(actual.Accepted && actual.Validated is not null &&
       actual.Validated.CanonicalDigest.Length == 64, "canonical scalar candidate accepted");

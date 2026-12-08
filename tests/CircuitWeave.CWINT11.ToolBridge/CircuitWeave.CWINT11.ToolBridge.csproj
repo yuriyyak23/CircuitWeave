@@ -5,4 +5,7 @@
   <ItemGroup>
     <ProjectReference Include="../../src/CircuitWeave.Verification/CircuitWeave.Verification.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <None Include="Fixtures/linux-rtl-emitter-profile.v1.proposed.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>

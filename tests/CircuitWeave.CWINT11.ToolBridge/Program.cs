@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using CircuitWeave.ToolBridge;
+using CircuitWeave.ToolBridge.External;
 using CircuitWeave.Verification;
 using CircuitWeave.Verification.IndependentLadder;
 using CircuitWeave.Verification.External.Simulation;
@@ -20,6 +21,62 @@ static string Hash(string text) => ImmutableVerificationEvidence.HashText(text);
 var root = Path.Combine(Path.GetTempPath(), "cw-int-11-" + Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(root);
 int passed = 0;
+string rtlProfile = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures",
+    "linux-rtl-emitter-profile.v1.proposed.json"), Encoding.UTF8);
+var parsedRtlProfile = LinuxRtlEmitterProfileV1.Read(Encoding.UTF8.GetBytes(rtlProfile));
+Check(parsedRtlProfile.OutputRelativePath == "candidate.sv" && parsedRtlProfile.CpuMillis == 30_000,
+    "fixed RTL emitter v1 profile parsed (reader only)");
+passed++;
+{
+    string toolchain = Path.Combine(root, "firtool");
+    string outputStage = Path.Combine(root, "rtl-stage");
+    string input = Path.Combine(root, "design.mlir");
+    Directory.CreateDirectory(toolchain);
+    Directory.CreateDirectory(outputStage);
+    Write(input, "hw.module @top()\n");
+    LinuxRtlEmitterCommandRecipeV1 recipe = LinuxRtlEmitterCommandRecipeV1.Create(
+        parsedRtlProfile, toolchain, input, outputStage);
+    Check(recipe.BubblewrapArguments.Contains("--unshare-net") &&
+        recipe.BubblewrapArguments.Contains("--ro-bind") &&
+        recipe.BubblewrapArguments.Contains("--bind") &&
+        recipe.EmitterArguments.SequenceEqual(["/input/design.mlir", "--verilog", "-o", "/output/candidate.sv"]) &&
+        recipe.WallTimeout == TimeSpan.FromMilliseconds(120_000) &&
+        recipe.MaximumOutputBytes == 16_777_216,
+        "RTL recipe is fixed argv data with declared bounds");
+    try
+    {
+        _ = LinuxRtlEmitterCommandRecipeV1.Create(parsedRtlProfile,
+            toolchain, input, Path.Combine(outputStage, "..", "rtl-stage"));
+        throw new InvalidOperationException("noncanonical staging path unexpectedly accepted");
+    }
+    catch (InvalidOperationException error) when (error.Message.StartsWith("CW-RTL-RECIPE-001", StringComparison.Ordinal)) { }
+    Write(input, new string('x', 4_194_305));
+    try
+    {
+        _ = LinuxRtlEmitterCommandRecipeV1.Create(parsedRtlProfile, toolchain, input, outputStage);
+        throw new InvalidOperationException("oversized RTL input unexpectedly accepted");
+    }
+    catch (InvalidOperationException error) when (error.Message.StartsWith("CW-RTL-RECIPE-001", StringComparison.Ordinal)) { }
+    passed++;
+}
+foreach (string mutant in new[]
+{
+    rtlProfile.Replace("bf8e606a0bae8d059a369f4dd3047e490143f0803deb0baf55af08368e6ee8b2", new string('0', 64)),
+    rtlProfile.Replace("\"network\":false", "\"network\":true"),
+    rtlProfile.Replace("\"maxOutputBytes\":16777216", "\"maxOutputBytes\":999999999"),
+    rtlProfile.Replace("\"rw:private-staging:/output\"", "\"rw:private-staging:/\"")
+})
+{
+    try { _ = LinuxRtlEmitterProfileV1.Read(Encoding.UTF8.GetBytes(mutant)); throw new InvalidOperationException("RTL profile mutation unexpectedly accepted."); }
+    catch (InvalidDataException error) when (error.Message.StartsWith("CW-RTL-PROFILE-001", StringComparison.Ordinal)) { }
+}
+try
+{
+    _ = LinuxRtlEmitterProfileV1.Read(new byte[LinuxRtlEmitterProfileV1.MaximumProfileBytes + 1]);
+    throw new InvalidOperationException("oversized RTL profile unexpectedly accepted");
+}
+catch (InvalidDataException error) when (error.Message.StartsWith("CW-RTL-PROFILE-001", StringComparison.Ordinal)) { }
+passed++;
 try
 {
     string exe = Path.Combine(root, "fixture-tool.txt");

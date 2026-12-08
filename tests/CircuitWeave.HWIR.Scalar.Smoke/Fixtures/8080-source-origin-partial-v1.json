@@ -1,0 +1,96 @@
+{
+  "schema": "circuitweave.m0-8080-partial-source-origin/v1",
+  "status": "PartialSourceOriginVerified",
+  "scope": "SourceTextOnly",
+  "runId": "20261206T214208245Z-e5d0c864e1ce4a65bd1d0ca776ede6a0",
+  "bindings": {
+    "runManifestSha256": "95021cd6ff3cd73db414d40abd502b8b41a19e46a024bfeceda92a800c87c1b2",
+    "cscInputCaptureSha256": "248e21b3c0d81e04624d6e1675b6c08faddbbb85905e92e6655b0e327e0f4bd5",
+    "priorUpstreamAssessmentSha256": "c599c739851fcc161529c2bfdf7c5c8a1281cf8c951c2b1e069ed662eac87812",
+    "repository": "https://github.com/mizrael/8080-emulator-net",
+    "upstreamCommit": "fee1c8b05cc67a148871bb7a6b705ea18ee53c39",
+    "upstreamArchiveSha256": "0b87242f7c9cd5fce4ee2398685ff832386abc6e2d57afaca946401609e6e89c",
+    "newlineNormalization": "target and request raw source bytes use LF; upstream commit archive files use CRLF; UTF-8 BOM retained on both sides",
+    "sourceRows": [
+      {
+        "path": "emu8080.Core/Bus.cs",
+        "targetRawSha256": "929a9079e1833a8e00cd25d6b32f7abc5d7bef036971b21e5e7be11099bd77ac",
+        "capturedRawSha256": "929a9079e1833a8e00cd25d6b32f7abc5d7bef036971b21e5e7be11099bd77ac",
+        "capturedByteLength": 402,
+        "upstreamGitBlobSha256": "6f0863e87b03814a6a5171f25eb19ecbb1a1ffe623c7781bed8bb8bf2231133d",
+        "targetMatchesCapture": true,
+        "normalizedTextMatchesUpstream": true
+      },
+      {
+        "path": "emu8080.Core/Cpu.cs",
+        "targetRawSha256": "27ff0a5a94ff2f04cca5e94811e28c82164813e2a8f9172327b83e3aad540f14",
+        "capturedRawSha256": "27ff0a5a94ff2f04cca5e94811e28c82164813e2a8f9172327b83e3aad540f14",
+        "capturedByteLength": 7727,
+        "upstreamGitBlobSha256": "60bd7111a11c22f815c53dec3b563665ecbdded5dc69ddef072fdeed07044d2b",
+        "targetMatchesCapture": true,
+        "normalizedTextMatchesUpstream": true
+      },
+      {
+        "path": "emu8080.Core/Flags.cs",
+        "targetRawSha256": "1074eb1636b4ed44bd55689516ad3cc1b00c7b18f106ef7acfff55d33f7239fd",
+        "capturedRawSha256": "1074eb1636b4ed44bd55689516ad3cc1b00c7b18f106ef7acfff55d33f7239fd",
+        "capturedByteLength": 4007,
+        "upstreamGitBlobSha256": "be8b75663807b73be881eaf8643c8b2efcf5bebefc4381aa068ec48064777eef",
+        "targetMatchesCapture": true,
+        "normalizedTextMatchesUpstream": true
+      },
+      {
+        "path": "emu8080.Core/Memory.cs",
+        "targetRawSha256": "278737b9a909624f3b4555f81ed28b97036b2e45c5d7829e8d720e497e3f764b",
+        "capturedRawSha256": "278737b9a909624f3b4555f81ed28b97036b2e45c5d7829e8d720e497e3f764b",
+        "capturedByteLength": 1272,
+        "upstreamGitBlobSha256": "84c991743871242f2323090cbf6aae97c66d3fbf03764697863e5045cd840b1f",
+        "targetMatchesCapture": true,
+        "normalizedTextMatchesUpstream": true
+      },
+      {
+        "path": "emu8080.Core/Ops.cs",
+        "targetRawSha256": "b8ec21f18890df180b9c9cbddb54f6bff48cbf0f47759156ef04463c1414b44a",
+        "capturedRawSha256": "b8ec21f18890df180b9c9cbddb54f6bff48cbf0f47759156ef04463c1414b44a",
+        "capturedByteLength": 41943,
+        "upstreamGitBlobSha256": "f9a100090f2ef1744d9c6ce1a70f69266f2bd1c2cd629c6295dbb33829387e6b",
+        "targetMatchesCapture": true,
+        "normalizedTextMatchesUpstream": true
+      },
+      {
+        "path": "emu8080.Core/Registers.cs",
+        "targetRawSha256": "25229be90ff98e669bcef1088e6d77adb69cda0b8388f18df9cd9c4ae236a1f6",
+        "capturedRawSha256": "25229be90ff98e669bcef1088e6d77adb69cda0b8388f18df9cd9c4ae236a1f6",
+        "capturedByteLength": 1960,
+        "upstreamGitBlobSha256": "24c6740a35f28069233a6935ec064f6d7f2f9b1bc93a1216313e144cc4aea441",
+        "targetMatchesCapture": true,
+        "normalizedTextMatchesUpstream": true
+      },
+      {
+        "path": "emu8080.Core/Utils.cs",
+        "targetRawSha256": "1f8e84a067973e2629bf33d8ae128984a25ade69bab9c21fec1e0b114caf77b6",
+        "capturedRawSha256": "1f8e84a067973e2629bf33d8ae128984a25ade69bab9c21fec1e0b114caf77b6",
+        "capturedByteLength": 2501,
+        "upstreamGitBlobSha256": "7f0ee7b355166821e1e62781da6ba1366b268e8154fbd66fc75561e17bcf9066",
+        "targetMatchesCapture": true,
+        "normalizedTextMatchesUpstream": true
+      }
+    ]
+  },
+  "compilationIdentity": {
+    "projectSha256": "88ca3e5ac5d4b53b55305e3d1a368e32b5a0f55a0aa42be834419351470b31e6",
+    "targetFramework": "net11.0",
+    "configuration": "Release",
+    "sdkClosureComplete": false,
+    "generatedSourcesStatus": "ObservedZeroForThisRun",
+    "sourceRevision": "NotEstablished"
+  },
+  "explicitGaps": [
+    "Target project is a local overlay and differs from upstream project; source commit does not identify compiler root.",
+    "SDK/import closure is incomplete; resolved-edge observation does not establish full evaluated graph.",
+    "Csc process consumption is NotRun; captured command/input bytes do not prove the compiler child consumed them.",
+    "This sidecar is independent research evidence and is not included in or accepted by the existing run manifest schema.",
+    "No Core/HWBridge owner approval of P-04 binding; no canonical HWIR admission."
+  ],
+  "disposition": "DoNotPromoteSourceRevisionOrCandidateOnly"
+}

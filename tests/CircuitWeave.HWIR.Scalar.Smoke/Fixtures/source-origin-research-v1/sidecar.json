@@ -1,0 +1,125 @@
+{
+  "schema": "circuitweave.local-source-origin-recheck/v1",
+  "status": "ResearchOnly",
+  "sourceRevision": "NotEstablished",
+  "runId": "20261207T235833626Z-a5ef955651824a65a1272615f7dfa3eb",
+  "runManifest": {
+    "byteLength": 4557,
+    "sha256": "1a8ef74e88df86f72a1041e030461565817c7e049e4e2bd9826c646c43d88900"
+  },
+  "cscInputManifest": {
+    "byteLength": 38767,
+    "sha256": "8f9f6825974e52d8ff97bd48fe814b2b9e4e62f7bfcdcbbb9c672b56db1d9339"
+  },
+  "localGitObjectRevision": "fee1c8b05cc67a148871bb7a6b705ea18ee53c39",
+  "textComparison": "CRLF to LF only",
+  "projectOverlay": {
+    "path": "emu8080.Core/emu8080.Core.csproj",
+    "capture": {
+      "byteLength": 258,
+      "sha256": "88ca3e5ac5d4b53b55305e3d1a368e32b5a0f55a0aa42be834419351470b31e6"
+    },
+    "localGitBlob": {
+      "byteLength": 264,
+      "sha256": "af8b446ce8adcd0d249a27257655fe3d9090ee115a5367f8e6afd122026637e4"
+    }
+  },
+  "authoredSources": [
+    {
+      "path": "emu8080.Core/Bus.cs",
+      "captured": {
+        "byteLength": 402,
+        "sha256": "929a9079e1833a8e00cd25d6b32f7abc5d7bef036971b21e5e7be11099bd77ac"
+      },
+      "upstreamGitBlob": {
+        "byteLength": 402,
+        "sha256": "929a9079e1833a8e00cd25d6b32f7abc5d7bef036971b21e5e7be11099bd77ac"
+      },
+      "matchesStagedRawAndUpstreamNormalizedBytes": true
+    },
+    {
+      "path": "emu8080.Core/Cpu.cs",
+      "captured": {
+        "byteLength": 7727,
+        "sha256": "27ff0a5a94ff2f04cca5e94811e28c82164813e2a8f9172327b83e3aad540f14"
+      },
+      "upstreamGitBlob": {
+        "byteLength": 7727,
+        "sha256": "27ff0a5a94ff2f04cca5e94811e28c82164813e2a8f9172327b83e3aad540f14"
+      },
+      "matchesStagedRawAndUpstreamNormalizedBytes": true
+    },
+    {
+      "path": "emu8080.Core/Flags.cs",
+      "captured": {
+        "byteLength": 4007,
+        "sha256": "1074eb1636b4ed44bd55689516ad3cc1b00c7b18f106ef7acfff55d33f7239fd"
+      },
+      "upstreamGitBlob": {
+        "byteLength": 4007,
+        "sha256": "1074eb1636b4ed44bd55689516ad3cc1b00c7b18f106ef7acfff55d33f7239fd"
+      },
+      "matchesStagedRawAndUpstreamNormalizedBytes": true
+    },
+    {
+      "path": "emu8080.Core/Memory.cs",
+      "captured": {
+        "byteLength": 1272,
+        "sha256": "278737b9a909624f3b4555f81ed28b97036b2e45c5d7829e8d720e497e3f764b"
+      },
+      "upstreamGitBlob": {
+        "byteLength": 1272,
+        "sha256": "278737b9a909624f3b4555f81ed28b97036b2e45c5d7829e8d720e497e3f764b"
+      },
+      "matchesStagedRawAndUpstreamNormalizedBytes": true
+    },
+    {
+      "path": "emu8080.Core/Ops.cs",
+      "captured": {
+        "byteLength": 41943,
+        "sha256": "b8ec21f18890df180b9c9cbddb54f6bff48cbf0f47759156ef04463c1414b44a"
+      },
+      "upstreamGitBlob": {
+        "byteLength": 41943,
+        "sha256": "b8ec21f18890df180b9c9cbddb54f6bff48cbf0f47759156ef04463c1414b44a"
+      },
+      "matchesStagedRawAndUpstreamNormalizedBytes": true
+    },
+    {
+      "path": "emu8080.Core/Registers.cs",
+      "captured": {
+        "byteLength": 1960,
+        "sha256": "25229be90ff98e669bcef1088e6d77adb69cda0b8388f18df9cd9c4ae236a1f6"
+      },
+      "upstreamGitBlob": {
+        "byteLength": 1960,
+        "sha256": "25229be90ff98e669bcef1088e6d77adb69cda0b8388f18df9cd9c4ae236a1f6"
+      },
+      "matchesStagedRawAndUpstreamNormalizedBytes": true
+    },
+    {
+      "path": "emu8080.Core/Utils.cs",
+      "captured": {
+        "byteLength": 2501,
+        "sha256": "1f8e84a067973e2629bf33d8ae128984a25ade69bab9c21fec1e0b114caf77b6"
+      },
+      "upstreamGitBlob": {
+        "byteLength": 2501,
+        "sha256": "1f8e84a067973e2629bf33d8ae128984a25ade69bab9c21fec1e0b114caf77b6"
+      },
+      "matchesStagedRawAndUpstreamNormalizedBytes": true
+    }
+  ],
+  "sdkGeneratedCompileItems": [
+    {
+      "path": "emu8080.Core/obj/Release/net11.0/.NETCoreApp,Version=v11.0.AssemblyAttributes.cs",
+      "byteLength": 200,
+      "sha256": "aa3165220a3bd445b4a4350ea3f88f7e10dd1db384613314bda59e985068f205"
+    },
+    {
+      "path": "emu8080.Core/obj/Release/net11.0/emu8080.Core.AssemblyInfo.cs",
+      "byteLength": 971,
+      "sha256": "56ae719daf80851dc09ee12e2e6dc94063b1e5dcd50028c84437f512fd4a2f52"
+    }
+  ]
+}

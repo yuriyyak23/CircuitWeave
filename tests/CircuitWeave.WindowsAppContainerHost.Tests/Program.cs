@@ -966,6 +966,18 @@ try
         string? cscProbeTargetPath = null;
         string? cscProbeTargetSha256 = null;
         byte[]? cscProbeInputsManifestBytes = null;
+        string? cscLoadHookSource = Environment.GetEnvironmentVariable("CW_8080_CSC_LOAD_HOOK_DLL");
+        string? cscLoadHookStagedPath = null;
+        string? cscLoadObservationPath = null;
+        string? cscLoadHookSha256 = null;
+        byte[]? cscLoadHookManifestBytes = null;
+        byte[]? cscManagedAssemblyObservationBytes = null;
+        string? cscManagedAssemblyObservationSha256 = null;
+        byte[]? cscRuntimeLoadJoinBytes = null;
+        string? cscRuntimeLoadJoinSha256 = null;
+        string? cscLoadResponseSha256 = null;
+        int? cscLoadChildPid = null;
+        int loadedCscAnalyzerImageCount = 0;
         Directory.CreateDirectory(buildOutput);
         List<string> buildArgumentList =
         [
@@ -1023,6 +1035,38 @@ try
                 .SetItem("CW_CSC_PROBE_LOG_DIRECTORY", probeLogDirectory)
                 .SetItem("CW_CSC_PROBE_RSP_DIRECTORY", probeResponseDirectory);
         }
+        if (!string.IsNullOrWhiteSpace(cscLoadHookSource))
+        {
+            if (cscProbeDirectory is null)
+                throw new InvalidDataException("Csc load observation requires the pinned Csc launch probe so its child PID and response snapshot can be joined.");
+            string hookSource = Path.GetFullPath(cscLoadHookSource);
+            EnsureNoReparsePath(hookSource);
+            byte[] hookBytes = File.ReadAllBytes(hookSource);
+            if (hookBytes.Length is < 1 or > 16 * 1024 * 1024)
+                throw new InvalidDataException("Csc startup hook image is missing, empty or oversized.");
+            cscLoadHookSha256 = Convert.ToHexStringLower(SHA256.HashData(hookBytes));
+            string hookDirectory = Path.Combine(output, "csc-load-observer");
+            Directory.CreateDirectory(hookDirectory);
+            cscLoadHookStagedPath = Path.Combine(hookDirectory, "CircuitWeave.CscAssemblyLoadStartupHookV1.dll");
+            File.WriteAllBytes(cscLoadHookStagedPath, hookBytes);
+            if (Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(cscLoadHookStagedPath))) != cscLoadHookSha256)
+                throw new InvalidDataException("Staged Csc startup hook bytes differ from their source pin.");
+            cscLoadObservationPath = Path.Combine(output, "csc-managed-assembly-load-observation.json");
+            if (File.Exists(cscLoadObservationPath))
+                throw new InvalidDataException("Csc managed assembly load observation path already exists.");
+            cscLoadHookManifestBytes = JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                schema = "circuitweave.8080-csc-load-hook-input/v1",
+                hookPath = "csc-load-observer/CircuitWeave.CscAssemblyLoadStartupHookV1.dll",
+                hookBytes = hookBytes.Length,
+                hookSha256 = cscLoadHookSha256,
+                outputPath = "csc-managed-assembly-load-observation.json",
+                qualification = "DiagnosticOnly"
+            });
+            buildEnvironment = buildEnvironment
+                .SetItem("DOTNET_STARTUP_HOOKS", cscLoadHookStagedPath)
+                .SetItem("CW_CSC_LOAD_OBSERVATION_PATH", cscLoadObservationPath);
+        }
         string[] buildArgs = buildArgumentList.ToArray();
         var buildRootGlobals = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         for (int i = 0; i < buildArgs.Length; i++)
@@ -1061,6 +1105,7 @@ try
             schema = "circuitweave.8080-build-request/v1", sourceTreeSha256, requestSha256,
             arguments = buildArgs, globalPropertiesSha256 = buildGlobalPropertiesSha256,
             cscProbeInputsSha256 = cscProbeInputsManifestBytes is null ? null : Convert.ToHexStringLower(SHA256.HashData(cscProbeInputsManifestBytes)),
+            cscLoadHookInputSha256 = cscLoadHookManifestBytes is null ? null : Convert.ToHexStringLower(SHA256.HashData(cscLoadHookManifestBytes)),
             cscProbeTargetSha256, activeProcessLimit = 4, jobMemoryLimitBytes = 1536L << 20,
             network = "AppContainerCapabilityFree"
         });
@@ -1221,6 +1266,8 @@ try
             PersistArtifactTo(Path.Combine(runArtifactsDirectory, "8080-build-request.json"), buildRequestBytes);
             if (cscProbeInputsManifestBytes is not null)
                 PersistArtifactTo(Path.Combine(runArtifactsDirectory, "csc-launch-probe-inputs.json"), cscProbeInputsManifestBytes);
+            if (cscLoadHookManifestBytes is not null)
+                PersistArtifactTo(Path.Combine(runArtifactsDirectory, "csc-load-hook-input.json"), cscLoadHookManifestBytes);
         }
         WindowsAppContainerProcessHostV1.Result buildRun = WindowsAppContainerProcessHostV1.Run(
             projectRestoreRequest with { Arguments = buildArgs.ToImmutableArray(), Environment = buildEnvironment, ActiveProcessLimit = 4 });
@@ -1302,6 +1349,8 @@ try
             if (responseBytes.Length != probeRows[1].GetProperty("responseBytes").GetInt64() ||
                 Convert.ToHexStringLower(SHA256.HashData(responseBytes)) != probeRows[1].GetProperty("responseSha256").GetString())
                 throw new InvalidDataException("Copied Csc response bytes differ from the launch probe pin.");
+            cscLoadChildPid = probeRows[2].GetProperty("childPid").GetInt32();
+            cscLoadResponseSha256 = probeRows[1].GetProperty("responseSha256").GetString();
             string responseText = new UTF8Encoding(false, true).GetString(responseBytes);
             if (responseText.Length > 0 && responseText[0] == '\uFEFF') responseText = responseText[1..];
             string[] responseArgv = Native.CommandLineToArgv(responseText);
@@ -1327,6 +1376,36 @@ try
             cscProbeObservationSha256 = Convert.ToHexStringLower(SHA256.HashData(cscProbeObservationBytes));
             if (runArtifactsDirectory is not null)
                 PersistArtifactTo(Path.Combine(runArtifactsDirectory, "csc-launch-observation.json"), cscProbeObservationBytes);
+        }
+        if (cscLoadObservationPath is not null)
+        {
+            if (cscLoadChildPid is null || !File.Exists(cscLoadObservationPath))
+                throw new InvalidDataException("Pinned Csc child completed without its requested startup-hook observation.");
+            cscManagedAssemblyObservationBytes = File.ReadAllBytes(cscLoadObservationPath);
+            if (cscManagedAssemblyObservationBytes.Length is < 1 or > 4 * 1024 * 1024)
+                throw new InvalidDataException("Csc managed assembly load observation is missing, empty or oversized.");
+            using JsonDocument loadObservation = JsonDocument.Parse(cscManagedAssemblyObservationBytes,
+                new JsonDocumentOptions { MaxDepth = 12 });
+            JsonElement loadRoot = loadObservation.RootElement;
+            JsonElement terminal = loadRoot.GetProperty("terminal");
+            string processPath = loadRoot.GetProperty("processPath").GetString() ?? string.Empty;
+            string childCommandLine = loadRoot.GetProperty("commandLine").GetString() ?? string.Empty;
+            JsonElement[] assemblyRows = loadRoot.GetProperty("assemblies").EnumerateArray().ToArray();
+            if (loadRoot.GetProperty("schema").GetString() != "circuitweave.csc-managed-assembly-load-observation/v1" ||
+                loadRoot.GetProperty("qualification").GetString() != "DiagnosticOnly" ||
+                loadRoot.GetProperty("truncated").GetBoolean() ||
+                loadRoot.GetProperty("assemblyCount").GetInt32() != assemblyRows.Length ||
+                loadRoot.GetProperty("processId").GetInt32() != cscLoadChildPid.Value ||
+                !Path.GetFileName(processPath).Equals("csc.exe", StringComparison.OrdinalIgnoreCase) ||
+                !Path.GetFullPath(processPath).Equals(Path.GetFullPath(cscProbeTargetPath!), StringComparison.OrdinalIgnoreCase) ||
+                !childCommandLine.Contains("/noconfig", StringComparison.OrdinalIgnoreCase) ||
+                terminal.GetProperty("event").GetString() != "ProcessExit" ||
+                terminal.GetProperty("environmentExitCodeAtEvent").GetInt32() != 0)
+                throw new InvalidDataException("Csc startup-hook observation did not join the pinned successful child process.");
+            cscManagedAssemblyObservationSha256 = Convert.ToHexStringLower(SHA256.HashData(cscManagedAssemblyObservationBytes));
+            if (runArtifactsDirectory is not null)
+                PersistArtifactTo(Path.Combine(runArtifactsDirectory, "csc-managed-assembly-load-observation.json"),
+                    cscManagedAssemblyObservationBytes);
         }
         if (cscArgv.Length < 2 || !Path.GetFileName(cscArgv[0]).Equals("csc.exe", StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("Captured inputs did not resolve to the pinned Csc compiler argv.");
@@ -1416,6 +1495,49 @@ try
             analyzerInputRows.Add((analyzerCapturePath, analyzerBytes, analyzerSha256));
             if (!string.IsNullOrWhiteSpace(cscInputsDestination))
                 PersistArtifactTo(Path.Combine(cscInputsDestination, analyzerCapturePath.Replace('/', Path.DirectorySeparatorChar)), analyzerBytes);
+        }
+        if (cscManagedAssemblyObservationBytes is not null)
+        {
+            using JsonDocument loadObservation = JsonDocument.Parse(cscManagedAssemblyObservationBytes,
+                new JsonDocumentOptions { MaxDepth = 12 });
+            JsonElement[] loadedRows = loadObservation.RootElement.GetProperty("assemblies").EnumerateArray().ToArray();
+            string[] expectedAnalyzerHashes = analyzerInputRows.Select(row => row.Sha256)
+                .Distinct(StringComparer.Ordinal).ToArray();
+            string[] loadedFileHashes = loadedRows
+                .Where(row => row.GetProperty("fileCaptureStatus").GetString() == "FileBytesHashed")
+                .Select(row => row.GetProperty("fileSha256").GetString() ?? string.Empty)
+                .Where(hash => hash.Length == 64).Distinct(StringComparer.Ordinal).ToArray();
+            string[] missingAnalyzerHashes = expectedAnalyzerHashes
+                .Except(loadedFileHashes, StringComparer.Ordinal).ToArray();
+            if (missingAnalyzerHashes.Length != 0)
+                throw new InvalidDataException("Csc load observation did not hash every exact analyzer image supplied on the captured Csc command line: " +
+                    string.Join(",", missingAnalyzerHashes));
+            loadedCscAnalyzerImageCount = expectedAnalyzerHashes.Length;
+            cscRuntimeLoadJoinBytes = JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                schema = "circuitweave.8080-csc-runtime-load-join/v1",
+                qualification = "DiagnosticOnly",
+                status = "CapturedAnalyzerImagesObservedInPinnedCscChild",
+                limitation = "AssemblyLoad and on-disk Assembly.Location hashes do not attest mapped bytes, prove generator callbacks, or authenticate the observer output.",
+                buildRequestSha256 = Convert.ToHexStringLower(SHA256.HashData(buildRequestBytes)),
+                cscCommandSha256,
+                cscToolSha256 = cscProbeTargetSha256,
+                cscChildPid = cscLoadChildPid,
+                responseSha256 = cscLoadResponseSha256,
+                observationSha256 = cscManagedAssemblyObservationSha256,
+                observationArtifact = "csc-managed-assembly-load-observation.json",
+                cscAnalyzerInputCount = expectedAnalyzerHashes.Length,
+                cscAnalyzerInputSha256s = expectedAnalyzerHashes.Order(StringComparer.Ordinal).ToArray(),
+                observedAnalyzerInputCount = expectedAnalyzerHashes.Length,
+                observedAnalyzerInputSha256s = expectedAnalyzerHashes.Order(StringComparer.Ordinal).ToArray(),
+                generatorCallbacks = "NotEstablished",
+                generatedOutputManifestSha256 = generatedManifestSha256,
+                generatedOutputFiles = generatedFiles.Length,
+                generatedOutputBytes = generatedRows.Sum(row => row.bytes)
+            });
+            cscRuntimeLoadJoinSha256 = Convert.ToHexStringLower(SHA256.HashData(cscRuntimeLoadJoinBytes));
+            if (runArtifactsDirectory is not null)
+                PersistArtifactTo(Path.Combine(runArtifactsDirectory, "csc-runtime-load-join.json"), cscRuntimeLoadJoinBytes);
         }
         string? defineValue = cscArgv.Skip(1).Select(argument => GetOptionValue(argument, "/define:"))
             .FirstOrDefault(value => value is not null);
@@ -1766,7 +1888,12 @@ try
             sdkProjectCaptureObservationSha256,
             sdkProjectCaptureSha256, sdkProjectCaptureSchema, sdkProjectCaptureDisposition,
             sdkProjectCaptureSourceCount, cscSourceRows = sourceInputRows.Count, sdkProjectCscSourceSetMatches,
-            cscProcessObservation = "NotRun",
+            cscProcessObservation = cscManagedAssemblyObservationSha256 is null
+                ? "NotRun" : "DiagnosticOnlyManagedAssemblyLoadsObserved",
+            cscLoadHookSha256, cscLoadChildPid,
+            cscManagedAssemblyObservationSha256, cscRuntimeLoadJoinSha256,
+            loadedCscAnalyzerImageCount,
+            generatorCallbackObservation = "NotEstablished",
             assemblyBytes = File.Exists(builtAssembly) ? new FileInfo(builtAssembly).Length : 0,
             assemblySha256 = File.Exists(builtAssembly) ? Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(builtAssembly))) : null,
             generatedOutputFiles = generatedFiles.Length,

@@ -1,8 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup><OutputType>Exe</OutputType></PropertyGroup>
   <ItemGroup>
+    <Compile Remove="Fixtures/source-origin-research-v1/**/*.cs" />
     <ProjectReference Include="../../src/CircuitWeave.HWIR/CircuitWeave.HWIR.csproj" />
     <ProjectReference Include="../../src/CircuitWeave.Verification/CircuitWeave.Verification.csproj" />
     <None Include="Fixtures/core-run-20261206-candidate-handoff-v2.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Fixtures/8080-source-origin-partial-v1.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Fixtures/source-origin-research-v1/**/*" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

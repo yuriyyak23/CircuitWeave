@@ -1,0 +1,24 @@
+# Csc managed assembly load observer v1
+
+This project builds a diagnostic .NET startup hook whose entry point is the global type `StartupHook.Initialize`, as required by the .NET runtime. It is not part of the production compiler route and does not qualify an analyzer, generator, SDK closure, source revision, or output artifact.
+
+Build it with the repository-pinned SDK:
+
+```powershell
+dotnet build tests/CircuitWeave.CscAssemblyLoadStartupHookV1/CircuitWeave.CscAssemblyLoadStartupHookV1.csproj -c Release
+```
+
+For a controlled Csc invocation, set these exact variables in the Csc child environment:
+
+- `DOTNET_STARTUP_HOOKS` to the absolute path of the built `CircuitWeave.CscAssemblyLoadStartupHookV1.dll`.
+- `CW_CSC_LOAD_OBSERVATION_PATH` to an absolute, new JSON file path whose parent directory already exists and is writable by Csc.
+
+The hook remains inert unless both variables are valid and the process executable or command line names `csc.exe` or `csc.dll`. It subscribes to process-wide `AssemblyLoad` events, captures assemblies already loaded at initialization, and writes one bounded JSON file at process exit through a same-directory temporary file and atomic rename. The JSON includes a terminal `ProcessExit` record with its observation timestamp and `Environment.ExitCode` value at event time. The external process supervisor's observed exit code remains authoritative. It never replaces an existing output file.
+
+The JSON records assembly identity, load-context name, `Assembly.Location`, and, where readable within the 64 MiB image bound, byte length and SHA-256 of bytes read from that path. The observation is explicitly `DiagnosticOnly`. The file hash is a hash of the on-disk file read by the hook, not a cryptographic attestation of the exact bytes mapped into the CLR. Dynamic assemblies, shadow-copy behavior, races between load and file read, and inaccessible paths can leave fields unavailable. A missing file, a nonzero Csc exit, or a truncated record set must not be interpreted as a complete observation.
+
+The hook does not run generators, decide which analyzer entries Csc consumed, capture generated source bytes, sign or authenticate its output, establish trusted key custody, or prove that Csc used the observed files. Correlate any future observation with a separately pinned Csc launch, response-file digest, project snapshot, build receipt, and process exit before drawing same-run conclusions. Do not use a manually replayed Csc invocation as proof of the original MSBuild invocation.
+
+## Synthetic startup smoke
+
+On 2026-12-08 the project built with exit 0 and zero warnings/errors. A synthetic `dotnet C:\Program Files\dotnet\sdk\11.0.100\Roslyn\bincore\csc.dll -help` invocation with the two variables above exited 0 and emitted a valid trace with 22 loaded-assembly rows, a `Microsoft.CodeAnalysis.CSharp` row, and terminal `ProcessExit` (environment exit code 0). The 9,085-byte trace SHA-256 is `c809132db726ed46e4813b7f52fdad6fa02d2fd83622035adfb6b6a7a7cb8f9d`. The bound smoke receipt is in `TempEnv/csc-startup-hook-smoke-eb52576e9924485c941b1f36acb0aac5/smoke-receipt.json`. This verifies startup-hook discovery and the bounded trace writer only. It did not build a project or run analyzers/generators.
