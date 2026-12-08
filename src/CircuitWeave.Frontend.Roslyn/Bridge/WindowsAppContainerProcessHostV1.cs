@@ -610,7 +610,7 @@ public static class WindowsAppContainerProcessHostV1
             if (string.IsNullOrWhiteSpace(name) || name.Length > 128 || name.Contains('=') || name.IndexOfAny(['\0', '\r', '\n']) >= 0 ||
                 value is null || value.Length > 8192 || value.IndexOf('\0') >= 0)
                 throw new InvalidDataException("Sanitized environment contains an invalid variable.");
-            if (name is not ("DOTNET_ROOT" or "DOTNET_ROOT_X64" or "DOTNET_MULTILEVEL_LOOKUP" or
+            if (name is not ("DOTNET_ROOT" or "DOTNET_ROOT_X64" or "DOTNET_MULTILEVEL_LOOKUP" or "DOTNET_STARTUP_HOOKS" or
                 "DOTNET_CLI_TELEMETRY_OPTOUT" or "DOTNET_SKIP_FIRST_TIME_EXPERIENCE" or "DOTNET_CLI_HOME" or "NUGET_PACKAGES" or
                 "USERPROFILE" or "APPDATA" or "LOCALAPPDATA" or "TEMP" or "TMP" or "PROGRAMFILES(X86)" or "PROGRAMFILES") &&
                 !name.StartsWith("CW_", StringComparison.Ordinal))
@@ -622,6 +622,19 @@ public static class WindowsAppContainerProcessHostV1
                 ImmutableArray<DirectoryGrant> grants = writeHome ? request.WriteRoots : request.ReadRoots;
                 if (!IsUnder(path, root) || !Directory.Exists(path) || !grants.Any(grant => IsUnder(path, grant.Path)))
                     throw new InvalidDataException(name + " must resolve inside a matching explicit sandbox ACL grant.");
+            }
+            if (name == "DOTNET_STARTUP_HOOKS")
+            {
+                string path = System.IO.Path.GetFullPath(value);
+                if (!System.IO.Path.IsPathFullyQualified(value) ||
+                    !path.Equals(value, StringComparison.OrdinalIgnoreCase) || value.Contains(';') || value.Contains(','))
+                    throw new InvalidDataException("DOTNET_STARTUP_HOOKS must name one canonical absolute assembly path.");
+                if (!System.IO.File.Exists(path) ||
+                    (System.IO.File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0 ||
+                    request.ReadRoots.Count(grant => IsUnder(path, grant.Path)) != 1)
+                    throw new InvalidDataException("DOTNET_STARTUP_HOOKS must name one ordinary file under exactly one explicit read grant.");
+                EnsureOrdinaryAncestorChain(path);
+                ValidateSingleLinkOrdinaryFile(path);
             }
         }
     }
