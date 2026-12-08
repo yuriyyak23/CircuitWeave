@@ -8880,10 +8880,10 @@ const string switchAssignedSelectorSource = """
                 char selected;
                 switch (selector)
                 {
-                    case '\\0': selected = '\\u0011'; break;
-                    case '\\u00ff': selected = '\\u1234'; break;
-                    case '\\u8000': selected = '\\u4321'; break;
-                    case '\\uffff': selected = '\\u5678'; break;
+                    case '\0': selected = '\u0011'; break;
+                    case '\u00ff': selected = '\u1234'; break;
+                    case '\u8000': selected = '\u4321'; break;
+                    case '\uffff': selected = '\u5678'; break;
                     default: selected = unchecked((char)(selector + 13)); break;
                 }
                 return unchecked((char)(selected ^ 0x55aa));
@@ -8917,7 +8917,6 @@ var switchAssignedSigned16 = BuildSwitchSelectorCandidate(switchAssignedSelector
     "Signed16", "System.Int16", "System.Int16", 16, "signed", ".assigned-merge.cs");
 var switchAssignedCharacter = BuildSwitchSelectorCandidate(switchAssignedSelectorSource,
     "Character", "System.Char", "System.Char", 16, "unsigned", ".assigned-merge.cs");
-CanonicalHwirSerializer switchAssignedSelectorSerializer = new();
 FailClosedHardwareIrValidator switchAssignedSelectorValidator = new();
 foreach (HwDesign selectorDesign in new[]
          {
@@ -8926,16 +8925,26 @@ foreach (HwDesign selectorDesign in new[]
              switchAssignedCharacter.Candidate.Extraction.CandidateDesign!
          })
 {
-    HwValidationResult selectorValidation = switchAssignedSelectorValidator.Validate(selectorDesign);
+    HwValidationResult strictSelectorValidation = switchAssignedSelectorValidator.Validate(selectorDesign);
+    Check(!strictSelectorValidation.Accepted && strictSelectorValidation.Validated is null &&
+          strictSelectorValidation.Diagnostics.Any(diagnostic => diagnostic.Code == "HWI0301"),
+        "CandidateOnly switch selector must retain the strict pinned-source refusal.");
+    HwPrototypeValidationResult selectorValidation =
+        switchAssignedSelectorValidator.ValidatePrototypeCandidate(selectorDesign);
     Check(selectorValidation.Accepted && selectorValidation.Validated is not null,
-        "Signed/char switch-assigned exact-source candidate must validate.");
-    byte[] selectorCanonical = switchAssignedSelectorSerializer.Serialize(selectorValidation.Validated!);
-    HwDesign selectorRoundTrip = switchAssignedSelectorSerializer.Deserialize(selectorCanonical);
-    HwValidationResult selectorRoundTripValidation = switchAssignedSelectorValidator.Validate(selectorRoundTrip);
-    Check(selectorRoundTripValidation.Accepted && selectorRoundTripValidation.Validated is not null &&
-          selectorCanonical.AsSpan().SequenceEqual(switchAssignedSelectorSerializer.Serialize(
-              selectorRoundTripValidation.Validated)),
-        "Signed/char switch-assigned canonical HWIR must round-trip byte-exactly.");
+        "Signed/char switch-assigned CandidateOnly design must pass prototype validation.");
+    Check(selectorValidation.Validated!.ProvenanceGaps.Contains("git-commit", StringComparer.Ordinal),
+        "Signed/char switch-assigned candidate must retain its unestablished commit gap.");
+    PrototypeCandidatePayloadV1 payload =
+        PrototypeCandidatePayloadV1Codec.Create(selectorValidation.Validated);
+    byte[] selectorPayload = PrototypeCandidatePayloadV1Codec.Serialize(payload);
+    var selectorRoundTrip = PrototypeCandidatePayloadV1Codec.Deserialize(selectorPayload);
+    Check(selectorRoundTrip.Artifact.Status == "CandidateOnly" &&
+          selectorRoundTrip.Candidate.ProvenanceGaps.SequenceEqual(
+              selectorValidation.Validated.ProvenanceGaps, StringComparer.Ordinal) &&
+          selectorPayload.AsSpan().SequenceEqual(
+              PrototypeCandidatePayloadV1Codec.Serialize(selectorRoundTrip.Artifact)),
+        "Signed/char switch-assigned CandidateOnly payload must retain provenance and round-trip byte-exactly.");
 }
 int switchAssignedSelectorVectors = 0;
 for (int value = sbyte.MinValue; value <= sbyte.MaxValue; value++)
@@ -8980,7 +8989,7 @@ Check(Enumerable.Range(sbyte.MinValue, 256).Select(value => (sbyte)value).Any(se
     "Independent exact-source C# oracle detects a signed switch-assigned mux-arm mutation.");
 string switchAssignedCharacterMutation = switchAssignedSelectorSource.Replace(
     "case '\\uffff': selected = '\\u5678'; break;",
-    "case '\\u00ff': selected = '\\u5678'; break;", StringComparison.Ordinal);
+    "case '\\u00fe': selected = '\\u5678'; break;", StringComparison.Ordinal);
 Check(switchAssignedCharacterMutation != switchAssignedSelectorSource,
     "char switch-assigned width mutation fixture did not change exact source text.");
 var switchAssignedCharacterMutant = BuildSwitchSelectorCandidate(switchAssignedCharacterMutation,
@@ -8988,8 +8997,8 @@ var switchAssignedCharacterMutant = BuildSwitchSelectorCandidate(switchAssignedC
     ".assigned-merge-char-case-narrowed.cs");
 Check((char)(ushort)Evaluate(switchAssignedCharacterMutant.Candidate.Extraction.CandidateDesign!, char.MaxValue) !=
       switchAssignedCharacterOracle(char.MaxValue),
-    "char U+FFFF-to-U+00FF assignment-case mutation was not detected.");
-Console.WriteLine($"Bounded switch-assigned selector CandidateOnly matrix: sbyte, short, and char full domains passed {switchAssignedSelectorVectors} exact-source C# oracle vectors; signed mux and char-width mutations detected; source SHA-256={switchAssignedSelectorSha256}; each candidate passed canonical HWIR round-trip.");
+    "char U+FFFF-to-U+00FE assignment-case mutation was not detected.");
+Console.WriteLine($"Bounded switch-assigned selector CandidateOnly matrix: sbyte, short, and char full domains passed {switchAssignedSelectorVectors} exact-source C# oracle vectors; signed mux and char-width mutations detected; source SHA-256={switchAssignedSelectorSha256}; strict HWI0301 and CandidateOnly payload round-trip checked.");
 
 foreach (uint x in edges)
 {

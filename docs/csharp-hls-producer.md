@@ -1,5 +1,7 @@
 # Core C# HLS producer
 
+**2026-12-08 MSK diagnostic checkpoint.** The fresh AppContainer capture of `emu8080.Core.Utils.GetLow(System.UInt16):System.Byte` retained a diagnostic Roslyn request and candidate handoff. Strict `bind-companion` and `request-from-capture` refused the same fresh SDK capture with `CWHLS1017` (exit 2, output absent). A changed external capture pin refused with `CWHLS1001`. The generator crosswalk remains incomplete and the unsigned zero-output observation leaves the strict gate active. The diagnostic request and handoff remain `CandidateOnly`. Canonical HWIR and publication are `NotRun`. Versioned policy readers passed shared conformance checks, and the explicit production route remains guarded by `CWHLS2010` pending ADR-0023. [Same-run refusal receipt](../artifacts/csharp-hls/unified-refactoring-20261208/retained/strict-refusal-receipt.json) · [current status](current/STATUS.md#fresh-isolated-8080-capture-and-strict-refusal--2026-12-08-msk).
+
 This document is the normative Core launch, request, capture, publication, and evidence contract. It describes bounded behavior implemented by Core; a passing request or receipt does not promote a candidate, prove semantic equivalence, or qualify a target.
 
 Current runtime, host pins, route replay, M0 blocker, and validation status are summarized in [current status](current/STATUS.md) and the [runtime handoff](csharp-hls-runtime-bundle.md). Dated route histories and receipts remain in `artifacts/csharp-hls` and are not the current contract.

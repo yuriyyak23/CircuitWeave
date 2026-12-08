@@ -4,6 +4,8 @@
 
 Core Contracts owns the mode resolver and wire contract. Universal HardwareBridge owns the observed build graph, compiler inputs and capture writer. Studio Integration owns host negotiation and publication loading. Independent acceptance owners retain authority over P02/P06, and deployment owners retain authority over tool isolation and trust. Each owner reviews the boundary they supply or consume before U1 implementation.
 
+**Owner review input · 2026-12-08 MSK.** Two fresh isolated 8080 runs reproduced the analyzer mismatch and exact `GetLow(ushort)` candidate. The same-run strict CLI returned `CWHLS1017` for both companion binding and request creation. The raw analyzer bytes and SDK manifest are retained, with an incomplete node-level analyzer/dependency crosswalk and unsigned zero-output observation. The source-byte comparison against the local upstream Git objects leaves project identity open because the capture uses a local project overlay. These receipts preserve the P-01 and P-04 review conditions below. ADR-0023 remains Proposed and P-01 through P-06 remain Pending. [Fresh evidence and owner handoffs](../../artifacts/csharp-hls/unified-refactoring-20261208/report.md).
+
 ## Decision proposed
 
 Use the stable mode identifiers `Prototype`, `Engineering` and `Qualification`. Resolve the mode in Core from an explicit caller request to the new route. Existing commands and payloads continue through the strict path. Keep capture v1–v11, request v2–v17, exact binding, canonical HWIR v0.1 and existing publication receipts under their current contracts.
