@@ -1,0 +1,361 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+
+namespace CircuitWeave.Cli;
+
+internal static class CSharpHlsTargetResolvedAnalyzerInventoryV1Command
+{
+    private const int MaxAnalyzers = 256;
+    private const long MaxAnalyzerBytes = 64L * 1024 * 1024;
+    private const long MaxManifestBytes = 2L * 1024 * 1024;
+    private const long MaxAssetsBytes = 128L * 1024 * 1024;
+    private const long MaxCaptureBytes = 32L * 1024 * 1024;
+    private const long MaxCaptureRequestBytes = 1L * 1024 * 1024;
+    private const long MaxProjectBytes = 4L * 1024 * 1024;
+    private const long MaxSourceBytes = 2L * 1024 * 1024;
+    private const long MaxCapturedSourceAggregateBytes = 16L * 1024 * 1024;
+    private static readonly string[] Targets = ["ResolveTargetingPackAssets", "ResolveLockFileAnalyzers"];
+
+    public static int Run(string[] args)
+    {
+        if (args.Length is not (16 or 18))
+        {
+            Console.Error.WriteLine("Usage: csharp-hls resolve-target-analyzers --project <csproj> --project-capture <capture-v7.json> --project-assets <project.assets.json> --run-manifest <run-manifest.json> --run-manifest-sha256 <external-sha256> --package-root <restored-package-root> --output <new-inventory.json> [--dotnet-root <pinned-sdk-root>]");
+            return 2;
+        }
+
+        try
+        {
+            Dictionary<string, string> options = new(StringComparer.Ordinal);
+            for (int index = 2; index < args.Length; index += 2)
+                if (args[index] is not ("--project" or "--project-capture" or "--project-assets" or
+                        "--run-manifest" or "--run-manifest-sha256" or "--package-root" or "--output" or "--dotnet-root") ||
+                    !options.TryAdd(args[index], args[index + 1]))
+                    throw new ArgumentException("Unknown or duplicated resolve-target-analyzers option.");
+            foreach (string required in new[] { "--project", "--project-capture", "--project-assets", "--run-manifest",
+                         "--run-manifest-sha256", "--package-root", "--output" })
+                if (!options.ContainsKey(required)) throw new ArgumentException("Missing option " + required + ".");
+
+            string projectPath = ExistingAbsoluteFile(options["--project"], "project");
+            string capturePath = ExistingAbsoluteFile(options["--project-capture"], "project capture");
+            string assetsPath = ExistingAbsoluteFile(options["--project-assets"], "project assets");
+            string manifestPath = ExistingAbsoluteFile(options["--run-manifest"], "run manifest");
+            string packageRoot = ExistingAbsoluteDirectory(options["--package-root"], "package root");
+            string manifestSha = RequireSha(options["--run-manifest-sha256"], "run manifest SHA-256");
+            string projectShaBefore = ShaFile(projectPath, MaxProjectBytes);
+            string captureShaBefore = ShaFile(capturePath, MaxCaptureBytes);
+            string assetsShaBefore = ShaFile(assetsPath, MaxAssetsBytes);
+            string manifestShaActual = ShaFile(manifestPath, MaxManifestBytes);
+            if (manifestShaActual != manifestSha)
+                throw new InvalidDataException("Run manifest does not match the external SHA-256 pin.");
+
+            using JsonDocument manifestDocument = JsonDocument.Parse(ReadBoundedFile(manifestPath, MaxManifestBytes),
+                new JsonDocumentOptions { MaxDepth = 24, AllowTrailingCommas = false, CommentHandling = JsonCommentHandling.Disallow });
+            if (HasDuplicateProperties(manifestDocument.RootElement))
+                throw new InvalidDataException("Run manifest contains a duplicate JSON property.");
+            JsonElement manifest = manifestDocument.RootElement;
+            if (RequiredString(manifest, "schema") != "circuitweave.8080-captured-run/v5")
+                throw new InvalidDataException("Run manifest schema is not the supported captured-run v5 contract.");
+            string runId = RequiredString(manifest, "runId");
+            string expectedProjectSha = RequiredString(manifest.GetProperty("project"), "sha256");
+            string expectedCaptureSha = RequiredString(manifest.GetProperty("sdkProjectCapture"), "sha256");
+            string expectedAssetsSha = RequiredString(manifest.GetProperty("projectAssets"), "sha256");
+            if (projectShaBefore != expectedProjectSha || captureShaBefore != expectedCaptureSha || assetsShaBefore != expectedAssetsSha)
+                throw new InvalidDataException("Project, capture or project.assets bytes do not match the run manifest pins.");
+
+            using (JsonDocument assetsDocument = JsonDocument.Parse(ReadBoundedFile(assetsPath, MaxAssetsBytes),
+                       new JsonDocumentOptions { MaxDepth = 24, AllowTrailingCommas = false, CommentHandling = JsonCommentHandling.Disallow }))
+            {
+                JsonElement folders = assetsDocument.RootElement.GetProperty("packageFolders");
+                StringComparison pathComparison = OperatingSystem.IsWindows()
+                    ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+                bool packageRootPinned = folders.EnumerateObject().Any(folder =>
+                    string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder.Name)),
+                        Path.TrimEndingDirectorySeparator(packageRoot), pathComparison));
+                if (!packageRootPinned)
+                    throw new InvalidDataException("Package root does not match a packageFolders entry in the frozen project.assets.json.");
+            }
+
+            using JsonDocument captureDocument = JsonDocument.Parse(ReadBoundedFile(capturePath, MaxCaptureBytes),
+                new JsonDocumentOptions { MaxDepth = 24, AllowTrailingCommas = false, CommentHandling = JsonCommentHandling.Disallow });
+            if (HasDuplicateProperties(captureDocument.RootElement) ||
+                RequiredString(captureDocument.RootElement, "schemaVersion") != "circuitweave.csharp-hls-sdk-project-capture/v7" ||
+                RequiredString(captureDocument.RootElement, "projectSha256") != expectedProjectSha)
+                throw new InvalidDataException("Pinned SDK project capture is malformed or is not capture v7.");
+            JsonElement capturedSources = captureDocument.RootElement.GetProperty("snapshot").GetProperty("sources");
+            int expectedSourceCount = manifest.GetProperty("sdkProjectCapture").GetProperty("sourceCount").GetInt32();
+            if (capturedSources.ValueKind != JsonValueKind.Array || capturedSources.GetArrayLength() != expectedSourceCount ||
+                expectedSourceCount is < 1 or > 4096)
+                throw new InvalidDataException("Capture v7 source rows do not match the run manifest count.");
+            string projectRoot = Path.GetDirectoryName(projectPath)!;
+            VerifyCapturedSourceRows(projectRoot, capturedSources);
+
+            JsonElement captureRequestReference = manifest.GetProperty("sdkProjectCaptureRequest");
+            string captureRequestPath = ResolveManifestChild(manifestPath, captureRequestReference);
+            string captureRequestSha = RequiredString(captureRequestReference, "sha256");
+            if (ShaFile(captureRequestPath, MaxCaptureRequestBytes) != captureRequestSha)
+                throw new InvalidDataException("SDK capture request bytes do not match the run manifest.");
+            using JsonDocument captureRequestDocument = JsonDocument.Parse(ReadBoundedFile(captureRequestPath, MaxCaptureRequestBytes),
+                new JsonDocumentOptions { MaxDepth = 16, AllowTrailingCommas = false, CommentHandling = JsonCommentHandling.Disallow });
+            if (HasDuplicateProperties(captureRequestDocument.RootElement))
+                throw new InvalidDataException("SDK capture request contains a duplicate JSON property.");
+            JsonElement captureRequest = captureRequestDocument.RootElement;
+            string targetFramework = RequiredString(captureRequest, "targetFramework");
+            string configuration = RequiredString(captureRequest, "configuration");
+            if (RequiredString(captureDocument.RootElement, "targetFramework") != targetFramework ||
+                RequiredString(captureDocument.RootElement, "configuration") != configuration ||
+                RequiredString(captureDocument.RootElement, "sdkVersion") != CSharpHlsRequestReaderV2.BuildSdkVersion)
+                throw new InvalidDataException("Capture v7 TFM, configuration or SDK version does not match the run manifest.");
+            if (RequiredString(captureRequest, "projectSha256") != expectedProjectSha ||
+                RequiredString(captureRequest, "restoreAssetsSha256") != expectedAssetsSha)
+                throw new InvalidDataException("Run manifest SDK capture request does not join to the pinned project/assets.");
+
+            string sdkVersion = CSharpHlsRequestReaderV2.BuildSdkVersion;
+            CSharpHlsMsBuildEvaluationV1 evaluation = CSharpHlsMsBuildEvaluatorV1.Evaluate(
+                projectPath, targetFramework, configuration, sdkVersion,
+                expectedCompileFiles: null, expectedAnalyzerFiles: null, expectedAdditionalFiles: null,
+                expectedAnalyzerConfigFiles: null, expectedEmbeddedFiles: null,
+                expectedProperties: new Dictionary<string, string>(StringComparer.Ordinal),
+                pinnedDotnetRoot: options.GetValueOrDefault("--dotnet-root"),
+                nuGetPackageRootForReferenceQuery: packageRoot,
+                projectExtensionsPathForEvaluation: Path.GetDirectoryName(assetsPath),
+                queryTargetResolvedAnalyzers: true);
+            if (evaluation.TargetResolvedAnalyzerFiles.Count is < 1 or > MaxAnalyzers)
+                throw new InvalidDataException("Target-resolved analyzer count is outside bounds.");
+
+            List<object> analyzers = [];
+            long totalBytes = 0;
+            List<CSharpHlsTargetResolvedAnalyzerInventoryV1AnalyzerPin> analyzerPins = [];
+            foreach (string analyzerPath in evaluation.TargetResolvedAnalyzerFiles)
+            {
+                EnsureNoReparseFile(analyzerPath);
+                FileInfo info = new(analyzerPath);
+                if (!info.Exists || info.Length is < 1 or > MaxAnalyzerBytes || info.Length > MaxAnalyzerBytes - totalBytes)
+                    throw new InvalidDataException("Target-resolved analyzer file is missing, empty or oversized.");
+                byte[] bytes = ReadBoundedFile(analyzerPath, MaxAnalyzerBytes - totalBytes);
+                if (bytes.LongLength != info.Length || (totalBytes += bytes.LongLength) > MaxAnalyzerBytes)
+                    throw new InvalidDataException("Target-resolved analyzer files changed or exceeded their aggregate byte bound.");
+                string sha256 = Sha(bytes);
+                analyzerPins.Add(new(analyzerPath, bytes.LongLength, sha256));
+                analyzers.Add(new { ordinal = analyzerPins.Count - 1, fullPath = analyzerPath, byteLength = bytes.LongLength, sha256 });
+            }
+
+            if (ShaFile(projectPath, MaxProjectBytes) != projectShaBefore || ShaFile(capturePath, MaxCaptureBytes) != captureShaBefore ||
+                ShaFile(assetsPath, MaxAssetsBytes) != assetsShaBefore || ShaFile(manifestPath, MaxManifestBytes) != manifestSha)
+                throw new InvalidDataException("A pinned project input changed during target resolution.");
+            VerifyCapturedSourceRows(projectRoot, capturedSources);
+
+            object document = new
+            {
+                schema = "circuitweave.csharp-hls-target-resolved-analyzer-inventory/v1",
+                qualification = "DiagnosticOnly",
+                admission = "NotAdmitted",
+                runId,
+                runManifestSha256 = manifestSha,
+                projectCaptureSha256 = captureShaBefore,
+                projectAssetsSha256 = assetsShaBefore,
+                sdkVersion,
+                targetFramework,
+                configuration,
+                targets = Targets,
+                restoreRequested = false,
+                coreCompileRequested = false,
+                cscRequested = false,
+                projectAssetsUnchanged = true,
+                analyzers
+            };
+            byte[] outputBytes = JsonSerializer.SerializeToUtf8Bytes(document,
+                new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+            if (outputBytes.Length > 256 * 1024)
+                throw new InvalidDataException("Target-resolved analyzer inventory exceeds its document bound.");
+
+            CSharpHlsTargetResolvedAnalyzerInventoryV1Pins expectedPins = new(runId, manifestSha,
+                captureShaBefore, assetsShaBefore, sdkVersion, targetFramework, configuration);
+            if (!CSharpHlsTargetResolvedAnalyzerInventoryV1DiagnosticReader.TryRead(outputBytes, Sha(outputBytes),
+                    expectedPins, analyzerPins, out _, out string readerError))
+                throw new InvalidDataException("Target-resolved analyzer inventory failed its diagnostic reader: " + readerError);
+
+            string outputPath = Path.GetFullPath(options["--output"]);
+            if (!Path.IsPathFullyQualified(options["--output"]) || !Directory.Exists(Path.GetDirectoryName(outputPath)) || File.Exists(outputPath))
+                throw new InvalidDataException("Inventory output must be a new absolute file in an existing directory.");
+            EnsureNoReparseFile(Path.GetDirectoryName(outputPath)!);
+            string temporary = outputPath + ".tmp-" + Guid.NewGuid().ToString("N");
+            try
+            {
+                using (FileStream stream = new(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    stream.Write(outputBytes);
+                    stream.Flush(flushToDisk: true);
+                }
+                File.Move(temporary, outputPath, overwrite: false);
+            }
+            finally { if (File.Exists(temporary)) File.Delete(temporary); }
+
+            Console.WriteLine(JsonSerializer.Serialize(new
+            {
+                status = "DiagnosticOnly",
+                admission = "NotAdmitted",
+                runId,
+                analyzerCount = analyzerPins.Count,
+                projectAssetsSha256 = assetsShaBefore,
+                output = outputPath,
+                outputSha256 = Sha(outputBytes)
+            }));
+            return 0;
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or JsonException)
+        {
+            Console.Error.WriteLine(JsonSerializer.Serialize(new { status = "Refused", admission = "NotAdmitted", message = ex.Message }));
+            return 2;
+        }
+    }
+
+    private static string ExistingAbsoluteFile(string path, string name)
+    {
+        if (!Path.IsPathFullyQualified(path)) throw new InvalidDataException(name + " path must be absolute.");
+        string full = Path.GetFullPath(path);
+        EnsureNoReparseFile(full);
+        if (!File.Exists(full)) throw new InvalidDataException(name + " file is missing.");
+        return full;
+    }
+
+    private static string ExistingAbsoluteDirectory(string path, string name)
+    {
+        if (!Path.IsPathFullyQualified(path)) throw new InvalidDataException(name + " path must be absolute.");
+        string full = Path.GetFullPath(path);
+        EnsureNoReparseFile(full);
+        if (!Directory.Exists(full)) throw new InvalidDataException(name + " directory is missing.");
+        return full;
+    }
+
+    private static string RequiredString(JsonElement owner, string name) =>
+        owner.TryGetProperty(name, out JsonElement value) && value.ValueKind == JsonValueKind.String &&
+        !string.IsNullOrWhiteSpace(value.GetString()) ? value.GetString()! :
+        throw new InvalidDataException("Run manifest is missing string property " + name + ".");
+
+    private static string ResolveManifestChild(string manifestPath, JsonElement reference)
+    {
+        string relative = RequiredString(reference, "path");
+        if (Path.IsPathRooted(relative) || relative.Split(['/', '\\']).Any(part => part is "" or "." or ".."))
+            throw new InvalidDataException("Run manifest child path is unsafe.");
+        string directory = Path.GetDirectoryName(manifestPath)!;
+        string resolved = Path.GetFullPath(Path.Combine(directory, relative.Replace('/', Path.DirectorySeparatorChar)));
+        string relativeResolved = Path.GetRelativePath(directory, resolved);
+        if (Path.IsPathRooted(relativeResolved) || relativeResolved == ".." ||
+            relativeResolved.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+            throw new InvalidDataException("Run manifest child path escapes the run directory.");
+        return ExistingAbsoluteFile(resolved, "run manifest child");
+    }
+
+    private static void VerifyCapturedSourceRows(string projectRoot, JsonElement sources)
+    {
+        StringComparer comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        HashSet<string> paths = new(comparer);
+        long totalSourceBytes = 0;
+        foreach (JsonElement source in sources.EnumerateArray())
+        {
+            string relative = RequiredString(source, "path").Replace('/', Path.DirectorySeparatorChar);
+            if (Path.IsPathRooted(relative) || relative.Split(Path.DirectorySeparatorChar).Any(part =>
+                    part is "" or "." or ".." || part.Any(char.IsControl)) || !paths.Add(relative))
+                throw new InvalidDataException("Capture v7 contains an unsafe or duplicate source path.");
+            string fullPath = Path.GetFullPath(Path.Combine(projectRoot, relative));
+            string relativeFullPath = Path.GetRelativePath(projectRoot, fullPath);
+            if (Path.IsPathRooted(relativeFullPath) || relativeFullPath == ".." ||
+                relativeFullPath.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+                throw new InvalidDataException("Capture v7 source path escapes the pinned project copy.");
+            EnsureNoReparsePath(fullPath, projectRoot);
+            string encodedSource = RequiredString(source, "base64");
+            if (encodedSource.Length is < 4 or > 2_796_204 || encodedSource.Length % 4 != 0)
+                throw new InvalidDataException("Capture v7 source base64 exceeds its encoded size bound.");
+            int padding = encodedSource.EndsWith("==", StringComparison.Ordinal) ? 2 :
+                encodedSource.EndsWith("=", StringComparison.Ordinal) ? 1 : 0;
+            long decodedLength = (long)(encodedSource.Length / 4) * 3 - padding;
+            if (decodedLength is < 1 or > MaxSourceBytes || totalSourceBytes + decodedLength > MaxCapturedSourceAggregateBytes)
+                throw new InvalidDataException("Capture v7 source bytes exceed their individual or aggregate bound.");
+            byte[] expectedBytes;
+            try { expectedBytes = Convert.FromBase64String(encodedSource); }
+            catch (FormatException) { throw new InvalidDataException("Capture v7 source bytes are not valid base64."); }
+            if (expectedBytes.LongLength != decodedLength ||
+                (totalSourceBytes += expectedBytes.LongLength) > MaxCapturedSourceAggregateBytes ||
+                Sha(expectedBytes) != RequiredString(source, "sha256"))
+                throw new InvalidDataException("Capture v7 source bytes fail their bounded size or SHA-256 pin.");
+            FileInfo sourceInfo = new(fullPath);
+            if (!sourceInfo.Exists || sourceInfo.Length != expectedBytes.LongLength || sourceInfo.Length > MaxSourceBytes)
+                throw new InvalidDataException("Pinned project copy source length differs from the bounded capture: " + relative);
+            byte[] actualBytes = ReadBoundedFile(fullPath, MaxSourceBytes);
+            if (!actualBytes.AsSpan().SequenceEqual(expectedBytes))
+                throw new InvalidDataException("Pinned project copy source bytes do not exactly match capture v7: " + relative);
+        }
+    }
+
+    private static void EnsureNoReparsePath(string path, string boundary)
+    {
+        string fullBoundary = Path.TrimEndingDirectorySeparator(Path.GetFullPath(boundary));
+        string current = Path.GetFullPath(path);
+        string relative = Path.GetRelativePath(fullBoundary, current);
+        if (Path.IsPathRooted(relative) || relative == ".." ||
+            relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+            throw new InvalidDataException("Path escapes its pinned root.");
+        while (true)
+        {
+            if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+                throw new InvalidDataException("Reparse point encountered within the pinned project copy: " + current);
+            if (string.Equals(current, fullBoundary, OperatingSystem.IsWindows()
+                    ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)) break;
+            current = Path.GetDirectoryName(current) ??
+                throw new InvalidDataException("Cannot walk source path parents to the project root.");
+        }
+    }
+
+    private static string RequireSha(string value, string name) =>
+        value.Length == 64 && value.All(char.IsAsciiHexDigit) && value == value.ToLowerInvariant()
+            ? value : throw new InvalidDataException(name + " is malformed.");
+
+    private static string ShaFile(string path, long maxBytes) => Sha(ReadBoundedFile(path, maxBytes));
+
+    private static byte[] ReadBoundedFile(string path, long maxBytes)
+    {
+        FileInfo before = new(path);
+        if (!before.Exists || before.Length < 1 || before.Length > maxBytes || before.Length > int.MaxValue)
+            throw new InvalidDataException("Input file is missing, empty or exceeds its byte bound: " + path);
+        byte[] bytes = new byte[(int)before.Length];
+        using FileStream stream = new(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        if (stream.Length != bytes.LongLength)
+            throw new InvalidDataException("Input file changed before bounded read: " + path);
+        stream.ReadExactly(bytes);
+        if (stream.ReadByte() != -1 || new FileInfo(path).Length != bytes.LongLength)
+            throw new InvalidDataException("Input file changed during bounded read: " + path);
+        return bytes;
+    }
+    private static string Sha(ReadOnlySpan<byte> bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+
+    private static bool HasDuplicateProperties(JsonElement element)
+    {
+        if (element.ValueKind == JsonValueKind.Object)
+        {
+            HashSet<string> names = new(StringComparer.Ordinal);
+            foreach (JsonProperty property in element.EnumerateObject())
+                if (!names.Add(property.Name) || HasDuplicateProperties(property.Value)) return true;
+        }
+        else if (element.ValueKind == JsonValueKind.Array)
+            foreach (JsonElement item in element.EnumerateArray())
+                if (HasDuplicateProperties(item)) return true;
+        return false;
+    }
+
+    private static void EnsureNoReparseFile(string path)
+    {
+        string current = Path.GetFullPath(path);
+        string root = Path.GetPathRoot(current) ?? throw new InvalidDataException("Cannot resolve inventory path root.");
+        while (true)
+        {
+            FileAttributes attributes = File.GetAttributes(current);
+            if ((attributes & FileAttributes.ReparsePoint) != 0)
+                throw new InvalidDataException("Reparse points are not allowed in inventory inputs or outputs: " + current);
+            if (string.Equals(current, root, OperatingSystem.IsWindows()
+                    ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)) break;
+            current = Path.GetDirectoryName(current) ??
+                throw new InvalidDataException("Cannot walk inventory input parents to the filesystem root.");
+        }
+    }
+}

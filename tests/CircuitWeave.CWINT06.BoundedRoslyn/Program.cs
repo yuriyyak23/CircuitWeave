@@ -8734,6 +8734,16 @@ const string switchSelectorSource = """
                     default: return value;
                 }
             }
+            public static ushort Unsigned16(ushort value)
+            {
+                switch (value)
+                {
+                    case 0x007f: return 0x1234;
+                    case 0x8000: return unchecked((ushort)(value + 1));
+                    case 0xffff: return 0xabcd;
+                    default: return value;
+                }
+            }
         }
     }
     """;
@@ -8797,12 +8807,16 @@ Func<short, short> signed16SwitchOracle = switchSelectorOracleType.GetMethod("Si
     .CreateDelegate<Func<short, short>>();
 Func<char, char> characterSwitchOracle = switchSelectorOracleType.GetMethod("Character")!
     .CreateDelegate<Func<char, char>>();
+Func<ushort, ushort> unsigned16SwitchOracle = switchSelectorOracleType.GetMethod("Unsigned16")!
+    .CreateDelegate<Func<ushort, ushort>>();
 var signed8Switch = BuildSwitchSelectorCandidate(switchSelectorSource, "Signed8",
     "System.SByte", "System.SByte", 8, "signed");
 var signed16Switch = BuildSwitchSelectorCandidate(switchSelectorSource, "Signed16",
     "System.Int16", "System.Int16", 16, "signed");
 var characterSwitch = BuildSwitchSelectorCandidate(switchSelectorSource, "Character",
     "System.Char", "System.Char", 16, "unsigned");
+var unsigned16Switch = BuildSwitchSelectorCandidate(switchSelectorSource, "Unsigned16",
+    "System.UInt16", "System.UInt16", 16, "unsigned");
 int switchSelectorVectors = 0;
 for (int value = sbyte.MinValue; value <= sbyte.MaxValue; value++)
 {
@@ -8825,6 +8839,13 @@ for (int value = char.MinValue; value <= char.MaxValue; value++)
     Check(actual == characterSwitchOracle(switchInputChar), $"char switch-selector oracle mismatch at U+{(int)switchInputChar:X4}");
     switchSelectorVectors++;
 }
+for (int value = ushort.MinValue; value <= ushort.MaxValue; value++)
+{
+    ushort switchInputU16 = (ushort)value;
+    ushort actual = (ushort)Evaluate(unsigned16Switch.Candidate.Extraction.CandidateDesign!, switchInputU16);
+    Check(actual == unsigned16SwitchOracle(switchInputU16), $"ushort switch-selector oracle mismatch at 0x{switchInputU16:x4}");
+    switchSelectorVectors++;
+}
 string signed8PositiveLabelMutation = switchSelectorSource.Replace(
     """case -1: return -16;""", """case 1: return -16;""", StringComparison.Ordinal);
 var signed8Mutant = BuildSwitchSelectorCandidate(signed8PositiveLabelMutation, "Signed8",
@@ -8843,7 +8864,47 @@ var characterNarrowMutant = BuildSwitchSelectorCandidate(characterNarrowLabelMut
 Check((char)(ushort)Evaluate(characterNarrowMutant.Candidate.Extraction.CandidateDesign!, char.MaxValue) !=
       characterSwitchOracle(char.MaxValue),
     "char U+FFFF-to-U+00FF case-label mutation was not detected by the independent oracle");
-Console.WriteLine($"Bounded switch selector CandidateOnly matrix: sbyte, short, and char full domains passed {switchSelectorVectors} exact-source C# oracle vectors; signed -1 and char-width mutations detected; source SHA-256={switchSelectorSourceSha256}; canonical HWIR=NotRun.");
+string unsigned16NarrowLabelMutation = switchSelectorSource.Replace(
+    "case 0x8000: return unchecked((ushort)(value + 1));",
+    "case 0x0080: return unchecked((ushort)(value + 1));", StringComparison.Ordinal);
+Check(unsigned16NarrowLabelMutation != switchSelectorSource,
+    "ushort high-bit case-label width mutation fixture did not change the exact source text");
+var unsigned16NarrowLabelMutant = BuildSwitchSelectorCandidate(unsigned16NarrowLabelMutation,
+    "Unsigned16", "System.UInt16", "System.UInt16", 16, "unsigned", ".u16-case-narrowed.cs");
+Check((ushort)Evaluate(unsigned16NarrowLabelMutant.Candidate.Extraction.CandidateDesign!, (ushort)0x8000) !=
+      unsigned16SwitchOracle(0x8000),
+    "ushort 0x8000-to-0x0080 case-label mutation was not detected by the independent oracle");
+string unsigned16ArmMutation = switchSelectorSource.Replace(
+    "case 0xffff: return 0xabcd;", "case 0xffff: return 0xabcc;", StringComparison.Ordinal);
+Check(unsigned16ArmMutation != switchSelectorSource,
+    "ushort switch return-arm mutation fixture did not change the exact source text");
+var unsigned16ArmMutant = BuildSwitchSelectorCandidate(unsigned16ArmMutation,
+    "Unsigned16", "System.UInt16", "System.UInt16", 16, "unsigned", ".u16-return-arm-mutant.cs");
+Check((ushort)Evaluate(unsigned16ArmMutant.Candidate.Extraction.CandidateDesign!, ushort.MaxValue) !=
+      unsigned16SwitchOracle(ushort.MaxValue),
+    "ushort switch return-arm mutation was not detected by the independent oracle");
+const string unsigned16MissingDefaultMutation = """
+    namespace CandidateSwitches
+    {
+        public static class ExactSource
+        {
+            public static ushort Unsigned16(ushort value)
+            {
+                switch (value)
+                {
+                    case 0x007f: return 0x1234;
+                    case 0x8000: return unchecked((ushort)(value + 1));
+                    case 0xffff: return 0xabcd;
+                }
+                return value;
+            }
+        }
+    }
+    """;
+Check(Refuses("Unsigned16", unsigned16MissingDefaultMutation,
+        ["System.UInt16"], "System.UInt16", 16).CandidateDesign is null,
+    "A ushort switch statement without a final default arm must refuse");
+Console.WriteLine($"Bounded switch selector CandidateOnly matrix: sbyte, short, char, and ushort full domains passed {switchSelectorVectors} exact-source C# oracle vectors; signed -1, char/u16 case-width and u16 return-arm mutations detected; missing ushort default refused; source SHA-256={switchSelectorSourceSha256}; canonical HWIR=NotRun.");
 
 const string switchAssignedSelectorSource = """
     namespace CandidateSwitches

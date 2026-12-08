@@ -1,0 +1,13 @@
+# C# HLS process isolation receipt v1 fixtures
+
+These are shared reader fixtures only. They are not host output, are not signed, do not authenticate a process, and do not enable the Prototype writer or host route.
+
+`positive-candidate.json` is structurally valid but becomes `StructuralBindingMatched` only when the caller supplies the same expected run, request/session/snapshot, producer and host identities, suspended child PID/creation time, isolation/grant/job values, and final publication artifact pins. The reader reports `CandidateOnly`, `NotAdmitted`, and `AuthenticationNotEstablished`.
+
+The host computes `artifactSetSha256` as SHA-256 over UTF-8 bytes of the exact string `CircuitWeave/CSharpHls/ProcessIsolationArtifactSet/v1\n`, followed by each artifact sorted by ordinal `id`, encoded as `id<TAB>kind<TAB>byteLength<TAB>sha256<LF>` with invariant decimal length and lowercase SHA-256. Artifact IDs must be unique and sorted in the JSON array.
+
+`readGrantSetSha256` and `writeGrantSetSha256` are domain-separated digests of the parent host's **declared** grant rows; they do not enumerate ambient Windows permissions. The v1 preimage is UTF-8 `CircuitWeave/WindowsAppContainerProcessHost/GrantSet/v1\n` plus `read\n` or `write\n`, then rows sorted ordinally by `(kind, normalizedPath, normalizedTarget)`. Each row has exactly three UTF-8 fields (kind, path, target-or-empty), each prefixed by a four-byte big-endian byte length. A normalized path is `Path.GetFullPath`, with trailing separator trimmed, `\\` replaced by `/`, and invariant upper-case applied for Windows case-insensitive comparison.
+
+Read rows cover the private sandbox anchor's non-inherited traverse/attributes/permissions ACE, explicit read roots, declared directory-junction and external-working-directory alias mappings, and each temporary external-alias parent directory that receives a traverse/attributes ACE. Write rows cover explicit Modify roots and any permitted write-through-junction alias. Exact-file write grants are currently refused by the host but remain represented in the hash contract. The reader compares grant-set digests with independently supplied live host values; it does not interpret a receipt-supplied path list or authenticate the host. DACL snapshot/restore outcome remains separate receipt evidence.
+
+The parent host must derive PID/creation time from the suspended child handle before resume and bind them to the same launch request. A standalone mutable JSON file cannot prove that the claimed process ran. A future host may persist this receipt only as a record of the in-memory verified transaction; readers on a later launch must not treat it as fresh proof of isolation.

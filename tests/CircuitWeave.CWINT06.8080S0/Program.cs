@@ -23,7 +23,7 @@ static CSharpCompilation Compile(PinnedRoslynCandidateInputs input) =>
         BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(input, [CancellationToken.None])!;
 
 string runRoot = Path.GetFullPath(args.Length == 1 ? args[0] : Path.Combine(
-    Environment.CurrentDirectory, "artifacts/csharp-hls/runs/20261208T022426156Z-973800d8d93a490ab177a340ba100dd8"));
+    Environment.CurrentDirectory, "artifacts/csharp-hls/runs/20261208T064230057Z-da03f125f85d4a0380d1db9a6907566a"));
 string runId = Path.GetFileName(runRoot);
 byte[] manifestBytes = File.ReadAllBytes(Path.Combine(runRoot, "run-manifest.json"));
 using JsonDocument manifestDoc = JsonDocument.Parse(manifestBytes);

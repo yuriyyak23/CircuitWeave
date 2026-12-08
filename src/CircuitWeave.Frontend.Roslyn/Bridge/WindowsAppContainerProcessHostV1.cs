@@ -1,6 +1,8 @@
 using System.Collections.Immutable;
+using System.Buffers.Binary;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Security.Cryptography;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security;
@@ -92,8 +94,8 @@ public static class WindowsAppContainerProcessHostV1
         /// <summary>
         /// Optional synchronous host-owned hook for binding an already-armed observer to this
         /// suspended child. The hook runs after job assignment and before ResumeThread. If it
-        /// throws, the job is terminated and the child is never resumed. The identity is not
-        /// included in the serialized host result.
+        /// throws, the job is terminated and the child is never resumed. The callback's identity
+        /// object is not serialized; the result records its PID and creation FILETIME as scalars.
         /// </summary>
         public Action<SuspendedChildIdentity>? SuspendedChildCreated { get; init; }
     }
@@ -104,6 +106,22 @@ public static class WindowsAppContainerProcessHostV1
         string Isolation,
         string Execution,
         string Admission,
+        bool ProcessCreated,
+        uint? CapabilityCountPassedToCreateProcess,
+        bool ProcessAssignedToJob,
+        bool ProcessResumed,
+        uint? ProcessId,
+        long? CreationTimeFileTimeUtc,
+        string? ReadGrantSetSha256,
+        string? WriteGrantSetSha256,
+        int RequestedActiveProcessLimit,
+        long RequestedJobMemoryLimitBytes,
+        long RequestedTimeoutMilliseconds,
+        int? AppliedActiveProcessLimit,
+        long? AppliedJobMemoryLimitBytes,
+        int? AppliedTimeoutMilliseconds,
+        bool JobLimitsConfigured,
+        bool Cancelled,
         int? ExitCode,
         bool TimedOut,
         bool AppContainerProfileDeleted,
@@ -111,7 +129,26 @@ public static class WindowsAppContainerProcessHostV1
         bool AclsRestored,
         bool ExternalWorkingDirectoryAliasRemoved,
         string? AppContainerSid,
-        ImmutableArray<string> Diagnostics);
+        ImmutableArray<string> Diagnostics)
+    {
+        /// <summary>
+        /// Returns true only for this host's complete successful candidate-process result.
+        /// This is a local consistency check, not an authenticated receipt or semantic execution claim.
+        /// </summary>
+        public bool IsSuccessfulIsolatedCandidate() =>
+            Status == "CandidateOnly" && Isolation == "AppContainerCapabilityFree" &&
+            ProcessCreated && CapabilityCountPassedToCreateProcess == 0 && ProcessAssignedToJob && ProcessResumed &&
+            ProcessId is > 0 && CreationTimeFileTimeUtc is > 0 &&
+            IsDigest(ReadGrantSetSha256) && IsDigest(WriteGrantSetSha256) &&
+            JobLimitsConfigured && AppliedActiveProcessLimit == RequestedActiveProcessLimit &&
+            AppliedJobMemoryLimitBytes == RequestedJobMemoryLimitBytes &&
+            AppliedTimeoutMilliseconds == RequestedTimeoutMilliseconds &&
+            ExitCode == 0 && !TimedOut && !Cancelled &&
+            AppContainerProfileDeleted && JobClosed && AclsRestored && ExternalWorkingDirectoryAliasRemoved;
+
+        private static bool IsDigest(string? value) => value is { Length: 64 } &&
+            value.All(character => character is >= '0' and <= '9' or >= 'a' and <= 'f');
+    }
 
     /// <summary>A fresh, direct TEMP child directory owned by this host's caller.</summary>
     public sealed class SandboxLease
@@ -274,6 +311,7 @@ public static class WindowsAppContainerProcessHostV1
     /// </summary>
     public static Result Run(Request request)
     {
+        ArgumentNullException.ThrowIfNull(request);
         var diagnostics = ImmutableArray.CreateBuilder<string>();
         IntPtr sid = IntPtr.Zero, attributeList = IntPtr.Zero, securityCapabilitiesPtr = IntPtr.Zero;
         IntPtr environmentBlock = IntPtr.Zero, job = IntPtr.Zero;
@@ -281,15 +319,21 @@ public static class WindowsAppContainerProcessHostV1
         string profileName = "";
         string? sidText = null;
         int? exitCode = null;
-        bool timedOut = false, profileDeleted = false, jobClosed = false, aclsRestored = true;
+        SuspendedChildIdentity? childIdentity = null;
+        string? readGrantSetSha256 = null, writeGrantSetSha256 = null;
+        int? appliedActiveProcessLimit = null, appliedTimeoutMilliseconds = null;
+        long? appliedJobMemoryLimitBytes = null;
+        bool timedOut = false, cancelled = false, profileDeleted = false, jobClosed = false, aclsRestored = true;
         bool externalAliasRemoved = true;
         string? externalAliasPath = null, externalAliasTarget = null;
         var snapshots = new List<AclSnapshot>();
-        bool processCreated = false, processResumed = false;
+        bool processCreated = false, processAssignedToJob = false, processResumed = false, jobLimitsConfigured = false;
+        uint? capabilityCountPassedToCreateProcess = null;
 
         try
         {
             ValidateRequest(request);
+            (readGrantSetSha256, writeGrantSetSha256) = ComputeGrantSetSha256(request);
             request.CancellationToken.ThrowIfCancellationRequested();
             string root = System.IO.Path.GetFullPath(request.Sandbox.Root);
             profileName = "CircuitWeave.Candidate." + Guid.NewGuid().ToString("N");
@@ -344,6 +388,7 @@ public static class WindowsAppContainerProcessHostV1
             if (!Native.SetInformationJobObject(job, JobObjectExtendedLimitInformation,
                     ref limits, (uint)Marshal.SizeOf<JobExtendedLimitInformation>()))
                 throw LastWin32("SetInformationJobObject");
+            jobLimitsConfigured = true;
 
             environmentBlock = BuildEnvironment(request);
             string commandLine = BuildCommandLine(request.ApplicationPath, request.Arguments);
@@ -363,12 +408,19 @@ public static class WindowsAppContainerProcessHostV1
                     environmentBlock, request.WorkingDirectory, ref startup, out process))
                 throw LastWin32("CreateProcessW(AppContainer)");
             processCreated = true;
+            // Record the exact SECURITY_CAPABILITIES count passed through the startup attribute.
+            // This is configured API input, not a readback of the child token or an authentication claim.
+            capabilityCountPassedToCreateProcess = securityCapabilities.CapabilityCount;
             if (!Native.AssignProcessToJobObject(job, process.hProcess))
                 throw LastWin32("AssignProcessToJobObject");
+            processAssignedToJob = true;
+            appliedActiveProcessLimit = request.ActiveProcessLimit;
+            appliedJobMemoryLimitBytes = request.JobMemoryLimitBytes;
+            SuspendedChildIdentity capturedIdentity = ReadSuspendedChildIdentity(process);
+            childIdentity = capturedIdentity;
             if (request.SuspendedChildCreated is { } suspendedChildCreated)
             {
-                SuspendedChildIdentity identity = ReadSuspendedChildIdentity(process);
-                try { suspendedChildCreated(identity); }
+                try { suspendedChildCreated(capturedIdentity); }
                 catch (Exception ex) when (ex is not OutOfMemoryException)
                 {
                     throw new InvalidOperationException(
@@ -378,12 +430,14 @@ public static class WindowsAppContainerProcessHostV1
             if (Native.ResumeThread(process.hThread) == uint.MaxValue)
                 throw LastWin32("ResumeThread");
             processResumed = true;
+            appliedTimeoutMilliseconds = checked(request.TimeoutSeconds * 1000);
 
             var elapsed = Stopwatch.StartNew();
             while (true)
             {
                 if (request.CancellationToken.IsCancellationRequested)
                 {
+                    cancelled = true;
                     diagnostics.Add("AppContainer process was cancelled; job was terminated.");
                     if (!Native.TerminateJobObject(job, 125))
                         diagnostics.Add("TerminateJobObject failed: " + LastWin32("TerminateJobObject").Message);
@@ -415,6 +469,8 @@ public static class WindowsAppContainerProcessHostV1
             System.ComponentModel.Win32Exception or PlatformNotSupportedException or
             SecurityException or NotSupportedException)
         {
+            if (ex is OperationCanceledException && request.CancellationToken.IsCancellationRequested)
+                cancelled = true;
             diagnostics.Add(ex.GetType().Name + ":" + ex.Message + (ex is Win32Exception win32 ? " (Win32 " + win32.NativeErrorCode + ")" : string.Empty));
         }
         finally
@@ -476,13 +532,109 @@ public static class WindowsAppContainerProcessHostV1
             }
         }
 
-        bool passed = diagnostics.Count == 0 && exitCode == 0 && !timedOut &&
+        bool passed = diagnostics.Count == 0 && processCreated && processAssignedToJob && processResumed &&
+            childIdentity is not null && jobLimitsConfigured && appliedTimeoutMilliseconds is not null &&
+            appliedActiveProcessLimit is not null && appliedJobMemoryLimitBytes is not null &&
+            exitCode == 0 && !timedOut && !cancelled &&
             profileDeleted && jobClosed && aclsRestored && externalAliasRemoved;
         return new(Schema, passed ? "CandidateOnly" : "Refused",
             passed ? "AppContainerCapabilityFree" : "NotEstablished",
-            "NotEstablished", "NotAdmitted", exitCode, timedOut,
+            "NotEstablished", "NotAdmitted", processCreated, capabilityCountPassedToCreateProcess,
+            processAssignedToJob, processResumed,
+            childIdentity?.ProcessId, childIdentity?.CreationTimeFileTimeUtc,
+            readGrantSetSha256, writeGrantSetSha256,
+            request.ActiveProcessLimit, request.JobMemoryLimitBytes, (long)request.TimeoutSeconds * 1000,
+            appliedActiveProcessLimit, appliedJobMemoryLimitBytes, appliedTimeoutMilliseconds,
+            jobLimitsConfigured, cancelled, exitCode, timedOut,
             profileDeleted, jobClosed, aclsRestored, externalAliasRemoved, sidText, diagnostics.ToImmutable());
     }
+
+    /// <summary>
+    /// Computes domain-separated hashes of the grant paths declared by this host request.
+    /// This is a deterministic description of configured grants, not an enumeration of ambient
+    /// operating-system permissions and not an authentication or isolation attestation.
+    /// Read rows cover the sandbox traversal anchor, read/execute roots and declared read aliases;
+    /// write rows cover Modify roots, exact-file writes, and junction aliases whose target is
+    /// under a Modify root. Paths are absolute, separator-normalized, trimmed, and upper-cased
+    /// using invariant Windows case semantics. Each sorted record is encoded as three UTF-8 fields
+    /// (kind, path, target-or-empty), each preceded by a four-byte big-endian byte length. The
+    /// domain includes the direction. These hashes do not enumerate ambient operating-system grants.
+    /// </summary>
+    public static (string ReadGrantSetSha256, string WriteGrantSetSha256) ComputeGrantSetSha256(Request request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (request.Sandbox is null || request.ReadRoots.IsDefault || request.WriteRoots.IsDefault ||
+            request.DirectoryJunctions.IsDefault || request.FileWriteGrants.IsDefault)
+            throw new InvalidDataException("A sandbox and initialized grant collections are required to hash the declared grant set.");
+        string root = NormalizeGrantPath(request.Sandbox.Root);
+        List<(string Kind, string Path, string Target)> readRows =
+        [
+            ("sandbox-anchor-traverse-attributes-permissions", root, string.Empty)
+        ];
+        readRows.AddRange(request.ReadRoots.Select(grant =>
+            ("directory-read-execute", NormalizeGrantPath(grant.Path), string.Empty)));
+        List<(string Kind, string Path, string Target)> writeRows = request.WriteRoots.Select(grant =>
+            ("directory-modify", NormalizeGrantPath(grant.Path), string.Empty)).ToList();
+        writeRows.AddRange(request.FileWriteGrants.Select(grant =>
+            ("file-modify", NormalizeGrantPath(grant.Path), string.Empty)));
+        foreach (DirectoryJunctionGrant junction in request.DirectoryJunctions)
+        {
+            string link = NormalizeGrantPath(ResolveSandboxRelative(request.Sandbox.Root, junction.LinkRelativePath));
+            string target = NormalizeGrantPath(ResolveSandboxRelative(request.Sandbox.Root, junction.TargetRelativePath));
+            readRows.Add(("directory-junction-alias", link, target));
+            if (request.WriteRoots.Any(grant => IsUnder(target, grant.Path)))
+                writeRows.Add(("directory-junction-alias", link, target));
+        }
+        if (request.ExternalWorkingDirectoryAlias is { } alias)
+        {
+            readRows.Add(("external-working-directory-alias", NormalizeGrantPath(alias.AliasPath),
+                NormalizeGrantPath(ResolveSandboxRelative(request.Sandbox.Root, alias.TargetRelativePath))));
+            string temp = System.IO.Path.TrimEndingDirectorySeparator(System.IO.Path.GetFullPath(System.IO.Path.GetTempPath()));
+            string aliasPath = System.IO.Path.GetFullPath(alias.AliasPath);
+            string current = System.IO.Path.GetDirectoryName(aliasPath) ??
+                throw new InvalidDataException("External alias path has no parent directory.");
+            int depth = 0;
+            while (!current.Equals(temp, StringComparison.OrdinalIgnoreCase))
+            {
+                if (!IsUnder(current, temp) || ++depth > 64)
+                    throw new InvalidDataException("External alias parent chain is outside TEMP or exceeds its bound.");
+                readRows.Add(("external-alias-parent-traverse-attributes", NormalizeGrantPath(current), string.Empty));
+                current = System.IO.Path.GetDirectoryName(current) ??
+                    throw new InvalidDataException("External alias parent chain escaped TEMP.");
+            }
+        }
+        return (HashGrantRows("read", readRows), HashGrantRows("write", writeRows));
+    }
+
+    private static string HashGrantRows(string direction, IEnumerable<(string Kind, string Path, string Target)> rows)
+    {
+        using IncrementalHash hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        hash.AppendData(Encoding.UTF8.GetBytes("CircuitWeave/WindowsAppContainerProcessHost/GrantSet/v1\n" + direction + "\n"));
+        foreach ((string kind, string path, string target) in rows
+                     .OrderBy(row => row.Kind, StringComparer.Ordinal)
+                     .ThenBy(row => row.Path, StringComparer.Ordinal)
+                     .ThenBy(row => row.Target, StringComparer.Ordinal))
+        {
+            AppendField(kind);
+            AppendField(path);
+            AppendField(target);
+        }
+        return Convert.ToHexStringLower(hash.GetHashAndReset());
+
+        void AppendField(string value)
+        {
+            byte[] bytes = Encoding.UTF8.GetBytes(value);
+            Span<byte> length = stackalloc byte[4];
+            BinaryPrimitives.WriteInt32BigEndian(length, bytes.Length);
+            hash.AppendData(length);
+            hash.AppendData(bytes);
+        }
+    }
+
+    private static string NormalizeGrantPath(string path) =>
+        System.IO.Path.TrimEndingDirectorySeparator(System.IO.Path.GetFullPath(path))
+            .Replace('\\', '/')
+            .ToUpperInvariant();
 
     private static SuspendedChildIdentity ReadSuspendedChildIdentity(ProcessInformation process)
     {

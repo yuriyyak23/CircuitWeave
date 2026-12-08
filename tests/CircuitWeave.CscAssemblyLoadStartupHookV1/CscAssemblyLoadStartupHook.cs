@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Diagnostics.Tracing;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.Loader;
@@ -10,15 +11,19 @@ namespace CircuitWeave.CscAssemblyLoadStartupHookV1;
 internal static class Observer
 {
     private const int MaximumAssemblyCount = 4096;
+    private const int MaximumBinderEventCount = 8192;
     private const int MaximumOutputBytes = 4 * 1024 * 1024;
     private const int MaximumImageBytesToHash = 64 * 1024 * 1024;
     private const int MaximumLocationLength = 4096;
     private static readonly object Gate = new();
     private static readonly HashSet<Assembly> Seen = new(ReferenceEqualityComparer.Instance);
     private static readonly List<AssemblyRow> Rows = [];
+    private static readonly List<BinderEventRow> BinderEvents = [];
     private static string? _outputPath;
+    private static BinderEventListener? _binderEventListener;
     private static int _started;
     private static bool _truncated;
+    private static bool _binderEventsTruncated;
 
     public static void TryStart()
     {
@@ -35,6 +40,7 @@ internal static class Observer
             if (string.IsNullOrEmpty(parent) || !Directory.Exists(parent) || File.Exists(fullPath)) return;
             _outputPath = fullPath;
             AppDomain.CurrentDomain.AssemblyLoad += OnAssemblyLoad;
+            _binderEventListener = new BinderEventListener();
             foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies()) Observe(assembly);
             AppDomain.CurrentDomain.ProcessExit += OnProcessExit;
         }
@@ -137,15 +143,19 @@ internal static class Observer
         {
             AssemblyRow[] rows;
             bool truncated;
+            BinderEventRow[] binderEvents;
+            bool binderEventsTruncated;
             lock (Gate)
             {
                 rows = Rows.OrderBy(row => row.Identity, StringComparer.Ordinal)
                     .ThenBy(row => row.Location, StringComparer.Ordinal).ToArray();
                 truncated = _truncated;
+                binderEvents = BinderEvents.ToArray();
+                binderEventsTruncated = _binderEventsTruncated;
             }
 
             var document = new ObservationDocument(
-                "circuitweave.csc-managed-assembly-load-observation/v1",
+                "circuitweave.csc-managed-assembly-load-observation/v2",
                 "DiagnosticOnly",
                 "FileBytesHashed identifies bytes read from Assembly.Location during the load observer; it does not attest bytes mapped by the CLR.",
                 new TerminalRecord("ProcessExit", DateTimeOffset.UtcNow, Environment.ExitCode),
@@ -155,7 +165,9 @@ internal static class Observer
                 rows.Length,
                 MaximumAssemblyCount,
                 truncated,
-                rows);
+                rows,
+                binderEvents,
+                binderEventsTruncated);
             byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(document, JsonOptions);
             if (bytes.Length is < 1 or > MaximumOutputBytes) return;
             WriteNewAtomic(outputPath, bytes);
@@ -201,11 +213,49 @@ internal static class Observer
     private sealed record ObservationDocument(string Schema, string Qualification, string HashScope,
         TerminalRecord Terminal,
         int ProcessId, string? ProcessPath, string CommandLine, int AssemblyCount, int MaximumAssemblyCount,
-        bool Truncated, IReadOnlyList<AssemblyRow> Assemblies);
+        bool Truncated, IReadOnlyList<AssemblyRow> Assemblies,
+        IReadOnlyList<BinderEventRow> BinderEvents, bool BinderEventsTruncated);
 
     private sealed record TerminalRecord(string Event, DateTimeOffset ObservedAtUtc,
         int EnvironmentExitCodeAtEvent);
 
     private sealed record AssemblyRow(string? Identity, string? Location, long? FileByteLength,
         string? FileSha256, string FileCaptureStatus, string? LoadContextName);
+
+    private sealed record BinderEventRow(int EventId, string? EventName,
+        IReadOnlyList<string?> PayloadNames, IReadOnlyList<string?> PayloadValues);
+
+    private sealed class BinderEventListener : EventListener
+    {
+        protected override void OnEventSourceCreated(EventSource eventSource)
+        {
+            if (eventSource.Name == "Microsoft-Windows-DotNETRuntime")
+            {
+                try { EnableEvents(eventSource, EventLevel.Informational, (EventKeywords)0x4); }
+                catch (Exception ex) when (IsExpected(ex) || ex is ArgumentOutOfRangeException) { }
+            }
+        }
+
+        protected override void OnEventWritten(EventWrittenEventArgs eventData)
+        {
+            // Binder 290/291/292 report request, result and resolution-stage data. Keep
+            // the runtime's raw ordered fields; do not infer a pairing across events.
+            if (eventData.EventId is not (290 or 291 or 292)) return;
+            lock (Gate)
+            {
+                if (_outputPath is null) return;
+                if (BinderEvents.Count >= MaximumBinderEventCount)
+                {
+                    _binderEventsTruncated = true;
+                    return;
+                }
+
+                string?[] names = eventData.PayloadNames?.Select(static value => (string?)value).ToArray() ?? [];
+                string?[] values = eventData.Payload?.Select(static value =>
+                    value is null ? null : Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture))
+                    .ToArray() ?? [];
+                BinderEvents.Add(new(eventData.EventId, eventData.EventName, names, values));
+            }
+        }
+    }
 }

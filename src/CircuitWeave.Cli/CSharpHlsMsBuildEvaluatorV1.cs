@@ -14,7 +14,8 @@ internal sealed record CSharpHlsMsBuildEvaluationV1(
     IReadOnlyList<string> EmbeddedResourceFiles,
     IReadOnlyDictionary<string, string?> EvaluatedProperties,
     IReadOnlyList<CSharpHlsMsBuildProjectReferenceV1> ProjectReferences,
-    IReadOnlyList<string> MetadataReferenceFiles);
+    IReadOnlyList<string> MetadataReferenceFiles,
+    IReadOnlyList<string> TargetResolvedAnalyzerFiles);
 internal sealed record CSharpHlsMsBuildGeneratedCompileSourceV1(string Path, string Sha256, string Base64);
 internal sealed record CSharpHlsMsBuildProjectReferenceV1(string FullPath, string SetTargetFramework,
     string NearestTargetFramework, string SetConfiguration, string UndefineProperties,
@@ -68,8 +69,17 @@ internal static class CSharpHlsMsBuildEvaluatorV1
         string? projectExtensionsPathForReferenceQuery = null, bool queryMetadataReferences = false,
         string? nuGetPackageRootForReferenceQuery = null,
         string? projectExtensionsPathForEvaluation = null,
-        IReadOnlyList<CSharpHlsProjectGlobalPropertyV1>? incomingGlobalProperties = null)
+        IReadOnlyList<CSharpHlsProjectGlobalPropertyV1>? incomingGlobalProperties = null,
+        bool queryTargetResolvedAnalyzers = false)
     {
+        if (queryTargetResolvedAnalyzers &&
+            (queryProjectReferences || queryMetadataReferences || allowApprovedDirectoryBuildImports ||
+             useSdkRoslynForCompanionFalseProfile || !setTargetFrameworkGlobally ||
+             expectedCompileFiles is not null || expectedAnalyzerFiles is not null ||
+             expectedAdditionalFiles is not null || expectedAnalyzerConfigFiles is not null ||
+             expectedEmbeddedFiles is not null || incomingGlobalProperties is not null ||
+             (expectedProperties?.Count ?? 0) != 0))
+            throw new ArgumentException("Target-resolved analyzer query is a separate diagnostic-only evaluation.");
         using IDisposable pathBoundary = AppContainerPathBoundaryV1.BeginCaptureScope();
         string runtimeRoot = string.IsNullOrWhiteSpace(pinnedDotnetRoot)
             ? DotnetRoot : Path.GetFullPath(pinnedDotnetRoot);
@@ -134,9 +144,11 @@ internal static class CSharpHlsMsBuildEvaluatorV1
             start.ArgumentList.Add(projectPath);
             start.ArgumentList.Add("-nologo");
             start.ArgumentList.Add("-verbosity:quiet");
-            start.ArgumentList.Add("-target:PrepareForBuild;GenerateAssemblyInfo;GenerateTargetFrameworkMonikerAttribute;GenerateGlobalUsings" +
-                (queryProjectReferences ? ";PrepareProjectReferences" : "") +
-                (queryMetadataReferences ? ";ResolveReferences" : ""));
+            start.ArgumentList.Add(queryTargetResolvedAnalyzers
+                ? "-target:ResolveTargetingPackAssets;ResolveLockFileAnalyzers"
+                : "-target:PrepareForBuild;GenerateAssemblyInfo;GenerateTargetFrameworkMonikerAttribute;GenerateGlobalUsings" +
+                  (queryProjectReferences ? ";PrepareProjectReferences" : "") +
+                  (queryMetadataReferences ? ";ResolveReferences" : ""));
             if (setTargetFrameworkGlobally)
                 start.ArgumentList.Add("-property:TargetFramework=" + targetFramework);
             start.ArgumentList.Add("-property:Configuration=" + configuration);
@@ -203,7 +215,9 @@ internal static class CSharpHlsMsBuildEvaluatorV1
                 start.ArgumentList.Add("-property:" + extensionPoint + "=");
             start.ArgumentList.Add("-getProperty:" + string.Join(',', useSdkRoslynForCompanionFalseProfile
                 ? QueriedProperties.Append("UseSdkRoslynForCompanion") : QueriedProperties));
-            string queriedItems = allowApprovedDirectoryBuildImports
+            string queriedItems = queryTargetResolvedAnalyzers
+                ? "-getItem:Analyzer"
+                : allowApprovedDirectoryBuildImports
                 ? "-getItem:Compile,Analyzer,AdditionalFiles,EditorConfigFiles,EmbeddedFiles,EmbeddedResource,None"
                 : "-getItem:Compile,Analyzer,AdditionalFiles,EditorConfigFiles,EmbeddedFiles,EmbeddedResource";
             if (queryMetadataReferences) queriedItems += ",ReferencePath";
@@ -217,6 +231,8 @@ internal static class CSharpHlsMsBuildEvaluatorV1
             }
             if (queryProjectReferences)
                 queriedItems += ",_MSBuildProjectReferenceExistent";
+            if (queryTargetResolvedAnalyzers)
+                queriedItems += ",ResolvedAnalyzers";
             start.ArgumentList.Add(queriedItems);
 
             using Process process = new() { StartInfo = start, EnableRaisingEvents = true };
@@ -245,6 +261,19 @@ internal static class CSharpHlsMsBuildEvaluatorV1
 
             using JsonDocument output = JsonDocument.Parse(stdout, new JsonDocumentOptions { MaxDepth = 12 });
             JsonElement properties = output.RootElement.GetProperty("Properties");
+            if (queryTargetResolvedAnalyzers)
+            {
+                JsonElement resolvedItems = output.RootElement.GetProperty("Items").GetProperty("Analyzer");
+                if (resolvedItems.ValueKind != JsonValueKind.Array || resolvedItems.GetArrayLength() > 256)
+                    throw new InvalidDataException("Pinned SDK target-resolved Analyzer item count is outside limits.");
+                StringComparer comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+                string[] resolvedPaths = resolvedItems.EnumerateArray().Select(row => Path.GetFullPath(
+                    row.GetProperty("FullPath").GetString() ??
+                    throw new InvalidDataException("SDK ResolvedAnalyzers item has no full path."))).Order(comparer).ToArray();
+                if (resolvedPaths.Distinct(comparer).Count() != resolvedPaths.Length)
+                    throw new InvalidDataException("Pinned SDK emitted duplicate target-resolved Analyzer paths.");
+                return new([], [], [], [], [], [], [], [], [], new Dictionary<string, string?>(), [], [], resolvedPaths);
+            }
             foreach ((string name, string expected) in expectedProperties)
             {
                 string? actual = properties.GetProperty(name).GetString();
@@ -386,6 +415,9 @@ internal static class CSharpHlsMsBuildEvaluatorV1
                 return paths;
             }
             string[] analyzerFiles = ReadPaths("Analyzer", 256, expectedAnalyzerFiles);
+            string[] targetResolvedAnalyzerFiles = queryTargetResolvedAnalyzers
+                ? ReadPaths("ResolvedAnalyzers", 256, null)
+                : [];
             string[] additionalFiles = ReadPaths("AdditionalFiles", 2048, expectedAdditionalFiles);
             string[] analyzerConfigFiles = ReadPaths("EditorConfigFiles", 256, expectedAnalyzerConfigFiles);
             string[] embeddedFiles = ReadPaths("EmbeddedFiles", 256, expectedEmbeddedFiles);
@@ -460,7 +492,7 @@ internal static class CSharpHlsMsBuildEvaluatorV1
             }
             return new(ordinaryCompile, analyzerFiles, additionalFiles, analyzerConfigFiles, embeddedFiles, defines, noneFiles,
                 generatedCompile.OrderBy(file => file.Path, StringComparer.Ordinal).ToArray(), embeddedResourceFiles,
-                evaluatedProperties, projectReferences, metadataReferenceFiles);
+                evaluatedProperties, projectReferences, metadataReferenceFiles, targetResolvedAnalyzerFiles);
         }
         finally
         {

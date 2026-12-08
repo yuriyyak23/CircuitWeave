@@ -20,6 +20,7 @@ public static class CSharpHlsCscAnalyzerCrosswalkV2DiagnosticReader
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     {
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
+        PropertyNameCaseInsensitive = false,
         MaxDepth = 16
     };
 
@@ -51,7 +52,7 @@ public static class CSharpHlsCscAnalyzerCrosswalkV2DiagnosticReader
         CSharpHlsCscAnalyzerCrosswalkV2Document document;
         try
         {
-            using JsonDocument parsed = JsonDocument.Parse(documentBytes,
+            using JsonDocument parsed = JsonDocument.Parse(documentBytes.ToArray(),
                 new JsonDocumentOptions { MaxDepth = 16, AllowTrailingCommas = false, CommentHandling = JsonCommentHandling.Disallow });
             if (HasDuplicateProperties(parsed.RootElement))
                 return Refuse("Crosswalk JSON contains a duplicate property.", out result, out error);
@@ -82,8 +83,8 @@ public static class CSharpHlsCscAnalyzerCrosswalkV2DiagnosticReader
         for (int index = 0; index < document.Analyzers.Count; index++)
         {
             CSharpHlsCscAnalyzerCrosswalkV2Analyzer? row = document.Analyzers[index];
-            CSharpHlsCscAnalyzerCrosswalkV2AnalyzerPin expected = expectedCscAnalyzers[index];
-            if (row is null || row.Ordinal != index || row.ByteLength <= 0 || !IsSha(row.Sha256) ||
+            CSharpHlsCscAnalyzerCrosswalkV2AnalyzerPin? expected = expectedCscAnalyzers[index];
+            if (row is null || expected is null || row.Ordinal != index || row.ByteLength <= 0 || !IsSha(row.Sha256) ||
                 !IsSafeRelativePath(row.Path) || !paths.Add(row.Path))
                 return Refuse("Crosswalk analyzer row is malformed, unordered, duplicated or unsafe.", out result, out error);
             if (row.Role is not ("DiagnosticAnalyzer" or "SourceGenerator" or "GeneratorSupportDependency"))

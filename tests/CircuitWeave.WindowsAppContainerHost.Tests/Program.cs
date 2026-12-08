@@ -18,6 +18,9 @@ using CircuitWeave.Frontend.Roslyn.Bridge;
 using CircuitWeave.HWIR;
 using CircuitWeave.WindowsAppContainerHost.Tests;
 
+if (args.Length == 1 && args[0] == "windows-csc-generator-attestation-v1-fixture")
+    return WindowsCscGeneratorObservationAttestationV1Fixtures.Run();
+
 if (args.Length == 1 && args[0] == "exact-file-grant-policy-probe")
     return ExactFileGrantPolicyProbe();
 
@@ -64,6 +67,44 @@ if (args.Length == 1 && args[0] == "csc-analyzer-crosswalk-v2-fixture")
 {
     CscAnalyzerCrosswalkV2ReaderFixtures.Run();
     Console.WriteLine("PASS Csc analyzer crosswalk v2 structural reader: exact external pins and ordered rows plus refusal mutations; DiagnosticOnly/NotAdmitted, no request integration.");
+    return 0;
+}
+
+if (args.Length == 1 && args[0] == "target-resolved-analyzer-inventory-v1-fixture")
+{
+    CSharpHlsTargetResolvedAnalyzerInventoryV1ReaderFixtures.Run();
+    Console.WriteLine("PASS target-resolved analyzer inventory v1 reader: run/capture/assets pins and ordered byte rows; execution and admission promotion refused.");
+    return 0;
+}
+
+if (args.Length == 1 && args[0] == "csc-analyzer-pe-role-classifier-v1-fixture")
+{
+    CscAnalyzerPeRoleClassifierDiagnosticV1Fixtures.Run();
+    Console.WriteLine("PASS analyzer PE role classifier: exact byte pins; resolved direct/inherited Roslyn role ancestry; unresolved/malformed/mutated inputs remain Unknown, DiagnosticOnly/NotAdmitted.");
+    return 0;
+}
+
+if (args.Length == 1 && args[0] == "generated-output-capture-fixture")
+{
+    GeneratedOutputCaptureReceiptFixtures.Run();
+    Console.WriteLine("PASS generated-output receipt join: valid nonempty and empty receipts accepted diagnostically; missing, refused and mutated receipts rejected.");
+    return 0;
+}
+
+if (args.Length == 3 && args[0] == "generated-output-capture-run-join-v1-fixture")
+    return CscGeneratedOutputCaptureRunJoinV1Fixtures.Run(args[1], args[2]);
+
+if (args.Length == 7 && args[0] == "generated-output-capture-join-fixture")
+{
+    GeneratedOutputCaptureReceiptFixtures.JoinProbeJsonl(args[1], args[2], args[3], args[4], args[5], args[6]);
+    Console.WriteLine("PASS HB CscLaunchProbe JSONL and generated-output receipt pair validated DiagnosticOnly/NotAdmitted.");
+    return 0;
+}
+
+if (args.Length == 3 && args[0] == "csc-analyzer-crosswalk-v2-fresh-run")
+{
+    CscAnalyzerCrosswalkV2ReaderFixtures.RunFreshRun(args[1], args[2]);
+    Console.WriteLine("PASS fresh-run v2 analyzer crosswalk: run-manifest pins, current Csc analyzer bytes, v1 role assertions and DiagnosticOnly v2 sidecar are bound; no admission.");
     return 0;
 }
 
@@ -194,6 +235,32 @@ try
     outputJunction = Path.Combine(app, "authorized-output-junction");
     CreateJunction(outputJunction, output);
     var baseRequest = Request(lease, "appcontainer-probe", assembly, probeResult, outside, port, tools, app, output, temp, localAppData, userProfile);
+    var declaredGrantDigests = WindowsAppContainerProcessHostV1.ComputeGrantSetSha256(baseRequest);
+    var reverseGrantDigests = WindowsAppContainerProcessHostV1.ComputeGrantSetSha256(baseRequest with
+    {
+        ReadRoots = baseRequest.ReadRoots.Reverse().ToImmutableArray(),
+        WriteRoots = baseRequest.WriteRoots.Reverse().ToImmutableArray()
+    });
+    var normalizedGrantDigests = WindowsAppContainerProcessHostV1.ComputeGrantSetSha256(baseRequest with
+    {
+        ReadRoots = baseRequest.ReadRoots.Select(grant => new WindowsAppContainerProcessHostV1.DirectoryGrant(
+            grant.Path.Replace('\\', '/').ToLowerInvariant())).ToImmutableArray(),
+        WriteRoots = baseRequest.WriteRoots.Select(grant => new WindowsAppContainerProcessHostV1.DirectoryGrant(
+            grant.Path.Replace('\\', '/').ToLowerInvariant())).ToImmutableArray()
+    });
+    if (declaredGrantDigests != reverseGrantDigests || declaredGrantDigests != normalizedGrantDigests ||
+        declaredGrantDigests.ReadGrantSetSha256 == declaredGrantDigests.WriteGrantSetSha256 ||
+        declaredGrantDigests.ReadGrantSetSha256.Length != 64 || declaredGrantDigests.WriteGrantSetSha256.Length != 64)
+        throw new InvalidOperationException("Grant-set digests are not order-independent, normalized, SHA-256, or direction-separated.");
+    var changedReadGrant = WindowsAppContainerProcessHostV1.ComputeGrantSetSha256(baseRequest with
+    {
+        ReadRoots = baseRequest.ReadRoots.SetItem(0,
+            new WindowsAppContainerProcessHostV1.DirectoryGrant(baseRequest.ReadRoots[0].Path + "-changed"))
+    });
+    if (changedReadGrant.ReadGrantSetSha256 == declaredGrantDigests.ReadGrantSetSha256 ||
+        changedReadGrant.WriteGrantSetSha256 != declaredGrantDigests.WriteGrantSetSha256)
+        throw new InvalidOperationException("Grant-set digest did not isolate a read-grant mutation to the read direction.");
+    Console.WriteLine("PASS host-declared grant-set hash is domain-separated, normalized, order-independent, and mutation-sensitive.");
     string rootAnchorResult = Path.Combine(output, "root-anchor-result.json");
     WindowsAppContainerProcessHostV1.Result rootAnchorRun = WindowsAppContainerProcessHostV1.Run(baseRequest with
     {
@@ -234,11 +301,28 @@ try
         }
     };
     WindowsAppContainerProcessHostV1.Result identityRun = WindowsAppContainerProcessHostV1.Run(identityRequest);
-    if (identityRun.Status != "CandidateOnly" || identityRun.ExitCode != 0 || !File.Exists(identityMarker) ||
+    var identityDeclaredGrantDigests = WindowsAppContainerProcessHostV1.ComputeGrantSetSha256(identityRequest);
+    if (identityRun.Status != "CandidateOnly" || !identityRun.IsSuccessfulIsolatedCandidate() || identityRun.ExitCode != 0 || !File.Exists(identityMarker) ||
         observedIdentity is null || !identityRun.AppContainerProfileDeleted || !identityRun.JobClosed ||
-        !identityRun.AclsRestored)
+        !identityRun.AclsRestored || identityRun.ProcessId != observedIdentity.ProcessId ||
+        identityRun.CreationTimeFileTimeUtc != observedIdentity.CreationTimeFileTimeUtc ||
+        identityRun.ReadGrantSetSha256 != identityDeclaredGrantDigests.ReadGrantSetSha256 ||
+        identityRun.WriteGrantSetSha256 != identityDeclaredGrantDigests.WriteGrantSetSha256 ||
+        identityRun.AppliedActiveProcessLimit != identityRequest.ActiveProcessLimit ||
+        identityRun.AppliedJobMemoryLimitBytes != identityRequest.JobMemoryLimitBytes ||
+        identityRun.AppliedTimeoutMilliseconds != identityRequest.TimeoutSeconds * 1000 ||
+        !identityRun.ProcessCreated || identityRun.CapabilityCountPassedToCreateProcess != 0 ||
+        !identityRun.ProcessAssignedToJob || !identityRun.ProcessResumed ||
+        !identityRun.JobLimitsConfigured || identityRun.Cancelled || identityRun.Execution != "NotEstablished")
         throw new InvalidOperationException("Suspended-child identity handoff failed: " +
             string.Join(" | ", identityRun.Diagnostics) + " | result=" + JsonSerializer.Serialize(identityRun));
+    if ((identityRun with { CapabilityCountPassedToCreateProcess = null }).IsSuccessfulIsolatedCandidate() ||
+        (identityRun with { CapabilityCountPassedToCreateProcess = 1 }).IsSuccessfulIsolatedCandidate() ||
+        (identityRun with { AppContainerProfileDeleted = false }).IsSuccessfulIsolatedCandidate() ||
+        (identityRun with { JobClosed = false }).IsSuccessfulIsolatedCandidate() ||
+        (identityRun with { AclsRestored = false }).IsSuccessfulIsolatedCandidate() ||
+        (identityRun with { ExternalWorkingDirectoryAliasRemoved = false }).IsSuccessfulIsolatedCandidate())
+        throw new InvalidOperationException("A cleanup failure can be mistaken for successful isolated execution.");
     using (JsonDocument identityDocument = JsonDocument.Parse(File.ReadAllBytes(identityMarker)))
         if (identityDocument.RootElement.GetProperty("processId").GetUInt32() != observedIdentity.ProcessId)
             throw new InvalidOperationException("Suspended-child callback identity did not map to the launched child PID.");
@@ -259,8 +343,13 @@ try
             throw new InvalidOperationException("intentional suspended-child callback failure");
         }
     });
-    if (callbackFailureRun.Status != "Refused" || callbackFailureRun.ExitCode is not null ||
+    if (callbackFailureRun.Status != "Refused" || callbackFailureRun.IsSuccessfulIsolatedCandidate() || callbackFailureRun.ExitCode is not null ||
         File.Exists(callbackFailureMarker) || failedCallbackIdentity is null ||
+        callbackFailureRun.ProcessId != failedCallbackIdentity.ProcessId ||
+        callbackFailureRun.CreationTimeFileTimeUtc != failedCallbackIdentity.CreationTimeFileTimeUtc ||
+        !callbackFailureRun.ProcessCreated || callbackFailureRun.CapabilityCountPassedToCreateProcess != 0 ||
+        !callbackFailureRun.ProcessAssignedToJob || callbackFailureRun.ProcessResumed ||
+        callbackFailureRun.AppliedTimeoutMilliseconds is not null ||
         callbackFailureRun.Diagnostics.All(message => !message.Contains("Suspended child identity callback failed", StringComparison.Ordinal)) ||
         !callbackFailureRun.AppContainerProfileDeleted || !callbackFailureRun.JobClosed ||
         !callbackFailureRun.AclsRestored || IsSameProcessRunning(failedCallbackIdentity))
@@ -894,8 +983,10 @@ try
         string packageInput = Environment.GetEnvironmentVariable("CW_8080_PACKAGE") ??
             throw new InvalidOperationException("CW_8080_PACKAGE is required for the isolated 8080 restore.");
         string sourceTreeSha256 = ComputeTreeSha256(sourceSnapshot);
-        if (sourceTreeSha256 != "2b683885b75fed35339b020296989d57fab913a8a74824ce872dc40de54d9d21")
+        const string approvedSnapshotSha256 = "2b683885b75fed35339b020296989d57fab913a8a74824ce872dc40de54d9d21";
+        if (sourceTreeSha256 != approvedSnapshotSha256)
             throw new InvalidDataException("Frozen 8080 snapshot hash differs from the authorized post-boundary tree pin.");
+        const string sourcePinDisposition = "ApprovedSnapshotPin";
         if (sdkVersion != "11.0.100" || stagedSdk.ManifestSha256 != "9f7b5e622535e5793b946c8b1669fcb90123f91f8aae56e59a5c45cd88b6b171")
             throw new InvalidDataException("Staged SDK version/manifest differs from the verified observer input pin.");
         string sandboxSource = Path.Combine(restoreProject, "8080-source");
@@ -985,6 +1076,9 @@ try
         string buildOutput = Path.Combine(output, "8080-build-output");
         string buildLog = Path.Combine(output, "8080-build.log");
         string generatedOutput = Path.Combine(buildOutput, "generated");
+        string generatedCaptureDirectory = Path.Combine(buildOutput, "generated-output-capture");
+        if (Directory.Exists(generatedCaptureDirectory) || File.Exists(generatedCaptureDirectory))
+            throw new InvalidDataException("Fresh generated-output capture destination already exists.");
         string? cscProbeInputDirectory = Environment.GetEnvironmentVariable("CW_8080_CSC_PROBE_DIR");
         string? cscProbeDirectory = null;
         string? cscProbeTargetPath = null;
@@ -1058,7 +1152,8 @@ try
                 .SetItem("CW_CSC_PROBE_EXPECTED_PATH", cscProbeTargetPath)
                 .SetItem("CW_CSC_PROBE_EXPECTED_SHA256", cscProbeTargetSha256)
                 .SetItem("CW_CSC_PROBE_LOG_DIRECTORY", probeLogDirectory)
-                .SetItem("CW_CSC_PROBE_RSP_DIRECTORY", probeResponseDirectory);
+                .SetItem("CW_CSC_PROBE_RSP_DIRECTORY", probeResponseDirectory)
+                .SetItem("CW_CSC_PROBE_GENERATED_OUTPUT_CAPTURE_DIRECTORY", generatedCaptureDirectory);
         }
         if (!string.IsNullOrWhiteSpace(cscLoadHookSource))
         {
@@ -1331,26 +1426,20 @@ try
         }
         string builtAssembly = Path.Combine(buildOutput, "Release", "net" + Environment.Version.Major + ".0", "emu8080.Core.dll");
         if (File.Exists(builtAssembly)) PersistArtifact("CW_8080_ASSEMBLY_DEST", File.ReadAllBytes(builtAssembly));
-        string[] generatedFiles = Directory.Exists(generatedOutput)
-            ? Directory.EnumerateFiles(generatedOutput, "*", SearchOption.AllDirectories).Order(StringComparer.OrdinalIgnoreCase).ToArray()
-            : [];
-        var generatedRows = generatedFiles.Select(path => new
-        {
-            path = Path.GetRelativePath(generatedOutput, path).Replace('\\', '/'),
-            bytes = new FileInfo(path).Length,
-            sha256 = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path)))
-        }).ToArray();
-        byte[] generatedManifest = JsonSerializer.SerializeToUtf8Bytes(generatedRows);
-        string generatedManifestSha256 = Convert.ToHexStringLower(SHA256.HashData(generatedManifest));
+        if (File.Exists(builtAssembly) && runArtifactsDirectory is not null)
+            PersistArtifactTo(Path.Combine(runArtifactsDirectory, "emu8080.Core.dll"), File.ReadAllBytes(builtAssembly));
+        string[] generatedFiles = [];
+        (string path, long bytes, string sha256)[] generatedRows = [];
+        string generatedCaptureEvidenceStatus = "NotEstablished";
+        string? generatedCaptureRefusal = null;
+        string? generatedCaptureReceiptArtifact = null;
+        string? generatedCaptureReceiptSha256 = null;
+        string? generatedCaptureAttemptReceiptArtifact = null;
+        string? generatedCaptureAttemptReceiptSha256 = null;
+        long generatedOutputBytes = 0;
+        string generatedManifestSha256 = Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
+            generatedRows.Select(row => new { row.path, row.bytes, row.sha256 }))));
         string? generatedDestination = Get8080DirectoryDestination("CW_8080_GENERATED_DEST", "generated");
-        if (!string.IsNullOrWhiteSpace(generatedDestination))
-        {
-            foreach (string generatedFile in generatedFiles)
-            {
-                string relative = Path.GetRelativePath(generatedOutput, generatedFile);
-                PersistArtifactTo(Path.Combine(generatedDestination, relative), File.ReadAllBytes(generatedFile));
-            }
-        }
         string cscToolToken = cscProbeDirectory is null ? "csc.exe" : "CscLaunchProbe.exe";
         string cscInvocationLine = File.ReadLines(buildLog).FirstOrDefault(line =>
             line.Contains(cscToolToken + " /noconfig", StringComparison.OrdinalIgnoreCase))
@@ -1413,6 +1502,139 @@ try
             if (!expandedObservedArgs.SequenceEqual(wrapperArgv.Skip(1), StringComparer.OrdinalIgnoreCase))
                 throw new InvalidDataException("Csc diagnostic expansion differs from the launch-probe response bytes.");
             cscArgv = [cscProbeTargetPath!, .. expandedObservedArgs];
+            try
+            {
+                JsonElement launchRow = probeRows[0];
+                JsonElement resultRow = probeRows[2];
+                string[] receiptPaths = Directory.Exists(generatedCaptureDirectory)
+                    ? Directory.GetFiles(generatedCaptureDirectory, "*.receipt.json", SearchOption.TopDirectoryOnly)
+                    : [];
+                if (!resultRow.TryGetProperty("generatedOutputCaptureStatus", out JsonElement captureStatusElement) ||
+                    captureStatusElement.GetString() != "Captured" || receiptPaths.Length != 1 ||
+                    !resultRow.TryGetProperty("generatedOutputReceipt", out JsonElement receiptPathElement) ||
+                    string.IsNullOrWhiteSpace(receiptPathElement.GetString()))
+                    throw new InvalidDataException("Csc probe did not report Captured with exactly one generated-output receipt.");
+                string externalReceiptPath = Path.GetFullPath(receiptPathElement.GetString()!);
+                if (!Path.GetFullPath(receiptPaths[0]).Equals(externalReceiptPath, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("Probe result receipt path does not match the unique external receipt.");
+                EnsureNoReparsePath(externalReceiptPath);
+                byte[] externalReceiptBytes = File.ReadAllBytes(externalReceiptPath);
+                if (externalReceiptBytes.Length is < 2 or > 4 * 1024 * 1024)
+                    throw new InvalidDataException("Generated-output receipt is empty or oversized.");
+                string externalReceiptSha256 = Convert.ToHexStringLower(SHA256.HashData(externalReceiptBytes));
+                GeneratedOutputCaptureReceiptFixtures.Validate(externalReceiptBytes, "Captured",
+                    launchRow.GetProperty("probePid").GetInt32(), resultRow.GetProperty("childPid").GetInt32(),
+                    resultRow.GetProperty("childExitCode").GetInt32(), cscProbeTargetPath!, cscProbeTargetSha256!,
+                    observedWrapperArgs, probeRows[1].GetProperty("responseSha256").GetString()!,
+                    generatedOutput, generatedCaptureDirectory);
+                string attemptedReceiptPath = Path.Combine(runArtifactsDirectory ?? throw new InvalidDataException(
+                    "Run artifacts directory is required to preserve the external generated-output receipt."),
+                    "csc-generated-output-capture-external.receipt.json");
+                PersistArtifactTo(attemptedReceiptPath, externalReceiptBytes);
+                byte[] attemptedReceiptBytes = File.ReadAllBytes(attemptedReceiptPath);
+                if (!attemptedReceiptBytes.AsSpan().SequenceEqual(externalReceiptBytes) ||
+                    Convert.ToHexStringLower(SHA256.HashData(attemptedReceiptBytes)) != externalReceiptSha256)
+                    throw new InvalidDataException("Copied external generated-output receipt differs from its source bytes.");
+                generatedCaptureAttemptReceiptArtifact = "csc-generated-output-capture-external.receipt.json";
+                generatedCaptureAttemptReceiptSha256 = externalReceiptSha256;
+                using JsonDocument captureReceipt = JsonDocument.Parse(externalReceiptBytes, new JsonDocumentOptions { MaxDepth = 16 });
+                JsonElement captureRoot = captureReceipt.RootElement;
+                string captureDirectoryFromReceipt = Path.GetFullPath(captureRoot.GetProperty("captureDirectory").GetString() ?? string.Empty);
+                string[] receiptArguments = captureRoot.GetProperty("arguments").EnumerateArray()
+                    .Select(argument => argument.GetString() ?? string.Empty).ToArray();
+                string[] capturedArgumentBytes = JsonSerializer.Deserialize<string[]>(JsonSerializer.SerializeToUtf8Bytes(receiptArguments)) ?? [];
+                string receiptCaptureBase = Path.GetFullPath(generatedCaptureDirectory) + Path.DirectorySeparatorChar;
+                if (captureRoot.GetProperty("schema").GetString() != "hybridcpu.csc-generated-output-capture/v1" ||
+                    captureRoot.GetProperty("qualification").GetString() != "DiagnosticOnly" ||
+                    captureRoot.GetProperty("admission").GetString() != "NotAdmitted" ||
+                    captureRoot.GetProperty("probePid").GetInt32() != launchRow.GetProperty("probePid").GetInt32() ||
+                    captureRoot.GetProperty("childPid").GetInt32() != resultRow.GetProperty("childPid").GetInt32() ||
+                    captureRoot.GetProperty("childExitCode").GetInt32() != resultRow.GetProperty("childExitCode").GetInt32() ||
+                    captureRoot.GetProperty("childExitCode").GetInt32() != 0 ||
+                    !Path.GetFullPath(captureRoot.GetProperty("executablePath").GetString() ?? string.Empty)
+                        .Equals(Path.GetFullPath(cscProbeTargetPath!), StringComparison.OrdinalIgnoreCase) ||
+                    captureRoot.GetProperty("executableSha256").GetString() != cscProbeTargetSha256 ||
+                    !capturedArgumentBytes.SequenceEqual(observedWrapperArgs, StringComparer.Ordinal) ||
+                    captureRoot.GetProperty("argvSha256").GetString() != Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(capturedArgumentBytes))) ||
+                    captureRoot.GetProperty("responseSha256").GetString() != probeRows[1].GetProperty("responseSha256").GetString() ||
+                    !Path.GetFullPath(captureRoot.GetProperty("generatedFilesOutRoot").GetString() ?? string.Empty)
+                        .Equals(Path.GetFullPath(generatedOutput), StringComparison.OrdinalIgnoreCase) ||
+                    !captureDirectoryFromReceipt.StartsWith(receiptCaptureBase, StringComparison.OrdinalIgnoreCase) ||
+                    !Directory.Exists(captureDirectoryFromReceipt))
+                    throw new InvalidDataException("Generated-output receipt does not join the exact pinned Csc launch and response.");
+                EnsureNoReparsePath(captureDirectoryFromReceipt);
+                JsonElement[] captureFileRows = captureRoot.GetProperty("files").EnumerateArray().ToArray();
+                var acceptedRows = new List<(string path, long bytes, string sha256)>();
+                var acceptedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                long acceptedBytes = 0;
+                string persistedCaptureRoot = Path.Combine(runArtifactsDirectory ?? throw new InvalidDataException(
+                    "Run artifacts directory is required to preserve generated-output receipt evidence."), "csc-generated-output");
+                foreach (JsonElement row in captureFileRows)
+                {
+                    string relative = row.GetProperty("path").GetString() ?? string.Empty;
+                    if (Path.IsPathRooted(relative) || relative.Split(['/', '\\']).Any(part => part is "" or "." or "..") ||
+                        !acceptedPaths.Add(relative))
+                        throw new InvalidDataException("Generated-output receipt contains an unsafe or duplicate file path.");
+                    long bytes = row.GetProperty("bytes").GetInt64();
+                    string sha256 = row.GetProperty("sha256").GetString() ?? string.Empty;
+                    string capturedPath = Path.GetFullPath(row.GetProperty("capturedPath").GetString() ?? string.Empty);
+                    string expectedCapturedPath = Path.GetFullPath(Path.Combine(captureDirectoryFromReceipt,
+                        relative.Replace('/', Path.DirectorySeparatorChar)));
+                    if (!capturedPath.Equals(expectedCapturedPath, StringComparison.OrdinalIgnoreCase) ||
+                        !IsPathUnder(capturedPath, captureDirectoryFromReceipt) || !File.Exists(capturedPath))
+                        throw new InvalidDataException("Generated-output receipt captured path does not match its inventory row.");
+                    EnsureNoReparsePath(capturedPath);
+                    byte[] capturedBytes = File.ReadAllBytes(capturedPath);
+                    if (capturedBytes.LongLength != bytes || Convert.ToHexStringLower(SHA256.HashData(capturedBytes)) != sha256)
+                        throw new InvalidDataException("Staged generated-output bytes differ from receipt pins.");
+                    acceptedBytes = checked(acceptedBytes + bytes);
+                    if (bytes < 0 || bytes > 16 * 1024 * 1024 || acceptedBytes > 64 * 1024 * 1024)
+                        throw new InvalidDataException("Generated-output receipt exceeds the bounded file or tree budget.");
+                    string persistedPath = Path.Combine(persistedCaptureRoot, relative.Replace('/', Path.DirectorySeparatorChar));
+                    PersistArtifactTo(persistedPath, capturedBytes);
+                    byte[] persistedBytes = File.ReadAllBytes(persistedPath);
+                    if (persistedBytes.LongLength != bytes || Convert.ToHexStringLower(SHA256.HashData(persistedBytes)) != sha256)
+                        throw new InvalidDataException("Persisted generated-output bytes differ from the staged receipt pins.");
+                    acceptedRows.Add((relative, bytes, sha256));
+                }
+                string[] stagedFiles = Directory.GetFiles(captureDirectoryFromReceipt, "*", SearchOption.AllDirectories)
+                    .Order(StringComparer.OrdinalIgnoreCase).ToArray();
+                if (stagedFiles.Length != acceptedRows.Count || acceptedRows.Any(row =>
+                        !File.Exists(Path.Combine(captureDirectoryFromReceipt, row.path.Replace('/', Path.DirectorySeparatorChar)))) ||
+                    !File.ReadAllBytes(externalReceiptPath).AsSpan().SequenceEqual(externalReceiptBytes))
+                    throw new InvalidDataException("Generated-output staged inventory or external receipt changed during verification.");
+                string persistedReceiptPath = Path.Combine(runArtifactsDirectory, "csc-generated-output-capture.receipt.json");
+                PersistArtifactTo(persistedReceiptPath, externalReceiptBytes);
+                byte[] persistedReceiptBytes = File.ReadAllBytes(persistedReceiptPath);
+                if (Convert.ToHexStringLower(SHA256.HashData(persistedReceiptBytes)) != externalReceiptSha256 ||
+                    !persistedReceiptBytes.AsSpan().SequenceEqual(externalReceiptBytes))
+                    throw new InvalidDataException("Persisted generated-output receipt differs from the external receipt bytes.");
+                generatedRows = acceptedRows.ToArray();
+                generatedFiles = generatedRows.Select(row => Path.Combine(persistedCaptureRoot,
+                    row.path.Replace('/', Path.DirectorySeparatorChar))).ToArray();
+                generatedOutputBytes = acceptedBytes;
+                generatedCaptureEvidenceStatus = "DiagnosticOnly/NotAdmitted";
+                generatedCaptureReceiptArtifact = "csc-generated-output-capture.receipt.json";
+                generatedCaptureReceiptSha256 = externalReceiptSha256;
+                generatedManifestSha256 = Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
+                    generatedRows.Select(row => new { row.path, row.bytes, row.sha256 }))));
+                if (!string.IsNullOrWhiteSpace(generatedDestination))
+                    foreach (var row in generatedRows)
+                        PersistArtifactTo(Path.Combine(generatedDestination, row.path.Replace('/', Path.DirectorySeparatorChar)),
+                            File.ReadAllBytes(Path.Combine(persistedCaptureRoot, row.path.Replace('/', Path.DirectorySeparatorChar))));
+            }
+            catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or
+                ArgumentException or JsonException or FormatException or OverflowException or InvalidOperationException or
+                KeyNotFoundException or NotSupportedException)
+            {
+                generatedCaptureRefusal = ex.GetType().Name + ": " + ex.Message;
+                generatedCaptureEvidenceStatus = "NotEstablished";
+                generatedFiles = [];
+                generatedRows = [];
+                generatedOutputBytes = 0;
+                generatedManifestSha256 = Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
+                    generatedRows.Select(row => new { row.path, row.bytes, row.sha256 }))));
+            }
             cscProbeObservationBytes = JsonSerializer.SerializeToUtf8Bytes(new
             {
                 schema = "circuitweave.8080-csc-launch-observation/v1",
@@ -1442,7 +1664,8 @@ try
             string processPath = loadRoot.GetProperty("processPath").GetString() ?? string.Empty;
             string childCommandLine = loadRoot.GetProperty("commandLine").GetString() ?? string.Empty;
             JsonElement[] assemblyRows = loadRoot.GetProperty("assemblies").EnumerateArray().ToArray();
-            if (loadRoot.GetProperty("schema").GetString() != "circuitweave.csc-managed-assembly-load-observation/v1" ||
+            if (loadRoot.GetProperty("schema").GetString() is not ("circuitweave.csc-managed-assembly-load-observation/v1" or
+                    "circuitweave.csc-managed-assembly-load-observation/v2") ||
                 loadRoot.GetProperty("qualification").GetString() != "DiagnosticOnly" ||
                 loadRoot.GetProperty("truncated").GetBoolean() ||
                 loadRoot.GetProperty("assemblyCount").GetInt32() != assemblyRows.Length ||
@@ -1501,17 +1724,34 @@ try
         byte[] generatorObservationBytes = JsonSerializer.SerializeToUtf8Bytes(new
         {
             schema = "circuitweave.8080-generator-output-observation/v1",
+            qualification = "DiagnosticOnly",
+            admission = "NotAdmitted",
             buildRequestSha256 = Convert.ToHexStringLower(SHA256.HashData(buildRequestBytes)),
             buildLogSha256 = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(buildLog))),
             buildLogArtifact = "8080-build.log",
             cscCommandSha256, cscArgvSha256,
             emitCompilerGeneratedFiles = true,
             outputDirectory = "8080-build-output/generated",
-            status = generatedFiles.Length == 0 ? "ObservedZeroForThisRun" : "BytesCaptured",
+            status = generatedCaptureEvidenceStatus,
+            evidenceRefusal = generatedCaptureRefusal,
+            captureReceipt = generatedCaptureReceiptArtifact is null ? null : new
+            {
+                path = generatedCaptureReceiptArtifact,
+                sha256 = generatedCaptureReceiptSha256,
+                qualification = "DiagnosticOnly",
+                admission = "NotAdmitted"
+            },
+            attemptedReceipt = generatedCaptureAttemptReceiptArtifact is null ? null : new
+            {
+                path = generatedCaptureAttemptReceiptArtifact,
+                sha256 = generatedCaptureAttemptReceiptSha256
+            },
+            generatorCallbackObservation = "NotEstablished",
+            acceptedZeroOutput = "NotEstablished",
             fileCount = generatedFiles.Length,
-            totalBytes = generatedRows.Sum(row => row.bytes),
+            totalBytes = generatedOutputBytes,
             generatedManifestSha256 = generatedManifestSha256,
-            files = generatedRows
+            files = generatedRows.Select(row => new { row.path, row.bytes, row.sha256 })
         });
         PersistArtifact("CW_8080_GENERATOR_OBSERVATION_DEST", generatorObservationBytes);
         string cscInputsDestination = Get8080DirectoryDestination("CW_8080_CSC_INPUTS_DEST", "csc-inputs") ?? string.Empty;
@@ -1615,7 +1855,19 @@ try
                 generatorCallbacks = "NotEstablished",
                 generatedOutputManifestSha256 = generatedManifestSha256,
                 generatedOutputFiles = generatedFiles.Length,
-                generatedOutputBytes = generatedRows.Sum(row => row.bytes)
+                generatedOutputBytes = generatedOutputBytes,
+                generatedOutputCaptureStatus = generatedCaptureEvidenceStatus,
+                generatedOutputCaptureReceipt = generatedCaptureReceiptArtifact is null ? null : new
+                {
+                    path = generatedCaptureReceiptArtifact, sha256 = generatedCaptureReceiptSha256,
+                    qualification = "DiagnosticOnly", admission = "NotAdmitted"
+                },
+                generatedOutputCaptureAttemptReceipt = generatedCaptureAttemptReceiptArtifact is null ? null : new
+                {
+                    path = generatedCaptureAttemptReceiptArtifact, sha256 = generatedCaptureAttemptReceiptSha256
+                },
+                generatedOutputEvidenceRefusal = generatedCaptureRefusal,
+                generatorCallbackObservation = "NotEstablished", acceptedZeroOutput = "NotEstablished"
             });
             cscRuntimeLoadJoinSha256 = Convert.ToHexStringLower(SHA256.HashData(cscRuntimeLoadJoinBytes));
             if (runArtifactsDirectory is not null)
@@ -1646,7 +1898,13 @@ try
             implicitUsings = "disabled-by-absence-of-GlobalUsings.g.cs",
             outputType = "Library", compileItemMode = "SdkDefaults",
             compiler = new { path = "sdk/11.0.100/Roslyn/bincore/csc.exe", version = "5.12.0-1.26529.118" },
-            generatedSources = new { status = generatedFiles.Length == 0 ? "ObservedZeroForThisRun" : "BytesCaptured", fileCount = generatedFiles.Length, generatedManifestSha256 },
+            generatedSources = new
+            {
+                status = generatedCaptureEvidenceStatus, qualification = "DiagnosticOnly", admission = "NotAdmitted",
+                captureReceipt = generatedCaptureReceiptArtifact, evidenceRefusal = generatedCaptureRefusal,
+                fileCount = generatedFiles.Length, generatedManifestSha256,
+                generatorCallbackObservation = "NotEstablished", acceptedZeroOutput = "NotEstablished"
+            },
             additionalFiles = cscArgv.Skip(1).Count(argument => GetOptionValue(argument, "/additionalfile:") is not null),
             sourceInputs = sourceInputRows.Select(row => new { row.Path, bytes = row.Bytes.Length, row.Sha256 }),
             metadataReferences = metadataInputRows.Select(row => new { row.Path, bytes = row.Bytes.Length, row.Sha256 }),
@@ -1898,7 +2156,7 @@ try
             cscInputsManifestSha256, generatorObservationSha256 = Convert.ToHexStringLower(SHA256.HashData(generatorObservationBytes)),
             requestSha256 = Convert.ToHexStringLower(SHA256.HashData(roslynRequestBytes)),
             sourceRevision = roslynPrototype.SourceRevision, provenanceGaps = roslynPrototype.ProvenanceGaps,
-            candidateStatus = roslynPrototype.Status, generatorObservation = "ObservedZeroForThisRun",
+            candidateStatus = roslynPrototype.Status, generatorObservation = generatedCaptureEvidenceStatus,
             canonicalHwirStatus = "NotRun",
             canonicalHwirReason = "HWIR v0.1 schema requires a 40-hex source commit; source revision is NotEstablished.",
             candidateDesignDigest = validated8080.Validated.CandidateDesignDigest,
@@ -1975,12 +2233,21 @@ try
             cscLoadHookSha256, cscLoadChildPid,
             cscManagedAssemblyObservationSha256, cscRuntimeLoadJoinSha256,
             loadedCscAnalyzerImageCount,
-            generatorCallbackObservation = "NotEstablished",
             assemblyBytes = File.Exists(builtAssembly) ? new FileInfo(builtAssembly).Length : 0,
             assemblySha256 = File.Exists(builtAssembly) ? Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(builtAssembly))) : null,
+            assemblyArtifact = File.Exists(builtAssembly) && runArtifactsDirectory is not null ? "emu8080.Core.dll" : null,
             generatedOutputFiles = generatedFiles.Length,
-            generatedOutputBytes = generatedRows.Sum(row => row.bytes),
+            generatedOutputBytes = generatedOutputBytes,
             generatedOutputManifestSha256 = generatedManifestSha256,
+            generatedOutputCaptureStatus = generatedCaptureEvidenceStatus,
+            generatedOutputCaptureReceipt = generatedCaptureReceiptArtifact is null ? null : new
+            {
+                path = generatedCaptureReceiptArtifact, sha256 = generatedCaptureReceiptSha256,
+                qualification = "DiagnosticOnly", admission = "NotAdmitted"
+            },
+            generatedOutputEvidenceRefusal = generatedCaptureRefusal,
+            acceptedZeroOutput = "NotEstablished",
+            generatorCallbackObservation = "NotEstablished",
             activeProcessLimit = 4, jobMemoryLimitBytes = 1536L << 20,
             buildPassed
         });
@@ -2006,7 +2273,7 @@ try
         byte[] requestReceipt = JsonSerializer.SerializeToUtf8Bytes(new
         {
             schema = "circuitweave.8080-offline-restore-receipt/v1",
-            requestSha256, sourceTreeSha256, sourceTreeSha256After, packageInputSha256,
+            requestSha256, sourceTreeSha256, sourcePinDisposition, sourceTreeSha256After, packageInputSha256,
             feedPackageSha256, assetsSha256 = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(projectAssets))),
             assetsBytes = new FileInfo(projectAssets).Length,
             restoredPackageSha256 = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(restoredPackage))),
@@ -2024,6 +2291,7 @@ try
             {
                 schema = "circuitweave.8080-captured-run/v5",
                 runId = Path.GetFileName(runArtifactsDirectory),
+                sourcePinDisposition,
                 msbuildImportObservation = File.Exists(Path.Combine(runArtifactsDirectory, "8080-msbuild-import-observation.json")) ? new
                 {
                     schema = "circuitweave.8080-msbuild-import-observation-manifest-ref/v1",
@@ -2140,7 +2408,18 @@ try
                     bytes = new FileInfo(Path.Combine(runArtifactsDirectory!, "csc-launch-response.rsp")).Length
                 },
                 generatorObservation = new { path = "generator-observation.json", sha256 = Convert.ToHexStringLower(SHA256.HashData(generatorObservationBytes)) },
+                generatedOutputCapture = new
+                {
+                    status = generatedCaptureEvidenceStatus,
+                    qualification = "DiagnosticOnly", admission = "NotAdmitted",
+                    receipt = generatedCaptureReceiptArtifact is null ? null : ManifestArtifactRef(runArtifactsDirectory, generatedCaptureReceiptArtifact),
+                    attemptedReceipt = generatedCaptureAttemptReceiptArtifact is null ? null : ManifestArtifactRef(runArtifactsDirectory, generatedCaptureAttemptReceiptArtifact),
+                    refusal = generatedCaptureRefusal,
+                    generatorCallbackObservation = "NotEstablished", acceptedZeroOutput = "NotEstablished"
+                },
                 buildReceipt = new { path = "8080-build-receipt.json", sha256 = Convert.ToHexStringLower(SHA256.HashData(buildReceipt)) },
+                compiledAssembly = File.Exists(Path.Combine(runArtifactsDirectory, "emu8080.Core.dll"))
+                    ? ManifestArtifactRef(runArtifactsDirectory, "emu8080.Core.dll") : null,
                 roslynResult = new { path = "roslyn-result.json", sha256 = Convert.ToHexStringLower(SHA256.HashData(roslynResultBytes)) },
                 candidateHandoff = new
                 {
@@ -2263,12 +2542,21 @@ try
         ExternalWorkingDirectoryAlias = new(aliasPolicyPath, "app/cwd-alias-project"),
         DirectoryJunctions = [new("app/authorized-output-junction", "output")]
     };
+    var aliasGrantDigests = WindowsAppContainerProcessHostV1.ComputeGrantSetSha256(aliasPolicyRequest);
+    var noAliasGrantDigests = WindowsAppContainerProcessHostV1.ComputeGrantSetSha256(
+        aliasPolicyRequest with { ExternalWorkingDirectoryAlias = null });
+    if (aliasGrantDigests.ReadGrantSetSha256 == noAliasGrantDigests.ReadGrantSetSha256 ||
+        aliasGrantDigests.WriteGrantSetSha256 != noAliasGrantDigests.WriteGrantSetSha256)
+        throw new InvalidOperationException("External alias path/parent traversal must affect only the host-declared read grant-set digest.");
     WindowsAppContainerProcessHostV1.Result aliasPolicyRun;
     try { aliasPolicyRun = WindowsAppContainerProcessHostV1.Run(aliasPolicyRequest); }
     finally { CleanupExternalAliasParent(aliasPolicyPath, aliasTarget); }
     if (GetDirectoryAclSddl(Path.GetTempPath()) != tempRootAclBeforeAliases)
         throw new InvalidOperationException("External alias policy changed the global TEMP DACL.");
-    if (aliasPolicyRun.Status != "CandidateOnly" || aliasPolicyRun.ExitCode != 0 || aliasPolicyRun.TimedOut ||
+    if (aliasPolicyRun.Status != "CandidateOnly" || !aliasPolicyRun.IsSuccessfulIsolatedCandidate() ||
+        aliasPolicyRun.ReadGrantSetSha256 != aliasGrantDigests.ReadGrantSetSha256 ||
+        aliasPolicyRun.WriteGrantSetSha256 != aliasGrantDigests.WriteGrantSetSha256 ||
+        aliasPolicyRun.ExitCode != 0 || aliasPolicyRun.TimedOut ||
         !aliasPolicyRun.ExternalWorkingDirectoryAliasRemoved || !aliasPolicyRun.AclsRestored || Directory.Exists(aliasPolicyPath))
         throw new InvalidOperationException("External alias denial probe failed or left ACL/junction state: " +
             string.Join(" | ", aliasPolicyRun.Diagnostics) + " | result=" + JsonSerializer.Serialize(aliasPolicyRun));
@@ -2317,7 +2605,9 @@ try
         TimeoutSeconds = 2,
         DirectoryJunctions = [new("app/authorized-output-junction", "output")]
     });
-    if (!timeout.TimedOut || timeout.Status != "Refused" || !timeout.JobClosed ||
+    if (!timeout.TimedOut || timeout.Cancelled || timeout.Status != "Refused" || timeout.IsSuccessfulIsolatedCandidate() ||
+        !timeout.ProcessCreated || !timeout.ProcessAssignedToJob || !timeout.ProcessResumed || timeout.AppliedTimeoutMilliseconds != 2000 ||
+        !timeout.JobClosed ||
         !timeout.AppContainerProfileDeleted || !timeout.AclsRestored)
         throw new InvalidOperationException("AppContainer timeout or cleanup failed: " + string.Join(" | ", timeout.Diagnostics));
     Console.WriteLine("PASS AppContainer timeout terminates the job and restores profile/ACLs.");
@@ -2330,7 +2620,9 @@ try
             CancellationToken = cancellation.Token,
             DirectoryJunctions = [new("app/authorized-output-junction", "output")]
         });
-    if (cancelled.TimedOut || cancelled.Status != "Refused" || cancelled.JobClosed != true ||
+    if (cancelled.TimedOut || !cancelled.Cancelled || cancelled.Status != "Refused" ||
+        cancelled.IsSuccessfulIsolatedCandidate() || !cancelled.ProcessCreated || !cancelled.ProcessAssignedToJob ||
+        !cancelled.ProcessResumed || cancelled.AppliedTimeoutMilliseconds is null || cancelled.JobClosed != true ||
         !cancelled.AppContainerProfileDeleted || !cancelled.AclsRestored ||
         cancelled.Diagnostics.All(message => !message.Contains("was cancelled", StringComparison.Ordinal)))
         throw new InvalidOperationException("AppContainer cancellation or cleanup failed: " + string.Join(" | ", cancelled.Diagnostics));
@@ -2813,3 +3105,256 @@ static class Native
     internal static extern bool CreateHardLinkW(string fileName, string existingFileName, IntPtr securityAttributes);
 }
 
+static class GeneratedOutputCaptureReceiptFixtures
+{
+    private sealed record Pin(string Path, long Bytes, string Sha256, string CapturedPath);
+
+    internal static void Run()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "cw-generated-output-capture-fixture-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            string generatedRoot = Path.Combine(root, "generatedfilesout");
+            string captureBase = Path.Combine(root, "capture");
+            string executable = Path.Combine(root, "csc.exe");
+            string executableSha = new('a', 64);
+            string responseSha = new('b', 64);
+            string[] arguments = ["/noconfig", "@csc.rsp"];
+            const int probePid = 101;
+            const int childPid = 102;
+
+            string nonemptyCapture = Path.Combine(captureBase, "capture-nonempty");
+            Directory.CreateDirectory(nonemptyCapture);
+            byte[] generatedBytes = "class Generated {}"u8.ToArray();
+            string generatedPath = Path.Combine(nonemptyCapture, "Generated.cs");
+            File.WriteAllBytes(generatedPath, generatedBytes);
+            byte[] nonempty = Receipt(probePid, childPid, 0, executable, executableSha, arguments,
+                responseSha, generatedRoot, nonemptyCapture,
+                [new Pin("Generated.cs", generatedBytes.Length, Hash(generatedBytes), generatedPath)]);
+            Validate(nonempty, "Captured", probePid, childPid, 0, executable, executableSha,
+                arguments, responseSha, generatedRoot, captureBase);
+            string receiptPath = Path.Combine(root, "receipt.json");
+            File.WriteAllBytes(receiptPath, nonempty);
+            string probeJsonlPath = Path.Combine(root, "probe.jsonl");
+            var launchRecord = new
+            {
+                schema = "hybridcpu.csc-launch-probe/v1", record = "launch", probePid,
+                targetExecutablePath = executable, targetExecutableSha256 = executableSha,
+                targetPathPinMatched = true, targetHashPinMatched = true, arguments
+            };
+            var responseRecord = new
+            {
+                schema = "hybridcpu.csc-launch-probe/v1", record = "response-snapshot",
+                sourceHeldReadOnlyUntilChildExit = true, responseSha256 = responseSha
+            };
+            var resultRecord = new
+            {
+                schema = "hybridcpu.csc-launch-probe/v1", record = "result",
+                status = "Exited", generatedOutputCaptureStatus = "Captured", generatedOutputReceipt = receiptPath,
+                childStarted = true, childPid, childExitCode = 0
+            };
+            File.WriteAllLines(probeJsonlPath,
+            [
+                JsonSerializer.Serialize(launchRecord), JsonSerializer.Serialize(responseRecord),
+                JsonSerializer.Serialize(resultRecord)
+            ], new UTF8Encoding(false));
+            JoinProbeJsonl(receiptPath, probeJsonlPath, executable, executableSha, generatedRoot, captureBase);
+            var cli = new ProcessStartInfo("dotnet")
+            {
+                UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true,
+                CreateNoWindow = true
+            };
+            cli.ArgumentList.Add(typeof(GeneratedOutputCaptureReceiptFixtures).Assembly.Location);
+            foreach (string argument in new[]
+                     {
+                         "generated-output-capture-join-fixture", receiptPath, probeJsonlPath,
+                         executable, executableSha, generatedRoot, captureBase
+                     })
+                cli.ArgumentList.Add(argument);
+            using (Process child = Process.Start(cli) ?? throw new InvalidOperationException("Could not start generated-output join fixture CLI."))
+            {
+                string stdout = child.StandardOutput.ReadToEnd();
+                string stderr = child.StandardError.ReadToEnd();
+                child.WaitForExit();
+                if (child.ExitCode != 0 || !stdout.Contains("PASS HB CscLaunchProbe JSONL", StringComparison.Ordinal))
+                    throw new InvalidOperationException("Generated-output join fixture CLI failed: " + stdout + stderr);
+            }
+            ExpectProbeJsonlRefusal(probeJsonlPath, receiptPath, executable, executableSha, generatedRoot, captureBase,
+                launchRecord with { targetPathPinMatched = false }, "launch path-pin mismatch");
+            ExpectProbeJsonlRefusal(probeJsonlPath, receiptPath, executable, executableSha, generatedRoot, captureBase,
+                launchRecord with { targetHashPinMatched = false }, "launch hash-pin mismatch");
+            ExpectProbeJsonlRefusal(probeJsonlPath, receiptPath, executable, executableSha, generatedRoot, captureBase,
+                resultRecord with { status = "ProbeFailure" }, "non-Exited result");
+
+            string emptyCapture = Path.Combine(captureBase, "capture-empty");
+            Directory.CreateDirectory(emptyCapture);
+            byte[] empty = Receipt(probePid, childPid, 0, executable, executableSha, arguments,
+                responseSha, generatedRoot, emptyCapture, []);
+            Validate(empty, "Captured", probePid, childPid, 0, executable, executableSha,
+                arguments, responseSha, generatedRoot, captureBase);
+
+            ExpectRefusal(() => Validate(null, "OutputDirectoryMissing", probePid, childPid, 0,
+                executable, executableSha, arguments, responseSha, generatedRoot, captureBase), "missing receipt");
+            ExpectRefusal(() => Validate(nonempty, "Refused", probePid, childPid, 0,
+                executable, executableSha, arguments, responseSha, generatedRoot, captureBase), "refused result");
+            File.WriteAllBytes(generatedPath, "class Mutated {}"u8.ToArray());
+            ExpectRefusal(() => Validate(nonempty, "Captured", probePid, childPid, 0,
+                executable, executableSha, arguments, responseSha, generatedRoot, captureBase), "mutated staged bytes");
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    internal static void Validate(byte[]? receiptBytes, string resultStatus, int expectedProbePid,
+        int expectedChildPid, int expectedChildExitCode, string expectedExecutablePath,
+        string expectedExecutableSha256, string[] expectedArguments, string expectedResponseSha256,
+        string expectedGeneratedRoot, string expectedCaptureBase)
+    {
+        if (resultStatus != "Captured" || receiptBytes is null || receiptBytes.Length is < 2 or > 4 * 1024 * 1024)
+            throw new InvalidDataException("Generated-output receipt is missing, refused or oversized.");
+        using JsonDocument document = JsonDocument.Parse(receiptBytes, new JsonDocumentOptions { MaxDepth = 16 });
+        JsonElement receipt = document.RootElement;
+        string captureDirectory = Path.GetFullPath(receipt.GetProperty("captureDirectory").GetString() ?? string.Empty);
+        string captureBase = Path.GetFullPath(expectedCaptureBase) + Path.DirectorySeparatorChar;
+        string executablePath = Path.GetFullPath(receipt.GetProperty("executablePath").GetString() ?? string.Empty);
+        string generatedRoot = Path.GetFullPath(receipt.GetProperty("generatedFilesOutRoot").GetString() ?? string.Empty);
+        string[] arguments = receipt.GetProperty("arguments").EnumerateArray()
+            .Select(item => item.GetString() ?? string.Empty).ToArray();
+        if (receipt.GetProperty("schema").GetString() != "hybridcpu.csc-generated-output-capture/v1" ||
+            receipt.GetProperty("qualification").GetString() != "DiagnosticOnly" ||
+            receipt.GetProperty("admission").GetString() != "NotAdmitted" ||
+            receipt.GetProperty("probePid").GetInt32() != expectedProbePid ||
+            receipt.GetProperty("childPid").GetInt32() != expectedChildPid ||
+            receipt.GetProperty("childExitCode").GetInt32() != expectedChildExitCode || expectedChildExitCode != 0 ||
+            !executablePath.Equals(Path.GetFullPath(expectedExecutablePath), StringComparison.OrdinalIgnoreCase) ||
+            receipt.GetProperty("executableSha256").GetString() != expectedExecutableSha256 ||
+            !arguments.SequenceEqual(expectedArguments, StringComparer.Ordinal) ||
+            receipt.GetProperty("argvSha256").GetString() != Hash(JsonSerializer.SerializeToUtf8Bytes(arguments)) ||
+            receipt.GetProperty("responseSha256").GetString() != expectedResponseSha256 ||
+            !generatedRoot.Equals(Path.GetFullPath(expectedGeneratedRoot), StringComparison.OrdinalIgnoreCase) ||
+            !captureDirectory.StartsWith(captureBase, StringComparison.OrdinalIgnoreCase) ||
+            !Directory.Exists(captureDirectory))
+            throw new InvalidDataException("Generated-output receipt does not join the exact pinned Csc launch and response.");
+
+        JsonElement[] rows = receipt.GetProperty("files").EnumerateArray().ToArray();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        long totalBytes = 0;
+        foreach (JsonElement row in rows)
+        {
+            string relative = row.GetProperty("path").GetString() ?? string.Empty;
+            if (Path.IsPathRooted(relative) || relative.Split(['/', '\\']).Any(part => part is "" or "." or "..") || !seen.Add(relative))
+                throw new InvalidDataException("Generated-output receipt contains an unsafe or duplicate file path.");
+            string path = Path.GetFullPath(row.GetProperty("capturedPath").GetString() ?? string.Empty);
+            string expectedPath = Path.GetFullPath(Path.Combine(captureDirectory, relative.Replace('/', Path.DirectorySeparatorChar)));
+            if (!path.Equals(expectedPath, StringComparison.OrdinalIgnoreCase) || !IsUnder(path, captureDirectory) || !File.Exists(path) ||
+                (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                throw new InvalidDataException("Generated-output receipt captured path is unsafe or absent.");
+            byte[] bytes = File.ReadAllBytes(path);
+            long expectedBytes = row.GetProperty("bytes").GetInt64();
+            string expectedSha = row.GetProperty("sha256").GetString() ?? string.Empty;
+            totalBytes = checked(totalBytes + bytes.LongLength);
+            if (bytes.LongLength != expectedBytes || expectedBytes is < 0 or > 16 * 1024 * 1024 ||
+                totalBytes > 64 * 1024 * 1024 || Hash(bytes) != expectedSha)
+                throw new InvalidDataException("Generated-output staged bytes differ from receipt pins or exceed limits.");
+        }
+        if (Directory.GetFiles(captureDirectory, "*", SearchOption.AllDirectories).Length != rows.Length)
+            throw new InvalidDataException("Generated-output staged inventory has unreceipted or missing files.");
+    }
+
+    internal static void JoinProbeJsonl(string receiptPath, string probeJsonlPath,
+        string expectedExecutablePath, string expectedExecutableSha256, string expectedGeneratedRoot,
+        string expectedCaptureBase)
+    {
+        JsonElement[] records = File.ReadLines(probeJsonlPath).Select(line =>
+        {
+            using JsonDocument document = JsonDocument.Parse(line, new JsonDocumentOptions { MaxDepth = 12 });
+            return document.RootElement.Clone();
+        }).ToArray();
+        if (records.Length != 3 || records[0].GetProperty("record").GetString() != "launch" ||
+            records[1].GetProperty("record").GetString() != "response-snapshot" ||
+            records[2].GetProperty("record").GetString() != "result" ||
+            records.Any(record => record.GetProperty("schema").GetString() != "hybridcpu.csc-launch-probe/v1"))
+            throw new InvalidDataException("HB probe JSONL must contain exactly one ordered launch, response-snapshot and result record.");
+        JsonElement launch = records[0];
+        JsonElement response = records[1];
+        JsonElement result = records[2];
+        if (!launch.GetProperty("targetPathPinMatched").GetBoolean() ||
+            !launch.GetProperty("targetHashPinMatched").GetBoolean() ||
+            result.GetProperty("status").GetString() != "Exited" ||
+            !response.GetProperty("sourceHeldReadOnlyUntilChildExit").GetBoolean() ||
+            !result.GetProperty("childStarted").GetBoolean() ||
+            !Path.GetFullPath(launch.GetProperty("targetExecutablePath").GetString() ?? string.Empty)
+                .Equals(Path.GetFullPath(expectedExecutablePath), StringComparison.OrdinalIgnoreCase) ||
+            launch.GetProperty("targetExecutableSha256").GetString() != expectedExecutableSha256 ||
+            !Path.GetFullPath(result.GetProperty("generatedOutputReceipt").GetString() ?? string.Empty)
+                .Equals(Path.GetFullPath(receiptPath), StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("HB probe JSONL does not match the caller-supplied receipt and Csc pins.");
+        string[] observedArguments = launch.GetProperty("arguments").EnumerateArray()
+            .Select(argument => argument.GetString() ?? string.Empty).ToArray();
+        Validate(File.ReadAllBytes(receiptPath), result.GetProperty("generatedOutputCaptureStatus").GetString() ?? string.Empty,
+            launch.GetProperty("probePid").GetInt32(), result.GetProperty("childPid").GetInt32(),
+            result.GetProperty("childExitCode").GetInt32(), expectedExecutablePath, expectedExecutableSha256,
+            observedArguments, response.GetProperty("responseSha256").GetString() ?? string.Empty,
+            expectedGeneratedRoot, expectedCaptureBase);
+    }
+
+    private static void ExpectProbeJsonlRefusal(string probeJsonlPath, string receiptPath,
+        string executable, string executableSha, string generatedRoot, string captureBase,
+        object changedRecord, string vector)
+    {
+        string original = File.ReadAllText(probeJsonlPath);
+        try
+        {
+            JsonElement[] records = original.Split([Environment.NewLine], StringSplitOptions.RemoveEmptyEntries)
+                .Select(line =>
+                {
+                    using JsonDocument document = JsonDocument.Parse(line);
+                    return document.RootElement.Clone();
+                }).ToArray();
+            string changedJson = JsonSerializer.Serialize(changedRecord);
+            string changedType = changedRecord.GetType().GetProperty("record")!.GetValue(changedRecord)!.ToString()!;
+            int index = changedType switch { "launch" => 0, "result" => 2, _ => throw new InvalidOperationException("Unsupported mutation record.") };
+            string[] lines = records.Select(record => JsonSerializer.Serialize(record)).ToArray();
+            lines[index] = changedJson;
+            File.WriteAllLines(probeJsonlPath, lines, new UTF8Encoding(false));
+            try
+            {
+                JoinProbeJsonl(receiptPath, probeJsonlPath, executable, executableSha, generatedRoot, captureBase);
+            }
+            catch (InvalidDataException) { return; }
+            throw new InvalidOperationException("HB probe JSONL fixture did not refuse " + vector + ".");
+        }
+        finally
+        {
+            File.WriteAllText(probeJsonlPath, original, new UTF8Encoding(false));
+        }
+    }
+
+    private static byte[] Receipt(int probePid, int childPid, int exitCode, string executablePath,
+        string executableSha256, string[] arguments, string responseSha256, string generatedRoot,
+        string captureDirectory, Pin[] files) => JsonSerializer.SerializeToUtf8Bytes(new
+    {
+        schema = "hybridcpu.csc-generated-output-capture/v1",
+        qualification = "DiagnosticOnly", admission = "NotAdmitted", probePid, childPid,
+        childExitCode = exitCode, executablePath, executableSha256, arguments,
+        argvSha256 = Hash(JsonSerializer.SerializeToUtf8Bytes(arguments)), responseSha256,
+        generatedFilesOutRoot = Path.GetFullPath(generatedRoot), captureDirectory = Path.GetFullPath(captureDirectory),
+        files = files.Select(file => new { path = file.Path, bytes = file.Bytes, sha256 = file.Sha256, capturedPath = file.CapturedPath })
+    });
+
+    private static string Hash(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
+
+    private static bool IsUnder(string path, string directory) =>
+        Path.GetFullPath(path).StartsWith(Path.GetFullPath(directory) + Path.DirectorySeparatorChar,
+            StringComparison.OrdinalIgnoreCase);
+
+    private static void ExpectRefusal(Action action, string vector)
+    {
+        try { action(); }
+        catch (InvalidDataException) { return; }
+        throw new InvalidOperationException("Generated-output receipt fixture did not refuse " + vector + ".");
+    }
+}

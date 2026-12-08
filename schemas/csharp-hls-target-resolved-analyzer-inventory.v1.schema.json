@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://circuitweave.dev/schemas/csharp-hls-target-resolved-analyzer-inventory.v1.schema.json",
+  "title": "CircuitWeave target-resolved analyzer inventory v1 (diagnostic)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "qualification", "admission", "runId", "runManifestSha256", "projectCaptureSha256", "projectAssetsSha256", "projectAssetsUnchanged", "sdkVersion", "targetFramework", "configuration", "targets", "restoreRequested", "coreCompileRequested", "cscRequested", "analyzers"],
+  "properties": {
+    "schema": { "const": "circuitweave.csharp-hls-target-resolved-analyzer-inventory/v1" },
+    "qualification": { "const": "DiagnosticOnly" },
+    "admission": { "const": "NotAdmitted" },
+    "runId": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "runManifestSha256": { "$ref": "#/$defs/sha256" },
+    "projectCaptureSha256": { "$ref": "#/$defs/sha256" },
+    "projectAssetsSha256": { "$ref": "#/$defs/sha256" },
+    "projectAssetsUnchanged": { "const": true },
+    "sdkVersion": { "type": "string", "pattern": "^[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,5}$" },
+    "targetFramework": { "type": "string", "pattern": "^net[0-9]+\\.[0-9]+$" },
+    "configuration": { "enum": ["Debug", "Release"] },
+    "targets": {
+      "type": "array",
+      "prefixItems": [
+        { "const": "ResolveTargetingPackAssets" },
+        { "const": "ResolveLockFileAnalyzers" }
+      ],
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "restoreRequested": { "const": false },
+    "coreCompileRequested": { "const": false },
+    "cscRequested": { "const": false },
+    "analyzers": {
+      "type": "array",
+      "minItems": 0,
+      "maxItems": 256,
+      "items": { "$ref": "#/$defs/analyzer" }
+    }
+  },
+  "$defs": {
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "analyzer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ordinal", "fullPath", "byteLength", "sha256"],
+      "properties": {
+        "ordinal": { "type": "integer", "minimum": 0, "maximum": 255 },
+        "fullPath": { "type": "string", "minLength": 1, "maxLength": 4096 },
+        "byteLength": { "type": "integer", "minimum": 1, "maximum": 67108864 },
+        "sha256": { "$ref": "#/$defs/sha256" }
+      }
+    }
+  }
+}

@@ -1,6 +1,6 @@
 # Fresh 8080 S0 candidate check
 
-Run against the default retained 2026-12-08 capture:
+Run against the newest retained 2026-12-08 capture ($current); the run retains the exact AppContainer build assembly and its build-receipt SHA:
 
 ```powershell
 dotnet run --project tests/CircuitWeave.CWINT06.8080S0/CircuitWeave.CWINT06.8080S0.csproj -c Release

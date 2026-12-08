@@ -1,0 +1,99 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://circuitweave.dev/schemas/csharp-hls-process-isolation-receipt.v1.schema.json",
+  "title": "CircuitWeave C# HLS process isolation receipt v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion", "disposition", "runId", "requestedMode", "effectiveMode",
+    "requestSha256", "snapshotSha256", "sessionSha256", "producerId",
+    "producerImageSha256", "producerSourceSnapshotSha256", "hostImageSha256",
+    "hostSourceSnapshotSha256", "process", "isolation", "execution", "publication"
+  ],
+  "properties": {
+    "schemaVersion": { "const": "circuitweave.csharp-hls-process-isolation-receipt/v1" },
+    "disposition": { "const": "CandidateOnly" },
+    "runId": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "requestedMode": { "const": "Prototype" },
+    "effectiveMode": { "const": "Prototype" },
+    "requestSha256": { "$ref": "#/$defs/sha256" },
+    "snapshotSha256": { "$ref": "#/$defs/sha256" },
+    "sessionSha256": { "$ref": "#/$defs/sha256" },
+    "producerId": { "type": "string", "minLength": 1, "maxLength": 256 },
+    "producerImageSha256": { "$ref": "#/$defs/sha256" },
+    "producerSourceSnapshotSha256": { "$ref": "#/$defs/sha256" },
+    "hostImageSha256": { "$ref": "#/$defs/sha256" },
+    "hostSourceSnapshotSha256": { "$ref": "#/$defs/sha256" },
+    "process": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["processId", "creationTimeFileTimeUtc"],
+      "properties": {
+        "processId": { "type": "integer", "minimum": 1, "maximum": 4294967295 },
+        "creationTimeFileTimeUtc": { "type": "integer", "minimum": 1, "maximum": 9223372036854775807 }
+      }
+    },
+    "isolation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "model", "capabilityCount", "readGrantSetSha256", "writeGrantSetSha256",
+        "activeProcessLimit", "jobMemoryLimitBytes", "timeoutMilliseconds",
+        "appContainerProfileDeleted", "jobClosed", "aclsRestored",
+        "externalWorkingDirectoryAliasRemoved"
+      ],
+      "properties": {
+        "model": { "const": "WindowsAppContainerCapabilityFree" },
+        "capabilityCount": { "const": 0 },
+        "readGrantSetSha256": { "$ref": "#/$defs/sha256" },
+        "writeGrantSetSha256": { "$ref": "#/$defs/sha256" },
+        "activeProcessLimit": { "type": "integer", "minimum": 1, "maximum": 64 },
+        "jobMemoryLimitBytes": { "type": "integer", "minimum": 1, "maximum": 8589934592 },
+        "timeoutMilliseconds": { "type": "integer", "minimum": 1, "maximum": 1800000 },
+        "appContainerProfileDeleted": { "const": true },
+        "jobClosed": { "const": true },
+        "aclsRestored": { "const": true },
+        "externalWorkingDirectoryAliasRemoved": { "const": true }
+      }
+    },
+    "execution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["exitCode", "timedOut", "cancelled"],
+      "properties": {
+        "exitCode": { "const": 0 },
+        "timedOut": { "const": false },
+        "cancelled": { "const": false }
+      }
+    },
+    "publication": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["manifestSha256", "boundedReceiptSha256", "artifactSetSha256", "artifacts"],
+      "properties": {
+        "manifestSha256": { "$ref": "#/$defs/sha256" },
+        "boundedReceiptSha256": { "$ref": "#/$defs/sha256" },
+        "artifactSetSha256": { "$ref": "#/$defs/sha256" },
+        "artifacts": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 128,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "kind", "byteLength", "sha256"],
+            "properties": {
+              "id": { "type": "string", "pattern": "^[A-Za-z0-9._:-]{1,128}$" },
+              "kind": { "type": "string", "pattern": "^[A-Za-z0-9._:-]{1,64}$" },
+              "byteLength": { "type": "integer", "minimum": 1, "maximum": 67108864 },
+              "sha256": { "$ref": "#/$defs/sha256" }
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+  }
+}

@@ -7128,7 +7128,7 @@ Dictionary<string, string> capabilityExpectedProperties = new(StringComparer.Ord
 };
 object? capabilityEvaluation = evaluateMethod.Invoke(null, [capabilityProbeProject, "net11.0", "Debug",
     CSharpHlsRequestReaderV2.BuildSdkVersion, null, null, null, null, null, capabilityExpectedProperties,
-    dotnetRoot, false, false, true, false, null, false, null, null, null]);
+    dotnetRoot, false, false, true, false, null, false, null, null, null, false]);
 Check(capabilityEvaluation is not null,
     "pinned SDK evaluator must validate the RoslynComponent ProjectCapability for the exact component profile");
 CSharpHlsProjectCaptureResultV1 compilerProfileCapture = JsonSerializer.Deserialize<CSharpHlsProjectCaptureResultV1>(

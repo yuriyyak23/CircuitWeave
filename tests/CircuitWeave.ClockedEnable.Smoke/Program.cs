@@ -51,4 +51,20 @@ var rng = new Random(74413); byte state = 0; var count = 0;
 void Emit(bool rst, bool en, byte input) { state = rst ? (byte)0xa5 : en ? input : state; writer.WriteLine($"{(rst ? 1 : 0)} {(en ? 1 : 0)} {input:x2} {state:x2}"); count++; }
 Emit(true,false,0); Emit(false,false,255); Emit(false,true,17); Emit(true,true,99); Emit(false,false,1);
 for (var i=0; i<8192; i++) Emit(rng.Next(8)==0, rng.Next(2)==0, (byte)rng.Next(256));
-Console.WriteLine($"Candidate emitted; {count} reference cycles; no HybridCPU temporal claim.");
+using var countWriter = new StreamWriter(Path.Combine(args[0], "counter-vectors.txt"), false, new UTF8Encoding(false));
+ulong countState = 0;
+int countVectorCount = 0;
+void EmitCounter(bool advance)
+{
+    if (advance) countState = unchecked(countState + 1UL);
+    countWriter.WriteLine($"{(advance ? 1 : 0)} {countState:x16}");
+    countVectorCount++;
+}
+// First cycle is a hold to check both the declared initial value and disabled-edge behavior.
+EmitCounter(false);
+EmitCounter(true);
+EmitCounter(false);
+EmitCounter(true);
+EmitCounter(true);
+EmitCounter(false);
+Console.WriteLine($"Candidate emitted; {count} enabled-register and {countVectorCount} initialized-counter reference cycles; no HybridCPU temporal claim.");
