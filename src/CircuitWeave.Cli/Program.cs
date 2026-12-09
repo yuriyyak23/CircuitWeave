@@ -55,6 +55,8 @@ public static class Program
             return CSharpHlsAnalyzerTimingDiagnosticV1.Run(args);
         if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "verify-retained-analyzer-capture")
             return CSharpHlsRetainedAnalyzerCaptureDiagnosticReaderV1.Run(args);
+        if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "verify-retained-analyzer-capture-v2")
+            return CSharpHlsRetainedAnalyzerCaptureDiagnosticReaderV2.Run(args);
         if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "review-imports")
             return CSharpHlsImportReviewCommand.Run(args);
         if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "review-import-effects")
@@ -106,6 +108,8 @@ public static class Program
                       Parse the exact pinned Russian Csc /reportanalyzer generator timing table; compiler-reported only, never admission or callback proof.
                   csharp-hls verify-retained-analyzer-capture --bundle <bundle-dir> --receipt-sha256 <external-sha256> --output <new-report.json>
                       DiagnosticOnly comparison of Csc analyzer roots against evaluated generator inputs, target images and PE roles; never admits generator evidence.
+                  csharp-hls verify-retained-analyzer-capture-v2 --bundle <bundle-dir> --receipt-sha256 <external-sha256> --output <new-report.json>
+                      DiagnosticOnly verification of a v2 retained bundle bound to captured-run v7; never establishes response consumption or analyzer execution.
                   csharp-hls review-imports --project <absolute.csproj> --graph-root <absolute-dir> --output <new-review.json>
                       Static bounded import review only: no SDK/MSBuild evaluation, capture, or request; all effects remain Unreviewed/NotAdmitted.
                   csharp-hls review-import-effects --review <review-v1-or-v2.json> --review-sha256 <external-pin> --output <new-crosswalk.json>

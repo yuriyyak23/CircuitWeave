@@ -51,6 +51,7 @@
 - Core — единственная семантика и producer-owned публикация; HB — факты, Studio — consumer. Общая политика без нового конкурирующего frontend, registry, IR или verifier. Один и тот же lowering для одинаковых входов и семантического профиля.
 - Не разрешать произвольное исполнение MSBuild targets, генераторов или EDA на рабочей машине только потому, что выбран P. Явное согласие на execution, контролируемая среда с ограничениями CPU/RSS/process tree/time/files/network, read-only оригиналы и чистое staging; при отсутствии безопасного пути — NotRun/Blocked. Проверки путей, архивов, лимитов, cancellation/cleanup/TOCTOU остаются.
 - P/E результаты отделены от Q namespaces/cache/acceptance; строгий reader не получает от P новую доверенную запись. При сбое новой публикации предыдущая остаётся открытой.
+- Детерминированное кодирование CandidateOnly payload не тождественно canonical-HWIR validation/admission. Для Prototype bundle сохранить отдельные поля точных v0.1 bytes/SHA, validator digest, requested/effective mode, CandidateOnly статус и явные provenance gaps; не передавать opaque payload строгому reader или RTL backend. Новый boundary требует ADR и versioned reader/общие positive-refusal fixtures до writer/host.
 - Q не включается простым переключателем после запуска. Независимая приёмка требует нового применимого материала и решения владельца, привязанного к точным байтам.
 
 ## Приёмка U1

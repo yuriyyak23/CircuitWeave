@@ -92,6 +92,125 @@ const string Source = """
                 return acc;
             }
 
+            public static byte LoopPairReturnExpression0(byte seed, byte carry)
+            {
+                byte acc = seed, state = carry;
+                for (int i = 0; i < 0; i++) { acc = unchecked((byte)(acc + state + i)); state = unchecked((byte)(state ^ acc)); }
+                return unchecked((byte)(acc - state));
+            }
+
+            public static byte LoopPairReturnExpression1(byte seed, byte carry)
+            {
+                byte acc = seed, state = carry;
+                for (int i = 0; i < 1; i++) { acc = unchecked((byte)(acc + state + i)); state = unchecked((byte)(state ^ acc)); }
+                return unchecked((byte)(acc - state));
+            }
+
+            public static byte LoopPairReturnExpression16(byte seed, byte carry)
+            {
+                byte acc = seed, state = carry;
+                for (int i = 0; i < 16; i++) { acc = unchecked((byte)(acc + state + i)); state = unchecked((byte)(state ^ acc)); }
+                return unchecked((byte)(acc - state));
+            }
+
+            public static byte DescendingPairReturnExpression0(byte seed, byte carry)
+            {
+                byte acc = seed, state = carry;
+                for (int i = 0; i > 0; i--) { acc = unchecked((byte)(acc + state + i)); state = unchecked((byte)(state ^ acc)); }
+                return unchecked((byte)(acc - state));
+            }
+
+            public static byte DescendingPairReturnExpression1(byte seed, byte carry)
+            {
+                byte acc = seed, state = carry;
+                for (int i = 1; i > 0; i--) { acc = unchecked((byte)(acc + state + i)); state = unchecked((byte)(state ^ acc)); }
+                return unchecked((byte)(acc - state));
+            }
+
+            public static bool LoopBoolReturnExpression0(bool seed, bool carry)
+            {
+                bool acc = seed, state = carry;
+                for (int i = 0; i < 0; i++) { acc = acc ^ state; state = state ^ acc; }
+                return acc == state;
+            }
+
+            public static bool LoopBoolReturnExpression1(bool seed, bool carry)
+            {
+                bool acc = seed, state = carry;
+                for (int i = 0; i < 1; i++) { acc = acc ^ state; state = state ^ acc; }
+                return acc == state;
+            }
+
+            public static bool LoopBoolReturnExpression16(bool seed, bool carry)
+            {
+                bool acc = seed, state = carry;
+                for (int i = 0; i < 16; i++) { acc = acc ^ state; state = state ^ acc; }
+                return acc == state;
+            }
+
+            public static bool DescendingBoolReturnExpression0(bool seed, bool carry)
+            {
+                bool acc = seed, state = carry;
+                for (int i = 0; i > 0; i--) { acc = acc ^ state; state = state ^ acc; }
+                return acc == state;
+            }
+
+            public static bool DescendingBoolReturnExpression1(bool seed, bool carry)
+            {
+                bool acc = seed, state = carry;
+                for (int i = 1; i > 0; i--) { acc = acc ^ state; state = state ^ acc; }
+                return acc == state;
+            }
+
+            public static bool DescendingBoolReturnExpression16(bool seed, bool carry)
+            {
+                bool acc = seed, state = carry;
+                for (int i = 16; i > 0; i--) { acc = acc ^ state; state = state ^ acc; }
+                return acc == state;
+            }
+
+            public static byte LoopPairReturnExpressionParameter(byte seed, byte carry)
+            {
+                byte acc = seed, state = carry;
+                for (int i = 0; i < 2; i++) { acc = unchecked((byte)(acc + state)); state = unchecked((byte)(state ^ acc)); }
+                return unchecked((byte)(acc - state + seed));
+            }
+
+            public static byte LoopPairReturnExpressionThirdLocal(byte seed, byte carry)
+            {
+                byte acc = seed, state = carry, spare = 1;
+                for (int i = 0; i < 2; i++) { acc = unchecked((byte)(acc + state)); state = unchecked((byte)(state ^ acc)); }
+                return unchecked((byte)(acc - state + spare));
+            }
+
+            public static byte LoopPairReturnExpressionInduction(byte seed, byte carry)
+            {
+                byte acc = seed, state = carry, i = 0;
+                for (int step = 0; step < 2; step++) { acc = unchecked((byte)(acc + state)); state = unchecked((byte)(state ^ acc)); }
+                return unchecked((byte)(acc - state + i));
+            }
+
+            public static byte LoopPairReturnExpressionChecked(byte seed, byte carry)
+            {
+                byte acc = seed, state = carry;
+                for (int i = 0; i < 2; i++) { acc = unchecked((byte)(acc + state)); state = unchecked((byte)(state ^ acc)); }
+                return checked((byte)(acc + state));
+            }
+
+            public static byte LoopPairReturnExpressionFaulting(byte seed, byte carry)
+            {
+                byte acc = seed, state = carry;
+                for (int i = 0; i < 2; i++) { acc = unchecked((byte)(acc + state)); state = unchecked((byte)(state ^ acc)); }
+                return unchecked((byte)(acc / state));
+            }
+
+            public static byte LoopPairReturnExpressionEffectful(byte seed, byte carry)
+            {
+                byte acc = seed, state = carry;
+                for (int i = 0; i < 2; i++) { acc = unchecked((byte)(acc + state)); state = unchecked((byte)(state ^ acc)); }
+                return unchecked((byte)(acc + SideEffect(state)));
+            }
+
             public static byte LoopPair17(byte seed, byte carry)
             {
                 byte acc = seed, state = carry;
@@ -225,24 +344,32 @@ PrototypeRoslynCandidateResult Extract(string method, string[] parameters)
     => ExtractFromSource(Source, method, parameters);
 
 PrototypeRoslynCandidateResult ExtractFromSource(string sourceText, string method, string[] parameters)
+    => ExtractTypedFromSource(sourceText, method, parameters, "System.Byte", 8, "unsigned");
+
+PrototypeRoslynCandidateResult ExtractTyped(string method, string[] parameters, string returnType,
+    int resultWidth, string signedness)
+    => ExtractTypedFromSource(Source, method, parameters, returnType, resultWidth, signedness);
+
+PrototypeRoslynCandidateResult ExtractTypedFromSource(string sourceText, string method, string[] parameters,
+    string returnType, int resultWidth, string signedness)
 {
     PinnedRoslynCandidateInputs inputs = Inputs(sourceText);
     HardwareBindingSource source = inputs.DescribeSource(Repository, "NotEstablished", TypeName,
-        method, parameters, "System.Byte");
+        method, parameters, returnType);
     var binding = new HardwareBindingEntry
     {
-        BindingId = "s2-static-byte-loop-" + method.ToLowerInvariant(),
+        BindingId = "s2-static-loop-" + method.ToLowerInvariant(),
         Source = source,
         Hardware = new HardwareBindingHardware
         {
-            Kind = "combinational", SemanticId = "bounded_static_byte_loop",
-            ModuleName = "bounded_static_byte_loop_" + method.ToLowerInvariant(),
-            ResultWidth = 8, Signedness = "unsigned", Overflow = "wrap",
+            Kind = "combinational", SemanticId = "bounded_static_loop",
+            ModuleName = "bounded_static_loop_" + method.ToLowerInvariant(),
+            ResultWidth = resultWidth, Signedness = signedness, Overflow = "wrap",
             LatencyCycles = 0, InitiationInterval = 1
         },
         Policy = new HardwareBindingPolicy { LanguageProfile = "hwp-scalar-v1" }
     };
-    string selector = TypeName + "." + method + "(" + string.Join(',', parameters) + "):System.Byte";
+    string selector = TypeName + "." + method + "(" + string.Join(',', parameters) + "):" + returnType;
     return new BoundedRoslynHardwareFrontend(inputs)
         .ExtractPrototypeCandidate(inputs.CreateRequest(toolchain, selector), binding);
 }
@@ -265,7 +392,31 @@ Func<byte, byte, byte> CompileOracle(string methodName)
     return method.CreateDelegate<Func<byte, byte, byte>>();
 }
 
+Func<bool, bool, bool> CompileBoolOracle(string methodName)
+{
+    CSharpCompilation compilation = CSharpCompilation.Create("IndependentBoolOracle_BoundedLoop_" + methodName,
+        [CSharpSyntaxTree.ParseText(Source,
+            new CSharpParseOptions(LanguageVersion.CSharp15), SourcePath, Encoding.UTF8)],
+        [MetadataReference.CreateFromImage(coreBytes)],
+        new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary,
+            deterministic: true, checkOverflow: false));
+    using MemoryStream image = new();
+    EmitResult result = compilation.Emit(image);
+    Require(result.Success, "Independent Boolean loop oracle failed: " + string.Join(" | ",
+        result.Diagnostics.Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error).Take(8)));
+    Type type = Assembly.Load(image.ToArray()).GetType(TypeName)!;
+    MethodInfo method = type.GetMethod(methodName, [typeof(bool), typeof(bool)])
+        ?? throw new InvalidOperationException("Exact (bool, bool) oracle method was not found: " + methodName);
+    return method.CreateDelegate<Func<bool, bool, bool>>();
+}
+
 BigInteger Evaluate(HwDesign design, byte seed, byte delta)
+    => EvaluateBig(design, new BigInteger(seed), new BigInteger(delta));
+
+BigInteger EvaluateBool(HwDesign design, bool seed, bool carry)
+    => EvaluateBig(design, seed ? BigInteger.One : BigInteger.Zero, carry ? BigInteger.One : BigInteger.Zero);
+
+BigInteger EvaluateBig(HwDesign design, BigInteger seed, BigInteger delta)
 {
     HwModule module = design.Modules.Single();
     Dictionary<string, BigInteger> values = new(StringComparer.Ordinal);
@@ -294,6 +445,8 @@ BigInteger Evaluate(HwDesign design, byte seed, byte delta)
                     "sub" => operands[0] - operands[1],
                     "xor" => operands[0] ^ operands[1],
                     "or" => operands[0] | operands[1],
+                    "eq" => operands[0] == operands[1] ? BigInteger.One : BigInteger.Zero,
+                    "ne" => operands[0] != operands[1] ? BigInteger.One : BigInteger.Zero,
                     "trunc" or "zext" or "bitcast" => operands[0],
                     _ => throw new InvalidOperationException("Unsupported bounded-loop HWIR opcode: " + operation.Opcode)
                 };
@@ -483,5 +636,146 @@ foreach ((string method, string[] parameters) in new[]
         "Unsupported loop form was admitted: " + method);
 }
 
+string[] bytePostExpressionMethods =
+[
+    "LoopPairReturnExpression0", "LoopPairReturnExpression1",
+    "DescendingPairReturnExpression0", "DescendingPairReturnExpression1"
+];
+int postExpressionByteVectors = 0;
+PrototypeRoslynCandidateResult[] bytePostExpressionCandidates = new PrototypeRoslynCandidateResult[bytePostExpressionMethods.Length];
+for (int index = 0; index < bytePostExpressionMethods.Length; index++)
+{
+    string methodName = bytePostExpressionMethods[index];
+    PrototypeRoslynCandidateResult candidate = Extract(methodName, ["System.Byte", "System.Byte"]);
+    bytePostExpressionCandidates[index] = candidate;
+    Require(candidate.Status == "CandidateOnly" && candidate.SourceRevision == "NotEstablished" &&
+            candidate.Extraction.Admission.Verdict == HwAdmissionVerdict.Admitted &&
+            candidate.Extraction.CandidateDesign is not null,
+        methodName + " exact post-loop expression candidate refused: " + string.Join(" | ",
+            candidate.Extraction.Admission.Diagnostics.Select(diagnostic => diagnostic.Code + ":" + diagnostic.Message)));
+    HwDesign design = candidate.Extraction.CandidateDesign!;
+    HwPrototypeValidationResult validation = validator.ValidatePrototypeCandidate(design);
+    Require(validation.Accepted && validation.Validated is { Status: "CandidateOnly" } &&
+            validation.Validated.ProvenanceGaps.Contains("git-commit", StringComparer.Ordinal),
+        methodName + " must pass CandidateOnly prototype validation and retain the commit gap.");
+    Func<byte, byte, byte> oracle = CompileOracle(methodName);
+    for (int seed = byte.MinValue; seed <= byte.MaxValue; seed++)
+    for (int carry = byte.MinValue; carry <= byte.MaxValue; carry++)
+    {
+        byte actual = (byte)Evaluate(design, (byte)seed, (byte)carry);
+        byte expected = oracle((byte)seed, (byte)carry);
+        Require(actual == expected,
+            $"{methodName} post-loop expression mismatch seed={seed}, carry={carry}: {actual} != {expected}.");
+        postExpressionByteVectors++;
+    }
+    PrototypeCandidatePayloadV1 payload = PrototypeCandidatePayloadV1Codec.Create(validation.Validated!);
+    byte[] payloadBytes = PrototypeCandidatePayloadV1Codec.Serialize(payload);
+    var decoded = PrototypeCandidatePayloadV1Codec.Deserialize(payloadBytes);
+    Require(payloadBytes.SequenceEqual(PrototypeCandidatePayloadV1Codec.Serialize(decoded.Artifact)) &&
+            decoded.Candidate.CandidateDesignDigest == validation.Validated!.CandidateDesignDigest,
+        methodName + " CandidateOnly payload must round-trip byte-exactly.");
+    Require(!validator.Validate(design).Accepted,
+        methodName + " with sourceRevision NotEstablished must remain ineligible for strict HWIR validation.");
+}
+
+HwDesign byteExpressionDesign = bytePostExpressionCandidates[1].Extraction.CandidateDesign!;
+HwOperationNode subtraction = byteExpressionDesign.Modules.Single().Nodes.OfType<HwOperationNode>()
+    .Single(operation => operation.Opcode == "sub");
+HwDesign swappedPostExpression = byteExpressionDesign with
+{
+    Modules = byteExpressionDesign.Modules.Select(module => module with
+    {
+        Nodes = module.Nodes.Select(node => node is HwOperationNode operation && operation.Id == subtraction.Id
+            ? operation with { Operands = [operation.Operands[1], operation.Operands[0]] }
+            : node).ToArray()
+    }).ToArray()
+};
+Func<byte, byte, byte> byteExpressionOracle = CompileOracle("LoopPairReturnExpression1");
+bool DetectsByteExpressionMutation(HwDesign mutant) => Enumerable.Range(0, 256).Any(seed => Enumerable.Range(0, 256)
+    .Any(carry => (byte)Evaluate(mutant, (byte)seed, (byte)carry) != byteExpressionOracle((byte)seed, (byte)carry)));
+Require(DetectsByteExpressionMutation(swappedPostExpression),
+    "Independent oracle did not detect the post-loop byte subtraction operand-order mutation.");
+
+string[] boolPostExpressionMethods =
+[
+    "LoopBoolReturnExpression0", "LoopBoolReturnExpression1", "LoopBoolReturnExpression16",
+    "DescendingBoolReturnExpression0", "DescendingBoolReturnExpression1", "DescendingBoolReturnExpression16"
+];
+int postExpressionBooleanVectors = 0;
+PrototypeRoslynCandidateResult[] boolPostExpressionCandidates = new PrototypeRoslynCandidateResult[boolPostExpressionMethods.Length];
+for (int index = 0; index < boolPostExpressionMethods.Length; index++)
+{
+    string methodName = boolPostExpressionMethods[index];
+    PrototypeRoslynCandidateResult candidate = ExtractTyped(methodName,
+        ["System.Boolean", "System.Boolean"], "System.Boolean", 1, "unsigned");
+    boolPostExpressionCandidates[index] = candidate;
+    Require(candidate.Status == "CandidateOnly" && candidate.SourceRevision == "NotEstablished" &&
+            candidate.Extraction.Admission.Verdict == HwAdmissionVerdict.Admitted &&
+            candidate.Extraction.CandidateDesign is not null,
+        methodName + " exact Boolean post-loop expression candidate refused: " + string.Join(" | ",
+            candidate.Extraction.Admission.Diagnostics.Select(diagnostic => diagnostic.Code + ":" + diagnostic.Message)));
+    HwDesign design = candidate.Extraction.CandidateDesign!;
+    HwPrototypeValidationResult validation = validator.ValidatePrototypeCandidate(design);
+    Require(validation.Accepted && validation.Validated is { Status: "CandidateOnly" } &&
+            validation.Validated.ProvenanceGaps.Contains("git-commit", StringComparer.Ordinal),
+        methodName + " must pass CandidateOnly prototype validation and retain the commit gap.");
+    Func<bool, bool, bool> oracle = CompileBoolOracle(methodName);
+    for (int seed = 0; seed <= 1; seed++)
+    for (int carry = 0; carry <= 1; carry++)
+    {
+        bool actual = !EvaluateBool(design, seed != 0, carry != 0).IsZero;
+        bool expected = oracle(seed != 0, carry != 0);
+        Require(actual == expected,
+            $"{methodName} Boolean post-loop expression mismatch seed={seed}, carry={carry}: {actual} != {expected}.");
+        postExpressionBooleanVectors++;
+    }
+    PrototypeCandidatePayloadV1 payload = PrototypeCandidatePayloadV1Codec.Create(validation.Validated!);
+    byte[] payloadBytes = PrototypeCandidatePayloadV1Codec.Serialize(payload);
+    var decoded = PrototypeCandidatePayloadV1Codec.Deserialize(payloadBytes);
+    Require(payloadBytes.SequenceEqual(PrototypeCandidatePayloadV1Codec.Serialize(decoded.Artifact)) &&
+            decoded.Candidate.CandidateDesignDigest == validation.Validated!.CandidateDesignDigest,
+        methodName + " CandidateOnly payload must round-trip byte-exactly.");
+    Require(!validator.Validate(design).Accepted,
+        methodName + " with sourceRevision NotEstablished must remain ineligible for strict HWIR validation.");
+}
+
+HwDesign boolExpressionDesign = boolPostExpressionCandidates[1].Extraction.CandidateDesign!;
+HwOperationNode equality = boolExpressionDesign.Modules.Single().Nodes.OfType<HwOperationNode>()
+    .Single(operation => operation.Opcode == "eq");
+HwDesign wrongBooleanComparison = boolExpressionDesign with
+{
+    Modules = boolExpressionDesign.Modules.Select(module => module with
+    {
+        Nodes = module.Nodes.Select(node => node is HwOperationNode operation && operation.Id == equality.Id
+            ? operation with { Opcode = "ne" }
+            : node).ToArray()
+    }).ToArray()
+};
+Func<bool, bool, bool> boolExpressionOracle = CompileBoolOracle("LoopBoolReturnExpression1");
+bool DetectsBooleanExpressionMutation(HwDesign mutant) => new[] { false, true }.Any(seed => new[] { false, true }
+    .Any(carry => (!EvaluateBool(mutant, seed, carry).IsZero) != boolExpressionOracle(seed, carry)));
+Require(DetectsBooleanExpressionMutation(wrongBooleanComparison),
+    "Independent oracle did not detect the post-loop Boolean comparison mutation.");
+
+foreach (string methodName in new[]
+{
+    "LoopPairReturnExpressionParameter", "LoopPairReturnExpressionThirdLocal",
+    "LoopPairReturnExpressionInduction", "LoopPairReturnExpressionChecked",
+    "LoopPairReturnExpressionFaulting", "LoopPairReturnExpressionEffectful"
+})
+{
+    PrototypeRoslynCandidateResult refused = Extract(methodName, ["System.Byte", "System.Byte"]);
+    Require(refused.Extraction.Admission.Verdict == HwAdmissionVerdict.Refused &&
+            refused.Extraction.CandidateDesign is null,
+        "Unsupported post-loop expression form was admitted: " + methodName);
+}
+PrototypeRoslynCandidateResult oversizedByteExpression = Extract("LoopPairReturnExpression16",
+    ["System.Byte", "System.Byte"]);
+Require(oversizedByteExpression.Extraction.Admission.Verdict == HwAdmissionVerdict.Refused &&
+        oversizedByteExpression.Extraction.CandidateDesign is null &&
+        oversizedByteExpression.Extraction.Admission.Diagnostics.Any(diagnostic => diagnostic.Code == "HWR0610"),
+    "The byte N=16 post-loop expression must refuse at the established 256-node hardware limit (HWR0610).");
+
 Console.WriteLine($"PASS S2 static scalar and two-local recurrence loops: {oracleVectors} independent C# vectors over literal bounds 0/1/16; scalar init/step/off-by-one and recurrence/order mutations covered; N=17/runtime/while/break/third-local/wrong-target/extra/checked/faulting/effectful forms refused; CandidateOnly validation and payload byte-roundtrip PASS; sourceRevision=NotEstablished; strict canonical HWIR/RTL=NotRun.");
 Console.WriteLine($"SDK={sdkVersion}; SOURCE_SHA256={sourceSha256}; exact source bytes={sourceBytes.Length}; design ids={string.Join(',', accepted.Concat(pairAccepted).Select(candidate => candidate.Extraction.CandidateDesign!.Modules[0].Id))}");
+Console.WriteLine($"PASS S2 post-loop expression over two recurrences: {postExpressionByteVectors} byte + {postExpressionBooleanVectors} Boolean independent C# vectors; byte subtraction operand-order and Boolean equality mutations detected; parameter/third-local/outer-induction-local/checked/faulting/effectful expressions refused; CandidateOnly payload byte-round-trips PASS; strict canonical HWIR remains refused because sourceRevision=NotEstablished.");

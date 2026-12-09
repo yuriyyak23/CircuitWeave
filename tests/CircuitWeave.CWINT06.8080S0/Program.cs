@@ -36,10 +36,81 @@ static CSharpCompilation Compile(PinnedRoslynCandidateInputs input) =>
     (CSharpCompilation)typeof(PinnedRoslynCandidateInputs).GetMethod("Compile",
         BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(input, [CancellationToken.None])!;
 
-string runRoot = Path.GetFullPath(args.Length == 1 ? args[0] : Path.Combine(
-    Environment.CurrentDirectory, "artifacts/csharp-hls/runs/20261208T135056703Z-3108c7684ad5480b90d37dff18d60730"));
+string? materializePath = null;
+string? selectedRunPath = null;
+for (int i = 0; i < args.Length; i++)
+{
+    if (args[i] == "--materialize-candidate-hwir")
+    {
+        Require(materializePath is null && i + 1 < args.Length,
+            "--materialize-candidate-hwir requires exactly one output path");
+        materializePath = args[++i];
+        Require(!string.IsNullOrWhiteSpace(materializePath), "materialization output path is empty");
+    }
+    else
+    {
+        Require(selectedRunPath is null, "specify at most one retained run directory");
+        selectedRunPath = args[i];
+    }
+}
+
+Require(selectedRunPath is not null,
+    "an explicit retained run directory is required; historical runs must be selected by path");
+string runRoot = Path.GetFullPath(selectedRunPath!);
 RequireNoReparsePath(runRoot, "run artifact root");
 string runRootPrefix = runRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+bool IsOutsideRunRoot(string path)
+{
+    string full = Path.GetFullPath(path);
+    return !full.Equals(runRoot, StringComparison.OrdinalIgnoreCase) &&
+        !full.StartsWith(runRootPrefix, StringComparison.OrdinalIgnoreCase);
+}
+void MaterializeCandidateBytes(byte[] bytes, string outputPath)
+{
+    string full = Path.GetFullPath(outputPath);
+    Require(IsOutsideRunRoot(full), "candidate HWIR output must be outside the selected run root");
+    RequireNoReparsePath(Path.GetDirectoryName(full)!, "candidate HWIR output parent");
+    Require(!File.Exists(full) && !Directory.Exists(full), "candidate HWIR output already exists");
+    string temp = Path.Combine(Path.GetDirectoryName(full)!, "." + Path.GetFileName(full) + "." + Guid.NewGuid().ToString("N") + ".tmp");
+    try
+    {
+        using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None,
+                   4096, FileOptions.WriteThrough))
+        {
+            stream.Write(bytes);
+            stream.Flush(flushToDisk: true);
+        }
+        Require(!File.Exists(full) && !Directory.Exists(full), "candidate HWIR output appeared before atomic publication");
+        File.Move(temp, full, overwrite: false);
+    }
+    finally
+    {
+        if (File.Exists(temp)) File.Delete(temp);
+    }
+}
+void MaterializeCandidateSidecar(byte[] bytes, string outputPath)
+{
+    string full = Path.GetFullPath(outputPath);
+    Require(IsOutsideRunRoot(full), "candidate HWIR sidecar must be outside the selected run root");
+    RequireNoReparsePath(Path.GetDirectoryName(full)!, "candidate HWIR sidecar parent");
+    Require(!File.Exists(full) && !Directory.Exists(full), "candidate HWIR sidecar already exists");
+    string temp = Path.Combine(Path.GetDirectoryName(full)!, "." + Path.GetFileName(full) + "." + Guid.NewGuid().ToString("N") + ".tmp");
+    try
+    {
+        using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None,
+                   4096, FileOptions.WriteThrough))
+        {
+            stream.Write(bytes);
+            stream.Flush(flushToDisk: true);
+        }
+        Require(!File.Exists(full) && !Directory.Exists(full), "candidate HWIR sidecar appeared before atomic publication");
+        File.Move(temp, full, overwrite: false);
+    }
+    finally
+    {
+        if (File.Exists(temp)) File.Delete(temp);
+    }
+}
 byte[] ReadRunArtifact(string relativePath)
 {
     string[] segments = relativePath.Replace('\\', '/').Split('/', StringSplitOptions.None);
@@ -192,6 +263,91 @@ if (roslynRequestBytes is not null)
 }
 Require(!HandoffJoinMatches(new string('0', 64), roslynRequestBytes),
     "candidate handoff with a mutated request SHA was not rejected by the same-run join");
+
+// Optional materialization preserves the exact inner v0.1 encoding while retaining
+// CandidateOnly status. This is intentionally not strict canonical-HWIR admission.
+byte[] expectedCandidatePayloadBytes = PrototypeCandidatePayloadV1Codec.Serialize(
+    PrototypeCandidatePayloadV1Codec.Create(parsedHandoff.Candidate));
+byte[] nestedCandidatePayloadBytes = Convert.FromBase64String(parsedHandoff.Handoff.CandidatePayloadBase64);
+Require(expectedCandidatePayloadBytes.AsSpan().SequenceEqual(nestedCandidatePayloadBytes),
+    "nested CandidatePayloadV1 bytes do not reproduce from the run-pinned candidate");
+var decodedCandidatePayload = PrototypeCandidatePayloadV1Codec.Deserialize(nestedCandidatePayloadBytes);
+byte[] innerHwirBytes = Convert.FromBase64String(decodedCandidatePayload.Artifact.PayloadBase64);
+Require(innerHwirBytes.Length > 0 && innerHwirBytes.Length <= 8 * 1024 * 1024 &&
+        Sha(innerHwirBytes) == decodedCandidatePayload.Artifact.PayloadSha256,
+    "candidate inner HWIR byte length or raw SHA-256 differs from its payload pin");
+HwDesign decodedCandidateDesign = new CanonicalHwirSerializer().Deserialize(innerHwirBytes);
+HwPrototypeValidationResult revalidatedPrototype = new FailClosedHardwareIrValidator()
+    .ValidatePrototypeCandidate(decodedCandidateDesign);
+HwPrototypeValidatedDesign revalidatedCandidate = revalidatedPrototype.Validated ??
+    throw new InvalidOperationException("decoded candidate HWIR failed Prototype semantic revalidation");
+Require(revalidatedPrototype.Accepted && revalidatedCandidate.Status == "CandidateOnly" &&
+        revalidatedCandidate.CandidateDesignDigest == parsedHandoff.Candidate.CandidateDesignDigest &&
+        revalidatedCandidate.ProvenanceGaps.SequenceEqual(parsedHandoff.Candidate.ProvenanceGaps, StringComparer.Ordinal),
+    "decoded candidate HWIR failed Prototype semantic revalidation or identity binding");
+string canonicalDigest = new CanonicalHwirSerializer().ComputeSha256(decodedCandidateDesign);
+string expectedCandidateDigest = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(
+    "CircuitWeave/HWIR/prototype-candidate/v1\n" + canonicalDigest)));
+Require(expectedCandidateDigest == revalidatedCandidate.CandidateDesignDigest &&
+        canonicalDigest != Sha(innerHwirBytes) && revalidatedCandidate.CandidateDesignDigest != Sha(innerHwirBytes),
+    "domain-separated canonical/candidate digests must match their distinct formulas and differ from raw byte SHA");
+HwValidationResult strictResult = new FailClosedHardwareIrValidator().Validate(decodedCandidateDesign);
+Require(!strictResult.Accepted && strictResult.Validated is null &&
+        strictResult.Diagnostics.Any(d => d.Code == "HWI0301"),
+    "Prototype candidate unexpectedly passed strict provenance validation");
+if (materializePath is not null)
+{
+    string materializedFullPath = Path.GetFullPath(materializePath);
+    string sidecarFullPath = materializedFullPath + ".candidate.json";
+    Require(IsOutsideRunRoot(materializedFullPath),
+        "materialization containment refusal assertion failed");
+    Require(!IsOutsideRunRoot(Path.Combine(runRoot, "forbidden-candidate-hwir.json")),
+        "materialization containment mutation was not rejected");
+    Require(!File.Exists(sidecarFullPath) && !Directory.Exists(sidecarFullPath),
+        "candidate HWIR sidecar destination already exists");
+    byte[] sidecarBytes = JsonSerializer.SerializeToUtf8Bytes(new
+    {
+        schema = "circuitweave.prototype-candidate-hwir-materialization/v1",
+        candidateHwirV01Encoding = "PrototypeValidated/CandidateOnly",
+        status = "CandidateOnly",
+        sourceRevision = "NotEstablished",
+        canonicalHwirStatus = "NotRun",
+        byteLength = innerHwirBytes.Length,
+        rawPayloadSha256 = Sha(innerHwirBytes),
+        canonicalHwirSha256 = canonicalDigest,
+        candidateDesignDigest = revalidatedCandidate.CandidateDesignDigest,
+        runId,
+        runManifestSha256 = Sha(manifestBytes),
+        candidateHandoffSha256 = handoffSha,
+        cscCaptureSha256 = captureSha,
+        sourceFileSha256 = parsedHandoff.Binding.SourceFileSha256,
+        methodSignature = parsedHandoff.Binding.MethodSignature,
+        strictAdmission = "Refused",
+        strictDiagnostic = "HWI0301"
+    });
+    MaterializeCandidateSidecar(sidecarBytes, sidecarFullPath);
+    MaterializeCandidateBytes(innerHwirBytes, materializedFullPath);
+    byte[] publishedBytes = File.ReadAllBytes(materializedFullPath);
+    Require(publishedBytes.AsSpan().SequenceEqual(innerHwirBytes) && Sha(publishedBytes) == Sha(innerHwirBytes),
+        "materialized candidate HWIR bytes differ from the run-pinned inner bytes");
+    using (JsonDocument sidecar = JsonDocument.Parse(File.ReadAllBytes(sidecarFullPath)))
+        Require(sidecar.RootElement.GetProperty("candidateHwirV01Encoding").GetString() == "PrototypeValidated/CandidateOnly" &&
+                sidecar.RootElement.GetProperty("status").GetString() == "CandidateOnly" &&
+                sidecar.RootElement.GetProperty("sourceRevision").GetString() == "NotEstablished" &&
+                sidecar.RootElement.GetProperty("canonicalHwirStatus").GetString() == "NotRun" &&
+                sidecar.RootElement.GetProperty("rawPayloadSha256").GetString() == Sha(publishedBytes),
+        "materialization sidecar does not retain explicit CandidateOnly provenance and byte identity");
+    bool overwriteRefused = false;
+    try { MaterializeCandidateBytes(innerHwirBytes, materializedFullPath); }
+    catch (InvalidOperationException e) when (e.Message.Contains("already exists", StringComparison.Ordinal))
+    { overwriteRefused = true; }
+    Require(overwriteRefused, "materialization overwrote an existing destination");
+    bool sidecarOverwriteRefused = false;
+    try { MaterializeCandidateSidecar(sidecarBytes, sidecarFullPath); }
+    catch (InvalidOperationException e) when (e.Message.Contains("already exists", StringComparison.Ordinal))
+    { sidecarOverwriteRefused = true; }
+    Require(sidecarOverwriteRefused, "materialization overwrote an existing CandidateOnly sidecar");
+}
 var defines = capture.GetProperty("defines").EnumerateArray().Select(x => x.GetString()!)
     .OrderBy(x => x, StringComparer.Ordinal).ToArray();
 string projectSha = capture.GetProperty("projectSha256").GetString()!;
@@ -436,7 +592,7 @@ Require(CompileFails("GetValue", "System.Byte,System.Byte", "System.UInt16", 16,
         ReplaceMethod(utilsText, "GetValue", "(ushort)", ""), "CS0266"),
     "removing GetValue narrowing must fail compilation with CS0266");
 
-Console.WriteLine($"8080 fresh S0 PASS run={runId} capture={captureSha} handoff={handoffSha}; exact source and owned-symbol joins passed; requestBytes={(roslynRequestBytes is null ? "NotRetained" : "VerifiedFromRunArtifact")}; typed request source/reference sets, owned/root selector, toolchain, and source-input digest match exact Csc capture; request-byte and wrong-request-SHA mutations refused; GetLow/GetHigh ushort domains=65536 each; GetValue byte-pair domain=65536; candidate, independent C# oracle, and isolated build assembly agreed; renamed-shape, mutation, and CS0266 checks passed; CandidateOnly/sourceRevision=NotEstablished/canonicalHwir=NotRun.");
+Console.WriteLine($"8080 fresh S0 PASS run={runId} capture={captureSha} handoff={handoffSha}; exact source and owned-symbol joins passed; requestBytes={(roslynRequestBytes is null ? "NotRetained" : "VerifiedFromRunArtifact")}; typed request source/reference sets, owned/root selector, toolchain, and source-input digest match exact Csc capture; request-byte and wrong-request-SHA mutations refused; GetLow/GetHigh ushort domains=65536 each; GetValue byte-pair domain=65536; candidate, independent C# oracle, and isolated build assembly agreed; renamed-shape, mutation, and CS0266 checks passed; nested CandidatePayloadV1 byte reproduction and Prototype semantic revalidation passed; canonicalHwirSha256={canonicalDigest}; candidateDesignDigest={revalidatedCandidate.CandidateDesignDigest}; rawPayloadSha256={Sha(innerHwirBytes)}; strictValidation=Refused(HWI0301); materialized={(materializePath is null ? "NotRequested" : Path.GetFullPath(materializePath))}; candidateHwirV01Encoding=PrototypeValidated/CandidateOnly; sourceRevision=NotEstablished; runCanonicalHwirStatus=NotRun.");
 
 bool CompileFails(string methodName, string parameterTypes, string returnType, int width,
     string changedUtils, string diagnosticCode)

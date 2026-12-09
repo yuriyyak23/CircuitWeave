@@ -22,6 +22,9 @@ using CircuitWeave.WindowsAppContainerHost.Tests;
 if (args.Length == 1 && args[0] == "windows-csc-generator-attestation-v1-fixture")
     return WindowsCscGeneratorObservationAttestationV1Fixtures.Run();
 
+if (args.Length == 1 && args[0] == "windows-csc-generator-attestation-v2-fixture")
+    return WindowsCscGeneratorObservationAttestationV2Fixtures.Run();
+
 if (args.Length == 3 && args[0] == "csc-analyzer-timing-diagnostic-v1-fixture")
     return CscAnalyzerTimingDiagnosticV1Fixtures.Run(args[1], args[2]);
 
@@ -125,6 +128,12 @@ if (args.Length == 1 && args[0] == "retained-analyzer-capture-reader-v1-fixture"
 {
     CscRetainedAnalyzerCaptureReaderV1Fixtures.Run();
     Console.WriteLine("PASS retained analyzer capture reader: exact run/response/Csc joins, unchanged refusal status, and mutated-byte/admission refusal; DiagnosticOnly/NotAdmitted.");
+    return 0;
+}
+
+if (args.Length == 1 && args[0] == "retained-analyzer-capture-reader-v2-fixture")
+{
+    CscRetainedAnalyzerCaptureReaderV2Fixtures.Run();
     return 0;
 }
 

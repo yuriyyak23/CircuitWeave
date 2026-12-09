@@ -17,6 +17,9 @@
     <Content Include="../../schemas/fixtures/windows-csc-zero-output-v1/*"
              Link="fixtures/windows-csc-zero-output-v1/%(Filename)%(Extension)"
              CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../../schemas/fixtures/windows-csc-zero-output-v2/*"
+             Link="fixtures/windows-csc-zero-output-v2/%(Filename)%(Extension)"
+             CopyToOutputDirectory="PreserveNewest" />
     <Content Include="../../schemas/fixtures/csharp-hls-target-resolved-analyzer-inventory-v1/positive-diagnostic.json"
              Link="fixtures/csharp-hls-target-resolved-analyzer-inventory-v1/positive-diagnostic.json"
              CopyToOutputDirectory="PreserveNewest" />

@@ -9,5 +9,7 @@
     <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
     <Deterministic>true</Deterministic>
     <ContinuousIntegrationBuild Condition="'$(CI)' == 'true'">true</ContinuousIntegrationBuild>
+    <!-- TempEnv holds disposable diagnostics and isolated build outputs; never compile its generated .cs files. -->
+    <DefaultItemExcludesInProjectFolder>$(DefaultItemExcludesInProjectFolder);TempEnv/**</DefaultItemExcludesInProjectFolder>
   </PropertyGroup>
 </Project>
