@@ -9,6 +9,7 @@ internal static class WindowsCscGeneratorObservationAttestationV1Fixtures
 {
     public static int Run()
     {
+        ReadSharedCoreHardwareBridgeFixture();
         using ECDsa signer = ECDsa.Create(ECCurve.CreateFromFriendlyName("nistP256"));
         byte[] publicKey = Encoding.UTF8.GetBytes(signer.ExportSubjectPublicKeyInfoPem());
         string publicKeySha = Convert.ToHexStringLower(SHA256.HashData(publicKey));
@@ -75,6 +76,41 @@ internal static class WindowsCscGeneratorObservationAttestationV1Fixtures
             if (Read(Sign(mutation, signer), pins, publicKey, publicKeySha, now, out _))
                 throw new InvalidDataException($"Signed {label} mutation was accepted.");
         }
+    }
+
+    private static void ReadSharedCoreHardwareBridgeFixture()
+    {
+        string root = Path.Combine(AppContext.BaseDirectory, "fixtures", "windows-csc-zero-output-v1");
+        byte[] attestation = File.ReadAllBytes(Path.Combine(root, "positive-attestation.json"));
+        byte[] pinsBytes = File.ReadAllBytes(Path.Combine(root, "external-pins.json"));
+        byte[] publicKey = File.ReadAllBytes(Path.Combine(root, "trusted-public-key.pem"));
+        if (Convert.ToHexStringLower(SHA256.HashData(attestation)) != "1dc8fbaec64d03e83b87f0e8db7929402fe86e0cdef2bee27aabcd66a9c651a5" ||
+            Convert.ToHexStringLower(SHA256.HashData(pinsBytes)) != "200a6c53dcd1d35b514c31cfed99c1b0c328619bb6c7625ec56885585c691850" ||
+            Convert.ToHexStringLower(SHA256.HashData(publicKey)) != "697d873ded50ff03e312507c4db4043636be5f18dbb0ebd56ce877e56daeaa4a")
+            throw new InvalidDataException("Shared Core/HB zero-output fixture byte pins changed.");
+        using JsonDocument document = JsonDocument.Parse(pinsBytes);
+        JsonElement row = document.RootElement.GetProperty("pins");
+        var pins = new CSharpHlsWindowsCscGeneratorObservationExpectedPinsV1(
+            row.GetProperty("runId").GetString()!, row.GetProperty("projectNodeId").GetString()!,
+            row.GetProperty("projectCaptureSha256").GetString()!, row.GetProperty("cscInputCaptureSha256").GetString()!,
+            row.GetProperty("analyzerCrosswalkSha256").GetString()!, row.GetProperty("dependencyClosureSha256").GetString()!,
+            row.GetProperty("cscImageSha256").GetString()!, row.GetProperty("launchProbeImageSha256").GetString()!,
+            row.GetProperty("cscArgvSha256").GetString()!, row.GetProperty("cscResponseSha256").GetString()!,
+            row.GetProperty("launchObservationSha256").GetString()!, row.GetProperty("generatedOutputReceiptSha256").GetString()!,
+            row.GetProperty("emptyGeneratedOutputSetSha256").GetString()!, row.GetProperty("isolationReceiptSha256").GetString()!,
+            row.GetProperty("declaredReadGrantSetSha256").GetString()!, row.GetProperty("declaredWriteGrantSetSha256").GetString()!,
+            row.GetProperty("appliedActiveProcessLimit").GetInt32(), row.GetProperty("appliedJobMemoryLimitBytes").GetInt64());
+        string keyId = document.RootElement.GetProperty("keyId").GetString()!;
+        string keySha = document.RootElement.GetProperty("trustedPublicKeySha256").GetString()!;
+        DateTimeOffset now = DateTimeOffset.Parse("2026-12-08T08:35:00.0000000+00:00", System.Globalization.CultureInfo.InvariantCulture);
+        if (!CSharpHlsWindowsCscGeneratorObservationAttestationReaderV1.TryReadAndVerify(attestation, pins,
+                publicKey, keyId, keySha, now, out var result, out string error) ||
+            result is not { VerificationStatus: "VerifiedObservationNotAdmitted", ZeroOutputScope: "AcceptedZeroOutputForCapturedRootOnly" })
+            throw new InvalidDataException("Shared Core/HB zero-output fixture was not accepted as a non-admitted observation: " + error);
+        if (CSharpHlsWindowsCscGeneratorObservationAttestationReaderV1.TryReadAndVerify(attestation,
+                pins with { RunId = "other-run" }, publicKey, keyId, keySha, now, out _, out _))
+            throw new InvalidDataException("Shared Core/HB zero-output fixture accepted a mismatched external run pin.");
+        Console.WriteLine("PASS shared Core/HB Windows Csc zero-output v1 fixture: exact pinned signature verified; status remains VerifiedObservationNotAdmitted.");
     }
 
     private static bool Read(byte[] bytes, CSharpHlsWindowsCscGeneratorObservationExpectedPinsV1 pins,

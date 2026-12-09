@@ -155,7 +155,7 @@ internal static class Observer
             }
 
             var document = new ObservationDocument(
-                "circuitweave.csc-managed-assembly-load-observation/v2",
+                "circuitweave.csc-managed-assembly-load-observation/v3",
                 "DiagnosticOnly",
                 "FileBytesHashed identifies bytes read from Assembly.Location during the load observer; it does not attest bytes mapped by the CLR.",
                 new TerminalRecord("ProcessExit", DateTimeOffset.UtcNow, Environment.ExitCode),
@@ -223,7 +223,8 @@ internal static class Observer
         string? FileSha256, string FileCaptureStatus, string? LoadContextName);
 
     private sealed record BinderEventRow(int EventId, string? EventName,
-        IReadOnlyList<string?> PayloadNames, IReadOnlyList<string?> PayloadValues);
+        IReadOnlyList<string?> PayloadNames, IReadOnlyList<string?> PayloadValues,
+        string? ActivityId, string? RelatedActivityId);
 
     private sealed class BinderEventListener : EventListener
     {
@@ -254,8 +255,13 @@ internal static class Observer
                 string?[] values = eventData.Payload?.Select(static value =>
                     value is null ? null : Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture))
                     .ToArray() ?? [];
-                BinderEvents.Add(new(eventData.EventId, eventData.EventName, names, values));
+                BinderEvents.Add(new(eventData.EventId, eventData.EventName, names, values,
+                    FormatActivityId(eventData.ActivityId), FormatActivityId(eventData.RelatedActivityId)));
             }
         }
     }
+
+    private static string? FormatActivityId(Guid activityId) => activityId == Guid.Empty
+        ? null
+        : activityId.ToString("D").ToLowerInvariant();
 }

@@ -9,6 +9,15 @@ using CircuitWeave.Frontend.Roslyn.Bridge;
 if (args.Length == 1 && args[0] == "--appcontainer-identity-probe") return 0;
 if (args.Length == 1 && args[0] == "--hosted-host-check")
     return RunHostedHostCheck();
+if (args.Length == 1 && args[0] == "--hosted-etw-file-read-check")
+    return await RunHostedEtwFileReadCheck();
+if (args.Length == 3 && args[0] == "--appcontainer-file-read-probe")
+{
+    if (args[1].Length < 2 || args[1][0] != '@') return 2;
+    byte[] responseBytes = File.ReadAllBytes(args[1][1..]);
+    byte[] sourceBytes = File.ReadAllBytes(args[2]);
+    return responseBytes.Length > 0 && sourceBytes.Length > 0 ? 0 : 3;
+}
 
 if (args.Length != 0 && args[0] == "--observe-csc-child")
 {
@@ -588,6 +597,108 @@ static int RunHostedHostCheck()
         Directory.CreateDirectory(destination);
         foreach (string file in Directory.GetFiles(source))
             File.Copy(file, Path.Combine(destination, Path.GetFileName(file)), overwrite: true);
+        foreach (string directory in Directory.GetDirectories(source))
+            CopyDirectory(directory, Path.Combine(destination, Path.GetFileName(directory)));
+    }
+}
+
+static async Task<int> RunHostedEtwFileReadCheck()
+{
+    if (!OperatingSystem.IsWindows())
+    {
+        Console.WriteLine("SKIP native host and kernel ETW smoke requires Windows; live ETW evidence remains NotRun.");
+        return 0;
+    }
+
+    string dotnet = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ??
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "dotnet", "dotnet.exe");
+    if (!File.Exists(dotnet)) throw new FileNotFoundException("dotnet host required for the hosted ETW probe is unavailable.", dotnet);
+    string assembly = System.Reflection.Assembly.GetEntryAssembly()?.Location ??
+        throw new InvalidOperationException("Smoke assembly path unavailable.");
+    WindowsAppContainerProcessHostV1.SandboxLease lease = WindowsAppContainerProcessHostV1.CreateFreshSandbox();
+    try
+    {
+        string tools = Path.Combine(lease.Path, "tools");
+        string app = Path.Combine(lease.Path, "app");
+        string input = Path.Combine(lease.Path, "input");
+        string output = Path.Combine(lease.Path, "output");
+        Directory.CreateDirectory(tools);
+        Directory.CreateDirectory(app);
+        Directory.CreateDirectory(input);
+        Directory.CreateDirectory(output);
+        File.Copy(dotnet, Path.Combine(tools, "dotnet.exe"));
+        string dotnetRoot = Path.GetDirectoryName(dotnet)!;
+        string runtime = Path.Combine(dotnetRoot, "shared", "Microsoft.NETCore.App", Environment.Version.ToString());
+        string fxrRoot = Path.Combine(dotnetRoot, "host", "fxr");
+        if (!Directory.Exists(runtime) || !Directory.Exists(fxrRoot))
+            throw new DirectoryNotFoundException("Matching .NET runtime and hostfxr are required for hosted ETW smoke.");
+        string fxr = Directory.GetDirectories(fxrRoot).OrderByDescending(Path.GetFileName, StringComparer.OrdinalIgnoreCase).First();
+        CopyDirectory(fxr, Path.Combine(tools, "host", "fxr", Path.GetFileName(fxr)!));
+        CopyDirectory(runtime, Path.Combine(tools, "shared", "Microsoft.NETCore.App", Environment.Version.ToString()));
+        CopyDirectory(AppContext.BaseDirectory, app);
+
+        string stagedAssembly = Path.Combine(app, Path.GetFileName(assembly));
+        string stagedDotnet = Path.Combine(tools, "dotnet.exe");
+        string response = Path.Combine(input, "probe.rsp");
+        string source = Path.Combine(input, "Probe.cs");
+        File.WriteAllText(response, "--bounded-hosted-read-probe", new System.Text.UTF8Encoding(false));
+        File.WriteAllText(source, "internal static class Probe { }", new System.Text.UTF8Encoding(false));
+        var startInfo = new ProcessStartInfo(stagedDotnet)
+        {
+            WorkingDirectory = tools,
+            UseShellExecute = false
+        };
+        startInfo.ArgumentList.Add(stagedAssembly);
+        startInfo.ArgumentList.Add("--appcontainer-file-read-probe");
+        startInfo.ArgumentList.Add("@" + response);
+        startInfo.ArgumentList.Add(source);
+        var invocation = new WindowsCscEtwInvocation(startInfo, response, [response, source], TimeSpan.FromSeconds(60));
+
+        WindowsCscEtwResult observed = await WindowsCscEtwObserver.ObserveHostedChildAsync(invocation,
+            (onSuspended, cancellation) => WindowsAppContainerProcessHostV1.Run(
+                new WindowsAppContainerProcessHostV1.Request(
+                    lease, stagedDotnet,
+                    [stagedAssembly, "--appcontainer-file-read-probe", "@" + response, source],
+                    tools,
+                    ImmutableDictionary<string, string>.Empty
+                        .Add("DOTNET_ROOT", tools)
+                        .Add("DOTNET_ROOT_X64", tools)
+                        .Add("DOTNET_MULTILEVEL_LOOKUP", "0")
+                        .Add("DOTNET_CLI_TELEMETRY_OPTOUT", "1")
+                        .Add("TEMP", output)
+                        .Add("TMP", output),
+                    [new(tools), new(app), new(input)], [new(output)], 70, 256L << 20)
+                {
+                    CancellationToken = cancellation,
+                    SuspendedChildCreated = onSuspended
+                }));
+
+        if (!observed.Accepted)
+        {
+            Console.WriteLine(JsonSerializer.Serialize(new
+            {
+                status = "Refused",
+                reason = observed.Refusal ?? "HostedEtwObservationRefused",
+                scope = "OptInSmokeOnly; no Csc; no semantic-consumption or qualification claim"
+            }));
+            return 2;
+        }
+
+        Console.WriteLine("PASS hosted child ETW read smoke: real AppContainer callback identity matched ETW PID+creation time and full executable path; " +
+            "bounded allowlisted reads and cleanup verified. CandidateOnly; no Csc semantic-consumption or qualification claim.");
+        Console.WriteLine(WindowsCscEtwObserver.SerializeAcceptedReceipt(observed));
+        return 0;
+    }
+    finally
+    {
+        lease.Close();
+    }
+
+    static void CopyDirectory(string source, string destination)
+    {
+        Directory.CreateDirectory(destination);
+        foreach (string file in Directory.GetFiles(source))
+            File.Copy(file, Path.Combine(destination, Path.GetFileName(file)));
         foreach (string directory in Directory.GetDirectories(source))
             CopyDirectory(directory, Path.Combine(destination, Path.GetFileName(directory)));
     }

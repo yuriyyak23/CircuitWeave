@@ -1,4 +1,6 @@
 using System.Security.Cryptography;
+using System.Reflection.Metadata;
+using System.Reflection.PortableExecutable;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using CircuitWeave.Cli;
@@ -33,6 +35,45 @@ internal static class CscAnalyzerPeRoleClassifierDiagnosticV1Fixtures
         byte[] noClosure = Compile("NoClosure", "public class Candidate : Microsoft.CodeAnalysis.ISourceGenerator { }", contracts);
         Assert("missing Roslyn dependency", "Unknown", "UnresolvedMetadataAncestry",
             CSharpHlsAnalyzerPeRoleClassifierDiagnosticV1.Classify("candidate.dll", noClosure, Sha(noClosure), []));
+
+        byte[] v414Contracts = Compile("Microsoft.CodeAnalysis", """
+            [assembly: System.Reflection.AssemblyVersion("4.14.0.0")]
+            namespace Microsoft.CodeAnalysis { public interface ISourceGenerator { } }
+            """);
+        byte[] v512Contracts = Compile("Microsoft.CodeAnalysis", """
+            [assembly: System.Reflection.AssemblyVersion("5.12.0.0")]
+            namespace Microsoft.CodeAnalysis { public interface ISourceGenerator { } }
+            """);
+        byte[] aliasCandidate = Compile("AliasCandidate", """
+            [assembly: System.Reflection.AssemblyVersion("1.0.0.0")]
+            public class Candidate : Microsoft.CodeAnalysis.ISourceGenerator { }
+            """, v414Contracts);
+        string requesterIdentity = Identity(aliasCandidate);
+        string requestedV414Identity = Identity(v414Contracts);
+        string targetV512Identity = Identity(v512Contracts);
+        var targetV512Pin = Pin("Microsoft.CodeAnalysis.v5_12.dll", v512Contracts);
+        var exactObservedAlias = new CSharpHlsAnalyzerPeReferenceAlias(
+            EventId: 291,
+            Success: true,
+            RequestingAssemblyIdentity: requesterIdentity,
+            RequestedAssemblyIdentity: requestedV414Identity,
+            TargetAssemblyIdentity: targetV512Identity,
+            ResultPath: Path.Combine("sdk", "Roslyn", "bincore", "Microsoft.CodeAnalysis.dll"),
+            ResultByteLength: v512Contracts.LongLength,
+            TargetSha256: targetV512Pin.Sha256);
+        Assert("run-bound exact AssemblyRef alias", "SourceGenerator", "ResolvedSourceGeneratorInterfaceAncestry",
+            CSharpHlsAnalyzerPeRoleClassifierDiagnosticV1.Classify("AliasCandidate.dll", aliasCandidate, Sha(aliasCandidate),
+                [targetV512Pin], [exactObservedAlias]));
+        Assert("wrong alias requester does not fall back", "Unknown", "UnresolvedMetadataAncestry",
+            CSharpHlsAnalyzerPeRoleClassifierDiagnosticV1.Classify("AliasCandidate.dll", aliasCandidate, Sha(aliasCandidate),
+                [targetV512Pin], [exactObservedAlias with { RequestingAssemblyIdentity = "OtherAnalyzer,Version=1.0.0.0,Culture=neutral,PublicKeyToken=null" }]));
+        Assert("wrong requested identity does not fall back", "Unknown", "UnresolvedMetadataAncestry",
+            CSharpHlsAnalyzerPeRoleClassifierDiagnosticV1.Classify("AliasCandidate.dll", aliasCandidate, Sha(aliasCandidate),
+                [targetV512Pin], [exactObservedAlias with { RequestedAssemblyIdentity = "Microsoft.CodeAnalysis,Version=4.15.0.0,Culture=neutral,PublicKeyToken=null" }]));
+        Assert("wrong observed target pin refuses alias", "Unknown", "MalformedOrUnresolvedMetadata",
+            CSharpHlsAnalyzerPeRoleClassifierDiagnosticV1.Classify("AliasCandidate.dll", aliasCandidate, Sha(aliasCandidate),
+                [targetV512Pin], [exactObservedAlias with { TargetSha256 = new string('0', 64) }]));
+
         byte[] supportOnly = Compile("SupportOnly", "public class Support { }");
         Assert("support is never inferred", "Unknown", "NoRecognizedRoslynRole",
             CSharpHlsAnalyzerPeRoleClassifierDiagnosticV1.Classify("support.dll", supportOnly, Sha(supportOnly), []));
@@ -85,6 +126,17 @@ internal static class CscAnalyzerPeRoleClassifierDiagnosticV1Fixtures
 
     private static CSharpHlsAnalyzerPeClosureImage Pin(string name, byte[] bytes) => new(name, bytes, Sha(bytes));
     private static string Sha(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
+
+    private static string Identity(byte[] image)
+    {
+        using PEReader pe = new(new MemoryStream(image, writable: false));
+        MetadataReader metadata = pe.GetMetadataReader();
+        AssemblyDefinition definition = metadata.GetAssemblyDefinition();
+        string name = metadata.GetString(definition.Name);
+        string culture = definition.Culture.IsNil ? "neutral" : metadata.GetString(definition.Culture);
+        string token = metadata.GetBlobBytes(definition.PublicKey).Length == 0 ? "null" : "unsupported-public-key-token";
+        return $"{name},Version={definition.Version},Culture={culture},PublicKeyToken={token}";
+    }
 
     private sealed class ByteArrayComparer : IEqualityComparer<byte[]>
     {

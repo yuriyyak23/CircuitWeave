@@ -29,8 +29,24 @@ public static class Program
             return CSharpHlsProjectCaptureCommand.Run(args);
         if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "resolve-target-analyzers")
             return CSharpHlsTargetResolvedAnalyzerInventoryV1Command.Run(args);
+        if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "resolve-target-analyzers-v2")
+            return CSharpHlsTargetResolvedAnalyzerInventoryV1Command.RunV2(args);
         if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "classify-analyzer-roles")
             return CSharpHlsAnalyzerPeRoleClassificationCommand.Run(args);
+        if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "classify-analyzer-roles-v2")
+            return CSharpHlsAnalyzerPeRoleClassificationCommand.RunV2(args);
+        if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "runtime-binding-closure")
+            return CSharpHlsRuntimeBindingClosureCommand.Run(args);
+        if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "runtime-binding-closure-v2")
+            return CSharpHlsRuntimeBindingClosureCommand.RunV2(args);
+        if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "csc-analyzer-invocation-crosswalk")
+            return CSharpHlsCscAnalyzerInvocationCrosswalkDiagnosticV1.Run(args);
+        if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "csc-analyzer-invocation-crosswalk-v2")
+            return CSharpHlsCscAnalyzerInvocationCrosswalkDiagnosticV2.Run(args);
+        if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "analyzer-timing-diagnostic-v1")
+            return CSharpHlsAnalyzerTimingDiagnosticV1.Run(args);
+        if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "verify-retained-analyzer-capture")
+            return CSharpHlsRetainedAnalyzerCaptureDiagnosticReaderV1.Run(args);
         if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "review-imports")
             return CSharpHlsImportReviewCommand.Run(args);
         if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "review-import-effects")
@@ -69,9 +85,19 @@ public static class Program
                 Available:
                   csharp-hls capture-project --project <absolute.csproj> --tfm <net10.0|net11.0> --configuration <Debug|Release> --reference-pack <matching-ref-dir> --output <new-capture.json> [--dotnet-root <pinned-sdk-root>] [--graph-root <absolute-dir>]
                   csharp-hls resolve-target-analyzers --project <csproj> --project-capture <capture-v7.json> --project-assets <project.assets.json> --run-manifest <run-manifest.json> --run-manifest-sha256 <external-sha256> --package-root <restored-package-root> --output <new-inventory.json> [--dotnet-root <pinned-sdk-root>]
+                  csharp-hls resolve-target-analyzers-v2 --run-manifest <run-manifest-v6.json> --run-manifest-sha256 <external-sha256> --output <new-inventory.json>
                       DiagnosticOnly resolver inventory; no restore, CoreCompile, Csc, request admission or compiler-input claim.
                   csharp-hls classify-analyzer-roles --run-manifest <run-manifest.json> --run-manifest-sha256 <external-sha256> --target-inventory <inventory-v1.json> --target-inventory-sha256 <external-sha256> --dotnet-root <pinned-dotnet-root> --output <new-report.json>
+                  csharp-hls classify-analyzer-roles-v2 --run-manifest <run-manifest-v6.json> --run-manifest-sha256 <external-sha256> --target-inventory <inventory-v1.json> --target-inventory-sha256 <external-sha256> --dotnet-root <pinned-dotnet-root> --output <new-report.json>
                       DiagnosticOnly PE role classification of exact Csc analyzer images against one pinned Roslyn contract image; no dependency-closure or generator-execution claim.
+                  csharp-hls runtime-binding-closure --run-manifest <run-manifest.json> --run-manifest-sha256 <external-sha256> --target-inventory <inventory.json> --target-inventory-sha256 <external-sha256> --role-report <roles.json> --role-report-sha256 <external-sha256> --dotnet-root <absolute-sdk-root> --output <new-report.json>
+                  csharp-hls runtime-binding-closure-v2 --run-manifest <run-manifest-v6.json> --run-manifest-sha256 <external-sha256> --target-inventory <inventory.json> --target-inventory-sha256 <external-sha256> --role-report <roles.json> --role-report-sha256 <external-sha256> --dotnet-root <absolute-sdk-root> --output <new-report.json>
+                      DiagnosticOnly runtime AssemblyRef/binder graph with exact image/path pins; does not establish mapped bytes, SDK closure, callbacks, signed output, or admission.
+                  csharp-hls csc-analyzer-invocation-crosswalk --run-manifest <manifest.json> --run-manifest-sha256 <external-sha256> --target-inventory <inventory.json> --target-inventory-sha256 <external-sha256> --role-report <roles.json> --role-report-sha256 <external-sha256> --output <new-report.json>
+                  csharp-hls analyzer-timing-diagnostic-v1 --run-manifest <manifest-v6.json> --run-manifest-sha256 <external-sha256> --output <new-report.json>
+                      Parse the exact pinned Russian Csc /reportanalyzer generator timing table; compiler-reported only, never admission or callback proof.
+                  csharp-hls verify-retained-analyzer-capture --bundle <bundle-dir> --receipt-sha256 <external-sha256> --output <new-report.json>
+                      DiagnosticOnly comparison of Csc analyzer roots against evaluated generator inputs, target images and PE roles; never admits generator evidence.
                   csharp-hls review-imports --project <absolute.csproj> --graph-root <absolute-dir> --output <new-review.json>
                       Static bounded import review only: no SDK/MSBuild evaluation, capture, or request; all effects remain Unreviewed/NotAdmitted.
                   csharp-hls review-import-effects --review <review-v1-or-v2.json> --review-sha256 <external-pin> --output <new-crosswalk.json>

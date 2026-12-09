@@ -1,0 +1,487 @@
+using System.Numerics;
+using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
+using System.Diagnostics;
+using CircuitWeave.Bindings;
+using CircuitWeave.Contracts;
+using CircuitWeave.Frontend.Roslyn;
+using CircuitWeave.HWIR;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.Emit;
+
+static void Require(bool condition, string message)
+{
+    if (!condition) throw new InvalidOperationException(message);
+}
+
+static string Sha(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
+
+static string DotnetSdkVersion()
+{
+    ProcessStartInfo start = new("dotnet")
+    {
+        UseShellExecute = false,
+        RedirectStandardOutput = true,
+        RedirectStandardError = true,
+        CreateNoWindow = true
+    };
+    start.ArgumentList.Add("--version");
+    using Process process = Process.Start(start) ?? throw new InvalidOperationException("Could not start dotnet --version.");
+    if (!process.WaitForExit(10_000))
+    {
+        process.Kill(entireProcessTree: true);
+        throw new InvalidOperationException("dotnet --version exceeded its 10-second bound.");
+    }
+    string output = process.StandardOutput.ReadToEnd().Trim();
+    string error = process.StandardError.ReadToEnd().Trim();
+    if (process.ExitCode != 0 || !Version.TryParse(output, out _))
+        throw new InvalidOperationException("dotnet --version failed or returned an invalid SDK version: " + error);
+    return output;
+}
+
+const string SourcePath = "candidate/BoundedLoop.cs";
+const string Repository = "urn:circuitweave:candidate-source:bounded-loop";
+const string TypeName = "CandidateBoundedLoop.Words";
+const string AssemblyName = "CW_INT06_BoundedLoop";
+const string Source = """
+    namespace CandidateBoundedLoop
+    {
+        public static class Words
+        {
+            public static byte Loop0(byte seed, byte delta)
+            {
+                byte acc = seed;
+                for (int i = 0; i < 0; i++) acc = unchecked((byte)(acc + delta + i));
+                return acc;
+            }
+
+            public static byte Loop1(byte seed, byte delta)
+            {
+                byte acc = seed;
+                for (int i = 0; i < 1; i++) acc = unchecked((byte)(acc + delta + i));
+                return acc;
+            }
+
+            public static byte Loop16(byte seed, byte delta)
+            {
+                byte acc = seed;
+                for (int i = 0; i < 16; i++) acc = unchecked((byte)(acc + delta + i));
+                return acc;
+            }
+
+            public static byte LoopPair0(byte seed, byte carry)
+            {
+                byte acc = seed, state = carry;
+                for (int i = 0; i < 0; i++) { acc = unchecked((byte)(acc + state + i)); state = unchecked((byte)(state ^ acc)); }
+                return acc;
+            }
+
+            public static byte LoopPair1(byte seed, byte carry)
+            {
+                byte acc = seed, state = carry;
+                for (int i = 0; i < 1; i++) { acc = unchecked((byte)(acc + state + i)); state = unchecked((byte)(state ^ acc)); }
+                return acc;
+            }
+
+            public static byte LoopPair16(byte seed, byte carry)
+            {
+                byte acc = seed, state = carry;
+                for (int i = 0; i < 16; i++) { acc = unchecked((byte)(acc + state + i)); state = unchecked((byte)(state ^ acc)); }
+                return acc;
+            }
+
+            public static byte LoopPair17(byte seed, byte carry)
+            {
+                byte acc = seed, state = carry;
+                for (int i = 0; i < 17; i++) { acc = unchecked((byte)(acc + state + i)); state = unchecked((byte)(state ^ acc)); }
+                return acc;
+            }
+
+            public static byte LoopPairRuntimeBound(int count, byte seed, byte carry)
+            {
+                byte acc = seed, state = carry;
+                for (int i = 0; i < count; i++) { acc = unchecked((byte)(acc + state + i)); state = unchecked((byte)(state ^ acc)); }
+                return acc;
+            }
+
+            public static byte LoopPairWhile(byte seed, byte carry)
+            {
+                byte acc = seed, state = carry; int i = 0;
+                while (i < 16) { acc = unchecked((byte)(acc + state + i)); state = unchecked((byte)(state ^ acc)); i++; }
+                return acc;
+            }
+
+            public static byte LoopPairBreak(byte seed, byte carry)
+            {
+                byte acc = seed, state = carry;
+                for (int i = 0; i < 16; i++) { if (i == 2) break; acc = unchecked((byte)(acc + state + i)); state = unchecked((byte)(state ^ acc)); }
+                return acc;
+            }
+
+            public static byte LoopPairThirdLocal(byte seed, byte carry)
+            {
+                byte acc = seed, state = carry, spare = 1;
+                for (int i = 0; i < 2; i++) { acc = unchecked((byte)(acc + state)); state = unchecked((byte)(state ^ acc)); spare = unchecked((byte)(spare + i)); }
+                return acc;
+            }
+
+            public static byte LoopPairWrongTarget(byte seed, byte carry)
+            {
+                byte acc = seed, state = carry;
+                for (int i = 0; i < 2; i++) { acc = unchecked((byte)(acc + state)); acc = unchecked((byte)(state ^ acc)); }
+                return acc;
+            }
+
+            public static byte LoopPairExtraStatement(byte seed, byte carry)
+            {
+                byte acc = seed, state = carry;
+                for (int i = 0; i < 2; i++) { acc = unchecked((byte)(acc + state)); state = unchecked((byte)(state ^ acc)); acc = unchecked((byte)(acc + 1)); }
+                return acc;
+            }
+
+            public static byte LoopPairChecked(byte seed, byte carry)
+            {
+                byte acc = seed, state = carry;
+                for (int i = 0; i < 2; i++) { acc = checked((byte)(acc + state)); state = unchecked((byte)(state ^ acc)); }
+                return acc;
+            }
+
+            private static byte pairEffectState;
+            private static byte PairEffect(byte value) { pairEffectState++; return value; }
+            public static byte LoopPairEffectful(byte seed, byte carry)
+            {
+                byte acc = seed, state = carry;
+                for (int i = 0; i < 2; i++) { acc = unchecked((byte)(acc + PairEffect(state))); state = unchecked((byte)(state ^ acc)); }
+                return acc;
+            }
+
+            public static byte LoopPairFaulting(byte seed, byte carry)
+            {
+                byte acc = seed, state = carry;
+                for (int i = 0; i < 2; i++) { acc = unchecked((byte)(acc + state / i)); state = unchecked((byte)(state ^ acc)); }
+                return acc;
+            }
+
+            public static byte Loop17(byte seed, byte delta)
+            {
+                byte acc = seed;
+                for (int i = 0; i < 17; i++) acc = unchecked((byte)(acc + delta + i));
+                return acc;
+            }
+
+            public static byte LoopRuntimeBound(byte seed, byte delta, byte count)
+            {
+                byte acc = seed;
+                for (int i = 0; i < count; i++) acc = unchecked((byte)(acc + delta + i));
+                return acc;
+            }
+
+            public static byte LoopWhile(byte seed, byte delta)
+            {
+                byte acc = seed;
+                int i = 0;
+                while (i < 16) { acc = unchecked((byte)(acc + delta + i)); i++; }
+                return acc;
+            }
+
+            public static byte LoopBreak(byte seed, byte delta)
+            {
+                byte acc = seed;
+                for (int i = 0; i < 16; i++)
+                {
+                    if (i == 2) break;
+                    acc = unchecked((byte)(acc + delta + i));
+                }
+                return acc;
+            }
+
+            private static byte state;
+            private static byte SideEffect(byte value) { state++; return value; }
+
+            public static byte LoopEffectful(byte seed, byte delta)
+            {
+                byte acc = seed;
+                for (int i = 0; i < 16; i++) acc = unchecked((byte)(acc + SideEffect(delta) + i));
+                return acc;
+            }
+        }
+    }
+    """;
+
+byte[] coreBytes = File.ReadAllBytes(typeof(object).Assembly.Location);
+byte[] sourceBytes = Encoding.UTF8.GetBytes(Source);
+string sourceSha256 = Sha(sourceBytes);
+string sdkVersion = DotnetSdkVersion();
+var toolchain = new HwToolchainIdentity(sdkVersion, "15.0", "hwp-scalar-v1", "circt",
+    typeof(CSharpCompilation).Assembly.GetName().Version!.ToString());
+
+PinnedRoslynCandidateInputs Inputs(string sourceText = Source) => new(SourcePath, AssemblyName,
+    [(SourcePath, Encoding.UTF8.GetBytes(sourceText), Sha(Encoding.UTF8.GetBytes(sourceText)))], [("refs/corelib.dll", coreBytes, Sha(coreBytes))],
+    languageVersion: "15.0", outputType: "Library");
+
+PrototypeRoslynCandidateResult Extract(string method, string[] parameters)
+    => ExtractFromSource(Source, method, parameters);
+
+PrototypeRoslynCandidateResult ExtractFromSource(string sourceText, string method, string[] parameters)
+{
+    PinnedRoslynCandidateInputs inputs = Inputs(sourceText);
+    HardwareBindingSource source = inputs.DescribeSource(Repository, "NotEstablished", TypeName,
+        method, parameters, "System.Byte");
+    var binding = new HardwareBindingEntry
+    {
+        BindingId = "s2-static-byte-loop-" + method.ToLowerInvariant(),
+        Source = source,
+        Hardware = new HardwareBindingHardware
+        {
+            Kind = "combinational", SemanticId = "bounded_static_byte_loop",
+            ModuleName = "bounded_static_byte_loop_" + method.ToLowerInvariant(),
+            ResultWidth = 8, Signedness = "unsigned", Overflow = "wrap",
+            LatencyCycles = 0, InitiationInterval = 1
+        },
+        Policy = new HardwareBindingPolicy { LanguageProfile = "hwp-scalar-v1" }
+    };
+    string selector = TypeName + "." + method + "(" + string.Join(',', parameters) + "):System.Byte";
+    return new BoundedRoslynHardwareFrontend(inputs)
+        .ExtractPrototypeCandidate(inputs.CreateRequest(toolchain, selector), binding);
+}
+
+Func<byte, byte, byte> CompileOracle(string methodName)
+{
+    CSharpCompilation compilation = CSharpCompilation.Create("IndependentOracle_BoundedLoop_" + methodName,
+        [CSharpSyntaxTree.ParseText(Source,
+            new CSharpParseOptions(LanguageVersion.CSharp15), SourcePath, Encoding.UTF8)],
+        [MetadataReference.CreateFromImage(coreBytes)],
+        new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary,
+            deterministic: true, checkOverflow: false));
+    using MemoryStream image = new();
+    EmitResult result = compilation.Emit(image);
+    Require(result.Success, "Independent loop oracle failed: " + string.Join(" | ",
+        result.Diagnostics.Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error).Take(8)));
+    Type type = Assembly.Load(image.ToArray()).GetType(TypeName)!;
+    MethodInfo method = type.GetMethod(methodName, [typeof(byte), typeof(byte)])
+        ?? throw new InvalidOperationException("Exact (byte, byte) oracle method was not found: " + methodName);
+    return method.CreateDelegate<Func<byte, byte, byte>>();
+}
+
+BigInteger Evaluate(HwDesign design, byte seed, byte delta)
+{
+    HwModule module = design.Modules.Single();
+    Dictionary<string, BigInteger> values = new(StringComparer.Ordinal);
+    Dictionary<string, HwBitVectorType> valueTypes = new(StringComparer.Ordinal);
+    HwPortContract[] ports = module.Ports.Where(port => port.Direction == HwPortDirection.Input).ToArray();
+    Require(ports.Length == 2, "Loop candidate must have exactly two byte inputs.");
+    values.Add(ports[0].Name, seed);
+    values.Add(ports[1].Name, delta);
+    valueTypes.Add(ports[0].Name, ports[0].Type);
+    valueTypes.Add(ports[1].Name, ports[1].Type);
+
+    foreach (HwNode node in module.Nodes)
+    {
+        switch (node)
+        {
+            case HwConstantNode constant:
+                values.Add(constant.Id, Convert.ToInt64(constant.BitPattern, 2));
+                valueTypes.Add(constant.Id, constant.Type);
+                break;
+            case HwOperationNode operation:
+            {
+                BigInteger[] operands = operation.Operands.Select(id => values[id]).ToArray();
+                BigInteger value = operation.Opcode switch
+                {
+                    "add" => operands[0] + operands[1],
+                    "sub" => operands[0] - operands[1],
+                    "xor" => operands[0] ^ operands[1],
+                    "or" => operands[0] | operands[1],
+                    "trunc" or "zext" or "bitcast" => operands[0],
+                    _ => throw new InvalidOperationException("Unsupported bounded-loop HWIR opcode: " + operation.Opcode)
+                };
+                BigInteger mask = (BigInteger.One << operation.ResultType.Width) - BigInteger.One;
+                values.Add(operation.Id, value & mask);
+                valueTypes.Add(operation.Id, operation.ResultType);
+                break;
+            }
+        }
+    }
+
+    HwOutputDriveNode output = module.Nodes.OfType<HwOutputDriveNode>().Single();
+    return values[output.Value];
+}
+
+PrototypeRoslynCandidateResult[] accepted = [Extract("Loop0", ["System.Byte", "System.Byte"]),
+    Extract("Loop1", ["System.Byte", "System.Byte"]), Extract("Loop16", ["System.Byte", "System.Byte"])];
+int oracleVectors = 0;
+string[] methods = ["Loop0", "Loop1", "Loop16"];
+FailClosedHardwareIrValidator validator = new();
+for (int index = 0; index < accepted.Length; index++)
+{
+    PrototypeRoslynCandidateResult candidate = accepted[index];
+    string methodName = methods[index];
+    Require(candidate.Status == "CandidateOnly" && candidate.SourceRevision == "NotEstablished" &&
+        candidate.Extraction.Admission.Verdict == HwAdmissionVerdict.Admitted &&
+        candidate.Extraction.CandidateDesign is not null,
+        methodName + " exact static-loop candidate refused: " + string.Join(" | ",
+            candidate.Extraction.Admission.Diagnostics.Select(diagnostic => diagnostic.Code + ":" + diagnostic.Message)));
+
+    HwDesign design = candidate.Extraction.CandidateDesign!;
+    HwPrototypeValidationResult validation = validator.ValidatePrototypeCandidate(design);
+    Require(validation.Accepted && validation.Validated is { Status: "CandidateOnly" } &&
+            validation.Validated.ProvenanceGaps.Contains("git-commit", StringComparer.Ordinal),
+        methodName + " candidate must pass fail-closed prototype validation and retain the commit gap.");
+    HwPrototypeValidatedDesign validatedDesign = validation.Validated!;
+
+    Func<byte, byte, byte> oracle = CompileOracle(methodName);
+    for (int seed = byte.MinValue; seed <= byte.MaxValue; seed++)
+    for (int delta = byte.MinValue; delta <= byte.MaxValue; delta++)
+    {
+        byte actual = (byte)Evaluate(design, (byte)seed, (byte)delta);
+        byte expected = oracle((byte)seed, (byte)delta);
+        Require(actual == expected,
+            $"{methodName} independent C# oracle mismatch seed={seed}, delta={delta}: {actual} != {expected}.");
+        oracleVectors++;
+    }
+
+    PrototypeCandidatePayloadV1 payload = PrototypeCandidatePayloadV1Codec.Create(validatedDesign);
+    byte[] payloadBytes = PrototypeCandidatePayloadV1Codec.Serialize(payload);
+    var decoded = PrototypeCandidatePayloadV1Codec.Deserialize(payloadBytes);
+    Require(payloadBytes.SequenceEqual(PrototypeCandidatePayloadV1Codec.Serialize(decoded.Artifact)) &&
+            decoded.Candidate.CandidateDesignDigest == validatedDesign.CandidateDesignDigest,
+        methodName + " CandidateOnly payload must round-trip byte-exactly.");
+
+    HwValidationResult strict = validator.Validate(design);
+    Require(!strict.Accepted && strict.Validated is null,
+        methodName + " with NotEstablished source revision must not enter strict validation.");
+}
+
+HwDesign loop16Design = accepted[2].Extraction.CandidateDesign!;
+HwModule loop16Module = loop16Design.Modules.Single();
+string[] accumulatorVersions = loop16Module.Nodes.OfType<HwOperationNode>()
+    .Where(node => node.Opcode == "trunc" && node.ResultType.Width == 8).Select(node => node.Id).ToArray();
+Require(accumulatorVersions.Length == 16, "Loop16 must emit exactly 16 byte accumulator versions.");
+HwDesign offByOneMutant = loop16Design with
+{
+    Modules = loop16Design.Modules.Select(module => module with
+    {
+        Nodes = module.Nodes.Select(node => node is HwOutputDriveNode output && output.OutputPort == "result"
+            ? output with { Value = accumulatorVersions[^2] }
+            : node).ToArray()
+    }).ToArray()
+};
+HwDesign wrongStepMutant = loop16Design with
+{
+    Modules = loop16Design.Modules.Select(module => module with
+    {
+        Nodes = module.Nodes.Select(node => node is HwConstantNode constant && constant.Type.Width == 32 &&
+            Convert.ToUInt32(constant.BitPattern, 2) == 2
+                ? constant with { BitPattern = Convert.ToString(3, 2).PadLeft(constant.Type.Width, '0') }
+                : node).ToArray()
+    }).ToArray()
+};
+HwDesign wrongInitialMutant = loop16Design with
+{
+    Modules = loop16Design.Modules.Select(module => module with
+    {
+        Nodes = module.Nodes.Select(node => node is HwConstantNode constant && constant.Type.Width == 32 &&
+            Convert.ToUInt32(constant.BitPattern, 2) == 0
+                ? constant with { BitPattern = Convert.ToString(1, 2).PadLeft(constant.Type.Width, '0') }
+                : node).ToArray()
+    }).ToArray()
+};
+Func<byte, byte, byte> loop16Oracle = CompileOracle("Loop16");
+bool Detects(HwDesign mutant) => Enumerable.Range(0, 256).Any(seed => Enumerable.Range(0, 256)
+    .Any(delta => (byte)Evaluate(mutant, (byte)seed, (byte)delta) != loop16Oracle((byte)seed, (byte)delta)));
+Require(Detects(offByOneMutant), "Independent oracle did not detect the one-iteration-short HWIR mutation.");
+Require(Detects(wrongStepMutant), "Independent oracle did not detect the induction-step HWIR mutation.");
+Require(Detects(wrongInitialMutant), "Independent oracle did not detect the induction-initial-value HWIR mutation.");
+
+PrototypeRoslynCandidateResult[] pairAccepted = [Extract("LoopPair0", ["System.Byte", "System.Byte"]),
+    Extract("LoopPair1", ["System.Byte", "System.Byte"]), Extract("LoopPair16", ["System.Byte", "System.Byte"])];
+string[] pairMethods = ["LoopPair0", "LoopPair1", "LoopPair16"];
+foreach (int index in Enumerable.Range(0, pairAccepted.Length))
+{
+    PrototypeRoslynCandidateResult candidate = pairAccepted[index];
+    string methodName = pairMethods[index];
+    Require(candidate.Status == "CandidateOnly" && candidate.SourceRevision == "NotEstablished" &&
+        candidate.Extraction.Admission.Verdict == HwAdmissionVerdict.Admitted && candidate.Extraction.CandidateDesign is not null,
+        methodName + " exact two-local recurrence candidate refused: " + string.Join(" | ",
+            candidate.Extraction.Admission.Diagnostics.Select(diagnostic => diagnostic.Code + ":" + diagnostic.Message)));
+    HwDesign design = candidate.Extraction.CandidateDesign!;
+    HwPrototypeValidationResult validation = validator.ValidatePrototypeCandidate(design);
+    Require(validation.Accepted && validation.Validated is { Status: "CandidateOnly" } &&
+            validation.Validated.ProvenanceGaps.Contains("git-commit", StringComparer.Ordinal),
+        methodName + " recurrence must pass CandidateOnly validation with the commit provenance gap.");
+    Func<byte, byte, byte> oracle = CompileOracle(methodName);
+    for (int seed = 0; seed <= byte.MaxValue; seed++)
+    for (int carry = 0; carry <= byte.MaxValue; carry++)
+    {
+        byte actual = (byte)Evaluate(design, (byte)seed, (byte)carry);
+        byte expected = oracle((byte)seed, (byte)carry);
+        Require(actual == expected, $"{methodName} independent C# oracle mismatch seed={seed}, carry={carry}: {actual} != {expected}.");
+        oracleVectors++;
+    }
+    PrototypeCandidatePayloadV1 payload = PrototypeCandidatePayloadV1Codec.Create(validation.Validated!);
+    byte[] bytes = PrototypeCandidatePayloadV1Codec.Serialize(payload);
+    var decoded = PrototypeCandidatePayloadV1Codec.Deserialize(bytes);
+    Require(bytes.SequenceEqual(PrototypeCandidatePayloadV1Codec.Serialize(decoded.Artifact)) &&
+            decoded.Candidate.CandidateDesignDigest == validation.Validated!.CandidateDesignDigest,
+        methodName + " CandidateOnly payload must round-trip byte-exactly.");
+    Require(!validator.Validate(design).Accepted,
+        methodName + " sourceRevision NotEstablished must remain ineligible for strict HWIR validation.");
+}
+
+HwDesign pair16Design = pairAccepted[2].Extraction.CandidateDesign!;
+HwOperationNode[] pairAdds = pair16Design.Modules.Single().Nodes.OfType<HwOperationNode>().Where(node => node.Opcode == "add").ToArray();
+HwOperationNode[] pairXors = pair16Design.Modules.Single().Nodes.OfType<HwOperationNode>().Where(node => node.Opcode == "xor").ToArray();
+Require(pairXors.Length == 16 && pairAdds.Length >= 16, "LoopPair16 must retain two ordered updates per iteration.");
+HwDesign pairFirstMutation = pair16Design with { Modules = pair16Design.Modules.Select(module => module with
+{
+    Nodes = module.Nodes.Select(node => node is HwOperationNode operation && operation.Id == pairAdds[^1].Id
+        ? operation with { Opcode = "sub" } : node).ToArray()
+}).ToArray() };
+HwDesign pairSecondMutation = pair16Design with { Modules = pair16Design.Modules.Select(module => module with
+{
+    Nodes = module.Nodes.Select(node => node is HwOperationNode operation && operation.Id == pairXors[^2].Id
+        ? operation with { Opcode = "or" } : node).ToArray()
+}).ToArray() };
+Func<byte, byte, byte> pairOracle = CompileOracle("LoopPair16");
+bool PairMutationDetected(HwDesign mutant) => Enumerable.Range(0, 256).Any(seed => Enumerable.Range(0, 256)
+    .Any(carry => (byte)Evaluate(mutant, (byte)seed, (byte)carry) != pairOracle((byte)seed, (byte)carry)));
+Require(PairMutationDetected(pairFirstMutation), "Independent oracle did not detect first recurrence mutation.");
+Require(PairMutationDetected(pairSecondMutation), "Independent oracle did not detect second recurrence mutation.");
+
+string pairReordered = Source.Replace(
+    "acc = unchecked((byte)(acc + state + i)); state = unchecked((byte)(state ^ acc));",
+    "state = unchecked((byte)(state ^ acc)); acc = unchecked((byte)(acc + state + i));", StringComparison.Ordinal);
+Require(pairReordered != Source, "Pair assignment-order mutation fixture was not applied.");
+PrototypeRoslynCandidateResult reordered = ExtractFromSource(pairReordered, "LoopPair16", ["System.Byte", "System.Byte"]);
+Require(reordered.Extraction.Admission.Verdict == HwAdmissionVerdict.Refused && reordered.Extraction.CandidateDesign is null,
+    "Reordered recurrence updates must be refused.");
+
+foreach ((string method, string[] parameters) in new[]
+{
+    ("Loop17", new[] { "System.Byte", "System.Byte" }),
+    ("LoopRuntimeBound", new[] { "System.Byte", "System.Byte", "System.Byte" }),
+    ("LoopWhile", new[] { "System.Byte", "System.Byte" }),
+    ("LoopBreak", new[] { "System.Byte", "System.Byte" }),
+    ("LoopEffectful", new[] { "System.Byte", "System.Byte" })
+    , ("LoopPair17", new[] { "System.Byte", "System.Byte" })
+    , ("LoopPairRuntimeBound", new[] { "System.Int32", "System.Byte", "System.Byte" })
+    , ("LoopPairWhile", new[] { "System.Byte", "System.Byte" })
+    , ("LoopPairBreak", new[] { "System.Byte", "System.Byte" })
+    , ("LoopPairThirdLocal", new[] { "System.Byte", "System.Byte" })
+    , ("LoopPairWrongTarget", new[] { "System.Byte", "System.Byte" })
+    , ("LoopPairExtraStatement", new[] { "System.Byte", "System.Byte" })
+    , ("LoopPairChecked", new[] { "System.Byte", "System.Byte" })
+    , ("LoopPairFaulting", new[] { "System.Byte", "System.Byte" })
+    , ("LoopPairEffectful", new[] { "System.Byte", "System.Byte" })
+})
+{
+    PrototypeRoslynCandidateResult refused = Extract(method, parameters);
+    Require(refused.Extraction.Admission.Verdict == HwAdmissionVerdict.Refused &&
+            refused.Extraction.CandidateDesign is null,
+        "Unsupported loop form was admitted: " + method);
+}
+
+Console.WriteLine($"PASS S2 static scalar and two-local recurrence loops: {oracleVectors} independent C# vectors over literal bounds 0/1/16; scalar init/step/off-by-one and recurrence/order mutations covered; N=17/runtime/while/break/third-local/wrong-target/extra/checked/faulting/effectful forms refused; CandidateOnly validation and payload byte-roundtrip PASS; sourceRevision=NotEstablished; strict canonical HWIR/RTL=NotRun.");
+Console.WriteLine($"SDK={sdkVersion}; SOURCE_SHA256={sourceSha256}; exact source bytes={sourceBytes.Length}; design ids={string.Join(',', accepted.Concat(pairAccepted).Select(candidate => candidate.Extraction.CandidateDesign!.Modules[0].Id))}");

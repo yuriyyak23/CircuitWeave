@@ -7,6 +7,7 @@ using Microsoft.Diagnostics.Tracing;
 using Microsoft.Diagnostics.Tracing.Parsers;
 using Microsoft.Diagnostics.Tracing.Parsers.Kernel;
 using Microsoft.Diagnostics.Tracing.Session;
+using CircuitWeave.Frontend.Roslyn.Bridge;
 
 namespace CircuitWeave.CscFileIoObservation.Smoke;
 
@@ -331,6 +332,257 @@ internal static class WindowsCscEtwObserver
             observation.Receipt!,
             integrity!), null);
     }
+
+#pragma warning disable CA1416 // The API is guarded by OperatingSystem.IsWindows().
+    /// <summary>
+    /// Opt-in smoke adapter for a child created by the capability-free AppContainer host.
+    /// The kernel session is armed before the supplied host launcher runs. The suspended-child
+    /// callback must arrive before resume, and its PID and creation FILETIME must match the real
+    /// ETW process-start event and exact staged executable path. This remains diagnostic smoke
+    /// evidence only; it is not a trusted collector or a producer contract.
+    /// </summary>
+    public static async Task<WindowsCscEtwResult> ObserveHostedChildAsync(
+        WindowsCscEtwInvocation invocation,
+        Func<Action<WindowsAppContainerProcessHostV1.SuspendedChildIdentity>, CancellationToken,
+            WindowsAppContainerProcessHostV1.Result> launchThroughHost,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(invocation);
+        ArgumentNullException.ThrowIfNull(launchThroughHost);
+        if (!OperatingSystem.IsWindows()) return Refuse("WindowsRequired");
+        if (invocation.MaximumDuration <= TimeSpan.Zero || invocation.MaximumDuration > MaximumSupportedDuration)
+            return Refuse("CaptureDurationOutOfRange");
+
+        string? validationRefusal = ValidateInvocation(invocation, out string executablePath,
+            out _, out _, out string[] inputPaths);
+        if (validationRefusal is not null) return Refuse(validationRefusal);
+        using PinnedInputSet? pinnedInputs = PinnedInputSet.TryOpen(inputPaths, out string? pinRefusal);
+        if (pinnedInputs is null) return Refuse(pinRefusal ?? "InputPinUnavailable");
+
+        TraceEventSession? session = null;
+        ETWTraceEventSource? source = null;
+        Task? sourcePump = null;
+        Task<WindowsAppContainerProcessHostV1.Result>? hostTask = null;
+        using var hostCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var state = new CaptureState(pinnedInputs);
+        var timeout = Stopwatch.StartNew();
+        int lost = 0;
+        var parentIdentityReady = new TaskCompletionSource<ulong>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var suspendedIdentityReady = new TaskCompletionSource<WindowsAppContainerProcessHostV1.SuspendedChildIdentity>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var childIdentityReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var childStopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        WindowsAppContainerProcessHostV1.SuspendedChildIdentity? suspendedIdentity = null;
+        WindowsAppContainerProcessHostV1.Result? hostResult = null;
+        int parentPid = Environment.ProcessId;
+
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            session = new TraceEventSession(KernelTraceEventParser.KernelSessionName, null,
+                TraceEventSessionOptions.Create | TraceEventSessionOptions.NoRestartOnCreate)
+            {
+                StopOnDispose = true,
+                BufferSizeMB = KernelBufferMegabytes,
+                CircularBufferMB = 0
+            };
+            if (session.FileName is not null) return Refuse("TraceFileUnexpected");
+            KernelTraceEventParser.Keywords keywords = KernelTraceEventParser.Keywords.Process |
+                KernelTraceEventParser.Keywords.DiskFileIO | KernelTraceEventParser.Keywords.FileIO |
+                KernelTraceEventParser.Keywords.FileIOInit;
+            _ = session.EnableKernelProvider(keywords, KernelTraceEventParser.Keywords.None);
+            source = new ETWTraceEventSource(session.SessionName, TraceEventSourceType.Session);
+            var parser = new KernelTraceEventParser(source, KernelTraceEventParser.ParserTrackingOptions.None);
+
+            parser.ProcessDCStart += data =>
+            {
+                if (state.RefusalCode is not null) return;
+                if (!TraceEventAdapterMapping.TryReadProcessPayloadIdentity(data, 0, true,
+                        out CscProcessIdentityObservation? observed, out string? refusal))
+                {
+                    if (refusal is not null && data.ParentID == parentPid) state.Refuse(refusal);
+                    return;
+                }
+                if (observed!.ProcessId != parentPid) return;
+                if (observed.ProcessKey == 0) { state.Refuse("ParentProcessKeyUnavailable"); return; }
+                state.SetParentProcessKey(observed.ProcessKey);
+                parentIdentityReady.TrySetResult(observed.ProcessKey);
+            };
+
+            parser.ProcessStart += data =>
+            {
+                if (state.RefusalCode is not null || data.ParentID != parentPid) return;
+                if (!TraceEventAdapterMapping.TryReadProcessPayloadIdentity(data, state.ParentProcessKey, true,
+                        out CscProcessIdentityObservation? observed, out string? refusal))
+                {
+                    state.Refuse(refusal ?? "HostedChildIdentityUnavailable");
+                    return;
+                }
+                if (!WindowsEtwPath.PathEquals(observed!.ImagePath, executablePath)) return;
+                if (!suspendedIdentityReady.Task.IsCompletedSuccessfully)
+                {
+                    state.Refuse("EtwStartBeforeSuspendedIdentityBinding");
+                    return;
+                }
+                WindowsAppContainerProcessHostV1.SuspendedChildIdentity expected = suspendedIdentityReady.Task.Result;
+                lock (state.Gate)
+                {
+                    if (observed.ProcessId != expected.ProcessId ||
+                        observed.CreationTimeFileTimeUtc != expected.CreationTimeFileTimeUtc)
+                    {
+                        state.Refuse("HostedEtwProcessIdentityMismatch");
+                        return;
+                    }
+                    if (state.ChildProcessId is not null)
+                    {
+                        state.Refuse("MultipleMatchingHostedChildren");
+                        return;
+                    }
+                    if (!TraceEventAdapterMapping.TryMapProcessStart(observed,
+                            checked((int)expected.ProcessId), parentPid, state.ParentProcessKey,
+                            expected.CreationTimeFileTimeUtc, executablePath,
+                            out ProcessStarted? started, out refusal))
+                    {
+                        state.Refuse(refusal ?? "HostedEtwProcessIdentityMismatch");
+                        return;
+                    }
+                    state.ChildProcessId = observed.ProcessId;
+                    state.ChildProcessKey = observed.ProcessKey;
+                    state.Reducer = new CscFileIoObservationReducer(new CscFileIoObservationPolicy(
+                        parentPid, observed.ProcessId, pinnedInputs.ExpectedInputs, state.ParentProcessKey));
+                    state.Reducer.Observe(started!);
+                    childIdentityReady.TrySetResult();
+                }
+            };
+
+            parser.ProcessStop += data =>
+            {
+                if (!TraceEventAdapterMapping.TryReadProcessPayloadIdentity(data, state.ParentProcessKey, false,
+                        out CscProcessIdentityObservation? observed, out _)) return;
+                lock (state.Gate)
+                {
+                    if (state.ChildProcessId != observed!.ProcessId) return;
+                    if (state.ChildProcessKey != observed.ProcessKey)
+                    {
+                        state.Refuse("HostedEtwProcessIdentityChanged");
+                        return;
+                    }
+                    state.Reducer?.Observe(new ProcessStopped(observed.ProcessId,
+                        data.ExitStatus, observed.ProcessKey));
+                    childStopped.TrySetResult();
+                }
+            };
+
+            parser.FileIOName += data => state.ObserveFileName(data);
+            parser.FileIORead += data => state.ObserveRead(data);
+            parser.FileIOOperationEnd += data => state.ObserveOperationEnd(data);
+            sourcePump = Task.Run(() => source.Process(), CancellationToken.None);
+            ulong capturedParentKey = await parentIdentityReady.Task.WaitAsync(
+                Remaining(timeout, invocation.MaximumDuration), cancellationToken).ConfigureAwait(false);
+            if (capturedParentKey == 0) return Refuse("ParentProcessKeyUnavailable");
+
+            hostTask = Task.Run(() => launchThroughHost(identity =>
+            {
+                if (identity.ProcessId == 0 || identity.CreationTimeFileTimeUtc <= 0 ||
+                    !suspendedIdentityReady.TrySetResult(identity))
+                {
+                    state.Refuse("SuspendedChildIdentityInvalidOrDuplicate");
+                    throw new InvalidOperationException("Suspended child identity callback was invalid or duplicated.");
+                }
+                suspendedIdentity = identity;
+            }, hostCancellation.Token), CancellationToken.None);
+            hostResult = await hostTask.WaitAsync(Remaining(timeout, invocation.MaximumDuration),
+                cancellationToken).ConfigureAwait(false);
+
+            if (!suspendedIdentityReady.Task.IsCompletedSuccessfully || suspendedIdentity is null)
+                state.Refuse("SuspendedChildIdentityMissing");
+            if (hostResult.ProcessId is null || hostResult.CreationTimeFileTimeUtc is null || suspendedIdentity is null ||
+                hostResult.ProcessId.Value != suspendedIdentity.ProcessId ||
+                hostResult.CreationTimeFileTimeUtc.Value != suspendedIdentity.CreationTimeFileTimeUtc)
+                state.Refuse("HostResultIdentityMismatch");
+            if (!hostResult.IsSuccessfulIsolatedCandidate()) state.Refuse("HostOutcomeNotSuccessfulIsolatedCandidate");
+
+            await childIdentityReady.Task.WaitAsync(Remaining(timeout, invocation.MaximumDuration),
+                cancellationToken).ConfigureAwait(false);
+            await childStopped.Task.WaitAsync(TeardownTimeout, cancellationToken).ConfigureAwait(false);
+            await Task.Delay(TimeSpan.FromMilliseconds(200), cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            state.Refuse("CaptureCancelled");
+            hostCancellation.Cancel();
+        }
+        catch (TimeoutException)
+        {
+            state.Refuse("HostedCaptureTimeout");
+            hostCancellation.Cancel();
+        }
+        catch (UnauthorizedAccessException)
+        {
+            state.Refuse("KernelSessionAccessDenied");
+            hostCancellation.Cancel();
+        }
+        catch (Exception)
+        {
+            state.Refuse("HostedEtwObserverFailure");
+            hostCancellation.Cancel();
+        }
+        finally
+        {
+            if (hostTask is { IsCompleted: false })
+            {
+                hostCancellation.Cancel();
+                try { hostResult = await hostTask.WaitAsync(TimeSpan.FromSeconds(20)).ConfigureAwait(false); }
+                catch
+                {
+                    state.Refuse("HostedHostCleanupWaitExceeded");
+                    // This delegate is intentionally the synchronous bounded AppContainer
+                    // host. Do not return to the caller (which owns the sandbox lease) while
+                    // its Job Object may still contain the child.
+                    try { hostResult = await hostTask.ConfigureAwait(false); }
+                    catch { state.Refuse("HostedHostCleanupNotEstablished"); }
+                }
+            }
+            try { session?.Flush(); } catch { }
+            try { session?.Stop(true); } catch { }
+            try { lost = session?.EventsLost ?? 0; } catch { lost = int.MaxValue; }
+            if (sourcePump is not null)
+            {
+                try { await sourcePump.WaitAsync(TeardownTimeout).ConfigureAwait(false); }
+                catch
+                {
+                    try { source?.StopProcessing(); } catch { }
+                    try { await sourcePump.WaitAsync(TeardownTimeout).ConfigureAwait(false); }
+                    catch { state.Refuse("TraceEventConsumerDidNotStop"); }
+                }
+            }
+            try { lost = Math.Max(lost, source?.EventsLost ?? 0); } catch { lost = int.MaxValue; }
+            try { source?.Dispose(); } catch { }
+            try { session?.Dispose(); } catch { }
+        }
+
+        if (lost != 0) state.ObserveEventLoss(lost);
+        if (timeout.Elapsed > invocation.MaximumDuration) state.Refuse("HostedCaptureTimeout");
+        IReadOnlyList<CompilerInputIntegrity>? integrity = pinnedInputs.TryRecheck(out string? integrityRefusal);
+        if (integrity is null) state.Refuse(integrityRefusal ?? "InputIntegrityRecheckFailed");
+        if (state.RefusalCode is not null) return Refuse(state.RefusalCode);
+        if (hostResult is null || !hostResult.IsSuccessfulIsolatedCandidate() || hostResult.ExitCode != 0)
+            return Refuse("HostOutcomeNotSuccessfulIsolatedCandidate");
+
+        CscFileIoResult observation;
+        lock (state.Gate)
+        {
+            if (state.PendingIrpCount != 0) return Refuse("PendingAllowlistedFileIoAtCaptureEnd");
+            if (state.Reducer is null) return Refuse("HostedProcessLifecycleIncomplete");
+            observation = state.Reducer.Complete();
+        }
+        if (!observation.Accepted) return Refuse(observation.Refusal ?? "HostedFileIoObservationRefused");
+        return new WindowsCscEtwResult(new WindowsCscEtwReceipt(
+            ReceiptSchema, "CandidateOnly", "NotEstablishedByEtw",
+            "InputsHashedAndSizedBeforeAndAfter;ReadBytesAreNotExposedByEtw",
+            state.ParentProcessKey, observation.Receipt!, integrity!), null);
+    }
+#pragma warning restore CA1416
 
     public static string SerializeAcceptedReceipt(WindowsCscEtwResult result)
     {

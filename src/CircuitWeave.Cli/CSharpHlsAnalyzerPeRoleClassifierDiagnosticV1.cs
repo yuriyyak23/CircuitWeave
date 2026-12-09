@@ -26,15 +26,22 @@ public static class CSharpHlsAnalyzerPeRoleClassifierDiagnosticV1
     public static CSharpHlsAnalyzerPeRoleResult Classify(
         string path, ReadOnlyMemory<byte> image, string expectedSha256,
         IReadOnlyList<CSharpHlsAnalyzerPeClosureImage> pinnedClosure)
+        => Classify(path, image, expectedSha256, pinnedClosure, []);
+
+    /// <summary>Classifies against pinned images plus exact per-requester aliases backed by successful runtime bind events.</summary>
+    public static CSharpHlsAnalyzerPeRoleResult Classify(
+        string path, ReadOnlyMemory<byte> image, string expectedSha256,
+        IReadOnlyList<CSharpHlsAnalyzerPeClosureImage> pinnedClosure,
+        IReadOnlyList<CSharpHlsAnalyzerPeReferenceAlias> observedAliases)
     {
         string actualSha = Convert.ToHexStringLower(SHA256.HashData(image.Span));
         if (!IsSha(expectedSha256) || !string.Equals(actualSha, expectedSha256, StringComparison.OrdinalIgnoreCase))
             return Result(path, actualSha, "Unknown", "InputShaMismatch");
-        if (image.Length is < 128 or > MaximumImageBytes || pinnedClosure.Count > MaximumClosureImages)
+        if (image.Length is < 128 or > MaximumImageBytes || pinnedClosure.Count > MaximumClosureImages || observedAliases.Count > 64)
             return Result(path, actualSha, "Unknown", "ImageOrClosureLimitExceeded");
         try
         {
-            using var resolver = new Resolver(pinnedClosure);
+            using var resolver = new Resolver(pinnedClosure, observedAliases);
             using AssemblyImage root = resolver.Add(image.ToArray());
             if (!root.Valid) return Result(path, actualSha, "Unknown", "MalformedOrNonManagedPE");
             var state = new WalkState();
@@ -88,7 +95,7 @@ public static class CSharpHlsAnalyzerPeRoleClassifierDiagnosticV1
         string assemblyIdentity = AssemblyIdentity(source.Metadata.GetString(ar.Name), ar.Version,
             ar.Culture.IsNil ? "neutral" : source.Metadata.GetString(ar.Culture),
             PublicKeyToken(source.Metadata.GetBlobBytes(ar.PublicKeyOrToken), (ar.Flags & AssemblyFlags.PublicKey) != 0));
-        if (!resolver.TryResolve(assemblyIdentity, out AssemblyImage? target) || target is null || !target.Valid ||
+        if (!resolver.TryResolve(source.Identity, assemblyIdentity, out AssemblyImage? target) || target is null || !target.Valid ||
             !target.TryFindType(fullName, out TypeDefinitionHandle targetType))
         { state.Unresolved = true; return; }
         if (fullName == DiagnosticAnalyzer) { state.Diagnostic = true; return; }
@@ -107,7 +114,7 @@ public static class CSharpHlsAnalyzerPeRoleClassifierDiagnosticV1
     {
         private readonly Dictionary<string, AssemblyImage> _images = new(StringComparer.OrdinalIgnoreCase);
         private readonly List<AssemblyImage> _ownedImages = [];
-        public Resolver(IReadOnlyList<CSharpHlsAnalyzerPeClosureImage> closure)
+        public Resolver(IReadOnlyList<CSharpHlsAnalyzerPeClosureImage> closure, IReadOnlyList<CSharpHlsAnalyzerPeReferenceAlias> observedAliases)
         {
             try
             {
@@ -129,11 +136,37 @@ public static class CSharpHlsAnalyzerPeRoleClassifierDiagnosticV1
                     }
                     _ownedImages.Add(parsed);
                 }
+                HashSet<string> aliasKeys = new(StringComparer.Ordinal);
+                foreach (CSharpHlsAnalyzerPeReferenceAlias alias in observedAliases)
+                {
+                    if (alias.EventId != 291 || !alias.Success ||
+                        string.IsNullOrWhiteSpace(alias.RequestingAssemblyIdentity) ||
+                        string.IsNullOrWhiteSpace(alias.RequestedAssemblyIdentity) ||
+                        string.IsNullOrWhiteSpace(alias.TargetAssemblyIdentity) ||
+                        string.IsNullOrWhiteSpace(alias.ResultPath) ||
+                        alias.ResultByteLength < 128 ||
+                        !IsSha(alias.TargetSha256) ||
+                        !alias.ResultPath.Contains(Path.DirectorySeparatorChar) ||
+                        !_images.TryGetValue(alias.TargetAssemblyIdentity, out AssemblyImage? target) || target is null ||
+                        target.BytesLength != alias.ResultByteLength ||
+                        !string.Equals(target.Sha256, alias.TargetSha256, StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidDataException("Observed reference alias is malformed or its exact target image is not pinned.");
+                    string key = AliasKey(alias.RequestingAssemblyIdentity, alias.RequestedAssemblyIdentity);
+                    if (!aliasKeys.Add(key))
+                        throw new InvalidDataException("Observed reference aliases contain a duplicate requester/request pair.");
+                    _aliases.Add(key, target);
+                }
             }
             catch { Dispose(); throw; }
         }
         public AssemblyImage Add(byte[] bytes) => new(bytes);
-        public bool TryResolve(string identity, out AssemblyImage? image) => _images.TryGetValue(identity, out image);
+        private readonly Dictionary<string, AssemblyImage> _aliases = new(StringComparer.Ordinal);
+        public bool TryResolve(string requestingIdentity, string identity, out AssemblyImage? image)
+        {
+            if (_images.TryGetValue(identity, out image)) return true;
+            return _aliases.TryGetValue(AliasKey(requestingIdentity, identity), out image);
+        }
+        private static string AliasKey(string requester, string requested) => requester + "\0" + requested;
         public void Dispose() { foreach (AssemblyImage image in _ownedImages) image.Dispose(); }
     }
 
@@ -145,8 +178,12 @@ public static class CSharpHlsAnalyzerPeRoleClassifierDiagnosticV1
         public bool Valid { get; }
         public string SimpleName { get; } = string.Empty;
         public string Identity { get; } = string.Empty;
+        public long BytesLength { get; }
+        public string Sha256 { get; }
         public AssemblyImage(byte[] bytes)
         {
+            BytesLength = bytes.LongLength;
+            Sha256 = Convert.ToHexStringLower(SHA256.HashData(bytes));
             _stream = new MemoryStream(bytes, writable: false);
             try
             {
@@ -200,6 +237,18 @@ public static class CSharpHlsAnalyzerPeRoleClassifierDiagnosticV1
 /// <param name="Bytes">Exact PE bytes for the dependency image.</param>
 /// <param name="Sha256">Expected SHA-256 of those exact bytes.</param>
 public sealed record CSharpHlsAnalyzerPeClosureImage(string Name, ReadOnlyMemory<byte> Bytes, string Sha256);
+
+/// <summary>One exact AssemblyRef alias established by a successful runtime AssemblyLoadStop event for a particular requester.</summary>
+/// <param name="EventId">Must be 291 (AssemblyLoadStop).</param>
+/// <param name="Success">Must be true.</param>
+/// <param name="RequestingAssemblyIdentity">Full identity of the analyzer/requester; aliases never apply to another assembly.</param>
+/// <param name="RequestedAssemblyIdentity">Exact full AssemblyRef identity requested by that analyzer.</param>
+/// <param name="TargetAssemblyIdentity">Exact full identity of the loaded result image.</param>
+/// <param name="ResultPath">Path reported by the successful load event.</param>
+/// <param name="ResultByteLength">Observed image length joined to the exact managed-load image row.</param>
+/// <param name="TargetSha256">Observed image SHA-256 joined to the exact managed-load image row.</param>
+public sealed record CSharpHlsAnalyzerPeReferenceAlias(int EventId, bool Success, string RequestingAssemblyIdentity,
+    string RequestedAssemblyIdentity, string TargetAssemblyIdentity, string ResultPath, long ResultByteLength, string TargetSha256);
 
 /// <summary>Diagnostic role result tied to the exact input image SHA-256.</summary>
 /// <param name="Path">Caller-supplied image label.</param>

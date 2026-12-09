@@ -1,0 +1,84 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://circuitweave.invalid/schemas/csharp-hls-csc-runtime-image-bundle-v1.schema.json",
+  "title": "CircuitWeave Csc runtime image bundle v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "qualification",
+    "admission",
+    "runId",
+    "processId",
+    "loadObservationSha256",
+    "images"
+  ],
+  "properties": {
+    "schema": {
+      "const": "circuitweave.8080-csc-runtime-image-bundle/v1"
+    },
+    "qualification": {
+      "const": "DiagnosticOnly"
+    },
+    "admission": {
+      "const": "NotAdmitted"
+    },
+    "runId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "processId": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2147483647
+    },
+    "loadObservationSha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "images": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 4096,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "identity",
+          "observedPath",
+          "relativePath",
+          "byteLength",
+          "sha256"
+        ],
+        "properties": {
+          "identity": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          },
+          "observedPath": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          },
+          "relativePath": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096,
+            "pattern": "^(?!/)(?!.*(?:^|/)\\.\\.?(/|$))(?!.*:)(?!.*\\\\).+$"
+          },
+          "byteLength": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 67108864
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        }
+      }
+    }
+  }
+}

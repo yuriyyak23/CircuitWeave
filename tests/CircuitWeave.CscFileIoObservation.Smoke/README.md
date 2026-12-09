@@ -26,6 +26,18 @@ This invokes `WindowsAppContainerProcessHostV1.Run` for a harmless copy of the s
 
 The pure TraceEvent mapping boundary now requires a canonical full image path and a process creation FILETIME obtained from the live process object for start observations; stop observations do not query an exited process. Its synthetic mapping vectors reject same-basename/different-path and creation-time mismatches. This mapping smoke does not prove that a live ETW event's process object was bound to the AppContainer callback: the existing observer's direct-launch route remains unsafe/test-only, and the callback-to-real-ETW integration remains `NotRun`.
 
+## Opt-in hosted ETW file-read wiring smoke
+
+On Windows, `--hosted-etw-file-read-check` uses the real `WindowsAppContainerProcessHostV1.Run` API and a real-time kernel ETW session. The ETW session is armed first. The host callback then supplies the suspended child's PID and creation FILETIME before resume; the live ETW process-start event must match both values, the host parent, and the full staged `dotnet.exe` path before the reducer admits any file events. A harmless staged probe reads only a pinned response fixture and source fixture under its sandbox read grants. The host result must report successful isolation, exit 0, closed Job, deleted profile, restored ACLs and removed aliases; ETW must report complete allowlisted read ranges without loss, and pre/post input pins must match. Any mismatch emits only a bounded refusal and no receipt.
+
+Run only as an explicit opt-in on a disposable Windows test host:
+
+```powershell
+dotnet run --project tests/CircuitWeave.CscFileIoObservation.Smoke/CircuitWeave.CscFileIoObservation.Smoke.csproj -c Release -- --hosted-etw-file-read-check
+```
+
+The test uses the system-wide kernel logger but retains no ETL or unrelated paths; it requires ETW session creation privileges and never replaces an existing kernel logger. A successful receipt is `CandidateOnly` and establishes OS-level reads of fixture paths, not the contents returned by the reads, semantic Csc consumption, an authenticated collector, a production evidence contract, or Qualification. This probe does not run Csc. Keep the existing `--observe-csc-child` direct `Process.Start` route unsafe/test-only; do not use it for the fresh 8080 capture.
+
 The live observer accepts an absolute compiler executable, working directory, response file, every allowed source path, and an argument vector that explicitly references that response file:
 
 ```powershell

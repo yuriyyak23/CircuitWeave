@@ -18,21 +18,51 @@ static void Require(bool condition, string message)
 
 static string Sha(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
 
+static void RequireNoReparsePath(string path, string role)
+{
+    string full = Path.GetFullPath(path);
+    string root = Path.GetPathRoot(full) ?? throw new InvalidDataException("path has no volume root: " + role);
+    string current = root;
+    foreach (string segment in full[root.Length..].Split(
+        [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries))
+    {
+        current = Path.Combine(current, segment);
+        Require((File.GetAttributes(current) & FileAttributes.ReparsePoint) == 0,
+            "reparse path component: " + role);
+    }
+}
+
 static CSharpCompilation Compile(PinnedRoslynCandidateInputs input) =>
     (CSharpCompilation)typeof(PinnedRoslynCandidateInputs).GetMethod("Compile",
         BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(input, [CancellationToken.None])!;
 
 string runRoot = Path.GetFullPath(args.Length == 1 ? args[0] : Path.Combine(
-    Environment.CurrentDirectory, "artifacts/csharp-hls/runs/20261208T064230057Z-da03f125f85d4a0380d1db9a6907566a"));
+    Environment.CurrentDirectory, "artifacts/csharp-hls/runs/20261208T135056703Z-3108c7684ad5480b90d37dff18d60730"));
+RequireNoReparsePath(runRoot, "run artifact root");
+string runRootPrefix = runRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+byte[] ReadRunArtifact(string relativePath)
+{
+    string[] segments = relativePath.Replace('\\', '/').Split('/', StringSplitOptions.None);
+    Require(relativePath.Length is > 0 and <= 4096 && segments.Length > 0 &&
+        segments.All(segment => segment.Length > 0 && segment is not ("." or "..") &&
+            !segment.Contains(':') && !segment.Any(char.IsControl) &&
+            segment.IndexOfAny(Path.GetInvalidFileNameChars()) < 0),
+        "unsafe run artifact relative path: " + relativePath);
+    string path = Path.GetFullPath(Path.Combine(runRoot, Path.Combine(segments)));
+    Require(path.StartsWith(runRootPrefix, StringComparison.OrdinalIgnoreCase),
+        "run artifact escaped its root: " + relativePath);
+    RequireNoReparsePath(path, relativePath);
+    return File.ReadAllBytes(path);
+}
 string runId = Path.GetFileName(runRoot);
-byte[] manifestBytes = File.ReadAllBytes(Path.Combine(runRoot, "run-manifest.json"));
+byte[] manifestBytes = ReadRunArtifact("run-manifest.json");
 using JsonDocument manifestDoc = JsonDocument.Parse(manifestBytes);
 JsonElement manifest = manifestDoc.RootElement;
 Require(manifest.GetProperty("runId").GetString() == runId, "run manifest ID does not match the selected directory");
 Require(manifest.GetProperty("candidateHandoff").GetProperty("status").GetString() == "CandidateOnly" &&
         manifest.GetProperty("candidateHandoff").GetProperty("sourceRevision").GetString() == "NotEstablished",
     "candidate provenance must remain explicit");
-byte[] receiptBytes = File.ReadAllBytes(Path.Combine(runRoot, "8080-build-receipt.json"));
+byte[] receiptBytes = ReadRunArtifact("8080-build-receipt.json");
 Require(Sha(receiptBytes) == manifest.GetProperty("buildReceipt").GetProperty("sha256").GetString(),
     "build receipt hash differs from the run manifest");
 using (JsonDocument receipt = JsonDocument.Parse(receiptBytes))
@@ -41,9 +71,26 @@ using (JsonDocument receipt = JsonDocument.Parse(receiptBytes))
             receipt.RootElement.GetProperty("cscInputsManifestSha256").GetString() ==
                 manifest.GetProperty("cscInputs").GetProperty("sha256").GetString(),
         "build receipt does not bind successful build to this Csc input capture");
-byte[] roslynResultBytes = File.ReadAllBytes(Path.Combine(runRoot, "roslyn-result.json"));
-Require(Sha(roslynResultBytes) == manifest.GetProperty("roslynResult").GetProperty("sha256").GetString(),
+byte[] roslynResultBytes = ReadRunArtifact("roslyn-result.json");
+JsonElement manifestRoslyn = manifest.GetProperty("roslynResult");
+Require(manifestRoslyn.GetProperty("path").GetString() == "roslyn-result.json" &&
+        Sha(roslynResultBytes) == manifestRoslyn.GetProperty("sha256").GetString(),
     "Roslyn result hash differs from the run manifest");
+byte[]? roslynRequestBytes = null;
+if (manifest.TryGetProperty("roslynRequest", out JsonElement manifestRequest) &&
+    manifestRequest.ValueKind != JsonValueKind.Null)
+{
+    string requestPath = manifestRequest.GetProperty("path").GetString()!;
+    roslynRequestBytes = ReadRunArtifact(requestPath);
+    Require(requestPath == "roslyn-request.json" &&
+            roslynRequestBytes.Length == manifestRequest.GetProperty("bytes").GetInt32() &&
+            Sha(roslynRequestBytes) == manifestRequest.GetProperty("sha256").GetString(),
+        "Roslyn request bytes differ from their run-manifest pin");
+}
+else if (File.Exists(Path.Combine(runRoot, "roslyn-request.json")))
+{
+    roslynRequestBytes = ReadRunArtifact("roslyn-request.json");
+}
 using (JsonDocument result = JsonDocument.Parse(roslynResultBytes))
     Require(result.RootElement.GetProperty("candidateStatus").GetString() == "CandidateOnly" &&
             result.RootElement.GetProperty("prototypeBinding").GetProperty("MethodSignature").GetString() ==
@@ -52,14 +99,13 @@ using (JsonDocument result = JsonDocument.Parse(roslynResultBytes))
                 manifest.GetProperty("cscInputs").GetProperty("sha256").GetString(),
         "same-run GetLow Roslyn result or compiler-input binding is invalid");
 using JsonDocument buildReceipt = JsonDocument.Parse(receiptBytes);
-byte[] builtAssemblyBytes = File.ReadAllBytes(Path.Combine(runRoot, "emu8080.Core.dll"));
+byte[] builtAssemblyBytes = ReadRunArtifact("emu8080.Core.dll");
 Require(builtAssemblyBytes.Length == buildReceipt.RootElement.GetProperty("assemblyBytes").GetInt32() &&
         Sha(builtAssemblyBytes) == buildReceipt.RootElement.GetProperty("assemblySha256").GetString(),
     "isolated build assembly differs from its receipt pin");
 Assembly builtAssembly = Assembly.Load(builtAssemblyBytes);
 
-string capturePath = Path.Combine(runRoot, "csc-inputs/csc-input-capture.json");
-byte[] captureBytes = File.ReadAllBytes(capturePath);
+byte[] captureBytes = ReadRunArtifact("csc-inputs/csc-input-capture.json");
 string captureSha = Sha(captureBytes);
 Require(captureSha == manifest.GetProperty("cscInputs").GetProperty("sha256").GetString(),
     "Csc input capture hash differs from the run manifest");
@@ -74,15 +120,23 @@ Require(capture.GetProperty("configuration").GetString() == "Release" &&
 static List<(string Path, byte[] Bytes, string Sha256)> ReadRows(JsonElement rows, string artifactRoot)
 {
     var result = new List<(string, byte[], string)>();
+    string root = Path.GetFullPath(artifactRoot).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+    RequireNoReparsePath(root, "Csc input artifact root");
     foreach (JsonElement row in rows.EnumerateArray())
     {
         string path = row.GetProperty("Path").GetString()!;
         int length = row.GetProperty("bytes").GetInt32();
         string expected = row.GetProperty("Sha256").GetString()!;
-        string file = Path.GetFullPath(Path.Combine(artifactRoot,
-            path.Replace('/', Path.DirectorySeparatorChar)));
-        string prefix = Path.GetFullPath(artifactRoot) + Path.DirectorySeparatorChar;
+        string[] segments = path.Replace('\\', '/').Split('/', StringSplitOptions.None);
+        Require(path.Length is > 0 and <= 4096 && !Path.IsPathRooted(path) &&
+            length > 0 && segments.Length > 0 && segments.All(segment => segment.Length > 0 &&
+                segment is not ("." or "..") && !segment.Contains(':') && !segment.Any(char.IsControl) &&
+                segment.IndexOfAny(Path.GetInvalidFileNameChars()) < 0),
+            "input row has an unsafe relative path or byte length");
+        string file = Path.GetFullPath(Path.Combine(root, Path.Combine(segments)));
+        string prefix = root + Path.DirectorySeparatorChar;
         Require(file.StartsWith(prefix, StringComparison.OrdinalIgnoreCase), "input path escaped run artifact root");
+        RequireNoReparsePath(file, "captured Csc input: " + path);
         byte[] bytes = File.ReadAllBytes(file);
         Require(bytes.Length == length && Sha(bytes) == expected, "captured Csc input pin mismatch: " + path);
         result.Add((path, bytes, expected));
@@ -94,12 +148,56 @@ string runDirectory = Path.GetFullPath(runRoot);
 string cscInputRoot = Path.Combine(runDirectory, "csc-inputs");
 var sourceRows = ReadRows(capture.GetProperty("sourceInputs"), cscInputRoot);
 var referenceRows = ReadRows(capture.GetProperty("metadataReferences"), cscInputRoot);
+byte[] handoffBytes = ReadRunArtifact("candidate-handoff.json");
+string handoffSha = Sha(handoffBytes);
+JsonElement manifestHandoff = manifest.GetProperty("candidateHandoff");
+Require(handoffBytes.Length == manifestHandoff.GetProperty("bytes").GetInt32() &&
+        handoffSha == manifestHandoff.GetProperty("sha256").GetString(),
+    "candidate handoff differs from its run-manifest byte pin");
+var parsedHandoff = PrototypeCandidateHandoffV2Codec.Deserialize(handoffBytes);
+using JsonDocument handoffResultDoc = JsonDocument.Parse(roslynResultBytes);
+JsonElement handoffResult = handoffResultDoc.RootElement;
+JsonElement handoffResultRef = handoffResult.GetProperty("candidateHandoff");
+JsonElement prototypeBinding = handoffResult.GetProperty("prototypeBinding");
+string currentUtilsSha = sourceRows.Single(row => row.Path == parsedHandoff.Binding.SourcePath).Sha256;
+bool HandoffJoinMatches(string expectedRequestSha, byte[]? expectedRequestBytes) =>
+    handoffResultRef.GetProperty("path").GetString() == "candidate-handoff.json" &&
+    handoffResultRef.GetProperty("bytes").GetInt32() == handoffBytes.Length &&
+    handoffResultRef.GetProperty("sha256").GetString() == handoffSha &&
+    handoffResultRef.GetProperty("status").GetString() == "CandidateOnly" &&
+    handoffResultRef.GetProperty("canonicalHwirStatus").GetString() == "NotRun" &&
+    handoffResultRef.GetProperty("sourceRevision").GetString() == "NotEstablished" &&
+    parsedHandoff.Candidate.CandidateDesignDigest == handoffResult.GetProperty("candidateDesignDigest").GetString() &&
+    parsedHandoff.Binding.CandidateDesignDigest == handoffResult.GetProperty("candidateDesignDigest").GetString() &&
+    parsedHandoff.Binding.RequestSha256 == expectedRequestSha &&
+    (expectedRequestBytes is null || Sha(expectedRequestBytes) == expectedRequestSha) &&
+    parsedHandoff.Binding.SourceSnapshotSha256 == prototypeBinding.GetProperty("SourceSnapshotSha256").GetString() &&
+    parsedHandoff.Binding.SourceFileSha256 == currentUtilsSha &&
+    parsedHandoff.Binding.SelectedSymbolSha256 == prototypeBinding.GetProperty("SelectedSymbolSha256").GetString() &&
+    parsedHandoff.Binding.RoslynSymbolSha256 == prototypeBinding.GetProperty("RoslynSymbolSha256").GetString() &&
+    parsedHandoff.Binding.SourcePath == sourceRows.Single(row => row.Path == parsedHandoff.Binding.SourcePath).Path &&
+    parsedHandoff.Binding.DeclaringType == "emu8080.Core.Utils" &&
+    parsedHandoff.Binding.MethodSignature == "GetLow(System.UInt16):System.Byte" &&
+    parsedHandoff.Binding.SourceRevision == "NotEstablished" &&
+    parsedHandoff.Binding.CanonicalHwirStatus == "NotRun";
+string resultRequestSha = handoffResult.GetProperty("requestSha256").GetString()!;
+Require(HandoffJoinMatches(resultRequestSha, roslynRequestBytes),
+    "candidate handoff does not join to this run's request, exact source bytes, owned symbol, and non-promotable status");
+if (roslynRequestBytes is not null)
+{
+    byte[] mutatedRequestBytes = (byte[])roslynRequestBytes.Clone();
+    mutatedRequestBytes[0] ^= 1;
+    Require(!HandoffJoinMatches(resultRequestSha, mutatedRequestBytes),
+        "mutated request artifact bytes were not rejected by the same-run join");
+}
+Require(!HandoffJoinMatches(new string('0', 64), roslynRequestBytes),
+    "candidate handoff with a mutated request SHA was not rejected by the same-run join");
 var defines = capture.GetProperty("defines").EnumerateArray().Select(x => x.GetString()!)
     .OrderBy(x => x, StringComparer.Ordinal).ToArray();
 string projectSha = capture.GetProperty("projectSha256").GetString()!;
 var toolchain = new HwToolchainIdentity("11.0.100", "15.0", "hwp-scalar-v1", "circt",
     typeof(CSharpCompilation).Assembly.GetName().Version!.ToString());
-const string primaryPath = "emu8080.Core/Utils.cs";
+string primaryPath = parsedHandoff.Binding.SourcePath;
 string utilsText = PinnedRoslynCandidateInputs.DecodeUtf8Source(
     sourceRows.Single(row => row.Path == primaryPath).Bytes);
 
@@ -119,6 +217,34 @@ var inputs = new PinnedRoslynCandidateInputs(primaryPath, "emu8080.Core", source
     defines, configuration: "Release", targetFramework: "net11.0", projectSha256: projectSha,
     captureCoverage: "ProjectEvaluated", compileItemMode: "SdkDefaults", nullableMode: "disable",
     implicitUsingsMode: "disable", languageVersion: "15.0", outputType: "Library");
+if (roslynRequestBytes is not null)
+{
+    using JsonDocument requestDoc = JsonDocument.Parse(roslynRequestBytes);
+    JsonElement request = requestDoc.RootElement;
+    JsonElement toolchainRequest = request.GetProperty("Toolchain");
+    string[] ReadStrings(string property) => request.GetProperty(property).EnumerateArray()
+        .Select(item => item.GetString() ?? throw new InvalidDataException(property + " contains a null value."))
+        .ToArray();
+    Require(ReadStrings("SourcePaths").SequenceEqual(sourceRows.Select(row => row.Path), StringComparer.Ordinal),
+        "Roslyn request source paths differ from the exact Csc source capture");
+    Require(ReadStrings("MetadataOnlyReferences").SequenceEqual(
+        referenceRows.Select(row => "sha256:" + row.Sha256), StringComparer.Ordinal),
+        "Roslyn request metadata companions differ from the exact Csc reference capture");
+    string selectedMethod = "emu8080.Core.Utils.GetLow(System.UInt16):System.Byte";
+    Require(ReadStrings("OwnedBodyReferences").SequenceEqual([selectedMethod], StringComparer.Ordinal) &&
+            ReadStrings("RootSelectors").SequenceEqual([selectedMethod], StringComparer.Ordinal),
+        "Roslyn request does not select exactly the captured owned GetLow symbol");
+    Require(toolchainRequest.GetProperty("SdkVersion").GetString() == "11.0.100" &&
+            toolchainRequest.GetProperty("LanguageVersion").GetString() == capture.GetProperty("languageVersion").GetString() &&
+            toolchainRequest.GetProperty("HardwareLanguageProfile").GetString() == "hwp-scalar-v1" &&
+            toolchainRequest.GetProperty("BackendId").GetString() == "circt" &&
+            toolchainRequest.GetProperty("RoslynVersion").GetString() ==
+                typeof(CSharpCompilation).Assembly.GetName().Version!.ToString() &&
+            toolchainRequest.GetProperty("CirctVersion").ValueKind == JsonValueKind.Null,
+        "Roslyn request toolchain differs from the pinned Csc/Roslyn profile");
+    Require(request.GetProperty("SourceInputsDigest").GetString() == inputs.ComputeInputsDigest(toolchain),
+        "Roslyn request source-input digest does not recompute from exact Csc inputs and toolchain");
+}
 
 (PrototypeRoslynCandidateResult Candidate, HardwareBindingEntry Binding) BuildCandidate(
     string methodName, string selectorParameterTypes, string returnType, int width,
@@ -131,15 +257,9 @@ var inputs = new PinnedRoslynCandidateInputs(primaryPath, "emu8080.Core", source
         string[] parameterNames = selectorParameterTypes.Split(',');
         MethodDeclarationSyntax method = FindMethodExact(CSharpSyntaxTree.ParseText(utilsText), methodName,
             parameterNames, returnType);
-        string renamedDeclaration = method.ToFullString();
-        string renamedName = methodName switch
-        {
-            "GetHigh" => "ExtractHighOctet",
-            "GetLow" => "ExtractLowOctet",
-            "GetValue" => "CombineBytes",
-            _ => throw new InvalidOperationException("unexpected rename profile " + methodName)
-        };
-        renamedDeclaration = renamedDeclaration.Replace(methodName, renamedName, StringComparison.Ordinal);
+        const string renamedName = "AlphaRenamedMethod";
+        string renamedDeclaration = method.WithIdentifier(SyntaxFactory.Identifier(renamedName))
+            .ToFullString();
         byte[] isolatedBytes = Encoding.UTF8.GetBytes("namespace emu8080.Core { public static class Utils {" +
             renamedDeclaration + "} }");
         sourcePath += ".renamed-synthetic.cs";
@@ -316,7 +436,7 @@ Require(CompileFails("GetValue", "System.Byte,System.Byte", "System.UInt16", 16,
         ReplaceMethod(utilsText, "GetValue", "(ushort)", ""), "CS0266"),
     "removing GetValue narrowing must fail compilation with CS0266");
 
-Console.WriteLine($"8080 fresh S0 PASS run={runId} capture={captureSha} sources={sourceRows.Count} refs={referenceRows.Count}; GetLow/GetHigh ushort domains=65536 each; GetValue byte-pair domain=65536; candidate, independent C# oracle, and isolated build assembly agreed; renamed-shape, mutation, and CS0266 checks passed; CandidateOnly/sourceRevision=NotEstablished.");
+Console.WriteLine($"8080 fresh S0 PASS run={runId} capture={captureSha} handoff={handoffSha}; exact source and owned-symbol joins passed; requestBytes={(roslynRequestBytes is null ? "NotRetained" : "VerifiedFromRunArtifact")}; typed request source/reference sets, owned/root selector, toolchain, and source-input digest match exact Csc capture; request-byte and wrong-request-SHA mutations refused; GetLow/GetHigh ushort domains=65536 each; GetValue byte-pair domain=65536; candidate, independent C# oracle, and isolated build assembly agreed; renamed-shape, mutation, and CS0266 checks passed; CandidateOnly/sourceRevision=NotEstablished/canonicalHwir=NotRun.");
 
 bool CompileFails(string methodName, string parameterTypes, string returnType, int width,
     string changedUtils, string diagnosticCode)

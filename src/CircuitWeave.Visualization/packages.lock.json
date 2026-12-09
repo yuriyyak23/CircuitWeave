@@ -142,7 +142,6 @@
           "System.Composition.Runtime": "10.0.10"
         }
       }
-    },
-    "net11.0/linux-x64": {}
+    }
   }
 }

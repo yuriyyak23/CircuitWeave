@@ -77,6 +77,56 @@ try
 }
 catch (InvalidDataException error) when (error.Message.StartsWith("CW-RTL-PROFILE-001", StringComparison.Ordinal)) { }
 passed++;
+if (OperatingSystem.IsLinux() && File.Exists("/usr/bin/true"))
+{
+    // Exercise the real approved-action launch seam on Linux. A valid plan must
+    // revalidate exact source bytes then stop at the missing OS-isolation driver;
+    // no generic ToolBridge invocation is permitted. Mutated source bytes must
+    // fail earlier at the pin recheck.
+    string plannedInput = Path.Combine(root, "planned-design.mlir");
+    Write(plannedInput, "pinned-input-bytes");
+    string executable = "/usr/bin/true"; // hashed only; never executed by this fixture
+    string executableSha = Sha(executable);
+    var capability = new ExternalToolCapability("rtl-test", "emit-rtl", "v1",
+        ["mlir"], ["systemverilog"], "linux");
+    var action = new ExternalActionDefinition("emit", "emit-rtl", "mlir", "systemverilog",
+        ["@input:design"], new ExternalActionBudget(TimeSpan.FromSeconds(30), 30_000,
+            1_073_741_824, 16_384));
+    var profile = new ExternalToolProfile("rtl-test",
+        new PinnedTool("rtl-emitter", executable, executableSha), "fixture-v1", "linux",
+        "https://example.invalid/rtl-emitter", "MIT", "NOTICE.txt", new string('a', 64),
+        "SBOM.json", new string('b', 64), [capability], [action]);
+    ExternalInputIdentity InputIdentity() => new("design", "planned-design.mlir", "mlir",
+        new FileInfo(plannedInput).Length, Sha(plannedInput));
+    var fakeBridge = new FixtureBridge(_ => throw new InvalidOperationException(
+        "The RTL isolation refusal must happen before the generic bridge."));
+    var planner = new ExternalToolActionPlanner(fakeBridge);
+    ExternalPlannedAction validPlan = await planner.PlanAsync(profile, "emit", root,
+        [InputIdentity()]);
+    bool isolationRefused = false;
+    try { _ = await planner.ExecuteApprovedAsync(validPlan, validPlan.ActionDigest); }
+    catch (ExternalToolRefusal error) when (error.Code == "CW-EXT01-ISOLATION")
+    { isolationRefused = true; }
+    Check(isolationRefused && fakeBridge.Calls == 0,
+        "approved Linux RTL action revalidates input then refuses before generic bridge without isolation driver");
+    passed++;
+
+    ExternalPlannedAction stalePlan = await planner.PlanAsync(profile, "emit", root,
+        [InputIdentity()]);
+    Write(plannedInput, "mutated-after-plan");
+    bool driftRefused = false;
+    try { _ = await planner.ExecuteApprovedAsync(stalePlan, stalePlan.ActionDigest); }
+    catch (ExternalToolRefusal error) when (error.Code == "CW-EXT01-DRIFT")
+    { driftRefused = true; }
+    Check(driftRefused && fakeBridge.Calls == 0,
+        "approved Linux RTL action refuses byte drift before isolation gate or generic bridge");
+    passed++;
+    Console.WriteLine("PASS: Linux approved-action byte recheck and pre-bridge isolation refusal");
+}
+else
+{
+    Console.WriteLine("SKIP: Linux approved-action isolation gate requires Linux host and /usr/bin/true pin target");
+}
 try
 {
     string exe = Path.Combine(root, "fixture-tool.txt");

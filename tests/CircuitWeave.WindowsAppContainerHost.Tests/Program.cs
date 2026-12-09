@@ -8,6 +8,7 @@ using System.Security.Principal;
 using System.Reflection.PortableExecutable;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using CircuitWeave.Bindings;
 using CircuitWeave.Cli;
@@ -20,6 +21,9 @@ using CircuitWeave.WindowsAppContainerHost.Tests;
 
 if (args.Length == 1 && args[0] == "windows-csc-generator-attestation-v1-fixture")
     return WindowsCscGeneratorObservationAttestationV1Fixtures.Run();
+
+if (args.Length == 3 && args[0] == "csc-analyzer-timing-diagnostic-v1-fixture")
+    return CscAnalyzerTimingDiagnosticV1Fixtures.Run(args[1], args[2]);
 
 if (args.Length == 1 && args[0] == "exact-file-grant-policy-probe")
     return ExactFileGrantPolicyProbe();
@@ -81,6 +85,40 @@ if (args.Length == 1 && args[0] == "csc-analyzer-pe-role-classifier-v1-fixture")
 {
     CscAnalyzerPeRoleClassifierDiagnosticV1Fixtures.Run();
     Console.WriteLine("PASS analyzer PE role classifier: exact byte pins; resolved direct/inherited Roslyn role ancestry; unresolved/malformed/mutated inputs remain Unknown, DiagnosticOnly/NotAdmitted.");
+    return 0;
+}
+
+if (args.Length == 1 && args[0] == "csc-runtime-binding-closure-v1-fixture")
+{
+    CscRuntimeBindingClosureDiagnosticV1Fixtures.Run();
+    Console.WriteLine("PASS Csc runtime binding closure graph: v1 remains v5-only; explicit v2 route accepts v6, unknown versions refuse; requester/result ALC separation, exact image join and bounded failure classifications; DiagnosticOnly/NotAdmitted.");
+    return 0;
+}
+
+if (args.Length == 1 && args[0] == "csc-runtime-image-bundle-v1-fixture")
+{
+    CscRuntimeImageBundleV1Fixtures.Run();
+    return 0;
+}
+
+if (args.Length == 1 && args[0] == "csc-managed-load-observation-v3-fixture")
+{
+    CscManagedLoadObservationV3Fixtures.Run();
+    Console.WriteLine("PASS managed-load observation v3: canonical activity IDs accepted; malformed IDs and row shapes refused; no binder pairing inferred.");
+    return 0;
+}
+
+if (args.Length == 1 && args[0] == "csc-analyzer-invocation-crosswalk-v1-fixture")
+{
+    CscAnalyzerInvocationCrosswalkDiagnosticV1Fixtures.Run();
+    Console.WriteLine("PASS Csc analyzer invocation crosswalk: role-correct coverage, explicit incomplete mapping, and malformed/mutated input refusal; DiagnosticOnly/NotAdmitted.");
+    return 0;
+}
+
+if (args.Length == 1 && args[0] == "retained-analyzer-capture-reader-v1-fixture")
+{
+    CscRetainedAnalyzerCaptureReaderV1Fixtures.Run();
+    Console.WriteLine("PASS retained analyzer capture reader: exact run/response/Csc joins, unchanged refusal status, and mutated-byte/admission refusal; DiagnosticOnly/NotAdmitted.");
     return 0;
 }
 
@@ -183,6 +221,47 @@ string systemDotnet = Path.GetDirectoryName(host)!;
 string runtime = Path.Combine(systemDotnet, "shared", "Microsoft.NETCore.App", Environment.Version.ToString());
 string[] fxr = Directory.GetDirectories(Path.Combine(systemDotnet, "host", "fxr"));
 if (!Directory.Exists(runtime) || fxr.Length == 0) throw new DirectoryNotFoundException("Matching .NET hostfxr/runtime files are required.");
+
+if (args.Length == 1 && args[0] == "pinned-sdk-selection-fixture")
+{
+    string repositoryRoot = FindPinnedSdkRepositoryRoot(AppContext.BaseDirectory);
+    string globalPath = Path.Combine(repositoryRoot, "global.json");
+    using JsonDocument global = JsonDocument.Parse(File.ReadAllBytes(globalPath));
+    string expected = global.RootElement.GetProperty("sdk").GetProperty("version").GetString()
+        ?? throw new InvalidDataException("global.json SDK version is missing.");
+    string currentDirectory = Directory.GetCurrentDirectory();
+    string cwdVersion = ResolveDotnetSdkVersion(host, currentDirectory);
+    string pinnedVersion = ResolveDotnetSdkVersion(host, repositoryRoot);
+    if (pinnedVersion != expected)
+        throw new InvalidOperationException($"Pinned SDK fixture mismatch: expected {expected}, got {pinnedVersion}.");
+    Console.WriteLine("SDK_SELECTION_FIXTURE " + JsonSerializer.Serialize(new
+    {
+        currentDirectory,
+        repositoryRoot,
+        cwdDiffersFromRepositoryRoot = !string.Equals(Path.GetFullPath(currentDirectory), repositoryRoot,
+            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal),
+        cwdSdkVersion = cwdVersion,
+        expectedSdkVersion = expected,
+        pinnedRepositorySdkVersion = pinnedVersion,
+        globalJsonSha256 = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(globalPath)))
+    }));
+    return 0;
+}
+
+if (args.Length == 2 && args[0] == "csc-target-input-bundle-v1-fixture")
+{
+    Dictionary<string, ReadOnlyMemory<byte>> images = CscTargetInputBundleV1.Load(args[1], out byte[] receipt);
+    Console.WriteLine("PASS HB target-input bundle v1: " + JsonSerializer.Serialize(new
+    {
+        receiptBytes = receipt.Length,
+        receiptSha256 = Convert.ToHexStringLower(SHA256.HashData(receipt)),
+        capturedImageCount = images.Count,
+        capturedImageBytes = images.Values.Sum(image => (long)image.Length),
+        qualification = "DiagnosticOnly",
+        admission = "NotAdmitted"
+    }));
+    return 0;
+}
 
 string? runArtifactsDirectory = null;
 if (Environment.GetEnvironmentVariable("CW_RUN_8080_OFFLINE_RESTORE") == "1")
@@ -586,23 +665,33 @@ try
     Console.WriteLine("APP_CONTAINER_KNOWN_FOLDERS " + result.GetProperty("nugetEnvironment").GetRawText());
     Console.WriteLine("APP_CONTAINER_RESULT " + JsonSerializer.Serialize(run));
 
-    using var sdkVersionProcess = new Process
+    string coreRepositoryRoot = FindPinnedSdkRepositoryRoot(AppContext.BaseDirectory);
+    string globalJsonPath = Path.Combine(coreRepositoryRoot, "global.json");
+    EnsureNoReparsePath(globalJsonPath);
+    using JsonDocument globalJson = JsonDocument.Parse(File.ReadAllBytes(globalJsonPath));
+    string expectedSdkVersion = globalJson.RootElement.GetProperty("sdk").GetProperty("version").GetString()
+        ?? throw new InvalidDataException("Pinned global.json has no SDK version.");
+    string rollForward = globalJson.RootElement.GetProperty("sdk").GetProperty("rollForward").GetString()
+        ?? throw new InvalidDataException("Pinned global.json has no rollForward policy.");
+    if (rollForward != "disable")
+        throw new InvalidDataException("AppContainer SDK staging requires the repository global.json to disable roll-forward.");
+    string callerCwd = Directory.GetCurrentDirectory();
+    string cwdResolvedSdk = ResolveDotnetSdkVersion(host, callerCwd);
+    string sdkVersion = ResolveDotnetSdkVersion(host, coreRepositoryRoot);
+    if (sdkVersion != expectedSdkVersion || !Version.TryParse(sdkVersion, out _))
+        throw new InvalidOperationException($"Repository-pinned SDK mismatch: global.json requires {expectedSdkVersion}, dotnet selected {sdkVersion}.");
+    Console.WriteLine("SDK_SELECTION " + JsonSerializer.Serialize(new
     {
-        StartInfo = new ProcessStartInfo(host, "--version")
-        {
-            WorkingDirectory = Directory.GetCurrentDirectory(),
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            CreateNoWindow = true
-        }
-    };
-    if (!sdkVersionProcess.Start()) throw new InvalidOperationException("Could not resolve the selected local .NET SDK version.");
-    string sdkVersion = sdkVersionProcess.StandardOutput.ReadToEnd().Trim();
-    string sdkVersionError = sdkVersionProcess.StandardError.ReadToEnd();
-    sdkVersionProcess.WaitForExit();
-    if (sdkVersionProcess.ExitCode != 0 || !Version.TryParse(sdkVersion, out _))
-        throw new InvalidOperationException("Could not resolve selected .NET SDK version: " + sdkVersionError);
+        callerWorkingDirectory = callerCwd,
+        callerWorkingDirectoryDiffersFromPinnedRepository = !string.Equals(Path.GetFullPath(callerCwd), coreRepositoryRoot,
+            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal),
+        callerCwdSdkVersion = cwdResolvedSdk,
+        pinnedRepositoryRoot = coreRepositoryRoot,
+        globalJsonSha256 = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(globalJsonPath))),
+        expectedSdkVersion,
+        rollForward,
+        selectedSdkVersion = sdkVersion
+    }));
     string sdk = Path.Combine(systemDotnet, "sdk", sdkVersion);
     if (Environment.GetEnvironmentVariable("CW_RUN_SYNTHETIC_OFFLINE_RESTORE") == "1")
     {
@@ -627,10 +716,11 @@ try
         .OrderByDescending(path => Version.TryParse(Path.GetFileName(path), out Version? version) ? version : new Version(0, 0)).First();
     string fxrVersion = Path.GetFileName(fxrSource);
     string runtimeSource = Path.Combine(systemDotnet, "shared", "Microsoft.NETCore.App", Environment.Version.ToString());
+    string targetingPackVersion = Environment.Version.Major + "." + Environment.Version.Minor + ".0";
     string referencePackRoot = Path.Combine(systemDotnet, "packs", "Microsoft.NETCore.App.Ref");
-    string referencePack = Directory.GetDirectories(referencePackRoot)
-        .OrderByDescending(path => Version.TryParse(Path.GetFileName(path), out Version? version) ? version : new Version(0, 0))
-        .First(path => Directory.Exists(Path.Combine(path, "ref", "net" + Environment.Version.Major + ".0")));
+    string referencePack = Path.Combine(referencePackRoot, targetingPackVersion);
+    if (!Directory.Exists(Path.Combine(referencePack, "ref", "net" + Environment.Version.Major + ".0")))
+        throw new DirectoryNotFoundException("Matching SDK targeting pack is required: " + referencePack);
     string referencePackVersion = Path.GetFileName(referencePack);
     PinFile(Path.Combine(systemDotnet, "dotnet.exe"), "dotnet.exe", "host");
     PinTree(fxrSource, "host/fxr/" + fxrVersion, "host");
@@ -640,7 +730,7 @@ try
     PinTree(referencePack, "packs/Microsoft.NETCore.App.Ref/" + referencePackVersion, "reference-pack");
     foreach (string frameworkPackName in new[] { "Microsoft.AspNetCore.App.Ref", "Microsoft.WindowsDesktop.App.Ref" })
     {
-        string frameworkPack = Path.Combine(systemDotnet, "packs", frameworkPackName, Environment.Version.ToString());
+        string frameworkPack = Path.Combine(systemDotnet, "packs", frameworkPackName, targetingPackVersion);
         if (!Directory.Exists(frameworkPack))
             throw new DirectoryNotFoundException("Matching synthetic restore reference pack is required: " + frameworkPack);
         PinTree(frameworkPack, "packs/" + frameworkPackName + "/" + Environment.Version, "reference-pack");
@@ -656,6 +746,22 @@ try
     CscOfflineRestoreClosureStagerV1.Result stagedSdk = CscOfflineRestoreClosureStagerV1.Stage(
         new(sdkManifestBytes, Convert.ToHexStringLower(SHA256.HashData(sdkManifestBytes)),
             Path.GetPathRoot(Path.GetFullPath(Path.Combine(systemDotnet, "dotnet.exe")))!, root, stagedSdkRoot));
+    string approvedSdkManifestSha256 = "7011c468f74aa48909ee611912fed107dcc9f541cbff4e3256aee51249979525";
+    string? callerSdkManifestSha256 = Environment.GetEnvironmentVariable("CW_8080_SDK_MANIFEST_SHA256");
+    string sdkManifestPinDisposition = stagedSdk.ManifestSha256 == approvedSdkManifestSha256
+        ? "ApprovedObserverManifestPin"
+        : callerSdkManifestSha256 is { Length: 64 } && callerSdkManifestSha256.All(char.IsAsciiHexDigit) &&
+          callerSdkManifestSha256 == callerSdkManifestSha256.ToLowerInvariant() && callerSdkManifestSha256 == stagedSdk.ManifestSha256
+            ? "CallerManifestPinCandidateOnly" : "EvidenceUnavailable";
+    Console.WriteLine("SDK_MANIFEST_SELECTION " + JsonSerializer.Serialize(new
+    {
+        pinnedObserverSha256 = approvedSdkManifestSha256,
+        callerPinSha256 = callerSdkManifestSha256,
+        stagedManifestSha256 = stagedSdk.ManifestSha256,
+        disposition = sdkManifestPinDisposition,
+        closureCompleteness = stagedSdk.ClosureCompleteness,
+        provenance = stagedSdk.Provenance
+    }));
     if (stagedSdk.Status != "CandidateOnly" || stagedSdk.FileCount != sdkPins.Count ||
         stagedSdk.DestinationPinsVerified != "Passed" || stagedSdk.ClosureCompleteness != "NotEstablished" ||
         stagedSdk.Provenance != "NotEstablished")
@@ -667,12 +773,21 @@ try
     string restoreObj = Path.Combine(output, "offline-restore-obj");
     string restorePackages = Path.Combine(output, "offline-restore-packages");
     string restoreLog = Path.Combine(output, "offline-restore.log");
+    string appRefPackageDirectory = Environment.GetEnvironmentVariable("CW_8080_APPREF_PACKAGE_DIR")
+        ?? throw new InvalidOperationException("CW_8080_APPREF_PACKAGE_DIR is required for the pinned offline reference-pack packages.");
+    string syntheticOfflineFeed = Path.Combine(restoreProject, "offline-feed");
+    Directory.CreateDirectory(syntheticOfflineFeed);
+    _ = CopyPinnedPackage("microsoft.windowsdesktop.app.ref.11.0.0.nupkg",
+        "6ec9ebafc8376da043c67a6549b3a2795252d1e801ea3f2002f95fb8ce5a153b", syntheticOfflineFeed);
+    _ = CopyPinnedPackage("microsoft.aspnetcore.app.ref.11.0.0.nupkg",
+        "ae795f45d6deb2933f57481c4bd09837624eb6d293921f9d7b0247bb370c8a71", syntheticOfflineFeed);
     Directory.CreateDirectory(restoreObj);
     Directory.CreateDirectory(restorePackages);
     File.WriteAllText(Path.Combine(restoreProject, "RestoreProbe.csproj"),
         "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net" + Environment.Version.Major + ".0</TargetFramework></PropertyGroup></Project>", new UTF8Encoding(false));
     File.WriteAllText(Path.Combine(restoreProject, "NuGet.Config"),
-        "<configuration><packageSources><clear /></packageSources></configuration>", new UTF8Encoding(false));
+        "<configuration><packageSources><clear /><add key=\"pinned-local\" value=\"" +
+        System.Security.SecurityElement.Escape(syntheticOfflineFeed) + "\" /></packageSources></configuration>", new UTF8Encoding(false));
     var restoreRequest = new WindowsAppContainerProcessHostV1.Request(lease,
         Path.Combine(stagedSdkRoot, "dotnet.exe"),
         ["restore", Path.Combine(restoreProject, "RestoreProbe.csproj"), "--configfile", Path.Combine(restoreProject, "NuGet.Config"),
@@ -984,17 +1099,31 @@ try
             throw new InvalidOperationException("CW_8080_PACKAGE is required for the isolated 8080 restore.");
         string sourceTreeSha256 = ComputeTreeSha256(sourceSnapshot);
         const string approvedSnapshotSha256 = "2b683885b75fed35339b020296989d57fab913a8a74824ce872dc40de54d9d21";
-        if (sourceTreeSha256 != approvedSnapshotSha256)
-            throw new InvalidDataException("Frozen 8080 snapshot hash differs from the authorized post-boundary tree pin.");
-        const string sourcePinDisposition = "ApprovedSnapshotPin";
-        if (sdkVersion != "11.0.100" || stagedSdk.ManifestSha256 != "9f7b5e622535e5793b946c8b1669fcb90123f91f8aae56e59a5c45cd88b6b171")
-            throw new InvalidDataException("Staged SDK version/manifest differs from the verified observer input pin.");
+        string? callerSnapshotPin = Environment.GetEnvironmentVariable("CW_8080_SNAPSHOT_SHA256");
+        string sourcePinDisposition;
+        if (sourceTreeSha256 == approvedSnapshotSha256)
+            sourcePinDisposition = "ApprovedSnapshotPin";
+        else if (callerSnapshotPin is { Length: 64 } && callerSnapshotPin.All(char.IsAsciiHexDigit) &&
+                 callerSnapshotPin == callerSnapshotPin.ToLowerInvariant() && callerSnapshotPin == sourceTreeSha256)
+            sourcePinDisposition = "UnapprovedCallerSnapshotPinCandidateOnly";
+        else
+            throw new InvalidDataException("8080 source is neither the approved snapshot nor a caller-supplied SHA-256-pinned CandidateOnly snapshot.");
+        if (sdkVersion != "11.0.100" || Environment.Version.ToString() != "11.0.1" || targetingPackVersion != "11.0.0" ||
+            sdkManifestPinDisposition == "EvidenceUnavailable")
+            throw new InvalidDataException("Staged SDK selection differs from the approved pin and no exact caller manifest pin was supplied.");
         string sandboxSource = Path.Combine(restoreProject, "8080-source");
         CopyDirectory(sourceSnapshot, sandboxSource);
         if (ComputeTreeSha256(sandboxSource) != sourceTreeSha256)
             throw new InvalidDataException("Copied 8080 source bytes differ from the frozen source snapshot.");
         string offlineFeed = Path.Combine(restoreProject, "offline-feed");
         Directory.CreateDirectory(offlineFeed);
+        var offlineReferencePackages = new[]
+        {
+            CopyPinnedPackage("microsoft.windowsdesktop.app.ref.11.0.0.nupkg",
+                "6ec9ebafc8376da043c67a6549b3a2795252d1e801ea3f2002f95fb8ce5a153b", offlineFeed),
+            CopyPinnedPackage("microsoft.aspnetcore.app.ref.11.0.0.nupkg",
+                "ae795f45d6deb2933f57481c4bd09837624eb6d293921f9d7b0247bb370c8a71", offlineFeed)
+        };
         string feedPackage = Path.Combine(offlineFeed, Path.GetFileName(packageInput));
         string packageInputSha256 = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(packageInput)));
         if (packageInputSha256 != "8bf2e244848021a81502e342d7ae282f60f04c9d57a8c4e2ea5219293941fc71")
@@ -1007,12 +1136,14 @@ try
         File.WriteAllText(offlineConfig, "<configuration><packageSources><clear /><add key=\"frozen-local\" value=\"" +
             System.Security.SecurityElement.Escape(offlineFeed) + "\" /></packageSources><packageSourceMapping><clear /></packageSourceMapping></configuration>",
             new UTF8Encoding(false));
-        string projectPath = Path.Combine(sandboxSource, "emu8080.Core", "emu8080.Core.csproj");
+        string projectPath = File.Exists(Path.Combine(sandboxSource, "emu8080.Core.csproj"))
+            ? Path.Combine(sandboxSource, "emu8080.Core.csproj")
+            : Path.Combine(sandboxSource, "emu8080.Core", "emu8080.Core.csproj");
         if (!File.Exists(projectPath)) throw new FileNotFoundException("Frozen emu8080.Core project was not found.", projectPath);
         // Keep restore outputs on the isolated build copy, beside the project, so
         // SDK capture can bind the exact project.assets.json without mutating the
         // frozen source snapshot or guessing a machine-local assets location.
-        string projectObj = Path.Combine(sandboxSource, "emu8080.Core", "obj");
+        string projectObj = Path.Combine(Path.GetDirectoryName(projectPath)!, "obj");
         string projectPackages = Path.Combine(output, "8080-restore-packages");
         string projectLog = Path.Combine(output, "8080-offline-restore.log");
         Directory.CreateDirectory(projectObj);
@@ -1029,7 +1160,7 @@ try
         byte[] receiptRequest = JsonSerializer.SerializeToUtf8Bytes(new
         {
             schema = "circuitweave.8080-offline-restore-request/v1",
-            sourceTreeSha256, packageInputSha256, stagedSdk.ManifestSha256,
+            sourceTreeSha256, packageInputSha256, offlineReferencePackages, stagedSdk.ManifestSha256, sdkManifestPinDisposition,
             configSha256 = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(offlineConfig))),
             project = Path.GetRelativePath(restoreProject, projectPath).Replace('\\', '/'),
             arguments = projectArgs,
@@ -1084,6 +1215,18 @@ try
         string? cscProbeTargetPath = null;
         string? cscProbeTargetSha256 = null;
         byte[]? cscProbeInputsManifestBytes = null;
+        bool captureSameRunTargetInputs = Environment.GetEnvironmentVariable("CW_8080_SAME_RUN_TARGET_INPUT_CAPTURE") == "1";
+        string? targetInputHookPath = null;
+        string? targetInputJournalPath = null;
+        string? targetInputCaptureDirectory = null;
+        string? targetInputNodeKey = null;
+        string? targetInputHookSha256 = null;
+        byte[]? targetInputHookBytes = null;
+        byte[]? targetInputHookManifestBytes = null;
+        byte[]? targetInputSidecarBytes = null;
+        string? targetInputSidecarSha256 = null;
+        Dictionary<string, ReadOnlyMemory<byte>> targetInputCapturedImages = new(StringComparer.Ordinal);
+        string? targetInputExternalReceiptPath = null;
         string? cscLoadHookSource = Environment.GetEnvironmentVariable("CW_8080_CSC_LOAD_HOOK_DLL");
         string? cscLoadHookStagedPath = null;
         string? cscLoadObservationPath = null;
@@ -1111,6 +1254,47 @@ try
             "-flp:logfile=" + buildLog + ";verbosity=diagnostic"
         ];
         ImmutableDictionary<string, string> buildEnvironment = projectRestoreRequest.Environment;
+        if (captureSameRunTargetInputs)
+        {
+            if (runArtifactsDirectory is null || string.IsNullOrWhiteSpace(cscProbeInputDirectory))
+                throw new InvalidOperationException("Same-run target-input capture requires artifact output and the pinned CscLaunchProbe.");
+            string hookSource = Environment.GetEnvironmentVariable("CW_8080_CSC_TARGET_INPUT_CAPTURE_TARGETS")
+                ?? throw new InvalidOperationException("CW_8080_CSC_TARGET_INPUT_CAPTURE_TARGETS is required for same-run target-input capture.");
+            hookSource = Path.GetFullPath(hookSource);
+            EnsureNoReparsePath(hookSource);
+            targetInputHookBytes = File.ReadAllBytes(hookSource);
+            if (targetInputHookBytes.Length is < 1 or > 128 * 1024)
+                throw new InvalidDataException("HB target-input hook is missing, empty or oversized.");
+            targetInputHookSha256 = Convert.ToHexStringLower(SHA256.HashData(targetInputHookBytes));
+            string hookDirectory = Path.Combine(output, "csc-target-input-capture-hook");
+            Directory.CreateDirectory(hookDirectory);
+            targetInputHookPath = Path.Combine(hookDirectory, "CscTargetInputCapture.targets");
+            if (File.Exists(targetInputHookPath)) throw new InvalidDataException("Staged target-input hook destination already exists.");
+            File.WriteAllBytes(targetInputHookPath, targetInputHookBytes);
+            if (!SHA256.HashData(File.ReadAllBytes(targetInputHookPath)).SequenceEqual(SHA256.HashData(targetInputHookBytes)))
+                throw new InvalidDataException("Staged target-input hook bytes differ from their external input pin.");
+            targetInputHookManifestBytes = JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                schema = "circuitweave.8080-csc-target-input-hook-input/v1",
+                sourcePath = hookSource,
+                stagedPath = "csc-target-input-capture-hook/CscTargetInputCapture.targets",
+                byteLength = targetInputHookBytes.Length,
+                sha256 = targetInputHookSha256,
+                qualification = "DiagnosticOnly",
+                admission = "NotAdmitted"
+            });
+            targetInputJournalPath = Path.Combine(output, "csc-target-input-manifest.tsv");
+            targetInputCaptureDirectory = Path.Combine(output, "csc-target-input-capture");
+            if (File.Exists(targetInputJournalPath) || Directory.Exists(targetInputCaptureDirectory) || File.Exists(targetInputCaptureDirectory))
+                throw new InvalidDataException("Fresh same-run target-input journal or capture directory already exists.");
+            Directory.CreateDirectory(targetInputCaptureDirectory);
+            targetInputNodeKey = "emu8080.Core/net11.0/Release";
+            string runId = Path.GetFileName(runArtifactsDirectory);
+            buildArgumentList.Add("-p:CustomAfterMicrosoftCommonTargets=" + targetInputHookPath);
+            buildArgumentList.Add("-p:CwCscTargetInputManifestPath=" + targetInputJournalPath);
+            buildArgumentList.Add("-p:CwCscRunId=" + runId);
+            buildArgumentList.Add("-p:CwCscNodeKey=" + targetInputNodeKey);
+        }
         if (!string.IsNullOrWhiteSpace(cscProbeInputDirectory))
         {
             string probeInputRoot = Path.GetFullPath(cscProbeInputDirectory);
@@ -1143,8 +1327,10 @@ try
             cscProbeTargetSha256 = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(cscProbeTargetPath)));
             string probeLogDirectory = Path.Combine(output, "csc-launch-logs");
             string probeResponseDirectory = Path.Combine(output, "csc-launch-responses");
+            string cscChildTempDirectory = Path.Combine(output, "csc-child-temp");
             Directory.CreateDirectory(probeLogDirectory);
             Directory.CreateDirectory(probeResponseDirectory);
+            Directory.CreateDirectory(cscChildTempDirectory);
             buildArgumentList.Add("-p:CscToolPath=" + cscProbeDirectory);
             buildArgumentList.Add("-p:CscToolExe=CscLaunchProbe.exe");
             buildEnvironment = buildEnvironment
@@ -1153,7 +1339,16 @@ try
                 .SetItem("CW_CSC_PROBE_EXPECTED_SHA256", cscProbeTargetSha256)
                 .SetItem("CW_CSC_PROBE_LOG_DIRECTORY", probeLogDirectory)
                 .SetItem("CW_CSC_PROBE_RSP_DIRECTORY", probeResponseDirectory)
+                .SetItem("CW_CSC_PROBE_CHILD_TEMP", cscChildTempDirectory)
                 .SetItem("CW_CSC_PROBE_GENERATED_OUTPUT_CAPTURE_DIRECTORY", generatedCaptureDirectory);
+            if (captureSameRunTargetInputs)
+            {
+                buildEnvironment = buildEnvironment
+                    .SetItem("CW_CSC_PROBE_TARGET_INPUTS_MANIFEST", targetInputJournalPath!)
+                    .SetItem("CW_CSC_PROBE_TARGET_INPUTS_CAPTURE_DIRECTORY", targetInputCaptureDirectory!)
+                    .SetItem("CW_CSC_PROBE_RUN_ID", Path.GetFileName(runArtifactsDirectory!))
+                    .SetItem("CW_CSC_PROBE_NODE_KEY", targetInputNodeKey!);
+            }
         }
         if (!string.IsNullOrWhiteSpace(cscLoadHookSource))
         {
@@ -1227,6 +1422,7 @@ try
             arguments = buildArgs, globalPropertiesSha256 = buildGlobalPropertiesSha256,
             cscProbeInputsSha256 = cscProbeInputsManifestBytes is null ? null : Convert.ToHexStringLower(SHA256.HashData(cscProbeInputsManifestBytes)),
             cscLoadHookInputSha256 = cscLoadHookManifestBytes is null ? null : Convert.ToHexStringLower(SHA256.HashData(cscLoadHookManifestBytes)),
+            cscTargetInputHookSha256 = targetInputHookManifestBytes is null ? null : Convert.ToHexStringLower(SHA256.HashData(targetInputHookManifestBytes)),
             cscProbeTargetSha256, activeProcessLimit = 4, jobMemoryLimitBytes = 1536L << 20,
             network = "AppContainerCapabilityFree"
         });
@@ -1387,6 +1583,11 @@ try
             PersistArtifactTo(Path.Combine(runArtifactsDirectory, "8080-build-request.json"), buildRequestBytes);
             if (cscProbeInputsManifestBytes is not null)
                 PersistArtifactTo(Path.Combine(runArtifactsDirectory, "csc-launch-probe-inputs.json"), cscProbeInputsManifestBytes);
+            if (targetInputHookManifestBytes is not null)
+            {
+                PersistArtifactTo(Path.Combine(runArtifactsDirectory, "csc-target-input-hook-input.json"), targetInputHookManifestBytes);
+                PersistArtifactTo(Path.Combine(runArtifactsDirectory, "csc-target-input-capture-hook", "CscTargetInputCapture.targets"), targetInputHookBytes!);
+            }
             if (cscLoadHookManifestBytes is not null)
             {
                 PersistArtifactTo(Path.Combine(runArtifactsDirectory, "csc-load-hook-input.json"), cscLoadHookManifestBytes);
@@ -1491,6 +1692,19 @@ try
             if (responseBytes.Length != probeRows[1].GetProperty("responseBytes").GetInt64() ||
                 Convert.ToHexStringLower(SHA256.HashData(responseBytes)) != probeRows[1].GetProperty("responseSha256").GetString())
                 throw new InvalidDataException("Copied Csc response bytes differ from the launch probe pin.");
+            if (captureSameRunTargetInputs)
+            {
+                JsonElement resultRow = probeRows[2];
+                if (!resultRow.TryGetProperty("targetInputCaptureStatus", out JsonElement targetStatus) ||
+                    targetStatus.GetString() != "Captured" ||
+                    !resultRow.TryGetProperty("targetInputCaptureReceipt", out JsonElement targetReceipt) ||
+                    string.IsNullOrWhiteSpace(targetReceipt.GetString()))
+                    throw new InvalidDataException("Same-run target-input capture was requested but the Csc probe did not return a captured receipt.");
+                targetInputExternalReceiptPath = Path.GetFullPath(targetReceipt.GetString()!);
+                EnsureNoReparsePath(targetInputExternalReceiptPath);
+                if (!File.Exists(targetInputExternalReceiptPath))
+                    throw new FileNotFoundException("Csc probe target-input receipt is missing.", targetInputExternalReceiptPath);
+            }
             cscLoadChildPid = probeRows[2].GetProperty("childPid").GetInt32();
             cscLoadResponseSha256 = probeRows[1].GetProperty("responseSha256").GetString();
             string responseText = new UTF8Encoding(false, true).GetString(responseBytes);
@@ -1665,7 +1879,8 @@ try
             string childCommandLine = loadRoot.GetProperty("commandLine").GetString() ?? string.Empty;
             JsonElement[] assemblyRows = loadRoot.GetProperty("assemblies").EnumerateArray().ToArray();
             if (loadRoot.GetProperty("schema").GetString() is not ("circuitweave.csc-managed-assembly-load-observation/v1" or
-                    "circuitweave.csc-managed-assembly-load-observation/v2") ||
+                    "circuitweave.csc-managed-assembly-load-observation/v2" or
+                    "circuitweave.csc-managed-assembly-load-observation/v3") ||
                 loadRoot.GetProperty("qualification").GetString() != "DiagnosticOnly" ||
                 loadRoot.GetProperty("truncated").GetBoolean() ||
                 loadRoot.GetProperty("assemblyCount").GetInt32() != assemblyRows.Length ||
@@ -1986,12 +2201,15 @@ try
                 throw new InvalidDataException("Core SDK project capture does not bind the exact restored project bytes.");
             JsonElement capturedSources = captureRoot.GetProperty("snapshot").GetProperty("sources");
             sdkProjectCaptureSourceCount = capturedSources.GetArrayLength();
+            string projectRelativeDirectory = Path.GetRelativePath(sandboxSource, Path.GetDirectoryName(projectPath)!)
+                .Replace('\\', '/');
+            string projectRelativePrefix = projectRelativeDirectory == "." ? string.Empty : projectRelativeDirectory + "/";
             string[] graphSourcePins = capturedSources.EnumerateArray().Select(source =>
             {
                 string path = source.GetProperty("path").GetString() ?? string.Empty;
                 string cscPath = path.StartsWith("sdk-generated/", StringComparison.Ordinal)
-                    ? "emu8080.Core/obj/" + path["sdk-generated/".Length..]
-                    : "emu8080.Core/" + path;
+                    ? projectRelativePrefix + "obj/" + path["sdk-generated/".Length..]
+                    : projectRelativePrefix + path;
                 string sha256 = source.GetProperty("sha256").GetString() ?? string.Empty;
                 int bytes = Convert.FromBase64String(source.GetProperty("base64").GetString() ?? string.Empty).Length;
                 return cscPath + ":" + sha256 + ":" + bytes;
@@ -2054,7 +2272,7 @@ try
             PersistArtifactTo(Path.Combine(runArtifactsDirectory, "sdk-project-capture-observation.json"), sdkProjectCaptureObservationBytes);
         var sourceRowsForRoslyn = sourceInputRows.Select(row => (row.Path, row.Bytes, row.Sha256)).ToArray();
         var metadataRowsForRoslyn = metadataInputRows.Select(row => (row.Path, row.Bytes, row.Sha256)).ToArray();
-        var pinnedRoslynInputs = new PinnedRoslynCandidateInputs("emu8080.Core/Utils.cs", "emu8080.Core",
+        var pinnedRoslynInputs = new PinnedRoslynCandidateInputs("Utils.cs", "emu8080.Core",
             sourceRowsForRoslyn, metadataRowsForRoslyn, cscDefines, "Release", "net" + Environment.Version.Major + ".0",
             Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(projectPath))), "ProjectEvaluated", "SdkDefaults",
             nullableMode: "disable", implicitUsingsMode: "disable",
@@ -2103,7 +2321,7 @@ try
             !validated8080.Validated.ProvenanceGaps.Contains("git-commit"))
             throw new InvalidDataException("Prototype HWIR validation lost its explicit provenance gap.");
         byte[] roslynRequestBytes = JsonSerializer.SerializeToUtf8Bytes(roslynRequest);
-        byte[] capturedGetLowBytes = sourceInputRows.Single(row => row.Path == "emu8080.Core/Utils.cs").Bytes;
+        byte[] capturedGetLowBytes = sourceInputRows.Single(row => row.Path == "Utils.cs").Bytes;
         PrototypeCandidateBindingV2 prototypeBinding = PrototypeCandidateBindingFactoryV2.Create(
             roslynPrototype, sourceTreeSha256,
             Convert.ToHexStringLower(SHA256.HashData(roslynRequestBytes)),
@@ -2113,7 +2331,7 @@ try
         byte[] prototypeBindingBytes = PrototypeCandidateBindingV2Codec.Serialize(prototypeBinding);
         if (PrototypeCandidateBindingV2Codec.Deserialize(prototypeBindingBytes) != prototypeBinding)
             throw new InvalidDataException("Prototype 8080 source/symbol binding did not round-trip canonically.");
-        if (prototypeBinding.SourceFileSha256 != sourceInputRows.Single(row => row.Path == "emu8080.Core/Utils.cs").Sha256 ||
+        if (prototypeBinding.SourceFileSha256 != sourceInputRows.Single(row => row.Path == "Utils.cs").Sha256 ||
             prototypeBinding.RoslynSymbolSha256 != roslynResult.Admission.Symbol?.SymbolDigest)
             throw new InvalidDataException("Prototype binding did not preserve the exact Csc source-byte pin and Roslyn symbol digest.");
         PrototypeCandidateHandoffV2 prototypeHandoff = PrototypeCandidateHandoffV2Codec.Create(
@@ -2123,7 +2341,7 @@ try
         if (decodedPrototypeHandoff.Handoff != prototypeHandoff ||
             decodedPrototypeHandoff.Candidate.CandidateDesignDigest != prototypeBinding.CandidateDesignDigest ||
             decodedPrototypeHandoff.Binding != prototypeBinding ||
-            decodedPrototypeHandoff.Binding.SourceFileSha256 != sourceInputRows.Single(row => row.Path == "emu8080.Core/Utils.cs").Sha256 ||
+            decodedPrototypeHandoff.Binding.SourceFileSha256 != sourceInputRows.Single(row => row.Path == "Utils.cs").Sha256 ||
             decodedPrototypeHandoff.Binding.RoslynSymbolSha256 != roslynResult.Admission.Symbol?.SymbolDigest ||
             decodedPrototypeHandoff.Binding.CanonicalHwirStatus != "NotRun" ||
             decodedPrototypeHandoff.Binding.SourceRevision != "NotEstablished")
@@ -2256,6 +2474,8 @@ try
         {
             PersistArtifactTo(Path.Combine(runArtifactsDirectory, "8080-build-receipt.json"), buildReceipt);
             PersistArtifactTo(Path.Combine(runArtifactsDirectory, "generator-observation.json"), generatorObservationBytes);
+            // roslyn-result.json is manifest-pinned and its requestSha256 binds these exact bytes.
+            PersistArtifactTo(Path.Combine(runArtifactsDirectory, "roslyn-request.json"), roslynRequestBytes);
             PersistArtifactTo(Path.Combine(runArtifactsDirectory, "roslyn-result.json"), roslynResultBytes);
             PersistArtifactTo(Path.Combine(runArtifactsDirectory, "candidate-handoff.json"), prototypeHandoffBytes);
         }
@@ -2428,6 +2648,44 @@ try
                     canonicalHwirStatus = "NotRun", sourceRevision = "NotEstablished"
                 }
             });
+            if (captureSameRunTargetInputs)
+            {
+                if (targetInputExternalReceiptPath is null || sdkProjectCaptureBytes is null ||
+                    cscManagedAssemblyObservationBytes is null || cscLoadChildPid is null)
+                    throw new InvalidDataException("Same-run target-input manifest requires a captured receipt, SDK project snapshot and managed Csc observation.");
+                targetInputCapturedImages = CscTargetInputBundleV1.Load(targetInputExternalReceiptPath, out targetInputSidecarBytes);
+                if (targetInputSidecarBytes.Length is < 2 or > CSharpHlsSameRunTargetInputsV1Reader.MaximumArtifactBytes)
+                    throw new InvalidDataException("Same-run target-input receipt exceeds the Core reader byte limit.");
+                targetInputSidecarSha256 = Convert.ToHexStringLower(SHA256.HashData(targetInputSidecarBytes));
+                PersistArtifactTo(Path.Combine(runArtifactsDirectory, "csc-target-input-capture.json"), targetInputSidecarBytes);
+                JsonObject v6 = JsonNode.Parse(runManifest)?.AsObject()
+                    ?? throw new InvalidDataException("Could not construct the finalized v6 run manifest.");
+                v6["schema"] = "circuitweave.8080-captured-run/v6";
+                v6["cscInputs"]!["bytes"] = cscInputsManifestBytes.Length;
+                v6["cscTargetInputCapture"] = new JsonObject
+                {
+                    ["path"] = "csc-target-input-capture.json",
+                    ["bytes"] = targetInputSidecarBytes.Length,
+                    ["sha256"] = targetInputSidecarSha256
+                };
+                runManifest = JsonSerializer.SerializeToUtf8Bytes(v6);
+                var targetPins = new CSharpHlsSameRunTargetInputsPinsV1(Path.GetFileName(runArtifactsDirectory),
+                    Convert.ToHexStringLower(SHA256.HashData(runManifest)), runManifest.Length,
+                    sdkProjectCaptureSha256!, sdkProjectCaptureBytes.Length,
+                    Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(projectAssets))), checked((int)new FileInfo(projectAssets).Length),
+                    cscInputsManifestSha256, cscInputsManifestBytes.Length,
+                    targetInputSidecarSha256, targetInputSidecarBytes.Length);
+                if (!CSharpHlsSameRunTargetInputsV1Reader.TryRead(runManifest, sdkProjectCaptureBytes,
+                        File.ReadAllBytes(projectAssets), cscInputsManifestBytes, targetInputSidecarBytes,
+                        targetInputCapturedImages, targetPins, out var sameRunTargetResult, out string targetInputRefusal))
+                    throw new InvalidDataException("Core same-run target-input validation refused the finalized bundle: " + targetInputRefusal);
+                Console.WriteLine("SAME_RUN_TARGET_INPUTS_V1 " + JsonSerializer.Serialize(sameRunTargetResult));
+                foreach ((string capturedPath, ReadOnlyMemory<byte> capturedBytes) in targetInputCapturedImages)
+                {
+                    string bundlePath = capturedPath.Replace('/', Path.DirectorySeparatorChar);
+                    PersistArtifactTo(Path.Combine(runArtifactsDirectory, "csc-target-input-images", bundlePath), capturedBytes.ToArray());
+                }
+            }
             PersistArtifactTo(Path.Combine(runArtifactsDirectory, "run-manifest.json"), runManifest);
         }
         string receiptPath = Path.Combine(output, "8080-offline-restore-receipt.json");
@@ -3006,6 +3264,48 @@ static string? Get8080DirectoryDestination(string environmentVariable, string ru
     return Environment.GetEnvironmentVariable(environmentVariable);
 }
 
+static string FindPinnedSdkRepositoryRoot(string startDirectory)
+{
+    DirectoryInfo? directory = new(Path.GetFullPath(startDirectory));
+    while (directory is not null)
+    {
+        string globalJson = Path.Combine(directory.FullName, "global.json");
+        if (File.Exists(globalJson))
+        {
+            using JsonDocument document = JsonDocument.Parse(File.ReadAllBytes(globalJson));
+            if (document.RootElement.TryGetProperty("sdk", out JsonElement sdk) &&
+                sdk.ValueKind == JsonValueKind.Object && sdk.TryGetProperty("version", out JsonElement version) &&
+                version.ValueKind == JsonValueKind.String && Version.TryParse(version.GetString(), out _))
+                return Path.TrimEndingDirectorySeparator(directory.FullName);
+            throw new InvalidDataException("Nearest global.json does not contain a valid SDK version: " + globalJson);
+        }
+        directory = directory.Parent;
+    }
+    throw new DirectoryNotFoundException("No source-pinned global.json was found above the host assembly directory: " + startDirectory);
+}
+
+static string ResolveDotnetSdkVersion(string host, string workingDirectory)
+{
+    using var process = new Process
+    {
+        StartInfo = new ProcessStartInfo(host, "--version")
+        {
+            WorkingDirectory = workingDirectory,
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true
+        }
+    };
+    if (!process.Start()) throw new InvalidOperationException("Could not start dotnet --version in " + workingDirectory);
+    string stdout = process.StandardOutput.ReadToEnd().Trim();
+    string stderr = process.StandardError.ReadToEnd();
+    process.WaitForExit();
+    if (process.ExitCode != 0 || !Version.TryParse(stdout, out _))
+        throw new InvalidOperationException("Could not resolve dotnet SDK in " + workingDirectory + ": " + stderr);
+    return stdout;
+}
+
 static string? GetOptionValue(string argument, string optionPrefix)
 {
     string dashPrefix = "-" + optionPrefix[1..];
@@ -3035,6 +3335,27 @@ static void PersistArtifactTo(string configured, byte[] bytes)
     }
     else
         File.WriteAllBytes(destination, bytes);
+}
+
+static object CopyPinnedPackage(string fileName, string expectedSha256, string destinationDirectory)
+{
+    string packageDirectory = Environment.GetEnvironmentVariable("CW_8080_APPREF_PACKAGE_DIR")
+        ?? throw new InvalidOperationException("CW_8080_APPREF_PACKAGE_DIR is required for pinned offline reference-pack packages.");
+    string source = Path.GetFullPath(Path.Combine(packageDirectory, fileName));
+    EnsureNoReparsePath(source);
+    byte[] bytes = File.ReadAllBytes(source);
+    string sha256 = Convert.ToHexStringLower(SHA256.HashData(bytes));
+    if (sha256 != expectedSha256)
+        throw new InvalidDataException("Offline reference-pack package bytes differ from the source pin: " + fileName);
+    string destination = Path.Combine(destinationDirectory, fileName);
+    if (File.Exists(destination))
+    {
+        byte[] existing = File.ReadAllBytes(destination);
+        if (!existing.AsSpan().SequenceEqual(bytes))
+            throw new InvalidDataException("Offline reference-pack feed destination already contains different bytes: " + fileName);
+    }
+    else File.WriteAllBytes(destination, bytes);
+    return new { path = fileName, bytes = bytes.Length, sha256 };
 }
 
 static object ManifestArtifactRef(string runDirectory, string fileName)

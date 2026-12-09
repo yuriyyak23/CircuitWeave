@@ -16,11 +16,152 @@ internal static class CSharpHlsTargetResolvedAnalyzerInventoryV1Command
     private const long MaxCapturedSourceAggregateBytes = 16L * 1024 * 1024;
     private static readonly string[] Targets = ["ResolveTargetingPackAssets", "ResolveLockFileAnalyzers"];
 
-    public static int Run(string[] args)
+    internal static bool SupportsRunManifestSchema(string? command, string? schema) =>
+        command == "resolve-target-analyzers" && schema == "circuitweave.8080-captured-run/v5" ||
+        command == "resolve-target-analyzers-v2" && schema == "circuitweave.8080-captured-run/v6";
+
+    public static int Run(string[] args) => RunForManifestSchema(args, "circuitweave.8080-captured-run/v5");
+
+    public static int RunV2(string[] args) => RunFromSameRunCaptureV2(args);
+
+    private static int RunFromSameRunCaptureV2(string[] args)
+    {
+        try
+        {
+            if (args.Length != 8)
+                throw new ArgumentException("Usage: csharp-hls resolve-target-analyzers-v2 --run-manifest <v6-manifest.json> --run-manifest-sha256 <external-sha256> --output <new-inventory.json>");
+            Dictionary<string, string> options = new(StringComparer.Ordinal);
+            for (int i = 2; i < args.Length; i += 2)
+                if (args[i] is not ("--run-manifest" or "--run-manifest-sha256" or "--output") ||
+                    !options.TryAdd(args[i], args[i + 1]))
+                    throw new ArgumentException("Unknown or duplicated resolve-target-analyzers-v2 option.");
+            if (options.Count != 3) throw new ArgumentException("Missing resolve-target-analyzers-v2 option.");
+
+            string manifestPath = ExistingAbsoluteFile(options["--run-manifest"], "run manifest");
+            byte[] manifestBytes = ReadBoundedFile(manifestPath, MaxManifestBytes);
+            string manifestSha = RequireSha(options["--run-manifest-sha256"], "run manifest SHA-256");
+            if (Sha(manifestBytes) != manifestSha) throw new InvalidDataException("Run manifest does not match the external pin.");
+            using JsonDocument manifestDocument = JsonDocument.Parse(manifestBytes,
+                new JsonDocumentOptions { MaxDepth = 32, AllowTrailingCommas = false, CommentHandling = JsonCommentHandling.Disallow });
+            if (HasDuplicateProperties(manifestDocument.RootElement)) throw new InvalidDataException("Run manifest contains a duplicate property.");
+            JsonElement manifest = manifestDocument.RootElement;
+            if (!SupportsRunManifestSchema("resolve-target-analyzers-v2", RequiredString(manifest, "schema")))
+                throw new InvalidDataException("V2 target inventory requires captured-run manifest v6.");
+
+            JsonElement projectReference = manifest.GetProperty("sdkProjectCapture");
+            JsonElement assetsReference = manifest.GetProperty("projectAssets");
+            JsonElement cscReference = manifest.GetProperty("cscInputs");
+            JsonElement targetReference = manifest.GetProperty("cscTargetInputCapture");
+            string projectPath = ResolveManifestChild(manifestPath, projectReference);
+            string assetsPath = ResolveManifestChild(manifestPath, assetsReference);
+            string cscPath = ResolveManifestChild(manifestPath, cscReference);
+            string targetPath = ResolveManifestChild(manifestPath, targetReference);
+            byte[] projectBytes = ReadBoundedFile(projectPath, MaxCaptureBytes);
+            byte[] assetsBytes = ReadBoundedFile(assetsPath, MaxAssetsBytes);
+            byte[] cscBytes = ReadBoundedFile(cscPath, MaxCaptureBytes);
+            byte[] targetBytes = ReadBoundedFile(targetPath, CSharpHlsSameRunTargetInputsV1Reader.MaximumArtifactBytes);
+            string runId = RequiredString(manifest, "runId");
+            string projectSha = RequiredString(projectReference, "sha256");
+            string assetsSha = RequiredString(assetsReference, "sha256");
+            string cscSha = RequiredString(cscReference, "sha256");
+            string targetSha = RequiredString(targetReference, "sha256");
+            IReadOnlyDictionary<string, ReadOnlyMemory<byte>> images = ReadSameRunImages(targetBytes, manifestPath);
+            var pins = new CSharpHlsSameRunTargetInputsPinsV1(runId, manifestSha, manifestBytes.Length,
+                projectSha, projectBytes.Length, assetsSha, assetsBytes.Length, cscSha, cscBytes.Length,
+                targetSha, targetBytes.Length);
+            if (!CSharpHlsSameRunTargetInputsV1Reader.TryRead(manifestBytes, projectBytes, assetsBytes,
+                    cscBytes, targetBytes, images, pins, out CSharpHlsSameRunTargetInputsResultV1? sameRun, out string error) ||
+                sameRun is null)
+                throw new InvalidDataException("Same-run v6 target/Csc capture refused: " + error);
+            if (sameRun.Qualification != "DiagnosticOnly" || sameRun.Admission != "NotAdmitted" ||
+                sameRun.CscAnalyzerRootCount == 0 || sameRun.CscRootsMatchedByBytes != sameRun.CscAnalyzerRootCount ||
+                !sameRun.TargetsCompletedBeforeCsc)
+                throw new InvalidDataException("Same-run v6 target/Csc capture lacks exact diagnostic root coverage.");
+
+            using JsonDocument captureDocument = JsonDocument.Parse(targetBytes,
+                new JsonDocumentOptions { MaxDepth = 32, AllowTrailingCommas = false, CommentHandling = JsonCommentHandling.Disallow });
+            List<CSharpHlsTargetResolvedAnalyzerInventoryV1AnalyzerPin> analyzerPins = [];
+            List<object> analyzerRows = [];
+            StringComparer pathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+            HashSet<string> seenPaths = new(pathComparer);
+            int ordinal = 0;
+            foreach (JsonElement target in captureDocument.RootElement.GetProperty("targets").EnumerateArray())
+            foreach (JsonElement item in target.GetProperty("items").EnumerateArray())
+            {
+                if (RequiredString(item, "itemKind") != "Analyzer") continue;
+                string path = RequiredString(item, "fullPath");
+                long length = item.GetProperty("byteLength").GetInt64();
+                string sha = RequireSha(RequiredString(item, "sha256"), "captured analyzer SHA-256");
+                if (!seenPaths.Add(path)) continue;
+                var pin = new CSharpHlsTargetResolvedAnalyzerInventoryV1AnalyzerPin(path, length, sha);
+                analyzerPins.Add(pin);
+                analyzerRows.Add(new { ordinal = ordinal++, fullPath = path, byteLength = length, sha256 = sha });
+            }
+            if (analyzerPins.Count is < 1 or > MaxAnalyzers)
+                throw new InvalidDataException("Same-run target capture analyzer set is empty or over bound.");
+
+            JsonElement targetCapture = captureDocument.RootElement;
+            string sdkVersion = RequiredString(targetCapture, "sdkVersion");
+            string targetFramework = RequiredString(targetCapture, "targetFramework");
+            string configuration = RequiredString(targetCapture, "configuration");
+            object document = new
+            {
+                schema = CSharpHlsTargetResolvedAnalyzerInventoryV1DiagnosticReader.Schema,
+                qualification = "DiagnosticOnly", admission = "NotAdmitted", runId,
+                runManifestSha256 = manifestSha, projectCaptureSha256 = projectSha,
+                projectAssetsSha256 = assetsSha, sdkVersion, targetFramework, configuration,
+                targets = Targets, restoreRequested = false, coreCompileRequested = false,
+                cscRequested = false, projectAssetsUnchanged = true, analyzers = analyzerRows
+            };
+            byte[] outputBytes = JsonSerializer.SerializeToUtf8Bytes(document,
+                new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+            if (outputBytes.Length > 256 * 1024)
+                throw new InvalidDataException("Same-run target inventory exceeds 256 KiB.");
+            var expectedPins = new CSharpHlsTargetResolvedAnalyzerInventoryV1Pins(runId, manifestSha,
+                projectSha, assetsSha, sdkVersion, targetFramework, configuration);
+            if (!CSharpHlsTargetResolvedAnalyzerInventoryV1DiagnosticReader.TryRead(outputBytes, Sha(outputBytes),
+                    expectedPins, analyzerPins, out _, out string readerError))
+                throw new InvalidDataException("Same-run target inventory failed its diagnostic reader: " + readerError);
+
+            string outputPath = Path.GetFullPath(options["--output"]);
+            if (!Path.IsPathFullyQualified(options["--output"]) || !Directory.Exists(Path.GetDirectoryName(outputPath)) || File.Exists(outputPath))
+                throw new InvalidDataException("Inventory output must be a new absolute file in an existing directory.");
+            EnsureNoReparseFile(Path.GetDirectoryName(outputPath)!);
+            string temporary = outputPath + ".tmp-" + Guid.NewGuid().ToString("N");
+            try
+            {
+                using (FileStream stream = new(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    stream.Write(outputBytes);
+                    stream.Flush(flushToDisk: true);
+                }
+                File.Move(temporary, outputPath, overwrite: false);
+            }
+            finally { if (File.Exists(temporary)) File.Delete(temporary); }
+            Console.WriteLine(JsonSerializer.Serialize(new
+            {
+                status = "DiagnosticOnly", admission = "NotAdmitted", runId,
+                analyzerCount = analyzerPins.Count, cscAnalyzerRootCount = sameRun.CscAnalyzerRootCount,
+                cscRootsMatchedByBytes = sameRun.CscRootsMatchedByBytes,
+                targetsCompletedBeforeCsc = sameRun.TargetsCompletedBeforeCsc,
+                output = outputPath, outputSha256 = Sha(outputBytes)
+            }));
+            return 0;
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or JsonException or OverflowException)
+        {
+            Console.Error.WriteLine(JsonSerializer.Serialize(new { status = "Refused", admission = "NotAdmitted", message = ex.Message }));
+            return 2;
+        }
+    }
+
+    private static int RunForManifestSchema(string[] args, string expectedManifestSchema)
     {
         if (args.Length is not (16 or 18))
         {
-            Console.Error.WriteLine("Usage: csharp-hls resolve-target-analyzers --project <csproj> --project-capture <capture-v7.json> --project-assets <project.assets.json> --run-manifest <run-manifest.json> --run-manifest-sha256 <external-sha256> --package-root <restored-package-root> --output <new-inventory.json> [--dotnet-root <pinned-sdk-root>]");
+            string command = expectedManifestSchema.EndsWith("/v6", StringComparison.Ordinal)
+                ? "resolve-target-analyzers-v2" : "resolve-target-analyzers";
+            Console.Error.WriteLine($"Usage: csharp-hls {command} --project <csproj> --project-capture <capture-v7.json> --project-assets <project.assets.json> --run-manifest <run-manifest.json> --run-manifest-sha256 <external-sha256> --package-root <restored-package-root> --output <new-inventory.json> [--dotnet-root <pinned-sdk-root>]");
             return 2;
         }
 
@@ -54,8 +195,8 @@ internal static class CSharpHlsTargetResolvedAnalyzerInventoryV1Command
             if (HasDuplicateProperties(manifestDocument.RootElement))
                 throw new InvalidDataException("Run manifest contains a duplicate JSON property.");
             JsonElement manifest = manifestDocument.RootElement;
-            if (RequiredString(manifest, "schema") != "circuitweave.8080-captured-run/v5")
-                throw new InvalidDataException("Run manifest schema is not the supported captured-run v5 contract.");
+            if (RequiredString(manifest, "schema") != expectedManifestSchema)
+                throw new InvalidDataException("Run manifest schema does not match this reader version.");
             string runId = RequiredString(manifest, "runId");
             string expectedProjectSha = RequiredString(manifest.GetProperty("project"), "sha256");
             string expectedCaptureSha = RequiredString(manifest.GetProperty("sdkProjectCapture"), "sha256");
@@ -207,6 +348,52 @@ internal static class CSharpHlsTargetResolvedAnalyzerInventoryV1Command
         {
             Console.Error.WriteLine(JsonSerializer.Serialize(new { status = "Refused", admission = "NotAdmitted", message = ex.Message }));
             return 2;
+        }
+    }
+
+    private static IReadOnlyDictionary<string, ReadOnlyMemory<byte>> ReadSameRunImages(byte[] targetBytes,
+        string manifestPath)
+    {
+        using JsonDocument document = JsonDocument.Parse(targetBytes,
+            new JsonDocumentOptions { MaxDepth = 32, AllowTrailingCommas = false, CommentHandling = JsonCommentHandling.Disallow });
+        if (HasDuplicateProperties(document.RootElement)) throw new InvalidDataException("Same-run target capture contains a duplicate property.");
+        JsonElement capture = document.RootElement;
+        HashSet<string> relativePaths = new(StringComparer.Ordinal);
+        Add(capture.GetProperty("project"));
+        Add(capture.GetProperty("projectAssets"));
+        Add(capture.GetProperty("producerIdentity"));
+        foreach (JsonElement target in capture.GetProperty("targets").EnumerateArray())
+            foreach (JsonElement item in target.GetProperty("items").EnumerateArray()) Add(item);
+        foreach (JsonElement root in capture.GetProperty("cscInvocation").GetProperty("analyzerRoots").EnumerateArray()) Add(root);
+
+        string runRoot = Path.GetDirectoryName(Path.GetFullPath(manifestPath))!;
+        string bundleRoot = Path.GetFullPath(Path.Combine(runRoot, "csc-target-input-images"));
+        Dictionary<string, ReadOnlyMemory<byte>> images = new(StringComparer.Ordinal);
+        long total = 0;
+        foreach (string relative in relativePaths)
+        {
+            if (!relative.StartsWith("inputs/", StringComparison.Ordinal))
+                throw new InvalidDataException("Same-run image path is outside the expected input bundle.");
+            string platformRelative = relative.Replace('/', Path.DirectorySeparatorChar);
+            string full = Path.GetFullPath(Path.Combine(bundleRoot, platformRelative));
+            string fromRoot = Path.GetRelativePath(bundleRoot, full);
+            if (Path.IsPathRooted(fromRoot) || fromRoot == ".." ||
+                fromRoot.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+                throw new InvalidDataException("Same-run image path escaped its bundle.");
+            EnsureNoReparseFile(full);
+            byte[] bytes = ReadBoundedFile(full, CSharpHlsSameRunTargetInputsV1Reader.MaximumImageBytes);
+            total = checked(total + bytes.LongLength);
+            if (total > 256L * 1024 * 1024) throw new InvalidDataException("Same-run images exceed the aggregate byte limit.");
+            images.Add(relative, bytes);
+        }
+        return images;
+
+        void Add(JsonElement row)
+        {
+            string path = RequiredString(row, "capturedPath");
+            if (Path.IsPathRooted(path) || path.Split('/').Any(part => part is "" or "." or ".." || part.Any(char.IsControl)) ||
+                !relativePaths.Add(path))
+                throw new InvalidDataException("Same-run image path is unsafe or duplicated.");
         }
     }
 
