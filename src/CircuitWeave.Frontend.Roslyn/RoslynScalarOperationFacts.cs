@@ -814,6 +814,62 @@ internal static class RoslynScalarOperationFacts
         return true;
     }
 
+    public static bool TryGetTwoLocalAssignedBranchMerges(IConditionalOperation conditional,
+        out IReadOnlyList<(ILocalSymbol Target, ISimpleAssignmentOperation WhenTrue,
+            ISimpleAssignmentOperation WhenFalse)>? merges)
+    {
+        merges = null;
+        if (conditional.WhenFalse is null ||
+            !TryGetBranchAssignments(conditional.WhenTrue, out ISimpleAssignmentOperation[] trueAssignments) ||
+            !TryGetBranchAssignments(conditional.WhenFalse, out ISimpleAssignmentOperation[] falseAssignments) ||
+            trueAssignments.Length != 2 || falseAssignments.Length != 2)
+            return false;
+
+        static bool TryTarget(ISimpleAssignmentOperation assignment, out ILocalSymbol? target) {
+            target = null;
+            if (assignment.IsRef || assignment.Target is not ILocalReferenceOperation local ||
+                local.Local.RefKind != RefKind.None || local.Local.IsConst ||
+                !IsScalar(local.Type) || !SymbolEqualityComparer.Default.Equals(local.Type, assignment.Value.Type))
+                return false;
+            target = local.Local;
+            return true;
+        }
+
+        if (!TryTarget(trueAssignments[0], out ILocalSymbol? first) || first is null ||
+            !TryTarget(trueAssignments[1], out ILocalSymbol? second) || second is null ||
+            SymbolEqualityComparer.Default.Equals(first, second) ||
+            !TryTarget(falseAssignments[0], out ILocalSymbol? falseFirst) || falseFirst is null ||
+            !TryTarget(falseAssignments[1], out ILocalSymbol? falseSecond) || falseSecond is null ||
+            SymbolEqualityComparer.Default.Equals(falseFirst, falseSecond))
+            return false;
+
+        ISimpleAssignmentOperation? firstFalseAssignment = null;
+        ISimpleAssignmentOperation? secondFalseAssignment = null;
+        foreach (ISimpleAssignmentOperation assignment in falseAssignments)
+        {
+            ILocalSymbol target = ((ILocalReferenceOperation)assignment.Target).Local;
+            if (SymbolEqualityComparer.Default.Equals(target, first)) firstFalseAssignment = assignment;
+            else if (SymbolEqualityComparer.Default.Equals(target, second)) secondFalseAssignment = assignment;
+            else return false;
+        }
+        if (firstFalseAssignment is null || secondFalseAssignment is null ||
+            !SymbolEqualityComparer.Default.Equals(first.Type, trueAssignments[0].Value.Type) ||
+            !SymbolEqualityComparer.Default.Equals(first.Type, firstFalseAssignment.Value.Type) ||
+            !SymbolEqualityComparer.Default.Equals(second.Type, trueAssignments[1].Value.Type) ||
+            !SymbolEqualityComparer.Default.Equals(second.Type, secondFalseAssignment.Value.Type) ||
+            ReferencesLocal(trueAssignments[0].Value, first) || ReferencesLocal(trueAssignments[0].Value, second) ||
+            ReferencesLocal(trueAssignments[1].Value, first) || ReferencesLocal(trueAssignments[1].Value, second) ||
+            ReferencesLocal(firstFalseAssignment.Value, first) || ReferencesLocal(firstFalseAssignment.Value, second) ||
+            ReferencesLocal(secondFalseAssignment.Value, first) || ReferencesLocal(secondFalseAssignment.Value, second))
+            return false;
+
+        merges = [
+            (first, trueAssignments[0], firstFalseAssignment),
+            (second, trueAssignments[1], secondFalseAssignment)
+        ];
+        return true;
+    }
+
     public static bool TryGetAssignedLocalConditionalUpdate(IConditionalOperation conditional,
         out ILocalSymbol? target, out IReadOnlyList<ISimpleAssignmentOperation>? assignments)
     {

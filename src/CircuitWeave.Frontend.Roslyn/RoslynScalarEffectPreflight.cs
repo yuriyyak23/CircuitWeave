@@ -100,6 +100,8 @@ public sealed class RoslynScalarEffectPreflight
             return true;
         }
         HashSet<IConditionalOperation> assignedLocalMergeConditionals = new(ReferenceEqualityComparer.Instance);
+        HashSet<IConditionalOperation> twoLocalAssignedBranchMergeConditionals =
+            new(ReferenceEqualityComparer.Instance);
         bool IsExactAssignedLocalMergeSequence()
         {
             if (body is not IBlockOperation block || block.Operations.Length is < 3 or > 5 ||
@@ -130,6 +132,35 @@ public sealed class RoslynScalarEffectPreflight
             return assignedLocalMergeConditionals.Count == block.Operations.Length - 2;
         }
         if (!IsExactAssignedLocalMergeSequence()) assignedLocalMergeConditionals.Clear();
+        bool IsExactTwoLocalAssignedBranchMerge()
+        {
+            if (body is not IBlockOperation { Operations.Length: 3 } block ||
+                block.Operations[0] is not IVariableDeclarationGroupOperation declarations ||
+                declarations.Declarations.Length != 1 || declarations.Declarations[0].Declarators.Length != 2 ||
+                declarations.Declarations[0].Declarators.Any(declarator => declarator.Initializer is not null) ||
+                declarations.Declarations[0].Declarators.Any(declarator =>
+                    !SymbolEqualityComparer.Default.Equals(declarator.Symbol.Type, method.ReturnType)) ||
+                block.Operations[1] is not IConditionalOperation conditional ||
+                conditional.WhenFalse is null ||
+                !RoslynScalarOperationFacts.IsConditionalSelector(conditional.Condition) ||
+                !RoslynScalarOperationFacts.TryGetTwoLocalAssignedBranchMerges(conditional, out var merges) ||
+                merges is null ||
+                block.Operations[2] is not IReturnOperation { ReturnedValue: { } returned } ||
+                !SymbolEqualityComparer.Default.Equals(returned.Type, method.ReturnType))
+                return false;
+
+            ILocalSymbol first = declarations.Declarations[0].Declarators[0].Symbol;
+            ILocalSymbol second = declarations.Declarations[0].Declarators[1].Symbol;
+            if (!merges.Any(merge => SymbolEqualityComparer.Default.Equals(merge.Target, first)) ||
+                !merges.Any(merge => SymbolEqualityComparer.Default.Equals(merge.Target, second)) ||
+                !RoslynScalarOperationFacts.ReferencesLocal(returned, first) ||
+                !RoslynScalarOperationFacts.ReferencesLocal(returned, second))
+                return false;
+
+            twoLocalAssignedBranchMergeConditionals.Add(conditional);
+            return true;
+        }
+        if (!IsExactTwoLocalAssignedBranchMerge()) twoLocalAssignedBranchMergeConditionals.Clear();
         HashSet<ISwitchOperation> assignedLocalSwitchMerges = new(ReferenceEqualityComparer.Instance);
         HashSet<IBranchOperation> assignedLocalSwitchBreaks = new(ReferenceEqualityComparer.Instance);
         bool IsExactAssignedLocalSwitchMerge()
@@ -220,7 +251,8 @@ public sealed class RoslynScalarEffectPreflight
                         SymbolEqualityComparer.Default.Equals(conditional.WhenTrue.Type, conditional.Type) &&
                         SymbolEqualityComparer.Default.Equals(conditional.WhenFalse.Type, conditional.Type);
                     bool assignedLocalMerge = conditional.Syntax is IfStatementSyntax &&
-                        assignedLocalMergeConditionals.Contains(conditional);
+                        (assignedLocalMergeConditionals.Contains(conditional) ||
+                         twoLocalAssignedBranchMergeConditionals.Contains(conditional));
                     bool assignedLocalConditionalUpdate = conditional.Syntax is IfStatementSyntax &&
                         IsSingleAssignedLocalConditionalUpdate(conditional);
                     bool earlyReturn = earlyReturnGuards?.Any(guard =>

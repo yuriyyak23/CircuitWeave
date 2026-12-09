@@ -370,6 +370,7 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
                 returns == 1 && IsAssignedLocalSwitchMergeCfg(graph.Blocks, assignedSwitch!,
                     assignedSwitchTarget!, assignedSwitchValues!, assignedSwitchReturn!);
             bool assignedLocalBranchMerge = IsAssignedLocalBranchMerge(body, method.ReturnType, graph.Blocks);
+            bool twoLocalAssignedBranchMerge = IsTwoLocalAssignedBranchMerge(body, method.ReturnType, graph.Blocks);
             bool assignedLocalConditionalUpdate = IsAssignedLocalConditionalUpdate(body, method.ReturnType) &&
                 IsSingleAssignedLocalConditionalUpdate(graph.Blocks, body);
             bool earlyReturnGuardSequence = RoslynScalarOperationFacts.TryGetEarlyReturnGuardSequence(body,
@@ -418,12 +419,14 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
                     method.ReturnType, out int conditionalCount, out int returnCount) &&
                 (returns == returnCount && IsSingleDirectIfReturnTree(graph.Blocks,
                     directIfReturn, conditionalCount, returnCount) ||
+                 returns == returnCount && IsSingleShortCircuitIfReturnTree(graph.Blocks,
+                    directIfReturn, conditionalCount, returnCount) ||
                  onlyProvenConstantDeadArm && returns == constantTreeReachableReturns);
             if (!straightLine && !conditionalDiamond && !directIfReturnTree &&
                 !pureShortCircuitExpression && !prunedShortCircuitExpression &&
                 !scalarConditionalExpression && !scalarSwitchExpression &&
                 !scalarSwitchStatement && !assignedLocalSwitchMerge &&
-                !assignedLocalBranchMerge && !assignedLocalConditionalUpdate &&
+                !assignedLocalBranchMerge && !twoLocalAssignedBranchMerge && !assignedLocalConditionalUpdate &&
                 !earlyReturnGuardSequence && !guardedWordDivision && !guardedUnsignedWordDivision &&
                 !guardedWordRemainder && !guardedUnsignedWordRemainder &&
                 !boundedScalarForLoop &&
@@ -527,6 +530,96 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
 
         return IsTwoSequentialAssignedLocalBranchMergeCfg(blocks, declarator, firstConditional,
             firstTrue!, firstFalse!, secondConditional, secondTrue!, secondFalse!, returned);
+    }
+
+    private static bool IsTwoLocalAssignedBranchMerge(IOperation? body, ITypeSymbol returnType,
+        IReadOnlyList<BasicBlock> blocks)
+    {
+        if (body is not IBlockOperation { Operations.Length: 3 } block ||
+            block.Operations[0] is not IVariableDeclarationGroupOperation declarations ||
+            declarations.Declarations.Length != 1 || declarations.Declarations[0].Declarators.Length != 2 ||
+            declarations.Declarations[0].Declarators.Any(declarator => declarator.Initializer is not null) ||
+            block.Operations[1] is not IConditionalOperation conditional ||
+            conditional.WhenFalse is null ||
+            !RoslynScalarOperationFacts.IsConditionalSelector(conditional.Condition) ||
+            !RoslynScalarOperationFacts.TryGetTwoLocalAssignedBranchMerges(conditional, out var merges) ||
+            merges is null ||
+            block.Operations[2] is not IReturnOperation { ReturnedValue: { } returned } ||
+            !SymbolEqualityComparer.Default.Equals(returned.Type, returnType))
+            return false;
+
+        ILocalSymbol first = declarations.Declarations[0].Declarators[0].Symbol;
+        ILocalSymbol second = declarations.Declarations[0].Declarators[1].Symbol;
+        if (SymbolEqualityComparer.Default.Equals(first, second) ||
+            !SymbolEqualityComparer.Default.Equals(first.Type, returnType) ||
+            !SymbolEqualityComparer.Default.Equals(second.Type, returnType) ||
+            !merges.Any(merge => SymbolEqualityComparer.Default.Equals(merge.Target, first)) ||
+            !merges.Any(merge => SymbolEqualityComparer.Default.Equals(merge.Target, second)) ||
+            !RoslynScalarOperationFacts.ReferencesLocal(returned, first) ||
+            !RoslynScalarOperationFacts.ReferencesLocal(returned, second) ||
+            !HasOnlyTheseLocalReferences(returned, first, second))
+            return false;
+
+        return IsTwoLocalAssignedBranchMergeCfg(blocks, conditional, merges, returned);
+    }
+
+    private static bool HasOnlyTheseLocalReferences(IOperation operation, ILocalSymbol first, ILocalSymbol second)
+    {
+        if (operation is ILocalReferenceOperation local &&
+            !SymbolEqualityComparer.Default.Equals(local.Local, first) &&
+            !SymbolEqualityComparer.Default.Equals(local.Local, second))
+            return false;
+        return operation.ChildOperations.All(child => HasOnlyTheseLocalReferences(child, first, second));
+    }
+
+    private static bool IsTwoLocalAssignedBranchMergeCfg(IReadOnlyList<BasicBlock> blocks,
+        IConditionalOperation conditional,
+        IReadOnlyList<(ILocalSymbol Target, ISimpleAssignmentOperation WhenTrue,
+            ISimpleAssignmentOperation WhenFalse)> merges, IOperation returned)
+    {
+        if (blocks.Count != 6 || blocks.Any(block => !block.IsReachable) || merges.Count != 2) return false;
+        static BasicBlock? Destination(ControlFlowBranch? branch, ControlFlowBranchSemantics semantics) =>
+            branch?.Semantics == semantics ? branch.Destination : null;
+        static bool SameSyntax(IOperation? left, IOperation? right) => left is not null && right is not null &&
+            left.Syntax.SyntaxTree == right.Syntax.SyntaxTree && left.Syntax.Span == right.Syntax.Span;
+        static ISimpleAssignmentOperation? AssignmentOperation(IOperation operation) => operation switch
+        {
+            IExpressionStatementOperation { Operation: ISimpleAssignmentOperation assignment } => assignment,
+            ISimpleAssignmentOperation assignment => assignment,
+            _ => null
+        };
+        static bool HasAssignments(BasicBlock block,
+            IReadOnlyList<ISimpleAssignmentOperation> expected, IReadOnlyList<ILocalSymbol> targets) =>
+            block.Kind == BasicBlockKind.Block && block.Operations.Length == expected.Count &&
+            block.BranchValue is null && block.ConditionKind == ControlFlowConditionKind.None &&
+            block.ConditionalSuccessor is null && block.Operations.Select(AssignmentOperation)
+                .Where((assignment, index) => assignment is null ||
+                    !SameSyntax(assignment, expected[index]) ||
+                    assignment.Target is not ILocalReferenceOperation localTarget ||
+                    !targets.Any(target => SymbolEqualityComparer.Default.Equals(localTarget.Local, target)))
+                .Any() == false;
+
+        BasicBlock entry = blocks[0], test = blocks[1], whenTrue = blocks[2],
+            whenFalse = blocks[3], result = blocks[4], exit = blocks[5];
+        IReadOnlyList<ISimpleAssignmentOperation> trueAssignments = merges.Select(merge => merge.WhenTrue).ToArray();
+        IReadOnlyList<ISimpleAssignmentOperation> falseAssignments = merges.Select(merge => merge.WhenFalse).ToArray();
+        IReadOnlyList<ILocalSymbol> targets = merges.Select(merge => merge.Target).ToArray();
+        if (entry.Kind != BasicBlockKind.Entry || entry.Operations.Length != 0 || entry.BranchValue is not null ||
+            Destination(entry.FallThroughSuccessor, ControlFlowBranchSemantics.Regular) != test ||
+            test.Kind != BasicBlockKind.Block || test.Operations.Length != 0 ||
+            test.ConditionKind != ControlFlowConditionKind.WhenFalse ||
+            !SameSyntax(test.BranchValue, conditional.Condition) ||
+            !HasAssignments(whenTrue, trueAssignments, targets) || !HasAssignments(whenFalse, falseAssignments, targets) ||
+            !SameSyntax(result.BranchValue, returned) || result.Operations.Length != 0 ||
+            result.ConditionalSuccessor is not null || exit.Kind != BasicBlockKind.Exit ||
+            exit.Operations.Length != 0 || exit.BranchValue is not null)
+            return false;
+
+        return Destination(test.FallThroughSuccessor, ControlFlowBranchSemantics.Regular) == whenTrue &&
+            Destination(test.ConditionalSuccessor, ControlFlowBranchSemantics.Regular) == whenFalse &&
+            Destination(whenTrue.FallThroughSuccessor, ControlFlowBranchSemantics.Regular) == result &&
+            Destination(whenFalse.FallThroughSuccessor, ControlFlowBranchSemantics.Regular) == result &&
+            Destination(result.FallThroughSuccessor, ControlFlowBranchSemantics.Return) == exit;
     }
 
     private static bool TryMerge(IConditionalOperation conditional,
@@ -1292,6 +1385,124 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
 
         object discardCaptureId = ((IFlowCaptureOperation)discardArm.Operations[0]).Id;
         return Equals(resultCaptureId, discardCaptureId) && Equals(resultCaptureId, result.Id);
+    }
+
+    private static bool IsSingleShortCircuitIfReturnTree(IReadOnlyList<BasicBlock> blocks,
+        IConditionalOperation conditional, int conditionalCount, int returnCount)
+    {
+        if (conditionalCount != 1 || returnCount != 2 || conditional.WhenFalse is null ||
+            !RoslynScalarOperationFacts.IsPureShortCircuitBoolean(conditional.Condition) ||
+            !HasBoundedShortCircuitShape(conditional.Condition, 0, out int leafCount) ||
+            leafCount is < 2 or > 3 || blocks.Count != leafCount + 4 || blocks.Any(b => !b.IsReachable))
+            return false;
+
+        IOperation? trueStatement = RoslynScalarOperationFacts.SingleIfBranchStatement(conditional.WhenTrue);
+        IOperation? falseStatement = RoslynScalarOperationFacts.SingleIfBranchStatement(conditional.WhenFalse);
+        if (trueStatement is not IReturnOperation { ReturnedValue: { } trueValue } ||
+            falseStatement is not IReturnOperation { ReturnedValue: { } falseValue } ||
+            !SymbolEqualityComparer.Default.Equals(trueValue.Type, falseValue.Type))
+            return false;
+
+        static BasicBlock? Destination(ControlFlowBranch? branch, ControlFlowBranchSemantics semantics) =>
+            branch?.Semantics == semantics ? branch.Destination : null;
+        static bool SameSyntax(IOperation left, IOperation right) =>
+            left.Syntax.SyntaxTree == right.Syntax.SyntaxTree && left.Syntax.Span == right.Syntax.Span;
+
+        BasicBlock entry = blocks[0], exit = blocks[^1];
+        if (entry.Kind != BasicBlockKind.Entry || entry.Operations.Length != 0 || entry.BranchValue is not null ||
+            exit.Kind != BasicBlockKind.Exit || exit.Operations.Length != 0 || exit.BranchValue is not null)
+            return false;
+        BasicBlock? trueReturn = FindReturn(trueValue), falseReturn = FindReturn(falseValue);
+        BasicBlock? firstTest = FindStart(conditional.Condition);
+        if (trueReturn is null || falseReturn is null || trueReturn == falseReturn || firstTest is null ||
+            Destination(entry.FallThroughSuccessor, ControlFlowBranchSemantics.Regular) != firstTest)
+            return false;
+
+        HashSet<BasicBlock> visited = [entry, exit, trueReturn, falseReturn];
+        if (!MatchCondition(conditional.Condition, firstTest, trueReturn, falseReturn) ||
+            visited.Count != blocks.Count || !blocks.All(visited.Contains))
+            return false;
+        return true;
+
+        BasicBlock? FindReturn(IOperation value)
+        {
+            BasicBlock[] matches = blocks.Where(block => block.Kind == BasicBlockKind.Block &&
+                block.Operations.Length == 0 && block.BranchValue is { } branchValue &&
+                SameSyntax(branchValue, value) && block.ConditionalSuccessor is null &&
+                Destination(block.FallThroughSuccessor, ControlFlowBranchSemantics.Return) == exit).ToArray();
+            return matches.Length == 1 ? matches[0] : null;
+        }
+
+        BasicBlock? FindStart(IOperation operation)
+        {
+            while (operation is IParenthesizedOperation parenthesized) operation = parenthesized.Operand;
+            if (operation is IUnaryOperation { OperatorKind: UnaryOperatorKind.Not, Operand: { } operand })
+                return FindStart(operand);
+            if (operation is IBinaryOperation binary && binary.OperatorKind is
+                BinaryOperatorKind.ConditionalAnd or BinaryOperatorKind.ConditionalOr)
+                return FindStart(binary.LeftOperand);
+            BasicBlock[] matches = blocks.Where(block => block.Kind == BasicBlockKind.Block &&
+                block.ConditionKind is ControlFlowConditionKind.WhenFalse or ControlFlowConditionKind.WhenTrue &&
+                block.Operations.Length == 0 &&
+                block.BranchValue is { } branchValue && SameSyntax(branchValue, operation)).ToArray();
+            return matches.Length == 1 ? matches[0] : null;
+        }
+
+        bool MatchCondition(IOperation operation, BasicBlock start, BasicBlock whenTrue, BasicBlock whenFalse)
+        {
+            while (operation is IParenthesizedOperation parenthesized) operation = parenthesized.Operand;
+            if (operation is IUnaryOperation { OperatorKind: UnaryOperatorKind.Not, OperatorMethod: null,
+                    IsChecked: false, Operand: { } operand })
+                return MatchCondition(operand, start, whenFalse, whenTrue);
+
+            if (operation is IBinaryOperation binary && binary.OperatorMethod is null && !binary.IsChecked &&
+                binary.OperatorKind is BinaryOperatorKind.ConditionalAnd or BinaryOperatorKind.ConditionalOr)
+            {
+                BasicBlock? rightStart = FindStart(binary.RightOperand);
+                if (rightStart is null) return false;
+                bool isAnd = binary.OperatorKind == BinaryOperatorKind.ConditionalAnd;
+                return MatchCondition(binary.LeftOperand, start,
+                        isAnd ? rightStart : whenTrue, isAnd ? whenFalse : rightStart) &&
+                    MatchCondition(binary.RightOperand, rightStart, whenTrue, whenFalse);
+            }
+
+            BasicBlock? fallthrough = Destination(start.FallThroughSuccessor, ControlFlowBranchSemantics.Regular);
+            BasicBlock? conditional = Destination(start.ConditionalSuccessor, ControlFlowBranchSemantics.Regular);
+            BasicBlock? observedTrue = start.ConditionKind == ControlFlowConditionKind.WhenFalse
+                ? fallthrough : start.ConditionKind == ControlFlowConditionKind.WhenTrue ? conditional : null;
+            BasicBlock? observedFalse = start.ConditionKind == ControlFlowConditionKind.WhenFalse
+                ? conditional : start.ConditionKind == ControlFlowConditionKind.WhenTrue ? fallthrough : null;
+            return start.Kind == BasicBlockKind.Block && start.Operations.Length == 0 &&
+                start.ConditionKind is ControlFlowConditionKind.WhenFalse or ControlFlowConditionKind.WhenTrue &&
+                start.BranchValue is { } branchValue && SameSyntax(branchValue, operation) &&
+                observedTrue == whenTrue && observedFalse == whenFalse && visited.Add(start);
+        }
+
+        static bool HasBoundedShortCircuitShape(IOperation operation, int depth, out int leaves)
+        {
+            leaves = 0;
+            if (depth > 4) return false;
+            while (operation is IParenthesizedOperation parenthesized) operation = parenthesized.Operand;
+            if (operation is IUnaryOperation { OperatorKind: UnaryOperatorKind.Not, OperatorMethod: null,
+                    IsChecked: false, Type.SpecialType: SpecialType.System_Boolean, Operand: { } operand })
+                return HasBoundedShortCircuitShape(operand, depth + 1, out leaves);
+            if (operation is IBinaryOperation binary && binary.OperatorMethod is null && !binary.IsChecked &&
+                binary.Type?.SpecialType == SpecialType.System_Boolean &&
+                binary.OperatorKind is BinaryOperatorKind.ConditionalAnd or BinaryOperatorKind.ConditionalOr)
+            {
+                bool leftValid = HasBoundedShortCircuitShape(binary.LeftOperand, depth + 1, out int leftLeaves);
+                bool rightValid = HasBoundedShortCircuitShape(binary.RightOperand, depth + 1, out int rightLeaves);
+                leaves = leftLeaves + rightLeaves;
+                return leftValid && rightValid && leaves <= 3;
+            }
+            if (operation.Type?.SpecialType != SpecialType.System_Boolean) return false;
+            leaves = 1;
+            return operation is IParameterReferenceOperation or ILocalReferenceOperation or ILiteralOperation or
+                IFieldReferenceOperation or IBinaryOperation { OperatorKind: BinaryOperatorKind.Equals or
+                    BinaryOperatorKind.NotEquals or BinaryOperatorKind.LessThan or
+                    BinaryOperatorKind.LessThanOrEqual or BinaryOperatorKind.GreaterThan or
+                    BinaryOperatorKind.GreaterThanOrEqual };
+        }
     }
 
     private static bool IsSingleDirectIfReturnTree(IReadOnlyList<BasicBlock> blocks,

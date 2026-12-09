@@ -17,18 +17,23 @@ internal static class CSharpHlsAnalyzerPeRoleClassificationCommand
 
     internal static bool SupportsRunManifestSchema(string? command, string? schema) =>
         command == "classify-analyzer-roles" && schema == "circuitweave.8080-captured-run/v5" ||
-        command == "classify-analyzer-roles-v2" && schema == "circuitweave.8080-captured-run/v6";
+        command == "classify-analyzer-roles-v2" && schema == "circuitweave.8080-captured-run/v6" ||
+        command == "classify-analyzer-roles-v3" && schema == CSharpHlsCapturedRunV7RuntimeImageBundleReader.RunManifestSchema;
 
     public static int Run(string[] args) => RunForManifestSchema(args, "circuitweave.8080-captured-run/v5");
 
     public static int RunV2(string[] args) => RunForManifestSchema(args, "circuitweave.8080-captured-run/v6");
 
+    public static int RunV3(string[] args) => RunForManifestSchema(args, CSharpHlsCapturedRunV7RuntimeImageBundleReader.RunManifestSchema);
+
     private static int RunForManifestSchema(string[] args, string expectedManifestSchema)
     {
         if (args.Length != 14)
         {
-            string command = expectedManifestSchema.EndsWith("/v6", StringComparison.Ordinal)
-                ? "classify-analyzer-roles-v2" : "classify-analyzer-roles";
+            string command = expectedManifestSchema.EndsWith("/v7", StringComparison.Ordinal)
+                ? "classify-analyzer-roles-v3"
+                : expectedManifestSchema.EndsWith("/v6", StringComparison.Ordinal)
+                    ? "classify-analyzer-roles-v2" : "classify-analyzer-roles";
             Console.Error.WriteLine($"Usage: csharp-hls {command} --run-manifest <run-manifest.json> --run-manifest-sha256 <external-sha256> --target-inventory <inventory-v1.json> --target-inventory-sha256 <external-sha256> --dotnet-root <pinned-dotnet-root> --output <new-report.json>");
             return 2;
         }
@@ -147,6 +152,11 @@ internal static class CSharpHlsAnalyzerPeRoleClassificationCommand
                 String(runtimeJoin, "cscToolSha256") != String(launch, "targetSha256"))
                 throw new InvalidDataException("Diagnostic Csc runtime-load join does not agree with the exact launch/load/response pins.");
 
+            V7RuntimeImageBundle? v7RuntimeBundle = expectedManifestSchema == CSharpHlsCapturedRunV7RuntimeImageBundleReader.RunManifestSchema
+                ? ReadAndValidateV7RuntimeImageBundle(manifestBytes, manifestSha, manifest, manifestDirectory,
+                    loadBytes, runtimeJoinBytes, loadPin.GetProperty("processId").GetInt32())
+                : null;
+
             JsonElement[] targetRows = inventory.GetProperty("analyzers").EnumerateArray().ToArray();
             JsonElement[] inheritedRows = crosswalk.GetProperty("generatorInputs").GetProperty("Analyzers").EnumerateArray().ToArray();
             string capturePath = ResolveManifestChild(manifestDirectory, String(manifest.GetProperty("sdkProjectCapture"), "path"));
@@ -171,8 +181,28 @@ internal static class CSharpHlsAnalyzerPeRoleClassificationCommand
                 JsonElement contractRow = contractRows[0];
                 if (String(contractRow, "fileCaptureStatus") != "FileBytesHashed" || String(contractRow, "loadContextName") != "Default")
                     throw new InvalidDataException("Roslyn contract image lacks a run-bound file hash or expected observed ALC.");
-                string path = Path.GetFullPath(Path.Combine(dotnetRoot, "sdk", sdkVersion, "Roslyn", "bincore", fileName));
-                byte[] bytes = ReadBounded(path, MaxImageBytes);
+                string path;
+                byte[] bytes;
+                if (v7RuntimeBundle is not null)
+                {
+                    V7RuntimeBundleImage[] exactRows = v7RuntimeBundle.Rows.Where(row => string.Equals(row.Identity, identity, StringComparison.Ordinal)).ToArray();
+                    if (exactRows.Length != 1)
+                        throw new InvalidDataException("V7 runtime image bundle must contain exactly one exact identity row for " + identity + ".");
+                    V7RuntimeBundleImage exactRow = exactRows[0];
+                    if (!v7RuntimeBundle.Images.TryGetValue(exactRow.RelativePath, out ReadOnlyMemory<byte> retainedBytes))
+                        throw new InvalidDataException("V7 runtime image bundle is missing the exact Roslyn contract image bytes for " + identity + ".");
+                    bytes = retainedBytes.ToArray();
+                    path = "runtime-image-bundle/" + exactRow.RelativePath;
+                    if (bytes.LongLength != exactRow.ByteLength || !string.Equals(Sha(bytes), exactRow.Sha256, StringComparison.Ordinal) ||
+                        exactRow.ByteLength != contractRow.GetProperty("fileByteLength").GetInt64() ||
+                        !string.Equals(exactRow.Sha256, String(contractRow, "fileSha256"), StringComparison.Ordinal))
+                        throw new InvalidDataException("V7 runtime bundle Roslyn bytes differ from the exact observation row for " + identity + ".");
+                }
+                else
+                {
+                    path = Path.GetFullPath(Path.Combine(dotnetRoot, "sdk", sdkVersion, "Roslyn", "bincore", fileName));
+                    bytes = ReadBounded(path, MaxImageBytes);
+                }
                 string sha = Sha(bytes);
                 long length = contractRow.GetProperty("fileByteLength").GetInt64();
                 if (length != bytes.LongLength || !string.Equals(String(contractRow, "fileSha256"), sha, StringComparison.OrdinalIgnoreCase))
@@ -187,6 +217,7 @@ internal static class CSharpHlsAnalyzerPeRoleClassificationCommand
                     sha256 = sha,
                     observedLoadContext = String(contractRow, "loadContextName"),
                     observationPath = String(contractRow, "location"),
+                    imageSource = v7RuntimeBundle is null ? "ExactPinnedSdkPath" : "V7ManifestPinnedRuntimeImageBundle",
                 });
             }
 
@@ -398,6 +429,86 @@ internal static class CSharpHlsAnalyzerPeRoleClassificationCommand
         }
         return document;
     }
+
+    private static V7RuntimeImageBundle ReadAndValidateV7RuntimeImageBundle(byte[] runManifestBytes,
+        string runManifestSha256, JsonElement runManifest, string runRoot, byte[] loadObservationBytes,
+        byte[] runtimeJoinBytes, int cscProcessId)
+    {
+        JsonElement bundlePin = runManifest.GetProperty("cscRuntimeImageBundle");
+        string bundleRelativePath = String(bundlePin, "path");
+        string bundlePath = ResolveManifestChild(runRoot, bundleRelativePath);
+        byte[] bundleManifestBytes = ReadBounded(bundlePath, CSharpHlsCscRuntimeImageBundleV1Reader.MaximumManifestBytes);
+        if (bundlePin.GetProperty("bytes").GetInt64() != bundleManifestBytes.LongLength)
+            throw new InvalidDataException("Runtime image bundle manifest length differs from its v7 run-manifest pin.");
+        RequirePin(Sha(bundleManifestBytes), String(bundlePin, "sha256"), "Runtime image bundle manifest SHA-256 differs from its v7 run-manifest pin.");
+
+        using JsonDocument bundleDocument = ParseStrict(bundleManifestBytes, "runtime image bundle manifest");
+        JsonElement bundleRoot = bundleDocument.RootElement;
+        if (String(bundleRoot, "schema") != CSharpHlsCscRuntimeImageBundleV1Reader.Schema ||
+            String(bundleRoot, "qualification") != "DiagnosticOnly" || String(bundleRoot, "admission") != "NotAdmitted" ||
+            String(bundleRoot, "runId") != String(runManifest, "runId") ||
+            bundleRoot.GetProperty("processId").GetInt32() != cscProcessId)
+            throw new InvalidDataException("V7 runtime bundle identity does not match the pinned run and Csc process.");
+
+        JsonElement rowsElement = bundleRoot.GetProperty("images");
+        if (rowsElement.ValueKind != JsonValueKind.Array || rowsElement.GetArrayLength() is < 1 or > CSharpHlsCscRuntimeImageBundleV1Reader.MaximumImages)
+            throw new InvalidDataException("V7 runtime image bundle inventory is empty, malformed, or over its image bound.");
+
+        string bundleDirectory = Path.GetDirectoryName(bundlePath)!;
+        Dictionary<string, ReadOnlyMemory<byte>> images = new(StringComparer.Ordinal);
+        List<V7RuntimeBundleImage> rows = new(rowsElement.GetArrayLength());
+        long totalBytes = 0;
+        foreach (JsonElement row in rowsElement.EnumerateArray())
+        {
+            string identity = String(row, "identity");
+            string relativePath = String(row, "relativePath");
+            ValidateRuntimeBundleRelativePath(relativePath);
+            long byteLength = row.GetProperty("byteLength").GetInt64();
+            if (byteLength is < 1 or > CSharpHlsCscRuntimeImageBundleV1Reader.MaximumImageBytes)
+                throw new InvalidDataException("V7 runtime bundle image length is outside its bound.");
+            string sha256 = RequireSha(String(row, "sha256"), "V7 runtime bundle image SHA-256");
+            string imagePath = ResolveRuntimeBundleImage(bundleDirectory, relativePath);
+            byte[] imageBytes = ReadBounded(imagePath, CSharpHlsCscRuntimeImageBundleV1Reader.MaximumImageBytes);
+            if (imageBytes.LongLength != byteLength || !string.Equals(Sha(imageBytes), sha256, StringComparison.Ordinal))
+                throw new InvalidDataException("V7 runtime bundle image bytes do not match their local inventory row.");
+            totalBytes = checked(totalBytes + byteLength);
+            if (totalBytes > CSharpHlsCscRuntimeImageBundleV1Reader.MaximumTotalImageBytes)
+                throw new InvalidDataException("V7 runtime image bundle exceeds the aggregate byte bound.");
+            if (!images.TryAdd(relativePath, imageBytes))
+                throw new InvalidDataException("V7 runtime image bundle contains a duplicate relative path.");
+            rows.Add(new(identity, relativePath, byteLength, sha256));
+        }
+
+        if (!CSharpHlsCapturedRunV7RuntimeImageBundleReader.TryRead(runManifestBytes, runManifestSha256,
+                bundleManifestBytes, loadObservationBytes, runtimeJoinBytes, images,
+                out CSharpHlsCscRuntimeImageBundleV1Result? validated, out string error) || validated is null)
+            throw new InvalidDataException("V7 runtime image bundle reader refused the pinned Csc images: " + error);
+        if (validated.RunId != String(runManifest, "runId") || validated.CscProcessId != cscProcessId ||
+            validated.ImageCount != rows.Count || validated.DependencyClosure != "DependencyClosureNotEstablished")
+            throw new InvalidDataException("V7 runtime image bundle reader returned an inconsistent run/process/inventory result.");
+        return new(images, rows);
+    }
+
+    private static string ResolveRuntimeBundleImage(string bundleDirectory, string relativePath)
+    {
+        string path = ResolveContained(bundleDirectory, relativePath);
+        for (DirectoryInfo? directory = new FileInfo(path).Directory; directory is not null; directory = directory.Parent)
+            if ((directory.Attributes & FileAttributes.ReparsePoint) != 0)
+                throw new InvalidDataException("V7 runtime image bundle refuses reparse-point ancestor paths.");
+        return path;
+    }
+
+    private static void ValidateRuntimeBundleRelativePath(string relativePath)
+    {
+        if (relativePath.Length > 4096 || Path.IsPathRooted(relativePath) || relativePath.Contains('\\') ||
+            relativePath.Split('/').Any(part => part.Length == 0 || part is "." or "..") ||
+            relativePath.Any(character => char.IsControl(character) || character == ':'))
+            throw new InvalidDataException("V7 runtime bundle path is not a canonical safe relative path.");
+    }
+
+    private sealed record V7RuntimeBundleImage(string Identity, string RelativePath, long ByteLength, string Sha256);
+    private sealed record V7RuntimeImageBundle(IReadOnlyDictionary<string, ReadOnlyMemory<byte>> Images,
+        IReadOnlyList<V7RuntimeBundleImage> Rows);
 
     private static bool HasDuplicateProperties(JsonElement element)
     {

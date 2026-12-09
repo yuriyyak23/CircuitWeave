@@ -31,18 +31,26 @@ public static class Program
             return CSharpHlsTargetResolvedAnalyzerInventoryV1Command.Run(args);
         if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "resolve-target-analyzers-v2")
             return CSharpHlsTargetResolvedAnalyzerInventoryV1Command.RunV2(args);
+        if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "resolve-target-analyzers-v3")
+            return CSharpHlsTargetResolvedAnalyzerInventoryV1Command.RunV3(args);
         if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "classify-analyzer-roles")
             return CSharpHlsAnalyzerPeRoleClassificationCommand.Run(args);
         if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "classify-analyzer-roles-v2")
             return CSharpHlsAnalyzerPeRoleClassificationCommand.RunV2(args);
+        if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "classify-analyzer-roles-v3")
+            return CSharpHlsAnalyzerPeRoleClassificationCommand.RunV3(args);
         if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "runtime-binding-closure")
             return CSharpHlsRuntimeBindingClosureCommand.Run(args);
         if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "runtime-binding-closure-v2")
             return CSharpHlsRuntimeBindingClosureCommand.RunV2(args);
+        if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "runtime-binding-closure-v3")
+            return CSharpHlsRuntimeBindingClosureCommand.RunV3(args);
         if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "csc-analyzer-invocation-crosswalk")
             return CSharpHlsCscAnalyzerInvocationCrosswalkDiagnosticV1.Run(args);
         if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "csc-analyzer-invocation-crosswalk-v2")
             return CSharpHlsCscAnalyzerInvocationCrosswalkDiagnosticV2.Run(args);
+        if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "csc-analyzer-invocation-crosswalk-v3")
+            return CSharpHlsCscAnalyzerInvocationCrosswalkDiagnosticV3.Run(args);
         if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "analyzer-timing-diagnostic-v1")
             return CSharpHlsAnalyzerTimingDiagnosticV1.Run(args);
         if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "verify-retained-analyzer-capture")

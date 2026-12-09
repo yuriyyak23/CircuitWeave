@@ -110,7 +110,8 @@ public static class CSharpHlsCscRuntimeImageBundleV1Reader
                 try { peIdentity = CSharpHlsRuntimeBindingClosureDiagnosticV1.ReadAssemblyIdentity(bytes); }
                 catch (Exception ex) when (ex is BadImageFormatException or IOException or InvalidOperationException)
                 { throw new InvalidDataException("Bundle image is not a readable managed PE: " + relativePath, ex); }
-                Match(peIdentity, identity, "bundle PE identity");
+                if (!IdentityEquals(peIdentity, identity))
+                    throw new InvalidDataException("Bundle PE identity differs from the observed managed assembly identity.");
                 totalBytes = checked(totalBytes + length);
                 if (totalBytes > MaximumTotalImageBytes) throw new InvalidDataException("Bundle total image bytes exceed the diagnostic limit.");
             }
@@ -195,6 +196,9 @@ public static class CSharpHlsCscRuntimeImageBundleV1Reader
     }
     private static string Hash(ReadOnlySpan<byte> bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
     private static bool Eq(string left, string right) => string.Equals(left, right, StringComparison.Ordinal);
+    private static bool IdentityEquals(string left, string right) =>
+        string.Equals(CanonicalIdentity(left), CanonicalIdentity(right), StringComparison.OrdinalIgnoreCase);
+    private static string CanonicalIdentity(string value) => value.Replace(", ", ",", StringComparison.Ordinal).Trim();
     private static void Match(string actual, string expected, string label)
     { if (!Eq(actual, expected)) throw new InvalidDataException("Mismatch: " + label + "."); }
     private static void Match(int actual, int expected, string label)

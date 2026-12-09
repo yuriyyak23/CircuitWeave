@@ -238,8 +238,14 @@ Require(CSharpHlsAnalyzerPeRoleSetClassifierDiagnosticV2.Qualification == "Diagn
 
 if (args.Length != 0)
 {
-    Require(args.Length == 2 && args[0] == "--exact-run", "Optional usage: --exact-run <fresh run directory>.");
-    RunExact8080Run(Path.GetFullPath(args[1]));
+    if (args.Length == 2 && args[0] == "--exact-run")
+        RunExact8080Run(Path.GetFullPath(args[1]));
+    else if (args.Length == 4 && args[0] == "--exact-run-v7-role-report")
+        ExactRunV7RoleSetDiagnostic.Run(Path.GetFullPath(args[1]), Path.GetFullPath(args[2]), Path.GetFullPath(args[3]));
+    else if (args.Length == 5 && args[0] == "--exact-current-run-v7-role-report")
+        ExactRunV7RoleSetDiagnostic.RunCurrent(Path.GetFullPath(args[1]), Path.GetFullPath(args[2]), Path.GetFullPath(args[3]), Path.GetFullPath(args[4]));
+    else
+        throw new InvalidDataException("Optional usage: --exact-run <fresh run directory> | --exact-run-v7-role-report <run directory> <pinned role report> <pinned closure report> | --exact-current-run-v7-role-report <run directory> <pinned role report> <pinned closure report> <pinned target inventory>.");
 }
 else
 {

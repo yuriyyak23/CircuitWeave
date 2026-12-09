@@ -49,7 +49,129 @@ ExpectRefusal("missing final manifest Csc artifact", Make(omitManifestCscPin: tr
 ExpectRefusal("mismatched final manifest Csc artifact", Make(mutateManifestCscPin: true));
 ExpectRefusal("Csc analyzer bytes mismatch", Make(mutateCscAnalyzer: true));
 
-Console.WriteLine("PASS same-run target input v1 reader: positive and reversed-order diagnostic joins plus 19 bounded refusal cases");
+Case v7 = Make();
+byte[] runtimeImage = File.ReadAllBytes(typeof(CSharpHlsSameRunTargetInputsV1Reader).Assembly.Location);
+string runtimeImageIdentity = CSharpHlsRuntimeBindingClosureDiagnosticV1.ReadAssemblyIdentity(runtimeImage);
+string runtimeImageSha = Sha(runtimeImage);
+string runtimeObservationPath = "C:/sandbox/sdk/Roslyn/bincore/CircuitWeave.Cli.dll";
+byte[] loadObservation = JsonSerializer.SerializeToUtf8Bytes(new
+{
+    schema = "circuitweave.csc-managed-assembly-load-observation/v3", qualification = "DiagnosticOnly",
+    hashScope = "FileBytesHashed", terminal = new { @event = "ProcessExit", environmentExitCodeAtEvent = 0 },
+    processId = 4242, processPath = "C:/sandbox/sdk/Roslyn/bincore/csc.exe", commandLine = "csc.exe /noconfig @response.rsp",
+    assemblyCount = 1, maximumAssemblyCount = 4096, truncated = false,
+    assemblies = new[] { new { identity = runtimeImageIdentity, location = runtimeObservationPath,
+        fileByteLength = runtimeImage.Length, fileSha256 = runtimeImageSha, fileCaptureStatus = "FileBytesHashed", loadContextName = "Default" } },
+    binderEvents = Array.Empty<object>(), binderEventsTruncated = false
+});
+string loadObservationSha = Sha(loadObservation);
+byte[] runtimeBundle = JsonSerializer.SerializeToUtf8Bytes(new
+{
+    schema = "circuitweave.8080-csc-runtime-image-bundle/v1", qualification = "DiagnosticOnly", admission = "NotAdmitted",
+    runId = "fixture-run", processId = 4242, loadObservationSha256 = loadObservationSha,
+    images = new[] { new { identity = runtimeImageIdentity, observedPath = runtimeObservationPath,
+        relativePath = "images/runtime-0000.dll", byteLength = runtimeImage.Length, sha256 = runtimeImageSha } }
+});
+byte[] runtimeJoin = MakeRuntimeJoin(loadObservationSha, 4242);
+JsonObject v7Manifest = JsonNode.Parse(v7.Manifest)!.AsObject();
+v7Manifest["schema"] = "circuitweave.8080-captured-run/v7";
+v7Manifest["cscManagedAssemblyLoadObservation"] = new JsonObject
+{
+    ["path"] = "csc-managed-assembly-load-observation.json", ["sha256"] = loadObservationSha,
+    ["bytes"] = loadObservation.Length, ["processId"] = 4242
+};
+v7Manifest["cscRuntimeLoadJoin"] = new JsonObject
+{
+    ["path"] = "csc-runtime-load-join.json", ["sha256"] = Sha(runtimeJoin),
+    ["bytes"] = runtimeJoin.Length, ["status"] = "DiagnosticOnly"
+};
+v7Manifest["cscRuntimeImageBundle"] = Artifact("csc-runtime-image-bundle/manifest.json", runtimeBundle);
+foreach (string field in new[] { "sourcePinDisposition", "msbuildImportObservation", "restoreRequest", "restoreReceipt", "buildRequest",
+    "sdkProjectCaptureObservation", "sdkProjectCaptureRequest", "buildLog", "cscCommand", "cscArgv", "cscAnalyzerCrosswalk",
+    "cscLaunchProbeInputs", "cscLaunchObservation", "cscLoadHookInput", "cscLoadHookAssembly", "cscLaunchObservationLog",
+    "cscLaunchResponse", "generatorObservation", "generatedOutputCapture", "buildReceipt", "compiledAssembly", "roslynResult", "candidateHandoff" })
+    if (!v7Manifest.ContainsKey(field)) v7Manifest[field] = null;
+byte[] v7ManifestBytes = JsonSerializer.SerializeToUtf8Bytes(v7Manifest);
+var v7Pins = v7.Pins with { RunManifestSha256 = Sha(v7ManifestBytes), RunManifestByteLength = v7ManifestBytes.Length };
+var runtimeImages = new Dictionary<string, ReadOnlyMemory<byte>>(StringComparer.Ordinal)
+    { ["images/runtime-0000.dll"] = runtimeImage };
+Require(CSharpHlsSameRunTargetInputsV1Reader.TryReadV2(v7ManifestBytes, v7.Project, v7.Assets, v7.Csc,
+    v7.Target, runtimeBundle, loadObservation, runtimeJoin, v7.Images, runtimeImages, v7Pins,
+    out CSharpHlsSameRunTargetInputsResultV1? v7Accepted, out string v7Error), "v7 same-run reader refused exact bundle: " + v7Error);
+Require(v7Accepted is { Qualification: "DiagnosticOnly", Admission: "NotAdmitted", CscAnalyzerRootCount: 1, CscRootsMatchedByBytes: 1 },
+    "v7 same-run reader upgraded qualification or changed Csc/root joins");
+Require(!CSharpHlsSameRunTargetInputsV1Reader.TryRead(v7ManifestBytes, v7.Project, v7.Assets, v7.Csc,
+    v7.Target, v7.Images, v7Pins, out _, out _), "v1 same-run reader accepted v7 manifest");
+Require(!CSharpHlsSameRunTargetInputsV1Reader.TryReadV2(v7ManifestBytes, v7.Project, v7.Assets, v7.Csc,
+    v7.Target, runtimeBundle, loadObservation, runtimeJoin, v7.Images, new Dictionary<string, ReadOnlyMemory<byte>>(),
+    v7Pins, out _, out _), "v7 same-run reader accepted missing runtime image");
+
+// Additive v3 reader fixture: same pinned v7/runtime bundle, v2 sidecar, and exact final Analyzer ↔ Csc match.
+JsonObject v2Target = JsonNode.Parse(v7.Target)!.AsObject();
+v2Target["schema"] = "circuitweave.csharp-hls-csc-target-input-capture/v2";
+JsonArray v2Targets = v2Target["targets"]!.AsArray();
+JsonObject finalItem = JsonNode.Parse(v2Targets[1]!["items"]![0]!.ToJsonString())!.AsObject();
+finalItem["capturedPath"] = "final/Fixture.Generator.dll";
+finalItem["nuGetPackageId"] = "Fixture.Generator";
+finalItem["nuGetPackageVersion"] = "1.0.0";
+v2Targets.Add(new JsonObject { ["name"] = "BeforeCoreCompile", ["startSequence"] = 5, ["completionSequence"] = 6,
+    ["result"] = "Success", ["exitCode"] = 0, ["outputsComplete"] = true, ["items"] = new JsonArray(finalItem) });
+v2Target["cscInvocation"]!["startSequence"] = 7;
+v2Target["analyzerRootCrosswalk"] = new JsonObject
+{
+    ["schema"] = "circuitweave.hardwarebridge.csc-final-analyzer-root-crosswalk/v1",
+    ["qualification"] = "DiagnosticOnly", ["admission"] = "NotAdmitted", ["coverage"] = "Complete",
+    ["cscAnalyzerRootCount"] = 1, ["finalAnalyzerItemCount"] = 1, ["matchedRootCount"] = 1,
+    ["missingRootCount"] = 0, ["extraFinalAnalyzerItemCount"] = 0,
+    ["dependencyClosure"] = "NotEstablished", ["sdkClosureComplete"] = false,
+    ["rows"] = new JsonArray(new JsonObject
+    {
+        ["cscRootPath"] = "C:/fixture/Fixture.Generator.dll", ["cscRootByteLength"] = 4,
+        ["cscRootSha256"] = Sha(new byte[] { 1, 2, 3, 4 }), ["finalAnalyzerItemMatchCount"] = 1,
+        ["status"] = "Complete", ["finalAnalyzerItem"] = finalItem.DeepClone()
+    })
+};
+byte[] v2TargetBytes = JsonSerializer.SerializeToUtf8Bytes(v2Target);
+JsonObject v2Manifest = JsonNode.Parse(v7ManifestBytes)!.AsObject();
+v2Manifest["cscTargetInputCapture"] = Artifact("csc-target-input-capture.json", v2TargetBytes);
+byte[] v2ManifestBytes = JsonSerializer.SerializeToUtf8Bytes(v2Manifest);
+var v2Pins = v7Pins with { RunManifestSha256 = Sha(v2ManifestBytes), RunManifestByteLength = v2ManifestBytes.Length,
+    TargetInputCaptureSha256 = Sha(v2TargetBytes), TargetInputCaptureByteLength = v2TargetBytes.Length };
+Dictionary<string, ReadOnlyMemory<byte>> v2Images = new(v7.Images, StringComparer.Ordinal)
+    { ["final/Fixture.Generator.dll"] = new byte[] { 1, 2, 3, 4 } };
+Require(CSharpHlsSameRunTargetInputsV1Reader.TryReadV3(v2ManifestBytes, v7.Project, v7.Assets, v7.Csc,
+    v2TargetBytes, runtimeBundle, loadObservation, runtimeJoin, v2Images, runtimeImages, v2Pins,
+    out CSharpHlsSameRunTargetInputsResultV1? v3Accepted, out string v3Error), "v3 same-run reader refused exact final Analyzer crosswalk: " + v3Error);
+Require(v3Accepted is { Qualification: "DiagnosticOnly", Admission: "NotAdmitted", FinalAnalyzerItemCount: 1,
+    CscRootsMatchedFinalAnalyzerItems: 1, FinalAnalyzerItemCoverage: "Complete" }, "v3 reader did not report diagnostic-only exact crosswalk");
+JsonObject badCrosswalk = JsonNode.Parse(v2TargetBytes)!.AsObject();
+badCrosswalk["analyzerRootCrosswalk"]!["matchedRootCount"] = 0;
+byte[] badCrosswalkBytes = JsonSerializer.SerializeToUtf8Bytes(badCrosswalk);
+JsonObject badManifest = JsonNode.Parse(v2ManifestBytes)!.AsObject();
+badManifest["cscTargetInputCapture"] = Artifact("csc-target-input-capture.json", badCrosswalkBytes);
+byte[] badManifestBytes = JsonSerializer.SerializeToUtf8Bytes(badManifest);
+var badPins = v2Pins with { RunManifestSha256 = Sha(badManifestBytes), RunManifestByteLength = badManifestBytes.Length,
+    TargetInputCaptureSha256 = Sha(badCrosswalkBytes), TargetInputCaptureByteLength = badCrosswalkBytes.Length };
+Require(!CSharpHlsSameRunTargetInputsV1Reader.TryReadV3(badManifestBytes, v7.Project, v7.Assets, v7.Csc,
+    badCrosswalkBytes, runtimeBundle, loadObservation, runtimeJoin, v2Images, runtimeImages, badPins,
+    out _, out _), "v3 reader accepted a tampered crosswalk count");
+
+Console.WriteLine("PASS same-run target input v1/v2 readers: v1 positive, reverse-order and refusal fixtures; v2 binds v7 runtime bundle, rejects v1 path and missing images; both remain DiagnosticOnly/NotAdmitted");
+
+static byte[] MakeRuntimeJoin(string observationSha, int processId) => JsonSerializer.SerializeToUtf8Bytes(new
+{
+    schema = "circuitweave.8080-csc-runtime-load-join/v1", qualification = "DiagnosticOnly",
+    status = "CapturedAnalyzerImagesObservedInPinnedCscChild", limitation = "Diagnostic load observation only",
+    buildRequestSha256 = new string('1', 64), cscCommandSha256 = new string('2', 64), cscToolSha256 = new string('3', 64),
+    cscChildPid = processId, responseSha256 = new string('4', 64), observationSha256 = observationSha,
+    observationArtifact = "csc-managed-assembly-load-observation.json", cscAnalyzerInputCount = 1,
+    cscAnalyzerInputSha256s = new[] { new string('5', 64) }, observedAnalyzerInputCount = 1,
+    observedAnalyzerInputSha256s = new[] { new string('5', 64) }, generatorCallbacks = "NotEstablished",
+    generatedOutputManifestSha256 = new string('6', 64), generatedOutputFiles = 0, generatedOutputBytes = 0,
+    generatedOutputCaptureStatus = "DiagnosticOnly/NotAdmitted", generatedOutputCaptureReceipt = (object?)null,
+    generatedOutputCaptureAttemptReceipt = (object?)null, generatedOutputEvidenceRefusal = (object?)null,
+    generatorCallbackObservation = "NotEstablished", acceptedZeroOutput = "NotEstablished"
+});
 
 static bool Read(Case c, out CSharpHlsSameRunTargetInputsResultV1? result, out string error) =>
     CSharpHlsSameRunTargetInputsV1Reader.TryRead(c.Manifest, c.Project, c.Assets, c.Csc, c.Target,

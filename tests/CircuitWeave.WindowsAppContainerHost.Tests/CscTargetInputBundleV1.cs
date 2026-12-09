@@ -24,8 +24,12 @@ public static class CscTargetInputBundleV1
 
         using JsonDocument document = JsonDocument.Parse(receiptBytes, new JsonDocumentOptions { MaxDepth = 32, AllowTrailingCommas = false, CommentHandling = JsonCommentHandling.Disallow });
         JsonElement root = document.RootElement;
-        Closed(root, "schema", "qualification", "admission", "captureBoundary", "runId", "nodeKey", "project", "projectAssets", "targetFramework", "configuration", "sdkVersion", "producerIdentity", "targets", "cscInvocation");
-        Match(Text(root, "schema", 128), "circuitweave.csharp-hls-csc-target-input-capture/v1", "schema");
+        string schema = Text(root, "schema", 128);
+        bool v2 = schema == "circuitweave.csharp-hls-csc-target-input-capture/v2";
+        Closed(root, v2
+            ? ["schema", "qualification", "admission", "captureBoundary", "runId", "nodeKey", "project", "projectAssets", "targetFramework", "configuration", "sdkVersion", "producerIdentity", "targets", "analyzerRootCrosswalk", "cscInvocation"]
+            : ["schema", "qualification", "admission", "captureBoundary", "runId", "nodeKey", "project", "projectAssets", "targetFramework", "configuration", "sdkVersion", "producerIdentity", "targets", "cscInvocation"]);
+        Match(schema, v2 ? "circuitweave.csharp-hls-csc-target-input-capture/v2" : "circuitweave.csharp-hls-csc-target-input-capture/v1", "schema");
         Match(Text(root, "qualification", 64), "DiagnosticOnly", "qualification");
         Match(Text(root, "admission", 64), "NotAdmitted", "admission");
         Match(Text(root, "captureBoundary", 64), "same-build-invocation", "capture boundary");
@@ -46,8 +50,24 @@ public static class CscTargetInputBundleV1
             if (items.ValueKind != JsonValueKind.Array) throw new InvalidDataException("HB target-input item array is missing.");
             foreach (JsonElement item in items.EnumerateArray())
             {
-                Closed(item, "itemKind", "itemIdentity", "fullPath", "capturedPath", "byteLength", "sha256");
+                Closed(item, v2 ? ["itemKind", "itemIdentity", "fullPath", "capturedPath", "byteLength", "sha256", "nuGetPackageId", "nuGetPackageVersion"] : ["itemKind", "itemIdentity", "fullPath", "capturedPath", "byteLength", "sha256"]);
                 AddFile(item, "target item");
+            }
+        }
+        if (v2)
+        {
+            JsonElement crosswalk = Get(root, "analyzerRootCrosswalk");
+            Closed(crosswalk, "schema", "qualification", "admission", "coverage", "cscAnalyzerRootCount", "finalAnalyzerItemCount", "matchedRootCount", "missingRootCount", "extraFinalAnalyzerItemCount", "dependencyClosure", "sdkClosureComplete", "rows");
+            JsonElement rows = Get(crosswalk, "rows");
+            if (rows.ValueKind != JsonValueKind.Array || rows.GetArrayLength() > MaximumRows) throw new InvalidDataException("HB v2 analyzer crosswalk rows are missing or oversized.");
+            foreach (JsonElement row in rows.EnumerateArray())
+            {
+                Closed(row, "cscRootPath", "cscRootByteLength", "cscRootSha256", "finalAnalyzerItemMatchCount", "status", "finalAnalyzerItem");
+                if (row.TryGetProperty("finalAnalyzerItem", out JsonElement item) && item.ValueKind != JsonValueKind.Null)
+                {
+                    Closed(item, "itemKind", "itemIdentity", "fullPath", "capturedPath", "byteLength", "sha256", "nuGetPackageId", "nuGetPackageVersion");
+                    AddFile(item, "crosswalk final Analyzer item");
+                }
             }
         }
         JsonElement invocation = Get(root, "cscInvocation");

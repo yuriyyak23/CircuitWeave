@@ -81,6 +81,12 @@ if (args.Length == 1 && args[0] == "target-resolved-analyzer-inventory-v1-fixtur
     return 0;
 }
 
+if (args.Length == 2 && args[0] == "target-resolved-analyzer-inventory-v3-current-run-fixture")
+{
+    CSharpHlsTargetResolvedAnalyzerInventoryV3CurrentRunFixtures.Run(args[1]);
+    return 0;
+}
+
 if (args.Length == 1 && args[0] == "csc-analyzer-pe-role-classifier-v1-fixture")
 {
     CscAnalyzerPeRoleClassifierDiagnosticV1Fixtures.Run();
@@ -91,7 +97,7 @@ if (args.Length == 1 && args[0] == "csc-analyzer-pe-role-classifier-v1-fixture")
 if (args.Length == 1 && args[0] == "csc-runtime-binding-closure-v1-fixture")
 {
     CscRuntimeBindingClosureDiagnosticV1Fixtures.Run();
-    Console.WriteLine("PASS Csc runtime binding closure graph: v1 remains v5-only; explicit v2 route accepts v6, unknown versions refuse; requester/result ALC separation, exact image join and bounded failure classifications; DiagnosticOnly/NotAdmitted.");
+    Console.WriteLine("PASS Csc runtime binding closure graph: v1/v2 remain v5/v6-only; explicit v3 route accepts v7; unknown/unsupported versions refuse; requester/result ALC separation, exact image join and bounded failure classifications; DiagnosticOnly/NotAdmitted.");
     return 0;
 }
 
@@ -260,6 +266,12 @@ if (args.Length == 2 && args[0] == "csc-target-input-bundle-v1-fixture")
         qualification = "DiagnosticOnly",
         admission = "NotAdmitted"
     }));
+    return 0;
+}
+
+if (args.Length == 1 && args[0] == "csc-target-input-bundle-v2-fixture")
+{
+    CscTargetInputBundleV2Fixtures.Run();
     return 0;
 }
 
@@ -1216,6 +1228,9 @@ try
         string? cscProbeTargetSha256 = null;
         byte[]? cscProbeInputsManifestBytes = null;
         bool captureSameRunTargetInputs = Environment.GetEnvironmentVariable("CW_8080_SAME_RUN_TARGET_INPUT_CAPTURE") == "1";
+string targetInputCaptureVersion = Environment.GetEnvironmentVariable("CW_8080_CSC_TARGET_INPUT_CAPTURE_VERSION") ?? "1";
+if (targetInputCaptureVersion is not ("1" or "2"))
+    throw new InvalidDataException("CW_8080_CSC_TARGET_INPUT_CAPTURE_VERSION must be 1 or 2.");
         string? targetInputHookPath = null;
         string? targetInputJournalPath = null;
         string? targetInputCaptureDirectory = null;
@@ -1237,6 +1252,7 @@ try
         string? cscManagedAssemblyObservationSha256 = null;
         byte[]? cscRuntimeLoadJoinBytes = null;
         string? cscRuntimeLoadJoinSha256 = null;
+        CscRuntimeImageBundleCaptureV1? cscRuntimeImageBundle = null;
         string? cscLoadResponseSha256 = null;
         int? cscLoadChildPid = null;
         int loadedCscAnalyzerImageCount = 0;
@@ -1292,6 +1308,7 @@ try
             string runId = Path.GetFileName(runArtifactsDirectory);
             buildArgumentList.Add("-p:CustomAfterMicrosoftCommonTargets=" + targetInputHookPath);
             buildArgumentList.Add("-p:CwCscTargetInputManifestPath=" + targetInputJournalPath);
+            buildArgumentList.Add("-p:CwCscTargetInputCaptureVersion=" + targetInputCaptureVersion);
             buildArgumentList.Add("-p:CwCscRunId=" + runId);
             buildArgumentList.Add("-p:CwCscNodeKey=" + targetInputNodeKey);
         }
@@ -2651,35 +2668,53 @@ try
             if (captureSameRunTargetInputs)
             {
                 if (targetInputExternalReceiptPath is null || sdkProjectCaptureBytes is null ||
-                    cscManagedAssemblyObservationBytes is null || cscLoadChildPid is null)
+                    cscManagedAssemblyObservationBytes is null || cscRuntimeLoadJoinBytes is null || cscLoadChildPid is null ||
+                    runArtifactsDirectory is null)
                     throw new InvalidDataException("Same-run target-input manifest requires a captured receipt, SDK project snapshot and managed Csc observation.");
+                cscRuntimeImageBundle = CscRuntimeImageBundleWriterV1.Capture(root, runArtifactsDirectory,
+                    Path.GetFileName(runArtifactsDirectory), cscManagedAssemblyObservationBytes);
                 targetInputCapturedImages = CscTargetInputBundleV1.Load(targetInputExternalReceiptPath, out targetInputSidecarBytes);
                 if (targetInputSidecarBytes.Length is < 2 or > CSharpHlsSameRunTargetInputsV1Reader.MaximumArtifactBytes)
                     throw new InvalidDataException("Same-run target-input receipt exceeds the Core reader byte limit.");
                 targetInputSidecarSha256 = Convert.ToHexStringLower(SHA256.HashData(targetInputSidecarBytes));
                 PersistArtifactTo(Path.Combine(runArtifactsDirectory, "csc-target-input-capture.json"), targetInputSidecarBytes);
-                JsonObject v6 = JsonNode.Parse(runManifest)?.AsObject()
-                    ?? throw new InvalidDataException("Could not construct the finalized v6 run manifest.");
-                v6["schema"] = "circuitweave.8080-captured-run/v6";
-                v6["cscInputs"]!["bytes"] = cscInputsManifestBytes.Length;
-                v6["cscTargetInputCapture"] = new JsonObject
+                JsonObject v7 = JsonNode.Parse(runManifest)?.AsObject()
+                    ?? throw new InvalidDataException("Could not construct the finalized v7 run manifest.");
+                v7["schema"] = CSharpHlsCapturedRunV7RuntimeImageBundleReader.RunManifestSchema;
+                v7["cscInputs"]!["bytes"] = cscInputsManifestBytes.Length;
+                v7["cscTargetInputCapture"] = new JsonObject
                 {
                     ["path"] = "csc-target-input-capture.json",
                     ["bytes"] = targetInputSidecarBytes.Length,
                     ["sha256"] = targetInputSidecarSha256
                 };
-                runManifest = JsonSerializer.SerializeToUtf8Bytes(v6);
+                v7["cscRuntimeImageBundle"] = new JsonObject
+                {
+                    ["path"] = "csc-runtime-image-bundle/manifest.json",
+                    ["bytes"] = cscRuntimeImageBundle.ManifestBytes.Length,
+                    ["sha256"] = cscRuntimeImageBundle.ManifestSha256
+                };
+                runManifest = JsonSerializer.SerializeToUtf8Bytes(v7);
                 var targetPins = new CSharpHlsSameRunTargetInputsPinsV1(Path.GetFileName(runArtifactsDirectory),
                     Convert.ToHexStringLower(SHA256.HashData(runManifest)), runManifest.Length,
                     sdkProjectCaptureSha256!, sdkProjectCaptureBytes.Length,
                     Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(projectAssets))), checked((int)new FileInfo(projectAssets).Length),
                     cscInputsManifestSha256, cscInputsManifestBytes.Length,
                     targetInputSidecarSha256, targetInputSidecarBytes.Length);
-                if (!CSharpHlsSameRunTargetInputsV1Reader.TryRead(runManifest, sdkProjectCaptureBytes,
+                bool accepted = targetInputCaptureVersion == "2"
+                    ? CSharpHlsSameRunTargetInputsV1Reader.TryReadV3(runManifest, sdkProjectCaptureBytes,
                         File.ReadAllBytes(projectAssets), cscInputsManifestBytes, targetInputSidecarBytes,
-                        targetInputCapturedImages, targetPins, out var sameRunTargetResult, out string targetInputRefusal))
-                    throw new InvalidDataException("Core same-run target-input validation refused the finalized bundle: " + targetInputRefusal);
-                Console.WriteLine("SAME_RUN_TARGET_INPUTS_V1 " + JsonSerializer.Serialize(sameRunTargetResult));
+                        cscRuntimeImageBundle.ManifestBytes, cscManagedAssemblyObservationBytes, cscRuntimeLoadJoinBytes,
+                        targetInputCapturedImages, cscRuntimeImageBundle.Images, targetPins,
+                        out var sameRunTargetResult, out string targetInputRefusal)
+                    : CSharpHlsSameRunTargetInputsV1Reader.TryReadV2(runManifest, sdkProjectCaptureBytes,
+                        File.ReadAllBytes(projectAssets), cscInputsManifestBytes, targetInputSidecarBytes,
+                        cscRuntimeImageBundle.ManifestBytes, cscManagedAssemblyObservationBytes, cscRuntimeLoadJoinBytes,
+                        targetInputCapturedImages, cscRuntimeImageBundle.Images, targetPins,
+                        out sameRunTargetResult, out targetInputRefusal);
+                if (!accepted)
+                    throw new InvalidDataException("Core same-run target-input reader refused the finalized v7 bundle: " + targetInputRefusal);
+                Console.WriteLine((targetInputCaptureVersion == "2" ? "SAME_RUN_TARGET_INPUTS_V3 " : "SAME_RUN_TARGET_INPUTS_V2 ") + JsonSerializer.Serialize(sameRunTargetResult));
                 foreach ((string capturedPath, ReadOnlyMemory<byte> capturedBytes) in targetInputCapturedImages)
                 {
                     string bundlePath = capturedPath.Replace('/', Path.DirectorySeparatorChar);

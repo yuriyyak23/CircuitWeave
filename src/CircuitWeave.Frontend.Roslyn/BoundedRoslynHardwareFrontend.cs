@@ -1475,6 +1475,46 @@ internal sealed class BoundedScalarOperationLowerer
                         break;
                     case IConditionalOperation conditional when returned is null:
                     {
+                        if (conditional.WhenFalse is not null &&
+                            RoslynScalarOperationFacts.TryGetTwoLocalAssignedBranchMerges(conditional,
+                                out IReadOnlyList<(ILocalSymbol Target, ISimpleAssignmentOperation WhenTrue,
+                                    ISimpleAssignmentOperation WhenFalse)>? twoLocalMerges))
+                        {
+                            bool exactShape = block.Operations.Length == 3 &&
+                                block.Operations[0] is IVariableDeclarationGroupOperation
+                                    { Declarations.Length: 1 } twoLocalDeclarations &&
+                                twoLocalDeclarations.Declarations[0].Declarators.Length == 2 &&
+                                twoLocalDeclarations.Declarations[0].Declarators.All(declarator =>
+                                    declarator.Initializer is null) &&
+                                ReferenceEquals(block.Operations[1], conditional) &&
+                                block.Operations[2] is IReturnOperation
+                                    { ReturnedValue: { } finalTwoLocalReturn } &&
+                                SymbolEqualityComparer.Default.Equals(finalTwoLocalReturn.Type, method.ReturnType) &&
+                                twoLocalMerges is { Count: 2 } &&
+                                uninitializedLocals.SetEquals(twoLocalMerges.Select(merge => merge.Target)) &&
+                                twoLocalMerges.All(merge =>
+                                    !values.ContainsKey(merge.Target) &&
+                                    SymbolEqualityComparer.Default.Equals(merge.Target.Type, method.ReturnType) &&
+                                    RoslynScalarOperationFacts.ReferencesLocal(finalTwoLocalReturn, merge.Target));
+                            if (!exactShape)
+                                throw new BoundedRoslynCandidateException("HWR0609",
+                                    "Two-local branch merges require exactly two uninitialized return-type scalar locals, one assignment to each in both arms, and a final return that reads both.",
+                                    conditional.Syntax.SyntaxTree.FilePath, conditional.Syntax.SpanStart,
+                                    conditional.Syntax.Span.Length);
+
+                            string twoLocalSelector = Value(conditional.Condition, values, method);
+                            foreach (var merge in twoLocalMerges!)
+                            {
+                                cancellationToken.ThrowIfCancellationRequested();
+                                string trueValue = Value(merge.WhenTrue.Value, values, method);
+                                string falseValue = Value(merge.WhenFalse.Value, values, method);
+                                values.Add(merge.Target, Emit("mux", [twoLocalSelector, trueValue, falseValue],
+                                    BoundedRoslynHardwareFrontend.ScalarType(merge.Target.Type), method, conditional));
+                                uninitializedLocals.Remove(merge.Target);
+                            }
+                            break;
+                        }
+
                         if (conditional.WhenFalse is null &&
                             RoslynScalarOperationFacts.TryGetAssignedLocalConditionalUpdate(conditional,
                                 out ILocalSymbol? updateTarget,

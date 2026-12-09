@@ -13,6 +13,41 @@ internal static class CscAnalyzerTimingDiagnosticV1Fixtures
         string manifestPath = Path.GetFullPath(runManifestPath);
         byte[] manifestBytes = File.ReadAllBytes(manifestPath);
         Require(Sha(manifestBytes) == expectedManifestSha256.ToLowerInvariant(), "external manifest pin mismatch");
+        string expectedRunId;
+        string expectedTaskId;
+        string expectedTotalTime;
+        int expectedRowCount;
+        using (JsonDocument manifest = JsonDocument.Parse(manifestBytes))
+        {
+            JsonElement rootElement = manifest.RootElement;
+            string manifestSchema = rootElement.GetProperty("schema").GetString() ?? string.Empty;
+            expectedRunId = rootElement.GetProperty("runId").GetString() ?? string.Empty;
+            if (manifestSchema == "circuitweave.8080-captured-run/v6" &&
+                expectedRunId == "20261209T023054043Z-67ec44d672404f529b1bc6d17a716125")
+            {
+                expectedTaskId = "75";
+                expectedTotalTime = "0,321";
+                expectedRowCount = 17;
+            }
+            else if (manifestSchema == "circuitweave.8080-captured-run/v7" &&
+                expectedRunId == "20261209T145501122Z-e50224d424e1444cab696eac84738658")
+            {
+                expectedTaskId = "79";
+                expectedTotalTime = "0,361";
+                expectedRowCount = 17;
+            }
+            else if (manifestSchema == "circuitweave.8080-captured-run/v7" &&
+                expectedRunId == "20261209T163336031Z-a4311cf255964b2daf7ecf5508ccbc13")
+            {
+                expectedTaskId = "79";
+                expectedTotalTime = "0,303";
+                expectedRowCount = 17;
+            }
+            else
+            {
+                throw new InvalidOperationException("Fixture accepts only the pinned current v6 and v7 timing runs.");
+            }
+        }
         string root = Path.Combine(Path.GetTempPath(), "cw-analyzer-timing-fixture-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try
@@ -26,16 +61,30 @@ internal static class CscAnalyzerTimingDiagnosticV1Fixtures
                 Require(value.GetProperty("schema").GetString() == "circuitweave.csharp-hls-analyzer-timing-diagnostic/v1", "schema mismatch");
                 Require(value.GetProperty("qualification").GetString() == "CompilerReportedOnly" &&
                     value.GetProperty("admission").GetString() == "NotAdmitted", "report status was promoted");
-                Require(value.GetProperty("runId").GetString() == "20261209T023054043Z-67ec44d672404f529b1bc6d17a716125", "wrong exact run");
-                Require(value.GetProperty("cscTaskId").GetString() == "75" &&
-                    value.GetProperty("totalGeneratorTimeRaw").GetString() == "0,321", "compiler timing summary mismatch");
+                Require(value.GetProperty("runId").GetString() == expectedRunId, "wrong exact run");
+                Require(value.GetProperty("runManifestSha256").GetString() == expectedManifestSha256.ToLowerInvariant(),
+                    "report is not bound to the external manifest pin");
+                Require(value.GetProperty("cscTaskId").GetString() == expectedTaskId &&
+                    value.GetProperty("totalGeneratorTimeRaw").GetString() == expectedTotalTime,
+                    "compiler timing summary mismatch");
                 JsonElement rows = value.GetProperty("rows");
-                Require(rows.GetArrayLength() == 17, "unexpected timing row count");
+                Require(rows.GetArrayLength() == expectedRowCount, "unexpected timing row count");
                 Require(rows.EnumerateArray().Any(row => row.GetProperty("Name").GetString() ==
                     "System.Text.Json.SourceGeneration.JsonSourceGenerator"), "JSON generator row missing");
                 Require(value.GetProperty("generatorCallbacks").GetString() == "NotEstablished" &&
                     value.GetProperty("acceptedZeroOutput").GetString() == "NotEstablished", "diagnostic rows were treated as callback/output evidence");
             }
+
+            string wrongPinOutput = Path.Combine(root, "wrong-pin.json");
+            string wrongPin = (expectedManifestSha256[0] == '0' ? "1" : "0") + expectedManifestSha256[1..];
+            int wrongPinExit = Invoke(manifestPath, wrongPin, wrongPinOutput);
+            Require(wrongPinExit == 2 && !File.Exists(wrongPinOutput), "wrong external manifest pin was not refused without output");
+
+            string unsupportedManifest = MakeUnsupportedSchemaCopy(manifestPath, Path.Combine(root, "unsupported-run"));
+            string unsupportedSha = Sha(File.ReadAllBytes(unsupportedManifest));
+            string unsupportedOutput = Path.Combine(root, "unsupported.json");
+            int unsupportedExit = Invoke(unsupportedManifest, unsupportedSha, unsupportedOutput);
+            Require(unsupportedExit == 2 && !File.Exists(unsupportedOutput), "unknown manifest schema was not refused without output");
 
             string mutatedManifest = MakeTaskMismatchCopy(manifestPath, Path.Combine(root, "mutated-run"));
             string mutatedSha = Sha(File.ReadAllBytes(mutatedManifest));
@@ -55,7 +104,7 @@ internal static class CscAnalyzerTimingDiagnosticV1Fixtures
             Require(refusalExit == 2 && !File.Exists(refusalOutput), "row task-ID mutation was not refused without output");
             Require(capturedError.ToString().Contains("Generator timing row task ID differs", StringComparison.Ordinal),
                 "malformed row did not reach the intended same-task refusal");
-            Console.WriteLine("PASS analyzer timing v1: exact pinned 8080 report (17 rows, TaskId 75) and mutated row TaskId refusal; CompilerReportedOnly/NotAdmitted.");
+            Console.WriteLine($"PASS analyzer timing v1: exact pinned {expectedRunId} report ({expectedRowCount} rows, TaskId {expectedTaskId}), wrong manifest pin, unknown schema and mutated row TaskId refused; CompilerReportedOnly/NotAdmitted.");
             return 0;
         }
         finally
@@ -90,9 +139,15 @@ internal static class CscAnalyzerTimingDiagnosticV1Fixtures
         Require(rowStart >= 0, "could not locate generator row to mutate");
         int rowEnd = log.IndexOf('\n', rowStart);
         if (rowEnd < 0) rowEnd = log.Length;
-        int taskId = log.IndexOf("TaskId:75", rowStart, rowEnd - rowStart, StringComparison.Ordinal);
-        Require(taskId >= 0, "generator row did not have the expected task ID");
-        log = log[..taskId] + "TaskId:76" + log[(taskId + "TaskId:75".Length)..];
+        int taskMarker = log.IndexOf("TaskId:", rowStart, rowEnd - rowStart, StringComparison.Ordinal);
+        Require(taskMarker >= 0, "generator row did not have a task ID");
+        int taskValueStart = taskMarker + "TaskId:".Length;
+        int taskValueEnd = taskValueStart;
+        while (taskValueEnd < rowEnd && char.IsAsciiDigit(log[taskValueEnd])) taskValueEnd++;
+        Require(taskValueEnd > taskValueStart, "generator row task ID is empty");
+        int taskId = int.Parse(log[taskValueStart..taskValueEnd], System.Globalization.CultureInfo.InvariantCulture);
+        string changedTaskId = checked(taskId + 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        log = log[..taskValueStart] + changedTaskId + log[taskValueEnd..];
         WritePinnedArtifact(manifest, "buildLog", Encoding.UTF8.GetBytes(log), targetRoot);
 
         JsonObject inputsPin = manifest["cscInputs"]!.AsObject();
@@ -108,6 +163,16 @@ internal static class CscAnalyzerTimingDiagnosticV1Fixtures
         receipt["cscInputsManifestSha256"] = Hash(inputsPin, "sha256");
         WritePinnedArtifact(manifest, "buildReceipt", JsonSerializer.SerializeToUtf8Bytes(receipt), targetRoot);
 
+        string finalManifest = Path.Combine(targetRoot, "run-manifest.json");
+        File.WriteAllBytes(finalManifest, JsonSerializer.SerializeToUtf8Bytes(manifest, new JsonSerializerOptions { WriteIndented = true }));
+        return finalManifest;
+    }
+
+    private static string MakeUnsupportedSchemaCopy(string manifestPath, string targetRoot)
+    {
+        JsonObject manifest = JsonNode.Parse(File.ReadAllBytes(manifestPath))!.AsObject();
+        manifest["schema"] = "circuitweave.8080-captured-run/v8";
+        Directory.CreateDirectory(targetRoot);
         string finalManifest = Path.Combine(targetRoot, "run-manifest.json");
         File.WriteAllBytes(finalManifest, JsonSerializer.SerializeToUtf8Bytes(manifest, new JsonSerializerOptions { WriteIndented = true }));
         return finalManifest;

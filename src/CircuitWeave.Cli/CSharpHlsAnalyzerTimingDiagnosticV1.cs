@@ -65,8 +65,9 @@ internal static class CSharpHlsAnalyzerTimingDiagnosticV1
             RequirePin(manifestBytes, manifestSha, "run manifest");
             using JsonDocument manifestDoc = StrictJson(manifestBytes, "run manifest");
             JsonElement manifest = manifestDoc.RootElement;
-            if (Text(manifest, "schema") != "circuitweave.8080-captured-run/v6")
-                throw new InvalidDataException("Unsupported run manifest schema; v6 is required.");
+            string manifestSchema = Text(manifest, "schema");
+            if (manifestSchema is not ("circuitweave.8080-captured-run/v6" or "circuitweave.8080-captured-run/v7"))
+                throw new InvalidDataException("Unsupported run manifest schema; v6 or v7 is required.");
             string runId = Text(manifest, "runId");
             string runRoot = Path.GetDirectoryName(manifestFullPath)!;
 

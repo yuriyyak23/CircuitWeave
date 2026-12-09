@@ -16,18 +16,22 @@ internal static class CSharpHlsRuntimeBindingClosureCommand
 
     internal static bool SupportsRunManifestSchema(string? command, string? schema) =>
         command == "runtime-binding-closure" && schema == "circuitweave.8080-captured-run/v5" ||
-        command == "runtime-binding-closure-v2" && schema == "circuitweave.8080-captured-run/v6";
+        command == "runtime-binding-closure-v2" && schema == "circuitweave.8080-captured-run/v6" ||
+        command == "runtime-binding-closure-v3" && schema == CSharpHlsCapturedRunV7RuntimeImageBundleReader.RunManifestSchema;
 
     public static int Run(string[] args) => RunForManifestSchema(args, "circuitweave.8080-captured-run/v5");
 
     public static int RunV2(string[] args) => RunForManifestSchema(args, "circuitweave.8080-captured-run/v6");
 
+    public static int RunV3(string[] args) => RunForManifestSchema(args, CSharpHlsCapturedRunV7RuntimeImageBundleReader.RunManifestSchema);
+
     private static int RunForManifestSchema(string[] args, string expectedManifestSchema)
     {
         if (args.Length != 18)
         {
-            string command = expectedManifestSchema.EndsWith("/v6", StringComparison.Ordinal)
-                ? "runtime-binding-closure-v2" : "runtime-binding-closure";
+            string command = expectedManifestSchema.EndsWith("/v7", StringComparison.Ordinal)
+                ? "runtime-binding-closure-v3" : expectedManifestSchema.EndsWith("/v6", StringComparison.Ordinal)
+                    ? "runtime-binding-closure-v2" : "runtime-binding-closure";
             Console.Error.WriteLine($"Usage: csharp-hls {command} --run-manifest <manifest.json> --run-manifest-sha256 <external-sha256> --target-inventory <inventory.json> --target-inventory-sha256 <external-sha256> --role-report <roles.json> --role-report-sha256 <external-sha256> --dotnet-root <absolute-sdk-root> --output <new-report.json>");
             return 2;
         }
@@ -75,9 +79,15 @@ internal static class CSharpHlsRuntimeBindingClosureCommand
             PinManifestArtifact(joinBytes, joinPin, "runtime-load join");
             PinManifestArtifact(launchBytes, launchPin, "Csc launch observation");
 
-            V6TargetInputsValidation? v6TargetInputs = expectedManifestSchema == "circuitweave.8080-captured-run/v6"
-                ? ValidateV6SameRunTargetInputs(manifest, runRoot, manifestBytes, inputBytes)
-                : null;
+            V6TargetInputsValidation? v6TargetInputs = null;
+            V7RuntimeImageData? retainedRuntimeImageData = null;
+            if (expectedManifestSchema == "circuitweave.8080-captured-run/v6")
+                v6TargetInputs = ValidateV6SameRunTargetInputs(manifest, runRoot, manifestBytes, inputBytes);
+            else if (expectedManifestSchema == CSharpHlsCapturedRunV7RuntimeImageBundleReader.RunManifestSchema)
+            {
+                retainedRuntimeImageData = ValidateV7SameRunTargetInputs(manifest, runRoot, manifestBytes, inputBytes);
+                v6TargetInputs = retainedRuntimeImageData.TargetInputs;
+            }
 
             byte[] inventoryBytes = ReadBounded(inventoryPath, MaxInventoryBytes);
             RequirePin(Sha(inventoryBytes), inventorySha, "Target-resolved inventory does not match its external pin.");
@@ -158,6 +168,7 @@ internal static class CSharpHlsRuntimeBindingClosureCommand
             List<CSharpHlsRuntimeBindingImage> loadImages = [];
             List<object> loadedImageResults = [];
             long totalImageBytes = 0;
+            int loadedRowIndex = 0;
             foreach (JsonElement row in load.GetProperty("assemblies").EnumerateArray())
             {
                 string identity = Str(row, "identity");
@@ -165,13 +176,31 @@ internal static class CSharpHlsRuntimeBindingClosureCommand
                 long length = Int(row, "fileByteLength");
                 string sha = ShaText(Str(row, "fileSha256"), "Assembly.Location SHA-256");
                 string? alc = NullableStr(row, "loadContextName");
-                string candidatePath = ResolveImagePath(observedPath, runRoot, dotnetRoot, manifest);
+                string candidatePath = "unresolved";
                 bool hashValid = false, identityValid = false;
                 IReadOnlyList<string> references = [];
                 string? failure = null;
                 try
                 {
-                    byte[] imageBytes = ReadBounded(candidatePath, CSharpHlsRuntimeBindingClosureDiagnosticV1.MaximumImageBytes);
+                    byte[] imageBytes;
+                    if (retainedRuntimeImageData is not null)
+                    {
+                        if (loadedRowIndex >= retainedRuntimeImageData.Rows.Length)
+                            throw new InvalidDataException("Retained v7 runtime-image rows are shorter than the load observation.");
+                        V7RuntimeImageRow bundleRow = retainedRuntimeImageData.Rows[loadedRowIndex];
+                        if (bundleRow.Identity != identity || bundleRow.ObservedPath != observedPath ||
+                            bundleRow.ByteLength != length || !IdentityEquals(bundleRow.Sha256, sha))
+                            throw new InvalidDataException("Retained v7 runtime-image row differs from the ordered Csc load observation.");
+                        if (!retainedRuntimeImageData.Images.TryGetValue(bundleRow.RelativePath, out ReadOnlyMemory<byte> retained))
+                            throw new InvalidDataException("Retained v7 Csc runtime-image bytes are missing.");
+                        candidatePath = "csc-runtime-image-bundle/" + bundleRow.RelativePath;
+                        imageBytes = retained.ToArray();
+                    }
+                    else
+                    {
+                        candidatePath = ResolveImagePath(observedPath, runRoot, dotnetRoot, manifest);
+                        imageBytes = ReadBounded(candidatePath, CSharpHlsRuntimeBindingClosureDiagnosticV1.MaximumImageBytes);
+                    }
                     totalImageBytes = checked(totalImageBytes + imageBytes.LongLength);
                     if (totalImageBytes > MaxTotalImageBytes) throw new InvalidDataException("Total rehashed runtime image bytes exceeded the bound.");
                     hashValid = imageBytes.LongLength == length && Sha(imageBytes) == sha;
@@ -191,6 +220,7 @@ internal static class CSharpHlsRuntimeBindingClosureCommand
                 loadImages.Add(new(identity, observedPath, length, sha, alc, references, hashValid, identityValid));
                 loadedImageResults.Add(new { identity, observedPath, byteLength = length, sha256 = sha, loadedImageAlc = alc, rehashedPath = candidatePath,
                     byteHashVerified = hashValid, metadataIdentityVerified = identityValid, assemblyReferenceCount = references.Count, failure });
+                loadedRowIndex++;
             }
 
             List<CSharpHlsRuntimeBindingImage> roots = [];
@@ -398,6 +428,115 @@ internal static class CSharpHlsRuntimeBindingClosureCommand
         return new(rootPaths, targetAnalyzerRows.ToArray());
     }
 
+    private static V7RuntimeImageData ValidateV7SameRunTargetInputs(JsonElement manifest, string runRoot,
+        byte[] manifestBytes, byte[] cscInputBytes)
+    {
+        JsonElement projectPin = manifest.GetProperty("sdkProjectCapture");
+        JsonElement assetsPin = manifest.GetProperty("projectAssets");
+        JsonElement targetPin = manifest.GetProperty("cscTargetInputCapture");
+        JsonElement bundlePin = manifest.GetProperty("cscRuntimeImageBundle");
+        JsonElement loadPin = manifest.GetProperty("cscManagedAssemblyLoadObservation");
+        JsonElement joinPin = manifest.GetProperty("cscRuntimeLoadJoin");
+        string projectPath = ManifestChild(runRoot, Str(projectPin, "path"));
+        string assetsPath = ManifestChild(runRoot, Str(assetsPin, "path"));
+        string targetPath = ManifestChild(runRoot, Str(targetPin, "path"));
+        string bundlePath = ManifestChild(runRoot, Str(bundlePin, "path"));
+        string loadPath = ManifestChild(runRoot, Str(loadPin, "path"));
+        string joinPath = ManifestChild(runRoot, Str(joinPin, "path"));
+        byte[] projectBytes = ReadBounded(projectPath, MaxProjectCaptureBytes);
+        byte[] assetsBytes = ReadBounded(assetsPath, MaxProjectAssetsBytes);
+        byte[] targetBytes = ReadBounded(targetPath, CSharpHlsSameRunTargetInputsV1Reader.MaximumArtifactBytes);
+        byte[] bundleBytes = ReadBounded(bundlePath, CSharpHlsCscRuntimeImageBundleV1Reader.MaximumManifestBytes);
+        byte[] loadBytes = ReadBounded(loadPath, CSharpHlsCscRuntimeImageBundleV1Reader.MaximumObservationBytes);
+        byte[] joinBytes = ReadBounded(joinPath, 2 * 1024 * 1024);
+        PinManifestArtifact(projectBytes, projectPin, "SDK project capture");
+        PinManifestArtifact(assetsBytes, manifest.GetProperty("projectAssets"), "project assets");
+        PinManifestArtifact(targetBytes, targetPin, "same-run v7 target input capture");
+        PinManifestArtifact(bundleBytes, bundlePin, "same-run v7 runtime-image bundle");
+        PinManifestArtifact(loadBytes, loadPin, "same-run v7 managed-load observation");
+        PinManifestArtifact(joinBytes, joinPin, "same-run v7 runtime-load join");
+
+        using JsonDocument targetImageDocument = ParseStrict(targetBytes, "same-run v7 target input capture");
+        IReadOnlyDictionary<string, ReadOnlyMemory<byte>> targetImages = ReadTargetInputImageBundle(targetImageDocument.RootElement, runRoot);
+        using JsonDocument bundleDocument = ParseStrict(bundleBytes, "same-run v7 runtime-image bundle");
+        JsonElement rows = bundleDocument.RootElement.GetProperty("images");
+        if (rows.ValueKind != JsonValueKind.Array || rows.GetArrayLength() is < 1 or > CSharpHlsCscRuntimeImageBundleV1Reader.MaximumImages)
+            throw new InvalidDataException("Same-run v7 runtime-image rows are malformed or over bound.");
+        string bundleDirectory = Path.GetDirectoryName(bundlePath)!;
+        Dictionary<string, ReadOnlyMemory<byte>> runtimeImages = new(StringComparer.Ordinal);
+        List<V7RuntimeImageRow> runtimeRows = new(rows.GetArrayLength());
+        long totalRuntimeImageBytes = 0;
+        foreach (JsonElement row in rows.EnumerateArray())
+        {
+            string relative = Str(row, "relativePath");
+            if (!relative.StartsWith("images/", StringComparison.Ordinal) || relative.Contains('\\') ||
+                relative.Split('/').Any(part => part.Length == 0 || part is "." or ".."))
+                throw new InvalidDataException("Same-run v7 runtime-image path is not a canonical bundle-relative path.");
+            long byteLength = Int(row, "byteLength");
+            if (byteLength is < 1 or > CSharpHlsCscRuntimeImageBundleV1Reader.MaximumImageBytes)
+                throw new InvalidDataException("Same-run v7 runtime image exceeds the per-image byte bound.");
+            string imagePath = SafeChild(bundleDirectory, relative);
+            byte[] imageBytes = ReadBounded(imagePath, CSharpHlsCscRuntimeImageBundleV1Reader.MaximumImageBytes);
+            if (imageBytes.LongLength != byteLength || Sha(imageBytes) != ShaText(Str(row, "sha256"), "runtime image SHA-256"))
+                throw new InvalidDataException("Same-run v7 runtime-image file differs from its manifest row.");
+            totalRuntimeImageBytes = checked(totalRuntimeImageBytes + imageBytes.LongLength);
+            if (totalRuntimeImageBytes > CSharpHlsCscRuntimeImageBundleV1Reader.MaximumTotalImageBytes)
+                throw new InvalidDataException("Same-run v7 runtime-image bundle exceeds its aggregate byte bound.");
+            runtimeImages.Add(relative, imageBytes);
+            runtimeRows.Add(new(Str(row, "identity"), Str(row, "observedPath"), relative, byteLength,
+                ShaText(Str(row, "sha256"), "runtime image SHA-256")));
+        }
+
+        var pins = new CSharpHlsSameRunTargetInputsPinsV1(Str(manifest, "runId"), Sha(manifestBytes), manifestBytes.Length,
+            Str(projectPin, "sha256"), projectBytes.Length,
+            Str(manifest.GetProperty("projectAssets"), "sha256"), assetsBytes.Length,
+            Str(manifest.GetProperty("cscInputs"), "sha256"), cscInputBytes.Length,
+            Str(targetPin, "sha256"), targetBytes.Length);
+        string targetInputSchema = Str(targetImageDocument.RootElement, "schema");
+        CSharpHlsSameRunTargetInputsResultV1? sameRun;
+        string error;
+        bool accepted = targetInputSchema switch
+        {
+            CSharpHlsSameRunTargetInputsV1Reader.Schema =>
+                CSharpHlsSameRunTargetInputsV1Reader.TryReadV2(manifestBytes, projectBytes, assetsBytes,
+                    cscInputBytes, targetBytes, bundleBytes, loadBytes, joinBytes, targetImages, runtimeImages,
+                    pins, out sameRun, out error),
+            "circuitweave.csharp-hls-csc-target-input-capture/v2" =>
+                CSharpHlsSameRunTargetInputsV1Reader.TryReadV3(manifestBytes, projectBytes, assetsBytes,
+                    cscInputBytes, targetBytes, bundleBytes, loadBytes, joinBytes, targetImages, runtimeImages,
+                    pins, out sameRun, out error),
+            _ => throw new InvalidDataException("Same-run v7 target sidecar schema is unsupported.")
+        };
+        if (!accepted || sameRun is null)
+            throw new InvalidDataException("Same-run v7 target/Csc/runtime-image join refused: " + error);
+        if (sameRun.Qualification != "DiagnosticOnly" || sameRun.Admission != "NotAdmitted" ||
+            sameRun.CscAnalyzerRootCount == 0 || sameRun.CscRootsMatchedByBytes != sameRun.CscAnalyzerRootCount ||
+            !sameRun.TargetsCompletedBeforeCsc)
+            throw new InvalidDataException("Same-run v7 target/Csc join lacks exact diagnostic root coverage.");
+
+        using JsonDocument targetDocument = ParseStrict(targetBytes, "same-run v7 target input capture");
+        JsonElement targetCapture = targetDocument.RootElement;
+        string[] rootPaths = targetCapture.GetProperty("cscInvocation").GetProperty("analyzerRoots")
+            .EnumerateArray().Select(row => Str(row, "fullPath")).ToArray();
+        List<CSharpHlsTargetResolvedAnalyzerInventoryV1AnalyzerPin> targetAnalyzerRows = [];
+        HashSet<string> seenPaths = new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        foreach (JsonElement target in targetCapture.GetProperty("targets").EnumerateArray())
+        {
+        if (targetInputSchema == "circuitweave.csharp-hls-csc-target-input-capture/v2" &&
+            Str(target, "name") != "BeforeCoreCompile") continue;
+        foreach (JsonElement item in target.GetProperty("items").EnumerateArray())
+        {
+            if (Str(item, "itemKind") != "Analyzer") continue;
+            string path = Str(item, "fullPath");
+            if (!seenPaths.Add(path)) continue;
+            targetAnalyzerRows.Add(new(path, Int(item, "byteLength"), ShaText(Str(item, "sha256"), "same-run target analyzer SHA-256")));
+        }
+        }
+        if (rootPaths.Length != sameRun.CscAnalyzerRootCount)
+            throw new InvalidDataException("Same-run v7 Csc root paths do not match the validated root count.");
+        return new(new(rootPaths, targetAnalyzerRows.ToArray()), runtimeImages, runtimeRows.ToArray());
+    }
+
     private static void ValidateV6InventoryRows(JsonElement inventoryRows,
         IReadOnlyList<CSharpHlsTargetResolvedAnalyzerInventoryV1AnalyzerPin> expectedRows)
     {
@@ -452,6 +591,10 @@ internal static class CSharpHlsRuntimeBindingClosureCommand
 
     private sealed record V6TargetInputsValidation(string[] CscRootPaths,
         IReadOnlyList<CSharpHlsTargetResolvedAnalyzerInventoryV1AnalyzerPin> TargetAnalyzerRows);
+    private sealed record V7RuntimeImageRow(string Identity, string ObservedPath, string RelativePath,
+        long ByteLength, string Sha256);
+    private sealed record V7RuntimeImageData(V6TargetInputsValidation TargetInputs,
+        IReadOnlyDictionary<string, ReadOnlyMemory<byte>> Images, V7RuntimeImageRow[] Rows);
 
     private static bool ContainedBy(string path, string root)
     {

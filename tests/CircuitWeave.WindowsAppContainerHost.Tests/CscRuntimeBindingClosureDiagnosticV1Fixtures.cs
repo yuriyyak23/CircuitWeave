@@ -31,20 +31,39 @@ internal static class CscRuntimeBindingClosureDiagnosticV1Fixtures
     {
         const string v5 = "circuitweave.8080-captured-run/v5";
         const string v6 = "circuitweave.8080-captured-run/v6";
+        const string v7 = "circuitweave.8080-captured-run/v7";
         Require(CSharpHlsRuntimeBindingClosureCommand.SupportsRunManifestSchema("runtime-binding-closure", v5) &&
-                !CSharpHlsRuntimeBindingClosureCommand.SupportsRunManifestSchema("runtime-binding-closure", v6),
-            "The v1 closure reader must stay pinned to v5.");
+                !CSharpHlsRuntimeBindingClosureCommand.SupportsRunManifestSchema("runtime-binding-closure", v6) &&
+                !CSharpHlsRuntimeBindingClosureCommand.SupportsRunManifestSchema("runtime-binding-closure", v7),
+            "The v1 closure reader must stay pinned to v5 and refuse v6/v7.");
         Require(CSharpHlsTargetResolvedAnalyzerInventoryV1Command.SupportsRunManifestSchema("resolve-target-analyzers", v5) &&
                 CSharpHlsTargetResolvedAnalyzerInventoryV1Command.SupportsRunManifestSchema("resolve-target-analyzers-v2", v6) &&
-                !CSharpHlsTargetResolvedAnalyzerInventoryV1Command.SupportsRunManifestSchema("resolve-target-analyzers-v2", v5),
-            "The v2 target resolver must read v6 while the v1 route remains pinned to v5.");
+                !CSharpHlsTargetResolvedAnalyzerInventoryV1Command.SupportsRunManifestSchema("resolve-target-analyzers-v2", v5) &&
+                !CSharpHlsTargetResolvedAnalyzerInventoryV1Command.SupportsRunManifestSchema("resolve-target-analyzers", v7) &&
+                !CSharpHlsTargetResolvedAnalyzerInventoryV1Command.SupportsRunManifestSchema("resolve-target-analyzers-v2", v7),
+            "The v1/v2 target resolver routes keep v5/v6 boundaries and refuse v7.");
+        Require(CSharpHlsTargetResolvedAnalyzerInventoryV1Command.SupportsRunManifestSchema("resolve-target-analyzers-v3", v7) &&
+                !CSharpHlsTargetResolvedAnalyzerInventoryV1Command.SupportsRunManifestSchema("resolve-target-analyzers-v3", v6) &&
+                !CSharpHlsTargetResolvedAnalyzerInventoryV1Command.SupportsRunManifestSchema("resolve-target-analyzers-v3", v5),
+            "The v3 target resolver must read v7 and refuse v5/v6.");
         Require(CSharpHlsAnalyzerPeRoleClassificationCommand.SupportsRunManifestSchema("classify-analyzer-roles", v5) &&
                 CSharpHlsAnalyzerPeRoleClassificationCommand.SupportsRunManifestSchema("classify-analyzer-roles-v2", v6) &&
-                !CSharpHlsAnalyzerPeRoleClassificationCommand.SupportsRunManifestSchema("classify-analyzer-roles-v2", v5),
-            "The v2 role reader must read v6 while the v1 route remains pinned to v5.");
+                !CSharpHlsAnalyzerPeRoleClassificationCommand.SupportsRunManifestSchema("classify-analyzer-roles-v2", v5) &&
+                !CSharpHlsAnalyzerPeRoleClassificationCommand.SupportsRunManifestSchema("classify-analyzer-roles", v7) &&
+                !CSharpHlsAnalyzerPeRoleClassificationCommand.SupportsRunManifestSchema("classify-analyzer-roles-v2", v7),
+            "The v1/v2 role routes keep v5/v6 boundaries and refuse v7.");
+        Require(CSharpHlsAnalyzerPeRoleClassificationCommand.SupportsRunManifestSchema("classify-analyzer-roles-v3", v7) &&
+                !CSharpHlsAnalyzerPeRoleClassificationCommand.SupportsRunManifestSchema("classify-analyzer-roles-v3", v6) &&
+                !CSharpHlsAnalyzerPeRoleClassificationCommand.SupportsRunManifestSchema("classify-analyzer-roles-v3", v5),
+            "The v3 role reader must read v7 and refuse v5/v6.");
         Require(CSharpHlsRuntimeBindingClosureCommand.SupportsRunManifestSchema("runtime-binding-closure-v2", v6) &&
-                !CSharpHlsRuntimeBindingClosureCommand.SupportsRunManifestSchema("runtime-binding-closure-v2", v5),
-            "The v2 closure reader must read v6 while the v1 route remains pinned to v5.");
+                !CSharpHlsRuntimeBindingClosureCommand.SupportsRunManifestSchema("runtime-binding-closure-v2", v5) &&
+                !CSharpHlsRuntimeBindingClosureCommand.SupportsRunManifestSchema("runtime-binding-closure-v2", v7),
+            "The v2 closure reader must read v6 and refuse v5/v7.");
+        Require(CSharpHlsRuntimeBindingClosureCommand.SupportsRunManifestSchema("runtime-binding-closure-v3", v7) &&
+                !CSharpHlsRuntimeBindingClosureCommand.SupportsRunManifestSchema("runtime-binding-closure-v3", v6) &&
+                !CSharpHlsRuntimeBindingClosureCommand.SupportsRunManifestSchema("runtime-binding-closure-v3", v5),
+            "The v3 closure reader must read v7 and refuse v5/v6.");
         foreach (string unsupported in new[] { "circuitweave.8080-captured-run/v4", "circuitweave.8080-captured-run/v7", "" })
             Require(!CSharpHlsRuntimeBindingClosureCommand.SupportsRunManifestSchema("runtime-binding-closure-v2", unsupported) &&
                     !CSharpHlsTargetResolvedAnalyzerInventoryV1Command.SupportsRunManifestSchema("resolve-target-analyzers-v2", unsupported) &&

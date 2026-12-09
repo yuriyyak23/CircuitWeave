@@ -17,6 +17,9 @@ internal static class CscAnalyzerInvocationCrosswalkDiagnosticV1Fixtures
         RoleSetV2ExactJoinIsDiagnosticOnly();
         RoleSetV2PartialAndMultiRoleStayIncomplete();
         RoleSetV2WrongShaOrderAndSchemaAreRefused();
+        RuntimeClosureSupportDependencyIsSeparateAndDiagnostic();
+        RuntimeClosureBadBindingAndUnresolvedTargetDoNotInferSupport();
+        RuntimeClosureV7ManifestIsAcceptedAndPinned();
     }
 
     private static void CompleteRoleCorrectDiagnosticCrosswalk()
@@ -148,6 +151,88 @@ internal static class CscAnalyzerInvocationCrosswalkDiagnosticV1Fixtures
         }
     }
 
+    private static void RuntimeClosureSupportDependencyIsSeparateAndDiagnostic()
+    {
+        using Fixture fixture = new(supportAsAnalyzer: true, malformedBase64: false, mutateRole: false,
+            roleSetV2: true, roleSetMutation: "supportunknown");
+        (int exit, JsonDocument report, string stdout, string stderr) = fixture.ExecuteV3();
+        using (report)
+        {
+            JsonElement root = report.RootElement;
+            JsonElement target = root.GetProperty("supportDependencyRows")[2];
+            Require(exit == 0 && root.GetProperty("schema").GetString() == "circuitweave.csharp-hls-csc-analyzer-invocation-crosswalk-diagnostic/v3",
+                "Runtime support crosswalk did not produce its versioned diagnostic report.");
+            Require(root.GetProperty("qualification").GetString() == "DiagnosticOnly" && root.GetProperty("admission").GetString() == "NotAdmitted" &&
+                root.GetProperty("sdkClosureComplete").GetBoolean() == false && root.GetProperty("dependencyClosure").GetString() == "NotEstablished",
+                "Runtime support crosswalk promoted trust or closure.");
+            Require(target.GetProperty("disposition").GetString() == "GeneratorSupportDependency" &&
+                target.GetProperty("peRole").GetString() == "Unknown" && target.GetProperty("bindingCount").GetInt32() == 1,
+                "Exact successful generator binding did not produce a separate support disposition while preserving Unknown.");
+            Require(target.GetProperty("bindings")[0].GetProperty("admission").GetString() == "NotAdmitted",
+                "Support dependency relation was admitted.");
+        }
+        Require(stdout.Contains("admission=NotAdmitted", StringComparison.Ordinal) && stderr.Length == 0,
+            "Positive runtime support crosswalk was not clean and diagnostic-only.");
+    }
+
+    private static void RuntimeClosureBadBindingAndUnresolvedTargetDoNotInferSupport()
+    {
+        using (Fixture fixture = new(supportAsAnalyzer: true, malformedBase64: false, mutateRole: false,
+            roleSetV2: true, roleSetMutation: "supportwrongbinding"))
+        {
+            (int exit, JsonDocument report, _, _) = fixture.ExecuteV3();
+            using (report)
+                Require(exit == 0 && report.RootElement.GetProperty("supportDependencyRows")[2].GetProperty("disposition").GetString() == "NoExactGeneratorBinding",
+                    "Mismatched binding bytes inferred support dependency.");
+        }
+        using (Fixture fixture = new(supportAsAnalyzer: true, malformedBase64: false, mutateRole: false,
+            roleSetV2: true, roleSetMutation: "supportunresolved"))
+        {
+            (int exit, JsonDocument report, _, _) = fixture.ExecuteV3();
+            using (report)
+                Require(exit == 0 && report.RootElement.GetProperty("supportDependencyRows")[2].GetProperty("disposition").GetString() == "TargetRoleScanNotEligible",
+                    "Unresolved target role ancestry inferred support dependency.");
+        }
+        using (Fixture fixture = new(supportAsAnalyzer: true, malformedBase64: false, mutateRole: false,
+            roleSetV2: true, roleSetMutation: "supportduplicatebinding"))
+        {
+            (int exit, JsonDocument report, _, _) = fixture.ExecuteV3();
+            using (report)
+                Require(exit == 0 && report.RootElement.GetProperty("supportDependencyRows")[2].GetProperty("disposition").GetString() == "AmbiguousGeneratorBinding",
+                    "Ambiguous successful binding edges inferred a unique support dependency.");
+        }
+        using (Fixture fixture = new(supportAsAnalyzer: true, malformedBase64: false, mutateRole: false,
+            roleSetV2: true, roleSetMutation: "requesternogenerator"))
+        {
+            (int exit, JsonDocument report, _, _) = fixture.ExecuteV3();
+            using (report)
+            {
+                Require(exit == 0 && report.RootElement.GetProperty("supportDependencyRows")[2].GetProperty("disposition").GetString() == "NoExactGeneratorBinding",
+                    "A requester without a positive SourceGenerator role inferred support dependency.");
+            }
+        }
+    }
+
+    private static void RuntimeClosureV7ManifestIsAcceptedAndPinned()
+    {
+        using (Fixture fixture = new(supportAsAnalyzer: true, malformedBase64: false, mutateRole: false,
+            roleSetV2: true, roleSetMutation: "supportunknown", manifestSchema: "circuitweave.8080-captured-run/v7"))
+        {
+            (int exit, JsonDocument report, _, _) = fixture.ExecuteV3();
+            using (report)
+                Require(exit == 0 && report.RootElement.GetProperty("supportDependencyRows")[2].GetProperty("disposition").GetString() == "GeneratorSupportDependency" &&
+                    report.RootElement.GetProperty("supportDependencyRows")[2].GetProperty("peRole").GetString() == "Unknown",
+                    "Exact v7 manifest was not accepted with its raw Unknown role preserved.");
+        }
+        using (Fixture fixture = new(supportAsAnalyzer: true, malformedBase64: false, mutateRole: false,
+            roleSetV2: true, roleSetMutation: "supportunknown", manifestSchema: "circuitweave.8080-captured-run/v7"))
+        {
+            (int exit, JsonDocument? report, _, string stderr) = fixture.ExecuteV3Refusal(wrongManifestSha: true);
+            Require(exit == 2 && report is null && stderr.Contains("SHA", StringComparison.Ordinal) && !File.Exists(fixture.OutputPath),
+                "V7 manifest with a wrong external SHA was not refused before output.");
+        }
+    }
+
     private sealed class Fixture : IDisposable
     {
         private readonly string _directory = Path.Combine(Path.GetTempPath(), "cw-csc-invocation-crosswalk-" + Guid.NewGuid().ToString("N"));
@@ -155,10 +240,13 @@ internal static class CscAnalyzerInvocationCrosswalkDiagnosticV1Fixtures
         private readonly string _inventoryPath;
         private readonly string _rolesPath;
         private readonly string _roleSetPath;
+        private readonly string _runtimeClosurePath;
         private readonly string _manifestSha;
         private readonly string _inventorySha;
         private readonly string _rolesSha;
         private readonly string? _roleSetSha;
+        private readonly string? _runtimeClosureSha;
+        private readonly string _manifestSchema;
         private readonly bool _roleSetV2;
         private readonly string? _roleSetMutation;
         public string OutputPath { get; }
@@ -170,8 +258,10 @@ internal static class CscAnalyzerInvocationCrosswalkDiagnosticV1Fixtures
         ];
 
         public Fixture(bool supportAsAnalyzer, bool malformedBase64, bool mutateRole, bool roleSetV2 = false,
-            bool partialRole = false, bool dualRole = false, string? roleSetMutation = null)
+            bool partialRole = false, bool dualRole = false, string? roleSetMutation = null,
+            string manifestSchema = "circuitweave.8080-captured-run/v5")
         {
+            _manifestSchema = manifestSchema;
             _roleSetV2 = roleSetV2;
             _roleSetMutation = roleSetMutation;
             Directory.CreateDirectory(_directory);
@@ -182,6 +272,7 @@ internal static class CscAnalyzerInvocationCrosswalkDiagnosticV1Fixtures
             _inventoryPath = Path.Combine(_directory, "inventory.json");
             _rolesPath = Path.Combine(_directory, "roles.json");
             _roleSetPath = Path.Combine(_directory, "role-set.json");
+            _runtimeClosurePath = Path.Combine(_directory, "runtime-closure.json");
 
             object ProjectImage(Root image, bool badBase64) => new
             {
@@ -213,7 +304,7 @@ internal static class CscAnalyzerInvocationCrosswalkDiagnosticV1Fixtures
             string runId = "fixture-csc-invocation-run";
             byte[] manifest = JsonSerializer.SerializeToUtf8Bytes(new
             {
-                schema = "circuitweave.8080-captured-run/v5",
+                schema = _manifestSchema,
                 runId,
                 sdkProjectCapture = new { path = "project.json", bytes = projectBytes.Length, sha256 = Sha(projectBytes) },
                 cscInputs = new { path = "csc.json", bytes = cscBytes.Length, sha256 = Sha(cscBytes) }
@@ -234,7 +325,10 @@ internal static class CscAnalyzerInvocationCrosswalkDiagnosticV1Fixtures
             {
                 ordinal = i, cscPath = x.Path, byteLength = x.Bytes.Length, sha256 = mutateRole && i == 0 ? Sha([0]) : Sha(x.Bytes),
                 roleQualification = "DiagnosticOnly", roleAdmission = "NotAdmitted",
-                independentPeRole = x.Role, independentPeReason = "FixtureExactRole"
+                independentPeRole = i == 2 && roleSetMutation is ("supportunknown" or "supportwrongbinding" or
+                    "supportduplicatebinding" or "supportunresolved" or "requesternogenerator") ? "Unknown" : x.Role,
+                independentPeReason = i == 2 && roleSetMutation is ("supportunknown" or "supportwrongbinding" or
+                    "supportduplicatebinding" or "supportunresolved" or "requesternogenerator") ? "NoRecognizedRoslynRole" : "FixtureExactRole"
             }).Cast<object>().ToArray();
             byte[] roles = JsonSerializer.SerializeToUtf8Bytes(new
             {
@@ -253,10 +347,18 @@ internal static class CscAnalyzerInvocationCrosswalkDiagnosticV1Fixtures
                     Qualification = "DiagnosticOnly",
                     Admission = roleSetMutation == "promotion" && i == 1 ? "CandidateOnly" : "NotAdmitted",
                     Path = x.Path, Sha256 = Sha(x.Bytes),
-                    Roles = dualRole && i == 1 ? new[] { "DiagnosticAnalyzer", "SourceGenerator" } :
+                    Roles = i == 2 && roleSetMutation is ("supportunknown" or "supportwrongbinding" or "supportduplicatebinding" or "supportunresolved" or "requesternogenerator") ? Array.Empty<string>() :
+                        roleSetMutation == "requesternogenerator" && i == 1 ? new[] { "DiagnosticAnalyzer" } :
+                        dualRole && i == 1 ? new[] { "DiagnosticAnalyzer", "SourceGenerator" } :
                         new[] { x.Role == "GeneratorSupportDependency" ? "SourceGenerator" : x.Role },
-                    Classification = partialRole && i == 2 ? "Partial" : "Complete",
-                    Reason = partialRole && i == 2 ? "FixturePartialRole" : "FixtureCompleteRole"
+                    Classification = (partialRole && i == 2) || roleSetMutation == "supportunresolved" && i == 2 ? "Partial" :
+                        roleSetMutation is ("supportunknown" or "supportwrongbinding" or "supportduplicatebinding" or "requesternogenerator") && i == 2 ? "Unknown" : "Complete",
+                    Reason = roleSetMutation is ("supportunknown" or "supportwrongbinding" or "supportduplicatebinding" or "requesternogenerator") && i == 2 ? "NoRecognizedRoslynRole" :
+                        roleSetMutation == "supportunresolved" && i == 2 ? "UnresolvedBaseTypeAncestry" :
+                        partialRole && i == 2 ? "FixturePartialRole" : "FixtureCompleteRole",
+                    DecodedGenericTypeSpecificationCount = 4,
+                    UnresolvedEdges = roleSetMutation == "supportunresolved" && i == 2 ? new[] { "Fixture.UnresolvedBase" } : Array.Empty<string>(),
+                    UnresolvedEdgesTruncated = false
                 }).Cast<object>().ToArray();
                 if (roleSetMutation == "order") Array.Reverse(exactRows);
                 byte[] roleSet = JsonSerializer.SerializeToUtf8Bytes(new
@@ -272,6 +374,35 @@ internal static class CscAnalyzerInvocationCrosswalkDiagnosticV1Fixtures
                 });
                 File.WriteAllBytes(_roleSetPath, roleSet);
                 _roleSetSha = Sha(roleSet);
+                string[] identities = _roots.Select((_, i) => $"Fixture.Analyzer{i},Version=1.0.0.0,Culture=neutral,PublicKeyToken=null").ToArray();
+                string targetSha = roleSetMutation == "supportwrongbinding" ? Sha([0]) : Sha(_roots[2].Bytes);
+                object[] closureRoots = _roots.Select((x, i) => new
+                {
+                    ordinal = i, cscPath = x.Path, byteLength = x.Bytes.Length, sha256 = Sha(x.Bytes), identity = identities[i],
+                    role = i == 1 ? "SourceGenerator" : "Unknown", loadedRootMatches = 1, exactTargetInventoryJoin = true
+                }).Cast<object>().ToArray();
+                object[] closureImages = _roots.Select((x, i) => new
+                {
+                    identity = identities[i], byteLength = x.Bytes.Length, sha256 = Sha(x.Bytes),
+                    byteHashVerified = true, metadataIdentityVerified = true
+                }).Cast<object>().ToArray();
+                object edge = new
+                {
+                    RequesterIdentity = identities[1], ResolvedImageIdentity = identities[2], ResolvedSha256 = targetSha,
+                    ResolvedByteLength = _roots[2].Bytes.Length, SuccessfulEventCount = 1, RequesterContextMatched = true
+                };
+                object[] closureEdges = roleSetMutation == "supportduplicatebinding" ? [edge, edge] : [edge];
+                byte[] closure = JsonSerializer.SerializeToUtf8Bytes(new
+                {
+                    schema = "circuitweave.csharp-hls-runtime-binding-closure-diagnostic/v1",
+                    qualification = "DiagnosticOnly", admission = "NotAdmitted", status = "Incomplete",
+                    sdkClosureComplete = false, dependencyClosure = "NotEstablished", runId,
+                    runManifestSha256 = _manifestSha, cscInputCaptureSha256 = Sha(cscBytes),
+                    targetInventorySha256 = _inventorySha, roleReportSha256 = _rolesSha,
+                    analyzerRoots = closureRoots, loadedImages = closureImages, edges = closureEdges
+                });
+                File.WriteAllBytes(_runtimeClosurePath, closure);
+                _runtimeClosureSha = Sha(closure);
             }
         }
 
@@ -289,6 +420,36 @@ internal static class CscAnalyzerInvocationCrosswalkDiagnosticV1Fixtures
         }
         public (int Exit, JsonDocument? Report, string Stdout, string Stderr) ExecuteV2Refusal(bool wrongSha = false) =>
             ExecuteCore(v2: true, wrongRoleSetSha: wrongSha);
+
+        public (int Exit, JsonDocument Report, string Stdout, string Stderr) ExecuteV3()
+        {
+            (int exit, JsonDocument? report, string stdout, string stderr) = ExecuteV3Core(wrongManifestSha: false);
+            return (exit, report ?? throw new InvalidDataException("Crosswalk v3 did not publish its diagnostic report."), stdout, stderr);
+        }
+
+        public (int Exit, JsonDocument? Report, string Stdout, string Stderr) ExecuteV3Refusal(bool wrongManifestSha = false) =>
+            ExecuteV3Core(wrongManifestSha);
+
+        private (int Exit, JsonDocument? Report, string Stdout, string Stderr) ExecuteV3Core(bool wrongManifestSha)
+        {
+            string[] args = ["csharp-hls", "csc-analyzer-invocation-crosswalk-v3",
+                "--run-manifest", _manifestPath, "--run-manifest-sha256", wrongManifestSha ? new string('0', 64) : _manifestSha,
+                "--target-inventory", _inventoryPath, "--target-inventory-sha256", _inventorySha,
+                "--role-report", _rolesPath, "--role-report-sha256", _rolesSha,
+                "--role-set-report", _roleSetPath, "--role-set-report-sha256", _roleSetSha ?? throw new InvalidOperationException(),
+                "--runtime-closure", _runtimeClosurePath, "--runtime-closure-sha256", _runtimeClosureSha ?? throw new InvalidOperationException(),
+                "--output", OutputPath];
+            TextWriter originalOut = Console.Out, originalError = Console.Error;
+            using StringWriter stdout = new(), stderr = new();
+            try
+            {
+                Console.SetOut(stdout); Console.SetError(stderr);
+                int exit = CSharpHlsCscAnalyzerInvocationCrosswalkDiagnosticV3.Run(args);
+                JsonDocument? report = File.Exists(OutputPath) ? JsonDocument.Parse(File.ReadAllBytes(OutputPath)) : null;
+                return (exit, report, stdout.ToString(), stderr.ToString());
+            }
+            finally { Console.SetOut(originalOut); Console.SetError(originalError); }
+        }
 
         private (int Exit, JsonDocument? Report, string Stdout, string Stderr) ExecuteCore(bool v2 = false,
             bool wrongRoleSetSha = false)
