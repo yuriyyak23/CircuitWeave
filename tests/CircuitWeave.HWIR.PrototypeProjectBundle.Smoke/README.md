@@ -11,6 +11,18 @@ inventory and exact `hwir/v0.1` bytes, while requiring `rtl.status=NotRun`, an e
 RTL inventory, `sourceRevision=NotEstablished`, and `sourceToRtl=Unmapped`.
 The reader returns `HwPrototypeValidatedDesign` only; no conversion to
 `HwValidatedDesign` or strict admission is possible through this API.
+The focused checks refuse absent requested/effective mode fields and malformed
+externally supplied producer SHA-256 pins, alongside the byte/promotion mutations.
+
+The focused lowerer also consumes the frozen 8080 `GetLow(ushort):byte`
+CandidateOnly HWIR payload at `Fixtures/8080-getlow-candidate.hwir.json`
+(5,010 bytes, SHA-256
+`eddf7d648792c759ca676c9e0e0248a641e43280d96a0df7b84903135094d2f8`). Its
+seven-node chain covers `zext`, same-width `bitcast`, constant mask, `and`,
+`trunc`, final `bitcast`, and output drive. Lowering is selected by validated
+node opcodes, types, widths, bit patterns, and graph connectivity; unsupported
+opcodes refuse. The result remains CandidateOnly MLIR and is not RTL or a tool
+execution receipt.
 
 Run from a directory whose .NET SDK resolver selects SDK 11.0.101:
 

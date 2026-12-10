@@ -6,9 +6,12 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="../../src/CircuitWeave.Backend.Circt/CircuitWeave.Backend.Circt.csproj" />
     <ProjectReference Include="../../src/CircuitWeave.HWIR/CircuitWeave.HWIR.csproj" />
     <None Include="../../schemas/fixtures/prototype-project-bundle-v1/synthetic-candidate.json"
           Link="Fixtures/synthetic-candidate.json"
+          CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Fixtures/8080-getlow-candidate.hwir.json"
           CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

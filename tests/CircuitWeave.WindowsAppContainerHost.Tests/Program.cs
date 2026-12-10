@@ -737,7 +737,7 @@ try
         .OrderByDescending(path => Version.TryParse(Path.GetFileName(path), out Version? version) ? version : new Version(0, 0)).First();
     string fxrVersion = Path.GetFileName(fxrSource);
     string runtimeSource = Path.Combine(systemDotnet, "shared", "Microsoft.NETCore.App", Environment.Version.ToString());
-    string targetingPackVersion = Environment.Version.Major + "." + Environment.Version.Minor + ".0";
+    string targetingPackVersion = Environment.Version.ToString();
     string referencePackRoot = Path.Combine(systemDotnet, "packs", "Microsoft.NETCore.App.Ref");
     string referencePack = Path.Combine(referencePackRoot, targetingPackVersion);
     if (!Directory.Exists(Path.Combine(referencePack, "ref", "net" + Environment.Version.Major + ".0")))
@@ -798,10 +798,10 @@ try
         ?? throw new InvalidOperationException("CW_8080_APPREF_PACKAGE_DIR is required for the pinned offline reference-pack packages.");
     string syntheticOfflineFeed = Path.Combine(restoreProject, "offline-feed");
     Directory.CreateDirectory(syntheticOfflineFeed);
-    _ = CopyPinnedPackage("microsoft.windowsdesktop.app.ref.11.0.0.nupkg",
-        "6ec9ebafc8376da043c67a6549b3a2795252d1e801ea3f2002f95fb8ce5a153b", syntheticOfflineFeed);
-    _ = CopyPinnedPackage("microsoft.aspnetcore.app.ref.11.0.0.nupkg",
-        "ae795f45d6deb2933f57481c4bd09837624eb6d293921f9d7b0247bb370c8a71", syntheticOfflineFeed);
+    _ = CopyPinnedPackage("microsoft.windowsdesktop.app.ref.11.0.1.nupkg",
+        "c6f63f756af9193f02d737782aca51a7c503a34c8d37bdad50099bd159239a26", syntheticOfflineFeed);
+    _ = CopyPinnedPackage("microsoft.aspnetcore.app.ref.11.0.1.nupkg",
+        "536a5e42351c018a34915986a9f6798845f879d0cca01454037ad8625af478d1", syntheticOfflineFeed);
     Directory.CreateDirectory(restoreObj);
     Directory.CreateDirectory(restorePackages);
     File.WriteAllText(Path.Combine(restoreProject, "RestoreProbe.csproj"),
@@ -1129,7 +1129,7 @@ try
             sourcePinDisposition = "UnapprovedCallerSnapshotPinCandidateOnly";
         else
             throw new InvalidDataException("8080 source is neither the approved snapshot nor a caller-supplied SHA-256-pinned CandidateOnly snapshot.");
-        if (sdkVersion != "11.0.100" || Environment.Version.ToString() != "11.0.1" || targetingPackVersion != "11.0.0" ||
+        if (sdkVersion != expectedSdkVersion || targetingPackVersion != Environment.Version.ToString() ||
             sdkManifestPinDisposition == "EvidenceUnavailable")
             throw new InvalidDataException("Staged SDK selection differs from the approved pin and no exact caller manifest pin was supplied.");
         string sandboxSource = Path.Combine(restoreProject, "8080-source");
@@ -1140,10 +1140,10 @@ try
         Directory.CreateDirectory(offlineFeed);
         var offlineReferencePackages = new[]
         {
-            CopyPinnedPackage("microsoft.windowsdesktop.app.ref.11.0.0.nupkg",
-                "6ec9ebafc8376da043c67a6549b3a2795252d1e801ea3f2002f95fb8ce5a153b", offlineFeed),
-            CopyPinnedPackage("microsoft.aspnetcore.app.ref.11.0.0.nupkg",
-                "ae795f45d6deb2933f57481c4bd09837624eb6d293921f9d7b0247bb370c8a71", offlineFeed)
+            CopyPinnedPackage("microsoft.windowsdesktop.app.ref.11.0.1.nupkg",
+                "c6f63f756af9193f02d737782aca51a7c503a34c8d37bdad50099bd159239a26", offlineFeed),
+            CopyPinnedPackage("microsoft.aspnetcore.app.ref.11.0.1.nupkg",
+                "536a5e42351c018a34915986a9f6798845f879d0cca01454037ad8625af478d1", offlineFeed)
         };
         string feedPackage = Path.Combine(offlineFeed, Path.GetFileName(packageInput));
         string packageInputSha256 = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(packageInput)));
@@ -1348,7 +1348,7 @@ if (targetInputCaptureVersion is not ("1" or "2"))
                 schema = "circuitweave.8080-csc-launch-probe-inputs/v1",
                 files = probePins
             });
-            cscProbeTargetPath = Path.Combine(stagedSdkRoot, "sdk", "11.0.100", "Roslyn", "bincore", "csc.exe");
+            cscProbeTargetPath = Path.Combine(stagedSdkRoot, "sdk", sdkVersion, "Roslyn", "bincore", "csc.exe");
             EnsureNoReparsePath(cscProbeTargetPath);
             cscProbeTargetSha256 = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(cscProbeTargetPath)));
             string probeLogDirectory = Path.Combine(output, "csc-launch-logs");
@@ -1880,7 +1880,7 @@ if (targetInputCaptureVersion is not ("1" or "2"))
                 schema = "circuitweave.8080-csc-launch-observation/v1",
                 status = "PinnedLaunchObserved",
                 evidenceLimit = "This proves the pinned compiler child launch and stable response-file bytes, not Csc consumption, source reads or complete process history.",
-                targetPath = "staged-sdk/sdk/11.0.100/Roslyn/bincore/csc.exe",
+                targetPath = $"staged-sdk/sdk/{sdkVersion}/Roslyn/bincore/csc.exe",
                 targetSha256 = cscProbeTargetSha256,
                 argumentsMatchDiagnosticTask = true,
                 childExitCode = 0,
@@ -2138,7 +2138,7 @@ if (targetInputCaptureVersion is not ("1" or "2"))
             nullable = "disabled-by-absence-of-nullable-option",
             implicitUsings = "disabled-by-absence-of-GlobalUsings.g.cs",
             outputType = "Library", compileItemMode = "SdkDefaults",
-            compiler = new { path = "sdk/11.0.100/Roslyn/bincore/csc.exe", version = "5.12.0-1.26529.118" },
+            compiler = new { path = $"sdk/{sdkVersion}/Roslyn/bincore/csc.exe", version = "5.12.0-1.26569.104" },
             generatedSources = new
             {
                 status = generatedCaptureEvidenceStatus, qualification = "DiagnosticOnly", admission = "NotAdmitted",
@@ -2165,7 +2165,7 @@ if (targetInputCaptureVersion is not ("1" or "2"))
         string captureRunnerAssembly = Path.Combine(captureRunnerSandbox, "CircuitWeave.WindowsAppContainerHost.Tests.dll");
         if (!File.Exists(captureRunnerAssembly))
             throw new FileNotFoundException("Core project-capture probe assembly was not built.", captureRunnerAssembly);
-        string sdkReferencePack = Path.Combine(stagedSdkRoot, "packs", "Microsoft.NETCore.App.Ref", "11.0.0", "ref", "net11.0");
+        string sdkReferencePack = Path.Combine(stagedSdkRoot, "packs", "Microsoft.NETCore.App.Ref", targetingPackVersion, "ref", "net11.0");
         string sdkProjectCapturePath = Path.Combine(output, "8080-sdk-project-capture.json");
         string sdkProjectCaptureReceiptPath = Path.Combine(output, "8080-sdk-project-capture-probe-receipt.json");
         string[] captureProjectArguments =
@@ -2304,7 +2304,7 @@ if (targetInputCaptureVersion is not ("1" or "2"))
             nullableMode: "disable", implicitUsingsMode: "disable",
             languageVersion: "15.0", outputType: "Library");
         const string getLowSelector = "emu8080.Core.Utils.GetLow(System.UInt16):System.Byte";
-        var roslynToolchain = new HwToolchainIdentity("11.0.100", "15.0", "hwp-scalar-v1", "circt",
+        var roslynToolchain = new HwToolchainIdentity(sdkVersion, "15.0", "hwp-scalar-v1", "circt",
             typeof(Microsoft.CodeAnalysis.CSharp.CSharpCompilation).Assembly.GetName().Version!.ToString());
         HardwareSourceRequest roslynRequest = pinnedRoslynInputs.CreateRequest(roslynToolchain, getLowSelector);
         HardwareBindingEntry roslynBinding = new()

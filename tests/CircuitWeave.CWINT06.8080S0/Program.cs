@@ -16,6 +16,15 @@ static void Require(bool condition, string message)
     if (!condition) throw new InvalidOperationException(message);
 }
 
+static bool MatchesPinnedToolchain(JsonElement toolchain, string sdkVersion,
+    string languageVersion, string roslynVersion) =>
+    toolchain.GetProperty("SdkVersion").GetString() == sdkVersion &&
+    toolchain.GetProperty("LanguageVersion").GetString() == languageVersion &&
+    toolchain.GetProperty("HardwareLanguageProfile").GetString() == "hwp-scalar-v1" &&
+    toolchain.GetProperty("BackendId").GetString() == "circt" &&
+    toolchain.GetProperty("RoslynVersion").GetString() == roslynVersion &&
+    toolchain.GetProperty("CirctVersion").ValueKind == JsonValueKind.Null;
+
 static string Sha(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
 
 static void RequireNoReparsePath(string path, string role)
@@ -133,6 +142,22 @@ Require(manifest.GetProperty("runId").GetString() == runId, "run manifest ID doe
 Require(manifest.GetProperty("candidateHandoff").GetProperty("status").GetString() == "CandidateOnly" &&
         manifest.GetProperty("candidateHandoff").GetProperty("sourceRevision").GetString() == "NotEstablished",
     "candidate provenance must remain explicit");
+JsonElement sdkCapturePin = manifest.GetProperty("sdkProjectCapture");
+string sdkCapturePath = sdkCapturePin.GetProperty("path").GetString()!;
+byte[] sdkCaptureBytes = ReadRunArtifact(sdkCapturePath);
+Require(sdkCapturePath == "sdk-project-capture.json" &&
+        sdkCaptureBytes.Length == sdkCapturePin.GetProperty("bytes").GetInt32() &&
+        Sha(sdkCaptureBytes) == sdkCapturePin.GetProperty("sha256").GetString(),
+    "SDK project capture differs from its exact run-manifest pin");
+using JsonDocument sdkCaptureDoc = JsonDocument.Parse(sdkCaptureBytes);
+Require(sdkCaptureDoc.RootElement.GetProperty("schemaVersion").GetString() ==
+            "circuitweave.csharp-hls-sdk-project-capture/v7" &&
+        sdkCaptureDoc.RootElement.GetProperty("status").GetString() == "CapturedSdkEvaluatedCompileItems",
+    "SDK project capture does not have the expected captured v7 contract");
+string sdkVersion = sdkCaptureDoc.RootElement.GetProperty("sdkVersion").GetString() ?? "";
+Require(sdkVersion.Length is > 0 and <= 64 &&
+        sdkVersion.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '-' or '+'),
+    "SDK version in the exact project capture is malformed");
 byte[] receiptBytes = ReadRunArtifact("8080-build-receipt.json");
 Require(Sha(receiptBytes) == manifest.GetProperty("buildReceipt").GetProperty("sha256").GetString(),
     "build receipt hash differs from the run manifest");
@@ -351,7 +376,7 @@ if (materializePath is not null)
 var defines = capture.GetProperty("defines").EnumerateArray().Select(x => x.GetString()!)
     .OrderBy(x => x, StringComparer.Ordinal).ToArray();
 string projectSha = capture.GetProperty("projectSha256").GetString()!;
-var toolchain = new HwToolchainIdentity("11.0.100", "15.0", "hwp-scalar-v1", "circt",
+var toolchain = new HwToolchainIdentity(sdkVersion, "15.0", "hwp-scalar-v1", "circt",
     typeof(CSharpCompilation).Assembly.GetName().Version!.ToString());
 string primaryPath = parsedHandoff.Binding.SourcePath;
 string utilsText = PinnedRoslynCandidateInputs.DecodeUtf8Source(
@@ -390,14 +415,13 @@ if (roslynRequestBytes is not null)
     Require(ReadStrings("OwnedBodyReferences").SequenceEqual([selectedMethod], StringComparer.Ordinal) &&
             ReadStrings("RootSelectors").SequenceEqual([selectedMethod], StringComparer.Ordinal),
         "Roslyn request does not select exactly the captured owned GetLow symbol");
-    Require(toolchainRequest.GetProperty("SdkVersion").GetString() == "11.0.100" &&
-            toolchainRequest.GetProperty("LanguageVersion").GetString() == capture.GetProperty("languageVersion").GetString() &&
-            toolchainRequest.GetProperty("HardwareLanguageProfile").GetString() == "hwp-scalar-v1" &&
-            toolchainRequest.GetProperty("BackendId").GetString() == "circt" &&
-            toolchainRequest.GetProperty("RoslynVersion").GetString() ==
-                typeof(CSharpCompilation).Assembly.GetName().Version!.ToString() &&
-            toolchainRequest.GetProperty("CirctVersion").ValueKind == JsonValueKind.Null,
+    string languageVersion = capture.GetProperty("languageVersion").GetString()!;
+    string roslynVersion = typeof(CSharpCompilation).Assembly.GetName().Version!.ToString();
+    Require(MatchesPinnedToolchain(toolchainRequest, sdkVersion, languageVersion, roslynVersion),
         "Roslyn request toolchain differs from the pinned Csc/Roslyn profile");
+    Require(!MatchesPinnedToolchain(toolchainRequest, sdkVersion + "-mutation",
+            languageVersion, roslynVersion),
+        "Roslyn request toolchain SDK mutation was not refused");
     Require(request.GetProperty("SourceInputsDigest").GetString() == inputs.ComputeInputsDigest(toolchain),
         "Roslyn request source-input digest does not recompute from exact Csc inputs and toolchain");
 }

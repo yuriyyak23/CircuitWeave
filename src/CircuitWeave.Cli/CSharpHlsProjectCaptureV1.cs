@@ -198,7 +198,7 @@ public static class CSharpHlsProjectCaptureV1
         string version = targetFramework switch
         {
             "net10.0" => "10.0.15",
-            "net11.0" => "11.0.0",
+            "net11.0" => "11.0.1",
             _ => throw new InvalidDataException("The target framework has no verified pinned reference closure: " + targetFramework)
         };
         return Path.Combine(dotnetRoot, "packs", "Microsoft.NETCore.App.Ref", version, "ref", targetFramework);
@@ -634,7 +634,7 @@ public static class CSharpHlsProjectCaptureV1
         string referencePackVersion = targetFramework switch
         {
             "net10.0" => "10.0.15",
-            "net11.0" => "11.0.0",
+            "net11.0" => "11.0.1",
             _ => ""
         };
         string expectedReferencePack = Path.Combine(dotnetRoot,
