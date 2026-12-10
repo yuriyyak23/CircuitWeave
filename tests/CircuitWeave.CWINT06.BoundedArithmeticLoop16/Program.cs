@@ -13,6 +13,7 @@ using CircuitWeave.Verification;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Emit;
+using Microsoft.CodeAnalysis.Text;
 
 static void Require(bool condition, string message)
 {
@@ -21,95 +22,34 @@ static void Require(bool condition, string message)
 
 static string Sha(ReadOnlySpan<byte> bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
 
-const string SourcePath = "fixture/BoundedArithmeticLoop.cs";
+const string SourcePath = "tests/CircuitWeave.CWINT06.BoundedArithmeticLoop16/fixtures/BoundedArithmeticLoop.cs";
+const int SourceByteLength = 2099;
+const string SourceSha256 = "21af601fb8049ebee5f1eabecd79b4e9a3c71f6f1593071333d8bf8358b9b5a8";
 const string AssemblyName = "CWINT06_BoundedArithmeticLoop16";
 const string Repository = "urn:circuitweave:test-only:bounded-arithmetic-loop16";
 const string AlphaType = "LoopA.Accumulator";
 const string BetaType = "LoopB.RenamedAccumulator";
-const string Source = """
-    namespace LoopA
-    {
-        public static class Accumulator
-        {
-            public static uint Weighted(uint input)
-            {
-                uint sum = 0;
-                for (int i = 0; i < 16; i++)
-                    sum = unchecked(sum + input * (uint)(i + 1));
-                return sum;
-            }
-            public static uint WrongOffset(uint input)
-            {
-                uint sum = 0;
-                for (int i = 0; i < 16; i++)
-                    sum = unchecked(sum + input * (uint)(i + 2));
-                return sum;
-            }
-            public static uint WrongOperation(uint input)
-            {
-                uint sum = 0;
-                for (int i = 0; i < 16; i++)
-                    sum = unchecked(sum ^ input * (uint)(i + 1));
-                return sum;
-            }
-            public static uint Checked(uint input)
-            {
-                uint sum = 0;
-                for (int i = 0; i < 16; i++)
-                    sum = checked(sum + input * (uint)(i + 1));
-                return sum;
-            }
-            public static uint TooMany(uint input)
-            {
-                uint sum = 0;
-                for (int i = 0; i < 17; i++)
-                    sum = unchecked(sum + input * (uint)(i + 1));
-                return sum;
-            }
-            public static uint RuntimeBound(uint input)
-            {
-                uint sum = 0;
-                int count = 16;
-                for (int i = 0; i < count; i++)
-                    sum = unchecked(sum + input * (uint)(i + 1));
-                return sum;
-            }
-            private static uint state;
-            private static uint ReadEffect(uint value) { state++; return value; }
-            public static uint Effectful(uint input)
-            {
-                uint sum = 0;
-                for (int i = 0; i < 16; i++)
-                    sum = unchecked(sum + ReadEffect(input) * (uint)(i + 1));
-                return sum;
-            }
-        }
-    }
-    namespace LoopB
-    {
-        public static class RenamedAccumulator
-        {
-            public static uint Evaluate(uint sample)
-            {
-                uint total = 0;
-                for (int step = 0; step < 16; step++)
-                    total = unchecked(total + sample * (uint)(step + 1));
-                return total;
-            }
-        }
-    }
-    """;
+string fixtureFilePath = FindFixtureFile();
+byte[] sourceBytes = File.ReadAllBytes(fixtureFilePath);
+Require(sourceBytes.Length == SourceByteLength && Sha(sourceBytes) == SourceSha256,
+    $"Fixture source pin mismatch for {SourcePath}: {sourceBytes.Length} bytes / {Sha(sourceBytes)}.");
+var strictUtf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+_ = strictUtf8.GetString(sourceBytes);
 
 byte[] coreBytes = File.ReadAllBytes(typeof(object).Assembly.Location);
 string roslynVersion = typeof(CSharpCompilation).Assembly.GetName().Version!.ToString();
 var toolchain = new HwToolchainIdentity("11.0.101", "15.0", "hwp-scalar-v1", "circt", roslynVersion);
 
-PrototypeRoslynCandidateResult Extract(string typeName, string methodName, string sourceText = Source)
-{
-    byte[] bytes = Encoding.UTF8.GetBytes(sourceText);
-    var methodInputs = new PinnedRoslynCandidateInputs(SourcePath, AssemblyName,
-        [(SourcePath, bytes, Sha(bytes))],
+PinnedRoslynCandidateInputs CreateInputs(string primarySourcePath = SourcePath,
+    string capturedSourcePath = SourcePath, byte[]? capturedSourceBytes = null,
+    string? capturedSourceSha256 = null) =>
+    new(primarySourcePath, AssemblyName,
+        [(capturedSourcePath, capturedSourceBytes ?? sourceBytes, capturedSourceSha256 ?? SourceSha256)],
         [("refs/corelib.dll", coreBytes, Sha(coreBytes))], languageVersion: "15.0", outputType: "Library");
+
+PrototypeRoslynCandidateResult Extract(string typeName, string methodName)
+{
+    var methodInputs = CreateInputs();
     HardwareBindingSource source = methodInputs.DescribeSource(Repository, "NotEstablished", typeName,
         methodName, ["System.UInt32"], "System.UInt32");
     var binding = new HardwareBindingEntry
@@ -127,6 +67,24 @@ PrototypeRoslynCandidateResult Extract(string typeName, string methodName, strin
     HardwareSourceRequest request = methodInputs.CreateRequest(toolchain,
         $"{typeName}.{methodName}(System.UInt32):System.UInt32");
     return new BoundedRoslynHardwareFrontend(methodInputs).ExtractPrototypeCandidate(request, binding);
+}
+
+static string FindFixtureFile()
+{
+    DirectoryInfo? directory = new(AppContext.BaseDirectory);
+    for (int depth = 0; directory is not null && depth < 12; depth++, directory = directory.Parent)
+    {
+        string candidate = Path.Combine(directory.FullName, "Fixtures", "BoundedArithmeticLoop.cs");
+        if (File.Exists(candidate)) return Path.GetFullPath(candidate);
+    }
+    throw new FileNotFoundException("Could not locate fixtures/BoundedArithmeticLoop.cs above the runner output directory.");
+}
+
+static void RequireInputRefused(Action createInputs, string name)
+{
+    try { createInputs(); }
+    catch (ArgumentException) { return; }
+    throw new InvalidOperationException(name + " must refuse before Roslyn compilation.");
 }
 
 static HwDesign Design(PrototypeRoslynCandidateResult candidate, string name)
@@ -183,8 +141,16 @@ byte[] payload = PrototypeCandidatePayloadV1Codec.Serialize(
     PrototypeCandidatePayloadV1Codec.Create(validation.Validated!));
 var decoded = PrototypeCandidatePayloadV1Codec.Deserialize(payload);
 Require(payload.AsSpan().SequenceEqual(PrototypeCandidatePayloadV1Codec.Serialize(decoded.Artifact)) &&
-        decoded.Candidate.Status == "CandidateOnly",
+        decoded.Candidate.Status == "CandidateOnly" &&
+        decoded.Candidate.Design.Modules.Single().Origin is { Path: SourcePath, Commit: "NotEstablished" },
     "CandidateOnly payload did not round-trip byte-exactly.");
+
+byte[] changedSourceBytes = (byte[])sourceBytes.Clone();
+changedSourceBytes[0] = changedSourceBytes[0] == (byte)'n' ? (byte)'m' : (byte)'n';
+RequireInputRefused(() => { _ = CreateInputs(capturedSourceBytes: changedSourceBytes); },
+    "Changed source bytes with the original SHA-256 pin");
+RequireInputRefused(() => { _ = CreateInputs(primarySourcePath: "tests/CircuitWeave.CWINT06.BoundedArithmeticLoop16/fixtures/Other.cs"); },
+    "Changed primary source path");
 
 Func<uint, uint> oracle = CompileOracle("Weighted");
 uint[] edges = [0, 1, 2, 0x7fff_ffff, 0x8000_0000, 0xffff_fffe, uint.MaxValue, 0x5555_5555, 0xaaaa_aaaa];
@@ -220,7 +186,17 @@ Require(operationMutationDetected, "Oracle did not detect the add-to-xor mutatio
 foreach (string method in new[] { "Checked", "TooMany", "RuntimeBound", "Effectful" })
     RequireRefused(Extract(AlphaType, method), method);
 
-Console.WriteLine($"PASS S2 finite unsigned arithmetic loop: {vectors} alpha/beta C# oracle checks; 16 unsigned u32 multiply/add steps wrap modulo 2^32; renaming and byte-exact CandidateOnly payload verified; offset/arithmetic mutations detected; checked, N=17, runtime-bound and effectful forms refused; pure combinational, no faults/state.");
+Console.WriteLine("S2_SOURCE_INPUT " + JsonSerializer.Serialize(new
+{
+    path = SourcePath,
+    byteLength = sourceBytes.Length,
+    sha256 = SourceSha256,
+    sourceRevision = "NotEstablished",
+    qualification = "CandidateOnly",
+    canonicalHwir = "NotRun",
+    rtl = "NotRun"
+}));
+Console.WriteLine($"PASS S2 finite unsigned arithmetic loop: {vectors} alpha/beta C# oracle checks; 16 unsigned u32 multiply/add steps wrap modulo 2^32; renaming and byte-exact CandidateOnly payload verified; source-byte/path mutation refusals passed; offset/arithmetic mutations detected; checked, N=17, runtime-bound and effectful forms refused; pure combinational, no faults/state.");
 
 Func<uint, uint> CompileOracle(string methodName)
 {
@@ -229,7 +205,8 @@ Func<uint, uint> CompileOracle(string methodName)
         .Distinct(StringComparer.OrdinalIgnoreCase)
         .Select(path => MetadataReference.CreateFromFile(path)).ToArray();
     CSharpCompilation compilation = CSharpCompilation.Create("BoundedArithmeticLoopOracle",
-        [CSharpSyntaxTree.ParseText(Source, new CSharpParseOptions(LanguageVersion.CSharp15), SourcePath, Encoding.UTF8)],
+        [CSharpSyntaxTree.ParseText(SourceText.From(sourceBytes, sourceBytes.Length, strictUtf8),
+            new CSharpParseOptions(LanguageVersion.CSharp15), SourcePath)],
         references,
         new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, deterministic: true, checkOverflow: false));
     using var image = new MemoryStream();

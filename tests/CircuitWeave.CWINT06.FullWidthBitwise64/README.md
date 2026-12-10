@@ -14,10 +14,10 @@ This isolated S1/U4 fixture checks generic name-independent scalar lowering for 
 
 ## Current result · 2026-12-10
 
-On SDK `11.0.101`, Release build and run both exited 0; build had 0 warnings and 0 errors. The `FullWidthBitwise32` and `FullWidthUncheckedMultiply` Release build/run regressions also exited 0. Status is `CandidateOnly`, source revision `NotEstablished`, strict admission and canonical HWIR/RTL/publication `NotRun`.
+Current-tree replay on SDK `11.0.101` completed the Release build and fixture with exit 0. The dependency build reported 1,848 warnings and 0 errors; the warnings are retained in the pinned log rather than reported as a warning-free build. The fixture passed 120,294 independent C# oracle pairs across six exact owned i64/u64 symbols, the alpha-renamed and metamorphic cases, and detected the XOR-to-OR mutation. The effectful, mismatched-signature and overloaded-XOR cases refused. This replay covers only the 64-bit bitwise fixture; it does not refresh sibling fixture evidence. Status is `CandidateOnly`, source revision `NotEstablished`, strict admission and canonical HWIR/RTL/publication `NotRun`.
 
-- [Pinned results](results.json)
-- Logs are stored under `artifacts/csharp-hls/semantic-slices/20261210-full-width-bitwise64-r1/` and duplicated under `TempEnv/semantic-slices/20261210-full-width-bitwise64-r1/`.
+- [Current-tree results](../../artifacts/csharp-hls/semantic-slices/20261210-full-width-bitwise64-r1/results.json) (3,104 B / SHA-256 `cccde65d3cf4e3e1526d81e958ae4ddacfdc3a1c7473fef8ed9ffa4a6895ead3`). Source pins in the result bind the exact project and `Program.cs` bytes used for this replay.
+- [Build log](../../TempEnv/goal-full-width-bitwise64-recheck-20261210-r1/build.log), 1,483,204 B / SHA-256 `499010d1924023dee83490868c3352f6abb8a47f4e45cba12ed7299668182fb6`; [run log](../../TempEnv/goal-full-width-bitwise64-recheck-20261210-r1/run.log), 294 B / `701f88a93cf322b7e552d9c99acd0a4889610fb1bf44bb39a1f4bfcf5ca58d52`.
 
 ## Run
 

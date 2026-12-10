@@ -1,0 +1,1 @@
+["C:\\fixture\\csc.exe","/noconfig","/target:library","/langversion:15.0","/define:DEBUG;TRACE","/reference:C:\\fixture\\references\\System.Runtime.dll","/analyzer:C:\\fixture\\analyzers\\Example.dll","/analyzerconfig:C:\\fixture\\configs\\.globalconfig","/additionalfile:C:\\fixture\\additional\\schema.txt","C:\\fixture\\source\\Sample One.cs","/out:C:\\fixture\\bin\\Sample.dll"]

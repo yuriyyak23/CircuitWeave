@@ -1,0 +1,30 @@
+{
+  "schema": "circuitweave.8080-csc-input-capture/v2-fixture",
+  "cscArgvArtifact": "retained/expanded-argv.json",
+  "cscArgvSha256": "92511674500df89a1b4e4c591162a1c7dec7d1ea272ac7ea8c4f8dbb9ce16464",
+  "defines": [
+    "DEBUG",
+    "TRACE"
+  ],
+  "sourceInputs": [
+    {
+      "Sha256": "3ba07263bda5311d06b8bfa4928fd1c3e1c9bb09fe7a2d9333dfebdaf0267e90",
+      "bytes": 30,
+      "Path": "C:\\fixture\\source\\Sample One.cs"
+    }
+  ],
+  "metadataReferences": [
+    {
+      "Sha256": "7305fb95cdd51177fbabc4b30a1884d62b62fd18a25c8893f1c5e2064296c804",
+      "bytes": 32,
+      "Path": "C:\\fixture\\references\\System.Runtime.dll"
+    }
+  ],
+  "analyzers": [
+    {
+      "Sha256": "39a7a9535c56497dddb32a1206e4d56f7fb5195ea71630a852db32c141cd6461",
+      "bytes": 31,
+      "Path": "C:\\fixture\\analyzers\\Example.dll"
+    }
+  ]
+}

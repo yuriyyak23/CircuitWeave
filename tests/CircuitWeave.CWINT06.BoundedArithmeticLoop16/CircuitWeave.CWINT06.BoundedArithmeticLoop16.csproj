@@ -3,6 +3,12 @@
     <OutputType>Exe</OutputType>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Remove="fixtures/BoundedArithmeticLoop.cs" />
+    <None Remove="fixtures/BoundedArithmeticLoop.cs" />
+    <Content Include="fixtures/BoundedArithmeticLoop.cs">
+      <Link>Fixtures/BoundedArithmeticLoop.cs</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
     <ProjectReference Include="../../src/CircuitWeave.Backend.Abstractions/CircuitWeave.Backend.Abstractions.csproj" />
     <ProjectReference Include="../../src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj" />
     <ProjectReference Include="../../src/CircuitWeave.HWIR/CircuitWeave.HWIR.csproj" />

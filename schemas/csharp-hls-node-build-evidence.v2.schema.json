@@ -1,0 +1,95 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://circuitweave.dev/schemas/csharp-hls-node-build-evidence.v2.schema.json",
+  "title": "CircuitWeave diagnostic node build evidence v2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "qualification", "admission", "runId", "nodeKey", "captureBoundary", "responseParser", "runManifest", "project", "projectAssets", "targetInputCapture", "cscInputCapture", "analyzerCrosswalk", "phases", "finalCompilerInputs", "retainedArtifacts", "cscInvocation"],
+  "properties": {
+    "schema": { "const": "circuitweave.csharp-hls-node-build-evidence/v2" },
+    "qualification": { "const": "DiagnosticOnly" },
+    "admission": { "const": "NotAdmitted" },
+    "runId": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "nodeKey": { "type": "string", "minLength": 1, "maxLength": 256 },
+    "captureBoundary": { "const": "same-build-invocation" },
+    "responseParser": { "const": "Microsoft.CodeAnalysis.CSharp/5.12.0" },
+    "runManifest": { "$ref": "#/$defs/pin" },
+    "project": { "$ref": "#/$defs/pin" },
+    "projectAssets": { "$ref": "#/$defs/pin" },
+    "targetInputCapture": { "$ref": "#/$defs/pin" },
+    "cscInputCapture": { "$ref": "#/$defs/pin" },
+    "analyzerCrosswalk": { "$ref": "#/$defs/pin" },
+    "phases": { "type": "array", "minItems": 5, "maxItems": 5, "items": { "$ref": "#/$defs/phase" } },
+    "finalCompilerInputs": { "$ref": "#/$defs/finalCompilerInputs" },
+    "retainedArtifacts": { "type": "array", "minItems": 3, "maxItems": 100000, "items": { "$ref": "#/$defs/retainedArtifact" } },
+    "cscInvocation": { "$ref": "#/$defs/cscInvocation" }
+  },
+  "$defs": {
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "pin": {
+      "type": "object", "additionalProperties": false, "required": ["sha256", "byteLength"],
+      "properties": { "sha256": { "$ref": "#/$defs/sha256" }, "byteLength": { "type": "integer", "minimum": 1, "maximum": 67108864 } }
+    },
+    "phase": {
+      "type": "object", "additionalProperties": false, "required": ["name", "sequence", "status", "outputsComplete"],
+      "properties": {
+        "name": { "enum": ["ProjectEvaluated", "ResolveLockFileAnalyzers", "ResolveTargetingPackAssets", "BeforeCoreCompile", "CscInvocation"] },
+        "sequence": { "type": "integer", "minimum": 1, "maximum": 2147483647 },
+        "status": { "const": "Success" }, "outputsComplete": { "const": true }
+      }
+    },
+    "inputRow": {
+      "type": "object", "additionalProperties": false, "required": ["compilerPath", "stagedPath", "sha256", "byteLength"],
+      "properties": {
+        "compilerPath": { "type": "string", "minLength": 1, "maxLength": 4096 },
+        "stagedPath": { "type": "string", "minLength": 1, "maxLength": 4096 },
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "byteLength": { "type": "integer", "minimum": 1, "maximum": 67108864 }
+      }
+    },
+    "rows": { "type": "array", "maxItems": 100000, "items": { "$ref": "#/$defs/inputRow" } },
+    "strings": { "type": "array", "maxItems": 100000, "items": { "type": "string", "minLength": 1, "maxLength": 4096 } },
+    "stringMap": { "type": "object", "maxProperties": 100000, "additionalProperties": { "type": ["string", "boolean", "number"] } },
+    "finalCompilerInputs": {
+      "type": "object", "additionalProperties": false,
+      "required": ["compile", "defines", "references", "analyzers", "analyzerConfigs", "additionalFiles", "packageAssets", "globals", "compilerOptions"],
+      "properties": {
+        "compile": { "$ref": "#/$defs/rows" }, "defines": { "$ref": "#/$defs/strings" },
+        "references": { "$ref": "#/$defs/rows" }, "analyzers": { "$ref": "#/$defs/rows" },
+        "analyzerConfigs": { "$ref": "#/$defs/rows" }, "additionalFiles": { "$ref": "#/$defs/rows" },
+        "packageAssets": { "$ref": "#/$defs/rows" }, "globals": { "$ref": "#/$defs/stringMap" },
+        "compilerOptions": { "$ref": "#/$defs/stringMap" }
+      }
+    },
+    "retainedArtifact": {
+      "type": "object", "additionalProperties": false, "required": ["stagedPath", "sha256", "byteLength"],
+      "properties": {
+        "stagedPath": { "type": "string", "minLength": 1, "maxLength": 4096 },
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "byteLength": { "type": "integer", "minimum": 1, "maximum": 67108864 }
+      }
+    },
+    "argvArtifact": { "$ref": "#/$defs/retainedArtifact" },
+    "responseArtifact": {
+      "type": "object", "additionalProperties": false, "required": ["compilerPath", "stagedPath", "sha256", "byteLength"],
+      "properties": {
+        "compilerPath": { "type": "string", "minLength": 1, "maxLength": 4096 },
+        "stagedPath": { "type": "string", "minLength": 1, "maxLength": 4096 },
+        "sha256": { "$ref": "#/$defs/sha256" }, "byteLength": { "type": "integer", "minimum": 1, "maximum": 67108864 }
+      }
+    },
+    "cscInvocation": {
+      "type": "object", "additionalProperties": false,
+      "required": ["nodeKey", "startSequence", "processId", "childCreationFileTimeUtcTicks", "exitCode", "compilerSha256", "workingDirectory", "argvArtifact", "expandedArgvArtifact", "responseArtifact"],
+      "properties": {
+        "nodeKey": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "startSequence": { "type": "integer", "minimum": 1, "maximum": 2147483647 },
+        "processId": { "type": "integer", "minimum": 1, "maximum": 2147483647 },
+        "childCreationFileTimeUtcTicks": { "type": "integer", "minimum": 1 },
+        "exitCode": { "const": 0 }, "compilerSha256": { "$ref": "#/$defs/sha256" },
+        "workingDirectory": { "type": "string", "minLength": 1, "maxLength": 4096 },
+        "argvArtifact": { "$ref": "#/$defs/argvArtifact" }, "expandedArgvArtifact": { "$ref": "#/$defs/argvArtifact" }, "responseArtifact": { "$ref": "#/$defs/responseArtifact" }
+      }
+    }
+  }
+}

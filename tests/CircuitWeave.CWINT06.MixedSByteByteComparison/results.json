@@ -1,0 +1,92 @@
+{
+  "schema": "circuitweave.cwint06-mixed-sbyte-byte-comparison-result/v1",
+  "outcome": "PASS",
+  "qualification": "CandidateOnly",
+  "sourceRevision": "NotEstablished",
+  "strictAdmission": "NotRun",
+  "canonicalHwir": "NotRun",
+  "rtl": "NotRun",
+  "compiler": {
+    "sdk": "11.0.101",
+    "languageVersion": "15.0",
+    "roslynVersion": "5.12.0.0"
+  },
+  "source": {
+    "path": "fixture/MixedSByteByteComparison.cs",
+    "embeddedAs": "Program.cs Source constant",
+    "byteLength": 1386,
+    "sha256": "75d8064a13f6cd22903951b8474f7c3d1077c1fcdbe9d04b383584798e267f26"
+  },
+  "fixtureFiles": [
+    {
+      "path": "Program.cs",
+      "byteLength": 19356,
+      "sha256": "a9a297ef9c8b0f6295aa02d6c349dd2ef2b44525f0fa49f1285176080d4b529f"
+    },
+    {
+      "path": "CircuitWeave.CWINT06.MixedSByteByteComparison.csproj",
+      "byteLength": 869,
+      "sha256": "8e0ae7f6e2c8d1967c34ed50219c98a9787e941017d4e3c2ccfa109fbd00d621"
+    }
+  ],
+  "symbols": [
+    "MixedSmallComparison.Alpha.Less(System.SByte,System.Byte):System.Boolean",
+    "MixedSmallComparison.Alpha.LessEqual(System.SByte,System.Byte):System.Boolean",
+    "MixedSmallComparison.Alpha.Greater(System.SByte,System.Byte):System.Boolean",
+    "MixedSmallComparison.Alpha.GreaterEqual(System.SByte,System.Byte):System.Boolean",
+    "MixedSmallComparison.Alpha.Equal(System.SByte,System.Byte):System.Boolean",
+    "MixedSmallComparison.Alpha.NotEqual(System.SByte,System.Byte):System.Boolean",
+    "RenamedMixedSmallComparison.Beta.Earlier(System.SByte,System.Byte):System.Boolean"
+  ],
+  "semanticProfile": {
+    "left": "i8/signed",
+    "right": "u8/unsigned",
+    "numericPromotion": "sext(left,i32); zext(right,u32); bitcast(right,i32); compare signed i32",
+    "result": "bool/u1 unsigned",
+    "overflow": "not applicable",
+    "effects": "pure combinational; no state, memory, time, channels, assertions, instances or faults"
+  },
+  "oracle": {
+    "comparisonsChecked": 458752,
+    "domain": "all 256 sbyte × 256 byte pairs for six operators and alpha-renamed <",
+    "independentSource": "separately compiled exact-source C# assembly"
+  },
+  "mutationsAndRefusals": {
+    "lessToLessEqual": "detected at equality",
+    "byteZeroExtensionToSignExtension": "detected for (sbyte)-1, byte.MaxValue",
+    "effectfulIncrement": "refused",
+    "wrongOwnedSignature": "refused",
+    "userDefinedComparisonOverload": "refused"
+  },
+  "commands": [
+    {
+      "command": "dotnet restore tests\\CircuitWeave.CWINT06.MixedSByteByteComparison\\CircuitWeave.CWINT06.MixedSByteByteComparison.csproj -v:q",
+      "exitCode": 0,
+      "log": {
+        "path": "TempEnv/mixed-sbyte-byte-comparison-restore-r1.log",
+        "byteLength": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    {
+      "command": "dotnet build tests\\CircuitWeave.CWINT06.MixedSByteByteComparison\\CircuitWeave.CWINT06.MixedSByteByteComparison.csproj -c Release --no-restore -v:q",
+      "exitCode": 0,
+      "warnings": 0,
+      "errors": 0,
+      "log": {
+        "path": "TempEnv/mixed-sbyte-byte-comparison-build-r5.log",
+        "byteLength": 152,
+        "sha256": "ec642c42e839f479de7440322768fe3a6944a962a90d410db27d841b27254df2"
+      }
+    },
+    {
+      "command": "dotnet run --project tests\\CircuitWeave.CWINT06.MixedSByteByteComparison\\CircuitWeave.CWINT06.MixedSByteByteComparison.csproj -c Release --no-build",
+      "exitCode": 0,
+      "log": {
+        "path": "TempEnv/mixed-sbyte-byte-comparison-run-r5.log",
+        "byteLength": 1757,
+        "sha256": "541a9ceb15fc6de921a91809c15ed1f442338e03e0060c5921bbac980c9a8f10"
+      }
+    }
+  ]
+}

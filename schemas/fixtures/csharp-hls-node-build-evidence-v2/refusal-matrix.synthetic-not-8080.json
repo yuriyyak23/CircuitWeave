@@ -1,0 +1,75 @@
+{
+  "schema": "circuitweave.csharp-hls-node-build-evidence/v2-refusal-matrix",
+  "qualification": "DiagnosticOnly",
+  "admission": "NotAdmitted",
+  "cases": [
+    {
+      "id": "staged-byte-mutation",
+      "expected": "refuse"
+    },
+    {
+      "id": "compiler-path-mismatch",
+      "expected": "refuse"
+    },
+    {
+      "id": "response-path-mismatch",
+      "expected": "refuse"
+    },
+    {
+      "id": "missing-retained-byte",
+      "expected": "refuse"
+    },
+    {
+      "id": "extra-retained-byte",
+      "expected": "refuse"
+    },
+    {
+      "id": "duplicate-input-path",
+      "expected": "refuse"
+    },
+    {
+      "id": "unknown-parser",
+      "expected": "refuse"
+    },
+    {
+      "id": "out-of-order-phase",
+      "expected": "refuse"
+    },
+    {
+      "id": "qualification-promotion",
+      "expected": "refuse"
+    },
+    {
+      "id": "admission-promotion",
+      "expected": "refuse"
+    },
+    {
+      "id": "duplicate-json-property",
+      "expected": "refuse"
+    },
+    {
+      "id": "nonzero-csc-exit",
+      "expected": "refuse"
+    },
+    {
+      "id": "csc-argv-capture-mismatch",
+      "expected": "refuse"
+    },
+    {
+      "id": "csc-captured-path-mismatch",
+      "expected": "refuse"
+    },
+    {
+      "id": "csc-captured-row-sha-mismatch",
+      "expected": "refuse"
+    },
+    {
+      "id": "csc-captured-row-length-mismatch",
+      "expected": "refuse"
+    },
+    {
+      "id": "csc-defines-mismatch",
+      "expected": "refuse"
+    }
+  ]
+}

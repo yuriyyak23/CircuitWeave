@@ -5,7 +5,7 @@ Static review baseline: `66ffa4af96c3a8dbb1fb65f8cb8b31b1c3acae2c` (2026-11-26).
 | Layer | Declared identity / scope | Evidence |
 |---|---|---|
 | CW SDK host | 11.0.101 stable; rollForward=disable, allowPrerelease=false | [global.json](../../global.json) |
-| MSBuild host | 18.11.0 or newer; Visual Studio 2022 MSBuild 17.14.60 cannot resolve SDK 11.0.101, while Visual Studio 2026 Insiders MSBuild 18.14 succeeds | reproduced with `src/CircuitWeave.HWIR/CircuitWeave.HWIR.csproj` on this machine |
+| MSBuild host | Use `dotnet build` with the pinned SDK, or MSBuild 18.12 or newer; IDE builds targeting `net11.0` require Visual Studio 2026 18.12 or newer. Visual Studio 2022 MSBuild 17.14.60 cannot resolve SDK 11.0.101 (`NETSDK1141`). | reproduced with `src/CircuitWeave.HWIR/CircuitWeave.HWIR.csproj` on this machine |
 | Implementation | net11.0, LangVersion 15.0, deterministic build setting | [Directory.Build.props](../../Directory.Build.props) |
 | NuGet Roslyn | Microsoft.CodeAnalysis 5.12.0 central version | [Directory.Packages.props](../../Directory.Packages.props) |
 | SDK Roslyn | direct Microsoft.CodeAnalysis and CSharp references under MSBuildSDKsPath/../Roslyn/bincore, Private=true | [frontend csproj](../../src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj) |

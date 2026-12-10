@@ -32,6 +32,7 @@ Changes that alter source matching, hardware semantics, clock/memory behavior or
 - [ADR-0021 — Immutable combinational ROM lookup](ADR-0021-immutable-combinational-rom-lookup.md) — accepted architectural direction for an isolated v0.2 profile; implementation deferred pending fresh capture and versioned contracts
 - [ADR-0022 — Imported MSBuild edge effects in exact capture](ADR-0022-imported-msbuild-edge-effects.md) — proposed; current HardwareBridge imports remain refused
 - [ADR-0023 — Validation modes for captured C# HLS](ADR-0023-validation-modes.md) — proposed for Core, HardwareBridge and Studio owner review
+- [ADR-0024 — File-scoped source origin and project revision](ADR-0024-file-scoped-source-origin.md) — proposed; current bindings and strict readers are unchanged
 
 ## Active research
 

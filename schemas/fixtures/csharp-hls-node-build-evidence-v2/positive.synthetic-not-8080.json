@@ -1,0 +1,197 @@
+{
+  "schema": "circuitweave.csharp-hls-node-build-evidence/v2",
+  "qualification": "DiagnosticOnly",
+  "admission": "NotAdmitted",
+  "runId": "synthetic-not-8080-node-build-evidence-v2",
+  "nodeKey": "fixture-node/net11.0",
+  "captureBoundary": "same-build-invocation",
+  "responseParser": "Microsoft.CodeAnalysis.CSharp/5.12.0",
+  "runManifest": {
+    "byteLength": 25,
+    "sha256": "afc93d226c2f6bb37d011515f80c52b078327a16b6c520d1ac57010acaeec0c6"
+  },
+  "project": {
+    "byteLength": 11,
+    "sha256": "400b35829b2a391f4048da02e1108b98db09431b2947e806a184743bd1b33c3a"
+  },
+  "projectAssets": {
+    "byteLength": 27,
+    "sha256": "e0b2aa9d039eac18afce2c045031077b11c89c8829608291a64cf9f7002e78b1"
+  },
+  "targetInputCapture": {
+    "byteLength": 27,
+    "sha256": "5e07840f53e59efe98fc0f03c31c6eed981e51c9a875b73393c589f9992ebc3d"
+  },
+  "cscInputCapture": {
+    "sha256": "82cadfc63ef485d6133dd7b77e786f9d9e932ee5836ac0dcc68a21fc56277155",
+    "byteLength": 863
+  },
+  "analyzerCrosswalk": {
+    "byteLength": 31,
+    "sha256": "18a4522dc3458829d3fcd4fedb78e2e469c89a5d4f5bda3c30c33027afcac228"
+  },
+  "phases": [
+    {
+      "sequence": 1,
+      "status": "Success",
+      "name": "ProjectEvaluated",
+      "outputsComplete": true
+    },
+    {
+      "sequence": 2,
+      "status": "Success",
+      "name": "ResolveLockFileAnalyzers",
+      "outputsComplete": true
+    },
+    {
+      "sequence": 3,
+      "status": "Success",
+      "name": "ResolveTargetingPackAssets",
+      "outputsComplete": true
+    },
+    {
+      "sequence": 4,
+      "status": "Success",
+      "name": "BeforeCoreCompile",
+      "outputsComplete": true
+    },
+    {
+      "sequence": 5,
+      "status": "Success",
+      "name": "CscInvocation",
+      "outputsComplete": true
+    }
+  ],
+  "finalCompilerInputs": {
+    "references": [
+      {
+        "stagedPath": "retained/references/System.Runtime.dll",
+        "sha256": "7305fb95cdd51177fbabc4b30a1884d62b62fd18a25c8893f1c5e2064296c804",
+        "compilerPath": "C:\\fixture\\references\\System.Runtime.dll",
+        "byteLength": 32
+      }
+    ],
+    "defines": [
+      "DEBUG",
+      "TRACE"
+    ],
+    "analyzers": [
+      {
+        "stagedPath": "retained/analyzers/Example.dll",
+        "sha256": "39a7a9535c56497dddb32a1206e4d56f7fb5195ea71630a852db32c141cd6461",
+        "compilerPath": "C:\\fixture\\analyzers\\Example.dll",
+        "byteLength": 31
+      }
+    ],
+    "packageAssets": [
+      {
+        "stagedPath": "retained/package-assets/Example.dll",
+        "sha256": "f96d3e533b4e06a86637c921c8a8a59581cc7f065f143e11dd062dd19895b048",
+        "compilerPath": "C:\\fixture\\assets\\Example.dll",
+        "byteLength": 31
+      }
+    ],
+    "globals": {
+      "TargetFramework": "net11.0"
+    },
+    "compile": [
+      {
+        "stagedPath": "retained/compile/sample.cs",
+        "sha256": "3ba07263bda5311d06b8bfa4928fd1c3e1c9bb09fe7a2d9333dfebdaf0267e90",
+        "compilerPath": "C:\\fixture\\source\\Sample One.cs",
+        "byteLength": 30
+      }
+    ],
+    "compilerOptions": {
+      "LanguageVersion": "15.0"
+    },
+    "analyzerConfigs": [
+      {
+        "stagedPath": "retained/configs/.globalconfig",
+        "sha256": "d518e904e60ab616da856bdf1cce6f2655cbe2501b5f388a53981cf4c1731f54",
+        "compilerPath": "C:\\fixture\\configs\\.globalconfig",
+        "byteLength": 16
+      }
+    ],
+    "additionalFiles": [
+      {
+        "stagedPath": "retained/additional/schema.txt",
+        "sha256": "f8393121924be7ade468f2f979c5a7eaf82ba54195f0ab660565cbefd15020d3",
+        "compilerPath": "C:\\fixture\\additional\\schema.txt",
+        "byteLength": 22
+      }
+    ]
+  },
+  "retainedArtifacts": [
+    {
+      "sha256": "92511674500df89a1b4e4c591162a1c7dec7d1ea272ac7ea8c4f8dbb9ce16464",
+      "stagedPath": "retained/expanded-argv.json",
+      "byteLength": 382
+    },
+    {
+      "stagedPath": "retained/argv.json",
+      "sha256": "fd3d063880253cd5009434222e7e998fdbf99149259ebdca8a17c5f0f8856298",
+      "byteLength": 39
+    },
+    {
+      "stagedPath": "retained/probe.rsp",
+      "sha256": "320a9792370ef0fe7bf91d154a923090c95e2d2cffa24ad0ff06aed412368836",
+      "byteLength": 321
+    },
+    {
+      "stagedPath": "retained/compile/sample.cs",
+      "sha256": "3ba07263bda5311d06b8bfa4928fd1c3e1c9bb09fe7a2d9333dfebdaf0267e90",
+      "byteLength": 30
+    },
+    {
+      "stagedPath": "retained/references/System.Runtime.dll",
+      "sha256": "7305fb95cdd51177fbabc4b30a1884d62b62fd18a25c8893f1c5e2064296c804",
+      "byteLength": 32
+    },
+    {
+      "stagedPath": "retained/analyzers/Example.dll",
+      "sha256": "39a7a9535c56497dddb32a1206e4d56f7fb5195ea71630a852db32c141cd6461",
+      "byteLength": 31
+    },
+    {
+      "stagedPath": "retained/configs/.globalconfig",
+      "sha256": "d518e904e60ab616da856bdf1cce6f2655cbe2501b5f388a53981cf4c1731f54",
+      "byteLength": 16
+    },
+    {
+      "stagedPath": "retained/additional/schema.txt",
+      "sha256": "f8393121924be7ade468f2f979c5a7eaf82ba54195f0ab660565cbefd15020d3",
+      "byteLength": 22
+    },
+    {
+      "stagedPath": "retained/package-assets/Example.dll",
+      "sha256": "f96d3e533b4e06a86637c921c8a8a59581cc7f065f143e11dd062dd19895b048",
+      "byteLength": 31
+    }
+  ],
+  "cscInvocation": {
+    "startSequence": 6,
+    "responseArtifact": {
+      "stagedPath": "retained/probe.rsp",
+      "sha256": "320a9792370ef0fe7bf91d154a923090c95e2d2cffa24ad0ff06aed412368836",
+      "compilerPath": "C:\\fixture\\probe.rsp",
+      "byteLength": 321
+    },
+    "compilerSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "childCreationFileTimeUtcTicks": 134103984000000000,
+    "processId": 4512,
+    "workingDirectory": "C:\\fixture",
+    "argvArtifact": {
+      "stagedPath": "retained/argv.json",
+      "sha256": "fd3d063880253cd5009434222e7e998fdbf99149259ebdca8a17c5f0f8856298",
+      "byteLength": 39
+    },
+    "nodeKey": "fixture-node/net11.0",
+    "exitCode": 0,
+    "expandedArgvArtifact": {
+      "sha256": "92511674500df89a1b4e4c591162a1c7dec7d1ea272ac7ea8c4f8dbb9ce16464",
+      "stagedPath": "retained/expanded-argv.json",
+      "byteLength": 382
+    }
+  }
+}

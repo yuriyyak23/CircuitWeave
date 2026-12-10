@@ -1,8 +1,18 @@
 <Project>
   <PropertyGroup>
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+    <CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled>
   </PropertyGroup>
   <ItemGroup>
     <PackageVersion Include="Microsoft.Diagnostics.Tracing.TraceEvent" Version="4.0.2" />
+    <PackageVersion Include="Microsoft.Diagnostics.NETCore.Client" Version="0.2.750501" />
+    <PackageVersion Include="Microsoft.CodeAnalysis.Analyzers" Version="5.12.0" />
+    <PackageVersion Include="Microsoft.Bcl.AsyncInterfaces" Version="11.0.1" />
+    <PackageVersion Include="System.Composition" Version="11.0.1" />
+    <PackageVersion Include="System.Composition.AttributedModel" Version="11.0.1" />
+    <PackageVersion Include="System.Composition.Convention" Version="11.0.1" />
+    <PackageVersion Include="System.Composition.Hosting" Version="11.0.1" />
+    <PackageVersion Include="System.Composition.Runtime" Version="11.0.1" />
+    <PackageVersion Include="System.Composition.TypedParts" Version="11.0.1" />
   </ItemGroup>
 </Project>

@@ -1,0 +1,32 @@
+{
+  "schema": "circuitweave.csharp-hls-node-build-evidence/v1",
+  "qualification": "DiagnosticOnly",
+  "admission": "NotAdmitted",
+  "runId": "synthetic-not-8080-fixture-run-v1",
+  "nodeKey": "fixture-node/net11.0",
+  "captureBoundary": "same-build-invocation",
+  "runManifest": { "sha256": "3333333333333333333333333333333333333333333333333333333333333333", "byteLength": 23 },
+  "project": { "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "byteLength": 24 },
+  "projectAssets": { "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "byteLength": 23 },
+  "targetInputCapture": { "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", "byteLength": 22 },
+  "cscInputCapture": { "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", "byteLength": 21 },
+  "phases": [
+    { "name": "ProjectEvaluated", "sequence": 1, "status": "Success", "outputsComplete": true },
+    { "name": "ResolveLockFileAnalyzers", "sequence": 2, "status": "Success", "outputsComplete": true },
+    { "name": "ResolveTargetingPackAssets", "sequence": 3, "status": "Success", "outputsComplete": true },
+    { "name": "BeforeCoreCompile", "sequence": 4, "status": "Success", "outputsComplete": true },
+    { "name": "CscInvocation", "sequence": 5, "status": "Success", "outputsComplete": true }
+  ],
+  "finalCompilerInputs": {
+    "compile": [{ "path": "src/Sample.cs", "sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "byteLength": 17 }],
+    "defines": ["DEBUG"],
+    "references": [{ "path": "ref/System.Runtime.dll", "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", "byteLength": 19 }],
+    "packageAssets": [{ "path": "packages/example.dll", "sha256": "1111111111111111111111111111111111111111111111111111111111111111", "byteLength": 20 }],
+    "globals": { "TargetFramework": "net11.0", "Configuration": "Debug" },
+    "compilerOptions": { "LanguageVersion": "preview", "Nullable": "enable", "Optimize": false }
+  },
+  "cscInvocation": {
+    "nodeKey": "fixture-node/net11.0", "startSequence": 6, "exitCode": 0,
+    "response": { "sha256": "2222222222222222222222222222222222222222222222222222222222222222", "byteLength": 26 }
+  }
+}

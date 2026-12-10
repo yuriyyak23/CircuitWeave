@@ -1,9 +1,19 @@
 <Project>
-  <!-- Deliberately empty initially. Pin external NuGet packages only after SDK compatibility is proven. -->
+  <!-- Central package versions are pinned after SDK compatibility is proven. -->
   <PropertyGroup>
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+    <CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled>
   </PropertyGroup>
   <ItemGroup>
     <PackageVersion Include="Microsoft.CodeAnalysis" Version="5.12.0" />
+    <!-- Keep the compiler/analyzer and runtime support graph aligned with the SDK 11 baseline. -->
+    <PackageVersion Include="Microsoft.CodeAnalysis.Analyzers" Version="5.12.0" />
+    <PackageVersion Include="Microsoft.Bcl.AsyncInterfaces" Version="11.0.1" />
+    <PackageVersion Include="System.Composition" Version="11.0.1" />
+    <PackageVersion Include="System.Composition.AttributedModel" Version="11.0.1" />
+    <PackageVersion Include="System.Composition.Convention" Version="11.0.1" />
+    <PackageVersion Include="System.Composition.Hosting" Version="11.0.1" />
+    <PackageVersion Include="System.Composition.Runtime" Version="11.0.1" />
+    <PackageVersion Include="System.Composition.TypedParts" Version="11.0.1" />
   </ItemGroup>
 </Project>

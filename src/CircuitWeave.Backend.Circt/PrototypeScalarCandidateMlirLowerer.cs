@@ -27,7 +27,7 @@ public sealed record PrototypeScalarMlirCandidateV1(
 public sealed class PrototypeScalarCandidateMlirLowerer
 {
     /// <summary>Version of the bounded Prototype-only MLIR lowering contract.</summary>
-    public const string ContractVersion = "cw-prototype-scalar-mlir/v1";
+    public const string ContractVersion = "cw-prototype-scalar-mlir/v2";
     private const int MaxMlirBytes = 64 * 1024;
 
     /// <summary>
@@ -87,9 +87,9 @@ public sealed class PrototypeScalarCandidateMlirLowerer
             instances.Count != 0 || module.ClockDomains is { Count: > 0 } ||
             nodes.Any(node => node is not HwOperationNode and not HwConstantNode and not HwOutputDriveNode) ||
             nodes.OfType<HwOutputDriveNode>().Count() != 1 ||
-            ports.Count != 2 ||
-            ports.Count(port => port.Direction == HwPortDirection.Input) != 1 ||
+            ports.Count(port => port.Direction == HwPortDirection.Input) is < 1 or > 15 ||
             ports.Count(port => port.Direction == HwPortDirection.Output) != 1 ||
+            ports.Select(port => port.Name).Distinct(StringComparer.Ordinal).Count() != ports.Count ||
             ports.Any(port => port.Type.Width > 64 || port.Type.FourState ||
                 port.Kind != HwSignalKind.Data || port.ClockDomain is not null) ||
             nodes.OfType<HwOperationNode>().Any(operation => operation.ResultType.Width > 64 ||
@@ -102,20 +102,18 @@ public sealed class PrototypeScalarCandidateMlirLowerer
             nodes.Any(node => !ScalarCirctMlirLowerer.SafeName(node.Id)))
             Refuse("HWC0702", "Only a bounded, pure combinational scalar candidate is supported.");
 
-        HwPortContract input = ports.Single(port => port.Direction == HwPortDirection.Input);
+        HwPortContract[] inputs = ports.Where(port => port.Direction == HwPortDirection.Input).ToArray();
         HwPortContract output = ports.Single(port => port.Direction == HwPortDirection.Output);
         HwOutputDriveNode drive = nodes.OfType<HwOutputDriveNode>().Single();
-        if (input.Type.Width is < 1 or > 64 || output.Type.Width is < 1 or > 64 ||
+        if (inputs.Any(input => input.Type.Width is < 1 or > 64) ||
+            output.Type.Width is < 1 or > 64 ||
             drive.OutputPort != output.Name || !ScalarCirctMlirLowerer.SafeName(drive.Id))
-            Refuse("HWC0702", "One bounded data input and one bounded output with an explicit driver are required.");
+            Refuse("HWC0702", "Bounded ordered scalar inputs and one output with an explicit driver are required.");
 
-        var typeByValue = new Dictionary<string, HwBitVectorType>(StringComparer.Ordinal)
-        {
-            [input.Name] = input.Type
-        };
+        var typeByValue = inputs.ToDictionary(input => input.Name, input => input.Type, StringComparer.Ordinal);
         var constants = new Dictionary<string, HwConstantNode>(StringComparer.Ordinal);
         var operations = new Dictionary<string, HwOperationNode>(StringComparer.Ordinal);
-        var allNames = new HashSet<string>(StringComparer.Ordinal) { input.Name, output.Name };
+        var allNames = new HashSet<string>(inputs.Select(input => input.Name), StringComparer.Ordinal) { output.Name };
         foreach (HwNode node in nodes)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -128,7 +126,8 @@ public sealed class PrototypeScalarCandidateMlirLowerer
                     typeByValue.Add(constant.Id, constant.Type);
                     break;
                 case HwOperationNode operation:
-                    if (operation.Opcode is not ("trunc" or "zext" or "bitcast" or "and"))
+                    if (operation.Opcode is not ("trunc" or "zext" or "bitcast" or "and" or "or" or
+                        "shl32_mask5" or "ashr32_mask5"))
                         Refuse("HWC0704", $"Unsupported comb opcode {operation.Opcode}.");
                     operations.Add(operation.Id, operation);
                     typeByValue.Add(operation.Id, operation.ResultType);
@@ -172,12 +171,11 @@ public sealed class PrototypeScalarCandidateMlirLowerer
         text.AppendLine("// CircuitWeave Prototype candidate MLIR; not strict admission or accepted RTL.");
         text.AppendLine($"// prototype-candidate-design-sha256: {candidate.CandidateDesignDigest}");
         text.AppendLine("module {");
-        text.AppendLine($"  hw.module @{module.Name}(in %{input.Name} : i{input.Type.Width}, out {output.Name} : i{output.Type.Width}) {{");
+        string inputSignature = string.Join(", ", inputs.Select(input =>
+            $"in %{input.Name} : i{input.Type.Width}"));
+        text.AppendLine($"  hw.module @{module.Name}({inputSignature}, out {output.Name} : i{output.Type.Width}) {{");
 
-        var emitted = new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            [input.Name] = "%" + input.Name
-        };
+        var emitted = inputs.ToDictionary(input => input.Name, input => "%" + input.Name, StringComparer.Ordinal);
         var usedSsaNames = new HashSet<string>(allNames, StringComparer.Ordinal);
         string Helper(string stem)
         {
@@ -223,6 +221,22 @@ public sealed class PrototypeScalarCandidateMlirLowerer
                 case "and":
                     text.AppendLine($"    {valueId} = comb.and bin {string.Join(", ", args)} : i{width}");
                     break;
+                case "or":
+                    text.AppendLine($"    {valueId} = comb.or bin {string.Join(", ", args)} : i{width}");
+                    break;
+                case "shl32_mask5":
+                case "ashr32_mask5":
+                {
+                    string low = Helper(operation.Id + "_amount_low");
+                    string zero = Helper(operation.Id + "_amount_zero");
+                    string masked = Helper(operation.Id + "_amount");
+                    text.AppendLine($"    {low} = comb.extract {args[1]} from 0 : (i32) -> i5");
+                    text.AppendLine($"    {zero} = hw.constant 0 : i27");
+                    text.AppendLine($"    {masked} = comb.concat {zero}, {low} : i27, i5");
+                    string shiftOpcode = operation.Opcode == "shl32_mask5" ? "shl" : "shrs";
+                    text.AppendLine($"    {valueId} = comb.{shiftOpcode} bin {args[0]}, {masked} : i32");
+                    break;
+                }
                 default:
                     Refuse("HWC0704", $"Unsupported comb opcode {operation.Opcode}.");
                     break;
@@ -281,6 +295,24 @@ public sealed class PrototypeScalarCandidateMlirLowerer
                     !SameType(types[operation.Operands[0]], types[operation.Operands[1]]) ||
                     !SameType(types[operation.Operands[0]], result))
                     Refuse("HWC0704", "and operands and result must have the same scalar type.");
+                break;
+            case "or":
+                if (operation.Operands.Count != 2 ||
+                    !SameType(types[operation.Operands[0]], types[operation.Operands[1]]) ||
+                    !SameType(types[operation.Operands[0]], result))
+                    Refuse("HWC0704", "or operands and result must have the same scalar type.");
+                break;
+            case "shl32_mask5":
+            case "ashr32_mask5":
+                if (operation.Operands.Count != 2 ||
+                    types[operation.Operands[0]].Width != 32 ||
+                    types[operation.Operands[1]].Width != 32 ||
+                    result.Width != 32 ||
+                    types[operation.Operands[0]].FourState ||
+                    types[operation.Operands[1]].FourState ||
+                    result.FourState ||
+                    !SameType(types[operation.Operands[0]], result))
+                    Refuse("HWC0704", "32-bit masked shifts require two 32-bit operands and a matching 32-bit result.");
                 break;
             default:
                 Refuse("HWC0704", $"Unsupported comb opcode {operation.Opcode}.");

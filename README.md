@@ -45,7 +45,7 @@ dotnet run --project tests/CircuitWeave.ToolBridge.Smoke
 dotnet run --project src/CircuitWeave.Cli -- --help
 ```
 
-CircuitWeave pins SDK `11.0.100` with roll-forward and prerelease disabled; the reference Golden snapshot pins RC2 separately. C# 15 is the implementation language, not hardware admission. SDK and NuGet Roslyn references coexist; resolved assemblies remain unverified here. See [toolchain](docs/architecture/toolchain.md). The commands above are examples, not current execution receipts.
+CircuitWeave pins SDK `11.0.101` with roll-forward and prerelease disabled. For IDE builds targeting `net11.0`, use Visual Studio 2026 18.12 or later; the `dotnet` CLI also uses the pinned SDK's MSBuild. Visual Studio 2022's MSBuild 17.x cannot resolve this SDK and reports `NETSDK1141`. The reference Golden snapshot pins RC2 separately. C# 15 is the implementation language, not hardware admission. SDK and NuGet Roslyn references coexist; resolved assemblies remain unverified here. See [toolchain](docs/architecture/toolchain.md). The commands above are examples, not current execution receipts.
 
 Large logs, proofs and evidence can be retained outside this repository. Missing bytes here mean that the artifact cannot be independently inspected from this checkout; they do not establish that a run did not occur. Record location, digest, scope and provenance before relying on external evidence.
 

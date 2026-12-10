@@ -1,0 +1,101 @@
+{
+  "schema": "circuitweave.cwint06-int32-byte-projection-result/v1",
+  "outcome": "PASS",
+  "qualification": "CandidateOnly",
+  "sourceRevision": "NotEstablished",
+  "strictAdmission": "NotRun",
+  "canonicalHwir": "NotRun",
+  "rtl": "NotRun",
+  "input": {
+    "runId": "20261210T104320612Z-11974b5b76ed4eefb81b54796458deaa",
+    "runManifestSha256": "1276613419453b3a240368df37069bd358830db40f930d6926eed0e63bde8948",
+    "path": "csc-inputs/Utils.cs",
+    "byteLength": 2501,
+    "sha256": "1f8e84a067973e2629bf33d8ae128984a25ade69bab9c21fec1e0b114caf77b6"
+  },
+  "fixtureFiles": [
+    {
+      "path": "Fixtures/CapturedUtils.cs",
+      "byteLength": 2501,
+      "sha256": "1f8e84a067973e2629bf33d8ae128984a25ade69bab9c21fec1e0b114caf77b6",
+      "origin": "exact copy of manifest-pinned r6 Csc source input"
+    },
+    {
+      "path": "Fixtures/RegistersStub.cs",
+      "byteLength": 476,
+      "sha256": "44c58174a1624fd26115e8a5d7c810a30eb7f657aed42459f9eefbd0af27b167",
+      "origin": "fixture-only stub for unrelated Utils members; not captured 8080 source"
+    },
+    {
+      "path": "Program.cs",
+      "byteLength": 25799,
+      "sha256": "d760e3224cfdbf28ab6fbd1c4810ddaa9b42f3d03f4bbdfc51ecc24b8c150284"
+    },
+    {
+      "path": "CircuitWeave.CWINT06.Int32ByteProjection.csproj",
+      "byteLength": 1112,
+      "sha256": "3a3c61e6016f876ed28dbe7631597d588a9d68d12f70cfb0b8659e8ff331f13c"
+    }
+  ],
+  "compiler": {
+    "sdk": "11.0.101",
+    "languageVersion": "15.0",
+    "roslynVersion": "5.12.0.0"
+  },
+  "symbols": [
+    "emu8080.Core.Utils.GetLow(System.Int32):System.Byte",
+    "emu8080.Core.Utils.GetHigh(System.Int32):System.Byte"
+  ],
+  "semanticProfile": {
+    "input": "i32/signed/32 bits",
+    "result": "u8/unsigned/8 bits",
+    "getLow": "trunc_u8(and_i32(value, 0xff))",
+    "getHigh": "trunc_u8(and_i32(bitcast_i32(ashr32_mask5(bitcast_u32(value), 8)), 0xff))",
+    "overflow": "wrap on explicit i32-to-u8 conversion; bitwise/shift operations have no arithmetic overflow",
+    "effects": "pure combinational; no state, memory, time, channels, assertions, instances or faults"
+  },
+  "oracle": {
+    "methodChecks": 231142,
+    "inputs": [
+      "signed i32 boundary values",
+      "complete 0..65535 domain",
+      "50000 deterministic full-width signed i32 samples"
+    ],
+    "independentSource": "exact captured Utils.cs bytes plus fixture-only Registers/Flags stub"
+  },
+  "mutationsAndRefusals": {
+    "getLowMask": "detected",
+    "getHighMask": "detected",
+    "getHighShiftCount": "detected",
+    "wrongOwnedInt32Signature": "refused",
+    "checkedNarrowingWithoutRangeProof": "refused",
+    "arithmeticVsLogicalShift": "not claimed; low-byte result after 0xff mask is observationally equivalent"
+  },
+  "typedGraphChecks": [
+    "GetLow: signed i32 AND 0xff, trunc to signed i8 bits, then bitcast to unsigned u8",
+    "GetHigh: bitcast input to u32 bit pattern; ashr32_mask5 with literal count 8; bitcast back to i32; AND 0xff; trunc to i8 bits; bitcast to u8",
+    "both graphs contain only constants, pure scalar operations and one output drive; no state/effect nodes or module instances"
+  ],
+  "commands": [
+    {
+      "command": "dotnet build tests\\CircuitWeave.CWINT06.Int32ByteProjection\\CircuitWeave.CWINT06.Int32ByteProjection.csproj -c Release --no-restore -v:q",
+      "exitCode": 0,
+      "warnings": 0,
+      "errors": 0,
+      "log": {
+        "path": "TempEnv/int32-byte-projection-build-r7.log",
+        "byteLength": 152,
+        "sha256": "899645a9bd35b69f30bcbc45e36111e2668e29b79fc97cce49104a394f17f820"
+      }
+    },
+    {
+      "command": "dotnet run --project tests\\CircuitWeave.CWINT06.Int32ByteProjection\\CircuitWeave.CWINT06.Int32ByteProjection.csproj -c Release --no-build",
+      "exitCode": 0,
+      "log": {
+        "path": "TempEnv/int32-byte-projection-run-r6.log",
+        "byteLength": 3557,
+        "sha256": "4ac4c58d2629bcba4d4e7f1677df689a4ebedc7ea9f806494e1149b57fa48a35"
+      }
+    }
+  ]
+}
