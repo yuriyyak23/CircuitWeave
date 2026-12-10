@@ -137,7 +137,9 @@ public sealed class PrototypeLinuxRtlCandidateIsolationV2
             if (!execution.Succeeded)
             {
                 KillCgroup(cgroupPath);
-                throw Refuse("isolated emitter failed or exceeded its bounded log capture");
+                string stderr = execution.StandardError.Length <= 8192
+                    ? execution.StandardError : execution.StandardError[..8192];
+                throw Refuse($"isolated emitter failed or exceeded its bounded log capture (exit {execution.ExitCode}): {stderr}");
             }
             if (!IsEmpty(cgroupPath))
             {
