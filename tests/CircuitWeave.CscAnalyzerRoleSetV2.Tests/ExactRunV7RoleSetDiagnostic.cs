@@ -24,9 +24,23 @@ internal static class ExactRunV7RoleSetDiagnostic
         => RunPinned(runDirectory, roleReportPath, closureReportPath, CurrentRunId, CurrentManifestSha, CurrentCscInputsSha,
             CurrentRoleReportSha, CurrentClosureReportSha, CurrentTargetInventorySha, targetInventoryPath);
 
+    public static void RunExternal(string runDirectory, string manifestSha, string targetInventoryPath, string targetInventorySha,
+        string roleReportPath, string roleReportSha, string closureReportPath, string closureReportSha, string outputPath)
+    {
+        // The Csc capture pin is intentionally read from the externally pinned manifest, so all
+        // secondary reports must agree with the exact run manifest selected by the caller.
+        byte[] manifestBytes = ReadPinned(Path.Combine(runDirectory, "run-manifest.json"), manifestSha, 2 * 1024 * 1024);
+        using JsonDocument document = JsonDocument.Parse(manifestBytes);
+        JsonElement manifest = document.RootElement;
+        string runId = Text(manifest, "runId");
+        string cscInputsSha = Text(manifest.GetProperty("cscInputs"), "sha256");
+        RunPinned(runDirectory, roleReportPath, closureReportPath, runId, manifestSha, cscInputsSha,
+            roleReportSha, closureReportSha, targetInventorySha, targetInventoryPath, outputPath);
+    }
+
     private static void RunPinned(string runDirectory, string roleReportPath, string closureReportPath,
         string runId, string manifestSha, string cscInputsSha, string roleReportSha, string closureReportSha,
-        string targetInventorySha, string? targetInventoryPath = null)
+        string targetInventorySha, string? targetInventoryPath = null, string? explicitOutputPath = null)
     {
         Require(Path.GetFileName(runDirectory) == runId, "Only the exact pinned fresh v7 run is enabled.");
         byte[] manifestBytes = ReadPinned(Path.Combine(runDirectory, "run-manifest.json"), manifestSha, 2 * 1024 * 1024);
@@ -86,15 +100,19 @@ internal static class ExactRunV7RoleSetDiagnostic
         JsonElement bundle = bundleDoc.RootElement;
         JsonElement bundleRows = bundle.GetProperty("images");
         JsonElement closureImageRows = closureRoot.GetProperty("loadedImages");
-        Require(bundleRows.GetArrayLength() == 49 && closureImageRows.GetArrayLength() == 49 &&
-            closureRoot.GetProperty("rehashedLoadedImageCount").GetInt32() == 49,
-            "Expected the exact 49-image diagnostic bundle.");
+        Require(bundleRows.GetArrayLength() is > 0 and <= 256 && closureImageRows.GetArrayLength() is > 0 and <= 256 &&
+            closureRoot.GetProperty("rehashedLoadedImageCount").GetInt32() == closureImageRows.GetArrayLength(),
+            "Runtime image bundle/closure counts are invalid or exceed diagnostic bounds.");
         var imageByPath = new Dictionary<string, CSharpHlsAnalyzerPeClosureImage>(StringComparer.Ordinal);
-        foreach (JsonElement row in bundleRows.EnumerateArray())
+        foreach (JsonElement joined in closureImageRows.EnumerateArray())
         {
-            string relative = SafeRelative(Text(row, "relativePath"));
-            JsonElement joined = closureImageRows.EnumerateArray().Single(image => Text(image, "rehashedPath") ==
-                Path.Combine("csc-runtime-image-bundle", relative.Replace('/', Path.DirectorySeparatorChar)).Replace('\\', '/'));
+            string rehashedPath = Text(joined, "rehashedPath");
+            const string bundlePrefix = "csc-runtime-image-bundle/";
+            Require(rehashedPath.StartsWith(bundlePrefix, StringComparison.Ordinal), "Closure image is outside the retained runtime bundle.");
+            string relative = SafeRelative(rehashedPath[bundlePrefix.Length..]);
+            JsonElement[] matchingBundleRows = bundleRows.EnumerateArray().Where(row => Text(row, "relativePath") == relative).ToArray();
+            Require(matchingBundleRows.Length == 1, "A retained closure image does not map to exactly one runtime bundle row.");
+            JsonElement row = matchingBundleRows[0];
             string sha = Text(row, "sha256");
             int length = row.GetProperty("byteLength").GetInt32();
             Require(Text(joined, "sha256") == sha && joined.GetProperty("byteLength").GetInt32() == length &&
@@ -173,7 +191,8 @@ internal static class ExactRunV7RoleSetDiagnostic
             schema = "circuitweave.csharp-hls-analyzer-pe-role-set-run-diagnostic/v1",
             qualification = "DiagnosticOnly", admission = "NotAdmitted", runId,
             runManifestSha256 = manifestSha, cscInputCaptureSha256 = cscInputsSha,
-            roleReportSha256 = roleReportSha, runtimeBindingClosureSha256 = closureReportSha,
+            targetInventorySha256 = targetInventorySha, roleReportSha256 = roleReportSha, runtimeBindingClosureSha256 = closureReportSha,
+            closureComplete = false, sdkClosureComplete = false,
             runtimeImageBundleSha256 = Text(bundlePin, "sha256"), pinnedRuntimeImages = runtimeImages.Length,
             observedAliasCount, closureGraphAliasCount = graphAliasCount, unresolvedMissingAliasPairCount = unresolvedPairs.Count,
             rows = classifications,
@@ -191,9 +210,24 @@ internal static class ExactRunV7RoleSetDiagnostic
         string outputName = runId == CurrentRunId
             ? "analyzer-pe-role-set-v2-current-run-verified.json"
             : "analyzer-pe-role-set-v2-final-items.json";
-        string outputPath = Path.Combine(Path.GetDirectoryName(roleReportPath)!, outputName);
+        string outputPath = explicitOutputPath ?? Path.Combine(Path.GetDirectoryName(roleReportPath)!, outputName);
+        outputPath = Path.GetFullPath(outputPath);
         if (File.Exists(outputPath)) throw new IOException("Role-set output already exists; refusing to overwrite pinned evidence.");
-        File.WriteAllBytes(outputPath, reportBytes);
+        Directory.CreateDirectory(Path.GetDirectoryName(outputPath)!);
+        string temporaryOutputPath = outputPath + ".tmp-" + Guid.NewGuid().ToString("N");
+        try
+        {
+            using (FileStream output = new(temporaryOutputPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                output.Write(reportBytes);
+                output.Flush(flushToDisk: true);
+            }
+            File.Move(temporaryOutputPath, outputPath);
+        }
+        finally
+        {
+            if (File.Exists(temporaryOutputPath)) File.Delete(temporaryOutputPath);
+        }
         Console.WriteLine($"PASS exact-run v7 role-set diagnostic run={runId} roots={roots.Count} images={runtimeImages.Length} aliases={aliases.Count} complete={classifications.Count(row => row.Classification == "Complete")} partial={classifications.Count(row => row.Classification == "Partial")} unknown={classifications.Count(row => row.Classification == "Unknown")} refused={classifications.Count(row => row.Classification == "Refused")}");
         Console.WriteLine($"Report {outputPath} {reportBytes.Length} bytes SHA-256={Sha(reportBytes)}");
         foreach (CSharpHlsAnalyzerPeRoleSetClassificationV2 row in classifications)

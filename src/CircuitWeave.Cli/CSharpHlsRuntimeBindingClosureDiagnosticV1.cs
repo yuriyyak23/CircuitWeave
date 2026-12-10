@@ -76,10 +76,10 @@ public static class CSharpHlsRuntimeBindingClosureDiagnosticV1
         foreach (CSharpHlsRuntimeBindingImage root in roots)
         {
             string[] contexts = string.IsNullOrWhiteSpace(root.LoadContext)
-                ? events.Where(x => x.EventId == 291 && IdentityEquals(x.RequesterIdentity, root.Identity))
+                ? events.Where(x => x.EventId == 291 && x.Success && IdentityEquals(x.RequesterIdentity, root.Identity))
                     .Select(x => x.RequesterContext).Where(x => !string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.Ordinal).ToArray()
                 : [root.LoadContext!];
-            if (string.IsNullOrWhiteSpace(root.LoadContext))
+            if (string.IsNullOrWhiteSpace(root.LoadContext) && contexts.Length != 1)
                 gaps.Add("AnalyzerRootLoadContextNotObservedInAssemblyInventory:" + Bound(root.Identity, 160));
             if (contexts.Length == 0) contexts = [""];
             foreach (string context in contexts) pending.Enqueue(root with { RequestScopeContext = context });
@@ -115,7 +115,7 @@ public static class CSharpHlsRuntimeBindingClosureDiagnosticV1
                 {
                     bool contextMismatch = events.Any(x => x.EventId == 291 && IdentityEquals(x.RequesterIdentity, sourceIdentity) &&
                         IdentityEquals(x.RequestedIdentity, requested) && !ContextEquals(x.RequesterContext, sourceContext));
-                    gaps.Add((contextMismatch ? "RequesterLoadContextMismatch:" : "NoObservedBindForReference:") +
+                    gaps.Add((contextMismatch ? "RequesterLoadContextMismatch:" : "PotentialUnobservedStaticReference:") +
                         Bound(sourceIdentity, 120) + "->" + Bound(requested, 120));
                     continue;
                 }
@@ -215,7 +215,14 @@ public static class CSharpHlsRuntimeBindingClosureDiagnosticV1
         foreach (CSharpHlsRuntimeBindingEvent e in events)
         {
             if (eventRowsWritten.Contains(e.EventIndex)) continue;
-            if (e.EventId == 291 && string.IsNullOrWhiteSpace(e.RequesterIdentity))
+            if (e.EventId == 291 && !e.Success && string.IsNullOrWhiteSpace(e.RequesterIdentity))
+            {
+                bool touches = reachable.Contains(CanonicalIdentity(e.RequestedIdentity)) ||
+                    reachable.Contains(CanonicalIdentity(e.ResultIdentity));
+                eventResults.Add(Result(e, null, touches ? "FailedUnattributedReachableStop" : "FailedUnattributedUnjoinedStop"));
+                if (touches) gaps.Add("FailedUnattributedReachableBindStop:" + Bound(e.RequestedIdentity, 160));
+            }
+            else if (e.EventId == 291 && string.IsNullOrWhiteSpace(e.RequesterIdentity))
             {
                 bool touches = reachable.Contains(CanonicalIdentity(e.RequestedIdentity)) ||
                     reachable.Contains(CanonicalIdentity(e.ResultIdentity));

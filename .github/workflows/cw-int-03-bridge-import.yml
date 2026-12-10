@@ -129,7 +129,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(dotnet --version)" = '11.0.100-rc.2.26504.105'
+          test "$(dotnet --version)" = '11.0.101'
           OUT="$RUNNER_TEMP/cw-int-03-bridge-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           test ! -e "$OUT"
           echo "CWINT03_STAGE=$OUT" >> "$GITHUB_ENV"

@@ -14,6 +14,6 @@
     <Reference Include="Microsoft.CodeAnalysis.CSharp" HintPath="$(MSBuildSDKsPath)/../Roslyn/bincore/Microsoft.CodeAnalysis.CSharp.dll" Private="true" />
   </ItemGroup>
   <Target Name="RequireAuditedSdk" BeforeTargets="PrepareForBuild">
-    <Error Condition="'$(NETCoreSdkVersion)' != '11.0.100-rc.2.26504.105'" Text="CscGeneratedOutputPreflight.Tests requires SDK 11.0.100-rc.2.26504.105." />
+    <Error Condition="'$(NETCoreSdkVersion)' != '11.0.101'" Text="CscGeneratedOutputPreflight.Tests requires the repository SDK baseline 11.0.101." />
   </Target>
 </Project>

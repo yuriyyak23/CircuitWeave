@@ -1,0 +1,29 @@
+{
+  "schema": "circuitweave.csharp-hls-csc-generated-output-capture/v2",
+  "qualification": "DiagnosticOnly",
+  "admission": "NotAdmitted",
+  "runId": "fixture-run-001",
+  "nodeKey": "emu8080.Core/net11.0/Release",
+  "projectCaptureSha256": "1111111111111111111111111111111111111111111111111111111111111111",
+  "cscInputsSha256": "2222222222222222222222222222222222222222222222222222222222222222",
+  "targetInputReceiptSha256": "3333333333333333333333333333333333333333333333333333333333333333",
+  "analyzerCrosswalkSha256": "4444444444444444444444444444444444444444444444444444444444444444",
+  "probePid": 101,
+  "childPid": 202,
+  "childCreationUtcFileTimeTicks": 134100000000000000,
+  "childExitCode": 0,
+  "executablePath": "dotnet/sdk/11.0.101/Roslyn/bincore/csc.exe",
+  "executableSha256": "5555555555555555555555555555555555555555555555555555555555555555",
+  "argvSha256": "6666666666666666666666666666666666666666666666666666666666666666",
+  "responseSha256": "7777777777777777777777777777777777777777777777777777777777777777",
+  "generatedFilesOutRoot": "generatedfilesout",
+  "captureDirectory": "captured/csc-output-001",
+  "files": [
+    {
+      "path": "System.Text.Json.SourceGeneration/Generated.g.cs",
+      "byteLength": 87,
+      "sha256": "e31d25ce1f80982c45700acdbd869dc10930be16b82af811c352f688782f689c",
+      "capturedPath": "captured/csc-output-001/System.Text.Json.SourceGeneration/Generated.g.cs"
+    }
+  ]
+}

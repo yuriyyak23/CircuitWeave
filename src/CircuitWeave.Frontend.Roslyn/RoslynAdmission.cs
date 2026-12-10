@@ -381,6 +381,8 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
             bool guardedWordDivision = RoslynScalarOperationFacts.TryGetGuardedWordDivision(body, method,
                     out RoslynScalarOperationFacts.GuardedWordDivisionShape? guardedWordDivisionShape) &&
                 returns == 3 && graph.Blocks.All(block => block.IsReachable);
+            bool guardedSignedInt32Division = RoslynScalarOperationFacts.TryGetGuardedSignedInt32Division(body, method,
+                    out _) && returns == 3 && graph.Blocks.All(block => block.IsReachable);
             bool guardedUnsignedWordDivision = RoslynScalarOperationFacts.TryGetGuardedUnsignedWordDivision(body,
                     method, out _) &&
                 returns == 2 && graph.Blocks.All(block => block.IsReachable);
@@ -427,7 +429,7 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
                 !scalarConditionalExpression && !scalarSwitchExpression &&
                 !scalarSwitchStatement && !assignedLocalSwitchMerge &&
                 !assignedLocalBranchMerge && !twoLocalAssignedBranchMerge && !assignedLocalConditionalUpdate &&
-                !earlyReturnGuardSequence && !guardedWordDivision && !guardedUnsignedWordDivision &&
+                !earlyReturnGuardSequence && !guardedWordDivision && !guardedSignedInt32Division && !guardedUnsignedWordDivision &&
                 !guardedWordRemainder && !guardedUnsignedWordRemainder &&
                 !boundedScalarForLoop &&
                 !boundedScalarForLoopWithTwoRecurrences)

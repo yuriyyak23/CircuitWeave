@@ -1,0 +1,92 @@
+{
+  "schema": "circuitweave.semantic-slice-run/v1",
+  "runId": "20261210-signed-i64-shift-current-tree-r2",
+  "status": "CandidateOnly",
+  "sourceRevision": "NotEstablished",
+  "strictAdmission": "Refused:HWI0301",
+  "canonicalHwir": "NotRun",
+  "rtl": "NotRun",
+  "publication": "NotRun",
+  "sdk": "11.0.101",
+  "targetFramework": "net11.0",
+  "coreHead": "ff9d8fd2d809a2c3424b79cc770d483153e4fbe4",
+  "fixture": {
+    "project": { "path": "tests/CircuitWeave.CWINT06.SignedInt64Shift/CircuitWeave.CWINT06.SignedInt64Shift.csproj", "bytes": 870, "sha256": "fc212b5c829bc673c8350c4572703027944beb7dfa32d9649b1439308e2be641" },
+    "program": { "path": "tests/CircuitWeave.CWINT06.SignedInt64Shift/Program.cs", "bytes": 17052, "sha256": "d9994e25a181c058a9a74c166b9fd5cb84e14135188fee6b7fa5f9e8101c2e11" },
+    "readme": { "path": "tests/CircuitWeave.CWINT06.SignedInt64Shift/README.md", "bytes": 2210, "sha256": "49b4d91f5811a1a4344cebba4dc86c1d07f11724191c760c9e736e4c3714b0fc" },
+    "roslynInputSource": { "path": "fixture/SignedInt64Shift.cs", "bytes": 395, "sha256": "fc9d20c237efed67562168f7bb93907844454820847b35283eefb966f47204a5" }
+  },
+  "semantic": {
+    "method": "long ShiftAlpha(long value, int count) => value >> count",
+    "inputTypes": ["i64 signed", "i32 signed"],
+    "outputType": "i64 signed",
+    "shift": "arithmetic",
+    "countMask": "low 6 bits",
+    "overflow": "Wrap",
+    "faults": "None",
+    "effects": ["state:none", "memory:none", "channels:none", "assertions:none", "instances:none"]
+  },
+  "currentChecks": {
+    "oracleVectors": 50198,
+    "boundaryVectors": 198,
+    "deterministicVectors": 50000,
+    "countPlus64Equivalences": 704,
+    "renameNormalizedGraph": true,
+    "logicalShiftMutationDetected": true,
+    "mask6ToMask5MutationDetected": true,
+    "checkedNarrowingRefused": true,
+    "effectfulCountRefused": true,
+    "candidateOnlyPayloadRoundTripPassed": true,
+    "strictHwi0301RefusalPreserved": true
+  },
+  "commands": [
+    {
+      "command": "dotnet build tests\\CircuitWeave.CWINT06.SignedInt64Shift\\CircuitWeave.CWINT06.SignedInt64Shift.csproj -c Release -v:minimal",
+      "exitCode": 0,
+      "log": "TempEnv/semantic-slices/20261210-signed-i64-shift-current-tree-r2/build.log",
+      "bytes": 1895,
+      "sha256": "83a54fad15fec2998305fcc88587b4db54a6ab991743f30ea547c726f8d412de",
+      "warnings": 0,
+      "errors": 0
+    },
+    {
+      "command": "dotnet run --project tests\\CircuitWeave.CWINT06.SignedInt64Shift\\CircuitWeave.CWINT06.SignedInt64Shift.csproj -c Release --no-build",
+      "exitCode": 0,
+      "log": "TempEnv/semantic-slices/20261210-signed-i64-shift-current-tree-r2/run.log",
+      "bytes": 249,
+      "sha256": "30dc8eab88f3b3f3fdcab94387f496e176e7614288ada86cafece98dab711df9",
+      "result": "PASS signed Int64 arithmetic shift; 50,198 independent C# vectors; 704 count-wrap checks; logical-shift/mask mutations detected; checked/effectful refusals; CandidateOnly"
+    },
+    {
+      "command": "dotnet build tests\\CircuitWeave.CWINT06.SignedSByteShift\\CircuitWeave.CWINT06.SignedSByteShift.csproj -c Release --no-restore -v:minimal",
+      "exitCode": 0,
+      "log": "TempEnv/semantic-slices/20261210-signed-i64-shift-current-tree-r2/signed-sbyte-build.log",
+      "bytes": 1732,
+      "sha256": "2a90d5b50b97e32c241a0ddb485ea15c0773cb7674cc333f27125af26311d0a9",
+      "warnings": 0,
+      "errors": 0
+    },
+    {
+      "command": "dotnet run --project tests\\CircuitWeave.CWINT06.SignedSByteShift\\CircuitWeave.CWINT06.SignedSByteShift.csproj -c Release --no-build",
+      "exitCode": 0,
+      "log": "TempEnv/semantic-slices/20261210-signed-i64-shift-current-tree-r2/signed-sbyte-run.log",
+      "bytes": 234,
+      "sha256": "f141415d22f14f99f01a07e08c070bd4c69fd4bf8be647e0633df4e1d2b8f939",
+      "result": "PASS signed sbyte arithmetic shift; 36,352 C# vectors; 16,384 count-wrap checks; mutation checks; checked/effectful refusals; CandidateOnly"
+    }
+  ],
+  "history": [
+    {
+      "runId": "20261210-signed-int64-shift-r1",
+      "status": "CandidateOnly",
+      "oracleVectors": 4240,
+      "countWrapChecks": 512,
+      "note": "Earlier fixture evidence retained unchanged; superseded by current-tree r2 for expanded coverage.",
+      "logs": [
+        { "path": "TempEnv/semantic-slices/20261210-signed-int64-shift-r1/build.log", "bytes": 1895, "sha256": "63997a48906e136c3805ab8db764a81179f3bb7a620f2581b5d1a3c362c4a0b2" },
+        { "path": "TempEnv/semantic-slices/20261210-signed-int64-shift-r1/run.log", "bytes": 303, "sha256": "ba7bd30622487a0c4b420c7e1a6c63cb4f418d70741c8ef8f5e80e1ca7438b18" },
+        { "path": "TempEnv/semantic-slices/20261210-signed-int64-shift-r1/signed-sbyte-regression.log", "bytes": 234, "sha256": "f141415d22f14f99f01a07e08c070bd4c69fd4bf8be647e0633df4e1d2b8f939" }
+      ]
+    }
+  ]
+}

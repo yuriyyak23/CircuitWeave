@@ -71,6 +71,34 @@ const string Source = """
                 return acc;
             }
 
+            public static byte PopCount8(byte value)
+            {
+                byte count = 0;
+                for (int i = 0; i < 8; i++) count = unchecked((byte)(count + ((value >> i) & 1)));
+                return count;
+            }
+
+            public static byte PopCount17(byte value)
+            {
+                byte count = 0;
+                for (int i = 0; i < 17; i++) count = unchecked((byte)(count + ((value >> i) & 1)));
+                return count;
+            }
+
+            public static byte PopCountRuntimeBound(int iterations, byte value)
+            {
+                byte count = 0;
+                for (int i = 0; i < iterations; i++) count = unchecked((byte)(count + ((value >> i) & 1)));
+                return count;
+            }
+
+            public static byte PopCountEffectful(byte value)
+            {
+                byte count = 0;
+                for (int i = 0; i < 8; i++) count = unchecked((byte)(count + SideEffect((byte)((value >> i) & 1))));
+                return count;
+            }
+
             public static byte LoopPair0(byte seed, byte carry)
             {
                 byte acc = seed, state = carry;
@@ -374,6 +402,25 @@ PrototypeRoslynCandidateResult ExtractTypedFromSource(string sourceText, string 
         .ExtractPrototypeCandidate(inputs.CreateRequest(toolchain, selector), binding);
 }
 
+Func<byte, byte> CompileUnaryOracle(string methodName)
+{
+    string oracleSource = "namespace IndependentOracle { public static class PopCount { public static byte " + methodName +
+        "(byte value) => unchecked((byte)System.Numerics.BitOperations.PopCount((uint)value)); } }";
+    CSharpCompilation compilation = CSharpCompilation.Create("IndependentUnaryOracle_BoundedLoop_" + methodName,
+        [CSharpSyntaxTree.ParseText(oracleSource,
+            new CSharpParseOptions(LanguageVersion.CSharp15), "oracle/PopCount.cs", Encoding.UTF8)],
+        [MetadataReference.CreateFromImage(coreBytes)],
+        new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, deterministic: true, checkOverflow: false));
+    using MemoryStream image = new();
+    EmitResult result = compilation.Emit(image);
+    Require(result.Success, "Independent unary oracle failed: " + string.Join(" | ",
+        result.Diagnostics.Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error).Take(8)));
+    Type type = Assembly.Load(image.ToArray()).GetType("IndependentOracle.PopCount")!;
+    MethodInfo method = type.GetMethod(methodName, [typeof(byte)])
+        ?? throw new InvalidOperationException("Exact unary oracle method was not found: " + methodName);
+    return method.CreateDelegate<Func<byte, byte>>();
+}
+
 Func<byte, byte, byte> CompileOracle(string methodName)
 {
     CSharpCompilation compilation = CSharpCompilation.Create("IndependentOracle_BoundedLoop_" + methodName,
@@ -417,16 +464,20 @@ BigInteger EvaluateBool(HwDesign design, bool seed, bool carry)
     => EvaluateBig(design, seed ? BigInteger.One : BigInteger.Zero, carry ? BigInteger.One : BigInteger.Zero);
 
 BigInteger EvaluateBig(HwDesign design, BigInteger seed, BigInteger delta)
+    => EvaluateDesign(design, seed, delta);
+
+BigInteger EvaluateDesign(HwDesign design, params BigInteger[] inputs)
 {
     HwModule module = design.Modules.Single();
     Dictionary<string, BigInteger> values = new(StringComparer.Ordinal);
     Dictionary<string, HwBitVectorType> valueTypes = new(StringComparer.Ordinal);
     HwPortContract[] ports = module.Ports.Where(port => port.Direction == HwPortDirection.Input).ToArray();
-    Require(ports.Length == 2, "Loop candidate must have exactly two byte inputs.");
-    values.Add(ports[0].Name, seed);
-    values.Add(ports[1].Name, delta);
-    valueTypes.Add(ports[0].Name, ports[0].Type);
-    valueTypes.Add(ports[1].Name, ports[1].Type);
+    Require(ports.Length == inputs.Length, "Candidate input count differs from the evaluator arguments.");
+    for (int i = 0; i < ports.Length; i++)
+    {
+        values.Add(ports[i].Name, inputs[i]);
+        valueTypes.Add(ports[i].Name, ports[i].Type);
+    }
 
     foreach (HwNode node in module.Nodes)
     {
@@ -444,9 +495,15 @@ BigInteger EvaluateBig(HwDesign design, BigInteger seed, BigInteger delta)
                     "add" => operands[0] + operands[1],
                     "sub" => operands[0] - operands[1],
                     "xor" => operands[0] ^ operands[1],
+                    "and" => operands[0] & operands[1],
                     "or" => operands[0] | operands[1],
                     "eq" => operands[0] == operands[1] ? BigInteger.One : BigInteger.Zero,
                     "ne" => operands[0] != operands[1] ? BigInteger.One : BigInteger.Zero,
+                    "not" => ~operands[0],
+                    "sext" => SignExtend(operands[0], valueTypes[operation.Operands[0]].Width),
+                    "ashr32_mask5" => SignExtend(operands[0], 32) >> (int)(operands[1] & 31),
+                    "lshr32_mask5" => operands[0] >> (int)(operands[1] & 31),
+                    "shl32_mask5" => operands[0] << (int)(operands[1] & 31),
                     "trunc" or "zext" or "bitcast" => operands[0],
                     _ => throw new InvalidOperationException("Unsupported bounded-loop HWIR opcode: " + operation.Opcode)
                 };
@@ -460,6 +517,14 @@ BigInteger EvaluateBig(HwDesign design, BigInteger seed, BigInteger delta)
 
     HwOutputDriveNode output = module.Nodes.OfType<HwOutputDriveNode>().Single();
     return values[output.Value];
+}
+
+BigInteger SignExtend(BigInteger bits, int width)
+{
+    BigInteger signBit = BigInteger.One << (width - 1);
+    BigInteger mask = (BigInteger.One << width) - BigInteger.One;
+    bits &= mask;
+    return (bits & signBit).IsZero ? bits : bits - (BigInteger.One << width);
 }
 
 PrototypeRoslynCandidateResult[] accepted = [Extract("Loop0", ["System.Byte", "System.Byte"]),
@@ -776,6 +841,84 @@ Require(oversizedByteExpression.Extraction.Admission.Verdict == HwAdmissionVerdi
         oversizedByteExpression.Extraction.Admission.Diagnostics.Any(diagnostic => diagnostic.Code == "HWR0610"),
     "The byte N=16 post-loop expression must refuse at the established 256-node hardware limit (HWR0610).");
 
+PrototypeRoslynCandidateResult popCountCandidate = ExtractTyped("PopCount8", ["System.Byte"],
+    "System.Byte", 8, "unsigned");
+Require(popCountCandidate.Status == "CandidateOnly" && popCountCandidate.SourceRevision == "NotEstablished" &&
+        popCountCandidate.Extraction.Admission.Verdict == HwAdmissionVerdict.Admitted &&
+        popCountCandidate.Extraction.CandidateDesign is not null,
+    "The exact eight-iteration byte popcount candidate refused: " + string.Join(" | ",
+        popCountCandidate.Extraction.Admission.Diagnostics.Select(diagnostic => diagnostic.Code + ":" + diagnostic.Message)));
+HwDesign popCountDesign = popCountCandidate.Extraction.CandidateDesign!;
+HwPrototypeValidationResult popCountValidation = validator.ValidatePrototypeCandidate(popCountDesign);
+Require(popCountValidation.Accepted && popCountValidation.Validated is { Status: "CandidateOnly" } &&
+        popCountValidation.Validated.ProvenanceGaps.Contains("git-commit", StringComparer.Ordinal),
+    "The popcount candidate must pass Prototype validation while retaining its commit gap.");
+HwModule popCountModule = popCountDesign.Modules.Single();
+HwPortContract[] popCountInputs = popCountModule.Ports.Where(port => port.Direction == HwPortDirection.Input).ToArray();
+HwPortContract popCountOutput = popCountModule.Ports.Single(port => port.Direction == HwPortDirection.Output);
+Require(popCountInputs.Length == 1 && popCountInputs[0].Type.Width == 8 &&
+        popCountInputs[0].Type.Signedness == HwSignedness.Unsigned && popCountOutput.Type.Width == 8 &&
+        popCountOutput.Type.Signedness == HwSignedness.Unsigned,
+    "PopCount8 must preserve the declared unsigned u8 -> u8 interface.");
+HwOperationNode[] popCountOperations = popCountModule.Nodes.OfType<HwOperationNode>().ToArray();
+Require(popCountOperations.Count(operation => operation.Opcode is "ashr32_mask5" or "lshr32_mask5") == 8 &&
+        popCountOperations.Count(operation => operation.Opcode == "and") == 8 &&
+        popCountOperations.Count(operation => operation.Opcode == "trunc" && operation.ResultType.Width == 8) == 9,
+    "PopCount8 must expose eight i32 shift/mask/truncate recurrence steps: " + string.Join(", ",
+        popCountOperations.GroupBy(operation => operation.Opcode).Select(group => group.Key + "=" + group.Count())));
+Func<byte, byte> popCountOracle = CompileUnaryOracle("PopCount8");
+for (int value = byte.MinValue; value <= byte.MaxValue; value++)
+{
+    byte actual = (byte)EvaluateDesign(popCountDesign, new BigInteger(value));
+    byte expected = popCountOracle((byte)value);
+    Require(actual == expected,
+        $"PopCount8 independent oracle mismatch value=0x{value:X2}: {actual} != {expected}.");
+}
+Require(Enumerable.Range(0, 8).All(bit => popCountOracle((byte)(1 << bit)) == 1) &&
+        popCountOracle(byte.MinValue) == 0 && popCountOracle(byte.MaxValue) == 8,
+    "The independent popcount oracle did not cover zero, all-ones, and every one-hot byte basis vector.");
+PrototypeCandidatePayloadV1 popCountPayload = PrototypeCandidatePayloadV1Codec.Create(popCountValidation.Validated!);
+byte[] popCountPayloadBytes = PrototypeCandidatePayloadV1Codec.Serialize(popCountPayload);
+var decodedPopCountPayload = PrototypeCandidatePayloadV1Codec.Deserialize(popCountPayloadBytes);
+Require(popCountPayloadBytes.SequenceEqual(PrototypeCandidatePayloadV1Codec.Serialize(decodedPopCountPayload.Artifact)) &&
+        decodedPopCountPayload.Candidate.CandidateDesignDigest == popCountValidation.Validated!.CandidateDesignDigest &&
+        !validator.Validate(popCountDesign).Accepted,
+    "PopCount8 must retain CandidateOnly payload byte-roundtrip and strict canonical refusal.");
+
+bool DetectsPopCountSourceMutation(string from, string to)
+{
+    string mutatedSource = Source.Replace(from, to, StringComparison.Ordinal);
+    Require(mutatedSource != Source, "Popcount source mutation token was not found: " + from);
+    PrototypeRoslynCandidateResult mutatedCandidate = ExtractTypedFromSource(mutatedSource, "PopCount8",
+        ["System.Byte"], "System.Byte", 8, "unsigned");
+    Require(mutatedCandidate.Extraction.Admission.Verdict == HwAdmissionVerdict.Admitted &&
+            mutatedCandidate.Extraction.CandidateDesign is not null,
+        "A bounded popcount semantic mutation should remain lowerable for oracle comparison.");
+    HwDesign mutatedDesign = mutatedCandidate.Extraction.CandidateDesign!;
+    return Enumerable.Range(byte.MinValue, byte.MaxValue + 1).Any(value =>
+        (byte)EvaluateDesign(mutatedDesign, new BigInteger(value)) != popCountOracle((byte)value));
+}
+Require(DetectsPopCountSourceMutation("value >> i", "value << i"),
+    "Independent popcount oracle did not detect the wrong shift-direction mutation.");
+Require(DetectsPopCountSourceMutation("& 1", "& 3"),
+    "Independent popcount oracle did not detect the wrong mask mutation.");
+Require(DetectsPopCountSourceMutation("i < 8", "i < 7"),
+    "Independent popcount oracle did not detect the off-by-one loop-bound mutation.");
+
+foreach ((string method, string[] parameters) in new[]
+{
+    ("PopCount17", new[] { "System.Byte" }),
+    ("PopCountRuntimeBound", new[] { "System.Int32", "System.Byte" }),
+    ("PopCountEffectful", new[] { "System.Byte" })
+})
+{
+    PrototypeRoslynCandidateResult refused = ExtractTyped(method, parameters, "System.Byte", 8, "unsigned");
+    Require(refused.Extraction.Admission.Verdict == HwAdmissionVerdict.Refused &&
+            refused.Extraction.CandidateDesign is null,
+        "Unsupported popcount loop form was admitted: " + method);
+}
+
 Console.WriteLine($"PASS S2 static scalar and two-local recurrence loops: {oracleVectors} independent C# vectors over literal bounds 0/1/16; scalar init/step/off-by-one and recurrence/order mutations covered; N=17/runtime/while/break/third-local/wrong-target/extra/checked/faulting/effectful forms refused; CandidateOnly validation and payload byte-roundtrip PASS; sourceRevision=NotEstablished; strict canonical HWIR/RTL=NotRun.");
+Console.WriteLine("PASS S2 bounded byte popcount: 256 independent BitOperations.PopCount oracle values; zero/all-ones/one-hot basis covered; wrong shift, mask and loop-bound mutations detected; N=17/runtime-bound/effectful loops refused; unsigned u8/wrap/no-state or temporal effects; CandidateOnly only; canonical HWIR/RTL=NotRun.");
 Console.WriteLine($"SDK={sdkVersion}; SOURCE_SHA256={sourceSha256}; exact source bytes={sourceBytes.Length}; design ids={string.Join(',', accepted.Concat(pairAccepted).Select(candidate => candidate.Extraction.CandidateDesign!.Modules[0].Id))}");
 Console.WriteLine($"PASS S2 post-loop expression over two recurrences: {postExpressionByteVectors} byte + {postExpressionBooleanVectors} Boolean independent C# vectors; byte subtraction operand-order and Boolean equality mutations detected; parameter/third-local/outer-induction-local/checked/faulting/effectful expressions refused; CandidateOnly payload byte-round-trips PASS; strict canonical HWIR remains refused because sourceRevision=NotEstablished.");

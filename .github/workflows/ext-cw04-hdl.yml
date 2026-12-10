@@ -25,8 +25,7 @@ jobs:
       - name: Setup .NET 11
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '11.0.x'
-          include-prerelease: true
+          dotnet-version: '11.0.101'
       - name: Exact SDK report
         run: dotnet --info
       - name: Build isolated EXT04 project

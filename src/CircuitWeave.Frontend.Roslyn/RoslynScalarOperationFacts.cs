@@ -22,6 +22,11 @@ internal static class RoslynScalarOperationFacts
         IBinaryOperation Division,
         IReturnOperation FinalReturn);
 
+    internal sealed record GuardedSignedInt32DivisionShape(
+        IConditionalOperation DivideByZeroGuard, IReturnOperation DivideByZeroReturn,
+        IConditionalOperation OverflowGuard, IReturnOperation OverflowReturn,
+        IBinaryOperation Division, IReturnOperation FinalReturn);
+
     internal sealed record GuardedUnsignedWordDivisionShape(
         IVariableDeclaratorOperation DividendDeclaration,
         IVariableDeclaratorOperation DivisorDeclaration,
@@ -223,6 +228,54 @@ internal static class RoslynScalarOperationFacts
             overflowReturn, quotientVariable, division, finalReturn);
         return true;
     }
+
+    public static bool TryGetGuardedSignedInt32Division(IOperation? body, IMethodSymbol method,
+        out GuardedSignedInt32DivisionShape? shape)
+    {
+        shape = null;
+        if (method.ReturnType.SpecialType != SpecialType.System_Int32 || method.Parameters.Length != 2 ||
+            method.Parameters.Any(parameter => parameter.Type.SpecialType != SpecialType.System_Int32)) return false;
+        IOperation[]? statements = body switch
+        {
+            IMethodBodyOperation { BlockBody: IBlockOperation block } => block.Operations.ToArray(),
+            IBlockOperation block => block.Operations.ToArray(),
+            _ => null
+        };
+        if (statements is not { Length: 3 } ||
+            statements[0] is not IConditionalOperation { WhenFalse: null, Syntax: IfStatementSyntax } zeroGuard ||
+            SingleIfBranchStatement(zeroGuard.WhenTrue) is not IReturnOperation
+                { ReturnedValue.Type.SpecialType: SpecialType.System_Int32 } zeroReturn ||
+            !IsParameterConstantEquality(zeroGuard.Condition, method.Parameters[1], 0) ||
+            zeroReturn.ReturnedValue?.ConstantValue is not { HasValue: true, Value: int zeroFallback } ||
+            statements[1] is not IConditionalOperation { WhenFalse: null, Syntax: IfStatementSyntax } overflowGuard ||
+            SingleIfBranchStatement(overflowGuard.WhenTrue) is not IReturnOperation
+                { ReturnedValue.Type.SpecialType: SpecialType.System_Int32 } overflowReturn ||
+            !IsParameterIntMinDivisorMinusOneCondition(overflowGuard.Condition, method.Parameters[0], method.Parameters[1]) ||
+            overflowReturn.ReturnedValue?.ConstantValue is not { HasValue: true, Value: int overflowFallback } ||
+            statements[2] is not IReturnOperation { ReturnedValue: IBinaryOperation
+                { OperatorKind: BinaryOperatorKind.Divide, OperatorMethod: null, IsChecked: false, IsLifted: false,
+                  Type.SpecialType: SpecialType.System_Int32,
+                  LeftOperand: IParameterReferenceOperation left, RightOperand: IParameterReferenceOperation right } division } finalReturn ||
+            !SymbolEqualityComparer.Default.Equals(left.Parameter, method.Parameters[0]) ||
+            !SymbolEqualityComparer.Default.Equals(right.Parameter, method.Parameters[1])) return false;
+        shape = new(zeroGuard, zeroReturn, overflowGuard, overflowReturn, division, finalReturn);
+        return true;
+    }
+
+    private static bool IsParameterConstantEquality(IOperation operation, IParameterSymbol parameter, int constant) =>
+        operation is IBinaryOperation { OperatorKind: BinaryOperatorKind.Equals, OperatorMethod: null,
+            IsChecked: false, IsLifted: false, Type.SpecialType: SpecialType.System_Boolean,
+            LeftOperand: IParameterReferenceOperation reference, RightOperand: { } right } &&
+        SymbolEqualityComparer.Default.Equals(reference.Parameter, parameter) &&
+        right.ConstantValue is { HasValue: true, Value: int value } && value == constant;
+
+    private static bool IsParameterIntMinDivisorMinusOneCondition(IOperation operation,
+        IParameterSymbol dividend, IParameterSymbol divisor) =>
+        operation is IBinaryOperation { OperatorKind: BinaryOperatorKind.ConditionalAnd, OperatorMethod: null,
+            IsChecked: false, IsLifted: false, Type.SpecialType: SpecialType.System_Boolean,
+            LeftOperand: { } left, RightOperand: { } right } &&
+        IsParameterConstantEquality(left, dividend, int.MinValue) &&
+        IsParameterConstantEquality(right, divisor, -1);
 
     /// <summary>Recognizes only the complete guarded unsigned-word quotient source shape.</summary>
     public static bool TryGetGuardedUnsignedWordDivision(IOperation? body, IMethodSymbol method,

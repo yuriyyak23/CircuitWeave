@@ -63,6 +63,8 @@ public sealed class RoslynScalarEffectPreflight
             out _);
         bool guardedWordDivision = RoslynScalarOperationFacts.TryGetGuardedWordDivision(body, method,
             out RoslynScalarOperationFacts.GuardedWordDivisionShape? guardedWordDivisionShape);
+        bool guardedSignedInt32Division = RoslynScalarOperationFacts.TryGetGuardedSignedInt32Division(body, method,
+            out RoslynScalarOperationFacts.GuardedSignedInt32DivisionShape? guardedSignedInt32DivisionShape);
         bool guardedUnsignedWordDivision = RoslynScalarOperationFacts.TryGetGuardedUnsignedWordDivision(body, method,
             out RoslynScalarOperationFacts.GuardedUnsignedWordDivisionShape? guardedUnsignedWordDivisionShape);
         bool guardedWordRemainder = RoslynScalarOperationFacts.TryGetGuardedWordRemainder(body, method,
@@ -260,6 +262,9 @@ public sealed class RoslynScalarEffectPreflight
                     earlyReturn |= guardedWordDivision &&
                         (ReferenceEquals(conditional, guardedWordDivisionShape!.DivideByZeroGuard) ||
                          ReferenceEquals(conditional, guardedWordDivisionShape.OverflowGuard));
+                    earlyReturn |= guardedSignedInt32Division &&
+                        (ReferenceEquals(conditional, guardedSignedInt32DivisionShape!.DivideByZeroGuard) ||
+                         ReferenceEquals(conditional, guardedSignedInt32DivisionShape.OverflowGuard));
                     earlyReturn |= guardedUnsignedWordDivision &&
                         ReferenceEquals(conditional, guardedUnsignedWordDivisionShape!.DivideByZeroGuard);
                     earlyReturn |= guardedWordRemainder &&
@@ -278,6 +283,8 @@ public sealed class RoslynScalarEffectPreflight
                     if (!RoslynScalarOperationFacts.IsPureShortCircuitBoolean(shortCircuit) &&
                         !(guardedWordDivision && ReferenceEquals(shortCircuit,
                               guardedWordDivisionShape!.OverflowGuard.Condition)) &&
+                        !(guardedSignedInt32Division && ReferenceEquals(shortCircuit,
+                              guardedSignedInt32DivisionShape!.OverflowGuard.Condition)) &&
                         !(guardedWordRemainder && ReferenceEquals(shortCircuit,
                               guardedWordRemainderShape!.OverflowGuard.Condition)) &&
                         !(RoslynScalarOperationFacts.TryGetPrunedConstantShortCircuit(shortCircuit,
@@ -364,11 +371,20 @@ public sealed class RoslynScalarEffectPreflight
                         binary.LeftOperand.Type?.SpecialType == SpecialType.System_Int32 &&
                         binary.RightOperand.Type?.SpecialType == SpecialType.System_Int32)
                         break;
+                    if (binary.OperatorKind == BinaryOperatorKind.Divide && guardedSignedInt32Division &&
+                        ReferenceEquals(binary, guardedSignedInt32DivisionShape!.Division) &&
+                        binary.OperatorMethod is null && !binary.IsChecked && !binary.IsLifted &&
+                        binary.Type?.SpecialType == SpecialType.System_Int32 &&
+                        binary.LeftOperand.Type?.SpecialType == SpecialType.System_Int32 &&
+                        binary.RightOperand.Type?.SpecialType == SpecialType.System_Int32)
+                        break;
                     if (binary.OperatorKind is BinaryOperatorKind.ConditionalAnd or BinaryOperatorKind.ConditionalOr)
                     {
                         if (!RoslynScalarOperationFacts.IsPureShortCircuitBoolean(binary) &&
                             !(guardedWordDivision && ReferenceEquals(binary,
-                                  guardedWordDivisionShape!.OverflowGuard.Condition)))
+                                  guardedWordDivisionShape!.OverflowGuard.Condition)) &&
+                            !(guardedSignedInt32Division && ReferenceEquals(binary,
+                                  guardedSignedInt32DivisionShape!.OverflowGuard.Condition)))
                             Error("HWR0405", "Only built-in Boolean && and || without overloaded operators are supported.", operation);
                         break;
                     }

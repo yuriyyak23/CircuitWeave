@@ -58,7 +58,7 @@ Check(sourceCommit.Length == 40 && sourceCommit.All(c =>
 var source = new HwSourceOrigin(
     "https://github.com/yuriyyak23/CircuitWeave", sourceCommit, fixturePath,
     "CircuitWeave.EXT02.Circt", "CircuitWeave.EXT02.Tests.IndependentScalarFixture",
-    "Compute", sourceSha, HwSourceRole.Primary);
+    "Compute", sourceSha, HwSourceRole.Primary, Line: 9, Column: 26);
 
 var signed8 = new HwBitVectorType(8, HwSignedness.Signed);
 var signed16 = new HwBitVectorType(16, HwSignedness.Signed);
@@ -284,6 +284,20 @@ var canonicalHwir = new CanonicalHwirSerializer().ComputeSha256(design);
 Check(IsSha(canonicalHwir) && IsSha(validated.CanonicalDigest) &&
     canonicalHwir != validated.CanonicalDigest,
     "canonical HWIR domain and scalar admission identities must remain distinct");
+var strictValidated = new FailClosedHardwareIrValidator().Validate(design);
+Check(strictValidated.Accepted && strictValidated.Validated is not null &&
+    strictValidated.Validated.CanonicalDigest == canonicalHwir,
+    "full HWIR validator must produce the canonical-wire identity");
+var canonicalMlir = lowerer.LowerCanonicalToMlir(strictValidated.Validated!, options);
+var canonicalSnapshot = new CanonicalHwirSerializer().Deserialize(
+    new CanonicalHwirSerializer().Serialize(strictValidated.Validated!));
+var canonicalScalar = new ScalarCombinationalHardwareIrValidator().Validate(canonicalSnapshot);
+Check(canonicalScalar.Accepted && canonicalScalar.Validated is not null &&
+    canonicalMlir == lowerer.LowerToMlir(canonicalScalar.Validated!, options) &&
+    canonicalMlir.Text.Contains("canonical-hwir-sha256: " + canonicalHwir, StringComparison.Ordinal) &&
+    canonicalMlir.Text.Contains("scalar-admission-sha256: " + canonicalScalar.Validated!.CanonicalDigest, StringComparison.Ordinal) &&
+    canonicalHwir != canonicalScalar.Validated!.CanonicalDigest,
+    "strict canonical input must lower to byte-identical canonical-round-trip scalar MLIR while retaining both digest domains");
 Check(mlir.Text.Contains("hw.module @" + moduleName + "(in %mask : i16, in %signed_byte : i8, out result : i16)",
         StringComparison.Ordinal) &&
     mlir.Text.Contains("comb.extract %signed_byte from 7", StringComparison.Ordinal) &&
@@ -321,6 +335,22 @@ Check(reorderedContract.CanonicalDigest != validated.CanonicalDigest &&
 
 ExpectRefusal(() => lowerer.LowerToMlir(validated with
     { CanonicalDigest = new string('0', 64) }, options), "HWC0701");
+ExpectRefusal(() => lowerer.LowerCanonicalToMlir(strictValidated.Validated! with
+    { CanonicalDigest = new string('0', 64) }, options), "HWC0701");
+var changedAfterStrictValidation = strictValidated.Validated! with
+{
+    Design = design with
+    {
+        Modules = [module with
+        {
+            Nodes = [new HwOperationNode("extend", "zext", ["signed_byte"], signed16),
+                new HwOperationNode("reinterpret", "bitcast", ["extend"], unsigned16),
+                new HwOperationNode("mix", "xor", ["reinterpret", "mask"], unsigned16),
+                new HwOutputDriveNode("drive_result", "result", "mix")]
+        }]
+    }
+};
+ExpectRefusal(() => lowerer.LowerCanonicalToMlir(changedAfterStrictValidation, options), "HWC0701");
 ExpectRefusal(() => lowerer.LowerToMlir(validated,
     options with { BackendId = "not-circt" }), "HWC0700");
 HwValidatedDesign ChangeModule(Func<HwModule, HwModule> change) =>

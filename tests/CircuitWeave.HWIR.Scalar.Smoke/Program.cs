@@ -28,7 +28,7 @@ static void VerifyResearchSourceOriginFixture()
         ReturnType: "System.Byte");
     ResearchSourceOriginEvidenceV1 evidence = ResearchSourceOriginEvidenceVerifierV1.Verify(
         Path.Combine(root, "sidecar.json"), Path.Combine(root, "run-manifest.json"),
-        Path.Combine(root, "csc-inputs/csc-input-capture.json"), Path.Combine(root, "emu8080.Core.csproj"),
+        Path.Combine(root, "csc-inputs/csc-input-capture.json"), Path.Combine(root, "captured-project/emu8080.Core.csproj"),
         Path.Combine(root, "csc-inputs"), Path.Combine(root, "emu8080.Core.dll"), pins);
     Check(evidence.Status == "ResearchOnly" && evidence.SourceRevision == "NotEstablished" &&
           evidence.MethodSignature == "GetLow(System.UInt16):System.Byte" &&
@@ -46,7 +46,7 @@ static void VerifyResearchSourceOriginFixture()
         {
             _ = ResearchSourceOriginEvidenceVerifierV1.Verify(
                 Path.Combine(root, "sidecar.json"), Path.Combine(root, "run-manifest.json"),
-                Path.Combine(root, "csc-inputs/csc-input-capture.json"), Path.Combine(root, "emu8080.Core.csproj"),
+                Path.Combine(root, "csc-inputs/csc-input-capture.json"), Path.Combine(root, "captured-project/emu8080.Core.csproj"),
                 Path.Combine(root, "csc-inputs"), Path.Combine(root, "emu8080.Core.dll"), altered);
         }
         catch (HwCanonicalException e) when (e.Code == "HWI0424") { return; }

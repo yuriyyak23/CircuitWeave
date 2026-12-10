@@ -47,7 +47,7 @@ jobs:
           dotnet --info
           observed="$(dotnet --version)"
           echo "Host SDK: $observed"
-          test "$observed" = '11.0.100-rc.2.26504.105'
+          test "$observed" = '11.0.101'
       - name: Original managed qualification smoke and EXT15
         shell: bash
         run: |

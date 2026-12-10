@@ -17,6 +17,11 @@ internal static class CscRuntimeBindingClosureDiagnosticV1Fixtures
         SuccessfulStopCorrelatesPriorFailedResolutionStageByActivityId();
         FailedResolutionWithoutActivityJoinRemainsIncomplete();
         SuccessfulExactGraphPreservesContextDomains();
+        RootContextCanBeAttributedFromUniqueSuccessfulBind();
+        RootContextWithoutUniqueSuccessfulBindRemainsGap();
+        StaticReferenceWithoutObservedBindRemainsPotential();
+        SuccessfulUnjoinableStopRemainsIncomplete();
+        FailedUnattributedStopRemainsIncomplete();
         SuccessfulEventCountExcludesUnjoinedRows();
         MissingRequesterIsIncomplete();
         AmbiguousResultContextIsIncomplete();
@@ -134,11 +139,76 @@ internal static class CscRuntimeBindingClosureDiagnosticV1Fixtures
         Require(!result.Edges[0].IdentityRedirect && result.IncompleteReasons.Count == 0, "Valid graph has unexpected gaps.");
     }
 
+    private static void RootContextCanBeAttributedFromUniqueSuccessfulBind()
+    {
+        CSharpHlsRuntimeBindingImage root = Root() with { LoadContext = null };
+        CSharpHlsRuntimeBindingClosureResult result = CSharpHlsRuntimeBindingClosureDiagnosticV1.Analyze(
+            [root], [Loaded(DepId, DepPath, "ResultImageDefaultContext")],
+            [Event(0, RootId, RootContext, DepId, "BinderResultContext", true, DepId, DepPath)], false, []);
+        Require(!Has(result, "AnalyzerRootLoadContextNotObservedInAssemblyInventory"),
+            "A unique successful binder requester context did not resolve the missing inventory context diagnostic.");
+        Require(result.Edges.Count == 1 && result.Edges[0].RequesterEventLoadContext == RootContext,
+            "The uniquely observed successful requester context was not used for root traversal.");
+    }
+
+    private static void RootContextWithoutUniqueSuccessfulBindRemainsGap()
+    {
+        CSharpHlsRuntimeBindingImage root = Root() with { LoadContext = null };
+        CSharpHlsRuntimeBindingClosureResult noEvents = CSharpHlsRuntimeBindingClosureDiagnosticV1.Analyze(
+            [root], [Loaded(DepId, DepPath, "Default")], [], false, []);
+        Require(Has(noEvents, "AnalyzerRootLoadContextNotObservedInAssemblyInventory"),
+            "A root with no binder events lost its load-context evidence gap.");
+
+        CSharpHlsRuntimeBindingClosureResult failedOnly = CSharpHlsRuntimeBindingClosureDiagnosticV1.Analyze(
+            [root], [Loaded(DepId, DepPath, "Default")],
+            [Event(0, RootId, RootContext, DepId, "BinderResultContext", false, "", "")], false, []);
+        Require(Has(failedOnly, "AnalyzerRootLoadContextNotObservedInAssemblyInventory"),
+            "A failed-only bind was used to infer the root load context.");
+
+        CSharpHlsRuntimeBindingClosureResult multiple = CSharpHlsRuntimeBindingClosureDiagnosticV1.Analyze(
+            [root], [Loaded(DepId, DepPath, "Default")],
+            [Event(0, RootId, RootContext, DepId, "BinderResultContext", true, DepId, DepPath),
+             Event(1, RootId, "FixtureAnalyzerLoadContext #2", DepId, "BinderResultContext", true, DepId, DepPath)], false, []);
+        Require(Has(multiple, "AnalyzerRootLoadContextNotObservedInAssemblyInventory"),
+            "Multiple successful requester contexts were collapsed into a single inferred root context.");
+    }
+
     private static void MissingRequesterIsIncomplete()
     {
         CSharpHlsRuntimeBindingClosureResult result = Analyze(
             [Event(0, "", "", DepId, "BinderResultContext", true, DepId, DepPath)], [Loaded(DepId, DepPath, "Default")]);
-        Require(!result.ClosureComplete && Has(result, "NoObservedBindForReference"), "Missing requester was treated as a joined edge.");
+        Require(!result.ClosureComplete && Has(result, "PotentialUnobservedStaticReference"),
+            "A static reference without an exact requester bind was not retained as a potential gap.");
+    }
+
+    private static void StaticReferenceWithoutObservedBindRemainsPotential()
+    {
+        CSharpHlsRuntimeBindingClosureResult result = Analyze([], [Loaded(DepId, DepPath, "Default")]);
+        Require(!result.ClosureComplete && Has(result, "PotentialUnobservedStaticReference"),
+            "An unobserved static AssemblyRef was treated as a proven runtime dependency or silently closed.");
+    }
+
+    private static void SuccessfulUnjoinableStopRemainsIncomplete()
+    {
+        CSharpHlsRuntimeBindingClosureResult result = Analyze(
+            [Event(0, RootId, RootContext, DepId, "BinderResultContext", true, DepId, "C:\\fixture\\not-loaded.dll")],
+            [Loaded(DepId, DepPath, "Default")]);
+        Require(!result.ClosureComplete && Has(result, "ResultLoadRowMissing"),
+            "A successful bind without an exact result path/image join was treated as complete.");
+    }
+
+    private static void FailedUnattributedStopRemainsIncomplete()
+    {
+        CSharpHlsRuntimeBindingEvent[] events =
+        [
+            Event(0, RootId, RootContext, DepId, "BinderResultContext", true, DepId, DepPath),
+            Event(1, "", "", DepId, "BinderResultContext", false, "", "")
+        ];
+        CSharpHlsRuntimeBindingClosureResult result = Analyze(events, [Loaded(DepId, DepPath, "Default")]);
+        Require(!result.ClosureComplete && Has(result, "FailedUnattributedReachableBindStop"),
+            "A failed unattributed stop touching a reachable identity was ignored.");
+        Require(result.Events.Single(x => x.EventIndex == 1).Status == "FailedUnattributedReachableStop",
+            "A failed unattributed stop was conflated with an unattributed successful bind.");
     }
 
     private static void SuccessfulEventCountExcludesUnjoinedRows()

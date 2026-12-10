@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Diagnostics.CodeAnalysis;
 using CircuitWeave.Backend;
 using CircuitWeave.Contracts;
 using CircuitWeave.HWIR;
@@ -19,6 +20,66 @@ public sealed class CirctScalarCandidateException(string code, string reason)
 /// </summary>
 public sealed class ScalarCirctMlirLowerer : IHardwareMlirLowerer
 {
+    /// <summary>
+    /// Lowers an input admitted by the full HWIR validator. The strict canonical
+    /// digest and scalar-profile admission digest are separate identities; both
+    /// validations are repeated against a private canonical-byte snapshot.
+    /// </summary>
+    public HardwareMlirModule LowerCanonicalToMlir(HwValidatedDesign strictCandidate,
+        HardwareBackendOptions options, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(strictCandidate);
+        ArgumentNullException.ThrowIfNull(options);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (options.BackendId != "circt-cli")
+            Refuse("HWC0700", "Explicit circt-cli backend required.");
+
+        HwDesign inputDesign = strictCandidate.Design ??
+            throw new CirctScalarCandidateException("HWC0701", "Strict HWIR design is missing.");
+
+        // Keep the untrusted graph bound ahead of either validator traversal.
+        if (inputDesign.Modules is { Count: 1 } modules &&
+            modules[0] is { } top &&
+            (top.Ports?.Count > 16 || top.Nodes?.Count > 257))
+            Refuse("HWC0702", "Scalar candidate exceeds 16 ports / 257 total nodes.");
+
+        HwValidationResult strict = new FailClosedHardwareIrValidator()
+            .Validate(inputDesign, cancellationToken);
+        if (!strict.Accepted || strict.Validated is null)
+            Refuse("HWC0701", "Strict HWIR candidate was not validated or its canonical digest is stale.");
+        HwValidatedDesign strictValidated = strict.Validated!;
+        if (!string.Equals(strictValidated.CanonicalDigest, strictCandidate.CanonicalDigest,
+                StringComparison.Ordinal))
+            Refuse("HWC0701", "Strict HWIR candidate was not validated or its canonical digest is stale.");
+
+        // Snapshot the canonical wire bytes so the scalar validation and lowering
+        // operate on exactly the design whose strict digest was just checked.
+        byte[] canonicalBytes;
+        HwDesign canonicalSnapshot;
+        try
+        {
+            var serializer = new CanonicalHwirSerializer();
+            canonicalBytes = serializer.Serialize(strictValidated);
+            canonicalSnapshot = serializer.Deserialize(canonicalBytes);
+        }
+        catch (HwCanonicalException error)
+        {
+            throw new CirctScalarCandidateException("HWC0701",
+                "Strict canonical HWIR snapshot was refused: " + error.Code);
+        }
+
+        HwValidationResult scalar = new ScalarCombinationalHardwareIrValidator()
+            .Validate(canonicalSnapshot, cancellationToken);
+        if (!scalar.Accepted || scalar.Validated is null)
+            Refuse("HWC0701", "Strict HWIR design is outside scalar-combinational admission.");
+        HwValidatedDesign scalarValidated = scalar.Validated!;
+
+        // The existing scalar API verifies its own profile digest and remains
+        // byte-compatible for callers already holding a scalar-validator result.
+        // The emitted MLIR carries both canonical-HWIR and scalar-admission SHAs.
+        return LowerToMlir(scalarValidated, options, cancellationToken);
+    }
+
     public HardwareMlirModule LowerToMlir(HwValidatedDesign candidate,
         HardwareBackendOptions options, CancellationToken cancellationToken = default)
     {
@@ -35,14 +96,16 @@ public sealed class ScalarCirctMlirLowerer : IHardwareMlirLowerer
             (top.Ports?.Count > 16 || top.Nodes?.Count > 257))
             Refuse("HWC0702", "Scalar candidate exceeds 16 ports / 257 total nodes.");
 
+        HwDesign design = candidate.Design ??
+            throw new CirctScalarCandidateException("HWC0701", "HWIR design is missing.");
+
         // Revalidate the full immutable candidate and its SHA-256 before trusting any node.
         HwValidationResult check = new ScalarCombinationalHardwareIrValidator()
-            .Validate(candidate.Design, cancellationToken);
+            .Validate(design, cancellationToken);
         if (!check.Accepted || check.Validated is null ||
             check.Validated.CanonicalDigest != candidate.CanonicalDigest)
             Refuse("HWC0701", "HWIR candidate was not validated or its digest is stale.");
 
-        HwDesign design = candidate.Design;
         HwModule module = design.Modules.Single();
         // Explicit resource budget: the generic scalar validator does not cap graph size.
         // Bounded emission must not walk attacker-provided unbounded DAGs.
@@ -364,6 +427,7 @@ public sealed class ScalarCirctMlirLowerer : IHardwareMlirLowerer
         name.All(c => char.IsAsciiLetterOrDigit(c) || c == '_') &&
         !ReservedSvIdentifiers.Contains(name);
 
+    [DoesNotReturn]
     private static void Refuse(string code, string reason) =>
         throw new CirctScalarCandidateException(code, reason);
 }

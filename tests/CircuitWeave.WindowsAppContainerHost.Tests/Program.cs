@@ -144,6 +144,13 @@ if (args.Length == 1 && args[0] == "generated-output-capture-fixture")
     return 0;
 }
 
+if (args.Length == 1 && args[0] == "generated-output-capture-v2-fixture")
+{
+    CscGeneratedOutputCaptureRunJoinV2Fixtures.Run();
+    Console.WriteLine("PASS generated-output capture v2 shared Core/HB diagnostic reader: exact run/node/invocation pins, captured bytes and empty-inventory non-promotion verified.");
+    return 0;
+}
+
 if (args.Length == 3 && args[0] == "generated-output-capture-run-join-v1-fixture")
     return CscGeneratedOutputCaptureRunJoinV1Fixtures.Run(args[1], args[2]);
 

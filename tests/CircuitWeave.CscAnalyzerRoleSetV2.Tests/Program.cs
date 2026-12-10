@@ -244,8 +244,11 @@ if (args.Length != 0)
         ExactRunV7RoleSetDiagnostic.Run(Path.GetFullPath(args[1]), Path.GetFullPath(args[2]), Path.GetFullPath(args[3]));
     else if (args.Length == 5 && args[0] == "--exact-current-run-v7-role-report")
         ExactRunV7RoleSetDiagnostic.RunCurrent(Path.GetFullPath(args[1]), Path.GetFullPath(args[2]), Path.GetFullPath(args[3]), Path.GetFullPath(args[4]));
+    else if (args.Length == 10 && args[0] == "--exact-run-v7-role-set-diagnostic")
+        ExactRunV7RoleSetDiagnostic.RunExternal(Path.GetFullPath(args[1]), args[2], Path.GetFullPath(args[3]), args[4],
+            Path.GetFullPath(args[5]), args[6], Path.GetFullPath(args[7]), args[8], Path.GetFullPath(args[9]));
     else
-        throw new InvalidDataException("Optional usage: --exact-run <fresh run directory> | --exact-run-v7-role-report <run directory> <pinned role report> <pinned closure report> | --exact-current-run-v7-role-report <run directory> <pinned role report> <pinned closure report> <pinned target inventory>.");
+        throw new InvalidDataException("Optional usage: --exact-run <fresh run directory> | --exact-run-v7-role-report <run directory> <pinned role report> <pinned closure report> | --exact-current-run-v7-role-report <run directory> <pinned role report> <pinned closure report> <pinned target inventory> | --exact-run-v7-role-set-diagnostic <run directory> <manifest SHA-256> <target inventory> <inventory SHA-256> <role report> <role SHA-256> <runtime closure> <closure SHA-256> <output path>.");
 }
 else
 {

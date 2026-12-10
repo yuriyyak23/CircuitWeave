@@ -1108,6 +1108,8 @@ internal sealed class BoundedScalarOperationLowerer
     private readonly HashSet<IMethodSymbol> _active = new(SymbolEqualityComparer.Default);
     private readonly HashSet<IBinaryOperation> _guardedWordDivisions =
         new(ReferenceEqualityComparer.Instance);
+    private readonly HashSet<IBinaryOperation> _guardedSignedInt32Divisions =
+        new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<IBinaryOperation> _guardedUnsignedWordDivisions =
         new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<IBinaryOperation> _guardedWordRemainders =
@@ -1240,6 +1242,32 @@ internal sealed class BoundedScalarOperationLowerer
                     return result;
                 }
                 finally { _guardedWordDivisions.Remove(wordDivision.Division); }
+            }
+            if (RoslynScalarOperationFacts.TryGetGuardedSignedInt32Division(body, method,
+                    out var signedInt32Division))
+            {
+                if (!_guardedSignedInt32Divisions.Add(signedInt32Division!.Division))
+                    throw new BoundedRoslynCandidateException("HWR0609",
+                        "Guarded signed int32 division operation was already active.");
+                try
+                {
+                    string result = Value(signedInt32Division.Division, values, method);
+                    (IConditionalOperation Guard, IReturnOperation Return)[] guards =
+                    [
+                        (signedInt32Division.DivideByZeroGuard, signedInt32Division.DivideByZeroReturn),
+                        (signedInt32Division.OverflowGuard, signedInt32Division.OverflowReturn)
+                    ];
+                    for (int index = guards.Length - 1; index >= 0; index--)
+                    {
+                        string selector = Value(guards[index].Guard.Condition, values, method);
+                        string branchResult = Value(guards[index].Return.ReturnedValue!, values, method);
+                        result = Emit("mux", [selector, branchResult, result],
+                            BoundedRoslynHardwareFrontend.ScalarType(method.ReturnType), method,
+                            guards[index].Guard);
+                    }
+                    return result;
+                }
+                finally { _guardedSignedInt32Divisions.Remove(signedInt32Division.Division); }
             }
             if (RoslynScalarOperationFacts.TryGetGuardedUnsignedWordDivision(body, method,
                     out var unsignedWordDivision))
@@ -1719,7 +1747,8 @@ internal sealed class BoundedScalarOperationLowerer
             case IParenthesizedOperation parenthesis:
                 return Value(parenthesis.Operand, values, owner);
             case IBinaryOperation binary when binary.OperatorKind == BinaryOperatorKind.Divide &&
-                _guardedWordDivisions.Contains(binary) && !binary.IsChecked && !binary.IsLifted &&
+                (_guardedWordDivisions.Contains(binary) || _guardedSignedInt32Divisions.Contains(binary)) &&
+                !binary.IsChecked && !binary.IsLifted &&
                 binary.OperatorMethod is null &&
                 binary.Type?.SpecialType == SpecialType.System_Int32 &&
                 binary.LeftOperand.Type?.SpecialType == SpecialType.System_Int32 &&

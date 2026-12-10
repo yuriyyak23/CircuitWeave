@@ -31,7 +31,7 @@ jobs:
         run: |
           set -euo pipefail
           dotnet --info
-          test "$(dotnet --version)" = '11.0.100-rc.2.26504.105'
+          test "$(dotnet --version)" = '11.0.101'
       - name: Managed positive, negative, mutation and rollback regression
         shell: bash
         run: |

@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Runtime.Versioning;
+using System.Runtime.ExceptionServices;
 
 namespace CircuitWeave.ToolBridge.External;
 
@@ -12,6 +13,7 @@ public sealed record PrototypeLinuxRtlCandidateRequestV2(
     string RequestedMode,
     string RunId,
     string RequestSha256,
+    string InvocationSha256,
     string SourceSha256,
     string SelectedSymbolSha256,
     byte[] MlirBytes,
@@ -24,6 +26,7 @@ public sealed record PrototypeLinuxRtlCandidateReceiptV2(
     string EffectiveMode,
     string RunId,
     string RequestSha256,
+    string InvocationSha256,
     string SourceSha256,
     string SelectedSymbolSha256,
     string MlirSha256,
@@ -46,6 +49,7 @@ public sealed record PrototypeLinuxRtlCandidateReceiptV2(
     string CgroupCleanup,
     string Isolation,
     string ProfileStatus,
+    string ProfileSha256,
     IReadOnlyList<string> ProvenanceGaps);
 
 /// <summary>
@@ -60,6 +64,29 @@ public sealed class PrototypeLinuxRtlCandidateIsolationV2
     private const string Mode = "Prototype";
     private const string LauncherScript = "printf '%s\\n' \"$$\" > \"$1/cgroup.procs\"; shift; exec \"$@\"";
     private static readonly SemaphoreSlim HostSlot = new(1, 1);
+    private readonly Action? _afterCgroupRemovalForTesting;
+
+    /// <summary>Creates a CandidateOnly isolated Linux emitter runner.</summary>
+    public PrototypeLinuxRtlCandidateIsolationV2() { }
+
+    // Kept internal so production callers cannot alter cleanup behavior. The Linux smoke uses
+    // reflection to inject a post-removal failure and verify that no artifact is published.
+    internal PrototypeLinuxRtlCandidateIsolationV2(Action afterCgroupRemovalForTesting) =>
+        _afterCgroupRemovalForTesting = afterCgroupRemovalForTesting ?? throw new ArgumentNullException(nameof(afterCgroupRemovalForTesting));
+
+    private const int AtFdcwd = -100;
+    private const int AtSymlinkNoFollow = 0x100;
+    private const uint BasicStats = 0x7ff;
+    private const int FileTypeMask = 0xF000;
+    private const int DirectoryType = 0x4000;
+    private const int GroupOrOtherWrite = 0x12;
+
+    [StructLayout(LayoutKind.Explicit, Size = 256)]
+    private struct StatxInfo
+    {
+        [FieldOffset(20)] public uint UserId;
+        [FieldOffset(28)] public ushort Mode;
+    }
 
     [DllImport("libc", EntryPoint = "mount", SetLastError = true, CharSet = CharSet.Ansi)]
     private static extern int Mount(string? source, string target, string? fileSystemType, nuint flags, string? data);
@@ -73,22 +100,39 @@ public sealed class PrototypeLinuxRtlCandidateIsolationV2
     [DllImport("libc", EntryPoint = "geteuid", SetLastError = false)]
     private static extern uint GetEffectiveUserId();
 
+    [DllImport("libc", EntryPoint = "statx", SetLastError = true, CharSet = CharSet.Ansi)]
+    private static extern int Statx(int dirfd, string path, int flags, uint mask, out StatxInfo info);
+
     private const nuint MsNosuid = 2;
     private const nuint MsNodev = 4;
     private const nuint MsNoexec = 8;
     private const int MntDetach = 2;
 
-    public async Task<PrototypeLinuxRtlCandidateReceiptV2> EmitAsync(
-        PrototypeLinuxRtlCandidateProfileV2 profile,
+    public Task<PrototypeLinuxRtlCandidateReceiptV2> EmitAsync(
+        ReadOnlyMemory<byte> exactProfileBytes,
+        string expectedProfileSha256,
         PrototypeLinuxRtlCandidateRequestV2 request,
         CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        PrototypeLinuxRtlCandidateProfileV2 profile =
+            PrototypeLinuxRtlCandidateProfileV2.Read(exactProfileBytes.Span, expectedProfileSha256);
+        return EmitValidatedAsync(profile, request, cancellationToken);
+    }
+
+    private async Task<PrototypeLinuxRtlCandidateReceiptV2> EmitValidatedAsync(
+        PrototypeLinuxRtlCandidateProfileV2 profile,
+        PrototypeLinuxRtlCandidateRequestV2 request,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(profile);
         ArgumentNullException.ThrowIfNull(request);
         cancellationToken.ThrowIfCancellationRequested();
-        ValidateRequest(profile, request);
-        RequireLinuxHost(profile);
+        if (request.MlirBytes is null)
+            throw Refuse("request MLIR payload is missing");
         byte[] mlirSnapshot = request.MlirBytes.ToArray();
+        ValidateRequest(profile, request, mlirSnapshot);
+        RequireLinuxHost(profile);
         string mlirSha256 = Sha(mlirSnapshot);
         await HostSlot.WaitAsync(cancellationToken).ConfigureAwait(false);
 
@@ -99,11 +143,17 @@ public sealed class PrototypeLinuxRtlCandidateIsolationV2
         string? cgroupPath = null;
         bool cgroupParentCreated = false;
         bool outputMounted = false;
+        CandidatePending? pending = null;
+        Exception? operationFailure = null;
+        var cleanupFailures = new List<Exception>();
         try
         {
-            RequireRootOwnedDirectory(hostRoot, allowCreate: true);
+            RequireRootOwnedDirectory("/run");
+            Directory.CreateDirectory(hostRoot);
+            RequireRootOwnedDirectory(hostRoot);
             Directory.CreateDirectory(runRoot);
             File.SetUnixFileMode(runRoot, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            RequireRootOwnedDirectory(runRoot);
             File.WriteAllBytes(inputPath, mlirSnapshot);
             File.SetUnixFileMode(inputPath, UnixFileMode.UserRead);
             Directory.CreateDirectory(outputMount);
@@ -157,26 +207,23 @@ public sealed class PrototypeLinuxRtlCandidateIsolationV2
             byte[] outputBytes = File.ReadAllBytes(entries[0]);
             if (outputBytes.LongLength != outputInfo.Length)
                 throw Refuse("emitter output changed while being copied");
-            string outputSha = Sha(outputBytes);
-            var receipt = new PrototypeLinuxRtlCandidateReceiptV2(
-                ReceiptSchema, "CandidateOnly", request.RequestedMode, Mode, request.RunId,
-                request.RequestSha256, request.SourceSha256, request.SelectedSymbolSha256,
-                mlirSha256, mlirSnapshot.LongLength, profile.PackageArchiveSha256,
-                profile.EmitterSha256, profile.BubblewrapSha256, profile.LauncherSha256,
-                "candidate.sv", outputSha, outputBytes.LongLength,
+            pending = new CandidatePending(outputBytes, outputInfo.Length, Sha(outputBytes),
                 execution.Audit?.StdoutSha256 ?? Sha(Encoding.UTF8.GetBytes(execution.StandardOutput)),
-                execution.Audit?.StderrSha256 ?? Sha(Encoding.UTF8.GetBytes(execution.StandardError)), execution.ExitCode,
-                cgroupPath, ReadCgroup(cgroupPath, "cpu.max"), ReadCgroup(cgroupPath, "memory.max"),
-                ReadCgroup(cgroupPath, "pids.max"), ReadCgroup(cgroupPath, "memory.swap.max"),
-                "PopulatedZeroAndRemoved", "cgroup-v2+bubblewrap", "Proposed", profile.ProvenanceGaps);
-            PublishCandidateOutput(profile, request, outputBytes, receipt);
-            return receipt;
+                execution.Audit?.StderrSha256 ?? Sha(Encoding.UTF8.GetBytes(execution.StandardError)),
+                execution.ExitCode, cgroupPath, ReadCgroup(cgroupPath, "cpu.max"),
+                ReadCgroup(cgroupPath, "memory.max"), ReadCgroup(cgroupPath, "pids.max"),
+                ReadCgroup(cgroupPath, "memory.swap.max"));
         }
-        finally
+        catch (Exception error)
         {
-            try
+            operationFailure = error;
+        }
+
+        try
+        {
+            if (cgroupPath is not null)
             {
-                if (cgroupPath is not null)
+                try
                 {
                     if (!IsEmpty(cgroupPath))
                     {
@@ -184,25 +231,54 @@ public sealed class PrototypeLinuxRtlCandidateIsolationV2
                         WaitForEmpty(cgroupPath, TimeSpan.FromSeconds(5));
                     }
                     RemoveCgroup(cgroupPath, cgroupParentCreated, profile.CgroupParent);
+                    _afterCgroupRemovalForTesting?.Invoke();
                 }
+                catch (Exception error) { cleanupFailures.Add(error); }
             }
-            finally
+
+            if (outputMounted)
             {
-                try
-                {
-                    if (outputMounted) UnmountBoundedOutput(outputMount);
-                }
-                finally
-                {
-                    try
-                    {
-                        if (Directory.Exists(runRoot)) Directory.Delete(runRoot, recursive: true);
-                    }
-                    finally { HostSlot.Release(); }
-                }
+                try { UnmountBoundedOutput(outputMount); }
+                catch (Exception error) { cleanupFailures.Add(error); }
             }
         }
+        finally
+        {
+            try
+            {
+                if (Directory.Exists(runRoot)) Directory.Delete(runRoot, recursive: true);
+            }
+            catch (Exception error) { cleanupFailures.Add(error); }
+            HostSlot.Release();
+        }
+
+        if (cleanupFailures.Count != 0)
+        {
+            if (operationFailure is not null) cleanupFailures.Insert(0, operationFailure);
+            throw new AggregateException("CW-RTL-CANDIDATE-V2-001: candidate execution or cleanup failed; output was not published.", cleanupFailures);
+        }
+        if (operationFailure is not null) ExceptionDispatchInfo.Capture(operationFailure).Throw();
+        if (pending is null || cgroupPath is null)
+            throw Refuse("candidate execution did not produce a complete pending result");
+
+        var receipt = new PrototypeLinuxRtlCandidateReceiptV2(
+            ReceiptSchema, "CandidateOnly", request.RequestedMode, Mode, request.RunId,
+            request.RequestSha256, request.InvocationSha256, request.SourceSha256, request.SelectedSymbolSha256,
+            mlirSha256, mlirSnapshot.LongLength, profile.PackageArchiveSha256,
+            profile.EmitterSha256, profile.BubblewrapSha256, profile.LauncherSha256,
+            "candidate.sv", pending.OutputSha256, pending.OutputBytes,
+            pending.StdoutSha256, pending.StderrSha256, pending.ExitCode,
+            pending.CgroupPath, pending.CpuMax, pending.MemoryMax, pending.PidsMax, pending.MemorySwapMax,
+            "PopulatedZeroAndRemoved", "cgroup-v2+bubblewrap", "Proposed", profile.ProfileSha256,
+            profile.ProvenanceGaps);
+        cancellationToken.ThrowIfCancellationRequested();
+        PublishCandidateOutput(profile, request, pending.OutputBytesData, receipt, cancellationToken);
+        return receipt;
     }
+
+    private sealed record CandidatePending(byte[] OutputBytesData, long OutputBytes, string OutputSha256,
+        string StdoutSha256, string StderrSha256, int ExitCode, string CgroupPath,
+        string CpuMax, string MemoryMax, string PidsMax, string MemorySwapMax);
 
     private static void RequireLinuxHost(PrototypeLinuxRtlCandidateProfileV2 profile)
     {
@@ -211,32 +287,74 @@ public sealed class PrototypeLinuxRtlCandidateIsolationV2
         VerifyPinnedExecutable(profile.LauncherPath, profile.LauncherSha256);
         VerifyPinnedExecutable(profile.BubblewrapPath, profile.BubblewrapSha256);
         VerifyPinnedExecutable(Path.Combine(profile.ToolchainDirectory, "bin", "firtool"), profile.EmitterSha256);
-        LinuxTrustedExecutablePolicy.RequireNonSymlinkDirectory(profile.ToolchainDirectory);
+        RequireRootOwnedDirectory(profile.ToolchainDirectory);
         VerifyTrustedToolchainTree(profile.ToolchainDirectory);
         if (!File.Exists(profile.PackageArchivePath) || new FileInfo(profile.PackageArchivePath).Length is < 1 or > 536_870_912)
             throw Refuse("pinned toolchain package archive is missing or outside its bound");
+        LinuxTrustedExecutablePolicy.RequireTrustedExecutable(profile.PackageArchivePath);
         using (FileStream archive = new(profile.PackageArchivePath, FileMode.Open, FileAccess.Read, FileShare.Read))
             if (Convert.ToHexStringLower(SHA256.HashData(archive)) != profile.PackageArchiveSha256)
                 throw Refuse("toolchain package archive differs from its external SHA pin");
-        LinuxTrustedExecutablePolicy.RequireNonSymlinkDirectory(profile.CgroupParent[..profile.CgroupParent.LastIndexOf('/')]);
-        RequireNoSymlinkChain(profile.CandidateOutputRoot);
-        if (!Directory.Exists(profile.CandidateOutputRoot))
-            throw Refuse("candidate output root is missing");
+        RequireRootOwnedDirectory(profile.CgroupParent[..profile.CgroupParent.LastIndexOf('/')]);
+        RequireRootOwnedDirectory(profile.CandidateOutputRoot);
     }
 
     private static void ValidateRequest(PrototypeLinuxRtlCandidateProfileV2 profile,
-        PrototypeLinuxRtlCandidateRequestV2 request)
+        PrototypeLinuxRtlCandidateRequestV2 request, byte[] mlirSnapshot)
     {
-        if (request.RequestedMode != Mode || string.IsNullOrWhiteSpace(request.RunId) ||
-            !IsSha(request.RequestSha256) || !IsSha(request.SourceSha256) ||
-            !IsSha(request.SelectedSymbolSha256) || request.MlirBytes is null ||
-            request.MlirBytes.LongLength is < 1 || request.MlirBytes.LongLength > profile.MaximumInputBytes ||
+        if (request.RequestedMode != Mode || !ValidRunId(request.RunId) ||
+            !IsSha(request.RequestSha256) || !IsSha(request.InvocationSha256) || !IsSha(request.SourceSha256) ||
+            !IsSha(request.SelectedSymbolSha256) || mlirSnapshot.LongLength is < 1 ||
+            mlirSnapshot.LongLength > profile.MaximumInputBytes ||
             !IsWithin(request.CandidateOutputDirectory, profile.CandidateOutputRoot) ||
+            Path.GetDirectoryName(request.CandidateOutputDirectory) != profile.CandidateOutputRoot ||
             Directory.Exists(request.CandidateOutputDirectory) || File.Exists(request.CandidateOutputDirectory))
             throw Refuse("request mode, pins, bounds, or output path are invalid");
-        if (profile.MaximumInputBytes < request.MlirBytes.LongLength)
+        if (profile.MaximumInputBytes < mlirSnapshot.LongLength)
             throw Refuse("MLIR input exceeds the profile limit");
+        if (!string.Equals(request.InvocationSha256, ComputeInvocationSha256(request, mlirSnapshot), StringComparison.Ordinal))
+            throw Refuse("invocation SHA does not match the canonical ToolBridge invocation and exact MLIR bytes");
     }
+
+    /// <summary>
+    /// Computes a ToolBridge-local invocation digest while preserving RequestSha256 as the
+    /// upstream CSharpHls request pin. The digest covers that upstream pin, mode, run ID,
+    /// source/symbol digests, exact MLIR bytes and output destination.
+    /// </summary>
+    public static string ComputeInvocationSha256(PrototypeLinuxRtlCandidateRequestV2 request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(request.MlirBytes);
+        return ComputeInvocationSha256(request, request.MlirBytes);
+    }
+
+    private static string ComputeInvocationSha256(PrototypeLinuxRtlCandidateRequestV2 request, byte[] mlirBytes)
+    {
+        using var buffer = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            writer.WriteStartObject();
+            writer.WriteString("schema", CandidateSchema);
+            writer.WriteString("requestedMode", request.RequestedMode);
+            writer.WriteString("runId", request.RunId);
+            writer.WriteString("requestSha256", request.RequestSha256);
+            writer.WriteString("sourceSha256", request.SourceSha256);
+            writer.WriteString("selectedSymbolSha256", request.SelectedSymbolSha256);
+            writer.WriteString("mlirSha256", Sha(mlirBytes));
+            writer.WriteNumber("mlirBytes", mlirBytes.LongLength);
+            writer.WriteString("candidateOutputDirectory", request.CandidateOutputDirectory);
+            writer.WriteEndObject();
+        }
+        byte[] payload = buffer.ToArray();
+        byte[] domain = Encoding.UTF8.GetBytes("circuitweave.linux-rtl-tool-invocation/v2\n");
+        byte[] digestInput = new byte[domain.Length + payload.Length];
+        domain.CopyTo(digestInput, 0);
+        payload.CopyTo(digestInput, domain.Length);
+        return Sha(digestInput);
+    }
+
+    private static bool ValidRunId(string? value) => value is { Length: > 0 and <= 128 } &&
+        value.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.');
 
     private static PinnedProcessToolBridge BuildPinnedBridge(PrototypeLinuxRtlCandidateProfileV2 profile) =>
         new([new PinnedTool("cw-linux-dash-launcher-v2", profile.LauncherPath, profile.LauncherSha256)],
@@ -261,7 +379,7 @@ public sealed class PrototypeLinuxRtlCandidateIsolationV2
             "--dir", "/input", "--ro-bind", inputPath, "/input/design.mlir",
             "--ro-bind", profile.ToolchainDirectory, "/toolchain",
             "--dir", "/output", "--bind", outputMount, "/output",
-            "--tmpfs", "/tmp", "--size", "67108864",
+            "--size", "67108864", "--tmpfs", "/tmp",
             "--proc", "/proc", "--dev", "/dev", "--chdir", "/output", "--",
             "/toolchain/bin/firtool", "/input/design.mlir", "--verilog", "-o", "/output/candidate.sv"
         ]);
@@ -277,7 +395,7 @@ public sealed class PrototypeLinuxRtlCandidateIsolationV2
     {
         string parent = profile.CgroupParent;
         string controllerParent = parent[..parent.LastIndexOf('/')];
-        LinuxTrustedExecutablePolicy.RequireNonSymlinkDirectory(controllerParent);
+        RequireRootOwnedDirectory(controllerParent);
         string subtree = File.ReadAllText(Path.Combine(controllerParent, "cgroup.subtree_control"));
         foreach (string controller in new[] { "cpu", "memory", "pids" })
             if (!subtree.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Contains(controller, StringComparer.Ordinal))
@@ -290,11 +408,11 @@ public sealed class PrototypeLinuxRtlCandidateIsolationV2
             if (parentCreated)
             {
                 Directory.CreateDirectory(parent);
-        RequireNoSymlinkChain(parent);
+                RequireRootOwnedDirectory(parent);
                 File.WriteAllText(Path.Combine(parent, "cgroup.subtree_control"), "+cpu +memory +pids", Encoding.ASCII);
             }
             else
-                LinuxTrustedExecutablePolicy.RequireNonSymlinkDirectory(parent);
+                RequireRootOwnedDirectory(parent);
 
             string parentControllers = File.ReadAllText(Path.Combine(parent, "cgroup.controllers"));
             string parentSubtree = File.ReadAllText(Path.Combine(parent, "cgroup.subtree_control"));
@@ -305,6 +423,7 @@ public sealed class PrototypeLinuxRtlCandidateIsolationV2
 
             child = Path.Combine(parent, "job-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(child);
+            VerifyRootOwnedDirectoryEntry(child);
             File.WriteAllText(Path.Combine(child, "cpu.max"), $"{profile.CpuQuotaMicros} {profile.CpuPeriodMicros}", Encoding.ASCII);
             File.WriteAllText(Path.Combine(child, "memory.max"), profile.MemoryBytes.ToString(System.Globalization.CultureInfo.InvariantCulture), Encoding.ASCII);
             File.WriteAllText(Path.Combine(child, "memory.swap.max"), "0", Encoding.ASCII);
@@ -347,7 +466,7 @@ public sealed class PrototypeLinuxRtlCandidateIsolationV2
     private static bool IsEmpty(string path)
     {
         string events = Path.Combine(path, "cgroup.events");
-        if (!File.Exists(events)) return true;
+        if (!File.Exists(events)) throw Refuse("candidate cgroup.events is missing");
         return File.ReadAllLines(events).Any(line => line == "populated 0");
     }
 
@@ -372,21 +491,25 @@ public sealed class PrototypeLinuxRtlCandidateIsolationV2
         File.ReadAllText(Path.Combine(path, name), Encoding.ASCII).Trim();
 
     private static void PublishCandidateOutput(PrototypeLinuxRtlCandidateProfileV2 profile,
-        PrototypeLinuxRtlCandidateRequestV2 request, byte[] output, PrototypeLinuxRtlCandidateReceiptV2 receipt)
+        PrototypeLinuxRtlCandidateRequestV2 request, byte[] output, PrototypeLinuxRtlCandidateReceiptV2 receipt,
+        CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         string parent = Path.GetDirectoryName(request.CandidateOutputDirectory)!;
-        Directory.CreateDirectory(parent);
-        RequireNoSymlinkChain(parent);
+        if (parent != profile.CandidateOutputRoot)
+            throw Refuse("candidate output must be an immediate child of the root-owned output directory");
+        RequireRootOwnedDirectory(parent);
         string staging = Path.Combine(parent, ".candidate-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(staging);
         try
         {
             File.WriteAllBytes(Path.Combine(staging, "candidate.sv"), output);
             byte[] receiptBytes = JsonSerializer.SerializeToUtf8Bytes(receipt,
-                new JsonSerializerOptions { WriteIndented = true });
+                new JsonSerializerOptions { WriteIndented = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
             File.WriteAllBytes(Path.Combine(staging, "toolbridge-candidate-receipt.json"), receiptBytes);
             if (Directory.Exists(request.CandidateOutputDirectory) || File.Exists(request.CandidateOutputDirectory))
                 throw Refuse("candidate output target appeared before atomic move");
+            cancellationToken.ThrowIfCancellationRequested();
             Directory.Move(staging, request.CandidateOutputDirectory);
         }
         catch
@@ -396,24 +519,25 @@ public sealed class PrototypeLinuxRtlCandidateIsolationV2
         }
     }
 
-    private static void RequireRootOwnedDirectory(string path, bool allowCreate)
+    private static void RequireRootOwnedDirectory(string path)
     {
-        if (!Directory.Exists(path) && allowCreate) Directory.CreateDirectory(path);
-        if (!Directory.Exists(path)) throw Refuse("temporary host root is unavailable");
-        LinuxTrustedExecutablePolicy.RequireNonSymlinkDirectory(path);
+        if (!Path.IsPathFullyQualified(path) || Path.GetFullPath(path) != path || !Directory.Exists(path))
+            throw Refuse("expected trusted directory is missing or noncanonical");
+        VerifyRootOwnedDirectoryEntry("/");
+        string current = "/";
+        foreach (string part in path.Split('/', StringSplitOptions.RemoveEmptyEntries))
+        {
+            current = Path.Join(current, part);
+            VerifyRootOwnedDirectoryEntry(current);
+        }
     }
 
-    private static void RequireNoSymlinkChain(string path)
+    private static void VerifyRootOwnedDirectoryEntry(string path)
     {
-        if (!Directory.Exists(path)) throw Refuse("expected candidate directory is missing");
-        string? cursor = Path.GetFullPath(path);
-        while (cursor is not null)
-        {
-            DirectoryInfo info = new(cursor);
-            if (info.LinkTarget is not null || (info.Attributes & FileAttributes.ReparsePoint) != 0)
-                throw Refuse("candidate output path contains a symbolic link");
-            cursor = Directory.GetParent(cursor)?.FullName;
-        }
+        if (Statx(AtFdcwd, path, AtSymlinkNoFollow, BasicStats, out StatxInfo info) != 0 ||
+            (info.Mode & FileTypeMask) != DirectoryType || info.UserId != 0 ||
+            (info.Mode & GroupOrOtherWrite) != 0)
+            throw Refuse("directory path must be root-owned, non-symlink, and not group/other writable");
     }
 
     private static void VerifyPinnedExecutable(string path, string expectedSha)
@@ -428,9 +552,12 @@ public sealed class PrototypeLinuxRtlCandidateIsolationV2
     private static void VerifyTrustedToolchainTree(string toolchainDirectory)
     {
         var pending = new Stack<string>();
+        var visited = new HashSet<string>(StringComparer.Ordinal);
         pending.Push(toolchainDirectory);
         while (pending.TryPop(out string? directory))
         {
+            directory = Path.GetFullPath(directory);
+            if (!visited.Add(directory)) continue;
             foreach (string entry in Directory.EnumerateFileSystemEntries(directory))
             {
                 FileAttributes attributes = File.GetAttributes(entry);
@@ -454,7 +581,7 @@ public sealed class PrototypeLinuxRtlCandidateIsolationV2
                     throw Refuse("toolchain tree contains a group/other-writable path");
                 if (directoryEntry)
                 {
-                    LinuxTrustedExecutablePolicy.RequireNonSymlinkDirectory(entry);
+                    VerifyRootOwnedDirectoryEntry(entry);
                     pending.Push(entry);
                 }
                 else

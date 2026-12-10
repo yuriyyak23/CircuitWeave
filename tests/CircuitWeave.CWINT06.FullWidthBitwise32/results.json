@@ -1,0 +1,75 @@
+{
+  "schema": "circuitweave.semantic-slice-run/v1",
+  "runId": "20261210-full-width-bitwise32-r1",
+  "status": "CandidateOnly",
+  "sourceRevision": "NotEstablished",
+  "strictAdmission": "NotRun",
+  "canonicalHwir": "NotRun",
+  "rtl": "NotRun",
+  "publication": "NotRun",
+  "sdk": "11.0.101",
+  "targetFramework": "net11.0",
+  "coreHead": "ff9d8fd2d809a2c3424b79cc770d483153e4fbe4",
+  "fixture": {
+    "project": { "path": "tests/CircuitWeave.CWINT06.FullWidthBitwise32/CircuitWeave.CWINT06.FullWidthBitwise32.csproj", "bytes": 765, "sha256": "8adb3eed8584a5b72cefac4431bfe82308ea9c469e86b1bc4cbbe7056966da1a" },
+    "program": { "path": "tests/CircuitWeave.CWINT06.FullWidthBitwise32/Program.cs", "bytes": 18172, "sha256": "5337bd33f31bfa1141f369d4fb1971f2ab11f4293c89fc3c9193ddcdbc335693" },
+    "readme": { "path": "tests/CircuitWeave.CWINT06.FullWidthBitwise32/README.md", "bytes": 2464, "sha256": "1d8f39c3140cde20efdf3b9bf7dfe43d2b65b0ece3b454f5877fc5528fb5e99d" }
+  },
+  "semantic": {
+    "operations": ["and", "or", "xor"],
+    "signedMethods": 3,
+    "signedType": "i32 × i32 → i32",
+    "unsignedMethods": 3,
+    "unsignedType": "u32 × u32 → u32",
+    "overflow": "NotApplicable",
+    "faults": "None",
+    "effects": ["state:none", "memory:none", "channels:none", "assertions:none", "instances:none"]
+  },
+  "checks": {
+    "exactOwnedSymbols": 6,
+    "oraclePairs": 120294,
+    "boundaryPairsPerMethod": 49,
+    "deterministicPairsPerMethod": 20000,
+    "alphaRenameGraphEqual": true,
+    "commutativityAndOperationIdentities": true,
+    "xorToOrMutationDetected": true,
+    "effectfulPostIncrementRefused": true,
+    "mixedWidthOwnedSignatureMismatchRefused": true,
+    "userDefinedOverloadedXorRefused": true,
+    "candidatePayloadByteExactRoundTrip": true
+  },
+  "commands": [
+    {
+      "command": "dotnet build tests\\CircuitWeave.CWINT06.FullWidthBitwise32\\CircuitWeave.CWINT06.FullWidthBitwise32.csproj -c Release -v:minimal",
+      "exitCode": 0,
+      "log": "TempEnv/semantic-slices/20261210-full-width-bitwise32-r1/build.log",
+      "bytes": 1424,
+      "sha256": "2f9bfa823d95dad9bb19aba4c4c0c0ae850d4b0fa9bee9c378b28800a3cefd82",
+      "warnings": 0,
+      "errors": 0
+    },
+    {
+      "command": "dotnet run --project tests\\CircuitWeave.CWINT06.FullWidthBitwise32\\CircuitWeave.CWINT06.FullWidthBitwise32.csproj -c Release --no-build",
+      "exitCode": 0,
+      "log": "TempEnv/semantic-slices/20261210-full-width-bitwise32-r1/run.log",
+      "bytes": 294,
+      "sha256": "e9565212f12f5120837e6d0f51c63dc0ead79f06d7e76978dfd12d602086d07d"
+    },
+    {
+      "command": "dotnet build tests\\CircuitWeave.CWINT06.NameIndependentScalar\\CircuitWeave.CWINT06.NameIndependentScalar.csproj -c Release -v:minimal",
+      "exitCode": 0,
+      "log": "TempEnv/semantic-slices/20261210-full-width-bitwise32-r1/old-profile-regression/build.log",
+      "bytes": 1433,
+      "sha256": "5a16dcf30804d4a049f7671f20e2d25c18e1f4d07074539515e4b7261b093d4a",
+      "warnings": 0,
+      "errors": 0
+    },
+    {
+      "command": "dotnet run --project tests\\CircuitWeave.CWINT06.NameIndependentScalar\\CircuitWeave.CWINT06.NameIndependentScalar.csproj -c Release --no-build",
+      "exitCode": 0,
+      "log": "TempEnv/semantic-slices/20261210-full-width-bitwise32-r1/old-profile-regression/run.log",
+      "bytes": 303,
+      "sha256": "c3383c3b5dd581f6e688705c395689d3e6dac023f7ed4eaf1648946dfd427356"
+    }
+  ]
+}
