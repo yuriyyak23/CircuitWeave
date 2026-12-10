@@ -1,6 +1,6 @@
 # 05. Сопоставление планов и критерии исполнения
 
-[Общий план](README.md). Новые U0–U8 описывают порядок рефакторинга, а не новые номера исходных требований. P0–P10 исторических milestones, P00–P14/P15 пакеты и Studio P0–P10 — разные пространства имён. Аналогично M0–M14 modernization и M0–M5 из CW-INT cross-project acceptance — не одно и то же.
+[Общий план](README.md). Новые U0–U8 описывают порядок рефакторинга, а не новые номера исходных требований. P0–P10 исторических milestones, P00–P14/P15 пакеты и Studio P0–P10 — разные пространства имён. Аналогично M0–M14 modernization и M0–M5 из CW-INT cross-project acceptance — не одно и то же. Текущие реализации и evidence смотрите в [Core STATUS](../../current/STATUS.md); эта таблица сохраняет source-ID traceability, а не дублирует receipts.
 
 ## Карта старых требований
 
@@ -34,7 +34,9 @@
 
 Исходные [P0–P10/G0–G8](../circuitweave/README.md), [CW-INT](../circuitweave/12_CW_INT_Execution_Packages.md), [M0–M14](../circuitweave/EXTERNAL_REVIEW_MODERNIZATION_2026-11-29.md), [semantic delivery](../hls-semantic-architecture/07_Delivery_and_Acceptance.md), [P15](../circuitweave/P15_Traceability.md) сохраняют исходные ID, область, старые receipts. Изменение — приоритеты и допуск кандидата; строгие acceptance критерии не удаляются. Не объединять численные исторические estimates в сроки нового плана.
 
-## Сквозная матрица приёмки (все результаты пока NotRun для новой политики)
+## Сквозная матрица приёмки (режимная политика Proposed)
+
+ADR-0023/0024 не приняты. Строки P/E/Q ниже — proposed decision rules, а не разрешённый producer/host режим. Локальные prototype tests/RTL/Studio loader могут дать scoped `CandidateOnly` evidence, но не закрывают policy admission или Q acceptance.
 
 | Сценарий | P | E | Q |
 |---|---|---|---|
@@ -51,11 +53,11 @@
 
 ### Контрольные точки выполнения
 
-- [ ] U0: три baseline SHA, согласованные owners, список фактических красных gates и ADR decision.
-- [ ] U1: policy unit/paired contract tests; прежние strict positive/negative; никакого silent fallback. P15 coverage и legacy schema не повреждены.
-- [ ] U2: fresh real 8080 restore/capture/semantic request с exact selected root, полным набором **необходимых** данных, фактическими hashes и отдельными gaps. Synthetic fixture недостаточен.
-- [ ] U3: actual HWIR/RTL candidate и атомарная Studio публикация одного real run, обычный loader + отдельный native GUI test; missing full evidence разрешён, wrong digest rejected. Для HWIR-only отметить частичный результат.
-- [ ] U4–U6: semantic S1–S7 per-slice. Benchmark corpus ALU/CRC/shifter/divider/FIR/matrix/popcount/FIFO/regfile/arbiter/UART/AXI-stream/cache/small RISC/8080/HybridCPU — каждый с supported/refused scope, independent reference, negative/mutation. Не выводить CPU closure из количества fixtures.
+- [ ] U0: три актуальных локальных HEAD/dirty-tree records, toolchain/CI inventory и owner handoffs. Базовые SHA не означают completion; см. [Core STATUS](../../current/STATUS.md).
+- [ ] U1: policy/paired-contract rollout, владельцы ADR-0023/0024 и совместимость со строгим legacy. Additive reader fixture exit 0 не закрывает writer, host или admission.
+- [ ] U2: свежий b107 8080 restore/capture/Roslyn/S0 run уже имеет `CandidateOnly` evidence; `sdkClosureComplete=false`, analyzer dependency closure не оценена, zero-output `DiagnosticOnly/NotAdmitted`, callbacks `NotEstablished`. Strict request для этого run не rerun. U2 остаётся открытым.
+- [ ] U3: для b107 метода фактически получены Prototype RTL, независимая 65,536-value проверка и свежий immutable Studio CandidateOnly bundle через обычный loader. Это частичный проход: strict canonical HWIR `HWI0301`, Core publisher receipt `NotRun`, Source→RTL `Unmapped`, native GUI `NotRun`. Не считать этот проект квалифицированной публикацией или закрытием U3.
+- [ ] U4–U6: semantic S1–S7 per-slice. Bounded scalar/loop fixtures остаются `CandidateOnly`; общий S1 CFG/SSA и U5–U6 state, memory, scheduling, channels, composition не закрыты. Benchmark corpus ALU/CRC/shifter/divider/FIR/matrix/popcount/FIFO/regfile/arbiter/UART/AXI-stream/cache/small RISC/8080/HybridCPU — каждый с supported/refused scope, independent reference, negative/mutation. Не выводить CPU closure из количества fixtures.
 - [ ] U7: paired exact snapshots, serial/parallel и cold/warm equivalence, corruption/stale/cache tests, real CI per repository, independent execution relation and mutation. V0–V7 записаны раздельно. U7-E2 fixture-only P06→P02 artifact-reader/verifier join and authority/scope/binding/lock/mutation refusals passed; full P02 admission gate with independent proof, U8/Q authority and V3–V7 actual execution remain open. Evidence: [STATUS](../../current/STATUS.md#u7-evid-01-p06p02-readerverifier-fixture--2026-12-07).
 - [ ] U8: exact 8080 Q capture, same-run M6/M8 package, independent P02/P06, applicable target gates, actual commands/exits and scope. No-Go сохраняется при любом отсутствующем обязательном подтверждении.
 

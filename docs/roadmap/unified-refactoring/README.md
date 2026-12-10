@@ -1,8 +1,16 @@
-# Единая дорожная карта CircuitWeave · 2026-12-06
+# Единая дорожная карта CircuitWeave · обновлено 2026-12-11
 
-**Статус:** план рефакторинга. Три режима приняты заказчиком как направление развития; изменение действующих контрактов и допуск новых семантических профилей требуют отдельных ADR и проверяемых PR. Ни один этап не объявлен выполненным. Текущий статус — [STATUS](../../current/STATUS.md).
+**Статус:** план рефакторинга; не источник run evidence и не свидетельство принятия ADR. Пользовательское направление — P/E/Q; ADR-0023 и ADR-0024 остаются `Proposed`, поэтому writers, host integration и status promotion не подразумеваются. Фактическое состояние — [Core STATUS](../../current/STATUS.md) и [исполнительные пакеты](07_EXECUTION_PACKAGES.md).
 
-## Исходное состояние U0 · 2026-12-06 (исторический срез)
+## Текущая проверенная точка · 2026-12-11
+
+- Свежий 8080 run привязан к Core revision `b107118e034b0a0d6a177a72a022067e8bc6d580` и SDK `11.0.101` (`rollForward=disable`). Текущий HEAD `22f8edd79375b925aef90f302d652d38f5b7ef54` — последующий documentation-only commit, а package-lock и другие локальные edits остаются dirty; это не новая HLS evidence run.
+- Свежий 8080 U2 run — `20261210T221615475Z-5692af86d0554ea5a906c0834368103f`; exact `GetLow(ushort)` и S0 полный домен прошли как `CandidateOnly`. `sdkClosureComplete=false`; compiler dependency closure и принятое zero-output не установлены.
+- U3 для этого run: pinned isolated ToolBridge выдал 263 B Prototype RTL; отдельная Icarus/VVP проверка прошла все 65,536 значений и отказала на width mutation. Свежий immutable Studio project открылся штатным loader как `StructuralOnly`.
+- Путь остаётся частичным: strict HWIR `HWI0301`, signed v3 Source→RTL `Unmapped`, source revision `NotEstablished`, admission `NotEstablished`; Core publication receipt и native GUI gate полного U3 `NotRun`.
+- ADR-0023/0024, owners и условия повтора описаны в [Core plan](03_CIRCUITWEAVE_CORE.md), [политике](01_POLICY.md) и [STATUS](../../current/STATUS.md). Не переносить доказательства между run или ревизиями.
+
+## Исторический U0 срез · 2026-12-06
 
 Проверены строгий Core CLI, portable capture HardwareBridge, загрузка сохранённой публикации Add и независимые фикстуры U4/P15. На дату среза U1 ждал согласования ADR владельцами Core, HardwareBridge и Studio; свежий снимок 8080 и native GUI gate были `NotRun`. Для более позднего состояния и новой same-run диагностики 8080 см. [current STATUS](../../current/STATUS.md) и [исполнительные пакеты](07_EXECUTION_PACKAGES.md). Native GUI gate полного U3 остаётся `NotRun`. [Исторический отчёт U0](../../../artifacts/csharp-hls/unified-refactoring-u0-20261206/report.md) · [ADR-0023](../../adr/ADR-0023-validation-modes.md)
 
@@ -14,7 +22,7 @@
 - [Семантическая архитектура 00–07](../hls-semantic-architecture/README.md): сохраняем один Roslyn frontend, поведенческий CFG/SSA и эффекты → временные/памятные контракты → расписание и распределение ресурсов → канонический HWIR → CIRCT. Чистые комбинационные и явно структурные компоненты не обязаны проходить фиктивное планирование. Семантические фазы и срезы S0–S8 сохраняют зависимости по корректности, независимо от режима проверки.
 - [ADR](../../adr/README.md): ADR-0020 принят, ADR-0021 — только направление неизменяемой ROM для будущего профиля, ADR-0022 предложен. Ослабление требований к происхождению не разрешает новые операции HWIR v0.1. Исходная полнота Whitebook остаётся UNVERIFIED_MISSING_SOURCE.
 
-## Проверенная исходная точка (удалённые master)
+## Зафиксированная удалённая база (исторический static audit)
 
 | Репозиторий | SHA | Граница |
 |---|---|---|
@@ -23,21 +31,19 @@
 | Studio | [11a8d96772a7df53e84d81747cf1e70b5b226685](https://github.com/yuriyyak23/CircuitWeave.Studio/commit/11a8d96772a7df53e84d81747cf1e70b5b226685) | Управление запуском и потребление |
 | Golden | 6946ccab9d888f7dae0a4d8e18480f436138acd9 | Исторический закреплённый эталон; только чтение, не утверждение всех линий |
 
-Срез — статический анализ документов и исходников. Локальные деревья, свежие сборки и реальный 8080 не запускались. Не переносить результаты с локального Core 9e7cf0f или старого образа на эти SHA.
+Эта таблица и отчёт ниже описывают только удалённые commit SHA на дату аудита; локальные сборки и свежий 8080 тогда не запускались. Этот исторический снимок не описывает текущие HEAD и не заменяет свежие результаты в STATUS.
 
-## Блокеры и новое расписание
+## Текущие блокеры и условия повтора
 
-| ID | Факт / причина | Что делаем сейчас | Что остаётся для Q |
+| ID | Проверенное состояние | Владелец / условие повтора |
 |---|---|---|---|
-| B01 | HB exact evaluator v2 выдаёт sdkClosureComplete=false; Core exact binder CWHLS3011 отказывает | U1–U2: отдельный явно экспериментальный маршрут получения фактических входов SDK; не менять false на true | Полная цепочка SDK/imports и независимо утверждённые pins |
-| B02 | CWHLS3001 относится к Companion; отсутствие предков Directory.Build у прямого 8080 не доказывает полноту SDK | U2: фактическая оценка каждого проекта, новый restore и разрешение references | Утверждение контракта 1.0.0-rc.1 или согласованной версии, порядок импортов/Update |
-| B03 | По статусу 8080 assets не содержат заявленную Logging.Abstractions 11.0.0; CWHLS1017 при отсутствии generator evidence | U2: свежий restore и фактические generated sources или реальное наблюдение нулевого результата; без обязательной подписи P | Подписанное свидетельство/доверенный ключ по действующему контракту |
-| B04 | M6/M8 текущий синтетический запуск не имеет полного retained handoff; старый VerifiedBoundedReplay относится к другим входам | U3: публикация и обычный loader без обязательного полного пакета доказательств | Новый полный пакет одного запуска, независимая проверка и отдельный допуск |
-| B05 | HB #38: отсутствуют производственные типы Core/IR/Artifacts; #40: независимый AddWord/stateful scope | U0: восстановление владельцем, не заглушки; независимая portable capture сборка при реальном отсутствии зависимости | Защищённый HB-INT-06, все применимые R0/R3 gates |
-| B06 | Ограниченный frontend, backend, память/время; строгие проверки не причина отсутствующих операций | U4–U6: семантические срезы по ADR | Независимые доказательства каждого заявленного диапазона |
-| B07 | Неполные native/WSL deployment, P15 drift, проблемы CI | U0 фиксирует базовую линию и отдельные отказы; U3/U7 поддерживают изоляцию и явные NotRun | Восстановление исходной строгости, защищённый CI и целевые подтверждения |
+| B01 · U1 | P-01 reader/fixtures работают только как `DiagnosticOnly/NotAdmitted`; ADR-0023 и ADR-0024 `Proposed`. | Core Contracts/HB/Studio/Trust reviewers: записать решения и совместимые контракты; до этого writer/host/admission не включать. |
+| B02 · U2 | Новый run содержит фактические Csc/source pins, но dependency closure не оценена, callbacks/accepted zero-output `NotEstablished`, `sdkClosureComplete=false`. | HardwareBridge capture owner: представить complete same-run analyzer/generator/dependency evidence; Trust owner — утверждённый ключ/host profile; затем повторить на новом frozen run. |
+| B03 · U3 | Prototype RTL и fresh Studio loader проверены для b107 run; strict HWIR отказал `HWI0301`, source identity/Source→RTL не доказаны. | Core producer + Studio Integration + provenance owner: canonical admission/publication and declaration/endpoint-bound signed v3 relation; без неё сохранять `CandidateOnly`/`Unmapped`. |
+| B04 · U4–U8 | Есть ограниченные semantic fixtures; state/time, broad CFG/SSA, memory/scheduling, composition, Engineering replay и Q gates не закрыты. | Владельцы каждого профиля: новые точные slice-контракты и independent tests; для Q отдельно нужны применимые P02/P06 и target evidence. |
+| B05 · Runtime/physical | Local Yosys/OpenROAD WSL trees не совпадают с lock/полный OpenROAD runtime отсутствует; physical flow blocked до tool launch. | Runtime custodian: восстановить exact pinned packages, проверить все locked lengths/SHA, затем повторить runtime preflight. Никаких substitutions/hash refresh. |
 
-Источники B01–B04: [Core status](../../current/STATUS.md), [Core producer](../../csharp-hls-producer.md), [HB status](https://github.com/yuriyyak23/HybridCPU-Compilers/blob/c0c790b0e35c8f17a4c54abc553f94db71ddba06/Compilers/HybridCPU_Compiler/HardwareBridge/Docs/current/STATUS.md), [Studio blockers](https://github.com/yuriyyak23/CircuitWeave.Studio/blob/11a8d96772a7df53e84d81747cf1e70b5b226685/docs/current/BLOCKERS.md). HB [#38](https://github.com/yuriyyak23/HybridCPU-Compilers/issues/38), [#40](https://github.com/yuriyyak23/HybridCPU-Compilers/issues/40) — задачи владельцев; не закрывать по результатам прототипа.
+Подробные run-scoped результаты и команды см. в [Core STATUS](../../current/STATUS.md), [producer contract](../../csharp-hls-producer.md), [HardwareBridge plan](02_HARDWAREBRIDGE.md) и [Studio plan](04_STUDIO.md). Исторические HB issue/commit ссылки выше относятся только к зафиксированному static audit; не использовать их как подтверждение текущей доступности runtime.
 
 ## Документы исполнения
 
