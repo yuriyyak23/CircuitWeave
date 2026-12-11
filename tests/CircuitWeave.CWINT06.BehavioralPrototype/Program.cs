@@ -1023,6 +1023,19 @@ Require(directBranchResult.Accepted, $"The bounded pure direct-return CFG profil
 Require(directBranchResult.Function!.ExactSymbol == branchSymbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) &&
     directBranchResult.Function.SemanticTextSha256 == SourceSha256(Branch),
     "Direct-return lowering must retain exact symbol identity and the diagnostic text digest.");
+var genericDirectBranchResult = directBranchBuilder.BuildPureAssignmentCfg(branchCompilation, branchSymbol);
+Require(genericDirectBranchResult.Accepted,
+    $"The shared pure-assignment CFG path must accept the same direct-return source: {genericDirectBranchResult.RefusalCode} {genericDirectBranchResult.RefusalReason}.");
+Require(genericDirectBranchResult.Function!.ExactSymbol == directBranchResult.Function.ExactSymbol &&
+    genericDirectBranchResult.Function.SemanticTextSha256 == directBranchResult.Function.SemanticTextSha256 &&
+    genericDirectBranchResult.Function.Parameters.SequenceEqual(directBranchResult.Function.Parameters) &&
+    genericDirectBranchResult.Function.ReturnType == directBranchResult.Function.ReturnType &&
+    genericDirectBranchResult.Function.Blocks.Count(block => block.Terminator.Kind == BehavioralTerminatorKind.ConditionalBranch) ==
+        directBranchResult.Function.Blocks.Count(block => block.Terminator.Kind == BehavioralTerminatorKind.ConditionalBranch) &&
+    genericDirectBranchResult.Function.Blocks.Count(block => block.Terminator.Kind == BehavioralTerminatorKind.Return) ==
+        directBranchResult.Function.Blocks.Count(block => block.Terminator.Kind == BehavioralTerminatorKind.Return) &&
+    genericDirectBranchResult.Function.BlockArguments.Count == directBranchResult.Function.BlockArguments.Count,
+    "Shared and specialized lowering must preserve the same exact source identity, typed signature, predicates, return leaves and merge arity.");
 var directReorderedCompilation = Compile(BranchReturnReordered);
 var directReorderedSymbol = ExactMethod(directReorderedCompilation, "Choose", SpecialType.System_Byte,
     SpecialType.System_Boolean, SpecialType.System_Byte, SpecialType.System_Byte);
@@ -1031,6 +1044,19 @@ Require(SourceSha256(BranchReturnReordered) == "e49cc31f34347d75d0b183016ca1e4a3
 var directReorderedResult = directBranchBuilder.BuildDirectBranchReturns(directReorderedCompilation, directReorderedSymbol);
 Require(directReorderedResult.Accepted,
     $"Equivalent inverted direct-return CFG must use the same lowering entry point: {directReorderedResult.RefusalCode} {directReorderedResult.RefusalReason}.");
+var genericDirectReorderedResult = directBranchBuilder.BuildPureAssignmentCfg(directReorderedCompilation, directReorderedSymbol);
+Require(genericDirectReorderedResult.Accepted,
+    $"The shared pure-assignment CFG path must accept the same reordered direct-return source: {genericDirectReorderedResult.RefusalCode} {genericDirectReorderedResult.RefusalReason}.");
+Require(genericDirectReorderedResult.Function!.ExactSymbol == directReorderedResult.Function!.ExactSymbol &&
+    genericDirectReorderedResult.Function.SemanticTextSha256 == directReorderedResult.Function.SemanticTextSha256 &&
+    genericDirectReorderedResult.Function.Parameters.SequenceEqual(directReorderedResult.Function.Parameters) &&
+    genericDirectReorderedResult.Function.ReturnType == directReorderedResult.Function.ReturnType &&
+    genericDirectReorderedResult.Function.Blocks.Count(block => block.Terminator.Kind == BehavioralTerminatorKind.ConditionalBranch) ==
+        directReorderedResult.Function.Blocks.Count(block => block.Terminator.Kind == BehavioralTerminatorKind.ConditionalBranch) &&
+    genericDirectReorderedResult.Function.Blocks.Count(block => block.Terminator.Kind == BehavioralTerminatorKind.Return) ==
+        directReorderedResult.Function.Blocks.Count(block => block.Terminator.Kind == BehavioralTerminatorKind.Return) &&
+    genericDirectReorderedResult.Function.BlockArguments.Count == directReorderedResult.Function.BlockArguments.Count,
+    "Shared and specialized lowering must preserve the reordered source's typed signature, predicates, return leaves and merge arity.");
 var unsupportedDirectCompilation = Compile(DirectBranchUnsupported);
 Require(SourceSha256(DirectBranchUnsupported) == "ea058b340ed447e772ccefa252a8b7261ad5e70ecdaa024292e1320c5efb0dbc",
     $"The direct-return negative source corpus bytes must be pinned: {SourceSha256(DirectBranchUnsupported)}.");
@@ -1039,7 +1065,9 @@ foreach (string unsupportedName in new[] { "Call", "Fault" })
     var unsupportedSymbol = ExactMethod(unsupportedDirectCompilation, unsupportedName, SpecialType.System_Byte,
         SpecialType.System_Boolean, SpecialType.System_Byte, SpecialType.System_Byte);
     var unsupportedResult = directBranchBuilder.BuildDirectBranchReturns(unsupportedDirectCompilation, unsupportedSymbol);
-    Require(!unsupportedResult.Accepted && unsupportedResult.RefusalCode == "BIRCFG0001",
+    var genericUnsupportedResult = directBranchBuilder.BuildPureAssignmentCfg(unsupportedDirectCompilation, unsupportedSymbol);
+    Require(!unsupportedResult.Accepted && unsupportedResult.RefusalCode == "BIRCFG0001" &&
+        !genericUnsupportedResult.Accepted && genericUnsupportedResult.RefusalCode == unsupportedResult.RefusalCode,
         $"Direct-return calls and partial operations must refuse explicitly: {unsupportedName}.");
 }
 var shortCircuitCompilation = Compile(DirectBranchShortCircuit);
@@ -1051,11 +1079,15 @@ var shortCircuitOrSymbol = ExactMethod(shortCircuitCompilation, "ShortCircuitOr"
     SpecialType.System_Boolean, SpecialType.System_Byte, SpecialType.System_Byte);
 var shortCircuitAndResult = directBranchBuilder.BuildDirectBranchReturns(shortCircuitCompilation, shortCircuitAndSymbol);
 var shortCircuitOrResult = directBranchBuilder.BuildDirectBranchReturns(shortCircuitCompilation, shortCircuitOrSymbol);
-Require(shortCircuitAndResult.Accepted && shortCircuitOrResult.Accepted,
+var genericShortCircuitAndResult = directBranchBuilder.BuildPureAssignmentCfg(shortCircuitCompilation, shortCircuitAndSymbol);
+var genericShortCircuitOrResult = directBranchBuilder.BuildPureAssignmentCfg(shortCircuitCompilation, shortCircuitOrSymbol);
+Require(shortCircuitAndResult.Accepted && shortCircuitOrResult.Accepted &&
+        genericShortCircuitAndResult.Accepted && genericShortCircuitOrResult.Accepted,
     $"Pure short-circuit direct-return CFGs must preserve their conditional edges: AND={shortCircuitAndResult.RefusalCode} {shortCircuitAndResult.RefusalReason}; OR={shortCircuitOrResult.RefusalCode} {shortCircuitOrResult.RefusalReason}.");
 foreach ((string Name, BehavioralScalarControlFlowFunction Function) shortCircuit in new[]
 {
-    ("AND", shortCircuitAndResult.Function!), ("OR", shortCircuitOrResult.Function!)
+    ("AND-specialized", shortCircuitAndResult.Function!), ("OR-specialized", shortCircuitOrResult.Function!),
+    ("AND-shared", genericShortCircuitAndResult.Function!), ("OR-shared", genericShortCircuitOrResult.Function!)
 })
 {
     BehavioralBasicBlock[] predicates = shortCircuit.Function.Blocks
@@ -1071,8 +1103,15 @@ var nestedDagSymbol = ExactMethod(nestedDagCompilation, "ChooseNested", SpecialT
 var nestedDagResult = directBranchBuilder.BuildDirectBranchReturns(nestedDagCompilation, nestedDagSymbol);
 Require(nestedDagResult.Accepted,
     $"The bounded nested pure branch-return DAG must lower compositionally: {nestedDagResult.RefusalCode} {nestedDagResult.RefusalReason}.");
+var genericNestedDagResult = directBranchBuilder.BuildPureAssignmentCfg(nestedDagCompilation, nestedDagSymbol);
+Require(genericNestedDagResult.Accepted,
+    $"The shared pure-assignment CFG path must accept the same nested direct-return DAG: {genericNestedDagResult.RefusalCode} {genericNestedDagResult.RefusalReason}.");
 Require(nestedDagResult.Function!.Blocks.Count(block => block.Terminator.Kind == BehavioralTerminatorKind.Return) == 3 &&
-        nestedDagResult.Function.Blocks.Count(block => block.Terminator.Kind == BehavioralTerminatorKind.ConditionalBranch) == 2,
+        nestedDagResult.Function.Blocks.Count(block => block.Terminator.Kind == BehavioralTerminatorKind.ConditionalBranch) == 2 &&
+        genericNestedDagResult.Function!.ExactSymbol == nestedDagResult.Function.ExactSymbol &&
+        genericNestedDagResult.Function.SemanticTextSha256 == nestedDagResult.Function.SemanticTextSha256 &&
+        genericNestedDagResult.Function.Blocks.Count(block => block.Terminator.Kind == BehavioralTerminatorKind.Return) == 3 &&
+        genericNestedDagResult.Function.Blocks.Count(block => block.Terminator.Kind == BehavioralTerminatorKind.ConditionalBranch) == 2,
     "The nested DAG must preserve both predicates and all three direct-return leaves.");
 var nestedAssignmentCompilation = Compile(NestedAssignmentJoin);
 var nestedAssignmentSymbol = ExactMethod(nestedAssignmentCompilation, "ChooseAssigned", SpecialType.System_Byte,
@@ -1973,13 +2012,23 @@ Require(assignmentOrderResult.Accepted && assignmentOrderOracle !=
         (int)twoLocalJoinOracle.Invoke(null, [true, (sbyte)-4, (sbyte)5])! &&
         assignmentOrderOracle == EvaluateTwoLocalJoinCfg(assignmentOrderResult.Function!, true, -4, 5),
     "Reordering assignments across a temporary read must change the independent oracle result.");
-Require(!new RoslynBehavioralScalarControlFlowBuilder(maxInstructions: 2)
-        .BuildDirectBranchReturns(branchCompilation, branchSymbol).Accepted,
-    "Direct-return CFG instruction budgets must fail closed.");
+var specializedBudgetRefusal = new RoslynBehavioralScalarControlFlowBuilder(maxInstructions: 2)
+    .BuildDirectBranchReturns(branchCompilation, branchSymbol);
+var genericBudgetRefusal = new RoslynBehavioralScalarControlFlowBuilder(maxInstructions: 2)
+    .BuildPureAssignmentCfg(branchCompilation, branchSymbol);
+Require(!specializedBudgetRefusal.Accepted && !genericBudgetRefusal.Accepted &&
+        specializedBudgetRefusal.RefusalCode == "BIRCFG0001" &&
+        genericBudgetRefusal.RefusalCode == specializedBudgetRefusal.RefusalCode,
+    "The shared path must preserve the specialized direct-return budget refusal profile.");
 bool directCfgCancelled = false;
 try { _ = directBranchBuilder.BuildDirectBranchReturns(branchCompilation, branchSymbol, new CancellationToken(true)); }
 catch (OperationCanceledException) { directCfgCancelled = true; }
 Require(directCfgCancelled, "Pre-cancelled direct-return CFG lowering must stop promptly.");
+bool genericDirectCfgCancelled = false;
+try { _ = directBranchBuilder.BuildPureAssignmentCfg(branchCompilation, branchSymbol, new CancellationToken(true)); }
+catch (OperationCanceledException) { genericDirectCfgCancelled = true; }
+Require(genericDirectCfgCancelled,
+    "The shared path must preserve prompt cancellation for direct-return CFG lowering.");
 BehavioralScalarType boolType = new("bool", 1, false, true), byteType = new("byte", 8, false, false);
 BehavioralInstruction inputChoose = new("c", BehavioralOpcode.Argument, [], boolType, null, new("fixture.cs", 0, 1), 0);
 BehavioralInstruction inputLeft = new("l", BehavioralOpcode.Argument, [], byteType, null, new("fixture.cs", 0, 1), 1);
@@ -2206,23 +2255,30 @@ for (int right = 0; right <= byte.MaxValue; right++)
     byte reorderedModeled = EvaluateCfg(reorderedCfgResult.Function!, choose != 0, (byte)left, (byte)right);
     byte directExpected = (byte)directBranchOracle.Invoke(null, [choose != 0, (byte)left, (byte)right])!;
     byte directModeled = EvaluateDirectCfg(directBranchResult.Function!, choose != 0, (byte)left, (byte)right);
+    byte genericDirectModeled = EvaluateDirectCfg(genericDirectBranchResult.Function!, choose != 0, (byte)left, (byte)right);
     byte directReorderedExpected = (byte)directReorderedOracle.Invoke(null, [choose != 0, (byte)left, (byte)right])!;
     byte directReorderedModeled = EvaluateDirectCfg(directReorderedResult.Function!, choose != 0, (byte)left, (byte)right);
+    byte genericDirectReorderedModeled = EvaluateDirectCfg(genericDirectReorderedResult.Function!, choose != 0, (byte)left, (byte)right);
     Require(modeled == expected && reorderedExpected == expected && reorderedModeled == reorderedExpected,
         "Both equivalent source CFGs must agree with independent C# oracles for all bool × byte × byte inputs.");
-    Require(directModeled == directExpected && directReorderedModeled == directReorderedExpected &&
+    Require(directModeled == directExpected && genericDirectModeled == directExpected &&
+        directReorderedModeled == directReorderedExpected && genericDirectReorderedModeled == directReorderedExpected &&
         directExpected == directReorderedExpected,
-        "Direct-return and inverted direct-return CFGs must agree with independent C# oracles for all bool × byte × byte inputs.");
+        "Shared and specialized direct-return CFGs, original and inverted, must agree with independent C# oracles for all bool × byte × byte inputs.");
     byte andExpected = (byte)shortCircuitAndOracle.Invoke(null, [choose != 0, (byte)left, (byte)right])!;
     byte andModeled = EvaluateDirectCfg(shortCircuitAndResult.Function!, choose != 0, (byte)left, (byte)right);
+    byte genericAndModeled = EvaluateDirectCfg(genericShortCircuitAndResult.Function!, choose != 0, (byte)left, (byte)right);
     byte orExpected = (byte)shortCircuitOrOracle.Invoke(null, [choose != 0, (byte)left, (byte)right])!;
     byte orModeled = EvaluateDirectCfg(shortCircuitOrResult.Function!, choose != 0, (byte)left, (byte)right);
-    Require(andModeled == andExpected && orModeled == orExpected && andExpected == orExpected,
-        "CFG-preserved short-circuit AND/OR must agree with independent C# oracles and each other for every bool × byte × byte input.");
+    byte genericOrModeled = EvaluateDirectCfg(genericShortCircuitOrResult.Function!, choose != 0, (byte)left, (byte)right);
+    Require(andModeled == andExpected && genericAndModeled == andExpected && orModeled == orExpected &&
+        genericOrModeled == orExpected && andExpected == orExpected,
+        "Shared and specialized short-circuit AND/OR CFGs must agree with independent C# oracles and each other for every bool × byte × byte input.");
     byte nestedExpected = (byte)nestedDagOracle.Invoke(null, [choose != 0, (byte)left, (byte)right])!;
     byte nestedModeled = EvaluateDirectCfg(nestedDagResult.Function!, choose != 0, (byte)left, (byte)right);
-    Require(nestedModeled == nestedExpected,
-        $"Nested three-leaf branch DAG mismatch for ({choose != 0}, {left}, {right}): BIR={nestedModeled}, C#={nestedExpected}.");
+    byte genericNestedModeled = EvaluateDirectCfg(genericNestedDagResult.Function!, choose != 0, (byte)left, (byte)right);
+    Require(nestedModeled == nestedExpected && genericNestedModeled == nestedExpected,
+        $"Shared/specialized nested three-leaf branch DAG mismatch for ({choose != 0}, {left}, {right}): specialized={nestedModeled}, shared={genericNestedModeled}, C#={nestedExpected}.");
     byte assignedExpected = (byte)nestedAssignmentOracle.Invoke(null, [choose != 0, (byte)left, (byte)right])!;
     byte assignedModeled = EvaluateNestedAssignmentCfg(nestedAssignmentResult.Function!, choose != 0,
         (byte)left, (byte)right);
