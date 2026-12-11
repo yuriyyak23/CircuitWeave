@@ -102,14 +102,55 @@ Refuses("HWR0405", """
 
 Refuses("HWR0403", "public static long Run(long x) { return System.Math.Abs(x); }");
 Refuses("HWR0405", "public static uint Run(uint a, uint b) { return checked(a + b); }");
-Refuses("HWR0407", "public static ulong Run(ulong op1, ulong op2) => op2 != 0 ? 0UL : op1;");
-Refuses("HWR0505", "public static ulong Run(ulong op1, ulong op2) => op2 == 0 ? (op1 == 0 ? 0UL : op1) : op1;");
-Refuses("HWR0407", "public static ulong Run(ulong op1, ulong op2) { if (op2 == 0) return 0; return op1; }");
+// Current scalar profile admits built-in scalar-comparison conditional expressions.
+// Compile and execute this exact C# declaration independently of the admission result
+// so the branch polarity and zero/nonzero cases remain covered.
+const string conditionalReturn = "public static ulong Run(ulong op1, ulong op2) => op2 != 0 ? 0UL : op1;";
+Admits(conditionalReturn);
+var conditionalInput = Parse(conditionalReturn);
+using (var pe = new MemoryStream())
+{
+    var emit = conditionalInput.Compilation.Emit(pe);
+    Check(emit.Success, "Conditional semantic vector must compile: " +
+        string.Join(", ", emit.Diagnostics.Where(x => x.Severity == DiagnosticSeverity.Error)));
+    var assembly = System.Reflection.Assembly.Load(pe.ToArray());
+    var method = assembly.GetType("Demo.Scalar")!.GetMethod("Run")!;
+    Check((ulong)method.Invoke(null, [17UL, 0UL])! == 17UL &&
+          (ulong)method.Invoke(null, [17UL, 1UL])! == 0UL &&
+          (ulong)method.Invoke(null, [0UL, 0UL])! == 0UL,
+        "Admitted conditional expression must preserve exact C# branch semantics.");
+}
+const string nestedConditional = "public static ulong Run(ulong op1, ulong op2) => op2 == 0 ? (op1 == 0 ? 0UL : op1) : op1;";
+Admits(nestedConditional);
+var nestedConditionalInput = Parse(nestedConditional);
+using (var pe = new MemoryStream())
+{
+    var emit = nestedConditionalInput.Compilation.Emit(pe);
+    Check(emit.Success, "Nested conditional semantic vector must compile.");
+    var assembly = System.Reflection.Assembly.Load(pe.ToArray());
+    var method = assembly.GetType("Demo.Scalar")!.GetMethod("Run")!;
+    foreach (var (a,b) in new (ulong,ulong)[] { (0,0), (1,0), (17,1), (ulong.MaxValue,0) })
+        Check((ulong)method.Invoke(null, [a,b])! == a,
+            "Admitted nested conditional must preserve its C# result.");
+}
+Admits("public static ulong Run(ulong op1, ulong op2) { if (op2 == 0) return 0; return op1; }");
 Refuses("HWR0404", "public static ulong Run(long x) { return checked((ulong)x); }");
 Refuses("HWR0407", "public static ulong Run(ulong x) { var a = new ulong[4]; return x; }");
-Refuses("HWR0407", "public static ulong Run(ulong x) { if (x == 0) return 1; return x; }");
-Refuses("HWR0407", "public static int Run(int x) { for (int i = 0; i < 2; i++) {} return x; }");
-Refuses("HWR0407", "public static ulong Run(ulong x) { if (false) return 100; return x; }");
+const string directBranch = "public static ulong Run(ulong x) { if (x == 0) return 1; return x; }";
+Admits(directBranch);
+var directBranchInput = Parse(directBranch);
+using (var pe = new MemoryStream())
+{
+    var emit = directBranchInput.Compilation.Emit(pe);
+    Check(emit.Success, "Direct branch semantic vector must compile.");
+    var assembly = System.Reflection.Assembly.Load(pe.ToArray());
+    var method = assembly.GetType("Demo.Scalar")!.GetMethod("Run")!;
+    Check((ulong)method.Invoke(null, [0UL])! == 1UL &&
+          (ulong)method.Invoke(null, [5UL])! == 5UL,
+        "Admitted direct branch must preserve exact C# semantics.");
+}
+Refuses("HWR0410", "public static int Run(int x) { for (int i = 0; i < 2; i++) {} return x; }");
+Refuses("HWR0504", "public static ulong Run(ulong x) { if (false) return 100; return x; }");
 Refuses("HWR0400",
     "public static async System.Threading.Tasks.Task<ulong> Run(ulong x) { await System.Threading.Tasks.Task.Delay(1); return x; }");
 Refuses("HWR0407", "public static ulong Run(ulong x) { throw new System.Exception(); }");
@@ -194,7 +235,8 @@ if (args.Length == 2)
     var request = input.CreateRequest(toolchain);
     var extracted = frontend.Extract(request, addWordBinding);
     Check(extracted.Admission.Verdict == HwAdmissionVerdict.Admitted &&
-        extracted.CandidateDesign is not null, "Real pinned Golden must yield candidate-only HWIR");
+        extracted.CandidateDesign is not null, "Real pinned Golden must yield candidate-only HWIR: " +
+        string.Join(", ", extracted.Admission.Diagnostics.Select(x => x.Code + " " + x.Message)));
     var replay = frontend.Extract(request, addWordBinding);
     var validator = new ScalarCombinationalHardwareIrValidator();
     var v1 = validator.Validate(extracted.CandidateDesign!);

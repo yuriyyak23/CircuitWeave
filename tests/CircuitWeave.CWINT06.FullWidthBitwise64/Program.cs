@@ -35,6 +35,8 @@ const string Source = """
         public static ulong AndU64(ulong left, ulong right) => left & right;
         public static ulong OrU64(ulong left, ulong right) => left | right;
         public static ulong XorU64(ulong left, ulong right) => left ^ right;
+        // Held-out composition of already admitted pure u64 bitwise operations.
+        public static ulong ComposeU64(ulong left, ulong right) => (left ^ right) | (left & right);
         public static long EffectfulI64(long left, long right) => left++ ^ right;
         public static ulong MixedWidthU64(ulong left, uint right) => left ^ right;
     }
@@ -125,6 +127,16 @@ Dictionary<string, HwDesign> designs = methods.ToDictionary(method => method,
     method => Design(Extract(TypeName, method,
         [specs[method].Type, specs[method].Type], specs[method].Type), method), StringComparer.Ordinal);
 HwDesign renamedXor = Design(Extract(RenamedType, "Toggle", ["System.Int64", "System.Int64"], "System.Int64"), "Toggle");
+HwDesign composed = Design(Extract(TypeName, "ComposeU64", ["System.UInt64", "System.UInt64"], "System.UInt64"), "ComposeU64");
+Require(composed.Modules.Single().Nodes.OfType<HwOperationNode>().Count() == 3,
+    "Held-out composition must remain three typed operations rather than a whole-method special case.");
+HwOperationNode[] composedOperations = composed.Modules.Single().Nodes.OfType<HwOperationNode>().ToArray();
+Require(composedOperations.All(operation => operation.ResultType == new HwBitVectorType(64, HwSignedness.Unsigned) &&
+        operation.Overflow == HwOverflowMode.Wrap && operation.Faults == HwFaultSemantics.None) &&
+        composed.Modules.Single().Nodes.All(node => node is not
+            (HwRegisterNode or HwMemoryNode or HwChannelNode or HwAssertionNode)) &&
+        composed.Modules.Single().Instances.Count == 0,
+    "Composed u64 graph must preserve widths and remain pure, combinational, and fault-free.");
 
 foreach ((string method, HwDesign design) in designs)
 {
@@ -189,6 +201,8 @@ Require(oracleEmit.Success, "Independent oracle did not compile: " +
     string.Join(" | ", oracleEmit.Diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error)));
 Assembly oracleAssembly = Assembly.Load(oracleBytes.ToArray());
 Type oracleType = oracleAssembly.GetType(TypeName, throwOnError: true)!;
+Func<ulong, ulong, ulong> composeOracle = oracleType.GetMethod("ComposeU64", BindingFlags.Public | BindingFlags.Static)!
+    .CreateDelegate<Func<ulong, ulong, ulong>>();
 Dictionary<string, Func<ulong, ulong, ulong>> oracleMethods = methods.ToDictionary(method => method,
     method =>
     {
@@ -214,6 +228,23 @@ foreach (string method in methods)
     for (int i = 0; i < 20_000; i++)
         Check(method, NextULong(random), NextULong(random), oracle);
 }
+
+// The composed shape reuses XOR/OR/AND without introducing new effects or widths.
+var composeRandom = new Random(unchecked((int)0xC05E_0064));
+for (int i = 0; i < 20_049; i++)
+{
+    ulong left = i < edges.Length ? edges[i] : NextULong(composeRandom);
+    ulong right = i < edges.Length ? edges[(i + 1) % edges.Length] : NextULong(composeRandom);
+    ulong actual = Eval(composed, left, right);
+    Require(actual == composeOracle(left, right), $"ComposeU64 mismatch at ({left:x16}, {right:x16}).");
+    checkedPairs++;
+}
+string composedMutationSource = Source.Replace("(left ^ right) | (left & right)",
+    "(left & right) | (left & right)", StringComparison.Ordinal);
+HwDesign composedMutation = Design(Extract(TypeName, "ComposeU64", ["System.UInt64", "System.UInt64"],
+    "System.UInt64", composedMutationSource), "ComposeU64 XOR-to-AND mutation");
+Require(Eval(composedMutation, 0xC0, 0xA0) != composeOracle(0xC0, 0xA0),
+    "Held-out composition XOR-to-AND mutation was not observable.");
 
 // Mutation: XOR accidentally lowered as OR. Chosen overlapping masks distinguish the operators.
 string xorMutantSource = Source.Replace("public static ulong XorU64(ulong left, ulong right) => left ^ right;",
@@ -274,7 +305,7 @@ catch (ArgumentException)
 Require(overloadedRefused,
     "User-defined overloaded XOR must refuse pure scalar lowering.");
 
-Console.WriteLine($"PASS full-width 64-bit bitwise: six exact i64/u64 methods; {checkedPairs} independent C# oracle pairs; alpha-rename and metamorphic checks; XOR→OR mutation detected; effectful, mixed-signature, overloaded forms refused; CandidateOnly/sourceRevision=NotEstablished; strict canonical HWIR/RTL=NotRun.");
+Console.WriteLine($"PASS full-width 64-bit bitwise/composition: six exact i64/u64 methods plus held-out composed u64; {checkedPairs} independent C# oracle pairs; alpha-rename and metamorphic checks; XOR→OR mutation detected; effectful, mixed-signature, overloaded forms refused; CandidateOnly/sourceRevision=NotEstablished; strict canonical HWIR/RTL=NotRun.");
 
 void Check(string method, ulong left, ulong right, Func<ulong, ulong, ulong> oracle)
 {

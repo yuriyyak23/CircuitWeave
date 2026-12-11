@@ -429,3 +429,4 @@ FodyWeavers.xsd
 
 # Local legacy workspace files
 /Legacy/
+/schemas/fixtures/
