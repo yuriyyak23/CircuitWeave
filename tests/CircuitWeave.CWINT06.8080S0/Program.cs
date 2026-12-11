@@ -187,13 +187,17 @@ else if (File.Exists(Path.Combine(runRoot, "roslyn-request.json")))
 {
     roslynRequestBytes = ReadRunArtifact("roslyn-request.json");
 }
+string selectedMethodSignature;
 using (JsonDocument result = JsonDocument.Parse(roslynResultBytes))
-    Require(result.RootElement.GetProperty("candidateStatus").GetString() == "CandidateOnly" &&
-            result.RootElement.GetProperty("prototypeBinding").GetProperty("MethodSignature").GetString() ==
-                "GetLow(System.UInt16):System.Byte" &&
-            result.RootElement.GetProperty("cscInputsManifestSha256").GetString() ==
+{
+    JsonElement resultRoot = result.RootElement;
+    selectedMethodSignature = resultRoot.GetProperty("prototypeBinding").GetProperty("MethodSignature").GetString()!;
+    Require(resultRoot.GetProperty("candidateStatus").GetString() == "CandidateOnly" &&
+            (selectedMethodSignature is "GetLow(System.UInt16):System.Byte" or "GetValue(System.Byte,System.Byte):System.UInt16") &&
+            resultRoot.GetProperty("cscInputsManifestSha256").GetString() ==
                 manifest.GetProperty("cscInputs").GetProperty("sha256").GetString(),
-        "same-run GetLow Roslyn result or compiler-input binding is invalid");
+        "same-run GetLow/GetValue Roslyn result or compiler-input binding is invalid");
+}
 using JsonDocument buildReceipt = JsonDocument.Parse(receiptBytes);
 byte[] builtAssemblyBytes = ReadRunArtifact("emu8080.Core.dll");
 Require(builtAssemblyBytes.Length == buildReceipt.RootElement.GetProperty("assemblyBytes").GetInt32() &&
@@ -273,7 +277,7 @@ bool HandoffJoinMatches(string expectedRequestSha, byte[]? expectedRequestBytes)
     parsedHandoff.Binding.RoslynSymbolSha256 == prototypeBinding.GetProperty("RoslynSymbolSha256").GetString() &&
     parsedHandoff.Binding.SourcePath == sourceRows.Single(row => row.Path == parsedHandoff.Binding.SourcePath).Path &&
     parsedHandoff.Binding.DeclaringType == "emu8080.Core.Utils" &&
-    parsedHandoff.Binding.MethodSignature == "GetLow(System.UInt16):System.Byte" &&
+    parsedHandoff.Binding.MethodSignature == selectedMethodSignature &&
     parsedHandoff.Binding.SourceRevision == "NotEstablished" &&
     parsedHandoff.Binding.CanonicalHwirStatus == "NotRun";
 string resultRequestSha = handoffResult.GetProperty("requestSha256").GetString()!;
@@ -411,10 +415,10 @@ if (roslynRequestBytes is not null)
     Require(ReadStrings("MetadataOnlyReferences").SequenceEqual(
         referenceRows.Select(row => "sha256:" + row.Sha256), StringComparer.Ordinal),
         "Roslyn request metadata companions differ from the exact Csc reference capture");
-    string selectedMethod = "emu8080.Core.Utils.GetLow(System.UInt16):System.Byte";
+    string selectedMethod = "emu8080.Core.Utils." + selectedMethodSignature;
     Require(ReadStrings("OwnedBodyReferences").SequenceEqual([selectedMethod], StringComparer.Ordinal) &&
             ReadStrings("RootSelectors").SequenceEqual([selectedMethod], StringComparer.Ordinal),
-        "Roslyn request does not select exactly the captured owned GetLow symbol");
+        "Roslyn request does not select exactly the captured owned method");
     string languageVersion = capture.GetProperty("languageVersion").GetString()!;
     string roslynVersion = typeof(CSharpCompilation).Assembly.GetName().Version!.ToString();
     Require(MatchesPinnedToolchain(toolchainRequest, sdkVersion, languageVersion, roslynVersion),
@@ -540,8 +544,10 @@ for (int value = 0; value <= ushort.MaxValue; value++)
 {
     ushort input = (ushort)value;
     byte expected = lowOracle(input);
+    bool selectedRunCandidateMatches = selectedMethodSignature != "GetLow(System.UInt16):System.Byte" ||
+        (byte)Evaluate(decodedCandidateDesign, input) == expected;
     Require((byte)Evaluate(low, input) == expected && (byte)Evaluate(lowRenamed, input) == expected &&
-            builtLow(input) == expected,
+            builtLow(input) == expected && selectedRunCandidateMatches,
         $"GetLow mismatch at 0x{input:x4}");
 }
 HwDesign lowMask = BuildCandidate("GetLow", "System.UInt16", "System.Byte", 8,
@@ -596,8 +602,10 @@ for (int lowByte = 0; lowByte <= byte.MaxValue; lowByte++)
 {
     byte hi = (byte)highByte, lo = (byte)lowByte;
     ushort expected = joinOracle(hi, lo);
+    bool selectedRunCandidateMatches = selectedMethodSignature != "GetValue(System.Byte,System.Byte):System.UInt16" ||
+        (ushort)Evaluate(decodedCandidateDesign, hi, lo) == expected;
     Require((ushort)Evaluate(join, hi, lo) == expected && (ushort)Evaluate(joinRenamed, hi, lo) == expected &&
-            builtJoin(hi, lo) == expected,
+            builtJoin(hi, lo) == expected && selectedRunCandidateMatches,
         $"GetValue mismatch for hi=0x{hi:x2}, lo=0x{lo:x2}");
 }
 HwDesign joinShift = BuildCandidate("GetValue", "System.Byte,System.Byte", "System.UInt16", 16,
@@ -616,7 +624,7 @@ Require(CompileFails("GetValue", "System.Byte,System.Byte", "System.UInt16", 16,
         ReplaceMethod(utilsText, "GetValue", "(ushort)", ""), "CS0266"),
     "removing GetValue narrowing must fail compilation with CS0266");
 
-Console.WriteLine($"8080 fresh S0 PASS run={runId} capture={captureSha} handoff={handoffSha}; exact source and owned-symbol joins passed; requestBytes={(roslynRequestBytes is null ? "NotRetained" : "VerifiedFromRunArtifact")}; typed request source/reference sets, owned/root selector, toolchain, and source-input digest match exact Csc capture; request-byte and wrong-request-SHA mutations refused; GetLow/GetHigh ushort domains=65536 each; GetValue byte-pair domain=65536; candidate, independent C# oracle, and isolated build assembly agreed; renamed-shape, mutation, and CS0266 checks passed; nested CandidatePayloadV1 byte reproduction and Prototype semantic revalidation passed; canonicalHwirSha256={canonicalDigest}; candidateDesignDigest={revalidatedCandidate.CandidateDesignDigest}; rawPayloadSha256={Sha(innerHwirBytes)}; strictValidation=Refused(HWI0301); materialized={(materializePath is null ? "NotRequested" : Path.GetFullPath(materializePath))}; candidateHwirV01Encoding=PrototypeValidated/CandidateOnly; sourceRevision=NotEstablished; runCanonicalHwirStatus=NotRun.");
+Console.WriteLine($"8080 fresh S0 PASS run={runId} method={selectedMethodSignature} capture={captureSha} handoff={handoffSha}; exact source and owned-symbol joins passed; requestBytes={(roslynRequestBytes is null ? "NotRetained" : "VerifiedFromRunArtifact")}; typed request source/reference sets, owned/root selector, toolchain, and source-input digest match exact Csc capture; request-byte and wrong-request-SHA mutations refused; GetLow/GetHigh ushort domains=65536 each; GetValue byte-pair domain=65536; exact same-run candidate, independent C# oracle, and isolated build assembly agreed for the selected method; renamed-shape, mutation, and CS0266 checks passed; nested CandidatePayloadV1 byte reproduction and Prototype semantic revalidation passed; canonicalHwirSha256={canonicalDigest}; candidateDesignDigest={revalidatedCandidate.CandidateDesignDigest}; rawPayloadSha256={Sha(innerHwirBytes)}; strictValidation=Refused(HWI0301); materialized={(materializePath is null ? "NotRequested" : Path.GetFullPath(materializePath))}; candidateHwirV01Encoding=PrototypeValidated/CandidateOnly; sourceRevision=NotEstablished; runCanonicalHwirStatus=NotRun.");
 
 bool CompileFails(string methodName, string parameterTypes, string returnType, int width,
     string changedUtils, string diagnosticCode)

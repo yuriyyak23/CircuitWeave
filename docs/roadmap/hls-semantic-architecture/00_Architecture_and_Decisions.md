@@ -2,6 +2,8 @@
 
 Status: **Proposed**. Owner: Core architecture, Contracts, Frontend, HWIR, Verification; Studio and HardwareBridge review consumer boundaries. Depends on existing capture and admission. Exit: reviewed decisions and compatibility plan, not implementation completion.
 
+The 2026-12-11 external architecture review is advisory, not an accepted decision or new authority. Its sections are cross-referenced to existing phases and slices in the [Core review mapping](../unified-refactoring/08_SEMANTIC_SLICES.md#advisory-architecture-review-mapping--2026-12-11); it does not amend A0–A2 or approve a contract change.
+
 ## Decision A0: preserve authority; introduce semantic levels
 
 Retain Roslyn-first exact capture (CIL/PE/PDB-aware for provenance); immutable Golden source; external hardware intent; one public portable HWIR; independent verification; pinned CIRCT backend. Golden is authoritative for functional observations, not automatically cycle accurate. Hardware intent is authoritative only within approved contracts and cannot contradict observable Golden behavior. In the CPU case, ISA bundling/SMT software scheduling is not circuit scheduling.

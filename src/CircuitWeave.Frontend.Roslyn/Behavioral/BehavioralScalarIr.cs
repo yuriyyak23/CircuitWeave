@@ -4,7 +4,7 @@ using Microsoft.CodeAnalysis;
 namespace CircuitWeave.Frontend.Roslyn.Behavioral;
 
 // Internal experiment only. These records are not serialized and are not a wire contract.
-internal enum BehavioralOpcode { Argument, Constant, Copy, Convert, Add, Subtract, Multiply, ShiftLeft, BitwiseAnd, BitwiseOr, BitwiseXor, Equal, NotEqual, LessThan, LessThanOrEqual, GreaterThan, GreaterThanOrEqual, UnaryPlus, Negate, OnesComplement, LogicalNot, Select }
+internal enum BehavioralOpcode { Argument, Constant, Copy, Convert, Add, Subtract, Multiply, ShiftLeft, ShiftRight, BitwiseAnd, BitwiseOr, BitwiseXor, Equal, NotEqual, LessThan, LessThanOrEqual, GreaterThan, GreaterThanOrEqual, UnaryPlus, Negate, OnesComplement, LogicalNot, Select }
 internal enum BehavioralConversionKind { SignExtend, ZeroExtend, Truncate, Reinterpret }
 
 internal sealed record BehavioralScalarType(string ClrType, int Width, bool IsSigned, bool IsBoolean);

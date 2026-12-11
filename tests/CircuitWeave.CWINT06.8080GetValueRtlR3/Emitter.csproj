@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType><TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable>
+    <RuntimeFrameworkVersion>11.0.1</RuntimeFrameworkVersion><TargetLatestRuntimePatch>false</TargetLatestRuntimePatch>
+    <SelfContained>true</SelfContained>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="Program.cs" />
+    <Reference Include="CircuitWeave.ToolBridge"><HintPath>../../src/CircuitWeave.ToolBridge/bin/Release/net11.0/CircuitWeave.ToolBridge.dll</HintPath></Reference>
+    <Reference Include="CircuitWeave.Backend.Abstractions"><HintPath>../../src/CircuitWeave.Backend.Abstractions/bin/Release/net11.0/CircuitWeave.Backend.Abstractions.dll</HintPath></Reference>
+    <Reference Include="CircuitWeave.Contracts"><HintPath>../../src/CircuitWeave.Contracts/bin/Release/net11.0/CircuitWeave.Contracts.dll</HintPath></Reference>
+  </ItemGroup>
+</Project>

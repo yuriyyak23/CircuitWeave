@@ -1,12 +1,19 @@
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using CircuitWeave.Cli;
 
 if (args.Length != 0)
 {
+    if (args[0] == "--emit-shared-synthetic-v1")
+    {
+        if (args.Length != 2) throw new ArgumentException("Use --emit-shared-synthetic-v1 <new-output-directory>.");
+        EmitSharedSyntheticFixture(args[1]);
+        return;
+    }
     if (args.Length != 3 || args[0] != "producer-verification")
-        throw new ArgumentException("Use no arguments for fixtures, or producer-verification <HB-receipt.json> <capture-root>.");
+        throw new ArgumentException("Use no arguments for fixtures, producer-verification <HB-receipt.json> <capture-root>, or --emit-shared-synthetic-v1 <new-output-directory>.");
     VerifyHardwareBridgeReceipt(args[1], args[2]);
     return;
 }
@@ -344,4 +351,312 @@ static JsonObject TargetItem(string kind, string identity, string path, string c
 static JsonObject Artifact(string path, byte[] bytes) => new() { ["path"] = path, ["bytes"] = bytes.Length, ["sha256"] = Sha(bytes) };
 static string Sha(ReadOnlySpan<byte> bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
 static void Require(bool condition, string message) { if (!condition) throw new InvalidOperationException(message); }
-sealed record Case(byte[] Manifest, byte[] Project, byte[] Assets, byte[] Csc, byte[] Target, IReadOnlyDictionary<string, ReadOnlyMemory<byte>> Images, CSharpHlsSameRunTargetInputsPinsV1 Pins);
+
+static void EmitSharedSyntheticFixture(string outputDirectory)
+{
+    string root = Path.GetFullPath(outputDirectory);
+    if (!Path.IsPathRooted(outputDirectory) || Directory.Exists(root) || File.Exists(root) ||
+        !Directory.Exists(Path.GetDirectoryName(root)))
+        throw new InvalidDataException("Shared fixture output must be a new absolute directory under an existing parent.");
+
+    SharedSyntheticFixture fixture = BuildSharedSyntheticFixture();
+    Require(CSharpHlsSameRunTargetInputsV1Reader.TryReadV3(fixture.Manifest, fixture.Project, fixture.Assets,
+        fixture.Csc, fixture.Target, fixture.RuntimeBundle, fixture.LoadObservation, fixture.RuntimeJoin,
+        fixture.Images, fixture.RuntimeImages, fixture.Pins, out CSharpHlsSameRunTargetInputsResultV1? result,
+        out string error), "Core v3 reader refused generated shared fixture: " + error);
+    Require(result is { Qualification: "DiagnosticOnly", Admission: "NotAdmitted", FinalAnalyzerItemCount: 10,
+        CscRootsMatchedFinalAnalyzerItems: 10, FinalAnalyzerItemCoverage: "Complete", CscAnalyzerRootCount: 10 },
+        "Core reader changed the synthetic fixture scope or 10-root crosswalk.");
+    var mutatedImages = new Dictionary<string, ReadOnlyMemory<byte>>(fixture.Images, StringComparer.Ordinal);
+    byte[] changedRoot = mutatedImages["inputs/root-00.bin"].ToArray();
+    changedRoot[0] ^= 0xff;
+    mutatedImages["inputs/root-00.bin"] = changedRoot;
+    Require(!CSharpHlsSameRunTargetInputsV1Reader.TryReadV3(fixture.Manifest, fixture.Project, fixture.Assets,
+        fixture.Csc, fixture.Target, fixture.RuntimeBundle, fixture.LoadObservation, fixture.RuntimeJoin,
+        mutatedImages, fixture.RuntimeImages, fixture.Pins, out _, out _),
+        "Core v3 reader accepted a mutated byte from the shared Csc-root image set.");
+
+    Directory.CreateDirectory(root);
+    void Write(string relativePath, ReadOnlySpan<byte> bytes)
+    {
+        string normalized = relativePath.Replace('/', Path.DirectorySeparatorChar);
+        string destination = Path.GetFullPath(Path.Combine(root, normalized));
+        string relation = Path.GetRelativePath(root, destination);
+        if (Path.IsPathRooted(relation) || relation == ".." || relation.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+            throw new InvalidDataException("Shared fixture output path escaped its fresh directory.");
+        Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+        using FileStream stream = new(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        stream.Write(bytes);
+    }
+
+    var documents = new JsonObject
+    {
+        ["runManifest"] = Pinned("run-manifest.json", fixture.Manifest),
+        ["projectCapture"] = Pinned("sdk-project-capture.json", fixture.Project),
+        ["projectAssets"] = Pinned("project.assets.json", fixture.Assets),
+        ["cscInputCapture"] = Pinned("csc-inputs/csc-input-capture.json", fixture.Csc),
+        ["targetInputCapture"] = Pinned("csc-target-input-capture.json", fixture.Target),
+        ["existingCrosswalk"] = Pinned("csc-analyzer-crosswalk.json", fixture.Crosswalk),
+        ["runtimeBundleManifest"] = Pinned("csc-runtime-image-bundle/manifest.json", fixture.RuntimeBundle),
+        ["loadObservation"] = Pinned("csc-managed-assembly-load-observation.json", fixture.LoadObservation),
+        ["runtimeJoin"] = Pinned("csc-runtime-load-join.json", fixture.RuntimeJoin)
+    };
+    var imageRows = new JsonArray();
+    foreach ((string path, ReadOnlyMemory<byte> bytes) in fixture.Images.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+    {
+        string storagePath = "images/" + path;
+        Write(storagePath, bytes.Span);
+        imageRows.Add(new JsonObject { ["path"] = path, ["storagePath"] = storagePath,
+            ["bytes"] = bytes.Length, ["sha256"] = Sha(bytes.Span) });
+    }
+    var runtimeRows = new JsonArray();
+    foreach ((string path, ReadOnlyMemory<byte> bytes) in fixture.RuntimeImages.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+    {
+        string storagePath = "runtime-images/" + path;
+        Write(storagePath, bytes.Span);
+        runtimeRows.Add(new JsonObject { ["path"] = path, ["storagePath"] = storagePath,
+            ["bytes"] = bytes.Length, ["sha256"] = Sha(bytes.Span) });
+    }
+    Write("run-manifest.json", fixture.Manifest);
+    Write("sdk-project-capture.json", fixture.Project);
+    Write("project.assets.json", fixture.Assets);
+    Write("csc-inputs/csc-input-capture.json", fixture.Csc);
+    Write("csc-target-input-capture.json", fixture.Target);
+    Write("csc-analyzer-crosswalk.json", fixture.Crosswalk);
+    Write("csc-runtime-image-bundle/manifest.json", fixture.RuntimeBundle);
+    Write("csc-managed-assembly-load-observation.json", fixture.LoadObservation);
+    Write("csc-runtime-load-join.json", fixture.RuntimeJoin);
+    byte[] index = JsonSerializer.SerializeToUtf8Bytes(new JsonObject
+    {
+        ["schema"] = "circuitweave.same-run-target-inputs-shared-synthetic-fixture/v1",
+        ["kind"] = "SyntheticFixtureOnly", ["runId"] = fixture.RunId, ["nodeKey"] = fixture.NodeKey,
+        ["documents"] = documents, ["images"] = imageRows, ["runtimeImages"] = runtimeRows,
+        ["coreReader"] = new JsonObject { ["qualification"] = result!.Qualification, ["admission"] = result.Admission,
+            ["dependencyClosure"] = "NotEstablished", ["callbacks"] = "NotEstablished",
+            ["acceptedZeroOutput"] = "NotEstablished", ["cscAnalyzerRoots"] = result.CscAnalyzerRootCount,
+            ["finalAnalyzerItems"] = result.FinalAnalyzerItemCount, ["matchedFinalItems"] = result.CscRootsMatchedFinalAnalyzerItems,
+            ["coverage"] = result.FinalAnalyzerItemCoverage, ["mutatedRootRefused"] = true }
+    }, new JsonSerializerOptions { WriteIndented = true });
+    Write("fixture-index.json", index);
+    Console.WriteLine($"PASS shared synthetic fixture: Core v3 reader {result!.CscAnalyzerRootCount}/10 roots, {result.FinalAnalyzerItemCount} final Analyzer rows; {fixture.Images.Count} small input images + one test-assembly runtime anchor; status {result.Qualification}/{result.Admission}; index {Sha(index)}");
+
+    static JsonObject Pinned(string path, ReadOnlySpan<byte> bytes) => new()
+    { ["path"] = path, ["bytes"] = bytes.Length, ["sha256"] = Sha(bytes) };
+}
+
+static SharedSyntheticFixture BuildSharedSyntheticFixture()
+{
+    const string runId = "fixture-csc-target-inputs-shared-v1";
+    const string nodeKey = "synthetic/fixture/net11.0/Release";
+    const string targetFramework = "net11.0";
+    const string configuration = "Release";
+    const string sdkVersion = "11.0.101";
+    const int processId = 4242;
+    byte[] projectImage = "synthetic-shared-fixture.csproj\n"u8.ToArray();
+    byte[] assets = "{}\n"u8.ToArray();
+    byte[] producer = "synthetic-csc-probe-v1"u8.ToArray();
+    byte[][] roots = Enumerable.Range(0, 10)
+        .Select(index => Encoding.UTF8.GetBytes($"synthetic-generator-root-{index:D2}-v1"))
+        .ToArray();
+    string projectSha = Sha(projectImage);
+    string responseSha = Sha("synthetic-csc-response-v1"u8);
+    string argvSha = Sha("synthetic-csc-argv-v1"u8);
+    var images = new Dictionary<string, ReadOnlyMemory<byte>>(StringComparer.Ordinal)
+    {
+        ["inputs/Project.csproj"] = projectImage,
+        ["inputs/project.assets.json"] = assets,
+        ["tool/CscLaunchProbe.exe"] = producer
+    };
+
+    var projectAnalyzerRows = new JsonArray();
+    for (int index = 0; index < 2; index++)
+        projectAnalyzerRows.Add(new JsonObject { ["path"] = $"project/analyzer-{index:D2}.dll",
+            ["sha256"] = Sha(roots[index]), ["base64"] = Convert.ToBase64String(roots[index]) });
+    byte[] project = JsonSerializer.SerializeToUtf8Bytes(new JsonObject
+    {
+        ["schemaVersion"] = "circuitweave.csharp-hls-sdk-project-capture/v7",
+        ["status"] = "CapturedSdkEvaluatedCompileItems", ["coverage"] = "ProjectEvaluated",
+        ["projectSha256"] = projectSha, ["targetFramework"] = targetFramework,
+        ["configuration"] = configuration, ["sdkVersion"] = sdkVersion,
+        ["snapshot"] = new JsonObject { ["coverage"] = "ProjectEvaluated", ["projectSha256"] = projectSha,
+            ["targetFramework"] = targetFramework,
+            ["generatorInputs"] = new JsonObject { ["analyzers"] = projectAnalyzerRows } }
+    });
+    byte[] csc = JsonSerializer.SerializeToUtf8Bytes(new JsonObject
+    {
+        ["schema"] = "circuitweave.8080-csc-input-capture/v1", ["projectSha256"] = projectSha,
+        ["targetFramework"] = targetFramework, ["configuration"] = configuration,
+        ["cscArgvSha256"] = argvSha,
+        ["analyzers"] = new JsonArray(roots.Select((bytes, index) => (JsonNode?)new JsonObject
+        { ["Path"] = $"analyzer/{index:D2}.dll", ["bytes"] = bytes.Length, ["Sha256"] = Sha(bytes) }).ToArray()),
+        ["generatedSources"] = new JsonObject { ["qualification"] = "DiagnosticOnly", ["admission"] = "NotAdmitted",
+            ["generatorCallbackObservation"] = "NotEstablished", ["acceptedZeroOutput"] = "NotEstablished" }
+    });
+
+    JsonObject ProjectItem(string path, string capturedPath, byte[] bytes) => new()
+    { ["path"] = path, ["capturedPath"] = capturedPath, ["byteLength"] = bytes.Length, ["sha256"] = Sha(bytes) };
+    JsonObject TargetItem(string kind, string identity, string path, string capturedPath, byte[] bytes) => new()
+    {
+        ["itemKind"] = kind, ["itemIdentity"] = identity, ["fullPath"] = path,
+        ["capturedPath"] = capturedPath, ["byteLength"] = bytes.Length, ["sha256"] = Sha(bytes),
+        ["nuGetPackageId"] = "Fixture.Synthetic", ["nuGetPackageVersion"] = "1.0.0"
+    };
+
+    var earlierItems = new JsonArray();
+    var finalItems = new JsonArray();
+    var rootRows = new JsonArray();
+    var crosswalkRows = new JsonArray();
+    for (int index = 0; index < roots.Length; index++)
+    {
+        byte[] bytes = roots[index];
+        string fullPath = $"C:/synthetic/Generator-{index:D2}.dll";
+        string earlyPath = $"inputs/phase0-{index:D2}.bin";
+        string finalPath = $"inputs/final-{index:D2}.bin";
+        string rootPath = $"inputs/root-{index:D2}.bin";
+        string cscPath = fullPath;
+        images.Add(earlyPath, bytes);
+        images.Add(finalPath, bytes);
+        images.Add(rootPath, bytes);
+        earlierItems.Add(TargetItem("Analyzer", $"Generator-{index:D2}.dll", fullPath, earlyPath, bytes));
+        JsonObject finalItem = TargetItem("Analyzer", $"Generator-{index:D2}.dll", fullPath, finalPath, bytes);
+        finalItems.Add(finalItem);
+        rootRows.Add(new JsonObject { ["fullPath"] = fullPath, ["capturedPath"] = rootPath,
+            ["byteLength"] = bytes.Length, ["sha256"] = Sha(bytes) });
+        crosswalkRows.Add(new JsonObject { ["cscRootPath"] = cscPath, ["cscRootByteLength"] = bytes.Length,
+            ["cscRootSha256"] = Sha(bytes), ["finalAnalyzerItemMatchCount"] = 1, ["status"] = "Complete",
+            ["finalAnalyzerItem"] = new JsonObject { ["itemKind"] = "Analyzer", ["itemIdentity"] = $"Generator-{index:D2}.dll",
+                ["fullPath"] = cscPath, ["capturedPath"] = finalPath, ["byteLength"] = bytes.Length,
+                ["sha256"] = Sha(bytes), ["nuGetPackageId"] = "Fixture.Synthetic", ["nuGetPackageVersion"] = "1.0.0" } });
+    }
+    string[] rootHashes = roots.Select(bytes => Sha(bytes)).ToArray();
+    byte[] target = JsonSerializer.SerializeToUtf8Bytes(new JsonObject
+    {
+        ["schema"] = "circuitweave.csharp-hls-csc-target-input-capture/v2",
+        ["qualification"] = "DiagnosticOnly", ["admission"] = "NotAdmitted", ["runId"] = runId,
+        ["nodeKey"] = nodeKey, ["captureBoundary"] = "same-build-invocation",
+        ["project"] = ProjectItem("C:/synthetic/Project.csproj", "inputs/Project.csproj", projectImage),
+        ["projectAssets"] = ProjectItem("C:/synthetic/obj/project.assets.json", "inputs/project.assets.json", assets),
+        ["targetFramework"] = targetFramework, ["configuration"] = configuration, ["sdkVersion"] = sdkVersion,
+        ["producerIdentity"] = new JsonObject { ["id"] = "hardwarebridge.csc-launch-probe/v1",
+            ["path"] = "C:/synthetic/CscLaunchProbe.exe", ["capturedPath"] = "tool/CscLaunchProbe.exe",
+            ["byteLength"] = producer.Length, ["sha256"] = Sha(producer) },
+        ["targets"] = new JsonArray
+        {
+            new JsonObject { ["name"] = "ResolveLockFileAnalyzers", ["startSequence"] = 1, ["completionSequence"] = 2,
+                ["result"] = "Success", ["exitCode"] = 0, ["outputsComplete"] = true, ["items"] = earlierItems },
+            new JsonObject { ["name"] = "ResolveTargetingPackAssets", ["startSequence"] = 3, ["completionSequence"] = 4,
+                ["result"] = "Success", ["exitCode"] = 0, ["outputsComplete"] = true, ["items"] = new JsonArray() },
+            new JsonObject { ["name"] = "BeforeCoreCompile", ["startSequence"] = 5, ["completionSequence"] = 6,
+                ["result"] = "Success", ["exitCode"] = 0, ["outputsComplete"] = true, ["items"] = finalItems }
+        },
+        ["analyzerRootCrosswalk"] = new JsonObject
+        {
+            ["schema"] = "circuitweave.hardwarebridge.csc-final-analyzer-root-crosswalk/v1",
+            ["qualification"] = "DiagnosticOnly", ["admission"] = "NotAdmitted", ["coverage"] = "Complete",
+            ["cscAnalyzerRootCount"] = roots.Length, ["finalAnalyzerItemCount"] = roots.Length,
+            ["matchedRootCount"] = roots.Length, ["missingRootCount"] = 0, ["extraFinalAnalyzerItemCount"] = 0,
+            ["dependencyClosure"] = "NotEstablished", ["sdkClosureComplete"] = false, ["rows"] = crosswalkRows
+        },
+        ["cscInvocation"] = new JsonObject { ["nodeKey"] = nodeKey, ["startSequence"] = 7,
+            ["pid"] = processId, ["childExitCode"] = 0, ["responseSha256"] = responseSha,
+            ["analyzerRootCount"] = roots.Length, ["analyzerRoots"] = rootRows }
+    });
+    byte[] assetsBytes = "{}\n"u8.ToArray();
+    byte[] crosswalk = JsonSerializer.SerializeToUtf8Bytes(new JsonObject
+    {
+        ["schema"] = "circuitweave.8080-csc-analyzer-crosswalk-observation/v1", ["status"] = "Refused",
+        ["accepted"] = false, ["runId"] = runId, ["projectSha256"] = projectSha,
+        ["sdkProjectCaptureSha256"] = Sha(project), ["cscInputsManifestSha256"] = Sha(csc),
+        ["cscArgvSha256"] = argvSha,
+        ["generatorInputs"] = new JsonObject { ["Status"] = "Refused", ["Accepted"] = false,
+            ["AnalyzerCoverage"] = "Incomplete", ["DependencyClosure"] = "NotEvaluated" }
+    });
+
+    byte[] runtimeImage = File.ReadAllBytes(typeof(CSharpHlsSameRunTargetInputsV1Reader).Assembly.Location);
+    string runtimeIdentity = CSharpHlsRuntimeBindingClosureDiagnosticV1.ReadAssemblyIdentity(runtimeImage);
+    string runtimePath = "C:/synthetic/sdk/Roslyn/bincore/CircuitWeave.Cli.dll";
+    string runtimeSha = Sha(runtimeImage);
+    byte[] loadObservation = JsonSerializer.SerializeToUtf8Bytes(new JsonObject
+    {
+        ["schema"] = "circuitweave.csc-managed-assembly-load-observation/v3", ["qualification"] = "DiagnosticOnly",
+        ["hashScope"] = "FileBytesHashed", ["terminal"] = new JsonObject { ["event"] = "ProcessExit", ["environmentExitCodeAtEvent"] = 0 },
+        ["processId"] = processId, ["processPath"] = "C:/synthetic/sdk/Roslyn/bincore/csc.exe",
+        ["commandLine"] = "csc.exe /noconfig @response.rsp", ["assemblyCount"] = 1,
+        ["maximumAssemblyCount"] = 4096, ["truncated"] = false,
+        ["assemblies"] = new JsonArray(new JsonObject { ["identity"] = runtimeIdentity, ["location"] = runtimePath,
+            ["fileByteLength"] = runtimeImage.Length, ["fileSha256"] = runtimeSha,
+            ["fileCaptureStatus"] = "FileBytesHashed", ["loadContextName"] = "Default" }),
+        ["binderEvents"] = new JsonArray(), ["binderEventsTruncated"] = false
+    });
+    string observationSha = Sha(loadObservation);
+    byte[] runtimeBundle = JsonSerializer.SerializeToUtf8Bytes(new JsonObject
+    {
+        ["schema"] = "circuitweave.8080-csc-runtime-image-bundle/v1", ["qualification"] = "DiagnosticOnly",
+        ["admission"] = "NotAdmitted", ["runId"] = runId, ["processId"] = processId,
+        ["loadObservationSha256"] = observationSha,
+        ["images"] = new JsonArray(new JsonObject { ["identity"] = runtimeIdentity, ["observedPath"] = runtimePath,
+            ["relativePath"] = "images/runtime-0000.dll", ["byteLength"] = runtimeImage.Length, ["sha256"] = runtimeSha })
+    });
+    byte[] runtimeJoin = MakeSharedRuntimeJoin(observationSha, processId, rootHashes);
+    var runtimeImages = new Dictionary<string, ReadOnlyMemory<byte>>(StringComparer.Ordinal)
+        { ["images/runtime-0000.dll"] = runtimeImage };
+
+    byte[] response = "synthetic-csc-response-v1"u8.ToArray();
+    byte[] argv = "synthetic-csc-argv-v1"u8.ToArray();
+    var manifest = new JsonObject
+    {
+        ["schema"] = "circuitweave.8080-captured-run/v7", ["runId"] = runId,
+        ["project"] = new JsonObject { ["sha256"] = projectSha },
+        ["sdkProjectCapture"] = Artifact("sdk-project-capture.json", project),
+        ["projectAssets"] = Artifact("project.assets.json", assetsBytes),
+        ["cscInputs"] = Artifact("csc-inputs/csc-input-capture.json", csc),
+        ["cscTargetInputCapture"] = Artifact("csc-target-input-capture.json", target),
+        ["cscAnalyzerCrosswalk"] = Artifact("csc-analyzer-crosswalk.json", crosswalk),
+        ["cscLaunchResponse"] = Artifact("csc-launch-response.rsp", response),
+        ["cscArgv"] = Artifact("csc-argv.bin", argv),
+        ["cscManagedAssemblyLoadObservation"] = new JsonObject { ["path"] = "csc-managed-assembly-load-observation.json",
+            ["sha256"] = observationSha, ["bytes"] = loadObservation.Length, ["processId"] = processId },
+        ["cscRuntimeLoadJoin"] = new JsonObject { ["path"] = "csc-runtime-load-join.json",
+            ["sha256"] = Sha(runtimeJoin), ["bytes"] = runtimeJoin.Length, ["status"] = "DiagnosticOnly" },
+        ["cscRuntimeImageBundle"] = Artifact("csc-runtime-image-bundle/manifest.json", runtimeBundle)
+    };
+    foreach (string field in new[] { "sourcePinDisposition", "msbuildImportObservation", "restoreRequest", "restoreReceipt",
+        "buildRequest", "sdkProjectCaptureObservation", "sdkProjectCaptureRequest", "buildLog", "cscCommand",
+        "cscLaunchProbeInputs", "cscLaunchObservation", "cscLoadHookInput", "cscLoadHookAssembly",
+        "cscLaunchObservationLog", "generatorObservation", "generatedOutputCapture", "buildReceipt",
+        "compiledAssembly", "roslynResult", "candidateHandoff" })
+        manifest[field] = null;
+
+    byte[] manifestBytes = JsonSerializer.SerializeToUtf8Bytes(manifest);
+    var pins = new CSharpHlsSameRunTargetInputsPinsV1(runId, Sha(manifestBytes), manifestBytes.Length,
+        Sha(project), project.Length, Sha(assetsBytes), assetsBytes.Length, Sha(csc), csc.Length, Sha(target), target.Length);
+    return new(runId, nodeKey, manifestBytes, project, assetsBytes, csc, target, crosswalk,
+        runtimeBundle, loadObservation, runtimeJoin,
+        new Dictionary<string, ReadOnlyMemory<byte>>(images, StringComparer.Ordinal), runtimeImages, pins);
+}
+
+static byte[] MakeSharedRuntimeJoin(string observationSha, int processId, IReadOnlyList<string> rootHashes)
+{
+    string[] hashes = rootHashes.Count > 0 ? rootHashes.ToArray() : throw new InvalidDataException("Synthetic fixture needs at least one analyzer root.");
+    return JsonSerializer.SerializeToUtf8Bytes(new
+    {
+        schema = "circuitweave.8080-csc-runtime-load-join/v1", qualification = "DiagnosticOnly",
+        status = "CapturedAnalyzerImagesObservedInPinnedCscChild", limitation = "Diagnostic load observation only",
+        buildRequestSha256 = new string('1', 64), cscCommandSha256 = new string('2', 64), cscToolSha256 = new string('3', 64),
+        cscChildPid = processId, responseSha256 = new string('4', 64), observationSha256 = observationSha,
+        observationArtifact = "csc-managed-assembly-load-observation.json", cscAnalyzerInputCount = hashes.Length,
+        cscAnalyzerInputSha256s = hashes, observedAnalyzerInputCount = hashes.Length,
+        observedAnalyzerInputSha256s = hashes, generatorCallbacks = "NotEstablished",
+        generatedOutputManifestSha256 = new string('6', 64), generatedOutputFiles = 0, generatedOutputBytes = 0,
+        generatedOutputCaptureStatus = "DiagnosticOnly/NotAdmitted", generatedOutputCaptureReceipt = (object?)null,
+        generatedOutputCaptureAttemptReceipt = (object?)null, generatedOutputEvidenceRefusal = (object?)null,
+        generatorCallbackObservation = "NotEstablished", acceptedZeroOutput = "NotEstablished"
+    });
+}
+
+sealed record SharedSyntheticFixture(string RunId, string NodeKey, byte[] Manifest, byte[] Project, byte[] Assets,
+    byte[] Csc, byte[] Target, byte[] Crosswalk, byte[] RuntimeBundle, byte[] LoadObservation, byte[] RuntimeJoin,
+    IReadOnlyDictionary<string, ReadOnlyMemory<byte>> Images, IReadOnlyDictionary<string, ReadOnlyMemory<byte>> RuntimeImages,
+    CSharpHlsSameRunTargetInputsPinsV1 Pins);
+sealed record Case(byte[] Manifest, byte[] Project, byte[] Assets, byte[] Csc, byte[] Target,
+    IReadOnlyDictionary<string, ReadOnlyMemory<byte>> Images, CSharpHlsSameRunTargetInputsPinsV1 Pins);

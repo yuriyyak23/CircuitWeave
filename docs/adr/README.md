@@ -33,6 +33,7 @@ Changes that alter source matching, hardware semantics, clock/memory behavior or
 - [ADR-0022 — Imported MSBuild edge effects in exact capture](ADR-0022-imported-msbuild-edge-effects.md) — proposed; current HardwareBridge imports remain refused
 - [ADR-0023 — Validation modes for captured C# HLS](ADR-0023-validation-modes.md) — proposed for Core, HardwareBridge and Studio owner review
 - [ADR-0024 — File-scoped source origin and project revision](ADR-0024-file-scoped-source-origin.md) — proposed; current bindings and strict readers are unchanged
+- [ADR-0025 — Ordered multi-port scalar source-to-HWIR-to-RTL lineage](ADR-0025-multiport-source-hwir-rtl-lineage.md) — proposed; no schema, reader, writer, signer, or admission change is approved
 
 ## Active research
 

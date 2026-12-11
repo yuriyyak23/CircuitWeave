@@ -59,6 +59,7 @@ internal sealed class BehavioralScalarExpressionLowerer(
                     BinaryOperatorKind.Subtract => BehavioralOpcode.Subtract,
                     BinaryOperatorKind.Multiply => BehavioralOpcode.Multiply,
                     BinaryOperatorKind.LeftShift => BehavioralOpcode.ShiftLeft,
+                    BinaryOperatorKind.RightShift => BehavioralOpcode.ShiftRight,
                     BinaryOperatorKind.And => BehavioralOpcode.BitwiseAnd,
                     BinaryOperatorKind.Or => BehavioralOpcode.BitwiseOr,
                     BinaryOperatorKind.ExclusiveOr => BehavioralOpcode.BitwiseXor,
@@ -72,11 +73,11 @@ internal sealed class BehavioralScalarExpressionLowerer(
                 };
                 if (opcode is null || binary.LeftOperand.Type is null || binary.RightOperand.Type is null)
                     throw new BehavioralExpressionRefusalException("Unsupported binary operation, overload, or mixed-width operands.");
-                if (opcode == BehavioralOpcode.ShiftLeft)
+                if (opcode is BehavioralOpcode.ShiftLeft or BehavioralOpcode.ShiftRight)
                 {
                     if (!SymbolEqualityComparer.Default.Equals(binary.LeftOperand.Type, binary.Type) ||
                         binary.RightOperand.Type.SpecialType != SpecialType.System_Int32 || type.Width is not (32 or 64))
-                        throw new BehavioralExpressionRefusalException("Only built-in int32-count left shifts over int32/int64 values are supported.");
+                        throw new BehavioralExpressionRefusalException("Only built-in int32-count shifts over int32/int64 values are supported.");
                     return emit(opcode.Value, [Lower(binary.LeftOperand), Lower(binary.RightOperand)], type, binary, null, null, null);
                 }
                 if (!SymbolEqualityComparer.Default.Equals(binary.LeftOperand.Type, binary.RightOperand.Type))
