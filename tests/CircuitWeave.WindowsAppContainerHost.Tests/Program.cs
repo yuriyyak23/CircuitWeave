@@ -292,6 +292,12 @@ if (args.Length == 1 && args[0] == "csc-target-input-bundle-v2-fixture")
 }
 
 string? runArtifactsDirectory = null;
+string targetSelector = Environment.GetEnvironmentVariable("CW_8080_TARGET_SELECTOR") ?? "GetLow";
+if (targetSelector is not ("GetLow" or "GetValue"))
+{
+    Console.Error.WriteLine("CW_8080_TARGET_SELECTOR must be GetLow or GetValue.");
+    return 2;
+}
 if (Environment.GetEnvironmentVariable("CW_RUN_8080_OFFLINE_RESTORE") == "1")
 {
     string artifactRoot = Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), "artifacts", "csharp-hls"));
@@ -2310,21 +2316,29 @@ if (targetInputCaptureVersion is not ("1" or "2"))
             Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(projectPath))), "ProjectEvaluated", "SdkDefaults",
             nullableMode: "disable", implicitUsingsMode: "disable",
             languageVersion: "15.0", outputType: "Library");
-        const string getLowSelector = "emu8080.Core.Utils.GetLow(System.UInt16):System.Byte";
+        (string selector, string[] parameterTypes, string returnType, string bindingId, string moduleName, string semanticId, int resultWidth) =
+            targetSelector switch
+            {
+                "GetLow" => ("emu8080.Core.Utils.GetLow(System.UInt16):System.Byte", new[] { "System.UInt16" }, "System.Byte",
+                    "8080-getlow-u16-candidate", "get_low_u16", "candidate.scalar.low-byte", 8),
+                "GetValue" => ("emu8080.Core.Utils.GetValue(System.Byte,System.Byte):System.UInt16", new[] { "System.Byte", "System.Byte" }, "System.UInt16",
+                    "8080-getvalue-u8-u8-candidate", "get_value_u8_u8", "candidate.scalar.byte-pair-compose", 16),
+                _ => throw new InvalidDataException("CW_8080_TARGET_SELECTOR must be GetLow or GetValue.")
+            };
         var roslynToolchain = new HwToolchainIdentity(sdkVersion, "15.0", "hwp-scalar-v1", "circt",
             typeof(Microsoft.CodeAnalysis.CSharp.CSharpCompilation).Assembly.GetName().Version!.ToString());
-        HardwareSourceRequest roslynRequest = pinnedRoslynInputs.CreateRequest(roslynToolchain, getLowSelector);
+        HardwareSourceRequest roslynRequest = pinnedRoslynInputs.CreateRequest(roslynToolchain, selector);
         HardwareBindingEntry roslynBinding = new()
         {
-            BindingId = "8080-getlow-u16-candidate",
+            BindingId = bindingId,
             Revision = 1,
             Status = HwBindingStatus.Proposed,
             Source = pinnedRoslynInputs.DescribeSource("C:\\Users\\Yuriy\\Desktop\\8080-emulator-net-master", "NotEstablished",
-                "emu8080.Core.Utils", "GetLow", ["System.UInt16"], "System.Byte"),
+                "emu8080.Core.Utils", targetSelector, parameterTypes, returnType),
             Hardware = new HardwareBindingHardware
             {
-                ModuleName = "get_low_u16", Kind = "combinational", SemanticId = "candidate.scalar.low-byte",
-                ResultWidth = 8, Signedness = "unsigned", Overflow = "wrap", LatencyCycles = 0, InitiationInterval = 1
+                ModuleName = moduleName, Kind = "combinational", SemanticId = semanticId,
+                ResultWidth = resultWidth, Signedness = "unsigned", Overflow = "wrap", LatencyCycles = 0, InitiationInterval = 1
             },
             Implementation = new HardwareBindingImplementation { Kind = "candidate" },
             Policy = new HardwareBindingPolicy { LanguageProfile = "hwp-scalar-v1", Target = "portable" },
@@ -2438,7 +2452,7 @@ if (targetInputCaptureVersion is not ("1" or "2"))
         PersistArtifact("CW_8080_ROSLYN_RESULT_DEST", roslynResultBytes);
         PersistArtifact("CW_8080_ROSLYN_HANDOFF_DEST", prototypeHandoffBytes);
         Console.WriteLine("APP_CONTAINER_8080_ROSLYN_RESULT " + Encoding.UTF8.GetString(roslynResultBytes));
-        Console.WriteLine("PASS CandidateOnly Roslyn extracted and semantically checked GetLow(ushort) from captured Csc bytes; canonical HWIR remains NotRun because v0.1 requires a pinned commit.");
+        Console.WriteLine($"PASS CandidateOnly Roslyn extracted and semantically checked {targetSelector} from captured Csc bytes; canonical HWIR remains NotRun because v0.1 requires a pinned commit.");
         Console.WriteLine("APP_CONTAINER_8080_CSC_INPUTS " + JsonSerializer.Serialize(new
         {
             cscInputsManifestSha256, cscCommandSha256, sourceCount = sourceInputRows.Count,
