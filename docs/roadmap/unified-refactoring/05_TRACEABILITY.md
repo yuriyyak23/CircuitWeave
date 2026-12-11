@@ -2,6 +2,21 @@
 
 [Общий план](README.md). Новые U0–U8 описывают порядок рефакторинга, а не новые номера исходных требований. P0–P10 исторических milestones, P00–P14/P15 пакеты и Studio P0–P10 — разные пространства имён. Аналогично M0–M14 modernization и M0–M5 из CW-INT cross-project acceptance — не одно и то же. Текущие реализации и evidence смотрите в [Core STATUS](../../current/STATUS.md); эта таблица сохраняет source-ID traceability, а не дублирует receipts.
 
+## Внешний архитектурный обзор 2026-12-11
+
+Обзор является design input и не задаёт проектных разрешений, принятых ADR или новых acceptance IDs. Его рекомендации распределены по существующим фазам и срезам, чтобы сохранить общий backlog и исходные owners.
+
+| Рекомендация обзора | Существующий scope | Условие прослеживаемости |
+|---|---|---|
+| Внутренний Behavioral IR с typed values, CFG/SSA, source origins и effects до выбора hardware resources | Core Phase 01, U4, S1/S2, CW-INT-06 | Внутренний экспериментальный boundary; фиксировать exact symbols, conversion/width/signedness/overflow, dominance, block arguments, effects/faults и typed refusals. Публичный HWIR contract не меняется автоматически. |
+| Постепенная миграция shape recognizers и единая operation-semantics model | U4, S1/S2, CW-INT-06, Phase 01 | Новый general case должен компилироваться через общую семантику. Оставшиеся method-specific routes явно ограничены compatibility, intrinsic/IP или оптимизацией и имеют parity/refusal coverage. |
+| Порядок C# effects, regions/alias, guards and fault-aware speculation | Core Phases 02/03, U5, S3/S4, ADR-0020/0021 | Зафиксировать observable order, alias/memory effects и fault domain до lowering. ADR-0021 ROM scope остаётся future profile; guard lowering требует equivalence fixtures. |
+| Общие backend primitives при отдельных admission, provenance, resource budget и status contracts | Phase 05, U6, CW-INT-08 | Операционное parity перед удалением старого lowering; shared implementation не меняет strict binder, validator, CandidateOnly boundary или P02/P06 authority. |
+| CIRCT SSP/API как feasibility, scheduling and benchmark pathway | Phase 04, U5, U6-CW-H/IP | Версия инструмента и формат задачи pin; независимый verifier проверяет ограничения и решение. CLI, library API и SSP interchange сравниваются как варианты исследования, не как существующая поддержка. |
+| Generalization corpus с эквивалентными C# shapes и non-8080 composition pairs | Phase 07, U7-E1, S8, M6/M7 | Каждый profile содержит supported/refused scope, independent oracle, boundary/mutation cases и отдельный не-8080 пример; RTL одного benchmark не закрывает profile. |
+
+Детализация этого mapping находится в [Core plan](03_CIRCUITWEAVE_CORE.md), [исполнительных пакетах](07_EXECUTION_PACKAGES.md) и [семантических срезах](08_SEMANTIC_SLICES.md). Изменение приоритета не переносит implementation evidence, owners' review или qualification на этот обзор.
+
 ## Карта старых требований
 
 | Исходная группа | Новые фазы | Что сохраняется |

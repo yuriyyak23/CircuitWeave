@@ -10,7 +10,7 @@ Proposed logical vocabulary (not DTO names or schema):
 - Module/function identity: exact captured symbol, specialization key, entry/exit, arguments/results, owned call graph, finite parameter values.
 - Basic block: stable ID, typed block arguments, ordered operations, terminator (branch, conditional, return, explicit fault); no implicit fallthrough.
 - Value: bit width, semantic signedness, CLR/source type, representation type and origin; aggregates have explicit fields/layout where admitted. No implicit host-size or endian inference.
-- Operation: opcode, typed operands/results, conversion and overflow rules, guard, source origins, effect summary, possible fault, semantic profile.
+- Operation: a typed operation family with operands/results, width, signedness, conversion and overflow rules, guard, source origins, effects, possible faults and profile. A proposed semantics registry defines the required fields, legal combinations, interpreter behavior and supported materialization for each family. Unsupported or incomplete combinations receive a typed refusal at the applicable boundary.
 - Region/effect: read/write/allocate (bounded), state access, I/O/channel, external call/fault; region identity and ordering tokens/edges for potentially aliasing and observable effects. Pure operations have no hidden memory or fault effects.
 - Loop: natural loop header/latch/exits, induction and recurrence facts, bound evidence; retain CFG semantics even when recognizing structured loops. Irreducible or unbounded loops initially refuse.
 - Call: statically resolved owned target or approved IP/intrinsic contract, argument order and effect/fault summary; recursion/virtual dispatch initially refused unless a later bounded specialization is proven.

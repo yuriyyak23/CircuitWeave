@@ -20,7 +20,7 @@ Each slice: versioned accepted/refused profile; semantic contract and exact owne
 
 ## Independent benchmark corpus
 
-Each benchmark has at least one independent implementation or renaming/source-shape variation, exact frozen source and intent, accepted/refused subset, boundary and randomized/metamorphic cases, fault/negative/mutation cases and expected observation relation. Fixture names are not admission evidence.
+Freeze exact source and intent for each benchmark. Record admitted and refused cases, boundary and seeded inputs, metamorphic relations, fault and mutation vectors, and the expected observations. For each admitted semantic capability, pair the 8080 slice with an independent problem using the same operations. Run equivalent source shapes and a held-out composition through the same production entry point with the frontend revision frozen. Compare C# oracle behavior and the available Behavioral IR, HWIR and emitted RTL layers. Report each layer independently, including typed refusal and unavailable evidence. The [semantic slice matrix](../unified-refactoring/08_SEMANTIC_SLICES.md) defines the scoped pairs and checks.
 
 | Benchmark | Main semantic axis | Earliest relevant slice (not coverage claim) |
 |---|---|---|

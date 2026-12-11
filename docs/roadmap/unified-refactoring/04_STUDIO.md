@@ -16,6 +16,7 @@
 ## U2-ST — входы проекта (import phases 01–03/07)
 - [ ] .sln/.csproj, TFM/configuration, выбранный root и external intent, доступные реальные capture facts; предупреждения неполной цепочки SDK/approval не прячут отсутствующие references или generated code. Не исправлять самостоятельно граф MSBuild или source map.
 - [ ] Отображать per-node diagnostics, actual versions, dirty state и snapshot identity; action restore/capture только по явной команде в безопасном окружении. Не объявлять отсутствие генератора по факту его незапуска.
+- [ ] Core owns Roslyn compilation, exact symbol binding, semantic admission and lowering. Studio показывает captured source and producer-owned results; syntax coloring/navigation не превращаются в второй semantic frontend. Не вычислять эффекты, aliasing, schedule или source→RTL mapping из текста C#.
 - Выход: свежий P 8080 request передан в Core и отражён в UI, либо сохранён точный отказ. Нужен HB U2 и Core U2.
 
 ## U3-ST — публикация и просмотр M8-P (import phases 04–06; M6-P verification по запросу)
@@ -31,20 +32,20 @@
 |---|---|
 | 01 Sources | Actual captured sources, roots, CFG/callgraph, scope и причины unsupported; частичный mapping не достраивать |
 | 02 Bindings & IP | Intent, версии, hard constraints/objectives/preferences, IP width/timing/clock/memory contracts; запрос изменения → новая Core build |
-| 03 HWIR | Отдельные behavioral/scheduled/structural projections только от Core; graph/diagnostics и точный source link где есть |
+| 03 HWIR | Behavioral/effect/schedule/structural views только из producer-owned versioned Core artifacts; Studio может строить отображение и навигацию, но не восстанавливает семантику из C# и не пересчитывает schedule. Graph/diagnostics и точный source link только где они закреплены |
 | 04 Optimization | Schedule Explorer, resources, pass journal, alternatives и объяснения infeasible; estimated/actual отдельно |
 | 05 SystemVerilog | Producer-owned Design Set, exact top, include/define/unit ordering; missing RTL не скрывает HWIR |
 | 06 Simulation | Выбор Golden/HWIR/RTL/device по capability, общие stimuli и trace relation; независимость наблюдений |
 | 07 Verification | V0–V7, scope, контрпримеры, NotRun/Refused/Passed; подпись и independent evidence только если фактически проверены |
 | 08 Physical Design | Явный target/constraints/tool availability, measured/estimated PPA и scoped outcome; не повышать report-only |
 
-U4 зависит от CW S1/S2, U5 от CW S3–S5, U6 от CW S6/S7, только для соответствующих viewers. Структурный дизайн не нуждается в фиктивных behavioral/schedule stages. Не обязывать пользователя проходить все восемь стадий для просмотра.
+U4 зависит от CW S1/S2, U5 от CW S3–S5, U6 от CW S6/S7, только для соответствующих viewers. Структурный дизайн не нуждается в фиктивных behavioral/schedule stages. Не обязывать пользователя проходить все восемь стадий для просмотра. Внутренний Behavioral IR и effect/temporal model остаются Core design work, не публичным Studio API; вопрос о дополнительной versioned projection и её стабильности проходит через существующую ADR-последовательность. До такого решения неизвестное обязательное schema отказывается, а отсутствующая необязательная view обозначается unavailable.
 
 ## U7-ST — Engineering, жизненный цикл и производительность
-- [ ] Replay фиксированного снимка, режим/lock/version compatibility, cold/warm load, large graph paging, repeated/cancelled runs; no mixed publications.
+- [ ] Replay фиксированного снимка, режим/lock/version compatibility, cold/warm load, large graph paging, repeated/cancelled runs; no mixed publications. Время loader/render/replay отделять от Core capture, lowering, emitter и verification.
 - [ ] M9: Starting→Running→Cancelling→CleaningUp→terminal, gate до фактического завершения process tree и cleanup. Progress из telemetry, иначе indeterminate; timeout/refusal честны. Безопасность внешних инструментов одинакова в P/E/Q, не запускать их автоматически из неподтверждённого файла.
 - [ ] M10/M11/M12: DSE, сравнение scoped alternatives, schedule explorer и общий simulation workspace, кэш чтения по immutable IDs, никаких синтетических метрик PPA. M14 Windows/WSL capabilities registry, tool unavailable NotRun.
-- Выход: повторяемые тесты producer/consumer, lifecycle negative, stale/corrupt/mixed inputs, explicit external action и actual exit. Замер времени без фиктивной оценки ускорения.
+- Выход: повторяемые тесты producer/consumer, lifecycle negative, stale/corrupt/mixed inputs, explicit external action и actual exit. Benchmark указывает точные fixture/source bytes, revision, profile, tool identity, cold/warm scope и измеряемую границу; correctness/equivalence результаты не подменяют производительность и наоборот. Замер времени без фиктивной оценки ускорения.
 
 ## U8-ST — Qualification
 - [ ] Утверждённый host profile, чистое deployment и проверенная custody/изоляция по существующим требованиям. Новый полный M6-Q/M8-Q handoff одного запуска и независимые Core receipts; Studio читает, не утверждает сама.
