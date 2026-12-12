@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://circuitweave.dev/schemas/linux-rtl-candidate-receipt.v2.schema.json",
+  "title": "CircuitWeave Linux RTL candidate receipt v2",
+  "description": "Proposed raw reader contract for bounded Prototype emitter receipts. A valid document remains CandidateOnly and is not qualified evidence.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema", "qualification", "requestedMode", "effectiveMode", "runId",
+    "requestSha256", "invocationSha256", "sourceSha256", "selectedSymbolSha256",
+    "mlirSha256", "mlirBytes", "toolchainPackageArchiveSha256", "emitterSha256",
+    "bubblewrapSha256", "launcherSha256", "outputFile", "outputSha256", "outputBytes",
+    "stdoutSha256", "stderrSha256", "exitCode", "cgroupPath", "cpuMax", "memoryMax",
+    "pidsMax", "memorySwapMax", "cgroupCleanup", "isolation", "profileStatus",
+    "profileSha256", "provenanceGaps"
+  ],
+  "properties": {
+    "schema": { "const": "circuitweave.linux-rtl-candidate-receipt/v2" },
+    "qualification": { "const": "CandidateOnly" },
+    "requestedMode": { "const": "Prototype" },
+    "effectiveMode": { "const": "Prototype" },
+    "runId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9_.-]+$" },
+    "requestSha256": { "$ref": "#/$defs/sha256" },
+    "invocationSha256": { "$ref": "#/$defs/sha256" },
+    "sourceSha256": { "$ref": "#/$defs/sha256" },
+    "selectedSymbolSha256": { "$ref": "#/$defs/sha256" },
+    "mlirSha256": { "$ref": "#/$defs/sha256" },
+    "mlirBytes": { "type": "integer", "minimum": 1, "maximum": 4194304 },
+    "toolchainPackageArchiveSha256": { "$ref": "#/$defs/sha256" },
+    "emitterSha256": { "$ref": "#/$defs/sha256" },
+    "bubblewrapSha256": { "$ref": "#/$defs/sha256" },
+    "launcherSha256": { "$ref": "#/$defs/sha256" },
+    "outputFile": { "const": "candidate.sv" },
+    "outputSha256": { "$ref": "#/$defs/sha256" },
+    "outputBytes": { "type": "integer", "minimum": 1, "maximum": 16777216 },
+    "stdoutSha256": { "$ref": "#/$defs/sha256" },
+    "stderrSha256": { "$ref": "#/$defs/sha256" },
+    "exitCode": { "const": 0 },
+    "cgroupPath": { "type": "string", "minLength": 1, "maxLength": 4096, "pattern": "^/sys/fs/cgroup/cw\\.slice/.+$" },
+    "cpuMax": { "type": "string", "maxLength": 18, "pattern": "^(1000|[1-9][0-9]{3,4}|100000) (10000|[1-9][0-9]{4,5}|1000000)$", "description": "Quota must be 1000..100000 micros and period 10000..1000000 micros, matching the pinned v2 profile limits." },
+    "memoryMax": { "type": "string", "maxLength": 10, "pattern": "^[1-9][0-9]{7,9}$", "description": "Decimal bytes; the semantic reader constrains this to the profile range 16777216..2147483648." },
+    "pidsMax": { "type": "string", "maxLength": 3, "pattern": "^[1-9][0-9]{0,2}$", "description": "Decimal process count; the semantic reader constrains this to 1..128." },
+    "memorySwapMax": { "const": "0" },
+    "cgroupCleanup": { "const": "PopulatedZeroAndRemoved" },
+    "isolation": { "const": "cgroup-v2+bubblewrap" },
+    "profileStatus": { "const": "Proposed" },
+    "profileSha256": { "$ref": "#/$defs/sha256" },
+    "provenanceGaps": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 16,
+      "uniqueItems": true,
+      "items": { "type": "string", "minLength": 1, "maxLength": 256 }
+    }
+  },
+  "$defs": {
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+  }
+}

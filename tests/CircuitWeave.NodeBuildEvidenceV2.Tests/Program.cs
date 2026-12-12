@@ -29,6 +29,14 @@ ExpectRefusal("out-of-order-phase", source, item =>
 });
 ExpectRefusal("qualification-promotion", source, item => item.Observation["qualification"] = "Engineering");
 ExpectRefusal("admission-promotion", source, item => item.Observation["admission"] = "Admitted");
+ExpectRefusal("unknown-contract-version", source, item => item.Observation["schema"] = "circuitweave.csharp-hls-node-build-evidence/v3");
+V2Case pinnedUnknownVersion = Clone(source);
+pinnedUnknownVersion.Observation["schema"] = "circuitweave.csharp-hls-node-build-evidence/v3";
+pinnedUnknownVersion.ObservationBytesRefresh();
+Require(pinnedUnknownVersion.ObservationBytes.Length == 4839 &&
+    Sha(pinnedUnknownVersion.ObservationBytes) == "76d3449b14dbf383ee2a2868282a08faec9860d3d5d2f93b78b422a6b24e26d7",
+    "The shared v3 unknown-contract mutation bytes drifted.");
+Require(!TryRead(pinnedUnknownVersion, out _, out _), "The pinned v3 unknown-contract mutation was accepted.");
 ExpectRefusal("nonzero-csc-exit", source, item => item.Observation["cscInvocation"]!["exitCode"] = 1);
 ExpectRefusal("csc-argv-capture-mismatch", source, item => ReplaceCapture(item, "92511674500df89a1b4e4c591162a1c7dec7d1ea272ac7ea8c4f8dbb9ce16464", new string('0', 64)));
 ExpectRefusal("csc-captured-path-mismatch", source, item => ReplaceCapture(item, "Sample One.cs", "Sample Two.cs"));
@@ -43,7 +51,7 @@ V2Case duplicateProperty = Clone(source);
 duplicateProperty.ObservationBytes = System.Text.Encoding.UTF8.GetBytes(duplicateJson);
 Require(!TryRead(duplicateProperty, out _, out _), "duplicate JSON property accepted");
 
-Console.WriteLine("NodeBuildEvidence v2 shared synthetic fixtures passed: positive fixture and 17 refusal mutations; response/Csc-capture paths, bytes, argv pin, and defines correlate; result remains DiagnosticOnly/NotAdmitted; Csc consumption and analyzer dependency closure are NotEstablished.");
+Console.WriteLine("NodeBuildEvidence v2 shared synthetic fixtures passed: positive fixture and 18 refusal mutations; unsupported contract versions, response/Csc-capture paths, bytes, argv pin, and defines correlate; result remains DiagnosticOnly/NotAdmitted; Csc consumption and analyzer dependency closure are NotEstablished.");
 
 static V2Case LoadCase(string fixtureRoot)
 {

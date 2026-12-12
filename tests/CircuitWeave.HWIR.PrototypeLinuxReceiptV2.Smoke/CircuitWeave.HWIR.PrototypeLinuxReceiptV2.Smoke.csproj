@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/CircuitWeave.HWIR/CircuitWeave.HWIR.csproj" />
+    <None Include="../../schemas/fixtures/csharp-hls-prototype-linux-emitter-receipt-v2/fixture-manifest.json" Link="Fixtures/fixture-manifest.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../schemas/fixtures/csharp-hls-prototype-linux-emitter-receipt-v2/expected-pins.json" Link="Fixtures/expected-pins.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../schemas/fixtures/csharp-hls-prototype-linux-emitter-receipt-v2/positive.json" Link="Fixtures/positive.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../schemas/fixtures/csharp-hls-prototype-linux-emitter-receipt-v2/mutations.json" Link="Fixtures/mutations.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../schemas/fixtures/csharp-hls-prototype-linux-emitter-receipt-v2/input.mlir" Link="Fixtures/input.mlir" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../schemas/fixtures/csharp-hls-prototype-linux-emitter-receipt-v2/candidate.sv" Link="Fixtures/candidate.sv" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../schemas/linux-rtl-candidate-receipt.v2.schema.json" Link="Schemas/linux-rtl-candidate-receipt.v2.schema.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

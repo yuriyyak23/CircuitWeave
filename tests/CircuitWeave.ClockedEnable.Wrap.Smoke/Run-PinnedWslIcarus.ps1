@@ -13,6 +13,7 @@ $rtlPath = Join-Path $candidateRoot 'counter.sv'
 $bench = Join-Path $PSScriptRoot 'WrapCounterVectors.sv'
 $log = Join-Path $out 'simulation.log'
 $simulationResultPath = Join-Path $out 'simulation-result.json'
+$sourceManifestPath = Join-Path $out 'source-manifest.json'
 $cases = [System.Collections.Generic.List[object]]::new()
 
 Push-Location $repo
@@ -48,19 +49,24 @@ try {
         if ($LASTEXITCODE -ne 0 -or -not $path.StartsWith('/mnt/')) { throw 'Cannot map simulator input/output through WSL.' }
     }
 
-    function Run-Sim([string]$Name, [string]$Rtl, [bool]$ExpectPass) {
+    function Run-Sim([string]$Name, [string]$Rtl, [bool]$ExpectPass, [string]$ExpectedFailurePattern = 'FATAL', [string]$Bench = $linuxBench) {
         $simLinux = "$linuxOut/$Name.vvp"
-        $compile = @(& wsl.exe --exec /bin/bash -c 'export TMPDIR="$1"; shift; exec "$@"' -- $linuxOut /usr/bin/iverilog -g2012 -s wrap_counter_tb -o $simLinux $Rtl $linuxBench 2>&1)
+        $compile = @(& wsl.exe --exec /bin/bash -c 'export TMPDIR="$1"; shift; exec "$@"' -- $linuxOut /usr/bin/iverilog -g2012 -s wrap_counter_tb -o $simLinux $Rtl $Bench 2>&1)
         $compileCode = $LASTEXITCODE
         if ($compileCode -ne 0) { throw "Icarus compile failed for ${Name}: $($compile -join "`n")" }
         $run = @(& wsl.exe --exec /bin/bash -c 'export TMPDIR="$1"; shift; exec "$@"' -- $linuxOut /usr/bin/vvp $simLinux ("+vectors=" + $linuxVectors) 2>&1)
         $runCode = $LASTEXITCODE
         if ($ExpectPass -and $runCode -ne 0) { throw "Candidate simulation failed: $($run -join "`n")" }
-        if (-not $ExpectPass -and ($runCode -eq 0 -or (($run -join "`n") -notmatch 'FATAL'))) {
+        if (-not $ExpectPass -and ($runCode -eq 0 -or (($run -join "`n") -notmatch $ExpectedFailurePattern))) {
             throw "Mutant survived: $Name; output=$($run -join "`n")"
         }
+        if (-not $ExpectPass -and $Name -eq 'mutant-next-state-output' -and
+            (($run -join "`n") -notmatch 'counter cycle 0 pre-edge:')) {
+            throw "Next-state output mutation did not fail at the first pre-edge observation: $($run -join "`n")"
+        }
         $cases.Add([ordered]@{ name = $Name; compileExitCode = $compileCode; simulationExitCode = $runCode;
-            expectedDisposition = $(if ($ExpectPass) { 'Pass' } else { 'MutationDetected' }); output = ($run -join "`n") })
+            expectedDisposition = $(if ($ExpectPass) { 'Pass' } else { 'MutationDetected' });
+            expectedFailurePattern = $(if ($ExpectPass) { $null } else { $ExpectedFailurePattern }); output = ($run -join "`n") })
         Add-Content -LiteralPath $log -Value ("CASE={0} COMPILE_EXIT={1} SIMULATION_EXIT={2}`n{3}" -f $Name,$compileCode,$runCode,($run -join "`n"))
         Write-Output "PASS $Name compile=$compileCode simulation=$runCode"
     }
@@ -81,6 +87,20 @@ try {
     [IO.File]::WriteAllText($saturatingPath, $saturating, [Text.UTF8Encoding]::new($false))
     $linuxSaturating = (& wsl.exe --exec /usr/bin/wslpath -a $saturatingPath).Trim()
     Run-Sim 'mutant-saturating' $linuxSaturating $false
+
+    $nextStateOutput = $original.Replace('assign count_out = count_q;', 'assign count_out = count_next;', [StringComparison]::Ordinal)
+    if ($nextStateOutput -eq $original) { throw 'Pre-edge output mutation did not match emitted RTL.' }
+    $nextStateOutputPath = Join-Path $out 'mutant-next-state-output.sv'
+    [IO.File]::WriteAllText($nextStateOutputPath, $nextStateOutput, [Text.UTF8Encoding]::new($false))
+    $linuxNextStateOutput = (& wsl.exe --exec /usr/bin/wslpath -a $nextStateOutputPath).Trim()
+    $benchOriginal = Get-Content -LiteralPath $bench -Raw
+    $nextStateBenchText = [regex]::Replace($benchOriginal,
+        '(?s)    if \(count_out !== 64''hffffffffffffffff\)\s+\$fatal\(1, "initial count expected=ffffffffffffffff actual=%016h", count_out\);', '')
+    if ($nextStateBenchText -match 'initial count expected=') { throw 'Could not isolate startup observation for next-state output mutant.' }
+    $nextStateBench = Join-Path $out 'mutant-next-state-output-tb.sv'
+    [IO.File]::WriteAllText($nextStateBench, $nextStateBenchText, [Text.UTF8Encoding]::new($false))
+    $linuxNextStateBench = (& wsl.exe --exec /usr/bin/wslpath -a $nextStateBench).Trim()
+    Run-Sim 'mutant-next-state-output' $linuxNextStateOutput $false 'counter cycle 0 pre-edge:' $linuxNextStateBench
 
     $candidateSummaryPath = Join-Path $candidateRoot 'candidate-summary.json'
     $candidateSummary = Get-Content -LiteralPath $candidateSummaryPath -Raw | ConvertFrom-Json
@@ -104,12 +124,27 @@ try {
             vectorsSha256 = (Get-FileHash -LiteralPath $argsFile -Algorithm SHA256).Hash.ToLowerInvariant()
             vectorCount = @(Get-Content -LiteralPath $argsFile).Count
         }
+        wrapperScriptSha256 = (Get-FileHash -LiteralPath $PSCommandPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        sourceManifest = 'source-manifest.json'
         cases = @($cases.ToArray())
         physicalInitialization = 'NotEstablished'
         csharpStateLowering = 'NotRun'
         s3Closure = 'NotEstablished'
     }
     $result | ConvertTo-Json -Depth 16 | Set-Content -LiteralPath $simulationResultPath -Encoding utf8NoBOM
+    $rtlCopy = Join-Path $out 'candidate-emitted.sv'
+    $vectorsCopy = Join-Path $out 'candidate-vectors.txt'
+    Copy-Item -LiteralPath $rtlPath -Destination $rtlCopy
+    Copy-Item -LiteralPath $argsFile -Destination $vectorsCopy
+    $sourceManifest = [ordered]@{
+        wrapperScript = [ordered]@{ path = (Resolve-Path -LiteralPath $PSCommandPath).Path; sha256 = $result.wrapperScriptSha256 }
+        project = [ordered]@{ path = $project; sha256 = (Get-FileHash -LiteralPath $project -Algorithm SHA256).Hash.ToLowerInvariant() }
+        generator = [ordered]@{ path = (Join-Path $PSScriptRoot 'Program.cs'); sha256 = (Get-FileHash -LiteralPath (Join-Path $PSScriptRoot 'Program.cs') -Algorithm SHA256).Hash.ToLowerInvariant() }
+        testbench = [ordered]@{ path = $bench; sha256 = (Get-FileHash -LiteralPath $bench -Algorithm SHA256).Hash.ToLowerInvariant() }
+        emittedRtl = [ordered]@{ path = 'candidate-emitted.sv'; sha256 = (Get-FileHash -LiteralPath $rtlCopy -Algorithm SHA256).Hash.ToLowerInvariant(); length = (Get-Item -LiteralPath $rtlCopy).Length }
+        vectors = [ordered]@{ path = 'candidate-vectors.txt'; sha256 = (Get-FileHash -LiteralPath $vectorsCopy -Algorithm SHA256).Hash.ToLowerInvariant(); length = (Get-Item -LiteralPath $vectorsCopy).Length; count = @(Get-Content -LiteralPath $vectorsCopy).Count }
+    }
+    $sourceManifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $sourceManifestPath -Encoding utf8NoBOM
     $global:LASTEXITCODE = 0
     Write-Output 'PASS all clocked wrap candidate and mutation simulations; results and pins written to simulation-result.json.'
 } finally {

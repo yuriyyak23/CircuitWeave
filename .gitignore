@@ -429,4 +429,6 @@ FodyWeavers.xsd
 
 # Local legacy workspace files
 /Legacy/
-/schemas/fixtures/
+/schemas/fixtures/*
+!/schemas/fixtures/csharp-hls-prototype-linux-emitter-receipt-v2/
+!/schemas/fixtures/csharp-hls-prototype-linux-emitter-receipt-v2/**

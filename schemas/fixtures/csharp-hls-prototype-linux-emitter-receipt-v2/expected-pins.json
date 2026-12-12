@@ -1,0 +1,45 @@
+{
+  "schema": "circuitweave.linux-rtl-candidate-receipt-fixture-pins/v1",
+  "fixtureScope": "SyntheticOnly_Not8080Evidence",
+  "qualification": "CandidateOnly",
+  "admission": "DiagnosticOnly",
+  "receiptSchema": "circuitweave.linux-rtl-candidate-receipt/v2",
+  "readerSchema": "../../linux-rtl-candidate-receipt.v2.schema.json",
+  "readerSchemaSha256": "984e4c8b2b7ef36d1728fbf10957782fb3bd3943e17913ef562b0fa8aa6d87fe",
+  "requiredReceiptValues": {
+    "qualification": "CandidateOnly",
+    "requestedMode": "Prototype",
+    "effectiveMode": "Prototype",
+    "profileStatus": "Proposed",
+    "profileSha256": "9999999999999999999999999999999999999999999999999999999999999999",
+    "outputFile": "candidate.sv",
+    "exitCode": 0,
+    "cgroupCleanup": "PopulatedZeroAndRemoved",
+    "isolation": "cgroup-v2+bubblewrap"
+  },
+  "files": [
+    {
+      "path": "positive.json",
+      "bytes": 1935,
+      "sha256": "ca681660af00306327a6261cd06d773a9a700183357ad978cde63f0c3a5f2b1e"
+    },
+    {
+      "path": "input.mlir",
+      "bytes": 108,
+      "sha256": "517067ef2c8e3b13589fabca504520ec86036a9480229f03e0ef94a321a44154"
+    },
+    {
+      "path": "candidate.sv",
+      "bytes": 97,
+      "sha256": "13b79ec329100beea71cf163f1f46c2f7f64be9af0b7c4de5af63e840a783b59"
+    },
+    {
+      "path": "mutations.json",
+      "bytes": 1751,
+      "sha256": "a045eac067996731538eff4164964c8ed77810a13d69c59de04cb244e517ba79"
+    }
+  ],
+  "inputBoundBytes": 4194304,
+  "outputBoundBytes": 16777216,
+  "disposition": "No producer execution, artifact publication, U2/U3 route, source-to-RTL lineage, or hardware result is established."
+}

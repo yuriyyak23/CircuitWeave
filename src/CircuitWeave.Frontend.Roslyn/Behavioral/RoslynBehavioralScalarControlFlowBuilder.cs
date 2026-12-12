@@ -67,8 +67,6 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
                     ? "entry"
                     : "b" + block.Ordinal.ToString(System.Globalization.CultureInfo.InvariantCulture));
 
-            string semanticText = declaration.SyntaxTree.GetText(cancellationToken).ToString();
-            string semanticTextSha256 = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(semanticText)));
             var plans = new Dictionary<BasicBlock,
                 (BehavioralTerminatorKind Kind, BasicBlock? TrueTarget, BasicBlock? FalseTarget, IOperation? Value)>();
             var expectedPredecessors = sourceBlocks.ToDictionary(block => block, _ => new List<BasicBlock>());
@@ -171,75 +169,7 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
             }
             if (!Visit(firstBlock) || reachable.Count != sourceBlocks.Length)
                 return Refuse("Pure branch-return CFG must be fully reachable and acyclic.");
-
-            var instructionsByBlock = sourceBlocks.ToDictionary(block => block, _ => new List<BehavioralInstruction>());
-            var allInstructions = new List<BehavioralInstruction>();
-            var arguments = new Dictionary<IParameterSymbol, string>(SymbolEqualityComparer.Default);
-            List<BehavioralInstruction> activeBlock = instructionsByBlock[firstBlock];
-            int nextIdentity = 0;
-            BehavioralOrigin Origin(SyntaxNode syntax) => new(declaration.SyntaxTree.FilePath ?? "", syntax.SpanStart, syntax.Span.Length);
-            string Emit(BehavioralOpcode opcode, IReadOnlyList<string> operands, BehavioralScalarType type,
-                SyntaxNode syntax, BigInteger? constant = null, int? argumentOrdinal = null,
-                BehavioralConversionKind? conversionKind = null)
-            {
-                if (allInstructions.Count >= maxInstructions)
-                    throw new ControlFlowRefusalException("CFG instruction budget exceeded.");
-                string id = "v" + nextIdentity++.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                var instruction = new BehavioralInstruction(id, opcode, operands, type, constant, Origin(syntax),
-                    argumentOrdinal, conversionKind);
-                activeBlock.Add(instruction);
-                allInstructions.Add(instruction);
-                return id;
-            }
-            string EmitOperation(BehavioralOpcode opcode, IReadOnlyList<string> operands, BehavioralScalarType type,
-                IOperation operation, BigInteger? constant = null, int? argumentOrdinal = null,
-                BehavioralConversionKind? conversionKind = null) =>
-                Emit(opcode, operands, type, operation.Syntax, constant, argumentOrdinal, conversionKind);
-
-            foreach (IParameterSymbol parameter in method.Parameters)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (parameter.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(cancellationToken) is not SyntaxNode parameterSyntax ||
-                    RoslynBehavioralScalarBuilder.ScalarType(parameter.Type) is not { } type)
-                    return Refuse("Exact parameter syntax or scalar type is unavailable.");
-                string argument = Emit(BehavioralOpcode.Argument, [], type, parameterSyntax, argumentOrdinal: parameter.Ordinal);
-                arguments.Add(parameter, argument);
-            }
-
-            var expressionLowerer = new BehavioralScalarExpressionLowerer(EmitOperation,
-                new Dictionary<ILocalSymbol, string>(SymbolEqualityComparer.Default), arguments, cancellationToken);
-            string Lower(IOperation operation) => expressionLowerer.Lower(operation);
-
-            var loweredValues = new Dictionary<BasicBlock, string>();
-            foreach (BasicBlock block in sourceBlocks)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                activeBlock = instructionsByBlock[block];
-                if (plans[block].Value is { } valueOperation)
-                    loweredValues.Add(block, Lower(valueOperation));
-            }
-
-            string Id(BasicBlock block) => sourceIds[block];
-            var function = new BehavioralScalarControlFlowFunction(
-                method.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat), semanticTextSha256, "entry",
-                method.Parameters.Select(parameter => RoslynBehavioralScalarBuilder.ScalarType(parameter.Type)!).ToArray(),
-                sourceBlocks.Select(block =>
-                {
-                    var plan = plans[block];
-                    BehavioralTerminator terminator = plan.Kind switch
-                    {
-                        BehavioralTerminatorKind.Branch => new(plan.Kind, null, Id(plan.TrueTarget!), null, null),
-                        BehavioralTerminatorKind.ConditionalBranch => new(plan.Kind, loweredValues[block],
-                            Id(plan.TrueTarget!), Id(plan.FalseTarget!), null),
-                        BehavioralTerminatorKind.Return => new(plan.Kind, null, null, null, loweredValues[block]),
-                        _ => throw new ControlFlowRefusalException("Unsupported branch-return terminator.")
-                    };
-                    return new BehavioralBasicBlock(Id(block), instructionsByBlock[block], terminator);
-                }).ToArray(),
-                [], returnType);
-            if (!new BehavioralScalarIrValidator(maxInstructions).Validate(function, out string? validationError))
-                return Refuse(validationError ?? "Direct-return CFG BIR validator refused the graph.");
-            return new(function, null, null);
+            return BuildPureAssignmentCfg(compilation, method, cancellationToken);
         }
         catch (OperationCanceledException) { throw; }
         catch (BehavioralExpressionRefusalException exception) { return Refuse(exception.Message); }
@@ -399,80 +329,7 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
             if (!Visit(root) || reachable.Count != sourceBlocks.Length)
                 return Refuse("Nested assignment-join CFG must be fully reachable and acyclic.");
 
-            string semanticText = declaration.SyntaxTree.GetText(cancellationToken).ToString();
-            string semanticTextSha256 = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(semanticText)));
-            var instructionsByBlock = sourceBlocks.ToDictionary(block => block, _ => new List<BehavioralInstruction>());
-            var allInstructions = new List<BehavioralInstruction>();
-            var arguments = new Dictionary<IParameterSymbol, string>(SymbolEqualityComparer.Default);
-            List<BehavioralInstruction> activeBlock = instructionsByBlock[root];
-            int nextIdentity = 0;
-            BehavioralOrigin Origin(SyntaxNode syntax) => new(declaration.SyntaxTree.FilePath ?? "", syntax.SpanStart, syntax.Span.Length);
-            string Emit(BehavioralOpcode opcode, IReadOnlyList<string> operands, BehavioralScalarType type,
-                SyntaxNode syntax, BigInteger? constant = null, int? argumentOrdinal = null,
-                BehavioralConversionKind? conversionKind = null)
-            {
-                if (allInstructions.Count >= maxInstructions)
-                    throw new ControlFlowRefusalException("CFG instruction budget exceeded.");
-                string id = "v" + nextIdentity++.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                var instruction = new BehavioralInstruction(id, opcode, operands, type, constant, Origin(syntax),
-                    argumentOrdinal, conversionKind);
-                activeBlock.Add(instruction);
-                allInstructions.Add(instruction);
-                return id;
-            }
-            string EmitOperation(BehavioralOpcode opcode, IReadOnlyList<string> operands, BehavioralScalarType type,
-                IOperation operation, BigInteger? constant = null, int? argumentOrdinal = null,
-                BehavioralConversionKind? conversionKind = null) =>
-                Emit(opcode, operands, type, operation.Syntax, constant, argumentOrdinal, conversionKind);
-            foreach (IParameterSymbol parameter in method.Parameters)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (parameter.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(cancellationToken) is not SyntaxNode parameterSyntax ||
-                    RoslynBehavioralScalarBuilder.ScalarType(parameter.Type) is not { } type)
-                    return Refuse("Exact parameter syntax or scalar type is unavailable.");
-                arguments.Add(parameter, Emit(BehavioralOpcode.Argument, [], type, parameterSyntax,
-                    argumentOrdinal: parameter.Ordinal));
-            }
-            string Lower(IOperation operation) => new BehavioralScalarExpressionLowerer(EmitOperation,
-                new Dictionary<ILocalSymbol, string>(SymbolEqualityComparer.Default), arguments, cancellationToken).Lower(operation);
-            activeBlock = instructionsByBlock[root];
-            string rootCondition = Lower(root.BranchValue!);
-            activeBlock = instructionsByBlock[nested];
-            string nestedCondition = Lower(nested.BranchValue!);
-            var incoming = new Dictionary<string, string>(StringComparer.Ordinal);
-            foreach (BasicBlock leaf in leaves)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                activeBlock = instructionsByBlock[leaf];
-                incoming.Add(leaf == directLeaf ? "direct" : leaf == nestedTargets.True ? "nestedTrue" : "nestedFalse",
-                    Lower(assignments[leaf].Value));
-            }
-
-            string Id(BasicBlock block) => ReferenceEquals(block, root) ? "entry" :
-                ReferenceEquals(block, nested) ? "nested" : ReferenceEquals(block, join) ? "join" :
-                ReferenceEquals(block, directLeaf) ? "direct" : ReferenceEquals(block, nestedTargets.True) ? "nestedTrue" : "nestedFalse";
-            var blockArgument = new BehavioralBlockArgument("merge", "join",
-                RoslynBehavioralScalarBuilder.ScalarType(mergedLocal!.Type)!, incoming);
-            var function = new BehavioralScalarControlFlowFunction(
-                method.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat), semanticTextSha256, "entry",
-                method.Parameters.Select(parameter => RoslynBehavioralScalarBuilder.ScalarType(parameter.Type)!).ToArray(),
-                sourceBlocks.Select(block =>
-                {
-                    var instructions = instructionsByBlock[block];
-                    BehavioralTerminator terminator = ReferenceEquals(block, root)
-                        ? new(BehavioralTerminatorKind.ConditionalBranch, rootCondition,
-                            Id(rootTargets.True), Id(rootTargets.False), null)
-                        : ReferenceEquals(block, nested)
-                            ? new(BehavioralTerminatorKind.ConditionalBranch, nestedCondition,
-                                Id(nestedTargets.True), Id(nestedTargets.False), null)
-                            : ReferenceEquals(block, join)
-                                ? new(BehavioralTerminatorKind.Return, null, null, null, "merge")
-                                : new(BehavioralTerminatorKind.Branch, null, "join", null, null);
-                    return new BehavioralBasicBlock(Id(block), instructions, terminator);
-                }).ToArray(), [blockArgument], returnType);
-            if (!new BehavioralScalarIrValidator(maxInstructions).Validate(function, out string? validationError))
-                return Refuse(validationError ?? "Nested assignment-join BIR validator refused the graph.");
-            return new(function, null, null);
+            return BuildPureAssignmentCfg(compilation, method, cancellationToken);
         }
         catch (OperationCanceledException) { throw; }
         catch (BehavioralExpressionRefusalException exception) { return Refuse(exception.Message); }

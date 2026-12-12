@@ -1,0 +1,50 @@
+{
+  "schema": "circuitweave.shared-fixture-inventory/v1",
+  "fixtureId": "csharp-hls-prototype-linux-emitter-receipt-v2",
+  "fixtureScope": "SyntheticOnly_Not8080Evidence",
+  "qualification": "CandidateOnly",
+  "admission": "DiagnosticOnly",
+  "receiptSchemaVersion": "circuitweave.linux-rtl-candidate-receipt/v2",
+  "readerSchema": {
+    "path": "../../linux-rtl-candidate-receipt.v2.schema.json",
+    "sha256": "984e4c8b2b7ef36d1728fbf10957782fb3bd3943e17913ef562b0fa8aa6d87fe"
+  },
+  "externalPins": "expected-pins.json",
+  "mutationCorpus": "mutations.json",
+  "exactInventory": {
+    "files": [
+      {
+        "path": "candidate.sv",
+        "bytes": 97,
+        "sha256": "13b79ec329100beea71cf163f1f46c2f7f64be9af0b7c4de5af63e840a783b59"
+      },
+      {
+        "path": "expected-pins.json",
+        "bytes": 1627,
+        "sha256": "a039508b93e23e9829c696cd7cbbc6947cacfacca12a2058d8831c58735eef76"
+      },
+      {
+        "path": "input.mlir",
+        "bytes": 108,
+        "sha256": "517067ef2c8e3b13589fabca504520ec86036a9480229f03e0ef94a321a44154"
+      },
+      {
+        "path": "mutations.json",
+        "bytes": 1751,
+        "sha256": "a045eac067996731538eff4164964c8ed77810a13d69c59de04cb244e517ba79"
+      },
+      {
+        "path": "positive.json",
+        "bytes": 1935,
+        "sha256": "ca681660af00306327a6261cd06d773a9a700183357ad978cde63f0c3a5f2b1e"
+      }
+    ],
+    "manifestSelfRule": "The exact directory entry set is the listed files plus fixture-manifest.json; the manifest's own SHA-256 is externally pinned by the consumer/CI."
+  },
+  "limits": {
+    "mlirBytesMaximum": 4194304,
+    "outputBytesMaximum": 16777216,
+    "outputFile": "candidate.sv"
+  },
+  "disposition": "Fixture data only. No emitter run, runtime provenance, RTL qualification, publication, or hardware result is asserted."
+}

@@ -1,0 +1,27 @@
+{
+  "schema": "circuitweave.linux-rtl-candidate-receipt-fixture-mutations/v1",
+  "scope": "SyntheticOnly_Not8080Evidence",
+  "qualification": "CandidateOnly",
+  "admission": "DiagnosticOnly",
+  "expectedResult": "refuse",
+  "cases": [
+    { "id": "unknown-receipt-version", "path": "/schema", "value": "circuitweave.linux-rtl-candidate-receipt/v3" },
+    { "id": "qualification-promotion", "path": "/qualification", "value": "Qualified" },
+    { "id": "requested-mode-mismatch", "path": "/requestedMode", "value": "Engineering" },
+    { "id": "effective-mode-mismatch", "path": "/effectiveMode", "value": "Engineering" },
+    { "id": "uppercase-sha", "path": "/requestSha256", "value": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" },
+    { "id": "short-sha", "path": "/sourceSha256", "value": "abc" },
+    { "id": "empty-mlir", "path": "/mlirBytes", "value": 0 },
+    { "id": "oversized-mlir", "path": "/mlirBytes", "value": 16777217 },
+    { "id": "output-path-traversal", "path": "/outputFile", "value": "../candidate.sv" },
+    { "id": "empty-output", "path": "/outputBytes", "value": 0 },
+    { "id": "oversized-output", "path": "/outputBytes", "value": 16777217 },
+    { "id": "nonzero-exit", "path": "/exitCode", "value": 1 },
+    { "id": "unsafe-cgroup-root", "path": "/cgroupPath", "value": "/tmp/cgroup" },
+    { "id": "cleanup-not-established", "path": "/cgroupCleanup", "value": "NotRun" },
+    { "id": "isolation-mismatch", "path": "/isolation", "value": "none" },
+    { "id": "profile-promotion", "path": "/profileStatus", "value": "Accepted" },
+    { "id": "unknown-property", "path": "/unexpected", "value": true },
+    { "id": "missing-required-property", "path": "/provenanceGaps", "operation": "remove" }
+  ]
+}
