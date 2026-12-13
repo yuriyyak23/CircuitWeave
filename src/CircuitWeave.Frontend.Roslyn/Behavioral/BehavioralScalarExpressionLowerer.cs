@@ -1,5 +1,6 @@
 using System.Numerics;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.FlowAnalysis;
 using Microsoft.CodeAnalysis.Operations;
 
 namespace CircuitWeave.Frontend.Roslyn.Behavioral;
@@ -10,7 +11,8 @@ internal sealed class BehavioralScalarExpressionLowerer(
         BigInteger?, int?, BehavioralConversionKind?, string> emit,
     Dictionary<ILocalSymbol, string> locals,
     Dictionary<IParameterSymbol, string> arguments,
-    CancellationToken cancellationToken)
+    CancellationToken cancellationToken,
+    Dictionary<CaptureId, (string Value, BehavioralScalarType Type)>? captures = null)
 {
     public string Lower(IOperation operation)
     {
@@ -31,6 +33,20 @@ internal sealed class BehavioralScalarExpressionLowerer(
                 return argument;
             case ILocalReferenceOperation local when locals.TryGetValue(local.Local, out string? current):
                 return current;
+            case IFlowCaptureReferenceOperation captureReference:
+                if (captures is null)
+                    throw new BehavioralExpressionRefusalException(
+                        $"Unsupported operation kind {operation.Kind}.");
+                if (captureReference.IsInitialization)
+                    throw new BehavioralExpressionRefusalException(
+                        "Flow-capture initialization through an out argument is unsupported.");
+                if (!captures.TryGetValue(captureReference.Id, out var captured))
+                    throw new BehavioralExpressionRefusalException(
+                        "Flow-capture reference is unavailable in the current CFG block state.");
+                if (RoslynBehavioralScalarBuilder.ScalarType(captureReference.Type) != captured.Type)
+                    throw new BehavioralExpressionRefusalException(
+                        "Flow-capture reference type does not match its exact capture definition.");
+                return captured.Value;
             case ILiteralOperation literal when literal.ConstantValue.HasValue:
                 return emit(BehavioralOpcode.Constant, [], type, literal, ConstantBits(literal.ConstantValue.Value!, type), null, null);
             case IConversionOperation conversion when conversion.Conversion.IsIdentity &&

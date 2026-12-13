@@ -22,13 +22,28 @@ The available RTL ToolBridge profile is Proposed and non-authorizing; its verifi
 
 ## Owners and review questions
 
-- **Core/Behavioral IR:** define internal parameter/result identity and ordering (including unused formal inputs), typed promotion/conversion/overflow provenance and refusal behavior; demonstrate no regression to scalar builders.
-- **Core Contracts/producer:** decide whether and how a separately versioned multi-output lineage schema relates to pending ADR-0025; keep exact source-byte, request/mode, symbol, ordered selector/result and output-endpoint joins.
-- **HardwareBridge:** specify a pinned multi-output HWIR→RTL invocation and fail-closed endpoint mapping; request/effective-mode equality, producer identity, request SHA, per-artifact length/SHA inventory and bounded receipt are required; no launch is authorized by this draft.
-- **Verification/Trust:** own independent ALU oracle, mutation matrix, bounded receipt, and evidence classification.
-- **Studio consumer:** define the ordinary non-WinUI loader path for a separate immutable candidate project bound to the exact run/artifact inventory, plus refusal/cancel tests proving the last good publication and its bytes are retained. Native GUI acceptance remains a separate `NotRun` gate.
+### Additional decision request · shared typed function/result boundary
 
-Review must settle whether pure typed intent is an acceptable first source boundary or whether the actual effectful emulator method is required, the versioned lineage format, output ordering rules, tool/verifier pins, and compatibility fixtures before implementation is routed beyond diagnostic-only experiments.
+Review whether scalar and multi-result functions should share one internal typed boundary: ordered formal parameters plus an ordered result list whose selectors bind exact body values and whose entries carry type, conversion/overflow, and other value semantics. Scalar expression functions are the one-result case; scalar CFG keeps its control-flow structure while using the same value semantics; multi-result expressions use the same result list; any future multi-result CFG adds control flow without forking the instruction/value language. Effects and state transitions remain separate and gated under ADR-0020/ADR-0030; this request does not admit effectful lowering.
+
+This is a design question only: it grants no public BIR/API or HWIR schema refactor, production routing, or admission. See the [Core shared-boundary TODO](../roadmap/unified-refactoring/03_CIRCUITWEAVE_CORE.md#advisory-architecture-todo-shared-function-results-and-materialization) and the [S1 generalization TODO](../roadmap/unified-refactoring/08_SEMANTIC_SLICES.md#s1-common-typed-function-results-and-materialization--advisory-todo), both advisory and pending owner review.
+
+- **Core/Behavioral IR:** decide whether first source intent must be a pure typed model or may target effectful `Ops.ADC`; settle exact value selectors, output ordinal order, alias policy, and whether scalar builder behavior remains unchanged. Review pinned oracle, selector/order/alias mutations, and scalar regression evidence before migration.
+- **Core Contracts/producer:** decide that ADR-0025's one-return v4 remains unchanged and specify whether a distinct lineage version is needed for multi-output source/result/endpoint joins. Review an additive schema proposal, explicit legacy-reader refusals, and shared byte-identical positive/refusal fixtures before any reader/writer work.
+- **HardwareBridge:** decide whether a safe isolated multi-output RTL profile can be supported; identify the pinned emitter/tool closure and independent verifier boundary. Before any launch, require request/effective-mode equality, producer identity, request SHA, bounded receipt, per-artifact path/length/SHA pins, and refusal coverage for reordered, missing, mistyped, extra outputs and wrong top. The GetLow verifier does not satisfy this gate. No launch is authorized here.
+- **Verification/Trust:** decide whether the independent oracle and evidence split are sufficient for SyntheticOnly, source-derived `CandidateOnly`, and emulator equivalence. Review the pure ALU's exhaustive 131,072-input comparison, boundary/mutation matrix, and (only when an approved pair exists) RTL-to-oracle verifier and bounded receipt. Emulator equivalence needs separate captured-helper and parity-table evidence.
+- **Studio consumer:** decide the required ordinary non-WinUI import contract for an immutable candidate bundle. Review exact loader revision/dependency and artifact/top pins, a successful loader run, and refusal/cancel checks proving the last publication bytes remain unchanged. Native GUI acceptance is separate.
+
+Each role must record an explicit accept/reject/defer disposition, scope, evidence reviewed, and unresolved conditions. These are review-role assignments, not named assignees or approvals. No implementation may be routed beyond the existing bounded synthetic diagnostic experiment based solely on this draft or a passing fixture.
+
+### Separate prerequisite decisions
+
+- **ADR-0028 (U2):** separately requires recorded owner dispositions, approved same-run `/analyzerconfig` path/byte stability through Csc exit, exact build/Csc inputs, generated-output proof or accepted V1 signed zero-output attestation, complete SDK/analyzer/runtime closure, and typed exact-run request/companions. It cannot repair r4 retrospectively or relax `CWHLS1017`.
+- **ADR-0020 (state/effects):** separately governs whether the selected state/effect boundary is admissible; synthetic or pure-model results do not resolve `Ops.ADC` flag/ProgramCounter writes, caller A write, exceptions, or timing.
+- **ADR-0021 (ROM):** its intent, closure, versioned ROM contract and independent table/RTL gates must pass before parity-table reads are lowered; until then emulator parity equivalence is not established.
+- **ADR-0030:** remains a separate Proposed/Pending diagnostic design for ordered `Ops.ADC` effects; it authorizes no implementation and satisfies none of the ADR-0020/0021/0028/0029 gates.
+
+These prerequisites are independent and cumulative where applicable. A favorable decision under ADR-0029 cannot waive any of them; conversely, closing U2 alone cannot authorize a multi-result emitter, lineage writer, publication, or Studio acceptance.
 
 ## Compatibility, failures, and rollback
 

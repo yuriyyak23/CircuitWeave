@@ -6,8 +6,8 @@ using CircuitWeave.Cli;
 string fixtureRoot = Path.Combine(AppContext.BaseDirectory, "Fixtures");
 JsonArray refusalCases = JsonNode.Parse(File.ReadAllBytes(Path.Combine(fixtureRoot, "refusal-matrix.synthetic-not-8080.json")))!["cases"]!.AsArray();
 string[] refusalIds = refusalCases.Select(item => (string)item!["id"]!).ToArray();
-Require(refusalIds.Length == 37 && refusalIds.Distinct(StringComparer.Ordinal).Count() == refusalIds.Length,
-    "shared refusal matrix must contain 37 unique cases");
+Require(refusalIds.Length == 38 && refusalIds.Distinct(StringComparer.Ordinal).Count() == refusalIds.Length,
+    "shared refusal matrix must contain 38 unique cases");
 Require(refusalCases.All(item => (string?)item!["expected"] == "refuse"), "refusal matrix contains a non-refusal disposition");
 V2Case source = LoadCase(fixtureRoot);
 Require(CSharpHlsNodeBuildEvidenceV2Reader.TryRead(source.ObservationBytes, source.RootBytes.RunManifest,
@@ -86,6 +86,9 @@ ExpectRefusal("csc-invocation-node-key-mismatch", source, item => item.Observati
 
 ExpectRefusal("staged-byte-mutation", source, item => item.RetainedBytes["retained/compile/sample.cs"] = "mutated source bytes"u8.ToArray());
 ExpectRefusal("compiler-path-mismatch", source, item => item.Observation["finalCompilerInputs"]!["compile"]![0]!["compilerPath"] = "C:\\fixture\\source\\Other.cs");
+ExpectRefusal("analyzerconfig-compiler-path-mismatch", source,
+    item => item.Observation["finalCompilerInputs"]!["analyzerConfigs"]![0]!["compilerPath"] =
+        @"C:\fixture\configs\other.globalconfig");
 ExpectRefusal("response-path-mismatch", source, item => ReplaceArtifact(item, "retained/argv.json", "[\"/noconfig\",\"@C:\\\\fixture\\\\wrong.rsp\"]"u8.ToArray()));
 ExpectRefusal("missing-retained-byte", source, item => item.RetainedBytes.Remove("retained/analyzers/Example.dll"));
 ExpectRefusal("extra-retained-byte", source, item => item.RetainedBytes["retained/extra.bin"] = "extra"u8.ToArray());
@@ -169,7 +172,7 @@ V2Case duplicateProperty = Clone(source);
 duplicateProperty.ObservationBytes = System.Text.Encoding.UTF8.GetBytes(duplicateJson);
 Require(!TryRead(duplicateProperty, out _, out _), "duplicate JSON property accepted");
 
-Console.WriteLine("NodeBuildEvidence v2 shared synthetic fixtures passed: single-, two-, and relative-AnalyzerConfig positive fixtures and 37 refusal mutations; AnalyzerConfig response path/order and retained bytes are pinned; result remains DiagnosticOnly/NotAdmitted; Csc consumption and analyzer dependency closure are NotEstablished.");
+Console.WriteLine("NodeBuildEvidence v2 shared synthetic fixtures passed: single-, two-, and relative-AnalyzerConfig positive fixtures and 38 refusal mutations; AnalyzerConfig response path/order and retained bytes are pinned; result remains DiagnosticOnly/NotAdmitted; Csc consumption and analyzer dependency closure are NotEstablished.");
 
 static V2Case LoadCase(string fixtureRoot)
 {

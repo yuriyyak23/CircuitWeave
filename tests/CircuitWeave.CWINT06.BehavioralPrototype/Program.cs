@@ -409,6 +409,18 @@ const string DirectBranchLocalLeaves = """
         }
     }
     """;
+const string DirectBranchEntryOperation = """
+    namespace Fixture;
+    public static class Exact
+    {
+        public static byte Choose(bool chooseLeft, byte left, byte right)
+        {
+            byte result = left;
+            if (chooseLeft) return result;
+            return right;
+        }
+    }
+    """;
 const string DirectBranchUnsupported = """
     namespace Fixture;
     public static class Exact
@@ -1139,6 +1151,40 @@ Require(sharedDirectLocalResult.Function!.ExactSymbol == directLocalSymbol.ToDis
         sharedDirectLocalResult.Function.Blocks.Count(block => block.Terminator.Kind == BehavioralTerminatorKind.Return) == 2,
     "The shared CFG local-leaf form must retain one decision and both terminal return leaves for the exact symbol.");
 Console.WriteLine($"BIR direct-return local-leaf diagnostic PASS: specialized guard refusal retained; shared CFG accepted exact pinned form; source SHA-256 {directLocalSourceHash}; no call-site migration.");
+var directEntryOperationCompilation = Compile(DirectBranchEntryOperation);
+var directEntryOperationSymbol = ExactMethod(directEntryOperationCompilation, "Choose", SpecialType.System_Byte,
+    SpecialType.System_Boolean, SpecialType.System_Byte, SpecialType.System_Byte);
+string directEntryOperationSourceHash = SourceSha256(DirectBranchEntryOperation);
+Require(directEntryOperationSourceHash == "79da9efc1fe5efb8aa72b97d495e00051dbc7272bf2652df888f142afb82811e",
+    $"The entry-operation direct-return source bytes must be pinned: {directEntryOperationSourceHash}.");
+var specializedEntryOperationResult = directBranchBuilder.BuildDirectBranchReturns(
+    directEntryOperationCompilation, directEntryOperationSymbol);
+Require(!specializedEntryOperationResult.Accepted && specializedEntryOperationResult.RefusalCode == "BIRCFG0001" &&
+        specializedEntryOperationResult.RefusalReason == "Only empty-operation Roslyn CFG blocks are supported by the pure branch-return profile.",
+    $"The established direct-branch refusal must remain exact when the entry/condition block has an operation: {specializedEntryOperationResult.RefusalCode} {specializedEntryOperationResult.RefusalReason}.");
+var sharedEntryOperationResult = directBranchBuilder.BuildPureAssignmentCfg(
+    directEntryOperationCompilation, directEntryOperationSymbol);
+Require(sharedEntryOperationResult.Accepted && sharedEntryOperationResult.Function is not null,
+    $"The shared pure-assignment CFG route must accept the pinned entry-operation diamond: {sharedEntryOperationResult.RefusalCode} {sharedEntryOperationResult.RefusalReason}.");
+Require(new BehavioralScalarIrValidator().Validate(sharedEntryOperationResult.Function!, out string? entryOperationValidationError),
+    $"The shared entry-operation CFG must validate: {entryOperationValidationError}.");
+MethodInfo directEntryOperationOracle = LoadOracle(directEntryOperationCompilation, "Choose",
+    SpecialType.System_Byte, SpecialType.System_Boolean, SpecialType.System_Byte, SpecialType.System_Byte);
+Func<ulong[], ulong> directEntryOperationFast = CompileFastPureAssignmentCfg(sharedEntryOperationResult.Function!);
+int directEntryOperationCases = 0;
+for (int choose = 0; choose <= 1; choose++)
+for (int left = 0; left <= byte.MaxValue; left++)
+for (int right = 0; right <= byte.MaxValue; right++)
+{
+    ulong[] inputs = [(ulong)choose, (ulong)left, (ulong)right];
+    ulong expected = (byte)directEntryOperationOracle.Invoke(null, [(bool)(choose != 0), (byte)left, (byte)right])!;
+    Require(directEntryOperationFast(inputs) == expected,
+        $"Entry-operation shared CFG disagreed with the compiled C# oracle at choose={choose}, left={left}, right={right}.");
+    directEntryOperationCases++;
+}
+Require(directEntryOperationCases == 2 * 256 * 256,
+    "The entry-operation shared CFG comparison must cover the complete bool × byte × byte domain.");
+Console.WriteLine($"BIR direct-return entry-operation profile PASS: legacy refusal BIRCFG0001 preserved; shared validated CFG exhaustive oracle cases={directEntryOperationCases}; source SHA-256 {directEntryOperationSourceHash}.");
 var directReorderedCompilation = Compile(BranchReturnReordered);
 var directReorderedSymbol = ExactMethod(directReorderedCompilation, "Choose", SpecialType.System_Byte,
     SpecialType.System_Boolean, SpecialType.System_Byte, SpecialType.System_Byte);

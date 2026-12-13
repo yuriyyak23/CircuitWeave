@@ -3,9 +3,12 @@ using System.Reflection;
 using System.Runtime.Loader;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Emit;
+using Microsoft.CodeAnalysis.FlowAnalysis;
+using Microsoft.CodeAnalysis.Operations;
 using CircuitWeave.Contracts;
 using CircuitWeave.Frontend.Roslyn.Behavioral;
 using CircuitWeave.HWIR;
@@ -31,8 +34,51 @@ public static class Fixture
               ((int)(byte)(a + b + (carryIn ? 1 : 0)) >> 7)) & 1) == 0
         );
 
+    public static (byte Result, bool Carry, bool AuxCarry, bool Zero, bool Sign, bool Parity)
+        AddWithSelectedCarry(byte a, byte b, bool chooseCarry)
+    {
+        bool carryIn;
+        if (chooseCarry) carryIn = true;
+        else carryIn = false;
+        int total = a + b + (carryIn ? 1 : 0);
+        byte result = unchecked((byte)total);
+        int auxTotal = (a & 15) + (b & 15) + (carryIn ? 1 : 0);
+        int parityFold = result ^ (result >> 1) ^ (result >> 2) ^ (result >> 3) ^
+            (result >> 4) ^ (result >> 5) ^ (result >> 6) ^ (result >> 7);
+        return (result, total > 255, auxTotal > 15, result == 0,
+            (result & 128) != 0, (parityFold & 1) == 0);
+    }
+
     public static (byte Result, bool Carry) WithUnusedMiddle(byte a, ushort unusedMiddle, byte b) =>
         ((byte)(a + b), a + b > 255);
+
+    public static byte ScalarIdentity(byte value) => value;
+
+    public static byte SelectBranch(bool choose, byte left, byte right)
+    {
+        if (choose) return left;
+        return right;
+    }
+
+    public static (byte Selected, bool TookTrue) SelectBranchWithFlag(bool choose, byte left, byte right) =>
+        (choose ? left : right, choose);
+
+    public static (byte Selected, bool TookTrue) SelectTwoReturns(bool choose, byte left, byte right)
+    {
+        if (choose) return (left, true);
+        return (right, false);
+    }
+
+    public static (bool First, bool Second) SelectDuplicatedFlags(bool choose) => (choose, choose);
+
+    public static byte SelectThree(bool chooseFirst, bool chooseSecond, byte first, byte second, byte fallback)
+    {
+        byte selected;
+        if (chooseFirst) selected = first;
+        else if (chooseSecond) selected = second;
+        else selected = fallback;
+        return selected;
+    }
 
     public static (byte Result, bool Carry) Effectful(byte a, byte b) =>
         (Touch(a + b), false);
@@ -77,6 +123,20 @@ static CSharpCompilation Compile(string source, out byte[] pe)
 
 static IMethodSymbol Method(CSharpCompilation compilation, string name) =>
     compilation.GetTypeByMetadataName("Fixture")!.GetMembers(name).OfType<IMethodSymbol>().Single();
+
+static IEnumerable<IOperation> DescendantsAndSelf(IOperation operation)
+{
+    yield return operation;
+    foreach (IOperation child in operation.ChildOperations)
+        foreach (IOperation descendant in DescendantsAndSelf(child))
+            yield return descendant;
+}
+
+static IEnumerable<IOperation> BlockOperationRoots(BasicBlock block)
+{
+    foreach (IOperation operation in block.Operations) yield return operation;
+    if (block.BranchValue is { } branchValue) yield return branchValue;
+}
 
 static ulong[] Evaluate(BehavioralMultiResultFunction function, params ulong[] arguments)
 {
@@ -394,12 +454,18 @@ static HwDesign MapToHwir(BehavioralMultiResultFunction function, string[] input
 
 static Func<IReadOnlyDictionary<string, ulong>, IReadOnlyDictionary<string, ulong>> CompileHwirEvaluator(HwModule module)
 {
-    HwConstantNode[] constants = module.Nodes.OfType<HwConstantNode>().ToArray();
-    HwOperationNode[] operations = module.Nodes.OfType<HwOperationNode>().ToArray();
     HwOutputDriveNode[] drivers = module.Nodes.OfType<HwOutputDriveNode>().ToArray();
+    var nodesById = module.Nodes.Where(node => node is HwConstantNode or HwOperationNode or HwMuxNode)
+        .ToDictionary(node => node.Id, StringComparer.Ordinal);
     var typeBySignal = module.Ports.ToDictionary(port => port.Name, port => port.Type, StringComparer.Ordinal);
-    foreach (HwConstantNode constant in constants) typeBySignal.Add(constant.Id, constant.Type);
-    foreach (HwOperationNode operation in operations) typeBySignal.Add(operation.Id, operation.ResultType);
+    foreach (HwNode node in nodesById.Values)
+        typeBySignal.Add(node.Id, node switch
+        {
+            HwConstantNode constant => constant.Type,
+            HwOperationNode operation => operation.ResultType,
+            HwMuxNode mux => mux.ResultType,
+            _ => throw new InvalidOperationException("Unsupported evaluator node type.")
+        });
     ulong Mask(int width) => width == 64 ? ulong.MaxValue : (1UL << width) - 1;
     long Signed(ulong bits, HwBitVectorType type)
     {
@@ -410,13 +476,27 @@ static Func<IReadOnlyDictionary<string, ulong>, IReadOnlyDictionary<string, ulon
     return inputs =>
     {
         var values = new Dictionary<string, ulong>(inputs, StringComparer.Ordinal);
-        foreach (HwConstantNode constant in constants)
+        var active = new HashSet<string>(StringComparer.Ordinal);
+        ulong Resolve(string id)
         {
-            values.Add(constant.Id, Convert.ToUInt64(constant.BitPattern, 2));
+            if (values.TryGetValue(id, out ulong cached)) return cached;
+            if (!nodesById.TryGetValue(id, out HwNode? node) || !active.Add(id))
+                throw new InvalidOperationException("HWIR evaluator found an unresolved or cyclic signal: " + id);
+            ulong result = node switch
+            {
+                HwConstantNode constant => Convert.ToUInt64(constant.BitPattern, 2),
+                HwMuxNode mux => Resolve(mux.Condition) != 0 ? Resolve(mux.WhenTrue) : Resolve(mux.WhenFalse),
+                HwOperationNode operation => EvaluateOperation(operation),
+                _ => throw new InvalidOperationException("Unsupported evaluator node type.")
+            };
+            active.Remove(id);
+            result &= Mask(typeBySignal[id].Width);
+            values.Add(id, result);
+            return result;
         }
-        foreach (HwOperationNode operation in operations)
+        ulong EvaluateOperation(HwOperationNode operation)
         {
-            ulong Operand(int index) => values[operation.Operands[index]];
+            ulong Operand(int index) => Resolve(operation.Operands[index]);
             HwBitVectorType OperandType(int index) => typeBySignal[operation.Operands[index]];
             long signedLeft = operation.Operands.Count > 0 ? Signed(Operand(0), OperandType(0)) : 0;
             long signedRight = operation.Operands.Count > 1 ? Signed(Operand(1), OperandType(1)) : 0;
@@ -440,9 +520,9 @@ static Func<IReadOnlyDictionary<string, ulong>, IReadOnlyDictionary<string, ulon
                 "ashr32_mask5" => (ulong)((int)(uint)Operand(0) >> (int)(Operand(1) & 31)) & Mask(32),
                 _ => throw new InvalidOperationException("Unsupported mapped HWIR opcode: " + operation.Opcode)
             };
-            values.Add(operation.Id, result & Mask(operation.ResultType.Width));
+            return result & Mask(operation.ResultType.Width);
         }
-        return drivers.ToDictionary(drive => drive.OutputPort, drive => values[drive.Value], StringComparer.Ordinal);
+        return drivers.ToDictionary(drive => drive.OutputPort, drive => Resolve(drive.Value), StringComparer.Ordinal);
     };
 }
 
@@ -456,6 +536,28 @@ BehavioralMultiResultFunction function = built.Function!;
 Require(function.Outputs.Select(output => (output.Ordinal, output.Name)).SequenceEqual(
         [(0, "Result"), (1, "Carry"), (2, "AuxCarry"), (3, "Zero"), (4, "Sign"), (5, "Parity")]),
     "Declared tuple ordinal/name binding changed.");
+BehavioralFunctionBoundary multiBoundary = BehavioralFunctionBoundaryAdapter.FromMultiResult(function);
+Require(multiBoundary.ExactSymbol == function.ExactSymbol &&
+        multiBoundary.SemanticTextSha256 == function.SemanticTextSha256 &&
+        multiBoundary.Parameters.Select(parameter => (parameter.Ordinal, parameter.Type))
+            .SequenceEqual(function.Parameters.Select((type, ordinal) => (ordinal, type))) &&
+        multiBoundary.Results.Select(result => (result.Ordinal, result.Name, result.Type))
+            .SequenceEqual(function.Outputs.Select(output => (output.Ordinal, output.Name, output.Type))) &&
+        multiBoundary.Selectors.Select(selector => (selector.ResultOrdinal, selector.BlockId, selector.Value))
+            .SequenceEqual(function.Outputs.Select(output => (output.Ordinal, (string?)null, output.Value)),
+                EqualityComparer<(int ResultOrdinal, string? BlockId, string Value)>.Default),
+    "Common multi-result boundary changed exact identity, ordered formals/results, or value selectors.");
+BehavioralFunctionBody multiBody = multiBoundary.Body;
+BehavioralFunctionBodyBlock multiEntry = multiBody.Blocks.Single();
+string[] orderedReturnValues = function.Outputs.OrderBy(output => output.Ordinal)
+    .Select(output => output.Value).ToArray();
+Require(multiBody.EntryBlock == "entry" && multiBody.EffectStatus == BehavioralFunctionEffectStatus.NotEstablished &&
+        multiBody.BlockArguments.Count == 0 && multiEntry.Id == "entry" &&
+        multiEntry.TerminatorKind == BehavioralTerminatorKind.Return && multiEntry.Condition is null &&
+        multiEntry.TrueTarget is null && multiEntry.FalseTarget is null &&
+        multiEntry.Instructions.SequenceEqual(function.Instructions) &&
+        multiEntry.ReturnValues.SequenceEqual(orderedReturnValues),
+    "Common multi-result body must preserve instruction order and emit the complete ordinal-ordered return tuple.");
 var instructionById = function.Instructions.ToDictionary(instruction => instruction.Result, StringComparer.Ordinal);
 bool bytePromotion = function.Instructions.Any(instruction => instruction.Opcode == BehavioralOpcode.Convert &&
     instruction.ConversionKind == BehavioralConversionKind.ZeroExtend && instruction.Type.Width == 32 &&
@@ -487,6 +589,129 @@ Require(hwirValidation.Accepted && hwirValidation.Validated is not null,
     "Mapped synthetic multi-output HWIR did not validate: " +
     string.Join(", ", hwirValidation.Diagnostics.Select(diagnostic => diagnostic.Code + ":" + diagnostic.Message)));
 var canonicalSerializer = new CanonicalHwirSerializer();
+
+// For this bounded synthetic fixture only, successful construction by the pure scalar-expression
+// builder establishes that the body contains only its whitelisted built-in value operations.
+// Other boundary adapters remain NotEstablished until they provide equivalent effect evidence.
+BehavioralFunctionBoundary syntheticPureBoundary = multiBoundary with
+{
+    Body = multiBoundary.Body with { EffectStatus = BehavioralFunctionEffectStatus.ProvenPure }
+};
+var diagnosticMaterializationOptions = new BehavioralFunctionHwirMaterializationOptions(
+    ModuleId: "synthetic_alu_generic",
+    ModuleName: "synthetic_alu_generic",
+    SemanticId: "synthetic-only.AddWithFlags",
+    OrderedInputPorts: orderedInputPorts,
+    OrderedOutputs: orderedOutputBindings.Select(binding => new BehavioralHwirOutputBinding(
+        binding.Ordinal, binding.ReturnName, binding.PortName, "generic_drive_" + binding.Ordinal,
+        binding.Type, AllowAlias: false)).ToArray(),
+    Timing: new HwTimingContract(0, 1),
+    ContractOverflow: HwOverflowMode.Wrap,
+    ContractFaults: HwFaultSemantics.None,
+    OperationMeanings: function.Instructions
+        .Where(instruction => instruction.Opcode is not (BehavioralOpcode.Argument or BehavioralOpcode.Constant or
+            BehavioralOpcode.Copy or BehavioralOpcode.UnaryPlus))
+        .ToDictionary(instruction => instruction.Result,
+            _ => new BehavioralHwirOperationMeaning(HwOverflowMode.Wrap, HwFaultSemantics.None),
+            StringComparer.Ordinal),
+    SourceOrigin: new HwSourceOrigin("synthetic-only", new string('0', 40), "synthetic/AddWithFlags.cs",
+        "SyntheticMultiResultFixture", "Fixture", "AddWithFlags", fixtureHash, HwSourceRole.Primary),
+    Toolchain: new HwToolchainIdentity("11.0.101", "15.0", "hwp-scalar-v1", "synthetic-test", "5.12.0.0"),
+    Evidence: []);
+BehavioralFunctionHwirMaterializationResult genericMaterialization =
+    BehavioralFunctionHwirMaterializer.Materialize(syntheticPureBoundary, diagnosticMaterializationOptions);
+Require(genericMaterialization.Accepted && genericMaterialization.Design is not null,
+    "Generic diagnostic materializer refused the validated synthetic expression: " + genericMaterialization.Refusal);
+BehavioralFunctionHwirMaterializationResult malformedExpressionSignature =
+    BehavioralFunctionHwirMaterializer.Materialize(syntheticPureBoundary with
+    {
+        Results = [syntheticPureBoundary.Results[0] with { Name = "" }, .. syntheticPureBoundary.Results.Skip(1)]
+    }, diagnosticMaterializationOptions);
+Require(!malformedExpressionSignature.Accepted && malformedExpressionSignature.Refusal ==
+        "Result ordinals, names, or scalar types are unsupported.",
+    "Expression result signature mutation changed its exact fail-closed refusal.");
+BehavioralFunctionHwirMaterializationResult malformedExpressionSelectors =
+    BehavioralFunctionHwirMaterializer.Materialize(syntheticPureBoundary with
+    {
+        Selectors = syntheticPureBoundary.Selectors.Skip(1).ToArray()
+    }, diagnosticMaterializationOptions);
+Require(!malformedExpressionSelectors.Accepted && malformedExpressionSelectors.Refusal ==
+        "Ordered result selectors do not exactly bind the expression body's ordered values.",
+    "Expression selector mutation changed its exact fail-closed refusal.");
+BehavioralFunctionResultSelector[] duplicateExpressionSelectors = syntheticPureBoundary.Selectors.ToArray();
+duplicateExpressionSelectors[1] = duplicateExpressionSelectors[0];
+BehavioralFunctionHwirMaterializationResult duplicateExpressionSelectorCoordinates =
+    BehavioralFunctionHwirMaterializer.Materialize(syntheticPureBoundary with
+    {
+        Selectors = duplicateExpressionSelectors
+    }, diagnosticMaterializationOptions);
+Require(!duplicateExpressionSelectorCoordinates.Accepted && duplicateExpressionSelectorCoordinates.Refusal ==
+        "Ordered result selectors do not exactly bind the expression body's ordered values.",
+    "Expression duplicate selector coordinates changed their exact fail-closed refusal.");
+BehavioralFunctionHwirMaterializationResult effectWinsOverExpressionSignature =
+    BehavioralFunctionHwirMaterializer.Materialize(multiBoundary with
+    {
+        Results = [multiBoundary.Results[0] with { Name = "" }, .. multiBoundary.Results.Skip(1)]
+    }, diagnosticMaterializationOptions);
+Require(!effectWinsOverExpressionSignature.Accepted && effectWinsOverExpressionSignature.Refusal ==
+        "Effect status is not proven pure; materialization refuses effects or unknown effect state.",
+    "Expression result validation moved ahead of the existing effect refusal gate.");
+HwValidationResult genericHwirValidation = hwirValidator.Validate(genericMaterialization.Design!);
+Require(genericHwirValidation.Accepted && genericHwirValidation.Validated is not null,
+    "Generic diagnostic materializer output failed HWIR validation: " +
+    string.Join(", ", genericHwirValidation.Diagnostics.Select(diagnostic => diagnostic.Code + ":" + diagnostic.Message)));
+byte[] genericCanonicalHwirBytes = canonicalSerializer.Serialize(genericHwirValidation.Validated!);
+File.WriteAllBytes(Path.Combine(AppContext.BaseDirectory, "generic-diagnostic-multi-result.hwir.json"),
+    genericCanonicalHwirBytes);
+HwValidationResult genericRoundTripValidation = hwirValidator.Validate(
+    canonicalSerializer.Deserialize(genericCanonicalHwirBytes));
+Require(genericRoundTripValidation.Accepted && genericRoundTripValidation.Validated is not null &&
+        canonicalSerializer.Serialize(genericRoundTripValidation.Validated).AsSpan()
+            .SequenceEqual(genericCanonicalHwirBytes),
+    "Generic diagnostic HWIR did not round-trip and revalidate byte-identically.");
+
+BehavioralFunctionHwirMaterializationResult unprovenMaterialization =
+    BehavioralFunctionHwirMaterializer.Materialize(multiBoundary, diagnosticMaterializationOptions);
+Require(!unprovenMaterialization.Accepted && unprovenMaterialization.Design is null &&
+        unprovenMaterialization.Refusal?.Contains("not proven pure", StringComparison.Ordinal) == true,
+    "Generic materializer must refuse the unproven boundary without producing HWIR.");
+var missingOperationMeaningOptions = diagnosticMaterializationOptions with
+{
+    OperationMeanings = diagnosticMaterializationOptions.OperationMeanings
+        .Where(pair => pair.Key != function.Instructions.First(instruction =>
+            instruction.Opcode == BehavioralOpcode.Add).Result)
+        .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal)
+};
+BehavioralFunctionHwirMaterializationResult missingOperationMeaning =
+    BehavioralFunctionHwirMaterializer.Materialize(syntheticPureBoundary, missingOperationMeaningOptions);
+Require(!missingOperationMeaning.Accepted && missingOperationMeaning.Design is null &&
+        missingOperationMeaning.Refusal?.Contains("Missing explicit overflow/fault meaning", StringComparison.Ordinal) == true,
+    "Generic materializer must refuse missing per-operation overflow/fault semantics.");
+string carryArgumentId = function.Instructions.Single(instruction => instruction.Opcode == BehavioralOpcode.Argument &&
+    instruction.ArgumentOrdinal == 2).Result;
+BehavioralInstruction malformedBooleanComparison = new("malformed_bool_lt", BehavioralOpcode.LessThan,
+    [carryArgumentId, carryArgumentId], new BehavioralScalarType("bool", 1, false, true), null,
+    function.Instructions.First().Origin);
+BehavioralFunctionBoundary malformedBooleanComparisonBoundary = syntheticPureBoundary with
+{
+    Body = syntheticPureBoundary.Body with
+    {
+        Blocks = [syntheticPureBoundary.Body.Blocks[0] with
+        {
+            Instructions = [.. syntheticPureBoundary.Body.Blocks[0].Instructions, malformedBooleanComparison]
+        }]
+    }
+};
+var malformedComparisonMeanings = diagnosticMaterializationOptions.OperationMeanings.ToDictionary(
+    pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
+malformedComparisonMeanings.Add(malformedBooleanComparison.Result,
+    new BehavioralHwirOperationMeaning(HwOverflowMode.Wrap, HwFaultSemantics.None));
+BehavioralFunctionHwirMaterializationResult malformedBooleanComparisonResult =
+    BehavioralFunctionHwirMaterializer.Materialize(malformedBooleanComparisonBoundary,
+        diagnosticMaterializationOptions with { OperationMeanings = malformedComparisonMeanings });
+Require(!malformedBooleanComparisonResult.Accepted && malformedBooleanComparisonResult.Design is null &&
+        malformedBooleanComparisonResult.Refusal?.Contains("unsupported arity", StringComparison.Ordinal) == true,
+    "Generic materializer must refuse relational comparison over boolean operands.");
 byte[] canonicalHwirBytes = canonicalSerializer.Serialize(hwirValidation.Validated!);
 if (args.Length > 1) File.WriteAllBytes(args[1], canonicalHwirBytes);
 HwDesign decodedHwir = canonicalSerializer.Deserialize(canonicalHwirBytes);
@@ -506,6 +731,439 @@ Require(unusedMiddleFunction.Parameters.Count == 3 &&
         unusedMiddleFunction.Instructions.Where(instruction => instruction.Opcode == BehavioralOpcode.Argument)
             .Select(instruction => instruction.ArgumentOrdinal).Order().SequenceEqual([0, 2]),
     "Unused formal parameter should remain in the signature without inventing a BIR Argument instruction.");
+BehavioralFunctionBoundary unusedMiddleBoundary =
+    BehavioralFunctionBoundaryAdapter.FromMultiResult(unusedMiddleFunction);
+Require(unusedMiddleBoundary.Parameters.Select(parameter => (parameter.Ordinal, parameter.Type)).SequenceEqual(
+            [(0, new BehavioralScalarType("byte", 8, false, false)),
+             (1, new BehavioralScalarType("ushort", 16, false, false)),
+             (2, new BehavioralScalarType("byte", 8, false, false))]) &&
+        unusedMiddleBoundary.ExactSymbol == unusedMiddleFunction.ExactSymbol &&
+        unusedMiddleBoundary.SemanticTextSha256 == unusedMiddleFunction.SemanticTextSha256 &&
+        unusedMiddleBoundary.Selectors.Count == unusedMiddleFunction.Outputs.Count,
+    "Common boundary must retain the unused middle formal and the exact multi-result identity.");
+
+// Exercise the generic materializer's ordered interface with an unused middle formal. The
+// accepted synthetic builder is the only source of the local purity assertion in this fixture.
+BehavioralFunctionBoundary syntheticUnusedMiddleBoundary = unusedMiddleBoundary with
+{
+    Body = unusedMiddleBoundary.Body with { EffectStatus = BehavioralFunctionEffectStatus.ProvenPure }
+};
+string[] unusedMiddlePorts = ["a", "unused_middle", "b"];
+BehavioralHwirOutputBinding[] unusedMiddleGenericOutputBindings =
+[
+    new(0, "Result", "result", "unused_drive_0", new HwBitVectorType(8), AllowAlias: false),
+    new(1, "Carry", "carry", "unused_drive_1", new HwBitVectorType(1), AllowAlias: false)
+];
+var unusedMiddleMaterializationOptions = new BehavioralFunctionHwirMaterializationOptions(
+    ModuleId: "synthetic_unused_middle",
+    ModuleName: "synthetic_unused_middle",
+    SemanticId: "synthetic-only.WithUnusedMiddle",
+    OrderedInputPorts: unusedMiddlePorts,
+    OrderedOutputs: unusedMiddleGenericOutputBindings,
+    Timing: new HwTimingContract(0, 1),
+    ContractOverflow: HwOverflowMode.Wrap,
+    ContractFaults: HwFaultSemantics.None,
+    OperationMeanings: unusedMiddleFunction.Instructions
+        .Where(instruction => instruction.Opcode is not (BehavioralOpcode.Argument or BehavioralOpcode.Constant or
+            BehavioralOpcode.Copy or BehavioralOpcode.UnaryPlus))
+        .ToDictionary(instruction => instruction.Result,
+            _ => new BehavioralHwirOperationMeaning(HwOverflowMode.Wrap, HwFaultSemantics.None),
+            StringComparer.Ordinal),
+    SourceOrigin: new HwSourceOrigin("synthetic-only", new string('0', 40), "synthetic/WithUnusedMiddle.cs",
+        "SyntheticMultiResultFixture", "Fixture", "WithUnusedMiddle", fixtureHash, HwSourceRole.Primary),
+    Toolchain: new HwToolchainIdentity("11.0.101", "15.0", "hwp-scalar-v1", "synthetic-test", "5.12.0.0"),
+    Evidence: []);
+BehavioralFunctionHwirMaterializationResult unusedMiddleMaterialization =
+    BehavioralFunctionHwirMaterializer.Materialize(syntheticUnusedMiddleBoundary,
+        unusedMiddleMaterializationOptions);
+Require(unusedMiddleMaterialization.Accepted && unusedMiddleMaterialization.Design is not null,
+    "Generic materializer refused the unused-formal synthetic function: " + unusedMiddleMaterialization.Refusal);
+HwValidationResult unusedMiddleMaterializedValidation =
+    hwirValidator.Validate(unusedMiddleMaterialization.Design!);
+Require(unusedMiddleMaterializedValidation.Accepted && unusedMiddleMaterializedValidation.Validated is not null,
+    "Generic unused-formal HWIR failed validation: " +
+    string.Join(", ", unusedMiddleMaterializedValidation.Diagnostics.Select(diagnostic =>
+        diagnostic.Code + ":" + diagnostic.Message)));
+HwModule unusedMiddleMaterializedModule = unusedMiddleMaterializedValidation.Validated!.Design.Modules.Single();
+Require(unusedMiddleMaterializedModule.Ports.Where(port => port.Direction == HwPortDirection.Input)
+        .Select(port => (port.Name, port.Type)).SequenceEqual(
+            [("a", new HwBitVectorType(8)), ("unused_middle", new HwBitVectorType(16)),
+             ("b", new HwBitVectorType(8))]) &&
+        unusedMiddleFunction.Instructions.Where(instruction => instruction.Opcode == BehavioralOpcode.Argument)
+            .Select(instruction => instruction.ArgumentOrdinal).Order().SequenceEqual([0, 2]),
+    "Generic materialization dropped/reordered the unused formal or invented an argument value.");
+Func<IReadOnlyDictionary<string, ulong>, IReadOnlyDictionary<string, ulong>> evaluateUnusedMiddleHwir =
+    CompileHwirEvaluator(unusedMiddleMaterializedModule);
+long unusedMiddleComparisons = 0;
+for (int unusedA = 0; unusedA <= byte.MaxValue; unusedA++)
+for (int unusedB = 0; unusedB <= byte.MaxValue; unusedB++)
+{
+    int total = unusedA + unusedB;
+    IReadOnlyDictionary<string, ulong> unusedValues = evaluateUnusedMiddleHwir(
+        new Dictionary<string, ulong>(StringComparer.Ordinal)
+        {
+            ["a"] = (ulong)unusedA,
+            ["unused_middle"] = (ulong)((unusedA * 257 + unusedB) & ushort.MaxValue),
+            ["b"] = (ulong)unusedB
+        });
+    Require(unusedValues["result"] == (byte)total && unusedValues["carry"] == (total > byte.MaxValue ? 1UL : 0UL),
+        $"Generic unused-formal HWIR mismatch for a={unusedA}, b={unusedB}.");
+    unusedMiddleComparisons++;
+}
+Require(unusedMiddleComparisons == 65_536,
+    "Generic unused-formal materializer did not exhaust the complete ordered byte-input domain.");
+byte[] unusedMiddleCanonicalHwirBytes = canonicalSerializer.Serialize(unusedMiddleMaterializedValidation.Validated!);
+File.WriteAllBytes(Path.Combine(AppContext.BaseDirectory, "generic-diagnostic-unused-formal.hwir.json"),
+    unusedMiddleCanonicalHwirBytes);
+HwValidationResult unusedMiddleRoundTripValidation = hwirValidator.Validate(
+    canonicalSerializer.Deserialize(unusedMiddleCanonicalHwirBytes));
+Require(unusedMiddleRoundTripValidation.Accepted && unusedMiddleRoundTripValidation.Validated is not null &&
+        canonicalSerializer.Serialize(unusedMiddleRoundTripValidation.Validated).AsSpan()
+            .SequenceEqual(unusedMiddleCanonicalHwirBytes),
+    "Generic unused-formal HWIR did not round-trip and revalidate byte-identically.");
+
+BehavioralIrResult scalarBuilt = new RoslynBehavioralScalarBuilder()
+    .Build(compilation, Method(compilation, "ScalarIdentity"));
+Require(scalarBuilt.Accepted, "Expected scalar boundary fixture to lower: " + scalarBuilt.RefusalReason);
+BehavioralScalarFunction scalarFunction = scalarBuilt.Function!;
+BehavioralFunctionBoundary scalarBoundary =
+    BehavioralFunctionBoundaryAdapter.FromScalarExpression(scalarFunction);
+Require(scalarBoundary.ExactSymbol == scalarFunction.ExactSymbol &&
+        scalarBoundary.SemanticTextSha256 == scalarFunction.SemanticTextSha256 &&
+        scalarBoundary.Parameters.Select(parameter => (parameter.Ordinal, parameter.Type))
+            .SequenceEqual(scalarFunction.Parameters.Select((type, ordinal) => (ordinal, type))) &&
+        scalarBoundary.Results is [{ Ordinal: 0, Name: "return" }] &&
+        scalarBoundary.Results[0].Type == scalarFunction.ReturnType &&
+        scalarBoundary.Selectors is [{ ResultOrdinal: 0, BlockId: null } selector] &&
+        selector.Value == scalarFunction.ReturnValue,
+    "Scalar expression projection did not preserve identity, ordered formals, or its single selector.");
+BehavioralFunctionBodyBlock scalarEntry = scalarBoundary.Body.Blocks.Single();
+Require(scalarBoundary.Body.EntryBlock == "entry" &&
+        scalarBoundary.Body.EffectStatus == BehavioralFunctionEffectStatus.NotEstablished &&
+        scalarBoundary.Body.BlockArguments.Count == 0 && scalarEntry.Id == "entry" &&
+        scalarEntry.TerminatorKind == BehavioralTerminatorKind.Return && scalarEntry.Condition is null &&
+        scalarEntry.TrueTarget is null && scalarEntry.FalseTarget is null &&
+        scalarEntry.Instructions.SequenceEqual(scalarFunction.Instructions) &&
+        scalarEntry.ReturnValues.SequenceEqual([scalarFunction.ReturnValue]),
+    "Scalar expression body must synthesize one entry block with the original instructions and one return value.");
+BehavioralFunctionBoundary syntheticPureScalarBoundary = scalarBoundary with
+{
+    Body = scalarBoundary.Body with { EffectStatus = BehavioralFunctionEffectStatus.ProvenPure }
+};
+var scalarMaterializationOptions = new BehavioralFunctionHwirMaterializationOptions(
+    ModuleId: "synthetic_scalar_identity",
+    ModuleName: "synthetic_scalar_identity",
+    SemanticId: "synthetic-only.ScalarIdentity",
+    OrderedInputPorts: ["value"],
+    OrderedOutputs: [new BehavioralHwirOutputBinding(0, "return", "result", "scalar_drive_0",
+        new HwBitVectorType(8), AllowAlias: false)],
+    Timing: new HwTimingContract(0, 1),
+    ContractOverflow: HwOverflowMode.Wrap,
+    ContractFaults: HwFaultSemantics.None,
+    OperationMeanings: new Dictionary<string, BehavioralHwirOperationMeaning>(StringComparer.Ordinal),
+    SourceOrigin: new HwSourceOrigin("synthetic-only", new string('0', 40), "synthetic/ScalarIdentity.cs",
+        "SyntheticMultiResultFixture", "Fixture", "ScalarIdentity", fixtureHash, HwSourceRole.Primary),
+    Toolchain: new HwToolchainIdentity("11.0.101", "15.0", "hwp-scalar-v1", "synthetic-test", "5.12.0.0"),
+    Evidence: []);
+BehavioralFunctionHwirMaterializationResult scalarMaterialization =
+    BehavioralFunctionHwirMaterializer.Materialize(syntheticPureScalarBoundary, scalarMaterializationOptions);
+Require(scalarMaterialization.Accepted && scalarMaterialization.Design is not null,
+    "Common materializer refused the scalar one-result boundary: " + scalarMaterialization.Refusal);
+HwValidationResult scalarMaterializedValidation = hwirValidator.Validate(scalarMaterialization.Design!);
+Require(scalarMaterializedValidation.Accepted && scalarMaterializedValidation.Validated is not null,
+    "Common materializer scalar one-result output failed HWIR validation: " +
+    string.Join(", ", scalarMaterializedValidation.Diagnostics.Select(diagnostic =>
+        diagnostic.Code + ":" + diagnostic.Message)));
+byte[] scalarCanonicalHwirBytes = canonicalSerializer.Serialize(scalarMaterializedValidation.Validated!);
+File.WriteAllBytes(Path.Combine(AppContext.BaseDirectory, "generic-diagnostic-scalar-single-result.hwir.json"),
+    scalarCanonicalHwirBytes);
+HwValidationResult scalarRoundTripValidation = hwirValidator.Validate(
+    canonicalSerializer.Deserialize(scalarCanonicalHwirBytes));
+Require(scalarRoundTripValidation.Accepted && scalarRoundTripValidation.Validated is not null &&
+        canonicalSerializer.Serialize(scalarRoundTripValidation.Validated).AsSpan()
+            .SequenceEqual(scalarCanonicalHwirBytes),
+    "Common materializer scalar one-result output did not round-trip canonically.");
+Func<IReadOnlyDictionary<string, ulong>, IReadOnlyDictionary<string, ulong>> evaluateScalarHwir =
+    CompileHwirEvaluator(scalarMaterializedValidation.Validated!.Design.Modules.Single());
+long scalarComparisons = 0;
+for (int scalarValue = 0; scalarValue <= byte.MaxValue; scalarValue++)
+{
+    IReadOnlyDictionary<string, ulong> scalarValues = evaluateScalarHwir(
+        new Dictionary<string, ulong>(StringComparer.Ordinal) { ["value"] = (ulong)scalarValue });
+    Require(scalarValues["result"] == (byte)scalarValue,
+        $"Common materializer scalar result mismatch for {scalarValue}.");
+    scalarComparisons++;
+}
+Require(scalarComparisons == 256, "Common scalar one-result materializer did not exhaust the byte domain.");
+
+BehavioralControlFlowIrResult cfgBuilt = new RoslynBehavioralScalarControlFlowBuilder()
+    .BuildDirectBranchReturns(compilation, Method(compilation, "SelectBranch"));
+Require(cfgBuilt.Accepted, "Expected multi-return CFG boundary fixture to lower: " + cfgBuilt.RefusalReason);
+BehavioralScalarControlFlowFunction cfgFunction = cfgBuilt.Function!;
+BehavioralBasicBlock[] cfgReturnBlocks = cfgFunction.Blocks
+    .Where(block => block.Terminator.Kind == BehavioralTerminatorKind.Return).ToArray();
+BehavioralFunctionBoundary cfgBoundary =
+    BehavioralFunctionBoundaryAdapter.FromScalarControlFlow(cfgFunction);
+Require(cfgBoundary.ExactSymbol == cfgFunction.ExactSymbol &&
+        cfgBoundary.SemanticTextSha256 == cfgFunction.SemanticTextSha256 &&
+        cfgBoundary.Parameters.Select(parameter => (parameter.Ordinal, parameter.Type))
+            .SequenceEqual(cfgFunction.Parameters.Select((type, ordinal) => (ordinal, type))) &&
+        cfgBoundary.Results is [{ Ordinal: 0, Name: "return" }] &&
+        cfgBoundary.Results[0].Type == cfgFunction.ReturnType &&
+        cfgBoundary.Selectors.Select(selector => (selector.ResultOrdinal, selector.BlockId, selector.Value))
+            .SequenceEqual(cfgReturnBlocks.Select(block => (0, (string?)block.Id, block.Terminator.ReturnValue!))) &&
+        cfgBoundary.Selectors.Count == cfgReturnBlocks.Length,
+    "CFG result projection did not preserve identity or each ordered return-site selector.");
+Require(cfgBoundary.Body.EntryBlock == cfgFunction.EntryBlock &&
+        cfgBoundary.Body.EffectStatus == BehavioralFunctionEffectStatus.NotEstablished &&
+        cfgBoundary.Body.Blocks.Select(block => block.Id).SequenceEqual(cfgFunction.Blocks.Select(block => block.Id)) &&
+        cfgBoundary.Body.BlockArguments.SequenceEqual(cfgFunction.BlockArguments) &&
+        cfgBoundary.Body.Blocks.Zip(cfgFunction.Blocks).All(pair =>
+            pair.First.Instructions.SequenceEqual(pair.Second.Instructions) &&
+            pair.First.TerminatorKind == pair.Second.Terminator.Kind &&
+            pair.First.Condition == pair.Second.Terminator.Condition &&
+            pair.First.TrueTarget == pair.Second.Terminator.TrueTarget &&
+            pair.First.FalseTarget == pair.Second.Terminator.FalseTarget &&
+            pair.First.ReturnValues.SequenceEqual(pair.Second.Terminator.Kind == BehavioralTerminatorKind.Return &&
+                pair.Second.Terminator.ReturnValue is not null ? [pair.Second.Terminator.ReturnValue] : [])),
+    "Common CFG body must retain block order, instructions, terminator control flow, return values, and block arguments.");
+BehavioralFunctionBoundary syntheticPureCfgBoundary = cfgBoundary with
+{
+    Body = cfgBoundary.Body with { EffectStatus = BehavioralFunctionEffectStatus.ProvenPure }
+};
+var cfgMaterializationOptions = diagnosticMaterializationOptions with
+{
+    ModuleId = "synthetic_branch_cfg",
+    ModuleName = "synthetic_branch_cfg",
+    SemanticId = "synthetic-only.SelectBranch",
+    OrderedInputPorts = ["choose", "left", "right"],
+    OrderedOutputs = [new BehavioralHwirOutputBinding(0, "return", "result", "cfg_drive_result",
+        new HwBitVectorType(8), AllowAlias: false)],
+    OperationMeanings = new Dictionary<string, BehavioralHwirOperationMeaning>(StringComparer.Ordinal)
+};
+BehavioralFunctionHwirMaterializationResult cfgMaterialization =
+    BehavioralFunctionHwirMaterializer.Materialize(syntheticPureCfgBoundary, cfgMaterializationOptions);
+Require(cfgMaterialization.Accepted && cfgMaterialization.Design is not null,
+    "Common materializer refused a pure acyclic single-result CFG: " + cfgMaterialization.Refusal);
+HwValidationResult cfgHwirValidation = hwirValidator.Validate(cfgMaterialization.Design!);
+Require(cfgHwirValidation.Accepted && cfgHwirValidation.Validated is not null,
+    "Acyclic CFG materialization failed canonical HWIR validation: " +
+    string.Join(", ", cfgHwirValidation.Diagnostics.Select(diagnostic => diagnostic.Code + ":" + diagnostic.Message)));
+Require(cfgMaterialization.Design!.Modules.Single().Nodes.OfType<HwMuxNode>().Count() >= 1,
+    "Acyclic branch CFG did not produce an HWIR mux.");
+// Synthetic-only multi-result CFG boundary: two return tuples share the same branch guards.
+IMethodSymbol tupleCfgMethod = Method(compilation, "SelectBranchWithFlag");
+string tupleCfgSyntax = tupleCfgMethod.DeclaringSyntaxReferences.Single().GetSyntax().ToFullString();
+string cfgChooseValue = cfgFunction.Blocks.SelectMany(block => block.Instructions)
+    .Single(instruction => instruction.Opcode == BehavioralOpcode.Argument && instruction.ArgumentOrdinal == 0).Result;
+BehavioralFunctionBoundary tupleCfgBoundary = syntheticPureCfgBoundary with
+{
+    ExactSymbol = tupleCfgMethod.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+    SemanticTextSha256 = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(tupleCfgSyntax))).ToLowerInvariant(),
+    Results =
+    [
+        new BehavioralFunctionResult(0, "Selected", new BehavioralScalarType("byte", 8, false, false)),
+        new BehavioralFunctionResult(1, "TookTrue", new BehavioralScalarType("bool", 1, false, true))
+    ],
+    Selectors = cfgReturnBlocks.SelectMany(block => new[]
+    {
+        new BehavioralFunctionResultSelector(0, block.Id, block.Terminator.ReturnValue!),
+        new BehavioralFunctionResultSelector(1, block.Id, cfgChooseValue)
+    }).ToArray(),
+    Body = syntheticPureCfgBoundary.Body with
+    {
+        Blocks = syntheticPureCfgBoundary.Body.Blocks.Select(block => block.TerminatorKind == BehavioralTerminatorKind.Return
+            ? block with { ReturnValues = [block.ReturnValues[0], cfgChooseValue] }
+            : block).ToArray()
+    }
+};
+var tupleCfgOptions = cfgMaterializationOptions with
+{
+    ModuleId = "synthetic_tuple_cfg",
+    ModuleName = "synthetic_tuple_cfg",
+    SemanticId = "synthetic-only.SelectBranchWithFlag",
+    OrderedOutputs =
+    [
+        new BehavioralHwirOutputBinding(0, "Selected", "selected", "tuple_cfg_drive_selected",
+            new HwBitVectorType(8), AllowAlias: false),
+        new BehavioralHwirOutputBinding(1, "TookTrue", "took_true", "tuple_cfg_drive_took_true",
+            new HwBitVectorType(1), AllowAlias: false)
+    ]
+};
+BehavioralFunctionHwirMaterializationResult tupleCfgMaterialization =
+    BehavioralFunctionHwirMaterializer.Materialize(tupleCfgBoundary, tupleCfgOptions);
+Require(tupleCfgMaterialization.Accepted && tupleCfgMaterialization.Design is not null,
+    "Common materializer refused a synthetic pure multi-result CFG: " + tupleCfgMaterialization.Refusal);
+HwValidationResult tupleCfgValidation = hwirValidator.Validate(tupleCfgMaterialization.Design!);
+Require(tupleCfgValidation.Accepted && tupleCfgValidation.Validated is not null,
+    "Synthetic multi-result CFG HWIR failed canonical validation: " +
+    string.Join(", ", tupleCfgValidation.Diagnostics.Select(diagnostic => diagnostic.Code + ":" + diagnostic.Message)));
+Require(tupleCfgValidation.Validated!.Design.Modules.Single().Ports
+            .Where(port => port.Direction == HwPortDirection.Output).Select(port => (port.Name, port.Type.Width))
+            .SequenceEqual(new[] { ("selected", 8), ("took_true", 1) }) &&
+        tupleCfgValidation.Validated.Design.Modules.Single().Nodes.OfType<HwMuxNode>().Count() >= 2,
+    "Multi-result CFG did not preserve ordered outputs and independently materialize return muxes.");
+byte[] tupleCfgCanonicalBytes = canonicalSerializer.Serialize(tupleCfgValidation.Validated);
+File.WriteAllBytes(Path.Combine(AppContext.BaseDirectory, "generic-diagnostic-multi-result-cfg.hwir.json"),
+    tupleCfgCanonicalBytes);
+HwValidationResult tupleCfgRoundTrip = hwirValidator.Validate(canonicalSerializer.Deserialize(tupleCfgCanonicalBytes));
+Require(tupleCfgRoundTrip.Accepted && tupleCfgRoundTrip.Validated is not null &&
+        canonicalSerializer.Serialize(tupleCfgRoundTrip.Validated).AsSpan().SequenceEqual(tupleCfgCanonicalBytes),
+    "Synthetic multi-result CFG HWIR did not round-trip canonically.");
+var malformedTupleBoundary = tupleCfgBoundary with
+{
+    Selectors = tupleCfgBoundary.Selectors.Where(selector => selector.ResultOrdinal != 1 || selector.BlockId != cfgReturnBlocks[0].Id).ToArray()
+};
+BehavioralFunctionHwirMaterializationResult malformedTupleMaterialization =
+    BehavioralFunctionHwirMaterializer.Materialize(malformedTupleBoundary, tupleCfgOptions);
+Require(!malformedTupleMaterialization.Accepted && malformedTupleMaterialization.Refusal ==
+        "CFG result selectors must bind every result exactly once at every return site.",
+    "Multi-result CFG selector mutation changed its exact fail-closed refusal.");
+BehavioralFunctionResultSelector[] duplicateTupleSelectors = tupleCfgBoundary.Selectors.ToArray();
+duplicateTupleSelectors[1] = duplicateTupleSelectors[0];
+BehavioralFunctionHwirMaterializationResult duplicateTupleSelectorCoordinates =
+    BehavioralFunctionHwirMaterializer.Materialize(tupleCfgBoundary with
+    {
+        Selectors = duplicateTupleSelectors
+    }, tupleCfgOptions);
+Require(!duplicateTupleSelectorCoordinates.Accepted && duplicateTupleSelectorCoordinates.Refusal ==
+        "CFG result selectors must bind every result exactly once at every return site.",
+    "CFG duplicate selector coordinates changed their exact fail-closed refusal.");
+var duplicatedFlagType = new BehavioralScalarType("bool", 1, false, true);
+const string duplicatedFlagValue = "choose_value";
+BehavioralFunctionBoundary duplicatedFlagBoundary = new(
+    Method(compilation, "SelectDuplicatedFlags").ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+    Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
+        Method(compilation, "SelectDuplicatedFlags").DeclaringSyntaxReferences.Single().GetSyntax().ToFullString())))
+        .ToLowerInvariant(),
+    [new BehavioralFunctionParameter(0, duplicatedFlagType)],
+    [new BehavioralFunctionResult(0, "First", duplicatedFlagType),
+     new BehavioralFunctionResult(1, "Second", duplicatedFlagType)],
+    [
+        new BehavioralFunctionResultSelector(0, "return_true", duplicatedFlagValue),
+        new BehavioralFunctionResultSelector(1, "return_true", duplicatedFlagValue),
+        new BehavioralFunctionResultSelector(0, "return_false", duplicatedFlagValue),
+        new BehavioralFunctionResultSelector(1, "return_false", duplicatedFlagValue)
+    ],
+    new BehavioralFunctionBody("entry",
+    [
+        new BehavioralFunctionBodyBlock("entry",
+            [new BehavioralInstruction(duplicatedFlagValue, BehavioralOpcode.Argument, [], duplicatedFlagType,
+                null, new BehavioralOrigin("synthetic-SelectDuplicatedFlags", 0, 1), ArgumentOrdinal: 0)],
+            BehavioralTerminatorKind.ConditionalBranch, duplicatedFlagValue, "return_true", "return_false", []),
+        new BehavioralFunctionBodyBlock("return_true", [], BehavioralTerminatorKind.Return, null, null, null,
+            [duplicatedFlagValue, duplicatedFlagValue]),
+        new BehavioralFunctionBodyBlock("return_false", [], BehavioralTerminatorKind.Return, null, null, null,
+            [duplicatedFlagValue, duplicatedFlagValue])
+    ], [], BehavioralFunctionEffectStatus.ProvenPure));
+var duplicatedFlagOptions = tupleCfgOptions with
+{
+    ModuleId = "synthetic_duplicated_flag_cfg",
+    ModuleName = "synthetic_duplicated_flag_cfg",
+    SemanticId = "synthetic-only.SelectDuplicatedFlags",
+    OrderedInputPorts = ["choose"],
+    OrderedOutputs =
+    [
+        new BehavioralHwirOutputBinding(0, "First", "first", "duplicated_cfg_drive_first",
+            new HwBitVectorType(1), AllowAlias: false),
+        new BehavioralHwirOutputBinding(1, "Second", "second", "duplicated_cfg_drive_second",
+            new HwBitVectorType(1), AllowAlias: false)
+    ]
+};
+BehavioralFunctionHwirMaterializationResult duplicateNoOptIn =
+    BehavioralFunctionHwirMaterializer.Materialize(duplicatedFlagBoundary, duplicatedFlagOptions);
+Require(!duplicateNoOptIn.Accepted && duplicateNoOptIn.Refusal ==
+        "Aliased results require explicit opt-in on every ordered output binding at each return site.",
+    "Multi-result CFG did not preserve the exact fail-closed refusal for an unapproved within-site alias.");
+var oneDuplicateOptIn = duplicatedFlagOptions with
+{
+    OrderedOutputs = [duplicatedFlagOptions.OrderedOutputs[0] with { AllowAlias = true },
+        duplicatedFlagOptions.OrderedOutputs[1]]
+};
+Require(!BehavioralFunctionHwirMaterializer.Materialize(duplicatedFlagBoundary, oneDuplicateOptIn).Accepted,
+    "Multi-result CFG accepted an alias when only one participating output opted in.");
+var bothDuplicateOptIn = duplicatedFlagOptions with
+{
+    OrderedOutputs = duplicatedFlagOptions.OrderedOutputs.Select(output => output with { AllowAlias = true }).ToArray()
+};
+BehavioralFunctionHwirMaterializationResult duplicateAliasMaterialization =
+    BehavioralFunctionHwirMaterializer.Materialize(duplicatedFlagBoundary, bothDuplicateOptIn);
+Require(duplicateAliasMaterialization.Accepted && duplicateAliasMaterialization.Design is not null,
+    "Multi-result CFG refused a same-site alias with explicit opt-in on both outputs: " +
+    duplicateAliasMaterialization.Refusal);
+HwValidationResult duplicateAliasValidation = hwirValidator.Validate(duplicateAliasMaterialization.Design!);
+Require(duplicateAliasValidation.Accepted && duplicateAliasValidation.Validated is not null,
+    "Opted-in same-site alias HWIR failed canonical validation.");
+HwModule duplicateAliasModule = duplicateAliasValidation.Validated!.Design.Modules.Single();
+HwOutputDriveNode[] duplicateAliasDrives = duplicateAliasModule.Nodes.OfType<HwOutputDriveNode>().ToArray();
+Require(duplicateAliasDrives.Length == 2 &&
+        duplicateAliasDrives.Select(drive => drive.Id).Distinct(StringComparer.Ordinal).Count() == 2 &&
+        duplicateAliasModule.Ports.Where(port => port.Direction == HwPortDirection.Output)
+            .Select(port => (port.Name, port.Type.Width)).SequenceEqual(new[] { ("first", 1), ("second", 1) }),
+    "Within-site alias did not preserve ordered distinct output ports and drive IDs.");
+byte[] duplicateAliasCanonicalBytes = canonicalSerializer.Serialize(duplicateAliasValidation.Validated!);
+File.WriteAllBytes(Path.Combine(AppContext.BaseDirectory, "generic-diagnostic-duplicated-alias-cfg.hwir.json"),
+    duplicateAliasCanonicalBytes);
+HwValidationResult duplicateAliasRoundTrip = hwirValidator.Validate(
+    canonicalSerializer.Deserialize(duplicateAliasCanonicalBytes));
+Require(duplicateAliasRoundTrip.Accepted && duplicateAliasRoundTrip.Validated is not null &&
+        canonicalSerializer.Serialize(duplicateAliasRoundTrip.Validated).AsSpan()
+            .SequenceEqual(duplicateAliasCanonicalBytes),
+    "Opted-in same-site alias HWIR did not round-trip canonically.");
+Require(!BehavioralFunctionHwirMaterializer.Materialize(duplicatedFlagBoundary,
+        bothDuplicateOptIn with
+        {
+            OrderedOutputs = [bothDuplicateOptIn.OrderedOutputs[1], bothDuplicateOptIn.OrderedOutputs[0]]
+        }).Accepted,
+    "Multi-result CFG accepted output bindings in the wrong result order.");
+BehavioralFunctionBodyBlock[] malformedTupleBlocks = duplicatedFlagBoundary.Body.Blocks.Select(block =>
+    block.Id == "return_true" ? block with { ReturnValues = [duplicatedFlagValue] } : block).ToArray();
+BehavioralFunctionHwirMaterializationResult malformedReturnTupleMaterialization =
+    BehavioralFunctionHwirMaterializer.Materialize(duplicatedFlagBoundary with
+        { Body = duplicatedFlagBoundary.Body with { Blocks = malformedTupleBlocks } }, bothDuplicateOptIn);
+Require(!malformedReturnTupleMaterialization.Accepted && malformedReturnTupleMaterialization.Refusal ==
+        "Every CFG return block must select one nonempty value for each ordered result.",
+    "Multi-result CFG return tuple arity mutation changed its exact fail-closed refusal.");
+BehavioralFunctionHwirMaterializationResult malformedReturnSelectorMaterialization =
+    BehavioralFunctionHwirMaterializer.Materialize(duplicatedFlagBoundary with
+        { Selectors = duplicatedFlagBoundary.Selectors.Select(selector => selector.BlockId == "return_true" &&
+            selector.ResultOrdinal == 1 ? selector with { Value = "foreign_value" } : selector).ToArray() },
+        bothDuplicateOptIn);
+Require(!malformedReturnSelectorMaterialization.Accepted && malformedReturnSelectorMaterialization.Refusal ==
+        "CFG result selectors must bind every result exactly once at every return site.",
+    "Multi-result CFG return selector mutation changed its exact fail-closed refusal.");
+BehavioralFunctionHwirMaterializationResult malformedCfgResultSignature =
+    BehavioralFunctionHwirMaterializer.Materialize(duplicatedFlagBoundary with
+        { Results = [duplicatedFlagBoundary.Results[0],
+            duplicatedFlagBoundary.Results[1] with { Name = "" }] },
+        bothDuplicateOptIn);
+Require(!malformedCfgResultSignature.Accepted && malformedCfgResultSignature.Refusal ==
+        "CFG result ordinals, names, or scalar types are unsupported.",
+    "Multi-result CFG result signature mutation changed its exact fail-closed refusal.");
+BehavioralFunctionHwirMaterializationResult mismatchedCfgResultBinding =
+    BehavioralFunctionHwirMaterializer.Materialize(duplicatedFlagBoundary with
+        { Results = [duplicatedFlagBoundary.Results[0],
+            duplicatedFlagBoundary.Results[1] with { Type = new BehavioralScalarType("byte", 8, false, false) }] },
+        bothDuplicateOptIn);
+Require(!mismatchedCfgResultBinding.Accepted && mismatchedCfgResultBinding.Refusal ==
+        "CFG needs ordered formal ports and exactly one explicit result/output binding.",
+    "Multi-result CFG output binding mismatch changed its exact fail-closed refusal.");
+var duplicateAliasEvaluator = CompileHwirEvaluator(duplicateAliasRoundTrip.Validated!.Design.Modules.Single());
+BehavioralBasicBlock[] malformedCfgBlocks = cfgFunction.Blocks.Select(block =>
+    block.Id == cfgReturnBlocks[0].Id
+        ? block with { Terminator = block.Terminator with { ReturnValue = null } }
+        : block).ToArray();
+bool missingCfgValueRefused = false;
+try
+{
+    _ = BehavioralFunctionBoundaryAdapter.FromScalarControlFlow(cfgFunction with { Blocks = malformedCfgBlocks });
+}
+catch (InvalidDataException exception) when (exception.Message.Contains(
+           "value at every return block", StringComparison.Ordinal))
+{
+    missingCfgValueRefused = true;
+}
+Require(missingCfgValueRefused, "CFG boundary accepted a return site with no result value.");
 string[] unusedMiddleInputPorts = ["a", "unused_middle", "b"];
 (int Ordinal, string ReturnName, string PortName, HwBitVectorType Type)[] unusedMiddleOutputBindings =
 [
@@ -563,6 +1221,8 @@ Require(invertedCarryValidation.Accepted && invertedCarryValidation.Validated is
     "Carry-polarity mutation should remain structurally valid for oracle detection.");
 Func<IReadOnlyDictionary<string, ulong>, IReadOnlyDictionary<string, ulong>> evaluateHwir =
     CompileHwirEvaluator(hwirValidation.Validated!.Design.Modules.Single());
+Func<IReadOnlyDictionary<string, ulong>, IReadOnlyDictionary<string, ulong>> evaluateGenericHwir =
+    CompileHwirEvaluator(genericHwirValidation.Validated!.Design.Modules.Single());
 Func<IReadOnlyDictionary<string, ulong>, IReadOnlyDictionary<string, ulong>> evaluateSwappedHwir =
     CompileHwirEvaluator(swappedFlagValidation.Validated!.Design.Modules.Single());
 Func<IReadOnlyDictionary<string, ulong>, IReadOnlyDictionary<string, ulong>> evaluateInvertedCarryHwir =
@@ -572,6 +1232,709 @@ string[] outputNames = ["result", "cy", "ac", "z", "s", "p"];
 Assembly assembly = AssemblyLoadContext.Default.LoadFromStream(new MemoryStream(fixturePe));
 var oracle = assembly.GetType("Fixture")!.GetMethod("AddWithFlags")!
     .CreateDelegate<Func<byte, byte, bool, (byte Result, bool Carry, bool AuxCarry, bool Zero, bool Sign, bool Parity)>>();
+var selectBranchOracle = assembly.GetType("Fixture")!.GetMethod("SelectBranch")!
+    .CreateDelegate<Func<bool, byte, byte, byte>>();
+var selectBranchWithFlagOracle = assembly.GetType("Fixture")!.GetMethod("SelectBranchWithFlag")!
+    .CreateDelegate<Func<bool, byte, byte, (byte Selected, bool TookTrue)>>();
+var selectTwoReturnsOracle = assembly.GetType("Fixture")!.GetMethod("SelectTwoReturns")!
+    .CreateDelegate<Func<bool, byte, byte, (byte Selected, bool TookTrue)>>();
+var duplicateAliasOracle = assembly.GetType("Fixture")!.GetMethod("SelectDuplicatedFlags")!
+    .CreateDelegate<Func<bool, (bool First, bool Second)>>();
+var selectThreeOracle = assembly.GetType("Fixture")!.GetMethod("SelectThree")!
+    .CreateDelegate<Func<bool, bool, byte, byte, byte, byte>>();
+var selectedCarryOracle = assembly.GetType("Fixture")!.GetMethod("AddWithSelectedCarry")!
+    .CreateDelegate<Func<byte, byte, bool, (byte Result, bool Carry, bool AuxCarry, bool Zero, bool Sign, bool Parity)>>();
+
+// Held-out composition: a branch selects a carry-in through a join argument; one common typed
+// arithmetic/flags body then produces six ordered results. This is manually assembled synthetic
+// BIR, not extraction or equivalence evidence for emu8080.Ops.ADC.
+IMethodSymbol selectedCarryMethod = Method(compilation, "AddWithSelectedCarry");
+SyntaxNode selectedCarryDeclaration = selectedCarryMethod.DeclaringSyntaxReferences.Single().GetSyntax();
+SemanticModel selectedCarrySemanticModel = compilation.GetSemanticModel(selectedCarryDeclaration.SyntaxTree);
+if (selectedCarrySemanticModel.GetOperation(selectedCarryDeclaration) is not IMethodBodyOperation selectedCarryBody)
+    throw new InvalidOperationException("Roslyn did not produce the selected-carry method body for flow-capture refusal checks.");
+ControlFlowGraph selectedCarryCfg = ControlFlowGraph.Create(selectedCarryBody);
+IFlowCaptureReferenceOperation selectedCaptureReference = selectedCarryCfg.Blocks
+    .SelectMany(BlockOperationRoots).SelectMany(DescendantsAndSelf)
+    .OfType<IFlowCaptureReferenceOperation>().FirstOrDefault() ??
+    throw new InvalidOperationException("Selected-carry CFG did not contain a flow-capture reference.");
+string CaptureOnlyEmitter(BehavioralOpcode opcode, IReadOnlyList<string> operands,
+    BehavioralScalarType type, IOperation origin, BigInteger? constant, int? argumentOrdinal,
+    BehavioralConversionKind? conversionKind) => "unused_capture_value";
+BehavioralScalarType selectedCaptureType = RoslynBehavioralScalarBuilder.ScalarType(selectedCaptureReference.Type) ??
+    throw new InvalidOperationException("Selected-carry flow-capture reference has no supported scalar type.");
+var noCaptures = new Dictionary<CaptureId, (string Value, BehavioralScalarType Type)>();
+bool missingCaptureRefused = false;
+try
+{
+    _ = new BehavioralScalarExpressionLowerer(CaptureOnlyEmitter,
+        new Dictionary<ILocalSymbol, string>(SymbolEqualityComparer.Default),
+        new Dictionary<IParameterSymbol, string>(SymbolEqualityComparer.Default), CancellationToken.None,
+        noCaptures).Lower(selectedCaptureReference);
+}
+catch (BehavioralExpressionRefusalException exception)
+{
+    missingCaptureRefused = exception.Message.Contains("unavailable", StringComparison.Ordinal);
+}
+Require(missingCaptureRefused, "Shared expression lowerer did not refuse a missing flow-capture definition.");
+BehavioralScalarType wrongCaptureType = selectedCaptureType.IsBoolean
+    ? new BehavioralScalarType("byte", 8, false, false)
+    : new BehavioralScalarType("bool", 1, false, true);
+var wrongTypedCaptures = new Dictionary<CaptureId, (string Value, BehavioralScalarType Type)>
+{
+    [selectedCaptureReference.Id] = ("wrong_typed_capture", wrongCaptureType)
+};
+bool wrongCaptureTypeRefused = false;
+try
+{
+    _ = new BehavioralScalarExpressionLowerer(CaptureOnlyEmitter,
+        new Dictionary<ILocalSymbol, string>(SymbolEqualityComparer.Default),
+        new Dictionary<IParameterSymbol, string>(SymbolEqualityComparer.Default), CancellationToken.None,
+        wrongTypedCaptures).Lower(selectedCaptureReference);
+}
+catch (BehavioralExpressionRefusalException exception)
+{
+    wrongCaptureTypeRefused = exception.Message.Contains("does not match", StringComparison.Ordinal);
+}
+Require(wrongCaptureTypeRefused, "Shared expression lowerer did not refuse a wrong-typed flow-capture definition.");
+string selectedCarrySyntax = selectedCarryMethod.DeclaringSyntaxReferences.Single().GetSyntax().ToFullString();
+string selectedCarrySemanticHash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(selectedCarrySyntax)));
+var boolType = new BehavioralScalarType("bool", 1, false, true);
+var byteType = new BehavioralScalarType("byte", 8, false, false);
+var intType = new BehavioralScalarType("int", 32, true, false);
+var selectedCarryInstructions = new List<BehavioralInstruction>();
+var selectedCarryOrigin = new BehavioralOrigin("synthetic-AddWithSelectedCarry", 0, selectedCarrySyntax.Length);
+void AddSelectedCarryArgument(string id, int ordinal, BehavioralScalarType type) =>
+    selectedCarryInstructions.Add(new(id, BehavioralOpcode.Argument, [], type, null, selectedCarryOrigin,
+        ArgumentOrdinal: ordinal));
+void AddSelectedCarryConstant(string id, BigInteger value, BehavioralScalarType type) =>
+    selectedCarryInstructions.Add(new(id, BehavioralOpcode.Constant, [], type, value, selectedCarryOrigin));
+void AddSelectedCarryOperation(string id, BehavioralOpcode opcode, BehavioralScalarType type,
+    params string[] operands) => selectedCarryInstructions.Add(new(id, opcode, operands, type, null,
+        selectedCarryOrigin));
+
+AddSelectedCarryArgument("a", 0, byteType);
+AddSelectedCarryArgument("b", 1, byteType);
+AddSelectedCarryArgument("choose_carry", 2, boolType);
+AddSelectedCarryConstant("carry_true", BigInteger.One, boolType);
+AddSelectedCarryConstant("carry_false", BigInteger.Zero, boolType);
+AddSelectedCarryOperation("a_i32", BehavioralOpcode.Convert, intType, "a");
+selectedCarryInstructions[^1] = selectedCarryInstructions[^1] with { ConversionKind = BehavioralConversionKind.ZeroExtend };
+AddSelectedCarryOperation("b_i32", BehavioralOpcode.Convert, intType, "b");
+selectedCarryInstructions[^1] = selectedCarryInstructions[^1] with { ConversionKind = BehavioralConversionKind.ZeroExtend };
+AddSelectedCarryOperation("carry_i32", BehavioralOpcode.Convert, intType, "carry_phi");
+selectedCarryInstructions[^1] = selectedCarryInstructions[^1] with { ConversionKind = BehavioralConversionKind.ZeroExtend };
+AddSelectedCarryOperation("partial_sum", BehavioralOpcode.Add, intType, "a_i32", "b_i32");
+AddSelectedCarryOperation("total", BehavioralOpcode.Add, intType, "partial_sum", "carry_i32");
+AddSelectedCarryOperation("result_byte", BehavioralOpcode.Convert, byteType, "total");
+selectedCarryInstructions[^1] = selectedCarryInstructions[^1] with { ConversionKind = BehavioralConversionKind.Truncate };
+AddSelectedCarryConstant("int_255", new BigInteger(255), intType);
+AddSelectedCarryOperation("carry_out", BehavioralOpcode.GreaterThan, boolType, "total", "int_255");
+AddSelectedCarryConstant("int_15", new BigInteger(15), intType);
+AddSelectedCarryOperation("a_nibble", BehavioralOpcode.BitwiseAnd, intType, "a_i32", "int_15");
+AddSelectedCarryOperation("b_nibble", BehavioralOpcode.BitwiseAnd, intType, "b_i32", "int_15");
+AddSelectedCarryOperation("nibble_partial", BehavioralOpcode.Add, intType, "a_nibble", "b_nibble");
+AddSelectedCarryOperation("nibble_total", BehavioralOpcode.Add, intType, "nibble_partial", "carry_i32");
+AddSelectedCarryOperation("aux_carry", BehavioralOpcode.GreaterThan, boolType, "nibble_total", "int_15");
+AddSelectedCarryConstant("byte_zero", BigInteger.Zero, byteType);
+AddSelectedCarryOperation("zero", BehavioralOpcode.Equal, boolType, "result_byte", "byte_zero");
+AddSelectedCarryOperation("result_i32", BehavioralOpcode.Convert, intType, "result_byte");
+selectedCarryInstructions[^1] = selectedCarryInstructions[^1] with { ConversionKind = BehavioralConversionKind.ZeroExtend };
+AddSelectedCarryConstant("int_128", new BigInteger(128), intType);
+AddSelectedCarryOperation("sign_bits", BehavioralOpcode.BitwiseAnd, intType, "result_i32", "int_128");
+AddSelectedCarryConstant("int_zero", BigInteger.Zero, intType);
+AddSelectedCarryOperation("sign", BehavioralOpcode.NotEqual, boolType, "sign_bits", "int_zero");
+AddSelectedCarryConstant("int_one", BigInteger.One, intType);
+string[] parityBits = new string[8];
+for (int bit = 0; bit < parityBits.Length; bit++)
+{
+    string shifted = "result_i32";
+    if (bit != 0)
+    {
+        string shiftAmount = "shift_" + bit;
+        AddSelectedCarryConstant(shiftAmount, new BigInteger(bit), intType);
+        shifted = "result_shift_" + bit;
+        AddSelectedCarryOperation(shifted, BehavioralOpcode.ShiftRight, intType, "result_i32", shiftAmount);
+    }
+    parityBits[bit] = "parity_bit_" + bit;
+    AddSelectedCarryOperation(parityBits[bit], BehavioralOpcode.BitwiseAnd, intType, shifted, "int_one");
+}
+string parityFoldValue = parityBits[0];
+for (int bit = 1; bit < parityBits.Length; bit++)
+{
+    string next = "parity_fold_" + bit;
+    AddSelectedCarryOperation(next, BehavioralOpcode.BitwiseXor, intType, parityFoldValue, parityBits[bit]);
+    parityFoldValue = next;
+}
+AddSelectedCarryOperation("parity", BehavioralOpcode.Equal, boolType, parityFoldValue, "int_zero");
+
+var selectedCarryResults = new[]
+{
+    new BehavioralFunctionResult(0, "Result", byteType),
+    new BehavioralFunctionResult(1, "Carry", boolType),
+    new BehavioralFunctionResult(2, "AuxCarry", boolType),
+    new BehavioralFunctionResult(3, "Zero", boolType),
+    new BehavioralFunctionResult(4, "Sign", boolType),
+    new BehavioralFunctionResult(5, "Parity", boolType)
+};
+string[] selectedCarryReturnValues = ["result_byte", "carry_out", "aux_carry", "zero", "sign", "parity"];
+BehavioralFunctionBoundary selectedCarryBoundary = new(
+    selectedCarryMethod.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat), selectedCarrySemanticHash,
+    [new(0, byteType), new(1, byteType), new(2, boolType)], selectedCarryResults,
+    selectedCarryReturnValues.Select((value, ordinal) => new BehavioralFunctionResultSelector(ordinal, "join", value)).ToArray(),
+    new BehavioralFunctionBody("entry",
+    [
+        new BehavioralFunctionBodyBlock("entry", selectedCarryInstructions.Take(3).ToArray(),
+            BehavioralTerminatorKind.ConditionalBranch, "choose_carry", "carry_one", "carry_zero", []),
+        new BehavioralFunctionBodyBlock("carry_one", [selectedCarryInstructions[3]],
+            BehavioralTerminatorKind.Branch, null, "join", null, []),
+        new BehavioralFunctionBodyBlock("carry_zero", [selectedCarryInstructions[4]],
+            BehavioralTerminatorKind.Branch, null, "join", null, []),
+        new BehavioralFunctionBodyBlock("join", selectedCarryInstructions.Skip(5).ToArray(),
+            BehavioralTerminatorKind.Return, null, null, null, selectedCarryReturnValues)
+    ],
+    [new BehavioralBlockArgument("carry_phi", "join", boolType,
+        new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["carry_one"] = "carry_true",
+            ["carry_zero"] = "carry_false"
+        })], BehavioralFunctionEffectStatus.ProvenPure));
+var selectedCarryOptions = diagnosticMaterializationOptions with
+{
+    ModuleId = "synthetic_selected_carry_alu",
+    ModuleName = "synthetic_selected_carry_alu",
+    SemanticId = "synthetic-only.AddWithSelectedCarry",
+    OrderedInputPorts = ["a", "b", "choose_carry"],
+    OrderedOutputs = orderedOutputBindings.Select(binding => new BehavioralHwirOutputBinding(binding.Ordinal,
+        binding.ReturnName, binding.PortName, "selected_carry_drive_" + binding.Ordinal,
+        binding.Type, AllowAlias: false)).ToArray(),
+    OperationMeanings = selectedCarryInstructions
+        .Where(instruction => instruction.Opcode is not (BehavioralOpcode.Argument or BehavioralOpcode.Constant or
+            BehavioralOpcode.Copy or BehavioralOpcode.UnaryPlus))
+        .ToDictionary(instruction => instruction.Result,
+            _ => new BehavioralHwirOperationMeaning(HwOverflowMode.Wrap, HwFaultSemantics.None),
+            StringComparer.Ordinal),
+    SourceOrigin = new HwSourceOrigin("synthetic-only", new string('0', 40),
+        "synthetic/AddWithSelectedCarry.cs", "SyntheticMultiResultFixture", "Fixture", "AddWithSelectedCarry",
+        fixtureHash, HwSourceRole.Primary)
+};
+BehavioralFunctionHwirMaterializationResult selectedCarryMaterialization =
+    BehavioralFunctionHwirMaterializer.Materialize(selectedCarryBoundary, selectedCarryOptions);
+Require(selectedCarryMaterialization.Accepted && selectedCarryMaterialization.Design is not null,
+    "Generic materializer refused held-out branch-join arithmetic/flags composition: " + selectedCarryMaterialization.Refusal);
+HwValidationResult selectedCarryValidation = hwirValidator.Validate(selectedCarryMaterialization.Design!);
+Require(selectedCarryValidation.Accepted && selectedCarryValidation.Validated is not null,
+    "Held-out branch-join ALU HWIR failed canonical validation: " +
+    string.Join(", ", selectedCarryValidation.Diagnostics.Select(diagnostic => diagnostic.Code + ":" + diagnostic.Message)));
+byte[] selectedCarryCanonicalBytes = canonicalSerializer.Serialize(selectedCarryValidation.Validated!);
+File.WriteAllBytes(Path.Combine(AppContext.BaseDirectory, "generic-diagnostic-selected-carry-cfg.hwir.json"),
+    selectedCarryCanonicalBytes);
+HwValidationResult selectedCarryRoundTrip = hwirValidator.Validate(canonicalSerializer.Deserialize(selectedCarryCanonicalBytes));
+Require(selectedCarryRoundTrip.Accepted && selectedCarryRoundTrip.Validated is not null &&
+        canonicalSerializer.Serialize(selectedCarryRoundTrip.Validated).AsSpan().SequenceEqual(selectedCarryCanonicalBytes),
+    "Held-out branch-join ALU HWIR did not round-trip canonically.");
+Func<IReadOnlyDictionary<string, ulong>, IReadOnlyDictionary<string, ulong>> evaluateSelectedCarryHwir =
+    CompileHwirEvaluator(selectedCarryRoundTrip.Validated!.Design.Modules.Single());
+BehavioralFunctionResultSelector[] missingSelectedCarrySelector = selectedCarryBoundary.Selectors
+    .Where(selector => selector.ResultOrdinal != 1).ToArray();
+Require(!BehavioralFunctionHwirMaterializer.Materialize(selectedCarryBoundary with
+    { Selectors = missingSelectedCarrySelector }, selectedCarryOptions).Accepted,
+    "Held-out branch-join CFG accepted an incomplete ordered result selector set.");
+var permutedSelectedCarryOutputs = selectedCarryOptions.OrderedOutputs.ToArray();
+(permutedSelectedCarryOutputs[1], permutedSelectedCarryOutputs[2]) =
+    (permutedSelectedCarryOutputs[2], permutedSelectedCarryOutputs[1]);
+Require(!BehavioralFunctionHwirMaterializer.Materialize(selectedCarryBoundary,
+    selectedCarryOptions with { OrderedOutputs = permutedSelectedCarryOutputs }).Accepted,
+    "Held-out branch-join CFG accepted a swapped ordered output binding.");
+BehavioralBlockArgument selectedCarryPhi = selectedCarryBoundary.Body.BlockArguments.Single();
+BehavioralFunctionHwirMaterializationResult swappedCarryMapping =
+    BehavioralFunctionHwirMaterializer.Materialize(selectedCarryBoundary with
+    {
+        Body = selectedCarryBoundary.Body with
+        {
+            BlockArguments = [selectedCarryPhi with
+            {
+                IncomingByPredecessor = new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["carry_one"] = "carry_false",
+                    ["carry_zero"] = "carry_true"
+                }
+            }]
+        }
+    }, selectedCarryOptions);
+Require(swappedCarryMapping.Accepted && swappedCarryMapping.Design is not null,
+    "Complete same-typed carry mapping permutation should remain structurally valid for oracle detection: " +
+    swappedCarryMapping.Refusal);
+HwValidationResult swappedCarryMappingValidation = hwirValidator.Validate(swappedCarryMapping.Design!);
+Require(swappedCarryMappingValidation.Accepted && swappedCarryMappingValidation.Validated is not null,
+    "Swapped carry mapping mutation should remain valid HWIR for semantic detection.");
+Func<IReadOnlyDictionary<string, ulong>, IReadOnlyDictionary<string, ulong>> evaluateSwappedSelectedCarryHwir =
+    CompileHwirEvaluator(swappedCarryMappingValidation.Validated!.Design.Modules.Single());
+bool selectedCarryMappingMutationDetected = false;
+long selectedCarryComparisons = 0;
+for (int aValue = 0; aValue <= byte.MaxValue; aValue++)
+for (int bValue = 0; bValue <= byte.MaxValue; bValue++)
+for (int choose = 0; choose < 2; choose++)
+{
+    byte aValueByte = (byte)aValue;
+    byte bValueByte = (byte)bValue;
+    bool chooseCarry = choose != 0;
+    var expected = selectedCarryOracle(aValueByte, bValueByte, chooseCarry);
+    var independent = IndependentOracle(aValueByte, bValueByte, chooseCarry);
+    Require(expected == independent,
+        $"Compiled selected-carry fixture and independent ALU formula differ for {aValueByte},{bValueByte},{chooseCarry}.");
+    var inputs = new Dictionary<string, ulong>(StringComparer.Ordinal)
+    {
+        ["choose_carry"] = (ulong)choose,
+        ["a"] = aValueByte,
+        ["b"] = bValueByte
+    };
+    IReadOnlyDictionary<string, ulong> actual = evaluateSelectedCarryHwir(inputs);
+    ulong[] expectedOutputs = [expected.Result, expected.Carry ? 1UL : 0UL,
+        expected.AuxCarry ? 1UL : 0UL, expected.Zero ? 1UL : 0UL,
+        expected.Sign ? 1UL : 0UL, expected.Parity ? 1UL : 0UL];
+    Require(orderedOutputBindings.All(binding => actual[binding.PortName] == expectedOutputs[binding.Ordinal]),
+        $"Held-out branch-join ALU HWIR differs from compiled C# oracle for {aValueByte},{bValueByte},{chooseCarry}.");
+    if (aValue == 0 && bValue == 0 && choose == 0)
+    {
+        IReadOnlyDictionary<string, ulong> swappedCarryValues = evaluateSwappedSelectedCarryHwir(inputs);
+        selectedCarryMappingMutationDetected = orderedOutputBindings.Any(binding =>
+            swappedCarryValues[binding.PortName] != expectedOutputs[binding.Ordinal]);
+    }
+    selectedCarryComparisons++;
+}
+Require(selectedCarryComparisons == 131_072 && selectedCarryMappingMutationDetected,
+    "Held-out branch-join ALU slice did not exhaust its input domain or detect carry-join mapping mutation.");
+
+// Re-extract the same held-out fixture through Roslyn's shared scalar/multi-result CFG traversal.
+BehavioralFunctionBoundaryBuildResult extractedSelectedCarry =
+    new RoslynBehavioralScalarControlFlowBuilder().BuildPureMultiResultAssignmentCfg(compilation,
+        selectedCarryMethod);
+Require(extractedSelectedCarry.Accepted && extractedSelectedCarry.Boundary is not null,
+    "Shared Roslyn CFG extractor refused the held-out multi-result method: " + extractedSelectedCarry.RefusalReason);
+BehavioralFunctionBoundary extractedSelectedCarryBoundary = extractedSelectedCarry.Boundary!;
+var extractedSelectedCarryOptions = selectedCarryOptions with
+{
+    OperationMeanings = extractedSelectedCarryBoundary.Body.Blocks.SelectMany(block => block.Instructions)
+        .Where(instruction => instruction.Opcode is not (BehavioralOpcode.Argument or BehavioralOpcode.Constant or
+            BehavioralOpcode.Copy or BehavioralOpcode.UnaryPlus))
+        .ToDictionary(instruction => instruction.Result,
+            _ => new BehavioralHwirOperationMeaning(HwOverflowMode.Wrap, HwFaultSemantics.None),
+            StringComparer.Ordinal)
+};
+BehavioralFunctionBodyBlock[] extractedReturnBlocks = extractedSelectedCarryBoundary.Body.Blocks
+    .Where(block => block.TerminatorKind == BehavioralTerminatorKind.Return).ToArray();
+bool extractedSymbolMatches = extractedSelectedCarryBoundary.ExactSymbol ==
+    selectedCarryMethod.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+bool extractedParametersMatch = extractedSelectedCarryBoundary.Parameters.Select(parameter => parameter.Type)
+    .SequenceEqual(selectedCarryBoundary.Parameters.Select(parameter => parameter.Type));
+bool extractedResultsMatch = extractedSelectedCarryBoundary.Results.Select(result =>
+        (result.Ordinal, result.Name, result.Type))
+    .SequenceEqual(selectedCarryBoundary.Results.Select(result => (result.Ordinal, result.Name, result.Type)));
+bool extractedReturnValuesMatch = extractedReturnBlocks.Length > 0 && extractedReturnBlocks.All(block =>
+    block.ReturnValues.Count == selectedCarryResults.Length);
+bool extractedSelectorCountMatches = extractedSelectedCarryBoundary.Selectors.Count ==
+    extractedReturnBlocks.Length * selectedCarryResults.Length;
+bool extractedSelectorsMatch = extractedSelectedCarryBoundary.Selectors.All(selector =>
+    extractedReturnBlocks.Any(block => block.Id == selector.BlockId &&
+        selector.ResultOrdinal >= 0 && selector.ResultOrdinal < block.ReturnValues.Count &&
+        block.ReturnValues[selector.ResultOrdinal] == selector.Value));
+Require(extractedSymbolMatches && extractedParametersMatch && extractedResultsMatch &&
+        extractedReturnValuesMatch && extractedSelectorCountMatches && extractedSelectorsMatch,
+    $"Roslyn CFG extraction contract mismatch: symbol={extractedSymbolMatches}, parameters={extractedParametersMatch}, " +
+    $"results={extractedResultsMatch}, returnBlocks={extractedReturnBlocks.Length}, returnValues={extractedReturnValuesMatch}, " +
+    $"selectorCount={extractedSelectedCarryBoundary.Selectors.Count}/{extractedReturnBlocks.Length * selectedCarryResults.Length}, " +
+    $"selectors={extractedSelectorsMatch}.");
+Require(extractedSelectedCarryBoundary.Body.BlockArguments.Any(argument =>
+        argument.Type == boolType && argument.IncomingByPredecessor.Count == 2),
+    "Roslyn CFG extraction did not preserve a typed two-predecessor carry-in join.");
+BehavioralFunctionHwirMaterializationResult extractedSelectedCarryMaterialization =
+    BehavioralFunctionHwirMaterializer.Materialize(extractedSelectedCarryBoundary, extractedSelectedCarryOptions);
+Require(extractedSelectedCarryMaterialization.Accepted && extractedSelectedCarryMaterialization.Design is not null,
+    "Generic materializer refused Roslyn-extracted multi-result CFG: " + extractedSelectedCarryMaterialization.Refusal);
+HwValidationResult extractedSelectedCarryValidation =
+    hwirValidator.Validate(extractedSelectedCarryMaterialization.Design!);
+Require(extractedSelectedCarryValidation.Accepted && extractedSelectedCarryValidation.Validated is not null,
+    "Roslyn-extracted multi-result CFG failed canonical HWIR validation: " +
+    string.Join(", ", extractedSelectedCarryValidation.Diagnostics.Select(diagnostic =>
+        diagnostic.Code + ":" + diagnostic.Message)));
+byte[] extractedSelectedCarryBytes = canonicalSerializer.Serialize(extractedSelectedCarryValidation.Validated!);
+File.WriteAllBytes(Path.Combine(AppContext.BaseDirectory,
+    "generic-diagnostic-roslyn-extracted-selected-carry-cfg.hwir.json"), extractedSelectedCarryBytes);
+HwValidationResult extractedSelectedCarryRoundTrip =
+    hwirValidator.Validate(canonicalSerializer.Deserialize(extractedSelectedCarryBytes));
+Require(extractedSelectedCarryRoundTrip.Accepted && extractedSelectedCarryRoundTrip.Validated is not null &&
+        canonicalSerializer.Serialize(extractedSelectedCarryRoundTrip.Validated).AsSpan()
+            .SequenceEqual(extractedSelectedCarryBytes),
+    "Roslyn-extracted multi-result CFG failed canonical HWIR byte-identical round-trip.");
+Func<IReadOnlyDictionary<string, ulong>, IReadOnlyDictionary<string, ulong>> evaluateExtractedSelectedCarry =
+    CompileHwirEvaluator(extractedSelectedCarryRoundTrip.Validated!.Design.Modules.Single());
+long extractedSelectedCarryComparisons = 0;
+for (int aValue = 0; aValue <= byte.MaxValue; aValue++)
+for (int bValue = 0; bValue <= byte.MaxValue; bValue++)
+for (int choose = 0; choose < 2; choose++)
+{
+    bool chooseCarry = choose != 0;
+    var expected = selectedCarryOracle((byte)aValue, (byte)bValue, chooseCarry);
+    var independent = IndependentOracle((byte)aValue, (byte)bValue, chooseCarry);
+    Require(expected == independent,
+        $"Roslyn-extracted CFG C# and independent oracles differ for {aValue},{bValue},{chooseCarry}.");
+    IReadOnlyDictionary<string, ulong> actual = evaluateExtractedSelectedCarry(
+        new Dictionary<string, ulong>(StringComparer.Ordinal)
+        {
+            ["choose_carry"] = (ulong)choose, ["a"] = (ulong)aValue, ["b"] = (ulong)bValue
+        });
+    ulong[] expectedOutputs = [expected.Result, expected.Carry ? 1UL : 0UL,
+        expected.AuxCarry ? 1UL : 0UL, expected.Zero ? 1UL : 0UL,
+        expected.Sign ? 1UL : 0UL, expected.Parity ? 1UL : 0UL];
+    Require(orderedOutputBindings.All(binding => actual[binding.PortName] == expectedOutputs[binding.Ordinal]),
+        $"Roslyn-extracted CFG HWIR differs from both oracles for {aValue},{bValue},{chooseCarry}.");
+    extractedSelectedCarryComparisons++;
+}
+Require(extractedSelectedCarryComparisons == 131_072,
+    "Roslyn-extracted CFG did not exhaust all carry-selection and byte-pair inputs.");
+Require(!BehavioralFunctionHwirMaterializer.Materialize(extractedSelectedCarryBoundary with
+    {
+        Selectors = extractedSelectedCarryBoundary.Selectors.Skip(1).ToArray()
+    }, extractedSelectedCarryOptions).Accepted,
+    "Materializer accepted a Roslyn-extracted CFG with a missing result selector.");
+Require(!BehavioralFunctionHwirMaterializer.Materialize(extractedSelectedCarryBoundary with
+    {
+        Results = [.. extractedSelectedCarryBoundary.Results.Take(5)]
+    }, extractedSelectedCarryOptions).Accepted,
+    "Materializer accepted a Roslyn-extracted CFG with a truncated result signature.");
+Require(!BehavioralFunctionHwirMaterializer.Materialize(extractedSelectedCarryBoundary with
+    {
+        Results = [.. extractedSelectedCarryBoundary.Results.Take(5),
+            extractedSelectedCarryBoundary.Results[5] with { Type = intType }]
+    }, extractedSelectedCarryOptions).Accepted,
+    "Materializer accepted a Roslyn-extracted CFG with a result type mutation.");
+
+// Ensure the shared Roslyn extractor creates a complete result-selector product across multiple
+// tuple return sites, not only one join return site.
+IMethodSymbol twoReturnsMethod = Method(compilation, "SelectTwoReturns");
+BehavioralFunctionBoundaryBuildResult twoReturnsBuild = new RoslynBehavioralScalarControlFlowBuilder()
+    .BuildPureMultiResultAssignmentCfg(compilation, twoReturnsMethod);
+Require(twoReturnsBuild.Accepted && twoReturnsBuild.Boundary is not null,
+    "Shared Roslyn CFG extractor refused the two-return tuple fixture: " + twoReturnsBuild.RefusalReason);
+BehavioralFunctionBoundary twoReturnsBoundary = twoReturnsBuild.Boundary!;
+BehavioralFunctionBodyBlock[] twoReturnsBlocks = twoReturnsBoundary.Body.Blocks
+    .Where(block => block.TerminatorKind == BehavioralTerminatorKind.Return).ToArray();
+Require(twoReturnsBlocks.Length == 2 && twoReturnsBoundary.Results.Count == 2 &&
+        twoReturnsBoundary.Selectors.Count == twoReturnsBlocks.Length * twoReturnsBoundary.Results.Count &&
+        twoReturnsBoundary.Selectors.All(selector => twoReturnsBlocks.Any(block => block.Id == selector.BlockId &&
+            selector.ResultOrdinal >= 0 && selector.ResultOrdinal < block.ReturnValues.Count &&
+            block.ReturnValues[selector.ResultOrdinal] == selector.Value)),
+    "Roslyn tuple CFG extraction did not bind every ordered result at both return sites.");
+var twoReturnsOptions = diagnosticMaterializationOptions with
+{
+    ModuleId = "synthetic_two_return_tuple_cfg",
+    ModuleName = "synthetic_two_return_tuple_cfg",
+    SemanticId = "synthetic-only.SelectTwoReturns",
+    OrderedInputPorts = ["choose", "left", "right"],
+    OrderedOutputs =
+    [
+        new BehavioralHwirOutputBinding(0, "Selected", "selected", "two_returns_drive_selected",
+            new HwBitVectorType(8), AllowAlias: false),
+        new BehavioralHwirOutputBinding(1, "TookTrue", "took_true", "two_returns_drive_took_true",
+            new HwBitVectorType(1), AllowAlias: false)
+    ],
+    OperationMeanings = twoReturnsBoundary.Body.Blocks.SelectMany(block => block.Instructions)
+        .Where(instruction => instruction.Opcode is not (BehavioralOpcode.Argument or BehavioralOpcode.Constant or
+            BehavioralOpcode.Copy or BehavioralOpcode.UnaryPlus))
+        .ToDictionary(instruction => instruction.Result,
+            _ => new BehavioralHwirOperationMeaning(HwOverflowMode.Wrap, HwFaultSemantics.None),
+            StringComparer.Ordinal),
+    SourceOrigin = new HwSourceOrigin("synthetic-only", new string('0', 40),
+        "synthetic/SelectTwoReturns.cs", "SyntheticMultiResultFixture", "Fixture", "SelectTwoReturns",
+        fixtureHash, HwSourceRole.Primary)
+};
+BehavioralFunctionHwirMaterializationResult twoReturnsMaterialized =
+    BehavioralFunctionHwirMaterializer.Materialize(twoReturnsBoundary, twoReturnsOptions);
+Require(twoReturnsMaterialized.Accepted && twoReturnsMaterialized.Design is not null,
+    "Generic materializer refused Roslyn-extracted two-return tuple CFG: " + twoReturnsMaterialized.Refusal);
+HwValidationResult twoReturnsValidation = hwirValidator.Validate(twoReturnsMaterialized.Design!);
+Require(twoReturnsValidation.Accepted && twoReturnsValidation.Validated is not null,
+    "Roslyn-extracted two-return tuple CFG failed canonical HWIR validation.");
+byte[] twoReturnsBytes = canonicalSerializer.Serialize(twoReturnsValidation.Validated!);
+File.WriteAllBytes(Path.Combine(AppContext.BaseDirectory,
+    "generic-diagnostic-roslyn-extracted-two-return-tuple-cfg.hwir.json"), twoReturnsBytes);
+HwValidationResult twoReturnsRoundTrip = hwirValidator.Validate(canonicalSerializer.Deserialize(twoReturnsBytes));
+Require(twoReturnsRoundTrip.Accepted && twoReturnsRoundTrip.Validated is not null &&
+        canonicalSerializer.Serialize(twoReturnsRoundTrip.Validated).AsSpan().SequenceEqual(twoReturnsBytes),
+    "Roslyn-extracted two-return tuple CFG failed canonical byte-identical round-trip.");
+Func<IReadOnlyDictionary<string, ulong>, IReadOnlyDictionary<string, ulong>> evaluateTwoReturns =
+    CompileHwirEvaluator(twoReturnsRoundTrip.Validated!.Design.Modules.Single());
+long twoReturnComparisons = 0;
+for (int choose = 0; choose < 2; choose++)
+for (int left = 0; left <= byte.MaxValue; left++)
+for (int right = 0; right <= byte.MaxValue; right++)
+{
+    bool condition = choose != 0;
+    (byte expectedSelected, bool expectedTookTrue) = selectTwoReturnsOracle(condition, (byte)left, (byte)right);
+    IReadOnlyDictionary<string, ulong> actual = evaluateTwoReturns(new Dictionary<string, ulong>(StringComparer.Ordinal)
+    {
+        ["choose"] = (ulong)choose, ["left"] = (ulong)left, ["right"] = (ulong)right
+    });
+    Require(actual["selected"] == expectedSelected && actual["took_true"] == (expectedTookTrue ? 1UL : 0UL),
+        $"Roslyn-extracted two-return tuple CFG differs from compiled oracle for {condition},{left},{right}.");
+    twoReturnComparisons++;
+}
+Require(twoReturnComparisons == 131_072,
+    "Roslyn-extracted two-return tuple CFG did not exhaust its input domain.");
+
+Func<IReadOnlyDictionary<string, ulong>, IReadOnlyDictionary<string, ulong>> evaluateCfgHwir =
+    CompileHwirEvaluator(cfgHwirValidation.Validated!.Design.Modules.Single());
+Func<IReadOnlyDictionary<string, ulong>, IReadOnlyDictionary<string, ulong>> evaluateTupleCfgHwir =
+    CompileHwirEvaluator(tupleCfgRoundTrip.Validated!.Design.Modules.Single());
+byte[] cfgCanonicalHwirBytes = canonicalSerializer.Serialize(cfgHwirValidation.Validated);
+File.WriteAllBytes(Path.Combine(AppContext.BaseDirectory, "generic-diagnostic-scalar-cfg.hwir.json"),
+    cfgCanonicalHwirBytes);
+HwValidationResult cfgRoundTripValidation = hwirValidator.Validate(
+    canonicalSerializer.Deserialize(cfgCanonicalHwirBytes));
+Require(cfgRoundTripValidation.Accepted && cfgRoundTripValidation.Validated is not null &&
+        canonicalSerializer.Serialize(cfgRoundTripValidation.Validated).AsSpan()
+            .SequenceEqual(cfgCanonicalHwirBytes),
+    "Acyclic CFG HWIR did not round-trip and revalidate byte-identically.");
+long cfgComparisons = 0;
+bool cfgPolarityMutationDetected = false;
+HwModule cfgModule = cfgMaterialization.Design.Modules.Single();
+HwMuxNode outputMux = cfgModule.Nodes.OfType<HwMuxNode>()
+    .Single(mux => mux.Id == cfgModule.Nodes.OfType<HwOutputDriveNode>().Single().Value);
+HwModule invertedCfgModule = cfgModule with
+{
+    Nodes = cfgModule.Nodes.Select(node => node is HwMuxNode mux && mux.Id == outputMux.Id
+        ? mux with { WhenTrue = outputMux.WhenFalse, WhenFalse = outputMux.WhenTrue }
+        : node).ToArray()
+};
+HwValidationResult invertedCfgValidation = hwirValidator.Validate(cfgMaterialization.Design with
+    { Modules = [invertedCfgModule] });
+Require(invertedCfgValidation.Accepted && invertedCfgValidation.Validated is not null,
+    "Branch-polarity CFG mutation should remain structurally valid for oracle detection.");
+Func<IReadOnlyDictionary<string, ulong>, IReadOnlyDictionary<string, ulong>> evaluateInvertedCfgHwir =
+    CompileHwirEvaluator(invertedCfgValidation.Validated!.Design.Modules.Single());
+for (int choose = 0; choose < 2; choose++)
+for (int left = 0; left <= byte.MaxValue; left++)
+for (int right = 0; right <= byte.MaxValue; right++)
+{
+    bool condition = choose != 0;
+    byte expected = selectBranchOracle(condition, (byte)left, (byte)right);
+    var inputs = new Dictionary<string, ulong>(StringComparer.Ordinal)
+    {
+        ["choose"] = (ulong)choose, ["left"] = (ulong)left, ["right"] = (ulong)right
+    };
+    ulong actual = evaluateCfgHwir(inputs)["result"];
+    Require(actual == expected,
+        $"Acyclic CFG HWIR differs from compiled-C# oracle for {condition},{left},{right}: {actual} != {expected}.");
+    cfgPolarityMutationDetected |= evaluateInvertedCfgHwir(inputs)["result"] != expected;
+    cfgComparisons++;
+}
+Require(cfgComparisons == 131_072 && cfgPolarityMutationDetected,
+    "Acyclic CFG HWIR did not exhaust its input domain or detect branch-polarity mutation.");
+long tupleCfgComparisons = 0;
+for (int choose = 0; choose < 2; choose++)
+for (int left = 0; left <= byte.MaxValue; left++)
+for (int right = 0; right <= byte.MaxValue; right++)
+{
+    bool condition = choose != 0;
+    (byte expectedSelected, bool expectedTookTrue) = selectBranchWithFlagOracle(condition, (byte)left, (byte)right);
+    IReadOnlyDictionary<string, ulong> actual = evaluateTupleCfgHwir(new Dictionary<string, ulong>(StringComparer.Ordinal)
+    {
+        ["choose"] = (ulong)choose, ["left"] = (ulong)left, ["right"] = (ulong)right
+    });
+    Require(actual["selected"] == expectedSelected && actual["took_true"] == (expectedTookTrue ? 1UL : 0UL),
+        $"Multi-result CFG HWIR differs from compiled-C# oracle for {condition},{left},{right}.");
+    tupleCfgComparisons++;
+}
+Require(tupleCfgComparisons == 131_072,
+    "Multi-result CFG HWIR did not exhaust its branch/byte input domain.");
+long duplicateAliasComparisons = 0;
+for (int choose = 0; choose < 2; choose++)
+{
+    bool condition = choose != 0;
+    (bool expectedFirst, bool expectedSecond) = duplicateAliasOracle(condition);
+    IReadOnlyDictionary<string, ulong> actual = duplicateAliasEvaluator(
+        new Dictionary<string, ulong>(StringComparer.Ordinal) { ["choose"] = (ulong)choose });
+    Require(actual["first"] == (expectedFirst ? 1UL : 0UL) &&
+            actual["second"] == (expectedSecond ? 1UL : 0UL),
+        $"Opted-in aliased CFG outputs differ from compiled-C# oracle for {condition}.");
+    duplicateAliasComparisons++;
+}
+Require(duplicateAliasComparisons == 2,
+    "Opted-in within-site aliased CFG outputs did not cover both Boolean inputs.");
+BehavioralControlFlowIrResult nestedCfgBuilt = new RoslynBehavioralScalarControlFlowBuilder()
+    .BuildPureAssignmentCfg(compilation, Method(compilation, "SelectThree"));
+Require(nestedCfgBuilt.Accepted, "Expected nested three-way assignment CFG to lower: " + nestedCfgBuilt.RefusalReason);
+BehavioralScalarControlFlowFunction nestedCfgFunction = nestedCfgBuilt.Function!;
+Require(nestedCfgFunction.BlockArguments.Count == 1 &&
+        nestedCfgFunction.BlockArguments[0].IncomingByPredecessor.Count == 3,
+    "Nested three-way assignment fixture must expose one three-predecessor block argument.");
+BehavioralFunctionBoundary nestedCfgProjection =
+    BehavioralFunctionBoundaryAdapter.FromScalarControlFlow(nestedCfgFunction);
+BehavioralFunctionBoundary nestedCfgBoundary = nestedCfgProjection with
+{
+    Body = nestedCfgProjection.Body with { EffectStatus = BehavioralFunctionEffectStatus.ProvenPure }
+};
+var nestedCfgMaterializationOptions = cfgMaterializationOptions with
+{
+    ModuleId = "synthetic_nested_cfg",
+    ModuleName = "synthetic_nested_cfg",
+    SemanticId = "synthetic-only.SelectThree",
+    OrderedInputPorts = ["choose_first", "choose_second", "first", "second", "fallback"],
+    OrderedOutputs = [new BehavioralHwirOutputBinding(0, "return", "result", "nested_cfg_drive_result",
+        new HwBitVectorType(8), AllowAlias: false)]
+};
+BehavioralFunctionHwirMaterializationResult nestedCfgMaterialization =
+    BehavioralFunctionHwirMaterializer.Materialize(nestedCfgBoundary, nestedCfgMaterializationOptions);
+Require(nestedCfgMaterialization.Accepted && nestedCfgMaterialization.Design is not null,
+    "Common materializer refused a three-predecessor block argument: " + nestedCfgMaterialization.Refusal);
+HwValidationResult nestedCfgHwirValidation = hwirValidator.Validate(nestedCfgMaterialization.Design!);
+Require(nestedCfgHwirValidation.Accepted && nestedCfgHwirValidation.Validated is not null,
+    "Three-predecessor CFG HWIR failed validation: " +
+    string.Join(", ", nestedCfgHwirValidation.Diagnostics.Select(diagnostic => diagnostic.Code + ":" + diagnostic.Message)));
+byte[] nestedCfgCanonicalHwirBytes = canonicalSerializer.Serialize(nestedCfgHwirValidation.Validated!);
+File.WriteAllBytes(Path.Combine(AppContext.BaseDirectory, "generic-diagnostic-three-way-cfg.hwir.json"),
+    nestedCfgCanonicalHwirBytes);
+HwValidationResult nestedCfgRoundTripValidation = hwirValidator.Validate(
+    canonicalSerializer.Deserialize(nestedCfgCanonicalHwirBytes));
+Require(nestedCfgRoundTripValidation.Accepted && nestedCfgRoundTripValidation.Validated is not null &&
+        canonicalSerializer.Serialize(nestedCfgRoundTripValidation.Validated).AsSpan()
+            .SequenceEqual(nestedCfgCanonicalHwirBytes),
+    "Three-predecessor CFG HWIR did not round-trip and revalidate byte-identically.");
+Func<IReadOnlyDictionary<string, ulong>, IReadOnlyDictionary<string, ulong>> evaluateNestedCfgHwir =
+    CompileHwirEvaluator(nestedCfgRoundTripValidation.Validated!.Design.Modules.Single());
+long nestedCfgComparisons = 0;
+for (int input = 0; input <= byte.MaxValue; input++)
+for (int branchBits = 0; branchBits < 4; branchBits++)
+{
+    bool chooseFirst = (branchBits & 1) != 0;
+    bool chooseSecond = (branchBits & 2) != 0;
+    byte first = (byte)input;
+    byte second = (byte)(input + 73);
+    byte fallback = (byte)(input + 149);
+    byte expected = selectThreeOracle(chooseFirst, chooseSecond, first, second, fallback);
+    var inputs = new Dictionary<string, ulong>(StringComparer.Ordinal)
+    {
+        ["choose_first"] = chooseFirst ? 1UL : 0UL,
+        ["choose_second"] = chooseSecond ? 1UL : 0UL,
+        ["first"] = first,
+        ["second"] = second,
+        ["fallback"] = fallback
+    };
+    ulong actual = evaluateNestedCfgHwir(inputs)["result"];
+    Require(actual == expected,
+        $"Three-predecessor CFG HWIR differs from compiled-C# oracle for {chooseFirst},{chooseSecond},{first},{second},{fallback}: {actual} != {expected}.");
+    nestedCfgComparisons++;
+}
+Require(nestedCfgComparisons == 1_024,
+    "Three-predecessor CFG HWIR did not cover all branch combinations and byte values.");
+var permutedIncomingValues = nestedCfgFunction.BlockArguments[0].IncomingByPredecessor
+    .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
+string[] mergePredecessors = permutedIncomingValues.Keys.Order(StringComparer.Ordinal).ToArray();
+Require(mergePredecessors.Length == 3, "Expected exactly three ordered predecessors for merge mutation.");
+(permutedIncomingValues[mergePredecessors[0]], permutedIncomingValues[mergePredecessors[1]]) =
+    (permutedIncomingValues[mergePredecessors[1]], permutedIncomingValues[mergePredecessors[0]]);
+BehavioralScalarControlFlowFunction permutedMergeFunction = nestedCfgFunction with
+{
+    BlockArguments = [nestedCfgFunction.BlockArguments[0] with { IncomingByPredecessor = permutedIncomingValues }]
+};
+BehavioralFunctionBoundary permutedMergeProjection =
+    BehavioralFunctionBoundaryAdapter.FromScalarControlFlow(permutedMergeFunction);
+BehavioralFunctionHwirMaterializationResult permutedMergeMaterialization =
+    BehavioralFunctionHwirMaterializer.Materialize(permutedMergeProjection with
+    {
+        Body = permutedMergeProjection.Body with { EffectStatus = BehavioralFunctionEffectStatus.ProvenPure }
+    }, nestedCfgMaterializationOptions);
+Require(permutedMergeMaterialization.Accepted && permutedMergeMaterialization.Design is not null,
+    "A complete same-typed predecessor permutation should lower for independent oracle detection: " +
+    permutedMergeMaterialization.Refusal);
+HwValidationResult permutedMergeValidation = hwirValidator.Validate(permutedMergeMaterialization.Design!);
+Require(permutedMergeValidation.Accepted && permutedMergeValidation.Validated is not null,
+    "Permuted predecessor HWIR should remain structurally valid for oracle detection.");
+Func<IReadOnlyDictionary<string, ulong>, IReadOnlyDictionary<string, ulong>> evaluatePermutedMergeHwir =
+    CompileHwirEvaluator(permutedMergeValidation.Validated!.Design.Modules.Single());
+bool mergePermutationDetected = false;
+for (int input = 0; input <= byte.MaxValue; input++)
+for (int branchBits = 0; branchBits < 4; branchBits++)
+{
+    bool chooseFirst = (branchBits & 1) != 0;
+    bool chooseSecond = (branchBits & 2) != 0;
+    byte first = (byte)input;
+    byte second = (byte)(input + 73);
+    byte fallback = (byte)(input + 149);
+    byte expected = selectThreeOracle(chooseFirst, chooseSecond, first, second, fallback);
+    var inputs = new Dictionary<string, ulong>(StringComparer.Ordinal)
+    {
+        ["choose_first"] = chooseFirst ? 1UL : 0UL,
+        ["choose_second"] = chooseSecond ? 1UL : 0UL,
+        ["first"] = first,
+        ["second"] = second,
+        ["fallback"] = fallback
+    };
+    mergePermutationDetected |= evaluatePermutedMergeHwir(inputs)["result"] != expected;
+}
+Require(mergePermutationDetected, "Oracle did not detect a predecessor-to-value permutation.");
+BehavioralFunctionHwirMaterializationResult cyclicCfgMaterialization =
+    BehavioralFunctionHwirMaterializer.Materialize(syntheticPureCfgBoundary with
+    {
+        Body = syntheticPureCfgBoundary.Body with
+        {
+            Blocks = syntheticPureCfgBoundary.Body.Blocks.Select(block =>
+            {
+                if (block.Id == cfgReturnBlocks[0].Id)
+                    return block with
+                    {
+                        TerminatorKind = BehavioralTerminatorKind.Branch,
+                        Condition = null,
+                        TrueTarget = cfgReturnBlocks[1].Id,
+                        FalseTarget = null,
+                        ReturnValues = []
+                    };
+                if (block.Id == cfgReturnBlocks[1].Id)
+                    return block with
+                    {
+                        TerminatorKind = BehavioralTerminatorKind.Branch,
+                        Condition = null,
+                        TrueTarget = cfgReturnBlocks[0].Id,
+                        FalseTarget = null,
+                        ReturnValues = []
+                    };
+                return block;
+            }).ToArray()
+        }
+    }, cfgMaterializationOptions);
+Require(!cyclicCfgMaterialization.Accepted && cyclicCfgMaterialization.Design is null &&
+        cyclicCfgMaterialization.Refusal?.Contains("loop/backedge", StringComparison.Ordinal) == true,
+    "A non-entry CFG backedge must be rejected by the acyclic topology gate.");
+BehavioralFunctionHwirMaterializationResult unprovenCfgMaterialization =
+    BehavioralFunctionHwirMaterializer.Materialize(cfgBoundary, cfgMaterializationOptions);
+Require(!unprovenCfgMaterialization.Accepted && unprovenCfgMaterialization.Design is null &&
+        unprovenCfgMaterialization.Refusal?.Contains("not proven pure", StringComparison.Ordinal) == true,
+    "CFG materialization must refuse an unproven effect boundary.");
+BehavioralFunctionHwirMaterializationResult unavailableConditionMaterialization =
+    BehavioralFunctionHwirMaterializer.Materialize(syntheticPureCfgBoundary with
+    {
+        Body = syntheticPureCfgBoundary.Body with
+        {
+            Blocks = syntheticPureCfgBoundary.Body.Blocks.Select(block =>
+                block.TerminatorKind == BehavioralTerminatorKind.ConditionalBranch
+                    ? block with { Condition = "unavailable_condition" }
+                    : block).ToArray()
+        }
+    }, cfgMaterializationOptions);
+Require(!unavailableConditionMaterialization.Accepted && unavailableConditionMaterialization.Design is null,
+    "CFG materialization must refuse a condition unavailable in its source block.");
+BehavioralFunctionHwirMaterializationResult orphanCfgArgumentMaterialization =
+    BehavioralFunctionHwirMaterializer.Materialize(syntheticPureCfgBoundary with
+    {
+        Body = syntheticPureCfgBoundary.Body with
+        {
+            BlockArguments = [new BehavioralBlockArgument("orphan_arg", "missing_block",
+                cfgFunction.ReturnType, new Dictionary<string, string>(StringComparer.Ordinal))]
+        }
+    }, cfgMaterializationOptions);
+Require(!orphanCfgArgumentMaterialization.Accepted && orphanCfgArgumentMaterialization.Design is null,
+    "A CFG with an orphan block argument must fail closed before HWIR materialization.");
 static (byte Result, bool Carry, bool AuxCarry, bool Zero, bool Sign, bool Parity) IndependentOracle(
     byte a, byte b, bool carryIn)
 {
@@ -610,6 +1973,10 @@ for (int carryIn = 0; carryIn < 2; carryIn++)
     ulong[] actualHwir = outputNames.Select(name => hwirValues[name]).ToArray();
     Require(actualHwir.SequenceEqual(expectedBits),
         $"Canonical HWIR model mismatch for {a},{b},{incoming}: got {string.Join(',', actualHwir)} expected {string.Join(',', expectedBits)}.");
+    IReadOnlyDictionary<string, ulong> genericHwirValues = evaluateGenericHwir(hwirInputs);
+    ulong[] actualGenericHwir = outputNames.Select(name => genericHwirValues[name]).ToArray();
+    Require(actualGenericHwir.SequenceEqual(expectedBits),
+        $"Generic diagnostic HWIR model mismatch for {a},{b},{incoming}: got {string.Join(',', actualGenericHwir)} expected {string.Join(',', expectedBits)}.");
     IReadOnlyDictionary<string, ulong> swappedValues = evaluateSwappedHwir(hwirInputs);
     swappedFlagMutationDetected |= swappedValues["cy"] != expectedBits[1] || swappedValues["ac"] != expectedBits[2];
     IReadOnlyDictionary<string, ulong> invertedValues = evaluateInvertedCarryHwir(hwirInputs);
@@ -661,6 +2028,42 @@ Require(!nonScalar.Accepted && nonScalar.RefusalCode == "BMR0001" &&
         nonScalar.RefusalReason!.Contains("named-tuple pure multi-result experiment profile", StringComparison.Ordinal),
     "Unsupported non-scalar parameter signature did not fail closed.");
 CSharpCompilation foreignCompilation = Compile(fixture, out _);
+var multiResultCfgBuilder = new RoslynBehavioralScalarControlFlowBuilder();
+BehavioralFunctionBoundaryBuildResult invalidMultiResultCfgSignature = multiResultCfgBuilder
+    .BuildPureMultiResultAssignmentCfg(compilation, Method(compilation, "ScalarIdentity"));
+Require(!invalidMultiResultCfgSignature.Accepted && invalidMultiResultCfgSignature.RefusalCode == "BIRCFG0001",
+    "Multi-result CFG builder accepted a scalar return signature.");
+using var canceledMultiResultCfg = new CancellationTokenSource();
+canceledMultiResultCfg.Cancel();
+BehavioralFunctionBoundaryBuildResult canceledInvalidMultiResultCfgSignature = multiResultCfgBuilder
+    .BuildPureMultiResultAssignmentCfg(compilation, Method(compilation, "ScalarIdentity"),
+        canceledMultiResultCfg.Token);
+Require(!canceledInvalidMultiResultCfgSignature.Accepted &&
+        canceledInvalidMultiResultCfgSignature.RefusalCode == "BIRCFG0001" &&
+        canceledInvalidMultiResultCfgSignature.RefusalReason ==
+            "Method signature is outside the bounded pure assignment CFG experiment.",
+    "A canceled request bypassed the established multi-result signature refusal gate.");
+bool validTupleCfgCancellationObserved = false;
+try
+{
+    multiResultCfgBuilder.BuildPureMultiResultAssignmentCfg(compilation, Method(compilation, "Effectful"),
+        canceledMultiResultCfg.Token);
+}
+catch (OperationCanceledException)
+{
+    validTupleCfgCancellationObserved = true;
+}
+Require(validTupleCfgCancellationObserved,
+    "A canceled request with an in-profile tuple signature did not preserve cancellation after signature validation.");
+BehavioralFunctionBoundaryBuildResult effectfulMultiResultCfg = multiResultCfgBuilder
+    .BuildPureMultiResultAssignmentCfg(compilation, Method(compilation, "Effectful"));
+Require(!effectfulMultiResultCfg.Accepted && effectfulMultiResultCfg.RefusalCode == "BIRCFG0001",
+    "Multi-result CFG builder accepted an effectful tuple return.");
+BehavioralFunctionBoundaryBuildResult foreignMultiResultCfg = multiResultCfgBuilder
+    .BuildPureMultiResultAssignmentCfg(compilation, Method(foreignCompilation, "AddWithSelectedCarry"));
+Require(!foreignMultiResultCfg.Accepted && foreignMultiResultCfg.RefusalCode == "BIRCFG0001" &&
+        foreignMultiResultCfg.RefusalReason!.Contains("exact supplied method symbol", StringComparison.Ordinal),
+    "Multi-result CFG builder accepted a method symbol from a foreign compilation.");
 BehavioralMultiResultBuildResult foreignSymbol = new RoslynBehavioralMultiResultBuilder()
     .Build(compilation, Method(foreignCompilation, "AddWithFlags"));
 Require(!foreignSymbol.Accepted && foreignSymbol.RefusalCode == "BMR0001" &&
@@ -675,4 +2078,268 @@ string sourceHash = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(P
     "src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralMultiResultIr.cs"))));
 string builderHash = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(Path.Combine(repository.FullName,
     "src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynBehavioralMultiResultBuilder.cs"))));
-Console.WriteLine($"SyntheticOnly BIR-to-canonical-HWIR 8080-style ALU tuple slice PASS; comparisons={comparisons}; outputs=result/CY/AC/Z/S/P; carryIn=true; byteToIntPromotion=ZeroExtend; resultNarrowing=Truncate; unusedMiddleFormalRetained=true; fixtureSha256={fixtureHash}; modelSha256={sourceHash}; builderSha256={builderHash}; PEBytes={fixturePe.Length}; PEHash={Convert.ToHexStringLower(SHA256.HashData(fixturePe))}; canonicalHwirBytes={canonicalHwirBytes.Length}; canonicalHwirRawSha256={Convert.ToHexStringLower(SHA256.HashData(canonicalHwirBytes))}; validatorDigest={hwirValidation.Validated.CanonicalDigest}; hwirSemanticMutationDetected=true; carryAuxOutputMisbindingDetected={swappedFlagMutationDetected}; invertedCarryDetected={invertedCarryMutationDetected}; outputOrder/type/ordinal/foreignSymbol refusals=true; effect/nonScalarSignature refusals=true; exactEmu8080Capture=NotRun; OpsADC=NotRun; RTL=NotRun; SourceToRTL=Unmapped; Studio=NotRun; disposition=SyntheticOnly.");
+string materializerHash = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(Path.Combine(repository.FullName,
+    "src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralFunctionHwirMaterializer.cs"))));
+string peHash = Convert.ToHexStringLower(SHA256.HashData(fixturePe));
+string canonicalHwirHash = Convert.ToHexStringLower(SHA256.HashData(canonicalHwirBytes));
+var compatibilityMatrix = new
+{
+    schema = "circuitweave.cwint06-diagnostic-profile-matrix/v1",
+    matrixScope = "single_profile_partial",
+    U0CompatibilityMatrix = "Open",
+    classification = "DiagnosticOnly/NotAdmitted",
+    semanticDisposition = "SyntheticOnly",
+    productionMaterializer = "NotImplemented",
+    profiles = new[]
+    {
+        new
+        {
+            profileId = "synthetic-add-with-flags-six-output",
+            operation = "Fixture.AddWithFlags(byte,byte,bool)",
+            sourceKind = "synthetic fixture; not emu8080 source",
+            sourceSha256 = fixtureHash,
+            modelSourceSha256 = sourceHash,
+            builderSourceSha256 = builderHash,
+            diagnosticMaterializerSourceSha256 = materializerHash,
+            compiledPe = new { byteLength = fixturePe.Length, sha256 = peHash },
+            parameters = method.Parameters.Select(parameter => new
+            {
+                ordinal = parameter.Ordinal,
+                name = parameter.Name,
+                clrType = parameter.Type.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat)
+            }).ToArray(),
+            outputs = function.Outputs.OrderBy(output => output.Ordinal).Select(output => new
+            {
+                ordinal = output.Ordinal,
+                name = output.Name,
+                valueSelector = output.Value,
+                width = output.Type.Width,
+                signed = output.Type.IsSigned,
+                boolean = output.Type.IsBoolean,
+                clrType = output.Type.ClrType
+            }).ToArray(),
+            evidence = new
+            {
+                comparisonCount = comparisons,
+                independentCompiledCSharpOracle = "Passed",
+                independentArithmeticParityOracle = "Passed",
+                outputOrderMutationDetected = swappedFlagMutationDetected,
+                invertedCarryMutationDetected,
+                canonicalHwir = new
+                {
+                    status = "ValidatedAndRoundTripped",
+                    byteLength = canonicalHwirBytes.Length,
+                    rawSha256 = canonicalHwirHash,
+                    validatorDigest = hwirValidation.Validated!.CanonicalDigest
+                },
+                genericDiagnosticHwir = new
+                {
+                    status = "ValidatedRoundTrippedAndExhaustivelyChecked",
+                    byteLength = genericCanonicalHwirBytes.Length,
+                    rawSha256 = Convert.ToHexStringLower(SHA256.HashData(genericCanonicalHwirBytes)),
+                    validatorDigest = genericRoundTripValidation.Validated!.CanonicalDigest,
+                    unprovenEffectsRefused = !unprovenMaterialization.Accepted,
+                    missingOperationSemanticsRefused = !missingOperationMeaning.Accepted
+                }
+            },
+            layers = new
+            {
+                roslyn = new
+                {
+                    status = "SyntheticCompilationPassed",
+                    exactSymbol = method.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat),
+                    ownedSymbolSelected = built.Accepted
+                },
+                behavioralIr = new
+                {
+                    status = "ValidatedAndExhaustivelyChecked",
+                    oracleVectors = comparisons,
+                    effectStatus = multiBody.EffectStatus.ToString()
+                },
+                birToHwir = new
+                {
+                    status = "TestOnlyMapperPassed",
+                    mapper = "MapToHwir"
+                },
+                genericDiagnosticMaterializer = new
+                {
+                    status = "ValidatedAndExhaustivelyChecked",
+                    sourceSha256 = materializerHash,
+                    classification = "SyntheticOnly/DiagnosticOnly",
+                    scalarCfg = "ValidatedAndExhaustivelyChecked",
+                    scalarCfgComparisons = cfgComparisons,
+                    scalarCfgPolarityMutationDetected = cfgPolarityMutationDetected,
+                    unprovenEffects = "Refused",
+                    missingOperationSemantics = "Refused"
+                },
+                canonicalHwir = new
+                {
+                    status = "ValidatedAndRoundTripped",
+                    byteLength = canonicalHwirBytes.Length,
+                    rawSha256 = canonicalHwirHash,
+                    validatorDigest = hwirValidation.Validated!.CanonicalDigest
+                },
+                circt = new { status = "NotRun" },
+                rtl = new { status = "NotRun" },
+                actualOpsAdc = new { status = "NotRun" },
+                sourceCapture = new { status = "NotEstablished" },
+                sourceToRtl = new { status = "Unmapped" },
+                studio = new { status = "NotRun" }
+            }
+        }
+    },
+    additionalSyntheticChecks = new
+    {
+        genericMaterializerUnusedFormal = new
+        {
+            operation = "Fixture.WithUnusedMiddle(byte,ushort,byte)",
+            scope = "SyntheticOnly/DiagnosticOnly",
+            orderedInputPorts = unusedMiddlePorts,
+            presentArgumentOrdinals = unusedMiddleFunction.Instructions
+                .Where(instruction => instruction.Opcode == BehavioralOpcode.Argument)
+                .Select(instruction => instruction.ArgumentOrdinal).Order().ToArray(),
+            comparisons = unusedMiddleComparisons,
+            outputs = new[] { "result", "carry" },
+            canonicalHwir = new
+            {
+                status = "ValidatedAndRoundTripped",
+                byteLength = unusedMiddleCanonicalHwirBytes.Length,
+                rawSha256 = Convert.ToHexStringLower(SHA256.HashData(unusedMiddleCanonicalHwirBytes)),
+                validatorDigest = unusedMiddleRoundTripValidation.Validated!.CanonicalDigest
+            }
+        },
+        genericMaterializerScalarSingleReturn = new
+        {
+            operation = "Fixture.ScalarIdentity(byte)",
+            scope = "SyntheticOnly/DiagnosticOnly",
+            resultCount = scalarBoundary.Results.Count,
+            comparisons = scalarComparisons,
+            canonicalHwir = new
+            {
+                status = "ValidatedAndRoundTripped",
+                byteLength = scalarCanonicalHwirBytes.Length,
+                rawSha256 = Convert.ToHexStringLower(SHA256.HashData(scalarCanonicalHwirBytes)),
+                validatorDigest = scalarRoundTripValidation.Validated!.CanonicalDigest
+            }
+        },
+        genericMaterializerScalarCfg = new
+        {
+            operation = "Fixture.SelectBranch(bool,byte,byte)",
+            scope = "SyntheticOnly/DiagnosticOnly",
+            resultCount = cfgBoundary.Results.Count,
+            comparisons = cfgComparisons,
+            polarityMutationDetected = cfgPolarityMutationDetected,
+            nestedThreeWayOperation = "Fixture.SelectThree(bool,bool,byte,byte,byte)",
+            nestedThreeWayBlockArgumentCount = nestedCfgFunction.BlockArguments.Count,
+            nestedThreeWayIncomingPredecessorCount = nestedCfgFunction.BlockArguments[0].IncomingByPredecessor.Count,
+            nestedThreeWayComparisons = nestedCfgComparisons,
+            predecessorPermutationMutationDetected = mergePermutationDetected,
+            nestedThreeWayCanonicalHwir = new
+            {
+                status = "ValidatedAndRoundTripped",
+                byteLength = nestedCfgCanonicalHwirBytes.Length,
+                rawSha256 = Convert.ToHexStringLower(SHA256.HashData(nestedCfgCanonicalHwirBytes)),
+                validatorDigest = nestedCfgRoundTripValidation.Validated!.CanonicalDigest
+            },
+            muxCount = cfgModule.Nodes.OfType<HwMuxNode>().Count(),
+            canonicalHwir = new
+            {
+                status = "ValidatedAndRoundTripped",
+                byteLength = cfgCanonicalHwirBytes.Length,
+                rawSha256 = Convert.ToHexStringLower(SHA256.HashData(cfgCanonicalHwirBytes)),
+                validatorDigest = cfgRoundTripValidation.Validated!.CanonicalDigest
+            }
+        },
+        genericMaterializerSelectedCarryCfg = new
+        {
+            operation = "Fixture.AddWithSelectedCarry(byte,byte,bool)",
+            scope = "SyntheticOnly/DiagnosticOnly",
+            composition = "branch-selected carry-in -> block-argument join -> typed add/flags",
+            outputs = new[] { "result", "cy", "ac", "z", "s", "p" },
+            blockArgumentCount = selectedCarryBoundary.Body.BlockArguments.Count,
+            incomingPredecessorCount = selectedCarryPhi.IncomingByPredecessor.Count,
+            comparisons = selectedCarryComparisons,
+            independentCompiledCSharpOracle = "Passed",
+            independentArithmeticParityOracle = "Passed",
+            selectorMutationRefused = true,
+            outputOrderMutationRefused = true,
+            carryMappingMutationDetected = selectedCarryMappingMutationDetected,
+            canonicalHwir = new
+            {
+                status = "ValidatedAndRoundTripped",
+                byteLength = selectedCarryCanonicalBytes.Length,
+                rawSha256 = Convert.ToHexStringLower(SHA256.HashData(selectedCarryCanonicalBytes)),
+                validatorDigest = selectedCarryRoundTrip.Validated!.CanonicalDigest
+            },
+            actualOpsAdc = "NotEstablished",
+            sourceCapture = "NotRun",
+            rtl = "NotRun",
+            sourceToRtl = "Unmapped"
+        }
+    }
+};
+byte[] compatibilityMatrixBytes = JsonSerializer.SerializeToUtf8Bytes(compatibilityMatrix,
+    new JsonSerializerOptions { WriteIndented = true });
+using (JsonDocument matrixDocument = JsonDocument.Parse(compatibilityMatrixBytes))
+{
+    JsonElement matrixRoot = matrixDocument.RootElement;
+    JsonElement firstProfileLayers = matrixRoot.GetProperty("profiles")[0].GetProperty("layers");
+    JsonElement unusedFormalCheck = matrixRoot.GetProperty("additionalSyntheticChecks")
+        .GetProperty("genericMaterializerUnusedFormal");
+    JsonElement scalarSingleReturnCheck = matrixRoot.GetProperty("additionalSyntheticChecks")
+        .GetProperty("genericMaterializerScalarSingleReturn");
+    JsonElement scalarCfgCheck = matrixRoot.GetProperty("additionalSyntheticChecks")
+        .GetProperty("genericMaterializerScalarCfg");
+    JsonElement selectedCarryCfgCheck = matrixRoot.GetProperty("additionalSyntheticChecks")
+        .GetProperty("genericMaterializerSelectedCarryCfg");
+    Require(matrixRoot.GetProperty("matrixScope").GetString() == "single_profile_partial" &&
+            matrixRoot.GetProperty("U0CompatibilityMatrix").GetString() == "Open" &&
+            matrixRoot.GetProperty("semanticDisposition").GetString() == "SyntheticOnly" &&
+            unusedFormalCheck.GetProperty("comparisons").GetInt64() == 65_536 &&
+            unusedFormalCheck.GetProperty("presentArgumentOrdinals").EnumerateArray()
+                .Select(ordinal => ordinal.GetInt32()).SequenceEqual([0, 2]) &&
+            unusedFormalCheck.GetProperty("canonicalHwir").GetProperty("status").GetString() ==
+                "ValidatedAndRoundTripped" &&
+            scalarSingleReturnCheck.GetProperty("resultCount").GetInt32() == 1 &&
+            scalarSingleReturnCheck.GetProperty("comparisons").GetInt64() == 256 &&
+            scalarSingleReturnCheck.GetProperty("canonicalHwir").GetProperty("status").GetString() ==
+                "ValidatedAndRoundTripped" &&
+            scalarCfgCheck.GetProperty("comparisons").GetInt64() == 131_072 &&
+            scalarCfgCheck.GetProperty("polarityMutationDetected").GetBoolean() &&
+            scalarCfgCheck.GetProperty("nestedThreeWayBlockArgumentCount").GetInt32() == 1 &&
+            scalarCfgCheck.GetProperty("nestedThreeWayIncomingPredecessorCount").GetInt32() == 3 &&
+            scalarCfgCheck.GetProperty("nestedThreeWayComparisons").GetInt64() == 1_024 &&
+            scalarCfgCheck.GetProperty("predecessorPermutationMutationDetected").GetBoolean() &&
+            scalarCfgCheck.GetProperty("nestedThreeWayCanonicalHwir").GetProperty("status").GetString() ==
+                "ValidatedAndRoundTripped" &&
+            scalarCfgCheck.GetProperty("canonicalHwir").GetProperty("status").GetString() ==
+                "ValidatedAndRoundTripped" &&
+            selectedCarryCfgCheck.GetProperty("comparisons").GetInt64() == 131_072 &&
+            selectedCarryCfgCheck.GetProperty("blockArgumentCount").GetInt32() == 1 &&
+            selectedCarryCfgCheck.GetProperty("incomingPredecessorCount").GetInt32() == 2 &&
+            selectedCarryCfgCheck.GetProperty("carryMappingMutationDetected").GetBoolean() &&
+            selectedCarryCfgCheck.GetProperty("canonicalHwir").GetProperty("status").GetString() ==
+                "ValidatedAndRoundTripped" &&
+            selectedCarryCfgCheck.GetProperty("actualOpsAdc").GetString() == "NotEstablished" &&
+            selectedCarryCfgCheck.GetProperty("rtl").GetString() == "NotRun" &&
+            firstProfileLayers.GetProperty("genericDiagnosticMaterializer").GetProperty("scalarCfg").GetString() ==
+                "ValidatedAndExhaustivelyChecked" &&
+            firstProfileLayers.GetProperty("circt").GetProperty("status").GetString() == "NotRun" &&
+            firstProfileLayers.GetProperty("rtl").GetProperty("status").GetString() == "NotRun" &&
+            firstProfileLayers.GetProperty("actualOpsAdc").GetProperty("status").GetString() == "NotRun" &&
+            firstProfileLayers.GetProperty("sourceCapture").GetProperty("status").GetString() == "NotEstablished" &&
+            firstProfileLayers.GetProperty("sourceToRtl").GetProperty("status").GetString() == "Unmapped" &&
+            firstProfileLayers.GetProperty("studio").GetProperty("status").GetString() == "NotRun",
+        "Compatibility matrix must remain a partial synthetic profile and must not promote downstream layers.");
+}
+string compatibilityMatrixPath = Path.Combine(AppContext.BaseDirectory, "compatibility-matrix.json");
+File.WriteAllBytes(compatibilityMatrixPath, compatibilityMatrixBytes);
+string compatibilityMatrixHash = Convert.ToHexStringLower(SHA256.HashData(compatibilityMatrixBytes));
+Console.WriteLine($"CompatibilityMatrix path={compatibilityMatrixPath}; bytes={compatibilityMatrixBytes.Length}; sha256={compatibilityMatrixHash}; scope=single_profile_partial; U0=Open.");
+Console.WriteLine($"Generic materializer supplemental synthetic checks PASS; unusedFormalComparisons={unusedMiddleComparisons}; scalarSingleReturnComparisons={scalarComparisons}; scalarCanonicalHwirBytes={scalarCanonicalHwirBytes.Length}; scalarCanonicalHwirSha256={Convert.ToHexStringLower(SHA256.HashData(scalarCanonicalHwirBytes))}; scalarValidatorDigest={scalarRoundTripValidation.Validated.CanonicalDigest}.");
+Console.WriteLine($"SyntheticOnly multi-result acyclic CFG PASS; oracleComparisons={tupleCfgComparisons}; outputs=selected/u8,took_true/bool; malformedSelectorRefusal=true; canonicalRoundTrip=true; hwirBytes={tupleCfgCanonicalBytes.Length}; hwirSha256={Convert.ToHexStringLower(SHA256.HashData(tupleCfgCanonicalBytes))}; validatorDigest={tupleCfgRoundTrip.Validated!.CanonicalDigest}; effectProof=fixtureOnly; RoslynSourceCapture=NotRun; RTL=NotRun.");
+Console.WriteLine($"SyntheticOnly held-out arithmetic/flags CFG composition PASS; oracleComparisons={selectedCarryComparisons}; outputs=result/CY/AC/Z/S/P; carryJoinBlockArguments={selectedCarryPhi.IncomingByPredecessor.Count}; selectorAndOutputOrderMutationsRefused=true; carryMappingMutationDetected={selectedCarryMappingMutationDetected}; independentCompiledCSharpOracle=Passed; independentArithmeticParityOracle=Passed; canonicalRoundTrip=true; hwirBytes={selectedCarryCanonicalBytes.Length}; hwirSha256={Convert.ToHexStringLower(SHA256.HashData(selectedCarryCanonicalBytes))}; validatorDigest={selectedCarryRoundTrip.Validated!.CanonicalDigest}; actualOpsADC=NotEstablished; sourceCapture=NotRun; RTL=NotRun; SourceToRTL=Unmapped; disposition=SyntheticOnly/DiagnosticOnly.");
+Console.WriteLine($"SyntheticOnly Roslyn-extracted held-out arithmetic/flags CFG PASS; oracleComparisons={extractedSelectedCarryComparisons}; returnSites={extractedReturnBlocks.Length}; resultSelectors={extractedSelectedCarryBoundary.Selectors.Count}; blockArguments={extractedSelectedCarryBoundary.Body.BlockArguments.Count}; missingCaptureRefusal={missingCaptureRefused}; wrongCaptureTypeRefusal={wrongCaptureTypeRefused}; malformedSelectorSignatureTypeRefusals=true; canonicalRoundTrip=true; hwirBytes={extractedSelectedCarryBytes.Length}; hwirSha256={Convert.ToHexStringLower(SHA256.HashData(extractedSelectedCarryBytes))}; validatorDigest={extractedSelectedCarryRoundTrip.Validated!.CanonicalDigest}; actualOpsADC=NotEstablished; sourceCapture=NotRun; RTL=NotRun; SourceToRTL=Unmapped; disposition=SyntheticOnly/DiagnosticOnly.");
+Console.WriteLine($"SyntheticOnly Roslyn-extracted two-return tuple CFG PASS; oracleComparisons={twoReturnComparisons}; returnSites={twoReturnsBlocks.Length}; resultSelectors={twoReturnsBoundary.Selectors.Count}; canonicalRoundTrip=true; hwirBytes={twoReturnsBytes.Length}; hwirSha256={Convert.ToHexStringLower(SHA256.HashData(twoReturnsBytes))}; validatorDigest={twoReturnsRoundTrip.Validated!.CanonicalDigest}; sourceCapture=NotRun; RTL=NotRun; disposition=SyntheticOnly/DiagnosticOnly.");
+Console.WriteLine($"SyntheticOnly within-return alias CFG PASS; oracleComparisons={duplicateAliasComparisons}; noOptInRefusal=true; partialOptInRefusal=true; bothOptInAccepted=true; separateOutputDrives=true; wrongOutputOrderRefusal=true; wrongTupleArityRefusal=true; canonicalRoundTrip=true; hwirBytes={duplicateAliasCanonicalBytes.Length}; hwirSha256={Convert.ToHexStringLower(SHA256.HashData(duplicateAliasCanonicalBytes))}; validatorDigest={duplicateAliasRoundTrip.Validated!.CanonicalDigest}; disposition=SyntheticOnly.");
+Console.WriteLine($"SyntheticOnly BIR-to-canonical-HWIR 8080-style ALU tuple slice PASS; comparisons={comparisons}; outputs=result/CY/AC/Z/S/P; carryIn=true; byteToIntPromotion=ZeroExtend; resultNarrowing=Truncate; unusedMiddleFormalRetained=true; commonFunctionBoundaryProjection=passed; genericDiagnosticMaterializer=Validated; rawSourceByteAttestation=NotEstablished; unifiedBodyIr=false; aliasMaterialization=NotClaimed; fixtureSha256={fixtureHash}; modelSha256={sourceHash}; builderSha256={builderHash}; materializerSha256={materializerHash}; PEBytes={fixturePe.Length}; PEHash={Convert.ToHexStringLower(SHA256.HashData(fixturePe))}; canonicalHwirBytes={canonicalHwirBytes.Length}; canonicalHwirRawSha256={Convert.ToHexStringLower(SHA256.HashData(canonicalHwirBytes))}; validatorDigest={hwirValidation.Validated.CanonicalDigest}; genericHwirBytes={genericCanonicalHwirBytes.Length}; genericHwirRawSha256={Convert.ToHexStringLower(SHA256.HashData(genericCanonicalHwirBytes))}; genericHwirValidatorDigest={genericRoundTripValidation.Validated.CanonicalDigest}; hwirSemanticMutationDetected=true; carryAuxOutputMisbindingDetected={swappedFlagMutationDetected}; invertedCarryDetected={invertedCarryMutationDetected}; outputOrder/type/ordinal/foreignSymbol refusals=true; effect/nonScalarSignature refusals=true; exactEmu8080Capture=NotRun; OpsADC=NotRun; RTL=NotRun; SourceToRTL=Unmapped; Studio=NotRun; disposition=SyntheticOnly.");

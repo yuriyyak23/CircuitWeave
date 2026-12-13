@@ -567,26 +567,79 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
     public BehavioralControlFlowIrResult BuildPureAssignmentCfg(Compilation compilation, IMethodSymbol method,
         CancellationToken cancellationToken = default)
     {
+        BehavioralFunctionBoundaryBuildResult built = BuildPureAssignmentCfgCore(compilation, method,
+            allowMultiResult: false, cancellationToken);
+        if (!built.Accepted)
+            return BehavioralControlFlowIrResult.Refuse(built.RefusalCode ?? "BIRCFG0001",
+                built.RefusalReason ?? "Shared CFG lowering refused the function.");
+
+        BehavioralFunctionBoundary boundary = built.Boundary!;
+        if (boundary.Results.Count != 1)
+            return BehavioralControlFlowIrResult.Refuse("BIRCFG0001",
+                "Scalar CFG adapter requires exactly one result.");
+        var blocks = boundary.Body.Blocks.Select(block =>
+        {
+            string? returnValue = block.TerminatorKind == BehavioralTerminatorKind.Return
+                ? block.ReturnValues.SingleOrDefault() : null;
+            return new BehavioralBasicBlock(block.Id, block.Instructions,
+                new BehavioralTerminator(block.TerminatorKind, block.Condition, block.TrueTarget,
+                    block.FalseTarget, returnValue));
+        }).ToArray();
+        if (blocks.Any(block => block.Terminator.Kind == BehavioralTerminatorKind.Return &&
+                string.IsNullOrWhiteSpace(block.Terminator.ReturnValue)))
+            return BehavioralControlFlowIrResult.Refuse("BIRCFG0001",
+                "Scalar CFG adapter requires one value at each return site.");
+        var function = new BehavioralScalarControlFlowFunction(boundary.ExactSymbol,
+            boundary.SemanticTextSha256, boundary.Body.EntryBlock,
+            boundary.Parameters.Select(parameter => parameter.Type).ToArray(), blocks,
+            boundary.Body.BlockArguments, boundary.Results[0].Type);
+        if (!new BehavioralScalarIrValidator(maxInstructions).Validate(function, out string? validationError))
+            return BehavioralControlFlowIrResult.Refuse("BIRCFG0001",
+                validationError ?? "Generic bounded CFG validator refused the graph.");
+        return new(function, null, null);
+    }
+
+    /// <summary>
+    /// Diagnostic-only multi-result CFG lowering through the same topology, state-join, and
+    /// instruction-lowering path as the scalar CFG API. The result is a common function boundary;
+    /// this does not establish a production multi-result source contract.
+    /// </summary>
+    public BehavioralFunctionBoundaryBuildResult BuildPureMultiResultAssignmentCfg(Compilation compilation,
+        IMethodSymbol method, CancellationToken cancellationToken = default) =>
+        BuildPureAssignmentCfgCore(compilation, method, allowMultiResult: true, cancellationToken);
+
+    private BehavioralFunctionBoundaryBuildResult BuildPureAssignmentCfgCore(Compilation compilation,
+        IMethodSymbol method, bool allowMultiResult, CancellationToken cancellationToken)
+    {
         ArgumentNullException.ThrowIfNull(compilation);
         ArgumentNullException.ThrowIfNull(method);
-        BehavioralControlFlowIrResult Refuse(string reason) =>
-            BehavioralControlFlowIrResult.Refuse("BIRCFG0001", reason);
+        BehavioralFunctionBoundaryBuildResult Refuse(string reason) =>
+            BehavioralFunctionBoundaryBuildResult.Refuse("BIRCFG0001", reason);
+        CfgReturnProfile returnProfile = CfgReturnProfile.Create(method, allowMultiResult);
         if (maxInstructions is < 1 or > 4096 || maxParameters is < 0 or > 64 ||
             method.IsStatic is false || method.IsGenericMethod || method.IsAsync || method.IsAbstract ||
             method.IsVirtual || method.IsOverride || method.Parameters.Length > maxParameters ||
             method.Parameters.Any(parameter => parameter.RefKind != RefKind.None ||
                 RoslynBehavioralScalarBuilder.ScalarType(parameter.Type) is null) ||
-            RoslynBehavioralScalarBuilder.ScalarType(method.ReturnType) is not { } returnType ||
+            !returnProfile.IsSignatureSupported ||
             method.DeclaringSyntaxReferences.Length != 1)
             return Refuse("Method signature is outside the bounded pure assignment CFG experiment.");
+
+        bool IsSupportedReturnValue(IOperation operation) =>
+            returnProfile.TryGetValues(operation, out _, out _);
 
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
             SyntaxNode declaration = method.DeclaringSyntaxReferences[0].GetSyntax(cancellationToken);
-            if (declaration is not MethodDeclarationSyntax methodSyntax ||
-                !SymbolEqualityComparer.Default.Equals(
-                    compilation.GetSemanticModel(declaration.SyntaxTree).GetDeclaredSymbol(methodSyntax, cancellationToken), method))
+            if (declaration is not MethodDeclarationSyntax methodSyntax)
+                return Refuse("Declaration does not resolve to the exact supplied method symbol.");
+            SemanticModel symbolSemanticModel;
+            try { symbolSemanticModel = compilation.GetSemanticModel(declaration.SyntaxTree); }
+            catch (ArgumentException) when (allowMultiResult)
+            { return Refuse("Declaration does not resolve to the exact supplied method symbol."); }
+            if (!SymbolEqualityComparer.Default.Equals(
+                    symbolSemanticModel.GetDeclaredSymbol(methodSyntax, cancellationToken), method))
                 return Refuse("Declaration does not resolve to the exact supplied method symbol.");
             SemanticModel semanticModel = compilation.GetSemanticModel(declaration.SyntaxTree);
             if (semanticModel.GetOperation(methodSyntax, cancellationToken) is not IMethodBodyOperation body)
@@ -639,7 +692,7 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
                 else if (block.BranchValue is not null && block.ConditionKind == ControlFlowConditionKind.None &&
                     block.ConditionalSuccessor is null && block.FallThroughSuccessor?.Semantics == ControlFlowBranchSemantics.Return &&
                     ReferenceEquals(block.FallThroughSuccessor.Destination, exit) &&
-                    RoslynBehavioralScalarBuilder.ScalarType(block.BranchValue.Type) == returnType)
+                    IsSupportedReturnValue(block.BranchValue))
                 {
                     plans.Add(block, (BehavioralTerminatorKind.Return, null, null, block.BranchValue));
                     expectedExitPredecessors.Add(block);
@@ -654,10 +707,14 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
                     edgeCount++;
                 }
                 else
-                    return Refuse("CFG contains a loop, exception/unsupported edge, effectful branch, or non-scalar return.");
+                    return Refuse(allowMultiResult
+                        ? "CFG contains a loop, exception/unsupported edge, effectful branch, or unsupported tuple return."
+                        : "CFG contains a loop, exception/unsupported edge, effectful branch, or non-scalar return.");
             }
             if (edgeCount > 128 || expectedExitPredecessors.Count == 0)
-                return Refuse("CFG exceeds 128 edges or has no direct scalar return.");
+                return Refuse(allowMultiResult
+                    ? "CFG exceeds 128 edges or has no direct multi-result return."
+                    : "CFG exceeds 128 edges or has no direct scalar return.");
             if (expectedPredecessors[firstBlock].Count != 0)
                 return Refuse("The first ordinary block may only be reached from Roslyn Entry.");
 
@@ -676,7 +733,9 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
             if (exit.Predecessors.Any(predecessor => predecessor.Source is null) ||
                 !exit.Predecessors.Select(predecessor => predecessor.Source).Cast<BasicBlock>()
                     .OrderBy(block => block.Ordinal).SequenceEqual(expectedExitPredecessors.OrderBy(block => block.Ordinal)))
-                return Refuse("Roslyn exit predecessors do not exactly match direct scalar return blocks.");
+                return Refuse(allowMultiResult
+                    ? "Roslyn exit predecessors do not exactly match direct multi-result return blocks."
+                    : "Roslyn exit predecessors do not exactly match direct scalar return blocks.");
 
             // Prove the source CFG is a reachable DAG before constructing SSA values.
             var pendingPredecessors = sourceBlocks.ToDictionary(block => block, block => expectedPredecessors[block].Count);
@@ -755,19 +814,26 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
             }
 
             var valuesAtExit = new Dictionary<BasicBlock, Dictionary<ILocalSymbol, string>>();
+            var capturesAtExit = new Dictionary<BasicBlock,
+                Dictionary<CaptureId, (string Value, BehavioralScalarType Type)>>();
             var terminatorsByBlock = new Dictionary<BasicBlock, BehavioralTerminator>();
+            var returnValuesByBlock = new Dictionary<BasicBlock, string[]>();
             foreach (BasicBlock block in topological)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 activeSourceBlock = block;
                 var current = new Dictionary<ILocalSymbol, string>(SymbolEqualityComparer.Default);
+                var currentCaptures = new Dictionary<CaptureId, (string Value, BehavioralScalarType Type)>();
                 BasicBlock[] predecessors = expectedPredecessors[block].OrderBy(source => source.Ordinal).ToArray();
                 if (!ReferenceEquals(block, firstBlock))
                 {
                     if (predecessors.Length == 0)
                         return Refuse("A reachable non-entry block unexpectedly has no predecessor.");
                     if (predecessors.Length == 1)
+                    {
                         foreach (var pair in valuesAtExit[predecessors[0]]) current.Add(pair.Key, pair.Value);
+                        foreach (var pair in capturesAtExit[predecessors[0]]) currentCaptures.Add(pair.Key, pair.Value);
+                    }
                     else
                     {
                         Dictionary<ILocalSymbol, string> firstValues = valuesAtExit[predecessors[0]];
@@ -796,14 +862,61 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
                                 return Refuse("CFG block-argument budget exceeded.");
                             current.Add(local, id);
                         }
+
+                        // Flow-capture IDs are Roslyn-owned temporary slots. Join only slots that
+                        // have a typed definition on every incoming predecessor; a later reference
+                        // to any other slot fails closed in the shared expression lowerer.
+                        HashSet<CaptureId> commonCaptureIds = capturesAtExit[predecessors[0]].Keys.ToHashSet();
+                        foreach (BasicBlock predecessor in predecessors.Skip(1))
+                            commonCaptureIds.IntersectWith(capturesAtExit[predecessor].Keys);
+                        foreach (CaptureId captureId in commonCaptureIds.OrderBy(id => id.ToString(), StringComparer.Ordinal))
+                        {
+                            if (currentCaptures.Count >= 64)
+                                return Refuse("CFG flow-capture state exceeds the 64-capture cap.");
+                            (string Value, BehavioralScalarType Type)[] incomingCaptures = predecessors
+                                .Select(predecessor => capturesAtExit[predecessor][captureId]).ToArray();
+                            if (incomingCaptures.Skip(1).Any(value => value.Type != incomingCaptures[0].Type))
+                                return Refuse("A flow-capture join must preserve one exact scalar type across every predecessor.");
+                            if (incomingCaptures.All(value => StringComparer.Ordinal.Equals(value.Value, incomingCaptures[0].Value)))
+                            {
+                                currentCaptures.Add(captureId, incomingCaptures[0]);
+                                continue;
+                            }
+                            string id = "merge" + blockArguments.Count.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                            var incoming = new Dictionary<string, string>(StringComparer.Ordinal);
+                            for (int index = 0; index < predecessors.Length; index++)
+                                incoming.Add(ids[predecessors[index]], incomingCaptures[index].Value);
+                            blockArguments.Add(new BehavioralBlockArgument(id, ids[block],
+                                incomingCaptures[0].Type, incoming));
+                            if (blockArguments.Count > maxInstructions)
+                                return Refuse("CFG block-argument budget exceeded.");
+                            currentCaptures.Add(captureId, (id, incomingCaptures[0].Type));
+                        }
                     }
                 }
 
                 string Lower(IOperation operation) => new BehavioralScalarExpressionLowerer(EmitOperation,
-                    current, parameterValues, cancellationToken).Lower(operation);
+                    current, parameterValues, cancellationToken,
+                    allowMultiResult ? currentCaptures : null).Lower(operation);
                 foreach (IOperation operation in block.Operations)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
+                    if (operation is IFlowCaptureOperation flowCapture)
+                    {
+                        if (!allowMultiResult)
+                            return Refuse("CFG statements must be pure scalar local declarations or exact local assignments.");
+                        if (flowCapture.Value.Type is null ||
+                            RoslynBehavioralScalarBuilder.ScalarType(flowCapture.Value.Type) is not { } captureType)
+                            return Refuse("Flow-capture definition must have one exact built-in scalar type.");
+                        if (flowCapture.Type is { } captureOperationType &&
+                            (RoslynBehavioralScalarBuilder.ScalarType(captureOperationType) is not { } operationType ||
+                             operationType != captureType))
+                            return Refuse("Flow-capture operation type must match its exact scalar value type.");
+                        if (!currentCaptures.ContainsKey(flowCapture.Id) && currentCaptures.Count >= 64)
+                            return Refuse("CFG flow-capture state exceeds the 64-capture cap.");
+                        currentCaptures[flowCapture.Id] = (Lower(flowCapture.Value), captureType);
+                        continue;
+                    }
                     if (operation is IVariableDeclarationGroupOperation declarationGroup)
                     {
                         foreach (IVariableDeclaratorOperation declarator in declarationGroup.Declarations.SelectMany(declaration => declaration.Declarators))
@@ -922,11 +1035,28 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
                         current[target.Local] = Lower(assignment.Value);
                         continue;
                     }
-                    return Refuse("CFG statements must be pure scalar local declarations or exact local assignments.");
+                    return Refuse(allowMultiResult
+                        ? "CFG statements must be pure scalar local declarations or exact local assignments; observed " +
+                            operation.Kind + "/" + operation.GetType().Name + " at " + operation.Syntax + "."
+                        : "CFG statements must be pure scalar local declarations or exact local assignments.");
                 }
                 var plan = plans[block];
                 string? condition = plan.Kind == BehavioralTerminatorKind.ConditionalBranch ? Lower(plan.Value!) : null;
-                string? returnValue = plan.Kind == BehavioralTerminatorKind.Return ? Lower(plan.Value!) : null;
+                string[] returnValues = [];
+                if (plan.Kind == BehavioralTerminatorKind.Return)
+                {
+                    if (allowMultiResult)
+                    {
+                        if (!returnProfile.TryGetValues(plan.Value!, out IOperation[] values,
+                                out CfgReturnValueFailure failure))
+                            return Refuse(CfgReturnProfile.RefusalReason(failure));
+                        returnValues = values.Select(Lower).ToArray();
+                    }
+                    else
+                        returnValues = [Lower(plan.Value!)];
+                    returnValuesByBlock.Add(block, returnValues);
+                }
+                string? returnValue = !allowMultiResult && returnValues.Length == 1 ? returnValues[0] : null;
                 terminatorsByBlock.Add(block, plan.Kind switch
                 {
                     BehavioralTerminatorKind.ConditionalBranch => new(BehavioralTerminatorKind.ConditionalBranch,
@@ -937,25 +1067,122 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
                 });
                 if (current.Count > 64)
                     return Refuse("CFG live-local state exceeds the 64-local cap.");
+                if (currentCaptures.Count > 64)
+                    return Refuse("CFG flow-capture state exceeds the 64-capture cap.");
                 valuesAtExit.Add(block, current);
+                capturesAtExit.Add(block, currentCaptures);
             }
 
-            var function = new BehavioralScalarControlFlowFunction(
-                method.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat), semanticTextSha256, "entry",
-                method.Parameters.Select(parameter => RoslynBehavioralScalarBuilder.ScalarType(parameter.Type)!).ToArray(),
-                topological.Select(block =>
-                {
-                    return new BehavioralBasicBlock(ids[block], instructionsByBlock[block], terminatorsByBlock[block]);
-                }).ToArray(), blockArguments, returnType);
-            if (!new BehavioralScalarIrValidator(maxInstructions).Validate(function, out string? validationError))
-                return Refuse(validationError ?? "Generic bounded CFG validator refused the graph.");
-            return new(function, null, null);
+            var bodyBlocks = topological.Select(block =>
+            {
+                BehavioralTerminator terminator = terminatorsByBlock[block];
+                return new BehavioralFunctionBodyBlock(ids[block], instructionsByBlock[block],
+                    terminator.Kind, terminator.Condition, terminator.TrueTarget, terminator.FalseTarget,
+                    returnValuesByBlock.TryGetValue(block, out string[]? returnValues) ? returnValues : []);
+            }).ToArray();
+            var selectors = bodyBlocks.Where(block => block.TerminatorKind == BehavioralTerminatorKind.Return)
+                .SelectMany(block => block.ReturnValues.Select((value, ordinal) =>
+                    new BehavioralFunctionResultSelector(ordinal, block.Id, value))).ToArray();
+            var boundary = new BehavioralFunctionBoundary(
+                method.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat), semanticTextSha256,
+                method.Parameters.Select((parameter, ordinal) => new BehavioralFunctionParameter(ordinal,
+                    RoslynBehavioralScalarBuilder.ScalarType(parameter.Type)!)).ToArray(),
+                returnProfile.Results, selectors,
+                new BehavioralFunctionBody("entry", bodyBlocks, blockArguments,
+                    BehavioralFunctionEffectStatus.ProvenPure));
+            return new(boundary, null, null);
         }
         catch (OperationCanceledException) { throw; }
         catch (BehavioralExpressionRefusalException exception) { return Refuse(exception.Message); }
         catch (ControlFlowRefusalException exception) { return Refuse(exception.Message); }
         catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
-        { return BehavioralControlFlowIrResult.Refuse("BIRCFG0002", "Unexpected generic CFG lowering failure was rejected."); }
+        { return BehavioralFunctionBoundaryBuildResult.Refuse("BIRCFG0002", "Unexpected generic CFG lowering failure was rejected."); }
+    }
+
+    private enum CfgReturnValueFailure { None, Unsupported, TupleShape, TupleElementType }
+
+    /// <summary>
+    /// Owns the ordered return signature and the matching return-value checks shared by the
+    /// scalar and named-tuple CFG profiles. This is a lowering helper, not a second BIR model.
+    /// </summary>
+    private sealed class CfgReturnProfile
+    {
+        private readonly bool _allowMultiResult;
+        private readonly INamedTypeSymbol? _tupleReturn;
+        private readonly BehavioralScalarType? _scalarReturn;
+
+        private CfgReturnProfile(bool allowMultiResult, INamedTypeSymbol? tupleReturn,
+            BehavioralScalarType? scalarReturn, BehavioralFunctionResult[] results)
+        {
+            _allowMultiResult = allowMultiResult;
+            _tupleReturn = tupleReturn;
+            _scalarReturn = scalarReturn;
+            Results = results;
+        }
+
+        public BehavioralFunctionResult[] Results { get; }
+        public bool IsSignatureSupported => !_allowMultiResult
+            ? _scalarReturn is not null
+            : _tupleReturn is not null && _tupleReturn.TupleElements.Length is >= 2 and <= 16 &&
+              !_tupleReturn.TupleElements.Any(element => string.IsNullOrWhiteSpace(element.Name) ||
+                  RoslynBehavioralScalarBuilder.ScalarType(element.Type) is null) &&
+              _tupleReturn.TupleElements.Select(element => element.Name).Distinct(StringComparer.Ordinal).Count() ==
+              _tupleReturn.TupleElements.Length;
+
+        public static CfgReturnProfile Create(IMethodSymbol method, bool allowMultiResult)
+        {
+            INamedTypeSymbol? tupleReturn = allowMultiResult ? method.ReturnType as INamedTypeSymbol : null;
+            tupleReturn = tupleReturn is { IsTupleType: true } ? tupleReturn : null;
+            BehavioralScalarType? scalarReturn = RoslynBehavioralScalarBuilder.ScalarType(method.ReturnType);
+            BehavioralFunctionResult[] results = allowMultiResult && tupleReturn is not null
+                ? tupleReturn.TupleElements.Select((element, ordinal) => new BehavioralFunctionResult(ordinal,
+                    element.Name, RoslynBehavioralScalarBuilder.ScalarType(element.Type)!)).ToArray()
+                : scalarReturn is not null ? [new BehavioralFunctionResult(0, "return", scalarReturn)] : [];
+            return new(allowMultiResult, tupleReturn, scalarReturn, results);
+        }
+
+        public bool TryGetValues(IOperation operation, out IOperation[] values,
+            out CfgReturnValueFailure failure)
+        {
+            while (operation is IConversionOperation { Conversion.IsIdentity: true, OperatorMethod: null } identity)
+                operation = identity.Operand;
+
+            if (!_allowMultiResult)
+            {
+                values = _scalarReturn is not null &&
+                    RoslynBehavioralScalarBuilder.ScalarType(operation.Type) == _scalarReturn ? [operation] : [];
+                failure = values.Length == 1 ? CfgReturnValueFailure.None : CfgReturnValueFailure.Unsupported;
+                return failure == CfgReturnValueFailure.None;
+            }
+
+            if (_tupleReturn is null || operation is not ITupleOperation tupleOperation ||
+                tupleOperation.Elements.Length != Results.Length)
+            {
+                values = [];
+                failure = CfgReturnValueFailure.TupleShape;
+                return false;
+            }
+            if (tupleOperation.Elements.Select((element, ordinal) =>
+                    RoslynBehavioralScalarBuilder.ScalarType(element.Type) != Results[ordinal].Type).Any(mismatch => mismatch))
+            {
+                values = [];
+                failure = CfgReturnValueFailure.TupleElementType;
+                return false;
+            }
+
+            values = tupleOperation.Elements.ToArray();
+            failure = CfgReturnValueFailure.None;
+            return true;
+        }
+
+        public static string RefusalReason(CfgReturnValueFailure failure) => failure switch
+        {
+            CfgReturnValueFailure.TupleShape =>
+                "Tuple return must expose the exact declared ordered scalar results at every return site.",
+            CfgReturnValueFailure.TupleElementType =>
+                "Tuple return element type differs from its declared result ordinal.",
+            _ => "Tuple return must expose the exact declared ordered scalar results at every return site."
+        };
     }
 
     private sealed class ControlFlowRefusalException(string message) : Exception(message);

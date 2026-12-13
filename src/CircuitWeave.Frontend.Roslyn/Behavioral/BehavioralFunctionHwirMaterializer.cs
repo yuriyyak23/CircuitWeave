@@ -1,0 +1,1047 @@
+using System.Numerics;
+using CircuitWeave.Contracts;
+using CircuitWeave.HWIR;
+
+namespace CircuitWeave.Frontend.Roslyn.Behavioral;
+
+/// <summary>Caller-selected meaning for one BIR instruction that becomes HWIR operations.</summary>
+internal sealed record BehavioralHwirOperationMeaning(
+    HwOverflowMode? Overflow,
+    HwFaultSemantics? Faults);
+
+/// <summary>An explicit binding from one ordered BIR result to one HWIR output port.</summary>
+internal sealed record BehavioralHwirOutputBinding(
+    int ResultOrdinal,
+    string ResultName,
+    string PortName,
+    string DriveNodeId,
+    HwBitVectorType Type,
+    bool AllowAlias);
+
+/// <summary>
+/// All target and provenance inputs required by the diagnostic materializer. No target,
+/// source identity, timing, overflow, or fault defaults are synthesized here.
+/// </summary>
+internal sealed record BehavioralFunctionHwirMaterializationOptions(
+    string ModuleId,
+    string ModuleName,
+    string SemanticId,
+    IReadOnlyList<string> OrderedInputPorts,
+    IReadOnlyList<BehavioralHwirOutputBinding> OrderedOutputs,
+    HwTimingContract Timing,
+    HwOverflowMode? ContractOverflow,
+    HwFaultSemantics? ContractFaults,
+    IReadOnlyDictionary<string, BehavioralHwirOperationMeaning> OperationMeanings,
+    HwSourceOrigin SourceOrigin,
+    HwToolchainIdentity Toolchain,
+    IReadOnlyList<HwEvidenceReference> Evidence);
+
+internal sealed record BehavioralFunctionHwirMaterializationResult(
+    HwDesign? Design,
+    string? Refusal)
+{
+    public bool Accepted => Design is not null;
+
+    public static BehavioralFunctionHwirMaterializationResult Refuse(string reason) => new(null, reason);
+}
+
+/// <summary>
+/// Internal diagnostic-only lowering for validated pure expression and bounded acyclic CFG
+/// boundaries. It does not change routing or establish source provenance, production admission,
+/// or RTL. State/effects, loops, unknown scalar types, and ambiguous semantic policies fail closed.
+/// </summary>
+internal static class BehavioralFunctionHwirMaterializer
+{
+    private const string SchemaVersion = "hwir/v0.1";
+
+    public static BehavioralFunctionHwirMaterializationResult Materialize(
+        BehavioralFunctionBoundary boundary,
+        BehavioralFunctionHwirMaterializationOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(boundary);
+        ArgumentNullException.ThrowIfNull(options);
+
+        string? refusal = ValidateBoundaryAndOptions(boundary, options);
+        if (refusal is not null)
+            return BehavioralFunctionHwirMaterializationResult.Refuse(refusal);
+
+        if (!IsExpressionBody(boundary.Body))
+            return MaterializeAcyclicCfg(boundary, options);
+
+        BehavioralFunctionBodyBlock body = boundary.Body.Blocks[0];
+        var ports = new List<HwPortContract>(boundary.Parameters.Count + boundary.Results.Count);
+        for (int i = 0; i < boundary.Parameters.Count; i++)
+            ports.Add(new HwPortContract(options.OrderedInputPorts[i], HwPortDirection.Input,
+                ToHwirType(boundary.Parameters[i].Type)));
+        foreach (BehavioralHwirOutputBinding binding in options.OrderedOutputs)
+            ports.Add(new HwPortContract(binding.PortName, HwPortDirection.Output, binding.Type));
+
+        var nodes = new List<HwNode>();
+        var signalByValue = new Dictionary<string, string>(StringComparer.Ordinal);
+        var typeByValue = new Dictionary<string, BehavioralScalarType>(StringComparer.Ordinal);
+        foreach (BehavioralInstruction instruction in body.Instructions)
+            EmitInstruction(instruction, options, nodes, signalByValue, typeByValue);
+
+        foreach (BehavioralHwirOutputBinding binding in options.OrderedOutputs)
+        {
+            BehavioralFunctionResultSelector selector = boundary.Selectors[binding.ResultOrdinal];
+            string value = signalByValue[selector.Value];
+            nodes.Add(new HwOutputDriveNode(binding.DriveNodeId, binding.PortName, value,
+                SourceOrigin(options.SourceOrigin, body.Instructions.FirstOrDefault(instruction =>
+                    instruction.Result == selector.Value)?.Origin)));
+        }
+
+        var contract = new HwHardwareContract(options.SemanticId, HwModuleKind.Combinational, ports,
+            options.Timing, Overflow: options.ContractOverflow!.Value,
+            Faults: options.ContractFaults!.Value);
+        HwModule module = new(options.ModuleId, options.ModuleName, ports, nodes, [], contract,
+            options.SourceOrigin);
+        HwDesign design = new(SchemaVersion, options.ModuleId, [module], options.Toolchain,
+            options.Evidence);
+        return new BehavioralFunctionHwirMaterializationResult(design, null);
+    }
+
+    private static string? ValidateBoundaryAndOptions(BehavioralFunctionBoundary boundary,
+        BehavioralFunctionHwirMaterializationOptions options)
+    {
+        if (string.IsNullOrWhiteSpace(boundary.ExactSymbol) || !IsSha256(boundary.SemanticTextSha256))
+            return "The typed function boundary lacks an exact symbol or semantic-text digest.";
+        if (boundary.Body.EffectStatus != BehavioralFunctionEffectStatus.ProvenPure)
+            return "Effect status is not proven pure; materialization refuses effects or unknown effect state.";
+        if (!IsExpressionBody(boundary.Body))
+            return ValidateAcyclicCfgBoundaryAndOptions(boundary, options);
+
+        BehavioralFunctionBodyBlock body = boundary.Body.Blocks[0];
+        if (boundary.Parameters.Select((parameter, ordinal) => parameter.Ordinal == ordinal &&
+                IsSupportedScalarType(parameter.Type)).Any(isValid => !isValid))
+            return "Parameter ordinals or scalar types are unsupported.";
+        if (!HasSupportedResultSignature(boundary.Results))
+            return "Result ordinals, names, or scalar types are unsupported.";
+        if (!HasExactResultSelectors(boundary.Results, boundary.Selectors,
+                [(null, (IReadOnlyList<string>)body.ReturnValues)]))
+            return "Ordered result selectors do not exactly bind the expression body's ordered values.";
+
+        if (string.IsNullOrWhiteSpace(options.ModuleId) || string.IsNullOrWhiteSpace(options.ModuleName) ||
+            string.IsNullOrWhiteSpace(options.SemanticId))
+            return "Module identity and semantic ID must be supplied explicitly.";
+        if (options.ContractOverflow is null || options.ContractFaults is null || options.Timing is null)
+            return "Module timing, overflow, and fault semantics must be explicit.";
+        if (!Enum.IsDefined(options.ContractOverflow.Value) || !Enum.IsDefined(options.ContractFaults.Value) ||
+            options.ContractOverflow != HwOverflowMode.Wrap || options.ContractFaults != HwFaultSemantics.None)
+            return "The current bounded HWIR v0.1 route represents only explicit Wrap/None module semantics.";
+        if (options.Timing.LatencyCycles < 0 || options.Timing.InitiationInterval < 1)
+            return "Module timing must describe a nonnegative latency and positive initiation interval.";
+        if (options.SourceOrigin is null || !IsSha256(options.SourceOrigin.IdentityDigest) ||
+            string.IsNullOrWhiteSpace(options.SourceOrigin.Repository) ||
+            string.IsNullOrWhiteSpace(options.SourceOrigin.Commit) ||
+            string.IsNullOrWhiteSpace(options.SourceOrigin.Path) ||
+            string.IsNullOrWhiteSpace(options.SourceOrigin.Assembly) ||
+            string.IsNullOrWhiteSpace(options.SourceOrigin.Type) ||
+            string.IsNullOrWhiteSpace(options.SourceOrigin.Member))
+            return "Exact source origin must be supplied; synthetic or incomplete identity is not inferred.";
+        if (options.Toolchain is null || string.IsNullOrWhiteSpace(options.Toolchain.SdkVersion) ||
+            string.IsNullOrWhiteSpace(options.Toolchain.LanguageVersion) ||
+            string.IsNullOrWhiteSpace(options.Toolchain.HardwareLanguageProfile) ||
+            string.IsNullOrWhiteSpace(options.Toolchain.BackendId))
+            return "Toolchain identity must be supplied explicitly.";
+        if (options.Evidence is null || options.OrderedInputPorts is null || options.OrderedOutputs is null ||
+            options.OperationMeanings is null)
+            return "Materialization inputs and evidence collections must be explicit.";
+        if (options.OrderedInputPorts.Count != boundary.Parameters.Count ||
+            options.OrderedInputPorts.Any(string.IsNullOrWhiteSpace) ||
+            options.OrderedInputPorts.Distinct(StringComparer.Ordinal).Count() != options.OrderedInputPorts.Count)
+            return "Every ordered formal parameter, including unused formals, needs one unique input port.";
+        if (options.OrderedOutputs.Count != boundary.Results.Count ||
+            options.OrderedOutputs.Select((binding, ordinal) => binding.ResultOrdinal == ordinal &&
+                binding.ResultName == boundary.Results[ordinal].Name &&
+                binding.Type == ToHwirType(boundary.Results[ordinal].Type) &&
+                !string.IsNullOrWhiteSpace(binding.PortName) &&
+                !string.IsNullOrWhiteSpace(binding.DriveNodeId)).Any(isValid => !isValid))
+            return "Every ordered BIR result needs one matching explicit output binding.";
+
+        string[] portNames = options.OrderedInputPorts.Concat(options.OrderedOutputs.Select(output => output.PortName))
+            .ToArray();
+        if (portNames.Distinct(StringComparer.Ordinal).Count() != portNames.Length)
+            return "Input and output port names must be unique.";
+
+        var resultNames = new HashSet<string>(StringComparer.Ordinal);
+        foreach (BehavioralInstruction instruction in body.Instructions)
+        {
+            if (string.IsNullOrWhiteSpace(instruction.Result) || !resultNames.Add(instruction.Result) ||
+                !IsSupportedScalarType(instruction.Type))
+                return "BIR result IDs must be unique and each instruction type must be supported.";
+        }
+
+        var seenArgumentOrdinals = new HashSet<int>();
+        var availableValues = new Dictionary<string, BehavioralScalarType>(StringComparer.Ordinal);
+        foreach (BehavioralInstruction instruction in body.Instructions)
+        {
+            if (instruction.Opcode == BehavioralOpcode.Argument)
+            {
+                if (instruction.Operands.Count != 0 || instruction.ConstantBits is not null ||
+                    instruction.ArgumentOrdinal is not int ordinal || ordinal < 0 ||
+                    ordinal >= boundary.Parameters.Count ||
+                    instruction.Type != boundary.Parameters[ordinal].Type ||
+                    !seenArgumentOrdinals.Add(ordinal))
+                    return "Argument ordinal/type does not match the ordered parameter signature.";
+            }
+            else if (instruction.Opcode == BehavioralOpcode.Constant)
+            {
+                if (instruction.Operands.Count != 0 || instruction.ConstantBits is null ||
+                    instruction.ArgumentOrdinal is not null)
+                    return "Constant BIR instruction is malformed.";
+            }
+            else
+            {
+                if (instruction.Operands.Any(operand => !availableValues.ContainsKey(operand)))
+                    return "BIR operands must refer to prior instructions in topological order.";
+                if (instruction.ArgumentOrdinal is not null || instruction.ConstantBits is not null)
+                    return "Non-argument BIR instruction carries argument/constant-only metadata.";
+            }
+
+            if (instruction.Opcode is BehavioralOpcode.Argument or BehavioralOpcode.Constant)
+            {
+                if (instruction.Opcode == BehavioralOpcode.Argument &&
+                    options.OrderedInputPorts[instruction.ArgumentOrdinal!.Value] != instruction.Result &&
+                    portNames.Contains(instruction.Result, StringComparer.Ordinal))
+                    return "BIR value IDs cannot collide with differently bound HWIR ports.";
+            }
+            else if (!ValidateInstruction(instruction, availableValues))
+                return "BIR instruction has unsupported arity, conversion, or operand/result types: " + instruction.Result;
+
+            if (instruction.Opcode is not (BehavioralOpcode.Copy or BehavioralOpcode.UnaryPlus))
+            {
+                bool needsMeaning = instruction.Opcode is not (BehavioralOpcode.Argument or BehavioralOpcode.Constant);
+                if (needsMeaning)
+                {
+                    if (!options.OperationMeanings.TryGetValue(instruction.Result,
+                            out BehavioralHwirOperationMeaning? meaning) || meaning is null ||
+                        meaning.Overflow is null || meaning.Faults is null)
+                        return "Missing explicit overflow/fault meaning for BIR operation: " + instruction.Result;
+                    if (!Enum.IsDefined(meaning.Overflow.Value) || !Enum.IsDefined(meaning.Faults.Value) ||
+                        meaning.Overflow != HwOverflowMode.Wrap || meaning.Faults != HwFaultSemantics.None)
+                        return "The current bounded HWIR v0.1 route cannot represent the supplied operation overflow/fault meaning.";
+                }
+            }
+
+            availableValues.Add(instruction.Result, instruction.Type);
+        }
+
+        string[] expectedMeaningIds = body.Instructions
+            .Where(instruction => instruction.Opcode is not (BehavioralOpcode.Argument or
+                BehavioralOpcode.Constant or BehavioralOpcode.Copy or BehavioralOpcode.UnaryPlus))
+            .Select(instruction => instruction.Result).ToArray();
+        if (options.OperationMeanings.Keys.Except(expectedMeaningIds, StringComparer.Ordinal).Any())
+            return "Operation semantics were supplied for a value that does not materialize as an HWIR operation.";
+
+        foreach (BehavioralHwirOutputBinding binding in options.OrderedOutputs)
+        {
+            BehavioralFunctionResultSelector selector = boundary.Selectors[binding.ResultOrdinal];
+            if (!availableValues.TryGetValue(selector.Value, out BehavioralScalarType? actualType) ||
+                actualType != boundary.Results[binding.ResultOrdinal].Type)
+                return "Result selector does not identify a value of the declared result type.";
+        }
+        foreach (var group in boundary.Selectors.GroupBy(selector => selector.Value, StringComparer.Ordinal))
+            if (group.Count() > 1 && group.Any(selector => !options.OrderedOutputs[selector.ResultOrdinal].AllowAlias))
+                return "Aliased results require explicit opt-in on every ordered output binding.";
+
+        var nodeIds = new HashSet<string>(portNames, StringComparer.Ordinal);
+        foreach (BehavioralInstruction instruction in body.Instructions)
+        {
+            if (instruction.Opcode is BehavioralOpcode.Argument or BehavioralOpcode.Copy or BehavioralOpcode.UnaryPlus)
+                continue;
+            if (!nodeIds.Add(instruction.Result))
+                return "Generated HWIR value ID collides with a port or another node.";
+            if (instruction.Opcode is BehavioralOpcode.Negate ||
+                instruction.Opcode == BehavioralOpcode.Convert && NeedsSignednessBridge(instruction,
+                    availableValues[instruction.Operands[0]]))
+            {
+                string suffix = instruction.Opcode == BehavioralOpcode.Negate ? "_zero" : "_converted";
+                if (!nodeIds.Add(instruction.Result + suffix))
+                    return "Generated HWIR helper node ID collides with a port or another node.";
+            }
+            if (instruction.Opcode is BehavioralOpcode.ShiftLeft or BehavioralOpcode.ShiftRight &&
+                instruction.Type.IsSigned)
+            {
+                foreach (string suffix in new[] { "_lhs_bits", "_rhs_bits", "_shifted_bits" })
+                    if (!nodeIds.Add(instruction.Result + suffix))
+                        return "Generated HWIR helper node ID collides with a port or another node.";
+            }
+            if (instruction.Opcode is BehavioralOpcode.NotEqual or BehavioralOpcode.LessThanOrEqual or
+                BehavioralOpcode.GreaterThanOrEqual)
+            {
+                if (!nodeIds.Add(instruction.Result + "_compare"))
+                    return "Generated HWIR comparison helper ID collides with a port or another node.";
+            }
+        }
+        foreach (BehavioralHwirOutputBinding output in options.OrderedOutputs)
+            if (!nodeIds.Add(output.DriveNodeId))
+                return "Output drive ID collides with a port or another node.";
+
+        return null;
+    }
+
+    private static bool IsExpressionBody(BehavioralFunctionBody body) =>
+        body.BlockArguments.Count == 0 && body.Blocks.Count == 1 &&
+        body.Blocks[0].Id == body.EntryBlock &&
+        body.Blocks[0].TerminatorKind == BehavioralTerminatorKind.Return &&
+        body.Blocks[0].Condition is null && body.Blocks[0].TrueTarget is null &&
+        body.Blocks[0].FalseTarget is null;
+
+    private static bool HasSupportedResultSignature(IReadOnlyList<BehavioralFunctionResult> results) =>
+        results.Count > 0 && results.Select((result, ordinal) =>
+            result.Ordinal == ordinal && !string.IsNullOrWhiteSpace(result.Name) &&
+            IsSupportedScalarType(result.Type)).All(isValid => isValid);
+
+    /// <summary>
+    /// Validates one shared ordered result-selector contract for expression and CFG bodies.
+    /// The caller retains route-specific structural checks and refusal messages; this helper
+    /// checks only that every declared result is bound exactly once at each expected return site.
+    /// </summary>
+    private static bool HasExactResultSelectors(
+        IReadOnlyList<BehavioralFunctionResult> results,
+        IReadOnlyList<BehavioralFunctionResultSelector> selectors,
+        IReadOnlyList<(string? BlockId, IReadOnlyList<string> Values)> returns)
+    {
+        if (results.Count == 0 || returns.Count == 0 ||
+            returns.Any(returnSite => returnSite.Values.Count != results.Count ||
+                returnSite.Values.Any(string.IsNullOrWhiteSpace)) ||
+            (long)returns.Count * results.Count != selectors.Count)
+            return false;
+
+        var returnIds = new HashSet<string?>();
+        foreach ((string? blockId, _) in returns)
+        {
+            if (!returnIds.Add(blockId))
+                return false;
+        }
+
+        var seen = new HashSet<(string? BlockId, int ResultOrdinal)>();
+        foreach (BehavioralFunctionResultSelector selector in selectors)
+        {
+            if (selector.ResultOrdinal < 0 || selector.ResultOrdinal >= results.Count ||
+                selector.Value is null || !returns.Any(returnSite =>
+                    returnSite.BlockId == selector.BlockId &&
+                    returnSite.Values[selector.ResultOrdinal] == selector.Value) ||
+                !seen.Add((selector.BlockId, selector.ResultOrdinal)))
+                return false;
+        }
+
+        return true;
+    }
+
+    private static string? ValidateAcyclicCfgBoundaryAndOptions(BehavioralFunctionBoundary boundary,
+        BehavioralFunctionHwirMaterializationOptions options)
+    {
+        if (!HasSupportedResultSignature(boundary.Results))
+            return "CFG result ordinals, names, or scalar types are unsupported.";
+        if (!TryGetTopologicalCfg(boundary.Body, out IReadOnlyList<BehavioralFunctionBodyBlock> orderedBlocks,
+                out Dictionary<string, string[]> predecessors, out string? graphRefusal))
+            return graphRefusal;
+
+        if (boundary.Parameters.Select((parameter, ordinal) => parameter.Ordinal == ordinal &&
+                IsSupportedScalarType(parameter.Type)).Any(isValid => !isValid))
+            return "Parameter ordinals or scalar types are unsupported.";
+        var returnBlocks = orderedBlocks.Where(block => block.TerminatorKind == BehavioralTerminatorKind.Return)
+            .ToDictionary(block => block.Id, StringComparer.Ordinal);
+        if (returnBlocks.Count == 0 || returnBlocks.Values.Any(block => block.ReturnValues.Count != boundary.Results.Count ||
+                block.ReturnValues.Any(string.IsNullOrWhiteSpace)))
+            return "Every CFG return block must select one nonempty value for each ordered result.";
+        if (orderedBlocks.Where(block => block.TerminatorKind != BehavioralTerminatorKind.Return)
+            .Any(block => block.ReturnValues.Count != 0))
+            return "Only CFG return terminators may carry result values.";
+        if (!HasExactResultSelectors(boundary.Results, boundary.Selectors,
+                returnBlocks.Values.Select(block => ((string?)block.Id,
+                    (IReadOnlyList<string>)block.ReturnValues)).ToArray()))
+            return "CFG result selectors must bind every result exactly once at every return site.";
+        if (boundary.Body.BlockArguments.Any(argument => !predecessors.ContainsKey(argument.BlockId) ||
+                argument.IncomingByPredecessor is null))
+            return "CFG block argument refers to an unknown block or has no predecessor map.";
+
+        if (!CommonOptionsValid(boundary, options, out string? commonRefusal))
+            return commonRefusal;
+
+        string[] portNames = options.OrderedInputPorts.Concat(options.OrderedOutputs.Select(output => output.PortName))
+            .ToArray();
+        var allValueTypes = new Dictionary<string, BehavioralScalarType>(StringComparer.Ordinal);
+        var availableAtBlockExit = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        var seenArgumentOrdinals = new HashSet<int>();
+        foreach (BehavioralHwirOutputBinding output in options.OrderedOutputs)
+            if (output.DriveNodeId == output.PortName || portNames.Contains(output.DriveNodeId, StringComparer.Ordinal))
+                return "Output drive ID collides with an input or output port.";
+        foreach (BehavioralFunctionBodyBlock block in returnBlocks.Values)
+            foreach (var group in block.ReturnValues.Select((value, ordinal) => (value, ordinal))
+                         .GroupBy(item => item.value, StringComparer.Ordinal))
+                if (group.Count() > 1 && group.Any(item => !options.OrderedOutputs[item.ordinal].AllowAlias))
+                    return "Aliased results require explicit opt-in on every ordered output binding at each return site.";
+        foreach (BehavioralFunctionBodyBlock block in orderedBlocks)
+        {
+            HashSet<string> expectedPreds = predecessors[block.Id].ToHashSet(StringComparer.Ordinal);
+            HashSet<string> available = block.Id == boundary.Body.EntryBlock
+                ? new HashSet<string>(StringComparer.Ordinal)
+                : expectedPreds.Select(predecessor => availableAtBlockExit[predecessor])
+                    .Aggregate((left, right) => left.Intersect(right, StringComparer.Ordinal)
+                        .ToHashSet(StringComparer.Ordinal));
+            foreach (BehavioralBlockArgument blockArgument in boundary.Body.BlockArguments
+                         .Where(argument => argument.BlockId == block.Id))
+            {
+                if (blockArgument.BlockId == boundary.Body.EntryBlock ||
+                    string.IsNullOrWhiteSpace(blockArgument.Id) ||
+                    !IsSupportedScalarType(blockArgument.Type) ||
+                    !expectedPreds.SetEquals(blockArgument.IncomingByPredecessor.Keys) ||
+                    allValueTypes.ContainsKey(blockArgument.Id) || portNames.Contains(blockArgument.Id,
+                        StringComparer.Ordinal))
+                    return "CFG block argument has an invalid ID/type or an incomplete predecessor map.";
+                if (blockArgument.IncomingByPredecessor.Values.Any(value =>
+                        !allValueTypes.TryGetValue(value, out BehavioralScalarType? type) || type != blockArgument.Type) ||
+                    blockArgument.IncomingByPredecessor.Any(pair =>
+                        !availableAtBlockExit[pair.Key].Contains(pair.Value)))
+                    return "CFG block argument input is unavailable or has a different scalar type.";
+                allValueTypes.Add(blockArgument.Id, blockArgument.Type);
+                available.Add(blockArgument.Id);
+            }
+
+            foreach (BehavioralInstruction instruction in block.Instructions)
+            {
+                if (string.IsNullOrWhiteSpace(instruction.Result) || allValueTypes.ContainsKey(instruction.Result) ||
+                    !IsSupportedScalarType(instruction.Type))
+                    return "CFG instruction result IDs must be unique, non-port IDs with supported scalar types.";
+                if (instruction.Opcode == BehavioralOpcode.Argument)
+                {
+                    if (block.Id != boundary.Body.EntryBlock || instruction.Operands.Count != 0 ||
+                        instruction.ConstantBits is not null || instruction.ArgumentOrdinal is not int ordinal ||
+                        ordinal < 0 || ordinal >= boundary.Parameters.Count ||
+                        instruction.Type != boundary.Parameters[ordinal].Type ||
+                        !seenArgumentOrdinals.Add(ordinal) ||
+                        portNames.Contains(instruction.Result, StringComparer.Ordinal) &&
+                        instruction.Result != options.OrderedInputPorts[ordinal])
+                        return "CFG argument ordinal/type does not match the ordered parameter signature.";
+                }
+                else if (instruction.Opcode == BehavioralOpcode.Constant)
+                {
+                    if (instruction.Operands.Count != 0 || instruction.ConstantBits is null ||
+                        instruction.ArgumentOrdinal is not null ||
+                        portNames.Contains(instruction.Result, StringComparer.Ordinal))
+                        return "CFG constant instruction is malformed.";
+                }
+                else
+                {
+                    if (portNames.Contains(instruction.Result, StringComparer.Ordinal) ||
+                        instruction.Operands.Any(operand => !available.Contains(operand)) ||
+                        instruction.ArgumentOrdinal is not null || instruction.ConstantBits is not null ||
+                        !ValidateInstruction(instruction, allValueTypes))
+                        return "CFG instruction has unavailable operands or unsupported arity/conversion/types: " +
+                               instruction.Result;
+                }
+
+                if (instruction.Opcode is not (BehavioralOpcode.Argument or BehavioralOpcode.Constant or
+                    BehavioralOpcode.Copy or BehavioralOpcode.UnaryPlus))
+                {
+                    if (!options.OperationMeanings.TryGetValue(instruction.Result,
+                            out BehavioralHwirOperationMeaning? meaning) || meaning?.Overflow is null ||
+                        meaning.Faults is null || !Enum.IsDefined(meaning.Overflow.Value) ||
+                        !Enum.IsDefined(meaning.Faults.Value) || meaning.Overflow != HwOverflowMode.Wrap ||
+                        meaning.Faults != HwFaultSemantics.None)
+                        return "CFG operation has missing or unsupported explicit overflow/fault semantics: " +
+                               instruction.Result;
+                }
+                allValueTypes.Add(instruction.Result, instruction.Type);
+                available.Add(instruction.Result);
+            }
+
+            availableAtBlockExit.Add(block.Id, available);
+
+            if (block.TerminatorKind == BehavioralTerminatorKind.ConditionalBranch &&
+                (block.Condition is null || !allValueTypes.TryGetValue(block.Condition,
+                    out BehavioralScalarType? conditionType) || !IsBoolean(conditionType)))
+                return "CFG conditional branch must select on an available Boolean value.";
+            if (block.TerminatorKind == BehavioralTerminatorKind.Return && block.ReturnValues
+                    .Select((value, ordinal) => allValueTypes.TryGetValue(value, out BehavioralScalarType? type) &&
+                        type == boundary.Results[ordinal].Type).Any(valid => !valid))
+                return "CFG return selector does not identify a value with the declared result type.";
+        }
+
+        string[] expectedMeanings = orderedBlocks.SelectMany(block => block.Instructions)
+            .Where(instruction => instruction.Opcode is not (BehavioralOpcode.Argument or
+                BehavioralOpcode.Constant or BehavioralOpcode.Copy or BehavioralOpcode.UnaryPlus))
+            .Select(instruction => instruction.Result).ToArray();
+        if (options.OperationMeanings.Keys.Except(expectedMeanings, StringComparer.Ordinal).Any())
+            return "Operation semantics were supplied for a value that does not materialize as an HWIR operation.";
+        foreach (BehavioralFunctionBodyBlock block in orderedBlocks)
+            if (block.TerminatorKind == BehavioralTerminatorKind.ConditionalBranch &&
+                !availableAtBlockExit[block.Id].Contains(block.Condition!) ||
+                block.TerminatorKind == BehavioralTerminatorKind.Return &&
+                block.ReturnValues.Any(value => !availableAtBlockExit[block.Id].Contains(value)))
+                return "CFG terminator refers to a value unavailable in its own block.";
+        if (options.OrderedInputPorts.Distinct(StringComparer.Ordinal).Count() != boundary.Parameters.Count)
+            return "CFG ordered input ports are not unique.";
+        if (options.OrderedOutputs.Any(output => allValueTypes.ContainsKey(output.DriveNodeId)))
+            return "Output drive ID collides with a BIR value ID.";
+        var allValueIds = allValueTypes.Keys.ToHashSet(StringComparer.Ordinal);
+        foreach (BehavioralInstruction instruction in orderedBlocks.SelectMany(block => block.Instructions))
+        {
+            IEnumerable<string> helperIds = instruction.Opcode == BehavioralOpcode.Negate
+                ? [instruction.Result + "_zero"]
+                : instruction.Opcode == BehavioralOpcode.Convert &&
+                  NeedsSignednessBridge(instruction, allValueTypes[instruction.Operands[0]])
+                    ? [instruction.Result + "_converted"]
+                    : instruction.Opcode is BehavioralOpcode.ShiftLeft or BehavioralOpcode.ShiftRight &&
+                      instruction.Type.IsSigned
+                        ? [instruction.Result + "_lhs_bits", instruction.Result + "_rhs_bits",
+                            instruction.Result + "_shifted_bits"]
+                        : instruction.Opcode is BehavioralOpcode.NotEqual or
+                            BehavioralOpcode.LessThanOrEqual or BehavioralOpcode.GreaterThanOrEqual
+                            ? [instruction.Result + "_compare"] : [];
+            foreach (string helperId in helperIds)
+                if (!allValueIds.Add(helperId) || portNames.Contains(helperId, StringComparer.Ordinal) ||
+                    options.OrderedOutputs.Any(output => helperId == output.DriveNodeId))
+                    return "Generated HWIR helper ID collides with a value, port, or output drive.";
+        }
+        return null;
+    }
+
+    private static BehavioralFunctionHwirMaterializationResult MaterializeAcyclicCfg(
+        BehavioralFunctionBoundary boundary, BehavioralFunctionHwirMaterializationOptions options)
+    {
+        if (!TryGetTopologicalCfg(boundary.Body, out IReadOnlyList<BehavioralFunctionBodyBlock> orderedBlocks,
+                out Dictionary<string, string[]> predecessors, out string? refusal))
+            return BehavioralFunctionHwirMaterializationResult.Refuse(refusal ?? "CFG is not acyclic.");
+
+        var ports = new List<HwPortContract>(boundary.Parameters.Count + boundary.Results.Count);
+        for (int i = 0; i < boundary.Parameters.Count; i++)
+            ports.Add(new HwPortContract(options.OrderedInputPorts[i], HwPortDirection.Input,
+                ToHwirType(boundary.Parameters[i].Type)));
+        foreach (BehavioralHwirOutputBinding output in options.OrderedOutputs)
+            ports.Add(new HwPortContract(output.PortName, HwPortDirection.Output, output.Type));
+
+        var nodes = new List<HwNode>();
+        var signalByValue = new Dictionary<string, string>(StringComparer.Ordinal);
+        var typeByValue = new Dictionary<string, BehavioralScalarType>(StringComparer.Ordinal);
+        var reserved = ports.Select(port => port.Name).ToHashSet(StringComparer.Ordinal);
+        foreach (BehavioralFunctionBodyBlock block in orderedBlocks)
+        {
+            foreach (BehavioralInstruction instruction in block.Instructions)
+                reserved.Add(instruction.Result);
+            foreach (BehavioralBlockArgument argument in boundary.Body.BlockArguments
+                         .Where(argument => argument.BlockId == block.Id))
+                reserved.Add(argument.Id);
+        }
+        foreach (BehavioralHwirOutputBinding output in options.OrderedOutputs)
+            reserved.Add(output.DriveNodeId);
+        int generatedOrdinal = 0;
+        string GeneratedId(string role)
+        {
+            string id;
+            do id = "__cfg_" + role + "_" + generatedOrdinal++;
+            while (!reserved.Add(id));
+            return id;
+        }
+        HwSourceOrigin? OriginFor(string value) => orderedBlocks.SelectMany(block => block.Instructions)
+            .FirstOrDefault(instruction => instruction.Result == value) is { } instruction
+            ? SourceOrigin(options.SourceOrigin, instruction.Origin) : options.SourceOrigin;
+        string AddBooleanOperation(string opcode, params string[] operands)
+        {
+            string id = GeneratedId(opcode);
+            nodes.Add(new HwOperationNode(id, opcode, operands, new HwBitVectorType(1),
+                HwOverflowMode.Wrap, HwFaultSemantics.None, options.SourceOrigin));
+            return id;
+        }
+
+        var blockOrder = orderedBlocks.Select((block, ordinal) => (block.Id, ordinal))
+            .ToDictionary(item => item.Id, item => item.ordinal, StringComparer.Ordinal);
+        var edgeGuard = new Dictionary<(string From, string To), string>();
+        var returnValues = new List<(string Guard, string[] Values, string[] OriginValues)>();
+
+        foreach (BehavioralFunctionBodyBlock block in orderedBlocks)
+        {
+            string guard;
+            if (block.Id == boundary.Body.EntryBlock)
+            {
+                guard = GeneratedId("true");
+                nodes.Add(new HwConstantNode(guard, new HwBitVectorType(1), "1", options.SourceOrigin));
+            }
+            else
+            {
+                string[] incoming = predecessors[block.Id].OrderBy(id => blockOrder[id])
+                    .Select(id => edgeGuard[(id, block.Id)]).ToArray();
+                guard = incoming.Length == 1 ? incoming[0] : incoming.Aggregate((left, right) =>
+                    AddBooleanOperation("or", left, right));
+            }
+            string[] orderedPreds = predecessors[block.Id].OrderBy(id => blockOrder[id]).ToArray();
+            foreach (BehavioralBlockArgument argument in boundary.Body.BlockArguments
+                         .Where(argument => argument.BlockId == block.Id))
+            {
+                var incoming = orderedPreds.Select(predecessor =>
+                    (Guard: edgeGuard[(predecessor, block.Id)],
+                        Value: signalByValue[argument.IncomingByPredecessor[predecessor]])).ToArray();
+                string selected = incoming[0].Value;
+                for (int index = 1; index < incoming.Length; index++)
+                {
+                    string muxId = index == incoming.Length - 1 ? argument.Id : GeneratedId("phi_mux");
+                    nodes.Add(new HwMuxNode(muxId, incoming[index].Guard, incoming[index].Value, selected,
+                        ToHwirType(argument.Type), options.SourceOrigin));
+                    selected = muxId;
+                }
+                signalByValue.Add(argument.Id, selected);
+                typeByValue.Add(argument.Id, argument.Type);
+            }
+
+            foreach (BehavioralInstruction instruction in block.Instructions)
+                EmitInstruction(instruction, options, nodes, signalByValue, typeByValue);
+
+            switch (block.TerminatorKind)
+            {
+                case BehavioralTerminatorKind.Branch:
+                    edgeGuard.Add((block.Id, block.TrueTarget!), guard);
+                    break;
+                case BehavioralTerminatorKind.ConditionalBranch:
+                {
+                    string condition = signalByValue[block.Condition!];
+                    string negated = AddBooleanOperation("not", condition);
+                    edgeGuard.Add((block.Id, block.TrueTarget!), AddBooleanOperation("and", guard, condition));
+                    edgeGuard.Add((block.Id, block.FalseTarget!), AddBooleanOperation("and", guard, negated));
+                    break;
+                }
+                case BehavioralTerminatorKind.Return:
+                    returnValues.Add((guard, block.ReturnValues.Select(value => signalByValue[value]).ToArray(),
+                        block.ReturnValues.ToArray()));
+                    break;
+            }
+        }
+
+        for (int resultOrdinal = 0; resultOrdinal < options.OrderedOutputs.Count; resultOrdinal++)
+        {
+            BehavioralHwirOutputBinding output = options.OrderedOutputs[resultOrdinal];
+            string selectedReturn = returnValues[0].Values[resultOrdinal];
+            for (int index = 1; index < returnValues.Count; index++)
+            {
+                string muxId = GeneratedId("return_mux");
+                nodes.Add(new HwMuxNode(muxId, returnValues[index].Guard, returnValues[index].Values[resultOrdinal],
+                    selectedReturn, output.Type, OriginFor(returnValues[index].OriginValues[resultOrdinal])));
+                selectedReturn = muxId;
+            }
+            nodes.Add(new HwOutputDriveNode(output.DriveNodeId, output.PortName, selectedReturn,
+                OriginFor(returnValues[0].OriginValues[resultOrdinal])));
+        }
+
+        var contract = new HwHardwareContract(options.SemanticId, HwModuleKind.Combinational, ports,
+            options.Timing, Overflow: options.ContractOverflow!.Value,
+            Faults: options.ContractFaults!.Value);
+        HwModule module = new(options.ModuleId, options.ModuleName, ports, nodes, [], contract,
+            options.SourceOrigin);
+        HwDesign design = new(SchemaVersion, options.ModuleId, [module], options.Toolchain,
+            options.Evidence);
+        return new BehavioralFunctionHwirMaterializationResult(design, null);
+    }
+
+    private static bool CommonOptionsValid(BehavioralFunctionBoundary boundary,
+        BehavioralFunctionHwirMaterializationOptions options, out string? refusal)
+    {
+        refusal = null;
+        if (string.IsNullOrWhiteSpace(options.ModuleId) || string.IsNullOrWhiteSpace(options.ModuleName) ||
+            string.IsNullOrWhiteSpace(options.SemanticId) || options.ContractOverflow != HwOverflowMode.Wrap ||
+            options.ContractFaults != HwFaultSemantics.None || options.Timing is null ||
+            options.Timing.LatencyCycles < 0 || options.Timing.InitiationInterval < 1 ||
+            options.SourceOrigin is null || !IsSha256(options.SourceOrigin.IdentityDigest) ||
+            string.IsNullOrWhiteSpace(options.SourceOrigin.Repository) ||
+            string.IsNullOrWhiteSpace(options.SourceOrigin.Commit) ||
+            string.IsNullOrWhiteSpace(options.SourceOrigin.Path) ||
+            string.IsNullOrWhiteSpace(options.SourceOrigin.Assembly) ||
+            string.IsNullOrWhiteSpace(options.SourceOrigin.Type) ||
+            string.IsNullOrWhiteSpace(options.SourceOrigin.Member) || options.Toolchain is null ||
+            string.IsNullOrWhiteSpace(options.Toolchain.SdkVersion) ||
+            string.IsNullOrWhiteSpace(options.Toolchain.LanguageVersion) ||
+            string.IsNullOrWhiteSpace(options.Toolchain.HardwareLanguageProfile) ||
+            string.IsNullOrWhiteSpace(options.Toolchain.BackendId) || options.Evidence is null ||
+            options.OrderedInputPorts is null || options.OrderedOutputs is null ||
+            options.OperationMeanings is null)
+        {
+            refusal = "Module identity, timing, source/toolchain identity, evidence, and semantic policies must be explicit.";
+            return false;
+        }
+        if (options.OrderedInputPorts.Count != boundary.Parameters.Count ||
+            options.OrderedInputPorts.Any(string.IsNullOrWhiteSpace) ||
+            options.OrderedInputPorts.Distinct(StringComparer.Ordinal).Count() != options.OrderedInputPorts.Count ||
+            options.OrderedOutputs.Count != boundary.Results.Count ||
+            options.OrderedOutputs.Select((output, ordinal) => output.ResultOrdinal == ordinal &&
+                output.ResultName == boundary.Results[ordinal].Name &&
+                output.Type == ToHwirType(boundary.Results[ordinal].Type) &&
+                !string.IsNullOrWhiteSpace(output.PortName) &&
+                !string.IsNullOrWhiteSpace(output.DriveNodeId)).Any(valid => !valid) ||
+            options.OrderedOutputs.Select(output => output.DriveNodeId).Distinct(StringComparer.Ordinal).Count() !=
+                options.OrderedOutputs.Count)
+        {
+            refusal = "CFG needs ordered formal ports and exactly one explicit result/output binding.";
+            return false;
+        }
+        string[] portNames = options.OrderedInputPorts.Concat(options.OrderedOutputs.Select(output => output.PortName)).ToArray();
+        if (portNames.Distinct(StringComparer.Ordinal).Count() != portNames.Length ||
+            !Enum.IsDefined(options.ContractOverflow!.Value) || !Enum.IsDefined(options.ContractFaults!.Value))
+        {
+            refusal = "CFG port names or module arithmetic/fault policies are unsupported.";
+            return false;
+        }
+        return true;
+    }
+
+    private static bool TryGetTopologicalCfg(BehavioralFunctionBody body,
+        out IReadOnlyList<BehavioralFunctionBodyBlock> orderedBlocks,
+        out Dictionary<string, string[]> predecessors, out string? refusal)
+    {
+        orderedBlocks = [];
+        var predecessorMap = new Dictionary<string, string[]>(StringComparer.Ordinal);
+        predecessors = predecessorMap;
+        refusal = null;
+        if (body.Blocks.Count < 2 || string.IsNullOrWhiteSpace(body.EntryBlock) ||
+            body.Blocks.Any(block => string.IsNullOrWhiteSpace(block.Id)) ||
+            body.Blocks.Select(block => block.Id).Distinct(StringComparer.Ordinal).Count() != body.Blocks.Count)
+        {
+            refusal = "CFG must contain uniquely identified blocks and at least one control-flow edge.";
+            return false;
+        }
+        var byId = body.Blocks.ToDictionary(block => block.Id, StringComparer.Ordinal);
+        if (!byId.ContainsKey(body.EntryBlock))
+        {
+            refusal = "CFG entry block does not exist.";
+            return false;
+        }
+        foreach (BehavioralFunctionBodyBlock block in body.Blocks)
+            predecessorMap.Add(block.Id, []);
+        foreach (BehavioralFunctionBodyBlock block in body.Blocks)
+        {
+            IEnumerable<string> targets = block.TerminatorKind switch
+            {
+                BehavioralTerminatorKind.Branch when block.Condition is null && block.TrueTarget is not null &&
+                    block.FalseTarget is null => [block.TrueTarget],
+                BehavioralTerminatorKind.ConditionalBranch when block.Condition is not null &&
+                    block.TrueTarget is not null && block.FalseTarget is not null &&
+                    block.TrueTarget != block.FalseTarget => [block.TrueTarget, block.FalseTarget],
+                BehavioralTerminatorKind.Return when block.Condition is null && block.TrueTarget is null &&
+                    block.FalseTarget is null => [],
+                _ => null!
+            };
+            if (targets is null)
+            {
+                refusal = "CFG terminator has missing or contradictory branch/return fields.";
+                return false;
+            }
+            foreach (string target in targets)
+            {
+                if (!byId.ContainsKey(target))
+                {
+                    refusal = "CFG branch target does not exist.";
+                    return false;
+                }
+                predecessorMap[target] = predecessorMap[target].Append(block.Id)
+                    .Distinct(StringComparer.Ordinal).ToArray();
+            }
+        }
+        if (predecessorMap[body.EntryBlock].Length != 0 || body.Blocks.Any(block => block.Id != body.EntryBlock &&
+                predecessorMap[block.Id].Length == 0))
+        {
+            refusal = "CFG entry/predecessor topology is malformed or contains an unreachable root.";
+            return false;
+        }
+        var remaining = body.Blocks.ToDictionary(block => block.Id, block => predecessorMap[block.Id].Length,
+            StringComparer.Ordinal);
+        var queue = new Queue<BehavioralFunctionBodyBlock>();
+        queue.Enqueue(byId[body.EntryBlock]);
+        var sorted = new List<BehavioralFunctionBodyBlock>(body.Blocks.Count);
+        while (queue.TryDequeue(out BehavioralFunctionBodyBlock? block))
+        {
+            sorted.Add(block);
+            string[] targets = block.TerminatorKind switch
+            {
+                BehavioralTerminatorKind.Branch => [block.TrueTarget!],
+                BehavioralTerminatorKind.ConditionalBranch => [block.TrueTarget!, block.FalseTarget!],
+                _ => []
+            };
+            foreach (string target in targets)
+                if (--remaining[target] == 0)
+                    queue.Enqueue(byId[target]);
+        }
+        if (sorted.Count != body.Blocks.Count)
+        {
+            refusal = "CFG contains a loop/backedge or unreachable block; only reachable acyclic CFGs are supported.";
+            return false;
+        }
+        orderedBlocks = sorted;
+        return true;
+    }
+
+    private static bool ValidateInstruction(BehavioralInstruction instruction,
+        IReadOnlyDictionary<string, BehavioralScalarType> availableValues)
+    {
+        BehavioralScalarType[] operands = instruction.Operands.Select(operand => availableValues[operand]).ToArray();
+        return instruction.Opcode switch
+        {
+            BehavioralOpcode.Copy or BehavioralOpcode.UnaryPlus => operands.Length == 1 && operands[0] == instruction.Type,
+            BehavioralOpcode.Convert => operands.Length == 1 && ValidConversion(instruction.ConversionKind,
+                operands[0], instruction.Type),
+            BehavioralOpcode.Add or BehavioralOpcode.Subtract or BehavioralOpcode.Multiply or
+                BehavioralOpcode.BitwiseAnd or BehavioralOpcode.BitwiseOr or BehavioralOpcode.BitwiseXor =>
+                operands.Length == 2 && operands.All(type => type == instruction.Type) && !instruction.Type.IsBoolean,
+            BehavioralOpcode.Equal or BehavioralOpcode.NotEqual or BehavioralOpcode.LessThan or
+                BehavioralOpcode.LessThanOrEqual or BehavioralOpcode.GreaterThan or
+                BehavioralOpcode.GreaterThanOrEqual => operands.Length == 2 &&
+                    IsBoolean(instruction.Type) && operands[0] == operands[1] &&
+                    (instruction.Opcode is BehavioralOpcode.Equal or BehavioralOpcode.NotEqual ||
+                     !operands[0].IsBoolean && operands[0].Width > 1),
+            BehavioralOpcode.ShiftLeft or BehavioralOpcode.ShiftRight => operands.Length == 2 &&
+                instruction.Type.Width == 32 && !instruction.Type.IsBoolean &&
+                operands[0] == instruction.Type && operands[1] == instruction.Type &&
+                operands.All(type => type.Width == 32 && type.ClrType is "int" or "global::System.Int32" or
+                    "uint" or "global::System.UInt32"),
+            BehavioralOpcode.OnesComplement => operands.Length == 1 && operands[0] == instruction.Type &&
+                !instruction.Type.IsBoolean,
+            BehavioralOpcode.LogicalNot => operands.Length == 1 && operands[0] == instruction.Type &&
+                IsBoolean(instruction.Type),
+            BehavioralOpcode.Select => operands.Length == 3 && IsBoolean(operands[0]) &&
+                operands[1] == instruction.Type && operands[2] == instruction.Type,
+            BehavioralOpcode.Negate => operands.Length == 1 && operands[0] == instruction.Type &&
+                !instruction.Type.IsBoolean,
+            _ => false
+        };
+    }
+
+    private static void EmitInstruction(BehavioralInstruction instruction,
+        BehavioralFunctionHwirMaterializationOptions options,
+        List<HwNode> nodes,
+        Dictionary<string, string> signalByValue,
+        Dictionary<string, BehavioralScalarType> typeByValue)
+    {
+        switch (instruction.Opcode)
+        {
+            case BehavioralOpcode.Argument:
+                signalByValue.Add(instruction.Result,
+                    options.OrderedInputPorts[instruction.ArgumentOrdinal!.Value]);
+                typeByValue.Add(instruction.Result, instruction.Type);
+                return;
+            case BehavioralOpcode.Constant:
+            {
+                HwBitVectorType resultType = ToHwirType(instruction.Type);
+                BigInteger raw = instruction.ConstantBits!.Value;
+                BigInteger modulus = BigInteger.One << resultType.Width;
+                BigInteger normalized = ((raw % modulus) + modulus) % modulus;
+                nodes.Add(new HwConstantNode(instruction.Result, resultType,
+                    ToBitPattern(normalized, resultType.Width),
+                    SourceOrigin(options.SourceOrigin, instruction.Origin)));
+                signalByValue.Add(instruction.Result, instruction.Result);
+                typeByValue.Add(instruction.Result, instruction.Type);
+                return;
+            }
+            case BehavioralOpcode.Copy:
+            case BehavioralOpcode.UnaryPlus:
+                signalByValue.Add(instruction.Result, signalByValue[instruction.Operands[0]]);
+                typeByValue.Add(instruction.Result, instruction.Type);
+                return;
+            default:
+                EmitOperation(instruction, options.OperationMeanings[instruction.Result], options,
+                    nodes, signalByValue, typeByValue);
+                return;
+        }
+    }
+
+    private static void EmitOperation(BehavioralInstruction instruction,
+        BehavioralHwirOperationMeaning meaning,
+        BehavioralFunctionHwirMaterializationOptions options,
+        List<HwNode> nodes,
+        Dictionary<string, string> signalByValue,
+        Dictionary<string, BehavioralScalarType> typeByValue)
+    {
+        string[] operands = instruction.Operands.Select(operand => signalByValue[operand]).ToArray();
+        BehavioralScalarType[] operandTypes = instruction.Operands.Select(operand => typeByValue[operand]).ToArray();
+        HwBitVectorType outputType = ToHwirType(instruction.Type);
+        HwSourceOrigin? origin = SourceOrigin(options.SourceOrigin, instruction.Origin);
+        HwOverflowMode overflow = meaning.Overflow!.Value;
+        HwFaultSemantics faults = meaning.Faults!.Value;
+
+        HwOperationNode Operation(string id, string opcode, IReadOnlyList<string> args, HwBitVectorType resultType) =>
+            new(id, opcode, args, resultType, overflow, faults, origin);
+
+        void Add(HwNode node) => nodes.Add(node);
+        string resultSignal = instruction.Result;
+        switch (instruction.Opcode)
+        {
+            case BehavioralOpcode.Convert:
+            {
+                BehavioralConversionKind conversion = instruction.ConversionKind!.Value;
+                string opcode = conversion switch
+                {
+                    BehavioralConversionKind.SignExtend => "sext",
+                    BehavioralConversionKind.ZeroExtend => "zext",
+                    BehavioralConversionKind.Truncate => "trunc",
+                    BehavioralConversionKind.Reinterpret => "bitcast",
+                    _ => throw new InvalidOperationException("Unsupported conversion reached the emitter.")
+                };
+                HwBitVectorType conversionType = outputType;
+                if (NeedsSignednessBridge(instruction, operandTypes[0]))
+                {
+                    bool sourceSigned = operandTypes[0].IsSigned;
+                    conversionType = new HwBitVectorType(outputType.Width,
+                        sourceSigned ? HwSignedness.Signed : HwSignedness.Unsigned);
+                    string convertedId = instruction.Result + "_converted";
+                    Add(Operation(convertedId, opcode, operands, conversionType));
+                    Add(Operation(resultSignal, "bitcast", [convertedId], outputType));
+                }
+                else
+                    Add(Operation(resultSignal, opcode, operands, conversionType));
+                break;
+            }
+            case BehavioralOpcode.Add:
+            case BehavioralOpcode.Subtract:
+            case BehavioralOpcode.Multiply:
+            case BehavioralOpcode.BitwiseAnd:
+            case BehavioralOpcode.BitwiseOr:
+            case BehavioralOpcode.BitwiseXor:
+            {
+                string opcode = instruction.Opcode switch
+                {
+                    BehavioralOpcode.Add => "add",
+                    BehavioralOpcode.Subtract => "sub",
+                    BehavioralOpcode.Multiply => "mul",
+                    BehavioralOpcode.BitwiseAnd => "and",
+                    BehavioralOpcode.BitwiseOr => "or",
+                    BehavioralOpcode.BitwiseXor => "xor",
+                    _ => throw new InvalidOperationException("Unsupported binary opcode reached the emitter.")
+                };
+                Add(Operation(resultSignal, opcode, operands, outputType));
+                break;
+            }
+            case BehavioralOpcode.Equal:
+            case BehavioralOpcode.NotEqual:
+            case BehavioralOpcode.LessThan:
+            case BehavioralOpcode.LessThanOrEqual:
+            case BehavioralOpcode.GreaterThan:
+            case BehavioralOpcode.GreaterThanOrEqual:
+            {
+                string opcode = instruction.Opcode is BehavioralOpcode.Equal or BehavioralOpcode.NotEqual
+                    ? "eq" : operandTypes[0].IsSigned ? "lt_signed" : "lt_unsigned";
+                IReadOnlyList<string> compareOperands = instruction.Opcode is
+                    BehavioralOpcode.GreaterThan or BehavioralOpcode.LessThanOrEqual
+                    ? [operands[1], operands[0]] : operands;
+                bool invert = instruction.Opcode is BehavioralOpcode.NotEqual or
+                    BehavioralOpcode.LessThanOrEqual or BehavioralOpcode.GreaterThanOrEqual;
+                if (invert)
+                {
+                    string compareId = resultSignal + "_compare";
+                    Add(Operation(compareId, opcode, compareOperands, outputType));
+                    Add(Operation(resultSignal, "not", [compareId], outputType));
+                }
+                else
+                    Add(Operation(resultSignal, opcode, compareOperands, outputType));
+                break;
+            }
+            case BehavioralOpcode.ShiftLeft:
+            case BehavioralOpcode.ShiftRight:
+            {
+                string opcode = instruction.Opcode == BehavioralOpcode.ShiftLeft ? "shl32_mask5" :
+                    operandTypes[0].IsSigned ? "ashr32_mask5" : "lshr32_mask5";
+                if (outputType.Signedness == HwSignedness.Signed)
+                {
+                    HwBitVectorType unsigned32 = new(32, HwSignedness.Unsigned);
+                    string lhs = resultSignal + "_lhs_bits";
+                    string rhs = resultSignal + "_rhs_bits";
+                    string shifted = resultSignal + "_shifted_bits";
+                    Add(Operation(lhs, "bitcast", [operands[0]], unsigned32));
+                    Add(Operation(rhs, "bitcast", [operands[1]], unsigned32));
+                    Add(Operation(shifted, opcode, [lhs, rhs], unsigned32));
+                    Add(Operation(resultSignal, "bitcast", [shifted], outputType));
+                }
+                else
+                    Add(Operation(resultSignal, opcode, operands, outputType));
+                break;
+            }
+            case BehavioralOpcode.OnesComplement:
+            case BehavioralOpcode.LogicalNot:
+                Add(Operation(resultSignal, "not", operands, outputType));
+                break;
+            case BehavioralOpcode.Select:
+                Add(Operation(resultSignal, "mux", operands, outputType));
+                break;
+            case BehavioralOpcode.Negate:
+            {
+                string zeroId = resultSignal + "_zero";
+                Add(new HwConstantNode(zeroId, outputType, new string('0', outputType.Width), origin));
+                Add(Operation(resultSignal, "sub", [zeroId, operands[0]], outputType));
+                break;
+            }
+            default:
+                throw new InvalidOperationException("Unsupported BIR opcode reached the materializer: " + instruction.Opcode);
+        }
+
+        signalByValue.Add(instruction.Result, resultSignal);
+        typeByValue.Add(instruction.Result, instruction.Type);
+    }
+
+    private static bool ValidConversion(BehavioralConversionKind? conversion,
+        BehavioralScalarType source,
+        BehavioralScalarType destination)
+    {
+        if (conversion is null)
+            return false;
+        return conversion.Value switch
+        {
+            BehavioralConversionKind.SignExtend => source.IsSigned && source.Width < destination.Width,
+            BehavioralConversionKind.ZeroExtend => !source.IsSigned && source.Width < destination.Width,
+            BehavioralConversionKind.Truncate => source.Width > destination.Width,
+            BehavioralConversionKind.Reinterpret => source.Width == destination.Width,
+            _ => false
+        };
+    }
+
+    private static bool NeedsSignednessBridge(BehavioralInstruction instruction,
+        BehavioralScalarType source) => instruction.ConversionKind is
+            BehavioralConversionKind.SignExtend or BehavioralConversionKind.ZeroExtend &&
+        source.IsSigned != instruction.Type.IsSigned;
+
+    private static bool IsSupportedScalarType(BehavioralScalarType type) =>
+        type is not null && ToHwirTypeOrNull(type) is not null;
+
+    private static bool IsBoolean(BehavioralScalarType type) =>
+        type.IsBoolean && type.Width == 1 && !type.IsSigned;
+
+    private static HwBitVectorType ToHwirType(BehavioralScalarType type) =>
+        ToHwirTypeOrNull(type) ?? throw new InvalidDataException("Unsupported Behavioral scalar type.");
+
+    private static HwBitVectorType? ToHwirTypeOrNull(BehavioralScalarType type)
+    {
+        (int Width, bool Signed, bool Boolean)? expected = type.ClrType switch
+        {
+            "bool" or "global::System.Boolean" => (1, false, true),
+            "sbyte" or "global::System.SByte" => (8, true, false),
+            "byte" or "global::System.Byte" => (8, false, false),
+            "short" or "global::System.Int16" => (16, true, false),
+            "ushort" or "global::System.UInt16" => (16, false, false),
+            "char" or "global::System.Char" => (16, false, false),
+            "int" or "global::System.Int32" => (32, true, false),
+            "uint" or "global::System.UInt32" => (32, false, false),
+            "long" or "global::System.Int64" => (64, true, false),
+            "ulong" or "global::System.UInt64" => (64, false, false),
+            _ => null
+        };
+        return expected is { } shape && type.Width == shape.Width && type.IsSigned == shape.Signed &&
+            type.IsBoolean == shape.Boolean
+            ? new HwBitVectorType(shape.Width, shape.Signed ? HwSignedness.Signed : HwSignedness.Unsigned)
+            : null;
+    }
+
+    private static string ToBitPattern(BigInteger bits, int width)
+    {
+        var chars = new char[width];
+        for (int bit = width - 1, index = 0; bit >= 0; bit--, index++)
+            chars[index] = (bits & (BigInteger.One << bit)) == BigInteger.Zero ? '0' : '1';
+        return new string(chars);
+    }
+
+    private static HwSourceOrigin SourceOrigin(HwSourceOrigin origin, BehavioralOrigin? location) =>
+        location is null ? origin : origin with
+        {
+            Path = location.Path,
+            SpanStart = location.Start,
+            SpanLength = location.Length
+        };
+
+    private static bool IsSha256(string? value) => value is { Length: 64 } &&
+        value.All(character => character is >= '0' and <= '9' or >= 'a' and <= 'f');
+}
