@@ -2018,6 +2018,8 @@ Require(!nestedAssignmentCallRefusal.Accepted && !sharedNestedAssignmentCallRefu
         nestedAssignmentCallRefusal.RefusalReason == "Unsupported operation kind Invocation." &&
         sharedNestedAssignmentCallRefusal.RefusalReason == "Unsupported operation kind Invocation.",
     $"Nested-assignment call refusal must preserve exact reasons across paths: specialized={nestedAssignmentCallRefusal.RefusalCode}/{nestedAssignmentCallRefusal.RefusalReason}, shared={sharedNestedAssignmentCallRefusal.RefusalCode}/{sharedNestedAssignmentCallRefusal.RefusalReason}.");
+Require(SourceSha256(NestedAssignmentJoinMissingWrite) == "056c196011352f90a18f72dec4c8397f5ec27838bca9c7a687bc2dc796edd7eb",
+    $"The nested-assignment missing-write refusal source bytes must be pinned: {SourceSha256(NestedAssignmentJoinMissingWrite)}.");
 var nestedAssignmentMissingCompilation = Compile(NestedAssignmentJoinMissingWrite);
 var nestedAssignmentMissingSymbol = ExactMethod(nestedAssignmentMissingCompilation, "ChooseAssigned", SpecialType.System_Byte,
     SpecialType.System_Boolean, SpecialType.System_Byte, SpecialType.System_Byte);
@@ -2028,8 +2030,12 @@ var sharedNestedAssignmentMissingResult = nestedAssignmentBuilder.BuildPureAssig
 Require(!nestedAssignmentCompilation.GetDiagnostics().Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error) &&
         !nestedAssignmentMissingCompilation.GetDiagnostics().Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error) &&
         !nestedAssignmentMissingRefusal.Accepted && !sharedNestedAssignmentMissingResult.Accepted &&
-        nestedAssignmentMissingRefusal.RefusalCode == sharedNestedAssignmentMissingResult.RefusalCode,
-    $"A complete method with one leaf inheriting the entry local must preserve the specialized refusal: legacy={nestedAssignmentMissingRefusal.RefusalCode}, shared={sharedNestedAssignmentMissingResult.RefusalCode}.");
+        nestedAssignmentMissingRefusal.RefusalCode == "BIRCFG0001" &&
+        nestedAssignmentMissingRefusal.RefusalReason == "Every return local must be definitely assigned on both arm exits." &&
+        sharedNestedAssignmentMissingResult.RefusalCode == "BIRCFG0001" &&
+        sharedNestedAssignmentMissingResult.RefusalReason == "A join requires every predecessor to carry the same definitely-assigned local set.",
+    $"A complete method with one leaf inheriting the entry local must preserve both exact refusal profiles: legacy={nestedAssignmentMissingRefusal.RefusalCode}/{nestedAssignmentMissingRefusal.RefusalReason}; shared={sharedNestedAssignmentMissingResult.RefusalCode}/{sharedNestedAssignmentMissingResult.RefusalReason}.");
+Console.WriteLine($"BIR nested-assignment Missing refusal reason parity: legacy={nestedAssignmentMissingRefusal.RefusalCode}/{nestedAssignmentMissingRefusal.RefusalReason}; shared={sharedNestedAssignmentMissingResult.RefusalCode}/{sharedNestedAssignmentMissingResult.RefusalReason}.");
 string nestedAssignmentFaultSource = NestedAssignmentJoin.Replace(
     "right ^ 0x55", "right / (right - 1)", StringComparison.Ordinal);
 Require(SourceSha256(nestedAssignmentFaultSource) == "f9e3f29cd4e86781fa61f31be989a03e7fbb272d0ad56d595d33229c30e648b2",
@@ -2579,11 +2585,15 @@ var partialDefinitionLegacy = new RoslynBehavioralScalarControlFlowBuilder()
     .Build(partialMethodCompilation, partialDefinition);
 var partialDefinitionShared = new RoslynBehavioralScalarControlFlowBuilder()
     .BuildPureAssignmentCfg(partialMethodCompilation, partialDefinition);
+var partialDefinitionDirect = new RoslynBehavioralScalarControlFlowBuilder()
+    .BuildDirectBranchReturns(partialMethodCompilation, partialDefinition);
 Require(!partialDefinitionLegacy.Accepted && partialDefinitionLegacy.RefusalCode == "BIRCFG0001" &&
         partialDefinitionLegacy.RefusalReason == "Roslyn did not provide the exact method-body operation." &&
         !partialDefinitionShared.Accepted && partialDefinitionShared.RefusalCode == "BIRCFG0001" &&
-        partialDefinitionShared.RefusalReason == "Roslyn did not provide the exact method-body operation.",
-    $"The exact partial definition symbol without a body must preserve both refusal results: legacy={partialDefinitionLegacy.RefusalCode}/{partialDefinitionLegacy.RefusalReason}; shared={partialDefinitionShared.RefusalCode}/{partialDefinitionShared.RefusalReason}.");
+        partialDefinitionShared.RefusalReason == "Roslyn did not provide the exact method-body operation." &&
+        !partialDefinitionDirect.Accepted && partialDefinitionDirect.RefusalCode == "BIRCFG0001" &&
+        partialDefinitionDirect.RefusalReason == "Roslyn did not provide the exact method-body operation.",
+    $"The exact partial definition symbol without a body must preserve all three refusal results: legacy={partialDefinitionLegacy.RefusalCode}/{partialDefinitionLegacy.RefusalReason}; shared={partialDefinitionShared.RefusalCode}/{partialDefinitionShared.RefusalReason}; direct-return={partialDefinitionDirect.RefusalCode}/{partialDefinitionDirect.RefusalReason}.");
 var partialImplementationLegacy = new RoslynBehavioralScalarControlFlowBuilder()
     .Build(partialMethodCompilation, partialImplementation);
 var partialImplementationShared = new RoslynBehavioralScalarControlFlowBuilder()
@@ -2613,7 +2623,7 @@ for (int right = byte.MinValue; right <= byte.MaxValue; right++)
 }
 Require(partialOracleCases == 131_072,
     "The partial implementation must match both BIR paths and the independent C# oracle over bool × byte × byte.");
-Console.WriteLine($"BIR-CFG partial-method boundary: definition exact refusal preserved; implementation validated and both paths matched {partialOracleCases} independent C# oracle vectors.");
+Console.WriteLine($"BIR-CFG partial-method boundary: body-less definition exact refusal preserved through legacy/shared/direct-return builders; implementation validated and legacy/shared paths matched {partialOracleCases} independent C# oracle vectors.");
 var buildTopologyRefusalCases = new (string Name, Compilation Compilation, IMethodSymbol Symbol, string SourceSha256, string ExpectedLegacyReason)[]
 {
     ("direct branch returns", branchCompilation, branchSymbol, "235db3bcb350586a0de076b64a381568bd0a73c3025db984a9765179e706c063", "Roslyn CFG is outside the single-condition, two-arm, one-join profile."),

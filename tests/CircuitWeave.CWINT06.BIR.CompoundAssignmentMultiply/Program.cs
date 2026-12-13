@@ -37,9 +37,12 @@ const string Source = "namespace Fixture;\n" +
     "  public static int OverloadedCompound(int lhs, int rhs) { Product value = new(lhs); value *= new Product(rhs); return value.Value; }\n" +
     "  public static int RefAliasCompound(int lhs, int rhs) { int value = lhs; ref int alias = ref value; unchecked { alias *= rhs; } return value; }\n" +
     "  public static int BranchCompound(bool choose, int lhs, int rhs) { int value; if (choose) { value = lhs; value *= rhs; } else { value = lhs; } return value; }\n" +
+    "  public static int BranchCheckedCompound(bool choose, int lhs, int rhs) { int value; if (choose) { value = lhs; checked { value *= rhs; } } else { value = lhs; } return value; }\n" +
     "}\n";
 
 string sourceSha256 = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(Source)));
+Require(sourceSha256 == "afaf74e6f7750eec817c14930c1a2a2053a695546d77d487322bfee1b0e1e571",
+    $"Exact compound-multiply C# fixture bytes must be pinned: {sourceSha256}.");
 string[] referencePaths = ((string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") ?? "")
     .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries);
 var runtimeReferencePins = referencePaths.Order(StringComparer.Ordinal).Select(path => new
@@ -313,6 +316,12 @@ ICompoundAssignmentOperation checkedOperation = ((IMethodBodyOperation)compilati
 Require(checkedOperation.OperatorKind == BinaryOperatorKind.Multiply && checkedOperation.OperatorMethod is null && checkedOperation.IsChecked,
     "Checked multiply must be a built-in IsChecked Roslyn compound operation.");
 RequireRefusal("checked-multiply", "CheckedCompound", CheckedReason);
+ICompoundAssignmentOperation branchCheckedOperation = FindCompoundOperation("BranchCheckedCompound");
+Require(branchCheckedOperation.OperatorKind == BinaryOperatorKind.Multiply &&
+        branchCheckedOperation.OperatorMethod is null && branchCheckedOperation.IsChecked,
+    "Branch checked multiply must be a built-in IsChecked Roslyn compound operation.");
+RequireRefusal("branch-checked-multiply", "BranchCheckedCompound", CheckedReason);
+Console.WriteLine("branch checked-multiply refusal: Roslyn built-in IsChecked multiplication; no checked runtime semantics claimed.");
 ICompoundAssignmentOperation mixedOperation = FindCompoundOperation("MixedWidthCompound");
 Require(mixedOperation.Value is IConversionOperation mixedConversion && !mixedConversion.Conversion.IsIdentity &&
         mixedConversion.Type?.SpecialType == SpecialType.System_Int64 &&
