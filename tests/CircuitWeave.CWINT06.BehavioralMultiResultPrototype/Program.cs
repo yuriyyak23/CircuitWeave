@@ -1699,6 +1699,15 @@ for (int choose = 0; choose < 2; choose++)
         $"ALU MLIR mismatch at {aValue},{bValue},{choose}.");
     extractedSelectedCarryComparisons++;
 }
+// Bind the normalized compiler input and the actual owned declaration to the offline RTL replay.
+Require(selectedCarryMethod.GetDocumentationCommentId() ==
+        "M:Fixture.AddWithSelectedCarry(System.Byte,System.Byte,System.Boolean)" &&
+        selectedCarryDeclaration.SyntaxTree.GetText().ToString() == fixture &&
+        SymbolEqualityComparer.Default.Equals(selectedCarrySemanticModel.GetDeclaredSymbol(selectedCarryDeclaration),
+            selectedCarryMethod), "Synthetic ALU declaration identity changed.");
+File.WriteAllBytes(Path.Combine(AppContext.BaseDirectory, "alu-source.cs.txt"), Encoding.UTF8.GetBytes(fixture));
+File.WriteAllBytes(Path.Combine(AppContext.BaseDirectory, "alu-symbol.txt"),
+    Encoding.UTF8.GetBytes(selectedCarryMethod.GetDocumentationCommentId()!));
 Require(extractedSelectedCarryComparisons == 131_072,
     "Roslyn-extracted CFG did not exhaust all carry-selection and byte-pair inputs.");
 byte[] vectorBytes = Encoding.ASCII.GetBytes(vectors.ToString());

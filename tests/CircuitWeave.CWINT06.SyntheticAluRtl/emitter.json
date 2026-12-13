@@ -1,0 +1,41 @@
+{
+  "schema": "circuitweave.linux-rtl-candidate-emitter-profile/v2",
+  "status": "Proposed",
+  "requestedMode": "Prototype",
+  "effectiveMode": "Prototype",
+  "toolchain": {
+    "directory": "/opt/cw/firtool-1.165.0",
+    "executable": "/toolchain/bin/firtool",
+    "executableSha256": "94dba0c5a9e27a9f4c452f252841c24b7b0b3b65080824a4837a396364073704",
+    "packageArchivePath": "/mnt/c/Users/Yuriy/Desktop/CircuitWeave-main/TempEnv/circt-firtool-1.165.0-20261210-r1/circt-full-shared-linux-x64.tar.gz",
+    "packageArchiveSha256": "9ffa53e8159eee87b5aa81e67cd0de8e2efcb614359cab9fed9f454e0dd46ca6"
+  },
+  "isolation": {
+    "mechanism": "cgroup-v2+bubblewrap",
+    "bubblewrapPath": "/usr/bin/bwrap",
+    "bubblewrapSha256": "523da3e7399044be5163aee6f57a77a6bef7454376e28f0a0627920bae1b76b6",
+    "launcherPath": "/usr/bin/dash",
+    "launcherSha256": "c626229526bb58ec2d0f585f3c3ae1412e6f973b4353385042d11c38d8426917",
+    "cgroupParent": "/sys/fs/cgroup/cw.slice/cw-hwtool-v2-synthetic-alu",
+    "network": false,
+    "readOnlyToolchain": true,
+    "readOnlyInput": true,
+    "boundedTmpfsOutput": true
+  },
+  "budget": {
+    "cpuQuotaMicros": 100000,
+    "cpuPeriodMicros": 100000,
+    "memoryBytes": 1073741824,
+    "processes": 32,
+    "wallMilliseconds": 30000,
+    "maximumInputBytes": 4194304,
+    "maximumOutputBytes": 16777216,
+    "maximumOutputInodes": 32
+  },
+  "candidateOutputRoot": "/root/cw-synthetic-alu",
+  "provenanceGaps": [
+    "SyntheticOnly fixture; no production request or actual emu8080 capture",
+    "Proposed local toolchain, not independently qualified",
+    "Source-to-RTL Unmapped; no publication or Studio admission"
+  ]
+}
