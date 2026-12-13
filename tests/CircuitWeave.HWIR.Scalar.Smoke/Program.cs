@@ -203,6 +203,98 @@ bool mutationCaught = Enumerable.Range(0, ushort.MaxValue + 1)
         unchecked((byte)((ushort)input & 0xff)));
 Check(mutationCaught, "full-domain GetLow oracle catches an AND-to-OR mutation");
 Console.WriteLine("Captured GetLow CandidateOnly HWIR matches all 65,536 UInt16 inputs and rejects an AND-to-OR mutation.");
+
+// SyntheticOnly structural capability fixture: an 8-bit add with carry-in drives
+// separate result and carry outputs. This is not source-bound 8080 evidence.
+var u8alu = new HwBitVectorType(8);
+var u9alu = new HwBitVectorType(9);
+var u1alu = new HwBitVectorType(1);
+var aluPorts = new[]
+{
+    new HwPortContract("a", HwPortDirection.Input, u8alu),
+    new HwPortContract("b", HwPortDirection.Input, u8alu),
+    new HwPortContract("carry_in", HwPortDirection.Input, u1alu),
+    new HwPortContract("result", HwPortDirection.Output, u8alu),
+    new HwPortContract("carry", HwPortDirection.Output, u1alu)
+};
+var syntheticOrigin = new HwSourceOrigin("synthetic-only", new string('1', 40),
+    "fixtures/synthetic/AluAddWithCarry.cs", "SyntheticOnly", "AluFixture", "AddWithCarry",
+    new string('2', 64), HwSourceRole.Primary);
+var aluNodes = new HwNode[]
+{
+    new HwOperationNode("a9", "zext", ["a"], u9alu),
+    new HwOperationNode("b9", "zext", ["b"], u9alu),
+    new HwOperationNode("ci9", "zext", ["carry_in"], u9alu),
+    new HwOperationNode("ab_sum", "add", ["a9", "b9"], u9alu),
+    new HwOperationNode("sum9", "add", ["ab_sum", "ci9"], u9alu),
+    new HwOperationNode("result8", "trunc", ["sum9"], u8alu),
+    new HwOperationNode("result9", "zext", ["result8"], u9alu),
+    new HwOperationNode("discarded_high", "sub", ["sum9", "result9"], u9alu),
+    new HwConstantNode("zero9", u9alu, "000000000"),
+    new HwOperationNode("no_carry", "eq", ["discarded_high", "zero9"], u1alu),
+    new HwOperationNode("carry_out", "not", ["no_carry"], u1alu),
+    new HwOutputDriveNode("result_drive", "result", "result8"),
+    new HwOutputDriveNode("carry_drive", "carry", "carry_out")
+};
+var aluContract = new HwHardwareContract("synthetic.alu.add-with-carry",
+    HwModuleKind.Combinational, aluPorts, new HwTimingContract(0, 1), Overflow: HwOverflowMode.Wrap);
+var aluModule = new HwModule("synthetic_alu", "synthetic_alu", aluPorts, aluNodes, [], aluContract, syntheticOrigin);
+var aluToolchain = toolchain with { SdkVersion = "11.0.101" };
+var aluDesign = new HwDesign("hwir/v0.1", aluModule.Id, [aluModule], aluToolchain, []);
+var aluValidation = new FailClosedHardwareIrValidator().Validate(aluDesign);
+Check(aluValidation.Accepted && aluValidation.Validated is not null,
+    $"multi-output synthetic ALU HWIR accepted: {string.Join(", ", aluValidation.Diagnostics.Select(d => d.Code))}");
+var canonical = new CanonicalHwirSerializer();
+byte[] aluCanonicalBytes = canonical.Serialize(aluValidation.Validated!);
+if (args.Length > 0) File.WriteAllBytes(args[0], aluCanonicalBytes);
+HwDesign aluRoundTrip = canonical.Deserialize(aluCanonicalBytes);
+var aluRoundTripValidation = new FailClosedHardwareIrValidator().Validate(aluRoundTrip);
+Check(aluRoundTripValidation.Accepted && aluRoundTripValidation.Validated is not null &&
+      canonical.Serialize(aluRoundTripValidation.Validated).AsSpan().SequenceEqual(aluCanonicalBytes),
+    "multi-output synthetic ALU canonical HWIR v0.1 round-trips and revalidates byte-identically");
+
+for (int a = 0; a <= byte.MaxValue; a++)
+for (int b = 0; b <= byte.MaxValue; b++)
+for (int carryIn = 0; carryIn <= 1; carryIn++)
+{
+    IReadOnlyDictionary<string, BigInteger> actualOutputs = EvaluateMultiOutput(aluModule, a, b, carryIn);
+    int total = a + b + carryIn;
+    Check(actualOutputs["result"] == (total & byte.MaxValue) &&
+          actualOutputs["carry"] == (total > byte.MaxValue ? BigInteger.One : BigInteger.Zero),
+        $"synthetic ALU multi-output oracle mismatch at a={a}, b={b}, carry={carryIn}");
+}
+string aluCanonicalSha256 = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(aluCanonicalBytes));
+Console.WriteLine($"SyntheticOnly multi-output 8-bit add/carry HWIR matches 131,072 independent vectors; canonical bytes round-trip; bytes={aluCanonicalBytes.Length}; rawSha256={aluCanonicalSha256}; validatorDigest={aluValidation.Validated.CanonicalDigest}; sdkIdentity={aluToolchain.SdkVersion}.");
+
+var missingAluOutput = aluModule with
+{
+    Nodes = aluNodes.Where(node => node is not HwOutputDriveNode { OutputPort: "carry" }).ToArray()
+};
+Refuses(aluDesign with { Modules = [missingAluOutput] }, "HWI0206");
+var duplicateAluOutput = aluModule with
+{
+    Nodes = [..aluNodes, new HwOutputDriveNode("carry_drive_duplicate", "carry", "carry_out")]
+};
+Refuses(aluDesign with { Modules = [duplicateAluOutput] }, "HWI0206");
+var wrongAluOutput = aluModule with
+{
+    Nodes = aluNodes.Select(node => node is HwOutputDriveNode { OutputPort: "carry" } drive
+        ? drive with { Value = "result8" }
+        : node).ToArray()
+};
+Refuses(aluDesign with { Modules = [wrongAluOutput] }, "HWI0206");
+var invertedCarryAlu = aluModule with
+{
+    Nodes = aluNodes.Select(node => node is HwOutputDriveNode { OutputPort: "carry" } drive
+        ? drive with { Value = "no_carry" }
+        : node).ToArray()
+};
+Check(validator.Validate(aluDesign with { Modules = [invertedCarryAlu] }).Accepted &&
+      Enumerable.Range(0, 256).SelectMany(a => Enumerable.Range(0, 256)
+          .SelectMany(b => Enumerable.Range(0, 2).Select(c => (a, b, c))))
+          .Any(vector => EvaluateMultiOutput(invertedCarryAlu, vector.a, vector.b, vector.c)["carry"] !=
+              ((vector.a + vector.b + vector.c) > byte.MaxValue ? BigInteger.One : BigInteger.Zero)),
+    "independent ALU oracle detects a valid but semantically inverted carry-output mapping");
 try
 {
     _ = PrototypeCandidateHandoffV2Codec.Create(candidate,
@@ -260,6 +352,40 @@ static BigInteger EvaluateCandidate(HwModule module, ushort input)
     }
     var drive = module.Nodes.OfType<HwOutputDriveNode>().Single(d => d.OutputPort == "result");
     return values[drive.Value].Bits;
+}
+
+static IReadOnlyDictionary<string, BigInteger> EvaluateMultiOutput(HwModule module, int a, int b, int carryIn)
+{
+    var values = new Dictionary<string, HwScalarValue>(StringComparer.Ordinal)
+    {
+        ["a"] = new(module.Ports.Single(p => p.Name == "a").Type, a),
+        ["b"] = new(module.Ports.Single(p => p.Name == "b").Type, b),
+        ["carry_in"] = new(module.Ports.Single(p => p.Name == "carry_in").Type, carryIn)
+    };
+    foreach (HwNode node in module.Nodes)
+    {
+        switch (node)
+        {
+            case HwConstantNode constant:
+                values.Add(constant.Id, new HwScalarValue(constant.Type,
+                    new BigInteger(Convert.ToUInt64(constant.BitPattern, 2))));
+                break;
+            case HwOperationNode operation:
+                HwScalarValue[] operands = operation.Operands.Select(id => values[id]).ToArray();
+                HwScalarValue result = operation.Opcode switch
+                {
+                    "eq" => new HwScalarValue(operation.ResultType,
+                        operands[0].Bits == operands[1].Bits ? BigInteger.One : BigInteger.Zero),
+                    "not" => new HwScalarValue(operation.ResultType,
+                        (~operands[0].Bits) & ((BigInteger.One << operation.ResultType.Width) - BigInteger.One)),
+                    _ => HwScalarReferenceEvaluator.Evaluate(operation, operands)
+                };
+                values.Add(operation.Id, result);
+                break;
+        }
+    }
+    return module.Nodes.OfType<HwOutputDriveNode>().ToDictionary(
+        drive => drive.OutputPort, drive => values[drive.Value].Bits, StringComparer.Ordinal);
 }
 HwDesign With(HwModule modified) => design with { Modules = [modified] };
 Refuses(With(module with { Origin = null }), "HWI0201");

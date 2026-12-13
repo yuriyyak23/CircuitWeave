@@ -37,6 +37,8 @@ Changes that alter source matching, hardware semantics, clock/memory behavior or
 - [ADR-0026 — Candidate-only isolated emitter handoff](ADR-0026-candidate-only-isolated-emitter-handoff.md) — proposed; no owner approval or emitter/host integration is authorized
 - [ADR-0027 — RunPolicy v1 cross-repository fixture distribution and CI](ADR-0027-run-policy-v1-cross-repo-ci-fixtures.md) — proposed; no distribution, remote trigger, workflow, credential, or pin change is authorized
 - [ADR-0028 — Same-run Csc analyzerconfig byte capture for U2](ADR-0028-same-run-analyzerconfig-capture.md) — proposed; no writer/host integration, consumption claim, or admission change is authorized
+- [ADR-0029 — Bounded multi-result combinational lowering and lineage](ADR-0029-bounded-multi-result-combinational-lineage.md) — proposed; diagnostic-only direction, no multi-result route or downstream admission is authorized
+- [ADR-0030 — Bounded 8080 effect-transition semantics for ADC](ADR-0030-8080-bounded-effect-transition.md) — proposed/pending; diagnostic transition-record direction only, no implementation or admission is authorized
 
 ## Active research
 

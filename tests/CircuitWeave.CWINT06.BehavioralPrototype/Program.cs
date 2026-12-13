@@ -6,6 +6,7 @@ using System.Text;
 using CircuitWeave.Frontend.Roslyn.Behavioral;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.FlowAnalysis;
 using Microsoft.CodeAnalysis.Operations;
 using Microsoft.CodeAnalysis.Text;
@@ -389,6 +390,22 @@ const string BranchReturnReordered = """
         {
             if (!chooseLeft) return right;
             return left;
+        }
+    }
+    """;
+const string DirectBranchLocalLeaves = """
+    namespace Fixture;
+    public static class Exact
+    {
+        public static byte Choose(bool chooseLeft, byte left, byte right)
+        {
+            if (chooseLeft)
+            {
+                byte result = left;
+                return result;
+            }
+            byte result = right;
+            return result;
         }
     }
     """;
@@ -834,6 +851,7 @@ const string NonLocalBranchAssignmentFixture = "namespace Fixture; public static
 const string NoReturnLiveLocalFixture = "namespace Fixture; public static class Exact { public static byte Select(bool chooseLeft, byte left, byte right) { byte unused; if (chooseLeft) { unused = left; } else { unused = right; } return left; } }";
 const string PartialMethodDeclarationFixture = "namespace Fixture; public static partial class Exact { public static partial byte Select(bool chooseLeft, byte left, byte right); }";
 const string PartialMethodImplementationFixture = "namespace Fixture; public static partial class Exact { public static partial byte Select(bool chooseLeft, byte left, byte right) { byte result; if (chooseLeft) { result = left; } else { result = right; } return result; } }";
+const string LocalFunctionOwnershipFixture = "namespace Fixture; public static class Exact { public static byte Host(bool chooseLeft, byte left, byte right) { static byte Pick(bool chooseLeft, byte left, byte right) { if (chooseLeft) return left; return right; } return Pick(chooseLeft, left, right); } }";
 const string TwoLocalBranchJoinUnsupported = """
     namespace Fixture;
     public static class Exact
@@ -1100,6 +1118,27 @@ Require(genericDirectBranchResult.Function!.ExactSymbol == directBranchResult.Fu
         directBranchResult.Function.Blocks.Count(block => block.Terminator.Kind == BehavioralTerminatorKind.Return) &&
     genericDirectBranchResult.Function.BlockArguments.Count == directBranchResult.Function.BlockArguments.Count,
     "Shared and specialized lowering must preserve the same exact source identity, typed signature, predicates, return leaves and merge arity.");
+var directLocalCompilation = Compile(DirectBranchLocalLeaves);
+var directLocalSymbol = ExactMethod(directLocalCompilation, "Choose", SpecialType.System_Byte,
+    SpecialType.System_Boolean, SpecialType.System_Byte, SpecialType.System_Byte);
+string directLocalSourceHash = SourceSha256(DirectBranchLocalLeaves);
+Require(directLocalSourceHash == "e4134f45323a1ae60a5b9bce6aae803d2631390f78be9e4c074695da991fc10f",
+    $"The definitely-assigned local-leaf direct-return source bytes must be pinned: {directLocalSourceHash}.");
+var specializedDirectLocalResult = directBranchBuilder.BuildDirectBranchReturns(directLocalCompilation, directLocalSymbol);
+var sharedDirectLocalResult = directBranchBuilder.BuildPureAssignmentCfg(directLocalCompilation, directLocalSymbol);
+Console.WriteLine($"BIR direct-return local-leaf profile SHA256={directLocalSourceHash}; symbol={directLocalSymbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)}; specialized={specializedDirectLocalResult.RefusalCode ?? "Accepted"}/{specializedDirectLocalResult.RefusalReason ?? ""}; shared={sharedDirectLocalResult.RefusalCode ?? "Accepted"}/{sharedDirectLocalResult.RefusalReason ?? ""}; sharedBlocks={sharedDirectLocalResult.Function?.Blocks.Count ?? 0}; sharedBlockArguments={sharedDirectLocalResult.Function?.BlockArguments.Count ?? 0}.");
+Require(!specializedDirectLocalResult.Accepted && specializedDirectLocalResult.RefusalCode == "BIRCFG0001" &&
+        specializedDirectLocalResult.RefusalReason == "Only empty-operation Roslyn CFG blocks are supported by the pure branch-return profile.",
+    $"The specialized direct-return compatibility guard must retain its bounded profile refusal for local leaves: {specializedDirectLocalResult.RefusalCode} {specializedDirectLocalResult.RefusalReason}.");
+Require(sharedDirectLocalResult.Accepted && sharedDirectLocalResult.Function is not null,
+    $"The shared CFG must independently lower definitely-assigned local leaves: {sharedDirectLocalResult.RefusalCode} {sharedDirectLocalResult.RefusalReason}.");
+Require(new BehavioralScalarIrValidator().Validate(sharedDirectLocalResult.Function!, out string? directLocalValidationError),
+    $"The shared CFG local-leaf form must validate: {directLocalValidationError}.");
+Require(sharedDirectLocalResult.Function!.ExactSymbol == directLocalSymbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) &&
+        sharedDirectLocalResult.Function.Blocks.Count(block => block.Terminator.Kind == BehavioralTerminatorKind.ConditionalBranch) == 1 &&
+        sharedDirectLocalResult.Function.Blocks.Count(block => block.Terminator.Kind == BehavioralTerminatorKind.Return) == 2,
+    "The shared CFG local-leaf form must retain one decision and both terminal return leaves for the exact symbol.");
+Console.WriteLine($"BIR direct-return local-leaf diagnostic PASS: specialized guard refusal retained; shared CFG accepted exact pinned form; source SHA-256 {directLocalSourceHash}; no call-site migration.");
 var directReorderedCompilation = Compile(BranchReturnReordered);
 var directReorderedSymbol = ExactMethod(directReorderedCompilation, "Choose", SpecialType.System_Byte,
     SpecialType.System_Boolean, SpecialType.System_Byte, SpecialType.System_Byte);
@@ -2527,6 +2566,88 @@ Require(!directReturnFirstBlockBackedgeRefusal.Accepted &&
         directReturnFirstBlockBackedgeRefusal.RefusalReason == "Roslyn entry/exit topology is outside the pure branch-return profile.",
     $"A direct-return CFG whose first ordinary block has a backedge must preserve the early topology refusal: {directReturnFirstBlockBackedgeRefusal.RefusalCode}/{directReturnFirstBlockBackedgeRefusal.RefusalReason}.");
 Console.WriteLine($"BIR-CFG direct-return profile first-block backedge refusal: blocks={firstBackedgeBlocks.Length}; firstPreds={firstBackedgeBlock!.Predecessors.Length}; exitPreds={firstBackedgeExit.Predecessors.Length}; selfBackedge={firstBlockHasSelfBackedge}; directReturn={firstBlockHasDirectReturnSuccessor}; {directReturnFirstBlockBackedgeRefusal.RefusalCode}/{directReturnFirstBlockBackedgeRefusal.RefusalReason}.");
+const string directReturnUserTruthOperatorSource = "namespace Fixture; public struct Probe { public static int Calls; public static bool Value; public static bool operator true(Probe value) { Calls++; return Value; } public static bool operator false(Probe value) { Calls++; return !Value; } } public static class Exact { public static byte Choose(byte left, byte right) { if (new Probe()) return left; return right; } }";
+Require(SourceSha256(directReturnUserTruthOperatorSource) == "678179233d12d6da9a9a2ee3e32ef4e16ee799fa2fb0e75d63dbb4cc05df70c9",
+    $"Direct-return user-defined truth-operator source bytes must remain pinned: {SourceSha256(directReturnUserTruthOperatorSource)}.");
+var directReturnUserTruthOperatorCompilation = Compile(directReturnUserTruthOperatorSource);
+Require(!directReturnUserTruthOperatorCompilation.GetDiagnostics().Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error),
+    "The exact user-defined truth-operator fixture must compile without errors.");
+var directReturnUserTruthOperatorSymbol = ExactMethod(directReturnUserTruthOperatorCompilation, "Choose",
+    SpecialType.System_Byte, SpecialType.System_Byte, SpecialType.System_Byte);
+Require(directReturnUserTruthOperatorSymbol.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat) ==
+        "Fixture.Exact.Choose(byte, byte)",
+    "The user-defined truth-operator probe must resolve the exact owned scalar method.");
+SyntaxReference directReturnUserTruthOperatorDeclaration = directReturnUserTruthOperatorSymbol.DeclaringSyntaxReferences.Single();
+var directReturnUserTruthOperatorMethodSyntax =
+    (Microsoft.CodeAnalysis.CSharp.Syntax.MethodDeclarationSyntax)directReturnUserTruthOperatorDeclaration.GetSyntax();
+var directReturnUserTruthOperatorBody = (IMethodBodyOperation)directReturnUserTruthOperatorCompilation
+    .GetSemanticModel(directReturnUserTruthOperatorDeclaration.SyntaxTree).GetOperation(directReturnUserTruthOperatorMethodSyntax)!;
+ControlFlowGraph directReturnUserTruthOperatorCfg = ControlFlowGraph.Create(directReturnUserTruthOperatorBody);
+BasicBlock userTruthEntry = directReturnUserTruthOperatorCfg.Blocks.Single(block => block.Kind == BasicBlockKind.Entry);
+BasicBlock userTruthExit = directReturnUserTruthOperatorCfg.Blocks.Single(block => block.Kind == BasicBlockKind.Exit);
+BasicBlock[] userTruthBlocks = directReturnUserTruthOperatorCfg.Blocks.Where(block => block.Kind == BasicBlockKind.Block)
+    .OrderBy(block => block.Ordinal).ToArray();
+BasicBlock? userTruthConditionBlock = userTruthBlocks.SingleOrDefault(block => block.ConditionalSuccessor is not null);
+IOperation? userTruthPredicate = userTruthConditionBlock?.BranchValue;
+IUnaryOperation? userTruthUnary = userTruthPredicate as IUnaryOperation;
+Require(userTruthBlocks.Length == 3 && userTruthConditionBlock is not null &&
+        userTruthConditionBlock.Predecessors.Length == 1 &&
+        ReferenceEquals(userTruthConditionBlock.Predecessors[0].Source, userTruthEntry) &&
+        userTruthPredicate is not null && userTruthPredicate.Type?.SpecialType == SpecialType.System_Boolean &&
+        userTruthUnary?.OperatorKind == UnaryOperatorKind.True &&
+        userTruthUnary.OperatorMethod is not null && userTruthUnary.OperatorMethod.Name == "op_True" &&
+        userTruthUnary.OperatorMethod.ContainingType.ToDisplayString() == "Fixture.Probe" &&
+        userTruthUnary.Operand.Type?.ToDisplayString() == "Fixture.Probe" &&
+        userTruthUnary.OperatorMethod.ReturnType.SpecialType == SpecialType.System_Boolean &&
+        userTruthConditionBlock.FallThroughSuccessor is
+            { Semantics: ControlFlowBranchSemantics.Regular, Destination: { } userTruthFallThroughTarget } &&
+        userTruthConditionBlock.ConditionalSuccessor is
+            { Semantics: ControlFlowBranchSemantics.Regular, Destination: { } userTruthConditionalTarget } &&
+        !ReferenceEquals(userTruthFallThroughTarget, userTruthConditionalTarget),
+    $"Roslyn must expose one bool-typed `op_True` unary predicate and two distinct regular branch targets; blocks={userTruthBlocks.Length}; predicateKind={userTruthPredicate?.Kind}; predicateType={userTruthPredicate?.Type?.ToDisplayString()}; operator={userTruthUnary?.OperatorMethod?.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat)}.");
+BasicBlock[] userTruthReturnBlocks = userTruthBlocks.Where(block =>
+    block.FallThroughSuccessor is
+        { Semantics: ControlFlowBranchSemantics.Return, Destination: { } returnDestination } &&
+    ReferenceEquals(returnDestination, userTruthExit) && block.BranchValue is not null).ToArray();
+Require(userTruthReturnBlocks.Length == 2 && userTruthExit.Predecessors.Length == 2 &&
+        userTruthExit.Predecessors.All(predecessor => predecessor.Source is { } source && userTruthReturnBlocks.Contains(source)),
+    $"Both direct return leaves must reach Roslyn Exit; returns={userTruthReturnBlocks.Length}; exitPredecessors={userTruthExit.Predecessors.Length}.");
+var directReturnUserTruthOperatorRefusal = new RoslynBehavioralScalarControlFlowBuilder()
+    .BuildDirectBranchReturns(directReturnUserTruthOperatorCompilation, directReturnUserTruthOperatorSymbol);
+Require(!directReturnUserTruthOperatorRefusal.Accepted &&
+        directReturnUserTruthOperatorRefusal.RefusalCode == "BIRCFG0001" &&
+        directReturnUserTruthOperatorRefusal.RefusalReason == "Unsupported operation kind Unary.",
+    $"The direct-return builder must refuse the user-defined truth operator before lowering: {directReturnUserTruthOperatorRefusal.RefusalCode}/{directReturnUserTruthOperatorRefusal.RefusalReason}.");
+var sharedUserTruthOperatorRefusal = new RoslynBehavioralScalarControlFlowBuilder()
+    .BuildPureAssignmentCfg(directReturnUserTruthOperatorCompilation, directReturnUserTruthOperatorSymbol);
+Require(!sharedUserTruthOperatorRefusal.Accepted &&
+        sharedUserTruthOperatorRefusal.RefusalCode == directReturnUserTruthOperatorRefusal.RefusalCode &&
+        sharedUserTruthOperatorRefusal.RefusalReason == directReturnUserTruthOperatorRefusal.RefusalReason &&
+        sharedUserTruthOperatorRefusal.RefusalCode == "BIRCFG0001" &&
+        sharedUserTruthOperatorRefusal.RefusalReason == "Unsupported operation kind Unary.",
+    $"The specialized and shared CFGs must preserve this exact effectful user-defined truth-operator refusal: specialized={directReturnUserTruthOperatorRefusal.RefusalCode}/{directReturnUserTruthOperatorRefusal.RefusalReason}; shared={sharedUserTruthOperatorRefusal.RefusalCode}/{sharedUserTruthOperatorRefusal.RefusalReason}.");
+Console.WriteLine($"BIR-CFG specialized/shared user-defined truth-operator refusal pair PASS: specialized={directReturnUserTruthOperatorRefusal.RefusalCode}/{directReturnUserTruthOperatorRefusal.RefusalReason}; shared={sharedUserTruthOperatorRefusal.RefusalCode}/{sharedUserTruthOperatorRefusal.RefusalReason}; refused method was not lowered.");
+AssemblyLoadContext userTruthOracleContext = new("BIR-direct-user-truth-operator-oracle", isCollectible: true);
+Assembly userTruthOracleAssembly = userTruthOracleContext.LoadFromStream(Emit(directReturnUserTruthOperatorCompilation));
+Type userTruthProbeType = userTruthOracleAssembly.GetType("Fixture.Probe", throwOnError: true)!;
+Type userTruthExactType = userTruthOracleAssembly.GetType("Fixture.Exact", throwOnError: true)!;
+FieldInfo userTruthCallsField = userTruthProbeType.GetField("Calls", BindingFlags.Public | BindingFlags.Static)!;
+FieldInfo userTruthValueField = userTruthProbeType.GetField("Value", BindingFlags.Public | BindingFlags.Static)!;
+MethodInfo userTruthOracleMethod = userTruthExactType.GetMethod("Choose", BindingFlags.Public | BindingFlags.Static,
+    binder: null, types: [typeof(byte), typeof(byte)], modifiers: null)!;
+var userTruthOracleOutcomes = new List<string>();
+foreach (bool truthValue in new[] { false, true })
+{
+    userTruthValueField.SetValue(null, truthValue);
+    userTruthCallsField.SetValue(null, 0);
+    byte result = (byte)userTruthOracleMethod.Invoke(null, [(byte)17, (byte)29])!;
+    int observedCalls = (int)userTruthCallsField.GetValue(null)!;
+    Require(result == (truthValue ? (byte)17 : (byte)29) && observedCalls == 1,
+        $"The independent compiled-C# oracle must execute the observable op_True once and select its corresponding direct return: value={truthValue}; result={result}; calls={observedCalls}.");
+    userTruthOracleOutcomes.Add($"opTrue={truthValue},result={result},calls={observedCalls}");
+}
+Console.WriteLine($"BIR-CFG direct-return user-defined truth-operator refusal: blocks={userTruthBlocks.Length}; predicateKind={userTruthPredicate!.Kind}; predicateType={userTruthPredicate.Type!.ToDisplayString()}; operator={userTruthUnary!.OperatorMethod!.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat)}; returnEdges={userTruthReturnBlocks.Length}; {directReturnUserTruthOperatorRefusal.RefusalCode}/{directReturnUserTruthOperatorRefusal.RefusalReason}; independent compiled-C# outcomes={string.Join(';', userTruthOracleOutcomes)}; refused method was not lowered.");
+userTruthOracleContext.Unload();
 string BuildArmOperationBoundFixture()
 {
     string MethodBody(string name, int assignments, string left, string right)
@@ -2704,6 +2825,35 @@ for (int right = byte.MinValue; right <= byte.MaxValue; right++)
 Require(partialOracleCases == 131_072,
     "The partial implementation must match both BIR paths and the independent C# oracle over bool × byte × byte.");
 Console.WriteLine($"BIR-CFG partial-method boundary: body-less definition exact refusal preserved through legacy/shared/direct-return builders; implementation validated and legacy/shared paths matched {partialOracleCases} independent C# oracle vectors.");
+
+Require(SourceSha256(LocalFunctionOwnershipFixture) == "3b83f199d5b3b32afc338f2fcf44b02f894e78a329361cb0dce80cd0001688c5",
+    $"The local-function ownership fixture bytes must remain pinned: {SourceSha256(LocalFunctionOwnershipFixture)}.");
+var localFunctionCompilation = Compile(LocalFunctionOwnershipFixture);
+SyntaxTree localFunctionTree = localFunctionCompilation.SyntaxTrees.Single();
+LocalFunctionStatementSyntax localFunctionSyntax = localFunctionTree.GetRoot().DescendantNodes()
+    .OfType<LocalFunctionStatementSyntax>().Single();
+IMethodSymbol localFunctionSymbol = localFunctionCompilation.GetSemanticModel(localFunctionTree)
+    .GetDeclaredSymbol(localFunctionSyntax)!;
+Require(localFunctionSymbol.IsStatic && localFunctionSymbol.Name == "Pick" &&
+        localFunctionSymbol.ReturnType.SpecialType == SpecialType.System_Byte &&
+        localFunctionSymbol.Parameters.Select(parameter => parameter.Type.SpecialType).SequenceEqual(
+            [SpecialType.System_Boolean, SpecialType.System_Byte, SpecialType.System_Byte]) &&
+        localFunctionSymbol.DeclaringSyntaxReferences.Length == 1 &&
+        localFunctionSymbol.DeclaringSyntaxReferences[0].GetSyntax() is LocalFunctionStatementSyntax,
+    "The exact owned static local-function symbol must retain one LocalFunctionStatementSyntax declaration.");
+var localFunctionBuilder = new RoslynBehavioralScalarControlFlowBuilder();
+var localFunctionLegacy = localFunctionBuilder.Build(localFunctionCompilation, localFunctionSymbol);
+var localFunctionShared = localFunctionBuilder.BuildPureAssignmentCfg(localFunctionCompilation, localFunctionSymbol);
+var localFunctionDirect = localFunctionBuilder.BuildDirectBranchReturns(localFunctionCompilation, localFunctionSymbol);
+var localFunctionNested = localFunctionBuilder.BuildNestedAssignmentJoin(localFunctionCompilation, localFunctionSymbol);
+static bool IsExactLocalFunctionRefusal(BehavioralControlFlowIrResult result) =>
+    !result.Accepted && result.RefusalCode == "BIRCFG0001" &&
+    result.RefusalReason == "Declaration does not resolve to the exact supplied method symbol.";
+Require(IsExactLocalFunctionRefusal(localFunctionLegacy) && IsExactLocalFunctionRefusal(localFunctionShared) &&
+        IsExactLocalFunctionRefusal(localFunctionDirect) && IsExactLocalFunctionRefusal(localFunctionNested),
+    $"All four bounded routes must preserve the exact local-function ownership refusal: Build={localFunctionLegacy.RefusalCode}/{localFunctionLegacy.RefusalReason}; shared={localFunctionShared.RefusalCode}/{localFunctionShared.RefusalReason}; direct={localFunctionDirect.RefusalCode}/{localFunctionDirect.RefusalReason}; nested={localFunctionNested.RefusalCode}/{localFunctionNested.RefusalReason}.");
+Console.WriteLine($"BIR-CFG local-function ownership refusal parity PASS: all four routes refused exact owned `Pick(bool,byte,byte)` at the MethodDeclarationSyntax boundary; source SHA-256 {SourceSha256(LocalFunctionOwnershipFixture)}.");
+
 var buildTopologyRefusalCases = new (string Name, Compilation Compilation, IMethodSymbol Symbol, string SourceSha256, string ExpectedLegacyReason)[]
 {
     ("direct branch returns", branchCompilation, branchSymbol, "235db3bcb350586a0de076b64a381568bd0a73c3025db984a9765179e706c063", "Roslyn CFG is outside the single-condition, two-arm, one-join profile."),

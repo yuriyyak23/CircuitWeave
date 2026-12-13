@@ -6,8 +6,8 @@ using CircuitWeave.Cli;
 string fixtureRoot = Path.Combine(AppContext.BaseDirectory, "Fixtures");
 JsonArray refusalCases = JsonNode.Parse(File.ReadAllBytes(Path.Combine(fixtureRoot, "refusal-matrix.synthetic-not-8080.json")))!["cases"]!.AsArray();
 string[] refusalIds = refusalCases.Select(item => (string)item!["id"]!).ToArray();
-Require(refusalIds.Length == 26 && refusalIds.Distinct(StringComparer.Ordinal).Count() == refusalIds.Length,
-    "shared refusal matrix must contain 26 unique cases");
+Require(refusalIds.Length == 37 && refusalIds.Distinct(StringComparer.Ordinal).Count() == refusalIds.Length,
+    "shared refusal matrix must contain 37 unique cases");
 Require(refusalCases.All(item => (string?)item!["expected"] == "refuse"), "refusal matrix contains a non-refusal disposition");
 V2Case source = LoadCase(fixtureRoot);
 Require(CSharpHlsNodeBuildEvidenceV2Reader.TryRead(source.ObservationBytes, source.RootBytes.RunManifest,
@@ -26,6 +26,63 @@ Require((string?)analyzerConfigRow["compilerPath"] == @"C:\fixture\configs\.glob
     (string?)analyzerConfigRow["sha256"] == Sha(analyzerConfigBytes) &&
     (int?)analyzerConfigRow["byteLength"] == analyzerConfigBytes.Length,
     "positive AnalyzerConfig row is not pinned to its response path and retained bytes");
+
+string multiFixtureRoot = Path.Combine(fixtureRoot, "multi-analyzerconfigs.synthetic-not-8080");
+V2Case multiAnalyzerConfig = LoadCase(multiFixtureRoot);
+Require(multiAnalyzerConfig.ObservationBytes.Length == 6756 &&
+        Sha(multiAnalyzerConfig.ObservationBytes) == "852fb9d325638c899c6d0b2e83bd7743edb52fdecb4191e517a5e0edff5ecd47",
+    "two-AnalyzerConfig synthetic positive fixture bytes drifted");
+Require(TryRead(multiAnalyzerConfig, out CSharpHlsNodeBuildEvidenceV2Result? multiAccepted, out string multiError),
+    "two-AnalyzerConfig synthetic positive fixture refused: " + multiError);
+Require(multiAccepted is { Qualification: "DiagnosticOnly", Admission: "NotAdmitted", AnalyzerConfigCount: 2,
+    Correlation: "PinnedResponseParsed;OrderedInputPathsMatched;RetainedBytesVerified" },
+    "two-AnalyzerConfig positive result incomplete or promoted");
+JsonArray multiConfigRows = multiAnalyzerConfig.Observation["finalCompilerInputs"]!["analyzerConfigs"]!.AsArray();
+Require(multiConfigRows.Count == 2 &&
+        (string?)multiConfigRows[0]!["compilerPath"] == @"C:\fixture\configs\.globalconfig" &&
+        (string?)multiConfigRows[1]!["compilerPath"] == @"C:\fixture\configs\repo.config",
+    "two-AnalyzerConfig rows do not preserve exact response operand order");
+foreach (JsonObject row in multiConfigRows.Select(node => node!.AsObject()))
+{
+    string stagedPath = (string)row["stagedPath"]!;
+    byte[] bytes = multiAnalyzerConfig.RetainedBytes[stagedPath].ToArray();
+    Require((string?)row["sha256"] == Sha(bytes) && (int?)row["byteLength"] == bytes.Length,
+        "two-AnalyzerConfig row is not pinned to its retained bytes: " + stagedPath);
+}
+ExpectRefusal("analyzerconfig-row-order-mismatch", multiAnalyzerConfig, item =>
+{
+    JsonArray rows = item.Observation["finalCompilerInputs"]!["analyzerConfigs"]!.AsArray();
+    JsonNode? first = rows[0]!.DeepClone();
+    rows[0] = rows[1]!.DeepClone();
+    rows[1] = first;
+});
+
+string relativeFixtureRoot = Path.Combine(fixtureRoot, "relative-analyzerconfig.synthetic-not-8080");
+V2Case relativeAnalyzerConfig = LoadCase(relativeFixtureRoot);
+Require(TryRead(relativeAnalyzerConfig, out CSharpHlsNodeBuildEvidenceV2Result? relativeAccepted, out string relativeError),
+    "relative-AnalyzerConfig synthetic positive fixture refused: " + relativeError);
+JsonObject relativeConfigRow = relativeAnalyzerConfig.Observation["finalCompilerInputs"]!["analyzerConfigs"]![0]!.AsObject();
+string relativeConfigPath = (string)relativeConfigRow["stagedPath"]!;
+byte[] relativeConfigBytes = relativeAnalyzerConfig.RetainedBytes[relativeConfigPath].ToArray();
+Require((string?)relativeConfigRow["compilerPath"] == @"C:\fixture\configs\.globalconfig" &&
+        (string?)relativeConfigRow["sha256"] == Sha(relativeConfigBytes) &&
+        (int?)relativeConfigRow["byteLength"] == relativeConfigBytes.Length &&
+        relativeAccepted is { Qualification: "DiagnosticOnly", Admission: "NotAdmitted", AnalyzerConfigCount: 2 },
+    "relative /analyzerconfig did not resolve from the Csc working directory to the exact pinned compilerPath row");
+ExpectRefusal("analyzerconfig-unresolved-relative-row", relativeAnalyzerConfig, item =>
+    item.Observation["finalCompilerInputs"]!["analyzerConfigs"]![0]!["compilerPath"] = "../configs/.globalconfig");
+
+// Exercise the exact envelope identities that bind the final Csc input rows and
+// retained analyzer-config bytes to one run/node and their pinned phase inputs.
+ExpectRefusal("run-id-mismatch", source, item => item.Observation["runId"] = "fixture-run/other");
+ExpectRefusal("node-key-mismatch", source, item => item.Observation["nodeKey"] = "fixture-node/other");
+ExpectRefusal("run-manifest-pin-mismatch", source, item => item.Observation["runManifest"]!["sha256"] = new string('0', 64));
+ExpectRefusal("project-pin-mismatch", source, item => item.Observation["project"]!["sha256"] = new string('0', 64));
+ExpectRefusal("project-assets-pin-mismatch", source, item => item.Observation["projectAssets"]!["sha256"] = new string('0', 64));
+ExpectRefusal("target-input-pin-mismatch", source, item => item.Observation["targetInputCapture"]!["sha256"] = new string('0', 64));
+ExpectRefusal("csc-input-pin-mismatch", source, item => item.Observation["cscInputCapture"]!["sha256"] = new string('0', 64));
+ExpectRefusal("analyzer-crosswalk-pin-mismatch", source, item => item.Observation["analyzerCrosswalk"]!["sha256"] = new string('0', 64));
+ExpectRefusal("csc-invocation-node-key-mismatch", source, item => item.Observation["cscInvocation"]!["nodeKey"] = "fixture-node/other");
 
 ExpectRefusal("staged-byte-mutation", source, item => item.RetainedBytes["retained/compile/sample.cs"] = "mutated source bytes"u8.ToArray());
 ExpectRefusal("compiler-path-mismatch", source, item => item.Observation["finalCompilerInputs"]!["compile"]![0]!["compilerPath"] = "C:\\fixture\\source\\Other.cs");
@@ -112,7 +169,7 @@ V2Case duplicateProperty = Clone(source);
 duplicateProperty.ObservationBytes = System.Text.Encoding.UTF8.GetBytes(duplicateJson);
 Require(!TryRead(duplicateProperty, out _, out _), "duplicate JSON property accepted");
 
-Console.WriteLine("NodeBuildEvidence v2 shared synthetic fixtures passed: positive fixture and 26 refusal mutations; AnalyzerConfig response paths and retained bytes are pinned, missing/extra rows and artifacts refuse; result remains DiagnosticOnly/NotAdmitted; Csc consumption and analyzer dependency closure are NotEstablished.");
+Console.WriteLine("NodeBuildEvidence v2 shared synthetic fixtures passed: single-, two-, and relative-AnalyzerConfig positive fixtures and 37 refusal mutations; AnalyzerConfig response path/order and retained bytes are pinned; result remains DiagnosticOnly/NotAdmitted; Csc consumption and analyzer dependency closure are NotEstablished.");
 
 static V2Case LoadCase(string fixtureRoot)
 {

@@ -106,6 +106,50 @@
     {
       "id": "extra-analyzerconfig-artifact",
       "expected": "refuse"
+    },
+    {
+      "id": "run-id-mismatch",
+      "expected": "refuse"
+    },
+    {
+      "id": "node-key-mismatch",
+      "expected": "refuse"
+    },
+    {
+      "id": "run-manifest-pin-mismatch",
+      "expected": "refuse"
+    },
+    {
+      "id": "project-pin-mismatch",
+      "expected": "refuse"
+    },
+    {
+      "id": "project-assets-pin-mismatch",
+      "expected": "refuse"
+    },
+    {
+      "id": "target-input-pin-mismatch",
+      "expected": "refuse"
+    },
+    {
+      "id": "csc-input-pin-mismatch",
+      "expected": "refuse"
+    },
+    {
+      "id": "analyzer-crosswalk-pin-mismatch",
+      "expected": "refuse"
+    },
+    {
+      "id": "csc-invocation-node-key-mismatch",
+      "expected": "refuse"
+    },
+    {
+      "id": "analyzerconfig-row-order-mismatch",
+      "expected": "refuse"
+    },
+    {
+      "expected": "refuse",
+      "id": "analyzerconfig-unresolved-relative-row"
     }
   ]
 }
