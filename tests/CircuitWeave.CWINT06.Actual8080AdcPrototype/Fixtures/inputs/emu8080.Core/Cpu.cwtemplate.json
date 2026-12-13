@@ -1,0 +1,25 @@
+{
+  "format": "CircuitWeave.Template.v1",
+  "status": "Unqualified local authoring template - NOT producer evidence",
+  "manualImplementationRequired": true,
+  "source": {
+    "name": "Cpu.cs",
+    "rawByteSha256": "27FF0A5A94FF2F04CCA5E94811E28C82164813E2A8F9172327B83E3AAD540F14",
+    "byteLength": 7727,
+    "note": "Local selection, NOT captured source identity"
+  },
+  "syntaxDiagnostics": [],
+  "declarations": [
+    {
+      "Name": "Cpu",
+      "Kind": "class",
+      "Namespace": "emu8080.Core",
+      "spanStart": 151,
+      "spanLength": 7571,
+      "memberCount": 11,
+      "warnings": [
+        "Method calls/async/lock/iterator need manual semantics"
+      ]
+    }
+  ]
+}

@@ -7,6 +7,7 @@ on:
       - 'tests/CircuitWeave.CWINT06.BoundedRoslyn/**'
       - 'tests/CircuitWeave.CWINT06.BehavioralPrototype/**'
       - 'tests/CircuitWeave.CWINT06.BehavioralMultiResultPrototype/**'
+      - 'tests/CircuitWeave.CWINT06.Actual8080AdcPrototype/**'
       - 'src/CircuitWeave.Backend.Abstractions/**'
       - 'src/CircuitWeave.Backend.Circt/**'
       - 'src/CircuitWeave.Backend.Circt/ScalarCirctMlirLowerer.cs'
@@ -93,6 +94,38 @@ jobs:
           dotnet build "$project" -c Release --no-restore
           dotnet run --project "$project" -c Release --no-build --no-restore
           echo 'SyntheticOnly/NotAdmitted; linked ScalarCirctMlirLowerer and Backend.Abstractions smoke only; RTL and Studio remain NotRun.'
+      - name: Restore, build and run frozen Actual8080 ADC diagnostic
+        shell: bash
+        run: |
+          set -euo pipefail
+          project=tests/CircuitWeave.CWINT06.Actual8080AdcPrototype/CircuitWeave.CWINT06.Actual8080AdcPrototype.csproj
+          snapshot=tests/CircuitWeave.CWINT06.Actual8080AdcPrototype/Fixtures
+          fixture_copy="$RUNNER_TEMP/actual8080-adc-fixture/emu8080.Core"
+          mkdir -p "$fixture_copy"
+          cp -a "$snapshot/inputs/emu8080.Core/." "$fixture_copy/"
+          emu_project="$fixture_copy/emu8080.Core.csproj"
+          artifacts="$RUNNER_TEMP/actual8080-adc-artifacts"
+          dotnet restore "$project" -p:Emu8080CoreProject="$emu_project" -p:ManagePackageVersionsCentrally=false --artifacts-path "$artifacts"
+          dotnet build "$project" -c Release --no-restore -p:Emu8080CoreProject="$emu_project" -p:ManagePackageVersionsCentrally=false --artifacts-path "$artifacts"
+          dotnet run --project "$project" -c Release --no-build --no-restore -p:Emu8080CoreProject="$emu_project" -p:ManagePackageVersionsCentrally=false --artifacts-path "$artifacts" -- --source-snapshot-root "$snapshot" | tee "$RUNNER_TEMP/actual8080-adc-positive.log"
+          grep -q 'Roslyn ADC CFG diagnostic PASS' "$RUNNER_TEMP/actual8080-adc-positive.log"
+          mutated="$RUNNER_TEMP/actual8080-adc-mutated-snapshot"
+          cp -a "$snapshot" "$mutated"
+          python3 - "$mutated/inputs/emu8080.Core/Ops.cs" <<'PY'
+          import pathlib, sys
+          path = pathlib.Path(sys.argv[1])
+          data = path.read_bytes()
+          marker = b"cpu.Registers.Flags.CalcSZPC(result);"
+          if marker not in data:
+              raise SystemExit("expected ADC source marker missing")
+          path.write_bytes(data.replace(marker, marker + b" ", 1))
+          PY
+          if dotnet run --project "$project" -c Release --no-build --no-restore -p:Emu8080CoreProject="$emu_project" -p:ManagePackageVersionsCentrally=false --artifacts-path "$artifacts" -- --source-snapshot-root "$mutated" > "$RUNNER_TEMP/actual8080-adc-mutated.log" 2>&1; then
+            echo 'mutated ADC snapshot unexpectedly passed'
+            exit 1
+          fi
+          grep -q 'Snapshot pin mismatch' "$RUNNER_TEMP/actual8080-adc-mutated.log"
+          echo 'DiagnosticOnly/NotAdmitted; actual Csc/source-to-binary, U2, BIR, ordered-effect equivalence, RTL and Studio import remain unestablished.'
       - name: Guard source-tree no writes and preserve trust boundary
         shell: bash
         run: |

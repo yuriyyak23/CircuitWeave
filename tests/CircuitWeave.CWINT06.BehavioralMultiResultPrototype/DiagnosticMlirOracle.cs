@@ -55,10 +55,38 @@ internal static class DiagnosticMlirOracle
             }
             else if (fields[2] == "comb.extract")
             {
-                if (!line.Contains(" from 0 : ") || widths[a] != width || types[1] > width)
+                Match extract = Regex.Match(line, @" from (0|7) : ");
+                if (!extract.Success || widths[a] != width || types[1] > width)
                     throw new InvalidDataException(line);
+                int offset = int.Parse(extract.Groups[1].Value);
                 width = types[1];
-                steps.Add(v => v[a]);
+                steps.Add(v => v[a] >> offset);
+            }
+            else if (fields[2] == "comb.replicate")
+            {
+                if (operands.Length != 1 || types.Length != 2 || widths[a] != 1 || types[1] < 1 || types[1] > 32)
+                    throw new InvalidDataException("Invalid sign-fill shape: " + line);
+                int fillWidth = types[1];
+                width = fillWidth;
+                steps.Add(v => v[a] == 0 ? 0u : Mask(fillWidth));
+            }
+            else if (fields[2] == "comb.extsi")
+            {
+                if (operands.Length != 1 || types.Length != 2 || widths[a] != types[0] ||
+                    types[0] is < 1 or >= 32 || types[1] <= types[0] || types[1] > 32)
+                    throw new InvalidDataException("Invalid signed extension shape: " + line);
+                int sourceWidth = types[0];
+                int destinationWidth = types[1];
+                width = destinationWidth;
+                steps.Add(v =>
+                {
+                    uint sourceMask = Mask(sourceWidth);
+                    uint value = v[a] & sourceMask;
+                    uint signBit = 1u << (sourceWidth - 1);
+                    if ((value & signBit) != 0)
+                        value |= uint.MaxValue << sourceWidth;
+                    return value & Mask(destinationWidth);
+                });
             }
             else if (fields[2] == "hw.constant")
             {

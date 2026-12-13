@@ -1,0 +1,101 @@
+{
+  "gitRevision": "NotAvailable",
+  "analyzerConfigBinding": "NotRun",
+  "sdkClosureComplete": false,
+  "hardwareBridgeImport": "NotRun",
+  "excludedRestoreState": {
+    "sha256": "cba4d6e098d860eb659ff270ef4b7e14a634d2779b25db052bda425ad7162157",
+    "includedInSnapshot": false,
+    "exclusionReason": "Pre-existing generated restore state is not frozen or trusted as current Csc input.",
+    "targets": [
+      {
+        "libraries": [],
+        "target": "net11.0"
+      }
+    ],
+    "byteLength": 2394,
+    "path": "emu8080.Core/obj/project.assets.json",
+    "sdkAnalysisLevel": "9.0.300",
+    "restoreSdkPath": "C:\\Program Files\\dotnet\\sdk\\9.0.321"
+  },
+  "studioImport": "NotRun",
+  "schema": "emu8080-source-preflight-r1",
+  "ownedSymbolBinding": "NotRun",
+  "generatedOutputs": "NotObserved",
+  "sourceRevision": "NotEstablished",
+  "compilerInputs": "NotEstablished",
+  "capturedUtc": "2026-12-13T19:19:58Z",
+  "rtl": "NotRun",
+  "projectPackageReference": "Microsoft.Extensions.Logging.Abstractions 11.0.0",
+  "files": [
+    {
+      "sha256": "929a9079e1833a8e00cd25d6b32f7abc5d7bef036971b21e5e7be11099bd77ac",
+      "byteLength": 402,
+      "path": "inputs/emu8080.Core/Bus.cs",
+      "sourcePath": "C:\\Users\\Yuriy\\Desktop\\8080-emulator-net-master\\emu8080.Core\\Bus.cs"
+    },
+    {
+      "sha256": "27ff0a5a94ff2f04cca5e94811e28c82164813e2a8f9172327b83e3aad540f14",
+      "byteLength": 7727,
+      "path": "inputs/emu8080.Core/Cpu.cs",
+      "sourcePath": "C:\\Users\\Yuriy\\Desktop\\8080-emulator-net-master\\emu8080.Core\\Cpu.cs"
+    },
+    {
+      "sha256": "832c657e9f4af8c3716cfb4915188c930c49d9195205b75121490ffa04c66cb2",
+      "byteLength": 707,
+      "path": "inputs/emu8080.Core/Cpu.cwtemplate.json",
+      "sourcePath": "C:\\Users\\Yuriy\\Desktop\\8080-emulator-net-master\\emu8080.Core\\Cpu.cwtemplate.json"
+    },
+    {
+      "sha256": "88ca3e5ac5d4b53b55305e3d1a368e32b5a0f55a0aa42be834419351470b31e6",
+      "byteLength": 258,
+      "path": "inputs/emu8080.Core/emu8080.Core.csproj",
+      "sourcePath": "C:\\Users\\Yuriy\\Desktop\\8080-emulator-net-master\\emu8080.Core\\emu8080.Core.csproj"
+    },
+    {
+      "sha256": "1074eb1636b4ed44bd55689516ad3cc1b00c7b18f106ef7acfff55d33f7239fd",
+      "byteLength": 4007,
+      "path": "inputs/emu8080.Core/Flags.cs",
+      "sourcePath": "C:\\Users\\Yuriy\\Desktop\\8080-emulator-net-master\\emu8080.Core\\Flags.cs"
+    },
+    {
+      "sha256": "278737b9a909624f3b4555f81ed28b97036b2e45c5d7829e8d720e497e3f764b",
+      "byteLength": 1272,
+      "path": "inputs/emu8080.Core/Memory.cs",
+      "sourcePath": "C:\\Users\\Yuriy\\Desktop\\8080-emulator-net-master\\emu8080.Core\\Memory.cs"
+    },
+    {
+      "sha256": "b8ec21f18890df180b9c9cbddb54f6bff48cbf0f47759156ef04463c1414b44a",
+      "byteLength": 41943,
+      "path": "inputs/emu8080.Core/Ops.cs",
+      "sourcePath": "C:\\Users\\Yuriy\\Desktop\\8080-emulator-net-master\\emu8080.Core\\Ops.cs"
+    },
+    {
+      "sha256": "25229be90ff98e669bcef1088e6d77adb69cda0b8388f18df9cd9c4ae236a1f6",
+      "byteLength": 1960,
+      "path": "inputs/emu8080.Core/Registers.cs",
+      "sourcePath": "C:\\Users\\Yuriy\\Desktop\\8080-emulator-net-master\\emu8080.Core\\Registers.cs"
+    },
+    {
+      "sha256": "1f8e84a067973e2629bf33d8ae128984a25ade69bab9c21fec1e0b114caf77b6",
+      "byteLength": 2501,
+      "path": "inputs/emu8080.Core/Utils.cs",
+      "sourcePath": "C:\\Users\\Yuriy\\Desktop\\8080-emulator-net-master\\emu8080.Core\\Utils.cs"
+    }
+  ],
+  "gitMetadataPresent": false,
+  "targetFramework": "net11.0",
+  "observedDotnetVersion": "11.0.101",
+  "sdkPolicyFiles": {
+    "nugetConfig": "No repository-level NuGet.Config found; effective user/machine NuGet.Config was not captured in this source-only package",
+    "packagesLock": "NotPresent",
+    "directoryBuildProps": "NotPresent",
+    "directoryBuildTargets": "NotPresent",
+    "globalJson": "NotPresent",
+    "userNuGetConfigDisposition": "Hashed in a separately scoped prior diagnostic; contents and same-run use not bound here"
+  },
+  "sourceRoot": "C:\\Users\\Yuriy\\Desktop\\8080-emulator-net-master\\emu8080.Core",
+  "actualOpsAdc": "NotEstablished",
+  "actualCsc": "NotRun",
+  "disposition": "SourceBytesCapturedOnly/NotAdmitted"
+}

@@ -82,3 +82,9 @@ Attached review `CW_###обзор.md` is advisory; it does not approve an ADR, p
 ## История
 
 [Архив срезов и запусков](REFRACTORING_EVIDENCE_ARCHIVE_2026-12-13.md#02_hardwarebridge). Архивные записи относятся к указанным в них входам и ревизиям.
+
+## Actual 8080 U2 retry state · 2026-12-14
+
+Core now supplies a stronger diagnostic-only ADC effect-intent trace (exact owned symbol/helper closure, ordered CFG calls/writes and conversion metadata), but this is not a HardwareBridge Csc observation. The frozen nine-file fixture, runtime oracle, Roslyn diagnostic and ordinary ALU8080 sample do not bind the target `emu8080.Core` Csc invocation to consumed source/reference/analyzer/analyzerconfig bytes or compiler outputs. Keep U2 `NotRun`, `sdkClosureComplete=false`, and actual ADC equivalence `NotEstablished`.
+
+The next U2 attempt still requires an ADR-0028-approved observer tied to the same process/run, with PID/argv/response, final evaluated node graph, ordered compiler input identities/bytes and observed reads, plus complete generators and output/accepted-zero-output evidence. The current reader-only Core/HB proof pieces are fixture evidence and do not satisfy that boundary.

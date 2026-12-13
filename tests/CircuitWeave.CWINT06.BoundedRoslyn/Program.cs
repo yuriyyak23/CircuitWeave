@@ -18,6 +18,58 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.FlowAnalysis;
 using Microsoft.CodeAnalysis.Operations;
 
+// Required independent Golden bytes are a harness-wide precondition. Check them before
+// running any fixture assertions so an unavailable oracle cannot look like a test skip.
+DirectoryInfo? coreRoot = new(AppContext.BaseDirectory);
+while (coreRoot is not null && !Directory.Exists(System.IO.Path.Combine(coreRoot.FullName,
+           "src/CircuitWeave.Frontend.Roslyn")))
+    coreRoot = coreRoot.Parent;
+if (coreRoot is null)
+{
+    coreRoot = new DirectoryInfo(Environment.CurrentDirectory);
+    while (coreRoot is not null && !Directory.Exists(System.IO.Path.Combine(coreRoot.FullName,
+               "src/CircuitWeave.Frontend.Roslyn")))
+        coreRoot = coreRoot.Parent;
+}
+if (coreRoot is null)
+{
+    Console.Error.WriteLine("CW-INT06_PREFLIGHT_BLOCKED: Core checkout root could not be located; no harness tests were run.");
+    return 2;
+}
+string addiwEvidenceRelativeRoot =
+    "artifacts/processor-20261114/addword-immediate-golden-oracle-20261124";
+string addiwEvidenceRoot = System.IO.Path.Combine(coreRoot.FullName, addiwEvidenceRelativeRoot);
+string addiwSourcePath = System.IO.Path.Combine(addiwEvidenceRoot, "input/ScalarAluOps.pinned-blob.cs");
+string addiwPePath = System.IO.Path.Combine(addiwEvidenceRoot, "input/HybridCPU_ISE.dll");
+string addiwVectorPath = System.IO.Path.Combine(addiwEvidenceRoot, "output/golden-vectors.txt");
+string addiwOraclePath = System.IO.Path.Combine(addiwEvidenceRoot, "oracle.json");
+string[] addiwRequiredPaths = [addiwSourcePath, addiwPePath, addiwVectorPath, addiwOraclePath];
+string[] addiwMissingPaths = addiwRequiredPaths.Where(path => !File.Exists(path)).ToArray();
+if (addiwMissingPaths.Length > 0)
+{
+    Console.Error.WriteLine($"CW-INT06_PREFLIGHT_BLOCKED: required AddWordImmediate golden package is incomplete under '{addiwEvidenceRoot}'.");
+    Console.Error.WriteLine("Status=Blocked/EvidenceUnavailable; mandatory harness lane did not execute.");
+    foreach (string missingPath in addiwMissingPaths)
+        Console.Error.WriteLine($"Missing required artifact: {System.IO.Path.GetRelativePath(coreRoot.FullName, missingPath)}");
+    return 2;
+}
+byte[] addiwGoldenSource;
+byte[] addiwGoldenPeBytes;
+byte[] addiwGoldenVectorBytes;
+byte[] addiwOracleBytes;
+try
+{
+    addiwGoldenSource = File.ReadAllBytes(addiwSourcePath);
+    addiwGoldenPeBytes = File.ReadAllBytes(addiwPePath);
+    addiwGoldenVectorBytes = File.ReadAllBytes(addiwVectorPath);
+    addiwOracleBytes = File.ReadAllBytes(addiwOraclePath);
+}
+catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+{
+    Console.Error.WriteLine($"CW-INT06_PREFLIGHT_BLOCKED: failed to read mandatory AddWordImmediate golden evidence: {ex.Message}");
+    return 2;
+}
+
 static void Check(bool yes, string why)
 {
     if (!yes) throw new InvalidOperationException(why);
@@ -261,27 +313,12 @@ string Sha(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerI
 // Reuse the immutable Golden evidence already pinned by the AddWordImmediate
 // candidate test. Inputs are read-only; the generic frontend receives these
 // exact captured source bytes, while PE and vectors remain independent oracles.
-DirectoryInfo? coreRoot = new(AppContext.BaseDirectory);
-while (coreRoot is not null &&
-       !File.Exists(System.IO.Path.Combine(coreRoot.FullName,
-           "artifacts/processor-20261114/addword-immediate-golden-oracle-20261124/input/ScalarAluOps.pinned-blob.cs")))
-    coreRoot = coreRoot.Parent;
-Check(coreRoot is not null, "Could not locate pinned AddWordImmediate evidence under Core artifacts");
-string addiwEvidenceRoot = System.IO.Path.Combine(coreRoot!.FullName,
-    "artifacts/processor-20261114/addword-immediate-golden-oracle-20261124");
-string addiwSourcePath = System.IO.Path.Combine(addiwEvidenceRoot, "input/ScalarAluOps.pinned-blob.cs");
-string addiwPePath = System.IO.Path.Combine(addiwEvidenceRoot, "input/HybridCPU_ISE.dll");
-string addiwVectorPath = System.IO.Path.Combine(addiwEvidenceRoot, "output/golden-vectors.txt");
-byte[] addiwGoldenSource = File.ReadAllBytes(addiwSourcePath);
-byte[] addiwGoldenPeBytes = File.ReadAllBytes(addiwPePath);
-byte[] addiwGoldenVectorBytes = File.ReadAllBytes(addiwVectorPath);
 string coreLibraryReferenceSha256 = Sha(coreBytes);
 Check(Sha(addiwGoldenSource) == "f1726c298722496f1218aeee41de7c8f75c79c26a36c0e606cae7e8b5123c5fe" &&
       Sha(addiwGoldenPeBytes) == "dc7f02ca3bc714f9e6a83b9de3c03b8dd6da64794eb477b2c5b057d7b7d10dc0" &&
       Sha(addiwGoldenVectorBytes) == "e6db8057a1f284b797ba7cfb5d92bf3ae33a3af087acb31255e4faa178d9b199",
     "Pinned AddWordImmediate source/PE/vector bytes changed");
-using JsonDocument addiwOracle = JsonDocument.Parse(File.ReadAllBytes(
-    System.IO.Path.Combine(addiwEvidenceRoot, "oracle.json")));
+using JsonDocument addiwOracle = JsonDocument.Parse(addiwOracleBytes);
 Check(addiwOracle.RootElement.GetProperty("method").GetString() == "AddWordImmediate" &&
       addiwOracle.RootElement.GetProperty("token").GetString() == "0x06001833" &&
       addiwOracle.RootElement.GetProperty("mvid").GetGuid() == Guid.Parse("0c68887d-128e-4a50-add2-d38aafc99d72") &&
@@ -9739,3 +9776,4 @@ foreach (var spec in extraSpecs)
     Console.WriteLine("CANDIDATE " + spec.Name + " HWIR SHA256=" +
         extras[spec.Name].Admission.TypedBodyDigest);
 Console.WriteLine("SOURCE TEST BYTES SHA256=" + Convert.ToHexString(immutableDigest).ToLowerInvariant());
+return 0;
