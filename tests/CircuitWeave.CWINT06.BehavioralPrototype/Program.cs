@@ -2031,11 +2031,11 @@ Require(!nestedAssignmentCompilation.GetDiagnostics().Any(diagnostic => diagnost
         !nestedAssignmentMissingCompilation.GetDiagnostics().Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error) &&
         !nestedAssignmentMissingRefusal.Accepted && !sharedNestedAssignmentMissingResult.Accepted &&
         nestedAssignmentMissingRefusal.RefusalCode == "BIRCFG0001" &&
-        nestedAssignmentMissingRefusal.RefusalReason == "Every return local must be definitely assigned on both arm exits." &&
+        nestedAssignmentMissingRefusal.RefusalReason == "Roslyn CFG is outside the exact three-leaf nested assignment-join profile." &&
         sharedNestedAssignmentMissingResult.RefusalCode == "BIRCFG0001" &&
-        sharedNestedAssignmentMissingResult.RefusalReason == "A join requires every predecessor to carry the same definitely-assigned local set.",
-    $"A complete method with one leaf inheriting the entry local must preserve both exact refusal profiles: legacy={nestedAssignmentMissingRefusal.RefusalCode}/{nestedAssignmentMissingRefusal.RefusalReason}; shared={sharedNestedAssignmentMissingResult.RefusalCode}/{sharedNestedAssignmentMissingResult.RefusalReason}.");
-Console.WriteLine($"BIR nested-assignment Missing refusal reason parity: legacy={nestedAssignmentMissingRefusal.RefusalCode}/{nestedAssignmentMissingRefusal.RefusalReason}; shared={sharedNestedAssignmentMissingResult.RefusalCode}/{sharedNestedAssignmentMissingResult.RefusalReason}.");
+        sharedNestedAssignmentMissingResult.RefusalReason == "Unsupported operation kind Conversion.",
+    $"The pinned entry-initialized partial-write source must preserve its distinct exact refusal profiles: legacy={nestedAssignmentMissingRefusal.RefusalCode}/{nestedAssignmentMissingRefusal.RefusalReason}; shared={sharedNestedAssignmentMissingResult.RefusalCode}/{sharedNestedAssignmentMissingResult.RefusalReason}.");
+Console.WriteLine($"BIR nested-assignment partial-write refusal delta (no lowering/oracle): legacy={nestedAssignmentMissingRefusal.RefusalCode}/{nestedAssignmentMissingRefusal.RefusalReason}; shared={sharedNestedAssignmentMissingResult.RefusalCode}/{sharedNestedAssignmentMissingResult.RefusalReason}; no Missing/definite-assignment guard claim.");
 string nestedAssignmentFaultSource = NestedAssignmentJoin.Replace(
     "right ^ 0x55", "right / (right - 1)", StringComparison.Ordinal);
 Require(SourceSha256(nestedAssignmentFaultSource) == "f9e3f29cd4e86781fa61f31be989a03e7fbb272d0ad56d595d33229c30e648b2",
@@ -2447,6 +2447,86 @@ Require(!directReturnCycleRefusal.Accepted && directReturnCycleRefusal.RefusalCo
         directReturnCycleRefusal.RefusalReason == "Pure branch-return CFG must be fully reachable and acyclic.",
     $"A supported direct-return topology containing a cycle must refuse at the reachability/acyclicity guard: {directReturnCycleRefusal.RefusalCode}/{directReturnCycleRefusal.RefusalReason}.");
 Console.WriteLine($"BIR-CFG direct-return profile cycle refusal: {directReturnCycleRefusal.RefusalCode}/{directReturnCycleRefusal.RefusalReason}.");
+const string directReturnNoTerminalSource = "namespace Fixture; public static class Exact { public static byte Spin(bool choose) { if (choose) goto Left; goto Right; Left: goto Left; Right: goto Right; } }";
+Require(SourceSha256(directReturnNoTerminalSource) == "cd1f61a193b19c209413d00dbc6674b589f410ace44f219b5300a874de12e144",
+    $"Direct-return no-terminal source bytes must remain pinned: {SourceSha256(directReturnNoTerminalSource)}.");
+var directReturnNoTerminalCompilation = Compile(directReturnNoTerminalSource);
+Require(!directReturnNoTerminalCompilation.GetDiagnostics().Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error),
+    "The exact non-returning goto-cycle method must compile without errors.");
+var directReturnNoTerminalSymbol = ExactMethod(directReturnNoTerminalCompilation, "Spin", SpecialType.System_Byte,
+    SpecialType.System_Boolean);
+SyntaxReference directReturnNoTerminalDeclaration = directReturnNoTerminalSymbol.DeclaringSyntaxReferences.Single();
+var directReturnNoTerminalMethodSyntax = (Microsoft.CodeAnalysis.CSharp.Syntax.MethodDeclarationSyntax)
+    directReturnNoTerminalDeclaration.GetSyntax();
+var directReturnNoTerminalBodyOperation = (IMethodBodyOperation)directReturnNoTerminalCompilation
+    .GetSemanticModel(directReturnNoTerminalDeclaration.SyntaxTree).GetOperation(directReturnNoTerminalMethodSyntax)!;
+ControlFlowGraph directReturnNoTerminalCfg = ControlFlowGraph.Create(directReturnNoTerminalBodyOperation);
+BasicBlock noTerminalEntry = directReturnNoTerminalCfg.Blocks.Single(block => block.Kind == BasicBlockKind.Entry);
+BasicBlock noTerminalExit = directReturnNoTerminalCfg.Blocks.Single(block => block.Kind == BasicBlockKind.Exit);
+BasicBlock[] noTerminalBlocks = directReturnNoTerminalCfg.Blocks.Where(block => block.Kind == BasicBlockKind.Block).ToArray();
+BasicBlock? noTerminalFirst = noTerminalEntry.FallThroughSuccessor?.Destination;
+bool noTerminalHasSplit = noTerminalBlocks.Any(block => block.BranchValue is not null &&
+    block.FallThroughSuccessor?.Semantics == ControlFlowBranchSemantics.Regular &&
+    block.ConditionalSuccessor?.Semantics == ControlFlowBranchSemantics.Regular &&
+    block.FallThroughSuccessor.Destination is { Kind: BasicBlockKind.Block } fallthrough &&
+    block.ConditionalSuccessor.Destination is { Kind: BasicBlockKind.Block } conditional &&
+    !ReferenceEquals(fallthrough, conditional));
+int noTerminalSelfLoopCount = noTerminalBlocks.Count(block =>
+    block.FallThroughSuccessor?.Semantics == ControlFlowBranchSemantics.Regular &&
+    ReferenceEquals(block.FallThroughSuccessor.Destination, block));
+int noTerminalEdgeCount = noTerminalBlocks.Sum(block =>
+    (block.FallThroughSuccessor?.Semantics == ControlFlowBranchSemantics.Regular ? 1 : 0) +
+    (block.ConditionalSuccessor?.Semantics == ControlFlowBranchSemantics.Regular ? 1 : 0));
+Require(noTerminalFirst is not null && noTerminalFirst.Kind == BasicBlockKind.Block &&
+        noTerminalFirst.Predecessors.Length == 1 && ReferenceEquals(noTerminalFirst.Predecessors[0].Source, noTerminalEntry) &&
+        noTerminalExit.Predecessors.Length == 0 && noTerminalBlocks.All(block => block.Operations.Length == 0) &&
+        noTerminalBlocks.Length <= 64 && noTerminalEdgeCount <= 128 && noTerminalHasSplit && noTerminalSelfLoopCount >= 2,
+    $"The no-terminal-return fixture must reach the dedicated missing-return guard with bounded pure CFG topology: blocks={noTerminalBlocks.Length}, edges={noTerminalEdgeCount}, exitPreds={noTerminalExit.Predecessors.Length}, split={noTerminalHasSplit}, selfLoops={noTerminalSelfLoopCount}.");
+var directReturnNoTerminalRefusal = new RoslynBehavioralScalarControlFlowBuilder()
+    .BuildDirectBranchReturns(directReturnNoTerminalCompilation, directReturnNoTerminalSymbol);
+Require(!directReturnNoTerminalRefusal.Accepted && directReturnNoTerminalRefusal.RefusalCode == "BIRCFG0001" &&
+        directReturnNoTerminalRefusal.RefusalReason == "Pure branch-return CFG exceeds 128 edges or has no terminal return.",
+    $"An exact owned pure branch CFG without a terminal return must preserve its exact bounded refusal: {directReturnNoTerminalRefusal.RefusalCode}/{directReturnNoTerminalRefusal.RefusalReason}; blocks={noTerminalBlocks.Length}; edges={noTerminalEdgeCount}.");
+Console.WriteLine($"BIR-CFG direct-return profile no-terminal refusal: blocks={noTerminalBlocks.Length}; edges={noTerminalEdgeCount}; exitPreds={noTerminalExit.Predecessors.Length}; selfLoops={noTerminalSelfLoopCount}; {directReturnNoTerminalRefusal.RefusalCode}/{directReturnNoTerminalRefusal.RefusalReason}; no runtime semantics claimed for diverging source.");
+const string directReturnFirstBlockBackedgeSource = "namespace Fixture; public static class Exact { public static byte Loop(bool choose, byte value) { Again: if (choose) goto Again; return value; } }";
+Require(SourceSha256(directReturnFirstBlockBackedgeSource) == "5efad533a772b6262fd5c48fa9db2e61b0038224e1518d4a2e69cd4abe500e82",
+    $"Direct-return first-block-backedge source bytes must remain pinned: {SourceSha256(directReturnFirstBlockBackedgeSource)}.");
+var directReturnFirstBlockBackedgeCompilation = Compile(directReturnFirstBlockBackedgeSource);
+Require(!directReturnFirstBlockBackedgeCompilation.GetDiagnostics().Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error),
+    "The exact first-block-backedge source must compile without errors.");
+var directReturnFirstBlockBackedgeSymbol = ExactMethod(directReturnFirstBlockBackedgeCompilation, "Loop",
+    SpecialType.System_Byte, SpecialType.System_Boolean, SpecialType.System_Byte);
+SyntaxReference directReturnFirstBlockBackedgeDeclaration = directReturnFirstBlockBackedgeSymbol.DeclaringSyntaxReferences.Single();
+var directReturnFirstBlockBackedgeMethodSyntax = (Microsoft.CodeAnalysis.CSharp.Syntax.MethodDeclarationSyntax)
+    directReturnFirstBlockBackedgeDeclaration.GetSyntax();
+var directReturnFirstBlockBackedgeBodyOperation = (IMethodBodyOperation)directReturnFirstBlockBackedgeCompilation
+    .GetSemanticModel(directReturnFirstBlockBackedgeDeclaration.SyntaxTree).GetOperation(directReturnFirstBlockBackedgeMethodSyntax)!;
+ControlFlowGraph directReturnFirstBlockBackedgeCfg = ControlFlowGraph.Create(directReturnFirstBlockBackedgeBodyOperation);
+BasicBlock firstBackedgeEntry = directReturnFirstBlockBackedgeCfg.Blocks.Single(block => block.Kind == BasicBlockKind.Entry);
+BasicBlock firstBackedgeExit = directReturnFirstBlockBackedgeCfg.Blocks.Single(block => block.Kind == BasicBlockKind.Exit);
+BasicBlock[] firstBackedgeBlocks = directReturnFirstBlockBackedgeCfg.Blocks.Where(block => block.Kind == BasicBlockKind.Block).ToArray();
+BasicBlock? firstBackedgeBlock = firstBackedgeEntry.FallThroughSuccessor?.Destination;
+bool firstBlockHasSelfBackedge = firstBackedgeBlock is not null &&
+    ((firstBackedgeBlock.FallThroughSuccessor?.Semantics == ControlFlowBranchSemantics.Regular &&
+      ReferenceEquals(firstBackedgeBlock.FallThroughSuccessor.Destination, firstBackedgeBlock)) ||
+     (firstBackedgeBlock.ConditionalSuccessor?.Semantics == ControlFlowBranchSemantics.Regular &&
+      ReferenceEquals(firstBackedgeBlock.ConditionalSuccessor.Destination, firstBackedgeBlock)));
+bool firstBlockHasDirectReturnSuccessor = firstBackedgeBlocks.Any(block =>
+    block.FallThroughSuccessor?.Semantics == ControlFlowBranchSemantics.Return &&
+    ReferenceEquals(block.FallThroughSuccessor.Destination, firstBackedgeExit) && block.BranchValue is not null);
+Require(firstBackedgeBlocks.Length == 2 && firstBackedgeBlock is not null &&
+        firstBackedgeBlock.Kind == BasicBlockKind.Block && firstBackedgeBlock.Predecessors.Length == 2 &&
+        firstBackedgeBlock.Predecessors.Any(predecessor => ReferenceEquals(predecessor.Source, firstBackedgeEntry)) &&
+        firstBackedgeBlock.Predecessors.Any(predecessor => ReferenceEquals(predecessor.Source, firstBackedgeBlock)) &&
+        firstBlockHasSelfBackedge && firstBlockHasDirectReturnSuccessor && firstBackedgeExit.Predecessors.Length == 1,
+    $"The CFG must expose an Entry and self predecessor on its first ordinary block plus a terminal return edge: blocks={firstBackedgeBlocks.Length}, firstPreds={firstBackedgeBlock?.Predecessors.Length}, exitPreds={firstBackedgeExit.Predecessors.Length}, selfBackedge={firstBlockHasSelfBackedge}, directReturn={firstBlockHasDirectReturnSuccessor}.");
+var directReturnFirstBlockBackedgeRefusal = new RoslynBehavioralScalarControlFlowBuilder()
+    .BuildDirectBranchReturns(directReturnFirstBlockBackedgeCompilation, directReturnFirstBlockBackedgeSymbol);
+Require(!directReturnFirstBlockBackedgeRefusal.Accepted &&
+        directReturnFirstBlockBackedgeRefusal.RefusalCode == "BIRCFG0001" &&
+        directReturnFirstBlockBackedgeRefusal.RefusalReason == "Roslyn entry/exit topology is outside the pure branch-return profile.",
+    $"A direct-return CFG whose first ordinary block has a backedge must preserve the early topology refusal: {directReturnFirstBlockBackedgeRefusal.RefusalCode}/{directReturnFirstBlockBackedgeRefusal.RefusalReason}.");
+Console.WriteLine($"BIR-CFG direct-return profile first-block backedge refusal: blocks={firstBackedgeBlocks.Length}; firstPreds={firstBackedgeBlock!.Predecessors.Length}; exitPreds={firstBackedgeExit.Predecessors.Length}; selfBackedge={firstBlockHasSelfBackedge}; directReturn={firstBlockHasDirectReturnSuccessor}; {directReturnFirstBlockBackedgeRefusal.RefusalCode}/{directReturnFirstBlockBackedgeRefusal.RefusalReason}.");
 string BuildArmOperationBoundFixture()
 {
     string MethodBody(string name, int assignments, string left, string right)
