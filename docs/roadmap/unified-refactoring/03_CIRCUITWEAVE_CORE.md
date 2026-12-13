@@ -6,7 +6,7 @@
 
 U2 для диагностического r3 остаётся **NotRun**, sdkClosureComplete=false. HardwareBridge и Core ждут контракта ADR-0028 для capture, затем восстанавливают Roslyn по фактическим входам, выбирают owned symbol и связывают request, intent и companions. Strict binder сохраняет CWHLS1017.
 
-В U4/S1 общий упорядоченный typed result boundary и materializer развиваются на ограниченных синтетических примерах. Следующий функциональный выход — единая много выходная ALU со сверкой реально эмитированного RTL. Эквивалентность actual Ops.ADC и ordered effects подтверждается отдельно. U3 открыта до scoped validation, emission, публикации и загрузки. [Текущие результаты](../../current/STATUS.md).
+В U4/S1 общий materializer и HW/Comb writer проверены на синтетической ALU до SystemVerilog. [Изолированный RTL и exhaustive replay](../../current/U4-20261213-rtl.md). Следующий шаг — повтор на другом синтетическом алгоритме и проверка совместимости CFG. Эквивалентность actual Ops.ADC и ordered effects подтверждается отдельно. U3 открыта до scoped validation, emission, публикации и загрузки.
 
 ## План и зависимости
 

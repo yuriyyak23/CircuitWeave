@@ -3,6 +3,7 @@
     <PackageReference Include="Microsoft.CodeAnalysis" />
   </ItemGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="CircuitWeave.CWINT06.SyntheticAluRtl" />
     <ProjectReference Include="../CircuitWeave.Backend.Abstractions/CircuitWeave.Backend.Abstractions.csproj" />
   </ItemGroup>
 </Project>

@@ -16,7 +16,7 @@
 
 ## Текущая очередь
 
-1. **U4/S1.** Довести общий маршрут для ограниченной много выходной ALU с flags: typed Roslyn CFG/SSA, упорядоченная сигнатура результатов, общий materializer, canonical HWIR, фактически эмитированный RTL и независимая exhaustive verification. Сопоставлять эквивалентные формы C# и алгоритм вне 8080. [Срезы и регрессии](08_SEMANTIC_SLICES.md).
+1. **U4/S1.** [Изолированный RTL и exhaustive replay](../../current/U4-20261213-rtl.md) закрывают синтетический пример AddWithSelectedCarry. Дальше перенести тот же порядок проверок на другие типизированные CFG и проверить совместимость отказов до объединения специализированных builders. Actual ADC остаётся отдельной задачей U2/U5.
 2. **U2.** Параллельно завершить свежий снимок emu8080. Диагностический r3 подтвердил restore и запуск Csc. Упорядоченная привязка путей и байтов /analyzerconfig и их потребление остаются **NotEstablished**, U2 — **NotRun**, sdkClosureComplete=false. HardwareBridge Capture и Core Contracts/Trust вместе с Windows Host рассматривают ADR-0028 и повторяют capture на свежих входах после принятия механизма. [Core STATUS](../../current/STATUS.md).
 3. **U3.** Core Producer и HardwareBridge сверяют validated canonical HWIR, pins и requested/effective mode, выполняют native emission и атомарную публикацию. Studio Integration проверяет штатный non-WinUI loader, отказ и отмену. Для диагностического r3 HWIR, RTL и loader — **NotRun**, Source→RTL — **Unmapped**. Для signed v3 нужен контракт на конкретную декларацию и endpoint. [Пакеты U0–U8](07_EXECUTION_PACKAGES.md).
 4. **U5–U8.** Ordered effects развивать в рамках ADR-0020 и предложений к ADR-0030. Следующие срезы идут по зависимостям state → memory → scheduling → composition → channels. Engineering фиксирует replay и session lock. Qualification ведётся по конкретному готовому scope.
@@ -65,7 +65,7 @@ U4 начинается параллельно U2–U3 на независимы
 [M6 — независимая verification, M8 — публикация и handoff](05_TRACEABILITY.md). M6-P по запросу относится к конкретному запуску, а проверка новой семантики обязательна при разработке. M6-Q/M8-Q требуют применимой независимой приёмки.
 
 
-[Отчёт U4/S1](../../current/U4-20261213-mlir.md) отделяет проверенный синтетический маршрут до MLIR от открытой нативной проверки и нового импорта emu8080.
+[Срез до MLIR](../../current/U4-20261213-mlir.md) и последующая [проверка SystemVerilog](../../current/U4-20261213-rtl.md) относятся к синтетическим входам.
 
 ## История
 

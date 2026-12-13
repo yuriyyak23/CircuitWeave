@@ -27,7 +27,7 @@ internal static class AluPortInventory
 
     private static readonly Regex PortDeclaration = new(
         @"^(?:(input|output|inout)\s+)?(?:(wire|tri|reg|logic|bit)\s+)?(?:(signed|unsigned)\s+)?(?:\[\s*(-?\d+)\s*:\s*(-?\d+)\s*\]\s*)?([A-Za-z_$][A-Za-z0-9_$]*)$",
-        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     public static void Validate(string rtl)
     {
@@ -40,6 +40,14 @@ internal static class AluPortInventory
         Match module = modules[0];
         if (!string.Equals(module.Groups[1].Value, ModuleName, StringComparison.Ordinal))
             Reject($"Expected module '{ModuleName}', found '{module.Groups[1].Value}'.");
+
+        MatchCollection endModules = Regex.Matches(masked, @"\bendmodule\b", RegexOptions.CultureInvariant);
+        if (endModules.Count != 1)
+            Reject($"Expected exactly one module terminator, found {endModules.Count}.");
+        int contentEnd = endModules[0].Index + endModules[0].Length;
+        if (!string.IsNullOrWhiteSpace(masked[..module.Index]) ||
+            !string.IsNullOrWhiteSpace(masked[contentEnd..]))
+            Reject("Found non-comment text outside the module.");
 
         int open = masked.IndexOf('(', module.Index + module.Length - 1);
         int close = FindClosingParenthesis(masked, open);
@@ -54,7 +62,7 @@ internal static class AluPortInventory
         if (string.IsNullOrWhiteSpace(portText))
             Reject("The module has no ANSI ports.");
 
-        List<(string Name, string Direction, int Width, bool Signed)> ports = ParsePorts(portText);
+        List<(string Name, string Direction, int Width, bool Signed, string? Range)> ports = ParsePorts(portText);
         if (ports.Count != ExpectedPorts.Length)
             Reject($"Expected {ExpectedPorts.Length} ports, found {ports.Count}.");
 
@@ -64,7 +72,8 @@ internal static class AluPortInventory
             var actual = ports[i];
             if (!string.Equals(actual.Name, expected.Name, StringComparison.Ordinal) ||
                 !string.Equals(actual.Direction, expected.Direction, StringComparison.Ordinal) ||
-                actual.Width != expected.Width || actual.Signed)
+                actual.Width != expected.Width || actual.Signed ||
+                (expected.Width == 8 ? actual.Range != "7:0" : actual.Range is not null))
             {
                 Reject($"Port {i} must be {expected.Direction} {expected.Name} with width {expected.Width}; " +
                        $"found {actual.Direction} {actual.Name} with width {actual.Width}" +
@@ -97,13 +106,14 @@ internal static class AluPortInventory
             "extra module");
     }
 
-    private static List<(string Name, string Direction, int Width, bool Signed)> ParsePorts(string portText)
+    private static List<(string Name, string Direction, int Width, bool Signed, string? Range)> ParsePorts(string portText)
     {
         string[] declarations = portText.Split(',');
-        List<(string Name, string Direction, int Width, bool Signed)> result = new(declarations.Length);
+        List<(string Name, string Direction, int Width, bool Signed, string? Range)> result = new(declarations.Length);
         string? inheritedDirection = null;
         int inheritedWidth = 1;
         bool inheritedSigned = false;
+        string? inheritedRange = null;
 
         foreach (string declaration in declarations)
         {
@@ -119,6 +129,7 @@ internal static class AluPortInventory
                 inheritedDirection = direction;
                 inheritedWidth = 1;
                 inheritedSigned = false;
+                inheritedRange = null;
             }
             else
             {
@@ -126,14 +137,15 @@ internal static class AluPortInventory
             }
 
             bool hasRange = match.Groups[4].Success;
-            bool signed = match.Groups[3].Success &&
-                          string.Equals(match.Groups[3].Value, "signed", StringComparison.OrdinalIgnoreCase);
+            bool signed = match.Groups[3].Success && match.Groups[3].Value == "signed";
             int width = 1;
+            string? range = null;
             if (hasRange)
             {
                 int left = int.Parse(match.Groups[4].Value, System.Globalization.CultureInfo.InvariantCulture);
                 int right = int.Parse(match.Groups[5].Value, System.Globalization.CultureInfo.InvariantCulture);
                 width = checked(Math.Abs(left - right) + 1);
+                range = $"{left}:{right}";
             }
 
             // ANSI comma groups inherit their direction and packed range when the next
@@ -142,16 +154,18 @@ internal static class AluPortInventory
             {
                 width = inheritedWidth;
                 signed = inheritedSigned;
+                range = inheritedRange;
             }
             else
             {
                 inheritedWidth = width;
                 inheritedSigned = signed;
+                inheritedRange = range;
             }
 
             if (direction.Length == 0)
                 Reject($"Port '{match.Groups[6].Value}' has no ANSI direction.");
-            result.Add((match.Groups[6].Value, direction, width, signed));
+            result.Add((match.Groups[6].Value, direction, width, signed, range));
         }
 
         return result;
@@ -168,7 +182,7 @@ internal static class AluPortInventory
         if (close < 0)
             throw new InvalidDataException("Self-test could not find the end of the port list.");
 
-        List<string> parts = rtl[(open + 1)..close].Split(',').Select(part => part.Trim()).ToList();
+        List<string> parts = masked[(open + 1)..close].Split(',').Select(part => part.Trim()).ToList();
         rewrite(parts);
         string replacement = string.Join(", ", parts);
         return rtl[..(open + 1)] + replacement + rtl[close..];

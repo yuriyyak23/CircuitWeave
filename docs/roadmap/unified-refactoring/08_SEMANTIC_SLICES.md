@@ -103,7 +103,7 @@ This trace extends the existing Phase 00–07 / S0–S8 map for the review's ten
 **Generalization acceptance criterion:** require at least one held-out semantically equivalent source form to pass through existing generic semantic capabilities without adding a production whole-method shape recognizer. Pattern recognition may be an optimization after generic admission or an explicitly bounded compatibility guard with preserved refusal behavior; it must not be the sole admission path. Record the held-out form's exact source/symbol, independent oracle, semantic mutations, and refusals alongside the existing S1 gates.
 
 
-[Отчёт U4/S1](../../current/U4-20261213-mlir.md) фиксирует проверенный диагностический переход от CFG до текста MLIR. Сохранять ordered ABI отдельно от сортировки портов v0.1. Для следующего шага сверить весь RTL-интерфейс и 131 072 строки с pinned DUT, включая отрицательную мутацию CY/AC. Расширение scalar admission и перенос доказательств на Ops.ADC исключены.
+[Изолированный RTL и exhaustive replay](../../current/U4-20261213-rtl.md) дополняют [проверку до MLIR](../../current/U4-20261213-mlir.md). Для AddWithSelectedCarry сохранить проверку ordered ABI отдельно от сортировки v0.1, всех 131 072 строк и двух RTL-мутаций. Следующий профиль требует собственного source/symbol, HWIR, RTL и oracle. Перенос доказательств на Ops.ADC исключён.
 
 ### S1 common typed function results and materialization · advisory TODO
 

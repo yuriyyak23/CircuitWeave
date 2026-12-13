@@ -1,5 +1,10 @@
 # Current CircuitWeave HLS status
 
+## U4/S1 · CW-INT-06/11 · 2026-12-13 · isolated RTL passed, SyntheticOnly
+
+[Run and replay instructions](U4-20261213-rtl.md). CIRCT firtool 1.165.0 emitted the six-output `synthetic_selected_carry_alu` from validated HWIR via pinned MLIR. Icarus/VVP passed all 131,072 vectors. Inverting CY and exchanging CY/AC each compiled successfully and failed simulation at the predicted first mismatch. A second checker recomputed every row. The [native log](../../artifacts/csharp-hls/contract-verifications/20261213-u4-alu-rtl-cbba2663/native.log) and [receipt](../../artifacts/csharp-hls/contract-verifications/20261213-u4-alu-rtl-cbba2663/run.json) supersede the earlier RTL NotRun only for this fixture. Prototype/CandidateOnly, NotAdmitted. Actual ADC NotEstablished, signed lineage Unmapped, new Studio import and Q NotRun.
+
+
 ## U4/S1 · CW-INT-06 · 2026-12-13 · SyntheticOnly
 
 [Cycle report, commands, owners and byte inventory](U4-20261213-mlir.md). The common HW/Comb writer now lowers ordered multi-result synthetic CFGs. Compiled C#, path-based BIR, validated canonical HWIR and an independent MLIR text evaluator agreed on 131,072 inputs per method for the six-output ALU, two-return selector and two forms of a byte limiter. Native CIRCT and RTL simulation remain NotRun. Source→RTL Unmapped. The nine outputs matched the isolated LF build. The separate historical GetValue r3 UIv2 checks passed 18/18 and 48/48. Diagnostic emu8080 r3 inventory matched 114/114, U2 NotRun pending ADR-0028. Runtime audit exit 2. [CI](CI-20261213-cycle.md) · [U8](U8-20261213-cycle.md).

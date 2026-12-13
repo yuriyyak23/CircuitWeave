@@ -14,6 +14,7 @@ VECTOR_COUNT = 131_072
 LINE_BYTES = 9
 EXPECTED_SHA256 = "b3848c05c1c8548428ebfd17e126c10d55382ccffba34a5a7e30e7f0061fbf81"
 PASS_MARKER = "PASS-SYNTHETIC-ALU-131072"
+FINISH_LINE = "/input/testbench.sv:26: $finish called at 131072 (1s)"
 MISMATCH = re.compile(r"Mismatch at ([0-9]+) expected=([0-9a-fA-F]+) got=([0-9a-fA-F]+)")
 
 
@@ -85,13 +86,18 @@ def load_vectors(path: Path) -> tuple[bytes, list[int]]:
 
 def check_positive_log(path: Path) -> None:
     text = read_log(path)
-    if text.count(PASS_MARKER) != 1:
-        fail(f"{path.name} must contain exactly one {PASS_MARKER} marker")
-    if MISMATCH.search(text) or re.search(r"\b(?:FATAL|ERROR):", text, re.IGNORECASE):
-        fail(f"{path.name} contains a simulator failure despite the pass marker")
+    lines = text.splitlines()
+    if lines != [PASS_MARKER, FINISH_LINE]:
+        fail(f"{path.name} must contain exactly the pass marker and expected $finish line")
 
 
-def check_mutant_log(path: Path, rows: list[int]) -> None:
+def check_mutant_log(
+    path: Path,
+    rows: list[int],
+    expected_index: int,
+    expected_output: int,
+    mutated_output: int,
+) -> None:
     text = read_log(path)
     if PASS_MARKER in text:
         fail(f"{path.name} unexpectedly contains the positive pass marker")
@@ -102,6 +108,8 @@ def check_mutant_log(path: Path, rows: list[int]) -> None:
     index = int(match.group(1), 10)
     expected = int(match.group(2), 16)
     got = int(match.group(3), 16)
+    if "FATAL:" not in text[: match.start()]:
+        fail(f"{path.name} mismatch is not reported as a simulator fatal error")
     if not 0 <= index < VECTOR_COUNT:
         fail(f"mutant mismatch index {index} is outside the vector table")
     vector_expected = rows[index] & 0x1FFF
@@ -112,6 +120,11 @@ def check_mutant_log(path: Path, rows: list[int]) -> None:
         )
     if got == expected:
         fail(f"mutant log reports matching values at {index}")
+    if (index, expected, got) != (expected_index, expected_output, mutated_output):
+        fail(
+            f"{path.name} first failure is {index}/{expected:04x}/{got:04x}, "
+            f"expected {expected_index}/{expected_output:04x}/{mutated_output:04x}"
+        )
 
 
 def read_log(path: Path) -> str:
@@ -123,16 +136,18 @@ def read_log(path: Path) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("output_directory", type=Path, help="directory containing the three pinned run files")
+    parser.add_argument("output_directory", type=Path, help="directory containing vectors and three simulator logs")
     args = parser.parse_args()
     directory = args.output_directory
 
     raw, rows = load_vectors(directory / "alu-vectors.hex")
     check_positive_log(directory / "positive.stdout")
-    check_mutant_log(directory / "mutant.stdout", rows)
+    check_mutant_log(directory / "mutant.stdout", rows, 0, 0x0005, 0x0015)
+    check_mutant_log(directory / "swap.stdout", rows, 31, 0x0208, 0x0210)
     print(
         f"PASS independent vectors={len(rows)} bytes={len(raw)} "
-        f"sha256={hashlib.sha256(raw).hexdigest()} positive={PASS_MARKER} mutant=detected"
+        f"sha256={hashlib.sha256(raw).hexdigest()} positive={PASS_MARKER} "
+        "mutant=0:0005->0015 swap=31:0208->0210"
     )
     return 0
 
