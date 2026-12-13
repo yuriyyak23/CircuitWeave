@@ -16,6 +16,8 @@ The public `PrototypeLinuxRtlCandidateVerifierV1.VerifyAsync` remains GetLow-spe
 
 Рабочий приоритет capture — воспроизвести фактические входы отдельного узла, связать их с запущенным Csc и предоставить Core проверяемый пакет. ADR-0028 требует решения владельцев Capture, Core Contracts/Trust и Windows Host по стабильному path/byte binding упорядоченных /analyzerconfig operands и доказательству потребления. Повторить на свежем frozen run с применимой V2 inventory и pins. Для ALU emitter нужен закреплённый изолированный профиль, поддерживающий несколько выходов. Проверять точный архив и per-file pins перед запуском. [Core STATUS](../../current/STATUS.md).
 
+**2026-12-13 follow-up:** a separate nine-file `emu8080.Core` source-only package was created and byte-rehashed ([manifest and archive receipt](../../current/U8-next-20261213.md)). It establishes exact copied source/project/template bytes only; it has no repository revision pin, excludes stale SDK-9 restore assets, and does not attest Csc, `/analyzerconfig` consumption or compiler closure. U2 remains `NotRun` and ADR-0028 remains pending. Retry only after the recorded owner dispositions and approved same-run observer/package mechanism are available; do not treat source-only pins or prior diagnostic Csc task logs as that evidence.
+
 ### U0 — воспроизводимая база и сборка
 
 - Зафиксировать revision и dirty state, SDK/CLI, проектный граф, реальные Compile/reference/analyzer inputs и выбранную конфигурацию.

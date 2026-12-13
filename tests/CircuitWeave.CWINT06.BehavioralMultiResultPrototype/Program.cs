@@ -704,6 +704,21 @@ Require(genericRoundTripValidation.Accepted && genericRoundTripValidation.Valida
             .SequenceEqual(genericCanonicalHwirBytes),
     "Generic diagnostic HWIR did not round-trip and revalidate byte-identically.");
 
+// Exercise the common materializer's ordered output contract independently of MapToHwir.
+BehavioralHwirOutputBinding[] genericSwappedBindings = diagnosticMaterializationOptions.OrderedOutputs.ToArray();
+genericSwappedBindings[1] = genericSwappedBindings[1] with { PortName = genericSwappedBindings[2].PortName };
+genericSwappedBindings[2] = genericSwappedBindings[2] with { PortName = diagnosticMaterializationOptions.OrderedOutputs[1].PortName };
+BehavioralFunctionHwirMaterializationResult genericSwappedMaterialization =
+    BehavioralFunctionHwirMaterializer.Materialize(syntheticPureBoundary,
+        diagnosticMaterializationOptions with { OrderedOutputs = genericSwappedBindings });
+Require(genericSwappedMaterialization.Accepted && genericSwappedMaterialization.Design is not null,
+    "Common materializer should retain structurally valid same-width output-port mutation for semantic detection.");
+HwValidationResult genericSwappedValidation = hwirValidator.Validate(genericSwappedMaterialization.Design!);
+Require(genericSwappedValidation.Accepted && genericSwappedValidation.Validated is not null,
+    "Common materializer's same-width output mutation should remain structurally valid for oracle detection.");
+Func<IReadOnlyDictionary<string, ulong>, IReadOnlyDictionary<string, ulong>> evaluateGenericSwappedHwir =
+    CompileHwirEvaluator(genericSwappedValidation.Validated!.Design.Modules.Single());
+
 BehavioralFunctionHwirMaterializationResult unprovenMaterialization =
     BehavioralFunctionHwirMaterializer.Materialize(multiBoundary, diagnosticMaterializationOptions);
 Require(!unprovenMaterialization.Accepted && unprovenMaterialization.Design is null &&
@@ -2171,6 +2186,7 @@ static (byte Result, bool Carry, bool AuxCarry, bool Zero, bool Sign, bool Parit
 var evaluateExpression = CompileBirOracle(multiBoundary);
 long comparisons = 0;
 bool swappedFlagMutationDetected = false;
+bool genericSwappedOutputMutationDetected = false;
 bool invertedCarryMutationDetected = false;
 for (int a = 0; a <= byte.MaxValue; a++)
 for (int b = 0; b <= byte.MaxValue; b++)
@@ -2200,6 +2216,9 @@ for (int carryIn = 0; carryIn < 2; carryIn++)
     ulong[] actualGenericHwir = outputNames.Select(name => genericHwirValues[name]).ToArray();
     Require(actualGenericHwir.SequenceEqual(expectedBits),
         $"Generic diagnostic HWIR model mismatch for {a},{b},{incoming}: got {string.Join(',', actualGenericHwir)} expected {string.Join(',', expectedBits)}.");
+    IReadOnlyDictionary<string, ulong> genericSwappedValues = evaluateGenericSwappedHwir(hwirInputs);
+    genericSwappedOutputMutationDetected |= outputNames.Select(name => genericSwappedValues[name])
+        .Where((value, index) => value != expectedBits[index]).Any();
     IReadOnlyDictionary<string, ulong> swappedValues = evaluateSwappedHwir(hwirInputs);
     swappedFlagMutationDetected |= swappedValues["cy"] != expectedBits[1] || swappedValues["ac"] != expectedBits[2];
     IReadOnlyDictionary<string, ulong> invertedValues = evaluateInvertedCarryHwir(hwirInputs);
@@ -2207,6 +2226,8 @@ for (int carryIn = 0; carryIn < 2; carryIn++)
     comparisons++;
 }
 Require(swappedFlagMutationDetected, "Exhaustive oracle did not detect the same-width Carry/AuxCarry output misbinding.");
+Require(genericSwappedOutputMutationDetected,
+    "Exhaustive oracle did not detect the common materializer's same-width ordered output binding mutation.");
 Require(invertedCarryMutationDetected, "Exhaustive oracle did not detect the inverted Carry output.");
 
 BehavioralMultiResultOutput[] reorderedOutputs =
@@ -2565,4 +2586,4 @@ Console.WriteLine($"SyntheticOnly held-out arithmetic/flags CFG composition PASS
 Console.WriteLine($"SyntheticOnly Roslyn-extracted held-out arithmetic/flags CFG PASS; oracleComparisons={extractedSelectedCarryComparisons}; birPathCompared=true; mlirTextCompared=true; mlirCyAcMutationDetected=true; returnSites={extractedReturnBlocks.Length}; resultSelectors={extractedSelectedCarryBoundary.Selectors.Count}; blockArguments={extractedSelectedCarryBoundary.Body.BlockArguments.Count}; missingCaptureRefusal={missingCaptureRefused}; wrongCaptureTypeRefusal={wrongCaptureTypeRefused}; malformedSelectorSignatureTypeRefusals=true; canonicalRoundTrip=true; hwirBytes={extractedSelectedCarryBytes.Length}; hwirSha256={Convert.ToHexStringLower(SHA256.HashData(extractedSelectedCarryBytes))}; validatorDigest={extractedSelectedCarryRoundTrip.Validated!.CanonicalDigest}; actualOpsADC=NotEstablished; sourceCapture=NotRun; RTL=NotRun; SourceToRTL=Unmapped; disposition=SyntheticOnly/DiagnosticOnly.");
 Console.WriteLine($"SyntheticOnly Roslyn-extracted two-return tuple CFG PASS; oracleComparisons={twoReturnComparisons}; birPathCompared=true; mlirTextCompared=true; returnSites={twoReturnsBlocks.Length}; resultSelectors={twoReturnsBoundary.Selectors.Count}; canonicalRoundTrip=true; hwirBytes={twoReturnsBytes.Length}; hwirSha256={Convert.ToHexStringLower(SHA256.HashData(twoReturnsBytes))}; validatorDigest={twoReturnsRoundTrip.Validated!.CanonicalDigest}; sourceCapture=NotRun; RTL=NotRun; disposition=SyntheticOnly/DiagnosticOnly.");
 Console.WriteLine($"SyntheticOnly within-return alias CFG PASS; oracleComparisons={duplicateAliasComparisons}; noOptInRefusal=true; partialOptInRefusal=true; bothOptInAccepted=true; separateOutputDrives=true; wrongOutputOrderRefusal=true; wrongTupleArityRefusal=true; canonicalRoundTrip=true; hwirBytes={duplicateAliasCanonicalBytes.Length}; hwirSha256={Convert.ToHexStringLower(SHA256.HashData(duplicateAliasCanonicalBytes))}; validatorDigest={duplicateAliasRoundTrip.Validated!.CanonicalDigest}; disposition=SyntheticOnly.");
-Console.WriteLine($"SyntheticOnly BIR-to-canonical-HWIR 8080-style ALU tuple slice PASS; comparisons={comparisons}; outputs=result/CY/AC/Z/S/P; carryIn=true; byteToIntPromotion=ZeroExtend; resultNarrowing=Truncate; unusedMiddleFormalRetained=true; commonFunctionBoundaryProjection=passed; genericDiagnosticMaterializer=Validated; rawSourceByteAttestation=NotEstablished; unifiedBodyIr=false; aliasMaterialization=NotClaimed; fixtureSha256={fixtureHash}; modelSha256={sourceHash}; builderSha256={builderHash}; materializerSha256={materializerHash}; PEBytes={fixturePe.Length}; PEHash={Convert.ToHexStringLower(SHA256.HashData(fixturePe))}; canonicalHwirBytes={canonicalHwirBytes.Length}; canonicalHwirRawSha256={Convert.ToHexStringLower(SHA256.HashData(canonicalHwirBytes))}; validatorDigest={hwirValidation.Validated.CanonicalDigest}; genericHwirBytes={genericCanonicalHwirBytes.Length}; genericHwirRawSha256={Convert.ToHexStringLower(SHA256.HashData(genericCanonicalHwirBytes))}; genericHwirValidatorDigest={genericRoundTripValidation.Validated.CanonicalDigest}; hwirSemanticMutationDetected=true; carryAuxOutputMisbindingDetected={swappedFlagMutationDetected}; invertedCarryDetected={invertedCarryMutationDetected}; outputOrder/type/ordinal/foreignSymbol refusals=true; effect/nonScalarSignature refusals=true; exactEmu8080Capture=NotRun; OpsADC=NotRun; RTL=NotRun; SourceToRTL=Unmapped; Studio=NotRun; disposition=SyntheticOnly.");
+Console.WriteLine($"SyntheticOnly BIR-to-canonical-HWIR 8080-style ALU tuple slice PASS; comparisons={comparisons}; outputs=result/CY/AC/Z/S/P; carryIn=true; byteToIntPromotion=ZeroExtend; resultNarrowing=Truncate; unusedMiddleFormalRetained=true; commonFunctionBoundaryProjection=passed; genericDiagnosticMaterializer=Validated; genericOrderedOutputMutationDetected={genericSwappedOutputMutationDetected}; rawSourceByteAttestation=NotEstablished; unifiedBodyIr=false; aliasMaterialization=NotClaimed; fixtureSha256={fixtureHash}; modelSha256={sourceHash}; builderSha256={builderHash}; materializerSha256={materializerHash}; PEBytes={fixturePe.Length}; PEHash={Convert.ToHexStringLower(SHA256.HashData(fixturePe))}; canonicalHwirBytes={canonicalHwirBytes.Length}; canonicalHwirRawSha256={Convert.ToHexStringLower(SHA256.HashData(canonicalHwirBytes))}; validatorDigest={hwirValidation.Validated.CanonicalDigest}; genericHwirBytes={genericCanonicalHwirBytes.Length}; genericHwirRawSha256={Convert.ToHexStringLower(SHA256.HashData(genericCanonicalHwirBytes))}; genericHwirValidatorDigest={genericRoundTripValidation.Validated.CanonicalDigest}; hwirSemanticMutationDetected=true; carryAuxOutputMisbindingDetected={swappedFlagMutationDetected}; invertedCarryDetected={invertedCarryMutationDetected}; outputOrder/type/ordinal/foreignSymbol refusals=true; effect/nonScalarSignature refusals=true; exactEmu8080Capture=NotRun; OpsADC=NotRun; RTL=NotRun; SourceToRTL=Unmapped; Studio=NotRun; disposition=SyntheticOnly.");
