@@ -809,6 +809,8 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
                         foreach (IVariableDeclaratorOperation declarator in declarationGroup.Declarations.SelectMany(declaration => declaration.Declarators))
                         {
                             ILocalSymbol local = declarator.Symbol;
+                            if (local.RefKind != RefKind.None)
+                                return Refuse("By-reference local declarations and assignment targets are unsupported.");
                             if (!SymbolEqualityComparer.Default.Equals(local.ContainingSymbol, method) || local.IsConst ||
                                 RoslynBehavioralScalarBuilder.ScalarType(local.Type) is null)
                                 return Refuse("Only method-owned scalar local declarations are supported.");
@@ -821,13 +823,96 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
                         }
                         continue;
                     }
+                    ICompoundAssignmentOperation? compoundAssignment = operation switch
+                    {
+                        IExpressionStatementOperation { Operation: ICompoundAssignmentOperation value } => value,
+                        ICompoundAssignmentOperation value => value,
+                        _ => null
+                    };
+                    if (compoundAssignment is not null)
+                    {
+                        bool isArithmetic = compoundAssignment.OperatorKind is BinaryOperatorKind.Add or BinaryOperatorKind.Subtract;
+                        bool isMultiply = compoundAssignment.OperatorKind == BinaryOperatorKind.Multiply;
+                        bool isBitwise = compoundAssignment.OperatorKind is BinaryOperatorKind.And or BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr;
+                        if ((!isArithmetic && !isMultiply && !isBitwise) || compoundAssignment.OperatorMethod is not null)
+                            return Refuse("Only built-in unchecked addition and subtraction compound assignments are supported.");
+                        if (isBitwise && compoundAssignment.IsChecked)
+                            return Refuse("Checked-context bitwise compound assignments are outside the shared CFG diagnostic profile.");
+                        if (isMultiply && compoundAssignment.IsChecked)
+                            return Refuse("Checked compound multiplication is unsupported.");
+                        if (isArithmetic && compoundAssignment.IsChecked)
+                            return Refuse("Only built-in unchecked addition and subtraction compound assignments are supported.");
+                        if (compoundAssignment.Target is not ILocalReferenceOperation compoundTarget)
+                            return Refuse("Compound arithmetic target must be an exact method-owned scalar local.");
+                        if (compoundTarget.Local.RefKind != RefKind.None)
+                            return Refuse("By-reference local declarations and assignment targets are unsupported.");
+                        if (compoundAssignment.Target.Type is null || compoundAssignment.Value.Type is null ||
+                            compoundAssignment.Type is null ||
+                            !SymbolEqualityComparer.Default.Equals(compoundTarget.Type, compoundAssignment.Type) ||
+                            !SymbolEqualityComparer.Default.Equals(compoundTarget.Local.Type, compoundAssignment.Type) ||
+                            !SymbolEqualityComparer.Default.Equals(compoundAssignment.Value.Type, compoundAssignment.Type) ||
+                            (isMultiply && !SymbolEqualityComparer.Default.Equals(
+                                semanticModel.GetTypeInfo(compoundAssignment.Value.Syntax, cancellationToken).Type,
+                                compoundAssignment.Target.Type)) ||
+                            !compoundAssignment.InConversion.IsIdentity || !compoundAssignment.OutConversion.IsIdentity ||
+                            compoundTarget.Local.IsConst ||
+                            !SymbolEqualityComparer.Default.Equals(compoundTarget.Local.ContainingSymbol, method))
+                        {
+                            string compoundName = compoundAssignment.OperatorKind switch
+                            {
+                                BinaryOperatorKind.Add => "Compound addition",
+                                BinaryOperatorKind.Subtract => "Compound subtraction",
+                                BinaryOperatorKind.Multiply => "Compound multiplication",
+                                BinaryOperatorKind.And => "Compound bitwise AND",
+                                BinaryOperatorKind.Or => "Compound bitwise OR",
+                                _ => "Compound bitwise XOR"
+                            };
+                            return Refuse($"{compoundName} requires an exact local scalar type and identity input/output conversions.");
+                        }
+                        if (RoslynBehavioralScalarBuilder.ScalarType(compoundTarget.Local.Type) is not { } compoundType || compoundType.IsBoolean)
+                        {
+                            string typeName = compoundAssignment.OperatorKind switch
+                            {
+                                BinaryOperatorKind.Add => "Compound addition",
+                                BinaryOperatorKind.Subtract => "Compound subtraction",
+                                BinaryOperatorKind.Multiply => "Compound multiplication",
+                                BinaryOperatorKind.And => "Compound bitwise AND",
+                                BinaryOperatorKind.Or => "Compound bitwise OR",
+                                _ => "Compound bitwise XOR"
+                            };
+                            return Refuse($"{typeName} requires a non-boolean scalar type.");
+                        }
+                        if (isMultiply && compoundTarget.Local.Type.SpecialType is not (
+                                SpecialType.System_Int32 or SpecialType.System_UInt32 or
+                                SpecialType.System_Int64 or SpecialType.System_UInt64))
+                            return Refuse("Compound multiplication requires an exact int32, uint32, int64, or uint64 local.");
+                        if (!current.TryGetValue(compoundTarget.Local, out string? priorValue))
+                            return Refuse("Compound assignment local must be definitely assigned before use.");
+                        string rightValue = Lower(compoundAssignment.Value);
+                        BehavioralOpcode opcode = compoundAssignment.OperatorKind == BinaryOperatorKind.Add
+                            ? BehavioralOpcode.Add : compoundAssignment.OperatorKind == BinaryOperatorKind.Subtract
+                                ? BehavioralOpcode.Subtract : isMultiply
+                                    ? BehavioralOpcode.Multiply : compoundAssignment.OperatorKind switch
+                                {
+                                    BinaryOperatorKind.And => BehavioralOpcode.BitwiseAnd,
+                                    BinaryOperatorKind.Or => BehavioralOpcode.BitwiseOr,
+                                    _ => BehavioralOpcode.BitwiseXor
+                                };
+                        current[compoundTarget.Local] = EmitOperation(opcode,
+                            [priorValue, rightValue], compoundType, compoundAssignment);
+                        continue;
+                    }
                     ISimpleAssignmentOperation? assignment = operation switch
                     {
                         IExpressionStatementOperation { Operation: ISimpleAssignmentOperation value } => value,
                         ISimpleAssignmentOperation value => value,
                         _ => null
                     };
+                    if (assignment?.Target is ILocalReferenceOperation simpleTarget &&
+                        simpleTarget.Local.RefKind != RefKind.None)
+                        return Refuse("By-reference local declarations and assignment targets are unsupported.");
                     if (assignment is { IsRef: false } && assignment.Target is ILocalReferenceOperation target &&
+                        target.Local.RefKind == RefKind.None &&
                         SymbolEqualityComparer.Default.Equals(target.Type, assignment.Value.Type) &&
                         SymbolEqualityComparer.Default.Equals(target.Local.Type, assignment.Value.Type) &&
                         !target.Local.IsConst &&

@@ -32,6 +32,10 @@
       "expected": "refuse"
     },
     {
+      "id": "unknown-contract-version",
+      "expected": "refuse"
+    },
+    {
       "id": "out-of-order-phase",
       "expected": "refuse"
     },
@@ -45,6 +49,10 @@
     },
     {
       "id": "duplicate-json-property",
+      "expected": "refuse"
+    },
+    {
+      "id": "unknown-json-property",
       "expected": "refuse"
     },
     {
@@ -69,6 +77,34 @@
     },
     {
       "id": "csc-defines-mismatch",
+      "expected": "refuse"
+    },
+    {
+      "id": "missing-analyzerconfig-row",
+      "expected": "refuse"
+    },
+    {
+      "id": "extra-analyzerconfig-row",
+      "expected": "refuse"
+    },
+    {
+      "id": "missing-analyzerconfig-artifact",
+      "expected": "refuse"
+    },
+    {
+      "id": "analyzerconfig-response-path-mismatch",
+      "expected": "refuse"
+    },
+    {
+      "id": "analyzerconfig-byte-sha-mismatch",
+      "expected": "refuse"
+    },
+    {
+      "id": "analyzerconfig-byte-length-mismatch",
+      "expected": "refuse"
+    },
+    {
+      "id": "extra-analyzerconfig-artifact",
       "expected": "refuse"
     }
   ]

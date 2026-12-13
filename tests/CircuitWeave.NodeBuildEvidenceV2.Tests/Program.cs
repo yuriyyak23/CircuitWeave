@@ -4,6 +4,11 @@ using System.Text.Json.Nodes;
 using CircuitWeave.Cli;
 
 string fixtureRoot = Path.Combine(AppContext.BaseDirectory, "Fixtures");
+JsonArray refusalCases = JsonNode.Parse(File.ReadAllBytes(Path.Combine(fixtureRoot, "refusal-matrix.synthetic-not-8080.json")))!["cases"]!.AsArray();
+string[] refusalIds = refusalCases.Select(item => (string)item!["id"]!).ToArray();
+Require(refusalIds.Length == 26 && refusalIds.Distinct(StringComparer.Ordinal).Count() == refusalIds.Length,
+    "shared refusal matrix must contain 26 unique cases");
+Require(refusalCases.All(item => (string?)item!["expected"] == "refuse"), "refusal matrix contains a non-refusal disposition");
 V2Case source = LoadCase(fixtureRoot);
 Require(CSharpHlsNodeBuildEvidenceV2Reader.TryRead(source.ObservationBytes, source.RootBytes.RunManifest,
     source.RootBytes.Project, source.RootBytes.ProjectAssets, source.RootBytes.TargetInputCapture,
@@ -14,6 +19,13 @@ Require(accepted is { Qualification: "DiagnosticOnly", Admission: "NotAdmitted",
     PhaseCount: 5, Correlation: "PinnedResponseParsed;OrderedInputPathsMatched;RetainedBytesVerified" }, "positive result incomplete or promoted");
 Require(accepted!.Limitations.Contains("CscConsumptionNotEstablished", StringComparison.Ordinal), "Csc consumption limitation missing");
 Require(accepted.Limitations.Contains("AnalyzerRuntimeDependencyClosureNotEvaluated", StringComparison.Ordinal), "analyzer closure limitation missing");
+JsonObject analyzerConfigRow = source.Observation["finalCompilerInputs"]!["analyzerConfigs"]![0]!.AsObject();
+string analyzerConfigPath = (string)analyzerConfigRow["stagedPath"]!;
+byte[] analyzerConfigBytes = source.RetainedBytes[analyzerConfigPath].ToArray();
+Require((string?)analyzerConfigRow["compilerPath"] == @"C:\fixture\configs\.globalconfig" &&
+    (string?)analyzerConfigRow["sha256"] == Sha(analyzerConfigBytes) &&
+    (int?)analyzerConfigRow["byteLength"] == analyzerConfigBytes.Length,
+    "positive AnalyzerConfig row is not pinned to its response path and retained bytes");
 
 ExpectRefusal("staged-byte-mutation", source, item => item.RetainedBytes["retained/compile/sample.cs"] = "mutated source bytes"u8.ToArray());
 ExpectRefusal("compiler-path-mismatch", source, item => item.Observation["finalCompilerInputs"]!["compile"]![0]!["compilerPath"] = "C:\\fixture\\source\\Other.cs");
@@ -30,6 +42,7 @@ ExpectRefusal("out-of-order-phase", source, item =>
 ExpectRefusal("qualification-promotion", source, item => item.Observation["qualification"] = "Engineering");
 ExpectRefusal("admission-promotion", source, item => item.Observation["admission"] = "Admitted");
 ExpectRefusal("unknown-contract-version", source, item => item.Observation["schema"] = "circuitweave.csharp-hls-node-build-evidence/v3");
+ExpectRefusal("unknown-json-property", source, item => item.Observation["unexpected"] = true);
 V2Case pinnedUnknownVersion = Clone(source);
 pinnedUnknownVersion.Observation["schema"] = "circuitweave.csharp-hls-node-build-evidence/v3";
 pinnedUnknownVersion.ObservationBytesRefresh();
@@ -43,6 +56,54 @@ ExpectRefusal("csc-captured-path-mismatch", source, item => ReplaceCapture(item,
 ExpectRefusal("csc-captured-row-sha-mismatch", source, item => ReplaceCapture(item, "3ba07263bda5311d06b8bfa4928fd1c3e1c9bb09fe7a2d9333dfebdaf0267e90", new string('0', 64)));
 ExpectRefusal("csc-captured-row-length-mismatch", source, item => ReplaceCapture(item, "\"bytes\": 30", "\"bytes\": 31"));
 ExpectRefusal("csc-defines-mismatch", source, item => ReplaceCapture(item, "TRACE", "TRACF"));
+ExpectRefusal("missing-analyzerconfig-row", source, item => item.Observation["finalCompilerInputs"]!["analyzerConfigs"]!.AsArray().Clear());
+ExpectRefusal("extra-analyzerconfig-row", source, item => item.Observation["finalCompilerInputs"]!["analyzerConfigs"]!.AsArray()
+    .Add(item.Observation["finalCompilerInputs"]!["analyzerConfigs"]![0]!.DeepClone()));
+ExpectRefusal("missing-analyzerconfig-artifact", source, item => item.RetainedBytes.Remove(analyzerConfigPath));
+ExpectRefusal("analyzerconfig-response-path-mismatch", source, item =>
+{
+    const string responsePath = "retained/probe.rsp";
+    const string expandedPath = "retained/expanded-argv.json";
+    string responseText = System.Text.Encoding.UTF8.GetString(item.RetainedBytes[responsePath].ToArray());
+    string updatedResponse = responseText.Replace(".globalconfig", ".foobarconfig", StringComparison.Ordinal);
+    Require(!string.Equals(responseText, updatedResponse, StringComparison.Ordinal), "analyzerconfig response path mutation did not apply");
+    SetRetainedArtifact(item, responsePath, System.Text.Encoding.UTF8.GetBytes(updatedResponse));
+
+    string oldExpandedSha = Sha(item.RetainedBytes[expandedPath].ToArray());
+    JsonArray expanded = JsonNode.Parse(item.RetainedBytes[expandedPath].ToArray())!.AsArray();
+    bool changedPath = false;
+    for (int index = 0; index < expanded.Count; index++)
+    {
+        string? argument = expanded[index]?.GetValue<string>();
+        if (argument?.StartsWith("/analyzerconfig:", StringComparison.OrdinalIgnoreCase) != true) continue;
+        expanded[index] = argument.Replace(".globalconfig", ".foobarconfig", StringComparison.Ordinal);
+        changedPath = true;
+    }
+    Require(changedPath, "expanded argv analyzerconfig path mutation did not apply");
+    byte[] updatedExpanded = JsonSerializer.SerializeToUtf8Bytes(expanded);
+    SetRetainedArtifact(item, expandedPath, updatedExpanded);
+    ReplaceCapture(item, oldExpandedSha, Sha(updatedExpanded));
+});
+ExpectRefusal("analyzerconfig-byte-sha-mismatch", source, item =>
+{
+    byte[] bytes = item.RetainedBytes[analyzerConfigPath].ToArray();
+    bytes[^1] ^= 1;
+    item.RetainedBytes[analyzerConfigPath] = bytes;
+});
+ExpectRefusal("analyzerconfig-byte-length-mismatch", source, item =>
+    item.RetainedBytes[analyzerConfigPath] = item.RetainedBytes[analyzerConfigPath].ToArray().Append((byte)' ').ToArray());
+ExpectRefusal("extra-analyzerconfig-artifact", source, item =>
+{
+    const string stagedPath = "retained/configs/extra.globalconfig";
+    byte[] bytes = "is_global = false"u8.ToArray();
+    item.RetainedBytes.Add(stagedPath, bytes);
+    item.Observation["retainedArtifacts"]!.AsArray().Add(new JsonObject
+    {
+        ["sha256"] = Sha(bytes),
+        ["stagedPath"] = stagedPath,
+        ["byteLength"] = bytes.Length
+    });
+});
 
 string rawJson = System.Text.Encoding.UTF8.GetString(source.ObservationBytes);
 string duplicateJson = rawJson.Replace("\"nodeKey\": \"fixture-node/net11.0\"", "\"nodeKey\": \"fixture-node/net11.0\", \"nodeKey\": \"fixture-node/net11.0\"", StringComparison.Ordinal);
@@ -51,7 +112,7 @@ V2Case duplicateProperty = Clone(source);
 duplicateProperty.ObservationBytes = System.Text.Encoding.UTF8.GetBytes(duplicateJson);
 Require(!TryRead(duplicateProperty, out _, out _), "duplicate JSON property accepted");
 
-Console.WriteLine("NodeBuildEvidence v2 shared synthetic fixtures passed: positive fixture and 18 refusal mutations; unsupported contract versions, response/Csc-capture paths, bytes, argv pin, and defines correlate; result remains DiagnosticOnly/NotAdmitted; Csc consumption and analyzer dependency closure are NotEstablished.");
+Console.WriteLine("NodeBuildEvidence v2 shared synthetic fixtures passed: positive fixture and 26 refusal mutations; AnalyzerConfig response paths and retained bytes are pinned, missing/extra rows and artifacts refuse; result remains DiagnosticOnly/NotAdmitted; Csc consumption and analyzer dependency closure are NotEstablished.");
 
 static V2Case LoadCase(string fixtureRoot)
 {
@@ -110,6 +171,24 @@ static void ReplaceArtifact(V2Case item, string stagedPath, byte[] bytes)
     invocationPin["byteLength"] = bytes.Length;
     item.Observation = JsonNode.Parse(JsonSerializer.SerializeToUtf8Bytes(item.Observation))!.AsObject();
     item.ObservationBytesRefresh();
+}
+
+static void SetRetainedArtifact(V2Case item, string stagedPath, byte[] bytes)
+{
+    item.RetainedBytes[stagedPath] = bytes;
+    string sha = Sha(bytes);
+    JsonObject retainedPin = item.Observation["retainedArtifacts"]!.AsArray().Select(node => node!.AsObject())
+        .Single(row => (string)row["stagedPath"]! == stagedPath);
+    retainedPin["sha256"] = sha;
+    retainedPin["byteLength"] = bytes.Length;
+    JsonObject invocation = item.Observation["cscInvocation"]!.AsObject();
+    foreach (string referenceName in new[] { "argvArtifact", "expandedArgvArtifact", "responseArtifact" })
+    {
+        JsonObject reference = invocation[referenceName]!.AsObject();
+        if ((string)reference["stagedPath"]! != stagedPath) continue;
+        reference["sha256"] = sha;
+        reference["byteLength"] = bytes.Length;
+    }
 }
 
 static void ExpectRefusal(string id, V2Case source, Action<V2Case> mutate)

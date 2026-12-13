@@ -516,6 +516,7 @@ const string TwoDiamondCompositionReordered = """
         }
     }
     """;
+const string TwoDiamondRepeatedArmWrite = "namespace Fixture; public static class Exact { public static int SelectComposed(bool outer, bool inner, sbyte left, sbyte right) { int first; int second; if (outer) { first = left + 1; first = right + 2; second = left + 3; } else { first = right + 4; second = left + 5; } if (inner == (first > 0)) { second = second + first; } else { second = second - first; } return first + second; } }";
 const string TwoDiamondCompositionCall = """
     namespace Fixture;
     public static class Exact
@@ -884,6 +885,7 @@ const string TwoLocalBranchJoinUnsupported = """
     }
     """;
 const string FixedDiamondRepeatedArmWrite = "namespace Fixture; public static class Exact { public static int SelectRepeatedWrite(bool condition, sbyte left, sbyte right) { int first; int second; if (condition) { first = left + 1; first = right + 2; second = left + 3; } else { first = right + 4; second = left + 5; } return first + second; } }";
+const string FixedDiamondRepeatedFalseArmWrite = "namespace Fixture; public static class Exact { public static int SelectRepeatedFalseWrite(bool condition, sbyte left, sbyte right) { int first; int second; if (condition) { first = left + 1; second = right + 3; } else { first = right + 4; first = left + 2; second = left + 5; } return first + second; } }";
 const string BranchUnsupported = """
     namespace Fixture;
     public static class Exact
@@ -1458,6 +1460,146 @@ foreach ((string Name, string Source) in new[]
 }
 Console.WriteLine($"BIR-CFG two-diamond composition PASS: two predecessor-indexed joins, first merge feeds both second arms, two source forms each matched {twoDiamondOracleCases} bool × bool × byte × byte vectors; source SHA-256 {SourceSha256(TwoDiamondComposition)} / {SourceSha256(TwoDiamondCompositionReordered)}; edge/constant and valid stale-SSA mutations detected; call/checked/effect/definite-assignment refusals checked.");
 
+Require(SourceSha256(TwoDiamondRepeatedArmWrite) == "1339b139e4e085df2072ab0860df19deca9a792b4ba7f79b4ef1bca8e7f78009",
+    $"The composed two-diamond repeated-write fixture bytes must be pinned: {SourceSha256(TwoDiamondRepeatedArmWrite)}.");
+var twoDiamondRepeatedWriteCompilation = CompileExactSourceBytes(Encoding.UTF8.GetBytes(TwoDiamondRepeatedArmWrite),
+    "fixtures/TwoDiamondRepeatedArmWrite.cs", "TwoDiamondRepeatedArmWrite");
+Require(twoDiamondRepeatedWriteCompilation.GetDiagnostics().All(diagnostic => diagnostic.Severity != DiagnosticSeverity.Error),
+    "The pinned composed repeated-write source must compile cleanly.");
+var twoDiamondRepeatedWriteSymbol = ExactMethod(twoDiamondRepeatedWriteCompilation, "SelectComposed", SpecialType.System_Int32,
+    SpecialType.System_Boolean, SpecialType.System_Boolean, SpecialType.System_SByte, SpecialType.System_SByte);
+SyntaxNode twoDiamondRepeatedWriteDeclaration = twoDiamondRepeatedWriteSymbol.DeclaringSyntaxReferences.Single().GetSyntax();
+IMethodBodyOperation twoDiamondRepeatedWriteBody = (IMethodBodyOperation)twoDiamondRepeatedWriteCompilation
+    .GetSemanticModel(twoDiamondRepeatedWriteDeclaration.SyntaxTree).GetOperation(twoDiamondRepeatedWriteDeclaration)!;
+ControlFlowGraph twoDiamondRepeatedWriteRoslyn = ControlFlowGraph.Create(twoDiamondRepeatedWriteBody);
+BasicBlock[] twoDiamondRepeatedWriteRoslynConditions = twoDiamondRepeatedWriteRoslyn.Blocks
+    .Where(block => block.BranchValue is not null &&
+        block.FallThroughSuccessor?.Semantics == ControlFlowBranchSemantics.Regular &&
+        block.ConditionalSuccessor?.Semantics == ControlFlowBranchSemantics.Regular).OrderBy(block => block.Ordinal).ToArray();
+Require(twoDiamondRepeatedWriteRoslyn.Blocks.Length == 9 &&
+        twoDiamondRepeatedWriteRoslyn.Blocks.Count(block => block.Kind == BasicBlockKind.Entry) == 1 &&
+        twoDiamondRepeatedWriteRoslyn.Blocks.Count(block => block.Kind == BasicBlockKind.Exit) == 1 &&
+        twoDiamondRepeatedWriteRoslynConditions.Length == 2,
+    $"The composed source must form the exact 9-block Roslyn graph with entry/exit and two ordinary conditional blocks; blocks={twoDiamondRepeatedWriteRoslyn.Blocks.Length}, conditions={twoDiamondRepeatedWriteRoslynConditions.Length}.");
+BasicBlock twoDiamondRepeatedWriteFirstCondition = twoDiamondRepeatedWriteRoslynConditions[0];
+BasicBlock twoDiamondRepeatedWriteSecondCondition = twoDiamondRepeatedWriteRoslynConditions[1];
+BasicBlock[] twoDiamondRepeatedWriteFirstArms = [
+    twoDiamondRepeatedWriteFirstCondition.FallThroughSuccessor!.Destination!,
+    twoDiamondRepeatedWriteFirstCondition.ConditionalSuccessor!.Destination!];
+BasicBlock[] twoDiamondRepeatedWriteSecondArms = [
+    twoDiamondRepeatedWriteSecondCondition.FallThroughSuccessor!.Destination!,
+    twoDiamondRepeatedWriteSecondCondition.ConditionalSuccessor!.Destination!];
+BasicBlock twoDiamondRepeatedWriteReturn = twoDiamondRepeatedWriteRoslyn.Blocks.Single(block =>
+    block.BranchValue is not null && block.FallThroughSuccessor?.Semantics == ControlFlowBranchSemantics.Return);
+int[] twoDiamondRepeatedWriteMiddlePredecessors = twoDiamondRepeatedWriteSecondCondition.Predecessors
+    .Where(predecessor => predecessor.Source is not null).Select(predecessor => predecessor.Source!.Ordinal).Order().ToArray();
+int[] twoDiamondRepeatedWriteReturnPredecessors = twoDiamondRepeatedWriteReturn.Predecessors
+    .Where(predecessor => predecessor.Source is not null).Select(predecessor => predecessor.Source!.Ordinal).Order().ToArray();
+Require(twoDiamondRepeatedWriteFirstArms.All(arm => arm.FallThroughSuccessor?.Semantics == ControlFlowBranchSemantics.Regular &&
+            ReferenceEquals(arm.FallThroughSuccessor.Destination, twoDiamondRepeatedWriteSecondCondition)) &&
+        twoDiamondRepeatedWriteMiddlePredecessors.SequenceEqual(twoDiamondRepeatedWriteFirstArms.Select(arm => arm.Ordinal).Order()) &&
+        twoDiamondRepeatedWriteSecondArms.All(arm => arm.FallThroughSuccessor?.Semantics == ControlFlowBranchSemantics.Regular &&
+            ReferenceEquals(arm.FallThroughSuccessor.Destination, twoDiamondRepeatedWriteReturn)) &&
+        twoDiamondRepeatedWriteReturnPredecessors.SequenceEqual(twoDiamondRepeatedWriteSecondArms.Select(arm => arm.Ordinal).Order()) &&
+        twoDiamondRepeatedWriteSecondCondition.BranchValue!.Syntax.ToString().Contains("first", StringComparison.Ordinal),
+    "Roslyn must expose two sequential diamonds with exact two-arm predecessor sets, and the later predicate must read the first diamond's merged local.");
+var twoDiamondRepeatedWriteLegacy = new RoslynBehavioralScalarControlFlowBuilder()
+    .Build(twoDiamondRepeatedWriteCompilation, twoDiamondRepeatedWriteSymbol);
+var twoDiamondRepeatedWriteShared = new RoslynBehavioralScalarControlFlowBuilder()
+    .BuildPureAssignmentCfg(twoDiamondRepeatedWriteCompilation, twoDiamondRepeatedWriteSymbol);
+Require(!twoDiamondRepeatedWriteLegacy.Accepted &&
+        twoDiamondRepeatedWriteLegacy.RefusalCode == "BIRCFG0001" &&
+        twoDiamondRepeatedWriteLegacy.RefusalReason == "Roslyn CFG is outside the single-condition, two-arm, one-join profile." &&
+        twoDiamondRepeatedWriteShared.Accepted && twoDiamondRepeatedWriteShared.Function is { } twoDiamondRepeatedWriteFunction &&
+        new BehavioralScalarIrValidator().Validate(twoDiamondRepeatedWriteFunction, out _),
+    $"The fixed-diamond entry point must refuse this composed topology at its exact six-block gate while shared CFG accepts and validates it: legacy={twoDiamondRepeatedWriteLegacy.RefusalCode}/{twoDiamondRepeatedWriteLegacy.RefusalReason}; shared={twoDiamondRepeatedWriteShared.RefusalCode}/{twoDiamondRepeatedWriteShared.RefusalReason}.");
+BehavioralScalarControlFlowFunction twoDiamondRepeatedWriteFunctionValue = twoDiamondRepeatedWriteShared.Function!;
+BehavioralBasicBlock[] twoDiamondRepeatedWriteBIRConditions = twoDiamondRepeatedWriteFunctionValue.Blocks
+    .Where(block => block.Terminator.Kind == BehavioralTerminatorKind.ConditionalBranch).ToArray();
+Require(twoDiamondRepeatedWriteFunctionValue.Blocks.Count == 7 && twoDiamondRepeatedWriteBIRConditions.Length == 2 &&
+        twoDiamondRepeatedWriteFunctionValue.Blocks.Count(block => block.Terminator.Kind == BehavioralTerminatorKind.Branch) == 4 &&
+        twoDiamondRepeatedWriteFunctionValue.BlockArguments.Count == 3,
+    $"Shared BIR must retain two sequential diamonds, four arm edges and three predecessor-indexed merges; blocks={twoDiamondRepeatedWriteFunctionValue.Blocks.Count}, conditions={twoDiamondRepeatedWriteBIRConditions.Length}, merges={twoDiamondRepeatedWriteFunctionValue.BlockArguments.Count}.");
+BehavioralBasicBlock twoDiamondRepeatedWriteSecondBIRCondition = twoDiamondRepeatedWriteBIRConditions
+    .Single(block => twoDiamondRepeatedWriteFunctionValue.BlockArguments.Count(argument => argument.BlockId == block.Id) == 2);
+BehavioralBlockArgument[] twoDiamondRepeatedWriteFirstMerges = twoDiamondRepeatedWriteFunctionValue.BlockArguments
+    .Where(argument => argument.BlockId == twoDiamondRepeatedWriteSecondBIRCondition.Id).ToArray();
+BehavioralBlockArgument twoDiamondRepeatedWriteFirstValueMerge = twoDiamondRepeatedWriteFirstMerges.Single(argument =>
+    twoDiamondRepeatedWriteSecondBIRCondition.Instructions.Any(instruction =>
+        instruction.Opcode == BehavioralOpcode.GreaterThan && instruction.Operands.Contains(argument.Id, StringComparer.Ordinal)));
+BehavioralBlockArgument twoDiamondRepeatedWriteFirstSecondMerge = twoDiamondRepeatedWriteFirstMerges
+    .Single(argument => argument.Id != twoDiamondRepeatedWriteFirstValueMerge.Id);
+BehavioralBasicBlock[] twoDiamondRepeatedWriteSecondBIRArms = [
+    twoDiamondRepeatedWriteSecondBIRCondition.Terminator.TrueTarget is { } twoDiamondTrueTarget
+        ? twoDiamondRepeatedWriteFunctionValue.Blocks.Single(block => block.Id == twoDiamondTrueTarget)
+        : throw new InvalidOperationException("Composed CFG true arm is missing."),
+    twoDiamondRepeatedWriteSecondBIRCondition.Terminator.FalseTarget is { } twoDiamondFalseTarget
+        ? twoDiamondRepeatedWriteFunctionValue.Blocks.Single(block => block.Id == twoDiamondFalseTarget)
+        : throw new InvalidOperationException("Composed CFG false arm is missing.")];
+Require(twoDiamondRepeatedWriteSecondBIRCondition.Instructions.Any(instruction =>
+            instruction.Opcode == BehavioralOpcode.Equal &&
+            instruction.Operands.Any(operand => twoDiamondRepeatedWriteSecondBIRCondition.Instructions.Any(inner =>
+                inner.Opcode == BehavioralOpcode.GreaterThan && inner.Result == operand &&
+                inner.Operands.Contains(twoDiamondRepeatedWriteFirstValueMerge.Id, StringComparer.Ordinal)))) &&
+        twoDiamondRepeatedWriteSecondBIRArms.All(arm => arm.Instructions.Any(instruction =>
+            instruction.Operands.Contains(twoDiamondRepeatedWriteFirstValueMerge.Id, StringComparer.Ordinal) &&
+            instruction.Operands.Contains(twoDiamondRepeatedWriteFirstSecondMerge.Id, StringComparer.Ordinal))),
+    "The first diamond's two merges must feed the later condition and both arms, while preserving return-live values.");
+BehavioralBlockArgument twoDiamondRepeatedWriteFinalMerge = twoDiamondRepeatedWriteFunctionValue.BlockArguments
+    .Single(argument => argument.BlockId == twoDiamondRepeatedWriteFunctionValue.Blocks
+        .Single(block => block.Terminator.Kind == BehavioralTerminatorKind.Return).Id);
+HashSet<string> twoDiamondRepeatedWriteBIRPredecessors(string target) =>
+    twoDiamondRepeatedWriteFunctionValue.Blocks
+        .Where(block => block.Terminator.TrueTarget == target || block.Terminator.FalseTarget == target)
+        .Select(block => block.Id).ToHashSet(StringComparer.Ordinal);
+foreach (BehavioralBlockArgument merge in new[]
+{
+    twoDiamondRepeatedWriteFirstValueMerge, twoDiamondRepeatedWriteFirstSecondMerge, twoDiamondRepeatedWriteFinalMerge
+})
+{
+    HashSet<string> predecessors = twoDiamondRepeatedWriteBIRPredecessors(merge.BlockId);
+    Require(merge.IncomingByPredecessor.Count == 2 && predecessors.Count == 2 &&
+            predecessors.SetEquals(merge.IncomingByPredecessor.Keys),
+        $"Composed merge {merge.Id} must map exactly its two direct CFG predecessors.");
+}
+MethodInfo twoDiamondRepeatedWriteOracleMethod = LoadOracle(twoDiamondRepeatedWriteCompilation, "SelectComposed",
+    SpecialType.System_Int32, SpecialType.System_Boolean, SpecialType.System_Boolean,
+    SpecialType.System_SByte, SpecialType.System_SByte);
+var twoDiamondRepeatedWriteOracle = twoDiamondRepeatedWriteOracleMethod
+    .CreateDelegate<Func<bool, bool, sbyte, sbyte, int>>();
+string twoDiamondFirstWriteWinsSource = TwoDiamondRepeatedArmWrite
+    .Replace("first = right + 2;", "first = left + 1;", StringComparison.Ordinal);
+Require(twoDiamondFirstWriteWinsSource != TwoDiamondRepeatedArmWrite,
+    "The composed last-write mutant must replace the second assignment in the pinned first diamond.");
+CSharpCompilation twoDiamondFirstWriteWinsCompilation = CompileExactSourceBytes(
+    Encoding.UTF8.GetBytes(twoDiamondFirstWriteWinsSource), "fixtures/TwoDiamondFirstWriteWins.cs", "TwoDiamondFirstWriteWins");
+var twoDiamondFirstWriteWinsOracle = LoadOracle(twoDiamondFirstWriteWinsCompilation, "SelectComposed",
+    SpecialType.System_Int32, SpecialType.System_Boolean, SpecialType.System_Boolean,
+    SpecialType.System_SByte, SpecialType.System_SByte).CreateDelegate<Func<bool, bool, sbyte, sbyte, int>>();
+var twoDiamondRepeatedWriteFast = CompileFastPureAssignmentCfg(twoDiamondRepeatedWriteFunctionValue);
+long twoDiamondRepeatedWriteCases = 0;
+bool twoDiamondRepeatedWriteDistinguishesFirstWrite = false;
+for (int outer = 0; outer < 2; outer++)
+for (int inner = 0; inner < 2; inner++)
+for (int left = sbyte.MinValue; left <= sbyte.MaxValue; left++)
+for (int right = sbyte.MinValue; right <= sbyte.MaxValue; right++)
+{
+    bool outerCondition = outer != 0, innerCondition = inner != 0;
+    sbyte leftValue = (sbyte)left, rightValue = (sbyte)right;
+    int expected = twoDiamondRepeatedWriteOracle(outerCondition, innerCondition, leftValue, rightValue);
+    int firstWriteWins = twoDiamondFirstWriteWinsOracle(outerCondition, innerCondition, leftValue, rightValue);
+    ulong[] bits = [outerCondition ? 1UL : 0UL, innerCondition ? 1UL : 0UL,
+        unchecked((byte)leftValue), unchecked((byte)rightValue)];
+    BigInteger modeled = SignedBits(twoDiamondRepeatedWriteFast(bits), twoDiamondRepeatedWriteFunctionValue.ReturnType);
+    Require(modeled == expected,
+        $"Composed two-diamond shared CFG mismatch at ({outerCondition}, {innerCondition}, {left}, {right}): modeled={modeled}, C#={expected}.");
+    twoDiamondRepeatedWriteDistinguishesFirstWrite |= expected != firstWriteWins;
+    twoDiamondRepeatedWriteCases++;
+}
+Require(twoDiamondRepeatedWriteCases == 262_144 && twoDiamondRepeatedWriteDistinguishesFirstWrite,
+    $"The composed two-diamond source must exhaust bool × bool × sbyte × sbyte and distinguish first-write from last-write semantics; cases={twoDiamondRepeatedWriteCases}, mutationDistinguished={twoDiamondRepeatedWriteDistinguishesFirstWrite}.");
+Console.WriteLine($"BIR-CFG composed two-diamond repeated-write PASS: exact Roslyn 9-block graph, shared BIR 7-block/two-conditional/three-merge graph; legacy Build exact topology refusal; exhaustive {twoDiamondRepeatedWriteCases} bool × bool × sbyte × sbyte oracle vectors; first-write mutant detected; source SHA-256 {SourceSha256(TwoDiamondRepeatedArmWrite)}.");
+
 string threeWayMergeSha = SourceSha256(ThreeWayMergePruned);
 Require(threeWayMergeSha == "4e5b650094d29c3b68006115ef0d325885537ad8a48577c3cbb3e27d7b4b7ee7",
     $"The three-way merge fixture must remain byte-pinned: {threeWayMergeSha}.");
@@ -1984,6 +2126,8 @@ var twoLocalReorderedSharedResult = new RoslynBehavioralScalarControlFlowBuilder
 Require(twoLocalReorderedSharedResult.Accepted && HasEquivalentAssignmentDiamondProfile(
         twoLocalReorderedResult.Function!, twoLocalReorderedSharedResult.Function!, expectedMergeArity: 2),
     $"Current reordered two-local legacy/shared pair must preserve exact signature, joins, predecessors and validation: shared={twoLocalReorderedSharedResult.RefusalCode} {twoLocalReorderedSharedResult.RefusalReason}.");
+Require(SourceSha256(TwoLocalBranchJoinReassigned) == "44c29acc32412698a32a1864810ca1cdd049bed08e77543b697905c1f372e3d3",
+    $"Two-local reassignment source bytes must be pinned: {SourceSha256(TwoLocalBranchJoinReassigned)}.");
 var twoLocalReassignedCompilation = Compile(TwoLocalBranchJoinReassigned);
 var twoLocalReassignedSymbol = ExactMethod(twoLocalReassignedCompilation, "SelectBoth", SpecialType.System_Int32,
     SpecialType.System_Boolean, SpecialType.System_SByte, SpecialType.System_SByte);
@@ -2053,6 +2197,57 @@ for (int right = sbyte.MinValue; right <= sbyte.MaxValue; right++)
 }
 Require(repeatedArmWriteOracleCases == 131_072 && repeatedArmWriteDistinguishesLastWrite,
     $"The pinned repeated-arm-write pair must exhaust bool × sbyte × sbyte and distinguish last-write-wins from the first-write mutant; cases={repeatedArmWriteOracleCases}, mutationDistinguished={repeatedArmWriteDistinguishesLastWrite}.");
+Require(SourceSha256(FixedDiamondRepeatedFalseArmWrite) == "34b1463ff0510e4dd6ccf807c2a2055a53682ca2a61cd5fc212135b7b2459f45",
+    $"The fixed-diamond repeated-false-arm-write source bytes must be pinned: {SourceSha256(FixedDiamondRepeatedFalseArmWrite)}.");
+var repeatedFalseArmWriteCompilation = Compile(FixedDiamondRepeatedFalseArmWrite);
+Require(repeatedFalseArmWriteCompilation.GetDiagnostics().All(diagnostic => diagnostic.Severity != DiagnosticSeverity.Error),
+    "The pinned fixed-diamond repeated-false-arm-write source must compile cleanly.");
+var repeatedFalseArmWriteSymbol = ExactMethod(repeatedFalseArmWriteCompilation, "SelectRepeatedFalseWrite", SpecialType.System_Int32,
+    SpecialType.System_Boolean, SpecialType.System_SByte, SpecialType.System_SByte);
+var repeatedFalseArmWriteLegacy = new RoslynBehavioralScalarControlFlowBuilder()
+    .Build(repeatedFalseArmWriteCompilation, repeatedFalseArmWriteSymbol);
+var repeatedFalseArmWriteShared = new RoslynBehavioralScalarControlFlowBuilder()
+    .BuildPureAssignmentCfg(repeatedFalseArmWriteCompilation, repeatedFalseArmWriteSymbol);
+Require(repeatedFalseArmWriteLegacy.Accepted && repeatedFalseArmWriteLegacy.Function!.BlockArguments.Count == 2 &&
+        repeatedFalseArmWriteShared.Accepted && HasEquivalentAssignmentDiamondProfile(
+            repeatedFalseArmWriteLegacy.Function, repeatedFalseArmWriteShared.Function!, expectedMergeArity: 2) &&
+        new BehavioralScalarIrValidator().Validate(repeatedFalseArmWriteLegacy.Function, out _) &&
+        new BehavioralScalarIrValidator().Validate(repeatedFalseArmWriteShared.Function!, out _),
+    $"Both fixed-diamond paths must accept and validate two return-live merges when the false arm writes a local twice: legacy={repeatedFalseArmWriteLegacy.RefusalCode}/{repeatedFalseArmWriteLegacy.RefusalReason}; shared={repeatedFalseArmWriteShared.RefusalCode}/{repeatedFalseArmWriteShared.RefusalReason}.");
+var repeatedFalseArmWriteLegacyFast = CompileFastPureAssignmentCfg(repeatedFalseArmWriteLegacy.Function!);
+var repeatedFalseArmWriteSharedFast = CompileFastPureAssignmentCfg(repeatedFalseArmWriteShared.Function!);
+MethodInfo repeatedFalseArmWriteOracle = LoadOracle(repeatedFalseArmWriteCompilation, "SelectRepeatedFalseWrite", SpecialType.System_Int32,
+    SpecialType.System_Boolean, SpecialType.System_SByte, SpecialType.System_SByte);
+string falseArmFirstWriteWinsMutationSource = FixedDiamondRepeatedFalseArmWrite
+    .Replace("first = left + 2;", "first = right + 4;", StringComparison.Ordinal);
+Require(falseArmFirstWriteWinsMutationSource != FixedDiamondRepeatedFalseArmWrite,
+    "The false-arm last-write mutation must replace the second assignment in the pinned fixture.");
+var falseArmFirstWriteWinsMutationCompilation = CompileExactSourceBytes(
+    Encoding.UTF8.GetBytes(falseArmFirstWriteWinsMutationSource), "fixture-false-arm-first-write-wins.cs", "BehavioralFixture.FalseArmFirstWriteWinsMutation");
+MethodInfo falseArmFirstWriteWinsMutationOracle = LoadOracle(falseArmFirstWriteWinsMutationCompilation, "SelectRepeatedFalseWrite", SpecialType.System_Int32,
+    SpecialType.System_Boolean, SpecialType.System_SByte, SpecialType.System_SByte);
+int repeatedFalseArmWriteOracleCases = 0;
+bool repeatedFalseArmWriteDistinguishesLastWrite = false;
+for (int choose = 0; choose <= 1; choose++)
+for (int left = sbyte.MinValue; left <= sbyte.MaxValue; left++)
+for (int right = sbyte.MinValue; right <= sbyte.MaxValue; right++)
+{
+    bool condition = choose != 0;
+    object[] oracleInputs = [condition, (sbyte)left, (sbyte)right];
+    int expected = (int)repeatedFalseArmWriteOracle.Invoke(null, oracleInputs)!;
+    int firstWriteWins = (int)falseArmFirstWriteWinsMutationOracle.Invoke(null, oracleInputs)!;
+    repeatedFalseArmWriteDistinguishesLastWrite |= expected != firstWriteWins;
+    ulong[] bits = [(ulong)choose, unchecked((byte)left), unchecked((byte)right)];
+    BigInteger legacyModeled = SignedBits(repeatedFalseArmWriteLegacyFast(bits), repeatedFalseArmWriteLegacy.Function!.ReturnType);
+    BigInteger sharedModeled = SignedBits(repeatedFalseArmWriteSharedFast(bits), repeatedFalseArmWriteShared.Function!.ReturnType);
+    Require(legacyModeled == expected && sharedModeled == expected && legacyModeled == sharedModeled,
+        $"Fixed-diamond false-arm repeated-write paths must preserve last-assignment semantics at ({condition}, {left}, {right}): legacy={legacyModeled}, shared={sharedModeled}, C#={expected}.");
+    repeatedFalseArmWriteOracleCases++;
+}
+Require(repeatedFalseArmWriteOracleCases == 131_072 && repeatedFalseArmWriteDistinguishesLastWrite,
+    $"The pinned false-arm repeated-write pair must exhaust bool × sbyte × sbyte and distinguish last-write-wins from the first-write mutant; cases={repeatedFalseArmWriteOracleCases}, mutationDistinguished={repeatedFalseArmWriteDistinguishesLastWrite}.");
+Require(SourceSha256(TwoLocalBranchJoinSsaVersion) == "d4348b372626672ddd6ad7cb97377ff981df368d9a7fb0f290d1be5c996e4979",
+    $"Two-local prior-SSA-version source bytes must be pinned: {SourceSha256(TwoLocalBranchJoinSsaVersion)}.");
 var twoLocalSsaVersionCompilation = Compile(TwoLocalBranchJoinSsaVersion);
 var twoLocalSsaVersionSymbol = ExactMethod(twoLocalSsaVersionCompilation, "SelectBoth", SpecialType.System_Int32,
     SpecialType.System_Boolean, SpecialType.System_SByte, SpecialType.System_SByte);
@@ -2091,9 +2286,14 @@ foreach ((string configurationName, RoslynBehavioralScalarControlFlowBuilder inv
 {
     var legacyResult = invalidBuilder.Build(buildSignatureCompilation, buildSupportedSymbol);
     var sharedResult = invalidBuilder.BuildPureAssignmentCfg(buildSignatureCompilation, buildSupportedSymbol);
+    var directReturnResult = invalidBuilder.BuildDirectBranchReturns(buildSignatureCompilation, buildSupportedSymbol);
     Require(!legacyResult.Accepted && legacyResult.RefusalCode == "BIRCFG0001" &&
-            !sharedResult.Accepted && sharedResult.RefusalCode == legacyResult.RefusalCode,
-        $"Invalid builder bounds must refuse through both CFG paths ({configurationName}); legacy={legacyResult.RefusalCode}/{legacyResult.RefusalReason}; shared={sharedResult.RefusalCode}/{sharedResult.RefusalReason}.");
+            legacyResult.RefusalReason == "Method signature is outside the bounded scalar CFG experiment." &&
+            !sharedResult.Accepted && sharedResult.RefusalCode == legacyResult.RefusalCode &&
+            sharedResult.RefusalReason == "Method signature is outside the bounded pure assignment CFG experiment." &&
+            !directReturnResult.Accepted && directReturnResult.RefusalCode == legacyResult.RefusalCode &&
+            directReturnResult.RefusalReason == "Method signature is outside the bounded scalar direct-return CFG experiment.",
+        $"Invalid builder bounds must refuse through all CFG paths ({configurationName}); legacy={legacyResult.RefusalCode}/{legacyResult.RefusalReason}; shared={sharedResult.RefusalCode}/{sharedResult.RefusalReason}; direct-return={directReturnResult.RefusalCode}/{directReturnResult.RefusalReason}.");
 }
 var buildSignatureRefusalCases = new (string Name, IMethodSymbol Symbol)[]
 {
@@ -2109,9 +2309,15 @@ foreach ((string signatureCase, IMethodSymbol signatureSymbol) in buildSignature
     var legacyResult = new RoslynBehavioralScalarControlFlowBuilder().Build(buildSignatureCompilation, signatureSymbol);
     var sharedResult = new RoslynBehavioralScalarControlFlowBuilder()
         .BuildPureAssignmentCfg(buildSignatureCompilation, signatureSymbol);
+    var directReturnResult = new RoslynBehavioralScalarControlFlowBuilder()
+        .BuildDirectBranchReturns(buildSignatureCompilation, signatureSymbol);
     Require(!legacyResult.Accepted && legacyResult.RefusalCode == "BIRCFG0001" &&
-            !sharedResult.Accepted && sharedResult.RefusalCode == legacyResult.RefusalCode,
-        $"Unsupported signature must fail closed through both CFG paths ({signatureCase}); legacy={legacyResult.RefusalCode}/{legacyResult.RefusalReason}; shared={sharedResult.RefusalCode}/{sharedResult.RefusalReason}.");
+            legacyResult.RefusalReason == "Method signature is outside the bounded scalar CFG experiment." &&
+            !sharedResult.Accepted && sharedResult.RefusalCode == legacyResult.RefusalCode &&
+            sharedResult.RefusalReason == "Method signature is outside the bounded pure assignment CFG experiment." &&
+            !directReturnResult.Accepted && directReturnResult.RefusalCode == legacyResult.RefusalCode &&
+            directReturnResult.RefusalReason == "Method signature is outside the bounded scalar direct-return CFG experiment.",
+        $"Unsupported signature must fail closed through all CFG paths ({signatureCase}); legacy={legacyResult.RefusalCode}/{legacyResult.RefusalReason}; shared={sharedResult.RefusalCode}/{sharedResult.RefusalReason}; direct-return={directReturnResult.RefusalCode}/{directReturnResult.RefusalReason}.");
 }
 var buildSpecialSignatureCases = new (string Name, string Source, Func<IMethodSymbol, bool> HasTargetFlag, string ExpectedSha256)[]
 {
@@ -2133,9 +2339,15 @@ foreach ((string specialSignatureName, string specialSignatureSource, Func<IMeth
         $"The {specialSignatureName} fixture must expose its intended Roslyn symbol flags: {specialSignatureSymbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)}.");
     var legacyResult = new RoslynBehavioralScalarControlFlowBuilder().Build(specialSignatureCompilation, specialSignatureSymbol);
     var sharedResult = new RoslynBehavioralScalarControlFlowBuilder().BuildPureAssignmentCfg(specialSignatureCompilation, specialSignatureSymbol);
+    var directReturnResult = new RoslynBehavioralScalarControlFlowBuilder()
+        .BuildDirectBranchReturns(specialSignatureCompilation, specialSignatureSymbol);
     Require(!legacyResult.Accepted && legacyResult.RefusalCode == "BIRCFG0001" &&
-            !sharedResult.Accepted && sharedResult.RefusalCode == legacyResult.RefusalCode,
-        $"The {specialSignatureName} method profile must fail closed through both paths: legacy={legacyResult.RefusalCode}/{legacyResult.RefusalReason}; shared={sharedResult.RefusalCode}/{sharedResult.RefusalReason}.");
+            legacyResult.RefusalReason == "Method signature is outside the bounded scalar CFG experiment." &&
+            !sharedResult.Accepted && sharedResult.RefusalCode == legacyResult.RefusalCode &&
+            sharedResult.RefusalReason == "Method signature is outside the bounded pure assignment CFG experiment." &&
+            !directReturnResult.Accepted && directReturnResult.RefusalCode == legacyResult.RefusalCode &&
+            directReturnResult.RefusalReason == "Method signature is outside the bounded scalar direct-return CFG experiment.",
+        $"The {specialSignatureName} method profile must fail closed through all paths: legacy={legacyResult.RefusalCode}/{legacyResult.RefusalReason}; shared={sharedResult.RefusalCode}/{sharedResult.RefusalReason}; direct-return={directReturnResult.RefusalCode}/{directReturnResult.RefusalReason}.");
 }
 var symbolMismatchCompilation = buildSignatureCompilation.WithAssemblyName("BehavioralFixture.SymbolMismatch");
 var foreignButSameTreeSymbol = Method(symbolMismatchCompilation, "Supported");
@@ -2143,9 +2355,92 @@ var legacySymbolMismatch = new RoslynBehavioralScalarControlFlowBuilder()
     .Build(buildSignatureCompilation, foreignButSameTreeSymbol);
 var sharedSymbolMismatch = new RoslynBehavioralScalarControlFlowBuilder()
     .BuildPureAssignmentCfg(buildSignatureCompilation, foreignButSameTreeSymbol);
+var directReturnSymbolMismatch = new RoslynBehavioralScalarControlFlowBuilder()
+    .BuildDirectBranchReturns(buildSignatureCompilation, foreignButSameTreeSymbol);
 Require(!legacySymbolMismatch.Accepted && legacySymbolMismatch.RefusalCode == "BIRCFG0001" &&
-        !sharedSymbolMismatch.Accepted && sharedSymbolMismatch.RefusalCode == legacySymbolMismatch.RefusalCode,
-    $"A symbol supplied by a distinct compilation over the same syntax tree must refuse as non-owned in both paths; legacy={legacySymbolMismatch.RefusalCode}/{legacySymbolMismatch.RefusalReason}; shared={sharedSymbolMismatch.RefusalCode}/{sharedSymbolMismatch.RefusalReason}.");
+        legacySymbolMismatch.RefusalReason == "Declaration does not resolve to the exact supplied method symbol." &&
+        !sharedSymbolMismatch.Accepted && sharedSymbolMismatch.RefusalCode == legacySymbolMismatch.RefusalCode &&
+        sharedSymbolMismatch.RefusalReason == "Declaration does not resolve to the exact supplied method symbol." &&
+        !directReturnSymbolMismatch.Accepted && directReturnSymbolMismatch.RefusalCode == legacySymbolMismatch.RefusalCode &&
+        directReturnSymbolMismatch.RefusalReason == "Declaration does not resolve to the exact supplied method symbol.",
+    $"A symbol supplied by a distinct compilation over the same syntax tree must refuse as non-owned in all paths; legacy={legacySymbolMismatch.RefusalCode}/{legacySymbolMismatch.RefusalReason}; shared={sharedSymbolMismatch.RefusalCode}/{sharedSymbolMismatch.RefusalReason}; direct-return={directReturnSymbolMismatch.RefusalCode}/{directReturnSymbolMismatch.RefusalReason}.");
+Console.WriteLine($"BIR-CFG direct-return profile foreign-symbol refusal: {directReturnSymbolMismatch.RefusalCode}/{directReturnSymbolMismatch.RefusalReason}.");
+
+INamedTypeSymbol metadataBitOperations = buildSignatureCompilation.GetTypeByMetadataName("System.Numerics.BitOperations")
+    ?? throw new InvalidOperationException("The pinned .NET reference set must expose System.Numerics.BitOperations.");
+IMethodSymbol metadataPopCount = metadataBitOperations.GetMembers("PopCount").OfType<IMethodSymbol>()
+    .Single(method => method.IsStatic && method.Parameters.Length == 1 &&
+        method.Parameters[0].Type.SpecialType == SpecialType.System_UInt32 &&
+        method.ReturnType.SpecialType == SpecialType.System_Int32);
+Require(metadataPopCount.DeclaringSyntaxReferences.Length == 0,
+    $"The metadata-only guard probe must have zero source declarations: {metadataPopCount.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)}; refs={metadataPopCount.DeclaringSyntaxReferences.Length}.");
+var legacyMetadataSymbol = new RoslynBehavioralScalarControlFlowBuilder()
+    .Build(buildSignatureCompilation, metadataPopCount);
+var sharedMetadataSymbol = new RoslynBehavioralScalarControlFlowBuilder()
+    .BuildPureAssignmentCfg(buildSignatureCompilation, metadataPopCount);
+Require(!legacyMetadataSymbol.Accepted && legacyMetadataSymbol.RefusalCode == "BIRCFG0001" &&
+        legacyMetadataSymbol.RefusalReason == "Method signature is outside the bounded scalar CFG experiment." &&
+        !sharedMetadataSymbol.Accepted && sharedMetadataSymbol.RefusalCode == "BIRCFG0001" &&
+        sharedMetadataSymbol.RefusalReason == "Method signature is outside the bounded pure assignment CFG experiment.",
+    $"A scalar metadata method with no owned source declaration must hit the exact bounded-signature refusal in both paths: legacy={legacyMetadataSymbol.RefusalCode}/{legacyMetadataSymbol.RefusalReason}; shared={sharedMetadataSymbol.RefusalCode}/{sharedMetadataSymbol.RefusalReason}.");
+var directReturnMetadataSymbol = new RoslynBehavioralScalarControlFlowBuilder()
+    .BuildDirectBranchReturns(buildSignatureCompilation, metadataPopCount);
+Require(!directReturnMetadataSymbol.Accepted && directReturnMetadataSymbol.RefusalCode == "BIRCFG0001" &&
+        directReturnMetadataSymbol.RefusalReason == "Method signature is outside the bounded scalar direct-return CFG experiment.",
+    $"A metadata-only method with zero owned source declarations must hit the direct-return bounded-signature guard: {directReturnMetadataSymbol.RefusalCode}/{directReturnMetadataSymbol.RefusalReason}.");
+Console.WriteLine($"BIR-CFG direct-return profile metadata ownership refusal: {directReturnMetadataSymbol.RefusalCode}/{directReturnMetadataSymbol.RefusalReason}.");
+string directReturnBlockBudgetBody = string.Join(" ", Enumerable.Repeat("if (chooseLeft) return left;", 32));
+string directReturnBlockBudgetSource = $"namespace Fixture; public static class Exact {{ public static byte Select(bool chooseLeft, byte left, byte right) {{ {directReturnBlockBudgetBody} return right; }} }}";
+Require(SourceSha256(directReturnBlockBudgetSource) == "d2dd20f8fa132cf643cf4c15c8427950a0f257b3b7762f31d1a54f7aa5fd5cbe",
+    $"Direct-return block-budget source bytes must remain pinned: {SourceSha256(directReturnBlockBudgetSource)}.");
+var directReturnBlockBudgetCompilation = Compile(directReturnBlockBudgetSource);
+var directReturnBlockBudgetSymbol = ExactMethod(directReturnBlockBudgetCompilation, "Select", SpecialType.System_Byte,
+    SpecialType.System_Boolean, SpecialType.System_Byte, SpecialType.System_Byte);
+SyntaxReference directReturnBlockBudgetDeclaration = directReturnBlockBudgetSymbol.DeclaringSyntaxReferences.Single();
+var directReturnBlockBudgetMethodSyntax = (Microsoft.CodeAnalysis.CSharp.Syntax.MethodDeclarationSyntax)
+    directReturnBlockBudgetDeclaration.GetSyntax();
+var directReturnBlockBudgetBodyOperation = (IMethodBodyOperation)directReturnBlockBudgetCompilation
+    .GetSemanticModel(directReturnBlockBudgetDeclaration.SyntaxTree).GetOperation(directReturnBlockBudgetMethodSyntax)!;
+ControlFlowGraph directReturnBlockBudgetCfg = ControlFlowGraph.Create(directReturnBlockBudgetBodyOperation);
+int directReturnOrdinaryBlockCount = directReturnBlockBudgetCfg.Blocks.Count(block => block.Kind == BasicBlockKind.Block);
+Require(directReturnOrdinaryBlockCount > 64,
+    $"The direct-return block-budget fixture must exceed the 64-ordinary-block gate: {directReturnOrdinaryBlockCount}.");
+var directReturnBlockBudgetRefusal = new RoslynBehavioralScalarControlFlowBuilder()
+    .BuildDirectBranchReturns(directReturnBlockBudgetCompilation, directReturnBlockBudgetSymbol);
+Require(!directReturnBlockBudgetRefusal.Accepted && directReturnBlockBudgetRefusal.RefusalCode == "BIRCFG0001" &&
+        directReturnBlockBudgetRefusal.RefusalReason == "Roslyn CFG exceeds the 64-block pure branch-return budget.",
+    $"An exact owned direct-return CFG beyond the block budget must preserve its exact refusal: {directReturnBlockBudgetRefusal.RefusalCode}/{directReturnBlockBudgetRefusal.RefusalReason}; blocks={directReturnOrdinaryBlockCount}.");
+Console.WriteLine($"BIR-CFG direct-return profile block budget refusal: ordinaryBlocks={directReturnOrdinaryBlockCount}; {directReturnBlockBudgetRefusal.RefusalCode}/{directReturnBlockBudgetRefusal.RefusalReason}.");
+const string directReturnCycleSource = "namespace Fixture; public static class Exact { public static byte Loop(bool choose, byte value) { if (choose) goto Spin; return value; Spin: goto Spin; } }";
+Require(SourceSha256(directReturnCycleSource) == "00d096bca682b89bef26d557dc6ec367c24771f0e013aadcf5a6703affe62c40",
+    $"Direct-return cycle source bytes must remain pinned: {SourceSha256(directReturnCycleSource)}.");
+var directReturnCycleCompilation = Compile(directReturnCycleSource);
+var directReturnCycleSymbol = ExactMethod(directReturnCycleCompilation, "Loop", SpecialType.System_Byte,
+    SpecialType.System_Boolean, SpecialType.System_Byte);
+SyntaxReference directReturnCycleDeclaration = directReturnCycleSymbol.DeclaringSyntaxReferences.Single();
+var directReturnCycleMethodSyntax = (Microsoft.CodeAnalysis.CSharp.Syntax.MethodDeclarationSyntax)
+    directReturnCycleDeclaration.GetSyntax();
+var directReturnCycleBodyOperation = (IMethodBodyOperation)directReturnCycleCompilation
+    .GetSemanticModel(directReturnCycleDeclaration.SyntaxTree).GetOperation(directReturnCycleMethodSyntax)!;
+ControlFlowGraph directReturnCycleCfg = ControlFlowGraph.Create(directReturnCycleBodyOperation);
+bool directReturnHasSelfLoop = directReturnCycleCfg.Blocks.Any(block =>
+    block.Kind == BasicBlockKind.Block &&
+    block.FallThroughSuccessor?.Semantics == ControlFlowBranchSemantics.Regular &&
+    ReferenceEquals(block.FallThroughSuccessor.Destination, block));
+bool directReturnHasConditionalSplit = directReturnCycleCfg.Blocks.Any(block =>
+    block.Kind == BasicBlockKind.Block && block.BranchValue is not null &&
+    block.FallThroughSuccessor?.Semantics == ControlFlowBranchSemantics.Regular &&
+    block.ConditionalSuccessor?.Semantics == ControlFlowBranchSemantics.Regular &&
+    block.FallThroughSuccessor.Destination is { } fallthrough &&
+    block.ConditionalSuccessor.Destination is { } conditional && !ReferenceEquals(fallthrough, conditional));
+Require(directReturnHasSelfLoop && directReturnHasConditionalSplit,
+    $"The direct-return cycle fixture must expose a pure conditional split and reachable ordinary self-loop: split={directReturnHasConditionalSplit}, selfLoop={directReturnHasSelfLoop}.");
+var directReturnCycleRefusal = new RoslynBehavioralScalarControlFlowBuilder()
+    .BuildDirectBranchReturns(directReturnCycleCompilation, directReturnCycleSymbol);
+Require(!directReturnCycleRefusal.Accepted && directReturnCycleRefusal.RefusalCode == "BIRCFG0001" &&
+        directReturnCycleRefusal.RefusalReason == "Pure branch-return CFG must be fully reachable and acyclic.",
+    $"A supported direct-return topology containing a cycle must refuse at the reachability/acyclicity guard: {directReturnCycleRefusal.RefusalCode}/{directReturnCycleRefusal.RefusalReason}.");
+Console.WriteLine($"BIR-CFG direct-return profile cycle refusal: {directReturnCycleRefusal.RefusalCode}/{directReturnCycleRefusal.RefusalReason}.");
 string BuildArmOperationBoundFixture()
 {
     string MethodBody(string name, int assignments, string left, string right)
@@ -2183,9 +2478,29 @@ var returnExpressionSymbol = ExactMethod(returnExpressionCompilation, "Select", 
     SpecialType.System_Boolean, SpecialType.System_Byte, SpecialType.System_Byte);
 var returnExpressionLegacy = new RoslynBehavioralScalarControlFlowBuilder().Build(returnExpressionCompilation, returnExpressionSymbol);
 var returnExpressionShared = new RoslynBehavioralScalarControlFlowBuilder().BuildPureAssignmentCfg(returnExpressionCompilation, returnExpressionSymbol);
-Require(!returnExpressionLegacy.Accepted && returnExpressionLegacy.RefusalCode == "BIRCFG0001" && returnExpressionShared.Accepted,
+Require(!returnExpressionLegacy.Accepted && returnExpressionLegacy.RefusalCode == "BIRCFG0001" &&
+        returnExpressionLegacy.RefusalReason == "The one-local compatibility form must directly return its exact merged local." &&
+        returnExpressionShared.Accepted && returnExpressionShared.Function is not null &&
+        new BehavioralScalarIrValidator().Validate(returnExpressionShared.Function, out _),
     $"The single-local legacy compatibility profile must refuse a return expression while the shared CFG may accept it: legacy={returnExpressionLegacy.RefusalCode}/{returnExpressionLegacy.RefusalReason}; shared={returnExpressionShared.RefusalCode}/{returnExpressionShared.RefusalReason}.");
-Console.WriteLine($"BIR-CFG legacy Build profile boundary single-local return expression: Build={returnExpressionLegacy.RefusalCode}; shared=accepted.");
+MethodInfo returnExpressionOracleMethod = LoadOracle(returnExpressionCompilation, "Select", SpecialType.System_Byte,
+    SpecialType.System_Boolean, SpecialType.System_Byte, SpecialType.System_Byte);
+var returnExpressionOracle = returnExpressionOracleMethod.CreateDelegate<Func<bool, byte, byte, byte>>();
+Func<ulong[], ulong> returnExpressionFast = CompileFastPureAssignmentCfg(returnExpressionShared.Function!);
+long returnExpressionOracleCases = 0;
+for (int choose = 0; choose < 2; choose++)
+for (int left = byte.MinValue; left <= byte.MaxValue; left++)
+for (int right = byte.MinValue; right <= byte.MaxValue; right++)
+{
+    byte expected = returnExpressionOracle(choose != 0, (byte)left, (byte)right);
+    ulong actual = returnExpressionFast([unchecked((ulong)choose), unchecked((ulong)left), unchecked((ulong)right)]);
+    Require(actual == expected,
+        $"Shared CFG return-expression mismatch for ({choose != 0}, {left}, {right}): {actual} != {expected}.");
+    returnExpressionOracleCases++;
+}
+Require(returnExpressionOracleCases == 131_072,
+    "The shared single-local return-expression CFG must match the independent C# oracle over bool × byte × byte.");
+Console.WriteLine($"BIR-CFG legacy Build profile boundary single-local return expression: exact Build refusal preserved; validated shared CFG matched {returnExpressionOracleCases} independent C# oracle vectors.");
 
 Require(SourceSha256(EffectfulArmUpdateFixture) == "ca6a6f589e867e4d90323bb3989b6d63850f767cad6f5bab415910973a086fcd",
     $"Effectful arm-update fixture bytes must be pinned: {SourceSha256(EffectfulArmUpdateFixture)}.");
@@ -2195,7 +2510,9 @@ var effectfulArmSymbol = ExactMethod(effectfulArmCompilation, "Select", SpecialT
 var effectfulArmLegacy = new RoslynBehavioralScalarControlFlowBuilder().Build(effectfulArmCompilation, effectfulArmSymbol);
 var effectfulArmShared = new RoslynBehavioralScalarControlFlowBuilder().BuildPureAssignmentCfg(effectfulArmCompilation, effectfulArmSymbol);
 Require(!effectfulArmLegacy.Accepted && effectfulArmLegacy.RefusalCode == "BIRCFG0001" &&
-        !effectfulArmShared.Accepted && effectfulArmShared.RefusalCode == effectfulArmLegacy.RefusalCode,
+        effectfulArmLegacy.RefusalReason == "Each arm operation must be an exact-type pure scalar local assignment." &&
+        !effectfulArmShared.Accepted && effectfulArmShared.RefusalCode == "BIRCFG0001" &&
+        effectfulArmShared.RefusalReason == "CFG statements must be pure scalar local declarations or exact local assignments.",
     $"An increment side effect in a branch arm must remain fail-closed in both paths: legacy={effectfulArmLegacy.RefusalCode}/{effectfulArmLegacy.RefusalReason}; shared={effectfulArmShared.RefusalCode}/{effectfulArmShared.RefusalReason}.");
 
 Require(SourceSha256(NonLocalBranchAssignmentFixture) == "a767ce298660e10d271e5e2fdfedb8b7f6c39603de871ed66aa305dd27dbcf5c",
@@ -2206,7 +2523,9 @@ var nonLocalBranchSymbol = ExactMethod(nonLocalBranchCompilation, "Select", Spec
 var nonLocalBranchLegacy = new RoslynBehavioralScalarControlFlowBuilder().Build(nonLocalBranchCompilation, nonLocalBranchSymbol);
 var nonLocalBranchShared = new RoslynBehavioralScalarControlFlowBuilder().BuildPureAssignmentCfg(nonLocalBranchCompilation, nonLocalBranchSymbol);
 Require(!nonLocalBranchLegacy.Accepted && nonLocalBranchLegacy.RefusalCode == "BIRCFG0001" &&
-        !nonLocalBranchShared.Accepted && nonLocalBranchShared.RefusalCode == nonLocalBranchLegacy.RefusalCode,
+        nonLocalBranchLegacy.RefusalReason == "Each arm operation must be an exact-type pure scalar local assignment." &&
+        !nonLocalBranchShared.Accepted && nonLocalBranchShared.RefusalCode == "BIRCFG0001" &&
+        nonLocalBranchShared.RefusalReason == "CFG statements must be pure scalar local declarations or exact local assignments.",
     $"A field assignment in a diamond arm must be rejected as a non-local write through both paths: legacy={nonLocalBranchLegacy.RefusalCode}/{nonLocalBranchLegacy.RefusalReason}; shared={nonLocalBranchShared.RefusalCode}/{nonLocalBranchShared.RefusalReason}.");
 
 Require(SourceSha256(NoReturnLiveLocalFixture) == "8ec1a0c440c9163298b28ff3fe54e8c19e8d9b390f65f28d3d0a82186692b2d7",
@@ -2216,8 +2535,29 @@ var noReturnLiveLocalSymbol = ExactMethod(noReturnLiveLocalCompilation, "Select"
     SpecialType.System_Boolean, SpecialType.System_Byte, SpecialType.System_Byte);
 var noReturnLiveLegacy = new RoslynBehavioralScalarControlFlowBuilder().Build(noReturnLiveLocalCompilation, noReturnLiveLocalSymbol);
 var noReturnLiveShared = new RoslynBehavioralScalarControlFlowBuilder().BuildPureAssignmentCfg(noReturnLiveLocalCompilation, noReturnLiveLocalSymbol);
-Require(!noReturnLiveLegacy.Accepted && noReturnLiveLegacy.RefusalCode == "BIRCFG0001" && noReturnLiveShared.Accepted,
-    $"The legacy profile must refuse a diamond with no return-live local while shared CFG may lower it: legacy={noReturnLiveLegacy.RefusalCode}/{noReturnLiveLegacy.RefusalReason}; shared={noReturnLiveShared.RefusalCode}/{noReturnLiveShared.RefusalReason}.");
+Require(!noReturnLiveLegacy.Accepted && noReturnLiveLegacy.RefusalCode == "BIRCFG0001" &&
+        noReturnLiveLegacy.RefusalReason == "Join return must reference one to eight exact-type scalar locals." &&
+        noReturnLiveShared.Accepted && noReturnLiveShared.Function is not null &&
+        new BehavioralScalarIrValidator().Validate(noReturnLiveShared.Function, out _),
+    $"The legacy profile must preserve the exact refusal for a diamond with no return-live local while shared CFG accepts and validates it: legacy={noReturnLiveLegacy.RefusalCode}/{noReturnLiveLegacy.RefusalReason}; shared={noReturnLiveShared.RefusalCode}/{noReturnLiveShared.RefusalReason}.");
+MethodInfo noReturnLiveOracleMethod = LoadOracle(noReturnLiveLocalCompilation, "Select", SpecialType.System_Byte,
+    SpecialType.System_Boolean, SpecialType.System_Byte, SpecialType.System_Byte);
+var noReturnLiveOracle = noReturnLiveOracleMethod.CreateDelegate<Func<bool, byte, byte, byte>>();
+Func<ulong[], ulong> noReturnLiveFast = CompileFastPureAssignmentCfg(noReturnLiveShared.Function!);
+long noReturnLiveOracleCases = 0;
+for (int choose = 0; choose < 2; choose++)
+for (int left = byte.MinValue; left <= byte.MaxValue; left++)
+for (int right = byte.MinValue; right <= byte.MaxValue; right++)
+{
+    byte expected = noReturnLiveOracle(choose != 0, (byte)left, (byte)right);
+    ulong actual = noReturnLiveFast([unchecked((ulong)choose), unchecked((ulong)left), unchecked((ulong)right)]);
+    Require(actual == expected,
+        $"Shared CFG no-return-live-local mismatch for ({choose != 0}, {left}, {right}): {actual} != {expected}.");
+    noReturnLiveOracleCases++;
+}
+Require(noReturnLiveOracleCases == 131_072,
+    "The shared no-return-live-local CFG must match the independent C# oracle over bool × byte × byte.");
+Console.WriteLine($"BIR-CFG legacy Build profile boundary no return-live local: exact Build refusal preserved; validated shared CFG matched {noReturnLiveOracleCases} independent C# oracle vectors.");
 
 Require(SourceSha256(PartialMethodDeclarationFixture) == "1ceea239ac20bf7af2b23e0cec44ba24ca2c68dc473255e955beb4960a043867" &&
         SourceSha256(PartialMethodImplementationFixture) == "7fb603e9fa1906e743e9d21f86922a3d7b225e17a2e429e4a358c2c1a9fc7451",
@@ -2232,15 +2572,56 @@ if (partialImplementation is null)
     throw new InvalidOperationException("The partial-method implementation symbol was not available.");
 Require(SymbolEqualityComparer.Default.Equals(partialImplementation.PartialDefinitionPart, partialDefinition),
     "The partial-method fixture must preserve the compiler's definition/implementation symbol relationship.");
-Console.WriteLine($"BIR-CFG partial-symbol boundary (diagnostic only): refs={partialDefinition.DeclaringSyntaxReferences.Length}, implementationRefs={partialImplementation.DeclaringSyntaxReferences.Length}; legacy len!=1 guard remains unexercised.");
-var buildTopologyRefusalCases = new (string Name, Compilation Compilation, IMethodSymbol Symbol, string SourceSha256)[]
+Require(partialDefinition.DeclaringSyntaxReferences.Length == 1 &&
+        partialImplementation.DeclaringSyntaxReferences.Length == 1,
+    $"Partial-method definition and implementation must each expose one exact syntax reference: definition={partialDefinition.DeclaringSyntaxReferences.Length}; implementation={partialImplementation.DeclaringSyntaxReferences.Length}.");
+var partialDefinitionLegacy = new RoslynBehavioralScalarControlFlowBuilder()
+    .Build(partialMethodCompilation, partialDefinition);
+var partialDefinitionShared = new RoslynBehavioralScalarControlFlowBuilder()
+    .BuildPureAssignmentCfg(partialMethodCompilation, partialDefinition);
+Require(!partialDefinitionLegacy.Accepted && partialDefinitionLegacy.RefusalCode == "BIRCFG0001" &&
+        partialDefinitionLegacy.RefusalReason == "Roslyn did not provide the exact method-body operation." &&
+        !partialDefinitionShared.Accepted && partialDefinitionShared.RefusalCode == "BIRCFG0001" &&
+        partialDefinitionShared.RefusalReason == "Roslyn did not provide the exact method-body operation.",
+    $"The exact partial definition symbol without a body must preserve both refusal results: legacy={partialDefinitionLegacy.RefusalCode}/{partialDefinitionLegacy.RefusalReason}; shared={partialDefinitionShared.RefusalCode}/{partialDefinitionShared.RefusalReason}.");
+var partialImplementationLegacy = new RoslynBehavioralScalarControlFlowBuilder()
+    .Build(partialMethodCompilation, partialImplementation);
+var partialImplementationShared = new RoslynBehavioralScalarControlFlowBuilder()
+    .BuildPureAssignmentCfg(partialMethodCompilation, partialImplementation);
+Require(partialImplementationLegacy.Accepted && partialImplementationLegacy.Function is not null &&
+        partialImplementationShared.Accepted && partialImplementationShared.Function is not null &&
+        new BehavioralScalarIrValidator().Validate(partialImplementationLegacy.Function, out _) &&
+        new BehavioralScalarIrValidator().Validate(partialImplementationShared.Function, out _),
+    $"The exact partial implementation symbol must be accepted and validate through both paths: legacy={partialImplementationLegacy.RefusalCode}/{partialImplementationLegacy.RefusalReason}; shared={partialImplementationShared.RefusalCode}/{partialImplementationShared.RefusalReason}.");
+MethodInfo partialOracleMethod = LoadOracle(partialMethodCompilation, "Select", SpecialType.System_Byte,
+    SpecialType.System_Boolean, SpecialType.System_Byte, SpecialType.System_Byte);
+var partialOracle = partialOracleMethod.CreateDelegate<Func<bool, byte, byte, byte>>();
+Func<ulong[], ulong> partialLegacyFast = CompileFastPureAssignmentCfg(partialImplementationLegacy.Function!);
+Func<ulong[], ulong> partialSharedFast = CompileFastPureAssignmentCfg(partialImplementationShared.Function!);
+long partialOracleCases = 0;
+for (int choose = 0; choose < 2; choose++)
+for (int left = byte.MinValue; left <= byte.MaxValue; left++)
+for (int right = byte.MinValue; right <= byte.MaxValue; right++)
 {
-    ("direct branch returns", branchCompilation, branchSymbol, "235db3bcb350586a0de076b64a381568bd0a73c3025db984a9765179e706c063"),
-    ("nested direct-return DAG", nestedDagCompilation, nestedDagSymbol, "a1a906a3ce18c7b758b4ee991d78c1282f911184bb235b4288cd162b4ca15cac"),
-    ("early-return assignment CFG", assignmentCfgCompilation, assignmentCfgSymbol, "49c49af767589f1ca3dd57fa58f0b9b9e39c0a4556b47fa8df9ce87f496812e3"),
-    ("two-diamond assignment composition", twoDiamondCompilation, twoDiamondSymbol, "da5638501c30d82d7c1c84885608147b9a681215b7c9de6196f061d3369fbcc8")
+    ulong[] inputs = [unchecked((ulong)choose), unchecked((ulong)left), unchecked((ulong)right)];
+    byte expected = partialOracle(choose != 0, (byte)left, (byte)right);
+    ulong legacyActual = partialLegacyFast(inputs);
+    ulong sharedActual = partialSharedFast(inputs);
+    Require(legacyActual == expected && sharedActual == expected,
+        $"Partial implementation mismatch for ({choose != 0}, {left}, {right}): legacy={legacyActual}; shared={sharedActual}; oracle={expected}.");
+    partialOracleCases++;
+}
+Require(partialOracleCases == 131_072,
+    "The partial implementation must match both BIR paths and the independent C# oracle over bool × byte × byte.");
+Console.WriteLine($"BIR-CFG partial-method boundary: definition exact refusal preserved; implementation validated and both paths matched {partialOracleCases} independent C# oracle vectors.");
+var buildTopologyRefusalCases = new (string Name, Compilation Compilation, IMethodSymbol Symbol, string SourceSha256, string ExpectedLegacyReason)[]
+{
+    ("direct branch returns", branchCompilation, branchSymbol, "235db3bcb350586a0de076b64a381568bd0a73c3025db984a9765179e706c063", "Roslyn CFG is outside the single-condition, two-arm, one-join profile."),
+    ("nested direct-return DAG", nestedDagCompilation, nestedDagSymbol, "a1a906a3ce18c7b758b4ee991d78c1282f911184bb235b4288cd162b4ca15cac", "Roslyn CFG is outside the single-condition, two-arm, one-join profile."),
+    ("early-return assignment CFG", assignmentCfgCompilation, assignmentCfgSymbol, "49c49af767589f1ca3dd57fa58f0b9b9e39c0a4556b47fa8df9ce87f496812e3", "Roslyn CFG is outside the single-condition, two-arm, one-join profile."),
+    ("two-diamond assignment composition", twoDiamondCompilation, twoDiamondSymbol, "da5638501c30d82d7c1c84885608147b9a681215b7c9de6196f061d3369fbcc8", "Roslyn CFG is outside the single-condition, two-arm, one-join profile.")
 };
-foreach ((string topologyName, Compilation topologyCompilation, IMethodSymbol topologySymbol, string expectedSha) in buildTopologyRefusalCases)
+foreach ((string topologyName, Compilation topologyCompilation, IMethodSymbol topologySymbol, string expectedSha, string expectedLegacyReason) in buildTopologyRefusalCases)
 {
     string actualSha = SourceSha256(topologySymbol.DeclaringSyntaxReferences.Single().SyntaxTree.GetText().ToString());
     Require(actualSha == expectedSha,
@@ -2248,13 +2629,16 @@ foreach ((string topologyName, Compilation topologyCompilation, IMethodSymbol to
     var legacyTopologyResult = new RoslynBehavioralScalarControlFlowBuilder().Build(topologyCompilation, topologySymbol);
     var sharedTopologyResult = new RoslynBehavioralScalarControlFlowBuilder()
         .BuildPureAssignmentCfg(topologyCompilation, topologySymbol);
-    Require(!legacyTopologyResult.Accepted && legacyTopologyResult.RefusalCode == "BIRCFG0001",
+    Require(!legacyTopologyResult.Accepted && legacyTopologyResult.RefusalCode == "BIRCFG0001" &&
+            legacyTopologyResult.RefusalReason == expectedLegacyReason,
         $"The legacy single-diamond Build profile must continue refusing {topologyName}: {legacyTopologyResult.RefusalCode}/{legacyTopologyResult.RefusalReason}.");
     Require(sharedTopologyResult.Accepted,
         $"The general shared CFG may accept this shape outside legacy Build's bounded profile ({topologyName}): {sharedTopologyResult.RefusalCode}/{sharedTopologyResult.RefusalReason}.");
     Console.WriteLine($"BIR-CFG legacy Build profile boundary {topologyName}: Build={legacyTopologyResult.RefusalCode}; shared=accepted; source-sha256={actualSha}");
 }
 string mergeArity8Source = MergeArityFixture(8);
+Require(SourceSha256(mergeArity8Source) == "ff4d83ea4d218e251b31f122b672bbe0b8232da30c45bb3a3e7a73e2c4d4fd6b",
+    $"Eight-merge acceptance fixture bytes must be pinned: {SourceSha256(mergeArity8Source)}.");
 var mergeArity8Compilation = Compile(mergeArity8Source);
 var mergeArity8Symbol = ExactMethod(mergeArity8Compilation, "Select", SpecialType.System_Byte,
     SpecialType.System_Boolean, SpecialType.System_Byte, SpecialType.System_Byte);
@@ -2287,19 +2671,38 @@ for (int right = 0; right <= byte.MaxValue; right++)
 Require(mergeArity8OracleCases == 131_072,
     $"Eight-merge legacy/shared pair must cover every bool × byte × byte input; found {mergeArity8OracleCases}.");
 string mergeArity9Source = MergeArityFixture(9);
+Require(SourceSha256(mergeArity9Source) == "178848270c7bb823c4f3c041fbb7b1a170e056b51380a76a544375e3b61df9ec",
+    $"Nine-merge refusal fixture bytes must remain pinned: {SourceSha256(mergeArity9Source)}.");
 var mergeArity9Compilation = Compile(mergeArity9Source);
 var mergeArity9Symbol = ExactMethod(mergeArity9Compilation, "Select", SpecialType.System_Byte,
     SpecialType.System_Boolean, SpecialType.System_Byte, SpecialType.System_Byte);
 var mergeArity9Result = new RoslynBehavioralScalarControlFlowBuilder().Build(mergeArity9Compilation, mergeArity9Symbol);
-Require(!mergeArity9Result.Accepted && mergeArity9Result.RefusalCode == "BIRCFG0001",
+Require(!mergeArity9Result.Accepted && mergeArity9Result.RefusalCode == "BIRCFG0001" &&
+        mergeArity9Result.RefusalReason == "Join return must reference one to eight exact-type scalar locals.",
     "A ninth return-live merge value must be refused at the declared bound.");
 var mergeArity9SharedResult = new RoslynBehavioralScalarControlFlowBuilder()
     .BuildPureAssignmentCfg(mergeArity9Compilation, mergeArity9Symbol);
-Require(!mergeArity9Result.Accepted && mergeArity9Result.RefusalCode == "BIRCFG0001",
-    $"The legacy profile gate must continue refusing its ninth return-live merge value: {mergeArity9Result.RefusalCode}/{mergeArity9Result.RefusalReason}");
-Require(mergeArity9SharedResult.Accepted,
+Require(mergeArity9SharedResult.Accepted && mergeArity9SharedResult.Function is not null &&
+        new BehavioralScalarIrValidator().Validate(mergeArity9SharedResult.Function, out _),
     $"The generic shared path may accept beyond the legacy profile, but the Build wrapper must keep its exact refusal gate: shared={mergeArity9SharedResult.RefusalCode}/{mergeArity9SharedResult.RefusalReason}");
-Console.WriteLine($"BIR-CFG merge boundary PASS: eight-merge Build/shared oracle {mergeArity8OracleCases}; nine-merge Build={mergeArity9Result.RefusalCode}, shared-general-path=accepted, source-sha256-8={SourceSha256(mergeArity8Source)}, source-sha256-9={SourceSha256(mergeArity9Source)}. The wider shared result does not bypass the legacy Build profile gate.");
+MethodInfo mergeArity9Oracle = LoadOracle(mergeArity9Compilation, "Select", SpecialType.System_Byte,
+    SpecialType.System_Boolean, SpecialType.System_Byte, SpecialType.System_Byte);
+int mergeArity9OracleCases = 0;
+for (int choose = 0; choose <= 1; choose++)
+for (int left = 0; left <= byte.MaxValue; left++)
+for (int right = 0; right <= byte.MaxValue; right++)
+{
+    bool predicate = choose != 0;
+    byte expected = (byte)mergeArity9Oracle.Invoke(null, [predicate, (byte)left, (byte)right])!;
+    byte sharedModeled = EvaluatePureAssignmentCfg(mergeArity9SharedResult.Function!,
+        [predicate, (byte)left, (byte)right]);
+    Require(sharedModeled == expected,
+        $"Nine-merge shared CFG diverged from compiled C# for ({predicate}, {left}, {right}): shared={sharedModeled}, C#={expected}.");
+    mergeArity9OracleCases++;
+}
+Require(mergeArity9OracleCases == 131_072,
+    $"Nine-merge shared CFG must cover every bool × byte × byte input; found {mergeArity9OracleCases}.");
+Console.WriteLine($"BIR-CFG merge boundary PASS: eight-merge Build/shared oracle {mergeArity8OracleCases}; nine-merge Build={mergeArity9Result.RefusalCode}, validated shared CFG oracle {mergeArity9OracleCases}; source-sha256-8={SourceSha256(mergeArity8Source)}, source-sha256-9={SourceSha256(mergeArity9Source)}. No nine-merge legacy/shared equivalence is claimed.");
 var twoLocalUnsupportedCompilation = Compile(TwoLocalBranchJoinUnsupported);
 Require(SourceSha256(TwoLocalBranchJoinUnsupported) == "cb0163736be876d4466e457c2fb6eae2637323447701e53503ed57f0c7bb66db",
     $"Two-local refusal source bytes must be pinned: {SourceSha256(TwoLocalBranchJoinUnsupported)}.");

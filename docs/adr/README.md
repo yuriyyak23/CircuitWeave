@@ -35,6 +35,8 @@ Changes that alter source matching, hardware semantics, clock/memory behavior or
 - [ADR-0024 — File-scoped source origin and project revision](ADR-0024-file-scoped-source-origin.md) — proposed; current bindings and strict readers are unchanged
 - [ADR-0025 — Ordered multi-port scalar source-to-HWIR-to-RTL lineage](ADR-0025-multiport-source-hwir-rtl-lineage.md) — proposed; no schema, reader, writer, signer, or admission change is approved
 - [ADR-0026 — Candidate-only isolated emitter handoff](ADR-0026-candidate-only-isolated-emitter-handoff.md) — proposed; no owner approval or emitter/host integration is authorized
+- [ADR-0027 — RunPolicy v1 cross-repository fixture distribution and CI](ADR-0027-run-policy-v1-cross-repo-ci-fixtures.md) — proposed; no distribution, remote trigger, workflow, credential, or pin change is authorized
+- [ADR-0028 — Same-run Csc analyzerconfig byte capture for U2](ADR-0028-same-run-analyzerconfig-capture.md) — proposed; no writer/host integration, consumption claim, or admission change is authorized
 
 ## Active research
 
