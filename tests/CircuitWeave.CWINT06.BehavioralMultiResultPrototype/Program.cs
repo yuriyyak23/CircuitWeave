@@ -1,3 +1,4 @@
+using CircuitWeave.Backend.Circt;
 using System.Numerics;
 using System.Reflection;
 using System.Runtime.Loader;
@@ -13,7 +14,8 @@ using CircuitWeave.Contracts;
 using CircuitWeave.Frontend.Roslyn.Behavioral;
 using CircuitWeave.HWIR;
 
-const string fixture = """
+// Normalize only the in-memory synthetic source so its identity survives Git EOL conversion.
+string fixture = """
 public static class Fixture
 {
     public static (byte Result, bool Carry, bool AuxCarry, bool Zero, bool Sign, bool Parity)
@@ -95,7 +97,7 @@ public static class Fixture
     public static (int Result, bool Carry) UnsupportedNonScalar(Wrapped a, Wrapped b) =>
         (a + b > a ? 1 : 0, false);
 }
-""";
+""".ReplaceLineEndings("\n");
 
 static void Require(bool condition, string message)
 {
@@ -138,10 +140,47 @@ static IEnumerable<IOperation> BlockOperationRoots(BasicBlock block)
     if (block.BranchValue is { } branchValue) yield return branchValue;
 }
 
-static ulong[] Evaluate(BehavioralMultiResultFunction function, params ulong[] arguments)
+// Follow exactly one BIR path per vector, independently of HWIR guard and mux construction.
+// Use the same typed instruction interpreter for expression and multi-block functions.
+static Func<ulong, ulong, ulong, ulong[]> CompileBirOracle(BehavioralFunctionBoundary boundary)
 {
-    var values = new Dictionary<string, ulong>(StringComparer.Ordinal);
-    foreach (BehavioralInstruction instruction in function.Instructions)
+    var body = boundary.Body;
+    var blocks = body.Blocks.ToDictionary(b => b.Id, StringComparer.Ordinal);
+    var types = body.Blocks.SelectMany(b => b.Instructions)
+        .ToDictionary(i => i.Result, i => i.Type, StringComparer.Ordinal);
+    foreach (var phi in body.BlockArguments) types.Add(phi.Id, phi.Type);
+    var joins = body.BlockArguments.ToLookup(a => a.BlockId, StringComparer.Ordinal);
+    return (x, y, z) =>
+    {
+        ulong[] arguments = [x, y, z];
+        var values = new Dictionary<string, ulong>(types.Count, StringComparer.Ordinal);
+        string current = body.EntryBlock;
+        string? predecessor = null;
+        for (int step = 0; step < blocks.Count; step++)
+        {
+            var block = blocks[current];
+            foreach (var phi in joins[current])
+                values.Add(phi.Id, values[phi.IncomingByPredecessor[predecessor!]]);
+            EvaluateInstructions(block.Instructions, values, arguments, types);
+            if (block.TerminatorKind == BehavioralTerminatorKind.Return)
+                return block.ReturnValues.Select(id => values[id]).ToArray();
+            predecessor = current;
+            current = block.TerminatorKind switch
+            {
+                BehavioralTerminatorKind.Branch => block.TrueTarget!,
+                BehavioralTerminatorKind.ConditionalBranch =>
+                    values[block.Condition!] != 0 ? block.TrueTarget! : block.FalseTarget!,
+                _ => throw new InvalidDataException("Unknown BIR terminator.")
+            };
+        }
+        throw new InvalidDataException("Non-terminating synthetic BIR path.");
+    };
+}
+
+static void EvaluateInstructions(IReadOnlyList<BehavioralInstruction> instructions,
+    Dictionary<string, ulong> values, ulong[] arguments, Dictionary<string, BehavioralScalarType> types)
+{
+    foreach (BehavioralInstruction instruction in instructions)
     {
         ulong Operand(int index) => values[instruction.Operands[index]];
         ulong Mask(int width) => width == 64 ? ulong.MaxValue : (1UL << width) - 1;
@@ -153,17 +192,19 @@ static ulong[] Evaluate(BehavioralMultiResultFunction function, params ulong[] a
             BehavioralOpcode.Argument => arguments[instruction.ArgumentOrdinal!.Value],
             BehavioralOpcode.Constant => (ulong)instruction.ConstantBits!.Value,
             BehavioralOpcode.Copy => Operand(0),
+            BehavioralOpcode.Convert when instruction.ConversionKind == BehavioralConversionKind.SignExtend =>
+                (ulong)(Signed(Operand(0), types[instruction.Operands[0]]) & Mask(instruction.Type.Width)),
             BehavioralOpcode.Convert => Operand(0),
-            BehavioralOpcode.Add => (ulong)((Signed(Operand(0), TypeOf(function, instruction.Operands[0])) +
-                Signed(Operand(1), TypeOf(function, instruction.Operands[1]))) & Mask(instruction.Type.Width)),
-            BehavioralOpcode.Subtract => (ulong)((Signed(Operand(0), TypeOf(function, instruction.Operands[0])) -
-                Signed(Operand(1), TypeOf(function, instruction.Operands[1]))) & Mask(instruction.Type.Width)),
-            BehavioralOpcode.Multiply => (ulong)((Signed(Operand(0), TypeOf(function, instruction.Operands[0])) *
-                Signed(Operand(1), TypeOf(function, instruction.Operands[1]))) & Mask(instruction.Type.Width)),
+            BehavioralOpcode.Add => (ulong)((Signed(Operand(0), types[instruction.Operands[0]]) +
+                Signed(Operand(1), types[instruction.Operands[1]])) & Mask(instruction.Type.Width)),
+            BehavioralOpcode.Subtract => (ulong)((Signed(Operand(0), types[instruction.Operands[0]]) -
+                Signed(Operand(1), types[instruction.Operands[1]])) & Mask(instruction.Type.Width)),
+            BehavioralOpcode.Multiply => (ulong)((Signed(Operand(0), types[instruction.Operands[0]]) *
+                Signed(Operand(1), types[instruction.Operands[1]])) & Mask(instruction.Type.Width)),
             BehavioralOpcode.ShiftLeft => (Operand(0) << (int)(Operand(1) &
                 (instruction.Type.Width == 64 ? 63UL : 31UL))) & Mask(instruction.Type.Width),
-            BehavioralOpcode.ShiftRight => TypeOf(function, instruction.Operands[0]).IsSigned
-                ? (ulong)(Signed(Operand(0), TypeOf(function, instruction.Operands[0])) >>
+            BehavioralOpcode.ShiftRight => types[instruction.Operands[0]].IsSigned
+                ? (ulong)(Signed(Operand(0), types[instruction.Operands[0]]) >>
                     (int)(Operand(1) & (instruction.Type.Width == 64 ? 63UL : 31UL))) & Mask(instruction.Type.Width)
                 : Operand(0) >> (int)(Operand(1) & (instruction.Type.Width == 64 ? 63UL : 31UL)),
             BehavioralOpcode.BitwiseAnd => Operand(0) & Operand(1),
@@ -171,16 +212,16 @@ static ulong[] Evaluate(BehavioralMultiResultFunction function, params ulong[] a
             BehavioralOpcode.BitwiseXor => Operand(0) ^ Operand(1),
             BehavioralOpcode.Equal => Operand(0) == Operand(1) ? 1UL : 0UL,
             BehavioralOpcode.NotEqual => Operand(0) != Operand(1) ? 1UL : 0UL,
-            BehavioralOpcode.LessThan => Signed(Operand(0), TypeOf(function, instruction.Operands[0])) <
-                Signed(Operand(1), TypeOf(function, instruction.Operands[1])) ? 1UL : 0UL,
-            BehavioralOpcode.LessThanOrEqual => Signed(Operand(0), TypeOf(function, instruction.Operands[0])) <=
-                Signed(Operand(1), TypeOf(function, instruction.Operands[1])) ? 1UL : 0UL,
-            BehavioralOpcode.GreaterThan => Signed(Operand(0), TypeOf(function, instruction.Operands[0])) >
-                Signed(Operand(1), TypeOf(function, instruction.Operands[1])) ? 1UL : 0UL,
-            BehavioralOpcode.GreaterThanOrEqual => Signed(Operand(0), TypeOf(function, instruction.Operands[0])) >=
-                Signed(Operand(1), TypeOf(function, instruction.Operands[1])) ? 1UL : 0UL,
+            BehavioralOpcode.LessThan => Signed(Operand(0), types[instruction.Operands[0]]) <
+                Signed(Operand(1), types[instruction.Operands[1]]) ? 1UL : 0UL,
+            BehavioralOpcode.LessThanOrEqual => Signed(Operand(0), types[instruction.Operands[0]]) <=
+                Signed(Operand(1), types[instruction.Operands[1]]) ? 1UL : 0UL,
+            BehavioralOpcode.GreaterThan => Signed(Operand(0), types[instruction.Operands[0]]) >
+                Signed(Operand(1), types[instruction.Operands[1]]) ? 1UL : 0UL,
+            BehavioralOpcode.GreaterThanOrEqual => Signed(Operand(0), types[instruction.Operands[0]]) >=
+                Signed(Operand(1), types[instruction.Operands[1]]) ? 1UL : 0UL,
             BehavioralOpcode.UnaryPlus => Operand(0),
-            BehavioralOpcode.Negate => (ulong)(-Signed(Operand(0), TypeOf(function, instruction.Operands[0])) & Mask(instruction.Type.Width)),
+            BehavioralOpcode.Negate => (ulong)(-Signed(Operand(0), types[instruction.Operands[0]]) & Mask(instruction.Type.Width)),
             BehavioralOpcode.OnesComplement => ~Operand(0) & Mask(instruction.Type.Width),
             BehavioralOpcode.LogicalNot => Operand(0) == 0 ? 1UL : 0UL,
             BehavioralOpcode.Select => Operand(0) != 0 ? Operand(1) : Operand(2),
@@ -188,13 +229,6 @@ static ulong[] Evaluate(BehavioralMultiResultFunction function, params ulong[] a
         };
         values.Add(instruction.Result, result & Mask(instruction.Type.Width));
     }
-    return function.Outputs.Select(output => values[output.Value]).ToArray();
-}
-
-static BehavioralScalarType TypeOf(BehavioralMultiResultFunction function, string value)
-{
-    BehavioralInstruction instruction = function.Instructions.Single(item => item.Result == value);
-    return instruction.Type;
 }
 
 static bool Validate(BehavioralMultiResultFunction function, out string? reason) =>
@@ -1569,6 +1603,72 @@ Require(extractedSelectedCarryRoundTrip.Accepted && extractedSelectedCarryRoundT
     "Roslyn-extracted multi-result CFG failed canonical HWIR byte-identical round-trip.");
 Func<IReadOnlyDictionary<string, ulong>, IReadOnlyDictionary<string, ulong>> evaluateExtractedSelectedCarry =
     CompileHwirEvaluator(extractedSelectedCarryRoundTrip.Validated!.Design.Modules.Single());
+static string CheckSyntheticMlir(HwValidatedDesign strict, string top, HwPortContract[] abi,
+    string signature, string resultWidths)
+{
+    var mlir = ScalarCirctMlirLowerer.LowerSyntheticMultiResult(strict, top, abi);
+    byte[] bytes = Encoding.UTF8.GetBytes(mlir.Text);
+    string raw = Convert.ToHexStringLower(SHA256.HashData(new CanonicalHwirSerializer().Serialize(strict)));
+    Require(mlir.Text.Contains($"// canonical-hwir-sha256: {raw}\n") &&
+        mlir.Text.Contains($"// validator-digest: {strict.CanonicalDigest}\n") &&
+        mlir.Text.Contains($"hw.module @{top}({signature}) {{", StringComparison.Ordinal) &&
+        mlir.Text.Split('\n').Single(line => line.StartsWith("    hw.output ", StringComparison.Ordinal))
+            .EndsWith(" : " + resultWidths, StringComparison.Ordinal) &&
+        mlir.Text.Contains("comb.mux bin", StringComparison.Ordinal) &&
+        mlir.ContentDigest == Convert.ToHexStringLower(SHA256.HashData(bytes)) &&
+        mlir == ScalarCirctMlirLowerer.LowerSyntheticMultiResult(strict, top, abi),
+        "Wrong multi-result MLIR signature, mux, digest or nondeterministic replay.");
+
+    void Refused(HwValidatedDesign design, string name, HwPortContract[] ports, string expected)
+    {
+        try { ScalarCirctMlirLowerer.LowerSyntheticMultiResult(design, name, ports); }
+        catch (CirctScalarCandidateException ex) when (ex.Code == expected) { return; }
+        throw new InvalidOperationException("Accepted mutated synthetic MLIR input.");
+    }
+    try
+    {
+        ScalarCirctMlirLowerer.LowerSyntheticMultiResult(strict, top, abi, new CancellationToken(true));
+        throw new InvalidOperationException("Ignored cancellation during synthetic lowering.");
+    }
+    catch (OperationCanceledException) { }
+    var swapped = abi.ToArray();
+    (swapped[^1], swapped[^2]) = (swapped[^2], swapped[^1]);
+    Refused(strict, top, swapped, "HWC0702");
+    var original = strict.Design.Modules.Single();
+    Refused(strict with { Design = strict.Design with { Modules = [original with { Ports = swapped }] } },
+        top, abi, "HWC0702");
+    var wrongSign = abi.ToArray();
+    wrongSign[1] = wrongSign[1] with { Type = new HwBitVectorType(8, HwSignedness.Signed) };
+    Refused(strict, top, wrongSign, "HWC0702");
+    Refused(strict, top + "_wrong", abi, "HWC0702");
+    Refused(strict with { CanonicalDigest = new string('0', 64) }, top, abi, "HWC0701");
+    try
+    {
+        new ScalarCirctMlirLowerer().LowerCanonicalToMlir(strict, new("circt-cli", "", null,
+            new Dictionary<string, string>()));
+        throw new InvalidOperationException("Scalar route accepted multi-result HWIR.");
+    }
+    catch (CirctScalarCandidateException ex) when (ex.Code is "HWC0701" or "HWC0702") { }
+    File.WriteAllBytes(Path.Combine(AppContext.BaseDirectory, top + ".mlir"), bytes);
+    Console.WriteLine($"SyntheticOnly ordered MLIR PASS top={top} bytes={bytes.Length} sha256={mlir.ContentDigest} RTL=NotRun");
+    return mlir.Text;
+}
+
+string aluText = CheckSyntheticMlir(extractedSelectedCarryValidation.Validated!, "synthetic_selected_carry_alu",
+    [new("a", HwPortDirection.Input, new(8)), new("b", HwPortDirection.Input, new(8)),
+     new("choose_carry", HwPortDirection.Input, new(1)),
+     .. orderedOutputBindings.Select(b => new HwPortContract(b.PortName, HwPortDirection.Output, b.Type))],
+    "in %a : i8, in %b : i8, in %choose_carry : i1, out result : i8, out cy : i1, out ac : i1, out z : i1, out s : i1, out p : i1",
+    "i8, i1, i1, i1, i1, i1");
+var aluBir = CompileBirOracle(extractedSelectedCarryBoundary);
+var aluMlir = DiagnosticMlirOracle.Compile(aluText);
+string drive = aluText.Split('\n').Single(l => l.Contains("hw.output "));
+string[] signals = drive.Split(" : ")[0].Split(", ");
+(signals[1], signals[2]) = (signals[2], signals[1]);
+var swappedMlir = DiagnosticMlirOracle.Compile(aluText.Replace(drive, string.Join(", ", signals) + " : " + drive.Split(" : ")[1]));
+Require(!swappedMlir(15, 1, 0).SequenceEqual(aluMlir(15, 1, 0)), "Missed CY/AC MLIR driver swap.");
+// Fixed-width LF-only readmemh rows: {00,a,b,choose_carry,result,cy,ac,z,s,p}.
+var vectors = new StringBuilder(131_072 * 9);
 long extractedSelectedCarryComparisons = 0;
 for (int aValue = 0; aValue <= byte.MaxValue; aValue++)
 for (int bValue = 0; bValue <= byte.MaxValue; bValue++)
@@ -1577,6 +1677,10 @@ for (int choose = 0; choose < 2; choose++)
     bool chooseCarry = choose != 0;
     var expected = selectedCarryOracle((byte)aValue, (byte)bValue, chooseCarry);
     var independent = IndependentOracle((byte)aValue, (byte)bValue, chooseCarry);
+    int row = (aValue << 22) | (bValue << 14) | (choose << 13) | (independent.Result << 5) |
+        (independent.Carry ? 16 : 0) | (independent.AuxCarry ? 8 : 0) |
+        (independent.Zero ? 4 : 0) | (independent.Sign ? 2 : 0) | (independent.Parity ? 1 : 0);
+    vectors.Append(row.ToString("x8", System.Globalization.CultureInfo.InvariantCulture)).Append('\n');
     Require(expected == independent,
         $"Roslyn-extracted CFG C# and independent oracles differ for {aValue},{bValue},{chooseCarry}.");
     IReadOnlyDictionary<string, ulong> actual = evaluateExtractedSelectedCarry(
@@ -1589,10 +1693,20 @@ for (int choose = 0; choose < 2; choose++)
         expected.Sign ? 1UL : 0UL, expected.Parity ? 1UL : 0UL];
     Require(orderedOutputBindings.All(binding => actual[binding.PortName] == expectedOutputs[binding.Ordinal]),
         $"Roslyn-extracted CFG HWIR differs from both oracles for {aValue},{bValue},{chooseCarry}.");
+    Require(aluBir((ulong)aValue, (ulong)bValue, (ulong)choose).SequenceEqual(expectedOutputs),
+        $"ALU BIR mismatch at {aValue},{bValue},{choose}.");
+    Require(aluMlir((uint)aValue, (uint)bValue, (uint)choose).SequenceEqual(expectedOutputs),
+        $"ALU MLIR mismatch at {aValue},{bValue},{choose}.");
     extractedSelectedCarryComparisons++;
 }
 Require(extractedSelectedCarryComparisons == 131_072,
     "Roslyn-extracted CFG did not exhaust all carry-selection and byte-pair inputs.");
+byte[] vectorBytes = Encoding.ASCII.GetBytes(vectors.ToString());
+// Independently enumerated with AC = bit 4 of a XOR b XOR result.
+const string vectorSha = "b3848c05c1c8548428ebfd17e126c10d55382ccffba34a5a7e30e7f0061fbf81";
+Require(vectorBytes.Length == 131_072 * 9 && Convert.ToHexStringLower(SHA256.HashData(vectorBytes)) == vectorSha,
+    "ALU vector layout or truth table changed.");
+File.WriteAllBytes(Path.Combine(AppContext.BaseDirectory, "alu-vectors.hex"), vectorBytes);
 Require(!BehavioralFunctionHwirMaterializer.Materialize(extractedSelectedCarryBoundary with
     {
         Selectors = extractedSelectedCarryBoundary.Selectors.Skip(1).ToArray()
@@ -1656,6 +1770,12 @@ Require(twoReturnsMaterialized.Accepted && twoReturnsMaterialized.Design is not 
 HwValidationResult twoReturnsValidation = hwirValidator.Validate(twoReturnsMaterialized.Design!);
 Require(twoReturnsValidation.Accepted && twoReturnsValidation.Validated is not null,
     "Roslyn-extracted two-return tuple CFG failed canonical HWIR validation.");
+string selectText = CheckSyntheticMlir(twoReturnsValidation.Validated!, "synthetic_two_return_tuple_cfg",
+    [new("choose", HwPortDirection.Input, new(1)), new("left", HwPortDirection.Input, new(8)),
+     new("right", HwPortDirection.Input, new(8)), new("selected", HwPortDirection.Output, new(8)),
+     new("took_true", HwPortDirection.Output, new(1))],
+    "in %choose : i1, in %left : i8, in %right : i8, out selected : i8, out took_true : i1", "i8, i1");
+
 byte[] twoReturnsBytes = canonicalSerializer.Serialize(twoReturnsValidation.Validated!);
 File.WriteAllBytes(Path.Combine(AppContext.BaseDirectory,
     "generic-diagnostic-roslyn-extracted-two-return-tuple-cfg.hwir.json"), twoReturnsBytes);
@@ -1665,6 +1785,8 @@ Require(twoReturnsRoundTrip.Accepted && twoReturnsRoundTrip.Validated is not nul
     "Roslyn-extracted two-return tuple CFG failed canonical byte-identical round-trip.");
 Func<IReadOnlyDictionary<string, ulong>, IReadOnlyDictionary<string, ulong>> evaluateTwoReturns =
     CompileHwirEvaluator(twoReturnsRoundTrip.Validated!.Design.Modules.Single());
+var selectBir = CompileBirOracle(twoReturnsBoundary);
+var selectMlir = DiagnosticMlirOracle.Compile(selectText);
 long twoReturnComparisons = 0;
 for (int choose = 0; choose < 2; choose++)
 for (int left = 0; left <= byte.MaxValue; left++)
@@ -1678,10 +1800,101 @@ for (int right = 0; right <= byte.MaxValue; right++)
     });
     Require(actual["selected"] == expectedSelected && actual["took_true"] == (expectedTookTrue ? 1UL : 0UL),
         $"Roslyn-extracted two-return tuple CFG differs from compiled oracle for {condition},{left},{right}.");
+    Require(selectBir((ulong)choose, (ulong)left, (ulong)right)
+        .SequenceEqual(new ulong[] { expectedSelected, expectedTookTrue ? 1UL : 0UL }),
+        $"Two-return BIR mismatch at {choose},{left},{right}.");
+    Require(selectMlir((uint)choose, (uint)left, (uint)right)
+        .SequenceEqual(new ulong[] { expectedSelected, expectedTookTrue ? 1UL : 0UL }),
+        $"Two-return MLIR mismatch at {choose},{left},{right}.");
     twoReturnComparisons++;
 }
 Require(twoReturnComparisons == 131_072,
     "Roslyn-extracted two-return tuple CFG did not exhaust its input domain.");
+
+// A byte limiter with bypass. Different method names, branch polarity and return sites
+// must preserve both the limited sample and the clipping indicator.
+string limiterSource = """
+public static class Fixture
+{
+    public static (byte Level, bool Clipped) Limit(bool enabled, byte sample, byte ceiling)
+    {
+        if (enabled)
+        {
+            if (sample > ceiling) return (ceiling, true);
+        }
+        return (sample, false);
+    }
+
+    public static (byte Level, bool Clipped) ClampPeak(bool enabled, byte sample, byte ceiling)
+    {
+        if (!enabled) return (sample, false);
+        if (sample <= ceiling) return (sample, false);
+        return (ceiling, true);
+    }
+}
+""".ReplaceLineEndings("\n");
+var limiterCompilation = Compile(limiterSource, out var limiterPe);
+var limiterContext = new AssemblyLoadContext("limiter", isCollectible: true);
+var limiterType = limiterContext.LoadFromStream(new MemoryStream(limiterPe)).GetType("Fixture")!;
+foreach (string name in new[] { "Limit", "ClampPeak" })
+{
+    var model = limiterType.GetMethod(name)!.CreateDelegate<Func<bool, byte, byte, (byte, bool)>>();
+    var methodSymbol = Method(limiterCompilation, name);
+    var lowered = new RoslynBehavioralScalarControlFlowBuilder()
+        .BuildPureMultiResultAssignmentCfg(limiterCompilation, methodSymbol);
+    var boundary = lowered.Boundary ?? throw new InvalidDataException(name + ": " + lowered.RefusalReason);
+    Require(boundary.ExactSymbol == methodSymbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+        "Wrong limiter symbol.");
+    string top = "synthetic_" + name;
+    var options = twoReturnsOptions with
+    {
+        ModuleId = top, ModuleName = top, SemanticId = "synthetic-only." + name,
+        OrderedInputPorts = ["enabled", "sample_in", "ceiling"],
+        OrderedOutputs =
+        [
+            new(0, "Level", "level_out", "drive_level", new(8), false),
+            new(1, "Clipped", "clipped", "drive_clipped", new(1), false)
+        ],
+        OperationMeanings = boundary.Body.Blocks.SelectMany(block => block.Instructions)
+            .Where(i => i.Opcode is not (BehavioralOpcode.Argument or BehavioralOpcode.Constant or
+                BehavioralOpcode.Copy or BehavioralOpcode.UnaryPlus))
+            .ToDictionary(i => i.Result, _ => new BehavioralHwirOperationMeaning(HwOverflowMode.Wrap, HwFaultSemantics.None)),
+        SourceOrigin = new("synthetic-only", new string('0', 40), "SyntheticMultiResultFixture.cs",
+            "SyntheticMultiResultFixture", "Fixture", name,
+            Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(limiterSource))), HwSourceRole.Primary)
+    };
+    var materialized = BehavioralFunctionHwirMaterializer.Materialize(boundary, options);
+    var validated = hwirValidator.Validate(materialized.Design ?? throw new InvalidDataException(materialized.Refusal))
+        .Validated ?? throw new InvalidDataException("Invalid limiter HWIR.");
+    var limiterBytes = canonicalSerializer.Serialize(validated);
+    var restored = hwirValidator.Validate(canonicalSerializer.Deserialize(limiterBytes)).Validated!;
+    Require(canonicalSerializer.Serialize(restored).AsSpan().SequenceEqual(limiterBytes), "Limiter round trip.");
+    var bir = CompileBirOracle(boundary);
+    var hwir = CompileHwirEvaluator(restored.Design.Modules.Single());
+    var mlir = DiagnosticMlirOracle.Compile(CheckSyntheticMlir(validated, top,
+        [new("enabled", HwPortDirection.Input, new(1)), new("sample_in", HwPortDirection.Input, new(8)),
+         new("ceiling", HwPortDirection.Input, new(8)), new("level_out", HwPortDirection.Output, new(8)),
+         new("clipped", HwPortDirection.Output, new(1))],
+        "in %enabled : i1, in %sample_in : i8, in %ceiling : i8, out level_out : i8, out clipped : i1", "i8, i1"));
+    for (uint enable = 0; enable < 2; enable++)
+    for (uint sample = 0; sample < 256; sample++)
+    for (uint ceiling = 0; ceiling < 256; ceiling++)
+    {
+        uint level = enable == 0 ? sample : Math.Min(sample, ceiling);
+        bool clipped = level != sample;
+        ulong[] expected = [level, clipped ? 1UL : 0UL];
+        var actual = hwir(new Dictionary<string, ulong>
+            { ["enabled"] = enable, ["sample_in"] = sample, ["ceiling"] = ceiling });
+        Require(model(enable != 0, (byte)sample, (byte)ceiling) == ((byte)level, clipped) &&
+            bir(enable, sample, ceiling).SequenceEqual(expected) &&
+            actual["level_out"] == level && actual["clipped"] == expected[1] &&
+            mlir(enable, sample, ceiling).SequenceEqual(expected),
+            $"Limiter mismatch {name}({enable},{sample},{ceiling}).");
+    }
+    File.WriteAllBytes(Path.Combine(AppContext.BaseDirectory, top + ".hwir.json"), limiterBytes);
+    Console.WriteLine($"SyntheticOnly {name} PASS C#/BIR/HWIR/MLIR=131072; validatorDigest={validated.CanonicalDigest}");
+}
+limiterContext.Unload();
 
 Func<IReadOnlyDictionary<string, ulong>, IReadOnlyDictionary<string, ulong>> evaluateCfgHwir =
     CompileHwirEvaluator(cfgHwirValidation.Validated!.Design.Modules.Single());
@@ -1946,6 +2159,7 @@ static (byte Result, bool Carry, bool AuxCarry, bool Zero, bool Sign, bool Parit
     return (result, total > byte.MaxValue, nibbleTotal > 15, result == 0,
         (result & 0x80) != 0, parity);
 }
+var evaluateExpression = CompileBirOracle(multiBoundary);
 long comparisons = 0;
 bool swappedFlagMutationDetected = false;
 bool invertedCarryMutationDetected = false;
@@ -1958,7 +2172,7 @@ for (int carryIn = 0; carryIn < 2; carryIn++)
     var independent = IndependentOracle((byte)a, (byte)b, incoming);
     Require(expected == independent,
         $"Compiled fixture and independent ALU formula differ for {a},{b},{incoming}.");
-    ulong[] actual = Evaluate(function, (ulong)a, (ulong)b, incoming ? 1UL : 0UL);
+    ulong[] actual = evaluateExpression((ulong)a, (ulong)b, incoming ? 1UL : 0UL);
     ulong[] expectedBits = [expected.Result, expected.Carry ? 1UL : 0UL,
         expected.AuxCarry ? 1UL : 0UL, expected.Zero ? 1UL : 0UL,
         expected.Sign ? 1UL : 0UL, expected.Parity ? 1UL : 0UL];
@@ -2011,7 +2225,7 @@ BehavioralMultiResultFunction arithmeticMutation = function with
             ? instruction with { Opcode = BehavioralOpcode.Subtract } : instruction).ToArray()
 };
 Require(Validate(arithmeticMutation, out _), "Semantically mutated graph should remain structurally well-typed.");
-ulong[] mutated = Evaluate(arithmeticMutation, 1, 1, 1);
+ulong[] mutated = CompileBirOracle(BehavioralFunctionBoundaryAdapter.FromMultiResult(arithmeticMutation))(1, 1, 1);
 var originalAtBoundary = oracle(1, 1, true);
 Require(!mutated.SequenceEqual([originalAtBoundary.Result, originalAtBoundary.Carry ? 1UL : 0UL,
         originalAtBoundary.AuxCarry ? 1UL : 0UL, originalAtBoundary.Zero ? 1UL : 0UL,
@@ -2339,7 +2553,7 @@ Console.WriteLine($"CompatibilityMatrix path={compatibilityMatrixPath}; bytes={c
 Console.WriteLine($"Generic materializer supplemental synthetic checks PASS; unusedFormalComparisons={unusedMiddleComparisons}; scalarSingleReturnComparisons={scalarComparisons}; scalarCanonicalHwirBytes={scalarCanonicalHwirBytes.Length}; scalarCanonicalHwirSha256={Convert.ToHexStringLower(SHA256.HashData(scalarCanonicalHwirBytes))}; scalarValidatorDigest={scalarRoundTripValidation.Validated.CanonicalDigest}.");
 Console.WriteLine($"SyntheticOnly multi-result acyclic CFG PASS; oracleComparisons={tupleCfgComparisons}; outputs=selected/u8,took_true/bool; malformedSelectorRefusal=true; canonicalRoundTrip=true; hwirBytes={tupleCfgCanonicalBytes.Length}; hwirSha256={Convert.ToHexStringLower(SHA256.HashData(tupleCfgCanonicalBytes))}; validatorDigest={tupleCfgRoundTrip.Validated!.CanonicalDigest}; effectProof=fixtureOnly; RoslynSourceCapture=NotRun; RTL=NotRun.");
 Console.WriteLine($"SyntheticOnly held-out arithmetic/flags CFG composition PASS; oracleComparisons={selectedCarryComparisons}; outputs=result/CY/AC/Z/S/P; carryJoinBlockArguments={selectedCarryPhi.IncomingByPredecessor.Count}; selectorAndOutputOrderMutationsRefused=true; carryMappingMutationDetected={selectedCarryMappingMutationDetected}; independentCompiledCSharpOracle=Passed; independentArithmeticParityOracle=Passed; canonicalRoundTrip=true; hwirBytes={selectedCarryCanonicalBytes.Length}; hwirSha256={Convert.ToHexStringLower(SHA256.HashData(selectedCarryCanonicalBytes))}; validatorDigest={selectedCarryRoundTrip.Validated!.CanonicalDigest}; actualOpsADC=NotEstablished; sourceCapture=NotRun; RTL=NotRun; SourceToRTL=Unmapped; disposition=SyntheticOnly/DiagnosticOnly.");
-Console.WriteLine($"SyntheticOnly Roslyn-extracted held-out arithmetic/flags CFG PASS; oracleComparisons={extractedSelectedCarryComparisons}; returnSites={extractedReturnBlocks.Length}; resultSelectors={extractedSelectedCarryBoundary.Selectors.Count}; blockArguments={extractedSelectedCarryBoundary.Body.BlockArguments.Count}; missingCaptureRefusal={missingCaptureRefused}; wrongCaptureTypeRefusal={wrongCaptureTypeRefused}; malformedSelectorSignatureTypeRefusals=true; canonicalRoundTrip=true; hwirBytes={extractedSelectedCarryBytes.Length}; hwirSha256={Convert.ToHexStringLower(SHA256.HashData(extractedSelectedCarryBytes))}; validatorDigest={extractedSelectedCarryRoundTrip.Validated!.CanonicalDigest}; actualOpsADC=NotEstablished; sourceCapture=NotRun; RTL=NotRun; SourceToRTL=Unmapped; disposition=SyntheticOnly/DiagnosticOnly.");
-Console.WriteLine($"SyntheticOnly Roslyn-extracted two-return tuple CFG PASS; oracleComparisons={twoReturnComparisons}; returnSites={twoReturnsBlocks.Length}; resultSelectors={twoReturnsBoundary.Selectors.Count}; canonicalRoundTrip=true; hwirBytes={twoReturnsBytes.Length}; hwirSha256={Convert.ToHexStringLower(SHA256.HashData(twoReturnsBytes))}; validatorDigest={twoReturnsRoundTrip.Validated!.CanonicalDigest}; sourceCapture=NotRun; RTL=NotRun; disposition=SyntheticOnly/DiagnosticOnly.");
+Console.WriteLine($"SyntheticOnly Roslyn-extracted held-out arithmetic/flags CFG PASS; oracleComparisons={extractedSelectedCarryComparisons}; birPathCompared=true; mlirTextCompared=true; mlirCyAcMutationDetected=true; returnSites={extractedReturnBlocks.Length}; resultSelectors={extractedSelectedCarryBoundary.Selectors.Count}; blockArguments={extractedSelectedCarryBoundary.Body.BlockArguments.Count}; missingCaptureRefusal={missingCaptureRefused}; wrongCaptureTypeRefusal={wrongCaptureTypeRefused}; malformedSelectorSignatureTypeRefusals=true; canonicalRoundTrip=true; hwirBytes={extractedSelectedCarryBytes.Length}; hwirSha256={Convert.ToHexStringLower(SHA256.HashData(extractedSelectedCarryBytes))}; validatorDigest={extractedSelectedCarryRoundTrip.Validated!.CanonicalDigest}; actualOpsADC=NotEstablished; sourceCapture=NotRun; RTL=NotRun; SourceToRTL=Unmapped; disposition=SyntheticOnly/DiagnosticOnly.");
+Console.WriteLine($"SyntheticOnly Roslyn-extracted two-return tuple CFG PASS; oracleComparisons={twoReturnComparisons}; birPathCompared=true; mlirTextCompared=true; returnSites={twoReturnsBlocks.Length}; resultSelectors={twoReturnsBoundary.Selectors.Count}; canonicalRoundTrip=true; hwirBytes={twoReturnsBytes.Length}; hwirSha256={Convert.ToHexStringLower(SHA256.HashData(twoReturnsBytes))}; validatorDigest={twoReturnsRoundTrip.Validated!.CanonicalDigest}; sourceCapture=NotRun; RTL=NotRun; disposition=SyntheticOnly/DiagnosticOnly.");
 Console.WriteLine($"SyntheticOnly within-return alias CFG PASS; oracleComparisons={duplicateAliasComparisons}; noOptInRefusal=true; partialOptInRefusal=true; bothOptInAccepted=true; separateOutputDrives=true; wrongOutputOrderRefusal=true; wrongTupleArityRefusal=true; canonicalRoundTrip=true; hwirBytes={duplicateAliasCanonicalBytes.Length}; hwirSha256={Convert.ToHexStringLower(SHA256.HashData(duplicateAliasCanonicalBytes))}; validatorDigest={duplicateAliasRoundTrip.Validated!.CanonicalDigest}; disposition=SyntheticOnly.");
 Console.WriteLine($"SyntheticOnly BIR-to-canonical-HWIR 8080-style ALU tuple slice PASS; comparisons={comparisons}; outputs=result/CY/AC/Z/S/P; carryIn=true; byteToIntPromotion=ZeroExtend; resultNarrowing=Truncate; unusedMiddleFormalRetained=true; commonFunctionBoundaryProjection=passed; genericDiagnosticMaterializer=Validated; rawSourceByteAttestation=NotEstablished; unifiedBodyIr=false; aliasMaterialization=NotClaimed; fixtureSha256={fixtureHash}; modelSha256={sourceHash}; builderSha256={builderHash}; materializerSha256={materializerHash}; PEBytes={fixturePe.Length}; PEHash={Convert.ToHexStringLower(SHA256.HashData(fixturePe))}; canonicalHwirBytes={canonicalHwirBytes.Length}; canonicalHwirRawSha256={Convert.ToHexStringLower(SHA256.HashData(canonicalHwirBytes))}; validatorDigest={hwirValidation.Validated.CanonicalDigest}; genericHwirBytes={genericCanonicalHwirBytes.Length}; genericHwirRawSha256={Convert.ToHexStringLower(SHA256.HashData(genericCanonicalHwirBytes))}; genericHwirValidatorDigest={genericRoundTripValidation.Validated.CanonicalDigest}; hwirSemanticMutationDetected=true; carryAuxOutputMisbindingDetected={swappedFlagMutationDetected}; invertedCarryDetected={invertedCarryMutationDetected}; outputOrder/type/ordinal/foreignSymbol refusals=true; effect/nonScalarSignature refusals=true; exactEmu8080Capture=NotRun; OpsADC=NotRun; RTL=NotRun; SourceToRTL=Unmapped; Studio=NotRun; disposition=SyntheticOnly.");

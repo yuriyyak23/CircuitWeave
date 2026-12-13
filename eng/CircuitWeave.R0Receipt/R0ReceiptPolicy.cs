@@ -172,10 +172,12 @@ public static class R0ReceiptPolicy
 
     private static void AuditJobs(string name, string content)
     {
-        int marker = content.IndexOf("jobs:", StringComparison.Ordinal);
-        string jobs = marker < 0 ? "" : content[(marker + 5)..];
+        Match header = Regex.Match(content, "^jobs:[ \\t]*(?:#.*)?(?:\\r?\\n|$)", RegexOptions.Multiline | RegexOptions.CultureInvariant);
+        if (!header.Success) throw new InvalidDataException($"{name}: workflow missing jobs:");
+        string jobs = content[(header.Index + header.Length)..];
         MatchCollection matches = Regex.Matches(jobs,
             "^  ([\\w-]+):\\s*\\n(.*?)(?=^  [\\w-]+:\\s*\\n|\\z)", RegexOptions.Multiline | RegexOptions.Singleline | RegexOptions.CultureInvariant);
+        if (matches.Count == 0) throw new InvalidDataException($"{name}: workflow has no jobs");
         foreach (Match job in matches)
         {
             string block = job.Groups[2].Value;

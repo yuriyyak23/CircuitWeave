@@ -11,6 +11,7 @@ namespace CircuitWeave.Backend.Circt;
 public sealed class CirctScalarCandidateException(string code, string reason)
     : Exception($"{code}: {reason}")
 {
+    /// <summary>Stable diagnostic identifier.</summary>
     public string Code { get; } = code;
 }
 
@@ -80,6 +81,7 @@ public sealed class ScalarCirctMlirLowerer : IHardwareMlirLowerer
         return LowerToMlir(scalarValidated, options, cancellationToken);
     }
 
+    /// <inheritdoc/>
     public HardwareMlirModule LowerToMlir(HwValidatedDesign candidate,
         HardwareBackendOptions options, CancellationToken cancellationToken = default)
     {
@@ -134,6 +136,71 @@ public sealed class ScalarCirctMlirLowerer : IHardwareMlirLowerer
         if (drives.Length != 1 || drives[0].OutputPort != outputPort.Name)
             Refuse("HWC0702", "One exact output driver required.");
 
+        return WriteCombinational(candidate, module, dataPorts, [outputPort], drives, false, cancellationToken);
+    }
+
+    // Diagnostic only. Canonical v0.1 sorts ports by name. Check the original ordered
+    // materialization against the caller's independent ABI before taking the snapshot.
+    internal static HardwareMlirModule LowerSyntheticMultiResult(HwValidatedDesign candidate,
+        string expectedTop, IReadOnlyList<HwPortContract> orderedPorts,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (candidate.Design.Modules.Count != 1 || candidate.Design.Modules[0].Nodes.Count > 257 ||
+            orderedPorts.Count is < 3 or > 16 || candidate.Design.Modules[0].Ports.Count != orderedPorts.Count)
+            Refuse("HWC0702", "Expected one bounded synthetic module.");
+        var ports = orderedPorts.ToArray();
+        var inputs = ports.TakeWhile(p => p.Direction == HwPortDirection.Input).ToArray();
+        var outputs = ports.Skip(inputs.Length).ToArray();
+        if (inputs.Length == 0 || outputs.Length < 2 || outputs.Any(p => p.Direction != HwPortDirection.Output) ||
+            !candidate.Design.Modules[0].Ports.SequenceEqual(ports))
+            Refuse("HWC0702", "Ordered synthetic port signature mismatch.");
+
+        var serializer = new CanonicalHwirSerializer();
+        HwDesign snapshot;
+        try { snapshot = serializer.Deserialize(serializer.Serialize(candidate)); }
+        catch (HwCanonicalException ex)
+        {
+            throw new CirctScalarCandidateException("HWC0701", "Invalid synthetic snapshot: " + ex.Code);
+        }
+        var check = new FailClosedHardwareIrValidator().Validate(snapshot, cancellationToken);
+        if (!check.Accepted || check.Validated is null || check.Validated.CanonicalDigest != candidate.CanonicalDigest)
+            Refuse("HWC0701", "Stale synthetic HWIR digest.");
+        var top = snapshot.Modules.Single();
+        if (top.Name != expectedTop || top.Id != snapshot.TopModule || !SafeName(top.Name) ||
+            top.Origin?.Repository != "synthetic-only" ||
+            top.Contract is not { Kind: HwModuleKind.Combinational, Reset: null, Memory: null,
+                Overflow: HwOverflowMode.Wrap, Faults: HwFaultSemantics.None } ||
+            top.Contract.Timing != new HwTimingContract(0, 1) ||
+            top.Instances.Count != 0 || top.ClockDomains is { Count: > 0 } ||
+            !top.Ports.SequenceEqual(ports.OrderBy(p => p.Name, StringComparer.Ordinal)) ||
+            ports.Any(p => !SafeName(p.Name) || p.Type.Width > 64) ||
+            top.Nodes.Any(n => !SafeName(n.Id) || n switch
+            {
+                HwOperationNode o => o.ResultType.Width > 64 || o.Overflow != HwOverflowMode.Wrap ||
+                    o.Faults != HwFaultSemantics.None,
+                HwMuxNode m => m.ResultType.Width > 64,
+                HwConstantNode c => c.Type.Width > 64,
+                HwOutputDriveNode => false,
+                _ => true
+            }))
+            Refuse("HWC0702", "Unsupported synthetic combinational module.");
+
+        var byPort = top.Nodes.OfType<HwOutputDriveNode>().ToDictionary(d => d.OutputPort, StringComparer.Ordinal);
+        if (byPort.Count != outputs.Length || outputs.Any(p => !byPort.ContainsKey(p.Name)))
+            Refuse("HWC0702", "One explicit driver per output required.");
+        // Normalize muxes only in the private emission view. Hash the original snapshot.
+        var view = top with { Nodes = top.Nodes.Select(n => n is HwMuxNode m
+            ? new HwOperationNode(m.Id, "mux", [m.Condition, m.WhenTrue, m.WhenFalse], m.ResultType)
+            : n).ToArray() };
+        return WriteCombinational(check.Validated, view, inputs, outputs,
+            outputs.Select(p => byPort[p.Name]).ToArray(), true, cancellationToken);
+    }
+
+    private static HardwareMlirModule WriteCombinational(HwValidatedDesign candidate, HwModule module,
+        HwPortContract[] dataPorts, HwPortContract[] outputs, HwOutputDriveNode[] drives,
+        bool synthetic, CancellationToken cancellationToken)
+    {
         Dictionary<string, HwBitVectorType> types = new Dictionary<string,HwBitVectorType>(StringComparer.Ordinal);
         Dictionary<string, string> ids = new Dictionary<string,string>(StringComparer.Ordinal);
         foreach (HwPortContract? p in dataPorts)
@@ -185,11 +252,15 @@ public sealed class ScalarCirctMlirLowerer : IHardwareMlirLowerer
         foreach (string? id in operations.Keys.Order(StringComparer.Ordinal)) Walk(id);
 
         StringBuilder text = new StringBuilder();
-        text.AppendLine("// CircuitWeave scalar CANDIDATE: neither verified Golden nor accepted RTL.");
+        text.AppendLine(synthetic ? "// CircuitWeave SyntheticOnly multi-result diagnostic" :
+            "// CircuitWeave scalar CANDIDATE: neither verified Golden nor accepted RTL.");
         string canonicalHwirSha;
         try
         {
-            canonicalHwirSha = new CanonicalHwirSerializer().ComputeSha256(candidate.Design);
+            var serializer = new CanonicalHwirSerializer();
+            canonicalHwirSha = synthetic
+                ? Convert.ToHexStringLower(SHA256.HashData(serializer.Serialize(candidate)))
+                : serializer.ComputeSha256(candidate.Design);
         }
         catch (HwCanonicalException error)
         {
@@ -198,17 +269,18 @@ public sealed class ScalarCirctMlirLowerer : IHardwareMlirLowerer
         }
         text.AppendLine($"// declared-source-identity-sha256: {module.Origin!.IdentityDigest}");
         text.AppendLine($"// canonical-hwir-sha256: {canonicalHwirSha}");
-        text.AppendLine($"// scalar-admission-sha256: {candidate.CanonicalDigest}");
+        text.AppendLine(synthetic ? $"// validator-digest: {candidate.CanonicalDigest}" :
+            $"// scalar-admission-sha256: {candidate.CanonicalDigest}");
         text.AppendLine("module {");
         IEnumerable<string> portList = dataPorts.Select(p => $"in %{p.Name} : i{p.Type.Width}")
-            .Concat([$"out {outputPort.Name} : i{outputPort.Type.Width}"]);
+            .Concat(outputs.Select(p => $"out {p.Name} : i{p.Type.Width}"));
         text.AppendLine($"  hw.module @{module.Name}({string.Join(", ", portList)}) {{");
 
         foreach (HwConstantNode constant in constants)
         {
             cancellationToken.ThrowIfCancellationRequested();
             ulong bits = Convert.ToUInt64(constant.BitPattern, 2);
-            text.AppendLine($"    %{constant.Id} = hw.constant {bits.ToString(System.Globalization.CultureInfo.InvariantCulture)} : i{constant.Type.Width}{Location(constant.Origin)}");
+            text.AppendLine($"    %{constant.Id} = hw.constant {bits.ToString(System.Globalization.CultureInfo.InvariantCulture)} : i{constant.Type.Width}{(synthetic ? "" : Location(constant.Origin))}");
             ids.Add(constant.Id, "%" + constant.Id);
         }
 
@@ -221,7 +293,7 @@ public sealed class ScalarCirctMlirLowerer : IHardwareMlirLowerer
                 .ToArray();
             string id = "%" + operation.Id;
             int width = operation.ResultType.Width;
-            string location = Location(operation.Origin);
+            string location = synthetic ? "" : Location(operation.Origin);
             switch (operation.Opcode)
             {
                 case "add" or "sub" or "mul" or "and" or "or" or "xor":
@@ -357,10 +429,11 @@ public sealed class ScalarCirctMlirLowerer : IHardwareMlirLowerer
             ids.Add(operation.Id, id);
         }
 
-        if (!ids.TryGetValue(drives[0].Value, out string? resultId))
-            Refuse("HWC0703", "Missing explicit output value.");
-        text.AppendLine($"    hw.output {resultId} : i{outputPort.Type.Width}{Location(drives[0].Origin)}");
-        text.AppendLine($"  }}{Location(module.Origin)}");
+        var values = drives.Select(d => ids.TryGetValue(d.Value, out string? id) ? id :
+            throw new CirctScalarCandidateException("HWC0703", "Missing explicit output value."));
+        var widths = outputs.Select(p => $"i{p.Type.Width}");
+        text.AppendLine($"    hw.output {string.Join(", ", values)} : {string.Join(", ", widths)}{(synthetic ? "" : Location(drives[0].Origin))}");
+        text.AppendLine($"  }}{(synthetic ? "" : Location(module.Origin))}");
         text.AppendLine("}");
         // StringBuilder.AppendLine uses Environment.NewLine. MLIR is an immutable
         // cross-host artifact: force LF on Windows and Linux before hashing.

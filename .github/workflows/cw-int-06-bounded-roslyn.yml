@@ -6,6 +6,11 @@ on:
       - 'src/CircuitWeave.Frontend.Roslyn/**'
       - 'tests/CircuitWeave.CWINT06.BoundedRoslyn/**'
       - 'tests/CircuitWeave.CWINT06.BehavioralPrototype/**'
+      - 'tests/CircuitWeave.CWINT06.BehavioralMultiResultPrototype/**'
+      - 'src/CircuitWeave.Backend.Abstractions/**'
+      - 'src/CircuitWeave.Backend.Circt/ScalarCirctMlirLowerer.cs'
+      - 'src/CircuitWeave.Frontend.Roslyn/Behavioral/**'
+      - 'src/CircuitWeave.HWIR/**'
       - 'docs/implementation/CW_INT_06*'
       - '.github/workflows/cw-int-06-bounded-roslyn.yml'
   workflow_dispatch:
@@ -66,6 +71,15 @@ jobs:
           dotnet build "$project" -c Release --no-restore
           dotnet run --project "$project" -c Release --no-build --no-restore
           echo 'DiagnosticOnly/NotAdmitted; no production admission, canonical HWIR, RTL or Studio result.'
+      - name: Restore, build and run BehavioralMultiResultPrototype
+        shell: bash
+        run: |
+          set -euo pipefail
+          project=tests/CircuitWeave.CWINT06.BehavioralMultiResultPrototype/CircuitWeave.CWINT06.BehavioralMultiResultPrototype.csproj
+          dotnet restore "$project"
+          dotnet build "$project" -c Release --no-restore
+          dotnet run --project "$project" -c Release --no-build --no-restore
+          echo 'SyntheticOnly/NotAdmitted; linked ScalarCirctMlirLowerer and Backend.Abstractions smoke only; RTL and Studio remain NotRun.'
       - name: Guard source-tree no writes and preserve trust boundary
         shell: bash
         run: |

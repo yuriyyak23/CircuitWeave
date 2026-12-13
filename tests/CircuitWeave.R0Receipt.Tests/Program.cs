@@ -41,14 +41,22 @@ try
 {
     string workflowsRoot = Path.Combine(tempRoot, "workflow-root");
     Directory.CreateDirectory(Path.Combine(workflowsRoot, ".github", "workflows"));
-    string validWorkflow = "on:\n  push:\n    branches: [master]\n  pull_request:\n    paths:\n      - src/**\njobs:\n  probe:\n    runs-on: windows-latest\n    steps:\n      - run: dotnet --version\n";
+    string validWorkflow = "# jobs: decoy comment must not become the job-map header\non:\n  push:\n    branches: [master]\n  pull_request:\n    paths:\n      - src/**\njobs: # real top-level job map\n  probe:\n    runs-on: windows-latest\n    steps:\n      - run: dotnet --version\n";
     foreach (string name in new[] { "net11-scaffold.yml", "cw-int-01-baseline.yml" })
         File.WriteAllText(Path.Combine(workflowsRoot, ".github", "workflows", name), validWorkflow, new UTF8Encoding(false));
     object workflowAudit = CircuitWeave.R0Receipt.R0ReceiptPolicy.AuditWorkflows(workflowsRoot);
     string workflowJson = JsonSerializer.Serialize(workflowAudit);
     Check(workflowJson.Contains("net11-scaffold.yml", StringComparison.Ordinal) &&
         workflowJson.Contains("cw-int-01-baseline.yml", StringComparison.Ordinal),
-        "workflow audit reports both mandatory workflow files");
+        "workflow audit reports both mandatory workflow files and ignores decoy jobs comment");
+    string scaffoldWorkflow = Path.Combine(workflowsRoot, ".github", "workflows", "net11-scaffold.yml");
+    File.WriteAllText(scaffoldWorkflow, validWorkflow.Replace("jobs: # real top-level job map\n  probe:\n    runs-on: windows-latest\n    steps:\n      - run: dotnet --version\n", "jobs:\n", StringComparison.Ordinal), new UTF8Encoding(false));
+    Check(Refuses(() => CircuitWeave.R0Receipt.R0ReceiptPolicy.AuditWorkflows(workflowsRoot)),
+        "workflow audit rejects empty top-level jobs map");
+    File.WriteAllText(scaffoldWorkflow, validWorkflow.Replace("jobs: # real top-level job map\n  probe:\n    runs-on: windows-latest\n    steps:\n      - run: dotnet --version\n", "", StringComparison.Ordinal), new UTF8Encoding(false));
+    Check(Refuses(() => CircuitWeave.R0Receipt.R0ReceiptPolicy.AuditWorkflows(workflowsRoot)),
+        "workflow audit rejects missing jobs despite decoy comment");
+    File.WriteAllText(scaffoldWorkflow, validWorkflow, new UTF8Encoding(false));
     File.WriteAllText(Path.Combine(workflowsRoot, ".github", "workflows", "net11-scaffold.yml"),
         validWorkflow.Replace("[master]", "[main]", StringComparison.Ordinal), new UTF8Encoding(false));
     Check(Refuses(() => CircuitWeave.R0Receipt.R0ReceiptPolicy.AuditWorkflows(workflowsRoot)),

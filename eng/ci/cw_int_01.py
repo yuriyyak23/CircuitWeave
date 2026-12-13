@@ -101,8 +101,14 @@ def audit_workflows(root):
                                      any(x.startswith(('feat/', 'fix/')) for x in branches)):
             raise ValueError(f'{path.name}: push must include master, not main/feature-only: {branches}')
         # Structural job definitions only; runtime proof requires stepsExecuted > 0.
-        for job in re.finditer(r'^  ([\w-]+):\s*\n(.*?)(?=^  [\w-]+:\s*\n|\Z)',
-                               content.split('jobs:', 1)[-1] if '\njobs:' in content else '', re.M | re.S):
+        jobs_header = re.search(r'^jobs:[ \t]*(?:#.*)?(?:\r?\n|\Z)', content, re.M)
+        if jobs_header is None:
+            raise ValueError(f'{path.name}: workflow missing jobs:')
+        jobs_text = content[jobs_header.end():]
+        jobs = list(re.finditer(r'^  ([\w-]+):\s*\n(.*?)(?=^  [\w-]+:\s*\n|\Z)', jobs_text, re.M | re.S))
+        if not jobs:
+            raise ValueError(f'{path.name}: workflow has no jobs')
+        for job in jobs:
             block = job.group(2)
             if not re.search(r'^    (steps:|uses:)', block, re.M):
                 raise ValueError(f'{path.name}/{job.group(1)}: job without steps or reusable workflow')

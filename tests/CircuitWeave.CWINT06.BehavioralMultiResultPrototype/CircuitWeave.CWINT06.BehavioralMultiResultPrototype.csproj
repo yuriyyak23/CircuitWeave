@@ -18,6 +18,8 @@
       <Private>true</Private>
     </Reference>
     <ProjectReference Include="../../src/CircuitWeave.HWIR/CircuitWeave.HWIR.csproj" />
+    <ProjectReference Include="../../src/CircuitWeave.Backend.Abstractions/CircuitWeave.Backend.Abstractions.csproj" />
+    <Compile Include="../../src/CircuitWeave.Backend.Circt/ScalarCirctMlirLowerer.cs" Link="Backend/ScalarCirctMlirLowerer.cs" />
     <Compile Include="../../src/CircuitWeave.Frontend.Roslyn/Behavioral/*.cs" Link="Behavioral/%(Filename)%(Extension)" />
   </ItemGroup>
 </Project>
