@@ -762,6 +762,19 @@ const string TwoLocalBranchJoin = """
         }
     }
     """;
+const string SameIncomingAssignmentJoin = """
+    namespace Fixture;
+    public static class Exact
+    {
+        public static byte SelectSame(bool chooseLeft, byte left, byte unused)
+        {
+            byte selected;
+            if (chooseLeft) { selected = left; }
+            else { selected = left; }
+            return selected;
+        }
+    }
+    """;
 const string TwoLocalBranchJoinReordered = """
     namespace Fixture;
     public static class Exact
@@ -2164,6 +2177,38 @@ Require(SourceSha256(BranchJoin) == "27eb70e83dc516b53931110ad50767b149cdb4541ab
     $"The Roslyn CFG assignment-join fixture bytes must remain pinned: {SourceSha256(BranchJoin)}.");
 var sourceCfgResult = new RoslynBehavioralScalarControlFlowBuilder().Build(branchJoinCompilation, branchJoinSymbol);
 Require(sourceCfgResult.Accepted, $"The exact Roslyn CFG assignment-join profile must lower: {sourceCfgResult.RefusalCode} {sourceCfgResult.RefusalReason}.");
+// Build now retains its exact-profile guards but delegates construction to the shared CFG path.
+// The old-vs-shared implementation baseline is preserved separately; current checks use the C# oracle.
+var sameIncomingCompilation = Compile(SameIncomingAssignmentJoin);
+string sameIncomingSourceHash = SourceSha256(SameIncomingAssignmentJoin);
+Require(sameIncomingSourceHash == "448703e36c6431bd7c8e274be5bffe1b930b7449ca5dea5f89d0f70d58685d9f",
+    $"Same-incoming fixed-diamond source bytes must remain pinned: {sameIncomingSourceHash}.");
+var sameIncomingSymbol = ExactMethod(sameIncomingCompilation, "SelectSame", SpecialType.System_Byte,
+    SpecialType.System_Boolean, SpecialType.System_Byte, SpecialType.System_Byte);
+var sameIncomingResult = new RoslynBehavioralScalarControlFlowBuilder().Build(sameIncomingCompilation, sameIncomingSymbol);
+BehavioralScalarControlFlowFunction sameIncomingFunction = sameIncomingResult.Function ??
+    throw new InvalidOperationException($"Same-incoming fixed-diamond refused: {sameIncomingResult.RefusalCode}/{sameIncomingResult.RefusalReason}.");
+Require(sameIncomingResult.Accepted && sameIncomingFunction.Blocks.Count == 4 &&
+        sameIncomingFunction.BlockArguments.Count == 0 &&
+        new BehavioralScalarIrValidator().Validate(sameIncomingFunction, out _),
+    $"A fixed-diamond assignment with identical incoming SSA values must use the shared CFG without an unnecessary merge: {sameIncomingResult.RefusalCode}/{sameIncomingResult.RefusalReason}.");
+MethodInfo sameIncomingOracle = LoadOracle(sameIncomingCompilation, "SelectSame", SpecialType.System_Byte,
+    SpecialType.System_Boolean, SpecialType.System_Byte, SpecialType.System_Byte);
+int sameIncomingOracleCases = 0;
+for (int choose = 0; choose <= 1; choose++)
+for (int left = 0; left <= byte.MaxValue; left++)
+for (int unused = 0; unused <= byte.MaxValue; unused++)
+{
+    bool predicate = choose != 0;
+    byte expected = (byte)sameIncomingOracle.Invoke(null, [predicate, (byte)left, (byte)unused])!;
+    byte modeled = EvaluateDirectCfg(sameIncomingFunction, predicate, (byte)left, (byte)unused);
+    Require(modeled == expected,
+        $"Same-incoming shared CFG diverged for ({predicate}, {left}, {unused}): modeled={modeled}, C#={expected}.");
+    sameIncomingOracleCases++;
+}
+Require(sameIncomingOracleCases == 131_072,
+    $"Same-incoming shared CFG must cover every bool × byte × byte input; found {sameIncomingOracleCases}.");
+Console.WriteLine($"BIR-CFG fixed-diamond same-incoming prune PASS: {sameIncomingOracleCases} compiled-C# oracle vectors; merge count={sameIncomingFunction.BlockArguments.Count}; source SHA-256={sameIncomingSourceHash}.");
 var genericOnlyNestedWrapperRefusal = nestedAssignmentBuilder.BuildNestedAssignmentJoin(branchJoinCompilation, branchJoinSymbol);
 var genericOnlySharedResult = nestedAssignmentBuilder.BuildPureAssignmentCfg(branchJoinCompilation, branchJoinSymbol);
 Require(!genericOnlyNestedWrapperRefusal.Accepted && genericOnlyNestedWrapperRefusal.RefusalCode == "BIRCFG0001" &&
@@ -2195,7 +2240,7 @@ var twoLocalJoinSharedResult = new RoslynBehavioralScalarControlFlowBuilder()
     .BuildPureAssignmentCfg(twoLocalJoinCompilation, twoLocalJoinSymbol);
 Require(twoLocalJoinSharedResult.Accepted && HasEquivalentAssignmentDiamondProfile(
         twoLocalJoinResult.Function!, twoLocalJoinSharedResult.Function!, expectedMergeArity: 2),
-    $"Current two-local legacy/shared pair must preserve exact signature, joins, predecessors and validation: shared={twoLocalJoinSharedResult.RefusalCode} {twoLocalJoinSharedResult.RefusalReason}.");
+    $"Fixed-diamond Build-wrapper/shared entry points must preserve signature, joins, predecessors and validation: shared={twoLocalJoinSharedResult.RefusalCode} {twoLocalJoinSharedResult.RefusalReason}.");
 Require(twoLocalJoinResult.Function!.BlockArguments.Count == 2 &&
         twoLocalJoinResult.Function.BlockArguments.All(argument =>
             twoLocalJoinResult.Function.Blocks.Single(block => block.Id == "join").Instructions.Any(instruction =>
@@ -2216,7 +2261,7 @@ var twoLocalReorderedSharedResult = new RoslynBehavioralScalarControlFlowBuilder
     .BuildPureAssignmentCfg(twoLocalReorderedCompilation, twoLocalReorderedSymbol);
 Require(twoLocalReorderedSharedResult.Accepted && HasEquivalentAssignmentDiamondProfile(
         twoLocalReorderedResult.Function!, twoLocalReorderedSharedResult.Function!, expectedMergeArity: 2),
-    $"Current reordered two-local legacy/shared pair must preserve exact signature, joins, predecessors and validation: shared={twoLocalReorderedSharedResult.RefusalCode} {twoLocalReorderedSharedResult.RefusalReason}.");
+    $"Reordered fixed-diamond Build-wrapper/shared entry points must preserve signature, joins, predecessors and validation: shared={twoLocalReorderedSharedResult.RefusalCode} {twoLocalReorderedSharedResult.RefusalReason}.");
 Require(SourceSha256(TwoLocalBranchJoinReassigned) == "44c29acc32412698a32a1864810ca1cdd049bed08e77543b697905c1f372e3d3",
     $"Two-local reassignment source bytes must be pinned: {SourceSha256(TwoLocalBranchJoinReassigned)}.");
 var twoLocalReassignedCompilation = Compile(TwoLocalBranchJoinReassigned);
@@ -2351,7 +2396,7 @@ var twoLocalSsaVersionSharedResult = new RoslynBehavioralScalarControlFlowBuilde
 Require(twoLocalSsaVersionSharedResult.Accepted && HasEquivalentAssignmentDiamondProfile(
         twoLocalSsaVersionResult.Function!, twoLocalSsaVersionSharedResult.Function!,
         expectedMergeArity: 2, allowDeadMerges: true),
-    $"Current prior-SSA-version two-local legacy/shared pair must preserve exact signature, joins, predecessors and validation: shared={twoLocalSsaVersionSharedResult.RefusalCode} {twoLocalSsaVersionSharedResult.RefusalReason}.");
+    $"Prior-SSA-version Build-wrapper/shared entry points must preserve signature, joins, predecessors and validation: shared={twoLocalSsaVersionSharedResult.RefusalCode} {twoLocalSsaVersionSharedResult.RefusalReason}.");
 string MergeArityFixture(int count)
 {
     string[] names = Enumerable.Range(0, count).Select(index => "v" + index).ToArray();
@@ -2951,11 +2996,11 @@ for (int right = 0; right <= byte.MaxValue; right++)
     byte sharedModeled = EvaluatePureAssignmentCfg(mergeArity8SharedResult.Function!,
         [predicate, (byte)left, (byte)right]);
     Require(legacyModeled == expected && sharedModeled == expected && sharedModeled == legacyModeled,
-        $"Eight-merge legacy/shared pair diverged for ({predicate}, {left}, {right}): legacy={legacyModeled}, shared={sharedModeled}, C#={expected}.");
+        $"Eight-merge Build-wrapper/shared outputs diverged for ({predicate}, {left}, {right}): Build={legacyModeled}, shared={sharedModeled}, C#={expected}.");
     mergeArity8OracleCases++;
 }
 Require(mergeArity8OracleCases == 131_072,
-    $"Eight-merge legacy/shared pair must cover every bool × byte × byte input; found {mergeArity8OracleCases}.");
+    $"Eight-merge Build-wrapper/shared API must cover every bool × byte × byte input; found {mergeArity8OracleCases}.");
 string mergeArity9Source = MergeArityFixture(9);
 Require(SourceSha256(mergeArity9Source) == "178848270c7bb823c4f3c041fbb7b1a170e056b51380a76a544375e3b61df9ec",
     $"Nine-merge refusal fixture bytes must remain pinned: {SourceSha256(mergeArity9Source)}.");
@@ -2988,7 +3033,7 @@ for (int right = 0; right <= byte.MaxValue; right++)
 }
 Require(mergeArity9OracleCases == 131_072,
     $"Nine-merge shared CFG must cover every bool × byte × byte input; found {mergeArity9OracleCases}.");
-Console.WriteLine($"BIR-CFG merge boundary PASS: eight-merge Build/shared oracle {mergeArity8OracleCases}; nine-merge Build={mergeArity9Result.RefusalCode}, validated shared CFG oracle {mergeArity9OracleCases}; source-sha256-8={SourceSha256(mergeArity8Source)}, source-sha256-9={SourceSha256(mergeArity9Source)}. No nine-merge legacy/shared equivalence is claimed.");
+Console.WriteLine($"BIR-CFG merge boundary PASS: eight-merge Build-wrapper oracle {mergeArity8OracleCases}; nine-merge Build refusal={mergeArity9Result.RefusalCode}, shared CFG oracle {mergeArity9OracleCases}; source-sha256-8={SourceSha256(mergeArity8Source)}, source-sha256-9={SourceSha256(mergeArity9Source)}. The nine-merge legacy boundary remains refused.");
 var twoLocalUnsupportedCompilation = Compile(TwoLocalBranchJoinUnsupported);
 Require(SourceSha256(TwoLocalBranchJoinUnsupported) == "cb0163736be876d4466e457c2fb6eae2637323447701e53503ed57f0c7bb66db",
     $"Two-local refusal source bytes must be pinned: {SourceSha256(TwoLocalBranchJoinUnsupported)}.");
@@ -3824,7 +3869,7 @@ var nonEntryArgument = cfg with { Blocks = cfg.Blocks.Select(block => block.Id s
     _ => block
 }).ToArray() };
 Require(!cfgValidator.Validate(nonEntryArgument, out _), "CFG arguments must be defined in the entry block.");
-Console.WriteLine($"BIR-CFG source-lowering PASS: one-local legacy/shared assignment-join 2 equivalent shapes × {cfgOracleCases}; two-local direct/reordered/reassignment/previous-SSA-version forms × {twoLocalJoinOracleCases} bool × sbyte × sbyte oracle vectors; eight-merge Build/shared pair × {mergeArity8OracleCases} oracle vectors; nine-merge Build refusal/shared general acceptance with legacy guard retained; stale SSA operand mutation detected; shared and specialized direct-return CFGs for 2 equivalent shapes × {directCfgOracleCases} bool × byte × byte inputs; shared and specialized short-circuit AND/OR each preserve separate predicates across {shortCircuitOracleCases} exhaustive inputs; shared and specialized nested 3-leaf branch DAG matched {nestedDagOracleCases} exhaustive bool × byte × byte inputs with predicate/leaf mutations; nested 3-leaf assignment join and inverted/reordered equivalent source shapes matched {nestedAssignmentOracleCases}/{nestedAssignmentReorderedOracleCases} exhaustive vectors with equality/polarity, edge, merge-input and stale-SSA gates; edge/cycle/reachability/predecessor/type/metadata/signature/return mutations, missing/duplicate join definitions, call/fault/checked/loop refusals, budget and cancellation checked.");
+Console.WriteLine($"BIR-CFG source-lowering PASS: fixed-diamond Build wrapper/shared API pairs for 2 one-local shapes and four two-local forms × {twoLocalJoinOracleCases} bool × sbyte × sbyte vectors; eight-merge wrapper oracle {mergeArity8OracleCases}; nine-merge wrapper refusal with shared-path oracle {mergeArity9OracleCases}; same-incoming prune oracle 131072; stale-SSA operand mutation detected; shared and specialized direct-return CFGs for 2 equivalent shapes × {directCfgOracleCases} bool × byte × byte inputs; shared and specialized short-circuit AND/OR preserve separate predicates across {shortCircuitOracleCases} exhaustive inputs; shared nested branch/assignment joins covered {nestedDagOracleCases}/{nestedAssignmentOracleCases}/{nestedAssignmentReorderedOracleCases} vectors with predicate, leaf, equality, polarity, edge, merge-input, stale-SSA gates; structural mutations, missing/duplicate joins, call/fault/checked/loop refusals, budget and cancellation checked. Old legacy-vs-shared implementation parity is preserved in the pre-migration receipt, not inferred from these wrapper calls.");
 Console.WriteLine($"BIR-CFG-SOURCE-SHA256 assignment-join {SourceSha256(BranchJoin)} reordered-join {SourceSha256(BranchJoinReordered)} two-local-join {SourceSha256(TwoLocalBranchJoin)} reordered-two-local-join {SourceSha256(TwoLocalBranchJoinReordered)} two-local-negative {SourceSha256(TwoLocalBranchJoinUnsupported)} direct-return {SourceSha256(Branch)} reordered-direct-return {SourceSha256(BranchReturnReordered)} nested-dag {SourceSha256(DirectBranchNestedDag)} nested-assignment {SourceSha256(NestedAssignmentJoin)} reordered-nested-assignment {SourceSha256(NestedAssignmentJoinReordered)} direct-refusal {SourceSha256(DirectBranchUnsupported)} refusal-corpus {SourceSha256(BranchUnsupported)}");
 var conditionalCompilation = Compile(Conditional);
 var select = builder.Build(conditionalCompilation, Method(conditionalCompilation, "Select"));

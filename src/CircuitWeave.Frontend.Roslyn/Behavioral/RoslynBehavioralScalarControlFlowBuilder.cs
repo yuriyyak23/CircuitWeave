@@ -503,7 +503,7 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
                     foreach (string operand in instruction.Operands) liveValues.Add(operand);
             BehavioralBlockArgument[] liveSharedArguments = sharedFunction.BlockArguments
                 .Where(argument => liveValues.Contains(argument.Id)).ToArray();
-            if (liveSharedArguments.Length != mergedLocals.Length)
+            if (liveSharedArguments.Length > mergedLocals.Length)
                 return Refuse("Shared CFG result did not preserve the fixed-diamond live-merge profile.");
 
             var compatibilityIds = new Dictionary<string, string>(StringComparer.Ordinal)
