@@ -265,7 +265,6 @@ internal static partial class CSharpHlsProduceCommand
             }
             else if (request.SchemaVersion == CSharpHlsRequestReaderV2.SchemaWithGeneratorAttestations)
                 throw new InvalidDataException("CWHLS1017: request schema v9 has no signed generator observation.");
-            CSharpHlsRootSelectorV1 root = request.Root;
             CSharpHlsIntentV1 intent = request.Intent;
             HwToolchainIdentity toolchain = new(request.Toolchain.SdkVersion, request.Toolchain.LanguageVersion,
                 CSharpHlsRequestReaderV2.Profile, request.Toolchain.BackendId, request.Toolchain.RoslynVersion);
@@ -273,15 +272,14 @@ internal static partial class CSharpHlsProduceCommand
                     .Assembly.GetName().Version?.ToString())
                 throw new InvalidDataException("Pinned Roslyn version differs from the loaded compiler.");
             byte[] companionBytes = Convert.FromBase64String(request.Companion.Base64);
-            CSharpHlsCompanionSetV1 companionSet = CSharpHlsCompanionResolverV1.Parse(companionBytes);
+            CSharpHlsCompanionSetV1 companionSet = parsed.Companions ??
+                throw new InvalidDataException("Missing pinned companions.");
             IReadOnlyList<CSharpHlsUncompanionedIntentV1> discoveredIntents =
                 CSharpHlsCompanionResolverV1.DiscoverUncompanionedIntents(parsed.Inputs, companionSet);
             if (companionSet.Roots.Count + discoveredIntents.Count > CSharpHlsDesignIndexCodecV1.MaxRoots)
                 throw new InvalidDataException("Companion roots and discovered hardware-intent methods exceed the publication root bound.");
-            CSharpHlsCompanionRootV1 selectedRoot = companionSet.Roots.Single(r =>
-                r.MetadataType == root.MetadataType && r.Member == root.Member &&
-                r.ParameterTypes.SequenceEqual(root.ParameterTypes) && r.ReturnType == root.ReturnType &&
-                r.GenericArity == root.GenericArity && r.ModuleName == intent.ModuleName && r.SemanticId == intent.SemanticId);
+            CSharpHlsCompanionRootV1 selectedRoot = parsed.SelectedRoot ??
+                throw new InvalidDataException("Missing exact selected root.");
             CSharpHlsCompanionResolutionV1 resolution = CSharpHlsCompanionResolverV1.Resolve(
                 companionBytes, parsed.SnapshotDigest!, request.SourceIdentity.Repository,
                 request.SourceIdentity.Commit, parsed.Inputs, toolchain);
@@ -312,8 +310,8 @@ internal static partial class CSharpHlsProduceCommand
             {
                 if (isolatedRtl) throw new InvalidDataException("Prototype CIRCT isolation supports scalar requests only.");
                 var clocked = new BoundedRoslynHardwareFrontend(parsed.Inputs).ExtractClockedTransition(
-                    transition, companionSet, resolution, selectedRoot.RootId, toolchain);
-                return PublishTransition(clocked, transition, request, parsed, Sha(bytes),
+                    transition, companionSet, resolution, selectedRoot.RootId, toolchain, out var writes);
+                return PublishTransition(clocked, transition, writes, request, parsed, Sha(bytes),
                     producerImageSha256!, producerSourceSnapshotSha256!, args[7]);
             }
             HardwareBindingEntry binding = selectedBinding;

@@ -22,8 +22,15 @@ internal sealed record BehavioralFunctionBodyBlock(string Id, IReadOnlyList<Beha
 internal enum BehavioralFunctionEffectStatus
 {
     NotEstablished,
-    ProvenPure
+    ProvenPure,
+    ExplicitStateTransition
 }
+
+internal sealed record BehavioralReadState(string State, int Version, string Value,
+    BehavioralScalarType Type, BehavioralOrigin Origin);
+internal sealed record BehavioralWriteState(string State, int Version, BehavioralScalarType Type,
+    IReadOnlyList<BehavioralFunctionResultSelector> Incoming);
+internal sealed record BehavioralStateEffects(IReadOnlyList<BehavioralReadState> Reads, BehavioralWriteState Write);
 
 /// <summary>Shared expression and CFG representation with explicit effect status.</summary>
 internal sealed record BehavioralFunctionBody(string EntryBlock,
@@ -36,7 +43,11 @@ internal sealed record BehavioralFunctionBoundary(
     IReadOnlyList<BehavioralFunctionParameter> Parameters,
     IReadOnlyList<BehavioralFunctionResult> Results,
     IReadOnlyList<BehavioralFunctionResultSelector> Selectors,
-    BehavioralFunctionBody Body);
+    BehavioralFunctionBody Body)
+{
+    // Only the explicit state binder can turn a pure next-value computation into an edge commit.
+    public BehavioralStateEffects? StateEffects { get; init; }
+}
 
 internal sealed record BehavioralFunctionBoundaryBuildResult(BehavioralFunctionBoundary? Boundary,
     string? RefusalCode, string? RefusalReason)

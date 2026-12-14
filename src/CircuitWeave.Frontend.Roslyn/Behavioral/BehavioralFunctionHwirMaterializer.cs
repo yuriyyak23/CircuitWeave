@@ -113,7 +113,7 @@ internal static class BehavioralFunctionHwirMaterializer
     {
         if (string.IsNullOrWhiteSpace(boundary.ExactSymbol) || !IsSha256(boundary.SemanticTextSha256))
             return "The typed function boundary lacks an exact symbol or semantic-text digest.";
-        if (boundary.Body.EffectStatus != BehavioralFunctionEffectStatus.ProvenPure)
+        if (boundary.StateEffects is not null || boundary.Body.EffectStatus != BehavioralFunctionEffectStatus.ProvenPure)
             return "Effect status is not proven pure; materialization refuses effects or unknown effect state.";
         if (!IsExpressionBody(boundary.Body))
             return ValidateAcyclicCfgBoundaryAndOptions(boundary, options);

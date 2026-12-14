@@ -14,18 +14,42 @@ public sealed record RegisterEquationV1(string StateParameter, string OutputPort
 public sealed record ClockedTransitionV1(string SemanticId, HwSequentialClockIntent Clock,
     IReadOnlyList<RegisterEquationV1> Equations);
 
+/// <summary>Source-owned state reads and the exclusive value selectors that feed one register.</summary>
+public sealed record ClockedStateReadV1(string State, int Version, string Value, string ClrType,
+    string Path, int Start, int Length);
+public sealed record ClockedStateWriteV1(string RootId, string SymbolDigest, string State, int Version,
+    string ClrType, IReadOnlyList<ClockedStateReadV1> Reads,
+    IReadOnlyList<ClockedStateInputV1> Incoming, string RegisterInput);
+public sealed record ClockedStateInputV1(string? Block, string Value);
+
 public sealed partial class BoundedRoslynHardwareFrontend
 {
     public HwValidationResult ExtractClockedTransition(CSharpHlsTransitionV1 transition,
         CSharpHlsCompanionSetV1 companions, CSharpHlsCompanionResolutionV1 resolution,
-        string selectedRootId, HwToolchainIdentity toolchain, CancellationToken cancellationToken = default)
+        string selectedRootId, HwToolchainIdentity toolchain, CancellationToken cancellationToken = default) =>
+        ExtractClockedTransition(transition, companions, resolution, selectedRootId, toolchain, out _, cancellationToken);
+
+    public HwValidationResult ExtractClockedTransition(CSharpHlsTransitionV1 transition,
+        CSharpHlsCompanionSetV1 companions, CSharpHlsCompanionResolutionV1 resolution,
+        string selectedRootId, HwToolchainIdentity toolchain, out IReadOnlyList<ClockedStateWriteV1> writes,
+        CancellationToken cancellationToken = default)
     {
-        var equations = CSharpHlsCompanionResolverV1.BindStateResults(transition, companions, resolution,
-            selectedRootId, inputs, toolchain);
+        writes = [];
+        cancellationToken.ThrowIfCancellationRequested();
+        RegisterEquationV1[] equations;
+        try
+        {
+            equations = CSharpHlsCompanionResolverV1.BindStateResults(transition, companions, resolution,
+                selectedRootId, inputs, toolchain);
+        }
+        catch (Exception ex) when (ex is InvalidDataException or ArgumentException)
+        {
+            return new(false, null, [new("HWI0304", HwDiagnosticSeverity.Error, ex.Message)]);
+        }
         var clock = new HwSequentialClockIntent(transition.ModuleName, transition.ClockPort, HwClockEdge.Rising,
             new(transition.ResetPort, HwResetKind.Synchronous, HwResetPolarity.ActiveHigh, transition.ResetBits),
             transition.EnablePort, null);
-        return ExtractClockedTransition(new(transition.SemanticId, clock, equations), cancellationToken);
+        return ExtractClockedTransitionCore(new(transition.SemanticId, clock, equations), out writes, cancellationToken);
     }
 
     /// <summary>
@@ -33,8 +57,14 @@ public sealed partial class BoundedRoslynHardwareFrontend
     /// No C# field, alias, assignment or statement order implies register storage.
     /// </summary>
     public HwValidationResult ExtractClockedTransition(ClockedTransitionV1 transition,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        ExtractClockedTransitionCore(transition, out _, cancellationToken);
+
+    private HwValidationResult ExtractClockedTransitionCore(ClockedTransitionV1 transition,
+        out IReadOnlyList<ClockedStateWriteV1> writes, CancellationToken cancellationToken)
     {
+        writes = [];
+        var staged = new List<ClockedStateWriteV1>();
         static HwValidationResult Refuse(string reason) =>
             new(false, null, [new("HWI0304", HwDiagnosticSeverity.Error, reason)]);
 
@@ -96,9 +126,11 @@ public sealed partial class BoundedRoslynHardwareFrontend
             else if (!signature.SequenceEqual(inputsForEquation))
                 return Refuse("All equations must have identical ordered and typed current-state/data parameters.");
 
-            var effect = BehavioralStateEquation.Bind(function, signature.Select(p => p.Name).ToArray(),
+            var bound = BehavioralStateEquation.Bind(function, signature.Select(p => p.Name).ToArray(),
                 states, equation.StateParameter);
-            if (effect is null) return Refuse("State equation has no complete typed next-state definition.");
+            if (bound?.StateEffects is not { } effect ||
+                bound.Body.EffectStatus != BehavioralFunctionEffectStatus.ExplicitStateTransition)
+                return Refuse("State equation has no complete typed next-state definition.");
             var state = signature.SingleOrDefault(p => p.Name == effect.Write.State);
             var output = module.Ports.Single(p => p.Direction == HwPortDirection.Output);
             if (state is null || state.Type != output.Type || reset.Value?.Length != output.Type.Width ||
@@ -141,6 +173,12 @@ public sealed partial class BoundedRoslynHardwareFrontend
                             WhenTrue = signals[mux.WhenTrue], WhenFalse = signals[mux.WhenFalse] });
                         break;
                     case HwOutputDriveNode drive:
+                        staged.Add(new(equation.Binding.BindingId, origin.IdentityDigest, effect.Write.State,
+                            effect.Write.Version, effect.Write.Type.ClrType,
+                            Array.AsReadOnly(effect.Reads.Select(r => new ClockedStateReadV1(r.State, r.Version,
+                                r.Value, r.Type.ClrType, r.Origin.Path, r.Origin.Start, r.Origin.Length)).ToArray()),
+                            Array.AsReadOnly(effect.Write.Incoming.Select(s => new ClockedStateInputV1(s.BlockId,
+                                s.Value)).ToArray()), signals[drive.Value]));
                         nodes.Add(new HwRegisterNode(state.Name, state.Type, clock.ClockPort,
                             signals[drive.Value], enable, reset, origin, HwRegisterEnablePolicy.ResetDominatesHold));
                         nodes.Add(new HwOutputDriveNode(Fresh(drive.Id), equation.OutputPort, state.Name, origin));
@@ -158,6 +196,11 @@ public sealed partial class BoundedRoslynHardwareFrontend
             ClockDomains: [new(clock.ClockPort, clock.Edge, reset.Signal)]);
         var candidate = new HwDesign("hwir/v0.1", composed.Id, [composed],
             toolchain! with { HardwareLanguageProfile = "hwp-clocked-sync-enable-v1" }, []);
-        return new FailClosedHardwareIrValidator().Validate(candidate, cancellationToken);
+        if (staged.Count != states.Count || staged.Any(w => w.Version != 1 ||
+            w.Reads.Any(r => r.Version != 0 || !states.Contains(r.State))))
+            return Refuse("The simultaneous current/next state boundary is incomplete.");
+        var validation = new FailClosedHardwareIrValidator().Validate(candidate, cancellationToken);
+        if (validation.Accepted && validation.Validated is not null) writes = staged.AsReadOnly();
+        return validation;
     }
 }

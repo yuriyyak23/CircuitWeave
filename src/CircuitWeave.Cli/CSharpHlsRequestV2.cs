@@ -81,7 +81,11 @@ public sealed record CSharpHlsRequestV2(string SchemaVersion, string ProfileId,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? CaptureSha256 = null);
 public sealed record CSharpHlsRequestResultV2(string Status, string Code, string Message,
     PinnedRoslynCandidateInputs? Inputs = null, string? RootSelector = null, string? SnapshotDigest = null,
-    CSharpHlsRequestV2? Request = null);
+    CSharpHlsRequestV2? Request = null)
+{
+    internal CSharpHlsCompanionSetV1? Companions { get; init; }
+    internal CSharpHlsCompanionRootV1? SelectedRoot { get; init; }
+}
 
 public static class CSharpHlsRequestReaderV2
 {
@@ -168,12 +172,9 @@ public static class CSharpHlsRequestReaderV2
                 return Refuse("CWHLS1018", "Unexpected transition envelope fields.");
             var parsed = Read(frozen.AsSpan(start, size), pin);
             if (parsed.Request is not { } request || parsed.Status != "Ready") return parsed;
-            var companions = CSharpHlsCompanionResolverV1.Parse(Convert.FromBase64String(request.Companion.Base64));
-            var selected = companions.Roots.Single(r => r.MetadataType == request.Root.MetadataType &&
-                r.Member == request.Root.Member && r.GenericArity == request.Root.GenericArity &&
-                r.ParameterTypes.SequenceEqual(request.Root.ParameterTypes) && r.ReturnType == request.Root.ReturnType &&
-                r.ModuleName == request.Intent.ModuleName && r.SemanticId == request.Intent.SemanticId);
-            contract.Validate(companions, selected.RootId);
+            if (parsed.Companions is null || parsed.SelectedRoot is null)
+                return Refuse("CWHLS1018", "Missing selected equation.");
+            contract.Validate(parsed.Companions, parsed.SelectedRoot.RootId);
             transition = contract with { Results = Array.AsReadOnly(contract.Results.ToArray()) };
             return parsed;
         }
@@ -457,12 +458,19 @@ public static class CSharpHlsRequestReaderV2
                 candidate.MetadataType == root.MetadataType && candidate.Member == root.Member &&
                 candidate.ParameterTypes.SequenceEqual(root.ParameterTypes) && candidate.ReturnType == root.ReturnType &&
                 candidate.GenericArity == root.GenericArity && candidate.ModuleName == request.Intent.ModuleName &&
-                candidate.SemanticId == request.Intent.SemanticId).ToArray();
+                candidate.SemanticId == request.Intent.SemanticId &&
+                candidate.ResultWidth == request.Intent.ResultWidth && candidate.Signedness == request.Intent.Signedness &&
+                candidate.Overflow == request.Intent.Overflow && candidate.LatencyCycles == request.Intent.LatencyCycles &&
+                candidate.InitiationInterval == request.Intent.InitiationInterval).ToArray();
             if ((!allowStaleCompanionSnapshot && companionSet.SnapshotSha256 != digest) || selectedRoots.Length != 1)
                 return Refuse("CWHLS1010", "Companion does not match request root, intent or snapshot.");
             string selector = root.MetadataType + "." + root.Member + "(" +
                 string.Join(",", root.ParameterTypes) + "):" + root.ReturnType;
-            return new("Ready", "CWHLS0000", "Pinned compiler request validated.", inputs, selector, digest, request);
+            return new("Ready", "CWHLS0000", "Pinned compiler request validated.", inputs, selector, digest, request)
+            {
+                Companions = companionSet,
+                SelectedRoot = selectedRoots[0]
+            };
         }
         catch (Exception ex) when (ex is JsonException or ArgumentException or FormatException or OverflowException or InvalidDataException)
         { return Refuse("CWHLS1004", ex.Message); }

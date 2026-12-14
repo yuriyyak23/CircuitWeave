@@ -72,6 +72,19 @@ public static class CSharpHlsSemanticRequestFactoryV1
         return CreateFromCaptureSnapshot(captureSnapshot, expectedCaptureSha256, context, generatorTrust);
     }
 
+    /// <summary>Create one registered multi-output request around an unchanged, strictly validated scalar request.</summary>
+    public static CSharpHlsSemanticRequestFactoryResultV1 CreateTransition(ReadOnlySpan<byte> captureBytes,
+        string expectedCaptureSha256, CSharpHlsSemanticRequestContextV1 context, CSharpHlsTransitionV1 transition,
+        CSharpHlsGeneratorAttestationTrustV1? generatorTrust = null)
+    {
+        if (transition?.Results is not { Count: >= 1 and <= 16 } ||
+            captureBytes.Length is < 1 or > CSharpHlsRequestReaderV2.MaxRequestBytes || !IsSha256(expectedCaptureSha256))
+            return Refuse("CWHLS1018", "Missing bounded capture, pin or state equation list.");
+        var frozen = transition with { Results = Array.AsReadOnly(transition.Results.ToArray()) };
+        return CreateFromCaptureSnapshot(SnapshotCaptureBytes(captureBytes), expectedCaptureSha256, context,
+            generatorTrust, transition: frozen);
+    }
+
     internal static byte[] SnapshotCaptureBytes(ReadOnlySpan<byte> captureBytes) => captureBytes.ToArray();
 
     internal static CSharpHlsSemanticRequestContextV1 SnapshotContext(CSharpHlsSemanticRequestContextV1 context)
@@ -98,7 +111,7 @@ public static class CSharpHlsSemanticRequestFactoryV1
         string expectedCaptureSha256,
         CSharpHlsSemanticRequestContextV1 context,
         CSharpHlsGeneratorAttestationTrustV1? generatorTrust = null,
-        bool capturePinAlreadyVerified = false)
+        bool capturePinAlreadyVerified = false, CSharpHlsTransitionV1? transition = null)
     {
         try
         {
@@ -161,6 +174,30 @@ public static class CSharpHlsSemanticRequestFactoryV1
             CSharpHlsRequestResultV2 validation = CSharpHlsRequestReaderV2.Read(requestBytes, requestSha256);
             if (validation.Status != "Ready")
                 return Refuse(validation.Code, validation.Message);
+            if (transition is not null)
+            {
+                if (validation.SelectedRoot is null || validation.Companions is null)
+                    return Refuse("CWHLS1018", "Missing exact transition root.");
+                transition.Validate(validation.Companions, validation.SelectedRoot.RootId);
+                byte[] contract = JsonSerializer.SerializeToUtf8Bytes(transition, StrictJson);
+                if (contract.Length > 16384 ||
+                    requestBytes.Length + contract.Length + 256 > CSharpHlsRequestReaderV2.MaxRequestBytes)
+                    return Refuse("CWHLS1018", "Transition exceeds the contract or request byte budget.");
+                using var buffer = new MemoryStream(requestBytes.Length + contract.Length + 256);
+                using (var writer = new Utf8JsonWriter(buffer))
+                {
+                    writer.WriteStartObject();
+                    writer.WriteString("schemaVersion", CSharpHlsTransitionV1.Schema);
+                    writer.WritePropertyName("transition");
+                    writer.WriteRawValue(contract, skipInputValidation: true);
+                    writer.WriteString("requestSha256", requestSha256);
+                    writer.WritePropertyName("request");
+                    writer.WriteRawValue(requestBytes, skipInputValidation: true);
+                    writer.WriteEndObject();
+                }
+                requestBytes = buffer.ToArray();
+                requestSha256 = Sha256(requestBytes);
+            }
             return new("Ready", "CWHLS2000", "Canonical semantic HLS request created from the pinned capture.",
                 requestSha256, requestBytes);
         }

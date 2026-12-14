@@ -1,6 +1,7 @@
 using System.Text.Json;
 using CircuitWeave.Contracts;
 using CircuitWeave.HWIR;
+using CircuitWeave.Frontend.Roslyn;
 using CircuitWeave.Orchestration;
 using CircuitWeave.Visualization;
 using CircuitWeave.Visualization.Publishing;
@@ -10,7 +11,8 @@ namespace CircuitWeave.Cli;
 internal static partial class CSharpHlsProduceCommand
 {
     private static int PublishTransition(HwValidationResult validation, CSharpHlsTransitionV1 transition,
-        CSharpHlsRequestV2 request, CSharpHlsRequestResultV2 parsed, string requestSha256,
+        IReadOnlyList<ClockedStateWriteV1> writes, CSharpHlsRequestV2 request,
+        CSharpHlsRequestResultV2 parsed, string requestSha256,
         string producerImageSha256, string producerSourceSnapshotSha256, string workspace)
     {
         if (!validation.Accepted || validation.Validated is not { } design)
@@ -28,7 +30,7 @@ internal static partial class CSharpHlsProduceCommand
             schema = "circuitweave.csharp-hls-transition-candidate/v1", status = "CandidateOnly",
             requestSha256, snapshotSha256 = parsed.SnapshotDigest, captureSha256 = request.CaptureSha256,
             companionSha256 = request.Companion.Sha256, producerImageSha256, producerSourceSnapshotSha256,
-            profileId = CSharpHlsTransitionV1.Profile, transition, latencyCycles = 1, initiationInterval = 1,
+            profileId = CSharpHlsTransitionV1.Profile, transition, writes, latencyCycles = 1, initiationInterval = 1,
             hwirSha256 = digest, validatorDigest = design.CanonicalDigest, rtl = "NotRun",
             verification = "NotRun", independentlyVerified = false
         };

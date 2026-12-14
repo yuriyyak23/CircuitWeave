@@ -1,14 +1,9 @@
 namespace CircuitWeave.Frontend.Roslyn.Behavioral;
 
 // The pure SSA value graph supplies mutually exclusive return sites for one edge commit.
-internal sealed record BehavioralReadState(string State, int Version, string Value,
-    BehavioralScalarType Type, BehavioralOrigin Origin);
-internal sealed record BehavioralWriteState(string State, int Version, BehavioralScalarType Type,
-    IReadOnlyList<BehavioralFunctionResultSelector> Incoming);
-internal sealed record BehavioralStateEquation(BehavioralFunctionBoundary Function,
-    IReadOnlyList<BehavioralReadState> Reads, BehavioralWriteState Write)
+internal static class BehavioralStateEquation
 {
-    internal static BehavioralStateEquation? Bind(BehavioralFunctionBoundary function,
+    internal static BehavioralFunctionBoundary? Bind(BehavioralFunctionBoundary function,
         string[] parameters, IReadOnlySet<string> states, string destination)
     {
         if (function.Body.EffectStatus != BehavioralFunctionEffectStatus.ProvenPure ||
@@ -34,7 +29,11 @@ internal sealed record BehavioralStateEquation(BehavioralFunctionBoundary Functi
         }
         if (function.Selectors.Count != function.Body.Blocks.Count(b =>
             b.TerminatorKind == BehavioralTerminatorKind.Return)) return null;
-        return new(function, reads.AsReadOnly(), new(destination, 1, result.Type,
-            Array.AsReadOnly(function.Selectors.ToArray())));
+        return function with
+        {
+            Body = function.Body with { EffectStatus = BehavioralFunctionEffectStatus.ExplicitStateTransition },
+            StateEffects = new(reads.AsReadOnly(), new(destination, 1, result.Type,
+                Array.AsReadOnly(function.Selectors.ToArray())))
+        };
     }
 }
