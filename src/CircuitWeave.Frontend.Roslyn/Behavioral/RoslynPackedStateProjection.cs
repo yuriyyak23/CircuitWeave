@@ -164,7 +164,8 @@ public static class RoslynPackedStateProjection
                 method.GetDocumentationCommentId() ?? method.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
                 Array.AsReadOnly(accesses))
             {
-                StateSsa = PackedStateSsaBuilder.Build(exactBody, accesses, cancellationToken),
+                StateSsa = PackedStateSsaBuilder.Build(exactBody, accesses, method, layout.Fields,
+                    cancellationToken),
                 Method = method
             };
         }

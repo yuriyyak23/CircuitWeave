@@ -1,0 +1,293 @@
+using System.Collections.Immutable;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.FlowAnalysis;
+using Microsoft.CodeAnalysis.Operations;
+using Behavioral = CircuitWeave.Frontend.Roslyn.Behavioral;
+
+namespace CircuitWeave.Frontend.Roslyn;
+
+/// <summary>Builds one flattened, typed BIR graph for source state effects and acyclic CFG joins.</summary>
+internal static class PackedStateExecutableGraph
+{
+    private sealed record Edge(int Source, int Destination);
+
+    internal static PackedStateSsaV1 Build(IMethodBodyOperation body, IMethodSymbol method,
+        IReadOnlyList<PackedStateFieldBindingV1> fieldBindings, ControlFlowGraph cfg,
+        PackedStateSsaV1 ssa, CancellationToken token)
+    {
+        if (fieldBindings.Count is < 1 or > 256 ||
+            fieldBindings.Select(field => field.Field).Distinct(SymbolEqualityComparer.Default).Count() != fieldBindings.Count)
+            throw new InvalidOperationException("Packed state fields must have one stable formal order.");
+
+        var instructions = ImmutableArray.CreateBuilder<Behavioral.BehavioralInstruction>();
+        var initial = ImmutableDictionary.CreateBuilder<IFieldSymbol, string>(SymbolEqualityComparer.Default);
+        var stateVersions = new Dictionary<IFieldSymbol, Dictionary<int, string>>(SymbolEqualityComparer.Default);
+        var blockValues = new Dictionary<int, Dictionary<IFieldSymbol, string>>();
+        var blockVersions = new Dictionary<int, Dictionary<IFieldSymbol, int>>();
+        var blockGuards = new Dictionary<int, string?>();
+        var edgeGuards = new Dictionary<Edge, string?>();
+        var argumentValues = new Dictionary<int, string>();
+        var joins = ssa.Joins.GroupBy(join => join.Block).ToDictionary(group => group.Key, group => group.ToArray());
+        var effects = ssa.Effects.GroupBy(effect => effect.Block)
+            .ToDictionary(group => group.Key, group => group.OrderBy(effect => effect.Sequence).ToArray());
+        var boolean = new Behavioral.BehavioralScalarType("bool", 1, false, true);
+        int graphSequence = 100_000;
+
+        foreach (var (binding, index) in fieldBindings.Select((binding, index) => (binding, index)))
+        {
+            token.ThrowIfCancellationRequested();
+            if (Behavioral.RoslynBehavioralScalarBuilder.ScalarType(binding.Field.Type) is not { } type)
+                throw new InvalidOperationException("Packed state input is not a supported scalar.");
+            string value = $"packed.state.{binding.Field.Name}.0";
+            var origin = new Behavioral.BehavioralOrigin(body.Syntax.SyntaxTree.FilePath ?? string.Empty,
+                body.Syntax.SpanStart, body.Syntax.Span.Length);
+            instructions.Add(new(value, Behavioral.BehavioralOpcode.Argument, [], type, null, origin,
+                checked(method.Parameters.Length + index)));
+            argumentValues.Add(method.Parameters.Length + index, value);
+            initial.Add(binding.Field, value);
+            stateVersions.Add(binding.Field, new Dictionary<int, string> { [0] = value });
+        }
+
+        string? Emit(Behavioral.BehavioralOpcode opcode, IReadOnlyList<string> operands,
+            Behavioral.BehavioralScalarType type, IOperation source)
+        {
+            if (graphSequence >= 200_000) throw new InvalidOperationException("Packed executable graph budget exceeded.");
+            string id = $"packed.graph.{graphSequence++}";
+            instructions.Add(new(id, opcode, Array.AsReadOnly(operands.ToArray()), type, null,
+                new(source.Syntax.SyntaxTree.FilePath ?? string.Empty, source.Syntax.SpanStart,
+                    source.Syntax.Span.Length)));
+            return id;
+        }
+
+        string? Combine(Behavioral.BehavioralOpcode opcode, string? left, string? right,
+            IOperation source)
+        {
+            if (left is null) return right;
+            if (right is null) return left;
+            return Emit(opcode, [left, right], boolean, source);
+        }
+
+        string? EdgeCondition(BasicBlock source, BasicBlock destination, string? condition,
+            IOperation origin)
+        {
+            ControlFlowBranch? conditional = source.ConditionalSuccessor;
+            ControlFlowBranch? fallThrough = source.FallThroughSuccessor;
+            bool isConditional = conditional?.Destination?.Ordinal == destination.Ordinal;
+            bool isFallThrough = fallThrough?.Destination?.Ordinal == destination.Ordinal;
+            if (!isConditional && !isFallThrough)
+                throw new InvalidOperationException("Packed state graph has an unaccounted CFG edge.");
+            if (conditional is null || source.ConditionKind == ControlFlowConditionKind.None)
+                return null;
+            if (condition is null || source.BranchValue?.Type is null ||
+                Behavioral.RoslynBehavioralScalarBuilder.ScalarType(source.BranchValue.Type) != boolean)
+                throw new InvalidOperationException("CFG branch predicate has no executable Boolean value.");
+            bool conditionalTakesCondition = source.ConditionKind == ControlFlowConditionKind.WhenTrue;
+            bool takeCondition = isConditional == conditionalTakesCondition;
+            return takeCondition ? condition : Emit(Behavioral.BehavioralOpcode.LogicalNot,
+                [condition], boolean, origin);
+        }
+
+        foreach (BasicBlock block in cfg.Blocks)
+        {
+            token.ThrowIfCancellationRequested();
+            ValidateBlock(block);
+            int[] predecessors = block.Predecessors.Select(edge => edge.Source.Ordinal).Distinct().ToArray();
+            var current = new Dictionary<IFieldSymbol, string>(SymbolEqualityComparer.Default);
+            var versions = new Dictionary<IFieldSymbol, int>(SymbolEqualityComparer.Default);
+            foreach (IFieldSymbol field in stateVersions.Keys)
+            {
+                if (predecessors.Length == 0)
+                {
+                    current.Add(field, stateVersions[field][0]);
+                    versions.Add(field, 0);
+                    continue;
+                }
+
+                int firstVersion = blockVersions[predecessors[0]][field];
+                string firstValue = blockValues[predecessors[0]][field];
+                int[] incomingVersions = predecessors.Select(predecessor => blockVersions[predecessor][field]).ToArray();
+                if (joins.TryGetValue(block.Ordinal, out var blockJoins) &&
+                    blockJoins.SingleOrDefault(join => SymbolEqualityComparer.Default.Equals(join.Field, field)) is { } phi)
+                {
+                    var incoming = predecessors.Select(predecessor =>
+                    {
+                        string? path = Combine(Behavioral.BehavioralOpcode.BitwiseAnd,
+                            blockGuards[predecessor], edgeGuards.GetValueOrDefault(new(predecessor, block.Ordinal)),
+                            block.BranchValue ?? body);
+                        return (Predecessor: predecessor, Value: blockValues[predecessor][field], Guard: path);
+                    }).ToArray();
+                    if (incoming.Any(item => item.Guard is null) && incoming.Length != 1)
+                        throw new InvalidOperationException("Packed state join has overlapping unconditional paths.");
+                    string selected = incoming[0].Value;
+                    for (int i = 1; i < incoming.Length; i++)
+                    {
+                        string predicate = incoming[i].Guard ??
+                            throw new InvalidOperationException("Packed state join is missing a path predicate.");
+                        string select = i == incoming.Length - 1
+                            ? $"packed.state.{field.Name}.{phi.Version}" : $"packed.merge.{graphSequence++}";
+                        instructions.Add(new(select, Behavioral.BehavioralOpcode.Select,
+                            Array.AsReadOnly(new[] { predicate, incoming[i].Value, selected }), TypeOf(field),
+                            null, Origin(phi.Value?.Source ?? block.BranchValue ?? body)));
+                        selected = select;
+                    }
+                    current.Add(field, selected);
+                    versions.Add(field, phi.Version);
+                }
+                else
+                {
+                    if (incomingVersions.Any(value => value != firstVersion))
+                        throw new InvalidOperationException("State version divergence has no typed phi node.");
+                    current.Add(field, firstValue);
+                    versions.Add(field, firstVersion);
+                }
+            }
+
+            var incomingPathTerms = predecessors.Select(predecessor =>
+                Combine(Behavioral.BehavioralOpcode.BitwiseAnd, blockGuards[predecessor],
+                    edgeGuards.GetValueOrDefault(new(predecessor, block.Ordinal)), block.BranchValue ?? body)).ToArray();
+            if (predecessors.Length == 0) blockGuards.Add(block.Ordinal, null);
+            else
+            {
+                string? path = incomingPathTerms[0];
+                for (int i = 1; i < incomingPathTerms.Length; i++)
+                    path = Combine(Behavioral.BehavioralOpcode.BitwiseOr, path, incomingPathTerms[i],
+                        block.BranchValue ?? body);
+                blockGuards.Add(block.Ordinal, path);
+            }
+
+            if (effects.TryGetValue(block.Ordinal, out var blockEffects))
+            {
+                foreach (PackedStateEffectV1 effect in blockEffects)
+                {
+                    if (effect.Kind != PackedStateAccessKindV1.Write) continue;
+                    if (effect.AssignedResultId is null || effect.WriteValue is null)
+                        throw new InvalidOperationException("Packed write is missing an executable scalar result.");
+                    Append(effect.AssignedInstructions);
+                    if (!current.TryGetValue(effect.Field, out _) ||
+                        !stateVersions[effect.Field].TryAdd(effect.WriteValue.Version, effect.WriteValue.Id))
+                        throw new InvalidOperationException("Packed state version is duplicated or unbound.");
+                    instructions.Add(new(effect.WriteValue.Id, Behavioral.BehavioralOpcode.Copy,
+                        Array.AsReadOnly(new[] { effect.AssignedResultId }), TypeOf(effect.Field), null,
+                        Origin(effect.WriteValue.Source)));
+                    current[effect.Field] = effect.WriteValue.Id;
+                    versions[effect.Field] = effect.WriteValue.Version;
+                }
+            }
+
+            string? branchValue = null;
+            if (block.ConditionKind != ControlFlowConditionKind.None)
+            {
+                if (block.BranchValue is null)
+                    throw new InvalidOperationException("Conditional block has no branch expression.");
+                var lowered = PackedStateSsaBuilder.LowerAssignedValue(block.BranchValue,
+                    current.ToDictionary(pair => pair.Key, pair => pair.Value, SymbolEqualityComparer.Default),
+                    graphSequence++, token);
+                if (lowered.Instructions.Count != 0 &&
+                    (lowered.Instructions[^1].Type.Width != 1 || !lowered.Instructions[^1].Type.IsBoolean))
+                    throw new InvalidOperationException("Packed branch predicate did not lower to Boolean BIR.");
+                Append(lowered.Instructions);
+                branchValue = lowered.Result;
+            }
+
+            blockValues.Add(block.Ordinal, current);
+            blockVersions.Add(block.Ordinal, versions);
+            AddEdge(block.ConditionalSuccessor);
+            AddEdge(block.FallThroughSuccessor);
+
+            void AddEdge(ControlFlowBranch? edge)
+            {
+                if (edge?.Destination is not { } destination ||
+                    edge.Semantics is not (ControlFlowBranchSemantics.Regular or ControlFlowBranchSemantics.Return))
+                    return;
+                var edgeKey = new Edge(block.Ordinal, destination.Ordinal);
+                if (edgeGuards.ContainsKey(edgeKey)) return;
+                if (block.ConditionKind == ControlFlowConditionKind.None ||
+                    block.ConditionalSuccessor?.Destination?.Ordinal ==
+                    block.FallThroughSuccessor?.Destination?.Ordinal)
+                    edgeGuards.Add(edgeKey, null);
+                else
+                    edgeGuards.Add(edgeKey, EdgeCondition(block, destination, branchValue,
+                        block.BranchValue ?? body));
+            }
+        }
+
+        void Append(IEnumerable<Behavioral.BehavioralInstruction> values)
+        {
+            foreach (var instruction in values)
+            {
+                if (instruction.Opcode == Behavioral.BehavioralOpcode.Argument &&
+                    instruction.ArgumentOrdinal is int ordinal)
+                {
+                    if (argumentValues.TryGetValue(ordinal, out string? canonical))
+                    {
+                        instructions.Add(instruction with
+                        {
+                            Opcode = Behavioral.BehavioralOpcode.Copy,
+                            Operands = Array.AsReadOnly(new[] { canonical }),
+                            ArgumentOrdinal = null
+                        });
+                        continue;
+                    }
+                    argumentValues.Add(ordinal, instruction.Result);
+                }
+                instructions.Add(instruction);
+            }
+        }
+
+        var finalValues = blockValues[cfg.Blocks[^1].Ordinal];
+        foreach (IFieldSymbol field in stateVersions.Keys)
+            if (!finalValues.ContainsKey(field))
+                throw new InvalidOperationException("Packed transition exit is missing a field value.");
+        return ssa with
+        {
+            ExecutableInstructions = instructions.ToImmutable(),
+            InitialValues = initial.ToImmutable(),
+            ExitValues = finalValues.ToImmutableDictionary(SymbolEqualityComparer.Default)
+        };
+
+        static Behavioral.BehavioralScalarType TypeOf(IFieldSymbol field) =>
+            Behavioral.RoslynBehavioralScalarBuilder.ScalarType(field.Type) ??
+            throw new InvalidOperationException("Packed state field lost its scalar type.");
+
+        static Behavioral.BehavioralOrigin Origin(IOperation source) =>
+            new(source.Syntax.SyntaxTree.FilePath ?? string.Empty, source.Syntax.SpanStart,
+                source.Syntax.Span.Length);
+
+        void ValidateBlock(BasicBlock block)
+        {
+            var pending = new Stack<IOperation>(block.Operations);
+            while (pending.TryPop(out IOperation? operation))
+            {
+                token.ThrowIfCancellationRequested();
+                if (operation is IInvocationOperation or IPropertyReferenceOperation or
+                    IObjectCreationOperation or IArrayCreationOperation or ILocalReferenceOperation or
+                    IVariableDeclarationGroupOperation or IFlowCaptureOperation or IFlowCaptureReferenceOperation or
+                    IThrowOperation or IAwaitOperation or IAnonymousFunctionOperation or ILocalFunctionOperation)
+                    throw new InvalidOperationException("Packed transition contains an operation outside the executable scalar profile.");
+                if (operation is IAssignmentOperation assignment &&
+                    (assignment.Target is not IFieldReferenceOperation field ||
+                     !stateVersions.ContainsKey(field.Field)))
+                    throw new InvalidOperationException("Packed transition writes a non-state destination.");
+                if (operation is IIncrementOrDecrementOperation update &&
+                    (update.Target is not IFieldReferenceOperation field ||
+                     !stateVersions.ContainsKey(field.Field)))
+                    throw new InvalidOperationException("Packed transition updates a non-state destination.");
+                if (operation is IFieldReferenceOperation access && !stateVersions.ContainsKey(access.Field))
+                    throw new InvalidOperationException("Packed transition reads a field without a declared state slice.");
+                foreach (IOperation child in operation.ChildOperations) pending.Push(child);
+            }
+            if (block.BranchValue is { } branch)
+            {
+                var pendingBranch = new Stack<IOperation>();
+                pendingBranch.Push(branch);
+                while (pendingBranch.TryPop(out IOperation? operation))
+                {
+                    if (operation is IInvocationOperation or IPropertyReferenceOperation or
+                        ILocalReferenceOperation or IFlowCaptureReferenceOperation or IFlowCaptureOperation)
+                        throw new InvalidOperationException("Packed branch predicate requires a direct scalar expression.");
+                    foreach (IOperation child in operation.ChildOperations) pendingBranch.Push(child);
+                }
+            }
+        }
+    }
+}

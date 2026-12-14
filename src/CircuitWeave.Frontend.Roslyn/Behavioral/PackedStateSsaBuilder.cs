@@ -33,11 +33,19 @@ public sealed record PackedStatePhiV1(int Block, IFieldSymbol Field, int Version
     public PackedStateSsaValueV1? Value { get; init; }
 }
 public sealed record PackedStateSsaV1(ImmutableArray<PackedStateEffectV1> Effects,
-    ImmutableArray<PackedStatePhiV1> Joins, ImmutableDictionary<IFieldSymbol, int> ExitVersions);
+    ImmutableArray<PackedStatePhiV1> Joins, ImmutableDictionary<IFieldSymbol, int> ExitVersions)
+{
+    internal ImmutableArray<Behavioral.BehavioralInstruction> ExecutableInstructions { get; init; } = [];
+    internal ImmutableDictionary<IFieldSymbol, string> InitialValues { get; init; } =
+        ImmutableDictionary<IFieldSymbol, string>.Empty.WithComparers(SymbolEqualityComparer.Default);
+    internal ImmutableDictionary<IFieldSymbol, string> ExitValues { get; init; } =
+        ImmutableDictionary<IFieldSymbol, string>.Empty.WithComparers(SymbolEqualityComparer.Default);
+}
 
 internal static class PackedStateSsaBuilder
 {
     internal static PackedStateSsaV1 Build(IMethodBodyOperation body, PackedStateAccessV1[] accesses,
+        IMethodSymbol method, IReadOnlyList<PackedStateFieldBindingV1> fieldBindings,
         CancellationToken token)
     {
         var cfg = ControlFlowGraph.Create(body, token);
@@ -202,11 +210,12 @@ internal static class PackedStateSsaBuilder
         }
         if (seen.Count != accesses.Sum(a => a.Kind == PackedStateAccessKindV1.ReadWrite ? 2 : 1))
             throw new InvalidOperationException("Not every source field access maps to a unique CFG effect.");
-        return new(effects.ToImmutable(), phis.ToImmutable(),
+        var result = new PackedStateSsaV1(effects.ToImmutable(), phis.ToImmutable(),
             exits[cfg.Blocks[^1].Ordinal].ToImmutableDictionary(SymbolEqualityComparer.Default));
+        return PackedStateExecutableGraph.Build(body, method, fieldBindings, cfg, result, token);
     }
 
-    private static (IReadOnlyList<Behavioral.BehavioralInstruction> Instructions, string Result)
+    internal static (IReadOnlyList<Behavioral.BehavioralInstruction> Instructions, string Result)
         LowerAssignedValue(IOperation expression,
         IReadOnlyDictionary<IFieldSymbol, string> states, int sequence, CancellationToken token)
     {

@@ -1,6 +1,5 @@
 using CircuitWeave.Frontend.Roslyn.Behavioral;
 using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace CircuitWeave.Frontend.Roslyn;
 
@@ -46,40 +45,25 @@ internal sealed class PackedTransitionBinding
         IEnumerable<string> destinations)
     {
         if (!projection.Accepted || projection.Method is not { IsStatic: true, ReturnsVoid: true } method ||
-            projection.StateSsa is not { Joins.Length: 0 } ssa || selection.StateRefKind != RefKind.Ref ||
-            method.DeclaringSyntaxReferences.Single().GetSyntax() is not MethodDeclarationSyntax
-                { Body: { } body } || body.Statements.Any(s => s is not ExpressionStatementSyntax
-                { Expression: AssignmentExpressionSyntax or PrefixUnaryExpressionSyntax or PostfixUnaryExpressionSyntax }))
-            return false;
+            projection.StateSsa is not { } ssa || selection.StateRefKind != RefKind.Ref ||
+            ssa.ExecutableInstructions.IsDefaultOrEmpty) return false;
         var states = destinations.ToHashSet(StringComparer.Ordinal);
         if (!states.SetEquals(selection.Fields.Select(f => f.FieldName)) ||
-            !states.SetEquals(ssa.ExitVersions.Keys.Select(f => f.Name))) return false;
-        var values = new Dictionary<string, int>(StringComparer.Ordinal);
-        foreach (var field in ssa.ExitVersions.Keys)
-        {
+            !states.SetEquals(ssa.ExitValues.Keys.Select(f => f.Name))) return false;
+        foreach (var field in ssa.InitialValues.Keys)
             if (RoslynBehavioralScalarBuilder.ScalarType(field.Type) is not { } type ||
                 !inputs.TryAdd(field.Name, type)) return false;
-            values.Add($"packed.state.{field.Name}.0",
-                Intern(new(BehavioralOpcode.Argument, type, field.Name, null, null, 0, 0, 0)));
-        }
-        var names = method.Parameters.Select(p => p.Name).ToArray();
+        var names = method.Parameters.Select(p => p.Name)
+            .Concat(selection.Fields.Select(f => f.FieldName)).ToArray();
         names[selection.StateOrdinal] = "";
         foreach (var p in method.Parameters.Where(p => p.Ordinal != selection.StateOrdinal))
             if (p.RefKind != RefKind.None || RoslynBehavioralScalarBuilder.ScalarType(p.Type) is not { } type ||
                 !inputs.TryAdd(p.Name, type)) return false;
-        var writes = ssa.Effects.Where(e => e.Kind == PackedStateAccessKindV1.Write).ToArray();
-        if (writes.Length != body.Statements.Count || writes.Select(w => w.Block).Distinct().Count() != 1)
-            return false;
-        foreach (var write in writes)
+        var values = new Dictionary<string, int>(StringComparer.Ordinal);
+        if (!Add(ssa.ExecutableInstructions, values, names)) return false;
+        foreach (var (field, result) in ssa.ExitValues)
         {
-            if (write.WriteValue is null || write.AssignedResultId is null ||
-                !Add(write.AssignedInstructions, values, names) ||
-                !values.TryGetValue(write.AssignedResultId, out int id) ||
-                !values.TryAdd(write.WriteValue.Id, id)) return false;
-        }
-        foreach (var (field, version) in ssa.ExitVersions)
-        {
-            if (!values.TryGetValue($"packed.state.{field.Name}.{version}", out int id)) return false;
+            if (!values.TryGetValue(result, out int id)) return false;
             outputs.Add(field.Name, id);
         }
         return true;

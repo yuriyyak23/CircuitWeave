@@ -268,10 +268,25 @@ internal static partial class CSharpHlsProduceCommand
                 throw new InvalidDataException("CWHLS1017: request schema v9 has no signed generator observation.");
             CSharpHlsIntentV1 intent = request.Intent;
             HwToolchainIdentity toolchain = new(request.Toolchain.SdkVersion, request.Toolchain.LanguageVersion,
-                CSharpHlsRequestReaderV2.Profile, request.Toolchain.BackendId, request.Toolchain.RoslynVersion);
+                request.ProfileId, request.Toolchain.BackendId, request.Toolchain.RoslynVersion);
             if (request.Toolchain.RoslynVersion != typeof(Microsoft.CodeAnalysis.CSharp.CSharpCompilation)
                     .Assembly.GetName().Version?.ToString())
                 throw new InvalidDataException("Pinned Roslyn version differs from the loaded compiler.");
+            if (parsed.PackedTransition is { } direct)
+            {
+                bool emit = optional.TryGetValue("--clocked-rtl", out var mode);
+                if (isolatedRtl || optional.ContainsKey("--packed-state") || optional.ContainsKey("--packed-state-sha256") ||
+                    emit && mode != "CandidateOnly")
+                    throw new InvalidDataException("Direct packed transitions accept only optional managed CandidateOnly RTL.");
+                var clock = new HwSequentialClockIntent(direct.ModuleName, direct.ClockPort, HwClockEdge.Rising,
+                    new(direct.ResetPort, HwResetKind.Synchronous, HwResetPolarity.ActiveHigh, direct.ResetBits),
+                    direct.EnablePort, null);
+                var validation = new BoundedRoslynHardwareFrontend(parsed.Inputs).ExtractPackedClockedTransition(
+                    direct.Selection, direct.OutputPorts, direct.SemanticId, clock, toolchain,
+                    request.SourceIdentity.Repository, request.SourceIdentity.Commit, out var directWrites);
+                return PublishTransition(validation, null, directWrites, request, parsed, Sha(bytes),
+                    producerImageSha256!, producerSourceSnapshotSha256!, args[7], emit, captureSupplements);
+            }
             byte[] companionBytes = Convert.FromBase64String(request.Companion.Base64);
             CSharpHlsCompanionSetV1 companionSet = parsed.Companions ??
                 throw new InvalidDataException("Missing pinned companions.");

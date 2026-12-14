@@ -56,7 +56,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
             binding = new();
             if (!binding.Initialize(projection, packedState, equations.Select(e => e.StateParameter)))
                 return new(false, null, [new("HWI0304", HwDiagnosticSeverity.Error, projection.Refusal ??
-                    "Expected one straight-line static void ref-state method with matching explicit fields.")]);
+                    "Expected one bounded static void ref-state method with matching explicit fields.")]);
         }
         return ExtractClockedTransitionCore(new(transition.SemanticId, clock, equations), out writes,
             cancellationToken, binding, packedState?.AssemblyName);

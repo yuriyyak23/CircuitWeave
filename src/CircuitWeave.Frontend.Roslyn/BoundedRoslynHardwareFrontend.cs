@@ -533,6 +533,11 @@ public sealed class PinnedRoslynCandidateInputs
                 ["sha256:" + CoreLibrarySha256],
             [exactRootSelector], toolchain, ComputeInputsDigest(toolchain));
 
+    public bool MatchesSourcePin(string assemblyName, string path, string sha256) =>
+        SourceAssemblyPins().TryGetValue(path, out string? owner) && owner == assemblyName &&
+        SourcePins().TryGetValue(path, out string? pin) &&
+        string.Equals(pin, sha256, StringComparison.OrdinalIgnoreCase);
+
     internal Dictionary<string, string> SourcePins()
     {
         Dictionary<string, string> pins = (_profiledCapture?.Sources ?? _explicitSources)?.ToDictionary(f => f.RelativePath,

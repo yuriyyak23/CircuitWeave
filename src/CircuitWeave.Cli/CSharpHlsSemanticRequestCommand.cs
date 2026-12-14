@@ -44,7 +44,14 @@ internal static class CSharpHlsSemanticRequestCommand
             if (contextBytes.Length is < 1 or > CSharpHlsSemanticRequestFactoryV1.MaxSemanticContextBytes)
                 throw new InvalidDataException("Semantic context must be between 1 byte and 12 MiB.");
             CSharpHlsSemanticRequestFactoryV1.RejectDuplicateProperties(contextBytes);
-            CSharpHlsSemanticRequestContextV1 context = JsonSerializer.Deserialize<CSharpHlsSemanticRequestContextV1>(contextBytes, StrictJson)
+            using var contextDocument = JsonDocument.Parse(contextBytes, new JsonDocumentOptions { MaxDepth = 16 });
+            bool direct = contextDocument.RootElement.ValueKind == JsonValueKind.Object &&
+                contextDocument.RootElement.TryGetProperty("packedTransition", out _);
+            if (direct && options.ContainsKey("--transition"))
+                throw new InvalidDataException("A packed transition cannot also declare scalar equations.");
+            CSharpHlsSemanticRequestContextV1 context = (direct
+                ? JsonSerializer.Deserialize<CSharpHlsPackedContextV1>(contextBytes, CSharpHlsPackedTransitionV1.Wire)?.ToContext()
+                : JsonSerializer.Deserialize<CSharpHlsSemanticRequestContextV1>(contextBytes, StrictJson))
                 ?? throw new InvalidDataException("Semantic context is empty.");
             CSharpHlsSemanticRequestFactoryResultV1 result;
             if (options.TryGetValue("--transition", out var path))

@@ -83,6 +83,7 @@ public sealed record CSharpHlsRequestResultV2(string Status, string Code, string
     PinnedRoslynCandidateInputs? Inputs = null, string? RootSelector = null, string? SnapshotDigest = null,
     CSharpHlsRequestV2? Request = null)
 {
+    internal CSharpHlsPackedTransitionV1? PackedTransition { get; init; }
     internal CSharpHlsCompanionSetV1? Companions { get; init; }
     internal CSharpHlsCompanionRootV1? SelectedRoot { get; init; }
 }
@@ -144,7 +145,7 @@ public static class CSharpHlsRequestReaderV2
             if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject ||
                 !reader.Read() || reader.TokenType != JsonTokenType.PropertyName || !reader.ValueTextEquals("schemaVersion") ||
                 !reader.Read() || reader.TokenType != JsonTokenType.String || !reader.ValueTextEquals(CSharpHlsTransitionV1.Schema))
-                return Read(bytes, expectedSha256);
+                return ReadCore(bytes, expectedSha256, allowStaleCompanionSnapshot: false, allowPacked: true);
             byte[] frozen = bytes.ToArray();
             if (!CryptographicOperations.FixedTimeEquals(SHA256.HashData(frozen), Convert.FromHexString(expectedSha256)))
                 return Refuse("CWHLS1001", "Transition request SHA-256 mismatch.");
@@ -192,7 +193,7 @@ public static class CSharpHlsRequestReaderV2
         ReadCore(requestBytes, expectedSha256, allowStaleCompanionSnapshot: true);
 
     private static CSharpHlsRequestResultV2 ReadCore(ReadOnlySpan<byte> requestBytes,
-        string expectedSha256, bool allowStaleCompanionSnapshot)
+        string expectedSha256, bool allowStaleCompanionSnapshot, bool allowPacked = false)
     {
         try
         {
@@ -205,7 +206,8 @@ public static class CSharpHlsRequestReaderV2
             var (hasNuGetBuildEffectsField, hasProjectEdgeMetadataField, hasFrameworkReferenceProfileField,
                 hasIncomingGlobalPropertiesField) = InspectRequestProperties(requestBytes);
             var request = JsonSerializer.Deserialize<CSharpHlsRequestV2>(requestBytes, Strict);
-            if (request is null || request.SchemaVersion is not (Schema or SchemaWithProjectGraph or SchemaWithGeneratedSources or SchemaWithGeneratorInputs or SchemaWithAnalyzerDependencies or SchemaWithProjectNodeGeneratorInputs or SchemaWithGeneratorObservations or SchemaWithGeneratorAttestations or SchemaWithCaptureIdentity or SchemaWithCompilerProfile or SchemaWithProjectLanguageVersion or SchemaWithProjectOutputType or SchemaWithNuGetBuildEffects or SchemaWithProjectEdgeMetadata or SchemaWithFrameworkReferenceProfile or SchemaWithIncomingGlobalProperties) || request.ProfileId != Profile ||
+            bool packed = allowPacked && request?.ProfileId == CSharpHlsPackedTransitionV1.Profile;
+            if (request is null || request.SchemaVersion is not (Schema or SchemaWithProjectGraph or SchemaWithGeneratedSources or SchemaWithGeneratorInputs or SchemaWithAnalyzerDependencies or SchemaWithProjectNodeGeneratorInputs or SchemaWithGeneratorObservations or SchemaWithGeneratorAttestations or SchemaWithCaptureIdentity or SchemaWithCompilerProfile or SchemaWithProjectLanguageVersion or SchemaWithProjectOutputType or SchemaWithNuGetBuildEffects or SchemaWithProjectEdgeMetadata or SchemaWithFrameworkReferenceProfile or SchemaWithIncomingGlobalProperties) || (!packed && request.ProfileId != Profile) ||
                 request.Configuration is not ("ExplicitFilesOnly" or "Debug" or "Release") || request.Snapshot is null || request.Root is null ||
                 request.Snapshot.Defines is null ||
                 request.Intent is null || request.Target is null || request.Toolchain is null || request.SourceIdentity is null ||
@@ -418,9 +420,9 @@ public static class CSharpHlsRequestReaderV2
                 string.IsNullOrWhiteSpace(root.ReturnType) || root.ReturnType.Length > 256)
                 return Refuse("CWHLS1003", "Root selector must identify a bounded non-generic method signature.");
             if (!Identifier(request.Intent.ModuleName) || string.IsNullOrWhiteSpace(request.Intent.SemanticId) ||
-                request.Intent.SemanticId.Length > 256 || request.Intent.ResultWidth is not (1 or 8 or 16 or 32 or 64) ||
+                request.Intent.SemanticId.Length > 256 || (!packed && request.Intent.ResultWidth is not (1 or 8 or 16 or 32 or 64)) ||
                 request.Intent.Signedness is not ("signed" or "unsigned") || request.Intent.Overflow != "wrap" ||
-                request.Intent.LatencyCycles != 0 || request.Intent.InitiationInterval != 1 ||
+                request.Intent.LatencyCycles != (packed ? 1 : 0) || request.Intent.InitiationInterval != 1 ||
                 string.IsNullOrWhiteSpace(request.Target.Name) || request.Target.Name.Length > 128 ||
                 string.IsNullOrWhiteSpace(request.Target.Family) || request.Target.Family.Length > 128 ||
                 request.Target.Backend != "circt")
@@ -442,6 +444,8 @@ public static class CSharpHlsRequestReaderV2
                 string.IsNullOrWhiteSpace(request.SourceIdentity.Commit) || request.SourceIdentity.Commit.Length != 40 ||
                 request.SourceIdentity.Commit.Any(c => !Uri.IsHexDigit(c)))
                 return Refuse("CWHLS1007", "Repository identity and full 40-hex commit are required.");
+            // Preserve the pre-transition Roslyn profile pinned by generator observations.
+            // The request SHA binds the selected hardware profile and state contract separately.
             string digest = inputs.ComputeInputsDigest(new(request.Toolchain.SdkVersion,
                 request.Toolchain.LanguageVersion, Profile, request.Toolchain.BackendId,
                 request.Toolchain.RoslynVersion));
@@ -451,6 +455,12 @@ public static class CSharpHlsRequestReaderV2
             if (!Digest(request.Companion.Sha256) || !CryptographicOperations.FixedTimeEquals(
                     SHA256.HashData(companionBytes), Convert.FromHexString(request.Companion.Sha256)))
                 return Refuse("CWHLS1009", "Companion SHA-256 mismatch.");
+            if (packed)
+            {
+                var direct = CSharpHlsPackedTransitionV1.Decode(companionBytes, request, inputs);
+                return new("Ready", "CWHLS0000", "Pinned packed transition validated.", inputs,
+                    direct.Selection.MethodDocumentationId, digest, request) { PackedTransition = direct };
+            }
             CSharpHlsCompanionSetV1 companionSet = CSharpHlsCompanionResolverV1.Parse(companionBytes);
             if (companionSet.Roots.Count > CSharpHlsDesignIndexCodecV1.MaxRoots)
                 return Refuse("CWHLS1012", $"Companion root count exceeds the bounded Studio publication limit ({CSharpHlsDesignIndexCodecV1.MaxRoots}).");
