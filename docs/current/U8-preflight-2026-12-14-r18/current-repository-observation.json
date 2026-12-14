@@ -1,0 +1,48 @@
+{
+  "schema": "circuitweave.prequalification-repository-observation/v1",
+  "observedAt": "2026-12-14T20:30:34.6087363+03:00",
+  "core": {
+    "head": "f491318ae4e653c4f4caa2180cb46db071fab8c0",
+    "sdk": "11.0.101",
+    "globalJson": "{\n  \"sdk\": {\n    \"version\": \"11.0.101\",\n    \"rollForward\": \"disable\",\n    \"allowPrerelease\": false\n  }\n}\n",
+    "porcelainDefaultCount": 8,
+    "porcelainAllCount": 9,
+    "porcelain": [
+      " M docs/current/REGRESSION_RECOVERY_2026-12-14.md",
+      " M docs/current/STATUS.md",
+      " M docs/roadmap/unified-refactoring/08_SEMANTIC_SLICES.md",
+      " M docs/roadmap/unified-refactoring/README.md",
+      " M tests/CircuitWeave.CWINT06.BehavioralMultiResultPrototype/RoslynScalarConvertAddDependenceChecks.cs",
+      "?? docs/current/STATUS-recheck-2026-12-14-r28-convert-add-dependence.md",
+      "?? docs/current/STATUS-recheck-2026-12-14-r29-recovery-row4-no-rid.md",
+      "?? docs/current/U8-preflight-2026-12-14-r18/"
+    ]
+  },
+  "hardwareBridge": {
+    "head": "b1de8d263fe04317cff838e123f5f05a30863595",
+    "sdk": "11.0.101",
+    "globalJson": "{\n  \"sdk\": {\n    \"version\": \"11.0.101\",\n    \"rollForward\": \"disable\",\n    \"allowPrerelease\": false\n  }\n}\n",
+    "porcelainDefaultCount": 3,
+    "porcelainAllCount": 3,
+    "porcelain": [
+      " M Docs/current/STATUS.md",
+      "?? Docs/current/STATUS-recheck-2026-12-14-r19-universal-capture-graph-evaluation.md",
+      "?? Docs/current/STATUS-recheck-2026-12-14-r20-nodebuild-evidence-reader.md"
+    ]
+  },
+  "studio": "ExcludedNotAccessed",
+  "studioWinUI": "ExcludedNotAccessed",
+  "golden": "ExcludedNotAccessed",
+  "actual8080Sample": "ExcludedNotAccessed",
+  "nativeGuiAcceptance": "NotRun",
+  "readiness": {
+    "M0-Q": "Blocked",
+    "M6-Q": "NotRun",
+    "M8-Q": "NotRun",
+    "overall": "NotEstablished",
+    "qualificationAccepted": false,
+    "admission": "None",
+    "signingPerformed": false
+  },
+  "observationTiming": "Captured after README and observation files existed, before evidence-index.json and verifier sidecars."
+}

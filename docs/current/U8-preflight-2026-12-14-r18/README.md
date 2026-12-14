@@ -1,0 +1,11 @@
+# Prequalification custody snapshot R18 — 2026-12-14
+
+This append-only snapshot inventories current R52 pure scalar Convert/Add evidence, Recovery Row 4's no-RID replay, and current HardwareBridge R19 graph/R20 reader evidence. It does not claim qualification, admission, signing, production capture, Csc consumption, RTL, or acceptance. The prior R17 package remains unchanged.
+
+At observation, Core HEAD was `f491318ae4e653c4f4caa2180cb46db071fab8c0` on SDK `11.0.101` / `rollForward=disable`; HardwareBridge HEAD was `b1de8d263fe04317cff838e123f5f05a30863595` on the same SDK pin. Studio, `CircuitWeave.Studio.WinUI`, Golden, emu8080 sample, and native GUI acceptance were excluded and not accessed. Current Core/HB worktree states and scoped byte pins are recorded in `current-repository-observation.json` and `evidence-index.json`.
+
+R52 pins one exact `ConvertFixture.Fold(byte,sbyte)` straight-line source shape and checks typed Convert/Add dependencies against 65,536 independent oracle inputs; it is `DiagnosticOnly/FeasibilityOnly`. Recovery Row 4 remains `Partial`: three default no-RID graphs passed at Core `b6040c7` and `f491318`, but two smoke lockfiles are absent, all nine graphs/RIDs are not covered, and the dependency/CI owner has not approved the RID set. HardwareBridge R19/R20 establish only read-only graph inventory and synthetic strict-reader/request-identity behavior; they do not prove a production host or captured Csc consumption.
+
+Readiness remains M0-Q `Blocked`, M6-Q/M8-Q `NotRun`, overall `NotEstablished`; `qualificationAccepted=false`, `admission=None`, signing=false. ADR-0028 remains Proposed/Pending. Production writer/host `NotRun`, production Csc consumption `NotEstablished`, strict `CWHLS1017` and `sdkClosureComplete=false` remain unchanged. Actual ADC route remains separate and `NotEstablished`; Source→RTL `Unmapped`; RTL and publication `NotRun`.
+
+The read-only evidence-index verifier and its self-test are run separately and their sidecars are retained under Core `TempEnv`, outside this package. The index deliberately does not pin itself or those mutable verification sidecars. This is custody/pin-integrity evidence only, not a U8 acceptance package or clean-host qualification.

@@ -113,6 +113,26 @@ internal static class RoslynScalarConvertAddDependenceChecks
         Require(SemanticSha(changedMethod) != SourcePin &&
             !new RoslynBehavioralScalarBuilder().Build(changed, changedMethod).Accepted,
             "Checked conversion escaped the source pin or supported scalar operation profile.");
+        string checkedAddSource = source.Replace("unchecked(unsignedValue + signedValue)",
+            "checked(unsignedValue + signedValue)", StringComparison.Ordinal);
+        CSharpCompilation checkedAdd = Compile(checkedAddSource, "R52CheckedAddMutation");
+        IMethodSymbol checkedAddMethod = checkedAdd.GetTypeByMetadataName("ConvertFixture")!.GetMembers("Fold")
+            .OfType<IMethodSymbol>().Single();
+        Require(SemanticSha(checkedAddMethod) != SourcePin &&
+            !new RoslynBehavioralScalarBuilder().Build(checkedAdd, checkedAddMethod).Accepted,
+            "Checked Add escaped the source pin or supported scalar operation profile.");
+        foreach (string mutatedSource in new[]
+        {
+            source.Replace("unchecked((int)u)", "unchecked((int)s)", StringComparison.Ordinal),
+            source.Replace("unsignedValue + signedValue", "signedValue + unsignedValue", StringComparison.Ordinal)
+        })
+        {
+            CSharpCompilation operandMutation = Compile(mutatedSource, "R52OperandMutation");
+            IMethodSymbol operandMutationMethod = operandMutation.GetTypeByMetadataName("ConvertFixture")!
+                .GetMembers("Fold").OfType<IMethodSymbol>().Single();
+            Require(SemanticSha(operandMutationMethod) != SourcePin,
+                "A changed input-to-convert or Add operand order escaped the exact source pin.");
+        }
         IMethodSymbol callMethod = compilation.GetTypeByMetadataName("ConvertFixture")!.GetMembers("FoldCall")
             .OfType<IMethodSymbol>().Single();
         Require(!new RoslynBehavioralScalarBuilder().Build(compilation, callMethod).Accepted,
@@ -124,7 +144,7 @@ internal static class RoslynScalarConvertAddDependenceChecks
         Console.WriteLine($"DiagnosticOnly Roslyn typed Convert/Add dependence projection PASS; symbol={ExpectedSymbol}; " +
             $"sourceSha256={sourcePin}; operations={scheduled.Length}; edges={edges.Count}; " +
             "convertRows=zeroExtend/signExtend/truncate; oracleCases=" + oracleCases +
-            "; certificate=FeasibilityOnly; mutations=checked conversion, helper call, stale digest; " +
+            "; certificate=FeasibilityOnly; mutations=checked convert/add, source operand binding/order, helper call, stale digest; " +
             "memory=excluded; CFG=excluded; scheduler=NotRun");
     }
 

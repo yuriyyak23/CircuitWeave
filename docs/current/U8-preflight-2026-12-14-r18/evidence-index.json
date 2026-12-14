@@ -1,0 +1,284 @@
+{
+  "schema": "circuitweave.qualification-preflight-evidence-index/v1",
+  "status": "PreQualificationOnly",
+  "qualificationAccepted": false,
+  "admission": "None",
+  "signingPerformed": false,
+  "indexPurpose": "Append-only custody of current Core R52, Recovery Row 4, and HardwareBridge R19/R20 diagnostics. Exact bytes and scoped revisions are pinned. No U8 acceptance, production capture, Csc consumption, RTL, admission, signing, or Studio acceptance is asserted.",
+  "observedHeads": {
+    "core": "f491318ae4e653c4f4caa2180cb46db071fab8c0",
+    "hardwareBridge": "b1de8d263fe04317cff838e123f5f05a30863595",
+    "studio": "ExcludedNotAccessed",
+    "emu8080Revision": "NotAvailable"
+  },
+  "dirtyPathCounts": {
+    "coreDefault": 8,
+    "coreAll": 9,
+    "hardwareBridgeDefault": 3,
+    "hardwareBridgeAll": 3,
+    "observationTiming": "Captured after README and observation files existed, before evidence-index.json and verifier sidecars."
+  },
+  "readiness": {
+    "M0-Q": "Blocked",
+    "M6-Q": "NotRun",
+    "M8-Q": "NotRun",
+    "overall": "NotEstablished"
+  },
+  "evidence": [
+    {
+      "id": "current-core-hb-observation-r18",
+      "role": "Current Core/HB revisions, SDK pins, scoped porcelain, exclusions and non-promoting readiness snapshot.",
+      "status": "DiagnosticOnly/NotAdmitted",
+      "artifacts": [
+        {
+          "path": "docs/current/U8-preflight-2026-12-14-r18/README.md",
+          "byteLength": 2236,
+          "sha256": "6ad575743b12fe14e187709c3bb8e20e92c3a332a7ecb3c38fe202132f8cebde"
+        },
+        {
+          "path": "docs/current/U8-preflight-2026-12-14-r18/current-repository-observation.json",
+          "byteLength": 2121,
+          "sha256": "c49db6d410aaa98f3e5073b43a75e1aa1f6a4882513ea2259ba6dc9fdf084486"
+        },
+        {
+          "path": "global.json",
+          "byteLength": 105,
+          "sha256": "69d9658aa917dc1cdd909d0f192fdc3eb410c501c8ed1d28052db05e7ccd06e4"
+        },
+        {
+          "path": "docs/current/STATUS.md",
+          "byteLength": 23853,
+          "sha256": "b939078301e1354fe33a4b0858f4a7073b632db1a550942ba91f8068493fe224"
+        },
+        {
+          "path": "docs/current/REGRESSION_RECOVERY_2026-12-14.md",
+          "byteLength": 25379,
+          "sha256": "9f373f580df952d70fa3bbcf2d09f6d1712b5135398917aa87b7f8cc6ec92769"
+        },
+        {
+          "path": "docs/current/STATUS-recheck-2026-12-14-r28-convert-add-dependence.md",
+          "byteLength": 5744,
+          "sha256": "241bee1ac15b1fb51a308415059ba000ebbec948d1ff0958a48c6fab193581dc"
+        },
+        {
+          "path": "docs/current/STATUS-recheck-2026-12-14-r29-recovery-row4-no-rid.md",
+          "byteLength": 3825,
+          "sha256": "c28b9627fce1f8efdc5028a6645e3ab13f5af6c2061f23bf38aa726d3e0c909d"
+        },
+        {
+          "path": "docs/roadmap/unified-refactoring/08_SEMANTIC_SLICES.md",
+          "byteLength": 167705,
+          "sha256": "aee19567f2ed3b7af36a1fd1a891017d1a796165a548297545fe0aaa3f81649a"
+        },
+        {
+          "path": "docs/roadmap/unified-refactoring/README.md",
+          "byteLength": 19125,
+          "sha256": "91ed94a99faa222ea4f5c6a0595c8e877367776734b4a30b8bc06944f9523e3b"
+        }
+      ]
+    },
+    {
+      "id": "core-r52-convert-add-dependence",
+      "role": "Exact source pin, typed Convert/Add dependency extraction, build, targeted/full runner and independent oracle evidence.",
+      "status": "DiagnosticOnly/NotAdmitted",
+      "artifacts": [
+        {
+          "path": "tests/CircuitWeave.CWINT06.BehavioralMultiResultPrototype/RoslynScalarConvertAddDependenceChecks.cs",
+          "byteLength": 12112,
+          "sha256": "24faedd1878acdb3af4d7b9cae35ffdcea5a07e84f4149ce0898de664fd32800"
+        },
+        {
+          "path": "tests/CircuitWeave.CWINT06.BehavioralMultiResultPrototype/Program.cs",
+          "byteLength": 233678,
+          "sha256": "84b1a082fefca3948f700440a338afcc07049b09bea2660bf026887f4060fd52"
+        },
+        {
+          "path": "TempEnv/f491-r52-final-build.log",
+          "byteLength": 1187443,
+          "sha256": "172b1000b9f94aa9d299725727c5aa9580d4ba19734e42358668390a1ab4f6b1"
+        },
+        {
+          "path": "TempEnv/f491-r52-targeted.log",
+          "byteLength": 1272,
+          "sha256": "33fea0785c30b81427ecb25bb6af81fe1c771205697f093f22e1ce8f45d4fd5b"
+        },
+        {
+          "path": "TempEnv/f491-r52-runner-replay-1.log",
+          "byteLength": 16533,
+          "sha256": "4bac8137f9c1706e8a9011e534ae4a704b172990a820663e22cba28696e069bf"
+        }
+      ]
+    },
+    {
+      "id": "core-recovery-row4-no-rid-r52",
+      "role": "Three no-RID locked restore graph replays at exact b6040c and f491318; lock inventories and source receipt.",
+      "status": "DiagnosticOnly/NotAdmitted",
+      "artifacts": [
+        {
+          "path": "TempEnv/r52-row4-20261214T171410Z-f491/README.md",
+          "byteLength": 3341,
+          "sha256": "acac54d97db481d93128cd0a9d6285fa4006ad8a357611ab081a961222a7d055"
+        },
+        {
+          "path": "TempEnv/r52-row4-20261214T171410Z-f491/b6040c-results.json",
+          "byteLength": 463,
+          "sha256": "40e08077ba5309960fea955225b0a7d1bdb010d3295e65e0ad451a9117239a1a"
+        },
+        {
+          "path": "TempEnv/r52-row4-20261214T171410Z-f491/b6040c-locks-before.json",
+          "byteLength": 4726,
+          "sha256": "ccc00b0e672ce0323120c20365ac8ff4bee092e1b7f74a3be21eca0fccaffbb8"
+        },
+        {
+          "path": "TempEnv/r52-row4-20261214T171410Z-f491/b6040c-locks-after.json",
+          "byteLength": 4726,
+          "sha256": "ccc00b0e672ce0323120c20365ac8ff4bee092e1b7f74a3be21eca0fccaffbb8"
+        },
+        {
+          "path": "TempEnv/r52-row4-20261214T171410Z-f491/b6040c-graph-1-restore.log",
+          "byteLength": 1578,
+          "sha256": "10d31827392a3bd1b01001dadbd6665027fa5299d5018506b4c5c91bf10f2f47"
+        },
+        {
+          "path": "TempEnv/r52-row4-20261214T171410Z-f491/b6040c-graph-2-restore.log",
+          "byteLength": 3169,
+          "sha256": "9e73a56c993c7482b7fcbad95c46fda1f98352244343d2c1fa343b7a2355944a"
+        },
+        {
+          "path": "TempEnv/r52-row4-20261214T171410Z-f491/b6040c-graph-3-restore.log",
+          "byteLength": 423,
+          "sha256": "84b4c24d5b040f776ca643a049fbbe59ead67cb0382ef478c56c318d237094ba"
+        },
+        {
+          "path": "TempEnv/r52-row4-20261214T171410Z-f491/locks-before.json",
+          "byteLength": 4521,
+          "sha256": "718bf87fa3b1f799fce4595e376389bb099dd285229d20fc3cbfafeff0c7ceb0"
+        },
+        {
+          "path": "TempEnv/r52-row4-20261214T171410Z-f491/locks-after.json",
+          "byteLength": 4521,
+          "sha256": "718bf87fa3b1f799fce4595e376389bb099dd285229d20fc3cbfafeff0c7ceb0"
+        },
+        {
+          "path": "TempEnv/r52-row4-20261214T171410Z-f491/graph-1-restore.log",
+          "byteLength": 1058,
+          "sha256": "3c8d2c92f3a22f218409389e3c82d6dda636f1369eae4eac52d9ffdb5eec0717"
+        },
+        {
+          "path": "TempEnv/r52-row4-20261214T171410Z-f491/graph-2-restore.log",
+          "byteLength": 2141,
+          "sha256": "a9b784960d33ed468cea318c4269a98cd534a13933e26ecc02d8042754559b40"
+        },
+        {
+          "path": "TempEnv/r52-row4-20261214T171410Z-f491/graph-3-restore.log",
+          "byteLength": 163,
+          "sha256": "661ade438b6fa49617bbfc7234920e24e01cc439051c292bc4c4f27e1e32d4d2"
+        },
+        {
+          "path": "tests/CircuitWeave.CscFileIoObservation.Smoke/packages.lock.json",
+          "byteLength": 8594,
+          "sha256": "852966ab92be69573c12aa33bf92bea72130dcc617c835dda29bd4d2e4203031"
+        }
+      ]
+    },
+    {
+      "id": "hardwarebridge-current-graph-r19",
+      "role": "Read-only six-project MSBuild graph evaluations and current HB status/receipt.",
+      "status": "DiagnosticOnly/NotAdmitted",
+      "artifacts": [
+        {
+          "path": "C:\\Users\\Yuriy\\Desktop\\HybridCPU Compilers\\Compilers\\HybridCPU_Compiler\\HardwareBridge\\global.json",
+          "byteLength": 105,
+          "sha256": "69d9658aa917dc1cdd909d0f192fdc3eb410c501c8ed1d28052db05e7ccd06e4"
+        },
+        {
+          "path": "C:\\Users\\Yuriy\\Desktop\\HybridCPU Compilers\\Compilers\\HybridCPU_Compiler\\HardwareBridge\\Docs\\current\\STATUS.md",
+          "byteLength": 47077,
+          "sha256": "1262a4ca5449e03e279897b16069eedce07b01fde83130c4039c94b26b804599"
+        },
+        {
+          "path": "C:\\Users\\Yuriy\\Desktop\\HybridCPU Compilers\\Compilers\\HybridCPU_Compiler\\HardwareBridge\\Docs\\current\\STATUS-recheck-2026-12-14-r19-universal-capture-graph-evaluation.md",
+          "byteLength": 3397,
+          "sha256": "9e0b2003f80226fdd2207707f7a286015732e87071fe00f18557000ff9e1006a"
+        },
+        {
+          "path": "C:\\Users\\Yuriy\\Desktop\\HybridCPU Compilers\\Compilers\\HybridCPU_Compiler\\HardwareBridge\\TempEnv\\r52-universal-capture-graph\\graph-01.log",
+          "byteLength": 25411,
+          "sha256": "c5029aa5f0d583349d1b1793d3b28653e1a15e988847549112b2984999f66d21"
+        },
+        {
+          "path": "C:\\Users\\Yuriy\\Desktop\\HybridCPU Compilers\\Compilers\\HybridCPU_Compiler\\HardwareBridge\\TempEnv\\r52-universal-capture-graph\\graph-02.log",
+          "byteLength": 9333,
+          "sha256": "b8e81edb604bd9a3556438e8c3a56afae01d435073128f58ee406f9fc77b92a5"
+        },
+        {
+          "path": "C:\\Users\\Yuriy\\Desktop\\HybridCPU Compilers\\Compilers\\HybridCPU_Compiler\\HardwareBridge\\TempEnv\\r52-universal-capture-graph\\graph-03.log",
+          "byteLength": 3835,
+          "sha256": "1b7fe0237ea30ebb9715481e097c5a91f51629e6f42ea1305093e7a615ce40bb"
+        },
+        {
+          "path": "C:\\Users\\Yuriy\\Desktop\\HybridCPU Compilers\\Compilers\\HybridCPU_Compiler\\HardwareBridge\\TempEnv\\r52-universal-capture-graph\\graph-04.log",
+          "byteLength": 2679,
+          "sha256": "f4e0934de58858d67e36375a8f4d3ab844a4944a17a298768fcecd935256b621"
+        },
+        {
+          "path": "C:\\Users\\Yuriy\\Desktop\\HybridCPU Compilers\\Compilers\\HybridCPU_Compiler\\HardwareBridge\\TempEnv\\r52-universal-capture-graph\\graph-05.log",
+          "byteLength": 3827,
+          "sha256": "5d9cef61a226492ded9335c57097a10edab3cf236babb2a3732a0038dc1fd28e"
+        },
+        {
+          "path": "C:\\Users\\Yuriy\\Desktop\\HybridCPU Compilers\\Compilers\\HybridCPU_Compiler\\HardwareBridge\\TempEnv\\r52-universal-capture-graph\\graph-06.log",
+          "byteLength": 4610,
+          "sha256": "282d4167a10bfbccfcf9e099c77fbaf7912318581cfac079a251f888606015e2"
+        }
+      ]
+    },
+    {
+      "id": "hardwarebridge-reader-identity-r20",
+      "role": "Current locked reader/identity gate, exact lock pins, failure/retry logs and status receipt.",
+      "status": "DiagnosticOnly/NotAdmitted",
+      "artifacts": [
+        {
+          "path": "C:\\Users\\Yuriy\\Desktop\\HybridCPU Compilers\\Compilers\\HybridCPU_Compiler\\HardwareBridge\\Docs\\current\\STATUS-recheck-2026-12-14-r20-nodebuild-evidence-reader.md",
+          "byteLength": 3053,
+          "sha256": "1c82fedfe7f79c924d34372ab75c0938345ecce790efd318d3ade7fb12f06b68"
+        },
+        {
+          "path": "C:\\Users\\Yuriy\\Desktop\\HybridCPU Compilers\\Compilers\\HybridCPU_Compiler\\HardwareBridge\\HWIR\\EvaluatedProjectGraph\\TaskTimeObserver\\NodeBuildEvidenceV2\\packages.lock.json",
+          "byteLength": 1036,
+          "sha256": "c0ab31dd6c6fe7fd63bd58506cf8a2b6c73d494c3407774b6f9de3948acbb26c"
+        },
+        {
+          "path": "C:\\Users\\Yuriy\\Desktop\\HybridCPU Compilers\\Compilers\\HybridCPU_Compiler\\HardwareBridge\\HWIR\\EvaluatedProjectGraph\\TaskTimeObserver\\NodeBuildEvidenceV2\\Tests\\packages.lock.json",
+          "byteLength": 1169,
+          "sha256": "6edeef6c7516add2e1c25bcea4c1809b4eddd1721b0a8118349209297c7cd227"
+        },
+        {
+          "path": "C:\\Users\\Yuriy\\Desktop\\HybridCPU Compilers\\Compilers\\HybridCPU_Compiler\\HardwareBridge\\TempEnv\\r52-nbev-reader-r1\\restore.log",
+          "byteLength": 553,
+          "sha256": "e64d5c82132e8b542a170f5efe0c881e209d823d03106c1ac4fe8c4f703ac0e9"
+        },
+        {
+          "path": "C:\\Users\\Yuriy\\Desktop\\HybridCPU Compilers\\Compilers\\HybridCPU_Compiler\\HardwareBridge\\TempEnv\\r52-nbev-reader-r1\\build.log",
+          "byteLength": 5364,
+          "sha256": "fa39fff6c0b710e3046250d2c114289e794d6ce2ede519e68a9ce13709f70940"
+        },
+        {
+          "path": "C:\\Users\\Yuriy\\Desktop\\HybridCPU Compilers\\Compilers\\HybridCPU_Compiler\\HardwareBridge\\TempEnv\\r52-nbev-reader-r2\\restore.log",
+          "byteLength": 553,
+          "sha256": "8c20433d4152badb9720b1ca04901fa9a045b2012baf49a7c7c403aaf4a9eca4"
+        },
+        {
+          "path": "C:\\Users\\Yuriy\\Desktop\\HybridCPU Compilers\\Compilers\\HybridCPU_Compiler\\HardwareBridge\\TempEnv\\r52-nbev-reader-r2\\build.log",
+          "byteLength": 341,
+          "sha256": "3358d840c58e393c5bc465116d08241302bb97a1c577c826c627b205f0eea557"
+        },
+        {
+          "path": "C:\\Users\\Yuriy\\Desktop\\HybridCPU Compilers\\Compilers\\HybridCPU_Compiler\\HardwareBridge\\TempEnv\\r52-nbev-reader-r2\\run.log",
+          "byteLength": 841,
+          "sha256": "934a59df25b7714ab35721787640fb73ed18c1935ffdbc06cec3e788c6bf3776"
+        }
+      ]
+    }
+  ]
+}
