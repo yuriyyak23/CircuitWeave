@@ -6,9 +6,12 @@
 
 ## Вводные
 
-- Core: [Unified Roadmap](README.md) · [U0–U8 и SIMP-01–10](07_EXECUTION_PACKAGES.md) · [S0–S8](08_SEMANTIC_SLICES.md) · [P/E/Q](01_POLICY.md) · [ADR](../../adr/README.md) · [STATUS](../../current/STATUS.md).
-- HardwareBridge: [локальный план интеграции](../../../../HybridCPU%20Compilers/Compilers/HybridCPU_Compiler/HardwareBridge/Docs/roadmap/CircuitWeave_Pipeline_Integration_Plan.md) · [STATUS](../../../../HybridCPU%20Compilers/Compilers/HybridCPU_Compiler/HardwareBridge/Docs/current/STATUS.md).
-- Studio UIv2: [интеграция](04_STUDIO.md) · [crosswalk](09_UIV2_V2_CROSSWALK.md) · [импорт C# HLS](../../../../CircuitWeave-Studio-main/docs/roadmap/general-csharp-hls-import/README.md).
+Изучи перед выбором среза текущие документы и при необходимости связанные из них контракты и receipts:
+
+- Core: [Unified Roadmap](README.md) · [U0–U8 и SIMP-01–10](07_EXECUTION_PACKAGES.md) · [S0–S8](08_SEMANTIC_SLICES.md) · [P/E/Q](01_POLICY.md) · [семантическая архитектура](../hls-semantic-architecture/README.md) · [STATUS](../../current/STATUS.md) · [ADR](../../adr/README.md) · [producer](../../csharp-hls-producer.md) · [runtime bundle](../../csharp-hls-runtime-bundle.md) · [Source→RTL](../../implementation/CW_HLS_source_to_rtl_lineage_contract_2026-12-03.md) · [CI workflows](../../../.github/workflows/).
+- HardwareBridge: [раздел единого плана](02_HARDWAREBRIDGE.md) · [локальный roadmap](../../../../HybridCPU%20Compilers/Compilers/HybridCPU_Compiler/HardwareBridge/Docs/roadmap/README.md) · [план интеграции](../../../../HybridCPU%20Compilers/Compilers/HybridCPU_Compiler/HardwareBridge/Docs/roadmap/CircuitWeave_Pipeline_Integration_Plan.md) · [STATUS](../../../../HybridCPU%20Compilers/Compilers/HybridCPU_Compiler/HardwareBridge/Docs/current/STATUS.md).
+- emu8080: [проект emu8080.Core](../../../../8080-emulator-net-master/emu8080.Core/emu8080.Core.csproj).
+- Studio UIv2: [раздел единого плана](04_STUDIO.md) · [crosswalk](09_UIV2_V2_CROSSWALK.md) · [STATUS](../../../../CircuitWeave-Studio-main/docs/current/STATUS.md) · [импорт C# HLS](../../../../CircuitWeave-Studio-main/docs/roadmap/general-csharp-hls-import/README.md) · [UIv2 v2](../../../../CircuitWeave-Studio-main/src/CircuitWeave.Studio.UIv2/docs/unified-refactoring-v2/README.md) · [mode activation](../../../../CircuitWeave-Studio-main/src/CircuitWeave.Studio.UIv2/docs/mode-activation/README.md) · [Actual8080](../../../../CircuitWeave-Studio-main/samples/Actual8080/README.md) · [runtime audit](../../../../CircuitWeave-Studio-main/samples/HybridCPU/Verify-And-RepairRuntimeTools.ps1).
 
 Сначала сверь HEAD, dirty state, `AGENTS.md`, `global.json`, SDK (базовый pin `11.0.101`), входы и применимые ADR. Сохраняй чужие и незакоммиченные правки. Golden доступен только для чтения. Исключи `CircuitWeave.Studio.WinUI` из чтения, анализа, изменений, сборки, тестов и запуска. Синтетическая шестипортовая ALU и работа над sample Actual8080 закрыты в своём scope. Actual ADC как сквозной compiler route веди отдельно.
 
