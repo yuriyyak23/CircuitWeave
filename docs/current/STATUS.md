@@ -1,5 +1,9 @@
 # CircuitWeave HLS current status
 
+## Parallel-change QA · 2026-12-14
+
+Current Core HEAD observed during QA: `e9e483301451b8597fd4521ad3354da12eb7f3fb` with additional in-progress changes; see [R30](STATUS-recheck-2026-12-14-r30-parallel-diff-qa.md) for tested scope, earlier false starts in the linked prototype assertions, and remaining gaps. Frontend, CLI and prototype Release builds passed; Sequential Intent and Schedule Certificate smokes passed; full behavioral prototype passed after test-only assertion repairs. The new direct `ScheduleProblemBuilder` test covers a positive chain, eight refusals and caller mutation isolation. New production Roslyn schedule projection, clocked transition and memory access entry points remain without dedicated tests. Pinned SSP verification is `EvidenceUnavailable` on this host.
+
 Last consolidated from verified records on 2026-12-14. This page is the short status index. Dated run notes and receipts retain command lines, pins, byte inventories, and historical outcomes.
 
 ## Repository snapshot

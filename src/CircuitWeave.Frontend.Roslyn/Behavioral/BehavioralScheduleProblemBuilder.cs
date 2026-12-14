@@ -38,6 +38,11 @@ public sealed partial class BoundedRoslynHardwareFrontend
             !IsSha256(symbolDigest) || string.IsNullOrWhiteSpace(boundary.ExactSymbol))
             return BehavioralScheduleProjectionResult.Reject("Schedule operation identity is not bound to the exact admitted body and symbol.");
 
+        // The text pin identifies the root source file. Bind the actual expanded SSA as well,
+        // including aliases, constant bits, helper spans and the exact return selector.
+        string behavioralDigest = ComputeStraightLineDigest(boundary);
+        string prefix = BehavioralScheduleProjectionV1.OperationPrefix(symbolDigest!, typedBodyDigest!,
+            behavioralDigest);
         var inputValues = new HashSet<string>(StringComparer.Ordinal);
         var valueAliases = new Dictionary<string, string>(StringComparer.Ordinal);
         var valueTypes = new Dictionary<string, BehavioralScalarType>(StringComparer.Ordinal);
@@ -98,7 +103,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                         return BehavioralScheduleProjectionResult.Reject("BIR operation operand is undefined or does not dominate its use.");
                     string signature = BehavioralScheduleOperationSignature.Create(instruction,
                         valueTypes);
-                    string operationId = "op_" + typedBodyDigest + "_" +
+                    string operationId = prefix +
                         scheduledOrdinal.ToString("D4", System.Globalization.CultureInfo.InvariantCulture);
                     string[] operands = instruction.Operands.Select(ResolveAlias).ToArray();
                     operationNodes.Add(new BehavioralScheduleOperationV1(operationId, signature, instruction.Result,
@@ -116,8 +121,26 @@ public sealed partial class BoundedRoslynHardwareFrontend
 
         var projection = new BehavioralScheduleProjectionV1(boundary.ExactSymbol, symbolDigest!,
             typedBodyDigest!, Array.AsReadOnly(inputValues.Order(StringComparer.Ordinal).ToArray()),
-            Array.AsReadOnly(operationNodes.ToArray()), resultValue);
-        return new(projection, null);
+            Array.AsReadOnly(operationNodes.ToArray()), resultValue) { BehavioralDigest = behavioralDigest };
+        return new(projection, null) { Candidate = extraction.CandidateDesign };
+    }
+
+    private static string ComputeStraightLineDigest(BehavioralFunctionBoundary function)
+    {
+        var block = function.Body.Blocks[0];
+        var bytes = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            Domain = "cw-straight-line-bir/v1", function.ExactSymbol, function.SemanticTextSha256,
+            function.Parameters, function.Results, function.Selectors, function.Body.EffectStatus,
+            block.Id, block.TerminatorKind, block.ReturnValues,
+            Instructions = block.Instructions.Select(i => new
+            {
+                i.Result, Opcode = i.Opcode.ToString(), i.Operands, i.Type, i.ArgumentOrdinal,
+                Conversion = i.ConversionKind?.ToString(),
+                Bits = i.ConstantBits?.ToString(System.Globalization.CultureInfo.InvariantCulture), i.Origin
+            })
+        });
+        return Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes));
     }
 
     private static bool IsSha256(string? value) => value is { Length: 64 } &&
@@ -128,6 +151,7 @@ public sealed record BehavioralScheduleProjectionResult(
     BehavioralScheduleProjectionV1? Projection,
     string? Refusal)
 {
+    public CircuitWeave.HWIR.HwDesign? Candidate { get; init; }
     public bool Accepted => Projection is not null;
 
     public static BehavioralScheduleProjectionResult Reject(string reason) => new(null, reason);

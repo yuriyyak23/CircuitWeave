@@ -3,9 +3,6 @@ using CircuitWeave.Contracts;
 
 namespace CircuitWeave.Verification.Scheduling;
 
-/// <summary>One pure SSA operation supplied to the scheduling dependence builder.</summary>
-internal sealed record ScheduleOperationNode(string OperationId, string Signature,
-    string ResultValueId, IReadOnlyList<string> OperandValueIds);
 
 /// <summary>Explicit timing and resource facts for one exact typed operation signature.</summary>
 public sealed record ScheduleOperationTimingBinding(string Signature,
@@ -43,8 +40,11 @@ public static class ScheduleProblemBuilder
             projection.InputValueIds.Count > MaxOperations * 4)
             return ScheduleProblemBuildResult.Reject("Schedule projection is absent or not bound to exact source and body identities.");
 
-        var sourcePrefix = "op_" + projection.TypedBodyDigest + "_";
-        var expectedOperations = new List<ScheduleOperationNode>(projection.Operations.Count);
+        if (!Sha256(projection.BehavioralDigest))
+            return ScheduleProblemBuildResult.Reject("Missing exact BIR identity.");
+        string sourcePrefix = BehavioralScheduleProjectionV1.OperationPrefix(projection.SymbolDigest,
+            projection.TypedBodyDigest, projection.BehavioralDigest);
+        var expectedOperations = new List<BehavioralScheduleOperationV1>(projection.Operations.Count);
         var knownValues = new HashSet<string>(projection.InputValueIds, StringComparer.Ordinal);
         if (knownValues.Count != projection.InputValueIds.Count)
             return ScheduleProblemBuildResult.Reject("Schedule projection input identities are duplicated.");
@@ -69,7 +69,7 @@ public static class ScheduleProblemBuilder
     private static ScheduleProblemBuildResult BuildStraightLinePure(
         string clockDomain,
         long clockPeriodPicoseconds,
-        IReadOnlyList<ScheduleOperationNode>? operations,
+        IReadOnlyList<BehavioralScheduleOperationV1>? operations,
         IReadOnlyList<string>? inputValueIds,
         IReadOnlyList<ScheduleOperationTimingBinding>? timingBindings,
         IReadOnlyList<ScheduleResourceCapacity>? resources)
@@ -123,7 +123,7 @@ public static class ScheduleProblemBuilder
         var operationOrdinals = new Dictionary<string, int>(StringComparer.Ordinal);
         for (int ordinal = 0; ordinal < operations.Count; ordinal++)
         {
-            ScheduleOperationNode? operation = operations[ordinal];
+            BehavioralScheduleOperationV1? operation = operations[ordinal];
             if (operation is null || !Identity(operation.OperationId) || !SignatureValid(operation.Signature) ||
                 !Identity(operation.ResultValueId) || operation.OperandValueIds is null ||
                 operation.OperandValueIds.Any(operand => !Identity(operand)) ||
@@ -136,7 +136,7 @@ public static class ScheduleProblemBuilder
 
         var profiles = new List<ScheduleOperationProfile>(operations.Count);
         var profilesById = new Dictionary<string, ScheduleOperationProfile>(StringComparer.Ordinal);
-        foreach (ScheduleOperationNode operation in operations)
+        foreach (BehavioralScheduleOperationV1 operation in operations)
         {
             if (!bindingsBySignature.TryGetValue(operation.Signature, out ScheduleOperationTimingBinding? binding))
                 return ScheduleProblemBuildResult.Reject($"No explicit timing/resource binding exists for '{operation.Signature}'.");
@@ -151,7 +151,7 @@ public static class ScheduleProblemBuilder
 
         var dependenceRows = new List<ScheduleDependence>();
         var uniqueEdges = new HashSet<(string Producer, string Consumer)>();
-        foreach (ScheduleOperationNode operation in operations)
+        foreach (BehavioralScheduleOperationV1 operation in operations)
         {
             foreach (string operand in operation.OperandValueIds)
             {

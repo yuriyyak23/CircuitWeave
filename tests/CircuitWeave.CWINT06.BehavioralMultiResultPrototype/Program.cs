@@ -29,6 +29,7 @@ if (args.Contains("--typed-dependence-only", StringComparer.Ordinal))
 
 CheckSharedScalarTypeRules();
 CircuitWeave.CWINT06.BehavioralMultiResultPrototype.BehavioralScalarOperationCompatibilityChecks.Run();
+CircuitWeave.CWINT06.BehavioralMultiResultPrototype.ScheduleProblemBuilderChecks.Run();
 CircuitWeave.CWINT06.BehavioralMultiResultPrototype.BehavioralEffectOperationCompatibilityChecks.Run();
 CircuitWeave.CWINT06.BehavioralMultiResultPrototype.TypedDependenceScheduleChecks.Run();
 CircuitWeave.CWINT06.BehavioralMultiResultPrototype.RoslynPureDependenceProjectionChecks.Run();
@@ -466,6 +467,19 @@ static void Require(bool condition, string message)
 {
     if (!condition) throw new InvalidOperationException(message);
 }
+
+static bool SameInstruction(BehavioralInstruction left, BehavioralInstruction right) =>
+    (left with { Operands = Array.Empty<string>() }) == (right with { Operands = Array.Empty<string>() }) &&
+    left.Operands.SequenceEqual(right.Operands);
+
+static bool SameBlockArgument(BehavioralBlockArgument left, BehavioralBlockArgument right) =>
+    left.Id == right.Id && left.BlockId == right.BlockId && left.Type == right.Type &&
+    left.IncomingByPredecessor.Count == right.IncomingByPredecessor.Count &&
+    left.IncomingByPredecessor.All(pair => right.IncomingByPredecessor.TryGetValue(pair.Key, out string? value) &&
+        value == pair.Value);
+
+static bool IsSelectMux(HwNode node) => node is HwMuxNode ||
+    node is HwOperationNode { Opcode: "mux", Operands.Count: 3 };
 
 static void CheckSharedScalarTypeRules()
 {
@@ -973,7 +987,8 @@ Require(multiBody.EntryBlock == "entry" && multiBody.EffectStatus == BehavioralF
         multiBody.BlockArguments.Count == 0 && multiEntry.Id == "entry" &&
         multiEntry.TerminatorKind == BehavioralTerminatorKind.Return && multiEntry.Condition is null &&
         multiEntry.TrueTarget is null && multiEntry.FalseTarget is null &&
-        multiEntry.Instructions.SequenceEqual(function.Instructions) &&
+        multiEntry.Instructions.Count == function.Instructions.Count &&
+        multiEntry.Instructions.Zip(function.Instructions).All(pair => SameInstruction(pair.First, pair.Second)) &&
         multiEntry.ReturnValues.SequenceEqual(orderedReturnValues),
     "Common multi-result body must preserve instruction order and emit the complete ordinal-ordered return tuple.");
 var instructionById = function.Instructions.ToDictionary(instruction => instruction.Result, StringComparer.Ordinal);
@@ -1276,7 +1291,8 @@ Require(scalarBoundary.Body.EntryBlock == "entry" &&
         scalarBoundary.Body.BlockArguments.Count == 0 && scalarEntry.Id == "entry" &&
         scalarEntry.TerminatorKind == BehavioralTerminatorKind.Return && scalarEntry.Condition is null &&
         scalarEntry.TrueTarget is null && scalarEntry.FalseTarget is null &&
-        scalarEntry.Instructions.SequenceEqual(scalarFunction.Instructions) &&
+        scalarEntry.Instructions.Count == scalarFunction.Instructions.Count &&
+        scalarEntry.Instructions.Zip(scalarFunction.Instructions).All(pair => SameInstruction(pair.First, pair.Second)) &&
         scalarEntry.ReturnValues.SequenceEqual([scalarFunction.ReturnValue]),
     "Scalar expression body must synthesize one entry block with the original instructions and one return value.");
 BehavioralFunctionBoundary syntheticPureScalarBoundary = scalarBoundary with
@@ -1350,9 +1366,13 @@ Require(cfgBoundary.ExactSymbol == cfgFunction.ExactSymbol &&
 Require(cfgBoundary.Body.EntryBlock == cfgFunction.EntryBlock &&
         cfgBoundary.Body.EffectStatus == BehavioralFunctionEffectStatus.NotEstablished &&
         cfgBoundary.Body.Blocks.Select(block => block.Id).SequenceEqual(cfgFunction.Blocks.Select(block => block.Id)) &&
-        cfgBoundary.Body.BlockArguments.SequenceEqual(cfgFunction.BlockArguments) &&
+        cfgBoundary.Body.BlockArguments.Count == cfgFunction.BlockArguments.Count &&
+        cfgBoundary.Body.BlockArguments.Zip(cfgFunction.BlockArguments)
+            .All(pair => SameBlockArgument(pair.First, pair.Second)) &&
         cfgBoundary.Body.Blocks.Zip(cfgFunction.Blocks).All(pair =>
-            pair.First.Instructions.SequenceEqual(pair.Second.Instructions) &&
+            pair.First.Instructions.Count == pair.Second.Instructions.Count &&
+            pair.First.Instructions.Zip(pair.Second.Instructions).All(instructionPair =>
+                SameInstruction(instructionPair.First, instructionPair.Second)) &&
             pair.First.TerminatorKind == pair.Second.Terminator.Kind &&
             pair.First.Condition == pair.Second.Terminator.Condition &&
             pair.First.TrueTarget == pair.Second.Terminator.TrueTarget &&
@@ -1382,7 +1402,7 @@ HwValidationResult cfgHwirValidation = hwirValidator.Validate(cfgMaterialization
 Require(cfgHwirValidation.Accepted && cfgHwirValidation.Validated is not null,
     "Acyclic CFG materialization failed canonical HWIR validation: " +
     string.Join(", ", cfgHwirValidation.Diagnostics.Select(diagnostic => diagnostic.Code + ":" + diagnostic.Message)));
-Require(cfgMaterialization.Design!.Modules.Single().Nodes.OfType<HwMuxNode>().Count() >= 1,
+Require(cfgMaterialization.Design!.Modules.Single().Nodes.Count(IsSelectMux) >= 1,
     "Acyclic branch CFG did not produce an HWIR mux.");
 // Synthetic-only multi-result CFG boundary: two return tuples share the same branch guards.
 IMethodSymbol tupleCfgMethod = Method(compilation, "SelectBranchWithFlag");
@@ -1434,7 +1454,7 @@ Require(tupleCfgValidation.Accepted && tupleCfgValidation.Validated is not null,
 Require(tupleCfgValidation.Validated!.Design.Modules.Single().Ports
             .Where(port => port.Direction == HwPortDirection.Output).Select(port => (port.Name, port.Type.Width))
             .SequenceEqual(new[] { ("selected", 8), ("took_true", 1) }) &&
-        tupleCfgValidation.Validated.Design.Modules.Single().Nodes.OfType<HwMuxNode>().Count() >= 2,
+        tupleCfgValidation.Validated.Design.Modules.Single().Nodes.Count(IsSelectMux) >= 2,
     "Multi-result CFG did not preserve ordered outputs and independently materialize return muxes.");
 byte[] tupleCfgCanonicalBytes = canonicalSerializer.Serialize(tupleCfgValidation.Validated);
 File.WriteAllBytes(Path.Combine(AppContext.BaseDirectory, "generic-diagnostic-multi-result-cfg.hwir.json"),
@@ -2921,13 +2941,19 @@ Require(cfgRoundTripValidation.Accepted && cfgRoundTripValidation.Validated is n
 long cfgComparisons = 0;
 bool cfgPolarityMutationDetected = false;
 HwModule cfgModule = cfgMaterialization.Design.Modules.Single();
-HwMuxNode outputMux = cfgModule.Nodes.OfType<HwMuxNode>()
-    .Single(mux => mux.Id == cfgModule.Nodes.OfType<HwOutputDriveNode>().Single().Value);
+HwOutputDriveNode cfgOutputDrive = cfgModule.Nodes.OfType<HwOutputDriveNode>().Single();
+HwNode outputMux = cfgModule.Nodes.Single(node => node.Id == cfgOutputDrive.Value);
+Require(IsSelectMux(outputMux), "Scalar CFG output must be driven by a typed mux node.");
 HwModule invertedCfgModule = cfgModule with
 {
-    Nodes = cfgModule.Nodes.Select(node => node is HwMuxNode mux && mux.Id == outputMux.Id
-        ? mux with { WhenTrue = outputMux.WhenFalse, WhenFalse = outputMux.WhenTrue }
-        : node).ToArray()
+    Nodes = cfgModule.Nodes.Select(node => node switch
+    {
+        HwMuxNode mux when mux.Id == outputMux.Id => mux with
+            { WhenTrue = mux.WhenFalse, WhenFalse = mux.WhenTrue },
+        HwOperationNode { Opcode: "mux", Operands.Count: 3 } op when op.Id == outputMux.Id => op with
+            { Operands = [op.Operands[0], op.Operands[2], op.Operands[1]] },
+        _ => node
+    }).ToArray()
 };
 HwValidationResult invertedCfgValidation = hwirValidator.Validate(cfgMaterialization.Design with
     { Modules = [invertedCfgModule] });

@@ -14,4 +14,14 @@ public sealed record BehavioralScheduleProjectionV1(
     string TypedBodyDigest,
     IReadOnlyList<string> InputValueIds,
     IReadOnlyList<BehavioralScheduleOperationV1> Operations,
-    string ReturnValueId);
+    string ReturnValueId)
+{
+    public required string BehavioralDigest { get; init; }
+
+    public static string OperationPrefix(string symbolDigest, string typedBodyDigest, string behavioralDigest)
+    {
+        string identity = $"cw-bir-schedule/v1\n{symbolDigest}\n{typedBodyDigest}\n{behavioralDigest}";
+        return "op_" + Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes(identity))) + "_";
+    }
+}

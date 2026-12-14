@@ -15,7 +15,8 @@ internal sealed class BehavioralScalarExpressionLowerer(
     Dictionary<CaptureId, (string Value, BehavioralScalarType Type)>? captures = null,
     IReadOnlyDictionary<IMethodSymbol, IOperation>? ownedExpressions = null,
     int expansionDepth = 0,
-    HashSet<IMethodSymbol>? activeMethods = null)
+    HashSet<IMethodSymbol>? activeMethods = null,
+    Action? chargeExpansion = null)
 {
     private const int MaxOwnedHelperDepth = 8;
 
@@ -31,6 +32,8 @@ internal sealed class BehavioralScalarExpressionLowerer(
             case IParameterReferenceOperation parameter:
                 if (!arguments.TryGetValue(parameter.Parameter, out string? argument))
                 {
+                    if (expansionDepth != 0)
+                        throw new BehavioralExpressionRefusalException("Unbound parameter in an owned helper.");
                     argument = emit(BehavioralOpcode.Argument, [], type, parameter, null,
                         parameter.Parameter.Ordinal, null);
                     arguments.Add(parameter.Parameter, argument);
@@ -113,15 +116,9 @@ internal sealed class BehavioralScalarExpressionLowerer(
             activeMethods?.Contains(method) == true)
             throw new BehavioralExpressionRefusalException("Call target is outside the exact owned bounded pure-helper closure.");
 
-        IOperation? expression = null;
-        foreach (var pair in ownedExpressions)
-            if (SymbolEqualityComparer.Default.Equals(pair.Key, method))
-            {
-                expression = pair.Value;
-                break;
-            }
-        if (expression is null)
+        if (!ownedExpressions.TryGetValue(method, out var expression) || chargeExpansion is null)
             throw new BehavioralExpressionRefusalException("Call target has no exact owned helper expression.");
+        chargeExpansion();
 
         IOperation?[] argumentValues = new IOperation?[method.Parameters.Length];
         foreach (IArgumentOperation argument in invocation.Arguments.OrderBy(argument => argument.Syntax.SpanStart))
@@ -154,28 +151,18 @@ internal sealed class BehavioralScalarExpressionLowerer(
             RoslynBehavioralScalarBuilder.ScalarType(expression.Type) != RoslynBehavioralScalarBuilder.ScalarType(invocation.Type))
             throw new BehavioralExpressionRefusalException("Owned helper must have one scalar expression return with the exact result type.");
 
-        var previous = new Dictionary<IParameterSymbol, (bool Present, string? Value)>(SymbolEqualityComparer.Default);
-        foreach (var binding in bound)
-        {
-            previous[binding.Key] = arguments.TryGetValue(binding.Key, out string? prior) ? (true, prior) : (false, null);
-            arguments[binding.Key] = binding.Value;
-        }
-        HashSet<IMethodSymbol> active = activeMethods ?? new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
+        var active = activeMethods ?? new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
         active.Add(method);
         try
         {
-            var nested = new BehavioralScalarExpressionLowerer(emit, locals, arguments, cancellationToken,
-                captures, ownedExpressions, expansionDepth + 1, active);
+            // A helper can only see its own formals. Capture IDs are local to the caller's CFG.
+            var nested = new BehavioralScalarExpressionLowerer(emit, new(SymbolEqualityComparer.Default),
+                bound, cancellationToken, null, ownedExpressions, expansionDepth + 1, active, chargeExpansion);
             return nested.Lower(expression);
         }
         finally
         {
             active.Remove(method);
-            foreach (var binding in previous)
-            {
-                if (binding.Value.Present) arguments[binding.Key] = binding.Value.Value!;
-                else arguments.Remove(binding.Key);
-            }
         }
     }
 

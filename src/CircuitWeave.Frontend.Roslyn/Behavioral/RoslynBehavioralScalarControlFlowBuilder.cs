@@ -607,6 +607,13 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
         BehavioralFunctionBoundaryBuildResult Refuse(string reason) =>
             BehavioralFunctionBoundaryBuildResult.Refuse("BIRCFG0001", reason);
         CfgReturnProfile returnProfile = CfgReturnProfile.Create(method, allowMultiResult);
+        // Even calls returning an argument can expand a branching call tree without emitting instructions.
+        int remainingExpansions = maxInstructions;
+        void ChargeExpansion()
+        {
+            if (--remainingExpansions < 0)
+                throw new BehavioralExpressionRefusalException("Owned helper expansion exceeded the function budget.");
+        }
         if (maxInstructions is < 1 or > 4096 || maxParameters is < 0 or > 64 ||
             method.IsStatic is false || method.IsGenericMethod || method.IsAsync || method.IsAbstract ||
             method.IsVirtual || method.IsOverride || method.Parameters.Length > maxParameters ||
@@ -901,7 +908,7 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
 
                 string Lower(IOperation operation) => new BehavioralScalarExpressionLowerer(EmitOperation,
                     current, parameterValues, cancellationToken,
-                    currentCaptures, ownedExpressions).Lower(operation);
+                    currentCaptures, ownedExpressions, chargeExpansion: ChargeExpansion).Lower(operation);
                 foreach (IOperation operation in block.Operations)
                 {
                     cancellationToken.ThrowIfCancellationRequested();

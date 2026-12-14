@@ -23,7 +23,7 @@
     <ProjectReference Include="../../src/CircuitWeave.Verification/CircuitWeave.Verification.csproj" />
     <Compile Include="../../src/CircuitWeave.Backend.Circt/ScalarCirctMlirLowerer.cs" Link="Backend/ScalarCirctMlirLowerer.cs" />
     <Compile Include="../../src/CircuitWeave.Frontend.Roslyn/Behavioral/*.cs"
-             Exclude="../../src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScheduleProblemBuilder.cs;../../src/CircuitWeave.Frontend.Roslyn/Behavioral/ClockedTransition.cs"
+             Exclude="../../src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScheduleProblemBuilder.cs;../../src/CircuitWeave.Frontend.Roslyn/Behavioral/ClockedTransition.cs;../../src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryAccessAnalysis.cs"
              Link="Behavioral/%(Filename)%(Extension)" />
   </ItemGroup>
 </Project>
