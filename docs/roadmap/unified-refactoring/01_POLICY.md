@@ -54,6 +54,12 @@
 - Детерминированное кодирование CandidateOnly payload не тождественно canonical-HWIR validation/admission. Для Prototype bundle сохранить отдельные поля точных v0.1 bytes/SHA, validator digest, requested/effective mode, CandidateOnly статус и явные provenance gaps; не передавать opaque payload строгому reader или RTL backend. Новый boundary требует ADR и versioned reader/общие positive-refusal fixtures до writer/host.
 - Q не включается простым переключателем после запуска. Независимая приёмка требует нового применимого материала и решения владельца, привязанного к точным байтам.
 
+### Применимость проверок к результату
+
+Для каждого запуска фиксировать режим, точный profile/scope, цель проверки и причину неприменимости gate. Точные входы, поддерживаемая семантика, безопасность запуска, identities артефактов и независимые regression checks при разработке lowering обязательны. Требование независимой проверки пользовательского запуска определяется профилем, в Q применяется к заявленному scope. Engineering использует frozen snapshot и session lock. Q добавляет применимые custody, независимые pins и приёмку. P&R и STA применяются к физической цели по её контракту. Эта детализация следует действующей матрице и не меняет правила admission.
+
+Явный экспериментальный Prototype policy transport в Core CLI возвращает `CWHLS2010` при отсутствии verifiable isolation receipt, привязанного к этому producer execution. Повторная проверка activation требует согласованного owner решения, exact binding, positive atomic publication и no-write на отказе/отмене. Для U2 по-прежнему действует строгий `CWHLS1017`. См. [SIMP-09 и критерии U1/U3](07_EXECUTION_PACKAGES.md#external-simplification-review).
+
 ## Приёмка U1
 
 Положительный локальный fixture с неутверждённым, но фактически зарегистрированным SDK и sdkClosureComplete=false даёт только P candidate, если все необходимые данные получены. Тот же fixture в legacy/Q отказывает CWHLS3011. Мутации: недостающий тип, неверный hash полезной нагрузки, unknown schema/mode, traversal, неподдерживаемая операция, подмена digest domain, попытка P→Verified, неверный root и stale manifest, отсутствие изоляции — отказ везде. Тест Q с прежними корректными материалами не регрессирует. Не использовать искусственно true как свидетельство SDK. Реальный M0-P проверяется отдельно U2.

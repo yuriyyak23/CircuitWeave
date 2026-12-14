@@ -169,6 +169,8 @@ Fixture `tests/CircuitWeave.CWINT06.BehavioralPrototype` прошёл Release po
 - Развивать generic Roslyn CFG/SSA lowering и типизированную семантику по точному профилю: типы, ширины, signedness, conversions, overflow/faults, evaluation order, control flow и effects.
 - Для каждого slice: exact symbols, независимый source oracle, boundaries, alpha-renaming, semantic mutations, invalid/effectful refusal. Имя метода не является семантическим признаком.
 
+- SIMP-03/04. Мигрировать профили на общий typed CFG по доказанной совместимости. Один блок описывает flat scalar, ordered typed selectors описывают результаты, block arguments и loop-carried values описывают поток. Fixed-diamond wrapper уже делегирует общему builder и отдельно проверяет live merges; текущий hosted PASS для нового fixture непроверен. Выбрать Add/Convert для первого статического описания арности, типов, знака, conversions, overflow и fault/effect legality. Каждый слой проверяет свои инварианты. Сверить exact refusal reasons и независимый C# oracle; runtime registry и DSL в этом срезе не нужны. [Критерии аудита](07_EXECUTION_PACKAGES.md#external-simplification-review).
+
 ### U5 — time, state, memory, scheduling
 
 - ADR-0020 определяет state/time semantics; ADR-0021 относится только к будущему изолированному ROM profile. Не вводить их новые семантики через новый флаг или overload HWIR v0.1.
@@ -183,6 +185,8 @@ Fixture `tests/CircuitWeave.CWINT06.BehavioralPrototype` прошёл Release po
 
 - Frozen inputs, byte-exact cold/warm replay, refusal/mutation/corruption/cancellation tests, producer-consumer compatibility, deterministic pass journal/cache and measured resource behavior.
 - Replay does not replace independent P02/P06 proof or Q acceptance.
+
+- SIMP-06. `PassContentCache` требует конфигурацию с store и квалифицированным canonical codec. Это точка расширения pass cache; для reusable compilation snapshot и target stages нужны отдельные полные keys. Измерить cold/warm и стоимость key/rehash, затем сравнить cache-on/off, invalidation для изменённых C# bytes, compiler options, intent и target. Повторно применять policy к каждому запуску. [Критерии U7-E4](07_EXECUTION_PACKAGES.md#external-simplification-review).
 
 ### U8 — Qualification
 

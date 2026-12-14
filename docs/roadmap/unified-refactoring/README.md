@@ -26,6 +26,10 @@
 
 Порядок работ для actual ADC и критерии по ролям приведены в [заметке по общему effect IR](../../implementation/CW_HLS_effect_ir_and_adc_vertical_slice_2026-12-14.md). Строгий `CWHLS1017` и reader-first порядок остаются требованиями совместимости. Решения о rollout принимать по применимым ADR. Актуальные наблюдения и команды находятся в [Core STATUS](../../current/STATUS.md).
 
+## Архитектурные уточнения
+
+Применимые рекомендации внешнего аудита от 2026-12-14 встроены в действующие пакеты. На ближайшем срезе Core развивает общий typed BIR и модель state transitions, HardwareBridge проверяет отделение универсального capture от Companion, а владельцы evidence согласуют границы immutable snapshot и узкого Prototype route. [Сопоставление SIMP-01–10, владельцы и критерии](07_EXECUTION_PACKAGES.md#external-simplification-review). Решения по admission проходят через действующие ADR.
+
 ## Документы исполнения
 
 - [01 — Политика Prototype / Engineering / Qualification](01_POLICY.md) — общие инварианты, границы и матрица проверок.

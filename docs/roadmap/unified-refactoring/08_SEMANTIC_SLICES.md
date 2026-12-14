@@ -206,6 +206,8 @@ This trace extends the existing Phase 00–07 / S0–S8 map for the review's ten
 - [ ] Scheduled representation includes sourceBehaviorDigest and intent/time/memory identities, operation assignments, edges, units/ports/banks/storage lifetimes, valid/reset/flush, estimates with units and solver version/seed/budget. Timeout with independently checked feasible certificate can be candidate optimum Unknown; no feasible certificate → refusal in all modes.
 - [ ] Chain/diamond, independent multiplies, one-unit sharing and impossible deadline, recurrence/II, overlap, bank/port conflict, wrong separation/storage overwrite/overbooking mutations; independent functional + temporal trace. Check hard constraints, not just cost. S3/S4/S5 go through actual HWIR validation.
 
+Для feasibility SIMP-05 закрепить конкретный CIRCT runtime и сравнить SSP CLI с library adapter на acyclic/resource/cyclic примерах. Core формирует зависимости, ограничения ресурсов, задержку и loop-carried distance. Отдельный verifier проверяет выданное расписание, включая невозможное или изменённое решение. Результат upstream документации относится к API, наличие API в поставке и выбор production solver остаются открыты. [U5 package](07_EXECUTION_PACKAGES.md#external-simplification-review).
+
 ## S6 / U6: H1/H2/H3 structural composition and publication
 
 [Phase 05](../hls-semantic-architecture/05_Structural_HWIR_and_CIRCT.md). Owner HWIR/Backend.Circt/Orchestration.

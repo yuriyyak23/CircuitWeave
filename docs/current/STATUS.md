@@ -26,6 +26,8 @@ Last consolidated from verified records on 2026-12-14. This page is the short st
 
 Advance the shared typed effect and temporal model, then establish actual ADC semantics from an exact-symbol capture under accepted policy. Reuse shared BIR/SSA, canonical HWIR, ToolBridge, publication, and Studio loader paths. Do not introduce ADC-specific BIR, materializer, ToolBridge, Studio workspace, or qualification infrastructure.
 
+Рекомендации SIMP-01–10 сопоставлены с владельцами, действующими пакетами и критериями. Публичные managed CI аннотации подтвердили отдельные Companion и paired importer отказы на HB `97c0d7e` и build exit 1 на Core `010c9dc`. Это исторические наблюдения. [Roadmap audit mapping](../roadmap/unified-refactoring/07_EXECUTION_PACKAGES.md#external-simplification-review) · [Hosted CI evidence](REGRESSION_RECOVERY_2026-12-14.md#hosted-audit-2026-12-14)
+
 ## Evidence index
 
 - [Archived STATUS and historical receipts](STATUS-archive-2026-12-14.md)
