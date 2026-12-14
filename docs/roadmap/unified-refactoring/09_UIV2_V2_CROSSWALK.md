@@ -36,6 +36,12 @@ These are baseline inputs to the existing U0 packages, not new implementation pa
 | V2-ENG-01 / A-11 / cache & performance recommendations | Core U7/S8, Core owns semantic/runtime cache; Studio owns projections | Сначала измерить restore/capture/generator, bytes read/copied/hashed, Roslyn/lowering, CIRCT, publish/load и first-use latency на одинаковом host и exact inputs (cold/warm, method/intent/target changes). Внедрять cache только с полными stage-specific semantic keys, invalidation, bounds, corruption/concurrency tests и cold/warm parity. Cache hit не заменяет integrity/read-at-use/independent evidence. Не заявлять ускорение без измерений. |
 | V2-QUAL-01: clean-host deployment, SDK/component provenance, key custody, M0-Q/M6-Q/M8-Q и target qualification | Core U8-CW; independent evidence, release/deployment и target owners | Для конкретного среза закрыть M0-Q pins/closure и applicable M6-Q/M8-Q handoff отдельными независимыми receipts. Отдельно подтвердить происхождение компонентов, clean-host deployment и signing key custody. FPGA и ASIC требуют своих exact target, constraints, tool versions и физических результатов. Prototype/Evidence gaps сохраняют `CandidateOnly`/`NotEstablished`; Q не переносится между scope/host/revision. |
 
+
+
+### SIMP-07 fact check · UIv2 coordination
+
+The attached review correctly identifies several orchestration entry points as a comparison target, but UIv2 already has `CSharpHlsBuildCoordinator`, `WorkspaceLoadCoordinator`, `StudioWorkspaceReloadCoordinator`, `OwnedOperationGroup` and `AcceptedWorkspaceState`. Their existence means the recommendation is not to add another framework. Under U7-ST, compare the pinned direct-request, capture and generator paths for ownership, approval boundaries, cancellation/cleanup, stage identity, stale delivery and last-good behavior. Change composition only where a specific contract duplication or lifecycle defect is reproduced. Keep independent approvals distinct and preserve legacy route behavior. This audit observation grants no route approval.
+
 ## Дополнительные требования из v2 audit review
 
 Это уточнения существующих пакетов, а не новый backlog. Их источники — UIv2 v2 `03_POLICY_AND_PROTOTYPE.md` (MODE-02, COMPAT-02, X-CAPTURE) и `10_EXTERNAL_AUDIT_REVIEW.md` (A-03/A-06…A-16); дополнительные Core crosswalk requirements ниже не являются отдельными UIv2 v2 audit IDs. При расхождении статусы подтверждаются текущими ревизиями и свежими входами.

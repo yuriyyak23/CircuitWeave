@@ -21,6 +21,12 @@ The ALU8080 sample now includes the `experiment-manifest.json` and all 12 refere
 
 This closes the sample's experiment-manifest inspection gap. It does not import an Actual8080 ADC design or close source-bound U3: fresh actual U2/Csc capture, BIR/HWIR/RTL production, Core atomic publication, durable last-good transaction and native GUI remain `NotRun`/`NotEstablished` as scoped in [Studio STATUS](../../../../CircuitWeave-Studio-main/docs/current/STATUS.md) and [Core STATUS](../../current/STATUS.md).
 
+## UIv2 coordinator boundary · U7-ST
+
+A source check in the Studio UIv2 checkout confirms existing owners for build orchestration (`CSharpHlsBuildCoordinator`), workspace loading (`WorkspaceLoadCoordinator`), reload (`StudioWorkspaceReloadCoordinator`), cancellation grouping (`OwnedOperationGroup`) and accepted state (`AcceptedWorkspaceState`). This confirms reusable ownership primitives exist. The audit's proposed Prepare→Approve→Execute→Validate→Deliver sequence is a review lens, not an accepted replacement API.
+
+Track a bounded CW-INT/U7 comparison across direct request, capture and generator routes. Compare owner, generation/ticket identity, approval boundaries, cancellation through process cleanup, receipt/stage identity, validation, delivery, stale completion and last-good retention. Consolidate only if an exact behavior/contract duplication or mismatch is demonstrated on identical pinned inputs. Keep capture and producer permissions distinct. Retain the existing coordinators and legacy entry points until a scoped compatibility matrix passes. Test changed lifecycle rows selectively in non-WinUI UIv2 tests; native UI remains a separate gate.
+
 ## U0-ST — baseline и договорённость
 - [ ] Зафиксировать Windows managed build, non-WinUI reader/host smoke, UIv2 native и внешние инструменты как разные ворота; текущие локальные и retained наблюдения не являются fresh 8080. Инвентарь WSL/изоляции/доступных tools, режимы отсутствия.
 - [ ] Согласовать Core-owned policy contract и compatibility tests, не создавать самостоятельный compiler или verifier. Существующие загрузчики и строгие команды неизменны.
