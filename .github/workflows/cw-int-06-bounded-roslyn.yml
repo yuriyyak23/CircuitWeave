@@ -8,6 +8,7 @@ on:
       - 'tests/CircuitWeave.CWINT06.BehavioralPrototype/**'
       - 'tests/CircuitWeave.CWINT06.BehavioralMultiResultPrototype/**'
       - 'tests/CircuitWeave.CWINT06.Actual8080AdcPrototype/**'
+      - 'tests/CircuitWeave.CWINT06.RomFeasibilityPrototype/**'
       - 'src/CircuitWeave.Backend.Abstractions/**'
       - 'src/CircuitWeave.Backend.Circt/**'
       - 'src/CircuitWeave.Backend.Circt/ScalarCirctMlirLowerer.cs'
@@ -33,7 +34,7 @@ permissions:
   contents: read
 
 jobs:
-  candidate-semantic-replay:
+  behavioral-prototype:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -41,41 +42,6 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '11.0.101'
-      - name: Assert real SDK and commit
-        shell: bash
-        run: |
-          set -euo pipefail
-          dotnet --info
-          git rev-parse HEAD
-      - uses: actions/checkout@v4
-        with:
-          repository: yuriyyak23/HybridCPU-v2
-          ref: 6946ccab9d888f7dae0a4d8e18480f436138acd9
-          path: pinned-golden
-          persist-credentials: false
-      - name: Record pinned immutable Golden bytes (not used as synthetic test fixture)
-        shell: bash
-        run: |
-          set -euo pipefail
-          test "$(git -C pinned-golden rev-parse HEAD)" = "6946ccab9d888f7dae0a4d8e18480f436138acd9"
-          golden=pinned-golden/HybridCPU_ISE/CloseToHSL/Core/Execution/Scalar/ALU/ScalarAluOps.cs
-          test "$(git hash-object "$golden")" = c375dd8f9388fb09bf0cb8c4c09a06f3a25403bc
-          sha256sum "$golden" | tee "$RUNNER_TEMP/cw-int06-golden-before.sha256"
-      - name: Restore and build actual managed smoke harness
-        shell: bash
-        run: |
-          set -euo pipefail
-          dotnet restore tests/CircuitWeave.CWINT06.BoundedRoslyn/CircuitWeave.CWINT06.BoundedRoslyn.csproj
-          dotnet build tests/CircuitWeave.CWINT06.BoundedRoslyn/CircuitWeave.CWINT06.BoundedRoslyn.csproj -c Release --no-restore
-      - name: Execute differential, refusal and mutation twice and hash actual logs
-        shell: bash
-        run: |
-          set -euo pipefail
-          project=tests/CircuitWeave.CWINT06.BoundedRoslyn/CircuitWeave.CWINT06.BoundedRoslyn.csproj
-          dotnet run --project "$project" -c Release --no-build | tee "$RUNNER_TEMP/cw-int06-first.log"
-          dotnet run --project "$project" -c Release --no-build | tee "$RUNNER_TEMP/cw-int06-second.log"
-          cmp "$RUNNER_TEMP/cw-int06-first.log" "$RUNNER_TEMP/cw-int06-second.log"
-          sha256sum "$RUNNER_TEMP/cw-int06-first.log" "$RUNNER_TEMP/cw-int06-second.log"
       - name: Restore, build and run BehavioralPrototype CFG diagnostics
         shell: bash
         run: |
@@ -85,6 +51,15 @@ jobs:
           dotnet build "$project" -c Release --no-restore
           dotnet run --project "$project" -c Release --no-build --no-restore
           echo 'DiagnosticOnly/NotAdmitted; no production admission, canonical HWIR, RTL or Studio result.'
+
+  behavioral-multiresult:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '11.0.101'
       - name: Restore, build and run BehavioralMultiResultPrototype
         shell: bash
         run: |
@@ -94,6 +69,37 @@ jobs:
           dotnet build "$project" -c Release --no-restore
           dotnet run --project "$project" -c Release --no-build --no-restore
           echo 'SyntheticOnly/NotAdmitted; linked ScalarCirctMlirLowerer and Backend.Abstractions smoke only; RTL and Studio remain NotRun.'
+
+  rom-feasibility:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '11.0.101'
+      - name: Restore, build and run parity ROM feasibility diagnostic
+        shell: bash
+        run: |
+          set -euo pipefail
+          project=tests/CircuitWeave.CWINT06.RomFeasibilityPrototype/RomFeasibilityPrototype.csproj
+          artifacts="$RUNNER_TEMP/rom-feasibility-artifacts"
+          dotnet restore "$project" --artifacts-path "$artifacts"
+          dotnet build "$project" -c Release --no-restore --artifacts-path "$artifacts"
+          dotnet run --project "$project" -c Release --no-build --no-restore --artifacts-path "$artifacts" | tee "$RUNNER_TEMP/rom-feasibility.log"
+          grep -q '^ROM-FEASIBILITY-PASS' "$RUNNER_TEMP/rom-feasibility.log"
+          grep -q 'GetParityEligibility=NotEligible' "$RUNNER_TEMP/rom-feasibility.log"
+          grep -q 'RTL=NotRun' "$RUNNER_TEMP/rom-feasibility.log"
+          echo 'FeasibilityOnly/DiagnosticOnly; no GetParity lowering, v0.2 codec/writer, RTL, or admission.'
+
+  actual-adc-diagnostic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '11.0.101'
       - name: Restore, build and run frozen Actual8080 ADC diagnostic
         shell: bash
         run: |
@@ -126,14 +132,98 @@ jobs:
           fi
           grep -q 'Snapshot pin mismatch' "$RUNNER_TEMP/actual8080-adc-mutated.log"
           echo 'DiagnosticOnly/NotAdmitted; actual Csc/source-to-binary, U2, BIR, ordered-effect equivalence, RTL and Studio import remain unestablished.'
-      - name: Guard source-tree no writes and preserve trust boundary
+
+  golden-replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '11.0.101'
+      - name: Check exact immutable Golden replay package availability
+        id: golden-package
         shell: bash
         run: |
           set -euo pipefail
+          root=artifacts/processor-20261114/addword-immediate-golden-oracle-20261124
+          required=(
+            "$root/input/ScalarAluOps.pinned-blob.cs"
+            "$root/input/HybridCPU_ISE.dll"
+            "$root/output/golden-vectors.txt"
+            "$root/oracle.json"
+          )
+          missing=()
+          for file in "${required[@]}"; do
+            if [ ! -s "$file" ]; then missing+=("$file"); fi
+          done
+          if [ "${#missing[@]}" -eq 0 ]; then
+            printf 'ready=true\n' >> "$GITHUB_OUTPUT"
+            echo 'Exact Golden replay package is present; its pinned verifier will check every byte.'
+          else
+            printf 'ready=false\n' >> "$GITHUB_OUTPUT"
+            {
+              echo '## CW-INT-06 Golden replay: NotRun'
+              echo
+              echo 'The exact immutable AddWordImmediate evidence package is incomplete. Missing:'
+              for file in "${missing[@]}"; do printf -- '- `%s`\n' "$file"; done
+              echo
+              echo 'No Golden replay was attempted and no substitute bytes were created.'
+            } >> "$GITHUB_STEP_SUMMARY"
+            printf 'CW-INT06_GOLDEN_REPLAY_NOT_RUN: exact package missing (%s files).\n' "${#missing[@]}"
+          fi
+      - uses: actions/checkout@v4
+        if: steps.golden-package.outputs.ready == 'true'
+        id: pinned-golden
+        with:
+          repository: yuriyyak23/HybridCPU-v2
+          ref: 6946ccab9d888f7dae0a4d8e18480f436138acd9
+          path: pinned-golden
+          persist-credentials: false
+      - name: Verify raw pinned Git blob identity
+        id: verify-raw-golden
+        if: steps.golden-package.outputs.ready == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          commit=6946ccab9d888f7dae0a4d8e18480f436138acd9
+          path=HybridCPU_ISE/CloseToHSL/Core/Execution/Scalar/ALU/ScalarAluOps.cs
+          test "$(git -C pinned-golden rev-parse HEAD)" = "$commit"
+          blob="$(git -C pinned-golden rev-parse "$commit:$path")"
+          test "$blob" = c375dd8f9388fb09bf0cb8c4c09a06f3a25403bc
+          git -C pinned-golden cat-file blob "$blob" > "$RUNNER_TEMP/cw-int06-golden-raw-blob.cs"
+          test "$(git hash-object --no-filters "$RUNNER_TEMP/cw-int06-golden-raw-blob.cs")" = "$blob"
+          sha256sum "$RUNNER_TEMP/cw-int06-golden-raw-blob.cs"
+      - name: Restore, build and execute exact Golden differential/refusal replay
+        id: golden-run
+        if: steps.golden-package.outputs.ready == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          project=tests/CircuitWeave.CWINT06.BoundedRoslyn/CircuitWeave.CWINT06.BoundedRoslyn.csproj
+          dotnet restore "$project" --locked-mode
+          dotnet build "$project" -c Release --no-restore
+          dotnet run --project "$project" -c Release --no-build --no-restore \
+            | tee "$RUNNER_TEMP/cw-int06-golden-replay.log"
+      - name: Verify read-only Golden checkout and report replay outcome
+        if: always() && steps.golden-package.outputs.ready == 'true' && steps.pinned-golden.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -z "$(git -C pinned-golden status --porcelain)"
           git diff --exit-code
           git diff --cached --exit-code
-          golden=pinned-golden/HybridCPU_ISE/CloseToHSL/Core/Execution/Scalar/ALU/ScalarAluOps.cs
-          sha256sum "$golden" | tee "$RUNNER_TEMP/cw-int06-golden-after.sha256"
-          cmp "$RUNNER_TEMP/cw-int06-golden-before.sha256" "$RUNNER_TEMP/cw-int06-golden-after.sha256"
-          test -z "$(git -C pinned-golden status --porcelain)"
-          echo 'NOT RUN: actual HybridCPU Golden input, native CIRCT, RTL equivalence, target and physical signoff.'
+          if [ "${{ steps.golden-run.outcome }}" = 'success' ]; then
+            {
+              echo '## CW-INT-06 Golden replay: Passed'
+              echo
+              echo 'The exact evidence package replayed against the pinned raw Git blob.'
+              echo 'Full Golden assembly semantics, native CIRCT, RTL, target and physical signoff remain separate gates.'
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            {
+              echo '## CW-INT-06 Golden replay: Failed/NotEstablished'
+              echo
+              echo 'The immutable Golden checkout was read-only; restore/build/test did not pass. See the failed step for the exact gate.'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi

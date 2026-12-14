@@ -77,6 +77,23 @@ public static class Fixture
         return (right, false);
     }
 
+    public static (byte Selected, bool TookTrue) SelectTupleAssigned(bool choose, byte left, byte right)
+    {
+        byte selected;
+        bool tookTrue;
+        if (choose)
+        {
+            selected = left;
+            tookTrue = true;
+        }
+        else
+        {
+            selected = right;
+            tookTrue = false;
+        }
+        return (selected, tookTrue);
+    }
+
     public static (byte Selected, bool TookTrue) SelectThreeReturns(bool chooseLeft, byte left, byte right)
     {
         if (chooseLeft) return (left, true);
@@ -1855,6 +1872,134 @@ for (int right = 0; right <= byte.MaxValue; right++)
 Require(twoReturnComparisons == 131_072,
     "Roslyn-extracted two-return tuple CFG did not exhaust its input domain.");
 
+// Compare equivalent tuple-return source forms where a multi-output value is merged by a
+// predecessor-sensitive CFG block argument before one shared return site.
+IMethodSymbol tupleAssignedMethod = Method(compilation, "SelectTupleAssigned");
+BehavioralFunctionBoundaryBuildResult tupleAssignedBuild = new RoslynBehavioralScalarControlFlowBuilder()
+    .BuildPureMultiResultAssignmentCfg(compilation, tupleAssignedMethod);
+Require(tupleAssignedBuild.Accepted && tupleAssignedBuild.Boundary is not null,
+    "Shared Roslyn CFG extractor refused the assigned-tuple fixture: " + tupleAssignedBuild.RefusalReason);
+BehavioralFunctionBoundary tupleAssignedBoundary = tupleAssignedBuild.Boundary!;
+BehavioralFunctionBodyBlock[] tupleAssignedReturns = tupleAssignedBoundary.Body.Blocks
+    .Where(block => block.TerminatorKind == BehavioralTerminatorKind.Return).ToArray();
+Require(tupleAssignedReturns.Length == 1 && tupleAssignedBoundary.Results.Select(result =>
+        (result.Ordinal, result.Name, result.Type)).SequenceEqual(new[]
+        {
+            (0, "Selected", new BehavioralScalarType("byte", 8, false, false)),
+            (1, "TookTrue", new BehavioralScalarType("bool", 1, false, true))
+        }) && tupleAssignedBoundary.Selectors.Count == 2 &&
+        tupleAssignedBoundary.Selectors.All(selector => selector.BlockId == tupleAssignedReturns[0].Id &&
+            selector.ResultOrdinal is >= 0 and < 2 &&
+            tupleAssignedReturns[0].ReturnValues[selector.ResultOrdinal] == selector.Value) &&
+        tupleAssignedBoundary.Body.BlockArguments.Count >= 2,
+    "Assigned-tuple CFG did not preserve ordered result selectors and predecessor merge arguments.");
+var tupleAssignedOptions = twoReturnsOptions with
+{
+    ModuleId = "synthetic_assigned_tuple_cfg",
+    ModuleName = "synthetic_assigned_tuple_cfg",
+    SemanticId = "synthetic-only.SelectTupleAssigned",
+    OperationMeanings = tupleAssignedBoundary.Body.Blocks.SelectMany(block => block.Instructions)
+        .Where(instruction => instruction.Opcode is not (BehavioralOpcode.Argument or BehavioralOpcode.Constant or
+            BehavioralOpcode.Copy or BehavioralOpcode.UnaryPlus))
+        .ToDictionary(instruction => instruction.Result,
+            _ => new BehavioralHwirOperationMeaning(HwOverflowMode.Wrap, HwFaultSemantics.None),
+            StringComparer.Ordinal),
+    SourceOrigin = twoReturnsOptions.SourceOrigin with
+    {
+        Path = "synthetic/SelectTupleAssigned.cs",
+        Member = "SelectTupleAssigned"
+    }
+};
+BehavioralFunctionHwirMaterializationResult tupleAssignedMaterialized =
+    BehavioralFunctionHwirMaterializer.Materialize(tupleAssignedBoundary, tupleAssignedOptions);
+Require(tupleAssignedMaterialized.Accepted && tupleAssignedMaterialized.Design is not null,
+    "Generic materializer refused the assigned-tuple CFG: " + tupleAssignedMaterialized.Refusal);
+HwValidationResult tupleAssignedValidation = hwirValidator.Validate(tupleAssignedMaterialized.Design!);
+Require(tupleAssignedValidation.Accepted && tupleAssignedValidation.Validated is not null,
+    "Assigned-tuple CFG failed canonical HWIR validation.");
+string assignedTupleMlir = CheckSyntheticMlir(tupleAssignedValidation.Validated!, "synthetic_assigned_tuple_cfg",
+    [new("choose", HwPortDirection.Input, new(1)), new("left", HwPortDirection.Input, new(8)),
+     new("right", HwPortDirection.Input, new(8)), new("selected", HwPortDirection.Output, new(8)),
+     new("took_true", HwPortDirection.Output, new(1))],
+    "in %choose : i1, in %left : i8, in %right : i8, out selected : i8, out took_true : i1", "i8, i1");
+byte[] tupleAssignedBytes = canonicalSerializer.Serialize(tupleAssignedValidation.Validated!);
+File.WriteAllBytes(Path.Combine(AppContext.BaseDirectory,
+    "generic-diagnostic-roslyn-extracted-assigned-tuple-cfg.hwir.json"), tupleAssignedBytes);
+HwValidationResult tupleAssignedRoundTrip = hwirValidator.Validate(canonicalSerializer.Deserialize(tupleAssignedBytes));
+Require(tupleAssignedRoundTrip.Accepted && tupleAssignedRoundTrip.Validated is not null &&
+        canonicalSerializer.Serialize(tupleAssignedRoundTrip.Validated).AsSpan().SequenceEqual(tupleAssignedBytes),
+    "Assigned-tuple CFG failed canonical byte-identical round-trip.");
+Func<IReadOnlyDictionary<string, ulong>, IReadOnlyDictionary<string, ulong>> evaluateTupleAssigned =
+    CompileHwirEvaluator(tupleAssignedRoundTrip.Validated!.Design.Modules.Single());
+Func<ulong, ulong, ulong, ulong[]> compileAssignedBir =
+    CompileBirOracle(tupleAssignedBoundary);
+Func<uint, uint, uint, ulong[]> compileAssignedMlir = DiagnosticMlirOracle.Compile(assignedTupleMlir);
+Func<bool, byte, byte, (byte Selected, bool TookTrue)> selectTupleAssignedOracle =
+    assembly.GetType("Fixture")!.GetMethod("SelectTupleAssigned")!
+        .CreateDelegate<Func<bool, byte, byte, (byte Selected, bool TookTrue)>>();
+long assignedTupleComparisons = 0;
+for (int choose = 0; choose < 2; choose++)
+for (int left = 0; left <= byte.MaxValue; left++)
+for (int right = 0; right <= byte.MaxValue; right++)
+{
+    bool condition = choose != 0;
+    byte independentSelected = condition ? (byte)left : (byte)right;
+    bool independentFlag = condition;
+    (byte compiledSelected, bool compiledFlag) =
+        selectTupleAssignedOracle(condition, (byte)left, (byte)right);
+    Require(compiledSelected == independentSelected && compiledFlag == independentFlag,
+        $"Assigned-tuple compiled C# differs from independent formula at {condition},{left},{right}.");
+    IReadOnlyDictionary<string, ulong> inputs = new Dictionary<string, ulong>(StringComparer.Ordinal)
+    {
+        ["choose"] = (ulong)choose, ["left"] = (ulong)left, ["right"] = (ulong)right
+    };
+    IReadOnlyDictionary<string, ulong> hwirAssigned = evaluateTupleAssigned(inputs);
+    Require(hwirAssigned["selected"] == independentSelected &&
+            hwirAssigned["took_true"] == (independentFlag ? 1UL : 0UL) &&
+            compileAssignedBir((ulong)choose, (ulong)left, (ulong)right)
+                .SequenceEqual(new ulong[] { independentSelected, independentFlag ? 1UL : 0UL }) &&
+            compileAssignedMlir((uint)choose, (uint)left, (uint)right)
+                .SequenceEqual(new ulong[] { independentSelected, independentFlag ? 1UL : 0UL }),
+        $"Assigned-tuple CFG/BIR/HWIR mismatch at {condition},{left},{right}.");
+    assignedTupleComparisons++;
+}
+Require(assignedTupleComparisons == 131_072,
+    "Assigned-tuple CFG did not exhaust its input domain.");
+
+string effectfulTupleAssignedSource = fixture.Replace("selected = left;", "selected = Touch(left);",
+    StringComparison.Ordinal);
+Require(effectfulTupleAssignedSource != fixture,
+    "Effectful assigned-tuple mutation marker is missing from its source.");
+CSharpCompilation effectfulTupleAssignedCompilation = Compile(effectfulTupleAssignedSource, out _);
+BehavioralFunctionBoundaryBuildResult effectfulTupleAssignedBuild = new RoslynBehavioralScalarControlFlowBuilder()
+    .BuildPureMultiResultAssignmentCfg(effectfulTupleAssignedCompilation,
+        Method(effectfulTupleAssignedCompilation, "SelectTupleAssigned"));
+Require(!effectfulTupleAssignedBuild.Accepted,
+    "Shared Roslyn CFG extractor admitted an effectful assigned-tuple branch.");
+
+string invertedTupleFlagSource = fixture.Replace("tookTrue = true;", "tookTrue = false;",
+    StringComparison.Ordinal);
+Require(invertedTupleFlagSource != fixture,
+    "Inverted assigned-tuple flag mutation marker is missing from its source.");
+CSharpCompilation invertedTupleFlagCompilation = Compile(invertedTupleFlagSource, out _);
+BehavioralFunctionBoundaryBuildResult invertedTupleFlagBuild = new RoslynBehavioralScalarControlFlowBuilder()
+    .BuildPureMultiResultAssignmentCfg(invertedTupleFlagCompilation,
+        Method(invertedTupleFlagCompilation, "SelectTupleAssigned"));
+Require(invertedTupleFlagBuild.Accepted && invertedTupleFlagBuild.Boundary is not null,
+    "The semantic flag mutation did not remain within the supported pure CFG profile.");
+ulong[] invertedTupleFlagValues = CompileBirOracle(invertedTupleFlagBuild.Boundary!)(1, 0x55, 0x33);
+Require(invertedTupleFlagValues.SequenceEqual(new ulong[] { 0x55, 0 }) &&
+        invertedTupleFlagValues[1] != 1,
+    "The independent formula failed to detect the inverted assigned-tuple flag mutation.");
+Console.WriteLine("SyntheticOnly Roslyn-extracted held-out joined-tuple CFG PASS; oracleComparisons=" +
+    assignedTupleComparisons.ToString(System.Globalization.CultureInfo.InvariantCulture) +
+    "; returnSites=1; orderedResultSelectors=2; mergedBlockArguments=" +
+    tupleAssignedBoundary.Body.BlockArguments.Count.ToString(System.Globalization.CultureInfo.InvariantCulture) +
+    "; compiledCSharp=Passed; independentFormula=Passed; BIR=Passed; HWIR=Passed; MLIR=Passed; " +
+    "canonicalRoundTrip=Passed; effectfulBranchRefused=" + !effectfulTupleAssignedBuild.Accepted +
+    "; invertedFlagMutationDetected=" + (invertedTupleFlagValues[1] != 1) +
+    "; sourceCapture=NotRun; actualOpsADC=NotEstablished; RTL=NotRun; disposition=SyntheticOnly/DiagnosticOnly.");
+
 // Three distinct tuple return sites exercise the shared ordered selector product and mux path.
 IMethodSymbol threeReturnsMethod = Method(compilation, "SelectThreeReturns");
 BehavioralFunctionBoundaryBuildResult threeReturnsBuild = new RoslynBehavioralScalarControlFlowBuilder()
@@ -3005,6 +3150,35 @@ var compatibilityMatrix = new
             sourceCapture = "NotRun",
             rtl = "NotRun",
             sourceToRtl = "Unmapped"
+        },
+        genericMaterializerAssignedTupleCfg = new
+        {
+            operation = "Fixture.SelectTupleAssigned(bool,byte,byte):(byte,bool)",
+            equivalentProfile = "Fixture.SelectTwoReturns(bool,byte,byte):(byte,bool)",
+            scope = "SyntheticOnly/DiagnosticOnly",
+            returnSites = 1,
+            orderedResultSelectors = tupleAssignedBoundary.Selectors.Count,
+            blockArgumentCount = tupleAssignedBoundary.Body.BlockArguments.Count,
+            comparisons = assignedTupleComparisons,
+            independentCompiledCSharpOracle = "Passed",
+            independentFormulaOracle = "Passed",
+            birPathInterpreter = "Passed",
+            hwirEvaluator = "Passed",
+            mlirEvaluator = "Passed",
+            effectfulBranchRefused = !effectfulTupleAssignedBuild.Accepted,
+            invertedFlagMutationDetected = invertedTupleFlagValues[1] != 1,
+            canonicalHwir = new
+            {
+                status = "ValidatedAndRoundTripped",
+                byteLength = tupleAssignedBytes.Length,
+                rawSha256 = Convert.ToHexStringLower(SHA256.HashData(tupleAssignedBytes)),
+                validatorDigest = tupleAssignedRoundTrip.Validated!.CanonicalDigest
+            },
+            actualOpsAdc = "NotEstablished",
+            sourceCapture = "NotRun",
+            rtl = "NotRun",
+            studio = "NotRun",
+            sourceToRtl = "Unmapped"
         }
     }
 };
@@ -3022,6 +3196,8 @@ using (JsonDocument matrixDocument = JsonDocument.Parse(compatibilityMatrixBytes
         .GetProperty("genericMaterializerScalarCfg");
     JsonElement selectedCarryCfgCheck = matrixRoot.GetProperty("additionalSyntheticChecks")
         .GetProperty("genericMaterializerSelectedCarryCfg");
+    JsonElement assignedTupleCfgCheck = matrixRoot.GetProperty("additionalSyntheticChecks")
+        .GetProperty("genericMaterializerAssignedTupleCfg");
     Require(matrixRoot.GetProperty("matrixScope").GetString() == "single_profile_partial" &&
             matrixRoot.GetProperty("U0CompatibilityMatrix").GetString() == "Open" &&
             matrixRoot.GetProperty("semanticDisposition").GetString() == "SyntheticOnly" &&
@@ -3052,6 +3228,14 @@ using (JsonDocument matrixDocument = JsonDocument.Parse(compatibilityMatrixBytes
                 "ValidatedAndRoundTripped" &&
             selectedCarryCfgCheck.GetProperty("actualOpsAdc").GetString() == "NotEstablished" &&
             selectedCarryCfgCheck.GetProperty("rtl").GetString() == "NotRun" &&
+            assignedTupleCfgCheck.GetProperty("comparisons").GetInt64() == 131_072 &&
+            assignedTupleCfgCheck.GetProperty("returnSites").GetInt32() == 1 &&
+            assignedTupleCfgCheck.GetProperty("orderedResultSelectors").GetInt32() == 2 &&
+            assignedTupleCfgCheck.GetProperty("blockArgumentCount").GetInt32() == 2 &&
+            assignedTupleCfgCheck.GetProperty("effectfulBranchRefused").GetBoolean() &&
+            assignedTupleCfgCheck.GetProperty("invertedFlagMutationDetected").GetBoolean() &&
+            assignedTupleCfgCheck.GetProperty("canonicalHwir").GetProperty("status").GetString() ==
+                "ValidatedAndRoundTripped" &&
             firstProfileLayers.GetProperty("genericDiagnosticMaterializer").GetProperty("scalarCfg").GetString() ==
                 "ValidatedAndExhaustivelyChecked" &&
             firstProfileLayers.GetProperty("circt").GetProperty("status").GetString() == "NotRun" &&

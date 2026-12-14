@@ -457,99 +457,88 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
             if (!joinPredecessors.SequenceEqual(new[] { trueBlock.Ordinal, falseBlock.Ordinal }.Order()))
                 return Refuse("Join predecessor edges are not exactly the two validated arm blocks.");
 
-            var entryInstructions = new List<BehavioralInstruction>();
-            var trueInstructions = new List<BehavioralInstruction>();
-            var falseInstructions = new List<BehavioralInstruction>();
-            var joinInstructions = new List<BehavioralInstruction>();
-            var allInstructions = new List<BehavioralInstruction>();
-            var arguments = new Dictionary<IParameterSymbol, string>(SymbolEqualityComparer.Default);
-            List<BehavioralInstruction> activeBlock = entryInstructions;
-            int nextIdentity = 0;
-            BehavioralOrigin Origin(SyntaxNode syntax) => new(declaration.SyntaxTree.FilePath ?? "", syntax.SpanStart, syntax.Span.Length);
-            string Emit(BehavioralOpcode opcode, IReadOnlyList<string> operands, BehavioralScalarType type,
-                SyntaxNode syntax, BigInteger? constant = null, int? argumentOrdinal = null,
-                BehavioralConversionKind? conversionKind = null)
+            static HashSet<ILocalSymbol> AssignedLocals(IEnumerable<ISimpleAssignmentOperation> assignments)
             {
-                if (allInstructions.Count >= maxInstructions)
-                    throw new ControlFlowRefusalException("CFG instruction budget exceeded.");
-                string id = "v" + nextIdentity++.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                var instruction = new BehavioralInstruction(id, opcode, operands, type, constant, Origin(syntax),
-                    argumentOrdinal, conversionKind);
-                activeBlock.Add(instruction);
-                allInstructions.Add(instruction);
-                return id;
-            }
-            string EmitOperation(BehavioralOpcode opcode, IReadOnlyList<string> operands, BehavioralScalarType type,
-                IOperation operation, BigInteger? constant = null, int? argumentOrdinal = null,
-                BehavioralConversionKind? conversionKind = null) =>
-                Emit(opcode, operands, type, operation.Syntax, constant, argumentOrdinal, conversionKind);
-
-            // Parameters dominate all blocks. Emit them once in signature order, including unused values.
-            foreach (IParameterSymbol parameter in method.Parameters)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (parameter.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(cancellationToken) is not SyntaxNode parameterSyntax ||
-                    RoslynBehavioralScalarBuilder.ScalarType(parameter.Type) is not { } type)
-                    return Refuse("Exact parameter syntax or scalar type is unavailable.");
-                string argument = Emit(BehavioralOpcode.Argument, [], type, parameterSyntax, argumentOrdinal: parameter.Ordinal);
-                arguments.Add(parameter, argument);
+                var assigned = new HashSet<ILocalSymbol>(SymbolEqualityComparer.Default);
+                foreach (ISimpleAssignmentOperation assignment in assignments)
+                    assigned.Add(((ILocalReferenceOperation)assignment.Target).Local);
+                return assigned;
             }
 
-            activeBlock = entryInstructions;
-            string conditionValue = new BehavioralScalarExpressionLowerer(EmitOperation,
-                new Dictionary<ILocalSymbol, string>(SymbolEqualityComparer.Default), arguments, cancellationToken).Lower(condition);
-            var trueValues = new Dictionary<ILocalSymbol, string>(SymbolEqualityComparer.Default);
-            activeBlock = trueInstructions;
-            foreach (ISimpleAssignmentOperation assignment in trueAssignments)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                ILocalSymbol local = ((ILocalReferenceOperation)assignment.Target).Local;
-                trueValues[local] = new BehavioralScalarExpressionLowerer(EmitOperation, trueValues, arguments, cancellationToken).Lower(assignment.Value);
-            }
-            var falseValues = new Dictionary<ILocalSymbol, string>(SymbolEqualityComparer.Default);
-            activeBlock = falseInstructions;
-            foreach (ISimpleAssignmentOperation assignment in falseAssignments)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                ILocalSymbol local = ((ILocalReferenceOperation)assignment.Target).Local;
-                falseValues[local] = new BehavioralScalarExpressionLowerer(EmitOperation, falseValues, arguments, cancellationToken).Lower(assignment.Value);
-            }
-            if (mergedLocals.Any(local => !trueValues.ContainsKey(local) || !falseValues.ContainsKey(local)))
+            HashSet<ILocalSymbol> trueAssignedLocals = AssignedLocals(trueAssignments);
+            HashSet<ILocalSymbol> falseAssignedLocals = AssignedLocals(falseAssignments);
+            if (mergedLocals.Any(local => !trueAssignedLocals.Contains(local) || !falseAssignedLocals.Contains(local)))
                 return Refuse("Every return local must be definitely assigned on both arm exits.");
-            var blockArguments = new List<BehavioralBlockArgument>();
-            var joinLocalValues = new Dictionary<ILocalSymbol, string>(SymbolEqualityComparer.Default);
-            for (int ordinal = 0; ordinal < mergedLocals.Length; ordinal++)
+
+            // Keep the fixed-diamond signature, topology, assignment, and merge-arity guards above;
+            // share typed CFG construction only after this legacy profile has accepted the shape.
+            BehavioralControlFlowIrResult shared = BuildPureAssignmentCfg(compilation, method, cancellationToken);
+            if (!shared.Accepted)
             {
-                ILocalSymbol local = mergedLocals[ordinal];
-                if (RoslynBehavioralScalarBuilder.ScalarType(local.Type) is not { } type)
-                    return Refuse("Merged local type is outside the canonical scalar profile.");
-                string id = mergedLocals.Length == 1 ? "merge" :
-                    "merge" + ordinal.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                blockArguments.Add(new(id, "join", type,
-                    new Dictionary<string, string>(StringComparer.Ordinal)
-                    {
-                        ["true"] = trueValues[local], ["false"] = falseValues[local]
-                    }));
-                joinLocalValues.Add(local, id);
+                if (shared.RefusalCode == "BIRCFG0001" &&
+                    shared.RefusalReason == "A join requires every predecessor to carry the same definitely-assigned local set.")
+                    return Refuse("Every return local must be definitely assigned on both arm exits.");
+                return shared;
             }
-            activeBlock = joinInstructions;
-            var joinExpressionLowerer = new BehavioralScalarExpressionLowerer(EmitOperation,
-                joinLocalValues, arguments, cancellationToken);
-            string returnValue = joinExpressionLowerer.Lower(returnOperation);
-            if (allInstructions.Count > maxInstructions) return Refuse("CFG instruction budget exceeded.");
-            var function = new BehavioralScalarControlFlowFunction(
-                method.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat), semanticTextSha256, "entry",
-                method.Parameters.Select(parameter => RoslynBehavioralScalarBuilder.ScalarType(parameter.Type)!).ToArray(),
-                [new("entry", entryInstructions, new(BehavioralTerminatorKind.ConditionalBranch,
-                        conditionValue, "true", "false", null)),
-                 new("true", trueInstructions, new(BehavioralTerminatorKind.Branch, null, "join", null, null)),
-                 new("false", falseInstructions, new(BehavioralTerminatorKind.Branch, null, "join", null, null)),
-                 new("join", joinInstructions, new(BehavioralTerminatorKind.Return, null, null, null, returnValue))],
-                blockArguments,
-                returnType);
-            if (!new BehavioralScalarIrValidator(maxInstructions).Validate(function, out string? validationError))
-                return Refuse(validationError ?? "CFG BIR validator refused the graph.");
-            return new(function, null, null);
+            if (shared.Function is not { } sharedFunction || sharedFunction.Blocks.Count != 4)
+                return Refuse("Shared CFG result did not preserve the fixed-diamond block profile.");
+
+            BehavioralBasicBlock sharedEntry = sharedFunction.Blocks.SingleOrDefault(block =>
+                block.Id == sharedFunction.EntryBlock)!;
+            if (sharedEntry?.Terminator is not { Kind: BehavioralTerminatorKind.ConditionalBranch,
+                    TrueTarget: { } sharedTrueId, FalseTarget: { } sharedFalseId } || sharedTrueId == sharedFalseId)
+                return Refuse("Shared CFG result did not preserve one conditional fixed-diamond entry.");
+            BehavioralBasicBlock sharedTrue = sharedFunction.Blocks.SingleOrDefault(block => block.Id == sharedTrueId)!;
+            BehavioralBasicBlock sharedFalse = sharedFunction.Blocks.SingleOrDefault(block => block.Id == sharedFalseId)!;
+            if (sharedTrue?.Terminator is not { Kind: BehavioralTerminatorKind.Branch, TrueTarget: { } trueJoinId } ||
+                sharedFalse?.Terminator is not { Kind: BehavioralTerminatorKind.Branch, TrueTarget: { } falseJoinId } ||
+                trueJoinId != falseJoinId || sharedFunction.Blocks.All(block => block.Id != trueJoinId))
+                return Refuse("Shared CFG result did not preserve a single common fixed-diamond join.");
+
+            BehavioralBasicBlock sharedJoin = sharedFunction.Blocks.Single(block => block.Id == trueJoinId);
+            string returnValue = sharedJoin.Terminator.ReturnValue!;
+            var liveValues = new HashSet<string>(StringComparer.Ordinal) { returnValue };
+            foreach (BehavioralInstruction instruction in sharedJoin.Instructions.Reverse())
+                if (liveValues.Contains(instruction.Result))
+                    foreach (string operand in instruction.Operands) liveValues.Add(operand);
+            BehavioralBlockArgument[] liveSharedArguments = sharedFunction.BlockArguments
+                .Where(argument => liveValues.Contains(argument.Id)).ToArray();
+            if (liveSharedArguments.Length != mergedLocals.Length)
+                return Refuse("Shared CFG result did not preserve the fixed-diamond live-merge profile.");
+
+            var compatibilityIds = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                [sharedEntry.Id] = "entry",
+                [sharedTrue.Id] = "true",
+                [sharedFalse.Id] = "false",
+                [trueJoinId] = "join"
+            };
+            string? RenameTarget(string? blockId) => blockId is null ? null : compatibilityIds[blockId];
+            BehavioralBasicBlock[] compatibilityBlocks = sharedFunction.Blocks.Select(block => block with
+            {
+                Id = compatibilityIds[block.Id],
+                Terminator = block.Terminator with
+                {
+                    TrueTarget = RenameTarget(block.Terminator.TrueTarget),
+                    FalseTarget = RenameTarget(block.Terminator.FalseTarget)
+                }
+            }).ToArray();
+            BehavioralBlockArgument[] compatibilityArguments = liveSharedArguments.Select(argument =>
+                argument with
+                {
+                    BlockId = compatibilityIds[argument.BlockId],
+                    IncomingByPredecessor = argument.IncomingByPredecessor.ToDictionary(
+                        pair => compatibilityIds[pair.Key], pair => pair.Value, StringComparer.Ordinal)
+                }).ToArray();
+            var compatibilityFunction = sharedFunction with
+            {
+                EntryBlock = "entry",
+                Blocks = compatibilityBlocks,
+                BlockArguments = compatibilityArguments
+            };
+            if (!new BehavioralScalarIrValidator(maxInstructions).Validate(compatibilityFunction, out string? compatibilityError))
+                return Refuse(compatibilityError ?? "Shared CFG result failed fixed-diamond compatibility validation.");
+            return new(compatibilityFunction, null, null);
         }
         catch (OperationCanceledException) { throw; }
         catch (BehavioralExpressionRefusalException exception) { return Refuse(exception.Message); }
