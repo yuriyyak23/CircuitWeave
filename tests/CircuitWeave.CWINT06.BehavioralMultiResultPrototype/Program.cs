@@ -14,8 +14,9 @@ using CircuitWeave.Contracts;
 using CircuitWeave.Frontend.Roslyn.Behavioral;
 using CircuitWeave.HWIR;
 
-// Model-level generic effect-transition checks; no source extraction or HWIR lowering.
-CircuitWeave.CWINT06.BehavioralMultiResultPrototype.BehavioralEffectTransitionPrototypeChecks.Run();
+// Only the pure helper is extracted. The surrounding transition remains model-only.
+var counterCompilation = Compile("public static class Fixture { public static ushort Next(ushort x) => unchecked((ushort)(x + 1)); }", out _);
+CircuitWeave.CWINT06.BehavioralMultiResultPrototype.BehavioralEffectTransitionPrototypeChecks.Run(counterCompilation, Method(counterCompilation, "Next"));
 
 // Normalize only the in-memory synthetic source so its identity survives Git EOL conversion.
 string fixture = """

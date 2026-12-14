@@ -84,7 +84,7 @@ internal sealed record BehavioralEffectEvaluation(string PathId, object ReturnVa
     IReadOnlyDictionary<string, object> State, IReadOnlyList<string> OperationTrace);
 
 /// <summary>Structural checks and a tiny interpreter for the model-level experiment only.</summary>
-internal sealed class BehavioralEffectTransitionPrototypeValidator
+internal sealed class BehavioralEffectTransitionPrototypeValidator(BehavioralHelperBinding? helper = null)
 {
     private const int MaxPredicateValues = 8;
 
@@ -136,6 +136,7 @@ internal sealed class BehavioralEffectTransitionPrototypeValidator
                 !values.TryGetValue(path.ReturnValueId, out BehavioralEffectValue? returnValue) ||
                 returnValue.Type != model.ReturnType ||
                 path.ReturnStateVersions.Count != targets.Count ||
+                path.ReturnStateVersions.Keys.Any(key => !targets.ContainsKey(key)) ||
                 targets.Keys.Any(targetId => !path.ReturnStateVersions.ContainsKey(targetId)))
                 return Refuse("Path identity, result binding, or complete state return binding is invalid.");
 
@@ -240,7 +241,7 @@ internal sealed class BehavioralEffectTransitionPrototypeValidator
         return true;
     }
 
-    private static bool ValidateOperations(IReadOnlyList<BehavioralEffectOperation> operations,
+    private bool ValidateOperations(IReadOnlyList<BehavioralEffectOperation> operations,
         IReadOnlyDictionary<string, BehavioralEffectValue> values,
         IReadOnlyDictionary<string, BehavioralEffectStateTarget> targets,
         Dictionary<string, int> versions, HashSet<string> available,
@@ -253,7 +254,7 @@ internal sealed class BehavioralEffectTransitionPrototypeValidator
             if (operation.Order != index)
                 return Fail("Effect order labels must match their exact list position.", out reason);
 
-            switch (operation)
+            switch (operation is BehavioralHelperCall call ? helper?.Resolve(call) : operation)
             {
                 case BehavioralEffectCompute compute:
                     if (!values.TryGetValue(compute.ResultValueId, out BehavioralEffectValue? computedValue) ||
@@ -286,6 +287,8 @@ internal sealed class BehavioralEffectTransitionPrototypeValidator
                     versions[write.TargetId] = write.OutputVersion;
                     break;
 
+                case null:
+                    return Fail("Unbound helper or unproven fault boundary.", out reason);
                 default:
                     return Fail("Unknown effect operation refuses.", out reason);
             }
@@ -355,7 +358,7 @@ internal sealed class BehavioralEffectTransitionPrototypeValidator
         return true;
     }
 
-    private static bool Execute(IReadOnlyList<BehavioralEffectOperation> operations,
+    private bool Execute(IReadOnlyList<BehavioralEffectOperation> operations,
         IReadOnlyDictionary<string, BehavioralEffectStateTarget> targets,
         IReadOnlyDictionary<string, BehavioralEffectValue> valueDefinitions,
         Dictionary<string, object> state, Dictionary<string, int> versions,
@@ -364,7 +367,7 @@ internal sealed class BehavioralEffectTransitionPrototypeValidator
         refusal = null;
         foreach (BehavioralEffectOperation operation in operations)
         {
-            switch (operation)
+            switch (operation is BehavioralHelperCall call ? helper?.Resolve(call) : operation)
             {
                 case BehavioralEffectCompute compute:
                     if (!Compute(compute.Opcode, compute.OperandValueIds, values, out object? computed) ||
@@ -372,6 +375,8 @@ internal sealed class BehavioralEffectTransitionPrototypeValidator
                         !RuntimeTypeMatches(valueDefinitions[compute.ResultValueId].Type, computed) ||
                         !values.TryAdd(compute.ResultValueId, computed))
                         return Fail("Compute operation could not define its typed result.", out refusal);
+                    if (operation is BehavioralHelperCall invoked)
+                        operationTrace.Add($"Helper:{invoked.Symbol}:{invoked.Fault}");
                     operationTrace.Add($"Compute:{compute.Opcode}:{compute.ResultValueId}");
                     break;
 

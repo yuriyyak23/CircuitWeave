@@ -10,7 +10,7 @@ internal static class BehavioralEffectTransitionPrototypeChecks
     private static readonly BehavioralScalarType Int32 = new("int", 32, true, false);
     private static readonly BehavioralScalarType U16 = new("ushort", 16, false, false);
 
-    public static void Run()
+    public static void Run(Microsoft.CodeAnalysis.Compilation compilation, Microsoft.CodeAnalysis.IMethodSymbol method)
     {
         BehavioralEffectTransitionPrototype carryModel = CreateCarryShapedModel();
         BehavioralEffectTransitionPrototypeValidator validator = new();
@@ -24,9 +24,14 @@ internal static class BehavioralEffectTransitionPrototypeChecks
         CheckBranchLocalReadOracle(validator, branchReadModel);
         CheckBranchLocalReadMutation(validator, branchReadModel);
 
-        BehavioralEffectTransitionPrototype counterModel = CreateEnabledCounterModel();
+        var binding = BehavioralHelperBinding.Bind(compilation, method)
+            ?? throw new InvalidDataException("Expected a total scalar increment helper.");
+        validator = new(binding);
+        BehavioralEffectTransitionPrototype counterModel = CreateEnabledCounterModel(binding);
         Accept(validator, counterModel, "non-8080 enabled-counter/clear");
         CheckCounterOracle(validator, counterModel);
+        CheckHelperMutations(validator, counterModel);
+        Console.WriteLine($"Counter helper={binding.Symbol} semanticSha256={binding.SemanticTextSha256} fault=TotalNonThrowing");
 
         Console.WriteLine("DiagnosticOnly effect-transition prototype PASS; models=carry-shaped,branch-local-read,non8080-counter; stateReadsAndWritesOrdered=true; predicatePartition=true; mutations=passed; actualOpsADC=NotLowered; HWIR=NotRun.");
     }
@@ -92,14 +97,15 @@ internal static class BehavioralEffectTransitionPrototypeChecks
             Byte);
     }
 
-    private static BehavioralEffectTransitionPrototype CreateEnabledCounterModel()
+    private static BehavioralEffectTransitionPrototype CreateEnabledCounterModel(BehavioralHelperBinding binding)
     {
         BehavioralEffectValue[] values =
         [
             new("input.enabled", Bool, BehavioralEffectValueKind.Input),
             new("input.clear", Bool, BehavioralEffectValueKind.Input),
             new("counter.read", U16, BehavioralEffectValueKind.StateRead),
-            new("counter.incremented", U16, BehavioralEffectValueKind.ExistingSsa),
+            new("counter.incremented", U16, BehavioralEffectValueKind.Computed),
+            new("counter.after", U16, BehavioralEffectValueKind.StateRead),
             new("counter.zero", U16, BehavioralEffectValueKind.ExistingSsa)
         ];
         BehavioralEffectPath MakePath(string id, bool clear, bool enabled,
@@ -119,7 +125,12 @@ internal static class BehavioralEffectTransitionPrototypeChecks
             [
                 MakePath("clear-and-enabled", true, true, "counter.zero", 1, true),
                 MakePath("clear-and-disabled", true, false, "counter.zero", 1, true),
-                MakePath("increment", false, true, "counter.incremented", 1, true),
+                new("increment", [new("input.clear", false), new("input.enabled", true)],
+                    [new BehavioralHelperCall(0, binding.Symbol, binding.SemanticTextSha256,
+                         BehavioralHelperFault.TotalNonThrowing, "counter.incremented", ["counter.read"]),
+                     new BehavioralEffectWriteState(1, "fixture.counter", 0, 1, "counter.incremented"),
+                     new BehavioralEffectReadState(2, "fixture.counter", 1, "counter.after")],
+                    new Dictionary<string, int> { ["fixture.counter"] = 1 }, "counter.after"),
                 MakePath("hold", false, false, "counter.read", 0, false)
             ],
             U16);
@@ -258,13 +269,51 @@ internal static class BehavioralEffectTransitionPrototypeChecks
             {
                 ["input.enabled"] = enabled,
                 ["input.clear"] = clear,
-                ["counter.incremented"] = incremented,
                 ["counter.zero"] = (ushort)0
             };
             BehavioralEffectEvaluation evaluated = Evaluate(validator, model, initial, inputs);
-            Require(Equals(evaluated.ReturnValue, expected) &&
+            string path = clear ? (enabled ? "clear-and-enabled" : "clear-and-disabled") :
+                enabled ? "increment" : "hold";
+            Require(evaluated.PathId == path && Equals(evaluated.ReturnValue, expected) &&
                     Equals(evaluated.State["fixture.counter"], expected),
                 "Non-8080 clear/enable model differs from its independent transition oracle.");
+            if (!clear && enabled)
+                Require(evaluated.OperationTrace is ["ReadState:fixture.counter@0", var helper,
+                        "Compute:IncrementU16Unchecked:counter.incremented",
+                        "WriteState:fixture.counter@0->1", "ReadState:fixture.counter@1"] &&
+                    helper.StartsWith("Helper:", StringComparison.Ordinal), "Invalid helper/readback order.");
+            else
+                Require(evaluated.OperationTrace.Count == (clear ? 2 : 1) &&
+                    !evaluated.OperationTrace.Any(op => op.StartsWith("Helper:", StringComparison.Ordinal)),
+                    "Inactive helper was evaluated.");
+        }
+    }
+
+    private static void CheckHelperMutations(BehavioralEffectTransitionPrototypeValidator validator,
+        BehavioralEffectTransitionPrototype model)
+    {
+        var path = model.Paths.Single(p => p.Id == "increment");
+        var call = (BehavioralHelperCall)path.Operations[0];
+        var read = (BehavioralEffectReadState)path.Operations[2];
+        BehavioralEffectTransitionPrototype Change(BehavioralHelperCall helper, BehavioralEffectReadState after) =>
+            model with { Paths = model.Paths.Select(p => p != path ? p : p with
+                { Operations = [helper, path.Operations[1], after] }).ToArray() };
+        Refuse(new(), model, "missing scalar helper binding");
+        Refuse(validator, Change(call with { Symbol = call.Symbol + ".other" }, read), "foreign helper");
+        Refuse(validator, Change(call with { SemanticTextSha256 = new string('0', 64) }, read), "stale body");
+        Refuse(validator, Change(call with { OperandValueIds = ["input.clear"] }, read), "helper input type");
+        Refuse(validator, Change(call, read with { StateVersion = 0 }), "read after write at stale version");
+        foreach (var fault in new[] { BehavioralHelperFault.Unknown, BehavioralHelperFault.MayThrow })
+        {
+            var unsafeModel = Change(call with { Fault = fault }, read);
+            Refuse(validator, unsafeModel, "unproven helper totality");
+            // Refuse the whole model before executing even a path bypassing the call.
+            var state = new Dictionary<string, object> { ["fixture.counter"] = (ushort)9 };
+            Require(!validator.TryEvaluate(unsafeModel, state, new Dictionary<string, object>
+                { ["input.enabled"] = false, ["input.clear"] = true, ["counter.zero"] = (ushort)0 },
+                out var result, out var reason) && result is null &&
+                reason?.Contains("fault boundary", StringComparison.Ordinal) == true &&
+                Equals(state["fixture.counter"], (ushort)9), "Unproven helper escaped preflight.");
         }
     }
 
@@ -289,7 +338,11 @@ internal static class BehavioralEffectTransitionPrototypeChecks
         var carryState = new Dictionary<string, object>(StringComparer.Ordinal)
         { ["fixture.state.carry"] = true, ["fixture.state.pc"] = (ushort)0x1234 };
         BehavioralEffectEvaluation swappedResult = Evaluate(validator, swappedPredicate, carryState, carryInputs);
-        Require(swappedResult.PathId != "carry-true-path" || !Equals(swappedResult.ReturnValue, (byte)0xA5),
+        var original = Evaluate(validator, model, carryState, carryInputs);
+        Require(original.PathId == "carry-true-path" && Equals(original.ReturnValue, (byte)4) &&
+                Equals(original.State["fixture.state.carry"], true) &&
+                swappedResult.PathId == "carry-false-path" && Equals(swappedResult.ReturnValue, (byte)3) &&
+                Equals(swappedResult.State["fixture.state.carry"], false),
             "Independent oracle did not detect the swapped path-predicate mutation.");
 
         BehavioralEffectPath first = model.Paths[0];
