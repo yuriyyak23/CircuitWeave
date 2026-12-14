@@ -78,7 +78,8 @@ internal enum BehavioralEffectComputeOpcode
     AddU8PromoteToI32,
     TruncateI32ToU16Unchecked,
     IncrementU16Unchecked,
-    TruncateU16ToU8Unchecked
+    TruncateU16ToU8Unchecked,
+    BooleanNot
 }
 
 internal sealed record BehavioralEffectReadState(int Order, string TargetId, int StateVersion,
@@ -118,10 +119,13 @@ internal sealed record BehavioralEffectValidationResult(bool Valid, string? Refu
     public static BehavioralEffectValidationResult Refuse(string reason) => new(false, reason);
 }
 
-internal sealed record BehavioralEffectEvaluation(string PathId, object ReturnValue,
+internal sealed record BehavioralEffectEvaluation(string PathId, object? ReturnValue,
     IReadOnlyDictionary<string, object> State, IReadOnlyList<string> OperationTrace,
     IReadOnlyDictionary<string, IReadOnlyList<object>>? Memory = null,
-    IReadOnlyDictionary<string, object>? SsaValues = null);
+    IReadOnlyDictionary<string, object>? SsaValues = null,
+    IReadOnlyDictionary<string, int>? StateVersions = null,
+    IReadOnlyDictionary<string, int>? MemoryVersions = null,
+    bool Completed = true);
 
 /// <summary>Structural checks and a tiny interpreter for the model-level experiment only.</summary>
 internal sealed class BehavioralEffectTransitionPrototypeValidator(BehavioralHelperBinding? helper = null)
@@ -397,8 +401,30 @@ internal sealed class BehavioralEffectTransitionPrototypeValidator(BehavioralHel
         }
 
         List<string> operationTrace = [];
+        BehavioralEffectEvaluation FaultSnapshot(string pathId, BehavioralEffectFault explicitFault)
+        {
+            operationTrace.Add($"Fault:{explicitFault.Kind}:{explicitFault.TargetId}[{explicitFault.Index}]");
+            Dictionary<string, IReadOnlyList<object>> memorySnapshot = memoryTargets.Values.ToDictionary(
+                target => target.Id,
+                target => (IReadOnlyList<object>)memories[MemoryVersionKey(target)]
+                    .Skip(target.ElementOffset).Take(target.ElementCount).Cast<object>().ToArray(),
+                StringComparer.Ordinal);
+            Dictionary<string, int> stateVersionSnapshot = targets.Values.ToDictionary(
+                target => target.Id, target => versions[VersionKey(target)], StringComparer.Ordinal);
+            Dictionary<string, int> memoryVersionSnapshot = memoryTargets.Values.ToDictionary(
+                target => target.Id, target => memoryVersions[MemoryVersionKey(target)], StringComparer.Ordinal);
+            return new(pathId, null, new Dictionary<string, object>(state, StringComparer.Ordinal),
+                operationTrace.ToArray(), memorySnapshot,
+                new Dictionary<string, object>(valueEnvironment, StringComparer.Ordinal),
+                stateVersionSnapshot, memoryVersionSnapshot, Completed: false);
+        }
+
         if (!Execute(model.Prelude, targets, memoryTargets, values, state, regionBits, memories,
-                versions, memoryVersions, valueEnvironment, operationTrace, out fault, out refusal)) return false;
+                versions, memoryVersions, valueEnvironment, operationTrace, out fault, out refusal))
+        {
+            if (fault is { } preludeFault) evaluation = FaultSnapshot("prelude", preludeFault);
+            return false;
+        }
 
         BehavioralEffectPath? selected = null;
         foreach (BehavioralEffectPath path in model.Paths)
@@ -417,7 +443,11 @@ internal sealed class BehavioralEffectTransitionPrototypeValidator(BehavioralHel
         }
         if (selected is null) return Fail("No path matched the runtime predicates.", out refusal);
         if (!Execute(selected.Operations, targets, memoryTargets, values, state, regionBits, memories,
-                versions, memoryVersions, valueEnvironment, operationTrace, out fault, out refusal)) return false;
+                versions, memoryVersions, valueEnvironment, operationTrace, out fault, out refusal))
+        {
+            if (fault is { } pathFault) evaluation = FaultSnapshot(selected.Id, pathFault);
+            return false;
+        }
 
         string resultId = selected.ReturnValueId;
         var finalVersions = selected.ReturnStateVersions;
@@ -439,7 +469,11 @@ internal sealed class BehavioralEffectTransitionPrototypeValidator(BehavioralHel
                 operationTrace.Add($"StatePhi:{target.TargetId}@{version}->{target.OutputVersion}");
             }
             if (!Execute(join.Operations, targets, memoryTargets, values, state, regionBits, memories,
-                    versions, memoryVersions, valueEnvironment, operationTrace, out fault, out refusal)) return false;
+                    versions, memoryVersions, valueEnvironment, operationTrace, out fault, out refusal))
+            {
+                if (fault is { } joinFault) evaluation = FaultSnapshot(join.ValueArgument.BlockId, joinFault);
+                return false;
+            }
             resultId = join.ReturnValueId;
             finalVersions = join.ReturnStateVersions;
         }
@@ -465,7 +499,10 @@ internal sealed class BehavioralEffectTransitionPrototypeValidator(BehavioralHel
             target => (IReadOnlyList<object>)memories[MemoryVersionKey(target)]
                 .Skip(target.ElementOffset).Take(target.ElementCount).Cast<object>().ToArray(), StringComparer.Ordinal);
         evaluation = new BehavioralEffectEvaluation(selected.Id, returnValue, returnedState, operationTrace,
-            returnedMemory, new Dictionary<string, object>(valueEnvironment, StringComparer.Ordinal));
+            returnedMemory, new Dictionary<string, object>(valueEnvironment, StringComparer.Ordinal),
+            targets.Values.ToDictionary(target => target.Id, target => versions[VersionKey(target)], StringComparer.Ordinal),
+            memoryTargets.Values.ToDictionary(target => target.Id,
+                target => memoryVersions[MemoryVersionKey(target)], StringComparer.Ordinal));
         return true;
     }
 
@@ -849,6 +886,10 @@ internal sealed class BehavioralEffectTransitionPrototypeValidator(BehavioralHel
                 values[operands[0]].Type == U16 && result == U16,
             BehavioralEffectComputeOpcode.TruncateU16ToU8Unchecked => operands.Count == 1 &&
                 values[operands[0]].Type == U16 && result == U8,
+        BehavioralEffectComputeOpcode.BooleanNot => operands.Count == 1 &&
+            values[operands[0]].Type.IsBoolean && result.IsBoolean &&
+            values[operands[0]].Type.Width == 1 && result.Width == 1 &&
+            !values[operands[0]].Type.IsSigned && !result.IsSigned,
             _ => false
         };
     }
@@ -877,6 +918,10 @@ internal sealed class BehavioralEffectTransitionPrototypeValidator(BehavioralHel
                 values.TryGetValue(operandIds[0], out object? narrow) && narrow is ushort wordToNarrow:
                 result = unchecked((byte)wordToNarrow);
                 return true;
+        case BehavioralEffectComputeOpcode.BooleanNot when operandIds.Count == 1 &&
+            values.TryGetValue(operandIds[0], out object? boolean) && boolean is bool booleanValue:
+            result = !booleanValue;
+            return true;
             default:
                 return false;
         }

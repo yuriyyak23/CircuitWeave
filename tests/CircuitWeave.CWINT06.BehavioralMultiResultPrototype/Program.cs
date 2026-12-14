@@ -14,6 +14,9 @@ using CircuitWeave.Contracts;
 using CircuitWeave.Frontend.Roslyn.Behavioral;
 using CircuitWeave.HWIR;
 
+CheckSharedScalarTypeRules();
+CircuitWeave.CWINT06.BehavioralMultiResultPrototype.BehavioralScalarOperationCompatibilityChecks.Run();
+
 // Only the pure helper is extracted. The surrounding transition remains model-only.
 var counterCompilation = Compile("public static class Fixture { public static ushort Next(ushort x) => unchecked((ushort)(x + 1)); }", out _);
 CircuitWeave.CWINT06.BehavioralMultiResultPrototype.BehavioralEffectTransitionPrototypeChecks.Run(counterCompilation, Method(counterCompilation, "Next"));
@@ -136,6 +139,40 @@ public static class Fixture
 static void Require(bool condition, string message)
 {
     if (!condition) throw new InvalidOperationException(message);
+}
+
+static void CheckSharedScalarTypeRules()
+{
+    (string ShortName, string Alias, int Width, bool Signed, bool Boolean)[] rows =
+    [
+        ("bool", "global::System.Boolean", 1, false, true),
+        ("sbyte", "global::System.SByte", 8, true, false),
+        ("byte", "global::System.Byte", 8, false, false),
+        ("short", "global::System.Int16", 16, true, false),
+        ("ushort", "global::System.UInt16", 16, false, false),
+        ("char", "global::System.Char", 16, false, false),
+        ("int", "global::System.Int32", 32, true, false),
+        ("uint", "global::System.UInt32", 32, false, false),
+        ("long", "global::System.Int64", 64, true, false),
+        ("ulong", "global::System.UInt64", 64, false, false)
+    ];
+    foreach ((string shortName, string alias, int width, bool signed, bool boolean) in rows)
+    foreach (string name in new[] { shortName, alias })
+    {
+        Require(BehavioralScalarTypeRules.IsCanonical(new(name, width, signed, boolean)),
+            "Shared scalar type rules refused a supported CLR name: " + name);
+        Require(!BehavioralScalarTypeRules.IsCanonical(new(name, width + 1, signed, boolean)) &&
+            !BehavioralScalarTypeRules.IsCanonical(new(name, width, !signed, boolean)) &&
+            !BehavioralScalarTypeRules.IsCanonical(new(name, width, signed, !boolean)),
+            "Shared scalar type rules accepted a mismatched width/sign/Boolean shape: " + name);
+    }
+    Require(!BehavioralScalarTypeRules.IsCanonical(null) &&
+        !BehavioralScalarTypeRules.IsCanonical(new("System.Int32", 32, true, false)),
+        "Shared scalar type rules accepted null or an unsupported CLR identity.");
+    Require(HwType(new("char", 16, false, false)) ==
+        new HwBitVectorType(16, HwSignedness.Unsigned),
+        "char must retain its established unsigned 16-bit materialization.");
+    Console.WriteLine("Shared Behavioral scalar type rules PASS; canonicalNames=20 malformedShapes=60 char=unsigned16");
 }
 
 static CSharpCompilation Compile(string source, out byte[] pe)
@@ -270,21 +307,8 @@ static bool Validate(BehavioralMultiResultFunction function, out string? reason)
 
 static HwBitVectorType HwType(BehavioralScalarType type)
 {
-    bool known = type.ClrType switch
-    {
-        "bool" or "global::System.Boolean" => type.Width == 1 && !type.IsSigned && type.IsBoolean,
-        "byte" or "global::System.Byte" => type.Width == 8 && !type.IsSigned && !type.IsBoolean,
-        "sbyte" or "global::System.SByte" => type.Width == 8 && type.IsSigned && !type.IsBoolean,
-        "short" or "global::System.Int16" => type.Width == 16 && type.IsSigned && !type.IsBoolean,
-        "ushort" or "global::System.UInt16" or "char" or "global::System.Char" =>
-            type.Width == 16 && !type.IsSigned && !type.IsBoolean,
-        "int" or "global::System.Int32" => type.Width == 32 && type.IsSigned && !type.IsBoolean,
-        "uint" or "global::System.UInt32" => type.Width == 32 && !type.IsSigned && !type.IsBoolean,
-        "long" or "global::System.Int64" => type.Width == 64 && type.IsSigned && !type.IsBoolean,
-        "ulong" or "global::System.UInt64" => type.Width == 64 && !type.IsSigned && !type.IsBoolean,
-        _ => false
-    };
-    if (!known) throw new InvalidDataException("Synthetic HWIR bridge refused an unknown CLR scalar type.");
+    if (!BehavioralScalarTypeRules.IsCanonical(type))
+        throw new InvalidDataException("Synthetic HWIR bridge refused an unknown CLR scalar type.");
     return new HwBitVectorType(type.Width, type.IsSigned ? HwSignedness.Signed : HwSignedness.Unsigned);
 }
 

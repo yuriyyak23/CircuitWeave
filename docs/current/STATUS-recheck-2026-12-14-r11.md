@@ -122,3 +122,129 @@ The scalar/CFG replay, Core publisher retention and non-WinUI UIv2 workspace ret
 The r7 pin verifier currently exits 1 because the indexed generic-effect-transition-owner-review-matrix changed. The immutable index expects 8,222 B / SHA-256 7f919e272e29c9f3ab9514af5c6a900752b4288afc52a19eff9e58f4a76b08fe; the current file is 8,874 B / SHA-256 18935798d23837c912967689a68ba0f9a89af55ffc1db303632961c30a67aa7e. Do not edit the historical index. Its self-test exits 0 with eight checks, with two symlink cases skipped.
 
 Three CSR artifacts, 749,220 bytes total, remain RecoveryCandidateOnly. The fourth remains excluded for a SHA mismatch. TempEnv recovery custody includes zero accepted bytes. M0-Q is Blocked, M6-Q/M8-Q are NotRun and overall Qualification is NotEstablished. Missing BoundedRoslyn fixtures and historical HB logs remain unresolved. Owners and exact verifier commands are in [recovery backlog](REGRESSION_RECOVERY_2026-12-14.md). Retry after an owner-reviewed index is built from accepted bytes and clean-host evidence.
+
+## R15 · alias version and disjoint-window checks · 2026-12-14
+
+Core HEAD `52a09992593531843cecb8921f11f1c2e171e0fc`, worktree was clean before this R15 test addition; SDK `11.0.101`. The existing R14 shared memory model now has four more independent cases: a stale read through the other alias after a version increment refuses; WAW through overlapping views advances `0→1→2` and is checked over all 256 byte values; disjoint views on one backing region retain one version chain while preserving the untouched window (256 byte values); and separate backing-region identities remain isolated (values `0, 1, 128, 255`).
+
+~~~powershell
+dotnet restore tests/CircuitWeave.CWINT06.BehavioralMultiResultPrototype --artifacts-path TempEnv/effect-r15/artifacts -v minimal
+# exit 0
+dotnet build tests/CircuitWeave.CWINT06.BehavioralMultiResultPrototype -c Release --no-restore --artifacts-path TempEnv/effect-r15/artifacts -v minimal
+# exit 0; 561 dependency CS1591 warnings, zero errors
+dotnet run --project tests/CircuitWeave.CWINT06.BehavioralMultiResultPrototype -c Release --no-build --no-restore --artifacts-path TempEnv/effect-r15/artifacts
+# exit 0; finite memory PASS: 4096 single-view, 256 alias, 256 WAW, 256 disjoint, 4 separate-region cases
+git diff --check
+# exit 0; working-copy line-ending notice only
+~~~
+
+~~~text
+tests/CircuitWeave.CWINT06.BehavioralMultiResultPrototype/BehavioralEffectFiniteMemoryChecks.cs SHA-256 426af237af915b20d01c7018a1c31ff2f6802fe5b586f1627e4d94b9725ecd83
+TempEnv/effect-r15/artifacts/bin/CircuitWeave.CWINT06.BehavioralMultiResultPrototype/release/CircuitWeave.CWINT06.BehavioralMultiResultPrototype.dll SHA-256 151c259fef9c6ef6f7275b1884ed4c92008084a32ec8bc5392e9ac42b6d30d7f
+~~~
+
+The fixture is still DiagnosticOnly: no production memory schema/admission, source-derived alias proof, initialized-region policy, ports, scheduling, canonical HWIR or RTL. ADR-0020 remains unchanged and `HwMemoryNode` continues to refuse with `HWI0306`.
+
+## R16 · Core schedule-certificate feasibility checker · 2026-12-14
+
+Core HEAD `52a09992593531843cecb8921f11f1c2e171e0fc`; SDK pin `11.0.101`. Added the immutable bounded `ScheduleProblemInput`, exact problem digest, assignment certificate and independent verifier in `src/CircuitWeave.Verification/Scheduling/ScheduleCertificateVerifier.cs`. The checker verifies complete one-to-one assignments, explicit known latency/delay/resource profile, value-dependence latency, explicit effect/control separation, `start(v)-start(u) >= separation - distance*II`, positive II for loop-carried edges, fixed per-instance occupancy in absolute or modulo cycles, zero-distance graph acyclicity, and same-physical-cycle path delay against the declared period. It refuses unknown latency/delay/resource models, non-unit issue intervals (only interval 1 is supported), malformed/stale certificates, resource-instance/precedence mutations, unsupported zero-distance cycles, and delay overflow. The certificate is feasibility-only: no scheduler, SSP/native adapter, source-derived problem builder or persisted format was added.
+
+Focused C# fixtures cover a parallel dependency diamond, capacity-one/two-instance sharing, nonpipelined occupancy, modulo resource overlap, a distance-one recurrence, same-cycle period boundary/overflow, a positive-distance edge with zero effective cycle delta and modulo delay boundary/over-period refusal, explicit effect order, stale digest, missing/duplicate assignments and refusal mutations. On SDK 11.0.101, the first isolated build exited 1 because restore assets did not exist; restore exited 0, root build exited 0, and runner exited 0. The independent agent then performed its own isolated restore/build/run, all exit 0; its clean build reported 1,525 warnings and zero errors. The runner printed `resourceCases=11 recurrence=2 timing=5 moduloTiming=2 effectOrder=2 refusalCases=21`. The root incremental build reported zero warnings/errors; an earlier initial compile had two constructor-arity errors, fixed before successful builds. The current C# verifier was not wired to the existing pinned Python SSP CLI fixture. It fixes one interchangeable unit per resource-bound assignment; it refuses issue intervals other than 1 and does not model alternative assignments, ports/banks, storage lifetimes, proven guard exclusivity, memory port conflicts, source behavior, or physical timing. This is `FeasibilityOnly/DiagnosticOnly`, not S5 completion.
+
+~~~powershell
+dotnet restore tests/CircuitWeave.CWINT06.ScheduleCertificate/CircuitWeave.CWINT06.ScheduleCertificate.csproj --artifacts-path TempEnv/schedule-r1-agent2/artifacts -v minimal
+dotnet build tests/CircuitWeave.CWINT06.ScheduleCertificate/CircuitWeave.CWINT06.ScheduleCertificate.csproj -c Release --no-restore --artifacts-path TempEnv/schedule-r1-agent2/artifacts -v minimal
+dotnet run --project tests/CircuitWeave.CWINT06.ScheduleCertificate/CircuitWeave.CWINT06.ScheduleCertificate.csproj -c Release --no-build --no-restore --artifacts-path TempEnv/schedule-r1-agent2/artifacts
+~~~
+
+~~~text
+src/CircuitWeave.Verification/Scheduling/ScheduleCertificateVerifier.cs SHA-256 23b6d411e47ead26bd4fe0b805a7f7c5a4d6082288832ef2e38cafe71595cca8
+tests/CircuitWeave.CWINT06.ScheduleCertificate/Program.cs SHA-256 d241e7b8851e31dfbe1ede7eab82bf5b64bceb38ecf4170b289b4d58f88b9719
+tests/CircuitWeave.CWINT06.ScheduleCertificate/CircuitWeave.CWINT06.ScheduleCertificate.csproj SHA-256 07f2d40fb098bfed8a72f22764f5e90e87c77a2aa4ca348a6957f5ecd2584fed
+focused runner DLL SHA-256 2f6d8211409d53d4baf6f8603e4d23f9218e50b5762dc6a276b947b3960d7dca
+R15 distinct-value WAW fixture SHA-256 d56532d660a2e928cfe2e7ff6a4c88e0d947966c943eb7ea7c2f31bd2cedaa4a
+R15 runner DLL SHA-256 74978936fc00aff74235284bb365cd340c03cb4cd0b382fc17e3e1447a2770a8
+~~~
+
+S5 remains incomplete and proposed. The pinned CIRCT 1.160.0 SSP CLI feasibility receipt remains separate; no claim is made that this C# checker validates the actual CIRCT output or that CIRCT is selected for production.
+
+## R17 · partial fault snapshots in the diagnostic effect model · 2026-12-14
+
+Core HEAD `52a09992593531843cecb8921f11f1c2e171e0fc`; SDK `11.0.101`. The test-only `BehavioralEffectTransitionPrototype` now returns an explicit incomplete evaluation snapshot when an execution-time bounds fault occurs. The snapshot contains state and memory values, per-target state/memory versions, SSA values and ordered trace with a fault marker; successful evaluations remain marked completed. Structural refusal remains distinct and does not produce a partial execution snapshot.
+
+The focused transition check compares C# `byte[]` behavior with ordered effects in both directions. `WriteState → WriteMemory → bounds fault` preserves the already-applied state and memory updates at version 1; `bounds fault → WriteState → WriteMemory` retains the initial values at version 0. Both leave the caller-owned memory image unchanged. Existing out-of-bounds read/write and view-relative fault checks now assert the partial snapshot and exact fault marker. A prior runner attempt exposed an incorrect expectation in the existing view-relative case; that assertion was corrected, then the full runner passed. Restore exited 0; the first build attempt exited 1 because the isolated assets file was absent; after restore, Release build exited 0 with zero errors. An independent tester also completed isolated restore/build/run with exit codes 0/0/0; its clean build had 561 dependency warnings and zero errors. After a whitespace-only cleanup, the root rebuilt with zero warnings/errors and reran the full suite with exit 0. This remains `DiagnosticOnly`: it does not define a production exception/partial-write contract, add exceptional CFG successors, or authorize BIR/HWIR admission.
+
+~~~powershell
+dotnet restore tests/CircuitWeave.CWINT06.BehavioralMultiResultPrototype/CircuitWeave.CWINT06.BehavioralMultiResultPrototype.csproj --artifacts-path TempEnv/effect-partial-fault-r1/artifacts -v:q
+# exit 0
+dotnet build tests/CircuitWeave.CWINT06.BehavioralMultiResultPrototype/CircuitWeave.CWINT06.BehavioralMultiResultPrototype.csproj -c Release --no-restore --artifacts-path TempEnv/effect-partial-fault-r1/artifacts -v:q -clp:ErrorsOnly
+# exit 0; zero errors
+dotnet run --project tests/CircuitWeave.CWINT06.BehavioralMultiResultPrototype/CircuitWeave.CWINT06.BehavioralMultiResultPrototype.csproj -c Release --no-build --no-restore --artifacts-path TempEnv/effect-partial-fault-r1/artifacts
+# exit 0; finite memory: 4,096 single-view + alias/WAW/disjoint/separate-region matrices, plus full synthetic CFG suite
+~~~
+
+~~~text
+tests/CircuitWeave.CWINT06.BehavioralMultiResultPrototype/Experimental/BehavioralEffectTransitionPrototype.cs SHA-256 C2C062123A2945E52FAC1361F6188CE3F36169E433F8C8B3D340817692B41B91
+tests/CircuitWeave.CWINT06.BehavioralMultiResultPrototype/BehavioralEffectFiniteMemoryChecks.cs SHA-256 BAC26427488CB15173E02410C9F8734B5A7DE7957324A818BA009DD35AD38757
+focused runner DLL SHA-256 8F834F8C7E8F2C95D01B2BC127B5573763249C923299D510A9BAD53FDC3AC9B7
+compatibility-matrix payload SHA-256 2F8506685D9E1219AB4A2718D6905C18F5A0E016D32F2DA83681BA97707F1ADF
+~~~
+
+## R18 · shared typed scalar shape rules · 2026-12-14
+
+Core HEAD `52a09992593531843cecb8921f11f1c2e171e0fc`; SDK `11.0.101`. Extracted the exact CLR-name→width/signedness/Boolean-shape table into internal `BehavioralScalarTypeRules` and reused it from the scalar BIR validator, multi-result validator, HWIR materializer and synthetic test bridge. The accepted ten CLR types and their `global::System.*` aliases remain unchanged; `char` still materializes as unsigned 16-bit. A direct matrix accepts all 20 names and refuses 60 malformed width/sign/Boolean combinations plus null and unsupported `System.Int32`. The effect-transition model retains its narrower local policy and was not broadened.
+
+On SDK `11.0.101`, `dotnet restore src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj` exited 0; Release build exited 0 with 1,848 warnings and zero errors. The isolated `BehavioralMultiResultPrototype` restore/build/full runner exited 0/0/0; clean build had 561 dependency warnings and zero errors; root Release build also reported 561 warnings and zero errors. The runner printed `canonicalNames=20 malformedShapes=60 char=unsigned16` and passed the full CFG/effect suite. The Core NodeBuildEvidence V2 reader fixture also restored/built/ran 0/0/0; the new consistent duplicate `/analyzerconfig` response operand was refused. Its initial clean build had 4,606 warnings and zero errors; after adding an exact-refusal-text assertion, the final Release build had 1,803 warnings and zero errors, and the runner exited 0. Marker: `shared refusal matrix=38; additional duplicate response operand refused`. This remains diagnostic/readers-only: no producer capture, same-run Csc consumption, source admission, serialization or HWIR contract changed.
+
+~~~text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarTypeRules.cs SHA-256 0C55FE20D695786E8C90D0B2E43C6428A0269E6B0F0B5B6E2F870351B46A78F3
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarIrValidator.cs SHA-256 451124430C0CB554BF3575C95D9EC9C51349E8ABAA36E34CE5E52DE913BF2FEF
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralMultiResultIr.cs SHA-256 4C9EDAC103C286E6B248111B492E940908D70751D282040D1D07B1F97E2DFF6C
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralFunctionHwirMaterializer.cs SHA-256 C7CC1203AB522FC714C85133365C9BCF80B83EF7FB2F612691F2D0CC7960F546
+tests/CircuitWeave.CWINT06.BehavioralMultiResultPrototype/Program.cs SHA-256 8E4DC5C121A7071D59C43B61D52D883D4B6C038E3A3513B3BB49EE5DB722D7F5
+BehavioralMultiResultPrototype runner DLL SHA-256 79D92893CF0F2904E5FC45857D86E869A7BC0C44AC357E84D37BEDAEA1E86C34
+tests/CircuitWeave.NodeBuildEvidenceV2.Tests/Program.cs SHA-256 A61B3DDB15C8675EA6FDF1126ABE708B1BBE67A9D571CE2BE8CCD0A4BA978FF3
+NodeBuildEvidenceV2 reader runner DLL SHA-256 3BFA0226D9F2C17289234A9BF8E03E82C2A90813A680B2AC431CCFFEE822A5D6
+~~~
+
+## R19 · Boolean NOT and non-8080 toggle FSM · 2026-12-14
+
+Core HEAD `52a09992593531843cecb8921f11f1c2e171e0fc`; SDK `11.0.101`. Extended the test-only ordered effect model with a typed unary Boolean NOT operation and a small toggle/hold FSM. The model reads one Boolean state target at version 0; the `step=true` path computes `!state` and writes version 1, while `step=false` returns the unchanged state at version 0. An independent next-state check covers all four initial-state/step combinations and checks the chosen path, return/state values, and version. A result-type mutation is refused.
+
+This is `DiagnosticOnly`: it adds no source extraction, general production BIR route, temporal reset/enable/clock/commit contract, HWIR wire change, or RTL claim. On SDK `11.0.101`, both root and independent isolated restore/build/run exited `0/0/0`. The root Release build reported 561 warnings and zero errors. Both runners printed the R19 toggle marker and final effect-transition PASS marker. The compatibility-matrix payload was 10,197 bytes in both runs, but its `compiledPe.sha256` differs (`405d8797…` root, `c2d8bd75…` independent), consistent with emitted PE/MVID nondeterminism; it is not pinned as a replay-stable artifact.
+
+~~~powershell
+dotnet restore tests/CircuitWeave.CWINT06.BehavioralMultiResultPrototype/CircuitWeave.CWINT06.BehavioralMultiResultPrototype.csproj --artifacts-path TempEnv/r19-toggle-fsm/artifacts -v:q
+# exit 0
+dotnet build tests/CircuitWeave.CWINT06.BehavioralMultiResultPrototype/CircuitWeave.CWINT06.BehavioralMultiResultPrototype.csproj -c Release --no-restore --artifacts-path TempEnv/r19-toggle-fsm/artifacts -v:q -clp:ErrorsOnly
+# exit 0; 561 warnings, zero errors
+dotnet run --project tests/CircuitWeave.CWINT06.BehavioralMultiResultPrototype/CircuitWeave.CWINT06.BehavioralMultiResultPrototype.csproj -c Release --no-build --no-restore --artifacts-path TempEnv/r19-toggle-fsm/artifacts
+# root and independent runs exit 0; toggle marker: vectors=4; versionedWrite=true; holdVersion=0; wrong-result-type refusal passed
+~~~
+
+The independent tester used the same restore/build/run sequence with `--artifacts-path TempEnv/r19-independent/artifacts`; each command exited 0. Its clean Release build reported 561 warnings and zero errors.
+
+~~~text
+tests/CircuitWeave.CWINT06.BehavioralMultiResultPrototype/Experimental/BehavioralEffectTransitionPrototype.cs SHA-256 4BAC8A9EED6E2ED2E2A6700E68B0A10738AF1F3336076328390ED7A84FA0ABC9
+tests/CircuitWeave.CWINT06.BehavioralMultiResultPrototype/BehavioralEffectTransitionPrototypeChecks.cs SHA-256 89AC3336E39AE298C952B2C0F0B5538175EA60AC949534C6EEC35D4B033337FB
+tests/CircuitWeave.CWINT06.BehavioralMultiResultPrototype/Program.cs SHA-256 8E4DC5C121A7071D59C43B61D52D883D4B6C038E3A3513B3BB49EE5DB722D7F5
+independent runner DLL SHA-256 BC987384066570BEC9904A611E2EC7EF4EEF54F3F4CCF0CEFDBA76F4A05C2B01
+~~~
+
+## R20 · shared Add/Convert typed rules and compatibility matrix · 2026-12-14
+
+Core HEAD `52a09992593531843cecb8921f11f1c2e171e0fc`; SDK `11.0.101`. Added the partial `BehavioralScalarOperationRules` helper for the initial Add and Convert rows. Scalar BIR and diagnostic HWIR materialization now use the same typed shape/conversion calculation; the multi-result validator inherits scalar rules, and the synthetic effect interpreter remains separate. The static property rows say only what this scalar model establishes: Add is binary and Convert unary, each returns one value with no explicit state/memory effects; overflow/fault semantics and production profile admission are not encoded.
+
+The diagnostic matrix contains nine canonical numeric Add rows and 81 numeric Convert source/destination pairs, each validated through scalar BIR, a two-output multi-result graph, and a one-block CFG. It checks refusal for mixed Add operand types, wrong arity/result type, Boolean Add, wrong/missing Convert kind, extra Convert operand, Boolean conversion in scalar BIR, and malformed multi-result operations. The existing diagnostic materializer retains its prior Boolean-bit conversion behavior for the selected-carry CFG (`bool → int` zero-extend); scalar BIR still refuses Boolean conversions. This profile difference is explicit and is not an admission change. Checked overflow, source fault behavior and general profile applicability remain `NotEstablished`.
+
+At the time this receipt was drafted, the focused runner printed `DiagnosticOnly Add/Convert compatibility matrix PASS; addRows=9; convertRows=81; scalarBIR=Passed; multiResult=Passed; cfg=Passed; boolToInt=materializer-only; effectOverflowFaultProfile=NotEstablished`; the subsequent full-run completion and independent replay were still pending. Exact final exits, clean-run warning count, source/DLL pins, and any replay variation will be appended after those runs complete.
+
+The scoped commands are:
+
+~~~powershell
+dotnet restore tests/CircuitWeave.CWINT06.BehavioralMultiResultPrototype/CircuitWeave.CWINT06.BehavioralMultiResultPrototype.csproj --artifacts-path TempEnv/r20-op-matrix/artifacts -v:q
+dotnet build tests/CircuitWeave.CWINT06.BehavioralMultiResultPrototype/CircuitWeave.CWINT06.BehavioralMultiResultPrototype.csproj -c Release --no-restore --artifacts-path TempEnv/r20-op-matrix/artifacts -v:q -clp:ErrorsOnly
+dotnet run --project tests/CircuitWeave.CWINT06.BehavioralMultiResultPrototype/CircuitWeave.CWINT06.BehavioralMultiResultPrototype.csproj -c Release --no-build --no-restore --artifacts-path TempEnv/r20-op-matrix/artifacts
+~~~
+
+This remains a diagnostic compatibility experiment. It does not declare checked/unchecked source operation semantics, add effect-model Add/Convert support, alter canonical HWIR, or authorize production admission.

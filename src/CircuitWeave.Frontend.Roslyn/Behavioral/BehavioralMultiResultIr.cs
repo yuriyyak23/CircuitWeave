@@ -26,7 +26,7 @@ internal sealed class BehavioralMultiResultIrValidator(int maxInstructions = 256
             function.SemanticTextSha256 is not { Length: 64 } hash ||
             hash.Any(character => character is not (>= '0' and <= '9' or >= 'a' and <= 'f')) ||
             function.Parameters.Count > 64 ||
-            function.Parameters.Any(parameter => parameter is null || !CanonicalScalarType(parameter)) ||
+            function.Parameters.Any(parameter => parameter is null || !BehavioralScalarTypeRules.IsCanonical(parameter)) ||
             function.Instructions.Count is < 1 || function.Instructions.Count > maxInstructions ||
             function.Outputs.Count is < 2 || function.Outputs.Count > maxResults)
             return Fail("Multi-result function identity or graph bounds are invalid.", out reason);
@@ -49,26 +49,6 @@ internal sealed class BehavioralMultiResultIrValidator(int maxInstructions = 256
                 argument.Type != function.Parameters[ordinal] || !argumentOrdinals.Add(ordinal))
                 return Fail("Argument ordinal/type does not match the ordered parameter signature.", out reason);
         return true;
-    }
-
-    private static bool CanonicalScalarType(BehavioralScalarType type)
-    {
-        (int Width, bool Signed, bool Boolean)? expected = type.ClrType switch
-        {
-            "bool" or "global::System.Boolean" => (1, false, true),
-            "sbyte" or "global::System.SByte" => (8, true, false),
-            "byte" or "global::System.Byte" => (8, false, false),
-            "short" or "global::System.Int16" => (16, true, false),
-            "ushort" or "global::System.UInt16" => (16, false, false),
-            "char" or "global::System.Char" => (16, false, false),
-            "int" or "global::System.Int32" => (32, true, false),
-            "uint" or "global::System.UInt32" => (32, false, false),
-            "long" or "global::System.Int64" => (64, true, false),
-            "ulong" or "global::System.UInt64" => (64, false, false),
-            _ => null
-        };
-        return expected is { } shape && type.Width == shape.Width &&
-            type.IsSigned == shape.Signed && type.IsBoolean == shape.Boolean;
     }
 
     private static bool Fail(string message, out string? reason) { reason = message; return false; }

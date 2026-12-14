@@ -23,9 +23,9 @@ internal sealed class BehavioralScalarIrValidator(int maxInstructions = 256)
     {
         reason = null;
         if (string.IsNullOrWhiteSpace(function.ExactSymbol) || !IsLowerHexSha256(function.SemanticTextSha256) ||
-            function.Parameters.Count > 64 || function.Parameters.Any(parameter => !CanonicalType(parameter)) ||
+            function.Parameters.Count > 64 || function.Parameters.Any(parameter => !BehavioralScalarTypeRules.IsCanonical(parameter)) ||
             function.Blocks.Count != 4 || function.BlockArguments.Count is < 1 or > 8 ||
-            function.EntryBlock != "entry" || !CanonicalType(function.ReturnType))
+            function.EntryBlock != "entry" || !BehavioralScalarTypeRules.IsCanonical(function.ReturnType))
             return Fail("Only the bounded entry/true/false/join CFG is supported.", out reason);
         var blocks = function.Blocks.ToDictionary(b => b.Id, StringComparer.Ordinal);
         if (blocks.Count != 4 || !blocks.ContainsKey("entry") || !blocks.ContainsKey("true") ||
@@ -39,7 +39,7 @@ internal sealed class BehavioralScalarIrValidator(int maxInstructions = 256)
             foreach (BehavioralInstruction instruction in block.Instructions)
             {
                 if (++instructionCount > maxInstructions || string.IsNullOrWhiteSpace(instruction.Result) ||
-                    !CanonicalType(instruction.Type) || instruction.Origin.Start < 0 || instruction.Origin.Length < 0 ||
+                    !BehavioralScalarTypeRules.IsCanonical(instruction.Type) || instruction.Origin.Start < 0 || instruction.Origin.Length < 0 ||
                     definitions.ContainsKey(instruction.Result) || instruction.Operands.Any(o => !visible.ContainsKey(o)) ||
                     !SignatureValid(instruction, visible) || !InstructionMetadataValid(instruction, visible) ||
                     (instruction.Opcode == BehavioralOpcode.Argument &&
@@ -67,7 +67,7 @@ internal sealed class BehavioralScalarIrValidator(int maxInstructions = 256)
         {
             if (merge.BlockId != "join" || string.IsNullOrWhiteSpace(merge.Id) ||
                 definitions.ContainsKey(merge.Id) || !blockArgumentIds.Add(merge.Id) ||
-                !CanonicalType(merge.Type) || merge.IncomingByPredecessor.Count != 2 ||
+                !BehavioralScalarTypeRules.IsCanonical(merge.Type) || merge.IncomingByPredecessor.Count != 2 ||
                 !merge.IncomingByPredecessor.TryGetValue("true", out string? trueValue) ||
                 !merge.IncomingByPredecessor.TryGetValue("false", out string? falseValue) ||
                 !trueValues.TryGetValue(trueValue, out BehavioralScalarType? trueType) || trueType != merge.Type ||
@@ -112,9 +112,9 @@ internal sealed class BehavioralScalarIrValidator(int maxInstructions = 256)
     {
         reason = null;
         if (string.IsNullOrWhiteSpace(function.ExactSymbol) || !IsLowerHexSha256(function.SemanticTextSha256) ||
-            function.Parameters.Count > 64 || function.Parameters.Any(parameter => !CanonicalType(parameter)) ||
+            function.Parameters.Count > 64 || function.Parameters.Any(parameter => !BehavioralScalarTypeRules.IsCanonical(parameter)) ||
             function.Blocks.Count is < 1 or > 64 || function.BlockArguments.Count > maxInstructions ||
-            string.IsNullOrWhiteSpace(function.EntryBlock) || !CanonicalType(function.ReturnType))
+            string.IsNullOrWhiteSpace(function.EntryBlock) || !BehavioralScalarTypeRules.IsCanonical(function.ReturnType))
             return Fail("Generic bounded CFG identity, signature, or graph budget is invalid.", out reason);
         if (function.Blocks.Any(block => string.IsNullOrWhiteSpace(block.Id)) ||
             function.Blocks.Select(block => block.Id).Distinct(StringComparer.Ordinal).Count() != function.Blocks.Count)
@@ -221,7 +221,7 @@ internal sealed class BehavioralScalarIrValidator(int maxInstructions = 256)
         {
             if (string.IsNullOrWhiteSpace(argument.Id) || !blocks.ContainsKey(argument.BlockId) ||
                 argument.BlockId == function.EntryBlock || predecessors[argument.BlockId].Count < 2 ||
-                !CanonicalType(argument.Type) || !definitionIds.Add(argument.Id) ||
+                !BehavioralScalarTypeRules.IsCanonical(argument.Type) || !definitionIds.Add(argument.Id) ||
                 !argument.IncomingByPredecessor.Keys.ToHashSet(StringComparer.Ordinal).SetEquals(predecessors[argument.BlockId]))
                 return Fail("Generic block argument identity, type, or exact predecessor-key set is invalid.", out reason);
             argumentsByBlock[argument.BlockId].Add(argument);
@@ -257,7 +257,7 @@ internal sealed class BehavioralScalarIrValidator(int maxInstructions = 256)
             foreach (BehavioralInstruction instruction in blocks[id].Instructions)
             {
                 if (++instructionCount > maxInstructions || string.IsNullOrWhiteSpace(instruction.Result) ||
-                    !CanonicalType(instruction.Type) || instruction.Origin.Start < 0 || instruction.Origin.Length < 0 ||
+                    !BehavioralScalarTypeRules.IsCanonical(instruction.Type) || instruction.Origin.Start < 0 || instruction.Origin.Length < 0 ||
                     !definitionIds.Add(instruction.Result) || instruction.Operands.Any(operand => !visible.ContainsKey(operand)) ||
                     !SignatureValid(instruction, visible) || !InstructionMetadataValid(instruction, visible))
                     return Fail("Generic CFG instruction identity, dominance, signature, metadata, or budget is invalid.", out reason);
@@ -293,8 +293,8 @@ internal sealed class BehavioralScalarIrValidator(int maxInstructions = 256)
     {
         reason = null;
         if (string.IsNullOrWhiteSpace(function.ExactSymbol) || !IsLowerHexSha256(function.SemanticTextSha256) ||
-            function.Parameters.Count > 64 || function.Parameters.Any(parameter => !CanonicalType(parameter)) ||
-            function.EntryBlock != "entry" || !CanonicalType(function.ReturnType) ||
+            function.Parameters.Count > 64 || function.Parameters.Any(parameter => !BehavioralScalarTypeRules.IsCanonical(parameter)) ||
+            function.EntryBlock != "entry" || !BehavioralScalarTypeRules.IsCanonical(function.ReturnType) ||
             function.Blocks.Count != 6 || function.Blocks.Any(block => string.IsNullOrWhiteSpace(block.Id)) ||
             function.Blocks.Select(block => block.Id).Distinct(StringComparer.Ordinal).Count() != 6)
             return Fail("Nested assignment-join identity, signature, or six-block bound is invalid.", out reason);
@@ -419,7 +419,7 @@ internal sealed class BehavioralScalarIrValidator(int maxInstructions = 256)
             foreach (BehavioralInstruction instruction in block.Instructions)
             {
                 if (++instructionCount > maxInstructions || string.IsNullOrWhiteSpace(instruction.Result) ||
-                    !CanonicalType(instruction.Type) || instruction.Origin.Start < 0 || instruction.Origin.Length < 0 ||
+                    !BehavioralScalarTypeRules.IsCanonical(instruction.Type) || instruction.Origin.Start < 0 || instruction.Origin.Length < 0 ||
                     !allDefinitions.Add(instruction.Result) || instruction.Operands.Any(operand => !visible.ContainsKey(operand)) ||
                     !SignatureValid(instruction, visible) || !InstructionMetadataValid(instruction, visible))
                     return Fail("Nested CFG instruction identity, dominance, signature, metadata, or budget is invalid.", out reason);
@@ -443,7 +443,7 @@ internal sealed class BehavioralScalarIrValidator(int maxInstructions = 256)
                 return Fail("Every branch predicate must be a visible canonical Boolean value.", out reason);
         }
         BehavioralBlockArgument joinArgument = function.BlockArguments[0];
-        if (string.IsNullOrWhiteSpace(joinArgument.Id) || !CanonicalType(joinArgument.Type) ||
+        if (string.IsNullOrWhiteSpace(joinArgument.Id) || !BehavioralScalarTypeRules.IsCanonical(joinArgument.Type) ||
             !allDefinitions.Add(joinArgument.Id) ||
             !joinArgument.IncomingByPredecessor.Keys.ToHashSet(StringComparer.Ordinal).SetEquals(predecessors[join.Id]))
             return Fail("Join argument identity/type or predecessor-key set is invalid.", out reason);
@@ -464,8 +464,8 @@ internal sealed class BehavioralScalarIrValidator(int maxInstructions = 256)
     {
         reason = null;
         if (string.IsNullOrWhiteSpace(function.ExactSymbol) || !IsLowerHexSha256(function.SemanticTextSha256) ||
-            function.Parameters.Count > 64 || function.Parameters.Any(parameter => !CanonicalType(parameter)) ||
-            function.Blocks.Count is < 1 or > 64 || function.EntryBlock != "entry" || !CanonicalType(function.ReturnType))
+            function.Parameters.Count > 64 || function.Parameters.Any(parameter => !BehavioralScalarTypeRules.IsCanonical(parameter)) ||
+            function.Blocks.Count is < 1 or > 64 || function.EntryBlock != "entry" || !BehavioralScalarTypeRules.IsCanonical(function.ReturnType))
             return Fail("Pure branch-return CFG identity, bounds, signature, or digest is invalid.", out reason);
 
         if (function.Blocks.Any(block => string.IsNullOrWhiteSpace(block.Id)) ||
@@ -493,7 +493,7 @@ internal sealed class BehavioralScalarIrValidator(int maxInstructions = 256)
             foreach (BehavioralInstruction instruction in block.Instructions)
             {
                 if (++instructionCount > maxInstructions || string.IsNullOrWhiteSpace(instruction.Result) ||
-                    !CanonicalType(instruction.Type) || instruction.Origin.Start < 0 || instruction.Origin.Length < 0 ||
+                    !BehavioralScalarTypeRules.IsCanonical(instruction.Type) || instruction.Origin.Start < 0 || instruction.Origin.Length < 0 ||
                     globalDefinitions.ContainsKey(instruction.Result) || instruction.Operands.Any(operand => !visible.ContainsKey(operand)) ||
                     !SignatureValid(instruction, visible) || !InstructionMetadataValid(instruction, visible))
                     return Fail("Branch-return instruction identity, dominance, signature, metadata, or budget is invalid.", out reason);
@@ -596,7 +596,7 @@ internal sealed class BehavioralScalarIrValidator(int maxInstructions = 256)
         foreach (BehavioralInstruction instruction in instructions)
         {
             if (string.IsNullOrWhiteSpace(instruction.Result) || instruction.Type.Width is < 1 or > 64 ||
-                !CanonicalType(instruction.Type) ||
+                !BehavioralScalarTypeRules.IsCanonical(instruction.Type) ||
                 instruction.Origin.Start < 0 || instruction.Origin.Length < 0 || values.ContainsKey(instruction.Result))
                 return Fail("Duplicate identity, invalid type width, or invalid origin.", out reason);
             if (instruction.Operands.Any(operand => !values.ContainsKey(operand)))
@@ -627,29 +627,9 @@ internal sealed class BehavioralScalarIrValidator(int maxInstructions = 256)
                 return Fail("Nonconversion instruction carries conversion metadata.", out reason);
             values.Add(instruction.Result, instruction.Type);
         }
-        if (!CanonicalType(returnType) || !values.TryGetValue(returnValue, out BehavioralScalarType? actual) || actual != returnType)
+        if (!BehavioralScalarTypeRules.IsCanonical(returnType) || !values.TryGetValue(returnValue, out BehavioralScalarType? actual) || actual != returnType)
             return Fail("Return value is undefined or differs from the function return type.", out reason);
         return true;
-    }
-
-    private static bool CanonicalType(BehavioralScalarType type)
-    {
-        (int Width, bool Signed, bool Boolean)? expected = type.ClrType switch
-        {
-            "bool" or "global::System.Boolean" => (1, false, true),
-            "sbyte" or "global::System.SByte" => (8, true, false),
-            "byte" or "global::System.Byte" => (8, false, false),
-            "short" or "global::System.Int16" => (16, true, false),
-            "ushort" or "global::System.UInt16" => (16, false, false),
-            "char" or "global::System.Char" => (16, false, false),
-            "int" or "global::System.Int32" => (32, true, false),
-            "uint" or "global::System.UInt32" => (32, false, false),
-            "long" or "global::System.Int64" => (64, true, false),
-            "ulong" or "global::System.UInt64" => (64, false, false),
-            _ => null
-        };
-        return expected is { } shape && type.Width == shape.Width &&
-            type.IsSigned == shape.Signed && type.IsBoolean == shape.Boolean;
     }
 
     private static bool IsLowerHexSha256(string? value) => value is { Length: 64 } &&
@@ -664,8 +644,12 @@ internal sealed class BehavioralScalarIrValidator(int maxInstructions = 256)
             case BehavioralOpcode.Argument: return Arity(0) && i.ConstantBits is null;
             case BehavioralOpcode.Constant: return Arity(0);
             case BehavioralOpcode.Copy: return Arity(1) && Operand(0) == i.Type;
-            case BehavioralOpcode.Convert: return Arity(1) && !Operand(0).IsBoolean && !i.Type.IsBoolean;
-            case BehavioralOpcode.Add: case BehavioralOpcode.Subtract: case BehavioralOpcode.Multiply:
+            case BehavioralOpcode.Convert: return Arity(1) && i.ConversionKind is { } conversion &&
+                BehavioralScalarOperationRules.IsConversionSignature(Operand(0), i.Type, conversion);
+            case BehavioralOpcode.Add:
+                return BehavioralScalarOperationRules.IsAddSignature(
+                    i.Operands.Select(operand => values[operand]).ToArray(), i.Type);
+            case BehavioralOpcode.Subtract: case BehavioralOpcode.Multiply:
             case BehavioralOpcode.BitwiseAnd: case BehavioralOpcode.BitwiseOr: case BehavioralOpcode.BitwiseXor:
                 return Arity(2) && Operand(0) == Operand(1) && Operand(0) == i.Type && !i.Type.IsBoolean;
             case BehavioralOpcode.ShiftLeft: case BehavioralOpcode.ShiftRight:
@@ -717,12 +701,7 @@ internal sealed class BehavioralScalarIrValidator(int maxInstructions = 256)
         if (instruction.Operands.Count != 1 || !values.TryGetValue(instruction.Operands[0], out BehavioralScalarType? source) ||
             source.IsBoolean || instruction.Type.IsBoolean)
             return false;
-        BehavioralConversionKind expected = instruction.Type.Width > source.Width
-            ? source.IsSigned ? BehavioralConversionKind.SignExtend : BehavioralConversionKind.ZeroExtend
-            : instruction.Type.Width < source.Width
-                ? BehavioralConversionKind.Truncate
-                : BehavioralConversionKind.Reinterpret;
-        return kind == expected;
+        return BehavioralScalarOperationRules.IsConversionSignature(source, instruction.Type, kind);
     }
 
     private static bool Fail(string message, out string? reason) { reason = message; return false; }

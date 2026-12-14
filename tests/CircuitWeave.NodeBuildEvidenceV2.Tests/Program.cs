@@ -49,6 +49,40 @@ foreach (JsonObject row in multiConfigRows.Select(node => node!.AsObject()))
     Require((string?)row["sha256"] == Sha(bytes) && (int?)row["byteLength"] == bytes.Length,
         "two-AnalyzerConfig row is not pinned to its retained bytes: " + stagedPath);
 }
+ExpectRefusal("duplicate-analyzerconfig-response-operand", multiAnalyzerConfig, item =>
+{
+    const string responsePath = "retained/probe.rsp";
+    const string expandedPath = "retained/expanded-argv.json";
+    byte[] originalExpanded = item.RetainedBytes[expandedPath].ToArray();
+    string originalExpandedSha = Sha(originalExpanded);
+    JsonArray expanded = JsonNode.Parse(originalExpanded)!.AsArray();
+    string configOperand = expanded.Select(node => node!.GetValue<string>())
+        .First(value => value.StartsWith("/analyzerconfig:", StringComparison.OrdinalIgnoreCase));
+    expanded.Add(configOperand);
+    byte[] expandedBytes = JsonSerializer.SerializeToUtf8Bytes(expanded);
+    SetRetainedArtifact(item, expandedPath, expandedBytes);
+    ReplaceCapture(item, originalExpandedSha, Sha(expandedBytes));
+
+    string responseText = System.Text.Encoding.UTF8.GetString(item.RetainedBytes[responsePath].ToArray());
+    string responseOperand = responseText.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+        .First(value => value.StartsWith("/analyzerconfig:", StringComparison.OrdinalIgnoreCase));
+    string duplicatedResponse = responseText.TrimEnd() + " " + responseOperand;
+    SetRetainedArtifact(item, responsePath, System.Text.Encoding.UTF8.GetBytes(duplicatedResponse));
+
+    JsonArray rows = item.Observation["finalCompilerInputs"]!["analyzerConfigs"]!.AsArray();
+    JsonObject duplicateRow = rows[0]!.AsObject().DeepClone().AsObject();
+    string duplicateStagedPath = "retained/configs/duplicate.globalconfig";
+    duplicateRow["stagedPath"] = duplicateStagedPath;
+    rows.Add(duplicateRow);
+    byte[] configBytes = item.RetainedBytes[(string)rows[0]!["stagedPath"]!].ToArray();
+    item.RetainedBytes.Add(duplicateStagedPath, configBytes);
+    item.Observation["retainedArtifacts"]!.AsArray().Add(new JsonObject
+    {
+        ["sha256"] = Sha(configBytes),
+        ["stagedPath"] = duplicateStagedPath,
+        ["byteLength"] = configBytes.Length
+    });
+}, expectedRefusalText: "Duplicate compiler or staged path");
 ExpectRefusal("analyzerconfig-row-order-mismatch", multiAnalyzerConfig, item =>
 {
     JsonArray rows = item.Observation["finalCompilerInputs"]!["analyzerConfigs"]!.AsArray();
@@ -172,7 +206,7 @@ V2Case duplicateProperty = Clone(source);
 duplicateProperty.ObservationBytes = System.Text.Encoding.UTF8.GetBytes(duplicateJson);
 Require(!TryRead(duplicateProperty, out _, out _), "duplicate JSON property accepted");
 
-Console.WriteLine("NodeBuildEvidence v2 shared synthetic fixtures passed: single-, two-, and relative-AnalyzerConfig positive fixtures and 38 refusal mutations; AnalyzerConfig response path/order and retained bytes are pinned; result remains DiagnosticOnly/NotAdmitted; Csc consumption and analyzer dependency closure are NotEstablished.");
+Console.WriteLine("NodeBuildEvidence v2 shared synthetic fixtures passed: single-, two-, and relative-AnalyzerConfig positives; shared refusal matrix=38; additional duplicate response operand refused; AnalyzerConfig response path/order and retained bytes are pinned; result remains DiagnosticOnly/NotAdmitted; Csc consumption and analyzer dependency closure are NotEstablished.");
 
 static V2Case LoadCase(string fixtureRoot)
 {
@@ -251,12 +285,14 @@ static void SetRetainedArtifact(V2Case item, string stagedPath, byte[] bytes)
     }
 }
 
-static void ExpectRefusal(string id, V2Case source, Action<V2Case> mutate)
+static void ExpectRefusal(string id, V2Case source, Action<V2Case> mutate, string? expectedRefusalText = null)
 {
     V2Case item = Clone(source);
     mutate(item);
     item.ObservationBytesRefresh();
-    Require(!TryRead(item, out _, out _), "mutation accepted: " + id);
+    bool accepted = TryRead(item, out _, out string error);
+    Require(!accepted && (expectedRefusalText is null || error.Contains(expectedRefusalText, StringComparison.Ordinal)),
+        "mutation accepted or returned an unexpected refusal: " + id + "; " + error);
 }
 
 static bool TryRead(V2Case item, out CSharpHlsNodeBuildEvidenceV2Result? result, out string error) =>

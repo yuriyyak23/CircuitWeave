@@ -776,9 +776,11 @@ internal static class BehavioralFunctionHwirMaterializer
         return instruction.Opcode switch
         {
             BehavioralOpcode.Copy or BehavioralOpcode.UnaryPlus => operands.Length == 1 && operands[0] == instruction.Type,
-            BehavioralOpcode.Convert => operands.Length == 1 && ValidConversion(instruction.ConversionKind,
-                operands[0], instruction.Type),
-            BehavioralOpcode.Add or BehavioralOpcode.Subtract or BehavioralOpcode.Multiply or
+            BehavioralOpcode.Convert => operands.Length == 1 && instruction.ConversionKind is { } conversion &&
+                BehavioralScalarOperationRules.IsConversionSignature(operands[0], instruction.Type, conversion,
+                    allowBooleanBitConversion: true),
+            BehavioralOpcode.Add => BehavioralScalarOperationRules.IsAddSignature(operands, instruction.Type),
+            BehavioralOpcode.Subtract or BehavioralOpcode.Multiply or
                 BehavioralOpcode.BitwiseAnd or BehavioralOpcode.BitwiseOr or BehavioralOpcode.BitwiseXor =>
                 operands.Length == 2 && operands.All(type => type == instruction.Type) && !instruction.Type.IsBoolean,
             BehavioralOpcode.Equal or BehavioralOpcode.NotEqual or BehavioralOpcode.LessThan or
@@ -974,22 +976,6 @@ internal static class BehavioralFunctionHwirMaterializer
         typeByValue.Add(instruction.Result, instruction.Type);
     }
 
-    private static bool ValidConversion(BehavioralConversionKind? conversion,
-        BehavioralScalarType source,
-        BehavioralScalarType destination)
-    {
-        if (conversion is null)
-            return false;
-        return conversion.Value switch
-        {
-            BehavioralConversionKind.SignExtend => source.IsSigned && source.Width < destination.Width,
-            BehavioralConversionKind.ZeroExtend => !source.IsSigned && source.Width < destination.Width,
-            BehavioralConversionKind.Truncate => source.Width > destination.Width,
-            BehavioralConversionKind.Reinterpret => source.Width == destination.Width,
-            _ => false
-        };
-    }
-
     private static bool NeedsSignednessBridge(BehavioralInstruction instruction,
         BehavioralScalarType source) => instruction.ConversionKind is
             BehavioralConversionKind.SignExtend or BehavioralConversionKind.ZeroExtend &&
@@ -1006,23 +992,8 @@ internal static class BehavioralFunctionHwirMaterializer
 
     private static HwBitVectorType? ToHwirTypeOrNull(BehavioralScalarType type)
     {
-        (int Width, bool Signed, bool Boolean)? expected = type.ClrType switch
-        {
-            "bool" or "global::System.Boolean" => (1, false, true),
-            "sbyte" or "global::System.SByte" => (8, true, false),
-            "byte" or "global::System.Byte" => (8, false, false),
-            "short" or "global::System.Int16" => (16, true, false),
-            "ushort" or "global::System.UInt16" => (16, false, false),
-            "char" or "global::System.Char" => (16, false, false),
-            "int" or "global::System.Int32" => (32, true, false),
-            "uint" or "global::System.UInt32" => (32, false, false),
-            "long" or "global::System.Int64" => (64, true, false),
-            "ulong" or "global::System.UInt64" => (64, false, false),
-            _ => null
-        };
-        return expected is { } shape && type.Width == shape.Width && type.IsSigned == shape.Signed &&
-            type.IsBoolean == shape.Boolean
-            ? new HwBitVectorType(shape.Width, shape.Signed ? HwSignedness.Signed : HwSignedness.Unsigned)
+        return BehavioralScalarTypeRules.IsCanonical(type)
+            ? new HwBitVectorType(type.Width, type.IsSigned ? HwSignedness.Signed : HwSignedness.Unsigned)
             : null;
     }
 

@@ -32,12 +32,13 @@ internal static partial class BehavioralEffectTransitionPrototypeChecks
         CheckCounterOracle(validator, counterModel);
         CheckHelperMutations(validator, counterModel);
         CheckCounterJoin(validator, counterModel);
+        CheckToggleFsm(validator);
         CheckPackedStateSlices(validator);
         CheckSharedBackingRegion(validator);
         CheckFiniteMemory(validator);
         Console.WriteLine($"Counter helper={binding.Symbol} semanticSha256={binding.SemanticTextSha256} fault=TotalNonThrowing");
 
-        Console.WriteLine("DiagnosticOnly effect-transition prototype PASS; models=carry-shaped,branch-local-read,non8080-counter; stateReadsAndWritesOrdered=true; predicatePartition=true; mutations=passed; actualOpsADC=NotLowered; HWIR=NotRun.");
+        Console.WriteLine("DiagnosticOnly effect-transition prototype PASS; models=carry-shaped,branch-local-read,non8080-counter,non8080-toggle-fsm; stateReadsAndWritesOrdered=true; predicatePartition=true; mutations=passed; actualOpsADC=NotLowered; HWIR=NotRun.");
     }
 
     private static BehavioralEffectTransitionPrototype CreateCarryShapedModel(bool swapPredicates = false)
@@ -202,6 +203,53 @@ internal static partial class BehavioralEffectTransitionPrototypeChecks
                     new BehavioralEffectReadState(1, "fixture.state.enabled", 0, "true.state.read")]
             }, model.Paths[1]]
         }, "duplicate branch-local ReadState definition");
+    }
+
+    private static void CheckToggleFsm(BehavioralEffectTransitionPrototypeValidator validator)
+    {
+        const string target = "fixture.fsm.enabled";
+        BehavioralEffectValue[] values =
+        [
+            new("input.step", Bool, BehavioralEffectValueKind.Input),
+            new("state.current", Bool, BehavioralEffectValueKind.StateRead),
+            new("state.inverted", Bool, BehavioralEffectValueKind.Computed)
+        ];
+        BehavioralEffectPath[] paths =
+        [
+            new("toggle", [new("input.step", true)],
+                [new BehavioralEffectCompute(0, BehavioralEffectComputeOpcode.BooleanNot,
+                     "state.inverted", ["state.current"]),
+                 new BehavioralEffectWriteState(1, target, 0, 1, "state.inverted")],
+                new Dictionary<string, int>(StringComparer.Ordinal) { [target] = 1 }, "state.inverted"),
+            new("hold", [new("input.step", false)], [],
+                new Dictionary<string, int>(StringComparer.Ordinal) { [target] = 0 }, "state.current")
+        ];
+        BehavioralEffectTransitionPrototype model = new(
+            "synthetic.non8080.toggle-fsm.model-only", values,
+            [new BehavioralEffectStateTarget(target, Bool)], [],
+            [new BehavioralEffectReadState(0, target, 0, "state.current")], paths, Bool);
+        Accept(validator, model, "non-8080 toggle FSM");
+
+        foreach (bool initial in new[] { false, true })
+        foreach (bool step in new[] { false, true })
+        {
+            BehavioralEffectEvaluation actual = Evaluate(validator, model,
+                new Dictionary<string, object>(StringComparer.Ordinal) { [target] = initial },
+                new Dictionary<string, object>(StringComparer.Ordinal) { ["input.step"] = step });
+            bool expected = step ? !initial : initial;
+            Require(actual.Completed && actual.PathId == (step ? "toggle" : "hold") &&
+                    Equals(actual.ReturnValue, expected) && Equals(actual.State[target], expected) &&
+                    actual.StateVersions![target] == (step ? 1 : 0),
+                "Toggle FSM diverged from the independent next-state oracle.");
+        }
+
+        BehavioralEffectTransitionPrototype wrongResultType = model with
+        {
+            Values = values.Select(value => value.Id == "state.inverted"
+                ? value with { Type = Byte } : value).ToArray()
+        };
+        Refuse(validator, wrongResultType, "BooleanNot result type mutation");
+        Console.WriteLine("Non-8080 Boolean toggle FSM PASS; vectors=4; versionedWrite=true; holdVersion=0");
     }
 
     private static void CheckCarryOracle(BehavioralEffectTransitionPrototypeValidator validator,
