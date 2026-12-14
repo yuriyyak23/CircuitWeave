@@ -1,5 +1,8 @@
 # 02. HardwareBridge — план и текущая точка
 
+**U0-D / U2-HB1 · SIMP-02/10 · r10.** [Проверка отдельного графа](../../current/STATUS-recheck-2026-12-14-r10.md) с отключёнными legacy fixtures показала 0 project references и 0 package references. Пять привязок в одной сессии проверены на четырёх request SHA. Повторный запрос с новым ID проходит, подмена ID ранее выданной привязки отклоняется. Это диагностический контроль адаптера. Для M0-P нужны отдельный host и подтверждённое потребление Csc по ADR-0028.
+
+
 **U0-D / SIMP-02,10 · 2026-12-14.** [Проверка r9](../../current/STATUS-recheck-2026-12-14-r9.md) подтверждает независимую сборку существующего CoreHlsRequestV2.ContractTests без Companion. Один синтетический capture дал стабильные snapshot bytes и четыре разных request SHA при выборе Add, GetLow, другого module intent и другой цели. Повтор Add детерминирован, изменение байтов под прежним pin отклонено. Статус CandidateOnly/NotAdmitted. Остаются открыты production host graph, хранение snapshot и привязка нового запуска к фактическому Csc по ADR-0028.
 
 

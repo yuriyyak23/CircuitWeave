@@ -4,19 +4,21 @@ Last consolidated from verified records on 2026-12-14. This page is the short st
 
 ## Repository snapshot
 
-- Core HEAD `ce8f2026c270c90947e9cc8e7bd999f8046518cf` includes the diagnostic effect slice. [Local r9 commands and pins](STATUS-recheck-2026-12-14-r9.md).
-- Studio `b782acda82c23d69aee692152b20397c485bd2cb`, HB `dbf77b90ede7f6d749946865d7abf314cc2bc9aa` plus local reuse fixture. The standalone HB adapter graph passed two-root, intent, target, replay and capture mutation checks. Fresh run binding remains NotEstablished.
+- Core base `a5be0fd3f397fd400ab302c80effcedaf3c6432c` plus [local r10 diagnostics](STATUS-recheck-2026-12-14-r10.md). [Local r9 commands and pins](STATUS-recheck-2026-12-14-r9.md).
+- Studio `b782acda82c23d69aee692152b20397c485bd2cb`, HB `dbf77b90ede7f6d749946865d7abf314cc2bc9aa` plus local reuse and session-binding fixtures. The standalone HB adapter graph passed two-root, intent, target, replay and capture mutation checks. R10 additionally passed run-ID and request binding within one diagnostic session. Actual same-run Csc consumption remains NotEstablished.
 - SDK baseline is `11.0.101`. Clean-host reproducibility and complete compiler closure remain unestablished.
 
 ## HLS and EDA
 
 - **Synthetic six-output ALU:** SyntheticOnly/CandidateOnly. The pinned six-output RTL sample passed independent 131,072-vector replay. Earlier diagnostic BIR/HWIR runs exercised the synthetic multi-result boundary. This demonstrates the synthetic slice only.
-- **Effect model:** DiagnosticOnly PASS. The enabled counter invokes an exact scalar BIR increment helper, writes version 1 and reads it back. Predicate swaps now check path, value and state together. Calls with unknown totality refuse even on bypassed paths. No production call site.
+- **Effect model:** DiagnosticOnly PASS. The enabled counter invokes an exact scalar BIR increment helper, writes version 1 and reads it back. Predicate swaps now check path, value and state together. Calls with unknown totality refuse even on bypassed paths. The r10 single join reuses a scalar block argument and merges each state target by predecessor. The counter and sample latch passed 64 comparisons and the predicate mutation. No production call site.
 - **Actual emu8080 / ADC:** source-semantic extraction, exact helper closure, ordered effects, and captured Csc consumption are NotEstablished. ADR-0028 and ADR-0030 remain Proposed/Pending. Actual ADC lowering and production integration remain gated by the documented owner decisions and evidence.
 - **RTL, publication, and Studio:** actual RTL and ordinary Design Set publication are NotRun. Source→RTL lineage is Unmapped. Actual project import through Studio UIv2 and native acceptance are NotRun. The historical SyntheticOnly UIv2 import is StructuralOnly evidence.
 - **Qualification:** M0-Q Blocked; M6-Q/M8-Q NotRun; overall NotEstablished. Recovery candidates remain unaccepted and do not change admission.
 
 ## CI and stabilization
+
+- CW-INT-09 managed publisher and Studio boundary smoke passed last-good retention after refusal and cancellation on separate controls. No same-run Actual ADC handoff or native GUI acceptance.
 
 - Three HardwareBridge Stage A reader contract suites passed on the recorded Core/HB revisions with locked restore and build/test runs. These are structural/diagnostic reader checks, not emitter or qualification acceptance.
 - The nine-item regression recovery checklist remains proposal-only and does not alter the official GitHub backlog. Its current verified findings and owners are in [REGRESSION_RECOVERY_2026-12-14.md](REGRESSION_RECOVERY_2026-12-14.md).

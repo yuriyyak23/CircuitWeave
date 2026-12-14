@@ -1,5 +1,8 @@
 # 04. CircuitWeave.Studio — пофазный план
 
+**U3 / V2-PUBLISH-01 · r10.** [Проверены два независимых managed-сценария](../../current/STATUS-recheck-2026-12-14-r10.md). CW-INT-09 сохраняет прежний указатель при отказе и отмене. В Studio девять проверок подтвердили отказ для raw handoff и сохранение последнего принятого workspace при отказе и отмене. Сквозная публикация Actual ADC и native GUI остаются NotRun.
+
+
 Владелец Studio, не TraceWeave-Studio. [Общий план](README.md) · [политика](01_POLICY.md). Базовые документы: [general C# HLS import 01–07](https://github.com/yuriyyak23/CircuitWeave.Studio/tree/11a8d96772a7df53e84d81747cf1e70b5b226685/docs/roadmap/general-csharp-hls-import), [Studio/Core refactoring](https://github.com/yuriyyak23/CircuitWeave.Studio/blob/11a8d96772a7df53e84d81747cf1e70b5b226685/docs/roadmap/STUDIO_CORE_REFACTORING_ROADMAP.md), [blockers](https://github.com/yuriyyak23/CircuitWeave.Studio/blob/11a8d96772a7df53e84d81747cf1e70b5b226685/docs/current/BLOCKERS.md).
 
 

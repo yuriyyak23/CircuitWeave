@@ -11,7 +11,18 @@ internal sealed record BehavioralEffectTransitionPrototype(
     IReadOnlyList<BehavioralEffectAliasProof> AliasProofs,
     IReadOnlyList<BehavioralEffectOperation> Prelude,
     IReadOnlyList<BehavioralEffectPath> Paths,
-    BehavioralScalarType ReturnType);
+    BehavioralScalarType ReturnType,
+    BehavioralEffectJoin? Join = null);
+
+// One bounded convergence. Path returns become edge arguments when a join exists.
+// The version label names an SSA definition, never a clock tick or a physical write.
+internal sealed record BehavioralEffectStateArgument(string TargetId, int OutputVersion,
+    IReadOnlyDictionary<string, int> IncomingByPredecessor);
+
+internal sealed record BehavioralEffectJoin(BehavioralBlockArgument ValueArgument,
+    IReadOnlyList<BehavioralEffectStateArgument> StateArguments,
+    IReadOnlyList<BehavioralEffectOperation> Operations,
+    IReadOnlyDictionary<string, int> ReturnStateVersions, string ReturnValueId);
 
 /// <summary>A value in ordinary SSA space, distinct from a state version.</summary>
 internal sealed record BehavioralEffectValue(string Id, BehavioralScalarType Type,
@@ -22,7 +33,8 @@ internal enum BehavioralEffectValueKind
     Input,
     ExistingSsa,
     StateRead,
-    Computed
+    Computed,
+    BlockArgument
 }
 
 /// <summary>An exact target identity and the type of the whole state object addressed by it.</summary>
@@ -134,7 +146,7 @@ internal sealed class BehavioralEffectTransitionPrototypeValidator(BehavioralHel
             if (!ExactIdentity(path.Id) || !pathIds.Add(path.Id) ||
                 string.IsNullOrWhiteSpace(path.ReturnValueId) ||
                 !values.TryGetValue(path.ReturnValueId, out BehavioralEffectValue? returnValue) ||
-                returnValue.Type != model.ReturnType ||
+                returnValue.Type != (model.Join?.ValueArgument.Type ?? model.ReturnType) ||
                 path.ReturnStateVersions.Count != targets.Count ||
                 path.ReturnStateVersions.Keys.Any(key => !targets.ContainsKey(key)) ||
                 targets.Keys.Any(targetId => !path.ReturnStateVersions.ContainsKey(targetId)))
@@ -153,8 +165,44 @@ internal sealed class BehavioralEffectTransitionPrototypeValidator(BehavioralHel
                 return Refuse($"Path '{path.Id}' returns a stale or unrelated state version.");
         }
 
+        if (model.Join is { } join)
+        {
+            var argument = join.ValueArgument;
+            if (pathIds.Count < 2 || !ExactIdentity(argument.BlockId) || pathIds.Contains(argument.BlockId) ||
+                !values.TryGetValue(argument.Id, out var phi) || phi.Kind != BehavioralEffectValueKind.BlockArgument ||
+                phi.Type != argument.Type || !ExactEdges(argument.IncomingByPredecessor, pathIds) ||
+                model.Paths.Any(path => argument.IncomingByPredecessor[path.Id] != path.ReturnValueId))
+                return Refuse("Join value argument must bind each predecessor's exact outgoing SSA value.");
+
+            Dictionary<string, int> joined = new(StringComparer.Ordinal);
+            foreach (var state in join.StateArguments)
+            {
+                if (!targets.ContainsKey(state.TargetId) || !joined.TryAdd(state.TargetId, state.OutputVersion) ||
+                    !ExactEdges(state.IncomingByPredecessor, pathIds) ||
+                    model.Paths.Any(path => state.IncomingByPredecessor[path.Id] !=
+                        path.ReturnStateVersions[state.TargetId]) ||
+                    state.OutputVersion != state.IncomingByPredecessor.Values.Max() + 1)
+                    return Refuse("Join state argument has a missing, duplicate, stale or unrelated edge.");
+            }
+            if (joined.Count != targets.Count)
+                return Refuse("Join must merge every state target exactly once.");
+
+            // Only dominating definitions and the block argument survive convergence.
+            var available = new HashSet<string>(preludeAvailable, StringComparer.Ordinal) { argument.Id };
+            if (!ValidateOperations(join.Operations, values, targets, joined, available,
+                    stateReadDefinitions, computeDefinitions, out var reason))
+                return Refuse($"Join '{argument.BlockId}': {reason}");
+            if (!available.Contains(join.ReturnValueId) || values[join.ReturnValueId].Type != model.ReturnType ||
+                join.ReturnStateVersions.Count != joined.Count ||
+                join.ReturnStateVersions.Any(pair => !joined.TryGetValue(pair.Key, out int version) ||
+                    version != pair.Value))
+                return Refuse("Join returns an unavailable SSA value, wrong type or stale state.");
+        }
+
         foreach (BehavioralEffectValue value in model.Values)
         {
+            if ((value.Kind == BehavioralEffectValueKind.BlockArgument) != (value.Id == model.Join?.ValueArgument.Id))
+                return Refuse("Each block argument requires exactly one join definition.");
             if ((value.Kind == BehavioralEffectValueKind.StateRead) != stateReadDefinitions.Contains(value.Id))
                 return Refuse("State-read SSA definitions must correspond one-to-one with ReadState operations.");
             if ((value.Kind == BehavioralEffectValueKind.Computed) != computeDefinitions.Contains(value.Id))
@@ -163,6 +211,9 @@ internal sealed class BehavioralEffectTransitionPrototypeValidator(BehavioralHel
 
         return BehavioralEffectValidationResult.Accept();
     }
+
+    private static bool ExactEdges<T>(IReadOnlyDictionary<string, T> edges, HashSet<string> pathIds) =>
+        edges.Count == pathIds.Count && pathIds.SetEquals(edges.Keys);
 
     public bool TryEvaluate(BehavioralEffectTransitionPrototype model,
         IReadOnlyDictionary<string, object> initialState,
@@ -226,14 +277,38 @@ internal sealed class BehavioralEffectTransitionPrototypeValidator(BehavioralHel
         if (!Execute(selected.Operations, targets, values, state, versions, valueEnvironment,
                 operationTrace, out refusal)) return false;
 
+        string resultId = selected.ReturnValueId;
+        var finalVersions = selected.ReturnStateVersions;
+        if (model.Join is { } join)
+        {
+            var argument = join.ValueArgument;
+            string incoming = argument.IncomingByPredecessor[selected.Id];
+            if (!valueEnvironment.TryGetValue(incoming, out var edgeValue) ||
+                !valueEnvironment.TryAdd(argument.Id, edgeValue))
+                return Fail("Could not bind the selected SSA edge.", out refusal);
+            operationTrace.Add($"Join:{argument.BlockId}:{selected.Id}:{incoming}->{argument.Id}");
+            foreach (var target in join.StateArguments)
+            {
+                int version = target.IncomingByPredecessor[selected.Id];
+                if (versions[target.TargetId] != version)
+                    return Fail("Selected state edge does not match the executed path.", out refusal);
+                versions[target.TargetId] = target.OutputVersion;
+                operationTrace.Add($"StatePhi:{target.TargetId}@{version}->{target.OutputVersion}");
+            }
+            if (!Execute(join.Operations, targets, values, state, versions, valueEnvironment,
+                    operationTrace, out refusal)) return false;
+            resultId = join.ReturnValueId;
+            finalVersions = join.ReturnStateVersions;
+        }
+
         Dictionary<string, object> returnedState = new(StringComparer.Ordinal);
-        foreach ((string targetId, int version) in selected.ReturnStateVersions)
+        foreach ((string targetId, int version) in finalVersions)
         {
             if (versions[targetId] != version)
                 return Fail("Runtime state version differs from the declared return version.", out refusal);
             returnedState.Add(targetId, state[targetId]);
         }
-        if (!valueEnvironment.TryGetValue(selected.ReturnValueId, out object? returnValue) || returnValue is null ||
+        if (!valueEnvironment.TryGetValue(resultId, out object? returnValue) || returnValue is null ||
             !RuntimeTypeMatches(model.ReturnType, returnValue))
             return Fail("Return SSA value is missing or has the wrong runtime type.", out refusal);
 

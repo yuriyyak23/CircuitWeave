@@ -3,7 +3,7 @@ using CircuitWeave.Frontend.Roslyn.Behavioral;
 namespace CircuitWeave.CWINT06.BehavioralMultiResultPrototype;
 
 /// <summary>Model-level checks only; these do not extract or lower Actual8080 ADC.</summary>
-internal static class BehavioralEffectTransitionPrototypeChecks
+internal static partial class BehavioralEffectTransitionPrototypeChecks
 {
     private static readonly BehavioralScalarType Bool = new("bool", 1, false, true);
     private static readonly BehavioralScalarType Byte = new("byte", 8, false, false);
@@ -31,6 +31,7 @@ internal static class BehavioralEffectTransitionPrototypeChecks
         Accept(validator, counterModel, "non-8080 enabled-counter/clear");
         CheckCounterOracle(validator, counterModel);
         CheckHelperMutations(validator, counterModel);
+        CheckCounterJoin(validator, counterModel);
         Console.WriteLine($"Counter helper={binding.Symbol} semanticSha256={binding.SemanticTextSha256} fault=TotalNonThrowing");
 
         Console.WriteLine("DiagnosticOnly effect-transition prototype PASS; models=carry-shaped,branch-local-read,non8080-counter; stateReadsAndWritesOrdered=true; predicatePartition=true; mutations=passed; actualOpsADC=NotLowered; HWIR=NotRun.");

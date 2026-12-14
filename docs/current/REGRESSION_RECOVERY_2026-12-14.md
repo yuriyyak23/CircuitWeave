@@ -62,3 +62,21 @@ The qualification work produced a **local recovery candidate** from three exact 
 - **Paired Core import, HB `97c0d7e`.** Статус `Blocked`, preflight exit 1 и причина `UnprotectedMasterRef` подтверждены аннотацией. Повторить только на допустимом защищённом ref с разрешённым контекстом и exact Core pins. Ошибка независима от Companion compile. [Paired importer job](https://github.com/yuriyyak23/HybridCPU-Compilers/actions/runs/49192940625/job/151332156168)
 - **Core architecture, `010c9dc`.** Аннотация подтверждает build exit 1. Причина про три Core fixtures в полном логе `EvidenceUnavailable` через публичную страницу. Восстановление fixtures остаётся отдельной задачей с проверкой clean checkout. [Core job](https://github.com/yuriyyak23/CircuitWeave/actions/runs/49189585648/job/151321318358)
 - Сводка аудита о трёх успешных checkout, Studio managed UIv2 PASS и EXT15 packaging failure не переносится на текущие HEAD. Для подтверждения нужны конкретные job/revision и логи шагов. Разделять checkout, build, paired admission и native packaging.
+
+## Append-only U8/custody recheck r10 · 2026-12-14
+
+On the Core worktree observed at `a5be0fd3f397fd400ab302c80effcedaf3c6432c` (SDK `11.0.101`), the read-only CSR candidate verifier was rerun from the Core root:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File artifacts/csharp-hls/qualification-preflight/20261214-hb-3c7-custody-candidate/verify.ps1 -HardwareBridgeRepoRoot 'C:\Users\Yuriy\Desktop\HybridCPU Compilers'
+```
+
+Exit `0`; the three package files matched both their byte pins and raw Git blobs at parent `1f1e75495130214570798eb191886ef73d354bc3`, and their paths are deleted by `3c7fd5594ecebf6fe2d0cf97b91d3747d9c5e7f1`: `csr-storage-event.hwir.json`, 307,628 B / SHA-256 `621e9ca5ac7051132ca746e5ef0882d85d792a2ee7a9b6638b902a96e8e59b31`; `csr-storage-event.mlir`, 26,421 B / `37148265a2f1d48a9dbfa64d2b11472c70df74f913fb3dae03a25f36fe0cbf87`; and `stageflow-cycle-csr.hwir.json`, 415,171 B / `ec98ad852718631e837ae725d4bb5232eac0226c5320f058d8fdc8b1d2307aa7`. Total payload is 749,220 B. This remains a local recovery candidate, not an accepted immutable custody package. The fourth CSR crosscheck is excluded: documented SHA `cc2e14b95a4bd1f7033eebb825a1c089720ed87662d868a8bc10dd3245768d4d` differs from the parent blob, 668 B / `5dc9ff2036498eb0f7a0199be7a613b7bff23c8bd2e395ab31df29fdebea49af`.
+
+The separate TempEnv custody verifier was also rerun from its candidate directory with `powershell -NoProfile -ExecutionPolicy Bypass -File .\verify.ps1`; exit `0`, status `RecoveryCandidateOnly`, and `TOTAL_INCLUDED_BYTES 0`. Its directly cited ExactEvaluation, real-generator capture, generator-closure, NodeBuildEvidence, and retained Csc receipt blobs do not match their recorded lengths and/or SHA-256 values in the parent commit; no bytes were recovered. The SMT rank-tail family and retained capture invocation remain individually pending pin/scope reconciliation. Core's r7 index verifier was rerun from the Core root:
+
+```powershell
+python tools/qualification/VerifyEvidenceIndex.py --index-path artifacts/csharp-hls/qualification-preflight/20261214-post-r6-recheck-r7/evidence-index.json --core-root . --allowed-root . --allowed-root 'C:\Users\Yuriy\Desktop\CircuitWeave-Studio-main' --allowed-root 'C:\Program Files\dotnet'
+```
+
+It exited `0`; index 4,226 B / SHA-256 `a6720de982efe69fb8e02d9af0bca12e03460ff2eeaaffbbf0696848fd557a36`, four artifacts, zero pin mismatches. This is index/pin integrity only. `qualificationAccepted=false`, `admission=None`, signing=false; M0-Q `Blocked`, M6-Q/M8-Q `NotRun`, overall `NotEstablished`. The four previously listed BoundedRoslyn pinned fixtures remain absent. See the [r10 current recheck](STATUS-recheck-2026-12-14-r10.md) for the combined run record and retry conditions. Task 9 remains open pending accepted custody decisions and reconciliation of all surviving direct references.
