@@ -16,10 +16,317 @@ using CircuitWeave.HWIR;
 
 CheckSharedScalarTypeRules();
 CircuitWeave.CWINT06.BehavioralMultiResultPrototype.BehavioralScalarOperationCompatibilityChecks.Run();
+CircuitWeave.CWINT06.BehavioralMultiResultPrototype.BehavioralEffectOperationCompatibilityChecks.Run();
 
 // Only the pure helper is extracted. The surrounding transition remains model-only.
 var counterCompilation = Compile("public static class Fixture { public static ushort Next(ushort x) => unchecked((ushort)(x + 1)); }", out _);
-CircuitWeave.CWINT06.BehavioralMultiResultPrototype.BehavioralEffectTransitionPrototypeChecks.Run(counterCompilation, Method(counterCompilation, "Next"));
+var sourceHelperCallCompilation = Compile("""
+public static class Fixture
+{
+    public static ushort Next(ushort x) => unchecked((ushort)(x + 1));
+    public static ushort NextMayThrow(ushort x)
+    {
+        if (x == 0) throw new System.InvalidOperationException();
+        return Next(x);
+    }
+    public static ushort Tick(ushort current, bool enable)
+    {
+        if (enable) return Next(current);
+        return current;
+    }
+    public static ushort TickNested(ushort current, bool enable)
+    {
+        if (enable) return Next(Next(current));
+        return current;
+    }
+    public static ushort TickMayThrow(ushort current, bool enable)
+    {
+        if (enable) return NextMayThrow(current);
+        return current;
+    }
+    public static ushort TickNegated(ushort current, bool enable)
+    {
+        if (!enable) return Next(current);
+        return current;
+    }
+    public static ushort TickConverted(ushort current, bool enable)
+    {
+        if (enable) return Next(unchecked((ushort)(current + 1)));
+        return current;
+    }
+}
+""", out byte[] sourceHelperCallPe);
+CircuitWeave.CWINT06.BehavioralMultiResultPrototype.BehavioralEffectHelperCallCfgChecks.Run(
+    sourceHelperCallCompilation, Method(sourceHelperCallCompilation, "Next"),
+    Method(sourceHelperCallCompilation, "Tick"), sourceHelperCallPe);
+var repeatedHelperCallCompilation = Compile("""
+public static class Fixture
+{
+    public static ushort Next(ushort x) => unchecked((ushort)(x + 1));
+    public static ushort NextMayThrow(ushort x)
+    {
+        if (x == 0) throw new System.InvalidOperationException();
+        return Next(x);
+    }
+    public static ushort TickTwice(ushort current, bool enable)
+    {
+        if (!enable) return current;
+        ushort first = Next(current);
+        ushort second = Next(first);
+        return second;
+    }
+    public static ushort TickSingle(ushort current, bool enable)
+    {
+        if (!enable) return current;
+        ushort first = Next(current);
+        return first;
+    }
+    public static ushort TickDuplicate(ushort current, bool enable)
+    {
+        if (!enable) return current;
+        ushort first = Next(current);
+        ushort second = Next(first);
+        ushort third = Next(second);
+        return third;
+    }
+    public static ushort TickNested(ushort current, bool enable)
+    {
+        if (!enable) return current;
+        ushort second = Next(Next(current));
+        return second;
+    }
+    public static ushort TickWrongChain(ushort current, bool enable)
+    {
+        if (!enable) return current;
+        ushort first = Next(current);
+        ushort second = Next(current);
+        return second;
+    }
+    public static ushort TickWrongReturn(ushort current, bool enable)
+    {
+        if (!enable) return current;
+        ushort first = Next(current);
+        ushort second = Next(first);
+        return first;
+    }
+    public static ushort TickConverted(ushort current, bool enable)
+    {
+        if (!enable) return current;
+        ushort first = Next(current);
+        ushort second = Next(unchecked((ushort)(first + 1)));
+        return second;
+    }
+    public static ushort TickMayThrow(ushort current, bool enable)
+    {
+        if (!enable) return current;
+        ushort first = Next(current);
+        ushort second = NextMayThrow(first);
+        return second;
+    }
+    public static ushort TickInverted(ushort current, bool enable)
+    {
+        if (enable) return current;
+        ushort first = Next(current);
+        ushort second = Next(first);
+        return second;
+    }
+}
+""", out byte[] repeatedHelperCallPe);
+CircuitWeave.CWINT06.BehavioralMultiResultPrototype.BehavioralEffectRepeatedHelperCallCfgChecks.Run(
+    repeatedHelperCallCompilation, Method(repeatedHelperCallCompilation, "Next"),
+    Method(repeatedHelperCallCompilation, "TickTwice"), repeatedHelperCallPe);
+var guardedRepeatedHelperCompilation = Compile("""
+public static class Fixture
+{
+    public static ushort Next(ushort x) => unchecked((ushort)(x + 1));
+    public static ushort NextMayThrow(ushort x)
+    {
+        if (x == 0) throw new System.InvalidOperationException();
+        return Next(x);
+    }
+    public static ushort TickTwiceWhenReady(ushort current, bool step, bool armed)
+    {
+        if (step && armed)
+        {
+            ushort first = Next(current);
+            ushort second = Next(first);
+            return second;
+        }
+        return current;
+    }
+    public static ushort TickNested(ushort current, bool step, bool armed)
+    {
+        if (step && armed)
+        {
+            ushort second = Next(Next(current));
+            return second;
+        }
+        return current;
+    }
+    public static ushort TickSingle(ushort current, bool step, bool armed)
+    {
+        if (step && armed)
+        {
+            ushort first = Next(current);
+            return first;
+        }
+        return current;
+    }
+    public static ushort TickExtra(ushort current, bool step, bool armed)
+    {
+        if (step && armed)
+        {
+            ushort first = Next(current);
+            ushort second = Next(first);
+            ushort third = Next(second);
+            return third;
+        }
+        return current;
+    }
+    public static ushort TickWrongChain(ushort current, bool step, bool armed)
+    {
+        if (step && armed)
+        {
+            ushort first = Next(current);
+            ushort second = Next(current);
+            return second;
+        }
+        return current;
+    }
+    public static ushort TickWrongReturn(ushort current, bool step, bool armed)
+    {
+        if (step && armed)
+        {
+            ushort first = Next(current);
+            ushort second = Next(first);
+            return first;
+        }
+        return current;
+    }
+    public static ushort TickConverted(ushort current, bool step, bool armed)
+    {
+        if (step && armed)
+        {
+            ushort first = Next(current);
+            ushort second = Next(unchecked((ushort)(first + 1)));
+            return second;
+        }
+        return current;
+    }
+    public static ushort TickMayThrow(ushort current, bool step, bool armed)
+    {
+        if (step && armed)
+        {
+            ushort first = Next(current);
+            ushort second = NextMayThrow(first);
+            return second;
+        }
+        return current;
+    }
+    public static ushort TickInverted(ushort current, bool step, bool armed)
+    {
+        if (!step && armed)
+        {
+            ushort first = Next(current);
+            ushort second = Next(first);
+            return second;
+        }
+        return current;
+    }
+    public static ushort TickSwappedGuards(ushort current, bool step, bool armed)
+    {
+        if (armed && step)
+        {
+            ushort first = Next(current);
+            ushort second = Next(first);
+            return second;
+        }
+        return current;
+    }
+    public static ushort TickOneGuard(ushort current, bool step, bool armed)
+    {
+        if (step)
+        {
+            ushort first = Next(current);
+            ushort second = Next(first);
+            return second;
+        }
+        return current;
+    }
+}
+""", out byte[] guardedRepeatedHelperPe);
+CircuitWeave.CWINT06.BehavioralMultiResultPrototype.BehavioralEffectGuardedRepeatedHelperCfgChecks.Run(
+    guardedRepeatedHelperCompilation, Method(guardedRepeatedHelperCompilation, "Next"),
+    Method(guardedRepeatedHelperCompilation, "TickTwiceWhenReady"), guardedRepeatedHelperPe);
+var caughtHelperFaultCompilation = Compile("""
+public static class Fixture
+{
+    public static ushort MaybeFail(ushort value)
+    {
+        if (value == 0) throw new System.InvalidOperationException();
+        return unchecked((ushort)(value + 1));
+    }
+    public static ushort Tick(ushort current, bool step)
+    {
+        ushort state = current;
+        if (step)
+        {
+            state = unchecked((ushort)(state + 1));
+            try { state = MaybeFail(state); }
+            catch (System.InvalidOperationException) { return state; }
+            state = unchecked((ushort)(state + 1));
+        }
+        return state;
+    }
+}
+""", out byte[] caughtHelperFaultPe);
+CircuitWeave.CWINT06.BehavioralMultiResultPrototype.BehavioralEffectCaughtHelperFaultCfgChecks.Run(
+    caughtHelperFaultCompilation, Method(caughtHelperFaultCompilation, "MaybeFail"),
+    Method(caughtHelperFaultCompilation, "Tick"), caughtHelperFaultPe);
+var multiTargetStateJoinCompilation = Compile("""
+public static class Fixture
+{
+    public static (ushort NextCount, ushort NextSample) TickStates(
+        ushort count, ushort sample, ushort resetValue, bool clear, bool enable)
+    {
+        if (clear) return (resetValue, sample);
+        if (enable) return (count, count);
+        return (count, sample);
+    }
+}
+""", out byte[] multiTargetStateJoinPe);
+IMethodSymbol multiTargetStateJoinMethod = Method(multiTargetStateJoinCompilation, "TickStates");
+BehavioralFunctionBoundaryBuildResult multiTargetStateJoinBoundary = new RoslynBehavioralScalarControlFlowBuilder()
+    .BuildPureMultiResultAssignmentCfg(multiTargetStateJoinCompilation, multiTargetStateJoinMethod);
+Require(multiTargetStateJoinBoundary.Accepted && multiTargetStateJoinBoundary.Boundary is not null,
+    "Shared Roslyn tuple CFG builder refused the multi-target state fixture: " + multiTargetStateJoinBoundary.RefusalReason);
+CircuitWeave.CWINT06.BehavioralMultiResultPrototype.BehavioralEffectMultiTargetJoinCfgChecks.Run(
+    multiTargetStateJoinCompilation, multiTargetStateJoinMethod, multiTargetStateJoinPe,
+    multiTargetStateJoinBoundary.Boundary!);
+var refStateCompilation = Compile("""
+public static class Fixture
+{
+    public static bool ToggleRef(ref bool state, bool step)
+    {
+        if (step) state = !state;
+        return state;
+    }
+}
+""", out byte[] refStatePe);
+CircuitWeave.CWINT06.BehavioralMultiResultPrototype.BehavioralEffectRefStateWriteChecks.Run(
+    refStateCompilation, Method(refStateCompilation, "ToggleRef"), refStatePe);
+var repeatedPredicateCompilation = Compile("public static class Fixture { public static bool Contradictory(bool current, bool step) { if (step) { if (!step) return !current; } return current; } public static bool Repeated(bool current, bool step) { if (step) { if (step) return !current; } return current; } }", out byte[] repeatedPredicatePe);
+CircuitWeave.CWINT06.BehavioralMultiResultPrototype.BehavioralRoslynCfgPathEnumeratorChecks.Run(
+    repeatedPredicateCompilation, Method(repeatedPredicateCompilation, "Contradictory"),
+    Method(repeatedPredicateCompilation, "Repeated"), repeatedPredicatePe);
+var toggleCompilation = Compile("public static class Fixture { public static bool Toggle(bool current, bool step) { bool next = current; if (step) next = !current; return next; } public static bool ToggleEarly(bool current, bool step) { if (step) return !current; return current; } }", out _);
+var conjunctionToggleCompilation = Compile("public static class Fixture { public static bool ToggleWhenReady(bool current, bool step, bool armed) { if (step && armed) return !current; return current; } }", out _);
+var repeatedToggleCompilation = Compile("public static class Fixture { public static bool ToggleTwice(bool current, bool step) { bool next = current; if (step) { next = !next; next = !next; } return next; } }", out _);
+CircuitWeave.CWINT06.BehavioralMultiResultPrototype.BehavioralEffectTransitionPrototypeChecks.Run(
+    counterCompilation, Method(counterCompilation, "Next"), toggleCompilation, Method(toggleCompilation, "Toggle"),
+    Method(toggleCompilation, "ToggleEarly"), conjunctionToggleCompilation,
+    Method(conjunctionToggleCompilation, "ToggleWhenReady"), repeatedToggleCompilation,
+    Method(repeatedToggleCompilation, "ToggleTwice"));
 
 // Normalize only the in-memory synthetic source so its identity survives Git EOL conversion.
 string fixture = """

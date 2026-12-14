@@ -23,16 +23,16 @@ internal static partial class BehavioralEffectTransitionPrototypeChecks
         }).ToArray();
         BehavioralBlockArgument value = new("sample.value", "tail", U16,
             paths.ToDictionary(p => p.Id, p => p.ReturnValueId, StringComparer.Ordinal));
-        BehavioralEffectStateArgument countPhi = new(count, 2,
+        BehavioralEffectStateArgument countPhi = new(count, 3,
             paths.ToDictionary(p => p.Id, p => p.ReturnStateVersions[count], StringComparer.Ordinal));
         BehavioralEffectStateArgument samplePhi = new(sample, 1,
             paths.ToDictionary(p => p.Id, _ => 0, StringComparer.Ordinal));
         var write = new BehavioralEffectWriteState(0, sample, 1, 2, value.Id);
-        var read = new BehavioralEffectReadState(1, count, 2, "tail.count");
+        var read = new BehavioralEffectReadState(1, count, 3, "tail.count");
         var narrow = new BehavioralEffectCompute(2, BehavioralEffectComputeOpcode.TruncateU16ToU8Unchecked,
             "tail.low", ["tail.count"]);
         BehavioralEffectJoin join = new(value, [countPhi, samplePhi], [write, read, narrow],
-            new Dictionary<string, int> { [count] = 2, [sample] = 2 }, "tail.low");
+            new Dictionary<string, int> { [count] = 3, [sample] = 2 }, "tail.low");
         var model = counter with
         {
             ModelName = "synthetic.counter.sample-latch",
@@ -52,7 +52,7 @@ internal static partial class BehavioralEffectTransitionPrototypeChecks
         foreach (bool enable in new[] { false, true })
         {
             var result = Run(graph, before, clear, enable);
-            int next = clear ? 0 : enable ? (before + 1) & 65535 : before;
+            int next = clear ? 0 : enable ? (before + 2) & 65535 : before;
             int sampled = clear ? before : enable ? next : 0;
             string expectedPath = clear ? (enable ? "clear-and-enabled" : "clear-and-disabled") :
                 enable ? "increment" : "hold";
@@ -63,10 +63,10 @@ internal static partial class BehavioralEffectTransitionPrototypeChecks
             Require(result.OperationTrace.TakeLast(6).SequenceEqual(new[]
             {
                 $"Join:tail:{expectedPath}:{edge}->sample.value",
-                $"StatePhi:{count}@{(clear || enable ? 1 : 0)}->2", $"StatePhi:{sample}@0->1",
-                $"WriteState:{sample}@1->2", $"ReadState:{count}@2", "Compute:TruncateU16ToU8Unchecked:tail.low"
+                $"StatePhi:{count}@{(clear ? 1 : enable ? 2 : 0)}->3", $"StatePhi:{sample}@0->1",
+                $"WriteState:{sample}@1->2", $"ReadState:{count}@3", "Compute:TruncateU16ToU8Unchecked:tail.low"
             }) && result.OperationTrace.Count(op => op.StartsWith("WriteState:", StringComparison.Ordinal)) ==
-                (clear || enable ? 2 : 1), "Join serialized an inactive branch or changed the tail order.");
+                (clear ? 2 : enable ? 3 : 1), "Join serialized an inactive branch or changed the tail order.");
             comparisons++;
         }
 
@@ -107,8 +107,8 @@ internal static partial class BehavioralEffectTransitionPrototypeChecks
         }).ToArray() };
         var original = Run(model, 255, false, true);
         var mutant = Run(inverted, 255, false, true);
-        Require(original.PathId == "increment" && Equals(original.ReturnValue, (byte)0) &&
-            Equals(original.State[count], (ushort)256) && Equals(original.State[sample], (ushort)256) &&
+        Require(original.PathId == "increment" && Equals(original.ReturnValue, (byte)1) &&
+            Equals(original.State[count], (ushort)257) && Equals(original.State[sample], (ushort)257) &&
             mutant.PathId == "hold" && Equals(mutant.ReturnValue, (byte)255) &&
             Equals(mutant.State[count], (ushort)255) && Equals(mutant.State[sample], (ushort)0),
             "Predicate permutation escaped the state/value oracle.");
