@@ -7,6 +7,7 @@ internal static class BehavioralEffectTransitionPrototypeChecks
 {
     private static readonly BehavioralScalarType Bool = new("bool", 1, false, true);
     private static readonly BehavioralScalarType Byte = new("byte", 8, false, false);
+    private static readonly BehavioralScalarType Int32 = new("int", 32, true, false);
     private static readonly BehavioralScalarType U16 = new("ushort", 16, false, false);
 
     public static void Run()
@@ -16,6 +17,7 @@ internal static class BehavioralEffectTransitionPrototypeChecks
         Accept(validator, carryModel, "Carry-shaped diamond");
         CheckCarryOracle(validator, carryModel);
         CheckMutations(validator, carryModel);
+        CheckComputeOrderMutation(validator, carryModel);
 
         BehavioralEffectTransitionPrototype branchReadModel = CreateBranchLocalReadModel();
         Accept(validator, branchReadModel, "branch-local ReadState");
@@ -25,16 +27,23 @@ internal static class BehavioralEffectTransitionPrototypeChecks
         BehavioralEffectTransitionPrototype counterModel = CreateEnabledCounterModel();
         Accept(validator, counterModel, "non-8080 enabled-counter/clear");
         CheckCounterOracle(validator, counterModel);
+
+        Console.WriteLine("DiagnosticOnly effect-transition prototype PASS; models=carry-shaped,branch-local-read,non8080-counter; stateReadsAndWritesOrdered=true; predicatePartition=true; mutations=passed; actualOpsADC=NotLowered; HWIR=NotRun.");
     }
 
     private static BehavioralEffectTransitionPrototype CreateCarryShapedModel(bool swapPredicates = false)
     {
         BehavioralEffectValue[] values =
         [
+            new("input.a", Byte, BehavioralEffectValueKind.Input),
+            new("input.b", Byte, BehavioralEffectValueKind.Input),
+            new("sum.promoted", Int32, BehavioralEffectValueKind.Computed),
+            new("sum.narrowed", U16, BehavioralEffectValueKind.Computed),
             new("carry.read", Bool, BehavioralEffectValueKind.StateRead),
             new("pc.read", U16, BehavioralEffectValueKind.StateRead),
-            new("result.with-carry", Byte, BehavioralEffectValueKind.ExistingSsa),
-            new("result.without-carry", Byte, BehavioralEffectValueKind.ExistingSsa),
+            new("sum.with-carry", U16, BehavioralEffectValueKind.Computed),
+            new("result.with-carry", Byte, BehavioralEffectValueKind.Computed),
+            new("result.without-carry", Byte, BehavioralEffectValueKind.Computed),
             new("carry.next-true", Bool, BehavioralEffectValueKind.ExistingSsa),
             new("carry.next-false", Bool, BehavioralEffectValueKind.ExistingSsa),
             new("pc.next", U16, BehavioralEffectValueKind.ExistingSsa)
@@ -47,15 +56,21 @@ internal static class BehavioralEffectTransitionPrototypeChecks
         [
             new("carry-true-path",
                 [new BehavioralEffectPredicate("carry.read", truePredicate)],
-                [new BehavioralEffectWriteState(0, "fixture.state.carry", 0, 1, "carry.next-true"),
-                 new BehavioralEffectWriteState(1, "fixture.state.pc", 0, 1, "pc.next")],
+                [new BehavioralEffectCompute(0, BehavioralEffectComputeOpcode.IncrementU16Unchecked,
+                     "sum.with-carry", ["sum.narrowed"]),
+                 new BehavioralEffectCompute(1, BehavioralEffectComputeOpcode.TruncateU16ToU8Unchecked,
+                     "result.with-carry", ["sum.with-carry"]),
+                 new BehavioralEffectWriteState(2, "fixture.state.carry", 0, 1, "carry.next-true"),
+                 new BehavioralEffectWriteState(3, "fixture.state.pc", 0, 1, "pc.next")],
                 new Dictionary<string, int>(StringComparer.Ordinal)
                 { ["fixture.state.carry"] = 1, ["fixture.state.pc"] = 1 },
                 "result.with-carry"),
             new("carry-false-path",
                 [new BehavioralEffectPredicate("carry.read", falsePredicate)],
-                [new BehavioralEffectWriteState(0, "fixture.state.carry", 0, 1, "carry.next-false"),
-                 new BehavioralEffectWriteState(1, "fixture.state.pc", 0, 1, "pc.next")],
+                [new BehavioralEffectCompute(0, BehavioralEffectComputeOpcode.TruncateU16ToU8Unchecked,
+                     "result.without-carry", ["sum.narrowed"]),
+                 new BehavioralEffectWriteState(1, "fixture.state.carry", 0, 1, "carry.next-false"),
+                 new BehavioralEffectWriteState(2, "fixture.state.pc", 0, 1, "pc.next")],
                 new Dictionary<string, int>(StringComparer.Ordinal)
                 { ["fixture.state.carry"] = 1, ["fixture.state.pc"] = 1 },
                 "result.without-carry")
@@ -67,8 +82,12 @@ internal static class BehavioralEffectTransitionPrototypeChecks
             targets,
             [new BehavioralEffectAliasProof("fixture.state.carry", "fixture.state.pc",
                 BehavioralEffectAliasDisposition.ProvenDisjoint)],
-            [new BehavioralEffectReadState(0, "fixture.state.carry", 0, "carry.read"),
-             new BehavioralEffectReadState(1, "fixture.state.pc", 0, "pc.read")],
+            [new BehavioralEffectCompute(0, BehavioralEffectComputeOpcode.AddU8PromoteToI32,
+                 "sum.promoted", ["input.a", "input.b"]),
+             new BehavioralEffectCompute(1, BehavioralEffectComputeOpcode.TruncateI32ToU16Unchecked,
+                 "sum.narrowed", ["sum.promoted"]),
+             new BehavioralEffectReadState(2, "fixture.state.carry", 0, "carry.read"),
+             new BehavioralEffectReadState(3, "fixture.state.pc", 0, "pc.read")],
             paths,
             Byte);
     }
@@ -173,14 +192,21 @@ internal static class BehavioralEffectTransitionPrototypeChecks
     private static void CheckCarryOracle(BehavioralEffectTransitionPrototypeValidator validator,
         BehavioralEffectTransitionPrototype model)
     {
+        byte[] boundaryValues = [0, 1, 0x0F, 0x7F, 0x80, 0xFF];
+        int comparisons = 0;
+        foreach (byte a in boundaryValues)
+        foreach (byte b in boundaryValues)
         foreach (bool initialCarry in new[] { false, true })
         {
             ushort initialPc = 0x1234;
-            byte expectedResult = initialCarry ? (byte)0xA5 : (byte)0x39;
+            int promotedSum = (int)a + (int)b;
+            ushort narrowedSum = unchecked((ushort)promotedSum);
+            ushort resultWord = initialCarry ? unchecked((ushort)(narrowedSum + 1)) : narrowedSum;
+            byte expectedResult = unchecked((byte)resultWord);
             var inputSsa = new Dictionary<string, object>(StringComparer.Ordinal)
             {
-                ["result.with-carry"] = (byte)0xA5,
-                ["result.without-carry"] = (byte)0x39,
+                ["input.a"] = a,
+                ["input.b"] = b,
                 ["carry.next-true"] = true,
                 ["carry.next-false"] = false,
                 ["pc.next"] = unchecked((ushort)(initialPc + 1))
@@ -198,7 +224,23 @@ internal static class BehavioralEffectTransitionPrototypeChecks
                     Equals(evaluated.State["fixture.state.carry"], expectedCarry) &&
                     Equals(evaluated.State["fixture.state.pc"], expectedPc),
                 "Carry-shaped model differs from its independent branch/state oracle.");
+            List<string> trace = evaluated.OperationTrace.ToList();
+            int computeIndex = trace.FindIndex(operation =>
+                operation.StartsWith("Compute:AddU8PromoteToI32:", StringComparison.Ordinal));
+            int carryReadIndex = trace.FindIndex(operation =>
+                operation == "ReadState:fixture.state.carry@0");
+            int branchComputeIndex = trace.FindIndex(operation =>
+                operation.StartsWith(initialCarry ? "Compute:IncrementU16Unchecked:" :
+                    "Compute:TruncateU16ToU8Unchecked:", StringComparison.Ordinal));
+            int firstWriteIndex = trace.FindIndex(operation =>
+                operation.StartsWith("WriteState:", StringComparison.Ordinal));
+            Require(computeIndex >= 0 && carryReadIndex > computeIndex &&
+                    branchComputeIndex > carryReadIndex && firstWriteIndex > branchComputeIndex,
+                "Ordered operation trace did not preserve compute-before-Carry and branch-compute-before-write.");
+            comparisons++;
         }
+        Require(comparisons == boundaryValues.Length * boundaryValues.Length * 2,
+            "Carry-shaped independent boundary grid did not cover all inputs and Carry values.");
     }
 
     private static void CheckCounterOracle(BehavioralEffectTransitionPrototypeValidator validator,
@@ -238,8 +280,8 @@ internal static class BehavioralEffectTransitionPrototypeChecks
         Accept(validator, swappedPredicate, "swapped-predicate mutation shape");
         var carryInputs = new Dictionary<string, object>(StringComparer.Ordinal)
         {
-            ["result.with-carry"] = (byte)0xA5,
-            ["result.without-carry"] = (byte)0x39,
+            ["input.a"] = (byte)1,
+            ["input.b"] = (byte)2,
             ["carry.next-true"] = true,
             ["carry.next-false"] = false,
             ["pc.next"] = (ushort)0x1235
@@ -272,11 +314,11 @@ internal static class BehavioralEffectTransitionPrototypeChecks
         Refuse(validator, model with { Paths = [missingWrite, model.Paths[1]] }, "missing state write");
 
         BehavioralEffectOperation duplicateCarryWrite =
-            new BehavioralEffectWriteState(1, "fixture.state.carry", 1, 2, "carry.next-true");
+            new BehavioralEffectWriteState(3, "fixture.state.carry", 1, 2, "carry.next-true");
         BehavioralEffectPath duplicateWrite = first with
         {
-            Operations = [first.Operations[0], duplicateCarryWrite,
-                first.Operations[1] with { Order = 2 }]
+            Operations = [first.Operations[0], first.Operations[1],
+                first.Operations[2], duplicateCarryWrite, first.Operations[3] with { Order = 4 }]
         };
         Refuse(validator, model with { Paths = [duplicateWrite, model.Paths[1]] }, "duplicate state write");
 
@@ -284,9 +326,56 @@ internal static class BehavioralEffectTransitionPrototypeChecks
             ? value with { Type = Byte } : value).ToArray();
         Refuse(validator, model with { Values = wrongTypes }, "state/value type mismatch");
 
+        BehavioralEffectValue[] wrongComputeType = model.Values.Select(value => value.Id == "sum.promoted"
+            ? value with { Type = U16 } : value).ToArray();
+        Refuse(validator, model with { Values = wrongComputeType }, "Compute result type mismatch");
+
+        BehavioralEffectOperation[] missingComputeDefinition =
+        [
+            new BehavioralEffectCompute(0, BehavioralEffectComputeOpcode.TruncateI32ToU16Unchecked,
+                "sum.narrowed", ["sum.promoted"]),
+            new BehavioralEffectReadState(1, "fixture.state.carry", 0, "carry.read"),
+            new BehavioralEffectReadState(2, "fixture.state.pc", 0, "pc.read")
+        ];
+        Refuse(validator, model with { Prelude = missingComputeDefinition }, "Compute use before definition");
+
         BehavioralEffectAliasProof[] unknownAlias = model.AliasProofs.Select(proof => proof with
         { Disposition = BehavioralEffectAliasDisposition.Unknown }).ToArray();
         Refuse(validator, model with { AliasProofs = unknownAlias }, "unknown alias");
+    }
+
+    private static void CheckComputeOrderMutation(BehavioralEffectTransitionPrototypeValidator validator,
+        BehavioralEffectTransitionPrototype model)
+    {
+        BehavioralEffectOperation[] reorderedPrelude =
+        [
+            new BehavioralEffectReadState(0, "fixture.state.carry", 0, "carry.read"),
+            new BehavioralEffectCompute(1, BehavioralEffectComputeOpcode.AddU8PromoteToI32,
+                "sum.promoted", ["input.a", "input.b"]),
+            new BehavioralEffectCompute(2, BehavioralEffectComputeOpcode.TruncateI32ToU16Unchecked,
+                "sum.narrowed", ["sum.promoted"]),
+            new BehavioralEffectReadState(3, "fixture.state.pc", 0, "pc.read")
+        ];
+        BehavioralEffectTransitionPrototype reorderedModel = model with { Prelude = reorderedPrelude };
+        Accept(validator, reorderedModel, "compute/read order mutation shape");
+
+        BehavioralEffectEvaluation evaluated = Evaluate(validator, reorderedModel,
+            new Dictionary<string, object>(StringComparer.Ordinal)
+            { ["fixture.state.carry"] = true, ["fixture.state.pc"] = (ushort)0x1234 },
+            new Dictionary<string, object>(StringComparer.Ordinal)
+            {
+                ["input.a"] = (byte)1,
+                ["input.b"] = (byte)2,
+                ["carry.next-true"] = true,
+                ["carry.next-false"] = false,
+                ["pc.next"] = (ushort)0x1235
+            });
+        int computeIndex = evaluated.OperationTrace.ToList().FindIndex(operation =>
+            operation.StartsWith("Compute:AddU8PromoteToI32:", StringComparison.Ordinal));
+        int carryReadIndex = evaluated.OperationTrace.ToList().FindIndex(operation =>
+            operation == "ReadState:fixture.state.carry@0");
+        Require(carryReadIndex >= 0 && computeIndex > carryReadIndex,
+            "Independent operation-order check failed to detect a Compute/ReadState reorder.");
     }
 
     private static BehavioralEffectEvaluation Evaluate(BehavioralEffectTransitionPrototypeValidator validator,

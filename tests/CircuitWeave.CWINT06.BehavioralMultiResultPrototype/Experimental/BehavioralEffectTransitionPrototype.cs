@@ -21,7 +21,8 @@ internal enum BehavioralEffectValueKind
 {
     Input,
     ExistingSsa,
-    StateRead
+    StateRead,
+    Computed
 }
 
 /// <summary>An exact target identity and the type of the whole state object addressed by it.</summary>
@@ -44,6 +45,18 @@ internal enum BehavioralEffectAliasDisposition
 internal sealed record BehavioralEffectPredicate(string BooleanValueId, bool ExpectedValue);
 
 internal abstract record BehavioralEffectOperation(int Order);
+
+/// <summary>One pure typed value operation in the prototype's ordered effect stream.</summary>
+internal sealed record BehavioralEffectCompute(int Order, BehavioralEffectComputeOpcode Opcode,
+    string ResultValueId, IReadOnlyList<string> OperandValueIds) : BehavioralEffectOperation(Order);
+
+internal enum BehavioralEffectComputeOpcode
+{
+    AddU8PromoteToI32,
+    TruncateI32ToU16Unchecked,
+    IncrementU16Unchecked,
+    TruncateU16ToU8Unchecked
+}
 
 internal sealed record BehavioralEffectReadState(int Order, string TargetId, int StateVersion,
     string ResultValueId) : BehavioralEffectOperation(Order);
@@ -68,7 +81,7 @@ internal sealed record BehavioralEffectValidationResult(bool Valid, string? Refu
 }
 
 internal sealed record BehavioralEffectEvaluation(string PathId, object ReturnValue,
-    IReadOnlyDictionary<string, object> State);
+    IReadOnlyDictionary<string, object> State, IReadOnlyList<string> OperationTrace);
 
 /// <summary>Structural checks and a tiny interpreter for the model-level experiment only.</summary>
 internal sealed class BehavioralEffectTransitionPrototypeValidator
@@ -104,11 +117,12 @@ internal sealed class BehavioralEffectTransitionPrototypeValidator
 
         Dictionary<string, int> preludeVersions = InitialVersions(targets.Keys);
         HashSet<string> preludeAvailable = values.Values
-            .Where(value => value.Kind != BehavioralEffectValueKind.StateRead)
+            .Where(value => value.Kind is BehavioralEffectValueKind.Input or BehavioralEffectValueKind.ExistingSsa)
             .Select(value => value.Id).ToHashSet(StringComparer.Ordinal);
         HashSet<string> stateReadDefinitions = new(StringComparer.Ordinal);
+        HashSet<string> computeDefinitions = new(StringComparer.Ordinal);
         if (!ValidateOperations(model.Prelude, values, targets, preludeVersions, preludeAvailable,
-                stateReadDefinitions, out string? preludeReason))
+                stateReadDefinitions, computeDefinitions, out string? preludeReason))
             return Refuse("Prelude: " + preludeReason);
 
         if (!PartitionComplete(model.Paths, values, out string? partitionReason))
@@ -130,7 +144,7 @@ internal sealed class BehavioralEffectTransitionPrototypeValidator
             if (path.Predicates.Any(predicate => !pathAvailable.Contains(predicate.BooleanValueId)))
                 return Refuse($"Path '{path.Id}' predicate is not available before branch selection.");
             if (!ValidateOperations(path.Operations, values, targets, versions, pathAvailable,
-                    stateReadDefinitions, out string? pathReason))
+                    stateReadDefinitions, computeDefinitions, out string? pathReason))
                 return Refuse($"Path '{path.Id}': {pathReason}");
             if (!pathAvailable.Contains(path.ReturnValueId))
                 return Refuse($"Path '{path.Id}' returns an SSA value unavailable on that path.");
@@ -140,9 +154,10 @@ internal sealed class BehavioralEffectTransitionPrototypeValidator
 
         foreach (BehavioralEffectValue value in model.Values)
         {
-            if ((value.Kind == BehavioralEffectValueKind.StateRead) !=
-                stateReadDefinitions.Contains(value.Id))
+            if ((value.Kind == BehavioralEffectValueKind.StateRead) != stateReadDefinitions.Contains(value.Id))
                 return Refuse("State-read SSA definitions must correspond one-to-one with ReadState operations.");
+            if ((value.Kind == BehavioralEffectValueKind.Computed) != computeDefinitions.Contains(value.Id))
+                return Refuse("Computed SSA definitions must correspond one-to-one with Compute operations.");
         }
 
         return BehavioralEffectValidationResult.Accept();
@@ -187,7 +202,9 @@ internal sealed class BehavioralEffectTransitionPrototypeValidator
             valueEnvironment.Add(value.Id, supplied);
         }
 
-        if (!Execute(model.Prelude, targets, state, versions, valueEnvironment, out refusal)) return false;
+        List<string> operationTrace = [];
+        if (!Execute(model.Prelude, targets, values, state, versions, valueEnvironment,
+                operationTrace, out refusal)) return false;
 
         BehavioralEffectPath? selected = null;
         foreach (BehavioralEffectPath path in model.Paths)
@@ -205,7 +222,8 @@ internal sealed class BehavioralEffectTransitionPrototypeValidator
             selected = path;
         }
         if (selected is null) return Fail("No path matched the runtime predicates.", out refusal);
-        if (!Execute(selected.Operations, targets, state, versions, valueEnvironment, out refusal)) return false;
+        if (!Execute(selected.Operations, targets, values, state, versions, valueEnvironment,
+                operationTrace, out refusal)) return false;
 
         Dictionary<string, object> returnedState = new(StringComparer.Ordinal);
         foreach ((string targetId, int version) in selected.ReturnStateVersions)
@@ -218,7 +236,7 @@ internal sealed class BehavioralEffectTransitionPrototypeValidator
             !RuntimeTypeMatches(model.ReturnType, returnValue))
             return Fail("Return SSA value is missing or has the wrong runtime type.", out refusal);
 
-        evaluation = new BehavioralEffectEvaluation(selected.Id, returnValue, returnedState);
+        evaluation = new BehavioralEffectEvaluation(selected.Id, returnValue, returnedState, operationTrace);
         return true;
     }
 
@@ -226,7 +244,7 @@ internal sealed class BehavioralEffectTransitionPrototypeValidator
         IReadOnlyDictionary<string, BehavioralEffectValue> values,
         IReadOnlyDictionary<string, BehavioralEffectStateTarget> targets,
         Dictionary<string, int> versions, HashSet<string> available,
-        HashSet<string> stateReadDefinitions, out string? reason)
+        HashSet<string> stateReadDefinitions, HashSet<string> computeDefinitions, out string? reason)
     {
         reason = null;
         for (int index = 0; index < operations.Count; index++)
@@ -237,6 +255,16 @@ internal sealed class BehavioralEffectTransitionPrototypeValidator
 
             switch (operation)
             {
+                case BehavioralEffectCompute compute:
+                    if (!values.TryGetValue(compute.ResultValueId, out BehavioralEffectValue? computedValue) ||
+                        computedValue.Kind != BehavioralEffectValueKind.Computed ||
+                        available.Contains(compute.ResultValueId) || !computeDefinitions.Add(compute.ResultValueId) ||
+                        !compute.OperandValueIds.All(available.Contains) ||
+                        !ComputeTypesMatch(compute.Opcode, compute.OperandValueIds, computedValue.Type, values))
+                        return Fail("Compute opcode, ordered operands, or result definition/type is invalid.", out reason);
+                    available.Add(compute.ResultValueId);
+                    break;
+
                 case BehavioralEffectReadState read:
                     if (!targets.TryGetValue(read.TargetId, out BehavioralEffectStateTarget? readTarget) ||
                         !versions.TryGetValue(read.TargetId, out int currentReadVersion) ||
@@ -329,18 +357,29 @@ internal sealed class BehavioralEffectTransitionPrototypeValidator
 
     private static bool Execute(IReadOnlyList<BehavioralEffectOperation> operations,
         IReadOnlyDictionary<string, BehavioralEffectStateTarget> targets,
+        IReadOnlyDictionary<string, BehavioralEffectValue> valueDefinitions,
         Dictionary<string, object> state, Dictionary<string, int> versions,
-        Dictionary<string, object> values, out string? refusal)
+        Dictionary<string, object> values, List<string> operationTrace, out string? refusal)
     {
         refusal = null;
         foreach (BehavioralEffectOperation operation in operations)
         {
             switch (operation)
             {
+                case BehavioralEffectCompute compute:
+                    if (!Compute(compute.Opcode, compute.OperandValueIds, values, out object? computed) ||
+                        computed is null ||
+                        !RuntimeTypeMatches(valueDefinitions[compute.ResultValueId].Type, computed) ||
+                        !values.TryAdd(compute.ResultValueId, computed))
+                        return Fail("Compute operation could not define its typed result.", out refusal);
+                    operationTrace.Add($"Compute:{compute.Opcode}:{compute.ResultValueId}");
+                    break;
+
                 case BehavioralEffectReadState read:
                     if (versions[read.TargetId] != read.StateVersion ||
                         !values.TryAdd(read.ResultValueId, state[read.TargetId]))
                         return Fail("ReadState could not bind the exact current state version.", out refusal);
+                    operationTrace.Add($"ReadState:{read.TargetId}@{read.StateVersion}");
                     break;
                 case BehavioralEffectWriteState write:
                     if (versions[write.TargetId] != write.InputVersion ||
@@ -349,12 +388,66 @@ internal sealed class BehavioralEffectTransitionPrototypeValidator
                         return Fail("WriteState runtime input/version is invalid.", out refusal);
                     state[write.TargetId] = writeValue;
                     versions[write.TargetId] = write.OutputVersion;
+                    operationTrace.Add($"WriteState:{write.TargetId}@{write.InputVersion}->{write.OutputVersion}");
                     break;
                 default:
                     return Fail("Unknown runtime effect operation refuses.", out refusal);
             }
         }
         return true;
+    }
+
+    private static bool ComputeTypesMatch(BehavioralEffectComputeOpcode opcode,
+        IReadOnlyList<string> operands, BehavioralScalarType result,
+        IReadOnlyDictionary<string, BehavioralEffectValue> values)
+    {
+        BehavioralScalarType Byte = new("byte", 8, false, false);
+        BehavioralScalarType Int32 = new("int", 32, true, false);
+        BehavioralScalarType U16 = new("ushort", 16, false, false);
+        BehavioralScalarType Int = new("int", 32, true, false);
+        BehavioralScalarType U8 = new("byte", 8, false, false);
+
+        return opcode switch
+        {
+            BehavioralEffectComputeOpcode.AddU8PromoteToI32 => operands.Count == 2 &&
+                values[operands[0]].Type == Byte && values[operands[1]].Type == Byte && result == Int32,
+            BehavioralEffectComputeOpcode.TruncateI32ToU16Unchecked => operands.Count == 1 &&
+                values[operands[0]].Type == Int && result == U16,
+            BehavioralEffectComputeOpcode.IncrementU16Unchecked => operands.Count == 1 &&
+                values[operands[0]].Type == U16 && result == U16,
+            BehavioralEffectComputeOpcode.TruncateU16ToU8Unchecked => operands.Count == 1 &&
+                values[operands[0]].Type == U16 && result == U8,
+            _ => false
+        };
+    }
+
+    private static bool Compute(BehavioralEffectComputeOpcode opcode,
+        IReadOnlyList<string> operandIds, IReadOnlyDictionary<string, object> values,
+        out object? result)
+    {
+        result = null;
+        switch (opcode)
+        {
+            case BehavioralEffectComputeOpcode.AddU8PromoteToI32 when operandIds.Count == 2 &&
+                values.TryGetValue(operandIds[0], out object? left) && left is byte leftByte &&
+                values.TryGetValue(operandIds[1], out object? right) && right is byte rightByte:
+                result = leftByte + rightByte;
+                return true;
+            case BehavioralEffectComputeOpcode.TruncateI32ToU16Unchecked when operandIds.Count == 1 &&
+                values.TryGetValue(operandIds[0], out object? integer) && integer is int intValue:
+                result = unchecked((ushort)intValue);
+                return true;
+            case BehavioralEffectComputeOpcode.IncrementU16Unchecked when operandIds.Count == 1 &&
+                values.TryGetValue(operandIds[0], out object? word) && word is ushort wordValue:
+                result = unchecked((ushort)(wordValue + 1));
+                return true;
+            case BehavioralEffectComputeOpcode.TruncateU16ToU8Unchecked when operandIds.Count == 1 &&
+                values.TryGetValue(operandIds[0], out object? narrow) && narrow is ushort wordToNarrow:
+                result = unchecked((byte)wordToNarrow);
+                return true;
+            default:
+                return false;
+        }
     }
 
     private static Dictionary<string, int> InitialVersions(IEnumerable<string> targetIds) =>
