@@ -1,20 +1,20 @@
 using System.Text.Json;
+using CircuitWeave.Backend.Circt;
 using CircuitWeave.Contracts;
-using CircuitWeave.Orchestration;
+using CircuitWeave.HWIR;
 using CircuitWeave.Visualization;
 using CircuitWeave.Visualization.Publishing;
-using CircuitWeave.Backend.Circt;
-using CircuitWeave.HWIR;
 using CircuitWeave.ToolBridge.External;
 
 namespace CircuitWeave.Cli;
 
 internal static partial class CSharpHlsProduceCommand
 {
-    // Preserve the isolation receipt alongside the frozen candidate. No production backend acceptance.
-    private static int DispatchPrototypeRtl(HwValidatedDesign design, Dictionary<string, string> options,
-        CSharpHlsToolchainV1 toolchain, string requestPin, string sourcePin, string symbolPin,
-        CSharpHlsRequestResultV2 parsed, IReadOnlyList<HwSourceOrigin> origins, string workspace,
+    // Isolated output is carried into the ordinary publication as a separately identified candidate.
+    // It does not satisfy the audited workspace receipt required by the ordinary RTL status contract.
+    private static CSharpHlsRtlAttemptV1 DispatchPrototypeRtl(HwValidatedDesign design,
+        Dictionary<string, string> options, CSharpHlsToolchainV1 toolchain, string requestPin,
+        string sourcePin, string symbolPin, CSharpHlsRequestResultV2 parsed,
         string producerImageSha256, string producerSourceSnapshotSha256)
     {
         try
@@ -26,16 +26,16 @@ internal static partial class CSharpHlsProduceCommand
             using var stream = File.OpenRead(options["--prototype-rtl-profile"]);
             if (stream.Length is < 1 or > PrototypeLinuxRtlCandidateProfileV2.MaximumProfileBytes)
                 throw new InvalidDataException("Invalid isolation profile length.");
-            byte[] bytes = new byte[(int)stream.Length];
-            stream.ReadExactly(bytes);
+            byte[] profileBytes = new byte[(int)stream.Length];
+            stream.ReadExactly(profileBytes);
             if (stream.ReadByte() != -1) throw new InvalidDataException("Isolation profile changed.");
-            var profile = PrototypeLinuxRtlCandidateProfileV2.Read(bytes, profilePin);
+            var profile = PrototypeLinuxRtlCandidateProfileV2.Read(profileBytes, profilePin);
             if (toolchain.CirctExecutableSha256 != profile.EmitterSha256 ||
                 toolchain.CirctExecutablePath != Path.Combine(profile.ToolchainDirectory, "bin", "firtool"))
                 throw new InvalidDataException("Request and isolation profile must pin the same firtool.");
             string directory = Path.Combine(profile.CandidateOutputRoot, "candidate-" +
                 Sha(System.Text.Encoding.UTF8.GetBytes(runId + "\n" + requestPin)));
-            var emission = new CirctCliBackend().EmitIsolatedPrototypeCandidateAsync(design, bytes,
+            var emission = new CirctCliBackend().EmitIsolatedPrototypeCandidateAsync(design, profileBytes,
                 profilePin, runId, requestPin, sourcePin, symbolPin, directory).GetAwaiter().GetResult();
             var request = parsed.Request!;
             string snapshotPin = parsed.SnapshotDigest!;
@@ -52,41 +52,21 @@ internal static partial class CSharpHlsProduceCommand
                 trust = emission.TrustState, receipt = emission.Receipt
             }, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
             StudioSupplementArtifact[] supplements = [
-                .. CreateSourceSupplements(request, parsed, origins),
                 new("isolated-design", StudioArtifactKind.HardwareIr, "isolated.hwir.json", hwir, Sha(hwir)),
                 new("isolated-rtl", StudioArtifactKind.SystemVerilog, "isolated.sv", rtl, Sha(rtl)),
                 new("isolated-provenance", StudioArtifactKind.CandidateRunProvenance,
                     "isolated-provenance.json", evidence, Sha(evidence))];
-            var stages = Enum.GetValues<CompilationStage>().Select(stage => stage switch
-            {
-                CompilationStage.SymbolResolution or CompilationStage.SourceAdmission or
-                CompilationStage.HardwareIrValidation or CompilationStage.RtlEmission =>
-                    new CompilationStageRecord(stage, CompilationStageStatus.Completed, "Isolated scalar candidate."),
-                _ => new CompilationStageRecord(stage, CompilationStageStatus.NotRun,
-                    "Prototype does not authorize bindings, verify RTL or promote evidence.")
-            }).ToArray();
-            var publication = new StudioCompilerPublicationRequest("isolated-" + requestPin[..24],
-                "Isolated C# candidate " + request.Intent.ModuleName, "isolated-" + emission.Receipt.InvocationSha256[..24],
-                design, new HwTargetDescription(request.Target.Name, request.Target.Family, request.Target.Backend,
-                    ToolchainDigest: profile.EmitterSha256), stages, Supplements: supplements, SourceDigest: snapshotPin);
-            var published = new StudioSnapshotPublisher().PublishAsync(publication, Path.GetFullPath(workspace))
-                .GetAwaiter().GetResult();
-            Console.WriteLine(JsonSerializer.Serialize(new { status = emission.Qualification,
-                publication = published.StableManifestPath, publicationStatus = published.Status.ToString(),
-                studioSnapshot = published.SnapshotDigest, provenanceSha256 = Sha(evidence),
-                code = "CWHLS0000", snapshotDigest = snapshotPin, validatorDigest = design.CanonicalDigest,
-                candidateOutputDirectory = directory, rtlEmitted = true, independentlyVerified = false,
-                trust = emission.TrustState, receipt = emission.Receipt },
-                new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }));
-            return 0;
+            return new("NotRun", "CWHLS2102",
+                "Isolated RTL candidate is attached to ordinary publication; audited ordinary RTL receipt is unavailable.",
+                IsolationCandidateStatus: "CandidateOnly", IsolationCandidateDirectory: directory,
+                IsolationTrust: emission.TrustState, IsolationReceipt: emission.Receipt,
+                AdditionalSupplements: supplements);
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or
             InvalidOperationException or ArgumentException or JsonException or OverflowException or
             System.ComponentModel.Win32Exception or TimeoutException or OperationCanceledException or NotSupportedException)
         {
-            Console.Error.WriteLine(JsonSerializer.Serialize(new { status = "Refused", code = "CWHLS2105",
-                message = BoundMessage(ex.Message) }));
-            return 2;
+            return new("Refused", "CWHLS2105", BoundMessage(ex.Message));
         }
     }
 }

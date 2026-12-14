@@ -32,7 +32,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
     public HwValidationResult ExtractClockedTransition(CSharpHlsTransitionV1 transition,
         CSharpHlsCompanionSetV1 companions, CSharpHlsCompanionResolutionV1 resolution,
         string selectedRootId, HwToolchainIdentity toolchain, out IReadOnlyList<ClockedStateWriteV1> writes,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, PackedStateSelectionV1? packedState = null)
     {
         writes = [];
         cancellationToken.ThrowIfCancellationRequested();
@@ -49,7 +49,17 @@ public sealed partial class BoundedRoslynHardwareFrontend
         var clock = new HwSequentialClockIntent(transition.ModuleName, transition.ClockPort, HwClockEdge.Rising,
             new(transition.ResetPort, HwResetKind.Synchronous, HwResetPolarity.ActiveHigh, transition.ResetBits),
             transition.EnablePort, null);
-        return ExtractClockedTransitionCore(new(transition.SemanticId, clock, equations), out writes, cancellationToken);
+        PackedTransitionBinding? binding = null;
+        if (packedState is not null)
+        {
+            var projection = AnalyzePackedState(packedState, cancellationToken);
+            binding = new();
+            if (!binding.Initialize(projection, packedState, equations.Select(e => e.StateParameter)))
+                return new(false, null, [new("HWI0304", HwDiagnosticSeverity.Error, projection.Refusal ??
+                    "Expected one straight-line static void ref-state method with matching explicit fields.")]);
+        }
+        return ExtractClockedTransitionCore(new(transition.SemanticId, clock, equations), out writes,
+            cancellationToken, binding, packedState?.AssemblyName);
     }
 
     /// <summary>
@@ -61,7 +71,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
         ExtractClockedTransitionCore(transition, out _, cancellationToken);
 
     private HwValidationResult ExtractClockedTransitionCore(ClockedTransitionV1 transition,
-        out IReadOnlyList<ClockedStateWriteV1> writes, CancellationToken cancellationToken)
+        out IReadOnlyList<ClockedStateWriteV1> writes, CancellationToken cancellationToken,
+        PackedTransitionBinding? packed = null, string? packedAssembly = null)
     {
         writes = [];
         var staged = new List<ClockedStateWriteV1>();
@@ -126,6 +137,9 @@ public sealed partial class BoundedRoslynHardwareFrontend
             else if (!signature.SequenceEqual(inputsForEquation))
                 return Refuse("All equations must have identical ordered and typed current-state/data parameters.");
 
+            if (packed is not null && (packedAssembly != origin.Assembly ||
+                !packed.Matches(function, signature.Select(p => p.Name).ToArray(), equation.StateParameter)))
+                return Refuse("Packed state SSA differs from the typed next-state equation for " + equation.StateParameter);
             var bound = BehavioralStateEquation.Bind(function, signature.Select(p => p.Name).ToArray(),
                 states, equation.StateParameter);
             if (bound?.StateEffects is not { } effect ||

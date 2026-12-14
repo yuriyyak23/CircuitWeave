@@ -22,6 +22,7 @@ public sealed record PackedStateProjectionResultV1(bool Accepted, string? Refusa
     string? MethodIdentity, IReadOnlyList<PackedStateAccessV1> Accesses)
 {
     public PackedStateSsaV1? StateSsa { get; init; }
+    internal IMethodSymbol? Method { get; init; }
     public static PackedStateProjectionResultV1 Reject(string reason) => new(false, reason, null, []);
 }
 
@@ -163,11 +164,13 @@ public static class RoslynPackedStateProjection
                 method.GetDocumentationCommentId() ?? method.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
                 Array.AsReadOnly(accesses))
             {
-                StateSsa = PackedStateSsaBuilder.Build(exactBody, accesses, cancellationToken)
+                StateSsa = PackedStateSsaBuilder.Build(exactBody, accesses, cancellationToken),
+                Method = method
             };
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
-        catch (Exception error) when (error is ArgumentException or InvalidOperationException or OverflowException)
+        catch (Exception error) when (error is ArgumentException or InvalidOperationException or
+            OverflowException or Behavioral.BehavioralExpressionRefusalException)
         {
             return Refuse("Packed state projection refused malformed Roslyn input: " + error.Message);
         }

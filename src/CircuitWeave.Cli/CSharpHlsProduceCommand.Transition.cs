@@ -14,7 +14,8 @@ internal static partial class CSharpHlsProduceCommand
     private static int PublishTransition(HwValidationResult validation, CSharpHlsTransitionV1 transition,
         IReadOnlyList<ClockedStateWriteV1> writes, CSharpHlsRequestV2 request,
         CSharpHlsRequestResultV2 parsed, string requestSha256,
-        string producerImageSha256, string producerSourceSnapshotSha256, string workspace, bool emitClocked)
+        string producerImageSha256, string producerSourceSnapshotSha256, string workspace, bool emitClocked,
+        IReadOnlyList<StudioSupplementArtifact> captureSupplements)
     {
         if (!validation.Accepted || validation.Validated is not { } design)
         {
@@ -35,6 +36,8 @@ internal static partial class CSharpHlsProduceCommand
             schema = "circuitweave.csharp-hls-transition-candidate/v1", status = "CandidateOnly",
             requestSha256, snapshotSha256 = parsed.SnapshotDigest, captureSha256 = request.CaptureSha256,
             companionSha256 = request.Companion.Sha256, producerImageSha256, producerSourceSnapshotSha256,
+            captureReceiptSha256 = captureSupplements.SingleOrDefault(a => a.Id == "csc-capture-binding")?.Sha256,
+            matchedPackedStateSha256 = captureSupplements.SingleOrDefault(a => a.Id == "packed-state-selection")?.Sha256,
             profileId = CSharpHlsTransitionV1.Profile, transition, writes, latencyCycles = 1, initiationInterval = 1,
             hwirSha256 = digest, validatorDigest = design.CanonicalDigest,
             rtl = rtl is null ? "NotRun" : "CandidateOnly", rtlSha256 = rtlPin,
@@ -44,6 +47,7 @@ internal static partial class CSharpHlsProduceCommand
         byte[] record = JsonSerializer.SerializeToUtf8Bytes(evidence,
             new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
         List<StudioSupplementArtifact> supplements = [
+            .. captureSupplements,
             .. CreateSourceSupplements(request, parsed, origins),
             new("transition-design", StudioArtifactKind.HardwareIr, "transition.hwir.json", hwir, digest),
             new("transition-provenance", StudioArtifactKind.CandidateRunProvenance,

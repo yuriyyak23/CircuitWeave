@@ -16,7 +16,8 @@ internal sealed class BehavioralScalarExpressionLowerer(
     IReadOnlyDictionary<IMethodSymbol, IOperation>? ownedExpressions = null,
     int expansionDepth = 0,
     HashSet<IMethodSymbol>? activeMethods = null,
-    Action? chargeExpansion = null)
+    Action? chargeExpansion = null,
+    IReadOnlyDictionary<IFieldSymbol, string>? stateValues = null)
 {
     private const int MaxOwnedHelperDepth = 8;
 
@@ -39,6 +40,13 @@ internal sealed class BehavioralScalarExpressionLowerer(
                     arguments.Add(parameter.Parameter, argument);
                 }
                 return argument;
+            case IFieldReferenceOperation field when stateValues is not null &&
+                stateValues.TryGetValue(field.Field, out string? stateValue):
+                if (field.Type is null ||
+                    RoslynBehavioralScalarBuilder.ScalarType(field.Type) is not { } fieldType ||
+                    fieldType != type)
+                    throw new BehavioralExpressionRefusalException("Packed state field type changed during lowering.");
+                return stateValue;
             case ILocalReferenceOperation local when locals.TryGetValue(local.Local, out string? current):
                 return current;
             case IFlowCaptureReferenceOperation captureReference:
@@ -157,7 +165,8 @@ internal sealed class BehavioralScalarExpressionLowerer(
         {
             // A helper can only see its own formals. Capture IDs are local to the caller's CFG.
             var nested = new BehavioralScalarExpressionLowerer(emit, new(SymbolEqualityComparer.Default),
-                bound, cancellationToken, null, ownedExpressions, expansionDepth + 1, active, chargeExpansion);
+                bound, cancellationToken, null, ownedExpressions, expansionDepth + 1, active, chargeExpansion,
+                stateValues);
             return nested.Lower(expression);
         }
         finally

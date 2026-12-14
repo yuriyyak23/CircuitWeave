@@ -20,7 +20,7 @@ namespace CircuitWeave.Cli;
 
 internal static partial class CSharpHlsProduceCommand
 {
-    private const string Usage = "Usage: csharp-hls produce --request <json> --request-sha256 <sha256> --workspace <existing-directory> --producer-image-sha256 <sha256> --producer-source-snapshot-sha256 <sha256> [--source-display-root <absolute-host-root>] [--generator-attestation-public-key <pem> --generator-attestation-public-key-sha256 <sha256> --generator-attestation-key-id <id>] [--clocked-rtl CandidateOnly] [--prototype-rtl-profile <json> --prototype-rtl-profile-sha256 <sha256> --prototype-rtl-run-id <id>] [--validation-mode Prototype --run-policy-session <session.json> --run-policy-result <new-result.json>]";
+    private const string Usage = "Usage: csharp-hls produce --request <json> --request-sha256 <sha256> --workspace <existing-directory> --producer-image-sha256 <sha256> --producer-source-snapshot-sha256 <sha256> [--source-display-root <absolute-host-root>] [--generator-attestation-public-key <pem> --generator-attestation-public-key-sha256 <sha256> --generator-attestation-key-id <id>] [--capture-receipt <json> --capture-receipt-sha256 <sha256>] [--packed-state <json> --packed-state-sha256 <sha256>] [--clocked-rtl CandidateOnly] [--prototype-rtl-profile <json> --prototype-rtl-profile-sha256 <sha256> --prototype-rtl-run-id <id>] [--validation-mode Prototype --run-policy-session <session.json> --run-policy-result <new-result.json>]";
     private static string? _sourceDisplayRoot;
     private sealed record AttestedGeneratorSet(RoslynGeneratorExecutionAttestationV1 Attestation,
         CSharpHlsGeneratorObservationV1 Observation, IReadOnlyList<CSharpHlsGeneratedSourceV1> Sources,
@@ -178,7 +178,7 @@ internal static partial class CSharpHlsProduceCommand
         for (int i = 8; i < args.Length; i += 2)
             if (args[i] is not ("--generator-attestation-public-key" or "--generator-attestation-public-key-sha256" or
                     "--generator-attestation-key-id" or "--producer-image-sha256" or "--producer-source-snapshot-sha256" or
-                    "--clocked-rtl" or "--prototype-rtl-profile" or "--prototype-rtl-profile-sha256" or "--prototype-rtl-run-id" or
+                    "--capture-receipt" or "--capture-receipt-sha256" or "--packed-state" or "--packed-state-sha256" or "--clocked-rtl" or "--prototype-rtl-profile" or "--prototype-rtl-profile-sha256" or "--prototype-rtl-run-id" or
                     "--source-display-root" or "--validation-mode" or "--run-policy-session" or "--run-policy-result") ||
                 !optional.TryAdd(args[i], args[i + 1]))
             {
@@ -248,6 +248,7 @@ internal static partial class CSharpHlsProduceCommand
             if (!hasAllImageIdentity)
                 throw new InvalidDataException("CWHLS2003: producer image and source snapshot SHA-256 pins are required for publication receipts.");
             CSharpHlsRequestV2 request = parsed.Request;
+            var captureSupplements = ReadCaptureReceipt(optional, bytes, request, transition is not null);
             bool hasGeneratorAttestations = request.Snapshot.GeneratorAttestation is not null ||
                 ContainsProjectAttestations(request.Snapshot.ProjectReferences);
             bool schemaSupportsGeneratorAttestations = request.SchemaVersion is
@@ -306,6 +307,7 @@ internal static partial class CSharpHlsProduceCommand
                     selectedRoot = selectedRoot.RootId, rootResolution, diagnostics = resolution.Diagnostics }));
                 return 2;
             }
+            var packed = ReadPackedState(optional, transition is not null, ref captureSupplements);
             bool emitClocked = optional.TryGetValue("--clocked-rtl", out var clockedMode);
             if (emitClocked && (transition is null || clockedMode != "CandidateOnly" || isolatedRtl))
                 throw new InvalidDataException("Clocked RTL requires an explicit CandidateOnly transition without scalar isolation options.");
@@ -313,9 +315,9 @@ internal static partial class CSharpHlsProduceCommand
             {
                 if (isolatedRtl) throw new InvalidDataException("Prototype CIRCT isolation supports scalar requests only.");
                 var clocked = new BoundedRoslynHardwareFrontend(parsed.Inputs).ExtractClockedTransition(
-                    transition, companionSet, resolution, selectedRoot.RootId, toolchain, out var writes);
+                    transition, companionSet, resolution, selectedRoot.RootId, toolchain, out var writes, packedState: packed);
                 return PublishTransition(clocked, transition, writes, request, parsed, Sha(bytes),
-                    producerImageSha256!, producerSourceSnapshotSha256!, args[7], emitClocked);
+                    producerImageSha256!, producerSourceSnapshotSha256!, args[7], emitClocked, captureSupplements);
             }
             HardwareBindingEntry binding = selectedBinding;
             HardwareSourceRequest sourceRequest = parsed.Inputs.CreateRequest(toolchain, parsed.RootSelector!);
@@ -332,17 +334,25 @@ internal static partial class CSharpHlsProduceCommand
                 Console.WriteLine(JsonSerializer.Serialize(new { status = "Refused", code = "CWHLS2002", diagnostics = validated.Diagnostics }));
                 return 2;
             }
-            if (isolatedRtl)
-                return DispatchPrototypeRtl(validated.Validated, optional, request.Toolchain, Sha(bytes),
-                    selectedRoot.SourceSha256.ToLowerInvariant(), binding.Source.SymbolDigest!, parsed,
-                    result.SourceMaps, args[7], producerImageSha256!, producerSourceSnapshotSha256!);
             var canonicalSerializer = new CanonicalHwirSerializer();
-            CSharpHlsRtlAttemptV1 rtlAttempt = EmitSelectedRootRtl(validated.Validated, request.Toolchain);
+            CSharpHlsRtlAttemptV1 rtlAttempt = isolatedRtl
+                ? DispatchPrototypeRtl(validated.Validated, optional, request.Toolchain, Sha(bytes),
+                    selectedRoot.SourceSha256.ToLowerInvariant(), binding.Source.SymbolDigest!, parsed,
+                    producerImageSha256!, producerSourceSnapshotSha256!)
+                : EmitSelectedRootRtl(validated.Validated, request.Toolchain);
+            if (isolatedRtl && rtlAttempt.IsolationCandidateStatus != "CandidateOnly")
+            {
+                Console.Error.WriteLine(JsonSerializer.Serialize(new
+                    { status = "Refused", code = rtlAttempt.Code, message = BoundMessage(rtlAttempt.Message) }));
+                return 2;
+            }
             var bindingById = resolution.Bindings.ToDictionary(b => b.BindingId, StringComparer.Ordinal);
             var symbolOutcomeById = (resolution.RootOutcomes ?? Array.Empty<CSharpHlsRootResolutionOutcomeV1>())
                 .ToDictionary(o => o.RootId, StringComparer.Ordinal);
             List<CSharpHlsDesignIndexEntryV1> designIndexEntries = [];
             List<StudioSupplementArtifact> designArtifacts = [];
+            if (rtlAttempt.AdditionalSupplements is { } isolatedSupplements)
+                designArtifacts.AddRange(isolatedSupplements);
             Dictionary<string, CSharpHlsRtlAttemptV1> rootRtlAttempts = new(StringComparer.Ordinal);
             Dictionary<string, HwValidatedDesign> rootValidatedDesigns = new(StringComparer.Ordinal);
             Dictionary<string, IReadOnlyList<string>> rootSourceDependencies = new(StringComparer.Ordinal)
@@ -468,6 +478,8 @@ internal static partial class CSharpHlsProduceCommand
                 ? $"Pinned firtool emitted candidate RTL for {rootRtlAttempts.Values.Count(a => a.Status == "CandidateOnly")} independent roots; source locations are candidate metadata."
                 : anyRtlRefusal
                     ? "Pinned firtool refused all attempted scalar roots; validated HWIR remains published."
+                    : rtlAttempt.IsolationCandidateStatus is { } isolatedStatus
+                        ? $"Isolated firtool emitted a {isolatedStatus} artifact; ordinary RTL evidence remains {rtlAttempt.Status}."
                     : "No qualified firtool execution was available; RTL was not run.";
             for (int i = 0; i < designIndexEntries.Count; i++)
             {
@@ -618,7 +630,7 @@ internal static partial class CSharpHlsProduceCommand
                 validated.Validated, new HwTargetDescription(request.Target.Name, request.Target.Family,
                     request.Target.Backend, ToolchainDigest: anyRtlCandidate
                         ? request.Toolchain.CirctExecutableSha256 : null), stages, Backend: rtlAttempt.Backend,
-                Supplements: sourceSupplements.Concat(designArtifacts).Concat(rtlSupplements)
+                Supplements: sourceSupplements.Concat(captureSupplements).Concat(designArtifacts).Concat(rtlSupplements)
                     .Append(publicationEvidenceArtifact).Append(atomicReceiptArtifact).ToArray(),
                 SourceDigest: parsed.SnapshotDigest);
             byte[] hwir = new CanonicalHwirSerializer().Serialize(validated.Validated);
@@ -675,6 +687,10 @@ internal static partial class CSharpHlsProduceCommand
                         validatorDigest = validated.Validated.CanonicalDigest, artifactId = "hwir", previewSha256 = hwirPreviewSha },
                     sourceMap = new { artifactId = "source-map", previewSha256 = sourceMapSha, disposition = "Partial" },
                     rtl = new { status = rtlAttempt.Status, code = rtlAttempt.Code, message = BoundMessage(rtlAttempt.Message),
+                        isolatedCandidateStatus = rtlAttempt.IsolationCandidateStatus,
+                        isolatedCandidateDirectory = rtlAttempt.IsolationCandidateDirectory,
+                        isolatedTrust = rtlAttempt.IsolationTrust,
+                        isolatedReceipt = rtlAttempt.IsolationReceipt,
                         mapping = designIndex.Roots.Single(r => r.RootId == binding.BindingId).RtlMapping,
                         artifactId = selectedRtlArtifactId,
                         sha256 = rtlArtifactSha,
@@ -732,10 +748,10 @@ internal static partial class CSharpHlsProduceCommand
                     sha256 = atomicReceiptSha },
                 receipt = receiptView,
                 sourceMaps = result.SourceMaps, independentlyVerified = false,
-                rtlEmitted = anyRtlCandidate }));
+                rtlEmitted = anyRtlCandidate || rtlAttempt.IsolationCandidateStatus == "CandidateOnly" }));
             return 0;
         }
-        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or InvalidOperationException)
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or JsonException)
         {
             Console.Error.WriteLine(JsonSerializer.Serialize(new { status = "Refused", code = "CWHLS2003", message = ex.Message }));
             return 2;
@@ -744,7 +760,10 @@ internal static partial class CSharpHlsProduceCommand
 
     private sealed record CSharpHlsRtlAttemptV1(string Status, string Code, string Message,
         HardwareBackendResult? Backend = null, string? CirctExecutableSha256 = null,
-        string? MlirSha256 = null, CirctCandidateWorkspace.Receipt? WorkspaceReceipt = null);
+        string? MlirSha256 = null, CirctCandidateWorkspace.Receipt? WorkspaceReceipt = null,
+        string? IsolationCandidateStatus = null, string? IsolationCandidateDirectory = null,
+        string? IsolationTrust = null, object? IsolationReceipt = null,
+        IReadOnlyList<StudioSupplementArtifact>? AdditionalSupplements = null);
 
     private static string RtlSupplementArtifactId(string rootId) =>
         "csharp-hls-rtl-" + Sha(System.Text.Encoding.UTF8.GetBytes(rootId))[..32];
