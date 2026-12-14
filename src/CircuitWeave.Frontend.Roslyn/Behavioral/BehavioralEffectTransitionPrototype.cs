@@ -1,0 +1,408 @@
+namespace CircuitWeave.Frontend.Roslyn.Behavioral;
+
+/// <summary>
+/// Diagnostic-only, non-serialized model separating ordinary SSA values from versioned state.
+/// It is not a BIR/HWIR contract, source extractor, lowering route, or actual ADC representation.
+/// </summary>
+internal sealed record BehavioralEffectTransitionPrototype(
+    string ModelName,
+    IReadOnlyList<BehavioralEffectValue> Values,
+    IReadOnlyList<BehavioralEffectStateTarget> StateTargets,
+    IReadOnlyList<BehavioralEffectAliasProof> AliasProofs,
+    IReadOnlyList<BehavioralEffectOperation> Prelude,
+    IReadOnlyList<BehavioralEffectPath> Paths,
+    BehavioralScalarType ReturnType);
+
+/// <summary>A value in ordinary SSA space, distinct from a state version.</summary>
+internal sealed record BehavioralEffectValue(string Id, BehavioralScalarType Type,
+    BehavioralEffectValueKind Kind);
+
+internal enum BehavioralEffectValueKind
+{
+    Input,
+    ExistingSsa,
+    StateRead
+}
+
+/// <summary>An exact target identity and the type of the whole state object addressed by it.</summary>
+internal sealed record BehavioralEffectStateTarget(string Id, BehavioralScalarType Type);
+
+/// <summary>
+/// The experiment admits only explicit disjointness between distinct target identities.
+/// Unknown or possibly overlapping targets fail closed. Same storage must use one target ID.
+/// </summary>
+internal sealed record BehavioralEffectAliasProof(string LeftTargetId, string RightTargetId,
+    BehavioralEffectAliasDisposition Disposition);
+
+internal enum BehavioralEffectAliasDisposition
+{
+    ProvenDisjoint,
+    MayAlias,
+    Unknown
+}
+
+internal sealed record BehavioralEffectPredicate(string BooleanValueId, bool ExpectedValue);
+
+internal abstract record BehavioralEffectOperation(int Order);
+
+internal sealed record BehavioralEffectReadState(int Order, string TargetId, int StateVersion,
+    string ResultValueId) : BehavioralEffectOperation(Order);
+
+internal sealed record BehavioralEffectWriteState(int Order, string TargetId, int InputVersion,
+    int OutputVersion, string ValueId) : BehavioralEffectOperation(Order);
+
+/// <summary>
+/// One path through the transition. Predicates are a conjunction; different paths must form
+/// a complete, non-overlapping partition of the bounded Boolean predicate space.
+/// </summary>
+internal sealed record BehavioralEffectPath(string Id,
+    IReadOnlyList<BehavioralEffectPredicate> Predicates,
+    IReadOnlyList<BehavioralEffectOperation> Operations,
+    IReadOnlyDictionary<string, int> ReturnStateVersions,
+    string ReturnValueId);
+
+internal sealed record BehavioralEffectValidationResult(bool Valid, string? Refusal)
+{
+    public static BehavioralEffectValidationResult Accept() => new(true, null);
+    public static BehavioralEffectValidationResult Refuse(string reason) => new(false, reason);
+}
+
+internal sealed record BehavioralEffectEvaluation(string PathId, object ReturnValue,
+    IReadOnlyDictionary<string, object> State);
+
+/// <summary>Structural checks and a tiny interpreter for the model-level experiment only.</summary>
+internal sealed class BehavioralEffectTransitionPrototypeValidator
+{
+    private const int MaxPredicateValues = 8;
+
+    public BehavioralEffectValidationResult Validate(BehavioralEffectTransitionPrototype model)
+    {
+        ArgumentNullException.ThrowIfNull(model);
+        if (string.IsNullOrWhiteSpace(model.ModelName) || model.Values.Count > 256 ||
+            model.StateTargets.Count is < 1 or > 32 || model.Paths.Count is < 1 or > 256 ||
+            !CanonicalType(model.ReturnType))
+            return Refuse("Model identity, size budget, target/path bounds, or return type is invalid.");
+
+        Dictionary<string, BehavioralEffectValue> values = new(StringComparer.Ordinal);
+        foreach (BehavioralEffectValue value in model.Values)
+        {
+            if (string.IsNullOrWhiteSpace(value.Id) || !CanonicalType(value.Type) ||
+                !Enum.IsDefined(value.Kind) || !values.TryAdd(value.Id, value))
+                return Refuse("SSA value identity, type, kind, or uniqueness is invalid.");
+        }
+
+        Dictionary<string, BehavioralEffectStateTarget> targets = new(StringComparer.Ordinal);
+        foreach (BehavioralEffectStateTarget target in model.StateTargets)
+        {
+            if (!ExactIdentity(target.Id) || !CanonicalType(target.Type) ||
+                !targets.TryAdd(target.Id, target))
+                return Refuse("State target identity, type, or uniqueness is invalid.");
+        }
+
+        if (!AliasProofsComplete(model.StateTargets, model.AliasProofs))
+            return Refuse("Distinct state targets need explicit proven-disjoint alias facts; unknown overlap refuses.");
+
+        Dictionary<string, int> preludeVersions = InitialVersions(targets.Keys);
+        HashSet<string> preludeAvailable = values.Values
+            .Where(value => value.Kind != BehavioralEffectValueKind.StateRead)
+            .Select(value => value.Id).ToHashSet(StringComparer.Ordinal);
+        HashSet<string> stateReadDefinitions = new(StringComparer.Ordinal);
+        if (!ValidateOperations(model.Prelude, values, targets, preludeVersions, preludeAvailable,
+                stateReadDefinitions, out string? preludeReason))
+            return Refuse("Prelude: " + preludeReason);
+
+        if (!PartitionComplete(model.Paths, values, out string? partitionReason))
+            return Refuse(partitionReason!);
+
+        HashSet<string> pathIds = new(StringComparer.Ordinal);
+        foreach (BehavioralEffectPath path in model.Paths)
+        {
+            if (!ExactIdentity(path.Id) || !pathIds.Add(path.Id) ||
+                string.IsNullOrWhiteSpace(path.ReturnValueId) ||
+                !values.TryGetValue(path.ReturnValueId, out BehavioralEffectValue? returnValue) ||
+                returnValue.Type != model.ReturnType ||
+                path.ReturnStateVersions.Count != targets.Count ||
+                targets.Keys.Any(targetId => !path.ReturnStateVersions.ContainsKey(targetId)))
+                return Refuse("Path identity, result binding, or complete state return binding is invalid.");
+
+            Dictionary<string, int> versions = new(preludeVersions, StringComparer.Ordinal);
+            HashSet<string> pathAvailable = new(preludeAvailable, StringComparer.Ordinal);
+            if (path.Predicates.Any(predicate => !pathAvailable.Contains(predicate.BooleanValueId)))
+                return Refuse($"Path '{path.Id}' predicate is not available before branch selection.");
+            if (!ValidateOperations(path.Operations, values, targets, versions, pathAvailable,
+                    stateReadDefinitions, out string? pathReason))
+                return Refuse($"Path '{path.Id}': {pathReason}");
+            if (!pathAvailable.Contains(path.ReturnValueId))
+                return Refuse($"Path '{path.Id}' returns an SSA value unavailable on that path.");
+            if (path.ReturnStateVersions.Any(pair => versions[pair.Key] != pair.Value))
+                return Refuse($"Path '{path.Id}' returns a stale or unrelated state version.");
+        }
+
+        foreach (BehavioralEffectValue value in model.Values)
+        {
+            if ((value.Kind == BehavioralEffectValueKind.StateRead) !=
+                stateReadDefinitions.Contains(value.Id))
+                return Refuse("State-read SSA definitions must correspond one-to-one with ReadState operations.");
+        }
+
+        return BehavioralEffectValidationResult.Accept();
+    }
+
+    public bool TryEvaluate(BehavioralEffectTransitionPrototype model,
+        IReadOnlyDictionary<string, object> initialState,
+        IReadOnlyDictionary<string, object> inputAndExistingSsaValues,
+        out BehavioralEffectEvaluation? evaluation, out string? refusal)
+    {
+        evaluation = null;
+        refusal = null;
+        BehavioralEffectValidationResult validation = Validate(model);
+        if (!validation.Valid)
+        {
+            refusal = validation.Refusal;
+            return false;
+        }
+
+        Dictionary<string, BehavioralEffectValue> values = model.Values.ToDictionary(v => v.Id,
+            StringComparer.Ordinal);
+        Dictionary<string, BehavioralEffectStateTarget> targets = model.StateTargets.ToDictionary(t => t.Id,
+            StringComparer.Ordinal);
+        Dictionary<string, object> state = new(StringComparer.Ordinal);
+        Dictionary<string, int> versions = InitialVersions(targets.Keys);
+        Dictionary<string, object> valueEnvironment = new(StringComparer.Ordinal);
+
+        foreach (string targetId in targets.Keys)
+        {
+            if (!initialState.TryGetValue(targetId, out object? initial) || initial is null ||
+                !RuntimeTypeMatches(targets[targetId].Type, initial))
+                return Fail($"Initial state for '{targetId}' is missing or has the wrong runtime type.", out refusal);
+            state.Add(targetId, initial);
+        }
+
+        foreach (BehavioralEffectValue value in model.Values.Where(v =>
+                     v.Kind is BehavioralEffectValueKind.Input or BehavioralEffectValueKind.ExistingSsa))
+        {
+            if (!inputAndExistingSsaValues.TryGetValue(value.Id, out object? supplied) || supplied is null ||
+                !RuntimeTypeMatches(value.Type, supplied))
+                return Fail($"SSA value '{value.Id}' is missing or has the wrong runtime type.", out refusal);
+            valueEnvironment.Add(value.Id, supplied);
+        }
+
+        if (!Execute(model.Prelude, targets, state, versions, valueEnvironment, out refusal)) return false;
+
+        BehavioralEffectPath? selected = null;
+        foreach (BehavioralEffectPath path in model.Paths)
+        {
+            bool matches = true;
+            foreach (BehavioralEffectPredicate predicate in path.Predicates)
+            {
+                if (!valueEnvironment.TryGetValue(predicate.BooleanValueId, out object? raw) || raw is not bool actual)
+                    return Fail($"Predicate value '{predicate.BooleanValueId}' was not available as Boolean.", out refusal);
+                if (actual != predicate.ExpectedValue) { matches = false; break; }
+            }
+            if (!matches) continue;
+            if (selected is not null)
+                return Fail("More than one path matched the runtime predicates.", out refusal);
+            selected = path;
+        }
+        if (selected is null) return Fail("No path matched the runtime predicates.", out refusal);
+        if (!Execute(selected.Operations, targets, state, versions, valueEnvironment, out refusal)) return false;
+
+        Dictionary<string, object> returnedState = new(StringComparer.Ordinal);
+        foreach ((string targetId, int version) in selected.ReturnStateVersions)
+        {
+            if (versions[targetId] != version)
+                return Fail("Runtime state version differs from the declared return version.", out refusal);
+            returnedState.Add(targetId, state[targetId]);
+        }
+        if (!valueEnvironment.TryGetValue(selected.ReturnValueId, out object? returnValue) || returnValue is null ||
+            !RuntimeTypeMatches(model.ReturnType, returnValue))
+            return Fail("Return SSA value is missing or has the wrong runtime type.", out refusal);
+
+        evaluation = new BehavioralEffectEvaluation(selected.Id, returnValue, returnedState);
+        return true;
+    }
+
+    private static bool ValidateOperations(IReadOnlyList<BehavioralEffectOperation> operations,
+        IReadOnlyDictionary<string, BehavioralEffectValue> values,
+        IReadOnlyDictionary<string, BehavioralEffectStateTarget> targets,
+        Dictionary<string, int> versions, HashSet<string> available,
+        HashSet<string> stateReadDefinitions, out string? reason)
+    {
+        reason = null;
+        for (int index = 0; index < operations.Count; index++)
+        {
+            BehavioralEffectOperation operation = operations[index];
+            if (operation.Order != index)
+                return Fail("Effect order labels must match their exact list position.", out reason);
+
+            switch (operation)
+            {
+                case BehavioralEffectReadState read:
+                    if (!targets.TryGetValue(read.TargetId, out BehavioralEffectStateTarget? readTarget) ||
+                        !versions.TryGetValue(read.TargetId, out int currentReadVersion) ||
+                        read.StateVersion != currentReadVersion ||
+                        !values.TryGetValue(read.ResultValueId, out BehavioralEffectValue? readResult) ||
+                        readResult.Kind != BehavioralEffectValueKind.StateRead ||
+                        readResult.Type != readTarget.Type || !stateReadDefinitions.Add(read.ResultValueId) ||
+                        !available.Add(read.ResultValueId))
+                        return Fail("ReadState target/version/result definition is invalid.", out reason);
+                    break;
+
+                case BehavioralEffectWriteState write:
+                    if (!targets.TryGetValue(write.TargetId, out BehavioralEffectStateTarget? writeTarget) ||
+                        !versions.TryGetValue(write.TargetId, out int currentWriteVersion) ||
+                        write.InputVersion != currentWriteVersion || write.OutputVersion != write.InputVersion + 1 ||
+                        !values.TryGetValue(write.ValueId, out BehavioralEffectValue? writeValue) ||
+                        writeValue.Type != writeTarget.Type || !available.Contains(write.ValueId))
+                        return Fail("WriteState target, version chain, or typed SSA input is invalid.", out reason);
+                    versions[write.TargetId] = write.OutputVersion;
+                    break;
+
+                default:
+                    return Fail("Unknown effect operation refuses.", out reason);
+            }
+        }
+        return true;
+    }
+
+    private static bool PartitionComplete(IReadOnlyList<BehavioralEffectPath> paths,
+        IReadOnlyDictionary<string, BehavioralEffectValue> values, out string? reason)
+    {
+        reason = null;
+        HashSet<string> predicates = new(StringComparer.Ordinal);
+        foreach (BehavioralEffectPath path in paths)
+        {
+            HashSet<string> pathPredicates = new(StringComparer.Ordinal);
+            foreach (BehavioralEffectPredicate predicate in path.Predicates)
+            {
+                if (!pathPredicates.Add(predicate.BooleanValueId) ||
+                    !values.TryGetValue(predicate.BooleanValueId, out BehavioralEffectValue? value) ||
+                    value.Type != BoolType)
+                    return Fail("Each path predicate must reference a unique Boolean SSA value.", out reason);
+                predicates.Add(predicate.BooleanValueId);
+            }
+        }
+        if (predicates.Count > MaxPredicateValues)
+            return Fail("Boolean path partition exceeds its bounded predicate budget.", out reason);
+
+        string[] predicateIds = predicates.OrderBy(id => id, StringComparer.Ordinal).ToArray();
+        int assignmentCount = 1 << predicateIds.Length;
+        for (int mask = 0; mask < assignmentCount; mask++)
+        {
+            int matches = 0;
+            foreach (BehavioralEffectPath path in paths)
+            {
+                bool pathMatches = path.Predicates.All(predicate =>
+                {
+                    int bit = Array.IndexOf(predicateIds, predicate.BooleanValueId);
+                    return (((mask >> bit) & 1) != 0) == predicate.ExpectedValue;
+                });
+                if (pathMatches) matches++;
+            }
+            if (matches != 1)
+                return Fail("Path predicates must partition all Boolean assignments exactly once.", out reason);
+        }
+        return true;
+    }
+
+    private static bool AliasProofsComplete(IReadOnlyList<BehavioralEffectStateTarget> targets,
+        IReadOnlyList<BehavioralEffectAliasProof> proofs)
+    {
+        HashSet<(string Left, string Right)> seen = [];
+        foreach (BehavioralEffectAliasProof proof in proofs)
+        {
+            if (StringComparer.Ordinal.Compare(proof.LeftTargetId, proof.RightTargetId) >= 0 ||
+                !targets.Any(t => t.Id == proof.LeftTargetId) || !targets.Any(t => t.Id == proof.RightTargetId) ||
+                proof.Disposition != BehavioralEffectAliasDisposition.ProvenDisjoint ||
+                !seen.Add((proof.LeftTargetId, proof.RightTargetId)))
+                return false;
+        }
+        for (int i = 0; i < targets.Count; i++)
+            for (int j = i + 1; j < targets.Count; j++)
+            {
+                string left = targets[i].Id, right = targets[j].Id;
+                if (StringComparer.Ordinal.Compare(left, right) > 0) (left, right) = (right, left);
+                if (!seen.Contains((left, right))) return false;
+            }
+        return true;
+    }
+
+    private static bool Execute(IReadOnlyList<BehavioralEffectOperation> operations,
+        IReadOnlyDictionary<string, BehavioralEffectStateTarget> targets,
+        Dictionary<string, object> state, Dictionary<string, int> versions,
+        Dictionary<string, object> values, out string? refusal)
+    {
+        refusal = null;
+        foreach (BehavioralEffectOperation operation in operations)
+        {
+            switch (operation)
+            {
+                case BehavioralEffectReadState read:
+                    if (versions[read.TargetId] != read.StateVersion ||
+                        !values.TryAdd(read.ResultValueId, state[read.TargetId]))
+                        return Fail("ReadState could not bind the exact current state version.", out refusal);
+                    break;
+                case BehavioralEffectWriteState write:
+                    if (versions[write.TargetId] != write.InputVersion ||
+                        !values.TryGetValue(write.ValueId, out object? writeValue) || writeValue is null ||
+                        !RuntimeTypeMatches(targets[write.TargetId].Type, writeValue))
+                        return Fail("WriteState runtime input/version is invalid.", out refusal);
+                    state[write.TargetId] = writeValue;
+                    versions[write.TargetId] = write.OutputVersion;
+                    break;
+                default:
+                    return Fail("Unknown runtime effect operation refuses.", out refusal);
+            }
+        }
+        return true;
+    }
+
+    private static Dictionary<string, int> InitialVersions(IEnumerable<string> targetIds) =>
+        targetIds.ToDictionary(id => id, _ => 0, StringComparer.Ordinal);
+
+    private static bool ExactIdentity(string value) => !string.IsNullOrWhiteSpace(value) &&
+        value.Length <= 256 && !value.Any(char.IsControl);
+
+    private static bool CanonicalType(BehavioralScalarType type)
+    {
+        if (type.IsBoolean) return type.Width == 1 && !type.IsSigned &&
+            type.ClrType is "bool" or "System.Boolean";
+        return type.ClrType switch
+        {
+            "byte" or "System.Byte" => type.Width == 8 && !type.IsSigned,
+            "sbyte" or "System.SByte" => type.Width == 8 && type.IsSigned,
+            "ushort" or "System.UInt16" => type.Width == 16 && !type.IsSigned,
+            "short" or "System.Int16" => type.Width == 16 && type.IsSigned,
+            "uint" or "System.UInt32" => type.Width == 32 && !type.IsSigned,
+            "int" or "System.Int32" => type.Width == 32 && type.IsSigned,
+            "ulong" or "System.UInt64" => type.Width == 64 && !type.IsSigned,
+            "long" or "System.Int64" => type.Width == 64 && type.IsSigned,
+            _ => false
+        };
+    }
+
+    private static bool RuntimeTypeMatches(BehavioralScalarType type, object value) => type.ClrType switch
+    {
+        "bool" or "System.Boolean" => value is bool,
+        "byte" or "System.Byte" => value is byte,
+        "sbyte" or "System.SByte" => value is sbyte,
+        "ushort" or "System.UInt16" => value is ushort,
+        "short" or "System.Int16" => value is short,
+        "uint" or "System.UInt32" => value is uint,
+        "int" or "System.Int32" => value is int,
+        "ulong" or "System.UInt64" => value is ulong,
+        "long" or "System.Int64" => value is long,
+        _ => false
+    };
+
+    private static BehavioralScalarType BoolType { get; } = new("bool", 1, false, true);
+
+    private static BehavioralEffectValidationResult Refuse(string reason) =>
+        BehavioralEffectValidationResult.Refuse(reason);
+
+    private static bool Fail(string reason, out string? target)
+    {
+        target = reason;
+        return false;
+    }
+}

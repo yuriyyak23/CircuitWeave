@@ -14,6 +14,9 @@ using CircuitWeave.Contracts;
 using CircuitWeave.Frontend.Roslyn.Behavioral;
 using CircuitWeave.HWIR;
 
+// Model-level generic effect-transition checks; no source extraction or HWIR lowering.
+CircuitWeave.CWINT06.BehavioralMultiResultPrototype.BehavioralEffectTransitionPrototypeChecks.Run();
+
 // Normalize only the in-memory synthetic source so its identity survives Git EOL conversion.
 string fixture = """
 public static class Fixture
