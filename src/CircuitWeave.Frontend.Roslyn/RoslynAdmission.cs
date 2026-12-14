@@ -248,10 +248,26 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
                     {
                         // Only exact, same-compilation scalar expressions can be substituted.
                         // Other helper bodies retain the bounded call-aware direct route.
-                        if (helperCompilation == model.Compilation &&
-                            helperBody is IBlockOperation { Operations: [IReturnOperation { ReturnedValue: { } expression }] } &&
-                            !RequiresDirectLowering(expression, cancellationToken))
-                            ownedExpressions.Add(current, expression);
+                        if (helperCompilation == model.Compilation)
+                        {
+                            IOperation? expression = helperBody switch
+                            {
+                                IBlockOperation { Operations: [IReturnOperation { ReturnedValue: { } returned }] } => returned,
+                                _ when declarationOfCall.Body is null => helperBody,
+                                _ => null
+                            };
+                            if (expression is not null &&
+                                SymbolEqualityComparer.Default.Equals(expression.Type, current.ReturnType) &&
+                                RoslynBehavioralScalarBuilder.ScalarType(expression.Type) is not null &&
+                                !RequiresDirectLowering(expression, cancellationToken))
+                                ownedExpressions.Add(current, expression);
+                            else if (useBehavioral)
+                            {
+                                useBehavioral = false;
+                                errors.AddRange(new RoslynScalarEffectPreflight()
+                                    .Analyze(method, body, cancellationToken, ResolveProjectSource).Diagnostics);
+                            }
+                        }
                         else if (useBehavioral)
                         {
                             useBehavioral = false;
@@ -471,6 +487,19 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
                 !boundedScalarForLoopWithTwoRecurrences)
                 Error(RoslynCfgDiagnosticCodes.UnprovenControlFlow,
                     "Only straight-line returns, scalar conditional-expression returns, one or two exact assigned-local scalar branch merges, an initialized-local conditional update, up to four top-level early-return guards with a scalar fallthrough return, or exact guarded signed/unsigned word division and remainder profiles, a single statically bounded scalar for-loop recurrence, or one exact two-local recurrence under the same static loop bounds, a bounded depth-five direct if/else return tree, an exact bounded integral switch with one to four distinct direct-return or assigned-local cases and a final default, a switch expression with up to four distinct exact integral constants and a final discard, or a pure Boolean short-circuit expression are admitted.");
+
+            // The legacy recognizer and exact seven-block topology above establish a finite
+            // induction domain. Lower that domain into straight-line BIR and keep refusal final.
+            if (errors.Count == 0 && (boundedScalarForLoop || boundedScalarForLoopWithTwoRecurrences))
+            {
+                var built = new RoslynBehavioralLoopBuilder()
+                    .BuildBoundedScalarForLoop(model.Compilation, method, ownedExpressions, cancellationToken);
+                if (built.Boundary is null)
+                    Error(RoslynCfgDiagnosticCodes.UnprovenControlFlow,
+                        $"{built.RefusalCode}: {built.RefusalReason}");
+                else
+                    function = built.Boundary;
+            }
 
         }
         if (graph is not null && declaration.Body is not null)

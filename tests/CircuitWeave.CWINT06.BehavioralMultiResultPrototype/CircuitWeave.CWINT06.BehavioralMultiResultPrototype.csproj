@@ -7,6 +7,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <CheckForOverflowUnderflow>false</CheckForOverflowUnderflow>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <NoWarn>$(NoWarn);CS0436</NoWarn>
   </PropertyGroup>
   <ItemGroup>
     <Reference Include="Microsoft.CodeAnalysis">
@@ -20,10 +21,12 @@
     <ProjectReference Include="../../src/CircuitWeave.HWIR/CircuitWeave.HWIR.csproj" />
     <ProjectReference Include="../../src/CircuitWeave.Backend.Abstractions/CircuitWeave.Backend.Abstractions.csproj" />
     <ProjectReference Include="../../src/CircuitWeave.Frontend.Abstractions/CircuitWeave.Frontend.Abstractions.csproj" />
+    <ProjectReference Include="../../src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj" />
     <ProjectReference Include="../../src/CircuitWeave.Verification/CircuitWeave.Verification.csproj" />
     <Compile Include="../../src/CircuitWeave.Backend.Circt/ScalarCirctMlirLowerer.cs" Link="Backend/ScalarCirctMlirLowerer.cs" />
+    <Compile Include="../../src/CircuitWeave.Frontend.Roslyn/RoslynScalarOperationFacts.cs" Link="Roslyn/RoslynScalarOperationFacts.cs" />
     <Compile Include="../../src/CircuitWeave.Frontend.Roslyn/Behavioral/*.cs"
-             Exclude="../../src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScheduleProblemBuilder.cs;../../src/CircuitWeave.Frontend.Roslyn/Behavioral/ClockedTransition.cs;../../src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryAccessAnalysis.cs"
+             Exclude="../../src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScheduleProblemBuilder.cs;../../src/CircuitWeave.Frontend.Roslyn/Behavioral/ClockedTransition.cs;../../src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryAccessAnalysis.cs;../../src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynPackedStateProjection.cs"
              Link="Behavioral/%(Filename)%(Extension)" />
   </ItemGroup>
 </Project>

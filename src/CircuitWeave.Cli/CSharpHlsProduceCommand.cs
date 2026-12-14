@@ -18,9 +18,9 @@ using Microsoft.CodeAnalysis.Text;
 
 namespace CircuitWeave.Cli;
 
-internal static class CSharpHlsProduceCommand
+internal static partial class CSharpHlsProduceCommand
 {
-    private const string Usage = "Usage: csharp-hls produce --request <json> --request-sha256 <sha256> --workspace <existing-directory> --producer-image-sha256 <sha256> --producer-source-snapshot-sha256 <sha256> [--source-display-root <absolute-host-root>] [--generator-attestation-public-key <pem> --generator-attestation-public-key-sha256 <sha256> --generator-attestation-key-id <id>] [--validation-mode Prototype --run-policy-session <session.json> --run-policy-result <new-result.json>]";
+    private const string Usage = "Usage: csharp-hls produce --request <json> --request-sha256 <sha256> --workspace <existing-directory> --producer-image-sha256 <sha256> --producer-source-snapshot-sha256 <sha256> [--source-display-root <absolute-host-root>] [--generator-attestation-public-key <pem> --generator-attestation-public-key-sha256 <sha256> --generator-attestation-key-id <id>] [--prototype-rtl-profile <json> --prototype-rtl-profile-sha256 <sha256> --prototype-rtl-run-id <id>] [--validation-mode Prototype --run-policy-session <session.json> --run-policy-result <new-result.json>]";
     private static string? _sourceDisplayRoot;
     private sealed record AttestedGeneratorSet(RoslynGeneratorExecutionAttestationV1 Attestation,
         CSharpHlsGeneratorObservationV1 Observation, IReadOnlyList<CSharpHlsGeneratedSourceV1> Sources,
@@ -178,6 +178,7 @@ internal static class CSharpHlsProduceCommand
         for (int i = 8; i < args.Length; i += 2)
             if (args[i] is not ("--generator-attestation-public-key" or "--generator-attestation-public-key-sha256" or
                     "--generator-attestation-key-id" or "--producer-image-sha256" or "--producer-source-snapshot-sha256" or
+                    "--prototype-rtl-profile" or "--prototype-rtl-profile-sha256" or "--prototype-rtl-run-id" or
                     "--source-display-root" or "--validation-mode" or "--run-policy-session" or "--run-policy-result") ||
                 !optional.TryAdd(args[i], args[i + 1]))
             {
@@ -211,6 +212,13 @@ internal static class CSharpHlsProduceCommand
             { status = "Refused", code = "CWHLS2010", message = "Prototype policy publication requires a verifiable isolation receipt bound to this producer execution; no such receipt is available. The session/result pair and publication are left untouched." }));
             return 2;
         }
+        string[] rtlOptions = ["--prototype-rtl-profile", "--prototype-rtl-profile-sha256", "--prototype-rtl-run-id"];
+        bool isolatedRtl = rtlOptions.Any(optional.ContainsKey);
+        if (isolatedRtl && (!rtlOptions.All(optional.ContainsKey) || !Digest(optional[rtlOptions[1]])))
+        {
+            Console.Error.WriteLine(Usage);
+            return 2;
+        }
         bool signedOptions = hasAllAttestationOptions;
         string? producerImageSha256 = hasAllImageIdentity ? optional["--producer-image-sha256"].ToLowerInvariant() : null;
         string? producerSourceSnapshotSha256 = hasAllImageIdentity ? optional["--producer-source-snapshot-sha256"].ToLowerInvariant() : null;
@@ -225,8 +233,13 @@ internal static class CSharpHlsProduceCommand
         string path = Path.GetFullPath(args[3]);
         try
         {
-            byte[] bytes = File.ReadAllBytes(path);
-            CSharpHlsRequestResultV2 parsed = CSharpHlsRequestReaderV2.Read(bytes, args[5]);
+            using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            if (input.Length is < 1 or > CSharpHlsRequestReaderV2.MaxRequestBytes)
+                throw new InvalidDataException("Request exceeds its wire budget.");
+            byte[] bytes = new byte[(int)input.Length];
+            input.ReadExactly(bytes);
+            if (input.ReadByte() != -1) throw new InvalidDataException("Request grew during read.");
+            CSharpHlsRequestResultV2 parsed = CSharpHlsRequestReaderV2.ReadForProduction(bytes, args[5], out var transition);
             if (parsed.Status != "Ready" || parsed.Inputs is null || parsed.Request is null)
             {
                 Console.WriteLine(JsonSerializer.Serialize(new { status = parsed.Status, code = parsed.Code, message = parsed.Message }));
@@ -295,6 +308,14 @@ internal static class CSharpHlsProduceCommand
                     selectedRoot = selectedRoot.RootId, rootResolution, diagnostics = resolution.Diagnostics }));
                 return 2;
             }
+            if (transition is not null)
+            {
+                if (isolatedRtl) throw new InvalidDataException("Prototype CIRCT isolation supports scalar requests only.");
+                var clocked = new BoundedRoslynHardwareFrontend(parsed.Inputs).ExtractClockedTransition(
+                    transition, companionSet, resolution, selectedRoot.RootId, toolchain);
+                return PublishTransition(clocked, transition, request, parsed, Sha(bytes),
+                    producerImageSha256!, producerSourceSnapshotSha256!, args[7]);
+            }
             HardwareBindingEntry binding = selectedBinding;
             HardwareSourceRequest sourceRequest = parsed.Inputs.CreateRequest(toolchain, parsed.RootSelector!);
             HardwareFrontendResult result = new BoundedRoslynHardwareFrontend(parsed.Inputs).Extract(sourceRequest, binding);
@@ -310,6 +331,9 @@ internal static class CSharpHlsProduceCommand
                 Console.WriteLine(JsonSerializer.Serialize(new { status = "Refused", code = "CWHLS2002", diagnostics = validated.Diagnostics }));
                 return 2;
             }
+            if (isolatedRtl)
+                return DispatchPrototypeRtl(validated.Validated, optional, request.Toolchain, Sha(bytes),
+                    selectedRoot.SourceSha256, binding.Source.SymbolDigest!, parsed.SnapshotDigest!);
             var canonicalSerializer = new CanonicalHwirSerializer();
             CSharpHlsRtlAttemptV1 rtlAttempt = EmitSelectedRootRtl(validated.Validated, request.Toolchain);
             var bindingById = resolution.Bindings.ToDictionary(b => b.BindingId, StringComparer.Ordinal);

@@ -21,6 +21,24 @@ public sealed record CSharpHlsCompanionResolutionV1(string Status, string Code,
 /// <summary>Resolves CircuitWeave-owned companion metadata against one immutable Roslyn snapshot.</summary>
 public static class CSharpHlsCompanionResolverV1
 {
+    internal static RegisterEquationV1[] BindStateResults(CSharpHlsTransitionV1 transition,
+        CSharpHlsCompanionSetV1 companions, CSharpHlsCompanionResolutionV1 resolution,
+        string selectedRootId, PinnedRoslynCandidateInputs inputs, HwToolchainIdentity toolchain)
+    {
+        transition.Validate(companions, selectedRootId);
+        var bindings = resolution.Bindings.ToDictionary(b => b.BindingId, StringComparer.Ordinal);
+        return transition.Results.Select(row =>
+        {
+            if (!bindings.TryGetValue(row.RootId, out var binding))
+                throw new InvalidDataException("Unresolved transition equation: " + row.RootId);
+            var source = binding.Source;
+            string selector = source.Type + "." + source.Member + "(" +
+                string.Join(",", source.ParameterTypes) + "):" + source.ReturnType;
+            return new RegisterEquationV1(row.StateParameter, row.OutputPort,
+                inputs.CreateRequest(toolchain, selector), binding);
+        }).ToArray();
+    }
+
     /// <summary>Find explicit method-, type-, field- or property-level hardware intent that has no exact companion selector.</summary>
     public static IReadOnlyList<CSharpHlsUncompanionedIntentV1> DiscoverUncompanionedIntents(
         PinnedRoslynCandidateInputs inputs, CSharpHlsCompanionSetV1 companions)

@@ -2,31 +2,83 @@ using CircuitWeave.Bindings;
 using CircuitWeave.Contracts;
 using CircuitWeave.HWIR;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.FlowAnalysis;
 using Microsoft.CodeAnalysis.Operations;
 
 namespace CircuitWeave.Frontend.Roslyn;
 
-/// <summary>Source-ordered logical accesses for one explicitly bounded byte-array parameter.</summary>
+/// <summary>Linear access order and versions for a straight-line method.</summary>
 public sealed record SourceMemoryAccessReportV1(string? SymbolDigest,
     IReadOnlyList<HwMemoryAccessV1> Accesses, HwMemoryRegionAnalysisV1 Analysis);
 
+/// <summary>Branch-sensitive access order and memory versions for one byte-array parameter.</summary>
+public sealed record SourceMemorySsaReportV1(string? SymbolDigest,
+    int? ParameterOrdinal, string? ParameterSymbol, string? RegionId,
+    string BoundsBasis, IReadOnlyList<HwMemoryEffectBlockV1> Blocks, HwMemorySsaAnalysisV1 Analysis);
+
 public sealed partial class BoundedRoslynHardwareFrontend
 {
-    /// <summary>
-    /// Extract straight-line constant-index byte accesses from pinned source for memory preflight.
-    /// No memory port, clock, initial content or hardware admission is inferred.
-    /// </summary>
+    /// <summary>Bind the source access graph to a declared RAM geometry before structural inspection.</summary>
+    public HwBoundedRamPreflightResultV1 InspectBoundedRam(HardwareBindingSource source,
+        int parameterOrdinal, HwDesign design, HwSequentialIntentV1 sequential, HwBoundedRamIntentV1 intent,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(intent);
+        ArgumentNullException.ThrowIfNull(sequential);
+        ArgumentNullException.ThrowIfNull(source);
+        if (intent.InitialBytes.Length is < 2 or > 4096 ||
+            string.IsNullOrWhiteSpace(intent.MemoryNodeId) ||
+            !string.Equals(source.SourceDigest, sequential.GoldenSourceSha256, StringComparison.OrdinalIgnoreCase) ||
+            source.SourceDigest is not { Length: 64 })
+            return new(HwBoundedRamPreflightStatus.Refused, 0, 0, 0, 0, 0, 0, [], null,
+                [new("CW-RAM-010", HwDiagnosticSeverity.Error, "Missing source pin or bounded initial RAM image.")]);
+        var region = new HwMemoryRegionV1(intent.MemoryNodeId, (ulong)intent.InitialBytes.Length);
+        var report = AnalyzeMemorySsa(source, parameterOrdinal, region,
+            new(region.Id + ".whole", region.Id, 0, region.Extent), cancellationToken);
+        if (!report.Analysis.Accepted || report.SymbolDigest is null || report.ParameterSymbol is null)
+            return new(HwBoundedRamPreflightStatus.Refused, 0, 0, 0, 0, 0, 0, [], null,
+                report.Analysis.Diagnostics);
+        return new HwBoundedRamProfilePreflightV1().Inspect(design, sequential, intent,
+            new(region.Id, report.SymbolDigest, parameterOrdinal, report.ParameterSymbol,
+                report.Analysis, report.Blocks), cancellationToken);
+    }
+
     public SourceMemoryAccessReportV1 AnalyzeMemoryAccesses(HardwareBindingSource source,
         int parameterOrdinal, HwMemoryRegionV1 region, HwMemoryViewV1 view,
         CancellationToken cancellationToken = default)
     {
-        static SourceMemoryAccessReportV1 Refuse(string message) =>
-            new(null, [], new([], [new("HWMEM0002", HwDiagnosticSeverity.Error, message)]));
+        var report = AnalyzeMemorySsa(source, parameterOrdinal, region, view, cancellationToken);
+        if (!report.Analysis.Accepted)
+            return new(report.SymbolDigest, [], new([], report.Analysis.Diagnostics));
+        if (report.Blocks is not [var block])
+            return new(report.SymbolDigest, [], new([], [new("HWMEM0002", HwDiagnosticSeverity.Error,
+                "A linear report cannot represent branch order. Use AnalyzeMemorySsa for CFGs.")]));
+        return new(report.SymbolDigest, block.Accesses,
+            HwMemoryRegionAnalyzerV1.AnalyzeOrderedAccesses(region, [view], block.Accesses));
+    }
+
+    /// <summary>
+    /// Extracts constant-index byte accesses from one pinned method into a bounded acyclic CFG.
+    /// It reports memory versions and join phis while leaving hardware admission closed.
+    /// </summary>
+    public SourceMemorySsaReportV1 AnalyzeMemorySsa(HardwareBindingSource source,
+        int parameterOrdinal, HwMemoryRegionV1 region, HwMemoryViewV1 view,
+        CancellationToken cancellationToken = default)
+    {
+        static SourceMemorySsaReportV1 Refuse(string message) =>
+            new(null, null, null, null, "Unavailable", [], new([], [], new Dictionary<string, string>(),
+                new Dictionary<string, string>(), [new("HWMEM0002", HwDiagnosticSeverity.Error, message)]));
 
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(region);
         ArgumentNullException.ThrowIfNull(view);
         cancellationToken.ThrowIfCancellationRequested();
+        if (string.IsNullOrWhiteSpace(region.Id) || string.IsNullOrWhiteSpace(view.Id) ||
+            !StringComparer.Ordinal.Equals(view.RegionId, region.Id) || view.Offset != 0 ||
+            view.Extent != region.Extent)
+            return Refuse("Source analysis requires a whole-region view with matching explicit identities and extent.");
+
         try
         {
             var owner = inputs.CompileSourceNodes(cancellationToken).SingleOrDefault(node =>
@@ -36,79 +88,156 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 return Refuse("Memory analysis requires one compilable pinned owner.");
             var exact = new RoslynHardwareSymbolResolver().ResolveWithEvidence(owner.Compilation, source);
             var method = exact.Method;
-            if (!method.IsStatic || method.IsAsync || method.IsExtern || method.ReturnsByRef || method.ReturnsByRefReadonly ||
+            if (!method.IsStatic || method.IsAsync || method.IsExtern || method.IsGenericMethod ||
+                method.IsVirtual || method.IsOverride || method.IsAbstract || method.ReturnsByRef || method.ReturnsByRefReadonly ||
                 parameterOrdinal < 0 || parameterOrdinal >= method.Parameters.Length ||
                 method.Parameters[parameterOrdinal].Type is not IArrayTypeSymbol
                     { IsSZArray: true, ElementType.SpecialType: SpecialType.System_Byte } ||
-                method.Parameters.Any(p => p.Ordinal != parameterOrdinal &&
+                method.Parameters.Any(p => p.RefKind != RefKind.None || p.Ordinal != parameterOrdinal &&
                     Behavioral.RoslynBehavioralScalarBuilder.ScalarType(p.Type) is null) ||
                 !method.ReturnsVoid && Behavioral.RoslynBehavioralScalarBuilder.ScalarType(method.ReturnType) is null)
                 return Refuse("Expected one explicit byte-array parameter and ordinary scalar data.");
-            var memory = method.Parameters[parameterOrdinal];
-            var declaration = method.DeclaringSyntaxReferences.Single().GetSyntax(cancellationToken);
-            if (owner.Compilation.GetSemanticModel(declaration.SyntaxTree).GetOperation(declaration, cancellationToken)
-                is not IMethodBodyOperation body || (body.BlockBody ?? body.ExpressionBody) is not { } block)
-                return Refuse("Memory access body is unavailable.");
 
-            var accesses = new List<HwMemoryAccessV1>();
-            int budget = 2048;
-            bool Access(IArrayElementReferenceOperation element, HwMemoryAccessKind kind)
-            {
-                if (element.ArrayReference is not IParameterReferenceOperation reference ||
-                    !SymbolEqualityComparer.Default.Equals(reference.Parameter, memory) ||
-                    element.Indices is not [{ ConstantValue: { HasValue: true, Value: int index } }] ||
-                    index < 0 || accesses.Count >= 512) return false;
-                string id = exact.SymbolDigest + "/" + element.Syntax.SpanStart.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                accesses.Add(new(id, view.Id, (ulong)index, 1, accesses.Count, kind));
-                return true;
-            }
+            IParameterSymbol memory = method.Parameters[parameterOrdinal];
+            SyntaxNode declaration = method.DeclaringSyntaxReferences.Single().GetSyntax(cancellationToken);
+            if (declaration is not Microsoft.CodeAnalysis.CSharp.Syntax.MethodDeclarationSyntax methodSyntax ||
+                !SymbolEqualityComparer.Default.Equals(owner.Compilation.GetSemanticModel(declaration.SyntaxTree)
+                    .GetDeclaredSymbol(methodSyntax, cancellationToken), method) ||
+                owner.Compilation.GetSemanticModel(declaration.SyntaxTree)
+                    .GetOperation(methodSyntax, cancellationToken) is not IMethodBodyOperation body)
+                return Refuse("Memory access body is unavailable or not bound to the exact selected method.");
 
-            // Evaluate a store's RHS before creating its new version. The receiver and
-            // constant index carry no effects. Refuse all conditional evaluation here.
-            bool Visit(IOperation op, int depth)
+            ControlFlowGraph graph = ControlFlowGraph.Create(body, cancellationToken);
+            BasicBlock entry = graph.Blocks.SingleOrDefault(block => block.Kind == BasicBlockKind.Entry)
+                ?? throw new InvalidOperationException("Roslyn CFG entry is missing.");
+            BasicBlock exit = graph.Blocks.SingleOrDefault(block => block.Kind == BasicBlockKind.Exit)
+                ?? throw new InvalidOperationException("Roslyn CFG exit is missing.");
+            BasicBlock[] sourceBlocks = graph.Blocks.Where(block => block.Kind == BasicBlockKind.Block)
+                .OrderBy(block => block.Ordinal).ToArray();
+            if (graph.Blocks.Length > 66 || sourceBlocks.Length is < 1 or > 64 ||
+                graph.Blocks.Any(block => block.Kind is not (BasicBlockKind.Entry or BasicBlockKind.Exit or BasicBlockKind.Block)) ||
+                entry.Operations.Length != 0 || entry.BranchValue is not null ||
+                exit.Operations.Length != 0 || exit.BranchValue is not null)
+                return Refuse("Memory access CFG exceeds the bound or contains unsupported regions.");
+            if (entry.FallThroughSuccessor?.Semantics != ControlFlowBranchSemantics.Regular ||
+                entry.FallThroughSuccessor.Destination is not { Kind: BasicBlockKind.Block } first ||
+                !sourceBlocks.Contains(first) || first.Predecessors.Length != 1 ||
+                !ReferenceEquals(first.Predecessors[0].Source, entry))
+                return Refuse("Memory access CFG entry topology is unsupported.");
+
+            Dictionary<BasicBlock, string> ids = sourceBlocks.ToDictionary(block => block,
+                block => ReferenceEquals(block, first) ? "entry" : "b" + block.Ordinal.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            Dictionary<BasicBlock, HashSet<BasicBlock>> predecessors = sourceBlocks.ToDictionary(block => block,
+                _ => new HashSet<BasicBlock>());
+            Dictionary<BasicBlock, HashSet<BasicBlock>> successors = sourceBlocks.ToDictionary(block => block,
+                _ => new HashSet<BasicBlock>());
+            foreach (BasicBlock block in sourceBlocks)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (--budget < 0 || depth > 64) return false;
-                switch (op)
-                {
-                    case ISimpleAssignmentOperation { IsRef: false, Target: IArrayElementReferenceOperation target } write:
-                        return Visit(write.Value, depth + 1) && Access(target, HwMemoryAccessKind.Write);
-                    case IArrayElementReferenceOperation read:
-                        return Access(read, HwMemoryAccessKind.Read);
-                    case IParameterReferenceOperation p:
-                        return !SymbolEqualityComparer.Default.Equals(p.Parameter, memory);
-                    case IVariableDeclaratorOperation local when local.Symbol.RefKind == RefKind.None &&
-                        Behavioral.RoslynBehavioralScalarBuilder.ScalarType(local.Symbol.Type) is not null:
-                    case ISimpleAssignmentOperation { IsRef: false, Target: ILocalReferenceOperation }:
-                    case ILocalReferenceOperation { Local.RefKind: RefKind.None }:
-                    case IVariableDeclarationGroupOperation or IVariableDeclarationOperation or IVariableInitializerOperation:
-                    case IExpressionStatementOperation or IReturnOperation or IParenthesizedOperation or ILiteralOperation:
-                    case IConversionOperation { OperatorMethod: null, IsChecked: false } conversion
-                        when conversion.Conversion.IsIdentity || conversion.Conversion.IsNumeric:
-                    case IBinaryOperation { OperatorMethod: null, IsChecked: false, IsLifted: false } binary
-                        when Behavioral.BehavioralScalarOperationRules.TryGetBinaryOpcode(binary.OperatorKind, out _):
-                    case IUnaryOperation { OperatorMethod: null, IsChecked: false } unary
-                        when Behavioral.BehavioralScalarOperationRules.TryGetUnaryOpcode(unary.OperatorKind, out _):
-                        return op.ChildOperations.All(child => Visit(child, depth + 1));
-                    default:
-                        return false;
-                }
+                AddEdge(block, block.FallThroughSuccessor);
+                AddEdge(block, block.ConditionalSuccessor);
+            }
+            void AddEdge(BasicBlock sourceBlock, ControlFlowBranch? edge)
+            {
+                if (edge is null) return;
+                if (edge.Destination?.Kind == BasicBlockKind.Exit &&
+                    (edge.Semantics == ControlFlowBranchSemantics.Return ||
+                     method.ReturnsVoid && edge.Semantics == ControlFlowBranchSemantics.Regular))
+                    return;
+                if (edge.Semantics != ControlFlowBranchSemantics.Regular || edge.Destination is not { } target ||
+                    !successors.ContainsKey(target))
+                    throw new InvalidOperationException("Memory access CFG contains an unsupported control-flow edge.");
+                successors[sourceBlock].Add(target);
+                predecessors[target].Add(sourceBlock);
             }
 
-            for (int i = 0; i < block.Operations.Length; i++)
+            List<HwMemoryEffectBlockV1> blocks = new(sourceBlocks.Length);
+            int budget = 8192;
+            foreach (BasicBlock block in sourceBlocks)
             {
-                var statement = block.Operations[i];
-                if (statement is IReturnOperation && i + 1 != block.Operations.Length || !Visit(statement, 0))
-                    return Refuse("Unbounded index, alias, unsupported effect or control flow in memory access sequence.");
+                var accesses = new List<HwMemoryAccessV1>();
+                bool Access(IArrayElementReferenceOperation element, HwMemoryAccessKind kind)
+                {
+                    if (element.ArrayReference is not IParameterReferenceOperation reference ||
+                        !SymbolEqualityComparer.Default.Equals(reference.Parameter, memory) ||
+                        element.Indices is not [{ ConstantValue: { HasValue: true, Value: int index } }] ||
+                        index < 0 || (ulong)index >= view.Extent || accesses.Count >= 512)
+                        return false;
+                    string id = exact.SymbolDigest + "/" + ids[block] + "/" +
+                        accesses.Count.ToString(System.Globalization.CultureInfo.InvariantCulture) + "/" +
+                        element.Syntax.SpanStart.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    accesses.Add(new(id, view.Id, (ulong)index, 1, accesses.Count, kind));
+                    return true;
+                }
+                bool Visit(IOperation operation, int depth)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (--budget < 0 || depth > 64) return false;
+                    switch (operation)
+                    {
+                        case ISimpleAssignmentOperation { IsRef: false, Target: IArrayElementReferenceOperation target } write:
+                            // The byte index must be a constant and its array receiver a direct formal.
+                            // Therefore there are no hidden effects evaluating the LHS address.
+                            return Visit(write.Value, depth + 1) && Access(target, HwMemoryAccessKind.Write);
+                        case IArrayElementReferenceOperation read:
+                            return Access(read, HwMemoryAccessKind.Read);
+                        case IFlowCaptureOperation capture:
+                            return Visit(capture.Value, depth + 1);
+                        case IFlowCaptureReferenceOperation:
+                            // The definition was already visited at its ordered source point.
+                            return true;
+                        case IParameterReferenceOperation parameter:
+                            return !SymbolEqualityComparer.Default.Equals(parameter.Parameter, memory);
+                        case IVariableDeclaratorOperation local when local.Symbol.RefKind == RefKind.None &&
+                            Behavioral.RoslynBehavioralScalarBuilder.ScalarType(local.Symbol.Type) is not null:
+                        case ISimpleAssignmentOperation { IsRef: false, Target: ILocalReferenceOperation }:
+                        case ILocalReferenceOperation { Local.RefKind: RefKind.None }:
+                        case IVariableDeclarationGroupOperation or IVariableDeclarationOperation or IVariableInitializerOperation:
+                        case IExpressionStatementOperation or IReturnOperation or IParenthesizedOperation or ILiteralOperation:
+                        case IConversionOperation { OperatorMethod: null, IsChecked: false } conversion
+                            when conversion.Conversion.IsIdentity || conversion.Conversion.IsNumeric:
+                        case IBinaryOperation { OperatorMethod: null, IsChecked: false, IsLifted: false } binary
+                            when Behavioral.BehavioralScalarOperationRules.TryGetBinaryOpcode(binary.OperatorKind, out _):
+                        case IUnaryOperation { OperatorMethod: null, IsChecked: false } unary
+                            when Behavioral.BehavioralScalarOperationRules.TryGetUnaryOpcode(unary.OperatorKind, out _):
+                            return operation.ChildOperations.All(child => Visit(child, depth + 1));
+                        default:
+                            return false;
+                    }
+                }
+
+                foreach (IOperation operation in block.Operations)
+                    if (!Visit(operation, 0))
+                        return Refuse("Unbounded index, alias, unsupported effect, or unsupported operation in memory CFG.");
+                if (block.BranchValue is { } branchValue && !Visit(branchValue, 0))
+                    return Refuse("Memory branch condition uses an unsupported operation or memory alias.");
+
+                // CFG predecessor information must agree exactly with the edges used to make
+                // memory phi nodes. A disagreement refuses the projection.
+                BasicBlock[] expectedPredecessors = block.Predecessors.Select(edge => edge.Source)
+                    .Where(sourceBlock => sourceBlock is not null && sourceBlock.Kind != BasicBlockKind.Entry)
+                    .Cast<BasicBlock>().OrderBy(sourceBlock => sourceBlock.Ordinal).ToArray();
+                if (!expectedPredecessors.SequenceEqual(predecessors[block].OrderBy(sourceBlock => sourceBlock.Ordinal)))
+                    return Refuse("Roslyn predecessor edges do not match the bounded memory CFG.");
+
+                blocks.Add(new(ids[block], predecessors[block].Select(p => ids[p]).Order(StringComparer.Ordinal).ToArray(),
+                    successors[block].Select(s => ids[s]).Order(StringComparer.Ordinal).ToArray(), accesses.AsReadOnly()));
             }
-            if (accesses.Count == 0) return Refuse("No bounded memory access was found.");
-            var analysis = HwMemoryRegionAnalyzerV1.AnalyzeOrderedAccesses(region, [view], accesses);
-            return new(exact.SymbolDigest, accesses.AsReadOnly(), analysis);
+            if (exit.Predecessors.Length == 0)
+                return Refuse("Memory CFG has no returning or exiting source path.");
+
+            HwMemorySsaAnalysisV1 analysis = HwMemoryRegionAnalyzerV1.AnalyzeControlFlow(
+                region, [view], blocks.AsReadOnly(), "entry");
+            return new(exact.SymbolDigest, memory.Ordinal,
+                memory.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat), region.Id,
+                "ExternallyDeclaredRegionExtent",
+                blocks.AsReadOnly(), analysis);
         }
-        catch (Exception ex) when (ex is RoslynHardwareResolutionException or BoundedRoslynCandidateException
-            or ArgumentException or InvalidOperationException or BadImageFormatException)
+        catch (Exception exception) when (exception is RoslynHardwareResolutionException or
+            BoundedRoslynCandidateException or ArgumentException or InvalidOperationException or
+            BadImageFormatException or OverflowException)
         {
-            return Refuse(ex.Message);
+            return Refuse(exception.Message);
         }
     }
 }

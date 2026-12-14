@@ -126,6 +126,66 @@ public static class CSharpHlsRequestReaderV2
     public static CSharpHlsRequestResultV2 Read(ReadOnlySpan<byte> requestBytes, string expectedSha256) =>
         ReadCore(requestBytes, expectedSha256, allowStaleCompanionSnapshot: false);
 
+    // Only the ordinary producer understands the transition envelope. Scalar-only consumers
+    // must continue to reject it instead of silently publishing its first equation.
+    public static CSharpHlsRequestResultV2 ReadForProduction(ReadOnlySpan<byte> bytes, string expectedSha256,
+        out CSharpHlsTransitionV1? transition)
+    {
+        transition = null;
+        if (bytes.Length is < 1 or > MaxRequestBytes || !Digest(expectedSha256))
+            return Refuse("CWHLS1001", "Invalid request size or pin.");
+        try
+        {
+            var reader = new Utf8JsonReader(bytes, new JsonReaderOptions { MaxDepth = 17 });
+            if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject ||
+                !reader.Read() || reader.TokenType != JsonTokenType.PropertyName || !reader.ValueTextEquals("schemaVersion") ||
+                !reader.Read() || reader.TokenType != JsonTokenType.String || !reader.ValueTextEquals(CSharpHlsTransitionV1.Schema))
+                return Read(bytes, expectedSha256);
+            byte[] frozen = bytes.ToArray();
+            if (!CryptographicOperations.FixedTimeEquals(SHA256.HashData(frozen), Convert.FromHexString(expectedSha256)))
+                return Refuse("CWHLS1001", "Transition request SHA-256 mismatch.");
+            reader = new Utf8JsonReader(frozen, new JsonReaderOptions { MaxDepth = 17 });
+            if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject ||
+                !NextField(ref reader, "schemaVersion") || !reader.ValueTextEquals(CSharpHlsTransitionV1.Schema) ||
+                !NextField(ref reader, "transition") || reader.TokenType != JsonTokenType.StartObject)
+                return Refuse("CWHLS1018", "Missing transition contract.");
+            int start = (int)reader.TokenStartIndex;
+            reader.Skip();
+            int size = (int)reader.BytesConsumed - start;
+            if (size > 16384) return Refuse("CWHLS1018", "Transition contract exceeds 16 KiB.");
+            var contractBytes = frozen.AsSpan(start, size);
+            var contract = JsonSerializer.Deserialize<CSharpHlsTransitionV1>(contractBytes, Strict);
+            if (contract is null || !contractBytes.SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(contract, Strict)) ||
+                !NextField(ref reader, "requestSha256") || reader.TokenType != JsonTokenType.String)
+                return Refuse("CWHLS1018", "Expected canonical transition and scalar request pin.");
+            string pin = reader.GetString()!;
+            if (!NextField(ref reader, "request") || reader.TokenType != JsonTokenType.StartObject)
+                return Refuse("CWHLS1018", "Missing pinned scalar request.");
+            start = (int)reader.TokenStartIndex;
+            reader.Skip();
+            size = (int)reader.BytesConsumed - start;
+            if (!reader.Read() || reader.TokenType != JsonTokenType.EndObject || reader.Read())
+                return Refuse("CWHLS1018", "Unexpected transition envelope fields.");
+            var parsed = Read(frozen.AsSpan(start, size), pin);
+            if (parsed.Request is not { } request || parsed.Status != "Ready") return parsed;
+            var companions = CSharpHlsCompanionResolverV1.Parse(Convert.FromBase64String(request.Companion.Base64));
+            var selected = companions.Roots.Single(r => r.MetadataType == request.Root.MetadataType &&
+                r.Member == request.Root.Member && r.GenericArity == request.Root.GenericArity &&
+                r.ParameterTypes.SequenceEqual(request.Root.ParameterTypes) && r.ReturnType == request.Root.ReturnType &&
+                r.ModuleName == request.Intent.ModuleName && r.SemanticId == request.Intent.SemanticId);
+            contract.Validate(companions, selected.RootId);
+            transition = contract with { Results = Array.AsReadOnly(contract.Results.ToArray()) };
+            return parsed;
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidDataException or ArgumentException or
+            InvalidOperationException or FormatException or OverflowException)
+        { return Refuse("CWHLS1018", ex.Message); }
+
+        static bool NextField(ref Utf8JsonReader reader, string name) =>
+            reader.Read() && reader.TokenType == JsonTokenType.PropertyName &&
+            reader.ValueTextEquals(name) && reader.Read();
+    }
+
     internal static CSharpHlsRequestResultV2 ReadForCompanionBinding(
         ReadOnlySpan<byte> requestBytes, string expectedSha256) =>
         ReadCore(requestBytes, expectedSha256, allowStaleCompanionSnapshot: true);

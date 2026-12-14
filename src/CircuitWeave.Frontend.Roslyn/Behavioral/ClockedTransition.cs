@@ -1,4 +1,5 @@
 using CircuitWeave.Bindings;
+using CircuitWeave.Frontend.Roslyn.Behavioral;
 using CircuitWeave.Contracts;
 using CircuitWeave.Frontend;
 using CircuitWeave.HWIR;
@@ -15,6 +16,18 @@ public sealed record ClockedTransitionV1(string SemanticId, HwSequentialClockInt
 
 public sealed partial class BoundedRoslynHardwareFrontend
 {
+    public HwValidationResult ExtractClockedTransition(CSharpHlsTransitionV1 transition,
+        CSharpHlsCompanionSetV1 companions, CSharpHlsCompanionResolutionV1 resolution,
+        string selectedRootId, HwToolchainIdentity toolchain, CancellationToken cancellationToken = default)
+    {
+        var equations = CSharpHlsCompanionResolverV1.BindStateResults(transition, companions, resolution,
+            selectedRootId, inputs, toolchain);
+        var clock = new HwSequentialClockIntent(transition.ModuleName, transition.ClockPort, HwClockEdge.Rising,
+            new(transition.ResetPort, HwResetKind.Synchronous, HwResetPolarity.ActiveHigh, transition.ResetBits),
+            transition.EnablePort, null);
+        return ExtractClockedTransition(new(transition.SemanticId, clock, equations), cancellationToken);
+    }
+
     /// <summary>
     /// Compose explicitly bound pure scalar equations into a structural clocked candidate.
     /// No C# field, alias, assignment or statement order implies register storage.
@@ -83,7 +96,10 @@ public sealed partial class BoundedRoslynHardwareFrontend
             else if (!signature.SequenceEqual(inputsForEquation))
                 return Refuse("All equations must have identical ordered and typed current-state/data parameters.");
 
-            var state = signature.SingleOrDefault(p => p.Name == equation.StateParameter);
+            var effect = BehavioralStateEquation.Bind(function, signature.Select(p => p.Name).ToArray(),
+                states, equation.StateParameter);
+            if (effect is null) return Refuse("State equation has no complete typed next-state definition.");
+            var state = signature.SingleOrDefault(p => p.Name == effect.Write.State);
             var output = module.Ports.Single(p => p.Direction == HwPortDirection.Output);
             if (state is null || state.Type != output.Type || reset.Value?.Length != output.Type.Width ||
                 reset.Value.Any(bit => bit is not ('0' or '1')))
@@ -91,7 +107,17 @@ public sealed partial class BoundedRoslynHardwareFrontend
 
             // Formal state inputs become register outputs. All right-hand sides see the
             // pre-edge values, including mutually dependent equations and hold paths.
-            var signals = signature.ToDictionary(p => p.Name, p => p.Name, StringComparer.Ordinal);
+            var signals = signature.Where(p => !states.Contains(p.Name))
+                .ToDictionary(p => p.Name, p => p.Name, StringComparer.Ordinal);
+            foreach (var read in effect.Reads) signals[read.State] = read.State;
+            if (module.Nodes.SelectMany(n => n switch
+                {
+                    HwOperationNode op => op.Operands,
+                    HwOutputDriveNode d => new[] { d.Value },
+                    HwMuxNode m => new[] { m.Condition, m.WhenTrue, m.WhenFalse },
+                    _ => Array.Empty<string>()
+                }).Any(id => states.Contains(id) && !signals.ContainsKey(id)))
+                return Refuse("HWIR references a state input with no corresponding BIR read.");
             string Fresh(string id)
             {
                 string name = "eq" + i.ToString(System.Globalization.CultureInfo.InvariantCulture) + "_" + id;

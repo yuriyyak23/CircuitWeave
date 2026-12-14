@@ -1,6 +1,8 @@
 using CircuitWeave.Backend;
 using CircuitWeave.Contracts;
 using CircuitWeave.HWIR;
+using CircuitWeave.ToolBridge.External;
+using System.Security.Cryptography;
 
 namespace CircuitWeave.Backend.Circt;
 
@@ -16,11 +18,93 @@ public sealed class CirctCliBackend : IHardwareBackend
 {
     public string BackendId => "circt-cli";
 
-    // CW-INT-08 has a candidate file sealer (CirctCandidateWorkspace), but
-    // CW-INT-14 has not supplied qualified native isolation. Neither a
-    // candidate blob nor an unisolated ToolBridge invocation can authorize
-    // production EmitAsync. Keep the historical SPI refusal until the
-    // existing isolation owner is integrated and independently tested.
+    /// <summary>
+    /// Dispatch an explicitly requested Prototype RTL emission through the pinned Linux
+    /// isolation runner. The return value remains CandidateOnly and is never backend acceptance.
+    /// </summary>
+    public async Task<CirctIsolatedCandidateDispatchResult> EmitIsolatedPrototypeCandidateAsync(
+        HwValidatedDesign design, ReadOnlyMemory<byte> exactProfileBytes, string expectedProfileSha256,
+        string runId, string requestSha256, string sourceSha256, string selectedSymbolSha256,
+        string candidateOutputDirectory, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(design);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!IsSha(requestSha256) || !IsSha(sourceSha256) || !IsSha(selectedSymbolSha256) ||
+            !IsSha(expectedProfileSha256) || string.IsNullOrWhiteSpace(runId) || runId.Length > 128 ||
+            string.IsNullOrWhiteSpace(candidateOutputDirectory))
+            throw new InvalidDataException("CWHLS1017: isolation dispatch requires pinned request, source, symbol and profile identities.");
+
+        if (!OperatingSystem.IsLinux())
+            throw new PlatformNotSupportedException("Prototype isolation requires Linux.");
+        if (exactProfileBytes.Length is < 1 or > PrototypeLinuxRtlCandidateProfileV2.MaximumProfileBytes)
+            throw new InvalidDataException("Isolation profile exceeds its byte budget.");
+        byte[] frozenProfile = exactProfileBytes.ToArray();
+        var profile = PrototypeLinuxRtlCandidateProfileV2.Read(frozenProfile, expectedProfileSha256);
+        HardwareMlirModule mlir = new ScalarCirctMlirLowerer().LowerToMlir(design,
+            new HardwareBackendOptions(BackendId, "", null, new Dictionary<string, string>()), cancellationToken);
+        HwModule module = design.Design.Modules.Single();
+        if (!string.Equals(module.Origin?.IdentityDigest, selectedSymbolSha256, StringComparison.Ordinal))
+            throw new InvalidDataException("CWHLS1017: selected symbol pin differs from admitted HWIR origin.");
+
+        var request = new PrototypeLinuxRtlCandidateRequestV2("Prototype", runId, requestSha256,
+            "", sourceSha256, selectedSymbolSha256, System.Text.Encoding.UTF8.GetBytes(mlir.Text),
+            candidateOutputDirectory);
+        string invocation = PrototypeLinuxRtlCandidateIsolationV2.ComputeInvocationSha256(request);
+        request = request with { InvocationSha256 = invocation };
+        PrototypeLinuxRtlCandidateReceiptV2 receipt = await new PrototypeLinuxRtlCandidateIsolationV2()
+            .EmitAsync(frozenProfile, expectedProfileSha256, request, cancellationToken).ConfigureAwait(false);
+
+        cancellationToken.ThrowIfCancellationRequested();
+        string root = Path.GetFullPath(candidateOutputDirectory);
+        string rtlPath = Path.Combine(root, "candidate.sv");
+        string receiptPath = Path.Combine(root, "toolbridge-candidate-receipt.json");
+        byte[] rtl = await ReadExactAsync(rtlPath, receipt.OutputBytes, profile.MaximumOutputBytes, cancellationToken);
+        byte[] expectedReceipt = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(receipt,
+            new System.Text.Json.JsonSerializerOptions
+            {
+                WriteIndented = true,
+                PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase
+            });
+        byte[] savedReceipt = await ReadExactAsync(receiptPath, expectedReceipt.Length, 131072, cancellationToken);
+        if (receipt.Schema != "circuitweave.linux-rtl-candidate-receipt/v2" ||
+            receipt.Qualification != "CandidateOnly" || receipt.RequestedMode != "Prototype" ||
+            receipt.EffectiveMode != "Prototype" || receipt.RunId != runId ||
+            receipt.RequestSha256 != requestSha256 || receipt.InvocationSha256 != invocation ||
+            receipt.SourceSha256 != sourceSha256 || receipt.SelectedSymbolSha256 != selectedSymbolSha256 ||
+            receipt.ProfileSha256 != expectedProfileSha256 ||
+            receipt.MlirSha256 != mlir.ContentDigest || receipt.MlirBytes != System.Text.Encoding.UTF8.GetByteCount(mlir.Text) ||
+            receipt.CgroupCleanup != "PopulatedZeroAndRemoved" || receipt.Isolation != "cgroup-v2+bubblewrap" ||
+            receipt.ExitCode != 0 || receipt.OutputFile != "candidate.sv" ||
+            receipt.OutputBytes != rtl.LongLength || receipt.OutputSha256 != Sha(rtl) ||
+            receipt.EmitterSha256 != profile.EmitterSha256 || receipt.LauncherSha256 != profile.LauncherSha256 ||
+            receipt.BubblewrapSha256 != profile.BubblewrapSha256 ||
+            receipt.ToolchainPackageArchiveSha256 != profile.PackageArchiveSha256 ||
+            !savedReceipt.AsSpan().SequenceEqual(expectedReceipt))
+            throw new InvalidDataException("CWHLS1017: isolated RTL receipt or candidate bytes do not match the pinned request.");
+
+        string content = new System.Text.UTF8Encoding(false, true).GetString(rtl);
+        return new(new RtlSourceFile(receipt.OutputFile, content, receipt.OutputSha256), receipt,
+            "CandidateOnly", "IsolationExecuted/RTLNotVerified");
+    }
+
+    private static async Task<byte[]> ReadExactAsync(string path, long expected, long limit, CancellationToken token)
+    {
+        if (expected < 1 || expected > limit || new FileInfo(path).LinkTarget is not null)
+            throw new InvalidDataException("Isolated artifact is outside the profile budget or is a link.");
+        await using var stream = File.OpenRead(path);
+        if (stream.Length != expected) throw new InvalidDataException("Isolated artifact size differs.");
+        byte[] bytes = new byte[checked((int)expected)];
+        await stream.ReadExactlyAsync(bytes, token).ConfigureAwait(false);
+        if (stream.ReadByte() != -1) throw new InvalidDataException("Isolated artifact grew during capture.");
+        return bytes;
+    }
+
+    private static bool IsSha(string? value) => value is { Length: 64 } && value.All(Uri.IsHexDigit);
+    private static string Sha(byte[] value) => Convert.ToHexStringLower(SHA256.HashData(value));
+
+    // The generic SPI has no run/request/profile pins. Its refusal prevents
+    // callers from accidentally treating an unisolated invocation as accepted RTL.
+    // Explicit Prototype dispatch is available through EmitIsolatedPrototypeCandidateAsync.
     public Task<HardwareBackendResult> EmitAsync(HwValidatedDesign design,
         HardwareBackendOptions options, CancellationToken cancellationToken = default)
     {
@@ -33,6 +117,10 @@ public sealed class CirctCliBackend : IHardwareBackend
             null));
     }
 }
+
+/// <summary>Isolated emitter output with explicit candidate-only trust state.</summary>
+public sealed record CirctIsolatedCandidateDispatchResult(RtlSourceFile Rtl,
+    PrototypeLinuxRtlCandidateReceiptV2 Receipt, string Qualification, string TrustState);
 
 /// <summary>Optional future MLIR.NET adapter, requires qualified CIRCT dialect compatibility.</summary>
 public sealed class MlirNetExperimentalBackend : IHardwareBackend

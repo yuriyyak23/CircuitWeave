@@ -26,6 +26,26 @@ public sealed record HwMemoryRegionAnalysisV1(
     public bool Accepted => Diagnostics.Count == 0;
 }
 
+/// <summary>One reachable DAG block with explicitly ordered memory effects.</summary>
+public sealed record HwMemoryEffectBlockV1(string Id, IReadOnlyList<string> Predecessors,
+    IReadOnlyList<string> Successors, IReadOnlyList<HwMemoryAccessV1> Accesses);
+
+public sealed record HwMemoryVersionPhiV1(string Id, string BlockId,
+    IReadOnlyDictionary<string, string> IncomingByPredecessor);
+
+public sealed record HwMemorySsaAccessV1(string AccessId, string BlockId,
+    string VersionBefore, string VersionAfter, string? ObservedVersion);
+
+public sealed record HwMemorySsaAnalysisV1(
+    IReadOnlyList<HwMemoryVersionPhiV1> Phis,
+    IReadOnlyList<HwMemorySsaAccessV1> Accesses,
+    IReadOnlyDictionary<string, string> EntryVersions,
+    IReadOnlyDictionary<string, string> ExitVersions,
+    IReadOnlyList<HwDiagnostic> Diagnostics)
+{
+    public bool Accepted => Diagnostics.Count == 0;
+}
+
 /// <summary>
 /// Bounded memory-region and view reasoning for explicitly described accesses. It does not
 /// infer views, order, address constraints, or hardware memory wiring from port names.
@@ -144,6 +164,130 @@ public static class HwMemoryRegionAnalyzerV1
             rows.Add(new(access.Id, before, version, observed));
         }
         return new(rows, diagnostics);
+    }
+
+    /// <summary>Builds memory SSA over a bounded acyclic CFG and inserts memory phis at joins.</summary>
+    public static HwMemorySsaAnalysisV1 AnalyzeControlFlow(HwMemoryRegionV1? region,
+        IReadOnlyList<HwMemoryViewV1>? views, IReadOnlyList<HwMemoryEffectBlockV1>? blocks,
+        string? entryBlockId)
+    {
+        List<HwDiagnostic> diagnostics = [];
+        void Refuse(string message) => diagnostics.Add(new("HWMEM0003", HwDiagnosticSeverity.Error, message));
+        if (region is null || string.IsNullOrWhiteSpace(region.Id) || region.Extent is 0 or > 1_048_576 ||
+            views is null || views.Count is < 1 or > MaxViews || blocks is null || blocks.Count is < 1 or > 64 ||
+            string.IsNullOrWhiteSpace(entryBlockId))
+        {
+            Refuse("Memory SSA requires a bounded region, views, reachable CFG, and explicit entry block.");
+            return new([], [], new Dictionary<string, string>(), new Dictionary<string, string>(), diagnostics);
+        }
+
+        Dictionary<string, HwMemoryViewV1> viewMap = new(StringComparer.Ordinal);
+        foreach (HwMemoryViewV1? view in views)
+            if (view is null || string.IsNullOrWhiteSpace(view.Id) || !ValidView(region, view) ||
+                !viewMap.TryAdd(view.Id, view))
+                Refuse("Memory SSA views must have unique identities within the declared region.");
+
+        Dictionary<string, HwMemoryEffectBlockV1> blockMap = new(StringComparer.Ordinal);
+        foreach (HwMemoryEffectBlockV1? block in blocks)
+            if (block is null || string.IsNullOrWhiteSpace(block.Id) || block.Predecessors is null ||
+                block.Successors is null || block.Accesses is null || block.Accesses.Count > MaxAccesses ||
+                !blockMap.TryAdd(block.Id, block))
+                Refuse("Memory SSA blocks must have unique identities and bounded edge/effect collections.");
+        if (diagnostics.Count != 0 || !blockMap.ContainsKey(entryBlockId!))
+        {
+            if (diagnostics.Count == 0) Refuse("Memory SSA entry block is unknown.");
+            return new([], [], new Dictionary<string, string>(), new Dictionary<string, string>(), diagnostics);
+        }
+
+        HashSet<string> allAccessIds = new(StringComparer.Ordinal);
+        foreach (HwMemoryEffectBlockV1 block in blockMap.Values)
+        {
+            if (block.Predecessors.Distinct(StringComparer.Ordinal).Count() != block.Predecessors.Count ||
+                block.Successors.Distinct(StringComparer.Ordinal).Count() != block.Successors.Count ||
+                block.Predecessors.Any(id => !blockMap.ContainsKey(id)) ||
+                block.Successors.Any(id => !blockMap.ContainsKey(id)) ||
+                block.Accesses.Any(access => access is null || string.IsNullOrWhiteSpace(access.Id) ||
+                    !allAccessIds.Add(access.Id)))
+                Refuse("Memory SSA CFG edges or access identities are malformed or duplicated.");
+            if (allAccessIds.Count > MaxAccesses)
+                Refuse("Memory SSA access count exceeds its global bound.");
+            foreach (string successor in block.Successors)
+                if (blockMap.TryGetValue(successor, out HwMemoryEffectBlockV1? successorBlock) &&
+                    !successorBlock.Predecessors.Contains(block.Id, StringComparer.Ordinal))
+                    Refuse("Memory SSA predecessor/successor maps are asymmetric.");
+            foreach (string predecessor in block.Predecessors)
+                if (blockMap.TryGetValue(predecessor, out HwMemoryEffectBlockV1? predecessorBlock) &&
+                    !predecessorBlock.Successors.Contains(block.Id, StringComparer.Ordinal))
+                    Refuse("Memory SSA predecessor/successor maps are asymmetric.");
+            HashSet<long> localOrders = [];
+            foreach (HwMemoryAccessV1? access in block.Accesses)
+                if (access is null || access.SequenceOrder < 0 || !localOrders.Add(access.SequenceOrder) ||
+                    !Enum.IsDefined(access.Kind) || access.Length == 0 ||
+                    !viewMap.TryGetValue(access.ViewId, out HwMemoryViewV1? view) ||
+                    !ValidRange(view.Extent, access.Offset, access.Length))
+                    Refuse("Memory SSA access order, view, kind, or bounds are ambiguous.");
+        }
+        if (blockMap[entryBlockId!].Predecessors.Count != 0 ||
+            blockMap.Values.Where(block => block.Id != entryBlockId).Any(block => block.Predecessors.Count == 0))
+            Refuse("Memory SSA requires one root and no unreachable blocks.");
+        if (diagnostics.Count != 0)
+            return new([], [], new Dictionary<string, string>(), new Dictionary<string, string>(), diagnostics);
+
+        var indegree = blockMap.ToDictionary(pair => pair.Key, pair => pair.Value.Predecessors.Count, StringComparer.Ordinal);
+        SortedSet<string> ready = new(StringComparer.Ordinal);
+        foreach (var pair in indegree)
+            if (pair.Value == 0) ready.Add(pair.Key);
+        List<string> order = [];
+        while (ready.Count != 0)
+        {
+            string id = ready.Min!;
+            ready.Remove(id);
+            order.Add(id);
+            foreach (string successor in blockMap[id].Successors.Order(StringComparer.Ordinal))
+                if (--indegree[successor] == 0) ready.Add(successor);
+        }
+        if (order.Count != blockMap.Count || order[0] != entryBlockId)
+        {
+            Refuse("Memory SSA currently accepts only a reachable acyclic CFG.");
+            return new([], [], new Dictionary<string, string>(), new Dictionary<string, string>(), diagnostics);
+        }
+
+        const string initialVersion = "mem_v0";
+        Dictionary<string, string> exits = new(StringComparer.Ordinal);
+        Dictionary<string, string> entries = new(StringComparer.Ordinal);
+        List<HwMemoryVersionPhiV1> phis = [];
+        List<HwMemorySsaAccessV1> resultAccesses = [];
+        foreach (string blockId in order)
+        {
+            HwMemoryEffectBlockV1 block = blockMap[blockId];
+            string current;
+            if (blockId == entryBlockId) current = initialVersion;
+            else
+            {
+                Dictionary<string, string> incoming = block.Predecessors.ToDictionary(id => id,
+                    id => exits[id], StringComparer.Ordinal);
+                string[] versions = incoming.Values.Distinct(StringComparer.Ordinal).ToArray();
+                if (versions.Length == 1) current = versions[0];
+                else
+                {
+                    current = "mem_phi_" + blockId;
+                    phis.Add(new(current, blockId,
+                        new System.Collections.ObjectModel.ReadOnlyDictionary<string, string>(incoming)));
+                }
+            }
+            entries.Add(blockId, current);
+            foreach (HwMemoryAccessV1 access in block.Accesses.OrderBy(access => access.SequenceOrder))
+            {
+                string before = current;
+                string? observed = access.Kind == HwMemoryAccessKind.Read ? current : null;
+                if (access.Kind == HwMemoryAccessKind.Write) current = "mem_write_" + access.Id;
+                resultAccesses.Add(new(access.Id, blockId, before, current, observed));
+            }
+            exits.Add(blockId, current);
+        }
+        return new(phis.AsReadOnly(), resultAccesses.AsReadOnly(),
+            new System.Collections.ObjectModel.ReadOnlyDictionary<string, string>(entries),
+            new System.Collections.ObjectModel.ReadOnlyDictionary<string, string>(exits), diagnostics.AsReadOnly());
     }
 
     internal static bool IsPowerOfTwoExtent(int extent) => extent > 0 && (extent & (extent - 1)) == 0;
