@@ -32,6 +32,9 @@ internal static partial class BehavioralEffectTransitionPrototypeChecks
         CheckCounterOracle(validator, counterModel);
         CheckHelperMutations(validator, counterModel);
         CheckCounterJoin(validator, counterModel);
+        CheckPackedStateSlices(validator);
+        CheckSharedBackingRegion(validator);
+        CheckFiniteMemory(validator);
         Console.WriteLine($"Counter helper={binding.Symbol} semanticSha256={binding.SemanticTextSha256} fault=TotalNonThrowing");
 
         Console.WriteLine("DiagnosticOnly effect-transition prototype PASS; models=carry-shaped,branch-local-read,non8080-counter; stateReadsAndWritesOrdered=true; predicatePartition=true; mutations=passed; actualOpsADC=NotLowered; HWIR=NotRun.");

@@ -66,3 +66,6 @@ Core effect-transition модель диагностическая и test-only.
 ## Статус и исторические доказательства
 
 Текущие ревизии, dirty state, команды, exit codes, pins, причины блокировки и условия повтора ведутся в [HardwareBridge STATUS](../../../../HybridCPU%20Compilers/Compilers/HybridCPU_Compiler/HardwareBridge/Docs/current/STATUS.md) и [Core STATUS](../../current/STATUS.md). Не дублировать здесь run-specific значения. Исторические receipts остаются привязаны к собственным revision/run/bytes в [архиве срезов и запусков](REFRACTORING_EVIDENCE_ARCHIVE_2026-12-13.md#02_hardwarebridge), [HLS modernization roadmap](https://github.com/yuriyyak23/HybridCPU-Compilers/blob/c0c790b0e35c8f17a4c54abc553f94db71ddba06/Compilers/HybridCPU_Compiler/HardwareBridge/Docs/roadmap/HLS_Modernization_Roadmap_20261129.md), [CircuitWeave pipeline integration plan](https://github.com/yuriyyak23/HybridCPU-Compilers/blob/c0c790b0e35c8f17a4c54abc553f94db71ddba06/Compilers/HybridCPU_Compiler/HardwareBridge/Docs/roadmap/CircuitWeave_Pipeline_Integration_Plan.md) и [U8 source package record](../../current/U8-next-20261213.md).
+
+
+R11 audit reconfirmed a zero-reference adapter fixture graph. Run identity is process-local; production host, actual Csc consumption and ADR-0028 remain open. See [r11](../../current/STATUS-recheck-2026-12-14-r11.md).

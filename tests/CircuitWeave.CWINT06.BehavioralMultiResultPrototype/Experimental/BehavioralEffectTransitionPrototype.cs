@@ -12,7 +12,8 @@ internal sealed record BehavioralEffectTransitionPrototype(
     IReadOnlyList<BehavioralEffectOperation> Prelude,
     IReadOnlyList<BehavioralEffectPath> Paths,
     BehavioralScalarType ReturnType,
-    BehavioralEffectJoin? Join = null);
+    BehavioralEffectJoin? Join = null,
+    IReadOnlyList<BehavioralEffectMemoryTarget>? MemoryTargets = null);
 
 // One bounded convergence. Path returns become edge arguments when a join exists.
 // The version label names an SSA definition, never a clock tick or a physical write.
@@ -33,23 +34,29 @@ internal enum BehavioralEffectValueKind
     Input,
     ExistingSsa,
     StateRead,
+    MemoryRead,
     Computed,
     BlockArgument
 }
 
 /// <summary>An exact target identity and the type of the whole state object addressed by it.</summary>
-internal sealed record BehavioralEffectStateTarget(string Id, BehavioralScalarType Type);
+internal sealed record BehavioralEffectStateTarget(string Id, BehavioralScalarType Type,
+    string? StorageRegionId = null, int RegionBitOffset = 0, int RegionBitWidth = 0);
 
-/// <summary>
-/// The experiment admits only explicit disjointness between distinct target identities.
-/// Unknown or possibly overlapping targets fail closed. Same storage must use one target ID.
-/// </summary>
+/// <summary>Fixture-supplied relation between typed projections of bounded backing storage.</summary>
 internal sealed record BehavioralEffectAliasProof(string LeftTargetId, string RightTargetId,
     BehavioralEffectAliasDisposition Disposition);
+
+/// <summary>Fixed-extent byte region for the first finite-memory diagnostic profile.</summary>
+internal sealed record BehavioralEffectMemoryTarget(string Id, BehavioralScalarType ElementType,
+    int ElementCount);
+
+internal sealed record BehavioralEffectFault(string Kind, string TargetId, int Index);
 
 internal enum BehavioralEffectAliasDisposition
 {
     ProvenDisjoint,
+    MustAlias,
     MayAlias,
     Unknown
 }
@@ -76,6 +83,20 @@ internal sealed record BehavioralEffectReadState(int Order, string TargetId, int
 internal sealed record BehavioralEffectWriteState(int Order, string TargetId, int InputVersion,
     int OutputVersion, string ValueId) : BehavioralEffectOperation(Order);
 
+/// <summary>Read a bounded bit slice from a byte state target at its current version.</summary>
+internal sealed record BehavioralEffectReadBits(int Order, string TargetId, int StateVersion,
+    int BitOffset, int BitWidth, string ResultValueId) : BehavioralEffectOperation(Order);
+
+/// <summary>Replace a bounded bit slice while preserving every other bit of the byte target.</summary>
+internal sealed record BehavioralEffectWriteBits(int Order, string TargetId, int InputVersion,
+    int OutputVersion, int BitOffset, int BitWidth, string ValueId) : BehavioralEffectOperation(Order);
+
+internal sealed record BehavioralEffectReadMemory(int Order, string TargetId, int MemoryVersion,
+    string IndexValueId, string ResultValueId) : BehavioralEffectOperation(Order);
+
+internal sealed record BehavioralEffectWriteMemory(int Order, string TargetId, int InputVersion,
+    int OutputVersion, string IndexValueId, string ValueId) : BehavioralEffectOperation(Order);
+
 /// <summary>
 /// One path through the transition. Predicates are a conjunction; different paths must form
 /// a complete, non-overlapping partition of the bounded Boolean predicate space.
@@ -84,7 +105,8 @@ internal sealed record BehavioralEffectPath(string Id,
     IReadOnlyList<BehavioralEffectPredicate> Predicates,
     IReadOnlyList<BehavioralEffectOperation> Operations,
     IReadOnlyDictionary<string, int> ReturnStateVersions,
-    string ReturnValueId);
+    string ReturnValueId,
+    IReadOnlyDictionary<string, int>? ReturnMemoryVersions = null);
 
 internal sealed record BehavioralEffectValidationResult(bool Valid, string? Refusal)
 {
@@ -93,7 +115,9 @@ internal sealed record BehavioralEffectValidationResult(bool Valid, string? Refu
 }
 
 internal sealed record BehavioralEffectEvaluation(string PathId, object ReturnValue,
-    IReadOnlyDictionary<string, object> State, IReadOnlyList<string> OperationTrace);
+    IReadOnlyDictionary<string, object> State, IReadOnlyList<string> OperationTrace,
+    IReadOnlyDictionary<string, IReadOnlyList<object>>? Memory = null,
+    IReadOnlyDictionary<string, object>? SsaValues = null);
 
 /// <summary>Structural checks and a tiny interpreter for the model-level experiment only.</summary>
 internal sealed class BehavioralEffectTransitionPrototypeValidator(BehavioralHelperBinding? helper = null)
@@ -103,8 +127,10 @@ internal sealed class BehavioralEffectTransitionPrototypeValidator(BehavioralHel
     public BehavioralEffectValidationResult Validate(BehavioralEffectTransitionPrototype model)
     {
         ArgumentNullException.ThrowIfNull(model);
+        IReadOnlyList<BehavioralEffectMemoryTarget> memoryTargetList = model.MemoryTargets ?? [];
         if (string.IsNullOrWhiteSpace(model.ModelName) || model.Values.Count > 256 ||
-            model.StateTargets.Count is < 1 or > 32 || model.Paths.Count is < 1 or > 256 ||
+            model.StateTargets.Count > 32 || memoryTargetList.Count > 16 ||
+            model.StateTargets.Count == 0 && memoryTargetList.Count == 0 || model.Paths.Count is < 1 or > 256 ||
             !CanonicalType(model.ReturnType))
             return Refuse("Model identity, size budget, target/path bounds, or return type is invalid.");
 
@@ -120,21 +146,40 @@ internal sealed class BehavioralEffectTransitionPrototypeValidator(BehavioralHel
         foreach (BehavioralEffectStateTarget target in model.StateTargets)
         {
             if (!ExactIdentity(target.Id) || !CanonicalType(target.Type) ||
+                ((target.StorageRegionId is null) != (target.RegionBitWidth == 0)) ||
+                target.RegionBitOffset < 0 || target.RegionBitWidth < 0 ||
+                target.StorageRegionId is null && target.RegionBitOffset != 0 ||
+                target.StorageRegionId is not null &&
+                    (!ExactIdentity(target.StorageRegionId) || target.RegionBitWidth != target.Type.Width ||
+                     target.RegionBitOffset > 64 - target.RegionBitWidth) ||
                 !targets.TryAdd(target.Id, target))
                 return Refuse("State target identity, type, or uniqueness is invalid.");
         }
 
-        if (!AliasProofsComplete(model.StateTargets, model.AliasProofs))
-            return Refuse("Distinct state targets need explicit proven-disjoint alias facts; unknown overlap refuses.");
+        Dictionary<string, BehavioralEffectMemoryTarget> memoryTargets = new(StringComparer.Ordinal);
+        foreach (BehavioralEffectMemoryTarget target in memoryTargetList)
+        {
+            if (!ExactIdentity(target.Id) || target.ElementType != ByteType || target.ElementCount is < 1 or > 16 ||
+                targets.ContainsKey(target.Id) || !memoryTargets.TryAdd(target.Id, target))
+                return Refuse("Memory target identity, byte element type, or finite extent is invalid.");
+        }
+        if (model.Join is not null && memoryTargets.Count > 0)
+            return Refuse("Memory effects across CFG joins require an explicit memory phi and currently refuse.");
 
-        Dictionary<string, int> preludeVersions = InitialVersions(targets.Keys);
+        if (!AliasProofsComplete(model.StateTargets, model.AliasProofs))
+            return Refuse("Distinct state targets need explicit alias facts consistent with their backing projections.");
+
+        Dictionary<string, int> preludeVersions = InitialVersions(targets.Values);
+        Dictionary<string, int> preludeMemoryVersions = InitialMemoryVersions(memoryTargets.Keys);
         HashSet<string> preludeAvailable = values.Values
             .Where(value => value.Kind is BehavioralEffectValueKind.Input or BehavioralEffectValueKind.ExistingSsa)
             .Select(value => value.Id).ToHashSet(StringComparer.Ordinal);
         HashSet<string> stateReadDefinitions = new(StringComparer.Ordinal);
         HashSet<string> computeDefinitions = new(StringComparer.Ordinal);
-        if (!ValidateOperations(model.Prelude, values, targets, preludeVersions, preludeAvailable,
-                stateReadDefinitions, computeDefinitions, out string? preludeReason))
+        HashSet<string> memoryReadDefinitions = new(StringComparer.Ordinal);
+        if (!ValidateOperations(model.Prelude, values, targets, memoryTargets, preludeVersions,
+                preludeMemoryVersions, preludeAvailable, stateReadDefinitions, memoryReadDefinitions,
+                computeDefinitions, out string? preludeReason))
             return Refuse("Prelude: " + preludeReason);
 
         if (!PartitionComplete(model.Paths, values, out string? partitionReason))
@@ -152,17 +197,28 @@ internal sealed class BehavioralEffectTransitionPrototypeValidator(BehavioralHel
                 targets.Keys.Any(targetId => !path.ReturnStateVersions.ContainsKey(targetId)))
                 return Refuse("Path identity, result binding, or complete state return binding is invalid.");
 
+            IReadOnlyDictionary<string, int> pathMemoryReturns = path.ReturnMemoryVersions ??
+                new Dictionary<string, int>(StringComparer.Ordinal);
+            if (pathMemoryReturns.Count != memoryTargets.Count ||
+                pathMemoryReturns.Keys.Any(key => !memoryTargets.ContainsKey(key)) ||
+                memoryTargets.Keys.Any(key => !pathMemoryReturns.ContainsKey(key)))
+                return Refuse($"Path '{path.Id}' must return each memory version exactly once.");
+
             Dictionary<string, int> versions = new(preludeVersions, StringComparer.Ordinal);
+            Dictionary<string, int> memoryVersions = new(preludeMemoryVersions, StringComparer.Ordinal);
             HashSet<string> pathAvailable = new(preludeAvailable, StringComparer.Ordinal);
             if (path.Predicates.Any(predicate => !pathAvailable.Contains(predicate.BooleanValueId)))
                 return Refuse($"Path '{path.Id}' predicate is not available before branch selection.");
-            if (!ValidateOperations(path.Operations, values, targets, versions, pathAvailable,
-                    stateReadDefinitions, computeDefinitions, out string? pathReason))
+            if (!ValidateOperations(path.Operations, values, targets, memoryTargets, versions, memoryVersions,
+                    pathAvailable, stateReadDefinitions, memoryReadDefinitions, computeDefinitions,
+                    out string? pathReason))
                 return Refuse($"Path '{path.Id}': {pathReason}");
             if (!pathAvailable.Contains(path.ReturnValueId))
                 return Refuse($"Path '{path.Id}' returns an SSA value unavailable on that path.");
-            if (path.ReturnStateVersions.Any(pair => versions[pair.Key] != pair.Value))
+            if (path.ReturnStateVersions.Any(pair => versions[VersionKey(targets[pair.Key])] != pair.Value))
                 return Refuse($"Path '{path.Id}' returns a stale or unrelated state version.");
+            if (pathMemoryReturns.Any(pair => memoryVersions[pair.Key] != pair.Value))
+                return Refuse($"Path '{path.Id}' returns a stale or unrelated memory version.");
         }
 
         if (model.Join is { } join)
@@ -181,17 +237,30 @@ internal sealed class BehavioralEffectTransitionPrototypeValidator(BehavioralHel
                     !ExactEdges(state.IncomingByPredecessor, pathIds) ||
                     model.Paths.Any(path => state.IncomingByPredecessor[path.Id] !=
                         path.ReturnStateVersions[state.TargetId]) ||
-                    state.OutputVersion != state.IncomingByPredecessor.Values.Max() + 1)
+                    !TryNextVersion(state.IncomingByPredecessor.Values.Max(), out int nextJoinVersion) ||
+                    state.OutputVersion != nextJoinVersion)
                     return Refuse("Join state argument has a missing, duplicate, stale or unrelated edge.");
             }
             if (joined.Count != targets.Count)
                 return Refuse("Join must merge every state target exactly once.");
+            foreach (var region in targets.Values.GroupBy(VersionKey, StringComparer.Ordinal))
+            {
+                int[] regionOutputs = region.Select(target => joined[target.Id]).Distinct().ToArray();
+                if (regionOutputs.Length != 1)
+                    return Refuse("Join state arguments for one backing region must share a version.");
+            }
+            Dictionary<string, int> joinedVersions = targets.Values
+                .GroupBy(VersionKey, StringComparer.Ordinal)
+                .ToDictionary(group => group.Key, group => joined[group.First().Id], StringComparer.Ordinal);
 
             // Only dominating definitions and the block argument survive convergence.
             var available = new HashSet<string>(preludeAvailable, StringComparer.Ordinal) { argument.Id };
-            if (!ValidateOperations(join.Operations, values, targets, joined, available,
-                    stateReadDefinitions, computeDefinitions, out var reason))
+            if (!ValidateOperations(join.Operations, values, targets, memoryTargets, joinedVersions,
+                    new Dictionary<string, int>(preludeMemoryVersions, StringComparer.Ordinal), available,
+                    stateReadDefinitions, memoryReadDefinitions, computeDefinitions, out var reason))
                 return Refuse($"Join '{argument.BlockId}': {reason}");
+            foreach (BehavioralEffectStateTarget target in targets.Values)
+                joined[target.Id] = joinedVersions[VersionKey(target)];
             if (!available.Contains(join.ReturnValueId) || values[join.ReturnValueId].Type != model.ReturnType ||
                 join.ReturnStateVersions.Count != joined.Count ||
                 join.ReturnStateVersions.Any(pair => !joined.TryGetValue(pair.Key, out int version) ||
@@ -205,6 +274,8 @@ internal sealed class BehavioralEffectTransitionPrototypeValidator(BehavioralHel
                 return Refuse("Each block argument requires exactly one join definition.");
             if ((value.Kind == BehavioralEffectValueKind.StateRead) != stateReadDefinitions.Contains(value.Id))
                 return Refuse("State-read SSA definitions must correspond one-to-one with ReadState operations.");
+            if ((value.Kind == BehavioralEffectValueKind.MemoryRead) != memoryReadDefinitions.Contains(value.Id))
+                return Refuse("Memory-read SSA definitions must correspond one-to-one with ReadMemory operations.");
             if ((value.Kind == BehavioralEffectValueKind.Computed) != computeDefinitions.Contains(value.Id))
                 return Refuse("Computed SSA definitions must correspond one-to-one with Compute operations.");
         }
@@ -220,7 +291,19 @@ internal sealed class BehavioralEffectTransitionPrototypeValidator(BehavioralHel
         IReadOnlyDictionary<string, object> inputAndExistingSsaValues,
         out BehavioralEffectEvaluation? evaluation, out string? refusal)
     {
+        return TryEvaluateWithMemory(model, initialState,
+            new Dictionary<string, IReadOnlyList<object>>(StringComparer.Ordinal), inputAndExistingSsaValues,
+            out evaluation, out _, out refusal);
+    }
+
+    public bool TryEvaluateWithMemory(BehavioralEffectTransitionPrototype model,
+        IReadOnlyDictionary<string, object> initialState,
+        IReadOnlyDictionary<string, IReadOnlyList<object>> initialMemory,
+        IReadOnlyDictionary<string, object> inputAndExistingSsaValues,
+        out BehavioralEffectEvaluation? evaluation, out BehavioralEffectFault? fault, out string? refusal)
+    {
         evaluation = null;
+        fault = null;
         refusal = null;
         BehavioralEffectValidationResult validation = Validate(model);
         if (!validation.Valid)
@@ -233,17 +316,46 @@ internal sealed class BehavioralEffectTransitionPrototypeValidator(BehavioralHel
             StringComparer.Ordinal);
         Dictionary<string, BehavioralEffectStateTarget> targets = model.StateTargets.ToDictionary(t => t.Id,
             StringComparer.Ordinal);
+        Dictionary<string, BehavioralEffectMemoryTarget> memoryTargets = (model.MemoryTargets ?? [])
+            .ToDictionary(t => t.Id, StringComparer.Ordinal);
         Dictionary<string, object> state = new(StringComparer.Ordinal);
-        Dictionary<string, int> versions = InitialVersions(targets.Keys);
+        Dictionary<string, ulong> regionBits = new(StringComparer.Ordinal);
+        Dictionary<string, int> versions = InitialVersions(targets.Values);
+        Dictionary<string, int> memoryVersions = InitialMemoryVersions(memoryTargets.Keys);
+        Dictionary<string, byte[]> memories = new(StringComparer.Ordinal);
         Dictionary<string, object> valueEnvironment = new(StringComparer.Ordinal);
+
+        if (initialMemory.Count != memoryTargets.Count)
+            return Fail("Initial memory image must bind every declared finite region exactly once.", out refusal);
+        foreach (BehavioralEffectMemoryTarget memoryTarget in memoryTargets.Values)
+        {
+            if (!initialMemory.TryGetValue(memoryTarget.Id, out IReadOnlyList<object>? image) ||
+                image is null || image.Count != memoryTarget.ElementCount ||
+                image.Any(element => element is not byte))
+                return Fail($"Initial memory image '{memoryTarget.Id}' has a wrong extent or element type.", out refusal);
+            memories.Add(memoryTarget.Id, image.Cast<byte>().ToArray());
+        }
 
         foreach (string targetId in targets.Keys)
         {
             if (!initialState.TryGetValue(targetId, out object? initial) || initial is null ||
                 !RuntimeTypeMatches(targets[targetId].Type, initial))
                 return Fail($"Initial state for '{targetId}' is missing or has the wrong runtime type.", out refusal);
-            state.Add(targetId, initial);
         }
+        foreach (var region in targets.Values.GroupBy(VersionKey, StringComparer.Ordinal))
+        foreach (var aliasGroup in region.GroupBy(target => (target.RegionBitOffset, target.RegionBitWidth)))
+        {
+            object[] initialViews = aliasGroup.Select(target => initialState[target.Id]).ToArray();
+            if (initialViews.Skip(1).Any(value => !Equals(value, initialViews[0])))
+                return Fail("Must-alias initial state projections disagree.", out refusal);
+        }
+        foreach (string targetId in targets.Keys)
+        {
+            object initial = initialState[targetId];
+            if (!TryWriteRegionValue(targets[targetId], initial, regionBits, out string? regionFailure))
+                return Fail(regionFailure ?? "Initial state projections conflict.", out refusal);
+        }
+        RefreshRegionViews(targets, regionBits, state);
 
         foreach (BehavioralEffectValue value in model.Values.Where(v =>
                      v.Kind is BehavioralEffectValueKind.Input or BehavioralEffectValueKind.ExistingSsa))
@@ -255,8 +367,8 @@ internal sealed class BehavioralEffectTransitionPrototypeValidator(BehavioralHel
         }
 
         List<string> operationTrace = [];
-        if (!Execute(model.Prelude, targets, values, state, versions, valueEnvironment,
-                operationTrace, out refusal)) return false;
+        if (!Execute(model.Prelude, targets, memoryTargets, values, state, regionBits, memories,
+                versions, memoryVersions, valueEnvironment, operationTrace, out fault, out refusal)) return false;
 
         BehavioralEffectPath? selected = null;
         foreach (BehavioralEffectPath path in model.Paths)
@@ -274,8 +386,8 @@ internal sealed class BehavioralEffectTransitionPrototypeValidator(BehavioralHel
             selected = path;
         }
         if (selected is null) return Fail("No path matched the runtime predicates.", out refusal);
-        if (!Execute(selected.Operations, targets, values, state, versions, valueEnvironment,
-                operationTrace, out refusal)) return false;
+        if (!Execute(selected.Operations, targets, memoryTargets, values, state, regionBits, memories,
+                versions, memoryVersions, valueEnvironment, operationTrace, out fault, out refusal)) return false;
 
         string resultId = selected.ReturnValueId;
         var finalVersions = selected.ReturnStateVersions;
@@ -290,13 +402,14 @@ internal sealed class BehavioralEffectTransitionPrototypeValidator(BehavioralHel
             foreach (var target in join.StateArguments)
             {
                 int version = target.IncomingByPredecessor[selected.Id];
-                if (versions[target.TargetId] != version)
+                string regionKey = VersionKey(targets[target.TargetId]);
+                if (versions[regionKey] != version)
                     return Fail("Selected state edge does not match the executed path.", out refusal);
-                versions[target.TargetId] = target.OutputVersion;
+                versions[regionKey] = target.OutputVersion;
                 operationTrace.Add($"StatePhi:{target.TargetId}@{version}->{target.OutputVersion}");
             }
-            if (!Execute(join.Operations, targets, values, state, versions, valueEnvironment,
-                    operationTrace, out refusal)) return false;
+            if (!Execute(join.Operations, targets, memoryTargets, values, state, regionBits, memories,
+                    versions, memoryVersions, valueEnvironment, operationTrace, out fault, out refusal)) return false;
             resultId = join.ReturnValueId;
             finalVersions = join.ReturnStateVersions;
         }
@@ -304,23 +417,34 @@ internal sealed class BehavioralEffectTransitionPrototypeValidator(BehavioralHel
         Dictionary<string, object> returnedState = new(StringComparer.Ordinal);
         foreach ((string targetId, int version) in finalVersions)
         {
-            if (versions[targetId] != version)
+            if (versions[VersionKey(targets[targetId])] != version)
                 return Fail("Runtime state version differs from the declared return version.", out refusal);
             returnedState.Add(targetId, state[targetId]);
+        }
+        foreach ((string memoryTargetId, int memoryVersion) in selected.ReturnMemoryVersions ??
+                     new Dictionary<string, int>(StringComparer.Ordinal))
+        {
+            if (memoryVersions[memoryTargetId] != memoryVersion)
+                return Fail("Runtime memory version differs from the declared return version.", out refusal);
         }
         if (!valueEnvironment.TryGetValue(resultId, out object? returnValue) || returnValue is null ||
             !RuntimeTypeMatches(model.ReturnType, returnValue))
             return Fail("Return SSA value is missing or has the wrong runtime type.", out refusal);
 
-        evaluation = new BehavioralEffectEvaluation(selected.Id, returnValue, returnedState, operationTrace);
+        var returnedMemory = memories.ToDictionary(pair => pair.Key,
+            pair => (IReadOnlyList<object>)pair.Value.Cast<object>().ToArray(), StringComparer.Ordinal);
+        evaluation = new BehavioralEffectEvaluation(selected.Id, returnValue, returnedState, operationTrace,
+            returnedMemory, new Dictionary<string, object>(valueEnvironment, StringComparer.Ordinal));
         return true;
     }
 
     private bool ValidateOperations(IReadOnlyList<BehavioralEffectOperation> operations,
         IReadOnlyDictionary<string, BehavioralEffectValue> values,
         IReadOnlyDictionary<string, BehavioralEffectStateTarget> targets,
-        Dictionary<string, int> versions, HashSet<string> available,
-        HashSet<string> stateReadDefinitions, HashSet<string> computeDefinitions, out string? reason)
+        IReadOnlyDictionary<string, BehavioralEffectMemoryTarget> memoryTargets,
+        Dictionary<string, int> versions, Dictionary<string, int> memoryVersions,
+        HashSet<string> available, HashSet<string> stateReadDefinitions,
+        HashSet<string> memoryReadDefinitions, HashSet<string> computeDefinitions, out string? reason)
     {
         reason = null;
         for (int index = 0; index < operations.Count; index++)
@@ -343,7 +467,7 @@ internal sealed class BehavioralEffectTransitionPrototypeValidator(BehavioralHel
 
                 case BehavioralEffectReadState read:
                     if (!targets.TryGetValue(read.TargetId, out BehavioralEffectStateTarget? readTarget) ||
-                        !versions.TryGetValue(read.TargetId, out int currentReadVersion) ||
+                        !versions.TryGetValue(VersionKey(readTarget), out int currentReadVersion) ||
                         read.StateVersion != currentReadVersion ||
                         !values.TryGetValue(read.ResultValueId, out BehavioralEffectValue? readResult) ||
                         readResult.Kind != BehavioralEffectValueKind.StateRead ||
@@ -352,14 +476,70 @@ internal sealed class BehavioralEffectTransitionPrototypeValidator(BehavioralHel
                         return Fail("ReadState target/version/result definition is invalid.", out reason);
                     break;
 
+                case BehavioralEffectReadBits readBits:
+                    if (!TrySlice(readBits.BitOffset, readBits.BitWidth, out _) ||
+                        !targets.TryGetValue(readBits.TargetId, out BehavioralEffectStateTarget? bitsTarget) ||
+                        bitsTarget.Type != ByteType || !versions.TryGetValue(VersionKey(bitsTarget), out int bitsVersion) ||
+                        bitsVersion != readBits.StateVersion ||
+                        !values.TryGetValue(readBits.ResultValueId, out BehavioralEffectValue? bitsResult) ||
+                        bitsResult.Kind != BehavioralEffectValueKind.StateRead ||
+                        bitsResult.Type != (readBits.BitWidth == 1 ? BoolType : ByteType) ||
+                        !stateReadDefinitions.Add(readBits.ResultValueId) || !available.Add(readBits.ResultValueId))
+                        return Fail("ReadBits target, slice, version or result type is invalid.", out reason);
+                    break;
+
+                case BehavioralEffectWriteBits writeBits:
+                    if (!TrySlice(writeBits.BitOffset, writeBits.BitWidth, out _) ||
+                        !targets.TryGetValue(writeBits.TargetId, out BehavioralEffectStateTarget? writeBitsTarget) ||
+                        writeBitsTarget.Type != ByteType ||
+                        !versions.TryGetValue(VersionKey(writeBitsTarget), out int bitsInput) ||
+                        bitsInput != writeBits.InputVersion ||
+                        !TryNextVersion(writeBits.InputVersion, out int nextBitsVersion) ||
+                        writeBits.OutputVersion != nextBitsVersion ||
+                        !values.TryGetValue(writeBits.ValueId, out BehavioralEffectValue? bitsValue) ||
+                        bitsValue.Type != (writeBits.BitWidth == 1 ? BoolType : ByteType) ||
+                        !available.Contains(writeBits.ValueId))
+                        return Fail("WriteBits target, slice, version or typed SSA input is invalid.", out reason);
+                    versions[VersionKey(writeBitsTarget)] = writeBits.OutputVersion;
+                    break;
+
                 case BehavioralEffectWriteState write:
                     if (!targets.TryGetValue(write.TargetId, out BehavioralEffectStateTarget? writeTarget) ||
-                        !versions.TryGetValue(write.TargetId, out int currentWriteVersion) ||
-                        write.InputVersion != currentWriteVersion || write.OutputVersion != write.InputVersion + 1 ||
+                        !versions.TryGetValue(VersionKey(writeTarget), out int currentWriteVersion) ||
+                        write.InputVersion != currentWriteVersion ||
+                        !TryNextVersion(write.InputVersion, out int nextWriteVersion) ||
+                        write.OutputVersion != nextWriteVersion ||
                         !values.TryGetValue(write.ValueId, out BehavioralEffectValue? writeValue) ||
                         writeValue.Type != writeTarget.Type || !available.Contains(write.ValueId))
                         return Fail("WriteState target, version chain, or typed SSA input is invalid.", out reason);
-                    versions[write.TargetId] = write.OutputVersion;
+                    versions[VersionKey(writeTarget)] = write.OutputVersion;
+                    break;
+
+                case BehavioralEffectReadMemory readMemory:
+                    if (!memoryTargets.TryGetValue(readMemory.TargetId, out BehavioralEffectMemoryTarget? readMemoryTarget) ||
+                        !memoryVersions.TryGetValue(readMemory.TargetId, out int currentMemoryReadVersion) ||
+                        readMemory.MemoryVersion != currentMemoryReadVersion ||
+                        !values.TryGetValue(readMemory.IndexValueId, out BehavioralEffectValue? readIndex) ||
+                        readIndex.Type != Int32Type || !available.Contains(readMemory.IndexValueId) ||
+                        !values.TryGetValue(readMemory.ResultValueId, out BehavioralEffectValue? readMemoryResult) ||
+                        readMemoryResult.Kind != BehavioralEffectValueKind.MemoryRead ||
+                        readMemoryResult.Type != readMemoryTarget.ElementType ||
+                        !memoryReadDefinitions.Add(readMemory.ResultValueId) || !available.Add(readMemory.ResultValueId))
+                        return Fail("ReadMemory target, version, typed index or result definition is invalid.", out reason);
+                    break;
+
+                case BehavioralEffectWriteMemory writeMemory:
+                    if (!memoryTargets.TryGetValue(writeMemory.TargetId, out BehavioralEffectMemoryTarget? writeMemoryTarget) ||
+                        !memoryVersions.TryGetValue(writeMemory.TargetId, out int currentMemoryWriteVersion) ||
+                        writeMemory.InputVersion != currentMemoryWriteVersion ||
+                        !TryNextVersion(writeMemory.InputVersion, out int nextMemoryVersion) ||
+                        writeMemory.OutputVersion != nextMemoryVersion ||
+                        !values.TryGetValue(writeMemory.IndexValueId, out BehavioralEffectValue? writeIndex) ||
+                        writeIndex.Type != Int32Type || !available.Contains(writeMemory.IndexValueId) ||
+                        !values.TryGetValue(writeMemory.ValueId, out BehavioralEffectValue? memoryWriteValue) ||
+                        memoryWriteValue.Type != writeMemoryTarget.ElementType || !available.Contains(writeMemory.ValueId))
+                        return Fail("WriteMemory target, version, typed index or element value is invalid.", out reason);
+                    memoryVersions[writeMemory.TargetId] = writeMemory.OutputVersion;
                     break;
 
                 case null:
@@ -415,30 +595,58 @@ internal sealed class BehavioralEffectTransitionPrototypeValidator(BehavioralHel
         IReadOnlyList<BehavioralEffectAliasProof> proofs)
     {
         HashSet<(string Left, string Right)> seen = [];
+        Dictionary<(string Left, string Right), BehavioralEffectAliasDisposition> dispositions = [];
         foreach (BehavioralEffectAliasProof proof in proofs)
         {
             if (StringComparer.Ordinal.Compare(proof.LeftTargetId, proof.RightTargetId) >= 0 ||
                 !targets.Any(t => t.Id == proof.LeftTargetId) || !targets.Any(t => t.Id == proof.RightTargetId) ||
-                proof.Disposition != BehavioralEffectAliasDisposition.ProvenDisjoint ||
+                proof.Disposition is not (BehavioralEffectAliasDisposition.ProvenDisjoint or
+                    BehavioralEffectAliasDisposition.MustAlias) ||
                 !seen.Add((proof.LeftTargetId, proof.RightTargetId)))
                 return false;
+            dispositions.Add((proof.LeftTargetId, proof.RightTargetId), proof.Disposition);
         }
         for (int i = 0; i < targets.Count; i++)
             for (int j = i + 1; j < targets.Count; j++)
             {
-                string left = targets[i].Id, right = targets[j].Id;
+                BehavioralEffectStateTarget leftTarget = targets[i], rightTarget = targets[j];
+                // Every pair needs an explicit proof; shared regions additionally bind that
+                // proof to the declared projection intervals below.
+                string left = leftTarget.Id, right = rightTarget.Id;
                 if (StringComparer.Ordinal.Compare(left, right) > 0) (left, right) = (right, left);
                 if (!seen.Contains((left, right))) return false;
+                if (leftTarget.StorageRegionId is not null &&
+                    leftTarget.StorageRegionId == rightTarget.StorageRegionId)
+                {
+                    bool exactProjection = leftTarget.RegionBitOffset == rightTarget.RegionBitOffset &&
+                        leftTarget.RegionBitWidth == rightTarget.RegionBitWidth &&
+                        leftTarget.RegionBitWidth == leftTarget.Type.Width &&
+                        rightTarget.RegionBitWidth == rightTarget.Type.Width;
+                    bool disjointProjection = !RangesOverlap(leftTarget.RegionBitOffset,
+                        leftTarget.RegionBitWidth, rightTarget.RegionBitOffset, rightTarget.RegionBitWidth) &&
+                        leftTarget.RegionBitWidth == leftTarget.Type.Width &&
+                        rightTarget.RegionBitWidth == rightTarget.Type.Width;
+                    BehavioralEffectAliasDisposition disposition = dispositions[(left, right)];
+                    if ((disposition == BehavioralEffectAliasDisposition.MustAlias && !exactProjection) ||
+                        (disposition == BehavioralEffectAliasDisposition.ProvenDisjoint && !disjointProjection))
+                        return false;
+                }
+                else if (dispositions[(left, right)] != BehavioralEffectAliasDisposition.ProvenDisjoint)
+                    return false;
             }
         return true;
     }
 
     private bool Execute(IReadOnlyList<BehavioralEffectOperation> operations,
         IReadOnlyDictionary<string, BehavioralEffectStateTarget> targets,
+        IReadOnlyDictionary<string, BehavioralEffectMemoryTarget> memoryTargets,
         IReadOnlyDictionary<string, BehavioralEffectValue> valueDefinitions,
-        Dictionary<string, object> state, Dictionary<string, int> versions,
-        Dictionary<string, object> values, List<string> operationTrace, out string? refusal)
+        Dictionary<string, object> state, Dictionary<string, ulong> regionBits,
+        Dictionary<string, byte[]> memories, Dictionary<string, int> versions,
+        Dictionary<string, int> memoryVersions, Dictionary<string, object> values,
+        List<string> operationTrace, out BehavioralEffectFault? fault, out string? refusal)
     {
+        fault = null;
         refusal = null;
         foreach (BehavioralEffectOperation operation in operations)
         {
@@ -456,19 +664,83 @@ internal sealed class BehavioralEffectTransitionPrototypeValidator(BehavioralHel
                     break;
 
                 case BehavioralEffectReadState read:
-                    if (versions[read.TargetId] != read.StateVersion ||
+                    if (versions[VersionKey(targets[read.TargetId])] != read.StateVersion ||
                         !values.TryAdd(read.ResultValueId, state[read.TargetId]))
                         return Fail("ReadState could not bind the exact current state version.", out refusal);
                     operationTrace.Add($"ReadState:{read.TargetId}@{read.StateVersion}");
                     break;
+                case BehavioralEffectReadBits readBits:
+                    if (versions[VersionKey(targets[readBits.TargetId])] != readBits.StateVersion ||
+                        state[readBits.TargetId] is not byte byteState ||
+                        !values.TryAdd(readBits.ResultValueId, ExtractBits(byteState,
+                            readBits.BitOffset, readBits.BitWidth)))
+                        return Fail("ReadBits could not extract the exact current byte slice.", out refusal);
+                    operationTrace.Add($"ReadBits:{readBits.TargetId}[{readBits.BitOffset}:{readBits.BitWidth}]@{readBits.StateVersion}");
+                    break;
+
+                case BehavioralEffectWriteBits writeBits:
+                    if (versions[VersionKey(targets[writeBits.TargetId])] != writeBits.InputVersion ||
+                        state[writeBits.TargetId] is not byte priorByte ||
+                        !values.TryGetValue(writeBits.ValueId, out object? bitsValue) ||
+                        !TryReplaceBits(priorByte, writeBits.BitOffset, writeBits.BitWidth, bitsValue,
+                            out byte updatedByte))
+                        return Fail("WriteBits runtime input/version is invalid.", out refusal);
+                    if (!TryWriteRegionValue(targets[writeBits.TargetId], updatedByte, regionBits,
+                            out string? writeBitsFailure))
+                        return Fail(writeBitsFailure ?? "WriteBits backing region update failed.", out refusal);
+                    RefreshRegionViews(targets, regionBits, state, VersionKey(targets[writeBits.TargetId]));
+                    versions[VersionKey(targets[writeBits.TargetId])] = writeBits.OutputVersion;
+                    operationTrace.Add($"WriteBits:{writeBits.TargetId}[{writeBits.BitOffset}:{writeBits.BitWidth}]@{writeBits.InputVersion}->{writeBits.OutputVersion}");
+                    break;
+
                 case BehavioralEffectWriteState write:
-                    if (versions[write.TargetId] != write.InputVersion ||
+                    if (versions[VersionKey(targets[write.TargetId])] != write.InputVersion ||
                         !values.TryGetValue(write.ValueId, out object? writeValue) || writeValue is null ||
                         !RuntimeTypeMatches(targets[write.TargetId].Type, writeValue))
                         return Fail("WriteState runtime input/version is invalid.", out refusal);
-                    state[write.TargetId] = writeValue;
-                    versions[write.TargetId] = write.OutputVersion;
+                    if (!TryWriteRegionValue(targets[write.TargetId], writeValue, regionBits,
+                            out string? writeFailure))
+                        return Fail(writeFailure ?? "WriteState backing region update failed.", out refusal);
+                    RefreshRegionViews(targets, regionBits, state, VersionKey(targets[write.TargetId]));
+                    versions[VersionKey(targets[write.TargetId])] = write.OutputVersion;
                     operationTrace.Add($"WriteState:{write.TargetId}@{write.InputVersion}->{write.OutputVersion}");
+                    break;
+
+                case BehavioralEffectReadMemory readMemory:
+                    if (!memoryTargets.ContainsKey(readMemory.TargetId) ||
+                        !memoryVersions.TryGetValue(readMemory.TargetId, out int currentReadMemoryVersion) ||
+                        currentReadMemoryVersion != readMemory.MemoryVersion ||
+                        !values.TryGetValue(readMemory.IndexValueId, out object? readIndexRaw) ||
+                        readIndexRaw is not int readIndex || !memories.TryGetValue(readMemory.TargetId, out byte[]? readRegion))
+                        return Fail("ReadMemory runtime target, version or typed index is invalid.", out refusal);
+                    if ((uint)readIndex >= (uint)readRegion.Length)
+                    {
+                        fault = new("System.IndexOutOfRangeException", readMemory.TargetId, readIndex);
+                        return Fail($"BoundsFault:{readMemory.TargetId}[{readIndex}] outside extent {readRegion.Length}.", out refusal);
+                    }
+                    if (!values.TryAdd(readMemory.ResultValueId, readRegion[readIndex]))
+                        return Fail("ReadMemory could not define its typed result.", out refusal);
+                    operationTrace.Add($"ReadMemory:{readMemory.TargetId}[{readIndex}]@{readMemory.MemoryVersion}");
+                    break;
+
+                case BehavioralEffectWriteMemory writeMemory:
+                    if (!memoryTargets.ContainsKey(writeMemory.TargetId) ||
+                        !memoryVersions.TryGetValue(writeMemory.TargetId, out int currentWriteMemoryVersion) ||
+                        currentWriteMemoryVersion != writeMemory.InputVersion ||
+                        !values.TryGetValue(writeMemory.IndexValueId, out object? writeIndexRaw) ||
+                        writeIndexRaw is not int writeIndex ||
+                        !values.TryGetValue(writeMemory.ValueId, out object? writeElement) ||
+                        writeElement is not byte byteElement ||
+                        !memories.TryGetValue(writeMemory.TargetId, out byte[]? writeRegion))
+                        return Fail("WriteMemory runtime target, version, typed index or element is invalid.", out refusal);
+                    if ((uint)writeIndex >= (uint)writeRegion.Length)
+                    {
+                        fault = new("System.IndexOutOfRangeException", writeMemory.TargetId, writeIndex);
+                        return Fail($"BoundsFault:{writeMemory.TargetId}[{writeIndex}] outside extent {writeRegion.Length}.", out refusal);
+                    }
+                    writeRegion[writeIndex] = byteElement;
+                    memoryVersions[writeMemory.TargetId] = writeMemory.OutputVersion;
+                    operationTrace.Add($"WriteMemory:{writeMemory.TargetId}[{writeIndex}]@{writeMemory.InputVersion}->{writeMemory.OutputVersion}");
                     break;
                 default:
                     return Fail("Unknown runtime effect operation refuses.", out refusal);
@@ -530,8 +802,123 @@ internal sealed class BehavioralEffectTransitionPrototypeValidator(BehavioralHel
         }
     }
 
-    private static Dictionary<string, int> InitialVersions(IEnumerable<string> targetIds) =>
+    private static bool TrySlice(int offset, int width, out int mask)
+    {
+        mask = 0;
+        if (width is < 1 or > 8 || offset < 0 || offset > 8 || width > 8 - offset) return false;
+        mask = ((1 << width) - 1) << offset;
+        return true;
+    }
+
+    internal static bool TryNextVersion(int inputVersion, out int outputVersion)
+    {
+        outputVersion = 0;
+        if (inputVersion < 0 || inputVersion == int.MaxValue) return false;
+        outputVersion = inputVersion + 1;
+        return true;
+    }
+
+    private static object ExtractBits(byte source, int offset, int width)
+    {
+        int value = (source >> offset) & ((1 << width) - 1);
+        return width == 1 ? value != 0 : (byte)value;
+    }
+
+    private static bool TryReplaceBits(byte source, int offset, int width, object value, out byte result)
+    {
+        result = source;
+        if (!TrySlice(offset, width, out int mask)) return false;
+        int field;
+        if (width == 1 && value is bool bit) field = bit ? 1 : 0;
+        else if (width > 1 && value is byte bits && bits < (1 << width)) field = bits;
+        else return false;
+        result = (byte)((source & ~mask) | ((field << offset) & mask));
+        return true;
+    }
+
+    private static BehavioralScalarType ByteType { get; } = new("byte", 8, false, false);
+    private static BehavioralScalarType Int32Type { get; } = new("int", 32, true, false);
+
+    private static Dictionary<string, int> InitialVersions(IEnumerable<BehavioralEffectStateTarget> targets) =>
+        targets.Select(VersionKey).Distinct(StringComparer.Ordinal)
+            .ToDictionary(id => id, _ => 0, StringComparer.Ordinal);
+
+    private static Dictionary<string, int> InitialMemoryVersions(IEnumerable<string> targetIds) =>
         targetIds.ToDictionary(id => id, _ => 0, StringComparer.Ordinal);
+
+    private static string VersionKey(BehavioralEffectStateTarget target) =>
+        target.StorageRegionId is { } regionId ? $"region:{regionId}" : $"target:{target.Id}";
+
+    private static bool RangesOverlap(int leftOffset, int leftWidth, int rightOffset, int rightWidth) =>
+        leftOffset < rightOffset + rightWidth && rightOffset < leftOffset + leftWidth;
+
+    private static bool TryWriteRegionValue(BehavioralEffectStateTarget target, object value,
+        Dictionary<string, ulong> regions, out string? refusal)
+    {
+        refusal = null;
+        if (!TryEncode(target.Type, value, out ulong encoded))
+        {
+            refusal = $"State value for '{target.Id}' cannot be encoded in its typed backing projection.";
+            return false;
+        }
+        int offset = target.StorageRegionId is null ? 0 : target.RegionBitOffset;
+        int width = target.Type.Width;
+        ulong mask = width == 64 ? ulong.MaxValue : (1UL << width) - 1;
+        ulong shiftedMask = mask << offset;
+        ulong prior = regions.TryGetValue(VersionKey(target), out ulong stored) ? stored : 0;
+        regions[VersionKey(target)] = (prior & ~shiftedMask) | ((encoded & mask) << offset);
+        return true;
+    }
+
+    private static void RefreshRegionViews(IReadOnlyDictionary<string, BehavioralEffectStateTarget> targets,
+        IReadOnlyDictionary<string, ulong> regions, Dictionary<string, object> state,
+        string? onlyRegion = null)
+    {
+        foreach (BehavioralEffectStateTarget target in targets.Values)
+        {
+            string key = VersionKey(target);
+            if ((onlyRegion is not null && key != onlyRegion) || !regions.TryGetValue(key, out ulong bits))
+                continue;
+            int offset = target.StorageRegionId is null ? 0 : target.RegionBitOffset;
+            int width = target.Type.Width;
+            ulong mask = width == 64 ? ulong.MaxValue : (1UL << width) - 1;
+            state[target.Id] = Decode(target.Type, (bits >> offset) & mask);
+        }
+    }
+
+    private static bool TryEncode(BehavioralScalarType type, object value, out ulong encoded)
+    {
+        encoded = 0;
+        if (!RuntimeTypeMatches(type, value)) return false;
+        encoded = value switch
+        {
+            bool bit => bit ? 1UL : 0UL,
+            byte number => number,
+            sbyte number => unchecked((byte)number),
+            ushort number => number,
+            short number => unchecked((ushort)number),
+            uint number => number,
+            int number => unchecked((uint)number),
+            ulong number => number,
+            long number => unchecked((ulong)number),
+            _ => 0
+        };
+        return true;
+    }
+
+    private static object Decode(BehavioralScalarType type, ulong bits) => type.ClrType switch
+    {
+        "bool" or "System.Boolean" => bits != 0,
+        "byte" or "System.Byte" => (byte)bits,
+        "sbyte" or "System.SByte" => unchecked((sbyte)bits),
+        "ushort" or "System.UInt16" => (ushort)bits,
+        "short" or "System.Int16" => unchecked((short)bits),
+        "uint" or "System.UInt32" => (uint)bits,
+        "int" or "System.Int32" => unchecked((int)bits),
+        "ulong" or "System.UInt64" => bits,
+        "long" or "System.Int64" => unchecked((long)bits),
+        _ => throw new InvalidOperationException("Unsupported scalar type reached backing region decode.")
+    };
 
     private static bool ExactIdentity(string value) => !string.IsNullOrWhiteSpace(value) &&
         value.Length <= 256 && !value.Any(char.IsControl);
