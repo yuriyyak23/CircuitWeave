@@ -20,7 +20,7 @@ namespace CircuitWeave.Cli;
 
 internal static partial class CSharpHlsProduceCommand
 {
-    private const string Usage = "Usage: csharp-hls produce --request <json> --request-sha256 <sha256> --workspace <existing-directory> --producer-image-sha256 <sha256> --producer-source-snapshot-sha256 <sha256> [--source-display-root <absolute-host-root>] [--generator-attestation-public-key <pem> --generator-attestation-public-key-sha256 <sha256> --generator-attestation-key-id <id>] [--prototype-rtl-profile <json> --prototype-rtl-profile-sha256 <sha256> --prototype-rtl-run-id <id>] [--validation-mode Prototype --run-policy-session <session.json> --run-policy-result <new-result.json>]";
+    private const string Usage = "Usage: csharp-hls produce --request <json> --request-sha256 <sha256> --workspace <existing-directory> --producer-image-sha256 <sha256> --producer-source-snapshot-sha256 <sha256> [--source-display-root <absolute-host-root>] [--generator-attestation-public-key <pem> --generator-attestation-public-key-sha256 <sha256> --generator-attestation-key-id <id>] [--clocked-rtl CandidateOnly] [--prototype-rtl-profile <json> --prototype-rtl-profile-sha256 <sha256> --prototype-rtl-run-id <id>] [--validation-mode Prototype --run-policy-session <session.json> --run-policy-result <new-result.json>]";
     private static string? _sourceDisplayRoot;
     private sealed record AttestedGeneratorSet(RoslynGeneratorExecutionAttestationV1 Attestation,
         CSharpHlsGeneratorObservationV1 Observation, IReadOnlyList<CSharpHlsGeneratedSourceV1> Sources,
@@ -178,7 +178,7 @@ internal static partial class CSharpHlsProduceCommand
         for (int i = 8; i < args.Length; i += 2)
             if (args[i] is not ("--generator-attestation-public-key" or "--generator-attestation-public-key-sha256" or
                     "--generator-attestation-key-id" or "--producer-image-sha256" or "--producer-source-snapshot-sha256" or
-                    "--prototype-rtl-profile" or "--prototype-rtl-profile-sha256" or "--prototype-rtl-run-id" or
+                    "--clocked-rtl" or "--prototype-rtl-profile" or "--prototype-rtl-profile-sha256" or "--prototype-rtl-run-id" or
                     "--source-display-root" or "--validation-mode" or "--run-policy-session" or "--run-policy-result") ||
                 !optional.TryAdd(args[i], args[i + 1]))
             {
@@ -306,13 +306,16 @@ internal static partial class CSharpHlsProduceCommand
                     selectedRoot = selectedRoot.RootId, rootResolution, diagnostics = resolution.Diagnostics }));
                 return 2;
             }
+            bool emitClocked = optional.TryGetValue("--clocked-rtl", out var clockedMode);
+            if (emitClocked && (transition is null || clockedMode != "CandidateOnly" || isolatedRtl))
+                throw new InvalidDataException("Clocked RTL requires an explicit CandidateOnly transition without scalar isolation options.");
             if (transition is not null)
             {
                 if (isolatedRtl) throw new InvalidDataException("Prototype CIRCT isolation supports scalar requests only.");
                 var clocked = new BoundedRoslynHardwareFrontend(parsed.Inputs).ExtractClockedTransition(
                     transition, companionSet, resolution, selectedRoot.RootId, toolchain, out var writes);
                 return PublishTransition(clocked, transition, writes, request, parsed, Sha(bytes),
-                    producerImageSha256!, producerSourceSnapshotSha256!, args[7]);
+                    producerImageSha256!, producerSourceSnapshotSha256!, args[7], emitClocked);
             }
             HardwareBindingEntry binding = selectedBinding;
             HardwareSourceRequest sourceRequest = parsed.Inputs.CreateRequest(toolchain, parsed.RootSelector!);
@@ -331,7 +334,8 @@ internal static partial class CSharpHlsProduceCommand
             }
             if (isolatedRtl)
                 return DispatchPrototypeRtl(validated.Validated, optional, request.Toolchain, Sha(bytes),
-                    selectedRoot.SourceSha256, binding.Source.SymbolDigest!, parsed.SnapshotDigest!);
+                    selectedRoot.SourceSha256.ToLowerInvariant(), binding.Source.SymbolDigest!, parsed,
+                    result.SourceMaps, args[7], producerImageSha256!, producerSourceSnapshotSha256!);
             var canonicalSerializer = new CanonicalHwirSerializer();
             CSharpHlsRtlAttemptV1 rtlAttempt = EmitSelectedRootRtl(validated.Validated, request.Toolchain);
             var bindingById = resolution.Bindings.ToDictionary(b => b.BindingId, StringComparer.Ordinal);

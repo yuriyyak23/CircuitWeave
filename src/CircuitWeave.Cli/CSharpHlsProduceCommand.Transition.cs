@@ -1,4 +1,5 @@
 using System.Text.Json;
+using CircuitWeave.Backend.Circt;
 using CircuitWeave.Contracts;
 using CircuitWeave.HWIR;
 using CircuitWeave.Frontend.Roslyn;
@@ -13,7 +14,7 @@ internal static partial class CSharpHlsProduceCommand
     private static int PublishTransition(HwValidationResult validation, CSharpHlsTransitionV1 transition,
         IReadOnlyList<ClockedStateWriteV1> writes, CSharpHlsRequestV2 request,
         CSharpHlsRequestResultV2 parsed, string requestSha256,
-        string producerImageSha256, string producerSourceSnapshotSha256, string workspace)
+        string producerImageSha256, string producerSourceSnapshotSha256, string workspace, bool emitClocked)
     {
         if (!validation.Accepted || validation.Validated is not { } design)
         {
@@ -25,28 +26,38 @@ internal static partial class CSharpHlsProduceCommand
         var origins = module.Nodes.Select(n => n.Origin).OfType<HwSourceOrigin>().Distinct().ToArray();
         byte[] hwir = new CanonicalHwirSerializer().Serialize(design);
         string digest = Sha(hwir);
+        // Managed structural emission invokes no external executable or simulator.
+        byte[]? rtl = emitClocked ? System.Text.Encoding.UTF8.GetBytes(
+            new ClockedRegisterSystemVerilogEmitter().Emit(design)) : null;
+        string? rtlPin = rtl is null ? null : Sha(rtl);
         var evidence = new
         {
             schema = "circuitweave.csharp-hls-transition-candidate/v1", status = "CandidateOnly",
             requestSha256, snapshotSha256 = parsed.SnapshotDigest, captureSha256 = request.CaptureSha256,
             companionSha256 = request.Companion.Sha256, producerImageSha256, producerSourceSnapshotSha256,
             profileId = CSharpHlsTransitionV1.Profile, transition, writes, latencyCycles = 1, initiationInterval = 1,
-            hwirSha256 = digest, validatorDigest = design.CanonicalDigest, rtl = "NotRun",
+            hwirSha256 = digest, validatorDigest = design.CanonicalDigest,
+            rtl = rtl is null ? "NotRun" : "CandidateOnly", rtlSha256 = rtlPin,
+            emitter = rtl is null ? null : "managed-clocked-systemverilog/v1",
             verification = "NotRun", independentlyVerified = false
         };
         byte[] record = JsonSerializer.SerializeToUtf8Bytes(evidence,
             new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
-        StudioSupplementArtifact[] supplements = [
+        List<StudioSupplementArtifact> supplements = [
             .. CreateSourceSupplements(request, parsed, origins),
             new("transition-design", StudioArtifactKind.HardwareIr, "transition.hwir.json", hwir, digest),
             new("transition-provenance", StudioArtifactKind.CandidateRunProvenance,
                 "transition-provenance.json", record, Sha(record))];
+        if (rtl is not null)
+            supplements.Add(new("transition-rtl", StudioArtifactKind.SystemVerilog, "transition.sv", rtl, rtlPin!));
         var stages = Enum.GetValues<CompilationStage>().Select(stage => stage switch
         {
             CompilationStage.BindingAuthorization or CompilationStage.SymbolResolution or
             CompilationStage.SourceAdmission or CompilationStage.HardwareIrValidation =>
                 new CompilationStageRecord(stage, CompilationStageStatus.Completed,
                     "Explicit next-state equations resolved from pinned scalar companions."),
+            CompilationStage.RtlEmission when rtl is not null =>
+                new CompilationStageRecord(stage, CompilationStageStatus.Completed, "Managed clocked RTL candidate emitted."),
             _ => new CompilationStageRecord(stage, CompilationStageStatus.NotRun,
                 "Outside the synchronous candidate publication.")
         }).ToArray();
@@ -59,7 +70,8 @@ internal static partial class CSharpHlsProduceCommand
         Console.WriteLine(JsonSerializer.Serialize(new { status = "CandidateOnly", code = "CWHLS0000",
             publication = receipt.StableManifestPath, studioSnapshot = receipt.SnapshotDigest,
             snapshotDigest = parsed.SnapshotDigest, hwirSha256 = digest, requestSha256,
-            provenanceSha256 = Sha(record), rtlEmitted = false, independentlyVerified = false }));
+            publicationStatus = receipt.Status.ToString(), provenanceSha256 = Sha(record),
+            rtlEmitted = rtl is not null, rtlSha256 = rtlPin, independentlyVerified = false }));
         return 0;
     }
 }
