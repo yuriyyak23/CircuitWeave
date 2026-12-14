@@ -84,6 +84,37 @@ internal static partial class BehavioralEffectTransitionPrototypeChecks
             "Out-of-bounds write mutated the caller's memory image or lost its fault boundary.");
 
         BehavioralEffectPath path = model.Paths[0];
+        Refuse(validator, model with
+        {
+            MemoryTargets = [null!]
+        }, "null memory target descriptor");
+        Refuse(validator, model with { Paths = [path with
+        {
+            Operations = [((BehavioralEffectReadMemory)path.Operations[0]) with { TargetId = null! },
+                path.Operations[1], path.Operations[2]]
+        }] }, "null memory operation target id");
+        foreach (var (readMutation, name) in new (Func<BehavioralEffectReadMemory, BehavioralEffectReadMemory> Mutation,
+                     string Name)[]
+                 {
+                     (read => read with { IndexValueId = null! }, "null memory read index id"),
+                     (read => read with { ResultValueId = null! }, "null memory read result id")
+                 })
+        {
+            BehavioralEffectOperation[] operations = [readMutation((BehavioralEffectReadMemory)path.Operations[0]),
+                path.Operations[1], path.Operations[2]];
+            Refuse(validator, model with { Paths = [path with { Operations = operations }] }, name);
+        }
+        foreach (var (writeMutation, name) in new (Func<BehavioralEffectWriteMemory, BehavioralEffectWriteMemory> Mutation,
+                     string Name)[]
+                 {
+                     (write => write with { IndexValueId = null! }, "null memory write index id"),
+                     (write => write with { ValueId = null! }, "null memory write value id")
+                 })
+        {
+            BehavioralEffectOperation[] operations = [path.Operations[0],
+                writeMutation((BehavioralEffectWriteMemory)path.Operations[1]), path.Operations[2]];
+            Refuse(validator, model with { Paths = [path with { Operations = operations }] }, name);
+        }
         BehavioralEffectOperation[] staleRead = [path.Operations[0], path.Operations[1],
             ((BehavioralEffectReadMemory)path.Operations[2]) with { MemoryVersion = 0 }];
         Refuse(validator, model with { Paths = [path with { Operations = staleRead }] },
@@ -149,7 +180,94 @@ internal static partial class BehavioralEffectTransitionPrototypeChecks
         Require(!nullImage && nullImageResult is null,
             "Null initial memory image was accepted or dereferenced.");
 
-        Console.WriteLine($"DiagnosticOnly finite memory PASS comparisons={comparisons} extent=4 " +
+        bool nullImageMap = validator.TryEvaluateWithMemory(model,
+            new Dictionary<string, object>(StringComparer.Ordinal), null!,
+            new Dictionary<string, object>
+            {
+                ["input.index"] = 0,
+                ["input.write-index"] = 0,
+                ["input.value"] = (byte)9
+            }, out var nullImageMapResult, out _, out _);
+        Require(!nullImageMap && nullImageMapResult is null,
+            "Null initial memory map was accepted or dereferenced.");
+
+        BehavioralEffectTransitionPrototype aliasModel = CreateAliasedMemoryModel();
+        Accept(validator, aliasModel, "overlapping memory views with shared backing");
+        for (int value = 0; value <= byte.MaxValue; value++)
+        {
+            object[] leftImage = [ (byte)10, (byte)11, (byte)12, (byte)13 ];
+            object[] rightImage = [ (byte)12, (byte)13 ];
+            bool aliasRun = validator.TryEvaluateWithMemory(aliasModel,
+                new Dictionary<string, object>(StringComparer.Ordinal),
+                new Dictionary<string, IReadOnlyList<object>>
+                {
+                    ["memory.left"] = leftImage,
+                    ["memory.right"] = rightImage
+                },
+                new Dictionary<string, object>
+                {
+                    ["input.index"] = 2,
+                    ["input.write-index"] = 0,
+                    ["input.value"] = (byte)value
+                }, out var aliasResult, out _, out string? aliasRefusal);
+            Require(aliasRun && aliasResult is not null && Equals(aliasResult.ReturnValue, (byte)value) &&
+                Equals(aliasResult.SsaValues!["memory.read.before"], (byte)12) &&
+                Equals(aliasResult.Memory!["memory.left"][2], (byte)value) &&
+                Equals(aliasResult.Memory["memory.right"][0], (byte)value) &&
+                aliasResult.OperationTrace.SequenceEqual(new[]
+                {
+                    "ReadMemory:memory.left[2]@0",
+                    "WriteMemory:memory.right[0]@0->1",
+                    "ReadMemory:memory.left[2]@1"
+                }) && leftImage[2].Equals((byte)12) && rightImage[0].Equals((byte)12),
+                $"Overlapping views did not share byte/version or mutated an input image: {aliasRefusal}");
+        }
+        Require(validator.TryEvaluateWithMemory(aliasModel,
+                new Dictionary<string, object>(StringComparer.Ordinal),
+                new Dictionary<string, IReadOnlyList<object>>
+                {
+                    ["memory.left"] = new object[] { (byte)10, (byte)11, (byte)12, (byte)13 },
+                    ["memory.right"] = new object[] { (byte)99, (byte)13 }
+                },
+                new Dictionary<string, object>
+                {
+                    ["input.index"] = 0, ["input.write-index"] = 0, ["input.value"] = (byte)7
+                }, out _, out _, out _ ) == false,
+            "Conflicting overlapping initial memory views were accepted.");
+        foreach (BehavioralEffectAliasDisposition disposition in new[]
+                 { BehavioralEffectAliasDisposition.ProvenDisjoint, BehavioralEffectAliasDisposition.Unknown })
+            Refuse(validator, aliasModel with
+            {
+                MemoryAliasProofs = [new("memory.left", "memory.right", disposition)]
+            }, $"incorrect overlap proof {disposition}");
+        Refuse(validator, aliasModel with { MemoryAliasProofs = [] }, "missing memory alias proof");
+
+        BehavioralEffectPath aliasPath = aliasModel.Paths[0];
+        var viewFaultOps = new BehavioralEffectOperation[]
+        {
+            new BehavioralEffectReadMemory(0, "memory.right", 0, "input.write-index", "memory.read.before"),
+            new BehavioralEffectWriteMemory(1, "memory.right", 0, 1, "input.write-index", "input.value"),
+            new BehavioralEffectReadMemory(2, "memory.left", 1, "input.index", "memory.read.after")
+        };
+        BehavioralEffectTransitionPrototype viewFaultModel = aliasModel with
+        {
+            Paths = [aliasPath with { Operations = viewFaultOps }]
+        };
+        bool viewFault = validator.TryEvaluateWithMemory(viewFaultModel,
+            new Dictionary<string, object>(StringComparer.Ordinal),
+            new Dictionary<string, IReadOnlyList<object>>
+            {
+                ["memory.left"] = new object[] { (byte)10, (byte)11, (byte)12, (byte)13 },
+                ["memory.right"] = new object[] { (byte)12, (byte)13 }
+            }, new Dictionary<string, object>
+            {
+                ["input.index"] = 0, ["input.write-index"] = 2, ["input.value"] = (byte)77
+            }, out _, out BehavioralEffectFault? viewBoundsFault, out _);
+        Require(!viewFault && viewBoundsFault == new BehavioralEffectFault(
+            "System.IndexOutOfRangeException", "memory.right", 2),
+            "View-relative OOB did not fault when the same backing address existed in a wider view.");
+
+        Console.WriteLine($"DiagnosticOnly finite memory PASS comparisons={comparisons} extent=4 aliasComparisons=256 " +
             "orderedReadWrite=true boundsFault=System.IndexOutOfRangeException CFGJoin=refused");
     }
 
@@ -183,4 +301,25 @@ internal static partial class BehavioralEffectTransitionPrototypeChecks
             ], new Dictionary<string, int>(StringComparer.Ordinal), "memory.read.after",
                 new Dictionary<string, int> { ["memory.bytes"] = 1 })], Byte,
             MemoryTargets: [new("memory.bytes", Byte, 4)]);
+
+    private static BehavioralEffectTransitionPrototype CreateAliasedMemoryModel() =>
+        new("synthetic.finite-byte-memory.alias", [
+                new("input.index", Int32, BehavioralEffectValueKind.Input),
+                new("input.write-index", Int32, BehavioralEffectValueKind.Input),
+                new("input.value", Byte, BehavioralEffectValueKind.Input),
+                new("memory.read.before", Byte, BehavioralEffectValueKind.MemoryRead),
+                new("memory.read.after", Byte, BehavioralEffectValueKind.MemoryRead)
+            ], [], [], [], [new("single", [], [
+                new BehavioralEffectReadMemory(0, "memory.left", 0, "input.index", "memory.read.before"),
+                new BehavioralEffectWriteMemory(1, "memory.right", 0, 1,
+                    "input.write-index", "input.value"),
+                new BehavioralEffectReadMemory(2, "memory.left", 1, "input.index", "memory.read.after")
+            ], new Dictionary<string, int>(StringComparer.Ordinal), "memory.read.after",
+                new Dictionary<string, int> { ["memory.left"] = 1, ["memory.right"] = 1 })], Byte,
+            MemoryTargets:
+            [
+                new("memory.left", Byte, 4, "storage.bytes", 0),
+                new("memory.right", Byte, 2, "storage.bytes", 2)
+            ],
+            MemoryAliasProofs: [new("memory.left", "memory.right", BehavioralEffectAliasDisposition.MayAlias)]);
 }

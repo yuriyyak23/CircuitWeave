@@ -1,6 +1,6 @@
 # CW-HLS/EDA · local recheck r11–r13 · 2026-12-14
 
-[r10](STATUS-recheck-2026-12-14-r10.md) records the preceding convergence and capture diagnostic. Core HEAD is 5b3d0bbed86a848fc89255b23d2dd2c2332f589e; HardwareBridge HEAD is ba528927d97096fc4146be41cdca0dab5d6954dd; Studio HEAD is b782acda82c23d69aee692152b20397c485bd2cb. SDK 11.0.101 is pinned with rollForward disabled. The emulator checkout has no Git revision. Golden and WinUI were not accessed. The Core review-matrix document had local changes from prior work; its indexed byte pin is now stale.
+[r10](STATUS-recheck-2026-12-14-r10.md) records the preceding convergence and capture diagnostic. R11/R12 ran on Core `5b3d0bbed86a848fc89255b23d2dd2c2332f589e`; R13 ran on Core `7625ca084984ce6994398da4736949217fba56b8` plus two uncommitted code changes at test time. Three documentation-only updates were made afterward. HardwareBridge HEAD is `ba528927d97096fc4146be41cdca0dab5d6954dd`; Studio HEAD is `b782acda82c23d69aee692152b20397c485bd2cb`. SDK 11.0.101 is pinned with rollForward disabled. The emulator checkout has no Git revision. Golden and WinUI were not accessed. The Core review-matrix document's indexed byte pin remains stale.
 
 ## 70% · typed state transitions, bit fields and alias boundaries
 
@@ -37,7 +37,7 @@ BehavioralEffectBitSliceChecks.cs SHA-256 cf2411239499163aaa7cd0fb373f7dc9b5b86f
 
 ## R13 · finite indexed byte memory · 2026-12-14
 
-This continues the ordered diagnostic effect model with a fixed byte memory target (extent 1–16), signed int32 element indices, typed SSA read results, ordered versioned stores, and mandatory exact initial image. The interpreter copies the image and returns `BehavioralEffectFault(System.IndexOutOfRangeException, target, index)` for negative/past-end reads and writes. No modulo address conversion occurs. Memory effects at joins refuse until explicit memory phis exist. The independent compiled-C# `byte[]` oracle passed all 4×4 read-index/write-index combinations for every byte value: 4,096 cases. It compares read-before-write SSA, post-write reads, same-address forwarding, different-address preservation, final bytes and caller-image immutability. Out-of-bounds read/write tests compare the fault type with actual C# array access. Refusals cover stale read version, reordered write-before-read, wrong index type, bad extent/image, absent or stale returned memory version and memory CFG join.
+This continues the ordered diagnostic effect model with a fixed byte memory target (extent 1–16), signed int32 element indices, typed SSA read results, ordered versioned stores, and mandatory exact initial image. The interpreter copies the image and returns `BehavioralEffectFault(System.IndexOutOfRangeException, target, index)` for negative/past-end reads and writes. No modulo address conversion occurs. Memory effects at joins refuse until explicit memory phis exist. The independent compiled-C# `byte[]` oracle passed all 4×4 read-index/write-index combinations for every byte value: 4,096 cases. It compares read-before-write SSA, post-write reads, same-address forwarding, different-address preservation, final bytes and caller-image immutability. Out-of-bounds read/write tests compare the fault type with actual C# array access. Refusals cover stale read version, reordered write-before-read, wrong index type, bad extent/image, null memory maps/images/descriptors/operation identities, absent or stale returned memory version and memory CFG join.
 
 This profile is a sequential clockless diagnostic interpreter only. It has one independently identified memory target, byte elements, no aliases between target views, no uninitialized memory, no ports/collision concurrency/latency/timing, and no source-derived provenance. ADR-0020 still refuses `HwMemoryNode` with `HWI0306`; no admission, HWIR or RTL change is claimed.
 
@@ -51,10 +51,22 @@ SDK 11.0.101; exits 0/0/0; targeted incremental build has zero warnings/errors; 
 
 ~~~text
 restore SHA-256 661ade438b6fa49617bbfc7234920e24e01cc439051c292bc4c4f27e1e32d4d2
-build SHA-256 4250321342a9e37b7f67a6d516558bb487aa5596bb48b924f6dbbebbe69e402b0
-run SHA-256 cc0877084d41a2ad09066bc9c83af86dae2d861690d63b17c4ea63ef268ef9d6
-Experimental/BehavioralEffectTransitionPrototype.cs SHA-256 748e02cf26bd2bb0069e8cdce380826c181329e19b3b8152d837b05313013b73
-BehavioralEffectFiniteMemoryChecks.cs SHA-256 646726f311dc7a083204b8d94dc8963dd45022f733344d5c3503797ad83d8bf1
+build SHA-256 7c49697652e60c44865dd7a612494fb1035f0d63c5d4c958340da937dc1cfc94
+run SHA-256 4877ae85068b9a3d893b91374cd059600fa8725453810a863c817fabf0d22841
+Experimental/BehavioralEffectTransitionPrototype.cs SHA-256 1c01023eb6590272f5cc78775dd71fd8016f4b31a296dedb0c6af93f252cf66b
+BehavioralEffectFiniteMemoryChecks.cs SHA-256 f23a119a7012e8abe8b1d361e4cb215e603c8e4b694374f3a27e4b2100775314
+~~~
+
+## R14 · aliased finite memory views · 2026-12-14
+
+R14 extends the diagnostic byte-memory target with a bounded `StorageRegionId` and `ElementOffset`. Views in one named backing region share a single byte store and version chain; indices are checked against the selected view's `ElementCount` before adding the view offset. Each initial view image must have its exact local extent, and overlapping bytes must agree. Returned memory is materialized as each view's local slice. Alias facts are required for every pair: exact windows are `MustAlias`, overlapping non-identical windows are `MayAlias`, and disjoint windows are `ProvenDisjoint`; inconsistent, missing, or unknown facts refuse. The shared ordered effect stream can therefore read through one view after a write through another at the common next version.
+
+The focused checks exercised 256 byte values through overlapping views, checked initial-image immutability and returned slices, rejected conflicting initial overlaps and incorrect/missing relation facts, and confirmed a view-relative bounds fault even where a wider view exposes that backing address. SDK 11.0.101. `dotnet build tests/CircuitWeave.CWINT06.BehavioralMultiResultPrototype/CircuitWeave.CWINT06.BehavioralMultiResultPrototype.csproj --no-restore` exited 0 (561 dependency CS1591 warnings, zero errors); `dotnet run --project tests/CircuitWeave.CWINT06.BehavioralMultiResultPrototype/CircuitWeave.CWINT06.BehavioralMultiResultPrototype.csproj --no-build` exited 0. Output included `finite memory PASS comparisons=4096` and `aliasComparisons=256`. `git diff --check` exited 0 (Git reported its LF-to-CRLF working-copy notice). Shared backing, alias geometry, and version semantics remain synthetic, bounded and diagnostic only. This does not admit memory into production BIR/HWIR; ADR-0020 still leaves memory outside admission (`HwMemoryNode` remains `HWI0306`), and canonical RTL is `NotRun`.
+
+~~~text
+tests/CircuitWeave.CWINT06.BehavioralMultiResultPrototype/Experimental/BehavioralEffectTransitionPrototype.cs SHA-256 07b37136581fcfc593e67832d2b5543d6a725f664a33ed80840a151032a68a90
+tests/CircuitWeave.CWINT06.BehavioralMultiResultPrototype/BehavioralEffectFiniteMemoryChecks.cs SHA-256 b99b74cec303dcfc0290b418b777ee1bfaedf427e169157989175c28f4ebfc05
+Debug runner DLL SHA-256 72230f48c26dbf13ce60ebebc935052b070e39001fc2588527fc783cc2f6f8d4
 ~~~
 
 ~~~powershell
