@@ -51,6 +51,7 @@ internal static partial class BehavioralEffectTransitionPrototypeChecks
         CheckFiniteMemory(validator);
         CheckSourceDerivedFiniteMemory(validator);
         CheckSourceDerivedMemoryAliases(validator);
+        CheckSourceDerivedPartialOverlapWindow(validator);
         Console.WriteLine($"Counter helper={binding.Symbol} semanticSha256={binding.SemanticTextSha256} fault=TotalNonThrowing");
 
         Console.WriteLine("DiagnosticOnly effect-transition prototype PASS; models=carry-shaped,branch-local-read,non8080-counter-repeated-helper-writes,non8080-toggle-fsm,non8080-conjunction-toggle,non8080-repeated-write-toggle; stateReadsAndWritesOrdered=true; predicatePartition=true; mutations=passed; actualOpsADC=NotLowered; HWIR=NotRun.");
@@ -374,6 +375,223 @@ internal static partial class BehavioralEffectTransitionPrototypeChecks
                 ? BehavioralEffectAliasDisposition.MustAlias
                 : BehavioralEffectAliasDisposition.ProvenDisjoint)]);
     }
+
+    private static void CheckSourceDerivedPartialOverlapWindow(BehavioralEffectTransitionPrototypeValidator validator)
+    {
+        const string fixture = "public static class Fixture { public static byte ExchangeWindow(byte[] backing, int readIndex, int writeAddress, byte value) { byte before = backing[readIndex]; if (writeAddress < 1 || writeAddress > 2) throw new System.IndexOutOfRangeException(); backing[writeAddress] = value; return backing[readIndex]; } }";
+        var tree = Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(fixture);
+        string[] paths = ((string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") ?? "")
+            .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries);
+        var refs = paths.Select(path => MetadataReference.CreateFromFile(path));
+        Compilation compilation = Microsoft.CodeAnalysis.CSharp.CSharpCompilation.Create("R41PartialOverlapFixture", [tree], refs,
+            new Microsoft.CodeAnalysis.CSharp.CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        Require(!compilation.GetDiagnostics().Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error),
+            "Partial-overlap source fixture has compilation errors.");
+        IMethodSymbol method = compilation.GetTypeByMetadataName("Fixture")!.GetMembers("ExchangeWindow")
+            .OfType<IMethodSymbol>().Single();
+        RoslynByteArrayWindowProjectionResult projection = RoslynByteArrayWindowProjection.TryBuild(compilation, method, 4);
+        Require(projection.Accepted && projection.ExactSymbol ==
+                "Fixture.ExchangeWindow(byte[], int, int, byte)" &&
+            projection.BackingParameter == "backing" && projection.ReadIndexParameter == "readIndex" &&
+            projection.WriteAddressParameter == "writeAddress" && projection.ValueParameter == "value" &&
+            projection.RightWindowOffset == 1 && projection.RightWindowLength == 2 &&
+            projection.OrderedEffects.SequenceEqual([
+                "ReadMemory:left@v0", "BoundsCheck:right[0,2)",
+                "WriteMemory:right@v0->v1", "ReadMemory:left@v1"]),
+            "Partial-overlap projection did not bind the exact source effects/window premise: " + projection.Refusal);
+        const string semanticPin = "90211020044479e296e7b1cca328efc1421fc6fb69cb4c5d0733de840ccf11fe";
+        Require(projection.SemanticSha256 == semanticPin,
+            $"Partial-overlap source body pin changed: actual={projection.SemanticSha256}");
+
+        RoslynByteArrayWindowProjectionResult lowerChanged = ProjectSourceMutation(
+            fixture.Replace("writeAddress < 1", "writeAddress < 0", StringComparison.Ordinal), "R41LowerBoundMutation");
+        RoslynByteArrayWindowProjectionResult upperChanged = ProjectSourceMutation(
+            fixture.Replace("writeAddress > 2", "writeAddress > 3", StringComparison.Ordinal), "R41UpperBoundMutation");
+        Require(lowerChanged.Accepted && lowerChanged.RightWindowOffset == 0 && lowerChanged.RightWindowLength == 3 &&
+                upperChanged.Accepted && upperChanged.RightWindowOffset == 1 && upperChanged.RightWindowLength == 3,
+            "Projection did not derive the changed valid window geometry from its source guard.");
+
+        string wrongStoreIndex = fixture.Replace("backing[writeAddress] = value", "backing[readIndex] = value", StringComparison.Ordinal);
+        string wrongStoreReceiver = fixture.Replace("backing[writeAddress] = value", "other[writeAddress] = value", StringComparison.Ordinal);
+        string wrongReadIndex = fixture.Replace("byte before = backing[readIndex]", "byte before = backing[writeAddress]", StringComparison.Ordinal);
+        string wrongGuardJoin = fixture.Replace("writeAddress < 1 || writeAddress > 2",
+            "writeAddress < 1 && writeAddress > 2", StringComparison.Ordinal);
+        string wrongLowerOperator = fixture.Replace("writeAddress < 1", "writeAddress <= 1", StringComparison.Ordinal);
+        string reversedGuard = fixture.Replace("writeAddress < 1 || writeAddress > 2",
+            "writeAddress > 2 || writeAddress < 1", StringComparison.Ordinal);
+        string negativeWindow = fixture.Replace("writeAddress < 1", "writeAddress < -1", StringComparison.Ordinal);
+        string oversizedWindow = fixture.Replace("writeAddress > 2", "writeAddress > 16", StringComparison.Ordinal);
+        string outsideFixtureBacking = fixture.Replace("writeAddress > 2", "writeAddress > 4", StringComparison.Ordinal);
+        string removedGuard = fixture.Replace(
+            "if (writeAddress < 1 || writeAddress > 2) throw new System.IndexOutOfRangeException(); ",
+            string.Empty, StringComparison.Ordinal);
+        string[] refusedMutations =
+            [wrongStoreIndex, wrongStoreReceiver, wrongReadIndex, wrongGuardJoin, wrongLowerOperator, reversedGuard,
+             negativeWindow, oversizedWindow, outsideFixtureBacking, removedGuard];
+        foreach (string mutation in refusedMutations)
+        {
+            Require(!ProjectSourceMutation(mutation, "R41PartialOverlapMutant").Accepted,
+                "Partial-overlap projection accepted a mutated index, receiver, guard, or invalid window.");
+        }
+
+        RoslynByteArrayWindowProjectionResult ProjectSourceMutation(string mutation, string assemblyName)
+        {
+            var mutantTree = Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(mutation);
+            Compilation mutant = Microsoft.CodeAnalysis.CSharp.CSharpCompilation.Create(assemblyName,
+                [mutantTree], refs,
+                new Microsoft.CodeAnalysis.CSharp.CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+            IMethodSymbol mutantMethod = mutant.GetTypeByMetadataName("Fixture")!.GetMembers("ExchangeWindow")
+                .OfType<IMethodSymbol>().Single();
+            return RoslynByteArrayWindowProjection.TryBuild(mutant, mutantMethod, 4);
+        }
+
+        using var pe = new MemoryStream();
+        Microsoft.CodeAnalysis.Emit.EmitResult emit = compilation.Emit(pe);
+        Require(emit.Success, "Partial-overlap fixture failed to emit: " +
+            string.Join(" | ", emit.Diagnostics.Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)));
+        System.Reflection.MethodInfo compiled = System.Reflection.Assembly.Load(pe.ToArray())
+            .GetType("Fixture")!.GetMethod("ExchangeWindow")!;
+        BehavioralEffectTransitionPrototype model = CreatePartialOverlapWindowModel(
+            projection.RightWindowOffset, projection.RightWindowLength);
+        Accept(validator, model, "partial-overlap byte-array window transition");
+        int comparisons = 0;
+        for (int readIndex = 0; readIndex < 4; readIndex++)
+        for (int writeAddress = 1; writeAddress <= 2; writeAddress++)
+        for (int value = 0; value <= byte.MaxValue; value++)
+        {
+            byte[] backing = [10, 20, 30, 40];
+            byte[] expected = [.. backing];
+            expected[writeAddress] = (byte)value;
+            byte expectedReturn = expected[readIndex];
+            IReadOnlyList<object> leftImage = new object[] { (byte)10, (byte)20, (byte)30, (byte)40 };
+            IReadOnlyList<object> rightImage = new object[] { (byte)20, (byte)30 };
+            object? actual = compiled.Invoke(null, [backing, readIndex, writeAddress, (byte)value]);
+            bool evaluated = validator.TryEvaluateWithMemory(model,
+                new Dictionary<string, object>(StringComparer.Ordinal),
+                new Dictionary<string, IReadOnlyList<object>>
+                {
+                    ["memory.left"] = leftImage,
+                    ["memory.right"] = rightImage
+                },
+                new Dictionary<string, object>
+                {
+                    ["input.index"] = readIndex,
+                    ["input.write-index"] = writeAddress - 1,
+                    ["input.value"] = (byte)value
+                }, out BehavioralEffectEvaluation? result, out BehavioralEffectFault? fault,
+                out string? refusal);
+            Require(evaluated && fault is null && refusal is null && result is not null &&
+                Equals(actual, expectedReturn) && Equals(actual, result.ReturnValue) &&
+                Equals(result.SsaValues!["memory.read.before"], new byte[] { 10, 20, 30, 40 }[readIndex]) &&
+                backing.SequenceEqual(expected) &&
+                result.Memory!["memory.left"].Select(item => (byte)item).SequenceEqual(expected) &&
+                result.Memory["memory.right"].Select(item => (byte)item).SequenceEqual(
+                    new byte[] { expected[1], expected[2] }) &&
+                result.MemoryVersions!["memory.left"] == 1 && result.MemoryVersions["memory.right"] == 1 &&
+                result.OperationTrace.SequenceEqual(new[]
+                {
+                    $"ReadMemory:memory.left[{readIndex}]@0",
+                    $"WriteMemory:memory.right[{writeAddress - 1}]@0->1",
+                    $"ReadMemory:memory.left[{readIndex}]@1"
+                }) && leftImage.SequenceEqual(new object[] { (byte)10, (byte)20, (byte)30, (byte)40 }) &&
+                rightImage.SequenceEqual(new object[] { (byte)20, (byte)30 }),
+                $"Compiled ExchangeWindow and partial-overlap model diverged at read={readIndex}, writeAddress={writeAddress}, value={value}: {refusal}");
+            comparisons++;
+        }
+
+        int boundaryCases = 0;
+        foreach (int badReadIndex in new[] { -1, 4 })
+        {
+            bool evaluated = validator.TryEvaluateWithMemory(model,
+                new Dictionary<string, object>(StringComparer.Ordinal),
+                new Dictionary<string, IReadOnlyList<object>>
+                {
+                    ["memory.left"] = new object[] { (byte)10, (byte)20, (byte)30, (byte)40 },
+                    ["memory.right"] = new object[] { (byte)20, (byte)30 }
+                },
+                new Dictionary<string, object>
+                {
+                    ["input.index"] = badReadIndex, ["input.write-index"] = 0, ["input.value"] = (byte)99
+                }, out BehavioralEffectEvaluation? modelFault, out BehavioralEffectFault? fault,
+                out string? refusal);
+            byte[] backing = [10, 20, 30, 40];
+            object? actualFault = null;
+            try { _ = compiled.Invoke(null, [backing, badReadIndex, 1, (byte)99]); }
+            catch (System.Reflection.TargetInvocationException exception) { actualFault = exception.InnerException; }
+            Require(!evaluated && actualFault is IndexOutOfRangeException && modelFault is { Completed: false } &&
+                fault == new BehavioralEffectFault("System.IndexOutOfRangeException", "memory.left", badReadIndex) &&
+                modelFault.OperationTrace.SequenceEqual([
+                    $"Fault:System.IndexOutOfRangeException:memory.left[{badReadIndex}]"]) &&
+                modelFault.MemoryVersions!["memory.left"] == 0 && modelFault.MemoryVersions["memory.right"] == 0 &&
+                modelFault.Memory!["memory.left"].SequenceEqual(new object[] { (byte)10, (byte)20, (byte)30, (byte)40 }) &&
+                backing.SequenceEqual(new byte[] { 10, 20, 30, 40 }) &&
+                refusal?.StartsWith("BoundsFault:", StringComparison.Ordinal) == true,
+                $"Left-view read fault disagreed at index {badReadIndex}.");
+            boundaryCases++;
+        }
+
+        foreach (int badWriteAddress in new[] { 0, 3 })
+        {
+            byte[] backing = [10, 20, 30, 40];
+            object? actualFault = null;
+            try { _ = compiled.Invoke(null, [backing, 0, badWriteAddress, (byte)99]); }
+            catch (System.Reflection.TargetInvocationException exception) { actualFault = exception.InnerException; }
+            int modelWriteIndex = badWriteAddress - 1;
+            bool evaluated = validator.TryEvaluateWithMemory(model,
+                new Dictionary<string, object>(StringComparer.Ordinal),
+                new Dictionary<string, IReadOnlyList<object>>
+                {
+                    ["memory.left"] = new object[] { (byte)10, (byte)20, (byte)30, (byte)40 },
+                    ["memory.right"] = new object[] { (byte)20, (byte)30 }
+                },
+                new Dictionary<string, object>
+                {
+                    ["input.index"] = 0, ["input.write-index"] = modelWriteIndex, ["input.value"] = (byte)99
+                }, out BehavioralEffectEvaluation? modelFault, out BehavioralEffectFault? fault,
+                out string? refusal);
+            Require(!evaluated && actualFault is IndexOutOfRangeException && modelFault is { Completed: false } &&
+                fault == new BehavioralEffectFault("System.IndexOutOfRangeException", "memory.right", modelWriteIndex) &&
+                modelFault.OperationTrace.SequenceEqual([
+                    "ReadMemory:memory.left[0]@0",
+                    $"Fault:System.IndexOutOfRangeException:memory.right[{modelWriteIndex}]"]) &&
+                Equals(modelFault.SsaValues!["memory.read.before"], (byte)10) &&
+                modelFault.MemoryVersions!["memory.left"] == 0 && modelFault.MemoryVersions["memory.right"] == 0 &&
+                modelFault.Memory!["memory.left"].SequenceEqual(new object[] { (byte)10, (byte)20, (byte)30, (byte)40 }) &&
+                modelFault.Memory["memory.right"].SequenceEqual(new object[] { (byte)20, (byte)30 }) &&
+                backing.SequenceEqual(new byte[] { 10, 20, 30, 40 }) &&
+                refusal?.StartsWith("BoundsFault:", StringComparison.Ordinal) == true,
+                $"Right-view bounds fault disagreed at physical write address {badWriteAddress}.");
+            boundaryCases++;
+        }
+
+        Console.WriteLine($"Source-derived partial-overlap window transition matched compiled C# and independent array oracle; symbol={projection.ExactSymbol}; semanticSha256={projection.SemanticSha256}; validCases={comparisons}; boundaryFaultCases={boundaryCases}; windows=left[0,4),right[{projection.RightWindowOffset},{projection.RightWindowOffset + projection.RightWindowLength}); rightWindowBounds=source-derived; leftExtent=fixture-supplied:4; relation=fixture-supplied-MayAlias; guardAndIndexRefusals={refusedMutations.Length}; disposition=DiagnosticOnly; productionMemoryAdmission=Blocked");
+    }
+
+    private static BehavioralEffectTransitionPrototype CreatePartialOverlapWindowModel(
+        int rightWindowOffset, int rightWindowLength) =>
+        new("diagnostic.source-byte-array-partial-overlap", [
+                new("input.index", Int32, BehavioralEffectValueKind.Input),
+                new("input.write-index", Int32, BehavioralEffectValueKind.Input),
+                new("input.value", Byte, BehavioralEffectValueKind.Input),
+                new("memory.read.before", Byte, BehavioralEffectValueKind.MemoryRead),
+                new("memory.read.after", Byte, BehavioralEffectValueKind.MemoryRead)
+            ], [], [], [], [new("single", [], [
+                new BehavioralEffectReadMemory(0, "memory.left", 0, "input.index", "memory.read.before"),
+                new BehavioralEffectWriteMemory(1, "memory.right", 0, 1, "input.write-index", "input.value"),
+                new BehavioralEffectReadMemory(2, "memory.left", 1, "input.index", "memory.read.after")
+            ], new Dictionary<string, int>(StringComparer.Ordinal), "memory.read.after",
+                new Dictionary<string, int>
+                {
+                    ["memory.left"] = 1,
+                    ["memory.right"] = 1
+                })], Byte,
+            MemoryTargets:
+            [
+                new("memory.left", Byte, 4, "storage.partial", 0),
+                new("memory.right", Byte, rightWindowLength, "storage.partial", rightWindowOffset)
+            ],
+            MemoryAliasProofs:
+            [new("memory.left", "memory.right", BehavioralEffectAliasDisposition.MayAlias)]);
 
     private static BehavioralEffectTransitionPrototype CreateCarryShapedModel(bool swapPredicates = false)
     {

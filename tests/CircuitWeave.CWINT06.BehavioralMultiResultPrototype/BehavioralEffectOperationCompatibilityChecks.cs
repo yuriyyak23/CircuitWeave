@@ -6,16 +6,66 @@ namespace CircuitWeave.CWINT06.BehavioralMultiResultPrototype;
 internal static class BehavioralEffectOperationCompatibilityChecks
 {
     private static readonly BehavioralScalarType U16 = new("ushort", 16, false, false);
+    private static readonly StateOperationContract ReadStateRow = new("ReadState", ValueOperands: 0, ValueResults: 1,
+        ReadsState: true, WritesState: false, HasClockSemantics: false, ProductionAdmission: false);
+    private static readonly StateOperationContract WriteStateRow = new("WriteState", ValueOperands: 1, ValueResults: 0,
+        ReadsState: false, WritesState: true, HasClockSemantics: false, ProductionAdmission: false);
 
-    private sealed record StateOperationContract(string Name, int ValueOperands, int ValueResults,
+    internal sealed record StateOperationContract(string Name, int ValueOperands, int ValueResults,
         bool ReadsState, bool WritesState, bool HasClockSemantics, bool ProductionAdmission);
+
+    internal static bool MatchesStateOperationCatalog(BehavioralEffectOperation operation,
+        IReadOnlyDictionary<string, BehavioralEffectValue> values,
+        IReadOnlyDictionary<string, BehavioralEffectStateTarget> targets, out string? refusal)
+    {
+        if (!BehavioralEffectStateOperationBinding.TryCreate(operation, values, targets,
+                out BehavioralEffectStateOperationBinding? binding, out refusal)) return false;
+        StateOperationContract row = binding!.Kind == BehavioralEffectStateOperationKind.ReadState
+            ? ReadStateRow : WriteStateRow;
+        bool isRead = binding.Kind == BehavioralEffectStateOperationKind.ReadState;
+
+        if (row.HasClockSemantics || row.ProductionAdmission ||
+            (isRead && (row.ValueOperands != 0 || row.ValueResults != 1 || !row.ReadsState || row.WritesState)) ||
+            (!isRead && (row.ValueOperands != 1 || row.ValueResults != 0 || row.ReadsState || !row.WritesState)))
+        {
+            refusal = "State operation catalog row has an incompatible operand/effect/admission shape.";
+            return false;
+        }
+        refusal = null;
+        return true;
+    }
+
+    internal static bool MatchesValueOperationCatalog(BehavioralEffectOperation operation,
+        IReadOnlyDictionary<string, BehavioralEffectValue> values, out string? refusal)
+    {
+        refusal = null;
+        if (operation is not BehavioralEffectCompute compute ||
+            !BehavioralEffectComputeBinding.TryCreate(compute, values,
+                out BehavioralEffectComputeBinding? binding, out refusal))
+        {
+            refusal ??= "Operation has no typed Add/Convert catalog binding.";
+            return false;
+        }
+
+        if (!BehavioralScalarOperationRules.TryGetProperties(binding!.Opcode,
+                out BehavioralScalarOperationProperties? properties) || properties is null ||
+            properties.OperandCount != binding.OperandTypes.Count || properties.ResultCount != 1 ||
+            properties.HasExplicitStateOrMemoryEffects || properties.OverflowSemanticsEncoded ||
+            properties.FaultSemanticsEncoded || properties.ProductionProfileAdmission ||
+            !values.TryGetValue(binding.ResultValueId, out BehavioralEffectValue? result) ||
+            result.Kind != BehavioralEffectValueKind.Computed)
+        {
+            refusal = "Typed value operation row has incompatible static properties or result role.";
+            return false;
+        }
+        refusal = null;
+        return true;
+    }
 
     public static void Run()
     {
-        StateOperationContract read = new("ReadState", ValueOperands: 0, ValueResults: 1,
-            ReadsState: true, WritesState: false, HasClockSemantics: false, ProductionAdmission: false);
-        StateOperationContract write = new("WriteState", ValueOperands: 1, ValueResults: 0,
-            ReadsState: false, WritesState: true, HasClockSemantics: false, ProductionAdmission: false);
+        StateOperationContract read = ReadStateRow;
+        StateOperationContract write = WriteStateRow;
         Require(read.ValueOperands == 0 && read.ValueResults == 1 && read.ReadsState && !read.WritesState &&
                 !read.HasClockSemantics && !read.ProductionAdmission,
             "ReadState catalog row must describe one typed result and a read effect only.");
@@ -24,6 +74,11 @@ internal static class BehavioralEffectOperationCompatibilityChecks
             "WriteState catalog row must describe one typed input and a write effect only.");
 
         BehavioralEffectTransitionPrototype model = CreateModel();
+        var catalogValues = model.Values.ToDictionary(value => value.Id, StringComparer.Ordinal);
+        var catalogTargets = model.StateTargets.ToDictionary(target => target.Id, StringComparer.Ordinal);
+        Require(model.Prelude.All(operation => MatchesStateOperationCatalog(operation, catalogValues,
+                    catalogTargets, out _)),
+            "ReadState/WriteState catalog rows do not match the catalog fixture operations.");
         var validator = new BehavioralEffectTransitionPrototypeValidator();
         BehavioralEffectValidationResult accepted = validator.Validate(model);
         Require(accepted.Valid, "ReadState/WriteState typed compatibility row refused: " + accepted.Refusal);

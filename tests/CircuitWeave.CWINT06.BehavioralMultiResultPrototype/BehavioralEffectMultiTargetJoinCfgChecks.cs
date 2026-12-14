@@ -39,6 +39,7 @@ internal static class BehavioralEffectMultiTargetJoinCfgChecks
         var validator = new BehavioralEffectTransitionPrototypeValidator();
         Require(validator.Validate(model).Valid, "Projected state join failed typed validation: " +
             validator.Validate(model).Refusal);
+        CheckSharedStateOperationBindings(model);
         BehavioralEffectTransitionPrototype pathPermutation = model with { Paths = model.Paths.Reverse().ToArray() };
         Require(validator.Validate(pathPermutation).Valid,
             "State join depends on source path enumeration order: " + validator.Validate(pathPermutation).Refusal);
@@ -140,7 +141,8 @@ internal static class BehavioralEffectMultiTargetJoinCfgChecks
         Console.WriteLine($"Source-derived non-8080 multi-target state CFG→SSA join PASS; " +
             $"symbol={binding.ExactSymbol}; semanticSha256={SemanticPin}; comparisons={comparisons}; " +
             "paths=clear/enable/hold; targets=2; valueAndStatePhis=3; pathOrderInvariant=true; " +
-            "guard/selector/version/predecessor/mutationRefusals=passed; disposition=DiagnosticOnly.");
+            "guard/selector/version/predecessor/mutationRefusals=passed; " +
+            "sharedTypedStateOperationBinding=passed; exactReadWriteJoinOrder=passed; disposition=DiagnosticOnly.");
 
         void CheckVector(ushort count, ushort sample, ushort resetValue, bool clear, bool enable)
         {
@@ -171,9 +173,108 @@ internal static class BehavioralEffectMultiTargetJoinCfgChecks
                     evaluated.OperationTrace.Any(operation => operation == $"StatePhi:{CountTarget}@1->2") &&
                     evaluated.OperationTrace.Any(operation => operation == $"StatePhi:{SampleTarget}@1->2"),
                 "Source CFG path predicates, ordered state writes or two-target state phi trace were lost.");
+            string countValue = clear ? "input.reset" : "state.count.read";
+            string sampleValue = clear ? "state.sample.read" : enable ? "state.count.read" : "state.sample.read";
+            string[] exactEffects =
+            [
+                $"ReadState:{CountTarget}@0", $"ReadState:{SampleTarget}@0",
+                $"WriteState:{CountTarget}@0->1", $"WriteState:{SampleTarget}@0->1",
+                $"Join:state.join:{path.Id}:{countValue}->state.count.joined",
+                $"StatePhi:{CountTarget}@1->2", $"StatePhi:{SampleTarget}@1->2"
+            ];
+            Require(evaluated.OperationTrace.SequenceEqual(exactEffects) &&
+                    path.Operations[0] is BehavioralEffectWriteState countWrite &&
+                    countWrite.ValueId == countValue && countWrite.TargetId == CountTarget &&
+                    path.Operations[1] is BehavioralEffectWriteState sampleWrite &&
+                    sampleWrite.ValueId == sampleValue && sampleWrite.TargetId == SampleTarget,
+                $"Typed write targets/SSA values/order differ from source branch selectors; path={path.Id}; " +
+                $"expected={string.Join('|', exactEffects)}; actual={string.Join('|', evaluated.OperationTrace)}; " +
+                $"writeValues={string.Join('|', path.Operations.OfType<BehavioralEffectWriteState>().Select(write => write.ValueId))}; " +
+                $"expectedValues={countValue}|{sampleValue}");
             Require(path.Id.Contains(expectedPath, StringComparison.Ordinal),
                 "Projected path ID does not retain its exact fixture branch identity.");
             comparisons++;
+        }
+    }
+
+    private static void CheckSharedStateOperationBindings(BehavioralEffectTransitionPrototype model)
+    {
+        Dictionary<string, BehavioralEffectValue> values = model.Values.ToDictionary(value => value.Id,
+            StringComparer.Ordinal);
+        Dictionary<string, BehavioralEffectStateTarget> targets = model.StateTargets.ToDictionary(target => target.Id,
+            StringComparer.Ordinal);
+        int reads = 0, writes = 0;
+        foreach (BehavioralEffectOperation operation in model.Prelude.Concat(model.Paths.SelectMany(path => path.Operations)))
+        {
+            if (operation is not BehavioralEffectReadState and not BehavioralEffectWriteState) continue;
+            Require(BehavioralEffectStateOperationBinding.TryCreate(operation, values, targets,
+                        out BehavioralEffectStateOperationBinding? binding, out string? refusal) && binding is not null,
+                "Shared typed state-operation binding refused the projected CFG operation: " + refusal);
+            Require(BehavioralEffectOperationCompatibilityChecks.MatchesStateOperationCatalog(
+                        operation, values, targets, out refusal),
+                "Operation catalog disagrees with the shared typed state binding: " + refusal);
+            switch (operation)
+            {
+                case BehavioralEffectReadState read:
+                    Require(binding!.Kind == BehavioralEffectStateOperationKind.ReadState &&
+                            binding.TargetId == read.TargetId && binding.TargetType == targets[read.TargetId].Type &&
+                            binding.ValueId == read.ResultValueId && binding.ValueType == values[read.ResultValueId].Type &&
+                            binding.InputVersion == read.StateVersion && binding.OutputVersion is null,
+                        "Shared read binding lost its typed target, result SSA value, or state version.");
+                    reads++;
+                    break;
+                case BehavioralEffectWriteState write:
+                    Require(binding!.Kind == BehavioralEffectStateOperationKind.WriteState &&
+                            binding.TargetId == write.TargetId && binding.TargetType == targets[write.TargetId].Type &&
+                            binding.ValueId == write.ValueId && binding.ValueType == values[write.ValueId].Type &&
+                            binding.InputVersion == write.InputVersion && binding.OutputVersion == write.OutputVersion,
+                        "Shared write binding lost its typed target, input SSA value, or version transition.");
+                    writes++;
+                    break;
+            }
+        }
+        Require(reads == 2 && writes == 6,
+            "Multi-target CFG must bind two state reads and two typed writes on each of three paths.");
+
+        BehavioralEffectTransitionPrototype wrongTarget = model with
+        {
+            Paths = model.Paths.Select((path, pathIndex) => pathIndex == 0
+                ? path with { Operations = path.Operations.Select(operation => operation is BehavioralEffectWriteState write
+                    ? write with { TargetId = "state.unknown" }
+                    : operation).ToArray() }
+                : path).ToArray()
+        };
+        Require(!CatalogRowsMatch(wrongTarget),
+            "Shared state descriptor/catalog accepted an unknown path target.");
+
+        BehavioralEffectTransitionPrototype wrongTargetType = model with
+        {
+            StateTargets = model.StateTargets.Select(target => target.Id == CountTarget
+                ? target with { Type = new("byte", 8, false, false) }
+                : target).ToArray()
+        };
+        Require(!CatalogRowsMatch(wrongTargetType),
+            "Shared state descriptor/catalog accepted a target/value type mismatch.");
+
+        BehavioralEffectTransitionPrototype wrongReadRole = model with
+        {
+            Values = model.Values.Select(value => value.Id == "state.count.read"
+                ? value with { Kind = BehavioralEffectValueKind.Computed }
+                : value).ToArray()
+        };
+        Require(!CatalogRowsMatch(wrongReadRole),
+            "Shared state descriptor/catalog accepted a non-read SSA role.");
+
+        bool CatalogRowsMatch(BehavioralEffectTransitionPrototype candidate)
+        {
+            Dictionary<string, BehavioralEffectValue> candidateValues = candidate.Values.ToDictionary(value => value.Id,
+                StringComparer.Ordinal);
+            Dictionary<string, BehavioralEffectStateTarget> candidateTargets = candidate.StateTargets.ToDictionary(target => target.Id,
+                StringComparer.Ordinal);
+            return candidate.Prelude.Concat(candidate.Paths.SelectMany(path => path.Operations))
+                .Where(operation => operation is BehavioralEffectReadState or BehavioralEffectWriteState)
+                .All(operation => BehavioralEffectOperationCompatibilityChecks.MatchesStateOperationCatalog(
+                    operation, candidateValues, candidateTargets, out _));
         }
     }
 

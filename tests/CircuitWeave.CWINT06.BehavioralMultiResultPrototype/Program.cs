@@ -14,9 +14,28 @@ using CircuitWeave.Contracts;
 using CircuitWeave.Frontend.Roslyn.Behavioral;
 using CircuitWeave.HWIR;
 
+if (args.Contains("--memory-join-only", StringComparer.Ordinal))
+{
+    CircuitWeave.CWINT06.BehavioralMultiResultPrototype.BehavioralEffectMemoryJoinChecks.Run();
+    return;
+}
+if (args.Contains("--typed-dependence-only", StringComparer.Ordinal))
+{
+    CircuitWeave.CWINT06.BehavioralMultiResultPrototype.TypedDependenceScheduleChecks.Run();
+    CircuitWeave.CWINT06.BehavioralMultiResultPrototype.RoslynPureDependenceProjectionChecks.Run();
+    CircuitWeave.CWINT06.BehavioralMultiResultPrototype.RoslynScalarConvertAddDependenceChecks.Run();
+    return;
+}
+
 CheckSharedScalarTypeRules();
 CircuitWeave.CWINT06.BehavioralMultiResultPrototype.BehavioralScalarOperationCompatibilityChecks.Run();
 CircuitWeave.CWINT06.BehavioralMultiResultPrototype.BehavioralEffectOperationCompatibilityChecks.Run();
+CircuitWeave.CWINT06.BehavioralMultiResultPrototype.TypedDependenceScheduleChecks.Run();
+CircuitWeave.CWINT06.BehavioralMultiResultPrototype.RoslynPureDependenceProjectionChecks.Run();
+CircuitWeave.CWINT06.BehavioralMultiResultPrototype.RoslynScalarConvertAddDependenceChecks.Run();
+CircuitWeave.CWINT06.BehavioralMultiResultPrototype.BehavioralEffectNumericStateTransitionChecks.Run();
+CircuitWeave.CWINT06.BehavioralMultiResultPrototype.BehavioralEffectNumericStateJoinChecks.Run();
+CircuitWeave.CWINT06.BehavioralMultiResultPrototype.BehavioralEffectMemoryJoinChecks.Run();
 
 // Only the pure helper is extracted. The surrounding transition remains model-only.
 var counterCompilation = Compile("public static class Fixture { public static ushort Next(ushort x) => unchecked((ushort)(x + 1)); }", out _);

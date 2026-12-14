@@ -32,6 +32,7 @@ internal static class BehavioralEffectRefStateWriteChecks
         var validator = new BehavioralEffectTransitionPrototypeValidator();
         BehavioralEffectValidationResult valid = validator.Validate(model);
         Require(valid.Valid, "The source-derived ref-state model failed typed validation: " + valid.Refusal);
+        RequireCatalogCrosswalk(model, "source-derived ToggleRef");
 
         var loadContext = new AssemblyLoadContext("r35-explicit-ref-state-write", isCollectible: true);
         int comparisons = 0;
@@ -78,6 +79,7 @@ internal static class BehavioralEffectRefStateWriteChecks
             };
             Require(validator.Validate(wrongWriteValue).Valid,
                 "A type-compatible wrong-value mutation should remain visible to the independent source oracle.");
+            RequireCatalogCrosswalk(wrongWriteValue, "type-compatible wrong-value mutation");
             BehavioralEffectEvaluation wrongWrite = Evaluate(validator, wrongWriteValue, true, true);
             bool independentExpected = true ^ true;
             Require(!Equals(wrongWrite.State[Target], independentExpected) && Equals(wrongWrite.State[Target], true),
@@ -99,6 +101,7 @@ internal static class BehavioralEffectRefStateWriteChecks
                     : path).ToArray()
             };
             Require(!validator.Validate(skippedVersion).Valid, "A non-successor state version was admitted.");
+            RequireCatalogCrosswalk(skippedVersion, "version-mutated ToggleRef");
             BehavioralEffectTransitionPrototype stalePostWriteRead = model with
             {
                 Paths = model.Paths.Select(path => path.Id == "step"
@@ -109,15 +112,72 @@ internal static class BehavioralEffectRefStateWriteChecks
             };
             Require(!validator.Validate(stalePostWriteRead).Valid,
                 "A post-write state read bound to the stale pre-write version was admitted.");
+            RequireCatalogCrosswalk(stalePostWriteRead, "stale-version ToggleRef");
+
+            BehavioralEffectTransitionPrototype wrongTarget = model with
+            {
+                Paths = model.Paths.Select(path => path with
+                {
+                    Operations = path.Operations.Select(operation => operation switch
+                    {
+                        BehavioralEffectReadState read => read with { TargetId = "fixture.other-state" },
+                        BehavioralEffectWriteState write => write with { TargetId = "fixture.other-state" },
+                        _ => operation
+                    }).ToArray()
+                }).ToArray()
+            };
+            Require(!CatalogRowsMatch(wrongTarget, out _),
+                "State operation catalog accepted an unbound target identity.");
+            BehavioralEffectTransitionPrototype wrongTargetType = model with
+            {
+                StateTargets = model.StateTargets.Select(target => target.Id == Target
+                    ? target with { Type = new("byte", 8, false, false) }
+                    : target).ToArray()
+            };
+            Require(!CatalogRowsMatch(wrongTargetType, out _),
+                "State operation catalog accepted a target/value width mismatch.");
+
+            BehavioralEffectCompute unlistedOperation = new(0,
+                BehavioralEffectComputeOpcode.BooleanNot, "state.next", ["state.read.step"]);
+            Require(!BehavioralEffectOperationCompatibilityChecks.MatchesStateOperationCatalog(
+                    unlistedOperation,
+                    model.Values.ToDictionary(value => value.Id, StringComparer.Ordinal),
+                    model.StateTargets.ToDictionary(target => target.Id, StringComparer.Ordinal), out _),
+                "ReadState/WriteState catalog assigned a row to a Compute operation.");
             Console.WriteLine($"Source-derived explicit ref-state read/write transition PASS; symbol={binding.ExactSymbol}; " +
                 $"semanticSha256={sourceSha}; comparisons={comparisons}; target={Target}; " +
-                "orderedReadComputeWrite=true; holdVersion=0; stepVersion=1; sourcePin/target/version refusals=passed; " +
+                "orderedReadComputeWrite=true; holdVersion=0; stepVersion=1; catalogCrosswalk=passed; " +
+                "sourcePin/target/version refusals=passed; " +
                 "wrongValueOracleMutationDetected=true; disposition=DiagnosticOnly.");
         }
         finally
         {
             loadContext.Unload();
         }
+    }
+
+    private static void RequireCatalogCrosswalk(BehavioralEffectTransitionPrototype model, string scenario)
+    {
+        Require(CatalogRowsMatch(model, out string? refusal),
+            $"ReadState/WriteState catalog crosswalk failed for {scenario}: {refusal}");
+    }
+
+    private static bool CatalogRowsMatch(BehavioralEffectTransitionPrototype model, out string? refusal)
+    {
+        Dictionary<string, BehavioralEffectValue> values = model.Values.ToDictionary(value => value.Id,
+            StringComparer.Ordinal);
+        Dictionary<string, BehavioralEffectStateTarget> targets = model.StateTargets.ToDictionary(target => target.Id,
+            StringComparer.Ordinal);
+        IEnumerable<BehavioralEffectOperation> operations = model.Prelude.Concat(
+            model.Paths.SelectMany(path => path.Operations));
+        foreach (BehavioralEffectOperation operation in operations)
+        {
+            if (operation is not BehavioralEffectReadState and not BehavioralEffectWriteState) continue;
+            if (!BehavioralEffectOperationCompatibilityChecks.MatchesStateOperationCatalog(
+                    operation, values, targets, out refusal)) return false;
+        }
+        refusal = null;
+        return true;
     }
 
     private static BehavioralEffectTransitionPrototype? Project(Compilation compilation, IMethodSymbol method,
