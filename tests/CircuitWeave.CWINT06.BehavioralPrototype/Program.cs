@@ -3198,10 +3198,12 @@ var assignmentMutationSymbol = ExactMethod(assignmentMutationCompilation, "Selec
     SpecialType.System_Boolean, SpecialType.System_SByte, SpecialType.System_SByte);
 var assignmentMutationResult = new RoslynBehavioralScalarControlFlowBuilder().Build(
     assignmentMutationCompilation, assignmentMutationSymbol);
+int assignmentMutationModeled = assignmentMutationResult.Function is null ? 0 :
+    EvaluateTwoLocalJoinCfg(assignmentMutationResult.Function, true, -4, 5);
+int assignmentMutationExpected = (int)twoLocalJoinOracle.Invoke(null, [true, (sbyte)-4, (sbyte)5])!;
 Require(assignmentMutationResult.Accepted &&
-        EvaluateTwoLocalJoinCfg(assignmentMutationResult.Function!, true, -4, 5) !=
-        (int)twoLocalJoinOracle.Invoke(null, [true, (sbyte)-4, (sbyte)5])!,
-    "Changing one source arm assignment must be detected by the independent compiled-C# oracle.");
+        assignmentMutationModeled != assignmentMutationExpected,
+    $"Changing one source arm assignment must be detected by the independent compiled-C# oracle; modeled={assignmentMutationModeled}, compiledCSharp={assignmentMutationExpected}, code={assignmentMutationResult.RefusalCode}/{assignmentMutationResult.RefusalReason}, blocks={string.Join('|', assignmentMutationResult.Function?.Blocks.Select(block => $"{block.Id}:{block.Terminator.Kind}:{block.Terminator.TrueTarget}:{block.Terminator.FalseTarget}:{block.Terminator.ReturnValue}") ?? [])}, joins={string.Join('|', assignmentMutationResult.Function?.BlockArguments.Select(argument => $"{argument.Id}:{argument.IncomingByPredecessor.GetValueOrDefault("true")}:{argument.IncomingByPredecessor.GetValueOrDefault("false")}") ?? [])}.");
 var assignmentOrderCompilation = Compile(TwoLocalBranchJoinReassigned.Replace(
     "saved = left; first = saved; saved = right;", "saved = left; saved = right; first = saved;", StringComparison.Ordinal));
 var assignmentOrderSymbol = ExactMethod(assignmentOrderCompilation, "SelectBoth", SpecialType.System_Int32,
