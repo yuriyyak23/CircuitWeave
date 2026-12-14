@@ -8,7 +8,7 @@ using Microsoft.CodeAnalysis.Operations;
 
 namespace CircuitWeave.Frontend.Roslyn.Behavioral;
 
-/// <summary>Diagnostic-only Roslyn CFG projections for bounded pure scalar branches.</summary>
+/// <summary>Builds bounded acyclic value SSA from an owned Roslyn method.</summary>
 internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructions = 256, int maxParameters = 16)
 {
     public BehavioralControlFlowIrResult BuildDirectBranchReturns(Compilation compilation, IMethodSymbol method,
@@ -597,8 +597,10 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
         IMethodSymbol method, CancellationToken cancellationToken = default) =>
         BuildPureAssignmentCfgCore(compilation, method, allowMultiResult: true, cancellationToken);
 
-    private BehavioralFunctionBoundaryBuildResult BuildPureAssignmentCfgCore(Compilation compilation,
-        IMethodSymbol method, bool allowMultiResult, CancellationToken cancellationToken)
+    internal BehavioralFunctionBoundaryBuildResult BuildPureAssignmentCfgCore(Compilation compilation,
+        IMethodSymbol method, bool allowMultiResult, CancellationToken cancellationToken,
+        ControlFlowGraph? ownedGraph = null,
+        IReadOnlyDictionary<IMethodSymbol, IOperation>? ownedExpressions = null)
     {
         ArgumentNullException.ThrowIfNull(compilation);
         ArgumentNullException.ThrowIfNull(method);
@@ -633,7 +635,11 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
             SemanticModel semanticModel = compilation.GetSemanticModel(declaration.SyntaxTree);
             if (semanticModel.GetOperation(methodSyntax, cancellationToken) is not IMethodBodyOperation body)
                 return Refuse("Roslyn did not provide the exact method-body operation.");
-            ControlFlowGraph cfg = ControlFlowGraph.Create(body, cancellationToken);
+            if (ownedGraph is not null && (ownedGraph.OriginalOperation.SemanticModel?.Compilation != compilation ||
+                ownedGraph.OriginalOperation.Syntax.SyntaxTree != declaration.SyntaxTree ||
+                ownedGraph.OriginalOperation.Syntax.Span != declaration.Span))
+                return Refuse("CFG ownership differs from the selected method.");
+            ControlFlowGraph cfg = ownedGraph ?? ControlFlowGraph.Create(body, cancellationToken);
             if (cfg.Blocks.Count(block => block.Kind == BasicBlockKind.Entry) != 1 ||
                 cfg.Blocks.Count(block => block.Kind == BasicBlockKind.Exit) != 1 ||
                 cfg.Blocks.Any(block => block.Kind is not BasicBlockKind.Entry and not BasicBlockKind.Exit and not BasicBlockKind.Block))
@@ -773,14 +779,21 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
             var parameterValues = new Dictionary<IParameterSymbol, string>(SymbolEqualityComparer.Default);
             BasicBlock activeSourceBlock = firstBlock;
             int nextIdentity = 0;
-            BehavioralOrigin Origin(SyntaxNode syntax) => new(declaration.SyntaxTree.FilePath ?? "", syntax.SpanStart, syntax.Span.Length);
+            var reservedPorts = method.Parameters.Select(p => p.Name).ToHashSet(StringComparer.Ordinal);
+            string ValueId(string prefix, int ordinal)
+            {
+                string id = prefix + ordinal.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                while (reservedPorts.Contains(id)) id = "_" + id;
+                return id;
+            }
+            BehavioralOrigin Origin(SyntaxNode syntax) => new(syntax.SyntaxTree.FilePath ?? "", syntax.SpanStart, syntax.Span.Length);
             string Emit(BehavioralOpcode opcode, IReadOnlyList<string> operands, BehavioralScalarType type,
                 SyntaxNode syntax, BigInteger? constant = null, int? argumentOrdinal = null,
                 BehavioralConversionKind? conversionKind = null)
             {
                 if (allInstructions.Count >= maxInstructions)
                     throw new ControlFlowRefusalException("CFG instruction budget exceeded.");
-                string id = "v" + nextIdentity++.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                string id = ValueId("v", nextIdentity++);
                 var instruction = new BehavioralInstruction(id, opcode, operands, type, constant, Origin(syntax),
                     argumentOrdinal, conversionKind);
                 instructionsByBlock[activeSourceBlock].Add(instruction);
@@ -826,10 +839,12 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
                     else
                     {
                         Dictionary<ILocalSymbol, string> firstValues = valuesAtExit[predecessors[0]];
-                        ILocalSymbol[] locals = firstValues.Keys.OrderBy(local => local.Name, StringComparer.Ordinal).ToArray();
-                        if (predecessors.Skip(1).Any(predecessor =>
-                            !valuesAtExit[predecessor].Keys.ToHashSet(SymbolEqualityComparer.Default).SetEquals(locals)))
-                            return Refuse("A join requires every predecessor to carry the same definitely-assigned local set.");
+                        // Branch-local declarations need not escape the branch. A later read
+                        // must resolve in this intersection or expression lowering refuses it.
+                        ILocalSymbol[] locals = firstValues.Keys.Where(local =>
+                            predecessors.All(p => valuesAtExit[p].ContainsKey(local)))
+                            .OrderBy(local => local.Name, StringComparer.Ordinal)
+                            .ThenBy(local => local.Locations.FirstOrDefault()?.SourceSpan.Start).ToArray();
                         foreach (ILocalSymbol local in locals)
                         {
                             string[] incomingValues = predecessors.Select(predecessor => valuesAtExit[predecessor][local]).ToArray();
@@ -841,7 +856,7 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
                             if (RoslynBehavioralScalarBuilder.ScalarType(local.Type) is not { } type ||
                                 !SymbolEqualityComparer.Default.Equals(local.ContainingSymbol, method))
                                 return Refuse("A merged local must be an exact method-owned scalar value.");
-                            string id = "merge" + blockArguments.Count.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                            string id = ValueId("merge", blockArguments.Count);
                             var incoming = new Dictionary<string, string>(StringComparer.Ordinal);
                             for (int index = 0; index < predecessors.Length; index++)
                                 incoming.Add(ids[predecessors[index]], incomingValues[index]);
@@ -871,7 +886,7 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
                                 currentCaptures.Add(captureId, incomingCaptures[0]);
                                 continue;
                             }
-                            string id = "merge" + blockArguments.Count.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                            string id = ValueId("merge", blockArguments.Count);
                             var incoming = new Dictionary<string, string>(StringComparer.Ordinal);
                             for (int index = 0; index < predecessors.Length; index++)
                                 incoming.Add(ids[predecessors[index]], incomingCaptures[index].Value);
@@ -886,14 +901,12 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
 
                 string Lower(IOperation operation) => new BehavioralScalarExpressionLowerer(EmitOperation,
                     current, parameterValues, cancellationToken,
-                    allowMultiResult ? currentCaptures : null).Lower(operation);
+                    currentCaptures, ownedExpressions).Lower(operation);
                 foreach (IOperation operation in block.Operations)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     if (operation is IFlowCaptureOperation flowCapture)
                     {
-                        if (!allowMultiResult)
-                            return Refuse("CFG statements must be pure scalar local declarations or exact local assignments.");
                         if (flowCapture.Value.Type is null ||
                             RoslynBehavioralScalarBuilder.ScalarType(flowCapture.Value.Type) is not { } captureType)
                             return Refuse("Flow-capture definition must have one exact built-in scalar type.");
@@ -1071,7 +1084,7 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
             }).ToArray();
             var selectors = bodyBlocks.Where(block => block.TerminatorKind == BehavioralTerminatorKind.Return)
                 .SelectMany(block => block.ReturnValues.Select((value, ordinal) =>
-                    new BehavioralFunctionResultSelector(ordinal, block.Id, value))).ToArray();
+                    new BehavioralFunctionResultSelector(ordinal, bodyBlocks.Length == 1 ? null : block.Id, value))).ToArray();
             var boundary = new BehavioralFunctionBoundary(
                 method.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat), semanticTextSha256,
                 method.Parameters.Select((parameter, ordinal) => new BehavioralFunctionParameter(ordinal,

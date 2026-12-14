@@ -36,11 +36,11 @@ public sealed class PinnedRoslynProjectNodeV1
     {
         ProjectId = projectId;
         AssemblyName = assemblyName;
-        Defines = (defines ?? []).Order(StringComparer.Ordinal).ToArray();
-        Sources = Freeze(sources, source: true);
-        MetadataReferences = Freeze(metadataReferences, source: false);
-        ProjectReferences = (projectReferences ?? []).ToArray();
-        GeneratedSources = ValidateGeneratedSources(generatedSources ?? [], Sources);
+        Defines = Array.AsReadOnly((defines ?? []).Order(StringComparer.Ordinal).ToArray());
+        FrozenSources = Freeze(sources, source: true);
+        FrozenMetadataReferences = Freeze(metadataReferences, source: false);
+        ProjectReferences = Array.AsReadOnly((projectReferences ?? []).ToArray());
+        GeneratedSources = Array.AsReadOnly(ValidateGeneratedSources(generatedSources ?? [], FrozenSources));
         GeneratorInputsSha256 = generatorInputsSha256?.ToLowerInvariant();
         GeneratorObservation = ValidateObservation(generatorObservation, GeneratedSources, GeneratorInputsSha256);
         ProjectSha256 = projectSha256?.ToLowerInvariant();
@@ -51,13 +51,13 @@ public sealed class PinnedRoslynProjectNodeV1
         ImplicitUsingsMode = implicitUsingsMode;
         LanguageVersion = languageVersion;
         OutputType = outputType;
-        GlobalPropertiesToRemove = globalPropertiesToRemove?.ToArray();
+        GlobalPropertiesToRemove = globalPropertiesToRemove is null ? null : Array.AsReadOnly(globalPropertiesToRemove.ToArray());
         FrameworkReferenceProfile = frameworkReferenceProfile;
-        GlobalPropertiesToAdd = globalPropertiesToAdd?.ToArray();
+        GlobalPropertiesToAdd = globalPropertiesToAdd is null ? null : Array.AsReadOnly(globalPropertiesToAdd.ToArray());
         if (!SafeId(ProjectId) || string.IsNullOrWhiteSpace(AssemblyName) || AssemblyName.Length > 128 ||
-            Sources.Count is < 1 or > 2048 || MetadataReferences.Count is < 1 or > 2048 ||
-            Sources.Sum(f => (long)f.Bytes.Length) > 16 * 1024 * 1024 ||
-            MetadataReferences.Sum(f => (long)f.Bytes.Length) > 128 * 1024 * 1024 ||
+            FrozenSources.Count is < 1 or > 2048 || FrozenMetadataReferences.Count is < 1 or > 2048 ||
+            FrozenSources.Sum(f => (long)f.Bytes.Length) > 16 * 1024 * 1024 ||
+            FrozenMetadataReferences.Sum(f => (long)f.Bytes.Length) > 128 * 1024 * 1024 ||
             ProjectReferences.Count > 64 || Defines.Count > 32 ||
             (ProjectSha256 is not null && !IsDigest(ProjectSha256)) ||
             (GeneratorInputsSha256 is not null && !IsDigest(GeneratorInputsSha256)) ||
@@ -78,16 +78,21 @@ public sealed class PinnedRoslynProjectNodeV1
             Configuration is not ("ExplicitFilesOnly" or "Debug" or "Release") ||
             (TargetFramework != "unspecified" && (ProjectSha256 is null || Configuration == "ExplicitFilesOnly")) ||
             Defines.Any(d => !SyntaxFacts.IsValidIdentifier(d)) || Defines.Distinct(StringComparer.Ordinal).Count() != Defines.Count ||
-            Sources.Concat(MetadataReferences).Select(f => f.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count() !=
-                Sources.Count + MetadataReferences.Count)
+            FrozenSources.Concat(FrozenMetadataReferences).Select(f => f.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count() !=
+                FrozenSources.Count + FrozenMetadataReferences.Count)
             throw new ArgumentException("Project graph node violates identity, input count or byte bounds.");
     }
 
     public string ProjectId { get; }
     public string AssemblyName { get; }
     public IReadOnlyList<string> Defines { get; }
-    public IReadOnlyList<PinnedRoslynProjectFileV1> Sources { get; }
-    public IReadOnlyList<PinnedRoslynProjectFileV1> MetadataReferences { get; }
+    internal IReadOnlyList<PinnedRoslynProjectFileV1> FrozenSources { get; }
+    internal IReadOnlyList<PinnedRoslynProjectFileV1> FrozenMetadataReferences { get; }
+    public IReadOnlyList<PinnedRoslynProjectFileV1> Sources => CopyFiles(FrozenSources);
+    public IReadOnlyList<PinnedRoslynProjectFileV1> MetadataReferences => CopyFiles(FrozenMetadataReferences);
+
+    private static PinnedRoslynProjectFileV1[] CopyFiles(IReadOnlyList<PinnedRoslynProjectFileV1> files) =>
+        files.Select(f => f with { Bytes = (byte[])f.Bytes.Clone() }).ToArray();
     public IReadOnlyList<PinnedRoslynProjectNodeV1> ProjectReferences { get; }
     public IReadOnlyList<PinnedRoslynGeneratedSourceV1> GeneratedSources { get; }
     public string? GeneratorInputsSha256 { get; }
@@ -134,9 +139,11 @@ public sealed class PinnedRoslynProjectNodeV1
         return files.Select(file =>
         {
             if (file is null || !SafePath(file.Path) || file.Bytes is null || file.Bytes.Length is < 1 ||
-                file.Bytes.Length > (source ? 4 : 32) * 1024 * 1024 || !Digest(file.Sha256, file.Bytes))
+                file.Bytes.Length > (source ? 4 : 32) * 1024 * 1024)
                 throw new ArgumentException("Project graph file path, size or SHA pin is invalid.");
             byte[] bytes = (byte[])file.Bytes.Clone();
+            if (!Digest(file.Sha256, bytes))
+                throw new ArgumentException("Frozen project file does not match its SHA-256 pin.");
             if (source) _ = PinnedRoslynCandidateInputs.DecodeUtf8Source(bytes);
             return new PinnedRoslynProjectFileV1(file.Path, bytes, file.Sha256.ToLowerInvariant());
         }).ToArray();

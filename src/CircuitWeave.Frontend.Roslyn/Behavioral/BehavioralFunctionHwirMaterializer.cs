@@ -19,7 +19,7 @@ internal sealed record BehavioralHwirOutputBinding(
     bool AllowAlias);
 
 /// <summary>
-/// All target and provenance inputs required by the diagnostic materializer. No target,
+/// All target and provenance inputs required by the materializer. No target,
 /// source identity, timing, overflow, or fault defaults are synthesized here.
 /// </summary>
 internal sealed record BehavioralFunctionHwirMaterializationOptions(
@@ -34,7 +34,8 @@ internal sealed record BehavioralFunctionHwirMaterializationOptions(
     IReadOnlyDictionary<string, BehavioralHwirOperationMeaning> OperationMeanings,
     HwSourceOrigin SourceOrigin,
     HwToolchainIdentity Toolchain,
-    IReadOnlyList<HwEvidenceReference> Evidence);
+    IReadOnlyList<HwEvidenceReference> Evidence,
+    Func<BehavioralOrigin, HwSourceOrigin>? ResolveOrigin = null);
 
 internal sealed record BehavioralFunctionHwirMaterializationResult(
     HwDesign? Design,
@@ -46,9 +47,8 @@ internal sealed record BehavioralFunctionHwirMaterializationResult(
 }
 
 /// <summary>
-/// Internal diagnostic-only lowering for validated pure expression and bounded acyclic CFG
-/// boundaries. It does not change routing or establish source provenance, production admission,
-/// or RTL. State/effects, loops, unknown scalar types, and ambiguous semantic policies fail closed.
+/// Lower pure expressions and bounded acyclic CFGs. Source ownership and final HWIR
+/// admission are checked independently by the frontend.
 /// </summary>
 internal static class BehavioralFunctionHwirMaterializer
 {
@@ -76,18 +76,25 @@ internal static class BehavioralFunctionHwirMaterializer
         foreach (BehavioralHwirOutputBinding binding in options.OrderedOutputs)
             ports.Add(new HwPortContract(binding.PortName, HwPortDirection.Output, binding.Type));
 
+        string[] portNames = options.OrderedInputPorts.Concat(
+            options.OrderedOutputs.Select(output => output.PortName)).ToArray();
         var nodes = new List<HwNode>();
         var signalByValue = new Dictionary<string, string>(StringComparer.Ordinal);
         var typeByValue = new Dictionary<string, BehavioralScalarType>(StringComparer.Ordinal);
+        var reservedNodeIds = portNames.ToHashSet(StringComparer.Ordinal);
         foreach (BehavioralInstruction instruction in body.Instructions)
-            EmitInstruction(instruction, options, nodes, signalByValue, typeByValue);
+            reservedNodeIds.Add(instruction.Result);
+        foreach (BehavioralHwirOutputBinding binding in options.OrderedOutputs)
+            reservedNodeIds.Add(binding.DriveNodeId);
+        foreach (BehavioralInstruction instruction in body.Instructions)
+            EmitInstruction(instruction, options, nodes, signalByValue, typeByValue, reservedNodeIds);
 
         foreach (BehavioralHwirOutputBinding binding in options.OrderedOutputs)
         {
             BehavioralFunctionResultSelector selector = boundary.Selectors[binding.ResultOrdinal];
             string value = signalByValue[selector.Value];
             nodes.Add(new HwOutputDriveNode(binding.DriveNodeId, binding.PortName, value,
-                SourceOrigin(options.SourceOrigin, body.Instructions.FirstOrDefault(instruction =>
+                SourceOrigin(options, body.Instructions.FirstOrDefault(instruction =>
                     instruction.Result == selector.Value)?.Origin)));
         }
 
@@ -199,15 +206,20 @@ internal static class BehavioralFunctionHwirMaterializer
                     return "Non-argument BIR instruction carries argument/constant-only metadata.";
             }
 
-            if (instruction.Opcode is BehavioralOpcode.Argument or BehavioralOpcode.Constant)
+            if (instruction.Opcode == BehavioralOpcode.Argument)
             {
-                if (instruction.Opcode == BehavioralOpcode.Argument &&
-                    options.OrderedInputPorts[instruction.ArgumentOrdinal!.Value] != instruction.Result &&
+                if (options.OrderedInputPorts[instruction.ArgumentOrdinal!.Value] != instruction.Result &&
                     portNames.Contains(instruction.Result, StringComparer.Ordinal))
                     return "BIR value IDs cannot collide with differently bound HWIR ports.";
             }
-            else if (!ValidateInstruction(instruction, availableValues))
-                return "BIR instruction has unsupported arity, conversion, or operand/result types: " + instruction.Result;
+            else
+            {
+                if (portNames.Contains(instruction.Result, StringComparer.Ordinal))
+                    return "Non-argument BIR value IDs cannot collide with HWIR ports.";
+                if (instruction.Opcode is not BehavioralOpcode.Constant &&
+                    !ValidateInstruction(instruction, availableValues))
+                    return "BIR instruction has unsupported arity, conversion, or operand/result types: " + instruction.Result;
+            }
 
             if (instruction.Opcode is not (BehavioralOpcode.Copy or BehavioralOpcode.UnaryPlus))
             {
@@ -252,27 +264,6 @@ internal static class BehavioralFunctionHwirMaterializer
                 continue;
             if (!nodeIds.Add(instruction.Result))
                 return "Generated HWIR value ID collides with a port or another node.";
-            if (instruction.Opcode is BehavioralOpcode.Negate ||
-                instruction.Opcode == BehavioralOpcode.Convert && NeedsSignednessBridge(instruction,
-                    availableValues[instruction.Operands[0]]))
-            {
-                string suffix = instruction.Opcode == BehavioralOpcode.Negate ? "_zero" : "_converted";
-                if (!nodeIds.Add(instruction.Result + suffix))
-                    return "Generated HWIR helper node ID collides with a port or another node.";
-            }
-            if (instruction.Opcode is BehavioralOpcode.ShiftLeft or BehavioralOpcode.ShiftRight &&
-                instruction.Type.IsSigned)
-            {
-                foreach (string suffix in new[] { "_lhs_bits", "_rhs_bits", "_shifted_bits" })
-                    if (!nodeIds.Add(instruction.Result + suffix))
-                        return "Generated HWIR helper node ID collides with a port or another node.";
-            }
-            if (instruction.Opcode is BehavioralOpcode.NotEqual or BehavioralOpcode.LessThanOrEqual or
-                BehavioralOpcode.GreaterThanOrEqual)
-            {
-                if (!nodeIds.Add(instruction.Result + "_compare"))
-                    return "Generated HWIR comparison helper ID collides with a port or another node.";
-            }
         }
         foreach (BehavioralHwirOutputBinding output in options.OrderedOutputs)
             if (!nodeIds.Add(output.DriveNodeId))
@@ -477,26 +468,6 @@ internal static class BehavioralFunctionHwirMaterializer
             return "CFG ordered input ports are not unique.";
         if (options.OrderedOutputs.Any(output => allValueTypes.ContainsKey(output.DriveNodeId)))
             return "Output drive ID collides with a BIR value ID.";
-        var allValueIds = allValueTypes.Keys.ToHashSet(StringComparer.Ordinal);
-        foreach (BehavioralInstruction instruction in orderedBlocks.SelectMany(block => block.Instructions))
-        {
-            IEnumerable<string> helperIds = instruction.Opcode == BehavioralOpcode.Negate
-                ? [instruction.Result + "_zero"]
-                : instruction.Opcode == BehavioralOpcode.Convert &&
-                  NeedsSignednessBridge(instruction, allValueTypes[instruction.Operands[0]])
-                    ? [instruction.Result + "_converted"]
-                    : instruction.Opcode is BehavioralOpcode.ShiftLeft or BehavioralOpcode.ShiftRight &&
-                      instruction.Type.IsSigned
-                        ? [instruction.Result + "_lhs_bits", instruction.Result + "_rhs_bits",
-                            instruction.Result + "_shifted_bits"]
-                        : instruction.Opcode is BehavioralOpcode.NotEqual or
-                            BehavioralOpcode.LessThanOrEqual or BehavioralOpcode.GreaterThanOrEqual
-                            ? [instruction.Result + "_compare"] : [];
-            foreach (string helperId in helperIds)
-                if (!allValueIds.Add(helperId) || portNames.Contains(helperId, StringComparer.Ordinal) ||
-                    options.OrderedOutputs.Any(output => helperId == output.DriveNodeId))
-                    return "Generated HWIR helper ID collides with a value, port, or output drive.";
-        }
         return null;
     }
 
@@ -538,7 +509,7 @@ internal static class BehavioralFunctionHwirMaterializer
         }
         HwSourceOrigin? OriginFor(string value) => orderedBlocks.SelectMany(block => block.Instructions)
             .FirstOrDefault(instruction => instruction.Result == value) is { } instruction
-            ? SourceOrigin(options.SourceOrigin, instruction.Origin) : options.SourceOrigin;
+            ? SourceOrigin(options, instruction.Origin) : options.SourceOrigin;
         string AddBooleanOperation(string opcode, params string[] operands)
         {
             string id = GeneratedId(opcode);
@@ -587,7 +558,7 @@ internal static class BehavioralFunctionHwirMaterializer
             }
 
             foreach (BehavioralInstruction instruction in block.Instructions)
-                EmitInstruction(instruction, options, nodes, signalByValue, typeByValue);
+                EmitInstruction(instruction, options, nodes, signalByValue, typeByValue, reserved);
 
             switch (block.TerminatorKind)
             {
@@ -773,44 +744,19 @@ internal static class BehavioralFunctionHwirMaterializer
         IReadOnlyDictionary<string, BehavioralScalarType> availableValues)
     {
         BehavioralScalarType[] operands = instruction.Operands.Select(operand => availableValues[operand]).ToArray();
-        return instruction.Opcode switch
-        {
-            BehavioralOpcode.Copy or BehavioralOpcode.UnaryPlus => operands.Length == 1 && operands[0] == instruction.Type,
-            BehavioralOpcode.Convert => operands.Length == 1 && instruction.ConversionKind is { } conversion &&
+        if (instruction.Opcode == BehavioralOpcode.Convert)
+            return operands.Length == 1 && instruction.ConversionKind is { } conversion &&
                 BehavioralScalarOperationRules.IsConversionSignature(operands[0], instruction.Type, conversion,
-                    allowBooleanBitConversion: true),
-            BehavioralOpcode.Add => BehavioralScalarOperationRules.IsAddSignature(operands, instruction.Type),
-            BehavioralOpcode.Subtract or BehavioralOpcode.Multiply or
-                BehavioralOpcode.BitwiseAnd or BehavioralOpcode.BitwiseOr or BehavioralOpcode.BitwiseXor =>
-                operands.Length == 2 && operands.All(type => type == instruction.Type) && !instruction.Type.IsBoolean,
-            BehavioralOpcode.Equal or BehavioralOpcode.NotEqual or BehavioralOpcode.LessThan or
-                BehavioralOpcode.LessThanOrEqual or BehavioralOpcode.GreaterThan or
-                BehavioralOpcode.GreaterThanOrEqual => operands.Length == 2 &&
-                    IsBoolean(instruction.Type) && operands[0] == operands[1] &&
-                    (instruction.Opcode is BehavioralOpcode.Equal or BehavioralOpcode.NotEqual ||
-                     !operands[0].IsBoolean && operands[0].Width > 1),
-            BehavioralOpcode.ShiftLeft or BehavioralOpcode.ShiftRight => operands.Length == 2 &&
-                instruction.Type.Width == 32 && !instruction.Type.IsBoolean &&
-                operands[0] == instruction.Type && operands[1] == instruction.Type &&
-                operands.All(type => type.Width == 32 && type.ClrType is "int" or "global::System.Int32" or
-                    "uint" or "global::System.UInt32"),
-            BehavioralOpcode.OnesComplement => operands.Length == 1 && operands[0] == instruction.Type &&
-                !instruction.Type.IsBoolean,
-            BehavioralOpcode.LogicalNot => operands.Length == 1 && operands[0] == instruction.Type &&
-                IsBoolean(instruction.Type),
-            BehavioralOpcode.Select => operands.Length == 3 && IsBoolean(operands[0]) &&
-                operands[1] == instruction.Type && operands[2] == instruction.Type,
-            BehavioralOpcode.Negate => operands.Length == 1 && operands[0] == instruction.Type &&
-                !instruction.Type.IsBoolean,
-            _ => false
-        };
+                    allowBooleanBitConversion: true);
+        return BehavioralScalarOperationRules.HasValidSignature(instruction.Opcode, operands, instruction.Type);
     }
 
     private static void EmitInstruction(BehavioralInstruction instruction,
         BehavioralFunctionHwirMaterializationOptions options,
         List<HwNode> nodes,
         Dictionary<string, string> signalByValue,
-        Dictionary<string, BehavioralScalarType> typeByValue)
+        Dictionary<string, BehavioralScalarType> typeByValue,
+        HashSet<string> reservedNodeIds)
     {
         switch (instruction.Opcode)
         {
@@ -827,7 +773,7 @@ internal static class BehavioralFunctionHwirMaterializer
                 BigInteger normalized = ((raw % modulus) + modulus) % modulus;
                 nodes.Add(new HwConstantNode(instruction.Result, resultType,
                     ToBitPattern(normalized, resultType.Width),
-                    SourceOrigin(options.SourceOrigin, instruction.Origin)));
+                    SourceOrigin(options, instruction.Origin)));
                 signalByValue.Add(instruction.Result, instruction.Result);
                 typeByValue.Add(instruction.Result, instruction.Type);
                 return;
@@ -839,7 +785,7 @@ internal static class BehavioralFunctionHwirMaterializer
                 return;
             default:
                 EmitOperation(instruction, options.OperationMeanings[instruction.Result], options,
-                    nodes, signalByValue, typeByValue);
+                    nodes, signalByValue, typeByValue, reservedNodeIds);
                 return;
         }
     }
@@ -849,12 +795,13 @@ internal static class BehavioralFunctionHwirMaterializer
         BehavioralFunctionHwirMaterializationOptions options,
         List<HwNode> nodes,
         Dictionary<string, string> signalByValue,
-        Dictionary<string, BehavioralScalarType> typeByValue)
+        Dictionary<string, BehavioralScalarType> typeByValue,
+        HashSet<string> reservedNodeIds)
     {
         string[] operands = instruction.Operands.Select(operand => signalByValue[operand]).ToArray();
         BehavioralScalarType[] operandTypes = instruction.Operands.Select(operand => typeByValue[operand]).ToArray();
         HwBitVectorType outputType = ToHwirType(instruction.Type);
-        HwSourceOrigin? origin = SourceOrigin(options.SourceOrigin, instruction.Origin);
+        HwSourceOrigin? origin = SourceOrigin(options, instruction.Origin);
         HwOverflowMode overflow = meaning.Overflow!.Value;
         HwFaultSemantics faults = meaning.Faults!.Value;
 
@@ -882,7 +829,7 @@ internal static class BehavioralFunctionHwirMaterializer
                     bool sourceSigned = operandTypes[0].IsSigned;
                     conversionType = new HwBitVectorType(outputType.Width,
                         sourceSigned ? HwSignedness.Signed : HwSignedness.Unsigned);
-                    string convertedId = instruction.Result + "_converted";
+                    string convertedId = AllocateSafeId(reservedNodeIds, instruction.Result + "_converted");
                     Add(Operation(convertedId, opcode, operands, conversionType));
                     Add(Operation(resultSignal, "bitcast", [convertedId], outputType));
                 }
@@ -926,7 +873,7 @@ internal static class BehavioralFunctionHwirMaterializer
                     BehavioralOpcode.LessThanOrEqual or BehavioralOpcode.GreaterThanOrEqual;
                 if (invert)
                 {
-                    string compareId = resultSignal + "_compare";
+                    string compareId = AllocateSafeId(reservedNodeIds, resultSignal + "_compare");
                     Add(Operation(compareId, opcode, compareOperands, outputType));
                     Add(Operation(resultSignal, "not", [compareId], outputType));
                 }
@@ -937,21 +884,35 @@ internal static class BehavioralFunctionHwirMaterializer
             case BehavioralOpcode.ShiftLeft:
             case BehavioralOpcode.ShiftRight:
             {
-                string opcode = instruction.Opcode == BehavioralOpcode.ShiftLeft ? "shl32_mask5" :
-                    operandTypes[0].IsSigned ? "ashr32_mask5" : "lshr32_mask5";
-                if (outputType.Signedness == HwSignedness.Signed)
+                int width = outputType.Width;
+                HwBitVectorType unsignedType = new(width, HwSignedness.Unsigned);
+                HwBitVectorType unsignedCount32 = new(32, HwSignedness.Unsigned);
+                string opcode = instruction.Opcode == BehavioralOpcode.ShiftLeft
+                    ? width == 32 ? "shl32_mask5" : "shl64_mask6"
+                    : operandTypes[0].IsSigned
+                        ? width == 32 ? "ashr32_mask5" : "ashr64_mask6"
+                        : width == 32 ? "lshr32_mask5" : "lshr64_mask6";
+                string lhs = operands[0];
+                if (operandTypes[0].IsSigned)
                 {
-                    HwBitVectorType unsigned32 = new(32, HwSignedness.Unsigned);
-                    string lhs = resultSignal + "_lhs_bits";
-                    string rhs = resultSignal + "_rhs_bits";
-                    string shifted = resultSignal + "_shifted_bits";
-                    Add(Operation(lhs, "bitcast", [operands[0]], unsigned32));
-                    Add(Operation(rhs, "bitcast", [operands[1]], unsigned32));
-                    Add(Operation(shifted, opcode, [lhs, rhs], unsigned32));
-                    Add(Operation(resultSignal, "bitcast", [shifted], outputType));
+                    lhs = AllocateSafeId(reservedNodeIds, resultSignal + "_lhs_bits");
+                    Add(Operation(lhs, "bitcast", [operands[0]], unsignedType));
                 }
-                else
-                    Add(Operation(resultSignal, opcode, operands, outputType));
+
+                string rhs = AllocateSafeId(reservedNodeIds, resultSignal + "_rhs_bits");
+                Add(Operation(rhs, "bitcast", [operands[1]], unsignedCount32));
+                if (width == 64)
+                {
+                    string extendedCount = AllocateSafeId(reservedNodeIds, resultSignal + "_rhs_extended");
+                    Add(Operation(extendedCount, "zext", [rhs], unsignedType));
+                    rhs = extendedCount;
+                }
+
+                string shifted = outputType.Signedness == HwSignedness.Signed
+                    ? AllocateSafeId(reservedNodeIds, resultSignal + "_shifted_bits") : resultSignal;
+                Add(Operation(shifted, opcode, [lhs, rhs], unsignedType));
+                if (outputType.Signedness == HwSignedness.Signed)
+                    Add(Operation(resultSignal, "bitcast", [shifted], outputType));
                 break;
             }
             case BehavioralOpcode.OnesComplement:
@@ -963,7 +924,7 @@ internal static class BehavioralFunctionHwirMaterializer
                 break;
             case BehavioralOpcode.Negate:
             {
-                string zeroId = resultSignal + "_zero";
+                string zeroId = AllocateSafeId(reservedNodeIds, resultSignal + "_zero");
                 Add(new HwConstantNode(zeroId, outputType, new string('0', outputType.Width), origin));
                 Add(Operation(resultSignal, "sub", [zeroId, operands[0]], outputType));
                 break;
@@ -974,6 +935,18 @@ internal static class BehavioralFunctionHwirMaterializer
 
         signalByValue.Add(instruction.Result, resultSignal);
         typeByValue.Add(instruction.Result, instruction.Type);
+    }
+
+    private static string AllocateSafeId(HashSet<string> reservedNodeIds, string preferred)
+    {
+        if (reservedNodeIds.Add(preferred))
+            return preferred;
+        for (int suffix = 1; ; suffix++)
+        {
+            string candidate = preferred + "_" + suffix.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            if (reservedNodeIds.Add(candidate))
+                return candidate;
+        }
     }
 
     private static bool NeedsSignednessBridge(BehavioralInstruction instruction,
@@ -1005,8 +978,11 @@ internal static class BehavioralFunctionHwirMaterializer
         return new string(chars);
     }
 
-    private static HwSourceOrigin SourceOrigin(HwSourceOrigin origin, BehavioralOrigin? location) =>
-        location is null ? origin : origin with
+    private static HwSourceOrigin SourceOrigin(BehavioralFunctionHwirMaterializationOptions options,
+        BehavioralOrigin? location) =>
+        location is null ? options.SourceOrigin : options.ResolveOrigin is not null
+            ? options.ResolveOrigin(location)
+            : options.SourceOrigin with
         {
             Path = location.Path,
             SpanStart = location.Start,

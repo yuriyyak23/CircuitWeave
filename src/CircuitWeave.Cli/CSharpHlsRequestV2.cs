@@ -135,14 +135,14 @@ public static class CSharpHlsRequestReaderV2
     {
         try
         {
-            if (requestBytes.Length is < 1 or > MaxRequestBytes || !Digest(expectedSha256) ||
-                !CryptographicOperations.FixedTimeEquals(SHA256.HashData(requestBytes), Convert.FromHexString(expectedSha256)))
+            if (requestBytes.Length is < 1 or > MaxRequestBytes || !Digest(expectedSha256))
                 return Refuse("CWHLS1001", "Request size or externally pinned request SHA-256 is invalid.");
-            RejectDuplicateProperties(requestBytes);
-            bool hasNuGetBuildEffectsField = ContainsJsonProperty(requestBytes, "nuGetBuildEffects");
-            bool hasProjectEdgeMetadataField = ContainsJsonProperty(requestBytes, "globalPropertiesToRemove");
-            bool hasFrameworkReferenceProfileField = ContainsJsonProperty(requestBytes, "frameworkReferenceProfile");
-            bool hasIncomingGlobalPropertiesField = ContainsJsonProperty(requestBytes, "globalPropertiesToAdd");
+            // Hash and parse the same owned bytes even when a caller mutates its backing array.
+            requestBytes = requestBytes.ToArray();
+            if (!CryptographicOperations.FixedTimeEquals(SHA256.HashData(requestBytes), Convert.FromHexString(expectedSha256)))
+                return Refuse("CWHLS1001", "Request size or externally pinned request SHA-256 is invalid.");
+            var (hasNuGetBuildEffectsField, hasProjectEdgeMetadataField, hasFrameworkReferenceProfileField,
+                hasIncomingGlobalPropertiesField) = InspectRequestProperties(requestBytes);
             var request = JsonSerializer.Deserialize<CSharpHlsRequestV2>(requestBytes, Strict);
             if (request is null || request.SchemaVersion is not (Schema or SchemaWithProjectGraph or SchemaWithGeneratedSources or SchemaWithGeneratorInputs or SchemaWithAnalyzerDependencies or SchemaWithProjectNodeGeneratorInputs or SchemaWithGeneratorObservations or SchemaWithGeneratorAttestations or SchemaWithCaptureIdentity or SchemaWithCompilerProfile or SchemaWithProjectLanguageVersion or SchemaWithProjectOutputType or SchemaWithNuGetBuildEffects or SchemaWithProjectEdgeMetadata or SchemaWithFrameworkReferenceProfile or SchemaWithIncomingGlobalProperties) || request.ProfileId != Profile ||
                 request.Configuration is not ("ExplicitFilesOnly" or "Debug" or "Release") || request.Snapshot is null || request.Root is null ||
@@ -712,26 +712,6 @@ public static class CSharpHlsRequestReaderV2
         nodes?.Any(node => node is null || node.FrameworkReferenceProfile is not null ||
             ContainsFrameworkReferenceProfile(node.ProjectReferences)) == true;
 
-    private static bool ContainsJsonProperty(ReadOnlySpan<byte> bytes, string propertyName)
-    {
-        using JsonDocument document = JsonDocument.Parse(bytes.ToArray(), new JsonDocumentOptions { MaxDepth = 16 });
-        bool Visit(JsonElement element)
-        {
-            if (element.ValueKind == JsonValueKind.Object)
-            {
-                foreach (JsonProperty property in element.EnumerateObject())
-                    if (property.NameEquals(propertyName) || Visit(property.Value)) return true;
-            }
-            else if (element.ValueKind == JsonValueKind.Array)
-            {
-                foreach (JsonElement item in element.EnumerateArray())
-                    if (Visit(item)) return true;
-            }
-            return false;
-        }
-        return Visit(document.RootElement);
-    }
-
     private static bool ProjectNodeHasGeneratedSources(PinnedRoslynProjectNodeV1 node) =>
         node.GeneratedSources.Count > 0 || node.ProjectReferences.Any(ProjectNodeHasGeneratedSources);
 
@@ -884,8 +864,10 @@ public static class CSharpHlsRequestReaderV2
         return (drive || unc || posix) && !value.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries)
             .Any(part => part is "." or "..");
     }
-    private static void RejectDuplicateProperties(ReadOnlySpan<byte> bytes)
+    private static (bool BuildEffects, bool EdgeMetadata, bool Framework, bool Incoming)
+        InspectRequestProperties(ReadOnlySpan<byte> bytes)
     {
+        bool buildEffects = false, edgeMetadata = false, framework = false, incoming = false;
         var reader = new Utf8JsonReader(bytes, new JsonReaderOptions { MaxDepth = 16 });
         Stack<HashSet<string>> scopes = new();
         while (reader.Read())
@@ -894,12 +876,20 @@ public static class CSharpHlsRequestReaderV2
                 scopes.Push(new HashSet<string>(StringComparer.Ordinal));
             else if (reader.TokenType == JsonTokenType.EndObject)
                 scopes.Pop();
-            else if (reader.TokenType == JsonTokenType.PropertyName &&
-                !scopes.Peek().Add(reader.GetString()!))
+            else if (reader.TokenType == JsonTokenType.PropertyName)
             {
-                throw new JsonException("Duplicate request property: " + reader.GetString());
+                string name = reader.GetString()!;
+                if (!scopes.Peek().Add(name)) throw new JsonException("Duplicate request property: " + name);
+                switch (name)
+                {
+                    case "nuGetBuildEffects": buildEffects = true; break;
+                    case "globalPropertiesToRemove": edgeMetadata = true; break;
+                    case "frameworkReferenceProfile": framework = true; break;
+                    case "globalPropertiesToAdd": incoming = true; break;
+                }
             }
         }
+        return (buildEffects, edgeMetadata, framework, incoming);
     }
     private static bool Identifier(string? value) => value is { Length: > 0 and <= 512 } &&
         value.Split('.').All(part => Microsoft.CodeAnalysis.CSharp.SyntaxFacts.IsValidIdentifier(part));

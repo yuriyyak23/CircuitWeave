@@ -4,7 +4,7 @@ using CircuitWeave.HWIR;
 
 namespace CircuitWeave.Backend.Circt;
 
-/// <summary>Candidate-only SystemVerilog for a single explicitly enabled synchronous register.</summary>
+/// <summary>Candidate-only SystemVerilog for validated, single-clock register graphs.</summary>
 public sealed class ClockedRegisterSystemVerilogEmitter
 {
     public string Emit(HwValidatedDesign candidate)
@@ -17,36 +17,118 @@ public sealed class ClockedRegisterSystemVerilogEmitter
         HwModule module = candidate.Design.Modules.Single();
         HwRegisterNode[] registers = module.Nodes.OfType<HwRegisterNode>().ToArray();
         HwOutputDriveNode[] outputs = module.Nodes.OfType<HwOutputDriveNode>().ToArray();
-        if (candidate.Design.Toolchain.HardwareLanguageProfile is "hwp-clocked-init-enable-v1" or "hwp-clocked-init-enable-phase-output-v1")
-            return EmitResetlessInitialCounter(candidate, module, registers, outputs);
-        if (registers.Length != 1 || outputs.Length != 1 || module.Nodes.Count != 2 || module.Ports.Count != 5 || module.Instances.Count != 0)
-            throw new InvalidDataException("Emitter requires exactly one register, one drive and five ports.");
-        HwRegisterNode reg = registers[0]; HwOutputDriveNode drive = outputs[0];
-        if (reg.EnablePolicy != HwRegisterEnablePolicy.ResetDominatesHold || reg.Enable is null || reg.Reset is null ||
-            reg.Type.Signedness != HwSignedness.Unsigned || reg.Type.FourState || reg.Type.Width is < 1 or > 64 ||
-            drive.Value != reg.Id || !ScalarCirctMlirLowerer.SafeName(module.Name) ||
-            module.Ports.Any(p => !ScalarCirctMlirLowerer.SafeName(p.Name)) || !ScalarCirctMlirLowerer.SafeName(reg.Id))
-            throw new InvalidDataException("Unsupported register policy, type or identity.");
-        HwPortContract Port(string name) => module.Ports.Single(p => p.Name == name);
-        HwPortContract clock = Port(reg.Clock); HwPortContract reset = Port(reg.Reset.Signal); HwPortContract enable = Port(reg.Enable);
-        HwPortContract input = Port(reg.NextValue); HwPortContract output = Port(drive.OutputPort);
-        if (clock.Kind != HwSignalKind.Clock || reset.Kind != HwSignalKind.Reset ||
-            enable.Kind != HwSignalKind.Data || enable.Direction != HwPortDirection.Input || enable.Type != new HwBitVectorType(1) ||
-            input.Kind != HwSignalKind.Data || input.Direction != HwPortDirection.Input || input.Type != reg.Type ||
-            output.Kind != HwSignalKind.Data || output.Direction != HwPortDirection.Output || output.Type != reg.Type ||
-            new[] { clock.Name, reset.Name, enable.Name, input.Name, output.Name, reg.Id }.Distinct(StringComparer.Ordinal).Count() != 6)
-            throw new InvalidDataException("Register ports must be distinct, direct and explicitly typed.");
-        StringBuilder text = new StringBuilder(); int width = reg.Type.Width;
-        text.AppendLine("// Candidate only; no source or cycle equivalence claim.");
+        if (candidate.Design.Toolchain.HardwareLanguageProfile == "hwp-clocked-sync-enable-v1")
+            return EmitSynchronousGraph(candidate, module, registers, outputs);
+        return EmitResetlessInitialCounter(candidate, module, registers, outputs);
+    }
+
+    private static string EmitSynchronousGraph(HwValidatedDesign candidate, HwModule module,
+        HwRegisterNode[] registers, HwOutputDriveNode[] outputs)
+    {
+        if (registers.Length == 0 || outputs.Length == 0 || module.Instances.Count != 0 ||
+            module.Ports.Any(p => p.Direction == HwPortDirection.InOut || p.Type.FourState ||
+                p.Type.Width is < 1 or > 64 || !ScalarCirctMlirLowerer.SafeName(p.Name)) ||
+            !ScalarCirctMlirLowerer.SafeName(module.Name) ||
+            module.Nodes.Any(n => !ScalarCirctMlirLowerer.SafeName(n.Id)))
+            throw new InvalidDataException("Clocked graph contains an unsupported port, node or instance.");
+
+        HwPortContract[] clocks = module.Ports.Where(p => p.Kind == HwSignalKind.Clock).ToArray();
+        if (clocks.Length != 1 || clocks[0].Direction != HwPortDirection.Input ||
+            module.Ports.Any(p => p.Kind is not (HwSignalKind.Clock or HwSignalKind.Reset or HwSignalKind.Data)))
+            throw new InvalidDataException("Clocked graph requires one explicit input clock and data/reset ports.");
+        string clock = clocks[0].Name;
+        foreach (HwRegisterNode register in registers)
+        {
+            if (register.Clock != clock || register.Enable is null ||
+                register.EnablePolicy != HwRegisterEnablePolicy.ResetDominatesHold || register.Reset is null ||
+                register.Reset.Kind != HwResetKind.Synchronous || register.Reset.Polarity != HwResetPolarity.ActiveHigh ||
+                register.Type.FourState ||
+                register.Type.Width is < 1 or > 64 || register.InitialValue is not null)
+                throw new InvalidDataException("Clocked graph register policy is unsupported.");
+            HwPortContract resetPort = module.Ports.SingleOrDefault(p => p.Name == register.Reset.Signal)
+                ?? throw new InvalidDataException("Clocked register reset port is missing.");
+            if (resetPort.Direction != HwPortDirection.Input || resetPort.Kind != HwSignalKind.Reset ||
+                resetPort.Type != new HwBitVectorType(1) ||
+                register.Reset.Value.Length != register.Type.Width || register.Reset.Value.Any(c => c is not ('0' or '1')))
+                throw new InvalidDataException("Clocked register reset contract is unsupported.");
+        }
+
+        // Structural validation has already proved single drivers, types and acyclicity.
+        // Declare every net before its continuous assignment so HWIR order is immaterial.
+        var logicNodes = module.Nodes.Where(n => n is HwOperationNode or HwMuxNode)
+            .OrderBy(n => n.Id, StringComparer.Ordinal).ToArray();
+        if (module.Nodes.Any(n => n is not (HwConstantNode or HwOperationNode or HwMuxNode or
+            HwRegisterNode or HwOutputDriveNode)))
+            throw new InvalidDataException("Unsupported node in synchronous graph.");
+
+        StringBuilder text = new();
+        text.AppendLine("// Candidate only; synchronous register graph lowering.");
         text.AppendLine("// canonical-hwir-sha256: " + candidate.CanonicalDigest);
-        text.AppendLine($"module {module.Name}(input logic {clock.Name}, input logic {reset.Name}, input logic {enable.Name}, input logic [{width - 1}:0] {input.Name}, output logic [{width - 1}:0] {output.Name});");
-        text.AppendLine($"  logic [{width - 1}:0] {reg.Id};");
-        text.AppendLine($"  assign {output.Name} = {reg.Id};");
-        text.AppendLine($"  always_ff @(posedge {clock.Name}) begin");
-        text.AppendLine($"    if ({reset.Name}) {reg.Id} <= {width}'b{reg.Reset.Value};");
-        text.AppendLine($"    else if ({enable.Name}) {reg.Id} <= {input.Name};");
-        text.AppendLine("  end"); text.AppendLine("endmodule");
+        string[] portDeclarations = module.Ports.Select(p =>
+            $"{(p.Direction == HwPortDirection.Output ? "output" : "input")} logic {(p.Type.Width == 1 ? "" : $"[{p.Type.Width - 1}:0] ")}{p.Name}").ToArray();
+        text.AppendLine($"module {module.Name}({string.Join(", ", portDeclarations)});");
+        foreach (HwRegisterNode register in registers.OrderBy(r => r.Id, StringComparer.Ordinal))
+            text.AppendLine($"  logic [{register.Type.Width - 1}:0] {register.Id};");
+
+        foreach (HwConstantNode constant in module.Nodes.OfType<HwConstantNode>().OrderBy(n => n.Id, StringComparer.Ordinal))
+        {
+            if (constant.BitPattern.Length != constant.Type.Width || constant.BitPattern.Any(c => c is not ('0' or '1')))
+                throw new InvalidDataException("Clocked graph constant is malformed.");
+            text.AppendLine($"  localparam logic [{constant.Type.Width - 1}:0] {constant.Id} = {constant.Type.Width}'b{constant.BitPattern};");
+        }
+
+        foreach (HwNode node in logicNodes)
+        {
+            int width = node is HwMuxNode mux ? mux.ResultType.Width : ((HwOperationNode)node).ResultType.Width;
+            text.AppendLine($"  wire [{width - 1}:0] {node.Id};");
+        }
+        foreach (HwNode node in logicNodes)
+        {
+            string expression = node is HwMuxNode mux
+                ? $"{mux.Condition} ? {mux.WhenTrue} : {mux.WhenFalse}"
+                : OperationExpression((HwOperationNode)node);
+            text.AppendLine($"  assign {node.Id} = {expression};");
+        }
+
+        foreach (HwRegisterNode register in registers.OrderBy(r => r.Id, StringComparer.Ordinal))
+        {
+            text.AppendLine($"  always_ff @(posedge {clock}) begin");
+            text.AppendLine($"    if ({register.Reset!.Signal}) {register.Id} <= {register.Type.Width}'b{register.Reset.Value};");
+            text.AppendLine($"    else if ({register.Enable}) {register.Id} <= {register.NextValue};");
+            text.AppendLine("  end");
+        }
+        foreach (HwOutputDriveNode drive in outputs.OrderBy(o => o.OutputPort, StringComparer.Ordinal))
+        {
+            text.AppendLine($"  assign {drive.OutputPort} = {drive.Value};");
+        }
+        text.AppendLine("endmodule");
         return text.ToString().Replace("\r\n", "\n", StringComparison.Ordinal);
+
+        static string OperationExpression(HwOperationNode operation)
+        {
+            string[] operands = operation.Operands.ToArray();
+            return operation.Opcode switch
+            {
+                "add" => $"{operands[0]} + {operands[1]}",
+                "sub" => $"{operands[0]} - {operands[1]}",
+                "mul" => $"{operands[0]} * {operands[1]}",
+                "and" => $"{operands[0]} & {operands[1]}",
+                "or" => $"{operands[0]} | {operands[1]}",
+                "xor" => $"{operands[0]} ^ {operands[1]}",
+                "not" => $"~{operands[0]}",
+                "eq" => $"({operands[0]} == {operands[1]})",
+                "lt_signed" => $"($signed({operands[0]}) < $signed({operands[1]}))",
+                "lt_unsigned" => $"({operands[0]} < {operands[1]})",
+                "mux" => $"({operands[0]} ? {operands[1]} : {operands[2]})",
+                "shl32_mask5" or "shl64_mask6" => $"{operands[0]} << {operands[1]}[{(operation.Opcode.EndsWith("32_mask5", StringComparison.Ordinal) ? 4 : 5)}:0]",
+                "lshr32_mask5" or "lshr64_mask6" => $"{operands[0]} >> {operands[1]}[{(operation.Opcode.EndsWith("32_mask5", StringComparison.Ordinal) ? 4 : 5)}:0]",
+                "ashr32_mask5" or "ashr64_mask6" => $"$signed({operands[0]}) >>> {operands[1]}[{(operation.Opcode.EndsWith("32_mask5", StringComparison.Ordinal) ? 4 : 5)}:0]",
+                "trunc" => $"{operands[0]}[{operation.ResultType.Width - 1}:0]",
+                "sext" => $"$signed({operands[0]})",
+                "zext" or "bitcast" => operands[0],
+                _ => throw new InvalidDataException($"Clocked graph opcode '{operation.Opcode}' has no RTL expression mapping.")
+            };
+        }
     }
 
     private static string EmitResetlessInitialCounter(HwValidatedDesign candidate, HwModule module,

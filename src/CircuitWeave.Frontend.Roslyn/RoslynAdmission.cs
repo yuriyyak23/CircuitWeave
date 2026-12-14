@@ -3,6 +3,7 @@ using System.Text;
 using CircuitWeave.Bindings;
 using CircuitWeave.Contracts;
 using CircuitWeave.Frontend;
+using CircuitWeave.Frontend.Roslyn.Behavioral;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -40,9 +41,7 @@ public static class RoslynCfgDiagnosticCodes
 }
 
 /// <summary>
-/// CFG plus IOperation effect gate for a deliberately SMALL, straight-line scalar
-/// language. Branches, loops (including constant-bounded loops), and phi/merges
-/// are refused until a differential interpreter can qualify their lowering.
+/// CFG and operation effect gate for bounded scalar functions.
 /// A positive report is not a provenance or equivalence verdict.
 /// </summary>
 public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
@@ -56,7 +55,14 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
         ControlFlowGraph? cfg, HardwareBindingEntry binding,
         IReadOnlyList<RoslynProjectCompilationNode>? projectGraph,
         CancellationToken cancellationToken = default)
+        => AnalyzeOwnedBody(method, body, cfg, binding, projectGraph, cancellationToken, out _);
+
+    internal HardwareAdmissionReport AnalyzeOwnedBody(IMethodSymbol method, IOperation body,
+        ControlFlowGraph? cfg, HardwareBindingEntry binding,
+        IReadOnlyList<RoslynProjectCompilationNode>? projectGraph,
+        CancellationToken cancellationToken, out BehavioralFunctionBoundary? function)
     {
+        function = null;
         ArgumentNullException.ThrowIfNull(method);
         ArgumentNullException.ThrowIfNull(body);
         ArgumentNullException.ThrowIfNull(binding);
@@ -146,8 +152,10 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
             return matches.Length == 1 ? matches[0].OriginalDefinition : null;
         }
 
+        bool useBehavioral = !RequiresDirectLowering(body, cancellationToken);
+        var ownedExpressions = new Dictionary<IMethodSymbol, IOperation>(SymbolEqualityComparer.Default);
         RoslynScalarEffectResult effects = new RoslynScalarEffectPreflight()
-            .Analyze(method, body, cancellationToken, ResolveProjectSource);
+            .AnalyzeCore(method, body, cancellationToken, ResolveProjectSource, useBehavioral);
         errors.AddRange(effects.Diagnostics);
         if (errors.Count != 0)
             return Report(errors, binding);
@@ -238,6 +246,18 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
                     }
                     if (!SymbolEqualityComparer.Default.Equals(current, method))
                     {
+                        // Only exact, same-compilation scalar expressions can be substituted.
+                        // Other helper bodies retain the bounded call-aware direct route.
+                        if (helperCompilation == model.Compilation &&
+                            helperBody is IBlockOperation { Operations: [IReturnOperation { ReturnedValue: { } expression }] } &&
+                            !RequiresDirectLowering(expression, cancellationToken))
+                            ownedExpressions.Add(current, expression);
+                        else if (useBehavioral)
+                        {
+                            useBehavioral = false;
+                            errors.AddRange(new RoslynScalarEffectPreflight()
+                                .Analyze(method, body, cancellationToken, ResolveProjectSource).Diagnostics);
+                        }
                         RoslynScalarEffectResult helperEffects = new RoslynScalarEffectPreflight()
                             .Analyze(current, helperBody, cancellationToken, ResolveProjectSource);
                         errors.AddRange(helperEffects.Diagnostics);
@@ -283,7 +303,23 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
              cfg.OriginalOperation.Syntax.Span != graph.OriginalOperation.Syntax.Span))
             Error(RoslynCfgDiagnosticCodes.CfgUnavailable, "Supplied CFG does not identify the owned method.");
 
-        if (graph is not null)
+        if (graph is not null && useBehavioral && errors.Count == 0)
+        {
+            if (graph.Blocks.Any(b => !b.IsReachable && (b.Operations.Length != 0 || b.BranchValue is not null)))
+                Error(RoslynCfgDiagnosticCodes.UnreachableCode, "The scalar CFG contains unreachable operations.");
+            else
+            {
+                var built = new RoslynBehavioralScalarControlFlowBuilder()
+                    .BuildPureAssignmentCfgCore(model.Compilation, method, false, cancellationToken, graph,
+                        ownedExpressions);
+                if (built.Boundary is null)
+                    Error(RoslynCfgDiagnosticCodes.UnprovenControlFlow,
+                        $"{built.RefusalCode}: {built.RefusalReason}");
+                else
+                    function = built.Boundary;
+            }
+        }
+        else if (graph is not null && !useBehavioral)
         {
             if (graph.Blocks.Length > 128)
                 Error(RoslynCfgDiagnosticCodes.Budget, "CFG exceeds the 128-block budget.");
@@ -436,19 +472,37 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
                 Error(RoslynCfgDiagnosticCodes.UnprovenControlFlow,
                     "Only straight-line returns, scalar conditional-expression returns, one or two exact assigned-local scalar branch merges, an initialized-local conditional update, up to four top-level early-return guards with a scalar fallthrough return, or exact guarded signed/unsigned word division and remainder profiles, a single statically bounded scalar for-loop recurrence, or one exact two-local recurrence under the same static loop bounds, a bounded depth-five direct if/else return tree, an exact bounded integral switch with one to four distinct direct-return or assigned-local cases and a final default, a switch expression with up to four distinct exact integral constants and a final discard, or a pure Boolean short-circuit expression are admitted.");
 
-            if (declaration.Body is not null)
-            {
-                ControlFlowAnalysis? flow = model.AnalyzeControlFlow(declaration.Body);
-                DataFlowAnalysis? data = model.AnalyzeDataFlow(declaration.Body);
-                if (!flow.Succeeded || flow.EndPointIsReachable)
-                    Error(RoslynCfgDiagnosticCodes.UnprovenControlFlow,
-                        "Not all source control-flow paths return.");
-                if (!data.Succeeded)
-                    Error(RoslynCfgDiagnosticCodes.DefiniteAssignment,
-                        "C# definite assignment could not be established.");
-            }
+        }
+        if (graph is not null && declaration.Body is not null)
+        {
+            ControlFlowAnalysis? flow = model.AnalyzeControlFlow(declaration.Body);
+            DataFlowAnalysis? data = model.AnalyzeDataFlow(declaration.Body);
+            if (!flow.Succeeded || flow.EndPointIsReachable)
+                Error(RoslynCfgDiagnosticCodes.UnprovenControlFlow,
+                    "Not all source control-flow paths return.");
+            if (!data.Succeeded)
+                Error(RoslynCfgDiagnosticCodes.DefiniteAssignment,
+                    "C# definite assignment could not be established.");
         }
         return Report(errors, binding);
+    }
+
+    // Choose the legacy profiles before lowering. A BIR refusal is always final.
+    private static bool RequiresDirectLowering(IOperation body, CancellationToken cancellationToken)
+    {
+        foreach (IOperation op in body.DescendantsAndSelf())
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (op is ILoopOperation or ITupleOperation or IFieldReferenceOperation
+                or ISwitchExpressionOperation or IVariableDeclaratorOperation { Symbol.IsConst: true }
+                or IBinaryOperation { OperatorKind: BinaryOperatorKind.Divide or BinaryOperatorKind.Remainder
+                    or BinaryOperatorKind.UnsignedRightShift }
+                or IConditionalOperation { Condition.ConstantValue.HasValue: true }
+                or IBinaryOperation { OperatorKind: BinaryOperatorKind.ConditionalAnd or BinaryOperatorKind.ConditionalOr,
+                    LeftOperand.ConstantValue.HasValue: true })
+                return true;
+        }
+        return false;
     }
 
     private static bool IsAssignedLocalBranchMerge(IOperation? body, ITypeSymbol returnType,

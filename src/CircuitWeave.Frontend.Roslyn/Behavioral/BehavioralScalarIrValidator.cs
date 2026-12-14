@@ -637,39 +637,8 @@ internal sealed class BehavioralScalarIrValidator(int maxInstructions = 256)
 
     private static bool SignatureValid(BehavioralInstruction i, Dictionary<string, BehavioralScalarType> values)
     {
-        bool Arity(int n) => i.Operands.Count == n;
-        BehavioralScalarType Operand(int n) => values[i.Operands[n]];
-        switch (i.Opcode)
-        {
-            case BehavioralOpcode.Argument: return Arity(0) && i.ConstantBits is null;
-            case BehavioralOpcode.Constant: return Arity(0);
-            case BehavioralOpcode.Copy: return Arity(1) && Operand(0) == i.Type;
-            case BehavioralOpcode.Convert: return Arity(1) && i.ConversionKind is { } conversion &&
-                BehavioralScalarOperationRules.IsConversionSignature(Operand(0), i.Type, conversion);
-            case BehavioralOpcode.Add:
-                return BehavioralScalarOperationRules.IsAddSignature(
-                    i.Operands.Select(operand => values[operand]).ToArray(), i.Type);
-            case BehavioralOpcode.Subtract: case BehavioralOpcode.Multiply:
-            case BehavioralOpcode.BitwiseAnd: case BehavioralOpcode.BitwiseOr: case BehavioralOpcode.BitwiseXor:
-                return Arity(2) && Operand(0) == Operand(1) && Operand(0) == i.Type && !i.Type.IsBoolean;
-            case BehavioralOpcode.ShiftLeft: case BehavioralOpcode.ShiftRight:
-                return Arity(2) && (i.Type.Width is 32 or 64) && Operand(0) == i.Type &&
-                    Operand(1) is { Width: 32, IsSigned: true, IsBoolean: false } count &&
-                    count.ClrType is "int" or "global::System.Int32" && !i.Type.IsBoolean;
-            case BehavioralOpcode.Equal: case BehavioralOpcode.NotEqual:
-                return Arity(2) && Operand(0) == Operand(1) && i.Type.IsBoolean && i.Type.Width == 1;
-            case BehavioralOpcode.LessThan: case BehavioralOpcode.LessThanOrEqual:
-            case BehavioralOpcode.GreaterThan: case BehavioralOpcode.GreaterThanOrEqual:
-                return Arity(2) && Operand(0) == Operand(1) && !Operand(0).IsBoolean && i.Type.IsBoolean && i.Type.Width == 1;
-            case BehavioralOpcode.UnaryPlus: case BehavioralOpcode.Negate: case BehavioralOpcode.OnesComplement:
-                return Arity(1) && Operand(0) == i.Type && !i.Type.IsBoolean;
-            case BehavioralOpcode.LogicalNot:
-                return Arity(1) && Operand(0).IsBoolean && i.Type.IsBoolean && i.Type.Width == 1;
-            case BehavioralOpcode.Select:
-                return Arity(3) && Operand(0).IsBoolean && Operand(0).Width == 1 &&
-                    Operand(1) == Operand(2) && Operand(1) == i.Type;
-            default: return false;
-        }
+        return BehavioralScalarOperationRules.HasValidSignature(i.Opcode,
+            i.Operands.Select(operand => values[operand]).ToArray(), i.Type);
     }
 
     private static bool InstructionMetadataValid(BehavioralInstruction instruction,

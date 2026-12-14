@@ -1,8 +1,7 @@
 namespace CircuitWeave.Frontend.Roslyn.Behavioral;
 
 /// <summary>
-/// Diagnostic view of a function's ordered input and result boundary.
-/// This is not a serialized contract and does not change any builder or production route.
+/// Ordered scalar input to an internal behavioral function.
 /// </summary>
 internal sealed record BehavioralFunctionParameter(int Ordinal, BehavioralScalarType Type);
 
@@ -19,14 +18,14 @@ internal sealed record BehavioralFunctionBodyBlock(string Id, IReadOnlyList<Beha
     BehavioralTerminatorKind TerminatorKind, string? Condition, string? TrueTarget, string? FalseTarget,
     IReadOnlyList<string> ReturnValues);
 
-/// <summary>Effect knowledge represented by this diagnostic projection.</summary>
+/// <summary>Effect knowledge established by the producer.</summary>
 internal enum BehavioralFunctionEffectStatus
 {
     NotEstablished,
     ProvenPure
 }
 
-/// <summary>Diagnostic shared view over current BIR forms; it does not attest source bytes or complete effects.</summary>
+/// <summary>Shared expression and CFG representation with explicit effect status.</summary>
 internal sealed record BehavioralFunctionBody(string EntryBlock,
     IReadOnlyList<BehavioralFunctionBodyBlock> Blocks, IReadOnlyList<BehavioralBlockArgument> BlockArguments,
     BehavioralFunctionEffectStatus EffectStatus);
@@ -57,12 +56,16 @@ internal static class BehavioralFunctionBoundaryAdapter
     public static BehavioralFunctionBoundary FromScalarExpression(BehavioralScalarFunction function)
     {
         ArgumentNullException.ThrowIfNull(function);
+        ArgumentNullException.ThrowIfNull(function.Parameters);
+        ArgumentNullException.ThrowIfNull(function.Instructions);
+        ArgumentNullException.ThrowIfNull(function.ReturnType);
+        ArgumentNullException.ThrowIfNull(function.ReturnValue);
         return new(
             function.ExactSymbol,
             function.SemanticTextSha256,
             Parameters(function.Parameters),
-            [new BehavioralFunctionResult(0, "return", function.ReturnType)],
-            [new BehavioralFunctionResultSelector(0, null, function.ReturnValue)],
+            Array.AsReadOnly(new[] { new BehavioralFunctionResult(0, "return", function.ReturnType) }),
+            Array.AsReadOnly(new[] { new BehavioralFunctionResultSelector(0, null, function.ReturnValue) }),
             ExpressionBody(function.Instructions, [function.ReturnValue]));
     }
 
@@ -70,6 +73,10 @@ internal static class BehavioralFunctionBoundaryAdapter
         BehavioralScalarControlFlowFunction function)
     {
         ArgumentNullException.ThrowIfNull(function);
+        ArgumentNullException.ThrowIfNull(function.Parameters);
+        ArgumentNullException.ThrowIfNull(function.Blocks);
+        ArgumentNullException.ThrowIfNull(function.BlockArguments);
+        ArgumentNullException.ThrowIfNull(function.ReturnType);
         BehavioralBasicBlock[] returnBlocks = function.Blocks
             .Where(block => block.Terminator.Kind == BehavioralTerminatorKind.Return)
             .ToArray();
@@ -82,41 +89,64 @@ internal static class BehavioralFunctionBoundaryAdapter
             function.ExactSymbol,
             function.SemanticTextSha256,
             Parameters(function.Parameters),
-            [new BehavioralFunctionResult(0, "return", function.ReturnType)],
-            returnBlocks.Select(block => new BehavioralFunctionResultSelector(
-                0, block.Id, block.Terminator.ReturnValue!)).ToArray(),
-            new BehavioralFunctionBody(function.EntryBlock, function.Blocks.Select(Project).ToArray(),
-                function.BlockArguments, BehavioralFunctionEffectStatus.NotEstablished));
+            Array.AsReadOnly(new[] { new BehavioralFunctionResult(0, "return", function.ReturnType) }),
+            Array.AsReadOnly(returnBlocks.Select(block => new BehavioralFunctionResultSelector(
+                0, block.Id, block.Terminator.ReturnValue!)).ToArray()),
+            new BehavioralFunctionBody(function.EntryBlock,
+                Array.AsReadOnly(function.Blocks.Select(Project).ToArray()),
+                FreezeBlockArguments(function.BlockArguments), BehavioralFunctionEffectStatus.NotEstablished));
     }
 
     public static BehavioralFunctionBoundary FromMultiResult(BehavioralMultiResultFunction function)
     {
         ArgumentNullException.ThrowIfNull(function);
+        ArgumentNullException.ThrowIfNull(function.Parameters);
+        ArgumentNullException.ThrowIfNull(function.Instructions);
+        ArgumentNullException.ThrowIfNull(function.Outputs);
         return new(
             function.ExactSymbol,
             function.SemanticTextSha256,
             Parameters(function.Parameters),
-            function.Outputs.Select(output => new BehavioralFunctionResult(
-                output.Ordinal, output.Name, output.Type)).ToArray(),
-            function.Outputs.Select(output => new BehavioralFunctionResultSelector(
-                output.Ordinal, null, output.Value)).ToArray(),
+            Array.AsReadOnly(function.Outputs.Select(output => new BehavioralFunctionResult(
+                output.Ordinal, output.Name, output.Type)).ToArray()),
+            Array.AsReadOnly(function.Outputs.Select(output => new BehavioralFunctionResultSelector(
+                output.Ordinal, null, output.Value)).ToArray()),
             ExpressionBody(function.Instructions, function.Outputs.OrderBy(output => output.Ordinal)
                 .Select(output => output.Value).ToArray()));
     }
 
     private static BehavioralFunctionBody ExpressionBody(IReadOnlyList<BehavioralInstruction> instructions,
         IReadOnlyList<string> returnValues) => new("entry",
-        [new BehavioralFunctionBodyBlock("entry", instructions, BehavioralTerminatorKind.Return,
-            null, null, null, returnValues)], [], BehavioralFunctionEffectStatus.NotEstablished);
+        Array.AsReadOnly([new BehavioralFunctionBodyBlock("entry", FreezeInstructions(instructions),
+            BehavioralTerminatorKind.Return, null, null, null, Array.AsReadOnly(returnValues.ToArray()))]),
+        Array.AsReadOnly(Array.Empty<BehavioralBlockArgument>()), BehavioralFunctionEffectStatus.NotEstablished);
 
     private static BehavioralFunctionBodyBlock Project(BehavioralBasicBlock block) =>
-        new(block.Id, block.Instructions, block.Terminator.Kind, block.Terminator.Condition,
+        new(block.Id, FreezeInstructions(block.Instructions), block.Terminator.Kind, block.Terminator.Condition,
             block.Terminator.TrueTarget, block.Terminator.FalseTarget,
-            block.Terminator.Kind == BehavioralTerminatorKind.Return && block.Terminator.ReturnValue is not null
-                ? [block.Terminator.ReturnValue] : []);
+            Array.AsReadOnly(block.Terminator.Kind == BehavioralTerminatorKind.Return && block.Terminator.ReturnValue is not null
+                ? [block.Terminator.ReturnValue] : Array.Empty<string>()));
 
     private static IReadOnlyList<BehavioralFunctionParameter> Parameters(
-        IReadOnlyList<BehavioralScalarType> parameters) => parameters
+        IReadOnlyList<BehavioralScalarType> parameters) => Array.AsReadOnly(parameters
         .Select((type, ordinal) => new BehavioralFunctionParameter(ordinal, type))
-        .ToArray();
+        .ToArray());
+
+    private static IReadOnlyList<BehavioralInstruction> FreezeInstructions(
+        IReadOnlyList<BehavioralInstruction> instructions) => Array.AsReadOnly(instructions
+        .Select(instruction => instruction with
+        {
+            Operands = Array.AsReadOnly(instruction.Operands.ToArray())
+        })
+        .ToArray());
+
+    private static IReadOnlyList<BehavioralBlockArgument> FreezeBlockArguments(
+        IReadOnlyList<BehavioralBlockArgument> arguments) => Array.AsReadOnly(arguments
+        .Select(argument => argument with
+        {
+            IncomingByPredecessor = new System.Collections.ObjectModel.ReadOnlyDictionary<string, string>(
+                argument.IncomingByPredecessor.ToDictionary(pair => pair.Key, pair => pair.Value,
+                    StringComparer.Ordinal))
+        })
+        .ToArray());
 }

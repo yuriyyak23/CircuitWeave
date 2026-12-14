@@ -5,15 +5,20 @@ using Microsoft.CodeAnalysis.Operations;
 
 namespace CircuitWeave.Frontend.Roslyn.Behavioral;
 
-/// <summary>Shared typed lowering for pure built-in scalar Roslyn operations in diagnostic BIR paths.</summary>
+/// <summary>Shared typed lowering of built-in scalar operations and owned pure helpers.</summary>
 internal sealed class BehavioralScalarExpressionLowerer(
     Func<BehavioralOpcode, IReadOnlyList<string>, BehavioralScalarType, IOperation,
         BigInteger?, int?, BehavioralConversionKind?, string> emit,
     Dictionary<ILocalSymbol, string> locals,
     Dictionary<IParameterSymbol, string> arguments,
     CancellationToken cancellationToken,
-    Dictionary<CaptureId, (string Value, BehavioralScalarType Type)>? captures = null)
+    Dictionary<CaptureId, (string Value, BehavioralScalarType Type)>? captures = null,
+    IReadOnlyDictionary<IMethodSymbol, IOperation>? ownedExpressions = null,
+    int expansionDepth = 0,
+    HashSet<IMethodSymbol>? activeMethods = null)
 {
+    private const int MaxOwnedHelperDepth = 8;
+
     public string Lower(IOperation operation)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -52,69 +57,125 @@ internal sealed class BehavioralScalarExpressionLowerer(
             case IConversionOperation conversion when conversion.Conversion.IsIdentity &&
                 SymbolEqualityComparer.Default.Equals(conversion.Operand.Type, conversion.Type):
                 return emit(BehavioralOpcode.Copy, [Lower(conversion.Operand)], type, conversion, null, null, null);
-            case IConversionOperation conversion when conversion.Conversion.IsNumeric && conversion.OperatorMethod is null &&
-                !conversion.IsChecked && conversion.Operand.Type is not null &&
-                RoslynBehavioralScalarBuilder.ScalarType(conversion.Operand.Type) is { IsBoolean: false } sourceType && !type.IsBoolean:
+            case IConversionOperation conversion when BehavioralScalarOperationRules.TryGetBuiltInConversion(
+                conversion, out _, out _, out BehavioralConversionKind kind):
             {
-                BehavioralConversionKind kind = type.Width > sourceType.Width
-                    ? sourceType.IsSigned ? BehavioralConversionKind.SignExtend : BehavioralConversionKind.ZeroExtend
-                    : type.Width < sourceType.Width
-                        ? BehavioralConversionKind.Truncate
-                        : BehavioralConversionKind.Reinterpret;
                 return emit(BehavioralOpcode.Convert, [Lower(conversion.Operand)], type, conversion, null, null, kind);
             }
             case IConditionalOperation conditional when conditional.IsRef is false && ConditionalArmsMatch(conditional):
+            {
+                BehavioralScalarType? conditionType = RoslynBehavioralScalarBuilder.ScalarType(conditional.Condition.Type);
+                BehavioralScalarType? trueType = RoslynBehavioralScalarBuilder.ScalarType(conditional.WhenTrue!.Type);
+                BehavioralScalarType? falseType = RoslynBehavioralScalarBuilder.ScalarType(conditional.WhenFalse!.Type);
+                if (conditionType is null || trueType is null || falseType is null ||
+                    !BehavioralScalarOperationRules.HasValidSignature(BehavioralOpcode.Select,
+                        [conditionType, trueType, falseType], type))
+                    throw new BehavioralExpressionRefusalException("Conditional selection has no defined signature in the scalar semantic catalog.");
                 return emit(BehavioralOpcode.Select,
                     [Lower(conditional.Condition), Lower(conditional.WhenTrue!), Lower(conditional.WhenFalse!)],
                     type, conditional, null, null, null);
+            }
+            case IInvocationOperation invocation:
+                return LowerOwnedPureHelper(invocation);
             case IBinaryOperation binary when binary.OperatorMethod is null && !binary.IsChecked:
             {
-                BehavioralOpcode? opcode = binary.OperatorKind switch
-                {
-                    BinaryOperatorKind.Add => BehavioralOpcode.Add,
-                    BinaryOperatorKind.Subtract => BehavioralOpcode.Subtract,
-                    BinaryOperatorKind.Multiply => BehavioralOpcode.Multiply,
-                    BinaryOperatorKind.LeftShift => BehavioralOpcode.ShiftLeft,
-                    BinaryOperatorKind.RightShift => BehavioralOpcode.ShiftRight,
-                    BinaryOperatorKind.And => BehavioralOpcode.BitwiseAnd,
-                    BinaryOperatorKind.Or => BehavioralOpcode.BitwiseOr,
-                    BinaryOperatorKind.ExclusiveOr => BehavioralOpcode.BitwiseXor,
-                    BinaryOperatorKind.Equals => BehavioralOpcode.Equal,
-                    BinaryOperatorKind.NotEquals => BehavioralOpcode.NotEqual,
-                    BinaryOperatorKind.LessThan => BehavioralOpcode.LessThan,
-                    BinaryOperatorKind.LessThanOrEqual => BehavioralOpcode.LessThanOrEqual,
-                    BinaryOperatorKind.GreaterThan => BehavioralOpcode.GreaterThan,
-                    BinaryOperatorKind.GreaterThanOrEqual => BehavioralOpcode.GreaterThanOrEqual,
-                    _ => null
-                };
-                if (opcode is null || binary.LeftOperand.Type is null || binary.RightOperand.Type is null)
+                if (!BehavioralScalarOperationRules.TryGetBinaryOpcode(binary.OperatorKind, out BehavioralOpcode opcode) ||
+                    binary.LeftOperand.Type is null || binary.RightOperand.Type is null)
                     throw new BehavioralExpressionRefusalException("Unsupported binary operation, overload, or mixed-width operands.");
-                if (opcode is BehavioralOpcode.ShiftLeft or BehavioralOpcode.ShiftRight)
-                {
-                    if (!SymbolEqualityComparer.Default.Equals(binary.LeftOperand.Type, binary.Type) ||
-                        binary.RightOperand.Type.SpecialType != SpecialType.System_Int32 || type.Width is not (32 or 64))
-                        throw new BehavioralExpressionRefusalException("Only built-in int32-count shifts over int32/int64 values are supported.");
-                    return emit(opcode.Value, [Lower(binary.LeftOperand), Lower(binary.RightOperand)], type, binary, null, null, null);
-                }
-                if (!SymbolEqualityComparer.Default.Equals(binary.LeftOperand.Type, binary.RightOperand.Type))
-                    throw new BehavioralExpressionRefusalException("Unsupported binary operation, overload, or mixed-width operands.");
-                return emit(opcode.Value, [Lower(binary.LeftOperand), Lower(binary.RightOperand)], type, binary, null, null, null);
+                BehavioralScalarType? left = RoslynBehavioralScalarBuilder.ScalarType(binary.LeftOperand.Type);
+                BehavioralScalarType? right = RoslynBehavioralScalarBuilder.ScalarType(binary.RightOperand.Type);
+                if (left is null || right is null ||
+                    !BehavioralScalarOperationRules.HasValidSignature(opcode, [left, right], type))
+                    throw new BehavioralExpressionRefusalException("Binary operation has no defined signature in the scalar semantic catalog.");
+                return emit(opcode, [Lower(binary.LeftOperand), Lower(binary.RightOperand)], type, binary, null, null, null);
             }
             case IUnaryOperation unary when unary.OperatorMethod is null && !unary.IsChecked:
             {
-                BehavioralOpcode? opcode = unary.OperatorKind switch
-                {
-                    UnaryOperatorKind.Plus => BehavioralOpcode.UnaryPlus,
-                    UnaryOperatorKind.Minus => BehavioralOpcode.Negate,
-                    UnaryOperatorKind.BitwiseNegation => BehavioralOpcode.OnesComplement,
-                    UnaryOperatorKind.Not => BehavioralOpcode.LogicalNot,
-                    _ => null
-                };
-                if (opcode is null) throw new BehavioralExpressionRefusalException("Unsupported unary operation or overload.");
-                return emit(opcode.Value, [Lower(unary.Operand)], type, unary, null, null, null);
+                if (!BehavioralScalarOperationRules.TryGetUnaryOpcode(unary.OperatorKind, out BehavioralOpcode opcode) ||
+                    unary.Operand.Type is null || RoslynBehavioralScalarBuilder.ScalarType(unary.Operand.Type) is not { } operandType ||
+                    !BehavioralScalarOperationRules.HasValidSignature(opcode, [operandType], type))
+                    throw new BehavioralExpressionRefusalException("Unsupported unary operation or overload.");
+                return emit(opcode, [Lower(unary.Operand)], type, unary, null, null, null);
             }
             default:
                 throw new BehavioralExpressionRefusalException($"Unsupported operation kind {operation.Kind}.");
+        }
+    }
+
+    private string LowerOwnedPureHelper(IInvocationOperation invocation)
+    {
+        IMethodSymbol method = invocation.TargetMethod;
+        if (ownedExpressions is null || invocation.Instance is not null || expansionDepth >= MaxOwnedHelperDepth ||
+            method.IsStatic is false || method.IsGenericMethod || method.IsAsync || method.IsAbstract ||
+            method.IsVirtual || method.IsOverride || method.ReturnsVoid || method.Parameters.Length != invocation.Arguments.Length ||
+            method.Parameters.Any(parameter => parameter.RefKind != RefKind.None ||
+                RoslynBehavioralScalarBuilder.ScalarType(parameter.Type) is null) ||
+            activeMethods?.Contains(method) == true)
+            throw new BehavioralExpressionRefusalException("Call target is outside the exact owned bounded pure-helper closure.");
+
+        IOperation? expression = null;
+        foreach (var pair in ownedExpressions)
+            if (SymbolEqualityComparer.Default.Equals(pair.Key, method))
+            {
+                expression = pair.Value;
+                break;
+            }
+        if (expression is null)
+            throw new BehavioralExpressionRefusalException("Call target has no exact owned helper expression.");
+
+        IOperation?[] argumentValues = new IOperation?[method.Parameters.Length];
+        foreach (IArgumentOperation argument in invocation.Arguments.OrderBy(argument => argument.Syntax.SpanStart))
+        {
+            if (argument.Parameter is null || argument.ArgumentKind != ArgumentKind.Explicit ||
+                argument.Parameter.Ordinal < 0 || argument.Parameter.Ordinal >= argumentValues.Length ||
+                !SymbolEqualityComparer.Default.Equals(argument.Parameter,
+                    method.Parameters[argument.Parameter.Ordinal]) ||
+                argumentValues[argument.Parameter.Ordinal] is not null || argument.Parameter.RefKind != RefKind.None)
+                throw new BehavioralExpressionRefusalException("Helper arguments must bind exactly once to ordinary value parameters.");
+            argumentValues[argument.Parameter.Ordinal] = argument.Value;
+        }
+        if (argumentValues.Any(argument => argument is null))
+            throw new BehavioralExpressionRefusalException("Optional or omitted helper arguments are unsupported.");
+
+        // Evaluate in source argument order, then bind the converted values by exact parameter ordinal.
+        var bound = new Dictionary<IParameterSymbol, string>(SymbolEqualityComparer.Default);
+        foreach (IArgumentOperation argument in invocation.Arguments.OrderBy(argument => argument.Syntax.SpanStart))
+        {
+            IParameterSymbol parameter = argument.Parameter!;
+            string value = Lower(argument.Value);
+            if (argument.Value.Type is null || RoslynBehavioralScalarBuilder.ScalarType(argument.Value.Type) !=
+                RoslynBehavioralScalarBuilder.ScalarType(parameter.Type))
+                throw new BehavioralExpressionRefusalException("Helper argument conversion does not match the declared scalar parameter type.");
+            bound.Add(parameter, value);
+        }
+
+        if (expression is null || expression.Type is null ||
+            !SymbolEqualityComparer.Default.Equals(expression.Type, method.ReturnType) ||
+            RoslynBehavioralScalarBuilder.ScalarType(expression.Type) != RoslynBehavioralScalarBuilder.ScalarType(invocation.Type))
+            throw new BehavioralExpressionRefusalException("Owned helper must have one scalar expression return with the exact result type.");
+
+        var previous = new Dictionary<IParameterSymbol, (bool Present, string? Value)>(SymbolEqualityComparer.Default);
+        foreach (var binding in bound)
+        {
+            previous[binding.Key] = arguments.TryGetValue(binding.Key, out string? prior) ? (true, prior) : (false, null);
+            arguments[binding.Key] = binding.Value;
+        }
+        HashSet<IMethodSymbol> active = activeMethods ?? new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
+        active.Add(method);
+        try
+        {
+            var nested = new BehavioralScalarExpressionLowerer(emit, locals, arguments, cancellationToken,
+                captures, ownedExpressions, expansionDepth + 1, active);
+            return nested.Lower(expression);
+        }
+        finally
+        {
+            active.Remove(method);
+            foreach (var binding in previous)
+            {
+                if (binding.Value.Present) arguments[binding.Key] = binding.Value.Value!;
+                else arguments.Remove(binding.Key);
+            }
         }
     }
 

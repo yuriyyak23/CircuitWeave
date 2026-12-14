@@ -157,11 +157,12 @@ public static class CSharpHlsSemanticRequestFactoryV1
                 new CSharpHlsCompanionPayloadV1(context.CompanionSha256.ToLowerInvariant(),
                     Convert.ToBase64String(context.CompanionBytes)), expectedCaptureSha256.ToLowerInvariant());
             byte[] requestBytes = CSharpHlsRequestReaderV2.SerializeCanonical(request);
-            CSharpHlsRequestResultV2 validation = CSharpHlsRequestReaderV2.Read(requestBytes, Sha256(requestBytes));
+            string requestSha256 = Sha256(requestBytes);
+            CSharpHlsRequestResultV2 validation = CSharpHlsRequestReaderV2.Read(requestBytes, requestSha256);
             if (validation.Status != "Ready")
                 return Refuse(validation.Code, validation.Message);
             return new("Ready", "CWHLS2000", "Canonical semantic HLS request created from the pinned capture.",
-                Sha256(requestBytes), requestBytes);
+                requestSha256, requestBytes);
         }
         catch (Exception ex) when (ex is JsonException or InvalidDataException or ArgumentException or FormatException or CryptographicException)
         {

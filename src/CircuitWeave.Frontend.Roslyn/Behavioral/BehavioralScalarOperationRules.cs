@@ -1,48 +1,160 @@
+using System;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.Operations;
+
 namespace CircuitWeave.Frontend.Roslyn.Behavioral;
 
-/// <summary>Known scalar operation properties; this is not an admission or scheduling catalog.</summary>
+[Flags]
+internal enum BehavioralScalarProfile { None = 0, Combinational = 1 }
+internal enum BehavioralScalarEffectKind { None, StateRead, StateWrite, MemoryRead, MemoryWrite, ControlFlow }
+internal enum BehavioralScalarOverflowSemantics { NotApplicable, Wrap, Checked, Unknown }
+internal enum BehavioralScalarFaultSemantics { None, Overflow, DivideByZero, Bounds, Unknown }
+
+/// <summary>Semantic facts for one operation family. Presence in the catalog does not imply admission.</summary>
 internal sealed record BehavioralScalarOperationProperties(
     BehavioralOpcode Opcode,
     int OperandCount,
     int ResultCount,
-    bool HasExplicitStateOrMemoryEffects,
-    bool OverflowSemanticsEncoded,
-    bool FaultSemanticsEncoded,
-    bool ProductionProfileAdmission);
+    BehavioralScalarEffectKind Effects,
+    BehavioralScalarOverflowSemantics Overflow,
+    BehavioralScalarFaultSemantics Faults,
+    BehavioralScalarProfile Profiles,
+    bool HasImplementedHwirMaterialization,
+    bool MasksShiftCountByOperandWidth = false);
 
-/// <summary>
-/// Shared, deliberately partial typed rules for the initial Add/Convert compatibility rows.
-/// Source overflow/fault context and production profile admission remain outside this table.
-/// </summary>
 internal static class BehavioralScalarOperationRules
 {
     private static readonly IReadOnlyDictionary<BehavioralOpcode, BehavioralScalarOperationProperties> Properties =
         new Dictionary<BehavioralOpcode, BehavioralScalarOperationProperties>
         {
-            [BehavioralOpcode.Add] = new(BehavioralOpcode.Add, 2, 1,
-                HasExplicitStateOrMemoryEffects: false,
-                OverflowSemanticsEncoded: false,
-                FaultSemanticsEncoded: false,
-                ProductionProfileAdmission: false),
-            [BehavioralOpcode.Convert] = new(BehavioralOpcode.Convert, 1, 1,
-                HasExplicitStateOrMemoryEffects: false,
-                OverflowSemanticsEncoded: false,
-                FaultSemanticsEncoded: false,
-                ProductionProfileAdmission: false)
+            [BehavioralOpcode.Argument] = Pure(BehavioralOpcode.Argument, 0, BehavioralScalarProfile.Combinational),
+            [BehavioralOpcode.Constant] = Pure(BehavioralOpcode.Constant, 0, BehavioralScalarProfile.Combinational),
+            [BehavioralOpcode.Copy] = Pure(BehavioralOpcode.Copy, 1, BehavioralScalarProfile.Combinational),
+            [BehavioralOpcode.Convert] = Pure(BehavioralOpcode.Convert, 1, BehavioralScalarProfile.Combinational),
+            [BehavioralOpcode.Add] = Wrapping(BehavioralOpcode.Add, 2),
+            [BehavioralOpcode.Subtract] = Wrapping(BehavioralOpcode.Subtract, 2),
+            [BehavioralOpcode.Multiply] = Wrapping(BehavioralOpcode.Multiply, 2),
+            [BehavioralOpcode.ShiftLeft] = Shift(BehavioralOpcode.ShiftLeft),
+            [BehavioralOpcode.ShiftRight] = Shift(BehavioralOpcode.ShiftRight),
+            [BehavioralOpcode.BitwiseAnd] = Pure(BehavioralOpcode.BitwiseAnd, 2, BehavioralScalarProfile.Combinational),
+            [BehavioralOpcode.BitwiseOr] = Pure(BehavioralOpcode.BitwiseOr, 2, BehavioralScalarProfile.Combinational),
+            [BehavioralOpcode.BitwiseXor] = Pure(BehavioralOpcode.BitwiseXor, 2, BehavioralScalarProfile.Combinational),
+            [BehavioralOpcode.Equal] = Pure(BehavioralOpcode.Equal, 2, BehavioralScalarProfile.Combinational),
+            [BehavioralOpcode.NotEqual] = Pure(BehavioralOpcode.NotEqual, 2, BehavioralScalarProfile.Combinational),
+            [BehavioralOpcode.LessThan] = Pure(BehavioralOpcode.LessThan, 2, BehavioralScalarProfile.Combinational),
+            [BehavioralOpcode.LessThanOrEqual] = Pure(BehavioralOpcode.LessThanOrEqual, 2, BehavioralScalarProfile.Combinational),
+            [BehavioralOpcode.GreaterThan] = Pure(BehavioralOpcode.GreaterThan, 2, BehavioralScalarProfile.Combinational),
+            [BehavioralOpcode.GreaterThanOrEqual] = Pure(BehavioralOpcode.GreaterThanOrEqual, 2, BehavioralScalarProfile.Combinational),
+            [BehavioralOpcode.UnaryPlus] = Pure(BehavioralOpcode.UnaryPlus, 1, BehavioralScalarProfile.Combinational),
+            [BehavioralOpcode.Negate] = Wrapping(BehavioralOpcode.Negate, 1),
+            [BehavioralOpcode.OnesComplement] = Pure(BehavioralOpcode.OnesComplement, 1, BehavioralScalarProfile.Combinational),
+            [BehavioralOpcode.LogicalNot] = Pure(BehavioralOpcode.LogicalNot, 1, BehavioralScalarProfile.Combinational),
+            [BehavioralOpcode.Select] = Pure(BehavioralOpcode.Select, 3, BehavioralScalarProfile.Combinational)
         };
 
     public static bool TryGetProperties(BehavioralOpcode opcode,
         out BehavioralScalarOperationProperties? properties) => Properties.TryGetValue(opcode, out properties);
 
+    public static bool TryGetBinaryOpcode(BinaryOperatorKind kind, out BehavioralOpcode opcode)
+    {
+        opcode = kind switch
+        {
+            BinaryOperatorKind.Add => BehavioralOpcode.Add,
+            BinaryOperatorKind.Subtract => BehavioralOpcode.Subtract,
+            BinaryOperatorKind.Multiply => BehavioralOpcode.Multiply,
+            BinaryOperatorKind.LeftShift => BehavioralOpcode.ShiftLeft,
+            BinaryOperatorKind.RightShift => BehavioralOpcode.ShiftRight,
+            BinaryOperatorKind.And => BehavioralOpcode.BitwiseAnd,
+            BinaryOperatorKind.Or => BehavioralOpcode.BitwiseOr,
+            BinaryOperatorKind.ExclusiveOr => BehavioralOpcode.BitwiseXor,
+            BinaryOperatorKind.Equals => BehavioralOpcode.Equal,
+            BinaryOperatorKind.NotEquals => BehavioralOpcode.NotEqual,
+            BinaryOperatorKind.LessThan => BehavioralOpcode.LessThan,
+            BinaryOperatorKind.LessThanOrEqual => BehavioralOpcode.LessThanOrEqual,
+            BinaryOperatorKind.GreaterThan => BehavioralOpcode.GreaterThan,
+            BinaryOperatorKind.GreaterThanOrEqual => BehavioralOpcode.GreaterThanOrEqual,
+            _ => default
+        };
+        return kind is BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or BinaryOperatorKind.Multiply or
+            BinaryOperatorKind.LeftShift or BinaryOperatorKind.RightShift or BinaryOperatorKind.And or
+            BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr or BinaryOperatorKind.Equals or
+            BinaryOperatorKind.NotEquals or BinaryOperatorKind.LessThan or BinaryOperatorKind.LessThanOrEqual or
+            BinaryOperatorKind.GreaterThan or BinaryOperatorKind.GreaterThanOrEqual;
+    }
+
+    public static bool TryGetUnaryOpcode(UnaryOperatorKind kind, out BehavioralOpcode opcode)
+    {
+        opcode = kind switch
+        {
+            UnaryOperatorKind.Plus => BehavioralOpcode.UnaryPlus,
+            UnaryOperatorKind.Minus => BehavioralOpcode.Negate,
+            UnaryOperatorKind.BitwiseNegation => BehavioralOpcode.OnesComplement,
+            UnaryOperatorKind.Not => BehavioralOpcode.LogicalNot,
+            _ => default
+        };
+        return kind is UnaryOperatorKind.Plus or UnaryOperatorKind.Minus or
+            UnaryOperatorKind.BitwiseNegation or UnaryOperatorKind.Not;
+    }
+
+    public static bool TryGetBuiltInConversion(IConversionOperation conversion,
+        out BehavioralScalarType source, out BehavioralScalarType destination,
+        out BehavioralConversionKind kind)
+    {
+        source = null!;
+        destination = null!;
+        kind = default;
+        if (conversion.OperatorMethod is not null || conversion.IsChecked ||
+            !conversion.Conversion.IsNumeric || conversion.Operand.Type is null || conversion.Type is null ||
+            RoslynBehavioralScalarBuilder.ScalarType(conversion.Operand.Type) is not { IsBoolean: false } sourceType ||
+            RoslynBehavioralScalarBuilder.ScalarType(conversion.Type) is not { IsBoolean: false } destinationType ||
+            !TryGetConversionKind(sourceType, destinationType, out BehavioralConversionKind conversionKind))
+            return false;
+        source = sourceType;
+        destination = destinationType;
+        kind = conversionKind;
+        return true;
+    }
+
+    public static bool HasValidSignature(BehavioralOpcode opcode,
+        IReadOnlyList<BehavioralScalarType> operands, BehavioralScalarType result)
+    {
+        if (!Properties.TryGetValue(opcode, out BehavioralScalarOperationProperties? properties) ||
+            operands.Count != properties.OperandCount)
+            return false;
+        BehavioralScalarType a = operands.Count > 0 ? operands[0] : result;
+        BehavioralScalarType b = operands.Count > 1 ? operands[1] : result;
+        return opcode switch
+        {
+            BehavioralOpcode.Argument or BehavioralOpcode.Constant => operands.Count == 0,
+            BehavioralOpcode.Copy => a == result,
+            BehavioralOpcode.UnaryPlus => a == result && !result.IsBoolean,
+            BehavioralOpcode.Convert => IsConversionSignature(a, result,
+                result.Width > a.Width ? (a.IsSigned ? BehavioralConversionKind.SignExtend : BehavioralConversionKind.ZeroExtend) :
+                result.Width < a.Width ? BehavioralConversionKind.Truncate : BehavioralConversionKind.Reinterpret),
+            BehavioralOpcode.Add => IsAddSignature(operands, result),
+            BehavioralOpcode.Subtract or BehavioralOpcode.Multiply or BehavioralOpcode.BitwiseAnd or
+                BehavioralOpcode.BitwiseOr or BehavioralOpcode.BitwiseXor => a == b && b == result &&
+                (opcode is BehavioralOpcode.BitwiseAnd or BehavioralOpcode.BitwiseOr or BehavioralOpcode.BitwiseXor || !result.IsBoolean),
+            BehavioralOpcode.ShiftLeft or BehavioralOpcode.ShiftRight => a == result && !result.IsBoolean &&
+                (result.Width is 32 or 64) && b.Width == 32 && !b.IsBoolean &&
+                (b.ClrType is "int" or "global::System.Int32"),
+            BehavioralOpcode.Equal or BehavioralOpcode.NotEqual => a == b && result.IsBoolean && result.Width == 1,
+            BehavioralOpcode.LessThan or BehavioralOpcode.LessThanOrEqual or BehavioralOpcode.GreaterThan or
+                BehavioralOpcode.GreaterThanOrEqual => a == b && !a.IsBoolean && result.IsBoolean && result.Width == 1,
+            BehavioralOpcode.Negate or BehavioralOpcode.OnesComplement => a == result && !result.IsBoolean,
+            BehavioralOpcode.LogicalNot => a == result && result.IsBoolean && result.Width == 1,
+            BehavioralOpcode.Select => a.IsBoolean && a.Width == 1 && b == operands[2] && b == result,
+            _ => false
+        };
+    }
+
     public static bool IsAddSignature(IReadOnlyList<BehavioralScalarType> operands,
-        BehavioralScalarType result) =>
-        operands.Count == Properties[BehavioralOpcode.Add].OperandCount &&
-        operands[0] == operands[1] && operands[0] == result && !result.IsBoolean;
+        BehavioralScalarType result) => operands.Count == 2 && operands[0] == operands[1] &&
+        operands[0] == result && !result.IsBoolean;
 
     public static bool TryGetConversionKind(BehavioralScalarType source,
         BehavioralScalarType destination, out BehavioralConversionKind kind)
     {
-        kind = default;
         kind = destination.Width > source.Width
             ? source.IsSigned ? BehavioralConversionKind.SignExtend : BehavioralConversionKind.ZeroExtend
             : destination.Width < source.Width
@@ -56,4 +168,19 @@ internal static class BehavioralScalarOperationRules
         bool allowBooleanBitConversion = false) =>
         (allowBooleanBitConversion || !source.IsBoolean && !destination.IsBoolean) &&
         TryGetConversionKind(source, destination, out BehavioralConversionKind expected) && kind == expected;
+
+    private static BehavioralScalarOperationProperties Pure(BehavioralOpcode opcode, int arity,
+        BehavioralScalarProfile profiles) => new(opcode, arity, 1, BehavioralScalarEffectKind.None,
+        BehavioralScalarOverflowSemantics.NotApplicable, BehavioralScalarFaultSemantics.None, profiles,
+        HasImplementedHwirMaterialization: true);
+
+    private static BehavioralScalarOperationProperties Wrapping(BehavioralOpcode opcode, int arity) =>
+        new(opcode, arity, 1, BehavioralScalarEffectKind.None, BehavioralScalarOverflowSemantics.Wrap,
+            BehavioralScalarFaultSemantics.None, BehavioralScalarProfile.Combinational,
+            HasImplementedHwirMaterialization: true);
+
+    private static BehavioralScalarOperationProperties Shift(BehavioralOpcode opcode) =>
+        new(opcode, 2, 1, BehavioralScalarEffectKind.None, BehavioralScalarOverflowSemantics.NotApplicable,
+            BehavioralScalarFaultSemantics.None, BehavioralScalarProfile.Combinational,
+            HasImplementedHwirMaterialization: true, MasksShiftCountByOperandWidth: true);
 }

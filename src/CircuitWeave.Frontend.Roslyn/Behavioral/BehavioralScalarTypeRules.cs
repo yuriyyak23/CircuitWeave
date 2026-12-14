@@ -1,3 +1,5 @@
+using Microsoft.CodeAnalysis;
+
 namespace CircuitWeave.Frontend.Roslyn.Behavioral;
 
 /// <summary>
@@ -6,6 +8,11 @@ namespace CircuitWeave.Frontend.Roslyn.Behavioral;
 /// </summary>
 internal static class BehavioralScalarTypeRules
 {
+    public static bool IsSupportedArithmeticSourceType(ITypeSymbol? type) => type?.SpecialType is
+        SpecialType.System_Boolean or SpecialType.System_Byte or SpecialType.System_SByte or
+        SpecialType.System_Int16 or SpecialType.System_UInt16 or SpecialType.System_Int32 or
+        SpecialType.System_UInt32 or SpecialType.System_Int64 or SpecialType.System_UInt64;
+
     public static bool IsCanonical(BehavioralScalarType? type)
     {
         if (type is null) return false;

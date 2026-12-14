@@ -20,6 +20,11 @@ public sealed class RoslynScalarEffectPreflight
     public RoslynScalarEffectResult Analyze(IMethodSymbol method, IOperation body,
         CancellationToken cancellationToken = default,
         Func<IMethodSymbol, IMethodSymbol?>? projectSourceResolver = null)
+        => AnalyzeCore(method, body, cancellationToken, projectSourceResolver, false);
+
+    internal RoslynScalarEffectResult AnalyzeCore(IMethodSymbol method, IOperation body,
+        CancellationToken cancellationToken, Func<IMethodSymbol, IMethodSymbol?>? projectSourceResolver,
+        bool requireBehavioralCfg)
     {
         ArgumentNullException.ThrowIfNull(method);
         ArgumentNullException.ThrowIfNull(body);
@@ -244,6 +249,11 @@ public sealed class RoslynScalarEffectPreflight
                         Error("HWR0409", "Switch constant pattern must be a built-in integral constant.", operation);
                     break;
                 case IConditionalOperation conditional:
+                    // The owned SSA builder proves joins and all return paths. Visit both
+                    // arms below so this exemption never skips checking their effects.
+                    if (requireBehavioralCfg && conditional.Syntax is IfStatementSyntax &&
+                        conditional.Condition.Type?.SpecialType == SpecialType.System_Boolean)
+                        break;
                     bool directIfReturn = conditional.Syntax is IfStatementSyntax &&
                         Scalar(method.ReturnType) &&
                         RoslynScalarOperationFacts.TryGetDirectIfReturnTree(conditional,

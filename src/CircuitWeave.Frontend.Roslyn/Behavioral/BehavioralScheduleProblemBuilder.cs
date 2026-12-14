@@ -1,0 +1,158 @@
+using CircuitWeave.Bindings;
+using CircuitWeave.Contracts;
+using CircuitWeave.Frontend;
+using CircuitWeave.Frontend.Roslyn.Behavioral;
+
+namespace CircuitWeave.Frontend.Roslyn;
+
+/// <summary>Production entry that projects an admitted pure straight-line BIR function to a schedule problem.</summary>
+public sealed partial class BoundedRoslynHardwareFrontend
+{
+    public BehavioralScheduleProjectionResult ProjectStraightLineSchedule(
+        HardwareSourceRequest request,
+        HardwareBindingEntry binding,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(binding);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        HardwareFrontendResult extraction = ExtractCore(request, binding,
+            allowPrototypeProvenanceGap: false, cancellationToken, out BehavioralFunctionBoundary? boundary);
+        if (extraction.Admission.Verdict != CircuitWeave.Contracts.HwAdmissionVerdict.Admitted ||
+            extraction.CandidateDesign is null)
+            return BehavioralScheduleProjectionResult.Reject("Pinned frontend admission refused scheduling input: " +
+                string.Join(" | ", extraction.Admission.Diagnostics.Select(d => d.Code + ": " + d.Message)));
+        if (boundary is null)
+            return BehavioralScheduleProjectionResult.Reject("BIR was unavailable. The legacy scalar lowering route has no scheduling projection.");
+        if (boundary.Body.Blocks.Count != 1 || boundary.Body.Blocks[0].Id != boundary.Body.EntryBlock ||
+            boundary.Body.BlockArguments.Count != 0 ||
+            boundary.Body.Blocks[0].TerminatorKind != BehavioralTerminatorKind.Return ||
+            boundary.Body.Blocks[0].ReturnValues.Count != 1 ||
+            boundary.Selectors.Count != 1 ||
+            boundary.Body.Blocks[0].ReturnValues[0] != boundary.Selectors[0].Value)
+            return BehavioralScheduleProjectionResult.Reject("Only a one-block, one-result, straight-line BIR function is accepted for scheduling.");
+        string? typedBodyDigest = extraction.Admission.TypedBodyDigest;
+        string? symbolDigest = extraction.Admission.Symbol?.SymbolDigest;
+        if (!IsSha256(boundary.SemanticTextSha256) || !IsSha256(typedBodyDigest) ||
+            !IsSha256(symbolDigest) || string.IsNullOrWhiteSpace(boundary.ExactSymbol))
+            return BehavioralScheduleProjectionResult.Reject("Schedule operation identity is not bound to the exact admitted body and symbol.");
+
+        var inputValues = new HashSet<string>(StringComparer.Ordinal);
+        var valueAliases = new Dictionary<string, string>(StringComparer.Ordinal);
+        var valueTypes = new Dictionary<string, BehavioralScalarType>(StringComparer.Ordinal);
+        var operationNodes = new List<BehavioralScheduleOperationV1>();
+        var knownValues = new HashSet<string>(StringComparer.Ordinal);
+        var argumentOrdinals = new HashSet<int>();
+        IReadOnlyList<BehavioralInstruction> instructions = boundary.Body.Blocks[0].Instructions;
+        if (instructions.Count > 512)
+            return BehavioralScheduleProjectionResult.Reject("BIR instruction count exceeds the bounded scheduling projection.");
+
+        string ResolveAlias(string value)
+        {
+            var visited = new HashSet<string>(StringComparer.Ordinal);
+            while (valueAliases.TryGetValue(value, out string? next))
+            {
+                if (!visited.Add(value))
+                    throw new InvalidDataException("BIR value aliases contain a cycle.");
+                value = next;
+            }
+            return value;
+        }
+
+        int scheduledOrdinal = 0;
+        foreach (BehavioralInstruction instruction in instructions)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (string.IsNullOrWhiteSpace(instruction.Result) || instruction.Type is null ||
+                knownValues.Contains(instruction.Result))
+                return BehavioralScheduleProjectionResult.Reject("BIR operation result/type is missing or duplicated.");
+            valueTypes.Add(instruction.Result, instruction.Type);
+
+            switch (instruction.Opcode)
+            {
+                case BehavioralOpcode.Argument:
+                    if (instruction.Operands.Count != 0 || instruction.ArgumentOrdinal is not { } argumentOrdinal ||
+                        argumentOrdinal < 0 || argumentOrdinal >= boundary.Parameters.Count ||
+                        boundary.Parameters[argumentOrdinal].Type != instruction.Type ||
+                        !argumentOrdinals.Add(argumentOrdinal))
+                        return BehavioralScheduleProjectionResult.Reject("BIR argument does not match the ordered parameter boundary.");
+                    inputValues.Add(instruction.Result);
+                    break;
+
+                case BehavioralOpcode.Constant:
+                    if (instruction.Operands.Count != 0 || instruction.ConstantBits is null)
+                        return BehavioralScheduleProjectionResult.Reject("Malformed BIR constants are refused.");
+                    inputValues.Add(instruction.Result);
+                    break;
+
+                case BehavioralOpcode.Copy:
+                case BehavioralOpcode.UnaryPlus:
+                    if (instruction.Operands.Count != 1 || !knownValues.Contains(instruction.Operands[0]))
+                        return BehavioralScheduleProjectionResult.Reject("Malformed BIR alias operation is refused.");
+                    valueAliases.Add(instruction.Result, ResolveAlias(instruction.Operands[0]));
+                    break;
+
+                default:
+                    if (instruction.Operands.Any(operand => !knownValues.Contains(operand)))
+                        return BehavioralScheduleProjectionResult.Reject("BIR operation operand is undefined or does not dominate its use.");
+                    string signature = BehavioralScheduleOperationSignature.Create(instruction,
+                        valueTypes);
+                    string operationId = "op_" + typedBodyDigest + "_" +
+                        scheduledOrdinal.ToString("D4", System.Globalization.CultureInfo.InvariantCulture);
+                    string[] operands = instruction.Operands.Select(ResolveAlias).ToArray();
+                    operationNodes.Add(new BehavioralScheduleOperationV1(operationId, signature, instruction.Result,
+                        Array.AsReadOnly(operands)));
+                    scheduledOrdinal++;
+                    break;
+            }
+            knownValues.Add(instruction.Result);
+        }
+
+        string resultValue = boundary.Body.Blocks[0].ReturnValues[0];
+        if (!knownValues.Contains(resultValue))
+            return BehavioralScheduleProjectionResult.Reject("BIR return value is undefined.");
+        resultValue = ResolveAlias(resultValue);
+
+        var projection = new BehavioralScheduleProjectionV1(boundary.ExactSymbol, symbolDigest!,
+            typedBodyDigest!, Array.AsReadOnly(inputValues.Order(StringComparer.Ordinal).ToArray()),
+            Array.AsReadOnly(operationNodes.ToArray()), resultValue);
+        return new(projection, null);
+    }
+
+    private static bool IsSha256(string? value) => value is { Length: 64 } &&
+        value.All(Uri.IsHexDigit);
+}
+
+public sealed record BehavioralScheduleProjectionResult(
+    BehavioralScheduleProjectionV1? Projection,
+    string? Refusal)
+{
+    public bool Accepted => Projection is not null;
+
+    public static BehavioralScheduleProjectionResult Reject(string reason) => new(null, reason);
+}
+
+/// <summary>Canonical typed operation signature used to key explicit scheduling profiles.</summary>
+public static class BehavioralScheduleOperationSignature
+{
+    public static string Create(string opcode, string resultClrType,
+        IReadOnlyList<string> operandClrTypes, string? conversionKind = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(opcode);
+        ArgumentException.ThrowIfNullOrWhiteSpace(resultClrType);
+        ArgumentNullException.ThrowIfNull(operandClrTypes);
+        if (operandClrTypes.Any(type => string.IsNullOrWhiteSpace(type)))
+            throw new ArgumentException("Operand CLR types must be named.", nameof(operandClrTypes));
+        string operation = conversionKind is null ? opcode : opcode + "." + conversionKind;
+        return operation + ":" + resultClrType + "(" + string.Join(",", operandClrTypes) + ")";
+    }
+
+    internal static string Create(BehavioralInstruction instruction,
+        IReadOnlyDictionary<string, BehavioralScalarType> valueTypes)
+    {
+        string[] operandTypes = instruction.Operands.Select(operand => valueTypes[operand].ClrType).ToArray();
+        return Create(instruction.Opcode.ToString(), instruction.Type.ClrType, operandTypes,
+            instruction.ConversionKind?.ToString());
+    }
+}

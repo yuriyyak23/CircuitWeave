@@ -1,6 +1,7 @@
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Operations;
+using CircuitWeave.Frontend.Roslyn.Behavioral;
 
 namespace CircuitWeave.Frontend.Roslyn;
 
@@ -1351,9 +1352,7 @@ internal static class RoslynScalarOperationFacts
             IFieldReferenceOperation or IInvocationOperation;
     }
 
-    private static bool IsScalar(ITypeSymbol? type) => type?.SpecialType is
-        SpecialType.System_Boolean or SpecialType.System_Byte or SpecialType.System_SByte or
-        SpecialType.System_Int16 or SpecialType.System_UInt16 or SpecialType.System_Int32 or
-        SpecialType.System_UInt32 or SpecialType.System_Int64 or SpecialType.System_UInt64;
+    private static bool IsScalar(ITypeSymbol? type) =>
+        BehavioralScalarTypeRules.IsSupportedArithmeticSourceType(type);
 
 }

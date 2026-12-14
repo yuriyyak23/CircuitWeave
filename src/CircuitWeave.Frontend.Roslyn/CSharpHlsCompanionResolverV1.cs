@@ -28,7 +28,7 @@ public static class CSharpHlsCompanionResolverV1
         ArgumentNullException.ThrowIfNull(inputs);
         ArgumentNullException.ThrowIfNull(companions);
         IReadOnlyList<CSharpCompilation> compilations = inputs.HasProjectReferences
-            ? inputs.CompileProjectGraph().Nodes.Select(node => (CSharpCompilation)node.Compilation).ToArray()
+            ? inputs.GetCompiledGraph().Nodes.Select(node => (CSharpCompilation)node.Compilation).ToArray()
             : [inputs.Compile()];
         Dictionary<string, string> sourcePins = inputs.SourcePins();
         List<CSharpHlsUncompanionedIntentV1> findings = [];
@@ -211,7 +211,7 @@ public static class CSharpHlsCompanionResolverV1
             if (string.IsNullOrWhiteSpace(repository) || commit.Length != 40 || commit.Any(c => !Uri.IsHexDigit(c)))
                 return Refused("CWHLS1102", "Repository and full commit identity are required.");
             PinnedRoslynProjectGraphCompilationV1? graph = inputs.HasProjectReferences
-                ? inputs.CompileProjectGraph() : null;
+                ? inputs.GetCompiledGraph() : null;
             CSharpCompilation rootCompilation = graph?.Root ?? inputs.Compile();
             RoslynProjectCompilationNode[] compilationNodes = graph?.Nodes.ToArray() ??
                 [new RoslynProjectCompilationNode(rootCompilation, inputs.SourcePins())];
