@@ -50,8 +50,10 @@ internal static class BehavioralEffectOperationCompatibilityChecks
         if (!BehavioralScalarOperationRules.TryGetProperties(binding!.Opcode,
                 out BehavioralScalarOperationProperties? properties) || properties is null ||
             properties.OperandCount != binding.OperandTypes.Count || properties.ResultCount != 1 ||
-            properties.HasExplicitStateOrMemoryEffects || properties.OverflowSemanticsEncoded ||
-            properties.FaultSemanticsEncoded || properties.ProductionProfileAdmission ||
+            properties.Effects != BehavioralScalarEffectKind.None ||
+            properties.Faults != BehavioralScalarFaultSemantics.None ||
+            properties.Profiles != BehavioralScalarProfile.Combinational ||
+            !properties.HasImplementedHwirMaterialization ||
             !values.TryGetValue(binding.ResultValueId, out BehavioralEffectValue? result) ||
             result.Kind != BehavioralEffectValueKind.Computed)
         {

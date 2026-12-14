@@ -77,9 +77,14 @@ internal static class BehavioralScalarOperationCompatibilityChecks
         Require(BehavioralScalarOperationRules.TryGetProperties(opcode,
                 out BehavioralScalarOperationProperties? properties) && properties is not null &&
             properties.OperandCount == operandCount && properties.ResultCount == 1 &&
-            !properties.HasExplicitStateOrMemoryEffects && !properties.OverflowSemanticsEncoded &&
-            !properties.FaultSemanticsEncoded && !properties.ProductionProfileAdmission,
-            $"{opcode} must report only its known diagnostic properties and keep unrepresented semantics explicit.");
+            properties.Effects == BehavioralScalarEffectKind.None &&
+            properties.Overflow == (opcode == BehavioralOpcode.Add
+                ? BehavioralScalarOverflowSemantics.Wrap
+                : BehavioralScalarOverflowSemantics.NotApplicable) &&
+            properties.Faults == BehavioralScalarFaultSemantics.None &&
+            properties.Profiles == BehavioralScalarProfile.Combinational &&
+            properties.HasImplementedHwirMaterialization,
+            $"{opcode} must expose its exact typed effect/overflow/fault/profile/materialization properties.");
     }
 
     private static void RequireMulti(BehavioralMultiResultIrValidator validator,

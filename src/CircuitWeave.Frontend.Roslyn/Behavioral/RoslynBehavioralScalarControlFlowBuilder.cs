@@ -1004,15 +1004,9 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
                         if (!current.TryGetValue(compoundTarget.Local, out string? priorValue))
                             return Refuse("Compound assignment local must be definitely assigned before use.");
                         string rightValue = Lower(compoundAssignment.Value);
-                        BehavioralOpcode opcode = compoundAssignment.OperatorKind == BinaryOperatorKind.Add
-                            ? BehavioralOpcode.Add : compoundAssignment.OperatorKind == BinaryOperatorKind.Subtract
-                                ? BehavioralOpcode.Subtract : isMultiply
-                                    ? BehavioralOpcode.Multiply : compoundAssignment.OperatorKind switch
-                                {
-                                    BinaryOperatorKind.And => BehavioralOpcode.BitwiseAnd,
-                                    BinaryOperatorKind.Or => BehavioralOpcode.BitwiseOr,
-                                    _ => BehavioralOpcode.BitwiseXor
-                                };
+                        if (!BehavioralScalarOperationRules.TryGetBinaryOpcode(compoundAssignment.OperatorKind, out var opcode) ||
+                            !BehavioralScalarOperationRules.HasValidSignature(opcode, [compoundType, compoundType], compoundType))
+                            return Refuse("Compound assignment lacks a typed scalar operation.");
                         current[compoundTarget.Local] = EmitOperation(opcode,
                             [priorValue, rightValue], compoundType, compoundAssignment);
                         continue;

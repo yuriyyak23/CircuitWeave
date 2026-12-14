@@ -19,8 +19,11 @@
     </Reference>
     <ProjectReference Include="../../src/CircuitWeave.HWIR/CircuitWeave.HWIR.csproj" />
     <ProjectReference Include="../../src/CircuitWeave.Backend.Abstractions/CircuitWeave.Backend.Abstractions.csproj" />
+    <ProjectReference Include="../../src/CircuitWeave.Frontend.Abstractions/CircuitWeave.Frontend.Abstractions.csproj" />
     <ProjectReference Include="../../src/CircuitWeave.Verification/CircuitWeave.Verification.csproj" />
     <Compile Include="../../src/CircuitWeave.Backend.Circt/ScalarCirctMlirLowerer.cs" Link="Backend/ScalarCirctMlirLowerer.cs" />
-    <Compile Include="../../src/CircuitWeave.Frontend.Roslyn/Behavioral/*.cs" Link="Behavioral/%(Filename)%(Extension)" />
+    <Compile Include="../../src/CircuitWeave.Frontend.Roslyn/Behavioral/*.cs"
+             Exclude="../../src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScheduleProblemBuilder.cs;../../src/CircuitWeave.Frontend.Roslyn/Behavioral/ClockedTransition.cs"
+             Link="Behavioral/%(Filename)%(Extension)" />
   </ItemGroup>
 </Project>

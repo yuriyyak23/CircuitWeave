@@ -549,7 +549,8 @@ internal static class BehavioralFunctionHwirMaterializer
                 for (int index = 1; index < incoming.Length; index++)
                 {
                     string muxId = index == incoming.Length - 1 ? argument.Id : GeneratedId("phi_mux");
-                    nodes.Add(new HwMuxNode(muxId, incoming[index].Guard, incoming[index].Value, selected,
+                    nodes.Add(SelectNode(options.Toolchain.HardwareLanguageProfile == "hwp-scalar-v1",
+                        muxId, incoming[index].Guard, incoming[index].Value, selected,
                         ToHwirType(argument.Type), options.SourceOrigin));
                     selected = muxId;
                 }
@@ -587,7 +588,8 @@ internal static class BehavioralFunctionHwirMaterializer
             for (int index = 1; index < returnValues.Count; index++)
             {
                 string muxId = GeneratedId("return_mux");
-                nodes.Add(new HwMuxNode(muxId, returnValues[index].Guard, returnValues[index].Values[resultOrdinal],
+                nodes.Add(SelectNode(options.Toolchain.HardwareLanguageProfile == "hwp-scalar-v1",
+                    muxId, returnValues[index].Guard, returnValues[index].Values[resultOrdinal],
                     selectedReturn, output.Type, OriginFor(returnValues[index].OriginValues[resultOrdinal])));
                 selectedReturn = muxId;
             }
@@ -604,6 +606,13 @@ internal static class BehavioralFunctionHwirMaterializer
             options.Evidence);
         return new BehavioralFunctionHwirMaterializationResult(design, null);
     }
+
+    // The production scalar validator and CIRCT lowerer accept the operation form of mux.
+    // Keep the structural mux form for profiles with a separate graph contract.
+    private static HwNode SelectNode(bool scalar, string id, string condition, string yes, string no,
+        HwBitVectorType type, HwSourceOrigin? origin) => scalar
+        ? new HwOperationNode(id, "mux", [condition, yes, no], type, Origin: origin)
+        : new HwMuxNode(id, condition, yes, no, type, origin);
 
     private static bool CommonOptionsValid(BehavioralFunctionBoundary boundary,
         BehavioralFunctionHwirMaterializationOptions options, out string? refusal)

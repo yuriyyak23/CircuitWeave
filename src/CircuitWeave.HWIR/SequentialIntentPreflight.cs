@@ -281,13 +281,13 @@ public sealed class HwSequentialIntentPreflight
                         b.WriteAddressPort, b.WriteDataPort, b.WriteEnablePort }
                         .Distinct(StringComparer.Ordinal).Count() != 6)
                     Fail("CW-INT13-013", "Memory geometry/latency/collision or wiring is ambiguous; no implicit RAM/alias arbitration.");
-                if (c.Depth is >= 2 and <= 4096 && c.ReadPorts == 1 && c.WritePorts == 1)
+                else
                 {
                     // The declared depth and exact address-port widths define a finite
                     // address domain. A non-power-of-two depth leaves some encodings out
                     // of range, and this contract carries no executable bounds-fault rule.
                     if (!HwMemoryRegionAnalyzerV1.IsPowerOfTwoExtent(c.Depth))
-                        Fail("CW-INT13-022", "The declared address width includes out-of-range values and no explicit memory bounds behavior is represented.");
+                        Fail("CW-INT13-025", "The declared address width includes out-of-range values and no explicit memory bounds behavior is represented.");
 
                     HwMemoryRegionV1 region = new(memory.Id, (ulong)c.Depth);
                     HwMemoryViewV1 wholeRegion = new(memory.Id + ".whole", memory.Id, 0, (ulong)c.Depth);
@@ -298,12 +298,6 @@ public sealed class HwSequentialIntentPreflight
                         memoryNotes.Add(new("CW-INT13-024", HwDiagnosticSeverity.Info,
                             $"Read and write address inputs may alias in region '{memory.Id}'. The explicit read-during-write policy remains required."));
 
-                    // The memory contract's element extent must agree with the
-                    // region/view interpretation used for alias and range analysis.
-                    HwMemoryRegionAnalysisV1 accessAnalysis = HwMemoryRegionAnalyzerV1.AnalyzeOrderedAccesses(
-                        region, [wholeRegion], []);
-                    if (!accessAnalysis.Accepted)
-                        errors.AddRange(accessAnalysis.Diagnostics);
                 }
                 // hwir/v0.1 has no memory-read-result node. An unrelated output
                 // drive is a bypass, NOT a connected RAM read.
@@ -357,7 +351,7 @@ public sealed class HwSequentialIntentPreflight
              cpu.TrapRetireStatus != "unqualified"))
             Fail("CW-INT13-016", "CPU shape/rank4/lane6/replay/trap intent cannot override unresolved Golden contracts.");
 
-        if (errors.Count != 0) return new(HwSequentialIntentStatus.Refused, errors);
+        if (errors.Count != 0) return new(HwSequentialIntentStatus.Refused, [.. errors, .. memoryNotes]);
         memoryNotes.Insert(0, new HwDiagnostic("CW-INT13-017", HwDiagnosticSeverity.Warning,
                 "Structural intent matches the pinned candidate only. Independent Golden source/step " +
                 "and native RTL multicycle evidence, collision, stall/replay and retire qualification are missing."));

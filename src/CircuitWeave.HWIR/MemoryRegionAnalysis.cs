@@ -126,6 +126,7 @@ public static class HwMemoryRegionAnalyzerV1
         foreach (HwMemoryAccessV1? access in accesses)
         {
             if (access is null || string.IsNullOrWhiteSpace(access.Id) || !ids.Add(access.Id) ||
+                string.IsNullOrWhiteSpace(access.ViewId) || access.SequenceOrder < 0 ||
                 !orders.Add(access.SequenceOrder) || !Enum.IsDefined(access.Kind) ||
                 !byId.TryGetValue(access.ViewId, out HwMemoryViewV1? view) ||
                 !ValidRange(view.Extent, access.Offset, access.Length) || access.Length == 0)
@@ -148,6 +149,7 @@ public static class HwMemoryRegionAnalyzerV1
     internal static bool IsPowerOfTwoExtent(int extent) => extent > 0 && (extent & (extent - 1)) == 0;
 
     private static bool ValidView(HwMemoryRegionV1 region, HwMemoryViewV1 view) =>
+        !string.IsNullOrWhiteSpace(region.Id) && !string.IsNullOrWhiteSpace(view.Id) &&
         StringComparer.Ordinal.Equals(view.RegionId, region.Id) &&
         ValidRange(region.Extent, view.Offset, view.Extent) && view.Extent != 0;
 

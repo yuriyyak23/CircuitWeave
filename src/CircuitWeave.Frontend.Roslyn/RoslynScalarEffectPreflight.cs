@@ -309,6 +309,15 @@ public sealed class RoslynScalarEffectPreflight
                         variable.Symbol.RefKind != RefKind.None)
                         Error("HWR0402", "Only initialized scalar locals and scalar compile-time constants are supported.", operation);
                     break;
+                case ICompoundAssignmentOperation compound when requireBehavioralCfg:
+                    if (compound.Target is not ILocalReferenceOperation { Local.RefKind: RefKind.None } ||
+                        compound.OperatorMethod is not null || compound.IsChecked || compound.IsLifted ||
+                        !compound.InConversion.IsIdentity || !compound.OutConversion.IsIdentity ||
+                        compound.OperatorKind is not (BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or
+                            BinaryOperatorKind.Multiply or BinaryOperatorKind.And or BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr) ||
+                        !SymbolEqualityComparer.Default.Equals(compound.Target.Type, compound.Value.Type))
+                        Error("HWR0402", "Only unchecked exact-type local compound assignments are supported.", operation);
+                    break;
                 case ISimpleAssignmentOperation assignment:
                     if (tupleLocalCopy && ReferenceEquals(assignment.Value, tupleShape!.ReassignmentValue)) break;
                     if (assignment.Target is not ILocalReferenceOperation localTarget ||

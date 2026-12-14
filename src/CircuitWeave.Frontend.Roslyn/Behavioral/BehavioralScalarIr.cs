@@ -3,7 +3,7 @@ using Microsoft.CodeAnalysis;
 
 namespace CircuitWeave.Frontend.Roslyn.Behavioral;
 
-// Internal experiment only. These records are not serialized and are not a wire contract.
+// Internal compiler types shared by scalar, CFG and ordered-result lowering.
 internal enum BehavioralOpcode { Argument, Constant, Copy, Convert, Add, Subtract, Multiply, ShiftLeft, ShiftRight, BitwiseAnd, BitwiseOr, BitwiseXor, Equal, NotEqual, LessThan, LessThanOrEqual, GreaterThan, GreaterThanOrEqual, UnaryPlus, Negate, OnesComplement, LogicalNot, Select }
 internal enum BehavioralConversionKind { SignExtend, ZeroExtend, Truncate, Reinterpret }
 
@@ -17,7 +17,7 @@ internal sealed record BehavioralScalarFunction(string ExactSymbol, string Seman
     IReadOnlyList<BehavioralInstruction> Instructions, string ReturnValue,
     int BlockCount, int GraphNodeCount);
 
-// Diagnostic-only CFG model. It is intentionally separate from the existing flat BIR API.
+// Compatibility representation for callers that require a single scalar result.
 internal enum BehavioralTerminatorKind { Branch, ConditionalBranch, Return }
 internal sealed record BehavioralTerminator(BehavioralTerminatorKind Kind,
     string? Condition, string? TrueTarget, string? FalseTarget, string? ReturnValue);
