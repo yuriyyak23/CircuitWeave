@@ -10,7 +10,7 @@
 - HardwareBridge: [локальный план интеграции](../../../../HybridCPU%20Compilers/Compilers/HybridCPU_Compiler/HardwareBridge/Docs/roadmap/CircuitWeave_Pipeline_Integration_Plan.md) · [STATUS](../../../../HybridCPU%20Compilers/Compilers/HybridCPU_Compiler/HardwareBridge/Docs/current/STATUS.md).
 - Studio UIv2: [интеграция](04_STUDIO.md) · [crosswalk](09_UIV2_V2_CROSSWALK.md) · [импорт C# HLS](../../../../CircuitWeave-Studio-main/docs/roadmap/general-csharp-hls-import/README.md).
 
-Сначала сверь HEAD, dirty state, `AGENTS.md`, `global.json`, SDK, входы и применимые ADR. Сохраняй чужие и незакоммиченные правки. Golden доступен только для чтения. Исключи `CircuitWeave.Studio.WinUI` из чтения, анализа, изменений, сборки, тестов и запуска. Синтетическая шестипортовая ALU и работа над sample Actual8080 закрыты в своём scope. Actual ADC как сквозной compiler route веди отдельно.
+Сначала сверь HEAD, dirty state, `AGENTS.md`, `global.json`, SDK (базовый pin `11.0.101`), входы и применимые ADR. Сохраняй чужие и незакоммиченные правки. Golden доступен только для чтения. Исключи `CircuitWeave.Studio.WinUI` из чтения, анализа, изменений, сборки, тестов и запуска. Синтетическая шестипортовая ALU и работа над sample Actual8080 закрыты в своём scope. Actual ADC как сквозной compiler route веди отдельно.
 
 ## Задачи
 
@@ -20,8 +20,8 @@
 
 ## Координация и критерий выхода
 
-При наличии независимой работы держи одновременно не менее трёх субагентов. Назначай каждому файлы, результат, зависимость и критерий сдачи. Пока основной агент реализует C#, поручай отдельным агентам проверки, стабилизацию, qualification и обновление документации по завершённым этапам. После каждого проверенного среза своди их изменения в STATUS и существующие U/S/CW-INT/M/UIv2 записи. Сохраняй ссылки на исторические receipts.
+При наличии независимой работы держи одновременно не менее трёх субагентов. Назначай каждому файлы, результат, зависимость и критерий сдачи. Пока основной агент реализует C#, поручай отдельным агентам проверки, стабилизацию, qualification и обновление документации по завершённым этапам. После каждого проверенного среза своди их изменения в STATUS и существующие U/S/CW-INT/M/UIv2 записи. Сохраняй ссылки на исторические receipts. Учёт 70/20/10 веди по основному результату каждой задачи без повторного подсчёта.
 
-Сохраняй строгие совместимые readers и отказы `CWHLS1017`/`CWHLS2010`. Новое admission требует применимых решений владельцев и reader/fixture-first. Проверяй requested/effective mode, request SHA, producer identity, top, длины и SHA артефактов. Применяй фактические compiler inputs и доказанное Csc consumption. Для связанных Source→RTL endpoints используй применимый signed v3, иначе `Unmapped`. При недоступном safe pinned emitter RTL `NotRun`; native GUI acceptance учитывай отдельно.
+Сохраняй строгие совместимые readers и отказы `CWHLS1017`/`CWHLS2010`. Новое admission требует применимых решений владельцев и reader/fixture-first. Проверяй requested/effective mode, request SHA, producer identity, top, длины и SHA артефактов. Применяй фактические compiler inputs и доказанное Csc consumption. Для связанных Source→RTL endpoints используй применимый signed v3, иначе `Unmapped`. Проверяй runtime штатным аудитом. Ремонт допустим из проверенного пакета с точным archive SHA и per-file pins. При недоступном safe pinned emitter RTL `NotRun`. Native GUI acceptance учитывай отдельно.
 
 В отчёте дай ревизии и dirty state, реализованный срез, команды и результаты, статусы artefact/acceptance по scope и конкретные блокеры с владельцем и условием повтора. Различай `CandidateOnly`, `Unmapped`, `NotRun`, `NotEstablished`, `Blocked` и `EvidenceUnavailable`.
