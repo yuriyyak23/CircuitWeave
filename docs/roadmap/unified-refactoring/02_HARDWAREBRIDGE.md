@@ -1,5 +1,8 @@
 # 02. HardwareBridge — план и текущая точка
 
+**U0-D / SIMP-02,10 · 2026-12-14.** [Проверка r9](../../current/STATUS-recheck-2026-12-14-r9.md) подтверждает независимую сборку существующего CoreHlsRequestV2.ContractTests без Companion. Один синтетический capture дал стабильные snapshot bytes и четыре разных request SHA при выборе Add, GetLow, другого module intent и другой цели. Повтор Add детерминирован, изменение байтов под прежним pin отклонено. Статус CandidateOnly/NotAdmitted. Остаются открыты production host graph, хранение snapshot и привязка нового запуска к фактическому Csc по ADR-0028.
+
+
 Владелец реализации — универсальный HardwareBridge в репозитории HybridCPU-Compilers (`Compilers/HybridCPU_Compiler/HardwareBridge`). План не распространяется на legacy `HardwareBridge_intel8080`; Golden-исходники остаются read-only. Общая политика P/E/Q — [01_POLICY.md](01_POLICY.md), межпроектный порядок — [07_EXECUTION_PACKAGES.md](07_EXECUTION_PACKAGES.md), единый план — [README.md](README.md).
 
 ## Текущая граница
