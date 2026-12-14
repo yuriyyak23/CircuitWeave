@@ -39,7 +39,9 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     m.GetDocumentationCommentId() == selection.MethodDocumentationId &&
                     m.DeclaringSyntaxReferences is [var reference] &&
                     reference.SyntaxTree.FilePath.Replace('\\', '/') == selection.SourcePath).Take(2).ToArray();
-            if (matches is not [var method] || !method.IsStatic ||
+            if (matches is not [var method] || !method.IsStatic || method.MethodKind != MethodKind.Ordinary ||
+                method.ContainingType.IsGenericType || method.IsVararg || method.IsExtern ||
+                method.PartialDefinitionPart is not null || method.PartialImplementationPart is not null ||
                 (uint)selection.StateOrdinal >= (uint)method.Parameters.Length ||
                 method.Parameters[selection.StateOrdinal] is not { Type: INamedTypeSymbol type } state ||
                 state.RefKind != selection.StateRefKind ||
@@ -48,12 +50,21 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 method.Parameters.Any(p => p.Ordinal != state.Ordinal && (p.RefKind != RefKind.None ||
                     Behavioral.RoslynBehavioralScalarBuilder.ScalarType(p.Type) is null)))
                 return Reject("Expected one exact source-owned state parameter with ordinary scalar inputs.");
+            // Explicit field offsets can alias even when the requested hardware slices do not.
+            // Independent SSA versions are sound only for disjoint CLR storage.
+            if (type.GetMembers().OfType<IFieldSymbol>().Any(f => !f.IsStatic && f.GetAttributes().Any(a =>
+                a.AttributeClass?.ToDisplayString() == "System.Runtime.InteropServices.FieldOffsetAttribute")))
+                return Reject("Explicit CLR field offsets require an alias-aware state contract.");
+            static bool Ignored(ISymbol symbol) => symbol.GetAttributes().Any(a =>
+                a.AttributeClass?.ToDisplayString() == "CircuitWeave.Contracts.HwIgnoreAttribute");
+            if (Ignored(method) || Ignored(method.ContainingType) || Ignored(type) || method.Parameters.Any(Ignored))
+                return Reject("Hardware exclusion on the selected method, parameter or state type.");
             var fields = new List<PackedStateFieldBindingV1>();
             foreach (var slice in selection.Fields.ToArray())
             {
                 if (slice is null || string.IsNullOrWhiteSpace(slice.FieldName) ||
                     type.GetMembers(slice.FieldName).OfType<IFieldSymbol>().ToArray() is not [var field] ||
-                    field.IsImplicitlyDeclared || field.RefKind != RefKind.None || field.IsVolatile)
+                    field.IsImplicitlyDeclared || field.RefKind != RefKind.None || field.IsVolatile || Ignored(field))
                     return Reject("Each slice must name a direct non-volatile field with a unique source declaration.");
                 fields.Add(new(field, slice.LeastSignificantBit, slice.Width));
             }

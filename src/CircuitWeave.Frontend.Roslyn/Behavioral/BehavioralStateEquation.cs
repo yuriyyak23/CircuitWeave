@@ -32,8 +32,58 @@ internal static class BehavioralStateEquation
         return function with
         {
             Body = function.Body with { EffectStatus = BehavioralFunctionEffectStatus.ExplicitStateTransition },
-            StateEffects = new(reads.AsReadOnly(), new(destination, 1, result.Type,
-                Array.AsReadOnly(function.Selectors.ToArray())))
+            StateCommits = [new(reads.AsReadOnly(), new(destination, 1, result.Type,
+                Array.AsReadOnly(function.Selectors.ToArray())))]
+        };
+    }
+
+    // One edge commits all results simultaneously. Source-local versions and phi nodes
+    // are combinational dependencies, never additional register writes.
+    internal static BehavioralFunctionBoundary BindPackedResults(BehavioralFunctionBoundary values,
+        int dataCount, CancellationToken token)
+    {
+        if (values.Body.EffectStatus != BehavioralFunctionEffectStatus.ProvenPure ||
+            values.StateCommits.Count != 0 || values.Body.Blocks is not [var block] ||
+            block.TerminatorKind != BehavioralTerminatorKind.Return || dataCount < 0 ||
+            values.Results.Count == 0 || values.Parameters.Count != dataCount + values.Results.Count ||
+            values.Selectors.Count != values.Results.Count || block.ReturnValues.Count != values.Results.Count)
+            throw new InvalidDataException("A packed edge requires one pure, ordered multi-result datapath.");
+        var definitions = block.Instructions.ToDictionary(i => i.Result, StringComparer.Ordinal);
+        var effects = new List<BehavioralStateEffects>();
+        for (int i = 0; i < values.Results.Count; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            var result = values.Results[i];
+            var selector = values.Selectors[i];
+            if (result.Ordinal != i || selector.ResultOrdinal != i || selector.BlockId is not null ||
+                selector.Value != block.ReturnValues[i] || values.Parameters[dataCount + i].Type != result.Type ||
+                !definitions.TryGetValue(selector.Value, out var output) || output.Type != result.Type)
+                throw new InvalidDataException("State result and current-state formal have different signatures.");
+            var pending = new Stack<string>();
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            var reads = new List<BehavioralReadState>();
+            pending.Push(selector.Value);
+            while (pending.TryPop(out var id))
+            {
+                if (!seen.Add(id)) continue;
+                if (!definitions.TryGetValue(id, out var value))
+                    throw new InvalidDataException("State expression has an undefined operand.");
+                if (value.Opcode == BehavioralOpcode.Argument)
+                {
+                    if (value.ArgumentOrdinal is not int ordinal || (uint)ordinal >= values.Parameters.Count ||
+                        value.Type != values.Parameters[ordinal].Type)
+                        throw new InvalidDataException("State expression has an invalid argument.");
+                    if (ordinal >= dataCount)
+                        reads.Add(new(values.Results[ordinal - dataCount].Name, 0, id, value.Type, value.Origin));
+                }
+                else foreach (string operand in value.Operands) pending.Push(operand);
+            }
+            effects.Add(new(reads.AsReadOnly(), new(result.Name, 1, result.Type, [selector])));
+        }
+        return values with
+        {
+            Body = values.Body with { EffectStatus = BehavioralFunctionEffectStatus.ExplicitStateTransition },
+            StateCommits = effects.AsReadOnly()
         };
     }
 }

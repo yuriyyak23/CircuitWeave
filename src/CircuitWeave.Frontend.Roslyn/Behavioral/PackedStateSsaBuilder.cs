@@ -53,7 +53,7 @@ internal static class PackedStateSsaBuilder
             cfg.Blocks.Any(b => !b.IsReachable || b.EnclosingRegion.Kind is not
                 (ControlFlowRegionKind.Root or ControlFlowRegionKind.LocalLifetime)))
             throw new InvalidOperationException("Packed state requires a bounded reachable CFG without handlers.");
-        var fields = accesses.Select(a => a.Field).Distinct<IFieldSymbol>(SymbolEqualityComparer.Default).ToArray();
+        var fields = fieldBindings.Select(binding => binding.Field).ToArray();
         var sites = accesses.ToDictionary(a => (a.SpanStart, a.SpanLength));
         var effects = ImmutableArray.CreateBuilder<PackedStateEffectV1>();
         var phis = ImmutableArray.CreateBuilder<PackedStatePhiV1>();
@@ -105,7 +105,10 @@ internal static class PackedStateSsaBuilder
                 int before = current[site.Field];
                 PackedStateSsaValueV1? readValue = null;
                 if (kind == PackedStateAccessKindV1.Read)
-                    readValue = GetStateValue(site.Field, before, reference, block.Ordinal, sequence);
+                    readValue = GetStateValue(site.Field, before, reference, block.Ordinal, sequence) with
+                    {
+                        Source = reference, Block = block.Ordinal, Sequence = sequence
+                    };
                 PackedStateSsaValueV1? assignedValue = null;
                 IOperation? writeSource = null;
                 if (kind == PackedStateAccessKindV1.Write && reference.Parent is not null)

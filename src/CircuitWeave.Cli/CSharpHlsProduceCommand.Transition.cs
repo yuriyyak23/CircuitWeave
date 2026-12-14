@@ -50,7 +50,8 @@ internal static partial class CSharpHlsProduceCommand
             verification = "NotRun", independentlyVerified = false
         };
         byte[] record = JsonSerializer.SerializeToUtf8Bytes(evidence,
-            new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+            direct is null ? new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase } :
+                CSharpHlsPackedTransitionV1.Wire);
         List<StudioSupplementArtifact> supplements = [
             .. captureSupplements,
             .. CreateSourceSupplements(request, parsed, origins),
@@ -64,6 +65,9 @@ internal static partial class CSharpHlsProduceCommand
             supplements.Add(new("transition-rtl", StudioArtifactKind.SystemVerilog, "transition.sv", rtl, rtlPin!));
         var stages = Enum.GetValues<CompilationStage>().Select(stage => stage switch
         {
+            CompilationStage.BindingAuthorization when direct is not null =>
+                new CompilationStageRecord(stage, CompilationStageStatus.NotRun,
+                    "Explicit packed-state contract only. No independent binding authorization."),
             CompilationStage.BindingAuthorization or CompilationStage.SymbolResolution or
             CompilationStage.SourceAdmission or CompilationStage.HardwareIrValidation =>
                 new CompilationStageRecord(stage, CompilationStageStatus.Completed,

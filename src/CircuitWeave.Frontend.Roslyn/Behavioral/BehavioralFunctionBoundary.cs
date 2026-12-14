@@ -46,7 +46,8 @@ internal sealed record BehavioralFunctionBoundary(
     BehavioralFunctionBody Body)
 {
     // Only the explicit state binder can turn a pure next-value computation into an edge commit.
-    public BehavioralStateEffects? StateEffects { get; init; }
+    public IReadOnlyList<BehavioralStateEffects> StateCommits { get; init; } = [];
+    public BehavioralStateEffects? StateEffects => StateCommits is [var single] ? single : null;
 }
 
 internal sealed record BehavioralFunctionBoundaryBuildResult(BehavioralFunctionBoundary? Boundary,
