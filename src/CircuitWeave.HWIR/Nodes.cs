@@ -32,6 +32,12 @@ public sealed record HwRegisterNode(string Id, HwBitVectorType Type, string Cloc
 public sealed record HwMemoryNode(string Id, HwMemoryContract Contract,
     HwSourceOrigin? Origin = null) : HwNode(Id, Origin);
 
+/// <summary>Executable synchronous 1R/1W byte RAM. Id is its registered read-data result (initially zero).</summary>
+public sealed record HwRam1R1WNode(string Id, HwMemoryContract Contract, string Clock,
+    string ReadAddress, string ReadEnable, string WriteAddress, string WriteData,
+    string WriteEnable, ImmutableArray<byte> InitialBytes, HwSourceOrigin? Origin = null)
+    : HwNode(Id, Origin);
+
 public sealed record HwChannelNode(string Id, HwBitVectorType PayloadType,
     string Valid, string Ready, string ClockDomain,
     HwSourceOrigin? Origin = null) : HwNode(Id, Origin);

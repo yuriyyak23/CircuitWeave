@@ -12,6 +12,7 @@ namespace CircuitWeave.HWIR;
 /// </summary>
 internal sealed class BoundedHwirSemanticValidator : IHardwareIrValidator
 {
+    private const string BoundedRamProfile = HwClockedProfiles.BoundedRam1R1W;
     private const int MaxModules = 81;
     private const int MaxNodes = 2048;
     private const int MaxPorts = 1024;
@@ -63,7 +64,7 @@ internal sealed class BoundedHwirSemanticValidator : IHardwareIrValidator
         if (!preflight.WellFormed) return new(false, null, preflight.Diagnostics);
 
         string profile = design.Toolchain.HardwareLanguageProfile;
-        if (profile is not ("hwp-scalar-v1" or "hwp-hwir-comb-v1" or "hwp-clocked-sync-v1" or "hwp-clocked-sync-enable-v1" or HwClockedProfiles.PerRegisterReset or HwClockedProfiles.FixedPipeline or "hwp-clocked-init-enable-v1" or "hwp-clocked-init-enable-phase-output-v1") ||
+        if (profile is not ("hwp-scalar-v1" or "hwp-hwir-comb-v1" or "hwp-clocked-sync-v1" or "hwp-clocked-sync-enable-v1" or HwClockedProfiles.PerRegisterReset or HwClockedProfiles.FixedPipeline or "hwp-clocked-init-enable-v1" or "hwp-clocked-init-enable-phase-output-v1" or BoundedRamProfile) ||
             string.IsNullOrWhiteSpace(design.Toolchain.LanguageVersion) ||
             string.IsNullOrWhiteSpace(design.Toolchain.SdkVersion) ||
             string.IsNullOrWhiteSpace(design.Toolchain.BackendId))
@@ -72,7 +73,7 @@ internal sealed class BoundedHwirSemanticValidator : IHardwareIrValidator
             Error("HWI0300", "Evidence references require an independent consumer gate; no proof admitted here.");
         if (profile == "hwp-scalar-v1" && design.Modules.Count != 1)
             Error("HWI0300", "Scalar profile requires exactly one module.");
-        if (profile is "hwp-clocked-sync-v1" or "hwp-clocked-sync-enable-v1" or HwClockedProfiles.PerRegisterReset or HwClockedProfiles.FixedPipeline or "hwp-clocked-init-enable-v1" or "hwp-clocked-init-enable-phase-output-v1" && design.Modules.Count != 1)
+        if ((profile is "hwp-clocked-sync-v1" or "hwp-clocked-sync-enable-v1" or HwClockedProfiles.PerRegisterReset or HwClockedProfiles.FixedPipeline or "hwp-clocked-init-enable-v1" or "hwp-clocked-init-enable-phase-output-v1" or BoundedRamProfile) && design.Modules.Count != 1)
             Error("HWI0300", "Clocked profile has no qualified cross-module temporal composition.");
 
         Dictionary<string, HwModule> modules = design.Modules.ToDictionary(m => m.Id, StringComparer.Ordinal);
@@ -98,6 +99,13 @@ internal sealed class BoundedHwirSemanticValidator : IHardwareIrValidator
     private static bool SafeType(HwBitVectorType? t) =>
         t is { Width: >= 1 and <= MaxWidth, FourState: false } &&
         t.Signedness is HwSignedness.Signed or HwSignedness.Unsigned;
+
+    private static int AddressWidth(int depth)
+    {
+        int width = 0;
+        for (int value = depth - 1; value > 0; value >>= 1) width++;
+        return width;
+    }
 
     private static bool IsHex(char c) => c is >= '0' and <= '9' or >= 'a' and <= 'f';
 
@@ -127,6 +135,7 @@ internal sealed class BoundedHwirSemanticValidator : IHardwareIrValidator
         if (m.ArchitecturalTags is { Count: > 0 })
             Error("HWI0308", "Architecture-specific tags are not assigned semantics by this profile.");
 
+        bool ramProfile = profile == BoundedRamProfile;
         HwHardwareContract? contract = m.Contract;
         if (contract is null || string.IsNullOrWhiteSpace(contract.SemanticId) ||
             contract.Ports is null || contract.Timing is null ||
@@ -134,17 +143,18 @@ internal sealed class BoundedHwirSemanticValidator : IHardwareIrValidator
             !contract.Ports.OrderBy(p => p.Name, StringComparer.Ordinal)
                 .SequenceEqual(m.Ports.OrderBy(p => p.Name, StringComparer.Ordinal)) ||
             contract.Overflow != HwOverflowMode.Wrap || contract.Faults != HwFaultSemantics.None ||
-            contract.Memory is not null)
+            (ramProfile ? contract.Memory is null : contract.Memory is not null))
         {
             Error("HWI0301", "Explicit, identical module/port contract, wrap/no-fault semantics and no memory are required.");
             return;
         }
 
-        bool clocked = contract.Kind == HwModuleKind.Clocked;
+        bool clocked = contract.Kind is HwModuleKind.Clocked or HwModuleKind.Memory;
         bool pipeline = profile == HwClockedProfiles.FixedPipeline;
         bool phaseOutputProfile = profile == "hwp-clocked-init-enable-phase-output-v1";
         bool initOnlyProfile = profile is "hwp-clocked-init-enable-v1" or "hwp-clocked-init-enable-phase-output-v1";
-        if ((profile is "hwp-clocked-sync-v1" or "hwp-clocked-sync-enable-v1" or HwClockedProfiles.PerRegisterReset or HwClockedProfiles.FixedPipeline or "hwp-clocked-init-enable-v1" or "hwp-clocked-init-enable-phase-output-v1") != clocked ||
+        if ((profile is "hwp-clocked-sync-v1" or "hwp-clocked-sync-enable-v1" or HwClockedProfiles.PerRegisterReset or HwClockedProfiles.FixedPipeline or "hwp-clocked-init-enable-v1" or "hwp-clocked-init-enable-phase-output-v1") != (clocked && !ramProfile) ||
+            ramProfile && contract.Kind != HwModuleKind.Memory ||
             (!clocked && contract.Kind != HwModuleKind.Combinational))
             Error("HWI0305", "Module kind does not match the admitted hardware profile.");
 
@@ -156,7 +166,7 @@ internal sealed class BoundedHwirSemanticValidator : IHardwareIrValidator
         {
             HwClockDomain? domain = m.ClockDomains is { Count: 1 } ? m.ClockDomains[0] : null;
             HwResetContract? reset = contract.Reset;
-            bool resetContractValid = initOnlyProfile
+            bool resetContractValid = (initOnlyProfile || ramProfile)
                 ? resets.Length == 0 && domain?.ResetName is null && reset is null
                 : resets.Length == 1 && domain?.ResetName == resets[0].Name && reset is not null &&
                   reset.Kind == HwResetKind.Synchronous && reset.Polarity == HwResetPolarity.ActiveHigh &&
@@ -171,8 +181,8 @@ internal sealed class BoundedHwirSemanticValidator : IHardwareIrValidator
                 domain.Name != clocks[0].Name ||
                 contract.Timing.ClockDomain != domain.Name ||
                 !resetContractValid ||
-                registers.Length == 0)
-                Error("HWI0304", initOnlyProfile
+                (ramProfile ? registers.Length != 0 : registers.Length == 0))
+                Error("HWI0304", initOnlyProfile || ramProfile
                     ? "Resetless clocked admission requires one explicit rising clock, an explicit per-register initial value, II=1, latency=1, and no reset or instances."
                     : "Clocked admission requires one explicit rising clock, active-high synchronous reset, II=1, latency=1, registers and no instances.");
             else
@@ -182,6 +192,58 @@ internal sealed class BoundedHwirSemanticValidator : IHardwareIrValidator
                  contract.Reset is not null || clocks.Length != 0 || resets.Length != 0 ||
                  m.ClockDomains is { Count: > 0 } || registers.Length != 0)
             Error("HWI0304", "Combinational modules cannot have clock/reset/state/latency.");
+
+        HwRam1R1WNode[] executableRams = m.Nodes.OfType<HwRam1R1WNode>().ToArray();
+        if (ramProfile)
+        {
+            if (executableRams.Length != 1 || m.Nodes.Count != 2 ||
+                m.Nodes.OfType<HwOutputDriveNode>().Count() != 1 || m.Instances.Count != 0 ||
+                registers.Length != 0 || m.Nodes.Any(node => node is HwMemoryNode or HwOperationNode or
+                    HwMuxNode or HwConstantNode or HwRomReadNode or HwWireNode or HwChannelNode or HwAssertionNode))
+                Error("HWI0306", "Bounded RAM profile requires exactly one executable RAM and one output drive, with no other nodes or hierarchy.");
+            if (executableRams.Length == 1)
+            {
+                HwRam1R1WNode ram = executableRams[0];
+                HwMemoryContract? memory = ram.Contract;
+                int addressWidth = memory is null ? 0 : AddressWidth(memory.Depth);
+                bool powerOfTwo = memory is { Depth: >= 2 and <= 4096 } &&
+                    (memory.Depth & (memory.Depth - 1)) == 0;
+                string[] signalNames = [ram.Clock, ram.ReadAddress, ram.ReadEnable,
+                    ram.WriteAddress, ram.WriteData, ram.WriteEnable];
+                Func<string, HwPortDirection, int, HwSignalKind, bool> boundPort =
+                    (string name, HwPortDirection direction, int width, HwSignalKind kind) =>
+                    m.Ports.Count(port => port.Name == name && port.Direction == direction &&
+                        port.Type == new HwBitVectorType(width) && port.Kind == kind) == 1;
+                HwClockDomain? ramDomain = m.ClockDomains is { Count: 1 } ? m.ClockDomains[0] : null;
+                HwOutputDriveNode? ramDrive = m.Nodes.OfType<HwOutputDriveNode>().SingleOrDefault();
+                bool oneDrive = m.Nodes.OfType<HwOutputDriveNode>().Count() == 1;
+                if (memory is null || !powerOfTwo || memory.WordWidth != 8 ||
+                    memory.ReadPorts != 1 || memory.WritePorts != 1 || memory.ReadLatency != 1 ||
+                    memory.ByteEnable || memory.ClockDomain != ram.Clock ||
+                    memory.ReadDuringWrite is not (HwReadDuringWrite.OldData or HwReadDuringWrite.NewData or HwReadDuringWrite.NoChange) ||
+                    ram.InitialBytes.IsDefault || ram.InitialBytes.Length != memory.Depth ||
+                    signalNames.Distinct(StringComparer.Ordinal).Count() != signalNames.Length ||
+                    !boundPort(ram.Clock, HwPortDirection.Input, 1, HwSignalKind.Clock) ||
+                    m.Ports.Count(port => port.Name == ram.Clock && port.ClockDomain == ram.Clock) != 1 ||
+                    !boundPort(ram.ReadAddress, HwPortDirection.Input, addressWidth, HwSignalKind.Data) ||
+                    !boundPort(ram.ReadEnable, HwPortDirection.Input, 1, HwSignalKind.Data) ||
+                    !boundPort(ram.WriteAddress, HwPortDirection.Input, addressWidth, HwSignalKind.Data) ||
+                    !boundPort(ram.WriteData, HwPortDirection.Input, 8, HwSignalKind.Data) ||
+                    !boundPort(ram.WriteEnable, HwPortDirection.Input, 1, HwSignalKind.Data) ||
+                    m.Ports.Count != 7 || contract.Kind != HwModuleKind.Memory ||
+                    contract.Memory != memory || contract.Reset is not null ||
+                    ramDomain != new HwClockDomain(ram.Clock, HwClockEdge.Rising, null) ||
+                    contract.Timing != new HwTimingContract(1, 1, ram.Clock) ||
+                    !oneDrive || ramDrive is null ||
+                    ramDrive.Value != ram.Id ||
+                    m.Ports.Count(port => port.Direction == HwPortDirection.Output &&
+                        port.Kind == HwSignalKind.Data && port.Type == new HwBitVectorType(8) &&
+                        port.Name == ramDrive.OutputPort) != 1)
+                    Error("HWI0306", "Executable RAM geometry, full-range port bindings, rising clock, no-reset timing, initialized storage or registered read result is invalid.");
+            }
+        }
+        else if (executableRams.Length != 0)
+            Error("HWI0306", "Executable bounded RAM nodes require the dedicated bounded RAM profile.");
 
         Dictionary<string, HwBitVectorType> signals = new Dictionary<string,HwBitVectorType>(StringComparer.Ordinal);
         Dictionary<string, HwBitVectorType> outputTypes = new Dictionary<string,HwBitVectorType>(StringComparer.Ordinal);
@@ -231,6 +293,7 @@ internal sealed class BoundedHwirSemanticValidator : IHardwareIrValidator
                 HwOperationNode o => o.ResultType,
                 HwMuxNode x => x.ResultType,
                 HwRomReadNode romTypeNode => romTypeNode.ResultType,
+                HwRam1R1WNode => new HwBitVectorType(8),
                 HwWireNode w => w.WireType,
                 HwRegisterNode r => r.Type,
                 _ => null
@@ -250,6 +313,9 @@ internal sealed class BoundedHwirSemanticValidator : IHardwareIrValidator
             }
             if (n is HwMemoryNode mem)
                 Error("HWI0306", $"Memory '{mem.Id}' has no explicit address/port/collision wiring model; RDW and multi-port arbitration are not admitted.");
+            if (n is HwRam1R1WNode ram && (!ramProfile || ram.InitialBytes.IsDefault ||
+                ram.InitialBytes.Length != ram.Contract.Depth))
+                Error("HWI0306", $"Executable RAM '{ram.Id}' is not admitted by a complete dedicated profile.");
             if (n is HwRomReadNode rom &&
                 (rom.Words.IsDefault || rom.Words.Length is < 1 or > 256 ||
                  !SafeType(rom.ResultType) || rom.Words.Any(word => word is null ||
@@ -410,6 +476,7 @@ internal sealed class BoundedHwirSemanticValidator : IHardwareIrValidator
                     // separately versioned output timing model, admit only direct
                     // register-output drivers (no implicit fall-through path).
                     if (clocked && !(registers.Any(r => r.Id == drive.Value) ||
+                        ramProfile && executableRams.Any(ram => ram.Id == drive.Value) ||
                         (phaseOutputProfile && DependsOnRegister(drive.Value))))
                         Error("HWI0304", $"Clocked output '{drive.OutputPort}' bypasses a register.");
                     if (!outputTypes.ContainsKey(drive.OutputPort))

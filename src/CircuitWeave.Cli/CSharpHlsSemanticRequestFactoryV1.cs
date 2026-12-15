@@ -132,7 +132,7 @@ public static class CSharpHlsSemanticRequestFactoryV1
                 capture.Snapshot is null || capture.Snapshot.Coverage != capture.Coverage ||
                 capture.Snapshot.TargetFramework != capture.TargetFramework || capture.Snapshot.ProjectSha256 != capture.ProjectSha256)
                 return Refuse("CWHLS1002", "Capture schema, status or snapshot identity is unsupported.");
-            if (context.SchemaVersion != ContextSchema || context.ProfileId is not (CSharpHlsRequestReaderV2.Profile or CSharpHlsPackedTransitionV1.Profile) || context.Root is null || context.Intent is null ||
+            if (context.SchemaVersion != ContextSchema || context.ProfileId is not (CSharpHlsRequestReaderV2.Profile or CSharpHlsPackedTransitionV1.Profile or CSharpHlsRamTransitionV1.Profile) || context.Root is null || context.Intent is null ||
                 context.Target is null || context.Toolchain is null || context.SourceIdentity is null || context.CompanionBytes is null ||
                 context.CompanionBytes.Length is < 1 or > MaxCompanionBytes ||
                 !IsSha256(context.CompanionSha256) ||

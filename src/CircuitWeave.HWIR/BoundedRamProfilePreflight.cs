@@ -25,7 +25,7 @@ public sealed record HwBoundedRamPreflightResultV1(HwBoundedRamPreflightStatus S
 
 /// <summary>
 /// Static preflight for one explicit, single-module 1R/1W byte RAM. It never admits or
-/// emits memory behavior because hwir/v0.1 lacks an executable memory read-result node.
+/// emits memory behavior because this input shape supplies no executable data dependencies.
 /// </summary>
 public sealed class HwBoundedRamProfilePreflightV1
 {
@@ -195,7 +195,7 @@ public sealed class HwBoundedRamProfilePreflightV1
         var blockedDiagnostics = new List<HwDiagnostic>
         {
             new("CW-RAM-012", HwDiagnosticSeverity.Warning,
-                "The explicit 1R/1W RAM shape, initial bytes, and source memory SSA are structurally bound. HWIR v0.1 has no memory read-result node, so this remains Blocked and cannot be admitted or emitted.")
+                "The explicit 1R/1W RAM shape, initial bytes, and source memory SSA are structurally bound. This inspection does not bind source address/data expressions to an executable RAM read result.")
         };
         if (conflictBlocks.Length != 0)
             blockedDiagnostics.Add(new("CW-RAM-013", HwDiagnosticSeverity.Info,

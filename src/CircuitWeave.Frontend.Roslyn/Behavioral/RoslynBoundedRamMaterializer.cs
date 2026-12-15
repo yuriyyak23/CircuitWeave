@@ -1,0 +1,234 @@
+using System.Collections.Immutable;
+using CircuitWeave.Bindings;
+using CircuitWeave.Contracts;
+using CircuitWeave.HWIR;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Operations;
+
+namespace CircuitWeave.Frontend.Roslyn;
+
+/// <summary>Extracts a deliberately bounded, source-pinned 1R/1W RAM transition.</summary>
+public sealed partial class BoundedRoslynHardwareFrontend
+{
+    /// <summary>
+    /// Materializes a single byte-array state parameter as executable synchronous RAM.
+    /// Accepted bodies spell one guarded write and one read/hold result directly; addresses
+    /// are explicitly masked to the complete power-of-two range.
+    /// </summary>
+    public HwValidationResult ExtractBoundedRam(HardwareBindingSource source, string moduleName,
+        string semanticId, string clockPort, string readDataPort, ReadOnlyMemory<byte> initialBytes,
+        HwToolchainIdentity toolchain, CancellationToken cancellationToken = default)
+    {
+        static HwValidationResult Refuse(string message, string? path = null, int? start = null, int? length = null) =>
+            new(false, null, [new("CW-RAM-FE-001", HwDiagnosticSeverity.Error, message, path, start, length)]);
+        cancellationToken.ThrowIfCancellationRequested();
+        try
+        {
+            if (source is null || toolchain is null || string.IsNullOrWhiteSpace(moduleName) ||
+                string.IsNullOrWhiteSpace(semanticId) || string.IsNullOrWhiteSpace(clockPort) ||
+                string.IsNullOrWhiteSpace(readDataPort) || initialBytes.Length is < 2 or > 4096 ||
+                (initialBytes.Length & (initialBytes.Length - 1)) != 0 ||
+                toolchain.HardwareLanguageProfile != HwClockedProfiles.BoundedRam1R1W ||
+                string.IsNullOrWhiteSpace(source.Repository) || string.IsNullOrWhiteSpace(source.Commit) ||
+                source.SourceDigest is not { Length: 64 } || source.SymbolDigest is not { Length: 64 })
+                return Refuse("RAM extraction requires a pinned source, explicit bounded initial image, identities and the bounded RAM profile.", source?.Path);
+
+            var owner = inputs.CompileSourceNodes(cancellationToken).SingleOrDefault(node =>
+                node.Compilation.AssemblyName == source.Assembly && node.PinnedTrees.ContainsKey(source.Path));
+            if (owner is null || owner.Compilation.GetDiagnostics(cancellationToken)
+                .Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error))
+                return Refuse("RAM extraction requires one compilable pinned Roslyn owner.", source.Path);
+            ExactRoslynMethodResolution exact = new RoslynHardwareSymbolResolver()
+                .ResolveWithEvidence(owner.Compilation, source);
+            IMethodSymbol method = exact.Method;
+            if (!method.IsStatic || method.IsAsync || method.IsGenericMethod || method.IsAbstract ||
+                method.IsVirtual || method.IsOverride || method.ReturnsByRef || method.ReturnsByRefReadonly ||
+                method.MethodKind != MethodKind.Ordinary || method.Parameters.Length != 7 ||
+                method.Parameters.Any(parameter => parameter.RefKind != RefKind.None) ||
+                method.ReturnType.SpecialType != SpecialType.System_Byte ||
+                method.GetAttributes().Concat(method.ContainingType.GetAttributes())
+                    .Concat(method.ContainingAssembly.GetAttributes()).Any(attribute =>
+                        attribute.AttributeClass?.Name is "HwIgnoreAttribute" or "HardwareIgnoreAttribute"))
+                return Refuse("RAM source must be a static ordinary byte-returning method with seven by-value formals.", source.Path);
+
+            IParameterSymbol[] memories = method.Parameters.Where(parameter => parameter.Type is IArrayTypeSymbol
+                { IsSZArray: true, ElementType.SpecialType: SpecialType.System_Byte }).ToArray();
+            IParameterSymbol[] integers = method.Parameters.Where(parameter => parameter.Type.SpecialType == SpecialType.System_Int32).ToArray();
+            IParameterSymbol[] booleans = method.Parameters.Where(parameter => parameter.Type.SpecialType == SpecialType.System_Boolean).ToArray();
+            IParameterSymbol[] bytes = method.Parameters.Where(parameter => parameter.Type.SpecialType == SpecialType.System_Byte).ToArray();
+            if (memories is not [var memory] || integers.Length != 2 || booleans.Length != 2 || bytes.Length != 2)
+                return Refuse("RAM formals must contain one byte array, two signed int addresses, two enables and two byte values.", source.Path);
+
+            SyntaxNode declaration = method.DeclaringSyntaxReferences.Single().GetSyntax(cancellationToken);
+            if (declaration is not MethodDeclarationSyntax syntax || syntax.Body is null || syntax.Body.Statements.Count is < 2 or > 3 ||
+                syntax.Body.Span.Length > 16_384 ||
+                !SymbolEqualityComparer.Default.Equals(owner.Compilation.GetSemanticModel(syntax.SyntaxTree)
+                    .GetDeclaredSymbol(syntax, cancellationToken), method))
+                return Refuse("RAM body must be a small, single-block method with one explicit write and read/hold result.", source.Path);
+            SemanticModel model = owner.Compilation.GetSemanticModel(syntax.SyntaxTree);
+
+            IfStatementSyntax? writeIf = syntax.Body.Statements.OfType<IfStatementSyntax>().SingleOrDefault();
+            if (writeIf is null || writeIf.Else is not null ||
+                model.GetOperation(writeIf, cancellationToken) is not IConditionalOperation writeConditional ||
+                writeConditional.Condition is not IParameterReferenceOperation writeEnableRef ||
+                !booleans.Contains(writeEnableRef.Parameter, SymbolEqualityComparer.Default) ||
+                writeConditional.WhenFalse is not null ||
+                GetWrite(writeConditional.WhenTrue) is not { IsRef: false } writeAssignment ||
+                writeAssignment.Target is not IArrayElementReferenceOperation writeElement ||
+                writeElement.ArrayReference is not IParameterReferenceOperation writeArray ||
+                !SymbolEqualityComparer.Default.Equals(writeArray.Parameter, memory) ||
+                writeAssignment.Value is not IParameterReferenceOperation writeValueRef ||
+                !bytes.Contains(writeValueRef.Parameter, SymbolEqualityComparer.Default))
+                return Refuse("RAM write must be one `if (enable) array[address] = byteFormal` operation with no else branch.", source.Path,
+                    writeIf?.SpanStart, writeIf?.Span.Length);
+
+            IParameterSymbol? readEnable = null, previousValue = null, writeValue = writeValueRef.Parameter;
+            IArrayElementReferenceOperation? readElement = null;
+            bool readPrecedesWrite = syntax.Body.Statements.IndexOf(writeIf) > 0;
+            if (!readPrecedesWrite)
+            {
+                if (syntax.Body.Statements.LastOrDefault() is not ReturnStatementSyntax returned || returned.Expression is null ||
+                    model.GetOperation(returned.Expression, cancellationToken) is not IConditionalOperation read ||
+                    !BindRead(read, out readEnable, out readElement, out previousValue))
+                    return Refuse("RAM result must be `readEnable ? array[address] : previousByte`.", source.Path);
+                if (syntax.Body.Statements.Count != 2)
+                    return Refuse("RAM method contains an operation outside the exact guarded-write/read-result profile.", source.Path);
+            }
+            else
+            {
+                if (syntax.Body.Statements.Count != 3 || syntax.Body.Statements[0] is not LocalDeclarationStatementSyntax local ||
+                    local.Declaration.Variables.Count != 1 || local.Declaration.Variables[0].Initializer is not { } initializer ||
+                    model.GetOperation(initializer.Value, cancellationToken) is not IConditionalOperation read ||
+                    !BindRead(read, out readEnable, out readElement, out previousValue) ||
+                    syntax.Body.Statements[2] is not ReturnStatementSyntax returned || returned.Expression is not IdentifierNameSyntax returnedName ||
+                    syntax.Body.Statements[1] != writeIf ||
+                    model.GetSymbolInfo(returnedName, cancellationToken).Symbol is not ILocalSymbol resultLocal ||
+                    !SymbolEqualityComparer.Default.Equals(resultLocal, model.GetDeclaredSymbol(local.Declaration.Variables[0], cancellationToken)) ||
+                    model.GetTypeInfo(local.Declaration.Type, cancellationToken).Type?.SpecialType != SpecialType.System_Byte)
+                    return Refuse("Read-before-write must be captured in one byte local, followed by the guarded write and returned unchanged.", source.Path);
+            }
+
+            bool BindRead(IConditionalOperation candidate, out IParameterSymbol? enable,
+                out IArrayElementReferenceOperation? element, out IParameterSymbol? previous)
+            {
+                enable = null; element = null; previous = null;
+                if (candidate.Condition is not IParameterReferenceOperation condition ||
+                    !booleans.Contains(condition.Parameter, SymbolEqualityComparer.Default) ||
+                    candidate.WhenTrue is not IArrayElementReferenceOperation arrayRead ||
+                    arrayRead.ArrayReference is not IParameterReferenceOperation arrayRef ||
+                    !SymbolEqualityComparer.Default.Equals(arrayRef.Parameter, memory) ||
+                    candidate.WhenFalse is not IParameterReferenceOperation fallback ||
+                    !bytes.Contains(fallback.Parameter, SymbolEqualityComparer.Default) ||
+                    SymbolEqualityComparer.Default.Equals(fallback.Parameter, writeValueRef.Parameter)) return false;
+                enable = condition.Parameter; element = arrayRead; previous = fallback.Parameter; return true;
+            }
+
+            IParameterSymbol writeEnableSymbol = writeEnableRef.Parameter;
+            if (readEnable is null || readElement is null || previousValue is null ||
+                SymbolEqualityComparer.Default.Equals(readEnable, writeEnableSymbol) ||
+                SymbolEqualityComparer.Default.Equals(writeValue, previousValue) ||
+                readElement.Type?.SpecialType != SpecialType.System_Byte ||
+                writeElement.Type?.SpecialType != SpecialType.System_Byte ||
+                !TryBindAddress(readElement.Indices, integers, (int)initialBytes.Length, out IParameterSymbol? readAddress) ||
+                !TryBindAddress(writeElement.Indices, integers, (int)initialBytes.Length, out IParameterSymbol? writeAddress) ||
+                SymbolEqualityComparer.Default.Equals(readAddress, writeAddress))
+                return Refuse("RAM controls or addresses are ambiguous, unbounded, or do not preserve byte values.", source.Path);
+            if (source.Path is null || source.Path.Length == 0)
+                return Refuse("RAM source path is absent.");
+
+            var reserved = new HashSet<string>(StringComparer.Ordinal) { clockPort, readDataPort };
+            if (reserved.Count != 2) return Refuse("Clock and read-data port names must be distinct.", source.Path);
+            IParameterSymbol[] dataParameters = method.Parameters.Where(parameter =>
+                !SymbolEqualityComparer.Default.Equals(parameter, memory) &&
+                !SymbolEqualityComparer.Default.Equals(parameter, previousValue)).ToArray();
+            if (dataParameters.Length != 5 || !dataParameters.ToHashSet(SymbolEqualityComparer.Default).SetEquals(
+                    [readAddress, writeAddress, readEnable, writeEnableSymbol, writeValue]) ||
+                dataParameters.Any(parameter => !reserved.Add(parameter.Name)))
+                return Refuse("RAM input names collide with controls or the five bound data inputs.", source.Path);
+            int depth = initialBytes.Length;
+            int addressWidth = System.Numerics.BitOperations.Log2((uint)depth);
+            var ports = dataParameters.Select(parameter => new HwPortContract(parameter.Name,
+                HwPortDirection.Input,
+                SymbolEqualityComparer.Default.Equals(parameter, readAddress) ||
+                    SymbolEqualityComparer.Default.Equals(parameter, writeAddress)
+                        ? new HwBitVectorType(addressWidth) : Type(parameter.Type),
+                HwSignalKind.Data, clockPort)).ToList();
+            ports.Insert(0, new(clockPort, HwPortDirection.Input, new(1), HwSignalKind.Clock, clockPort));
+            ports.Add(new(readDataPort, HwPortDirection.Output, new(8), HwSignalKind.Data, clockPort));
+
+            List<HwNode> nodes = [];
+            string identityDigest = exact.SymbolDigest;
+            var line = syntax.GetLocation().GetLineSpan().StartLinePosition;
+            HwSourceOrigin origin = new(source.Repository, source.Commit, source.Path.Replace('\\', '/'),
+                source.Assembly ?? inputs.AssemblyName,
+                method.ContainingType.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat), method.Name,
+                identityDigest, HwSourceRole.Primary, line.Line + 1, line.Character + 1,
+                syntax.SpanStart, syntax.Span.Length);
+            HwReadDuringWrite collision = readPrecedesWrite ? HwReadDuringWrite.OldData : HwReadDuringWrite.NewData;
+            HwMemoryContract memoryContract = new(depth, 8, 1, 1, 1, collision, clockPort, false);
+            string Fresh(string basis)
+            {
+                while (!reserved.Add(basis)) basis += "_";
+                return basis;
+            }
+            string ramId = Fresh("ram_state");
+            HwRam1R1WNode ram = new(ramId, memoryContract, clockPort,
+                readAddress.Name, readEnable.Name, writeAddress.Name, writeValue.Name,
+                writeEnableSymbol.Name, ImmutableArray.CreateRange(initialBytes.ToArray()), origin);
+            nodes.Add(ram);
+            nodes.Add(new HwOutputDriveNode(Fresh("ram_read_output"), readDataPort, ramId, origin));
+            HwHardwareContract contract = new(semanticId, HwModuleKind.Memory, ports,
+                new(1, 1, clockPort), Memory: memoryContract);
+            HwModule module = new(moduleName, moduleName, ports, nodes, [], contract, origin,
+                ClockDomains: [new(clockPort, HwClockEdge.Rising, null)]);
+            HwDesign design = new("hwir/v0.1", module.Id, [module], toolchain, []);
+            return new FailClosedHardwareIrValidator().Validate(design, cancellationToken);
+
+            bool TryBindAddress(ImmutableArray<IOperation> indices, IParameterSymbol[] addressFormals,
+                int extent, out IParameterSymbol? address)
+            {
+                address = null;
+                if (indices is not [{ } index]) return false;
+                if (Behavioral.OwnedConstantLookup.Unwrap(index) is not IBinaryOperation { OperatorKind: Microsoft.CodeAnalysis.Operations.BinaryOperatorKind.And,
+                        OperatorMethod: null, IsChecked: false } and) return false;
+                var left = Behavioral.OwnedConstantLookup.Unwrap(and.LeftOperand);
+                var right = Behavioral.OwnedConstantLookup.Unwrap(and.RightOperand);
+                IParameterReferenceOperation? parameterRef = left as IParameterReferenceOperation;
+                IOperation maskOperation = right;
+                if (parameterRef is null)
+                {
+                    parameterRef = right as IParameterReferenceOperation;
+                    maskOperation = left;
+                }
+                if (parameterRef is null || !addressFormals.Contains(parameterRef.Parameter, SymbolEqualityComparer.Default) ||
+                    parameterRef.Parameter.Type.SpecialType != SpecialType.System_Int32 ||
+                    maskOperation.ConstantValue is not { HasValue: true, Value: int mask } || mask != extent - 1)
+                    return false;
+                address = parameterRef.Parameter; return true;
+            }
+
+            static ISimpleAssignmentOperation? GetWrite(IOperation? operation) => operation switch
+            {
+                IExpressionStatementOperation { Operation: ISimpleAssignmentOperation direct } => direct,
+                IBlockOperation { Operations: [IExpressionStatementOperation
+                    { Operation: ISimpleAssignmentOperation nested }] } => nested,
+                _ => null
+            };
+
+            static HwBitVectorType Type(ITypeSymbol type) => type.SpecialType switch
+            {
+                SpecialType.System_Int32 => new(32, HwSignedness.Signed),
+                SpecialType.System_Boolean => new(1),
+                SpecialType.System_Byte => new(8),
+                _ => throw new InvalidOperationException("Unsupported RAM input type.")
+            };
+        }
+        catch (Exception exception) when (exception is RoslynHardwareResolutionException or
+            BoundedRoslynCandidateException or ArgumentException or InvalidOperationException or
+            BadImageFormatException or OverflowException)
+        {
+            return Refuse(exception.Message, source?.Path);
+        }
+    }
+}

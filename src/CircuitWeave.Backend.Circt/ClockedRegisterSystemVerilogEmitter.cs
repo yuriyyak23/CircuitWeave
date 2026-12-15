@@ -12,9 +12,11 @@ public sealed class ClockedRegisterSystemVerilogEmitter
         ArgumentNullException.ThrowIfNull(candidate);
         HwValidationResult checkedDesign = new FailClosedHardwareIrValidator().Validate(candidate.Design);
         if (!checkedDesign.Accepted || checkedDesign.Validated?.CanonicalDigest != candidate.CanonicalDigest ||
-            candidate.Design.Toolchain.HardwareLanguageProfile is not ("hwp-clocked-sync-enable-v1" or HwClockedProfiles.PerRegisterReset or HwClockedProfiles.FixedPipeline or "hwp-clocked-init-enable-v1" or "hwp-clocked-init-enable-phase-output-v1"))
+            candidate.Design.Toolchain.HardwareLanguageProfile is not ("hwp-clocked-sync-enable-v1" or HwClockedProfiles.PerRegisterReset or HwClockedProfiles.FixedPipeline or "hwp-clocked-init-enable-v1" or "hwp-clocked-init-enable-phase-output-v1" or HwClockedProfiles.BoundedRam1R1W))
             throw new InvalidDataException("Clocked candidate failed validation or canonical identity changed.");
         HwModule module = candidate.Design.Modules.Single();
+        if (candidate.Design.Toolchain.HardwareLanguageProfile == HwClockedProfiles.BoundedRam1R1W)
+            return EmitBoundedRam(candidate, module);
         HwRegisterNode[] registers = module.Nodes.OfType<HwRegisterNode>().ToArray();
         HwOutputDriveNode[] outputs = module.Nodes.OfType<HwOutputDriveNode>().ToArray();
         if (candidate.Design.Toolchain.HardwareLanguageProfile is "hwp-clocked-sync-enable-v1" or HwClockedProfiles.PerRegisterReset or HwClockedProfiles.FixedPipeline)
@@ -25,6 +27,92 @@ public sealed class ClockedRegisterSystemVerilogEmitter
             return EmitSynchronousGraph(candidate, module, registers, outputs);
         }
         return EmitResetlessInitialCounter(candidate, module, registers, outputs);
+    }
+
+    private static string EmitBoundedRam(HwValidatedDesign candidate, HwModule module)
+    {
+        if (module.Instances.Count != 0 || module.Nodes.Count(n => n is HwRam1R1WNode) != 1 ||
+            module.Nodes.Any(n => n is not (HwRam1R1WNode or HwOutputDriveNode)) ||
+            !ScalarCirctMlirLowerer.SafeName(module.Name))
+            throw new InvalidDataException("Bounded RAM profile requires one standalone RAM and output drives.");
+
+        HwRam1R1WNode ram = module.Nodes.OfType<HwRam1R1WNode>().Single();
+        HwMemoryContract contract = ram.Contract;
+        if (contract.Depth < 2 || contract.Depth > 4096 || (contract.Depth & (contract.Depth - 1)) != 0 ||
+            contract.WordWidth != 8 || contract.ReadPorts != 1 || contract.WritePorts != 1 ||
+            contract.ReadLatency != 1 || contract.ByteEnable || contract.ClockDomain is null ||
+            contract.ReadDuringWrite is not (HwReadDuringWrite.OldData or HwReadDuringWrite.NewData or HwReadDuringWrite.NoChange) ||
+            ram.InitialBytes.IsDefault || ram.InitialBytes.Length != contract.Depth ||
+            module.Nodes.OfType<HwOutputDriveNode>().Count(d => d.Value == ram.Id) != 1 ||
+            module.Nodes.OfType<HwOutputDriveNode>().Any(d => d.Value != ram.Id))
+            throw new InvalidDataException("Bounded RAM geometry, initial image or read result is unsupported.");
+
+        string[] identifiers = [ram.Id, ram.Clock, ram.ReadAddress, ram.ReadEnable,
+            ram.WriteAddress, ram.WriteData, ram.WriteEnable];
+        if (identifiers.Any(id => !ScalarCirctMlirLowerer.SafeName(id)) ||
+            identifiers.Distinct(StringComparer.Ordinal).Count() != identifiers.Length ||
+            module.Nodes.OfType<HwOutputDriveNode>().Any(d => !ScalarCirctMlirLowerer.SafeName(d.Id) ||
+                !ScalarCirctMlirLowerer.SafeName(d.OutputPort)))
+            throw new InvalidDataException("Bounded RAM contains unsafe or conflicting identifiers.");
+
+        int addressWidth = System.Numerics.BitOperations.Log2((uint)contract.Depth);
+        HwPortContract clock = RequiredPort(ram.Clock, HwPortDirection.Input, HwSignalKind.Clock, 1);
+        HwPortContract readAddress = RequiredPort(ram.ReadAddress, HwPortDirection.Input, HwSignalKind.Data, addressWidth);
+        HwPortContract readEnable = RequiredPort(ram.ReadEnable, HwPortDirection.Input, HwSignalKind.Data, 1);
+        HwPortContract writeAddress = RequiredPort(ram.WriteAddress, HwPortDirection.Input, HwSignalKind.Data, addressWidth);
+        HwPortContract writeData = RequiredPort(ram.WriteData, HwPortDirection.Input, HwSignalKind.Data, 8);
+        HwPortContract writeEnable = RequiredPort(ram.WriteEnable, HwPortDirection.Input, HwSignalKind.Data, 1);
+        HwOutputDriveNode drive = module.Nodes.OfType<HwOutputDriveNode>().Single();
+        HwPortContract output = RequiredPort(drive.OutputPort, HwPortDirection.Output, HwSignalKind.Data, 8);
+        if (module.Ports.Count != 7 || clock.ClockDomain != contract.ClockDomain ||
+            new[] { readAddress, readEnable, writeAddress, writeData, writeEnable }.Any(p => p.ClockDomain is not null && p.ClockDomain != contract.ClockDomain))
+            throw new InvalidDataException("Bounded RAM ports do not match its single clock-domain contract.");
+
+        StringBuilder text = new();
+        text.AppendLine("// Candidate only; synchronous bounded 1R/1W RAM lowering.");
+        text.AppendLine("// canonical-hwir-sha256: " + candidate.CanonicalDigest);
+        string[] portDeclarations = module.Ports.Select(p =>
+            $"{(p.Direction == HwPortDirection.Output ? "output" : "input")} logic {(p.Type.Width == 1 ? "" : $"[{p.Type.Width - 1}:0] ")}{p.Name}").ToArray();
+        text.AppendLine($"module {module.Name}({string.Join(", ", portDeclarations)});");
+        var used = module.Ports.Select(p => p.Name).Concat(module.Nodes.Select(n => n.Id))
+            .ToHashSet(StringComparer.Ordinal);
+        string storage = ram.Id + "_mem";
+        while (!used.Add(storage)) storage += "_";
+        text.AppendLine($"  logic [7:0] {storage} [0:{contract.Depth - 1}];");
+        text.AppendLine($"  logic [7:0] {ram.Id};");
+        text.AppendLine("  initial begin");
+        text.AppendLine($"    {ram.Id} = 8'h00;");
+        for (int i = 0; i < ram.InitialBytes.Length; i++)
+            text.AppendLine($"    {storage}[{i}] = 8'h{ram.InitialBytes[i]:X2};");
+        text.AppendLine("  end");
+        // The array and read register also have explicit initialization.
+        text.AppendLine($"  always @(posedge {clock.Name}) begin");
+        text.AppendLine($"    if ({writeEnable.Name}) {storage}[{writeAddress.Name}] <= {writeData.Name};");
+        if (contract.ReadDuringWrite == HwReadDuringWrite.NoChange)
+            text.AppendLine($"    if ({readEnable.Name} && !({writeEnable.Name} && ({writeAddress.Name} == {readAddress.Name}))) {ram.Id} <= {storage}[{readAddress.Name}];");
+        else if (contract.ReadDuringWrite == HwReadDuringWrite.NewData)
+        {
+            text.AppendLine($"    if ({readEnable.Name}) begin");
+            text.AppendLine($"      if ({writeEnable.Name} && ({writeAddress.Name} == {readAddress.Name})) {ram.Id} <= {writeData.Name};");
+            text.AppendLine($"      else {ram.Id} <= {storage}[{readAddress.Name}];");
+            text.AppendLine("    end");
+        }
+        else
+            text.AppendLine($"    if ({readEnable.Name}) {ram.Id} <= {storage}[{readAddress.Name}];");
+        text.AppendLine("  end");
+        text.AppendLine($"  assign {output.Name} = {ram.Id};");
+        text.AppendLine("endmodule");
+        return text.ToString().Replace("\r\n", "\n", StringComparison.Ordinal);
+
+        HwPortContract RequiredPort(string name, HwPortDirection direction, HwSignalKind kind, int width)
+        {
+            HwPortContract port = module.Ports.SingleOrDefault(p => p.Name == name)
+                ?? throw new InvalidDataException("Bounded RAM port is missing.");
+            if (port.Direction != direction || port.Kind != kind || port.Type != new HwBitVectorType(width) ||
+                port.Type.FourState || !ScalarCirctMlirLowerer.SafeName(port.Name))
+                throw new InvalidDataException("Bounded RAM port has an unsupported type or direction.");
+            return port;
+        }
     }
 
     private static string EmitSynchronousGraph(HwValidatedDesign candidate, HwModule module,

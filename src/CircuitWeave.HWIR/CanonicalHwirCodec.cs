@@ -215,6 +215,10 @@ internal static class CanonicalHwirCodec
             HwRegisterNode n => n.Type is not null && n.Clock is not null &&
                 n.NextValue is not null,
             HwMemoryNode n => n.Contract is not null,
+            HwRam1R1WNode n => n.Contract is not null && n.Clock is not null &&
+                n.ReadAddress is not null && n.ReadEnable is not null &&
+                n.WriteAddress is not null && n.WriteData is not null &&
+                n.WriteEnable is not null && !n.InitialBytes.IsDefault && n.InitialBytes.Length <= 4096,
             HwChannelNode n => n.PayloadType is not null && n.Valid is not null &&
                 n.Ready is not null && n.ClockDomain is not null,
             HwAssertionNode n => n.Expression is not null && n.ClockDomain is not null &&
@@ -286,6 +290,19 @@ internal static class CanonicalHwirCodec
                 w.WriteString("id", m.Id);
                 WriteTypedProperty(w, "contract", m.Contract);
                 WriteTypedProperty(w, "origin", m.Origin);
+                break;
+            case HwRam1R1WNode ram:
+                w.WriteString("kind", "ram1r1w");
+                w.WriteString("id", ram.Id);
+                WriteTypedProperty(w, "contract", ram.Contract);
+                w.WriteString("clock", ram.Clock);
+                w.WriteString("readAddress", ram.ReadAddress);
+                w.WriteString("readEnable", ram.ReadEnable);
+                w.WriteString("writeAddress", ram.WriteAddress);
+                w.WriteString("writeData", ram.WriteData);
+                w.WriteString("writeEnable", ram.WriteEnable);
+                w.WriteBase64String("initialBytes", ram.InitialBytes.AsSpan());
+                WriteTypedProperty(w, "origin", ram.Origin);
                 break;
             case HwChannelNode c:
                 w.WriteString("kind", "channel");
@@ -423,6 +440,13 @@ internal static class CanonicalHwirCodec
             case "memory":
                 CheckProperties(e,"kind","id","contract","origin");
                 return new HwMemoryNode(id,Read<HwMemoryContract>(e,"contract"),origin);
+            case "ram1r1w":
+                CheckProperties(e,"kind","id","contract","clock","readAddress","readEnable","writeAddress","writeData","writeEnable","initialBytes","origin");
+                return new HwRam1R1WNode(id, Read<HwMemoryContract>(e,"contract"),
+                    Read<string>(e,"clock"), Read<string>(e,"readAddress"),
+                    Read<string>(e,"readEnable"), Read<string>(e,"writeAddress"),
+                    Read<string>(e,"writeData"), Read<string>(e,"writeEnable"),
+                    ImmutableArray.CreateRange(e.GetProperty("initialBytes").GetBytesFromBase64()), origin);
             case "channel":
                 CheckProperties(e,"kind","id","payloadType","valid","ready","clockDomain","origin");
                 return new HwChannelNode(id,Read<HwBitVectorType>(e,"payloadType"),

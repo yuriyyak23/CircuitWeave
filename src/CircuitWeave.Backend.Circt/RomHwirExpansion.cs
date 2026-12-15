@@ -48,32 +48,59 @@ internal static class RomHwirExpansion
                 !types.TryGetValue(rom.Address, out HwBitVectorType addressType))
                 throw new InvalidDataException("ROM read is empty, oversized, or has an unbound address.");
 
-            string zeroId = Fresh(rom.Id + "_rom_zero");
-            expanded.Add(new HwConstantNode(zeroId, rom.ResultType,
-                new string('0', rom.ResultType.Width), rom.Origin));
-            string selected = zeroId;
-            int addressableCount = addressType.Width >= 8
-                ? rom.Words.Length
-                : Math.Min(rom.Words.Length, 1 << addressType.Width);
-            for (int i = 0; i < addressableCount; i++)
+            if (addressType.Width < 8 && rom.Words.Length > 1 << addressType.Width)
+                throw new InvalidDataException("ROM word count exceeds its address capacity.");
+            var unsignedAddressType = addressType with { Signedness = HwSignedness.Unsigned };
+            string address = rom.Address;
+            if (addressType != unsignedAddressType)
             {
-                string addressId = Fresh(rom.Id + "_rom_address_" + i.ToString(System.Globalization.CultureInfo.InvariantCulture));
-                string wordId = Fresh(rom.Id + "_rom_word_" + i.ToString(System.Globalization.CultureInfo.InvariantCulture));
-                string equalId = Fresh(rom.Id + "_rom_equal_" + i.ToString(System.Globalization.CultureInfo.InvariantCulture));
-                string muxId = Fresh(i == addressableCount - 1 ? rom.Id : rom.Id + "_rom_select_" + i.ToString(System.Globalization.CultureInfo.InvariantCulture));
-                string addressBits = Convert.ToString(i, 2).PadLeft(addressType.Width, '0');
-                string bits = rom.Words[i];
-                if (bits.Length != rom.ResultType.Width || bits.Any(c => c is not ('0' or '1')))
-                    throw new InvalidDataException("ROM word does not match its result width.");
-                expanded.Add(new HwConstantNode(addressId, addressType, addressBits, rom.Origin));
-                expanded.Add(new HwConstantNode(wordId, rom.ResultType, bits, rom.Origin));
-                expanded.Add(new HwOperationNode(equalId, "eq", [rom.Address, addressId],
-                    new HwBitVectorType(1), Origin: rom.Origin));
-                expanded.Add(new HwOperationNode(muxId, "mux", [equalId, wordId, selected],
-                    rom.ResultType, Origin: rom.Origin));
-                selected = muxId;
+                address = Fresh(rom.Id + "_rom_unsigned");
+                expanded.Add(new HwOperationNode(address, "bitcast", [rom.Address],
+                    unsignedAddressType, Origin: rom.Origin));
             }
-            types[rom.Id] = rom.ResultType;
+
+            string HasAddressBelow(int limit)
+            {
+                string threshold = Fresh(rom.Id + "_rom_limit");
+                string condition = Fresh(rom.Id + "_rom_below");
+                expanded.Add(new HwConstantNode(threshold, unsignedAddressType,
+                    Convert.ToString(limit, 2).PadLeft(addressType.Width, '0'), rom.Origin));
+                expanded.Add(new HwOperationNode(condition, "lt_unsigned", [address, threshold],
+                    new HwBitVectorType(1), Origin: rom.Origin));
+                return condition;
+            }
+
+            string WordTree(int first, int end, string id)
+            {
+                if (end - first == 1)
+                {
+                    string bits = rom.Words[first];
+                    if (bits.Length != rom.ResultType.Width || bits.Any(c => c is not ('0' or '1')))
+                        throw new InvalidDataException("ROM word does not match its result width.");
+                    expanded.Add(new HwConstantNode(id, rom.ResultType, bits, rom.Origin));
+                    return id;
+                }
+                int mid = first + (end - first) / 2;
+                string lower = WordTree(first, mid, Fresh(rom.Id + "_rom_data"));
+                string upper = WordTree(mid, end, Fresh(rom.Id + "_rom_data"));
+                expanded.Add(new HwOperationNode(id, "mux", [HasAddressBelow(mid), lower, upper],
+                    rom.ResultType, Origin: rom.Origin));
+                return id;
+            }
+
+            bool fullAddressSpace = addressType.Width <= 8 && rom.Words.Length == 1 << addressType.Width;
+            // The final operation owns the original id so all consumers keep the same reference.
+            if (fullAddressSpace)
+                WordTree(0, rom.Words.Length, rom.Id);
+            else
+            {
+                string data = WordTree(0, rom.Words.Length, Fresh(rom.Id + "_rom_data"));
+                string zero = Fresh(rom.Id + "_rom_zero");
+                expanded.Add(new HwConstantNode(zero, rom.ResultType,
+                    new string('0', rom.ResultType.Width), rom.Origin));
+                expanded.Add(new HwOperationNode(rom.Id, "mux",
+                    [HasAddressBelow(rom.Words.Length), data, zero], rom.ResultType, Origin: rom.Origin));
+            }
         }
         return module with { Nodes = expanded };
     }

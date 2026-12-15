@@ -47,11 +47,15 @@ internal static class CSharpHlsSemanticRequestCommand
             using var contextDocument = JsonDocument.Parse(contextBytes, new JsonDocumentOptions { MaxDepth = 16 });
             bool direct = contextDocument.RootElement.ValueKind == JsonValueKind.Object &&
                 contextDocument.RootElement.TryGetProperty("packedTransition", out _);
-            if (direct && options.ContainsKey("--transition"))
-                throw new InvalidDataException("A packed transition cannot also declare scalar equations.");
-            CSharpHlsSemanticRequestContextV1 context = (direct
-                ? JsonSerializer.Deserialize<CSharpHlsPackedContextV1>(contextBytes, CSharpHlsPackedTransitionV1.Wire)?.ToContext()
-                : JsonSerializer.Deserialize<CSharpHlsSemanticRequestContextV1>(contextBytes, StrictJson))
+            bool ram = contextDocument.RootElement.ValueKind == JsonValueKind.Object &&
+                contextDocument.RootElement.TryGetProperty("ramTransition", out _);
+            if ((direct && ram) || ((direct || ram) && options.ContainsKey("--transition")))
+                throw new InvalidDataException("A direct hardware context must declare exactly one transition source.");
+            CSharpHlsSemanticRequestContextV1 context = (ram
+                ? JsonSerializer.Deserialize<CSharpHlsRamContextV1>(contextBytes, StrictJson)?.ToContext(StrictJson)
+                : direct
+                    ? JsonSerializer.Deserialize<CSharpHlsPackedContextV1>(contextBytes, CSharpHlsPackedTransitionV1.Wire)?.ToContext()
+                    : JsonSerializer.Deserialize<CSharpHlsSemanticRequestContextV1>(contextBytes, StrictJson))
                 ?? throw new InvalidDataException("Semantic context is empty.");
             CSharpHlsSemanticRequestFactoryResultV1 result;
             if (options.TryGetValue("--transition", out var path))

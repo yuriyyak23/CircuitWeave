@@ -74,6 +74,7 @@ public sealed class HardwareIrStructuralPreflight
                 node is HwRomReadNode { ResultType: null } ||
                 node is HwWireNode { WireType: null } ||
                 node is HwRegisterNode { Type: null } ||
+                node is HwRam1R1WNode { Contract: null } ||
                 node is HwChannelNode { PayloadType: null }))
                 Error("HWI0103", $"Module '{m.Id}' contains a null/invalid node or exceeds 2048 nodes.");
             if (m.Nodes.OfType<HwRomReadNode>().Sum(rom => (long)(rom.Words.IsDefault ? 0 : rom.Words.Length)) > 4096)
@@ -95,6 +96,11 @@ public sealed class HardwareIrStructuralPreflight
                     Error("HWI0105", $"Module '{m.Id}' has null/invalid bounded ROM dependencies.");
                 if (node is HwRegisterNode reg && string.IsNullOrWhiteSpace(reg.NextValue))
                     Error("HWI0107", $"Module '{m.Id}' has null/invalid register next-state dependency.");
+                if (node is HwRam1R1WNode ram && (string.IsNullOrWhiteSpace(ram.Clock) ||
+                    string.IsNullOrWhiteSpace(ram.ReadAddress) || string.IsNullOrWhiteSpace(ram.ReadEnable) ||
+                    string.IsNullOrWhiteSpace(ram.WriteAddress) || string.IsNullOrWhiteSpace(ram.WriteData) ||
+                    string.IsNullOrWhiteSpace(ram.WriteEnable) || ram.InitialBytes.IsDefault || ram.InitialBytes.Length > 4096))
+                    Error("HWI0107", $"Module '{m.Id}' has null/invalid executable RAM fields or initialization.");
             }
             if (m.Instances.Count > 128 || m.Instances.Any(inst =>
                 inst is null || string.IsNullOrWhiteSpace(inst.Id) ||
@@ -137,6 +143,7 @@ public sealed class HardwareIrStructuralPreflight
                     HwRomReadNode r => r.ResultType,
                     HwWireNode w => w.WireType,
                     HwRegisterNode reg => reg.Type,
+                    HwRam1R1WNode => new HwBitVectorType(8),
                     HwChannelNode ch => ch.PayloadType,
                     _ => null
                 };
@@ -251,6 +258,21 @@ public sealed class HardwareIrStructuralPreflight
                             memory.Contract.ReadLatency < 0 ||
                             string.IsNullOrWhiteSpace(memory.Contract.ClockDomain))
                             Error("HWI0107", $"Memory '{memory.Id}' has incomplete geometry/timing.");
+                        break;
+                    case HwRam1R1WNode ram:
+                        string[] ramDependencies = [ram.ReadAddress, ram.ReadEnable,
+                            ram.WriteAddress, ram.WriteData, ram.WriteEnable];
+                        foreach (string dependency in ramDependencies) HasSignal(ram.Id, dependency);
+                        HwMemoryContract? ramContract = ram.Contract;
+                        if (ramContract is null || ramContract.Depth is < 2 or > 4096 ||
+                            ramContract.WordWidth != 8 || ramContract.ReadPorts != 1 ||
+                            ramContract.WritePorts != 1 || ramContract.ReadLatency != 1 ||
+                            ramContract.ClockDomain != ram.Clock || ram.InitialBytes.IsDefault ||
+                            ram.InitialBytes.Length != ramContract.Depth ||
+                            !m.Ports.Any(port => port.Name == ram.Clock && port.Kind == HwSignalKind.Clock &&
+                                port.Direction == HwPortDirection.Input) ||
+                            ramDependencies.Any(dependency => !symbols.ContainsKey(dependency)))
+                            Error("HWI0107", $"Executable RAM '{ram.Id}' has invalid geometry, clock or bound ports.");
                         break;
                     case HwChannelNode channel:
                         HasSignal(channel.Id, channel.Valid);

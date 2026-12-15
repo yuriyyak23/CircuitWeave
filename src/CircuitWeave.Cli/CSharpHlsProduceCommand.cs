@@ -273,8 +273,21 @@ internal static partial class CSharpHlsProduceCommand
                     .Assembly.GetName().Version?.ToString())
                 throw new InvalidDataException("Pinned Roslyn version differs from the loaded compiler.");
             var schedule = ReadSchedule(optional, Sha(bytes), out var scheduleArtifact);
-            if (schedule is not null && (parsed.PackedTransition is not null || transition is not null || isolatedRtl))
+            if (schedule is not null && (parsed.PackedTransition is not null || parsed.RamTransition is not null ||
+                transition is not null || isolatedRtl))
                 throw new InvalidDataException("A retained schedule requires a scalar pinned root.");
+            if (parsed.RamTransition is { } ram)
+            {
+                bool emit = optional.TryGetValue("--clocked-rtl", out var mode);
+                if (isolatedRtl || optional.ContainsKey("--packed-state") || optional.ContainsKey("--packed-state-sha256") ||
+                    emit && mode != "CandidateOnly")
+                    throw new InvalidDataException("A bounded RAM request accepts only optional managed CandidateOnly RTL.");
+                var validation = new BoundedRoslynHardwareFrontend(parsed.Inputs).ExtractBoundedRam(
+                    ram.ToSource(request), request.Intent.ModuleName, request.Intent.SemanticId,
+                    ram.ClockPort, ram.ReadDataPort, ram.InitialBytes, toolchain);
+                return PublishTransition(validation, null, [], request, parsed, Sha(bytes),
+                    producerImageSha256!, producerSourceSnapshotSha256!, args[7], emit, captureSupplements);
+            }
             if (parsed.PackedTransition is { } direct)
             {
                 bool emit = optional.TryGetValue("--clocked-rtl", out var mode);

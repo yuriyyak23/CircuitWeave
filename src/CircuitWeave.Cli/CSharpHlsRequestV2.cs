@@ -84,6 +84,7 @@ public sealed record CSharpHlsRequestResultV2(string Status, string Code, string
     CSharpHlsRequestV2? Request = null)
 {
     internal CSharpHlsPackedTransitionV1? PackedTransition { get; init; }
+    internal CSharpHlsRamTransitionV1? RamTransition { get; init; }
     internal CSharpHlsCompanionSetV1? Companions { get; init; }
     internal CSharpHlsCompanionRootV1? SelectedRoot { get; init; }
 }
@@ -207,7 +208,8 @@ public static class CSharpHlsRequestReaderV2
                 hasIncomingGlobalPropertiesField) = InspectRequestProperties(requestBytes);
             var request = JsonSerializer.Deserialize<CSharpHlsRequestV2>(requestBytes, Strict);
             bool packed = allowPacked && request?.ProfileId == CSharpHlsPackedTransitionV1.Profile;
-            if (request is null || request.SchemaVersion is not (Schema or SchemaWithProjectGraph or SchemaWithGeneratedSources or SchemaWithGeneratorInputs or SchemaWithAnalyzerDependencies or SchemaWithProjectNodeGeneratorInputs or SchemaWithGeneratorObservations or SchemaWithGeneratorAttestations or SchemaWithCaptureIdentity or SchemaWithCompilerProfile or SchemaWithProjectLanguageVersion or SchemaWithProjectOutputType or SchemaWithNuGetBuildEffects or SchemaWithProjectEdgeMetadata or SchemaWithFrameworkReferenceProfile or SchemaWithIncomingGlobalProperties) || (!packed && request.ProfileId != Profile) ||
+            bool ram = allowPacked && request?.ProfileId == CSharpHlsRamTransitionV1.Profile;
+            if (request is null || request.SchemaVersion is not (Schema or SchemaWithProjectGraph or SchemaWithGeneratedSources or SchemaWithGeneratorInputs or SchemaWithAnalyzerDependencies or SchemaWithProjectNodeGeneratorInputs or SchemaWithGeneratorObservations or SchemaWithGeneratorAttestations or SchemaWithCaptureIdentity or SchemaWithCompilerProfile or SchemaWithProjectLanguageVersion or SchemaWithProjectOutputType or SchemaWithNuGetBuildEffects or SchemaWithProjectEdgeMetadata or SchemaWithFrameworkReferenceProfile or SchemaWithIncomingGlobalProperties) || (!packed && !ram && request.ProfileId != Profile) ||
                 request.Configuration is not ("ExplicitFilesOnly" or "Debug" or "Release") || request.Snapshot is null || request.Root is null ||
                 request.Snapshot.Defines is null ||
                 request.Intent is null || request.Target is null || request.Toolchain is null || request.SourceIdentity is null ||
@@ -422,7 +424,7 @@ public static class CSharpHlsRequestReaderV2
             if (!Identifier(request.Intent.ModuleName) || string.IsNullOrWhiteSpace(request.Intent.SemanticId) ||
                 request.Intent.SemanticId.Length > 256 || (!packed && request.Intent.ResultWidth is not (1 or 8 or 16 or 32 or 64)) ||
                 request.Intent.Signedness is not ("signed" or "unsigned") || request.Intent.Overflow != "wrap" ||
-                request.Intent.LatencyCycles != (packed ? 1 : 0) || request.Intent.InitiationInterval != 1 ||
+                request.Intent.LatencyCycles != (packed || ram ? 1 : 0) || request.Intent.InitiationInterval != 1 ||
                 string.IsNullOrWhiteSpace(request.Target.Name) || request.Target.Name.Length > 128 ||
                 string.IsNullOrWhiteSpace(request.Target.Family) || request.Target.Family.Length > 128 ||
                 request.Target.Backend != "circt")
@@ -455,6 +457,12 @@ public static class CSharpHlsRequestReaderV2
             if (!Digest(request.Companion.Sha256) || !CryptographicOperations.FixedTimeEquals(
                     SHA256.HashData(companionBytes), Convert.FromHexString(request.Companion.Sha256)))
                 return Refuse("CWHLS1009", "Companion SHA-256 mismatch.");
+            if (ram)
+            {
+                var directRam = CSharpHlsRamTransitionV1.Decode(companionBytes, request, inputs);
+                return new("Ready", "CWHLS0000", "Pinned RAM transition validated.", inputs,
+                    request.Root.MetadataType + "." + request.Root.Member, digest, request) { RamTransition = directRam };
+            }
             if (packed)
             {
                 var direct = CSharpHlsPackedTransitionV1.Decode(companionBytes, request, inputs);

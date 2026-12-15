@@ -17,11 +17,12 @@ public sealed class HierarchicalCirctMlirLowerer : IHardwareMlirLowerer
         HwValidationResult checkedDesign = new FailClosedHardwareIrValidator().Validate(candidate.Design, cancellationToken);
         if (!checkedDesign.Accepted || checkedDesign.Validated?.CanonicalDigest != candidate.CanonicalDigest)
             throw new CirctScalarCandidateException("HWC0711", "Hierarchy failed validation or canonical identity changed.");
-        Dictionary<string, HwModule> modules = candidate.Design.Modules.ToDictionary(m => m.Id, StringComparer.Ordinal);
+        Dictionary<string, HwModule> modules = candidate.Design.Modules
+            .Select(RomHwirExpansion.Expand).ToDictionary(m => m.Id, StringComparer.Ordinal);
         if (modules.Count > 81 || modules.Values.Any(m => m.Ports.Count > 1024 || m.Nodes.Count > 2048 || m.Instances.Count > 80 ||
             m.Ports.Any(p => p.Type.Width > 64 || !ScalarCirctMlirLowerer.SafeName(p.Name)) ||
             m.Nodes.Any(n => !ScalarCirctMlirLowerer.SafeName(n.Id)) || !ScalarCirctMlirLowerer.SafeName(m.Name) ||
-            m.Nodes.OfType<HwOperationNode>().Any(o => o.ResultType.Width > 64 || o.Opcode is not ("add" or "sub" or "mul" or "and" or "or" or "xor" or "shl32_mask5" or "lshr32_mask5" or "ashr32_mask5" or "shl64_mask6" or "lshr64_mask6" or "ashr64_mask6" or "slt64" or "ult64" or "clz64" or "ctz64" or "popcount64" or "revbytes64" or "brev8_64" or "eq" or "mux" or "trunc" or "bitcast" or "zext" or "sext")) ||
+            m.Nodes.OfType<HwOperationNode>().Any(o => o.ResultType.Width > 64 || o.Opcode is not ("add" or "sub" or "mul" or "and" or "or" or "xor" or "shl32_mask5" or "lshr32_mask5" or "ashr32_mask5" or "shl64_mask6" or "lshr64_mask6" or "ashr64_mask6" or "slt64" or "ult64" or "lt_unsigned" or "clz64" or "ctz64" or "popcount64" or "revbytes64" or "brev8_64" or "eq" or "mux" or "trunc" or "bitcast" or "zext" or "sext")) ||
             m.Nodes.OfType<HwWireNode>().Any(w => w.WireType.Width > 64) || m.Nodes.OfType<HwMuxNode>().Any(x => x.ResultType.Width > 64) ||
             m.Nodes.OfType<HwConstantNode>().Any(x => x.Type.Width > 64) ||
             m.Instances.Any(i => !ScalarCirctMlirLowerer.SafeName(i.Id))) ||
@@ -114,6 +115,8 @@ public sealed class HierarchicalCirctMlirLowerer : IHardwareMlirLowerer
                         text.AppendLine($"    {result} = comb.{shift} bin {args[0]}, {masked} : i64");
                     }
                     else if (opcode is "slt64" or "ult64") text.AppendLine($"    {result} = comb.icmp bin {(opcode == "slt64" ? "slt" : "ult")} {args[0]}, {args[1]} : i64");
+                    else if (opcode == "lt_unsigned")
+                        text.AppendLine($"    {result} = comb.icmp bin ult {args[0]}, {args[1]} : i{signalTypes[operands[0]].Width}");
                     else if (opcode is "clz64" or "ctz64")
                     {
                         string current = args[0]; string count = Helper(name + "_count_zero"); text.AppendLine($"    {count} = hw.constant 0 : i64");

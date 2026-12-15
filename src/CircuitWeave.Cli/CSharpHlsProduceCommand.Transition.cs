@@ -24,7 +24,9 @@ internal static partial class CSharpHlsProduceCommand
             return 2;
         }
         var direct = parsed.PackedTransition;
-        if ((transition is null ? 0 : 1) + (direct is null ? 0 : 1) + (schedule is null ? 0 : 1) != 1)
+        var ram = parsed.RamTransition;
+        if ((transition is null ? 0 : 1) + (direct is null ? 0 : 1) + (schedule is null ? 0 : 1) +
+            (ram is null ? 0 : 1) != 1)
             throw new InvalidDataException("Expected one transition source.");
         var module = design.Design.Modules.Single();
         var origins = module.Nodes.Select(n => n.Origin).OfType<HwSourceOrigin>().Distinct().ToArray();
@@ -36,16 +38,18 @@ internal static partial class CSharpHlsProduceCommand
         string? rtlPin = rtl is null ? null : Sha(rtl);
         var evidence = new
         {
-            schema = schedule is not null ? "circuitweave.csharp-hls-scheduled-candidate/v1" :
+            schema = ram is not null ? "circuitweave.csharp-hls-ram-candidate/v1" :
+                schedule is not null ? "circuitweave.csharp-hls-scheduled-candidate/v1" :
                 direct is null ? "circuitweave.csharp-hls-transition-candidate/v1" :
                 "circuitweave.csharp-hls-packed-transition-candidate/v1", status = "CandidateOnly",
             requestSha256, snapshotSha256 = parsed.SnapshotDigest, captureSha256 = request.CaptureSha256,
             companionSha256 = request.Companion.Sha256, producerImageSha256, producerSourceSnapshotSha256,
             captureReceiptSha256 = captureSupplements.SingleOrDefault(a => a.Id == "csc-capture-binding")?.Sha256,
             matchedPackedStateSha256 = captureSupplements.SingleOrDefault(a => a.Id == "packed-state-selection")?.Sha256,
-            profileId = schedule is not null ? HwClockedProfiles.FixedPipeline :
+            profileId = ram is not null ? CSharpHlsRamTransitionV1.Profile :
+                schedule is not null ? HwClockedProfiles.FixedPipeline :
                 direct is null ? CSharpHlsTransitionV1.Profile : CSharpHlsPackedTransitionV1.Profile,
-            transition = (object?)direct ?? transition, writes,
+            transition = (object?)ram ?? (object?)direct ?? transition, writes,
             scheduleSha256 = captureSupplements.SingleOrDefault(a => a.Id == "retained-schedule")?.Sha256,
             latencyCycles = module.Contract!.Timing.LatencyCycles,
             initiationInterval = module.Contract.Timing.InitiationInterval,
@@ -66,16 +70,20 @@ internal static partial class CSharpHlsProduceCommand
         if (direct is not null)
             supplements.Add(new("packed-transition", StudioArtifactKind.CandidateRunProvenance,
                 "packed-transition.json", Convert.FromBase64String(request.Companion.Base64), request.Companion.Sha256));
+        if (ram is not null)
+            supplements.Add(new("ram-transition", StudioArtifactKind.CandidateRunProvenance,
+                "ram-transition.json", Convert.FromBase64String(request.Companion.Base64), request.Companion.Sha256));
         if (rtl is not null)
             supplements.Add(new("transition-rtl", StudioArtifactKind.SystemVerilog, "transition.sv", rtl, rtlPin!));
         var stages = Enum.GetValues<CompilationStage>().Select(stage => stage switch
         {
-            CompilationStage.BindingAuthorization when direct is not null =>
+            CompilationStage.BindingAuthorization when direct is not null || ram is not null =>
                 new CompilationStageRecord(stage, CompilationStageStatus.NotRun,
-                    "Explicit packed-state contract only. No independent binding authorization."),
+                    "Explicit source contract only. No independent binding authorization."),
             CompilationStage.BindingAuthorization or CompilationStage.SymbolResolution or
             CompilationStage.SourceAdmission or CompilationStage.HardwareIrValidation =>
                 new CompilationStageRecord(stage, CompilationStageStatus.Completed,
+                    ram is not null ? "RAM ports and arbitration derived from pinned source operations." :
                     schedule is not null ? "Pipeline constructed from a verified schedule certificate." :
                     direct is null ? "Explicit next-state equations resolved from pinned scalar companions." :
                     "Next-state values derived from one explicitly bound packed-state method."),
@@ -85,7 +93,7 @@ internal static partial class CSharpHlsProduceCommand
                 "Outside the synchronous candidate publication.")
         }).ToArray();
         var publication = new StudioCompilerPublicationRequest("transition-" + requestSha256[..24],
-            "C# transition " + (schedule?.ModuleName ?? direct?.ModuleName ?? transition!.ModuleName), "transition-" + digest[..24], design,
+            "C# transition " + (schedule?.ModuleName ?? direct?.ModuleName ?? transition?.ModuleName ?? module.Name), "transition-" + digest[..24], design,
             new HwTargetDescription(request.Target.Name, request.Target.Family, request.Target.Backend),
             stages, Supplements: supplements, SourceDigest: parsed.SnapshotDigest);
         var receipt = new StudioSnapshotPublisher().PublishAsync(publication, Path.GetFullPath(workspace))

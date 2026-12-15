@@ -32,6 +32,7 @@ public static class HwClockedProfiles
     // value. Each register owns its exact typed reset bit pattern.
     public const string PerRegisterReset = "hwp-clocked-per-register-reset-v1";
     public const string FixedPipeline = "hwp-clocked-fixed-pipeline-v1";
+    public const string BoundedRam1R1W = "hwp-bounded-ram-1r1w-v1";
     public const string ValidInput = "in_valid";
     public const string ValidOutput = "out_valid";
 }

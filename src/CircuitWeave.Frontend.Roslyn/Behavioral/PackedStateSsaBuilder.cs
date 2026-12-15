@@ -23,6 +23,7 @@ public sealed record PackedStateEffectV1(int Block, IFieldSymbol Field, int Span
     internal IReadOnlyList<Behavioral.BehavioralInstruction> AssignedInstructions { get; init; } = [];
     /// <summary>Monotonic source effect order within the CFG traversal.</summary>
     public int Sequence { get; init; }
+    internal int? CallStart { get; init; }
 }
 /// <summary>A typed, source-located scalar value participating in packed state SSA.</summary>
 public sealed record PackedStateSsaValueV1(string Id, ITypeSymbol Type, int Block,
@@ -46,7 +47,9 @@ internal static class PackedStateSsaBuilder
 {
     internal static PackedStateSsaV1 Build(IMethodBodyOperation body, PackedStateAccessV1[] accesses,
         IMethodSymbol method, IReadOnlyList<PackedStateFieldBindingV1> fieldBindings,
-        IReadOnlyDictionary<IMethodSymbol, IOperation> ownedExpressions, CancellationToken token)
+        IReadOnlyDictionary<IMethodSymbol, IOperation> ownedExpressions,
+        IReadOnlyDictionary<(int Start, int Length), PackedStateCall> stateCalls,
+        CancellationToken token)
     {
         var cfg = ControlFlowGraph.Create(body, token);
         if (cfg.Blocks.Length > 128 || accesses.Length > 1024 ||
@@ -59,6 +62,7 @@ internal static class PackedStateSsaBuilder
         var phis = ImmutableArray.CreateBuilder<PackedStatePhiV1>();
         var exits = new Dictionary<int, Dictionary<IFieldSymbol, int>>();
         var seen = new HashSet<(int, PackedStateAccessKindV1)>();
+        var seenCalls = new HashSet<(int, int)>();
         var stateValues = new Dictionary<IFieldSymbol, Dictionary<int, PackedStateSsaValueV1>>(
             SymbolEqualityComparer.Default);
         foreach (IFieldSymbol field in fields) stateValues.Add(field, []);
@@ -177,6 +181,39 @@ internal static class PackedStateSsaBuilder
             void Visit(IOperation op, int depth)
             {
                 if (depth > 96) throw new InvalidOperationException("Packed state expression is too deep.");
+                var span = op.Syntax.Span;
+                if (op is IInvocationOperation invocation &&
+                    stateCalls.TryGetValue((span.Start, span.Length), out var helper))
+                {
+                    if (!seenCalls.Add((span.Start, span.Length)))
+                        throw new InvalidOperationException("A packed helper cannot represent more than one CFG operation.");
+                    foreach (var argument in invocation.Arguments.OrderBy(a => a.Syntax.SpanStart))
+                        if (argument.Parameter?.Ordinal != helper.StateOrdinal)
+                            Visit(argument.Value, depth + 1);
+                    // Record the boundary effects after evaluating all value arguments.
+                    foreach (var field in fields)
+                    {
+                        int before = current[field];
+                        if (helper.Ssa.Effects.Any(e => e.ReadValue is not null &&
+                                SymbolEqualityComparer.Default.Equals(e.Field, field)))
+                            effects.Add(new(block.Ordinal, field, span.Start,
+                                PackedStateAccessKindV1.Read, before, before)
+                            {
+                                ReadValue = GetStateValue(field, before, invocation, block.Ordinal, sequence) with
+                                    { Source = invocation, Block = block.Ordinal, Sequence = sequence },
+                                CallStart = span.Start, Sequence = sequence++
+                            });
+                        if (helper.Ssa.ExitVersions[field] == 0) continue;
+                        int after = ++version;
+                        current[field] = after;
+                        var written = new PackedStateSsaValueV1($"packed.state.{field.Name}.{after}",
+                            field.Type, block.Ordinal, sequence, after, invocation);
+                        stateValues[field].Add(after, written);
+                        effects.Add(new(block.Ordinal, field, span.Start, PackedStateAccessKindV1.Write, before, after)
+                            { WriteValue = written, CallStart = span.Start, Sequence = sequence++ });
+                    }
+                    return;
+                }
                 // A compound update reads its old value before evaluating the RHS, then commits.
                 if (op is IAssignmentOperation { Target: IFieldReferenceOperation target } assignment)
                 {
@@ -199,9 +236,12 @@ internal static class PackedStateSsaBuilder
         }
         if (seen.Count != accesses.Sum(a => a.Kind == PackedStateAccessKindV1.ReadWrite ? 2 : 1))
             throw new InvalidOperationException("Not every source field access maps to a unique CFG effect.");
+        if (seenCalls.Count != stateCalls.Count)
+            throw new InvalidOperationException("Not every packed helper maps to one CFG invocation.");
         var result = new PackedStateSsaV1(effects.ToImmutable(), phis.ToImmutable(),
             exits[cfg.Blocks[^1].Ordinal].ToImmutableDictionary(SymbolEqualityComparer.Default));
-        return PackedStateExecutableGraph.Build(body, method, fieldBindings, cfg, result, ownedExpressions, token);
+        return PackedStateExecutableGraph.Build(body, method, fieldBindings, cfg, result,
+            ownedExpressions, stateCalls, token);
     }
 
     internal static (IReadOnlyList<Behavioral.BehavioralInstruction> Instructions, string Result)
