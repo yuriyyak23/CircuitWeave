@@ -31,7 +31,11 @@ internal static class BehavioralTypedStateTargetChecks
             BehavioralStateEquation.Bind(function, ["counter"],
                 new[] { target, target }, "counter") is not null ||
             BehavioralStateEquation.Bind(function, ["counter"],
-                new[] { target with { CurrentVersion = int.MaxValue } }, "counter") is not null)
+                new[] { target with { CurrentVersion = int.MaxValue } }, "counter") is not null ||
+            BehavioralStateEquation.Bind(function, ["counter"],
+                new[] { target with { CurrentVersion = -1 } }, "counter") is not null ||
+            BehavioralStateEquation.Bind(function, ["counter"],
+                new BehavioralStateTarget[] { null! }, "counter") is not null)
             throw new InvalidOperationException("Malformed typed state target was admitted.");
 
         var u8 = new BehavioralScalarType("System.Byte", 8, false, false);

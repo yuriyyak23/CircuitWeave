@@ -7,6 +7,7 @@ on:
       - 'tests/CircuitWeave.CWINT06.BoundedRoslyn/**'
       - 'tests/CircuitWeave.CWINT06.BehavioralPrototype/**'
       - 'tests/CircuitWeave.CWINT06.BehavioralMultiResultPrototype/**'
+      - 'tests/CircuitWeave.CWINT06.PublicFrontend.Tests/**'
       - 'tests/CircuitWeave.CWINT06.Actual8080AdcPrototype/**'
       - 'tests/CircuitWeave.CWINT06.RomFeasibilityPrototype/**'
       - 'src/CircuitWeave.Backend.Abstractions/**'
@@ -69,6 +70,24 @@ jobs:
           dotnet build "$project" -c Release --no-restore
           dotnet run --project "$project" -c Release --no-build --no-restore
           echo 'SyntheticOnly/NotAdmitted; linked ScalarCirctMlirLowerer and Backend.Abstractions smoke only; RTL and Studio remain NotRun.'
+
+  public-frontend-entrypoints:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '11.0.101'
+      - name: Restore, build and run public Frontend entrypoint checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          project=tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj
+          dotnet restore "$project"
+          dotnet build "$project" -c Release --no-restore
+          dotnet run --project "$project" -c Release --no-build --no-restore
+          echo 'DiagnosticOnly; validates public entrypoint projections/refusals only; scheduler, RTL, publisher and loader remain NotRun.'
 
   rom-feasibility:
     runs-on: ubuntu-latest

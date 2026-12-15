@@ -25,7 +25,7 @@ The broad source-linked prototype run exited `0` and emitted passing non-8080 st
 
 ## HardwareBridge · capture and fresh-run binding
 
-Verified the independent `CSharpCapture/HardwareBridge.CSharpCapture.csproj` Release build and built `CscLaunchProbe`, its `FixtureCsc`, and `CscLaunchProbe.Tests`. The synthetic fixture harness passed same-run target-input inventory, exact byte snapshot, run-binding mismatch refusal, path/hash pin rejection, and no-launch/logging refusal checks. The test process exited 0. Commands, HardwareBridge root `C:\Users\Yuriy\Desktop\HybridCPU Compilers\Compilers\HybridCPU_Compiler\HardwareBridge`:
+Verified the independent `CSharpCapture/HardwareBridge.CSharpCapture.csproj` Release build and built `CscLaunchProbe`, its `FixtureCsc`, and `CscLaunchProbe.Tests`. The synthetic fixture harness passed same-run target-input inventory, exact byte snapshot, pre-launch run-binding mismatch refusal, path/hash pin rejection, and no-launch/logging refusal checks. These are observer-harness checks, not mutations of a formed Csc log/receipt or of the Core request-binding engine. The test process exited 0. Commands, HardwareBridge root `C:\Users\Yuriy\Desktop\HybridCPU Compilers\Compilers\HybridCPU_Compiler\HardwareBridge`:
 
 ~~~powershell
 dotnet build CSharpCapture/HardwareBridge.CSharpCapture.csproj -c Release -v:q

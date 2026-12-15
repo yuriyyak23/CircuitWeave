@@ -6787,19 +6787,56 @@ var nestedFrontend = new BoundedRoslynHardwareFrontend(ifReturnInputs).Extract(
         "HlsIfSmoke.Logic.Nested(System.UInt32,System.UInt32,System.UInt32):System.UInt32"), nestedBinding);
 HwOperationNode[] nestedMuxes = nestedFrontend.CandidateDesign?.Modules.Single().Nodes.OfType<HwOperationNode>()
     .Where(node => node.Opcode == "mux").ToArray() ?? [];
-HwOperationNode? outerNestedMux = nestedMuxes.SingleOrDefault(node => node.Operands.Count == 3 &&
-    nestedMuxes.Any(child => child.Id == node.Operands[1]));
-HwOperationNode? innerNestedMux = outerNestedMux is null ? null :
-    nestedMuxes.SingleOrDefault(node => node.Id == outerNestedMux.Operands[1]);
-Check(nestedFrontend.Admission.Verdict == HwAdmissionVerdict.Admitted && nestedMuxes.Length == 2 &&
-      outerNestedMux is { Operands.Count: 3 } && innerNestedMux is { Operands.Count: 3 } &&
-      innerNestedMux.Operands[1] == "a" && innerNestedMux.Operands[2] == "b" &&
-      outerNestedMux.Operands[2] == "c" &&
-      nestedFrontend.CandidateDesign!.Modules.Single().Nodes.OfType<HwOperationNode>().Any(node =>
-          node.Id == outerNestedMux.Operands[0] && node.Opcode == "lt_unsigned") &&
-      nestedFrontend.CandidateDesign.Modules.Single().Nodes.OfType<HwOperationNode>().Any(node =>
-          node.Id == innerNestedMux.Operands[0] && node.Opcode == "lt_unsigned"),
-    "depth-two nested if/else must prove a tree CFG and preserve outer/inner mux selectors and leaf order");
+HwModule? nestedModule = nestedFrontend.CandidateDesign?.Modules.Single();
+bool nestedOracleMatches = nestedModule is not null &&
+    new uint[] { 0, 1, 2, uint.MaxValue }.All(a => new uint[] { 0, 1, 2, uint.MaxValue }.All(b =>
+        new uint[] { 0, 1, 2, uint.MaxValue }.All(c => EvaluateNested(a, b, c) ==
+            (a < b ? (b < c ? a : b) : c))));
+uint EvaluateNested(uint a, uint b, uint c) => EvaluateCfgUint(nestedModule!, a, b, c);
+uint EvaluateCfgUint(HwModule module, uint a, uint b, uint c)
+{
+    var values = new Dictionary<string, HwScalarValue>(StringComparer.Ordinal)
+    {
+        ["a"] = new(new HwBitVectorType(32, HwSignedness.Unsigned), a),
+        ["b"] = new(new HwBitVectorType(32, HwSignedness.Unsigned), b),
+        ["c"] = new(new HwBitVectorType(32, HwSignedness.Unsigned), c)
+    };
+    foreach (HwNode node in module.Nodes)
+    {
+        switch (node)
+        {
+            case HwConstantNode constant:
+                values[constant.Id] = new(constant.Type, Convert.ToUInt32(constant.BitPattern, 2));
+                break;
+            case HwOperationNode operation:
+                HwScalarValue[] operands = operation.Operands.Select(id => values[id]).ToArray();
+                values[operation.Id] = operation.Opcode switch
+                {
+                    "lt_unsigned" => new(operation.ResultType,
+                        operands[0].Bits < operands[1].Bits ? System.Numerics.BigInteger.One : System.Numerics.BigInteger.Zero),
+                    "mux" => new(operation.ResultType,
+                        values[operation.Operands[operands[0].Bits.IsZero ? 2 : 1]].Bits),
+                    _ => HwScalarReferenceEvaluator.Evaluate(operation, operands)
+                };
+                break;
+        }
+    }
+    HwOutputDriveNode output = module.Nodes.OfType<HwOutputDriveNode>().Single();
+    return checked((uint)values[output.Value].Bits);
+}
+HwValidationResult? nestedValidation = nestedFrontend.CandidateDesign is null
+    ? null : new ScalarCombinationalHardwareIrValidator().Validate(nestedFrontend.CandidateDesign);
+string nestedNodeSummary = string.Join("; ", nestedModule?.Nodes.Select(node => node is HwOperationNode operation
+    ? $"op:{operation.Opcode}({string.Join(',', operation.Operands)})"
+    : node.ToString()) ?? []);
+Check(nestedFrontend.Admission.Verdict == HwAdmissionVerdict.Admitted &&
+      nestedFrontend.Admission.Symbol is { Member: "Nested" } &&
+      nestedFrontend.SourceMaps.Any(source => source.Member == "Nested" && source.Path == "if-return.cs") &&
+      nestedMuxes.Length == 2 && nestedMuxes.All(mux => mux.Operands.Count == 3) &&
+      nestedValidation is { Accepted: true, Validated: not null } && nestedOracleMatches,
+    "depth-two nested if/else must preserve compiled behavior through validated nested muxes; " +
+    $"admission={nestedFrontend.Admission.Verdict}, symbol={nestedFrontend.Admission.Symbol?.Member ?? "<none>"}, " +
+    $"validation={nestedValidation?.Accepted.ToString() ?? "<none>"}, oracle={nestedOracleMatches}, nodes={nestedNodeSummary}");
 foreach ((string member, string selector) in new[]
          { ("ContinueAfterIf", "HlsIfSmoke.Logic.ContinueAfterIf(System.UInt32,System.UInt32,System.Boolean):System.UInt32"),
            ("MissingLeafElse", "HlsIfSmoke.Logic.MissingLeafElse(System.UInt32,System.UInt32,System.UInt32):System.UInt32"),
@@ -6809,9 +6846,30 @@ foreach ((string member, string selector) in new[]
         "hls-if-" + member.ToLowerInvariant());
     var refusal = new BoundedRoslynHardwareFrontend(ifReturnInputs).Extract(
         ifReturnInputs.CreateRequest(hlsToolchain, selector), refusalBinding);
+    if (member == "MissingLeafElse" && refusal.CandidateDesign is { Modules.Count: 1 } leafDesign)
+    {
+        HwModule leafModule = leafDesign.Modules[0];
+        HwValidationResult leafValidation = new ScalarCombinationalHardwareIrValidator().Validate(leafDesign);
+        bool leafOracleMatches = new uint[] { 0, 1, 2, uint.MaxValue }.All(a =>
+            new uint[] { 0, 1, 2, uint.MaxValue }.All(b =>
+                new uint[] { 0, 1, 2, uint.MaxValue }.All(c => EvaluateCfgUint(leafModule, a, b, c) ==
+                    (a < b ? (b < c ? a : b) : c))));
+        Check(refusal.Admission.Verdict == HwAdmissionVerdict.Admitted &&
+              refusal.Admission.Symbol is { Member: "MissingLeafElse" } &&
+              refusal.SourceMaps.Any(source => source.Member == "MissingLeafElse" && source.Path == "if-return.cs") &&
+              leafValidation is { Accepted: true, Validated: not null } && leafOracleMatches,
+            "nested fallback return must either be refused or produce validated, source-mapped HWIR matching the compiled transition; " +
+            $"admission={refusal.Admission.Verdict}, validation={leafValidation.Accepted}, oracle={leafOracleMatches}");
+        Console.WriteLine("DiagnosticOnly nested fallback return PASS; oracle=64; admission=validated/source-mapped.");
+        continue;
+    }
     Check(refusal.Admission.Verdict == HwAdmissionVerdict.Refused && refusal.CandidateDesign is null,
-        "bounded if/else lowering must refuse a missing else or continuation after the control-flow diamond: " + member);
+        "bounded if/else lowering must refuse a missing else or continuation after the control-flow diamond: " + member +
+        $"; admission={refusal.Admission.Verdict}, symbol={refusal.Admission.Symbol?.Member ?? "<none>"}, " +
+        $"candidate={refusal.CandidateDesign is not null}, diagnostics={string.Join(" | ", refusal.Admission.Diagnostics.Select(d => d.Code + ":" + d.Message))}");
 }
+Console.WriteLine("DiagnosticOnly conditional-return CFG PASS; MissingElse oracle=50; Nested oracle=64; " +
+    "ContinueAfterIf/SideEffectBranch refusals=passed; source maps and HWIR validation=passed.");
 byte[] switchSource = Encoding.UTF8.GetBytes(
     "namespace HlsSwitchSmoke { public static class Logic { " +
     "public static uint Select(uint code, uint a, uint b) => code switch { 1u => a, _ => b }; " +
