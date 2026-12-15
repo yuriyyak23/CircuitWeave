@@ -13,7 +13,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
     public HwValidationResult ExtractPackedClockedTransition(PackedStateSelectionV1 selection,
         IReadOnlyDictionary<string, string> outputPorts, string semanticId,
         HwSequentialClockIntent clock, HwToolchainIdentity toolchain, string repository, string commit,
-        out IReadOnlyList<ClockedStateWriteV1> writes, CancellationToken cancellationToken = default)
+        out IReadOnlyList<ClockedStateWriteV1> writes, CancellationToken cancellationToken = default,
+        IReadOnlyDictionary<string, HwPackedRegisterControl>? registerControls = null)
     {
         writes = [];
         static HwValidationResult Refuse(string reason, string? path = null, int? start = null, int? length = null) =>
@@ -30,7 +31,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                         Value: { } resetBits }, EnablePort: { Length: > 0 } enable } ||
                 string.IsNullOrWhiteSpace(clock.ModuleId) || string.IsNullOrWhiteSpace(clock.ClockPort) ||
                 string.IsNullOrWhiteSpace(clock.Reset.Signal) ||
-                resetBits.Length is < 1 or > 64 || resetBits.Any(b => b is not ('0' or '1')))
+                (registerControls is null ? !ValidBits(resetBits) : resetBits.Length != 0))
                 return Refuse("Packed transition requires a rising clock, active-high synchronous reset, reset bits and enable.");
 
             var projection = AnalyzePackedState(selection, cancellationToken);
@@ -57,7 +58,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 string.IsNullOrWhiteSpace(toolchain.BackendId) ||
                 string.IsNullOrWhiteSpace(toolchain.HardwareLanguageProfile))
                 return Refuse("A complete compiler and hardware profile identity is required.");
-            if (selection.Fields.Any(f => f.Width != resetBits.Length))
+            if (registerControls is null && selection.Fields.Any(f => f.Width != resetBits.Length))
                 return Refuse("Shared reset bits must match every packed register width.", selection.SourcePath);
             if (ssa.InitialValues.Count != selection.Fields.Count || ssa.ExitValues.Count != selection.Fields.Count ||
                 !ssa.InitialValues.Keys.Select(f => f.Name).ToHashSet(StringComparer.Ordinal)
@@ -84,6 +85,21 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     return Refuse("A method input collides with a control or output port.");
                 orderedPorts[i] = name;
             }
+            var enables = new HashSet<string>(StringComparer.Ordinal) { enable };
+            if (registerControls is not null)
+            {
+                if (registerControls.Count != selection.Fields.Count)
+                    return Refuse("Every field needs one register control.");
+                foreach (var field in selection.Fields)
+                {
+                    if (!registerControls.TryGetValue(field.FieldName, out var control) || control is null ||
+                        !ValidBits(control.ResetBits) || control.ResetBits.Length != field.Width)
+                        return Refuse("Register reset bits must match the field's declared width.");
+                    if (control.EnablePort is { } name && enables.Add(name) && !reservedPorts.Add(name))
+                        return Refuse("Register enable collides with another port.");
+                }
+            }
+
             var registerIds = new Dictionary<string, string>(StringComparer.Ordinal);
             for (int i = 0; i < selection.Fields.Count; i++)
             {
@@ -188,21 +204,30 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 sourceIdentityDigest, HwSourceRole.Primary, line.Line + 1, line.Character + 1,
                 declaration.SpanStart, declaration.Span.Length);
 
+            var sourcePins = inputs.SourcePins();
+            var ownedMethods = projection.OwnedHelpers.Prepend(method).Select(symbol =>
+                (Symbol: symbol, Site: symbol.DeclaringSyntaxReferences.Single())).ToArray();
             HwSourceOrigin ResolveOrigin(Behavioral.BehavioralOrigin location)
             {
                 string path = location.Path.Replace('\\', '/');
-                string selectedPath = selection.SourcePath.Replace('\\', '/');
-                if (!StringComparer.Ordinal.Equals(path, selectedPath))
-                    throw new InvalidDataException("Packed clocked lowering requires one source-owned method body.");
-                SyntaxTree tree = method.DeclaringSyntaxReferences[0].SyntaxTree;
+                var owner = ownedMethods.SingleOrDefault(entry =>
+                    entry.Site.SyntaxTree.FilePath.Replace('\\', '/') == path &&
+                    entry.Site.Span.Contains(new Microsoft.CodeAnalysis.Text.TextSpan(location.Start, location.Length)));
+                if (owner.Symbol is null || !sourcePins.TryGetValue(path, out string? pin))
+                    throw new InvalidDataException("Packed SSA source origin does not belong to a pinned method.");
+                SyntaxTree tree = owner.Site.SyntaxTree;
                 int start = location.Start, length = location.Length;
                 if (start < 0 || length < 0 || start > tree.Length - length)
                     throw new InvalidDataException("Packed SSA source span is outside its pinned tree.");
                 var position = tree.GetLineSpan(new(start, length), cancellationToken).StartLinePosition;
-                return new(repository, commit, path, method.ContainingAssembly.Name,
-                    method.ContainingType.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat),
-                    method.Name, sourceIdentityDigest, HwSourceRole.Primary, position.Line + 1,
-                    position.Character + 1, start, length);
+                var symbol = owner.Symbol;
+                bool primary = SymbolEqualityComparer.Default.Equals(symbol, method);
+                string identity = primary ? sourceIdentityDigest : Convert.ToHexStringLower(SHA256.HashData(
+                    Encoding.UTF8.GetBytes(pin.ToLowerInvariant() + "\n" + symbol.GetDocumentationCommentId())));
+                return new(repository, commit, path, symbol.ContainingAssembly.Name,
+                    symbol.ContainingType.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat),
+                    symbol.Name, identity, primary ? HwSourceRole.Primary : HwSourceRole.DependencyBody,
+                    position.Line + 1, position.Character + 1, start, length);
             }
 
             var selectors = resultIds.Select((value, ordinal) =>
@@ -236,11 +261,12 @@ public sealed partial class BoundedRoslynHardwareFrontend
             var ports = new List<HwPortContract>
             {
                 new(clock.ClockPort, HwPortDirection.Input, new(1), HwSignalKind.Clock),
-                new(clock.Reset.Signal, HwPortDirection.Input, new(1), HwSignalKind.Reset),
-                new(enable, HwPortDirection.Input, new(1))
+                new(clock.Reset.Signal, HwPortDirection.Input, new(1), HwSignalKind.Reset)
             };
             for (int i = 0; i < dataParameters.Length; i++)
                 ports.Add(new(orderedPorts[i], HwPortDirection.Input, ToHwirType(valueTypes[i])));
+            foreach (var name in enables.Order(StringComparer.Ordinal))
+                ports.Add(new(name, HwPortDirection.Input, new(1)));
             foreach (var effect in transition.StateCommits)
             {
                 var output = outputs[effect.Write.Incoming.Single().ResultOrdinal];
@@ -250,8 +276,10 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 string registerId = registerIds[output.ResultName];
                 var type = output.Type;
                 registerInputs.Add(output.ResultName, drive.Value);
-                nodes.Add(new HwRegisterNode(registerId, type, clock.ClockPort, drive.Value, enable,
-                    clock.Reset, drive.Origin, HwRegisterEnablePolicy.ResetDominatesHold));
+                var control = registerControls?[output.ResultName];
+                var reset = control is null ? clock.Reset : clock.Reset with { Value = control.ResetBits };
+                nodes.Add(new HwRegisterNode(registerId, type, clock.ClockPort, drive.Value,
+                    control?.EnablePort ?? enable, reset, drive.Origin, HwRegisterEnablePolicy.ResetDominatesHold));
                 nodes.Add(new HwOutputDriveNode("packed_output_" +
                     output.ResultOrdinal.ToString(System.Globalization.CultureInfo.InvariantCulture),
                     output.PortName, registerId, drive.Origin));
@@ -262,7 +290,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
             var module = new HwModule(clock.ModuleId, clock.ModuleId, ports, nodes, [], contract,
                 origin, ClockDomains: [new(clock.ClockPort, clock.Edge, clock.Reset.Signal)]);
             var candidate = new HwDesign("hwir/v0.1", module.Id, [module],
-                toolchain with { HardwareLanguageProfile = "hwp-clocked-sync-enable-v1" }, []);
+                toolchain with { HardwareLanguageProfile = registerControls is null
+                    ? "hwp-clocked-sync-enable-v1" : HwClockedProfiles.PerRegisterReset }, []);
 
             var stagedWrites = transition.StateCommits.Select(effect =>
                 new ClockedStateWriteV1(selection.MethodDocumentationId, sourceIdentityDigest,
@@ -284,6 +313,9 @@ public sealed partial class BoundedRoslynHardwareFrontend
             return Refuse(ex.Message);
         }
     }
+
+    private static bool ValidBits(string? value) =>
+        value is { Length: > 0 and <= 64 } && value.All(bit => bit is '0' or '1');
 
     private static HwBitVectorType ToHwirType(Behavioral.BehavioralScalarType type) =>
         new(type.Width, type.IsSigned ? HwSignedness.Signed : HwSignedness.Unsigned);

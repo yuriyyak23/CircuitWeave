@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -207,6 +208,9 @@ internal static class CanonicalHwirCodec
                 n.Operands is not null && !n.Operands.Any(x => x is null),
             HwMuxNode n => n.ResultType is not null && n.Condition is not null &&
                 n.WhenTrue is not null && n.WhenFalse is not null,
+            HwRomReadNode n => n.Address is not null && n.ResultType is not null &&
+                !n.Words.IsDefault && n.Words.Length is >= 1 and <= 256 &&
+                n.Words.All(x => x is not null),
             HwWireNode n => n.WireType is not null,
             HwRegisterNode n => n.Type is not null && n.Clock is not null &&
                 n.NextValue is not null,
@@ -250,6 +254,14 @@ internal static class CanonicalHwirCodec
                 w.WriteString("whenFalse", m.WhenFalse);
                 WriteTypedProperty(w, "resultType", m.ResultType);
                 WriteTypedProperty(w, "origin", m.Origin);
+                break;
+            case HwRomReadNode r:
+                w.WriteString("kind", "romRead");
+                w.WriteString("id", r.Id);
+                w.WriteString("address", r.Address);
+                WriteTypedProperty(w, "resultType", r.ResultType);
+                WriteTypedProperty(w, "words", r.Words);
+                WriteTypedProperty(w, "origin", r.Origin);
                 break;
             case HwWireNode wire:
                 w.WriteString("kind", "wire");
@@ -391,6 +403,10 @@ internal static class CanonicalHwirCodec
                 CheckProperties(e,"kind","id","condition","whenTrue","whenFalse","resultType","origin");
                 return new HwMuxNode(id,Read<string>(e,"condition"),Read<string>(e,"whenTrue"),
                     Read<string>(e,"whenFalse"),Read<HwBitVectorType>(e,"resultType"),origin);
+            case "romRead":
+                CheckProperties(e,"kind","id","address","resultType","words","origin");
+                return new HwRomReadNode(id,Read<string>(e,"address"),
+                    Read<HwBitVectorType>(e,"resultType"),Read<ImmutableArray<string>>(e,"words"),origin);
             case "wire":
                 CheckProperties(e,"kind","id","type","origin");
                 return new HwWireNode(id,Read<HwBitVectorType>(e,"type"),origin);

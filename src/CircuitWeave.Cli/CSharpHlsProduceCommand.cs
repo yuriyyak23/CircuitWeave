@@ -20,7 +20,7 @@ namespace CircuitWeave.Cli;
 
 internal static partial class CSharpHlsProduceCommand
 {
-    private const string Usage = "Usage: csharp-hls produce --request <json> --request-sha256 <sha256> --workspace <existing-directory> --producer-image-sha256 <sha256> --producer-source-snapshot-sha256 <sha256> [--source-display-root <absolute-host-root>] [--generator-attestation-public-key <pem> --generator-attestation-public-key-sha256 <sha256> --generator-attestation-key-id <id>] [--capture-receipt <json> --capture-receipt-sha256 <sha256>] [--packed-state <json> --packed-state-sha256 <sha256>] [--clocked-rtl CandidateOnly] [--prototype-rtl-profile <json> --prototype-rtl-profile-sha256 <sha256> --prototype-rtl-run-id <id>] [--validation-mode Prototype --run-policy-session <session.json> --run-policy-result <new-result.json>]";
+    private const string Usage = "Usage: csharp-hls produce --request <json> --request-sha256 <sha256> --workspace <existing-directory> --producer-image-sha256 <sha256> --producer-source-snapshot-sha256 <sha256> [--source-display-root <absolute-host-root>] [--generator-attestation-public-key <pem> --generator-attestation-public-key-sha256 <sha256> --generator-attestation-key-id <id>] [--capture-receipt <json> --capture-receipt-sha256 <sha256>] [--packed-state <json> --packed-state-sha256 <sha256>] [--schedule <json> --schedule-sha256 <sha256>] [--clocked-rtl CandidateOnly] [--prototype-rtl-profile <json> --prototype-rtl-profile-sha256 <sha256> --prototype-rtl-run-id <id>] [--validation-mode Prototype --run-policy-session <session.json> --run-policy-result <new-result.json>]";
     private static string? _sourceDisplayRoot;
     private sealed record AttestedGeneratorSet(RoslynGeneratorExecutionAttestationV1 Attestation,
         CSharpHlsGeneratorObservationV1 Observation, IReadOnlyList<CSharpHlsGeneratedSourceV1> Sources,
@@ -178,7 +178,7 @@ internal static partial class CSharpHlsProduceCommand
         for (int i = 8; i < args.Length; i += 2)
             if (args[i] is not ("--generator-attestation-public-key" or "--generator-attestation-public-key-sha256" or
                     "--generator-attestation-key-id" or "--producer-image-sha256" or "--producer-source-snapshot-sha256" or
-                    "--capture-receipt" or "--capture-receipt-sha256" or "--packed-state" or "--packed-state-sha256" or "--clocked-rtl" or "--prototype-rtl-profile" or "--prototype-rtl-profile-sha256" or "--prototype-rtl-run-id" or
+                    "--capture-receipt" or "--capture-receipt-sha256" or "--packed-state" or "--packed-state-sha256" or "--schedule" or "--schedule-sha256" or "--clocked-rtl" or "--prototype-rtl-profile" or "--prototype-rtl-profile-sha256" or "--prototype-rtl-run-id" or
                     "--source-display-root" or "--validation-mode" or "--run-policy-session" or "--run-policy-result") ||
                 !optional.TryAdd(args[i], args[i + 1]))
             {
@@ -272,6 +272,9 @@ internal static partial class CSharpHlsProduceCommand
             if (request.Toolchain.RoslynVersion != typeof(Microsoft.CodeAnalysis.CSharp.CSharpCompilation)
                     .Assembly.GetName().Version?.ToString())
                 throw new InvalidDataException("Pinned Roslyn version differs from the loaded compiler.");
+            var schedule = ReadSchedule(optional, Sha(bytes), out var scheduleArtifact);
+            if (schedule is not null && (parsed.PackedTransition is not null || transition is not null || isolatedRtl))
+                throw new InvalidDataException("A retained schedule requires a scalar pinned root.");
             if (parsed.PackedTransition is { } direct)
             {
                 bool emit = optional.TryGetValue("--clocked-rtl", out var mode);
@@ -279,11 +282,12 @@ internal static partial class CSharpHlsProduceCommand
                     emit && mode != "CandidateOnly")
                     throw new InvalidDataException("Direct packed transitions accept only optional managed CandidateOnly RTL.");
                 var clock = new HwSequentialClockIntent(direct.ModuleName, direct.ClockPort, HwClockEdge.Rising,
-                    new(direct.ResetPort, HwResetKind.Synchronous, HwResetPolarity.ActiveHigh, direct.ResetBits),
+                    new(direct.ResetPort, HwResetKind.Synchronous, HwResetPolarity.ActiveHigh, direct.ResetBits ?? string.Empty),
                     direct.EnablePort, null);
                 var validation = new BoundedRoslynHardwareFrontend(parsed.Inputs).ExtractPackedClockedTransition(
                     direct.Selection, direct.OutputPorts, direct.SemanticId, clock, toolchain,
-                    request.SourceIdentity.Repository, request.SourceIdentity.Commit, out var directWrites);
+                    request.SourceIdentity.Repository, request.SourceIdentity.Commit, out var directWrites,
+                    registerControls: direct.RegisterControls);
                 return PublishTransition(validation, null, directWrites, request, parsed, Sha(bytes),
                     producerImageSha256!, producerSourceSnapshotSha256!, args[7], emit, captureSupplements);
             }
@@ -324,8 +328,8 @@ internal static partial class CSharpHlsProduceCommand
             }
             var packed = ReadPackedState(optional, transition is not null, ref captureSupplements);
             bool emitClocked = optional.TryGetValue("--clocked-rtl", out var clockedMode);
-            if (emitClocked && (transition is null || clockedMode != "CandidateOnly" || isolatedRtl))
-                throw new InvalidDataException("Clocked RTL requires an explicit CandidateOnly transition without scalar isolation options.");
+            if (emitClocked && ((transition is null && schedule is null) || clockedMode != "CandidateOnly" || isolatedRtl))
+                throw new InvalidDataException("Clocked RTL requires CandidateOnly and an explicit transition or retained schedule without scalar isolation options.");
             if (transition is not null)
             {
                 if (isolatedRtl) throw new InvalidDataException("Prototype CIRCT isolation supports scalar requests only.");
@@ -336,7 +340,17 @@ internal static partial class CSharpHlsProduceCommand
             }
             HardwareBindingEntry binding = selectedBinding;
             HardwareSourceRequest sourceRequest = parsed.Inputs.CreateRequest(toolchain, parsed.RootSelector!);
-            HardwareFrontendResult result = new BoundedRoslynHardwareFrontend(parsed.Inputs).Extract(sourceRequest, binding);
+            var frontend = new BoundedRoslynHardwareFrontend(parsed.Inputs);
+            if (schedule is not null)
+            {
+                var pipeline = frontend.MaterializePipeline(sourceRequest, binding, schedule.Clock,
+                    request.Intent.SemanticId, schedule.PeriodPicoseconds, schedule.Timing,
+                    schedule.Resources, schedule.Certificate);
+                return PublishTransition(pipeline, null, [], request, parsed, Sha(bytes),
+                    producerImageSha256!, producerSourceSnapshotSha256!, args[7], emitClocked,
+                    [.. captureSupplements, scheduleArtifact!], schedule);
+            }
+            HardwareFrontendResult result = frontend.Extract(sourceRequest, binding);
             if (result.Admission.Verdict != HwAdmissionVerdict.Admitted || result.CandidateDesign is null)
             {
                 Console.WriteLine(JsonSerializer.Serialize(new { status = "NeedsContract", code = "CWHLS2001",

@@ -71,10 +71,13 @@ public sealed class HardwareIrStructuralPreflight
                 node is HwConstantNode { Type: null } ||
                 node is HwOperationNode { ResultType: null } ||
                 node is HwMuxNode { ResultType: null } ||
+                node is HwRomReadNode { ResultType: null } ||
                 node is HwWireNode { WireType: null } ||
                 node is HwRegisterNode { Type: null } ||
                 node is HwChannelNode { PayloadType: null }))
                 Error("HWI0103", $"Module '{m.Id}' contains a null/invalid node or exceeds 2048 nodes.");
+            if (m.Nodes.OfType<HwRomReadNode>().Sum(rom => (long)(rom.Words.IsDefault ? 0 : rom.Words.Length)) > 4096)
+                Error("HWI0103", $"Module '{m.Id}' exceeds the aggregate 4096-word ROM budget.");
             foreach (HwNode node in m.Nodes)
             {
                 if (node is HwOperationNode op &&
@@ -86,6 +89,10 @@ public sealed class HardwareIrStructuralPreflight
                      string.IsNullOrWhiteSpace(mux.WhenTrue) ||
                      string.IsNullOrWhiteSpace(mux.WhenFalse)))
                     Error("HWI0105", $"Module '{m.Id}' has null/invalid mux dependencies.");
+                if (node is HwRomReadNode rom &&
+                    (string.IsNullOrWhiteSpace(rom.Address) || rom.Words.IsDefault ||
+                     rom.Words.Length is < 1 or > 256 || rom.Words.Any(string.IsNullOrWhiteSpace)))
+                    Error("HWI0105", $"Module '{m.Id}' has null/invalid bounded ROM dependencies.");
                 if (node is HwRegisterNode reg && string.IsNullOrWhiteSpace(reg.NextValue))
                     Error("HWI0107", $"Module '{m.Id}' has null/invalid register next-state dependency.");
             }
@@ -127,6 +134,7 @@ public sealed class HardwareIrStructuralPreflight
                     HwConstantNode c => c.Type,
                     HwOperationNode o => o.ResultType,
                     HwMuxNode u => u.ResultType,
+                    HwRomReadNode r => r.ResultType,
                     HwWireNode w => w.WireType,
                     HwRegisterNode reg => reg.Type,
                     HwChannelNode ch => ch.PayloadType,
@@ -216,6 +224,17 @@ public sealed class HardwareIrStructuralPreflight
                             symbols.TryGetValue(mux.WhenFalse, out HwBitVectorType? no) && no != mux.ResultType)
                             Error("HWI0102", $"Mux '{mux.Id}' has invalid selector/data widths.");
                         graph[mux.Id] = [mux.Condition, mux.WhenTrue, mux.WhenFalse];
+                        break;
+                    case HwRomReadNode rom:
+                        HasSignal(rom.Id, rom.Address);
+                        if (symbols.TryGetValue(rom.Address, out HwBitVectorType? addressType) &&
+                            (addressType.Width < 1 || addressType.Width > 64 || addressType.FourState ||
+                             addressType.Width < 8 && rom.Words.Length > (1 << addressType.Width)) ||
+                            rom.Words.IsDefault || rom.Words.Length is < 1 or > 256 ||
+                            rom.Words.Any(word => word is null || word.Length != rom.ResultType.Width ||
+                                word.Any(bit => bit is not ('0' or '1'))))
+                            Error("HWI0102", $"ROM read '{rom.Id}' has invalid address geometry or word patterns.");
+                        graph[rom.Id] = [rom.Address];
                         break;
                     case HwRegisterNode reg:
                         HasSignal(reg.Id, reg.NextValue);

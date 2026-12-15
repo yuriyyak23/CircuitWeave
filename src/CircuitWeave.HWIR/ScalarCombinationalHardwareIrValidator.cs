@@ -113,6 +113,14 @@ public sealed class ScalarCombinationalHardwareIrValidator : IHardwareIrValidato
                     if (!SafeType(op.ResultType))
                         Error("HWI0204", $"Operation '{op.Id}' uses unsupported type.");
                     break;
+                case HwRomReadNode rom:
+                    signals.Add(rom.Id, rom.ResultType);
+                    if (!SafeType(rom.ResultType) || rom.Words.IsDefault ||
+                        rom.Words.Length is < 1 or > 256 ||
+                        rom.Words.Any(word => word is null || word.Length != rom.ResultType.Width ||
+                            word.Any(bit => bit is not ('0' or '1'))))
+                        Error("HWI0204", $"ROM read '{rom.Id}' has unsupported result type or table values.");
+                    break;
                 case HwOutputDriveNode:
                     break;
                 default:
@@ -185,6 +193,15 @@ public sealed class ScalarCombinationalHardwareIrValidator : IHardwareIrValidato
                 Error("HWI0205", $"Operation '{op.Id}' has unsupported opcode/width/sign rule '{op.Opcode}'.");
         }
 
+        foreach (HwRomReadNode? rom in module.Nodes.OfType<HwRomReadNode>().OrderBy(n => n.Id, StringComparer.Ordinal))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!signals.TryGetValue(rom.Address, out HwBitVectorType? addressType) ||
+                !SafeType(addressType) || addressType.Width > 64 ||
+                addressType.Width < 8 && rom.Words.Length > (1 << addressType.Width))
+                Error("HWI0205", $"ROM read '{rom.Id}' has unresolved address or exceeds its unsigned address capacity.");
+        }
+
         Dictionary<string, HwOutputDriveNode> drivers = new Dictionary<string, HwOutputDriveNode>(StringComparer.Ordinal);
         foreach (HwOutputDriveNode? drive in module.Nodes.OfType<HwOutputDriveNode>()
             .OrderBy(x => x.Id, StringComparer.Ordinal))
@@ -221,6 +238,7 @@ public sealed class ScalarCombinationalHardwareIrValidator : IHardwareIrValidato
                 HwConstantNode c => (object)new { kind = "const", c.Id, c.Type, c.BitPattern, c.Origin },
                 HwOperationNode o => new { kind = "op", o.Id, o.Opcode, o.Operands, o.ResultType,
                     o.Overflow, o.Faults, o.Origin },
+                HwRomReadNode r => new { kind = "romRead", r.Id, r.Address, r.ResultType, r.Words, r.Origin },
                 HwOutputDriveNode d => new { kind = "drive", d.Id, d.OutputPort, d.Value, d.Origin },
                 _ => throw new InvalidOperationException("Prevalidated scalar node changed during hashing.")
             }).ToArray()

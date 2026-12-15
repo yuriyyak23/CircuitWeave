@@ -12,13 +12,18 @@ public sealed class ClockedRegisterSystemVerilogEmitter
         ArgumentNullException.ThrowIfNull(candidate);
         HwValidationResult checkedDesign = new FailClosedHardwareIrValidator().Validate(candidate.Design);
         if (!checkedDesign.Accepted || checkedDesign.Validated?.CanonicalDigest != candidate.CanonicalDigest ||
-            candidate.Design.Toolchain.HardwareLanguageProfile is not ("hwp-clocked-sync-enable-v1" or "hwp-clocked-init-enable-v1" or "hwp-clocked-init-enable-phase-output-v1"))
+            candidate.Design.Toolchain.HardwareLanguageProfile is not ("hwp-clocked-sync-enable-v1" or HwClockedProfiles.PerRegisterReset or HwClockedProfiles.FixedPipeline or "hwp-clocked-init-enable-v1" or "hwp-clocked-init-enable-phase-output-v1"))
             throw new InvalidDataException("Clocked candidate failed validation or canonical identity changed.");
         HwModule module = candidate.Design.Modules.Single();
         HwRegisterNode[] registers = module.Nodes.OfType<HwRegisterNode>().ToArray();
         HwOutputDriveNode[] outputs = module.Nodes.OfType<HwOutputDriveNode>().ToArray();
-        if (candidate.Design.Toolchain.HardwareLanguageProfile == "hwp-clocked-sync-enable-v1")
+        if (candidate.Design.Toolchain.HardwareLanguageProfile is "hwp-clocked-sync-enable-v1" or HwClockedProfiles.PerRegisterReset or HwClockedProfiles.FixedPipeline)
+        {
+            module = RomHwirExpansion.Expand(module);
+            registers = module.Nodes.OfType<HwRegisterNode>().ToArray();
+            outputs = module.Nodes.OfType<HwOutputDriveNode>().ToArray();
             return EmitSynchronousGraph(candidate, module, registers, outputs);
+        }
         return EmitResetlessInitialCounter(candidate, module, registers, outputs);
     }
 

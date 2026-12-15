@@ -15,7 +15,7 @@ internal static partial class CSharpHlsProduceCommand
         IReadOnlyList<ClockedStateWriteV1> writes, CSharpHlsRequestV2 request,
         CSharpHlsRequestResultV2 parsed, string requestSha256,
         string producerImageSha256, string producerSourceSnapshotSha256, string workspace, bool emitClocked,
-        IReadOnlyList<StudioSupplementArtifact> captureSupplements)
+        IReadOnlyList<StudioSupplementArtifact> captureSupplements, RetainedSchedule? schedule = null)
     {
         if (!validation.Accepted || validation.Validated is not { } design)
         {
@@ -24,7 +24,7 @@ internal static partial class CSharpHlsProduceCommand
             return 2;
         }
         var direct = parsed.PackedTransition;
-        if ((transition is null) == (direct is null))
+        if ((transition is null ? 0 : 1) + (direct is null ? 0 : 1) + (schedule is null ? 0 : 1) != 1)
             throw new InvalidDataException("Expected one transition source.");
         var module = design.Design.Modules.Single();
         var origins = module.Nodes.Select(n => n.Origin).OfType<HwSourceOrigin>().Distinct().ToArray();
@@ -36,14 +36,19 @@ internal static partial class CSharpHlsProduceCommand
         string? rtlPin = rtl is null ? null : Sha(rtl);
         var evidence = new
         {
-            schema = direct is null ? "circuitweave.csharp-hls-transition-candidate/v1" :
+            schema = schedule is not null ? "circuitweave.csharp-hls-scheduled-candidate/v1" :
+                direct is null ? "circuitweave.csharp-hls-transition-candidate/v1" :
                 "circuitweave.csharp-hls-packed-transition-candidate/v1", status = "CandidateOnly",
             requestSha256, snapshotSha256 = parsed.SnapshotDigest, captureSha256 = request.CaptureSha256,
             companionSha256 = request.Companion.Sha256, producerImageSha256, producerSourceSnapshotSha256,
             captureReceiptSha256 = captureSupplements.SingleOrDefault(a => a.Id == "csc-capture-binding")?.Sha256,
             matchedPackedStateSha256 = captureSupplements.SingleOrDefault(a => a.Id == "packed-state-selection")?.Sha256,
-            profileId = direct is null ? CSharpHlsTransitionV1.Profile : CSharpHlsPackedTransitionV1.Profile,
-            transition = (object?)direct ?? transition, writes, latencyCycles = 1, initiationInterval = 1,
+            profileId = schedule is not null ? HwClockedProfiles.FixedPipeline :
+                direct is null ? CSharpHlsTransitionV1.Profile : CSharpHlsPackedTransitionV1.Profile,
+            transition = (object?)direct ?? transition, writes,
+            scheduleSha256 = captureSupplements.SingleOrDefault(a => a.Id == "retained-schedule")?.Sha256,
+            latencyCycles = module.Contract!.Timing.LatencyCycles,
+            initiationInterval = module.Contract.Timing.InitiationInterval,
             hwirSha256 = digest, validatorDigest = design.CanonicalDigest,
             rtl = rtl is null ? "NotRun" : "CandidateOnly", rtlSha256 = rtlPin,
             emitter = rtl is null ? null : "managed-clocked-systemverilog/v1",
@@ -71,6 +76,7 @@ internal static partial class CSharpHlsProduceCommand
             CompilationStage.BindingAuthorization or CompilationStage.SymbolResolution or
             CompilationStage.SourceAdmission or CompilationStage.HardwareIrValidation =>
                 new CompilationStageRecord(stage, CompilationStageStatus.Completed,
+                    schedule is not null ? "Pipeline constructed from a verified schedule certificate." :
                     direct is null ? "Explicit next-state equations resolved from pinned scalar companions." :
                     "Next-state values derived from one explicitly bound packed-state method."),
             CompilationStage.RtlEmission when rtl is not null =>
@@ -79,7 +85,7 @@ internal static partial class CSharpHlsProduceCommand
                 "Outside the synchronous candidate publication.")
         }).ToArray();
         var publication = new StudioCompilerPublicationRequest("transition-" + requestSha256[..24],
-            "C# transition " + (direct?.ModuleName ?? transition!.ModuleName), "transition-" + digest[..24], design,
+            "C# transition " + (schedule?.ModuleName ?? direct?.ModuleName ?? transition!.ModuleName), "transition-" + digest[..24], design,
             new HwTargetDescription(request.Target.Name, request.Target.Family, request.Target.Backend),
             stages, Supplements: supplements, SourceDigest: parsed.SnapshotDigest);
         var receipt = new StudioSnapshotPublisher().PublishAsync(publication, Path.GetFullPath(workspace))

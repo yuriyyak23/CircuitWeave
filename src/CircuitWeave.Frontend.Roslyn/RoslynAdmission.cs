@@ -250,12 +250,8 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
                         // Other helper bodies retain the bounded call-aware direct route.
                         if (helperCompilation == model.Compilation)
                         {
-                            IOperation? expression = helperBody switch
-                            {
-                                IBlockOperation { Operations: [IReturnOperation { ReturnedValue: { } returned }] } => returned,
-                                _ when declarationOfCall.Body is null => helperBody,
-                                _ => null
-                            };
+                            IOperation? expression = OwnedScalarExpressions.ReturnedValue(helperBody) ??
+                                (declarationOfCall.Body is null ? helperBody : null);
                             if (expression is not null &&
                                 SymbolEqualityComparer.Default.Equals(expression.Type, current.ReturnType) &&
                                 RoslynBehavioralScalarBuilder.ScalarType(expression.Type) is not null &&

@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Numerics;
 using CircuitWeave.Contracts;
 using CircuitWeave.HWIR;
@@ -753,6 +754,11 @@ internal static class BehavioralFunctionHwirMaterializer
         IReadOnlyDictionary<string, BehavioralScalarType> availableValues)
     {
         BehavioralScalarType[] operands = instruction.Operands.Select(operand => availableValues[operand]).ToArray();
+        if (instruction.Opcode == BehavioralOpcode.RomRead)
+            return instruction.ConversionKind is null && !instruction.RomWords.IsDefaultOrEmpty &&
+                instruction.RomWords.Length <= 256 &&
+                BehavioralScalarOperationRules.HasValidSignature(instruction.Opcode, operands, instruction.Type) &&
+                (operands[0].Width >= 8 || instruction.RomWords.Length <= 1 << operands[0].Width);
         if (instruction.Opcode == BehavioralOpcode.Convert)
             return operands.Length == 1 && instruction.ConversionKind is { } conversion &&
                 BehavioralScalarOperationRules.IsConversionSignature(operands[0], instruction.Type, conversion,
@@ -931,6 +937,14 @@ internal static class BehavioralFunctionHwirMaterializer
             case BehavioralOpcode.Select:
                 Add(Operation(resultSignal, "mux", operands, outputType));
                 break;
+            case BehavioralOpcode.RomRead:
+            {
+                BigInteger mask = (BigInteger.One << outputType.Width) - 1;
+                Add(new HwRomReadNode(resultSignal, operands[0], outputType,
+                    instruction.RomWords.Select(word => ToBitPattern(word & mask, outputType.Width)).ToImmutableArray(),
+                    origin));
+                break;
+            }
             case BehavioralOpcode.Negate:
             {
                 string zeroId = AllocateSafeId(reservedNodeIds, resultSignal + "_zero");

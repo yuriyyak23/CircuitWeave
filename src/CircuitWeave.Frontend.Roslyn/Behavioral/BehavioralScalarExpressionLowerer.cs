@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Numerics;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.FlowAnalysis;
@@ -17,7 +18,9 @@ internal sealed class BehavioralScalarExpressionLowerer(
     int expansionDepth = 0,
     HashSet<IMethodSymbol>? activeMethods = null,
     Action? chargeExpansion = null,
-    IReadOnlyDictionary<IFieldSymbol, string>? stateValues = null)
+    IReadOnlyDictionary<IFieldSymbol, string>? stateValues = null,
+    IReadOnlyDictionary<ILocalSymbol, IArrayCreationOperation>? constantTables = null,
+    Func<string, BehavioralScalarType, IOperation, ImmutableArray<BigInteger>, string>? emitRom = null)
 {
     private const int MaxOwnedHelperDepth = 8;
 
@@ -86,6 +89,11 @@ internal sealed class BehavioralScalarExpressionLowerer(
                     [Lower(conditional.Condition), Lower(conditional.WhenTrue!), Lower(conditional.WhenFalse!)],
                     type, conditional, null, null, null);
             }
+            case IArrayElementReferenceOperation lookup:
+                return LowerConstantLookup(lookup, type);
+            case IFieldReferenceOperation { Field.IsConst: true, ConstantValue.HasValue: true } constant:
+                return emit(BehavioralOpcode.Constant, [], type, constant,
+                    ConstantBits(constant.ConstantValue.Value!, type), null, null);
             case IInvocationOperation invocation:
                 return LowerOwnedPureHelper(invocation);
             case IBinaryOperation binary when binary.OperatorMethod is null && !binary.IsChecked:
@@ -111,6 +119,39 @@ internal sealed class BehavioralScalarExpressionLowerer(
             default:
                 throw new BehavioralExpressionRefusalException($"Unsupported operation kind {operation.Kind}.");
         }
+    }
+
+    private string LowerConstantLookup(IArrayElementReferenceOperation read, BehavioralScalarType type)
+    {
+        if (!OwnedConstantLookup.TryBind(read, constantTables, out var index, out var entries, out int maximumIndex) ||
+            RoslynBehavioralScalarBuilder.ScalarType(index.Type) is not { } addressType)
+            throw new BehavioralExpressionRefusalException(
+                "A constant lookup requires a fresh scalar array and a proven in-range index.");
+
+        string Constant(IOperation entry) => emit(BehavioralOpcode.Constant, [], type, entry,
+            ConstantBits(entry.ConstantValue.Value!, type), null, null);
+
+        if (OwnedConstantLookup.IntegerConstant(index, out var fixedIndex))
+            return Constant(entries[(int)fixedIndex]);
+
+        // Lower the address once. A balanced tree keeps the lookup depth logarithmic.
+        string address = Lower(index);
+        if (emitRom is not null)
+            return emitRom(address, type, read, entries.Take(maximumIndex + 1).Select(entry =>
+                ConstantBits(entry.ConstantValue.Value!, type)).ToImmutableArray());
+        var predicateType = new BehavioralScalarType("bool", 1, false, true);
+        string Build(int first, int last)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (first == last) return Constant(entries[first]);
+            int split = first + (last - first + 1) / 2;
+            string pivot = emit(BehavioralOpcode.Constant, [], addressType, index, split, null, null);
+            string condition = emit(BehavioralOpcode.LessThan, [address, pivot], predicateType,
+                index, null, null, null);
+            return emit(BehavioralOpcode.Select, [condition, Build(first, split - 1), Build(split, last)],
+                type, read, null, null, null);
+        }
+        return Build(0, maximumIndex);
     }
 
     private string LowerOwnedPureHelper(IInvocationOperation invocation)
@@ -166,7 +207,7 @@ internal sealed class BehavioralScalarExpressionLowerer(
             // A helper can only see its own formals. Capture IDs are local to the caller's CFG.
             var nested = new BehavioralScalarExpressionLowerer(emit, new(SymbolEqualityComparer.Default),
                 bound, cancellationToken, null, ownedExpressions, expansionDepth + 1, active, chargeExpansion,
-                stateValues);
+                emitRom: emitRom);
             return nested.Lower(expression);
         }
         finally

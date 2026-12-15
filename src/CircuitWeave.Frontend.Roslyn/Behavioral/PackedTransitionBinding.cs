@@ -11,7 +11,8 @@ internal sealed class PackedTransitionBinding
     private readonly Dictionary<string, int> outputs = new(StringComparer.Ordinal);
     private readonly Dictionary<string, BehavioralScalarType> inputs = new(StringComparer.Ordinal);
     private sealed record Node(BehavioralOpcode Opcode, BehavioralScalarType Type, string? Input,
-        System.Numerics.BigInteger? Bits, BehavioralConversionKind? Conversion, int A, int B, int C);
+        System.Numerics.BigInteger? Bits, BehavioralConversionKind? Conversion, int A, int B, int C,
+        string? RomWords = null);
 
     private int Intern(Node node)
     {
@@ -35,7 +36,9 @@ internal sealed class PackedTransitionBinding
             }
             int id = op.Opcode == BehavioralOpcode.Copy && op.Operands.Count == 1
                 ? Operand(0) : Intern(new(op.Opcode, op.Type, name, op.ConstantBits, op.ConversionKind,
-                    Operand(0), Operand(1), Operand(2)));
+                    Operand(0), Operand(1), Operand(2), op.RomWords.IsDefaultOrEmpty ? null :
+                        string.Join(",", op.RomWords.Select(word =>
+                            word.ToString(System.Globalization.CultureInfo.InvariantCulture)))));
             if (!values.TryAdd(op.Result, id)) return false;
         }
         return true;

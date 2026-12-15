@@ -161,6 +161,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     HwOperationNode op => op.Operands,
                     HwOutputDriveNode d => new[] { d.Value },
                     HwMuxNode m => new[] { m.Condition, m.WhenTrue, m.WhenFalse },
+                    HwRomReadNode rom => new[] { rom.Address },
                     _ => Array.Empty<string>()
                 }).Any(id => states.Contains(id) && !signals.ContainsKey(id)))
                 return Refuse("HWIR references a state input with no corresponding BIR read.");
@@ -185,6 +186,9 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     case HwMuxNode mux:
                         nodes.Add(mux with { Id = signals[mux.Id], Condition = signals[mux.Condition],
                             WhenTrue = signals[mux.WhenTrue], WhenFalse = signals[mux.WhenFalse] });
+                        break;
+                    case HwRomReadNode rom:
+                        nodes.Add(rom with { Id = signals[rom.Id], Address = signals[rom.Address] });
                         break;
                     case HwOutputDriveNode drive:
                         staged.Add(new(equation.Binding.BindingId, origin.IdentityDigest, effect.Write.State,

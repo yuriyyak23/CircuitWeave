@@ -108,7 +108,7 @@ public sealed class ScalarCirctMlirLowerer : IHardwareMlirLowerer
             check.Validated.CanonicalDigest != candidate.CanonicalDigest)
             Refuse("HWC0701", "HWIR candidate was not validated or its digest is stale.");
 
-        HwModule module = design.Modules.Single();
+        HwModule module = RomHwirExpansion.Expand(design.Modules.Single());
         // Explicit resource budget: the generic scalar validator does not cap graph size.
         // Bounded emission must not walk attacker-provided unbounded DAGs.
         if (module.Ports.Count > 16 || module.Nodes.Count > 257 ||

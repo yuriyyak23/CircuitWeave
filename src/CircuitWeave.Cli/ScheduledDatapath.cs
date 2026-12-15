@@ -12,6 +12,8 @@ public sealed record ScheduledDatapathV1(string ProblemDigest, int LatencyCycles
     ImmutableArray<ScheduledRegisterV1> Registers, HwOutputDriveNode Output,
     ImmutableDictionary<string, int> OperationCycles)
 {
+    public ImmutableArray<HwRomReadNode> RomReads { get; init; } = [];
+
     internal static ScheduledDatapathV1 Build(HwModule module, BehavioralScheduleProjectionV1 projection,
         ScheduleProblemInput problem, ScheduleCertificate certificate, HwSequentialClockIntent clock,
         HashSet<string> names, CancellationToken token)
@@ -29,12 +31,20 @@ public sealed record ScheduledDatapathV1(string ProblemDigest, int LatencyCycles
         int latency = starts.Values.Max() + 1;
         var cycles = projection.Operations.ToDictionary(op => op.ResultValueId, op => starts[op.OperationId],
             StringComparer.Ordinal);
-        var ops = module.Nodes.OfType<HwOperationNode>().ToDictionary(n => n.Id, StringComparer.Ordinal);
+        var ops = module.Nodes.Where(n => n is HwOperationNode or HwRomReadNode)
+            .ToDictionary(n => n.Id, StringComparer.Ordinal);
+        static IReadOnlyList<string> Operands(HwNode node) => node switch
+        {
+            HwOperationNode op => op.Operands,
+            HwRomReadNode rom => [rom.Address],
+            _ => throw new InvalidDataException("Unsupported scheduled operation.")
+        };
         var constants = module.Nodes.OfType<HwConstantNode>().ToImmutableArray();
         var literals = constants.Select(c => c.Id).ToHashSet(StringComparer.Ordinal);
         var types = module.Ports.Where(p => p.Direction == HwPortDirection.Input)
             .ToDictionary(p => p.Name, p => p.Type, StringComparer.Ordinal);
-        foreach (var op in ops.Values) types.Add(op.Id, op.ResultType);
+        foreach (var op in ops.Values)
+            types.Add(op.Id, op is HwOperationNode operation ? operation.ResultType : ((HwRomReadNode)op).ResultType);
         foreach (var c in constants) types.Add(c.Id, c.Type);
         if (module.Nodes.Count != ops.Count + constants.Length + 1 || cycles.Keys.Any(id => !ops.ContainsKey(id)))
             throw new InvalidDataException("Scheduled BIR results do not map to the scalar operation graph.");
@@ -44,7 +54,7 @@ public sealed record ScheduledDatapathV1(string ProblemDigest, int LatencyCycles
         var roots = cycles.Keys.ToHashSet(StringComparer.Ordinal);
         void AssignAuxiliaries(string id, int cycle)
         {
-            foreach (string value in ops[id].Operands)
+            foreach (string value in Operands(ops[id]))
             {
                 if (!ops.ContainsKey(value) || roots.Contains(value)) continue;
                 if (cycles.TryGetValue(value, out int assigned))
@@ -65,18 +75,18 @@ public sealed record ScheduledDatapathV1(string ProblemDigest, int LatencyCycles
         {
             int birth = cycles.GetValueOrDefault(value);
             if (birth > consumer) throw new InvalidDataException("An operand is used before its scheduled definition.");
-            if (literals.Contains(value)) birth = output ? consumer - 1 : consumer;
+            if (literals.Contains(value)) birth = output ? 0 : consumer;
             string signal = value;
             for (int edge = birth; edge < consumer; edge++)
             {
                 if (paths.TryGetValue((value, edge), out var prior)) { signal = prior; continue; }
                 if (registers.Count >= 4096) throw new InvalidDataException("Forwarding register budget exceeded.");
                 var type = types[value];
-                if (clock.Reset!.Value.Length != type.Width)
-                    throw new InvalidDataException("A forwarding register needs an explicit reset vector of its width.");
+                var reset = clock.Reset! with { Value = output && edge == consumer - 1
+                    ? clock.Reset!.Value : new string('0', type.Width) };
                 string id = FormattableString.Invariant($"stage{edge}_r{registers.Count}");
                 while (!names.Add(id)) id += "_";
-                var reg = new HwRegisterNode(id, type, clock.ClockPort, signal, clock.EnablePort, clock.Reset,
+                var reg = new HwRegisterNode(id, type, clock.ClockPort, signal, clock.EnablePort, reset,
                     ops.GetValueOrDefault(value)?.Origin ?? module.Origin, HwRegisterEnablePolicy.ResetDominatesHold);
                 registers.Add(new(value, edge, reg));
                 paths.Add((value, edge), id);
@@ -86,14 +96,23 @@ public sealed record ScheduledDatapathV1(string ProblemDigest, int LatencyCycles
         }
 
         var rewritten = ImmutableArray.CreateBuilder<HwOperationNode>();
+        var romReads = ImmutableArray.CreateBuilder<HwRomReadNode>();
         foreach (var op in module.Nodes.OfType<HwOperationNode>())
         {
             token.ThrowIfCancellationRequested();
             rewritten.Add(op with { Operands = op.Operands.Select(v => Forward(v, cycles[op.Id])).ToImmutableArray() });
         }
+        foreach (var rom in module.Nodes.OfType<HwRomReadNode>())
+        {
+            token.ThrowIfCancellationRequested();
+            romReads.Add(rom with { Address = Forward(rom.Address, cycles[rom.Id]) });
+        }
         var drive = module.Nodes.OfType<HwOutputDriveNode>().Single();
         var outputDrive = drive with { Value = Forward(drive.Value, latency, true) };
         return new(certificate.ProblemDigest, latency, rewritten.ToImmutable(), constants,
-            registers.ToImmutable(), outputDrive, cycles.ToImmutableDictionary(StringComparer.Ordinal));
+            registers.ToImmutable(), outputDrive, cycles.ToImmutableDictionary(StringComparer.Ordinal))
+        {
+            RomReads = romReads.ToImmutable()
+        };
     }
 }

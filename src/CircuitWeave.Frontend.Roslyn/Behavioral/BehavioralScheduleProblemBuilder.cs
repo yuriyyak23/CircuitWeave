@@ -140,7 +140,20 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 Bits = i.ConstantBits?.ToString(System.Globalization.CultureInfo.InvariantCulture), i.Origin
             })
         });
-        return Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes));
+        if (block.Instructions.All(i => i.RomWords.IsDefaultOrEmpty))
+            return Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes));
+        var images = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(block.Instructions
+            .Where(i => i.Opcode == BehavioralOpcode.RomRead).Select(i => new
+            {
+                i.Result, Words = i.RomWords.Select(word =>
+                    word.ToString(System.Globalization.CultureInfo.InvariantCulture))
+            }));
+        using var hash = System.Security.Cryptography.IncrementalHash.CreateHash(
+            System.Security.Cryptography.HashAlgorithmName.SHA256);
+        hash.AppendData("cw-straight-line-bir-rom/v1\n"u8);
+        hash.AppendData(System.Security.Cryptography.SHA256.HashData(bytes));
+        hash.AppendData(images);
+        return Convert.ToHexStringLower(hash.GetHashAndReset());
     }
 
     private static bool IsSha256(string? value) => value is { Length: 64 } &&
@@ -176,7 +189,9 @@ public static class BehavioralScheduleOperationSignature
         IReadOnlyDictionary<string, BehavioralScalarType> valueTypes)
     {
         string[] operandTypes = instruction.Operands.Select(operand => valueTypes[operand].ClrType).ToArray();
-        return Create(instruction.Opcode.ToString(), instruction.Type.ClrType, operandTypes,
-            instruction.ConversionKind?.ToString());
+        string? variant = instruction.Opcode == BehavioralOpcode.RomRead
+            ? instruction.RomWords.Length.ToString(System.Globalization.CultureInfo.InvariantCulture)
+            : instruction.ConversionKind?.ToString();
+        return Create(instruction.Opcode.ToString(), instruction.Type.ClrType, operandTypes, variant);
     }
 }

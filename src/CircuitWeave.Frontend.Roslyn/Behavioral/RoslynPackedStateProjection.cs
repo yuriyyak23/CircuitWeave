@@ -23,6 +23,7 @@ public sealed record PackedStateProjectionResultV1(bool Accepted, string? Refusa
 {
     public PackedStateSsaV1? StateSsa { get; init; }
     internal IMethodSymbol? Method { get; init; }
+    internal IReadOnlyList<IMethodSymbol> OwnedHelpers { get; init; } = [];
     public static PackedStateProjectionResultV1 Reject(string reason) => new(false, reason, null, []);
 }
 
@@ -38,7 +39,12 @@ public static class RoslynPackedStateProjection
 
     public static PackedStateProjectionResultV1 Analyze(Compilation compilation,
         IMethodSymbol method, IOperation body, PackedStateLayoutV1 layout,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        Analyze(compilation, method, body, layout, tree => tree == body.Syntax.SyntaxTree, cancellationToken);
+
+    internal static PackedStateProjectionResultV1 Analyze(Compilation compilation,
+        IMethodSymbol method, IOperation body, PackedStateLayoutV1 layout, Func<SyntaxTree, bool> isPinned,
+        CancellationToken cancellationToken)
     {
         static PackedStateProjectionResultV1 Refuse(string reason) =>
             PackedStateProjectionResultV1.Reject(reason);
@@ -120,7 +126,8 @@ public static class RoslynPackedStateProjection
                     return Refuse("Whole-state reads, writes and escapes require an explicit projection.");
                 if (operation is IInvocationOperation invocation &&
                     (ReferencesParameter(invocation.Instance, layout.StateParameter) ||
-                     invocation.Arguments.Any(argument => ReferencesParameter(argument.Value,
+                     invocation.Arguments.Any(argument => argument.Parameter?.RefKind != RefKind.None &&
+                         ReferencesParameter(argument.Value,
                          layout.StateParameter))))
                     return Refuse("Calls that receive or mutate the packed state require an explicit effect summary.");
                 if (operation is not IFieldReferenceOperation fieldReference) continue;
@@ -135,7 +142,7 @@ public static class RoslynPackedStateProjection
                 }
                 if (!rootedAtState)
                     return Refuse("A mapped state field is accessed through an alias or a different receiver.");
-                if (HasUnsupportedEscapeOrCallEffect(fieldReference, layout.StateParameter))
+                if (HasUnsupportedEscapeOrCallEffect(fieldReference))
                     return Refuse("Packed state fields cannot escape by ref or be mutated through an unmodeled call.");
                 if (IsNestedAssignmentTarget(fieldReference))
                     return Refuse("Nested field writes require a separately declared nested packed layout.");
@@ -160,13 +167,15 @@ public static class RoslynPackedStateProjection
                     item.Value.Read && item.Value.Write ? PackedStateAccessKindV1.ReadWrite :
                     item.Value.Write ? PackedStateAccessKindV1.Write : PackedStateAccessKindV1.Read,
                     item.Key.Tree.FilePath, item.Key.Start, item.Key.Length)).ToArray();
+            var helpers = Behavioral.OwnedScalarExpressions.Collect(compilation, exactBody, isPinned, cancellationToken);
             return new(true, null,
                 method.GetDocumentationCommentId() ?? method.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
                 Array.AsReadOnly(accesses))
             {
                 StateSsa = PackedStateSsaBuilder.Build(exactBody, accesses, method, layout.Fields,
-                    cancellationToken),
-                Method = method
+                    helpers, cancellationToken),
+                Method = method,
+                OwnedHelpers = helpers.Keys.ToArray()
             };
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
@@ -197,18 +206,14 @@ public static class RoslynPackedStateProjection
         operation is not null && operation.DescendantsAndSelf().OfType<IParameterReferenceOperation>()
             .Any(reference => SymbolEqualityComparer.Default.Equals(reference.Parameter, parameter));
 
-    private static bool HasUnsupportedEscapeOrCallEffect(IFieldReferenceOperation field,
-        IParameterSymbol stateParameter)
+    private static bool HasUnsupportedEscapeOrCallEffect(IFieldReferenceOperation field)
     {
         for (IOperation? current = field; current?.Parent is { } parent; current = parent)
         {
             if (parent is IArgumentOperation argument && argument.Parameter?.RefKind != RefKind.None)
                 return true;
             if (parent is IAddressOfOperation) return true;
-            if (parent is IInvocationOperation invocation &&
-                (ReferenceEquals(invocation.Instance, current) || invocation.Arguments.Any(a =>
-                    a.Value.DescendantsAndSelf().OfType<IParameterReferenceOperation>().Any(p =>
-                        SymbolEqualityComparer.Default.Equals(p.Parameter, stateParameter)))))
+            if (parent is IInvocationOperation invocation && ReferenceEquals(invocation.Instance, current))
                 return true;
             if (parent is ISimpleAssignmentOperation or ICompoundAssignmentOperation or
                 IIncrementOrDecrementOperation) return false;

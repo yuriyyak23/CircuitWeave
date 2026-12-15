@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Numerics;
 using System.Security.Cryptography;
 using System.Text;
@@ -811,6 +812,15 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
                 IOperation operation, BigInteger? constant = null, int? argumentOrdinal = null,
                 BehavioralConversionKind? conversionKind = null) =>
                 Emit(opcode, operands, type, operation.Syntax, constant, argumentOrdinal, conversionKind);
+            string EmitRom(string address, BehavioralScalarType type, IOperation operation,
+                ImmutableArray<BigInteger> words)
+            {
+                string value = Emit(BehavioralOpcode.RomRead, [address], type, operation.Syntax);
+                var instruction = allInstructions[^1] with { RomWords = words };
+                allInstructions[^1] = instruction;
+                instructionsByBlock[activeSourceBlock][^1] = instruction;
+                return value;
+            }
 
             foreach (IParameterSymbol parameter in method.Parameters)
             {
@@ -908,7 +918,7 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
 
                 string Lower(IOperation operation) => new BehavioralScalarExpressionLowerer(EmitOperation,
                     current, parameterValues, cancellationToken,
-                    currentCaptures, ownedExpressions, chargeExpansion: ChargeExpansion).Lower(operation);
+                    currentCaptures, ownedExpressions, chargeExpansion: ChargeExpansion, emitRom: EmitRom).Lower(operation);
                 foreach (IOperation operation in block.Operations)
                 {
                     cancellationToken.ThrowIfCancellationRequested();

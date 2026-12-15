@@ -1,0 +1,61 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using CircuitWeave.Contracts;
+using CircuitWeave.HWIR;
+using CircuitWeave.Verification.Scheduling;
+using CircuitWeave.Visualization;
+using CircuitWeave.Visualization.Publishing;
+
+namespace CircuitWeave.Cli;
+
+internal static partial class CSharpHlsProduceCommand
+{
+    private sealed record RetainedSchedule(string Schema, string RequestSha256,
+        string ModuleName, string ClockPort, string ResetPort, string EnablePort, string OutputResetBits,
+        long PeriodPicoseconds, ScheduleOperationTimingBinding[] Timing,
+        ScheduleResourceCapacity[] Resources, ScheduleCertificate Certificate)
+    {
+        internal HwSequentialClockIntent Clock => new(ModuleName, ClockPort, HwClockEdge.Rising,
+            new(ResetPort, HwResetKind.Synchronous, HwResetPolarity.ActiveHigh, OutputResetBits), EnablePort, null);
+    }
+
+    private static RetainedSchedule? ReadSchedule(Dictionary<string, string> options, string requestSha256,
+        out StudioSupplementArtifact? artifact)
+    {
+        artifact = null;
+        bool supplied = options.TryGetValue("--schedule", out var path);
+        if (!options.TryGetValue("--schedule-sha256", out var pin) && !supplied) return null;
+        if (path is null || !Path.IsPathFullyQualified(path) || !Digest(pin))
+            throw new InvalidDataException("A retained schedule requires an absolute path and SHA-256 pin.");
+        using var stream = File.OpenRead(path);
+        if (stream.Length is < 1 or > 1024 * 1024)
+            throw new InvalidDataException("Retained schedule exceeds the wire budget.");
+        byte[] bytes = new byte[(int)stream.Length];
+        stream.ReadExactly(bytes);
+        string hash = Sha(bytes);
+        if (stream.ReadByte() != -1 || !StringComparer.OrdinalIgnoreCase.Equals(hash, pin))
+            throw new InvalidDataException("Retained schedule pin mismatch.");
+        var schedule = JsonSerializer.Deserialize<RetainedSchedule>(bytes, new JsonSerializerOptions
+        {
+            PropertyNamingPolicy = JsonNamingPolicy.CamelCase, MaxDepth = 12,
+            AllowDuplicateProperties = false, RespectRequiredConstructorParameters = true,
+            UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
+        });
+        static bool Name(string? value) => value is { Length: > 0 and <= 128 } &&
+            (char.IsAsciiLetter(value[0]) || value[0] == '_') &&
+            value.All(c => char.IsAsciiLetterOrDigit(c) || c == '_');
+        if (schedule is null || schedule.Schema != "circuitweave.retained-schedule/v1" ||
+            schedule.RequestSha256 != requestSha256 || schedule.PeriodPicoseconds <= 0 ||
+            !Name(schedule.ModuleName) || !Name(schedule.ClockPort) || !Name(schedule.ResetPort) ||
+            !Name(schedule.EnablePort) || schedule.OutputResetBits is not { Length: > 0 and <= 64 } ||
+            schedule.OutputResetBits.Any(c => c is not ('0' or '1')) ||
+            schedule.Timing is not { Length: >= 1 and <= 128 } || schedule.Timing.Any(x => x is null) ||
+            schedule.Resources is not { Length: >= 1 and <= 32 } || schedule.Resources.Any(x => x is null) ||
+            schedule.Certificate is null || schedule.Certificate.Assignments.IsDefaultOrEmpty ||
+            schedule.Certificate.Assignments.Length > 128 || schedule.Certificate.Assignments.Any(x => x is null))
+            throw new InvalidDataException("Invalid retained schedule or request pin.");
+        artifact = new("retained-schedule", StudioArtifactKind.CandidateRunProvenance,
+            "retained-schedule.json", bytes, hash);
+        return schedule;
+    }
+}

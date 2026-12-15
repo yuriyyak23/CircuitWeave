@@ -46,7 +46,7 @@ internal static class PackedStateSsaBuilder
 {
     internal static PackedStateSsaV1 Build(IMethodBodyOperation body, PackedStateAccessV1[] accesses,
         IMethodSymbol method, IReadOnlyList<PackedStateFieldBindingV1> fieldBindings,
-        CancellationToken token)
+        IReadOnlyDictionary<IMethodSymbol, IOperation> ownedExpressions, CancellationToken token)
     {
         var cfg = ControlFlowGraph.Create(body, token);
         if (cfg.Blocks.Length > 128 || accesses.Length > 1024 ||
@@ -143,27 +143,13 @@ internal static class PackedStateSsaBuilder
                     var written = new PackedStateSsaValueV1($"packed.state.{site.Field.Name}.{version}",
                         site.Field.Type, block.Ordinal, sequence, version, source);
                     stateValues[site.Field][version] = written;
-                    string? assignedResultId = null;
-                    IReadOnlyList<Behavioral.BehavioralInstruction> assignedInstructions = [];
-                    if (writeSource is not null)
-                    {
-                        var currentStateValues = new Dictionary<IFieldSymbol, string>(SymbolEqualityComparer.Default);
-                        foreach (IFieldSymbol field in stateValues.Keys)
-                            currentStateValues.Add(field, GetStateValue(field,
-                                SymbolEqualityComparer.Default.Equals(field, site.Field) ? before : current[field],
-                                writeSource, block.Ordinal, sequence).Id);
-                        var lowering = LowerAssignedValue(writeSource,
-                            currentStateValues, sequence, token);
-                        assignedInstructions = lowering.Instructions;
-                        assignedResultId = lowering.Result;
-                    }
+                    // RHS lowering runs after both local and state versions are known.
                     effects.Add(new(block.Ordinal, site.Field, span.Start, kind, before, current[site.Field])
                     {
                         ReadValue = readValue,
                         AssignedValue = assignedValue,
                         WriteValue = written,
-                        AssignedInstructions = assignedInstructions,
-                        AssignedResultId = assignedResultId,
+
                         Sequence = sequence++
                     });
                     return;
@@ -215,28 +201,40 @@ internal static class PackedStateSsaBuilder
             throw new InvalidOperationException("Not every source field access maps to a unique CFG effect.");
         var result = new PackedStateSsaV1(effects.ToImmutable(), phis.ToImmutable(),
             exits[cfg.Blocks[^1].Ordinal].ToImmutableDictionary(SymbolEqualityComparer.Default));
-        return PackedStateExecutableGraph.Build(body, method, fieldBindings, cfg, result, token);
+        return PackedStateExecutableGraph.Build(body, method, fieldBindings, cfg, result, ownedExpressions, token);
     }
 
     internal static (IReadOnlyList<Behavioral.BehavioralInstruction> Instructions, string Result)
         LowerAssignedValue(IOperation expression,
-        IReadOnlyDictionary<IFieldSymbol, string> states, int sequence, CancellationToken token)
+        IReadOnlyDictionary<IFieldSymbol, string> states, int sequence, CancellationToken token,
+        Dictionary<ILocalSymbol, string> locals,
+        IReadOnlyDictionary<IMethodSymbol, IOperation> ownedExpressions, Action chargeExpansion,
+        IReadOnlyDictionary<ILocalSymbol, IArrayCreationOperation> constantTables)
     {
         var instructions = new List<Behavioral.BehavioralInstruction>();
-        var locals = new Dictionary<ILocalSymbol, string>(SymbolEqualityComparer.Default);
         var arguments = new Dictionary<IParameterSymbol, string>(SymbolEqualityComparer.Default);
         string Emit(Behavioral.BehavioralOpcode opcode, IReadOnlyList<string> operands,
             Behavioral.BehavioralScalarType type, IOperation source, BigInteger? constant,
             int? argumentOrdinal, Behavioral.BehavioralConversionKind? conversion)
         {
+            if (instructions.Count >= 16_384)
+                throw new InvalidOperationException("Packed expression instruction budget exceeded.");
             string id = $"packed.eval.{sequence}.{instructions.Count}";
             instructions.Add(new(id, opcode, Array.AsReadOnly(operands.ToArray()), type, constant,
                 new(source.Syntax.SyntaxTree.FilePath ?? string.Empty, source.Syntax.SpanStart,
                     source.Syntax.Span.Length), argumentOrdinal, conversion));
             return id;
         }
+        string EmitRom(string address, Behavioral.BehavioralScalarType type, IOperation source,
+            ImmutableArray<BigInteger> words)
+        {
+            string value = Emit(Behavioral.BehavioralOpcode.RomRead, [address], type, source, null, null, null);
+            instructions[^1] = instructions[^1] with { RomWords = words };
+            return value;
+        }
         var lowerer = new Behavioral.BehavioralScalarExpressionLowerer(Emit, locals, arguments,
-            token, stateValues: states);
+            token, ownedExpressions: ownedExpressions, chargeExpansion: chargeExpansion,
+            stateValues: states, constantTables: constantTables, emitRom: EmitRom);
         string result;
         if (expression is ICompoundAssignmentOperation or IIncrementOrDecrementOperation)
         {
@@ -253,8 +251,28 @@ internal static class PackedStateSsaBuilder
                 left = lowerer.Lower(compound.Target);
                 right = lowerer.Lower(compound.Value);
             }
+            else if (expression is ICompoundAssignmentOperation { OperatorMethod: null, IsChecked: false,
+                IsLifted: false, InConversion.IsNumeric: true, OutConversion.IsNumeric: true } promoted &&
+                type.Width is 8 or 16 && !type.IsBoolean &&
+                Behavioral.RoslynBehavioralScalarBuilder.ScalarType(promoted.Value.Type) is
+                    { Width: 32, IsSigned: true, IsBoolean: false } intType &&
+                Behavioral.BehavioralScalarOperationRules.TryGetBinaryOpcode(promoted.OperatorKind, out var promotedOpcode) &&
+                promotedOpcode is Behavioral.BehavioralOpcode.Add or Behavioral.BehavioralOpcode.Subtract or
+                    Behavioral.BehavioralOpcode.Multiply or Behavioral.BehavioralOpcode.BitwiseAnd or
+                    Behavioral.BehavioralOpcode.BitwiseOr or Behavioral.BehavioralOpcode.BitwiseXor)
+            {
+                var extension = type.IsSigned ? Behavioral.BehavioralConversionKind.SignExtend :
+                    Behavioral.BehavioralConversionKind.ZeroExtend;
+                left = Emit(Behavioral.BehavioralOpcode.Convert, [lowerer.Lower(promoted.Target)], intType,
+                    promoted.Target, null, null, extension);
+                right = lowerer.Lower(promoted.Value);
+                var value = Emit(promotedOpcode, [left, right], intType, promoted, null, null, null);
+                result = Emit(Behavioral.BehavioralOpcode.Convert, [value], type, promoted, null, null,
+                    Behavioral.BehavioralConversionKind.Truncate);
+                return (Array.AsReadOnly(instructions.ToArray()), result);
+            }
             else if (expression is IIncrementOrDecrementOperation { OperatorMethod: null, IsChecked: false,
-                IsLifted: false } update && type.Width is 32 or 64 && !type.IsBoolean)
+                IsLifted: false } update && !type.IsBoolean)
             {
                 opcode = update.Kind == OperationKind.Increment
                     ? Behavioral.BehavioralOpcode.Add : Behavioral.BehavioralOpcode.Subtract;

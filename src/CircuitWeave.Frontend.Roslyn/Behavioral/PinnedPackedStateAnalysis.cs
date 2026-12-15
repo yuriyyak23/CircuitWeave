@@ -73,7 +73,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     is not IMethodBodyOperation body)
                 return Reject("The selected source method has no owned Roslyn body.");
             return RoslynPackedStateProjection.Analyze(owner.Compilation, method, body,
-                new(type, state, selection.PackedWidth, fields.AsReadOnly()), cancellationToken);
+                new(type, state, selection.PackedWidth, fields.AsReadOnly()),
+                tree => owner.PinnedTrees.ContainsKey(tree.FilePath.Replace('\\', '/')), cancellationToken);
         }
         catch (Exception ex) when (ex is BoundedRoslynCandidateException or ArgumentException or
             InvalidOperationException or BadImageFormatException or FormatException or OverflowException)

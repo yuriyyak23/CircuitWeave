@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using CircuitWeave.Contracts;
 
 namespace CircuitWeave.HWIR;
@@ -15,6 +16,10 @@ public sealed record HwOperationNode(string Id, string Opcode, IReadOnlyList<str
 
 public sealed record HwMuxNode(string Id, string Condition, string WhenTrue, string WhenFalse,
     HwBitVectorType ResultType, HwSourceOrigin? Origin = null) : HwNode(Id, Origin);
+
+/// <summary>Dense, zero-based combinational ROM read; out-of-range addresses return zero.</summary>
+public sealed record HwRomReadNode(string Id, string Address, HwBitVectorType ResultType,
+    ImmutableArray<string> Words, HwSourceOrigin? Origin = null) : HwNode(Id, Origin);
 
 /// <summary>Explicit internal combinational net; its driver is specified by an instance output mapping.</summary>
 public sealed record HwWireNode(string Id, HwBitVectorType WireType, HwSourceOrigin? Origin = null) : HwNode(Id, Origin);

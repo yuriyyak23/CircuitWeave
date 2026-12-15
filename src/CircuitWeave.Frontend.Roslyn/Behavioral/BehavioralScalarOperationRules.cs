@@ -49,7 +49,8 @@ internal static class BehavioralScalarOperationRules
             [BehavioralOpcode.Negate] = Wrapping(BehavioralOpcode.Negate, 1),
             [BehavioralOpcode.OnesComplement] = Pure(BehavioralOpcode.OnesComplement, 1, BehavioralScalarProfile.Combinational),
             [BehavioralOpcode.LogicalNot] = Pure(BehavioralOpcode.LogicalNot, 1, BehavioralScalarProfile.Combinational),
-            [BehavioralOpcode.Select] = Pure(BehavioralOpcode.Select, 3, BehavioralScalarProfile.Combinational)
+            [BehavioralOpcode.Select] = Pure(BehavioralOpcode.Select, 3, BehavioralScalarProfile.Combinational),
+            [BehavioralOpcode.RomRead] = Pure(BehavioralOpcode.RomRead, 1, BehavioralScalarProfile.Combinational)
         };
 
     public static bool TryGetProperties(BehavioralOpcode opcode,
@@ -144,6 +145,7 @@ internal static class BehavioralScalarOperationRules
             BehavioralOpcode.Negate or BehavioralOpcode.OnesComplement => a == result && !result.IsBoolean,
             BehavioralOpcode.LogicalNot => a == result && result.IsBoolean && result.Width == 1,
             BehavioralOpcode.Select => a.IsBoolean && a.Width == 1 && b == operands[2] && b == result,
+            BehavioralOpcode.RomRead => !a.IsBoolean && a.Width is >= 1 and <= 64,
             _ => false
         };
     }

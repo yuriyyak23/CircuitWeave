@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Numerics;
 using System.Security.Cryptography;
 using System.Text;
@@ -55,7 +56,14 @@ internal sealed class RoslynBehavioralScalarBuilder(int maxInstructions = 256, i
             instructions.Add(new(id, opcode, operands, type, constant, Origin(origin), argumentOrdinal, conversionKind));
             return id;
         }
-        var expressionLowerer = new BehavioralScalarExpressionLowerer(Emit, locals, arguments, cancellationToken);
+        string EmitRom(string address, BehavioralScalarType type, IOperation operation, ImmutableArray<BigInteger> words)
+        {
+            string value = Emit(BehavioralOpcode.RomRead, [address], type, operation);
+            instructions[^1] = instructions[^1] with { RomWords = words };
+            return value;
+        }
+        var expressionLowerer = new BehavioralScalarExpressionLowerer(Emit, locals, arguments,
+            cancellationToken, emitRom: EmitRom);
         string Lower(IOperation operation) => expressionLowerer.Lower(operation);
 
         try

@@ -2,14 +2,17 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using CircuitWeave.Frontend.Roslyn;
+using CircuitWeave.Contracts;
 using Microsoft.CodeAnalysis;
 
 namespace CircuitWeave.Cli;
 
 /// <summary>One pinned imperative method supplies all next values, including conditional holds.</summary>
 public sealed record CSharpHlsPackedTransitionV1(string Schema, string ModuleName, string SemanticId,
-    string ClockPort, string ResetPort, string ResetBits, string EnablePort,
-    PackedStateSelectionV1 Selection, IReadOnlyDictionary<string,string> OutputPorts)
+    string ClockPort, string ResetPort, string? ResetBits, string EnablePort,
+    PackedStateSelectionV1 Selection, IReadOnlyDictionary<string, string> OutputPorts,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    IReadOnlyDictionary<string, HwPackedRegisterControl>? RegisterControls = null)
 {
     public const string Profile = "hwp-packed-transition-v1";
     public const string ContractSchema = "circuitweave.packed-transition/v1";
@@ -34,12 +37,14 @@ public sealed record CSharpHlsPackedTransitionV1(string Schema, string ModuleNam
             (char.IsAsciiLetter(s[0]) || s[0] == '_') && s.All(c => char.IsAsciiLetterOrDigit(c) || c == '_');
         var names = new HashSet<string>(StringComparer.Ordinal);
         bool Reserve(string s) => Name(s) && names.Add(s);
-        if (contract.Schema != ContractSchema || !Name(contract.ModuleName) ||
+        if (contract.Schema is not (ContractSchema or "circuitweave.packed-transition/v2") || !Name(contract.ModuleName) ||
             intent.ModuleName != contract.ModuleName || contract.SemanticId != intent.SemanticId ||
             contract.SemanticId.Length > 128 ||
             contract.SemanticId.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('_' or '-' or '.')) ||
             !Reserve(contract.ClockPort) || !Reserve(contract.ResetPort) || !Reserve(contract.EnablePort) ||
-            contract.ResetBits is not { Length: > 0 and <= 64 } || contract.ResetBits.Any(c => c is not ('0' or '1')) ||
+            (contract.Schema == ContractSchema
+                ? contract.RegisterControls is not null || !Bits(contract.ResetBits)
+                : contract.RegisterControls is null || contract.ResetBits is not null) ||
             selection is not { StateRefKind: RefKind.Ref, Fields.Count: >= 1 and <= 16, PackedWidth: >= 1 and <= 4096 } ||
             contract.OutputPorts is null || contract.OutputPorts.Count != selection.Fields.Count ||
             string.IsNullOrWhiteSpace(selection.AssemblyName) || string.IsNullOrWhiteSpace(selection.SourcePath) ||
@@ -53,10 +58,26 @@ public sealed record CSharpHlsPackedTransitionV1(string Schema, string ModuleNam
         if (selection.MethodDocumentationId != id || id.Length > 2048)
             throw new InvalidDataException("Packed-state method does not match the exact by-reference selector.");
         foreach (var field in selection.Fields)
-            if (field is null || !Reserve(field.FieldName) || field.Width != contract.ResetBits.Length ||
+        {
+            if (field is null || !Reserve(field.FieldName) ||
                 !contract.OutputPorts.TryGetValue(field.FieldName, out var output) || !Reserve(output))
-                throw new InvalidDataException("Every packed field needs one distinct output and a matching reset width.");
+                throw new InvalidDataException("Every packed field needs one distinct output.");
+            if (contract.RegisterControls is null)
+            {
+                if (field.Width != contract.ResetBits!.Length)
+                    throw new InvalidDataException("Shared reset bits must match each field width.");
+            }
+            else if (!contract.RegisterControls.TryGetValue(field.FieldName, out var control) ||
+                     control is null || !Bits(control.ResetBits) || field.Width != control.ResetBits.Length ||
+                     (control.EnablePort is not null && !Name(control.EnablePort)))
+                throw new InvalidDataException("Each register requires reset bits of its exact width and an optional enable name.");
+        }
+        if (contract.RegisterControls is not null && contract.RegisterControls.Count != selection.Fields.Count)
+            throw new InvalidDataException("Unexpected register controls.");
         return contract;
+
+        static bool Bits(string? value) => value is { Length: > 0 and <= 64 } &&
+            value.All(c => c is '0' or '1');
     }
 }
 

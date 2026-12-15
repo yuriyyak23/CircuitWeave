@@ -7,14 +7,30 @@ using CircuitWeave.Verification.Scheduling;
 
 namespace CircuitWeave.Cli;
 
-/// <summary>One combinational stage followed by an enabled output register. No implicit retiming.</summary>
+/// <summary>Materializes checked schedule assignments as a fixed enabled register pipeline.</summary>
 public static class ScheduledHardwareMaterializer
 {
     public static HwValidationResult MaterializeSingleStage(this BoundedRoslynHardwareFrontend frontend,
         HardwareSourceRequest request, HardwareBindingEntry binding, HwSequentialClockIntent clock,
         string semanticId, long periodPicoseconds, IReadOnlyList<ScheduleOperationTimingBinding> timing,
         IReadOnlyList<ScheduleResourceCapacity> resources, ScheduleCertificate certificate,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        Materialize(frontend, request, binding, clock, semanticId, periodPicoseconds, timing,
+            resources, certificate, singleStage: true, cancellationToken);
+
+    public static HwValidationResult MaterializePipeline(this BoundedRoslynHardwareFrontend frontend,
+        HardwareSourceRequest request, HardwareBindingEntry binding, HwSequentialClockIntent clock,
+        string semanticId, long periodPicoseconds, IReadOnlyList<ScheduleOperationTimingBinding> timing,
+        IReadOnlyList<ScheduleResourceCapacity> resources, ScheduleCertificate certificate,
+        CancellationToken cancellationToken = default) =>
+        Materialize(frontend, request, binding, clock, semanticId, periodPicoseconds, timing,
+            resources, certificate, singleStage: false, cancellationToken);
+
+    private static HwValidationResult Materialize(BoundedRoslynHardwareFrontend frontend,
+        HardwareSourceRequest request, HardwareBindingEntry binding, HwSequentialClockIntent clock,
+        string semanticId, long periodPicoseconds, IReadOnlyList<ScheduleOperationTimingBinding> timing,
+        IReadOnlyList<ScheduleResourceCapacity> resources, ScheduleCertificate certificate,
+        bool singleStage, CancellationToken cancellationToken)
     {
         static HwValidationResult Refuse(string reason) =>
             new(false, null, [new("HWI0304", HwDiagnosticSeverity.Error, reason)]);
@@ -27,20 +43,46 @@ public static class ScheduledHardwareMaterializer
                 resources, certificate, out design, cancellationToken);
         }
         catch (InvalidDataException ex) { return Refuse(ex.Message); }
-        if (plan.LatencyCycles != 1)
+        if (singleStage && plan.LatencyCycles != 1)
             return Refuse("The current clocked HWIR profile admits one registered stage only.");
         var module = design.Modules.Single();
         var reset = clock.Reset!;
         HwPortContract[] ports = [new(clock.ClockPort, HwPortDirection.Input, new(1), HwSignalKind.Clock),
             new(reset.Signal, HwPortDirection.Input, new(1), HwSignalKind.Reset),
             new(clock.EnablePort!, HwPortDirection.Input, new(1)), .. module.Ports];
-        HwNode[] nodes = [.. plan.Constants, .. plan.Operations, .. plan.Registers.Select(r => r.Register), plan.Output];
+        HwNode[] nodes = [.. plan.Constants, .. plan.Operations, .. plan.RomReads,
+            .. plan.Registers.Select(r => r.Register), plan.Output];
+        if (!singleStage)
+        {
+            var names = ports.Select(p => p.Name).Concat(nodes.Select(n => n.Id)).ToHashSet(StringComparer.Ordinal);
+            if (!names.Add(HwClockedProfiles.ValidInput) || !names.Add(HwClockedProfiles.ValidOutput))
+                return Refuse("The schedule collides with reserved pipeline valid ports.");
+            ports = [.. ports, new(HwClockedProfiles.ValidInput, HwPortDirection.Input, new(1)),
+                new(HwClockedProfiles.ValidOutput, HwPortDirection.Output, new(1))];
+            var validNodes = new List<HwNode>();
+            string signal = HwClockedProfiles.ValidInput;
+            string Fresh(string id)
+            {
+                while (!names.Add(id)) id += "_";
+                return id;
+            }
+            for (int i = 0; i < plan.LatencyCycles; i++)
+            {
+                string next = Fresh(FormattableString.Invariant($"stage{i}_valid"));
+                validNodes.Add(new HwRegisterNode(next, new(1), clock.ClockPort, signal, clock.EnablePort,
+                    reset with { Value = "0" }, module.Origin, HwRegisterEnablePolicy.ResetDominatesHold));
+                signal = next;
+            }
+            validNodes.Add(new HwOutputDriveNode(Fresh("pipeline_valid_drive"), HwClockedProfiles.ValidOutput,
+                signal, module.Origin));
+            nodes = [.. nodes, .. validNodes];
+        }
         var contract = new HwHardwareContract(semanticId, HwModuleKind.Clocked, ports,
-            new(1, 1, clock.ClockPort), reset);
+            new(plan.LatencyCycles, 1, clock.ClockPort), singleStage ? reset : reset with { Value = "" });
         var stage = new HwModule(clock.ModuleId, clock.ModuleId, ports, nodes, [], contract, module.Origin,
             ClockDomains: [new(clock.ClockPort, clock.Edge, reset.Signal)]);
         var candidate = new HwDesign("hwir/v0.1", stage.Id, [stage],
-            design.Toolchain with { HardwareLanguageProfile = "hwp-clocked-sync-enable-v1" }, []);
+            design.Toolchain with { HardwareLanguageProfile = singleStage ? "hwp-clocked-sync-enable-v1" : HwClockedProfiles.FixedPipeline }, []);
         return new FailClosedHardwareIrValidator().Validate(candidate, cancellationToken);
     }
 

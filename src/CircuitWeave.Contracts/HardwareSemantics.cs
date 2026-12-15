@@ -22,6 +22,19 @@ public readonly record struct HwBitWidth(int Value);
 public sealed record HwBitVectorType(int Width, HwSignedness Signedness = HwSignedness.Unsigned, bool FourState = false);
 public sealed record HwTimingContract(int LatencyCycles, int InitiationInterval, string? ClockDomain = null);
 public sealed record HwResetContract(string Signal, HwResetKind Kind, HwResetPolarity Polarity, string Value);
+
+/// <summary>Overrides the reset bit pattern and optionally the enable input of a packed register.</summary>
+public sealed record HwPackedRegisterControl(string ResetBits, string? EnablePort = null);
+
+public static class HwClockedProfiles
+{
+    // In this profile the module reset declares the shared signal and carries an empty
+    // value. Each register owns its exact typed reset bit pattern.
+    public const string PerRegisterReset = "hwp-clocked-per-register-reset-v1";
+    public const string FixedPipeline = "hwp-clocked-fixed-pipeline-v1";
+    public const string ValidInput = "in_valid";
+    public const string ValidOutput = "out_valid";
+}
 public sealed record HwMemoryContract(
     int Depth, int WordWidth, int ReadPorts, int WritePorts, int ReadLatency,
     HwReadDuringWrite ReadDuringWrite, string? ClockDomain, bool ByteEnable);

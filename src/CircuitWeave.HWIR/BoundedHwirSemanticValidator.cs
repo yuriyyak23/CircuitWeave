@@ -63,7 +63,7 @@ internal sealed class BoundedHwirSemanticValidator : IHardwareIrValidator
         if (!preflight.WellFormed) return new(false, null, preflight.Diagnostics);
 
         string profile = design.Toolchain.HardwareLanguageProfile;
-        if (profile is not ("hwp-scalar-v1" or "hwp-hwir-comb-v1" or "hwp-clocked-sync-v1" or "hwp-clocked-sync-enable-v1" or "hwp-clocked-init-enable-v1" or "hwp-clocked-init-enable-phase-output-v1") ||
+        if (profile is not ("hwp-scalar-v1" or "hwp-hwir-comb-v1" or "hwp-clocked-sync-v1" or "hwp-clocked-sync-enable-v1" or HwClockedProfiles.PerRegisterReset or HwClockedProfiles.FixedPipeline or "hwp-clocked-init-enable-v1" or "hwp-clocked-init-enable-phase-output-v1") ||
             string.IsNullOrWhiteSpace(design.Toolchain.LanguageVersion) ||
             string.IsNullOrWhiteSpace(design.Toolchain.SdkVersion) ||
             string.IsNullOrWhiteSpace(design.Toolchain.BackendId))
@@ -72,7 +72,7 @@ internal sealed class BoundedHwirSemanticValidator : IHardwareIrValidator
             Error("HWI0300", "Evidence references require an independent consumer gate; no proof admitted here.");
         if (profile == "hwp-scalar-v1" && design.Modules.Count != 1)
             Error("HWI0300", "Scalar profile requires exactly one module.");
-        if (profile is "hwp-clocked-sync-v1" or "hwp-clocked-sync-enable-v1" or "hwp-clocked-init-enable-v1" or "hwp-clocked-init-enable-phase-output-v1" && design.Modules.Count != 1)
+        if (profile is "hwp-clocked-sync-v1" or "hwp-clocked-sync-enable-v1" or HwClockedProfiles.PerRegisterReset or HwClockedProfiles.FixedPipeline or "hwp-clocked-init-enable-v1" or "hwp-clocked-init-enable-phase-output-v1" && design.Modules.Count != 1)
             Error("HWI0300", "Clocked profile has no qualified cross-module temporal composition.");
 
         Dictionary<string, HwModule> modules = design.Modules.ToDictionary(m => m.Id, StringComparer.Ordinal);
@@ -141,9 +141,10 @@ internal sealed class BoundedHwirSemanticValidator : IHardwareIrValidator
         }
 
         bool clocked = contract.Kind == HwModuleKind.Clocked;
+        bool pipeline = profile == HwClockedProfiles.FixedPipeline;
         bool phaseOutputProfile = profile == "hwp-clocked-init-enable-phase-output-v1";
         bool initOnlyProfile = profile is "hwp-clocked-init-enable-v1" or "hwp-clocked-init-enable-phase-output-v1";
-        if ((profile is "hwp-clocked-sync-v1" or "hwp-clocked-sync-enable-v1" or "hwp-clocked-init-enable-v1" or "hwp-clocked-init-enable-phase-output-v1") != clocked ||
+        if ((profile is "hwp-clocked-sync-v1" or "hwp-clocked-sync-enable-v1" or HwClockedProfiles.PerRegisterReset or HwClockedProfiles.FixedPipeline or "hwp-clocked-init-enable-v1" or "hwp-clocked-init-enable-phase-output-v1") != clocked ||
             (!clocked && contract.Kind != HwModuleKind.Combinational))
             Error("HWI0305", "Module kind does not match the admitted hardware profile.");
 
@@ -159,9 +160,12 @@ internal sealed class BoundedHwirSemanticValidator : IHardwareIrValidator
                 ? resets.Length == 0 && domain?.ResetName is null && reset is null
                 : resets.Length == 1 && domain?.ResetName == resets[0].Name && reset is not null &&
                   reset.Kind == HwResetKind.Synchronous && reset.Polarity == HwResetPolarity.ActiveHigh &&
-                  reset.Signal == resets[0].Name;
+                  reset.Signal == resets[0].Name &&
+                  (profile is not (HwClockedProfiles.PerRegisterReset or HwClockedProfiles.FixedPipeline) ||
+                   reset.Value == string.Empty);
             if (m.Instances.Count != 0 ||
-                contract.Timing is not { LatencyCycles: 1, InitiationInterval: 1 } ||
+                (pipeline ? contract.Timing is not { LatencyCycles: >= 1 and <= 64, InitiationInterval: 1 }
+                    : contract.Timing is not { LatencyCycles: 1, InitiationInterval: 1 }) ||
                 clocks.Length != 1 ||
                 domain is null || domain.Edge != HwClockEdge.Rising ||
                 domain.Name != clocks[0].Name ||
@@ -226,6 +230,7 @@ internal sealed class BoundedHwirSemanticValidator : IHardwareIrValidator
                 HwConstantNode constantTypeNode => constantTypeNode.Type,
                 HwOperationNode o => o.ResultType,
                 HwMuxNode x => x.ResultType,
+                HwRomReadNode romTypeNode => romTypeNode.ResultType,
                 HwWireNode w => w.WireType,
                 HwRegisterNode r => r.Type,
                 _ => null
@@ -245,6 +250,11 @@ internal sealed class BoundedHwirSemanticValidator : IHardwareIrValidator
             }
             if (n is HwMemoryNode mem)
                 Error("HWI0306", $"Memory '{mem.Id}' has no explicit address/port/collision wiring model; RDW and multi-port arbitration are not admitted.");
+            if (n is HwRomReadNode rom &&
+                (rom.Words.IsDefault || rom.Words.Length is < 1 or > 256 ||
+                 !SafeType(rom.ResultType) || rom.Words.Any(word => word is null ||
+                    word.Length != rom.ResultType.Width || word.Any(bit => bit is not ('0' or '1')))))
+                Error("HWI0308", $"ROM read '{rom.Id}' requires 1..256 dense words with exact 2-state result-width patterns.");
             if (n is HwChannelNode or HwAssertionNode)
                 Error("HWI0305", $"Node '{n.Id}' has unqualified channel/assertion timing semantics.");
             if (n is HwInstanceNode)
@@ -256,6 +266,13 @@ internal sealed class BoundedHwirSemanticValidator : IHardwareIrValidator
                 Error("HWI0308", $"Constant '{n.Id}' requires an exact 2-state bit pattern.");
         }
 
+        if (m.Nodes.OfType<HwRomReadNode>().Sum(rom => (long)(rom.Words.IsDefault ? 0 : rom.Words.Length)) > 4096)
+            Error("HWI0308", "Module exceeds the aggregate 4096-word ROM budget.");
+
+        if (pipeline && contract.Timing is { } timing &&
+            FixedPipelineValidator.Check(m, timing.LatencyCycles, ct) is { } problem)
+            Error("HWI0304", problem);
+
         bool TypeOf(string id, out HwBitVectorType type) => signals.TryGetValue(id, out type!);
         bool DependsOnRegister(string id, HashSet<string>? visited = null)
         {
@@ -264,6 +281,8 @@ internal sealed class BoundedHwirSemanticValidator : IHardwareIrValidator
             if (!visited.Add(id)) return false;
             HwOperationNode? operation = m.Nodes.OfType<HwOperationNode>().SingleOrDefault(o => o.Id == id);
             if (operation is not null) return operation.Operands.Any(operand => DependsOnRegister(operand, visited));
+            HwRomReadNode? rom = m.Nodes.OfType<HwRomReadNode>().SingleOrDefault(o => o.Id == id);
+            if (rom is not null) return DependsOnRegister(rom.Address, visited);
             HwMuxNode? mux = m.Nodes.OfType<HwMuxNode>().SingleOrDefault(o => o.Id == id);
             return mux is not null && (DependsOnRegister(mux.Condition, visited) ||
                 DependsOnRegister(mux.WhenTrue, visited) || DependsOnRegister(mux.WhenFalse, visited));
@@ -351,11 +370,20 @@ internal sealed class BoundedHwirSemanticValidator : IHardwareIrValidator
                         !TypeOf(mux.WhenFalse,out HwBitVectorType? no) || no != mux.ResultType)
                         Error("HWI0302", $"Mux '{mux.Id}' selector/data types differ or are unresolved.");
                     break;
+                case HwRomReadNode rom:
+                    if (!SafeType(rom.ResultType) || rom.Words.IsDefault ||
+                        rom.Words.Length is < 1 or > 256 || !TypeOf(rom.Address, out HwBitVectorType addressType) ||
+                        !SafeType(addressType) || addressType.Width > 64 ||
+                        addressType.Width < 8 && rom.Words.Length > (1 << addressType.Width) ||
+                        rom.Words.Any(word => word is null || word.Length != rom.ResultType.Width ||
+                            word.Any(bit => bit is not ('0' or '1'))))
+                        Error("HWI0302", $"ROM read '{rom.Id}' has invalid address, geometry or word value.");
+                    break;
                 case HwRegisterNode reg:
                     bool enableContractValid = initOnlyProfile
                         ? reg.Enable is not null && reg.EnablePolicy is null
                         : reg.Enable is not null
-                            ? profile == "hwp-clocked-sync-enable-v1" && reg.EnablePolicy == HwRegisterEnablePolicy.ResetDominatesHold
+                            ? (profile is "hwp-clocked-sync-enable-v1" or HwClockedProfiles.PerRegisterReset or HwClockedProfiles.FixedPipeline) && reg.EnablePolicy == HwRegisterEnablePolicy.ResetDominatesHold
                             : reg.EnablePolicy is null;
                     bool initializationValid = initOnlyProfile
                         ? reg.InitialValue is not null && reg.InitialValue.Length == (reg.Type?.Width ?? 0) && reg.InitialValue.All(x => x is '0' or '1')
@@ -363,7 +391,12 @@ internal sealed class BoundedHwirSemanticValidator : IHardwareIrValidator
                     if (!enableContractValid || !initializationValid)
                         Error("HWI0304", $"Register '{reg.Id}' has missing or unsupported explicit reset/enable/initial-state contract.");
                     if (!clocked || clockName is null || reg.Clock != clockName ||
-                        (initOnlyProfile ? reg.Reset is not null : reg.Reset is null || reg.Reset != contract.Reset) ||
+                        (initOnlyProfile ? reg.Reset is not null :
+                            reg.Reset is not { } registerReset || contract.Reset is not { } moduleReset ||
+                            (profile == HwClockedProfiles.PerRegisterReset || pipeline
+                                ? registerReset.Signal != moduleReset.Signal || registerReset.Kind != moduleReset.Kind ||
+                                  registerReset.Polarity != moduleReset.Polarity
+                                : registerReset != moduleReset)) ||
                         !SafeType(reg.Type) ||
                         !TypeOf(reg.NextValue,out HwBitVectorType? next) || next != reg.Type ||
                         (reg.Enable is not null &&
