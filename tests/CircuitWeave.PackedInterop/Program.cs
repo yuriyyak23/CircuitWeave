@@ -251,3 +251,16 @@ Check(aliasInputs.Status == "Ready", aliasInputs.Message);
 var alias = new BoundedRoslynHardwareFrontend(aliasInputs.Inputs!).AnalyzePackedState(aliasSelection);
 Check(!alias.Accepted && alias.Refusal?.Contains("unique scalar field") == true, "unproven class disjointness");
 Console.WriteLine("PASS possible reference alias refused");
+
+// Malformed JSON must produce a refusal at the reader boundary.
+foreach (string property in new[] { "semanticId", "selection", "outputPorts", "registerControls" })
+{
+    var descriptor = System.Text.Json.Nodes.JsonNode.Parse(companion)!.AsObject();
+    descriptor[property] = null;
+    byte[] malformed = JsonSerializer.SerializeToUtf8Bytes(descriptor);
+    var wire = CSharpHlsRequestReaderV2.SerializeCanonical(parsed.Request! with
+        { Companion = new(Sha(malformed), Convert.ToBase64String(malformed)) });
+    var refusal = CSharpHlsRequestReaderV2.ReadForProduction(wire, Sha(wire), out _);
+    Check(refusal.Status == "Refused", $"null {property} was accepted");
+}
+Console.WriteLine("PASS malformed packed null fields refused");

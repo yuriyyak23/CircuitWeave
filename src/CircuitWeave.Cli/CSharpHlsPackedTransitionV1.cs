@@ -44,7 +44,7 @@ public sealed record CSharpHlsPackedTransitionV1(string Schema, string ModuleNam
         bool Reserve(string s) => Name(s) && names.Add(s);
         bool objectState = contract.Schema == ObjectStateSchema;
         if (contract.Schema is not (ContractSchema or "circuitweave.packed-transition/v2" or ObjectStateSchema) || !Name(contract.ModuleName) ||
-            intent.ModuleName != contract.ModuleName || contract.SemanticId != intent.SemanticId ||
+            intent.ModuleName != contract.ModuleName || string.IsNullOrEmpty(contract.SemanticId) || contract.SemanticId != intent.SemanticId ||
             contract.SemanticId.Length > 128 ||
             contract.SemanticId.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('_' or '-' or '.')) ||
             !Reserve(contract.ClockPort) || !Reserve(contract.ResetPort) || !Reserve(contract.EnablePort) ||
