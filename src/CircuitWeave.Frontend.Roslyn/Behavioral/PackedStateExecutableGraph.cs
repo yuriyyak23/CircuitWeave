@@ -14,7 +14,7 @@ internal static class PackedStateExecutableGraph
     internal static PackedStateSsaV1 Build(IMethodBodyOperation body, IMethodSymbol method,
         IReadOnlyList<PackedStateFieldBindingV1> fieldBindings, ControlFlowGraph cfg,
         PackedStateSsaV1 ssa, IReadOnlyDictionary<IMethodSymbol, IOperation> ownedExpressions,
-        IReadOnlyDictionary<(int Start, int Length), PackedStateCall> stateCalls,
+        IReadOnlyDictionary<(int Start, int Length), Behavioral.PackedStateCall> stateCalls,
         CancellationToken token)
     {
         if (fieldBindings.Count is < 1 or > 256 ||
@@ -210,7 +210,8 @@ internal static class PackedStateExecutableGraph
             var writes = effects.GetValueOrDefault(block.Ordinal, [])
                 .Where(e => e.Kind == PackedStateAccessKindV1.Write).ToArray();
             var writeEffects = writes.Where(e => e.CallStart is null).ToDictionary(e => e.SpanStart);
-            var callWrites = writes.Where(e => e.CallStart.HasValue).ToLookup(e => e.CallStart!.Value);
+            var callWrites = writes.Where(e => e.CallStart.HasValue).ToLookup(e => e.CallStart.GetValueOrDefault());
+            int expectedCallWrites = writes.Length - writeEffects.Count;
             int committedCallWrites = 0;
             foreach (var statement in block.Operations)
             {
@@ -223,7 +224,9 @@ internal static class PackedStateExecutableGraph
                     var arguments = new Dictionary<int, string>();
                     foreach (var argument in invocation.Arguments.OrderBy(a => a.Syntax.SpanStart))
                     {
-                        if (argument.Parameter is not { } formal)
+                        if (argument.Parameter is not { } formal ||
+                            (uint)formal.Ordinal >= helper.Method.Parameters.Length ||
+                            !SymbolEqualityComparer.Default.Equals(helper.Method.Parameters[formal.Ordinal], formal))
                             throw new InvalidOperationException("Packed helper argument lacks an exact formal.");
                         if (formal.Ordinal == helper.StateOrdinal) continue;
                         if (formal.RefKind != RefKind.None ||
@@ -240,8 +243,8 @@ internal static class PackedStateExecutableGraph
                     // definitions under fresh ids, preserving helper source provenance.
                     string prefix = $"packed.call.{graphSequence++}.";
                     var remap = new Dictionary<string, string>(StringComparer.Ordinal);
-                    foreach (var (field, initialValue) in helper.Ssa.InitialValues)
-                        remap.Add(initialValue, current[field]);
+                    foreach (var (stateField, initialValue) in helper.Ssa.InitialValues)
+                        remap.Add(initialValue, current[stateField]);
                     int definition = 0;
                     foreach (var instruction in helper.Ssa.ExecutableInstructions)
                     {
@@ -266,10 +269,10 @@ internal static class PackedStateExecutableGraph
                         });
                         remap.Add(instruction.Result, value);
                     }
-                    foreach (var effect in callWrites[span.Start])
+                    foreach (var callEffect in callWrites[span.Start])
                     {
-                        string value = remap[helper.Ssa.ExitValues[effect.Field]];
-                        Commit(effect, value, []);
+                        string value = remap[helper.Ssa.ExitValues[callEffect.Field]];
+                        Commit(callEffect, value, []);
                         committedCallWrites++;
                     }
                     continue;
@@ -312,13 +315,14 @@ internal static class PackedStateExecutableGraph
                 Append(lowered.Instructions);
                 Commit(effect, lowered.Result, lowered.Instructions);
             }
-            if (writeEffects.Count != 0 || committedCallWrites != writes.Length - writes.Count(e => e.CallStart is null))
+            if (writeEffects.Count != 0 || committedCallWrites != expectedCallWrites)
                 throw new InvalidOperationException("Nested writes are outside the executable packed profile.");
 
             void Commit(PackedStateEffectV1 effect, string value,
                 IReadOnlyList<Behavioral.BehavioralInstruction> assignedInstructions)
             {
-                if (effect.WriteValue is not { } write ||
+                if (!versions.TryGetValue(effect.Field, out int before) || before != effect.Before ||
+                    effect.WriteValue is not { } write ||
                     !stateVersions[effect.Field].TryAdd(write.Version, write.Id))
                     throw new InvalidOperationException("Packed state version is duplicated.");
                 Reserve();

@@ -48,7 +48,7 @@ internal static class PackedStateSsaBuilder
     internal static PackedStateSsaV1 Build(IMethodBodyOperation body, PackedStateAccessV1[] accesses,
         IMethodSymbol method, IReadOnlyList<PackedStateFieldBindingV1> fieldBindings,
         IReadOnlyDictionary<IMethodSymbol, IOperation> ownedExpressions,
-        IReadOnlyDictionary<(int Start, int Length), PackedStateCall> stateCalls,
+        IReadOnlyDictionary<(int Start, int Length), Behavioral.PackedStateCall> stateCalls,
         CancellationToken token)
     {
         var cfg = ControlFlowGraph.Create(body, token);
@@ -187,14 +187,19 @@ internal static class PackedStateSsaBuilder
                 {
                     if (!seenCalls.Add((span.Start, span.Length)))
                         throw new InvalidOperationException("A packed helper cannot represent more than one CFG operation.");
+                    if (effects.Count > 8192 - fields.Length * 2)
+                        throw new InvalidOperationException("Packed helper effect budget exceeded.");
                     foreach (var argument in invocation.Arguments.OrderBy(a => a.Syntax.SpanStart))
                         if (argument.Parameter?.Ordinal != helper.StateOrdinal)
                             Visit(argument.Value, depth + 1);
+                    var usedValues = helper.Ssa.ExecutableInstructions.SelectMany(i => i.Operands)
+                        .ToHashSet(StringComparer.Ordinal);
                     // Record the boundary effects after evaluating all value arguments.
                     foreach (var field in fields)
                     {
                         int before = current[field];
-                        if (helper.Ssa.Effects.Any(e => e.ReadValue is not null &&
+                        if (usedValues.Contains(helper.Ssa.InitialValues[field]) ||
+                            helper.Ssa.Effects.Any(e => e.ReadValue is { Version: 0 } &&
                                 SymbolEqualityComparer.Default.Equals(e.Field, field)))
                             effects.Add(new(block.Ordinal, field, span.Start,
                                 PackedStateAccessKindV1.Read, before, before)

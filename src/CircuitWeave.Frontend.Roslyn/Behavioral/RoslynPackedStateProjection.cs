@@ -44,7 +44,12 @@ public static class RoslynPackedStateProjection
 
     internal static PackedStateProjectionResultV1 Analyze(Compilation compilation,
         IMethodSymbol method, IOperation body, PackedStateLayoutV1 layout, Func<SyntaxTree, bool> isPinned,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken) => AnalyzeCore(compilation, method, body, layout, isPinned,
+            cancellationToken, new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default), 0, new int[1]);
+
+    private static PackedStateProjectionResultV1 AnalyzeCore(Compilation compilation,
+        IMethodSymbol method, IOperation body, PackedStateLayoutV1 layout, Func<SyntaxTree, bool> isPinned,
+        CancellationToken cancellationToken, HashSet<IMethodSymbol> helperStack, int helperDepth, int[] helperBudget)
     {
         static PackedStateProjectionResultV1 Refuse(string reason) =>
             PackedStateProjectionResultV1.Reject(reason);
@@ -78,6 +83,8 @@ public static class RoslynPackedStateProjection
                 !ReferenceEquals(body.Syntax.SyntaxTree, declaration.SyntaxTree) ||
                 !body.Syntax.Span.Equals(declaration.Span))
                 return Refuse("IOperation body does not belong to the exact pinned method symbol.");
+            if (helperDepth > 12 || !helperStack.Add(method))
+                return Refuse("Packed state helper recursion or depth budget exceeded.");
 
             var bindings = new Dictionary<IFieldSymbol, PackedStateFieldBindingV1>(SymbolEqualityComparer.Default);
             var ranges = new List<(int Start, int End)>();
@@ -112,6 +119,8 @@ public static class RoslynPackedStateProjection
 
             var accessBySyntax = new Dictionary<(SyntaxTree Tree, int Start, int Length),
                 (PackedStateFieldBindingV1 Binding, bool Read, bool Write)>();
+            var stateCalls = new Dictionary<(int Start, int Length), Behavioral.PackedStateCall>();
+            var ownedStateHelpers = new List<IMethodSymbol>();
             foreach (IOperation operation in operations)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -122,14 +131,40 @@ public static class RoslynPackedStateProjection
                     return Refuse("Indirect assignments, references and nested executable bodies are unsupported.");
                 if (operation is IParameterReferenceOperation reference &&
                     SymbolEqualityComparer.Default.Equals(reference.Parameter, layout.StateParameter) &&
-                    reference.Parent is not IFieldReferenceOperation)
+                    reference.Parent is not IFieldReferenceOperation && !IsRefHelperActual(reference, layout.StateParameter))
                     return Refuse("Whole-state reads, writes and escapes require an explicit projection.");
                 if (operation is IInvocationOperation invocation &&
                     (ReferencesParameter(invocation.Instance, layout.StateParameter) ||
                      invocation.Arguments.Any(argument => argument.Parameter?.RefKind != RefKind.None &&
-                         ReferencesParameter(argument.Value,
-                         layout.StateParameter))))
-                    return Refuse("Calls that receive or mutate the packed state require an explicit effect summary.");
+                         ReferencesParameter(argument.Value, layout.StateParameter))))
+                {
+                    if (++helperBudget[0] > 256)
+                        return Refuse("Packed state helper call budget exceeded.");
+                    if (!TryStateArgument(invocation, layout.StateParameter, out int stateOrdinal) ||
+                        !IsSupportedStateHelper(invocation.TargetMethod, layout.StateType, compilation, isPinned,
+                            cancellationToken))
+                        return Refuse("Calls that receive or mutate the packed state require an owned static ref helper.");
+                    IMethodSymbol helper = invocation.TargetMethod;
+                    SyntaxReference helperSite = helper.DeclaringSyntaxReferences[0];
+                    SyntaxNode helperSyntax = helperSite.GetSyntax(cancellationToken);
+                    SemanticModel helperModel = compilation.GetSemanticModel(helperSite.SyntaxTree);
+                    if (helperSyntax is not MethodDeclarationSyntax helperDeclaration ||
+                        helperModel.GetOperation(helperDeclaration, cancellationToken) is not IMethodBodyOperation helperBody ||
+                        helper.Parameters[stateOrdinal].RefKind != RefKind.Ref)
+                        return Refuse("Owned state helper requires one exact executable method body and ref state formal.");
+                    var helperLayout = new PackedStateLayoutV1(layout.StateType, helper.Parameters[stateOrdinal],
+                        layout.PackedWidth, layout.Fields);
+                    PackedStateProjectionResultV1 nested = AnalyzeCore(compilation, helper, helperBody, helperLayout,
+                        isPinned, cancellationToken, helperStack, helperDepth + 1, helperBudget);
+                    helperStack.Remove(helper);
+                    if (!nested.Accepted || nested.StateSsa is null)
+                        return Refuse("Owned state helper refused: " + nested.Refusal);
+                    ownedStateHelpers.Add(helper);
+                    ownedStateHelpers.AddRange(nested.OwnedHelpers);
+                    stateCalls[(invocation.Syntax.SpanStart, invocation.Syntax.Span.Length)] =
+                        new(helper, stateOrdinal, nested.StateSsa);
+                    continue;
+                }
                 if (operation is not IFieldReferenceOperation fieldReference) continue;
                 bool mapsField = bindings.TryGetValue(fieldReference.Field, out PackedStateFieldBindingV1? binding);
                 bool rootedAtState = IsRootedAtStateParameter(fieldReference, layout.StateParameter);
@@ -167,15 +202,18 @@ public static class RoslynPackedStateProjection
                     item.Value.Read && item.Value.Write ? PackedStateAccessKindV1.ReadWrite :
                     item.Value.Write ? PackedStateAccessKindV1.Write : PackedStateAccessKindV1.Read,
                     item.Key.Tree.FilePath, item.Key.Start, item.Key.Length)).ToArray();
-            var helpers = Behavioral.OwnedScalarExpressions.Collect(compilation, exactBody, isPinned, cancellationToken);
+            var helpers = Behavioral.OwnedScalarExpressions.Collect(compilation, exactBody, isPinned,
+                cancellationToken, stateCalls.Values.Select(c => c.Method)
+                    .ToHashSet<IMethodSymbol>(SymbolEqualityComparer.Default));
             return new(true, null,
                 method.GetDocumentationCommentId() ?? method.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
                 Array.AsReadOnly(accesses))
             {
                 StateSsa = PackedStateSsaBuilder.Build(exactBody, accesses, method, layout.Fields,
-                    helpers, cancellationToken),
+                    helpers, stateCalls, cancellationToken),
                 Method = method,
-                OwnedHelpers = helpers.Keys.ToArray()
+                OwnedHelpers = helpers.Keys.Concat(stateCalls.Values.Select(c => c.Method))
+                    .Concat(ownedStateHelpers).Distinct<IMethodSymbol>(SymbolEqualityComparer.Default).ToArray()
             };
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
@@ -205,6 +243,60 @@ public static class RoslynPackedStateProjection
     private static bool ReferencesParameter(IOperation? operation, IParameterSymbol parameter) =>
         operation is not null && operation.DescendantsAndSelf().OfType<IParameterReferenceOperation>()
             .Any(reference => SymbolEqualityComparer.Default.Equals(reference.Parameter, parameter));
+
+    private static bool IsRefHelperActual(IParameterReferenceOperation reference, IParameterSymbol parameter) =>
+        reference.Parent is IArgumentOperation { Parameter.RefKind: RefKind.Ref, Parent: IInvocationOperation } argument &&
+        SymbolEqualityComparer.Default.Equals(argument.Parameter?.Type, parameter.Type) &&
+        ReferenceEquals(Unwrap(argument.Value), reference);
+
+    private static bool TryStateArgument(IInvocationOperation invocation, IParameterSymbol stateParameter,
+        out int stateOrdinal)
+    {
+        stateOrdinal = -1;
+        if (invocation.Instance is not null || invocation.Arguments.Length != invocation.TargetMethod.Parameters.Length)
+            return false;
+        int matches = 0;
+        foreach (IArgumentOperation argument in invocation.Arguments)
+        {
+            if (argument.Parameter is not { } formal || argument.ArgumentKind != ArgumentKind.Explicit)
+                return false;
+            if (formal.RefKind == RefKind.Ref)
+            {
+                IOperation value = Unwrap(argument.Value);
+                if (value is not IParameterReferenceOperation actual ||
+                    !SymbolEqualityComparer.Default.Equals(actual.Parameter, stateParameter)) return false;
+                stateOrdinal = formal.Ordinal;
+                matches++;
+            }
+            else if (formal.RefKind != RefKind.None ||
+                     Behavioral.RoslynBehavioralScalarBuilder.ScalarType(formal.Type) is null) return false;
+        }
+        return matches == 1;
+    }
+
+    private static bool IsSupportedStateHelper(IMethodSymbol method, INamedTypeSymbol stateType,
+        Compilation compilation, Func<SyntaxTree, bool> isPinned, CancellationToken token)
+    {
+        if (!method.IsStatic || method.IsGenericMethod || method.MethodKind != MethodKind.Ordinary ||
+            method.IsExtern || method.IsAsync || !method.ReturnsVoid || method.ReturnsByRef ||
+            method.ReturnsByRefReadonly || !SymbolEqualityComparer.Default.Equals(method.ContainingAssembly,
+                compilation.Assembly) || method.DeclaringSyntaxReferences is not [var site] ||
+            !isPinned(site.SyntaxTree) || site.GetSyntax(token) is not MethodDeclarationSyntax ||
+            method.GetAttributes().Concat(method.ContainingType.GetAttributes())
+                .Concat(method.ContainingAssembly.GetAttributes()).Any(a =>
+                    a.AttributeClass?.ToDisplayString() == "CircuitWeave.Contracts.HwIgnoreAttribute"))
+            return false;
+        int stateFormals = 0;
+        foreach (IParameterSymbol parameter in method.Parameters)
+        {
+            if (parameter.RefKind == RefKind.Ref && SymbolEqualityComparer.Default.Equals(parameter.Type, stateType))
+                stateFormals++;
+            else if (parameter.RefKind != RefKind.None ||
+                     Behavioral.RoslynBehavioralScalarBuilder.ScalarType(parameter.Type) is null)
+                return false;
+        }
+        return stateFormals == 1;
+    }
 
     private static bool HasUnsupportedEscapeOrCallEffect(IFieldReferenceOperation field)
     {
