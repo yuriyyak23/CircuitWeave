@@ -1,7 +1,7 @@
 # Поддержанные механизмы и границы
 | Механизм | Код подключён | Дальнейшая граница |
 |---|---|---|
-| Scalar/state SSA | Да | Полный receiver identity и alias |
+| Scalar/state SSA | Да | [PairStep](../../current/PACKED-INTEROP-2026-12-16.md) различает одноимённые поля двух struct по полному пути. Для ссылочных объектов требуется доказательство отсутствия alias |
 | Mixed-width registers | Да | Более широкие state profiles |
 | Nested paths и accessors | Ограниченный production lowering | Дополнительные объекты, dispatch, произвольные accessors |
 | Scalar return + state | v3 | Несколько return paths и fresh real-method evidence |

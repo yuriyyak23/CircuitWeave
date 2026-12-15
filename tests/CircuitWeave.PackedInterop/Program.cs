@@ -62,13 +62,23 @@ Check(projection.Accepted, projection.Refusal ?? "No projection");
 var ssa = projection.StateSsa!;
 foreach (var e in ssa.Effects) Console.WriteLine($"{e.Location.StorageName} {e.Kind} {e.Before}->{e.After}");
 Check(ssa.Joins.Length == 2 && ssa.ExitVersions.Count == 2, "independent joins");
+foreach (var phi in ssa.Joins)
+{
+    var writes = ssa.Effects.Where(e => e.Location == phi.Location && e.Kind == PackedStateAccessKindV1.Write).ToArray();
+    Check(phi.Incoming.Values.Order().SequenceEqual(new[] { 0, writes[0].After }) &&
+        ssa.Effects.Any(e => e.Location == phi.Location && e.Kind == PackedStateAccessKindV1.Read && e.Before == phi.Version) &&
+        ssa.ExitVersions[phi.Location] == (writes.Length == 1 ? phi.Version : writes[^1].After), "location versions");
+}
 Console.WriteLine($"Ready {pin} {parsed.SnapshotDigest}");
 var root = Directory.CreateTempSubdirectory("cw-packed-").FullName;
 Console.WriteLine(root);
 var cli = Path.GetFullPath("src/CircuitWeave.Cli/bin/Release/net11.0/CircuitWeave.Cli.dll");
 var image = Sha(File.ReadAllBytes(cli));
 Check(image == Sha(File.ReadAllBytes(typeof(CSharpHlsRequestReaderV2).Assembly.Location)), "stale producer");
-var sources = Directory.EnumerateFiles("src", "*.cs", SearchOption.AllDirectories)
+Check(File.Exists("src/CircuitWeave.Cli/CircuitWeave.Cli.csproj"), "Run from the Core repository root");
+var sources = Directory.EnumerateDirectories("src", "CircuitWeave.*")
+    .Where(dir => !Path.GetFileName(dir).StartsWith("CircuitWeave.Studio.", StringComparison.OrdinalIgnoreCase))
+    .SelectMany(dir => Directory.EnumerateFiles(dir, "*.cs", SearchOption.AllDirectories))
     .Select(p => p.Replace('\\', '/')).Where(p => !p.Contains("/obj/") && !p.Contains("/bin/"))
     .Order(StringComparer.Ordinal).Select(p => $"{Sha(File.ReadAllBytes(p))}  {p}\n");
 var manifest = Encoding.UTF8.GetBytes(string.Concat(sources));
@@ -198,6 +208,7 @@ foreach (int version in new[] { 1, 2, 3 })
             MethodDocumentationId = "M:Sample.Logic.Step(Sample.Pair@,System.Boolean)", SourceSha256 = Sha(legacySource) }
     };
     var payload = descriptor.SerializeCanonical();
+    File.WriteAllBytes(Path.Combine(root, $"v{version}.json"), payload);
     var fixture = version == 3 ? input : input with
     {
         Sources = [new(path, legacySource)], Root = input.Root with { ReturnType = "System.Void" },
@@ -226,3 +237,17 @@ foreach (int version in new[] { 1, 2, 3 })
     Reject(n => { if (version == 1) n["resetBits"] = "0"; else n["registerControls"]!["Left.Word"]!["resetBits"] = "0"; });
     Console.WriteLine($"PASS v{version} {payload.Length} {Sha(payload)}");
 }
+
+// Non-null references may alias. Separate slices require independent value receivers.
+var aliasSource = Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(source).Replace("struct Cell", "sealed class Cell"));
+var aliasSelection = selection with { SourceSha256 = Sha(aliasSource) };
+var aliasRequest = CoreCSharpHlsRequestV2.Write(input with
+{
+    Sources = [new(path, aliasSource)],
+    CanonicalCompanionJson = (contract with { Selection = aliasSelection }).SerializeCanonical()
+});
+var aliasInputs = CSharpHlsRequestReaderV2.ReadForProduction(aliasRequest.RequestBytes, aliasRequest.Sha256, out _);
+Check(aliasInputs.Status == "Ready", aliasInputs.Message);
+var alias = new BoundedRoslynHardwareFrontend(aliasInputs.Inputs!).AnalyzePackedState(aliasSelection);
+Check(!alias.Accepted && alias.Refusal?.Contains("unique scalar field") == true, "unproven class disjointness");
+Console.WriteLine("PASS possible reference alias refused");

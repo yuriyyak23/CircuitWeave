@@ -1,9 +1,13 @@
+# CW-INT-06 hosted semantic recheck · 2026-12-16
+
+Release multi-result build and full hosted suite passed after the storage and const-field changes. Non-8080 oracle checks passed. RTL remains NotRun and SourceToRTL Unmapped. The separate BoundedRoslyn golden package remains EvidenceUnavailable. See [receipt](CWINT06-hosted-recheck-2026-12-16.md).
+
 # Состояние Core и интеграции
 Обновлено 16.12.2026. Сверка production-исходников на локальном HEAD `820f5cba7324725b97ed233616324e2275d9dec0`. Рабочая копия может содержать дальнейшие изменения.
 
 | Область | Подтверждено в коде | Граница |
 |---|---|---|
-| Typed Behavioral IR | Value/state SSA, условные слияния, def-use, state versions, snapshot committer, interpreter | Logical storage identity ещё использует IFieldSymbol в таблицах SSA. Разные receiver paths с одинаковым leaf отклоняются |
+| Typed Behavioral IR | Value/state SSA, условные слияния, def-use, state versions, snapshot committer, interpreter | SSA различает независимые пути к одному полю в разных struct. Потенциальный alias ссылочных объектов отклоняется |
 | Stateful frontend | Вложенные struct/class пути, source auto-properties, ограниченные computed getters, setters и exact nonvirtual instance helpers | Требуются выбранные storage paths и pinned source bodies. Arbitrary dispatch и alias не поддержаны |
 | Mixed return/state | v3 returnPort, scalar result вместе с несколькими next-state results, output register в clocked materializer | Один поддержанный typed return. NonNullSelectedPaths задаёт область входов, результат регистрируется с общим enable и нулевым reset |
 | Контракты | packed v1 с общим reset, v2 с индивидуальными controls, v3 с class root и receiverDomain | Формат profile ID остаётся hwp-packed-transition-v1. Внешний provenance остаётся packed-transition-candidate/v1 |
@@ -14,7 +18,13 @@
 | Publication | Direct packed/RAM design index, root identity, HWIR/RTL pins, scheduleSha256 в stdout/provenance | Общий versioned receipt и полное принятие профилей Studio открыты |
 | HardwareBridge | Snapshot/request binding, actual launch PID и creation time, response и diagnostic observation binding | Semantic consumption NotEstablished, observation DiagnosticOnly/NotAdmitted |
 
-Последние зафиксированные сборки CircuitWeave.Cli, HardwareBridge.Companion, CscLaunchProbe и Studio.Integration завершились без ошибок. Это сведения предыдущего этапа. В ходе обновления документации сборки, тесты и E2E не запускались. Инкрементальная сборка с нулём warnings не характеризует весь накопленный набор предупреждений.
+### Проверки 16.12.2026 после смены HEAD на f67478d
+
+Учёт 70/20/10 по основному результату, без повторного зачёта. Проценты обозначают распределение работ, а не процент готовности.
+
+- 70% — CW-AUD-48/50. Два пути к Cell.Word, две точки слияния SSA, вызов метода и возврат. [PairStep](PACKED-INTEROP-2026-12-16.md) прошёл 50 сравнений HWIR с формулой. Применимость ограничена явным layout. Дальнейший порядок — memory/alias, scheduling, composition/channels.
+- 20% — CW-AUD-55/49/51, общий reset v1/v2/v3 и CLI → Studio readers. CandidateOnly, publicationStatus Blocked. Запуск с Prototype остановлен CWHLS2010. [CW-INT-06](CWINT06-hosted-recheck-2026-12-16.md), [R0](STATUS-recheck-2026-12-16-r0.md), [P15](STATUS-recheck-2026-12-16-p15.md) и [восстановление NET11](REGRESSION_RECOVERY_2026-12-14.md). P15 snapshot прошёл, live ownership отклонил смешанный коммит. Для RF6-F04 нужны исходные байты от хранителя пакета.
+- 10% — [EXT03/10, режимы, custody и U8](QUALIFICATION-recheck-2026-12-16-ext03-ext10.md). Native EDA NotRun, Source→RTL Unmapped. M0-Q Blocked, M6-Q/M8-Q NotRun. Физические результаты FPGA/ASIC и квалификация не установлены.
 
 Actual8080 ADC через свежий полный capture → BIR → HWIR → RTL → publication → UIv2 остаётся NotRun. Прежние GetLow/GetHigh/GetValue и synthetic ALU8080 evidence сохраняют исходную область.
 

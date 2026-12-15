@@ -1,3 +1,7 @@
+## Hosted semantic recheck · 2026-12-16
+
+The full BehavioralMultiResultPrototype Release suite passed after the storage-location and const-field guard changes. Non-8080 compiled C# and independent oracle checks passed. The separate BoundedRoslyn runner remains blocked on the missing pinned AddWordImmediate evidence package. RTL remains NotRun and SourceToRTL Unmapped. See [current receipt](../current/CWINT06-hosted-recheck-2026-12-16.md).
+
 # CW-INT-06 — bounded exact-symbol Roslyn → canonical HWIR candidate
 
 > **Scope note:** This is the bounded S4 scalar-front-end slice, not the complete general C# HLS producer. The current versioned capture → generator route → semantic request → producer → Studio publication is tracked in [C# HLS producer progress and gaps](CW_HLS_Progress_and_Gaps_2026-11-29.md). This frontend remains one narrow supported lowering profile; it does not imply broad C# language or hardware qualification.
