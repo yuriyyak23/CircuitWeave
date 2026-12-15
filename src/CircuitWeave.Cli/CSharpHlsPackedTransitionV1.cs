@@ -16,6 +16,7 @@ public sealed record CSharpHlsPackedTransitionV1(string Schema, string ModuleNam
 {
     public const string Profile = "hwp-packed-transition-v1";
     public const string ContractSchema = "circuitweave.packed-transition/v1";
+    public const string ObjectStateSchema = "circuitweave.packed-transition/v3";
     internal static readonly JsonSerializerOptions Wire = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase, MaxDepth = 12,
@@ -37,7 +38,8 @@ public sealed record CSharpHlsPackedTransitionV1(string Schema, string ModuleNam
             (char.IsAsciiLetter(s[0]) || s[0] == '_') && s.All(c => char.IsAsciiLetterOrDigit(c) || c == '_');
         var names = new HashSet<string>(StringComparer.Ordinal);
         bool Reserve(string s) => Name(s) && names.Add(s);
-        if (contract.Schema is not (ContractSchema or "circuitweave.packed-transition/v2") || !Name(contract.ModuleName) ||
+        bool objectState = contract.Schema == ObjectStateSchema;
+        if (contract.Schema is not (ContractSchema or "circuitweave.packed-transition/v2" or ObjectStateSchema) || !Name(contract.ModuleName) ||
             intent.ModuleName != contract.ModuleName || contract.SemanticId != intent.SemanticId ||
             contract.SemanticId.Length > 128 ||
             contract.SemanticId.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('_' or '-' or '.')) ||
@@ -45,7 +47,9 @@ public sealed record CSharpHlsPackedTransitionV1(string Schema, string ModuleNam
             (contract.Schema == ContractSchema
                 ? contract.RegisterControls is not null || !Bits(contract.ResetBits)
                 : contract.RegisterControls is null || contract.ResetBits is not null) ||
-            selection is not { StateRefKind: RefKind.Ref, Fields.Count: >= 1 and <= 16, PackedWidth: >= 1 and <= 4096 } ||
+            selection is not { Fields.Count: >= 1 and <= 16, PackedWidth: >= 1 and <= 4096 } ||
+            selection.StateRefKind != (objectState ? RefKind.None : RefKind.Ref) ||
+            selection.ReceiverDomain != (objectState ? PackedStateSelectionV1.NonNullSelectedPaths : null) ||
             contract.OutputPorts is null || contract.OutputPorts.Count != selection.Fields.Count ||
             string.IsNullOrWhiteSpace(selection.AssemblyName) || string.IsNullOrWhiteSpace(selection.SourcePath) ||
             !inputs.MatchesSourcePin(selection.AssemblyName, selection.SourcePath, selection.SourceSha256) ||
@@ -53,13 +57,14 @@ public sealed record CSharpHlsPackedTransitionV1(string Schema, string ModuleNam
             intent.ResultWidth != selection.PackedWidth || intent.Signedness != "unsigned")
             throw new InvalidDataException("Packed-state layout, signature, controls or source pin are invalid.");
         var parameters = root.ParameterTypes.ToArray();
-        parameters[selection.StateOrdinal] += "@";
+        if (!objectState) parameters[selection.StateOrdinal] += "@";
         string id = $"M:{root.MetadataType}.{root.Member}({string.Join(",", parameters)})";
         if (selection.MethodDocumentationId != id || id.Length > 2048)
-            throw new InvalidDataException("Packed-state method does not match the exact by-reference selector.");
+            throw new InvalidDataException("Packed-state method does not match its exact parameter signature.");
         foreach (var field in selection.Fields)
         {
-            if (field is null || !Reserve(field.FieldName) ||
+            if (field is null || string.IsNullOrEmpty(field.FieldName) ||
+                !field.FieldName.Split('.').All(Name) || !Reserve(field.PhysicalName) ||
                 !contract.OutputPorts.TryGetValue(field.FieldName, out var output) || !Reserve(output))
                 throw new InvalidDataException("Every packed field needs one distinct output.");
             if (contract.RegisterControls is null)

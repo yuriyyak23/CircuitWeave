@@ -50,6 +50,13 @@ internal sealed class BehavioralScalarExpressionLowerer(
                     fieldType != type)
                     throw new BehavioralExpressionRefusalException("Packed state field type changed during lowering.");
                 return stateValue;
+            case IPropertyReferenceOperation property when stateValues is not null &&
+                PackedStateLocation.PropertyStorage(property.Property) is { } backing &&
+                stateValues.TryGetValue(backing, out string? backingValue):
+                return backingValue;
+            case IPropertyReferenceOperation property when stateValues is not null &&
+                property.Property.GetMethod is { } getter && ownedExpressions?.ContainsKey(getter) == true:
+                return LowerOwnedCall(getter, [], property.Type, true);
             case ILocalReferenceOperation local when locals.TryGetValue(local.Local, out string? current):
                 return current;
             case IFlowCaptureReferenceOperation captureReference:
@@ -155,11 +162,17 @@ internal sealed class BehavioralScalarExpressionLowerer(
     }
 
     private string LowerOwnedPureHelper(IInvocationOperation invocation)
+        => LowerOwnedCall(invocation.TargetMethod, invocation.Arguments, invocation.Type,
+            invocation.Instance is IInstanceReferenceOperation { ReferenceKind: InstanceReferenceKind.ContainingTypeInstance }
+            && expansionDepth > 0);
+
+    private string LowerOwnedCall(IMethodSymbol method, ImmutableArray<IArgumentOperation> actuals,
+        ITypeSymbol? resultType, bool sameStateReceiver)
     {
-        IMethodSymbol method = invocation.TargetMethod;
-        if (ownedExpressions is null || invocation.Instance is not null || expansionDepth >= MaxOwnedHelperDepth ||
-            method.IsStatic is false || method.IsGenericMethod || method.IsAsync || method.IsAbstract ||
-            method.IsVirtual || method.IsOverride || method.ReturnsVoid || method.Parameters.Length != invocation.Arguments.Length ||
+        if (ownedExpressions is null || expansionDepth >= MaxOwnedHelperDepth ||
+            !method.IsStatic && (!sameStateReceiver || stateValues is null) ||
+            method.IsGenericMethod || method.IsAsync || method.IsAbstract ||
+            method.IsVirtual || method.IsOverride || method.ReturnsVoid || method.Parameters.Length != actuals.Length ||
             method.Parameters.Any(parameter => parameter.RefKind != RefKind.None ||
                 RoslynBehavioralScalarBuilder.ScalarType(parameter.Type) is null) ||
             activeMethods?.Contains(method) == true)
@@ -170,7 +183,7 @@ internal sealed class BehavioralScalarExpressionLowerer(
         chargeExpansion();
 
         IOperation?[] argumentValues = new IOperation?[method.Parameters.Length];
-        foreach (IArgumentOperation argument in invocation.Arguments.OrderBy(argument => argument.Syntax.SpanStart))
+        foreach (IArgumentOperation argument in actuals.OrderBy(argument => argument.Syntax.SpanStart))
         {
             if (argument.Parameter is null || argument.ArgumentKind != ArgumentKind.Explicit ||
                 argument.Parameter.Ordinal < 0 || argument.Parameter.Ordinal >= argumentValues.Length ||
@@ -185,7 +198,7 @@ internal sealed class BehavioralScalarExpressionLowerer(
 
         // Evaluate in source argument order, then bind the converted values by exact parameter ordinal.
         var bound = new Dictionary<IParameterSymbol, string>(SymbolEqualityComparer.Default);
-        foreach (IArgumentOperation argument in invocation.Arguments.OrderBy(argument => argument.Syntax.SpanStart))
+        foreach (IArgumentOperation argument in actuals.OrderBy(argument => argument.Syntax.SpanStart))
         {
             IParameterSymbol parameter = argument.Parameter!;
             string value = Lower(argument.Value);
@@ -197,7 +210,7 @@ internal sealed class BehavioralScalarExpressionLowerer(
 
         if (expression is null || expression.Type is null ||
             !SymbolEqualityComparer.Default.Equals(expression.Type, method.ReturnType) ||
-            RoslynBehavioralScalarBuilder.ScalarType(expression.Type) != RoslynBehavioralScalarBuilder.ScalarType(invocation.Type))
+            RoslynBehavioralScalarBuilder.ScalarType(expression.Type) != RoslynBehavioralScalarBuilder.ScalarType(resultType))
             throw new BehavioralExpressionRefusalException("Owned helper must have one scalar expression return with the exact result type.");
 
         var active = activeMethods ?? new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
@@ -207,7 +220,7 @@ internal sealed class BehavioralScalarExpressionLowerer(
             // A helper can only see its own formals. Capture IDs are local to the caller's CFG.
             var nested = new BehavioralScalarExpressionLowerer(emit, new(SymbolEqualityComparer.Default),
                 bound, cancellationToken, null, ownedExpressions, expansionDepth + 1, active, chargeExpansion,
-                emitRom: emitRom);
+                stateValues: method.IsStatic ? null : stateValues, emitRom: emitRom);
             return nested.Lower(expression);
         }
         finally

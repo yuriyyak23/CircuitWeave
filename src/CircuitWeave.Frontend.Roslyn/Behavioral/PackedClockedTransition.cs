@@ -40,7 +40,10 @@ public sealed partial class BoundedRoslynHardwareFrontend
             if (!method.IsStatic || !method.ReturnsVoid || method.IsGenericMethod || method.IsAsync ||
                 method.IsAbstract || method.IsVirtual || method.IsOverride || method.MethodKind != MethodKind.Ordinary ||
                 method.DeclaringSyntaxReferences.Length != 1 ||
-                method.Parameters[selection.StateOrdinal].RefKind != RefKind.Ref ||
+                !(method.Parameters[selection.StateOrdinal].RefKind == RefKind.Ref &&
+                    method.Parameters[selection.StateOrdinal].Type.TypeKind == TypeKind.Struct ||
+                  method.Parameters[selection.StateOrdinal].RefKind == RefKind.None &&
+                    method.Parameters[selection.StateOrdinal].Type.TypeKind == TypeKind.Class) ||
                 method.GetAttributes().Concat(method.ContainingType.GetAttributes())
                     .Concat(method.ContainingAssembly.GetAttributes()).Any(a =>
                     a.AttributeClass?.Name is "HwIgnoreAttribute" or "HardwareIgnoreAttribute"))
@@ -48,6 +51,11 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     selection.SourcePath);
 
             if (selection.Fields is not { Count: >= 1 and <= 16 } ||
+                selection.Fields.Any(f => f is null || string.IsNullOrEmpty(f.FieldName) ||
+                    f.FieldName.Split('.').Any(part => part.Length == 0 ||
+                        !(char.IsAsciiLetter(part[0]) || part[0] == '_') ||
+                        part.Any(c => !(char.IsAsciiLetterOrDigit(c) || c == '_'))) || f.PhysicalName.Length > 128) ||
+                selection.Fields.Select(f => f.PhysicalName).Distinct(StringComparer.Ordinal).Count() != selection.Fields.Count ||
                 outputPorts.Count != selection.Fields.Count ||
                 !outputPorts.Keys.ToHashSet(StringComparer.Ordinal).SetEquals(selection.Fields.Select(f => f.FieldName)) ||
                 outputPorts.Values.Any(string.IsNullOrWhiteSpace) ||
@@ -61,10 +69,11 @@ public sealed partial class BoundedRoslynHardwareFrontend
             if (registerControls is null && selection.Fields.Any(f => f.Width != resetBits.Length))
                 return Refuse("Shared reset bits must match every packed register width.", selection.SourcePath);
             if (ssa.InitialValues.Count != selection.Fields.Count || ssa.ExitValues.Count != selection.Fields.Count ||
-                !ssa.InitialValues.Keys.Select(f => f.Name).ToHashSet(StringComparer.Ordinal)
-                    .SetEquals(selection.Fields.Select(f => f.FieldName)) ||
-                !ssa.ExitValues.Keys.Select(f => f.Name).ToHashSet(StringComparer.Ordinal)
-                    .SetEquals(selection.Fields.Select(f => f.FieldName)))
+                projection.FieldBindings.Count != selection.Fields.Count ||
+                !ssa.InitialValues.Keys.ToHashSet<IFieldSymbol>(SymbolEqualityComparer.Default)
+                    .SetEquals(projection.FieldBindings.Select(f => f.Field)) ||
+                !ssa.ExitValues.Keys.ToHashSet<IFieldSymbol>(SymbolEqualityComparer.Default)
+                    .SetEquals(projection.FieldBindings.Select(f => f.Field)))
                 return Refuse("Executable state SSA must define one initial and final value per packed field.");
 
             var reservedPorts = new HashSet<string>(StringComparer.Ordinal)
@@ -104,7 +113,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
             for (int i = 0; i < selection.Fields.Count; i++)
             {
                 string fieldName = selection.Fields[i].FieldName;
-                string registerId = "packed_register_" + fieldName;
+                string registerId = "packed_register_" + selection.Fields[i].PhysicalName;
                 while (reservedPorts.Contains(registerId)) registerId += "_";
                 reservedPorts.Add(registerId);
                 registerIds.Add(fieldName, registerId);
@@ -151,9 +160,10 @@ public sealed partial class BoundedRoslynHardwareFrontend
             var valueTypes = new List<Behavioral.BehavioralScalarType>();
             foreach (var parameter in dataParameters)
                 valueTypes.Add(Behavioral.RoslynBehavioralScalarBuilder.ScalarType(parameter.Type)!);
-            foreach (var slice in selection.Fields)
+            for (int i = 0; i < selection.Fields.Count; i++)
             {
-                var field = ssa.InitialValues.Keys.Single(f => f.Name == slice.FieldName);
+                var slice = selection.Fields[i];
+                var field = projection.FieldBindings[i].Field;
                 var type = Behavioral.RoslynBehavioralScalarBuilder.ScalarType(field.Type);
                 if (type is null || type.Width != slice.Width)
                     return Refuse("Packed SSA type does not match the explicit field width.");
@@ -166,12 +176,11 @@ public sealed partial class BoundedRoslynHardwareFrontend
             var resultIds = new string[selection.Fields.Count];
             for (int i = 0; i < selection.Fields.Count; i++)
             {
-                string fieldName = selection.Fields[i].FieldName;
-                var field = ssa.ExitValues.Keys.Single(f => f.Name == fieldName);
+                var field = projection.FieldBindings[i].Field;
                 var type = Behavioral.RoslynBehavioralScalarBuilder.ScalarType(field.Type);
                 if (type is null || type.Width != selection.Fields[i].Width)
                     return Refuse("Packed state result type does not match its explicit field width.");
-                resultTypes.Add(new(i, fieldName, type));
+                resultTypes.Add(new(i, selection.Fields[i].PhysicalName, type));
                 resultIds[i] = idMap[ssa.ExitValues[field]];
             }
 
@@ -246,7 +255,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
             var transition = Behavioral.BehavioralStateEquation.BindPackedResults(boundary,
                 dataParameters.Length, packedStateTargets, cancellationToken);
             var outputs = resultTypes.Select((result, ordinal) =>
-                new Behavioral.BehavioralHwirOutputBinding(ordinal, result.Name, outputPorts[result.Name],
+                new Behavioral.BehavioralHwirOutputBinding(ordinal, result.Name, outputPorts[selection.Fields[ordinal].FieldName],
                     "packed_driver_" + ordinal.ToString(System.Globalization.CultureInfo.InvariantCulture),
                     new(result.Type.Width, result.Type.IsSigned ? HwSignedness.Signed : HwSignedness.Unsigned),
                     AllowAlias: true)).ToArray();
@@ -277,10 +286,11 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     effect.Write.Version != 1 || ToHwirType(effect.Write.Type) != output.Type)
                     return Refuse("Register binding differs from the typed BIR commit.");
                 var drive = combinational.Nodes.OfType<HwOutputDriveNode>().Single(d => d.OutputPort == output.PortName);
-                string registerId = registerIds[output.ResultName];
+                string sourceField = selection.Fields[output.ResultOrdinal].FieldName;
+                string registerId = registerIds[sourceField];
                 var type = output.Type;
                 registerInputs.Add(output.ResultName, drive.Value);
-                var control = registerControls?[output.ResultName];
+                var control = registerControls?[sourceField];
                 var reset = control is null ? clock.Reset : clock.Reset with { Value = control.ResetBits };
                 nodes.Add(new HwRegisterNode(registerId, type, clock.ClockPort, drive.Value,
                     control?.EnablePort ?? enable, reset, drive.Origin, HwRegisterEnablePolicy.ResetDominatesHold));

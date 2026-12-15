@@ -98,11 +98,12 @@ internal static class PackedStateSsaBuilder
                 current.Add(field, first);
             }
 
-            void Effect(IFieldReferenceOperation reference, PackedStateAccessKindV1 kind)
+            void Effect(IOperation reference, PackedStateAccessKindV1 kind)
             {
                 var span = reference.Syntax.Span;
                 if (!sites.TryGetValue((span.Start, span.Length), out var site)) return;
-                if (!SymbolEqualityComparer.Default.Equals(reference.Field, site.Field) ||
+                if (!(reference is IFieldReferenceOperation field && SymbolEqualityComparer.Default.Equals(field.Field, site.Field) ||
+                    reference is IPropertyReferenceOperation property && SymbolEqualityComparer.Default.Equals(property.Property, site.Field.AssociatedSymbol)) ||
                     site.Kind != PackedStateAccessKindV1.ReadWrite && site.Kind != kind ||
                     !seen.Add((span.Start, kind)))
                     throw new InvalidOperationException("Ambiguous packed-state field effect.");
@@ -182,21 +183,27 @@ internal static class PackedStateSsaBuilder
             {
                 if (depth > 96) throw new InvalidOperationException("Packed state expression is too deep.");
                 var span = op.Syntax.Span;
-                if (op is IInvocationOperation invocation &&
-                    stateCalls.TryGetValue((span.Start, span.Length), out var helper))
+                if (stateCalls.TryGetValue((span.Start, span.Length), out var helper) &&
+                    (op is IInvocationOperation && !helper.IsSetter ||
+                     op is ISimpleAssignmentOperation && helper.IsSetter))
                 {
                     if (!seenCalls.Add((span.Start, span.Length)))
                         throw new InvalidOperationException("A packed helper cannot represent more than one CFG operation.");
                     if (effects.Count > 8192 - fields.Length * 2)
                         throw new InvalidOperationException("Packed helper effect budget exceeded.");
-                    foreach (var argument in invocation.Arguments.OrderBy(a => a.Syntax.SpanStart))
-                        if (argument.Parameter?.Ordinal != helper.StateOrdinal)
-                            Visit(argument.Value, depth + 1);
+                    if (op is ISimpleAssignmentOperation setter)
+                        Visit(setter.Value, depth + 1);
+                    else if (op is IInvocationOperation invocation)
+                        foreach (var argument in invocation.Arguments.OrderBy(a => a.Syntax.SpanStart))
+                            if (argument.Parameter?.Ordinal != helper.StateOrdinal)
+                                Visit(argument.Value, depth + 1);
                     var usedValues = helper.Ssa.ExecutableInstructions.SelectMany(i => i.Operands)
                         .ToHashSet(StringComparer.Ordinal);
                     // Record the boundary effects after evaluating all value arguments.
-                    foreach (var field in fields)
+                    foreach (var field in helper.Ssa.InitialValues.Keys)
                     {
+                        if (!current.ContainsKey(field) || !helper.Ssa.ExitVersions.ContainsKey(field))
+                            throw new InvalidOperationException("Packed helper refers to an unbound state location.");
                         int before = current[field];
                         if (usedValues.Contains(helper.Ssa.InitialValues[field]) ||
                             helper.Ssa.Effects.Any(e => e.ReadValue is { Version: 0 } &&
@@ -204,15 +211,15 @@ internal static class PackedStateSsaBuilder
                             effects.Add(new(block.Ordinal, field, span.Start,
                                 PackedStateAccessKindV1.Read, before, before)
                             {
-                                ReadValue = GetStateValue(field, before, invocation, block.Ordinal, sequence) with
-                                    { Source = invocation, Block = block.Ordinal, Sequence = sequence },
+                                ReadValue = GetStateValue(field, before, op, block.Ordinal, sequence) with
+                                    { Source = op, Block = block.Ordinal, Sequence = sequence },
                                 CallStart = span.Start, Sequence = sequence++
                             });
                         if (helper.Ssa.ExitVersions[field] == 0) continue;
                         int after = ++version;
                         current[field] = after;
                         var written = new PackedStateSsaValueV1($"packed.state.{field.Name}.{after}",
-                            field.Type, block.Ordinal, sequence, after, invocation);
+                            field.Type, block.Ordinal, sequence, after, op);
                         stateValues[field].Add(after, written);
                         effects.Add(new(block.Ordinal, field, span.Start, PackedStateAccessKindV1.Write, before, after)
                             { WriteValue = written, CallStart = span.Start, Sequence = sequence++ });
@@ -220,18 +227,20 @@ internal static class PackedStateSsaBuilder
                     return;
                 }
                 // A compound update reads its old value before evaluating the RHS, then commits.
-                if (op is IAssignmentOperation { Target: IFieldReferenceOperation target } assignment)
+                if (op is IAssignmentOperation assignment && assignment.Target is IFieldReferenceOperation or IPropertyReferenceOperation)
                 {
+                    var target = assignment.Target;
                     if (op is ICompoundAssignmentOperation) Effect(target, PackedStateAccessKindV1.Read);
                     Visit(assignment.Value, depth + 1);
                     Effect(target, PackedStateAccessKindV1.Write);
                 }
-                else if (op is IIncrementOrDecrementOperation { Target: IFieldReferenceOperation increment })
+                else if (op is IIncrementOrDecrementOperation incrementOperation && incrementOperation.Target is IFieldReferenceOperation or IPropertyReferenceOperation)
                 {
+                    var increment = incrementOperation.Target;
                     Effect(increment, PackedStateAccessKindV1.Read);
                     Effect(increment, PackedStateAccessKindV1.Write);
                 }
-                else if (op is IFieldReferenceOperation field) Effect(field, PackedStateAccessKindV1.Read);
+                else if (op is IFieldReferenceOperation or IPropertyReferenceOperation && sites.ContainsKey((span.Start, span.Length))) Effect(op, PackedStateAccessKindV1.Read);
                 else foreach (var child in op.ChildOperations) Visit(child, depth + 1);
             }
 

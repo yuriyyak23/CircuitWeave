@@ -63,6 +63,16 @@ internal static class BehavioralStateSnapshotTransitionInterpreter
 
             foreach (BehavioralInstruction instruction in block.Instructions)
             {
+                var operandTypes = new List<BehavioralScalarType>(instruction.Operands.Count);
+                foreach (string operandId in instruction.Operands)
+                {
+                    if (!types.TryGetValue(operandId, out BehavioralScalarType? operandType))
+                        return Refuse("A typed BIR operand has no definition.");
+                    operandTypes.Add(operandType);
+                }
+                if (!BehavioralScalarOperationRules.IsExecutableInstruction(instruction, operandTypes))
+                    return Refuse("The BIR instruction is outside the executable scalar contract: " + instruction.Opcode);
+
                 ulong Operand(int ordinal)
                 {
                     if ((uint)ordinal >= (uint)instruction.Operands.Count ||

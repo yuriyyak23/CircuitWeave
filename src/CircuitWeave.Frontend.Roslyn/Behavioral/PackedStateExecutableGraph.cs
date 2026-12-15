@@ -60,7 +60,7 @@ internal static class PackedStateExecutableGraph
             token.ThrowIfCancellationRequested();
             if (Behavioral.RoslynBehavioralScalarBuilder.ScalarType(binding.Field.Type) is not { } type)
                 throw new InvalidOperationException("Packed state input is not a supported scalar.");
-            string value = $"packed.state.{binding.Field.Name}.0";
+            string value = $"packed.state.{(binding.Path is { Count: > 1 } path ? string.Join("__", path.Select(field => field.Name)) : binding.Field.Name)}.0";
             // An implicit hold has no field-read syntax. Anchor it to the owning method.
             var firstRead = ssa.Effects.FirstOrDefault(e => e.ReadValue is { Version: 0 } &&
                 SymbolEqualityComparer.Default.Equals(e.Field, binding.Field));
@@ -217,26 +217,37 @@ internal static class PackedStateExecutableGraph
             {
                 var operation = statement is IExpressionStatementOperation expression ? expression.Operation : statement;
                 var span = operation.Syntax.Span;
-                if (operation is IInvocationOperation invocation &&
-                    stateCalls.TryGetValue((span.Start, span.Length), out var helper))
+                if (stateCalls.TryGetValue((span.Start, span.Length), out var helper) &&
+                    (operation is IInvocationOperation && !helper.IsSetter ||
+                     operation is ISimpleAssignmentOperation && helper.IsSetter))
                 {
                     ChargeExpansion();
                     var arguments = new Dictionary<int, string>();
-                    foreach (var argument in invocation.Arguments.OrderBy(a => a.Syntax.SpanStart))
+                    if (operation is ISimpleAssignmentOperation setter)
                     {
-                        if (argument.Parameter is not { } formal ||
-                            (uint)formal.Ordinal >= helper.Method.Parameters.Length ||
-                            !SymbolEqualityComparer.Default.Equals(helper.Method.Parameters[formal.Ordinal], formal))
-                            throw new InvalidOperationException("Packed helper argument lacks an exact formal.");
-                        if (formal.Ordinal == helper.StateOrdinal) continue;
-                        if (formal.RefKind != RefKind.None ||
-                            Behavioral.RoslynBehavioralScalarBuilder.ScalarType(formal.Type) is not { } argumentType ||
-                            Behavioral.RoslynBehavioralScalarBuilder.ScalarType(argument.Value.Type) != argumentType)
-                            throw new InvalidOperationException("Packed helper value argument type does not match.");
-                        var rhs = PackedStateSsaBuilder.LowerAssignedValue(argument.Value, current,
+                        var rhs = PackedStateSsaBuilder.LowerAssignedValue(setter.Value, current,
                             graphSequence++, token, locals, ownedExpressions, ChargeExpansion, tables);
                         Append(rhs.Instructions);
-                        arguments.Add(formal.Ordinal, rhs.Result);
+                        arguments.Add(0, rhs.Result);
+                    }
+                    else if (operation is IInvocationOperation invocation)
+                    {
+                        foreach (var argument in invocation.Arguments.OrderBy(a => a.Syntax.SpanStart))
+                        {
+                            if (argument.Parameter is not { } formal ||
+                                (uint)formal.Ordinal >= helper.Method.Parameters.Length ||
+                                !SymbolEqualityComparer.Default.Equals(helper.Method.Parameters[formal.Ordinal], formal))
+                                throw new InvalidOperationException("Packed helper argument lacks an exact formal.");
+                            if (formal.Ordinal == helper.StateOrdinal) continue;
+                            if (formal.RefKind != RefKind.None ||
+                                Behavioral.RoslynBehavioralScalarBuilder.ScalarType(formal.Type) is not { } argumentType ||
+                                Behavioral.RoslynBehavioralScalarBuilder.ScalarType(argument.Value.Type) != argumentType)
+                                throw new InvalidOperationException("Packed helper value argument type does not match.");
+                            var rhs = PackedStateSsaBuilder.LowerAssignedValue(argument.Value, current,
+                                graphSequence++, token, locals, ownedExpressions, ChargeExpansion, tables);
+                            Append(rhs.Instructions);
+                            arguments.Add(formal.Ordinal, rhs.Result);
+                        }
                     }
 
                     // Alias initial state to the actual caller values. Clone all other
@@ -306,8 +317,8 @@ internal static class PackedStateExecutableGraph
                     IIncrementOrDecrementOperation update => update.Target,
                     _ => null
                 };
-                if (target is not IFieldReferenceOperation field ||
-                    !writeEffects.Remove(field.Syntax.SpanStart, out var effect) ||
+                if (target is not (IFieldReferenceOperation or IPropertyReferenceOperation) ||
+                    !writeEffects.Remove(target.Syntax.SpanStart, out var effect) ||
                     effect.AssignedValue is not { } assigned)
                     throw new InvalidOperationException("Expected one standalone local assignment or packed-state update.");
                 var lowered = PackedStateSsaBuilder.LowerAssignedValue(assigned.Source, current,
@@ -426,8 +437,9 @@ internal static class PackedStateExecutableGraph
             {
                 var operation = statement is IExpressionStatementOperation expression ? expression.Operation : statement;
                 var span = operation.Syntax.Span;
-                bool stateCall = operation is IInvocationOperation &&
-                    stateCalls.ContainsKey((span.Start, span.Length));
+                bool stateCall = stateCalls.TryGetValue((span.Start, span.Length), out var call) &&
+                    (operation is IInvocationOperation && !call.IsSetter ||
+                     operation is ISimpleAssignmentOperation && call.IsSetter);
                 if (!stateCall && operation is not
                     (ISimpleAssignmentOperation or ICompoundAssignmentOperation or IIncrementOrDecrementOperation))
                     throw new InvalidOperationException("Only explicit state updates are permitted as packed statements.");
@@ -436,19 +448,20 @@ internal static class PackedStateExecutableGraph
             while (pending.TryPop(out IOperation? operation))
             {
                 token.ThrowIfCancellationRequested();
-                if (operation is IPropertyReferenceOperation or
-                    IObjectCreationOperation or
+                if (operation is IObjectCreationOperation or
                     IVariableDeclarationGroupOperation or IFlowCaptureOperation or IFlowCaptureReferenceOperation or
                     IThrowOperation or IAwaitOperation or IAnonymousFunctionOperation or ILocalFunctionOperation)
                     throw new InvalidOperationException("Packed transition contains an operation outside the executable scalar profile.");
-                if (operation is IAssignmentOperation assignment &&
+                bool boundSetter = stateCalls.TryGetValue((operation.Syntax.SpanStart, operation.Syntax.Span.Length), out var setterCall) &&
+                    setterCall.IsSetter && operation is ISimpleAssignmentOperation;
+                if (!boundSetter && operation is IAssignmentOperation assignment &&
                     assignment is not ISimpleAssignmentOperation { Target: ILocalReferenceOperation } &&
-                    (assignment.Target is not IFieldReferenceOperation writeField ||
-                     !stateVersions.ContainsKey(writeField.Field)))
+                    (assignment.Target is not (IFieldReferenceOperation or IPropertyReferenceOperation) ||
+                     !ssa.Effects.Any(e => e.Kind == PackedStateAccessKindV1.Write && e.SpanStart == assignment.Target.Syntax.SpanStart)))
                     throw new InvalidOperationException("Packed transition writes a non-state destination.");
                 if (operation is IIncrementOrDecrementOperation update &&
-                    (update.Target is not IFieldReferenceOperation updateField ||
-                     !stateVersions.ContainsKey(updateField.Field)))
+                    (update.Target is not (IFieldReferenceOperation or IPropertyReferenceOperation) ||
+                     !ssa.Effects.Any(e => e.Kind == PackedStateAccessKindV1.Write && e.SpanStart == update.Target.Syntax.SpanStart)))
                     throw new InvalidOperationException("Packed transition updates a non-state destination.");
                 if (operation is IArrayCreationOperation creation &&
                     !Behavioral.OwnedConstantLookup.IsAllowedAllocation(creation))
@@ -462,9 +475,13 @@ internal static class PackedStateExecutableGraph
                         throw new InvalidOperationException("A local lookup table cannot escape or be used as an alias.");
                 }
                 if (operation is IFieldReferenceOperation { Field.IsConst: false } access &&
-                    !stateVersions.ContainsKey(access.Field))
+                    !stateVersions.ContainsKey(access.Field) &&
+                    !method.Parameters.Any(parameter => RoslynPackedStateProjection.IsDeclaredPathPrefix(
+                        access, fieldBindings, parameter)))
                     throw new InvalidOperationException("Packed transition reads a field without a declared state slice.");
-                foreach (IOperation child in operation.ChildOperations) pending.Push(child);
+                foreach (IOperation child in operation.ChildOperations)
+                    if (!boundSetter || operation is not ISimpleAssignmentOperation setter || !ReferenceEquals(child, setter.Target))
+                        pending.Push(child);
             }
             if (block.BranchValue is { } branch)
             {
@@ -472,8 +489,7 @@ internal static class PackedStateExecutableGraph
                 pendingBranch.Push(branch);
                 while (pendingBranch.TryPop(out IOperation? operation))
                 {
-                    if (operation is IPropertyReferenceOperation or
-                        IFlowCaptureReferenceOperation or IFlowCaptureOperation)
+                    if (operation is IFlowCaptureReferenceOperation or IFlowCaptureOperation)
                         throw new InvalidOperationException("Packed branch predicate requires a direct scalar expression.");
                     foreach (IOperation child in operation.ChildOperations) pendingBranch.Push(child);
                 }

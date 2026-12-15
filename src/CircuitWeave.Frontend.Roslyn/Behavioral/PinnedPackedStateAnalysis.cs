@@ -7,8 +7,17 @@ namespace CircuitWeave.Frontend.Roslyn;
 /// <summary>The documentation ID distinguishes a by-reference overload from a by-value overload.</summary>
 public sealed record PackedStateSelectionV1(string AssemblyName, string SourcePath, string SourceSha256,
     string MethodDocumentationId, int StateOrdinal, RefKind StateRefKind, int PackedWidth,
-    IReadOnlyList<PackedStateSliceV1> Fields);
-public sealed record PackedStateSliceV1(string FieldName, int LeastSignificantBit, int Width);
+    IReadOnlyList<PackedStateSliceV1> Fields)
+{
+    public const string NonNullSelectedPaths = "NonNullSelectedPaths";
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? ReceiverDomain { get; init; }
+}
+public sealed record PackedStateSliceV1(string FieldName, int LeastSignificantBit, int Width)
+{
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string PhysicalName => FieldName.Replace(".", "__", StringComparison.Ordinal);
+}
 
 public sealed partial class BoundedRoslynHardwareFrontend
 {
@@ -22,7 +31,9 @@ public sealed partial class BoundedRoslynHardwareFrontend
         if (selection.Fields is not { Count: >= 1 and <= 256 } ||
             selection.MethodDocumentationId is not { Length: > 2 and <= 2048 } ||
             !selection.MethodDocumentationId.StartsWith("M:", StringComparison.Ordinal) ||
-            selection.StateRefKind is not (RefKind.Ref or RefKind.In or RefKind.RefReadOnlyParameter) ||
+            selection.StateRefKind is not (RefKind.None or RefKind.Ref or RefKind.In or RefKind.RefReadOnlyParameter) ||
+            selection.ReceiverDomain is not (null or PackedStateSelectionV1.NonNullSelectedPaths) ||
+            selection.StateRefKind == RefKind.None && selection.ReceiverDomain != PackedStateSelectionV1.NonNullSelectedPaths ||
             string.IsNullOrWhiteSpace(selection.SourcePath) ||
             !inputs.SourcePins().TryGetValue(selection.SourcePath, out var sourceHash) ||
             !string.Equals(sourceHash, selection.SourceSha256, StringComparison.OrdinalIgnoreCase))
@@ -47,6 +58,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 state.RefKind != selection.StateRefKind ||
                 !SymbolEqualityComparer.Default.Equals(type.ContainingAssembly, owner.Compilation.Assembly) ||
                 type.DeclaringSyntaxReferences.Length == 0 || type.IsGenericType ||
+                (state.RefKind == RefKind.None && type.TypeKind != TypeKind.Class) ||
+                (state.RefKind != RefKind.None && type.TypeKind != TypeKind.Struct) ||
                 method.Parameters.Any(p => p.Ordinal != state.Ordinal && (p.RefKind != RefKind.None ||
                     Behavioral.RoslynBehavioralScalarBuilder.ScalarType(p.Type) is null)))
                 return Reject("Expected one exact source-owned state parameter with ordinary scalar inputs.");
@@ -62,18 +75,38 @@ public sealed partial class BoundedRoslynHardwareFrontend
             var fields = new List<PackedStateFieldBindingV1>();
             foreach (var slice in selection.Fields.ToArray())
             {
-                if (slice is null || string.IsNullOrWhiteSpace(slice.FieldName) ||
-                    type.GetMembers(slice.FieldName).OfType<IFieldSymbol>().ToArray() is not [var field] ||
-                    field.IsImplicitlyDeclared || field.RefKind != RefKind.None || field.IsVolatile || Ignored(field))
-                    return Reject("Each slice must name a direct non-volatile field with a unique source declaration.");
-                fields.Add(new(field, slice.LeastSignificantBit, slice.Width));
+                if (slice is null || string.IsNullOrWhiteSpace(slice.FieldName))
+                    return Reject("Each slice must name a source field path.");
+                var path = new List<IFieldSymbol>();
+                INamedTypeSymbol receiver = type;
+                string[] segments = slice.FieldName.Split('.');
+                foreach (string segment in segments)
+                {
+                    IFieldSymbol? field = PackedStateLocation.FindStorage(receiver, segment);
+                    if (segment.Length == 0 || receiver.TypeKind is not (TypeKind.Struct or TypeKind.Class) || receiver.IsGenericType ||
+                        receiver.GetMembers().OfType<IFieldSymbol>().Any(f => !f.IsStatic && f.GetAttributes().Any(a =>
+                            a.AttributeClass?.ToDisplayString() == "System.Runtime.InteropServices.FieldOffsetAttribute")) ||
+                        field is null || field.IsStatic || field.RefKind != RefKind.None ||
+                        field.IsVolatile || Ignored(field) || Ignored(receiver))
+                        return Reject("Each path must select unique non-volatile source fields in non-overlapping structs.");
+                    path.Add(field);
+                    if (path.Count < segments.Length && (field.Type is not INamedTypeSymbol nested ||
+                        nested.TypeKind is not (TypeKind.Struct or TypeKind.Class) ||
+                        nested.DeclaringSyntaxReferences.Length == 0))
+                        return Reject("Nested receivers require a source-owned struct or class.");
+                    if (field.Type is INamedTypeSymbol next) receiver = next;
+                }
+                fields.Add(new(path[^1], slice.LeastSignificantBit, slice.Width) { Path = path.AsReadOnly() });
             }
             if (method.DeclaringSyntaxReferences[0].GetSyntax(cancellationToken) is not MethodDeclarationSyntax syntax ||
                 owner.Compilation.GetSemanticModel(syntax.SyntaxTree).GetOperation(syntax, cancellationToken)
                     is not IMethodBodyOperation body)
                 return Reject("The selected source method has no owned Roslyn body.");
             return RoslynPackedStateProjection.Analyze(owner.Compilation, method, body,
-                new(type, state, selection.PackedWidth, fields.AsReadOnly()),
+                new(type, state, selection.PackedWidth, fields.AsReadOnly())
+                {
+                    NonNullSelectedPaths = selection.ReceiverDomain == PackedStateSelectionV1.NonNullSelectedPaths
+                },
                 tree => owner.PinnedTrees.ContainsKey(tree.FilePath.Replace('\\', '/')), cancellationToken);
         }
         catch (Exception ex) when (ex is BoundedRoslynCandidateException or ArgumentException or

@@ -754,16 +754,7 @@ internal static class BehavioralFunctionHwirMaterializer
         IReadOnlyDictionary<string, BehavioralScalarType> availableValues)
     {
         BehavioralScalarType[] operands = instruction.Operands.Select(operand => availableValues[operand]).ToArray();
-        if (instruction.Opcode == BehavioralOpcode.RomRead)
-            return instruction.ConversionKind is null && !instruction.RomWords.IsDefaultOrEmpty &&
-                instruction.RomWords.Length <= 256 &&
-                BehavioralScalarOperationRules.HasValidSignature(instruction.Opcode, operands, instruction.Type) &&
-                (operands[0].Width >= 8 || instruction.RomWords.Length <= 1 << operands[0].Width);
-        if (instruction.Opcode == BehavioralOpcode.Convert)
-            return operands.Length == 1 && instruction.ConversionKind is { } conversion &&
-                BehavioralScalarOperationRules.IsConversionSignature(operands[0], instruction.Type, conversion,
-                    allowBooleanBitConversion: true);
-        return BehavioralScalarOperationRules.HasValidSignature(instruction.Opcode, operands, instruction.Type);
+        return BehavioralScalarOperationRules.IsExecutableInstruction(instruction, operands);
     }
 
     private static void EmitInstruction(BehavioralInstruction instruction,

@@ -25,6 +25,9 @@ internal static partial class CSharpHlsProduceCommand
         }
         var direct = parsed.PackedTransition;
         var ram = parsed.RamTransition;
+        string? scheduleSha256 = captureSupplements.SingleOrDefault(a => a.Id == "retained-schedule")?.Sha256;
+        if ((schedule is null) != (scheduleSha256 is null))
+            throw new InvalidDataException("A scheduled publication requires its retained schedule artifact.");
         if ((transition is null ? 0 : 1) + (direct is null ? 0 : 1) + (schedule is null ? 0 : 1) +
             (ram is null ? 0 : 1) != 1)
             throw new InvalidDataException("Expected one transition source.");
@@ -50,7 +53,7 @@ internal static partial class CSharpHlsProduceCommand
                 schedule is not null ? HwClockedProfiles.FixedPipeline :
                 direct is null ? CSharpHlsTransitionV1.Profile : CSharpHlsPackedTransitionV1.Profile,
             transition = (object?)ram ?? (object?)direct ?? transition, writes,
-            scheduleSha256 = captureSupplements.SingleOrDefault(a => a.Id == "retained-schedule")?.Sha256,
+            scheduleSha256,
             latencyCycles = module.Contract!.Timing.LatencyCycles,
             initiationInterval = module.Contract.Timing.InitiationInterval,
             hwirSha256 = digest, validatorDigest = design.CanonicalDigest,
@@ -75,6 +78,25 @@ internal static partial class CSharpHlsProduceCommand
                 "ram-transition.json", Convert.FromBase64String(request.Companion.Base64), request.Companion.Sha256));
         if (rtl is not null)
             supplements.Add(new("transition-rtl", StudioArtifactKind.SystemVerilog, "transition.sv", rtl, rtlPin!));
+        // The companion route has a stable root ID. Direct contracts currently do not carry one.
+        if (parsed.SelectedRoot is { } root)
+        {
+            var entry = new CSharpHlsDesignIndexEntryV1(root.RootId, "CandidateHwirPublished", "CWHLS0000",
+                "Transition HWIR candidate validated.", null, root.SourcePath, root.SourceSha256,
+                root.DeclarationStart, root.DeclarationLength, module.Name,
+                "transition-design", digest, digest, design.CanonicalDigest,
+                RtlStatus: rtl is null ? "NotRun" : "CandidateOnly", RtlMapping: "Unmapped",
+                RtlArtifactId: rtl is null ? null : "transition-rtl", RtlArtifactSha256: rtlPin,
+                RtlCode: rtl is null ? "CWHLS2102" : "CWHLS0000",
+                RtlMessage: rtl is null ? "Managed RTL was not requested." : "Managed RTL candidate emitted.",
+                Diagnostics: BoundDiagnostics(design.Diagnostics, out bool truncated), DiagnosticsTruncated: truncated,
+                SourceHwirMappings: []);
+            var index = new CSharpHlsDesignIndexV1(CSharpHlsDesignIndexCodecV1.Schema,
+                parsed.SnapshotDigest!, request.Companion.Sha256, root.RootId, [entry]);
+            byte[] indexBytes = CSharpHlsDesignIndexCodecV1.Serialize(index);
+            supplements.Add(new("csharp-hls-design-index", StudioArtifactKind.CandidateRunProvenance,
+                "csharp-hls-design-index.json", indexBytes, Sha(indexBytes)));
+        }
         var stages = Enum.GetValues<CompilationStage>().Select(stage => stage switch
         {
             CompilationStage.BindingAuthorization when direct is not null || ram is not null =>
@@ -100,7 +122,7 @@ internal static partial class CSharpHlsProduceCommand
             .GetAwaiter().GetResult();
         Console.WriteLine(JsonSerializer.Serialize(new { status = "CandidateOnly", code = "CWHLS0000",
             publication = receipt.StableManifestPath, studioSnapshot = receipt.SnapshotDigest,
-            snapshotDigest = parsed.SnapshotDigest, hwirSha256 = digest, requestSha256,
+            snapshotDigest = parsed.SnapshotDigest, hwirSha256 = digest, requestSha256, scheduleSha256,
             publicationStatus = receipt.Status.ToString(), provenanceSha256 = Sha(record),
             rtlEmitted = rtl is not null, rtlSha256 = rtlPin, independentlyVerified = false }));
         return 0;

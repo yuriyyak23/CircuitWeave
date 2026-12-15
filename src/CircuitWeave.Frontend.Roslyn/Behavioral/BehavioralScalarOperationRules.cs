@@ -61,6 +61,27 @@ internal static class BehavioralScalarOperationRules
     public static bool TryGetProperties(BehavioralOpcode opcode,
         out BehavioralScalarOperationProperties? properties) => Properties.TryGetValue(opcode, out properties);
 
+    public static bool IsExecutableInstruction(BehavioralInstruction instruction,
+        IReadOnlyList<BehavioralScalarType> operands)
+    {
+        if (!Properties.TryGetValue(instruction.Opcode, out BehavioralScalarOperationProperties? properties) ||
+            !properties.Profiles.HasFlag(BehavioralScalarProfile.Combinational) ||
+            !properties.HasImplementedHwirMaterialization || properties.Effects != BehavioralScalarEffectKind.None ||
+            properties.Faults != BehavioralScalarFaultSemantics.None)
+            return false;
+
+        if (instruction.Opcode == BehavioralOpcode.Convert)
+            return operands.Count == 1 && instruction.ConversionKind is { } conversion &&
+                IsConversionSignature(operands[0], instruction.Type, conversion, allowBooleanBitConversion: true);
+
+        if (instruction.ConversionKind is not null || !HasValidSignature(instruction.Opcode, operands, instruction.Type))
+            return false;
+
+        return instruction.Opcode != BehavioralOpcode.RomRead ||
+            !instruction.RomWords.IsDefaultOrEmpty && instruction.RomWords.Length <= 256 &&
+            (operands[0].Width >= 8 || instruction.RomWords.Length <= 1 << operands[0].Width);
+    }
+
     public static bool TryGetBinaryOpcode(BinaryOperatorKind kind, out BehavioralOpcode opcode)
     {
         opcode = kind switch

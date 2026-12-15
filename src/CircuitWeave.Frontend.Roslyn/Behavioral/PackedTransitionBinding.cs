@@ -48,14 +48,21 @@ internal sealed class PackedTransitionBinding
         IEnumerable<string> destinations)
     {
         if (!projection.Accepted || projection.Method is not { IsStatic: true, ReturnsVoid: true } method ||
-            projection.StateSsa is not { } ssa || selection.StateRefKind != RefKind.Ref ||
+            projection.StateSsa is not { } ssa || (uint)selection.StateOrdinal >= method.Parameters.Length ||
+            !(selection.StateRefKind == RefKind.Ref && method.Parameters[selection.StateOrdinal].Type.TypeKind == TypeKind.Struct ||
+              selection.StateRefKind == RefKind.None && method.Parameters[selection.StateOrdinal].Type.TypeKind == TypeKind.Class) ||
             ssa.ExecutableInstructions.IsDefaultOrEmpty) return false;
         var states = destinations.ToHashSet(StringComparer.Ordinal);
         if (!states.SetEquals(selection.Fields.Select(f => f.FieldName)) ||
-            !states.SetEquals(ssa.ExitValues.Keys.Select(f => f.Name))) return false;
-        foreach (var field in ssa.InitialValues.Keys)
+            projection.FieldBindings.Count != selection.Fields.Count ||
+            !ssa.ExitValues.Keys.ToHashSet<IFieldSymbol>(SymbolEqualityComparer.Default)
+                .SetEquals(projection.FieldBindings.Select(f => f.Field))) return false;
+        for (int i = 0; i < projection.FieldBindings.Count; i++)
+        {
+            var field = projection.FieldBindings[i].Field;
             if (RoslynBehavioralScalarBuilder.ScalarType(field.Type) is not { } type ||
-                !inputs.TryAdd(field.Name, type)) return false;
+                !inputs.TryAdd(selection.Fields[i].FieldName, type)) return false;
+        }
         var names = method.Parameters.Select(p => p.Name)
             .Concat(selection.Fields.Select(f => f.FieldName)).ToArray();
         names[selection.StateOrdinal] = "";
@@ -67,7 +74,10 @@ internal sealed class PackedTransitionBinding
         foreach (var (field, result) in ssa.ExitValues)
         {
             if (!values.TryGetValue(result, out int id)) return false;
-            outputs.Add(field.Name, id);
+            int index = projection.FieldBindings.ToList().FindIndex(binding =>
+                SymbolEqualityComparer.Default.Equals(binding.Field, field));
+            if (index < 0) return false;
+            outputs.Add(selection.Fields[index].FieldName, id);
         }
         return true;
     }

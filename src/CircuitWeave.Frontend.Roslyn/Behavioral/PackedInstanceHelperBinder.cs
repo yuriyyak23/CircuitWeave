@@ -1,0 +1,89 @@
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Operations;
+
+namespace CircuitWeave.Frontend.Roslyn.Behavioral;
+
+internal static class PackedInstanceHelperBinder
+{
+    internal static bool TryRebase(IInvocationOperation invocation, PackedStateLayoutV1 layout,
+        bool instanceRoot, out IReadOnlyList<PackedStateFieldBindingV1> fields) =>
+        TryRebaseReceiver(invocation.Instance, layout, instanceRoot, out fields);
+
+    internal static bool TryRebaseReceiver(IOperation? receiver, PackedStateLayoutV1 layout,
+        bool instanceRoot, out IReadOnlyList<PackedStateFieldBindingV1> fields)
+    {
+        fields = [];
+        var prefix = new List<IFieldSymbol>();
+        IOperation? current = receiver;
+        while (current is not null)
+        {
+            if (current is IParenthesizedOperation parenthesized)
+            {
+                current = parenthesized.Operand;
+                continue;
+            }
+            IFieldSymbol? storage = PackedStateLocation.Storage(current);
+            if (storage is null) break;
+            // A value-returning property or readonly field would invoke a defensive copy.
+            bool writableValue = storage.Type.TypeKind == TypeKind.Struct && !storage.IsReadOnly;
+            bool stableReference = storage.Type is INamedTypeSymbol { TypeKind: TypeKind.Class }
+                && storage.IsReadOnly;
+            if (storage.IsStatic || (!writableValue && !stableReference) ||
+                current is IPropertyReferenceOperation && !stableReference) return false;
+            prefix.Add(storage);
+            current = PackedStateLocation.Receiver(current);
+        }
+        if (!PackedStateLocation.IsRoot(current, layout.StateParameter, instanceRoot)) return false;
+        prefix.Reverse();
+        var rebased = new List<PackedStateFieldBindingV1>();
+        foreach (var binding in layout.Fields)
+        {
+            IReadOnlyList<IFieldSymbol> path = binding.Path ?? [binding.Field];
+            if (path.Count <= prefix.Count || prefix.Where((field, index) =>
+                    !SymbolEqualityComparer.Default.Equals(field, path[index])).Any())
+                continue;
+            rebased.Add(binding with { Path = path.Skip(prefix.Count).ToArray() });
+        }
+        if (rebased.Count == 0) return false;
+        fields = rebased;
+        return true;
+    }
+
+    // The caller must additionally prove that the receiver is a writable,
+    // uniquely identified state location. This check establishes the callee.
+    internal static bool IsExactOwnedTarget(IInvocationOperation invocation, Compilation compilation,
+        Func<SyntaxTree, bool> isPinned, CancellationToken token) =>
+        !invocation.IsVirtual && IsExactOwnedTarget(invocation.TargetMethod, invocation.Instance,
+            compilation, isPinned, token);
+
+    internal static bool IsExactOwnedSetter(IPropertyReferenceOperation property, Compilation compilation,
+        Func<SyntaxTree, bool> isPinned, CancellationToken token) =>
+        property.Arguments.Length == 0 && property.Property.SetMethod is { } setter &&
+        !property.Property.IsVirtual && !property.Property.IsOverride && !property.Property.IsAbstract &&
+        IsExactOwnedTarget(setter, property.Instance, compilation, isPinned, token);
+
+    private static bool IsExactOwnedTarget(IMethodSymbol method, IOperation? receiver,
+        Compilation compilation, Func<SyntaxTree, bool> isPinned, CancellationToken token)
+    {
+        if (receiver is null || method.IsStatic ||
+            method.IsVirtual || method.IsOverride || method.IsAbstract || method.IsGenericMethod ||
+            method.IsExtern || method.IsAsync || method.ReturnsByRef || method.ReturnsByRefReadonly ||
+            method.MethodKind is not (MethodKind.Ordinary or MethodKind.PropertySet) || !method.ReturnsVoid ||
+            (method.ContainingType.TypeKind != TypeKind.Struct &&
+             method.ContainingType.TypeKind != TypeKind.Class) ||
+            method.ContainingType.IsRefLikeType ||
+            !SymbolEqualityComparer.Default.Equals(receiver.Type, method.ContainingType) ||
+            !SymbolEqualityComparer.Default.Equals(method.ContainingAssembly, compilation.Assembly) ||
+            method.Parameters.Any(parameter => parameter.RefKind != RefKind.None ||
+                RoslynBehavioralScalarBuilder.ScalarType(parameter.Type) is null) ||
+            method.DeclaringSyntaxReferences is not [var site] || !isPinned(site.SyntaxTree))
+            return false;
+
+        token.ThrowIfCancellationRequested();
+        return site.GetSyntax(token) is MethodDeclarationSyntax or AccessorDeclarationSyntax &&
+            !method.GetAttributes().Concat(method.ContainingType.GetAttributes())
+            .Concat(method.ContainingAssembly.GetAttributes()).Any(attribute =>
+                attribute.AttributeClass?.ToDisplayString() == "CircuitWeave.Contracts.HwIgnoreAttribute");
+    }
+}
