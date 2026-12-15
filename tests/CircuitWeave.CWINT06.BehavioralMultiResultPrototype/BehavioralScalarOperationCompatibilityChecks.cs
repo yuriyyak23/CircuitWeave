@@ -757,7 +757,7 @@ internal static class BehavioralScalarOperationCompatibilityChecks
             properties.Faults == (BehavioralScalarFaultSemantics.Overflow |
                                   BehavioralScalarFaultSemantics.DivideByZero) &&
             properties.Profiles == BehavioralScalarProfile.None && !properties.HasImplementedHwirMaterialization,
-            "Divide must expose faulting signed-int properties without a timing profile or HWIR claim.");
+            "Divide must expose its fault envelope without a timing profile or HWIR claim.");
         Require(!BehavioralScalarOperationRules.TryGetBinaryOpcode(BinaryOperatorKind.Divide, out _),
             "Roslyn source lowering must not map Divide before its fault-aware materializer exists.");
 
@@ -814,6 +814,40 @@ internal static class BehavioralScalarOperationCompatibilityChecks
             [new(0, "quotient", narrow, "quotient"), new(1, "dividend", narrow, "left16")]);
         Require(!multi.Validate(narrowMulti, out _),
             "Multi-result validator accepted short Divide without an explicit promotion contract.");
+        foreach (BehavioralScalarType unsupportedNarrow in new[]
+        {
+            new BehavioralScalarType("sbyte", 8, true, false),
+            new BehavioralScalarType("byte", 8, false, false),
+            new BehavioralScalarType("ushort", 16, false, false),
+            new BehavioralScalarType("char", 16, false, false)
+        })
+        {
+            BehavioralInstruction[] unsupported =
+            [new("leftNarrow", BehavioralOpcode.Argument, [], unsupportedNarrow, null, Origin, 0),
+             new("rightNarrow", BehavioralOpcode.Argument, [], unsupportedNarrow, null, Origin, 1),
+             new("quotient", BehavioralOpcode.Divide,
+                 ["leftNarrow", "rightNarrow"], unsupportedNarrow, null, Origin)];
+            Refuse(scalar, unsupported, unsupportedNarrow, "quotient",
+                $"Divide {unsupportedNarrow.ClrType} without an explicit promotion contract");
+            RefuseCfg(scalar, unsupported, [unsupportedNarrow, unsupportedNarrow], unsupportedNarrow,
+                "quotient", $"CFG Divide {unsupportedNarrow.ClrType} without an explicit promotion contract");
+            BehavioralMultiResultFunction unsupportedMulti = new("Fixture.InvalidNarrowDivide", SemanticHash,
+                [unsupportedNarrow, unsupportedNarrow], unsupported,
+                [new(0, "quotient", unsupportedNarrow, "quotient"),
+                 new(1, "dividend", unsupportedNarrow, "leftNarrow")]);
+            Require(!multi.Validate(unsupportedMulti, out _),
+                $"Multi-result validator accepted {unsupportedNarrow.ClrType} Divide without promotion.");
+        }
+        BehavioralInstruction wrongResult = quotient with { Type = unsigned };
+        Refuse(scalar, [left, right, wrongResult], unsigned, "quotient",
+            "Divide result type differs from operand type");
+        RefuseCfg(scalar, [left, right, wrongResult], [signed, signed], unsigned, "quotient",
+            "CFG Divide result type differs from operand type");
+        BehavioralMultiResultFunction wrongResultMulti = new("Fixture.InvalidDivideResult", SemanticHash,
+            [signed, signed], [left, right, wrongResult],
+            [new(0, "quotient", unsigned, "quotient"), new(1, "dividend", signed, "left")]);
+        Require(!multi.Validate(wrongResultMulti, out _),
+            "Multi-result validator accepted a Divide result type differing from its operands.");
         BehavioralInstruction[] booleanDivide =
         [new("left", BehavioralOpcode.Argument, [], boolean, null, Origin, 0),
          new("right", BehavioralOpcode.Argument, [], boolean, null, Origin, 1),

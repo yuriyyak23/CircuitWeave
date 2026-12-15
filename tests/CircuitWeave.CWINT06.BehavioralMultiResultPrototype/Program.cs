@@ -14,6 +14,27 @@ using CircuitWeave.Contracts;
 using CircuitWeave.Frontend.Roslyn.Behavioral;
 using CircuitWeave.HWIR;
 
+if (args.Contains("--faulting-helper-only", StringComparer.Ordinal))
+{
+    CSharpCompilation helperFaultCompilation = Compile(
+        CircuitWeave.CWINT06.BehavioralMultiResultPrototype.BehavioralEffectFaultingHelperStateTransitionChecks.Source,
+        out byte[] isolatedHelperFaultPe);
+    CircuitWeave.CWINT06.BehavioralMultiResultPrototype.BehavioralEffectFaultingHelperStateTransitionChecks.Run(
+        helperFaultCompilation, FaultHelperMethod(helperFaultCompilation, "MaybeFail"),
+        FaultHelperMethod(helperFaultCompilation, "Step"), isolatedHelperFaultPe);
+    return;
+}
+if (args.Contains("--partial-helper-fault-only", StringComparer.Ordinal))
+{
+    CSharpCompilation partialFaultCompilation = Compile(
+        CircuitWeave.CWINT06.BehavioralMultiResultPrototype.BehavioralEffectPartialHelperFaultTransitionChecks.Source,
+        out byte[] isolatedPartialFaultPe);
+    CircuitWeave.CWINT06.BehavioralMultiResultPrototype.BehavioralEffectPartialHelperFaultTransitionChecks.Run(
+        partialFaultCompilation, PartialFaultHelperMethod(partialFaultCompilation, "MaybeFail"),
+        PartialFaultHelperMethod(partialFaultCompilation, "Step"), isolatedPartialFaultPe);
+    return;
+}
+
 if (args.Contains("--memory-join-only", StringComparer.Ordinal))
 {
     CircuitWeave.CWINT06.BehavioralMultiResultPrototype.BehavioralEffectMemoryJoinChecks.Run();
@@ -41,6 +62,11 @@ if (args.Contains("--state-transition-events-only", StringComparer.Ordinal))
 if (args.Contains("--divide-fault-only", StringComparer.Ordinal))
 {
     CircuitWeave.CWINT06.BehavioralMultiResultPrototype.BehavioralEffectNumericDivideFaultTransitionChecks.Run();
+    return;
+}
+if (args.Contains("--scalar-operation-compatibility-only", StringComparer.Ordinal))
+{
+    CircuitWeave.CWINT06.BehavioralMultiResultPrototype.BehavioralScalarOperationCompatibilityChecks.Run();
     return;
 }
 if (args.Contains("--typed-packed-state-only", StringComparer.Ordinal))
@@ -337,6 +363,18 @@ public static class Fixture
 CircuitWeave.CWINT06.BehavioralMultiResultPrototype.BehavioralEffectCaughtHelperFaultCfgChecks.Run(
     caughtHelperFaultCompilation, Method(caughtHelperFaultCompilation, "MaybeFail"),
     Method(caughtHelperFaultCompilation, "Tick"), caughtHelperFaultPe);
+var faultingHelperCompilation = Compile(
+    CircuitWeave.CWINT06.BehavioralMultiResultPrototype.BehavioralEffectFaultingHelperStateTransitionChecks.Source,
+    out byte[] helperFaultPe);
+CircuitWeave.CWINT06.BehavioralMultiResultPrototype.BehavioralEffectFaultingHelperStateTransitionChecks.Run(
+    faultingHelperCompilation, FaultHelperMethod(faultingHelperCompilation, "MaybeFail"),
+    FaultHelperMethod(faultingHelperCompilation, "Step"), helperFaultPe);
+var partialFaultingHelperCompilation = Compile(
+    CircuitWeave.CWINT06.BehavioralMultiResultPrototype.BehavioralEffectPartialHelperFaultTransitionChecks.Source,
+    out byte[] partialHelperFaultPe);
+CircuitWeave.CWINT06.BehavioralMultiResultPrototype.BehavioralEffectPartialHelperFaultTransitionChecks.Run(
+    partialFaultingHelperCompilation, PartialFaultHelperMethod(partialFaultingHelperCompilation, "MaybeFail"),
+    PartialFaultHelperMethod(partialFaultingHelperCompilation, "Step"), partialHelperFaultPe);
 var multiTargetStateJoinCompilation = Compile("""
 public static class Fixture
 {
@@ -570,6 +608,12 @@ static CSharpCompilation Compile(string source, out byte[] pe)
 
 static IMethodSymbol Method(CSharpCompilation compilation, string name) =>
     compilation.GetTypeByMetadataName("Fixture")!.GetMembers(name).OfType<IMethodSymbol>().Single();
+
+static IMethodSymbol FaultHelperMethod(CSharpCompilation compilation, string name) =>
+    compilation.GetTypeByMetadataName("FaultFixture")!.GetMembers(name).OfType<IMethodSymbol>().Single();
+
+static IMethodSymbol PartialFaultHelperMethod(CSharpCompilation compilation, string name) =>
+    compilation.GetTypeByMetadataName("PartialFaultFixture")!.GetMembers(name).OfType<IMethodSymbol>().Single();
 
 static IEnumerable<IOperation> DescendantsAndSelf(IOperation operation)
 {

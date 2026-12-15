@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Numerics;
 using System.Runtime.Loader;
 using System.Security.Cryptography;
 using System.Text;
@@ -103,12 +104,13 @@ internal static class BehavioralEffectNumericDivideFaultTransitionChecks
                 try { sourceReturn = source(ref initialSourceState, divisor, enable); }
                 catch (Exception exception) { sourceException = exception; }
 
-                string? expectedFault = enable
-                    ? divisor == 0 ? "System.DivideByZeroException"
-                    : dividend == int.MinValue && divisor == -1 ? "System.OverflowException"
-                    : null
+                BigInteger quotient = divisor == 0 ? BigInteger.Zero : (BigInteger)dividend / divisor;
+                string? expectedFault = !enable ? null
+                    : divisor == 0 ? "System.DivideByZeroException"
+                    : quotient < int.MinValue || quotient > int.MaxValue ? "System.OverflowException"
                     : null;
-                int expected = enable && expectedFault is null ? dividend / divisor : dividend;
+                int expected = enable && expectedFault is null
+                    ? (int)quotient : dividend;
                 var inputState = new Dictionary<string, object>(StringComparer.Ordinal) { [Target] = dividend };
                 bool accepted = validator.TryEvaluateWithMemory(model, inputState,
                     new Dictionary<string, IReadOnlyList<object>>(StringComparer.Ordinal),
@@ -160,7 +162,8 @@ internal static class BehavioralEffectNumericDivideFaultTransitionChecks
                     new Dictionary<string, object>(StringComparer.Ordinal)
                         { ["input.divisor"] = divisor, ["input.enable"] = true },
                     out BehavioralEffectEvaluation? result, out _, out _);
-                Require(accepted && result!.ReturnValue is int value && value != dividend / divisor,
+                int independentExpected = (int)((BigInteger)dividend / divisor);
+                Require(accepted && result!.ReturnValue is int value && value != independentExpected,
                     $"Independent oracle did not detect the {name} mutation.");
             }
         }

@@ -119,13 +119,16 @@ internal sealed record BehavioralEffectMemoryAliasProof(string LeftTargetId, str
     BehavioralEffectAliasDisposition Disposition);
 
 internal sealed record BehavioralEffectFault(string Kind, string? TargetId, int? Index,
-    string? OperationId = null)
+    string? OperationId = null, string? HelperSymbol = null)
 {
     public BehavioralEffectFault(string kind, string targetId, int index)
         : this(kind, targetId, index, null) { }
 
     public static BehavioralEffectFault ForCompute(string kind, string operationId) =>
         new(kind, null, null, operationId);
+
+    public static BehavioralEffectFault ForHelper(string kind, string operationId, string helperSymbol) =>
+        new(kind, null, null, operationId, helperSymbol);
 }
 
 internal enum BehavioralEffectAliasDisposition
@@ -233,6 +236,7 @@ internal enum BehavioralEffectComputeOpcode
     ZeroExtendU8ToI32,
     TruncateI32ToU16Unchecked,
     IncrementU16Unchecked,
+    IncrementU16FaultOnZero,
     TruncateU16ToU8Unchecked,
     BooleanNot
 }
@@ -598,7 +602,9 @@ internal sealed class BehavioralEffectTransitionPrototypeValidator(BehavioralHel
         List<string> operationTrace = [];
         BehavioralEffectEvaluation FaultSnapshot(string pathId, BehavioralEffectFault explicitFault)
         {
-            operationTrace.Add(explicitFault.OperationId is { } operationId
+            operationTrace.Add(explicitFault.HelperSymbol is { } helperSymbol && explicitFault.OperationId is { } helperOperationId
+                ? $"Fault:{explicitFault.Kind}:Helper:{helperSymbol}:{helperOperationId}"
+                : explicitFault.OperationId is { } operationId
                 ? $"Fault:{explicitFault.Kind}:Compute:{operationId}"
                 : $"Fault:{explicitFault.Kind}:{explicitFault.TargetId}[{explicitFault.Index}]");
             Dictionary<string, IReadOnlyList<object>> memorySnapshot = memoryTargets.Values.ToDictionary(
@@ -735,6 +741,8 @@ internal sealed class BehavioralEffectTransitionPrototypeValidator(BehavioralHel
                         computedValue.Kind != BehavioralEffectValueKind.Computed ||
                         available.Contains(compute.ResultValueId) || !computeDefinitions.Add(compute.ResultValueId) ||
                         !compute.OperandValueIds.All(available.Contains) ||
+                        compute.Opcode == BehavioralEffectComputeOpcode.IncrementU16FaultOnZero &&
+                            operation is not BehavioralHelperCall ||
                         !ComputeTypesMatch(compute, values))
                         return Fail("Compute opcode, ordered operands, or result definition/type is invalid.", out reason);
                     available.Add(compute.ResultValueId);
@@ -978,13 +986,22 @@ internal sealed class BehavioralEffectTransitionPrototypeValidator(BehavioralHel
             switch (operation is BehavioralHelperCall call ? helper?.Resolve(call) : operation)
             {
                 case BehavioralEffectCompute compute:
+                    if (operation is BehavioralHelperCall invoked)
+                        operationTrace.Add($"Helper:{invoked.Symbol}:{invoked.Fault}");
                     bool computedSuccessfully = Compute(compute.Opcode, compute.OperandValueIds, values,
                         compute.ResultValueId, out object? computed, out fault);
                     if (!computedSuccessfully)
                     {
                         if (fault is { } computeFault)
                         {
-                            operationTrace.Add($"ComputeFault:{compute.Opcode}:{compute.ResultValueId}:{computeFault.Kind}");
+                            if (operation is BehavioralHelperCall helperCall)
+                            {
+                                fault = BehavioralEffectFault.ForHelper(computeFault.Kind,
+                                    compute.ResultValueId, helperCall.Symbol);
+                                operationTrace.Add($"HelperFault:{helperCall.Symbol}:{compute.ResultValueId}:{computeFault.Kind}");
+                            }
+                            else
+                                operationTrace.Add($"ComputeFault:{compute.Opcode}:{compute.ResultValueId}:{computeFault.Kind}");
                             refusal = null;
                             return false;
                         }
@@ -994,8 +1011,6 @@ internal sealed class BehavioralEffectTransitionPrototypeValidator(BehavioralHel
                         !RuntimeTypeMatches(valueDefinitions[compute.ResultValueId].Type, computed) ||
                         !values.TryAdd(compute.ResultValueId, computed))
                         return Fail("Compute operation could not define its typed result.", out refusal);
-                    if (operation is BehavioralHelperCall invoked)
-                        operationTrace.Add($"Helper:{invoked.Symbol}:{invoked.Fault}");
                     operationTrace.Add($"Compute:{compute.Opcode}:{compute.ResultValueId}");
                     break;
 
@@ -1114,6 +1129,8 @@ internal sealed class BehavioralEffectTransitionPrototypeValidator(BehavioralHel
                 values[operands[0]].Type == Int && result == U16,
             BehavioralEffectComputeOpcode.IncrementU16Unchecked => operands.Count == 1 &&
                 values[operands[0]].Type == U16 && result == U16,
+            BehavioralEffectComputeOpcode.IncrementU16FaultOnZero => operands.Count == 1 &&
+                values[operands[0]].Type == U16 && result == U16,
             BehavioralEffectComputeOpcode.TruncateU16ToU8Unchecked => operands.Count == 1 &&
                 values[operands[0]].Type == U16 && result == U8,
         BehavioralEffectComputeOpcode.BooleanNot => operands.Count == 1 &&
@@ -1178,6 +1195,15 @@ internal sealed class BehavioralEffectTransitionPrototypeValidator(BehavioralHel
             case BehavioralEffectComputeOpcode.IncrementU16Unchecked when operandIds.Count == 1 &&
                 values.TryGetValue(operandIds[0], out object? word) && word is ushort wordValue:
                 result = unchecked((ushort)(wordValue + 1));
+                return true;
+            case BehavioralEffectComputeOpcode.IncrementU16FaultOnZero when operandIds.Count == 1 &&
+                values.TryGetValue(operandIds[0], out object? faultingWord) && faultingWord is ushort faultingWordValue:
+                if (faultingWordValue == 0)
+                {
+                    fault = BehavioralEffectFault.ForCompute("System.InvalidOperationException", resultValueId);
+                    return false;
+                }
+                result = unchecked((ushort)(faultingWordValue + 1));
                 return true;
             case BehavioralEffectComputeOpcode.TruncateU16ToU8Unchecked when operandIds.Count == 1 &&
                 values.TryGetValue(operandIds[0], out object? narrow) && narrow is ushort wordToNarrow:
