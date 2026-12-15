@@ -13,3 +13,7 @@ The mapped managed smoke projects passed, including P05 after the implicit const
 Snapshot audit passed with 36 rows and unchanged matrix SHA. Live audit exited 1 with P15E_OWNERSHIP for docs/README.md. HEAD f67478d44491bcbbc650ab4ba320587339a09750 combines P15 and non-P15 changes while origin/master remains 820f5cba7324725b97ed233616324e2275d9dec0. The ownership gate requires an isolated P15 review branch or the mixed commit to be merged into the tracked main reference. No baseline or gate was changed for this recheck.
 
 At subsequent HEAD fb642cc78477403ded002082a55b646dcaf16a37 the snapshot audit again passed and the live gate again refused P15E_OWNERSHIP for docs/README.md. Main remained 820f5cb locally. The mixed-commit ownership condition remains open.
+
+## Latest live replay
+
+After the packed null-input correction, snapshot and live P15 audits both exited 0 with 36 rows and matrix SHA-256 13d035355d33576cebb8bed63c4a6fecd3d87d4f9c128ce9948c1eccba0b6e93. The 15 unit tests passed. The earlier ownership refusal above remains historical.

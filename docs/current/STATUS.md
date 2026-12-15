@@ -29,3 +29,7 @@ Release multi-result build and full hosted suite passed after the storage and co
 Actual8080 ADC через свежий полный capture → BIR → HWIR → RTL → publication → UIv2 остаётся NotRun. Прежние GetLow/GetHigh/GetValue и synthetic ALU8080 evidence сохраняют исходную область.
 
 [Открытые задачи](../TODO.md) · [План](../roadmap/unified-refactoring/README.md) · [Исторический срез](../archive/2026-12-16/current/STATUS.md)
+
+### Последняя проверка P15
+
+Snapshot и live audit прошли 36 строк, exit 0. Все 15 unit tests прошли. Исторический отказ ownership сохранён в [receipt](STATUS-recheck-2026-12-16-p15.md). Межпроектный replay дополнен отказами для null полей packed.

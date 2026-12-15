@@ -22,19 +22,23 @@ dotnet tests/CircuitWeave.PackedInterop/bin/Release/net11.0/CircuitWeave.PackedI
 
 ## Replay pins
 
-Temporary local output at C:/Users/Yuriy/AppData/Local/Temp/cw-packed-qb0jeiiz.rpl. Core semantic digest 27f55ae054c49e1b44ae953e7688d6ab657dda849c2ca125be367bf729615c05. Studio snapshot a40d1cb95bf885afa6270928edc9234f17a4baac3f85c57e5dbaabc93ae2034b. The stable manifest records all artifact lengths and digests. These bytes have no independent custody claim.
+Temporary local output at C:/Users/Yuriy/AppData/Local/Temp/cw-packed-felfvv02.bt4. Core semantic digest 27f55ae054c49e1b44ae953e7688d6ab657dda849c2ca125be367bf729615c05. Studio snapshot e5a566ed9ed5dec8867200a2978becf617f650e134eaec7a24e8a93408e05093. The stable manifest records all artifact lengths and digests. These bytes have no independent custody claim.
 
 | File | Bytes | SHA-256 |
 |---|---:|---|
-| producer.sources | 44298 | e5def8910e36c0423d03c6d7bb50a487c574431d21575dfacd80b723669fb535 |
+| producer.sources | 44298 | 10ae5df6d24b5c0d852e7b13c4f7dbba1d20ac3a85af4ff54dcb818199e22c88 |
 | request.json | 25270199 | a25d4e8e8dc313b2c2bc131130f02e9d99207d5cfc79ba669c879e07f26825eb |
-| response.json | 690 | bd79bd5928a60632421043b8fbcd1c96024ff884c93065c8274ae5d7977cdf09 |
+| response.json | 690 | d13e0ac721af8a59c05424eb978efcb63f27b195261140ed5693a7529e075d6e |
 | v1.json | 685 | 1f37759ee169373090c1f10e9693a29b75f7d14529f1d9efe38dccee872529de |
 | v2.json | 835 | b2742e6592fcd163fff81f316ae3cc1f40e25694c19d43d3f372798b07771aa2 |
 | v3.json | 897 | 623cafa1bfbbf665d391595bd206bfe1c1d3bddb712e3b3beb5fd743ca02829e |
-| studio.project.json | 3443 | 36370a13f2f05129c6d16ecc08ef6f0a696cac24e8e1c9047ba7cc5d8e80cbc0 |
-| transition-provenance.json | 2859 | b49960a34688dad4025f86f93da38e566885a7a210b26e34133715e1a1cf552c |
+| studio.project.json | 3443 | 4af290984c24e17ed8fe5d65dfe7ce617d0d3f2c290dfb5eb9e5776b05b6cefb |
+| transition-provenance.json | 2859 | f228f56cbeb0fac87ac54575a0034d429183f2cc9e17e476124df20ee3c361f9 |
 | transition.hwir.json | 10966 | 48d9e08a324ac0b8f79d2e5da274ad974a75508df5e280c3da5202a7b1210288 |
-| CircuitWeave.Cli.dll | 2267136 | 5caf0bfad78c89b742596ec6cd22fa5a4a58b018996167e886973870085a62fe |
+| CircuitWeave.Cli.dll | 2267136 | 3b0b815dc22b91106183984baf11fa9c5070ae7e92dd8f2d2c854e890a0b9ffb |
 | HardwareBridge.CSharpCapture.dll | 397312 | 786ff9c6ede9ea60abfd604b0d63e062a2b9db333c824abe317be48a22526ed7 |
 | CircuitWeave.Studio.Integration.dll | 1399296 | aba5517fe27cbe1805ddda73c983777f99d02bfab328f3caa3fd41607a16751d |
+
+## 2026-12-16 · malformed packed inputs and build references
+
+Core rejects a null semantic ID before dereferencing it. Cross-project replay exited 0 with null semantic ID, selection, output ports and register controls refused. HardwareBridge V2 contract project now references the production capture project and includes the real Csc and graph test helpers. Release build passed with zero warnings and errors. The full V2 runner reached the owned-workspace symlink test and failed because Windows denied symlink creation. A privileged Windows or Linux runner is required for that test.
