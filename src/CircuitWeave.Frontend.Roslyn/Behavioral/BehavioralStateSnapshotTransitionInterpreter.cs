@@ -117,7 +117,11 @@ internal static class BehavioralStateSnapshotTransitionInterpreter
                         value = (ulong)constant;
                         break;
                     case BehavioralOpcode.RomRead:
-                        return Refuse("ROM reads require their separate versioned execution contract.");
+                        if (!values.TryGetValue(instruction.Operands[0], out ulong address) ||
+                            address >= (ulong)instruction.RomWords.Length)
+                            return Refuse("The ROM address is unavailable or outside its immutable contents.");
+                        value = (ulong)instruction.RomWords[(int)address];
+                        break;
                     default:
                         try
                         {

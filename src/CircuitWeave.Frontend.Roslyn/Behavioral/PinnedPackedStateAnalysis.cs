@@ -61,7 +61,9 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 (state.RefKind == RefKind.None && type.TypeKind != TypeKind.Class) ||
                 (state.RefKind != RefKind.None && type.TypeKind != TypeKind.Struct) ||
                 method.Parameters.Any(p => p.Ordinal != state.Ordinal && (p.RefKind != RefKind.None ||
-                    Behavioral.RoslynBehavioralScalarBuilder.ScalarType(p.Type) is null)))
+                    Behavioral.RoslynBehavioralScalarBuilder.ScalarType(p.Type) is null &&
+                    (selection.ReceiverDomain != PackedStateSelectionV1.NonNullSelectedPaths ||
+                     p.Type.TypeKind != TypeKind.Class))))
                 return Reject("Expected one exact source-owned state parameter with ordinary scalar inputs.");
             // Explicit field offsets can alias even when the requested hardware slices do not.
             // Independent SSA versions are sound only for disjoint CLR storage.
@@ -102,6 +104,14 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 owner.Compilation.GetSemanticModel(syntax.SyntaxTree).GetOperation(syntax, cancellationToken)
                     is not IMethodBodyOperation body)
                 return Reject("The selected source method has no owned Roslyn body.");
+            // Preserve source ordinals and reject any use, including a capture in a nested body.
+            foreach (var reference in body.DescendantsAndSelf().OfType<IParameterReferenceOperation>())
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!SymbolEqualityComparer.Default.Equals(reference.Parameter, state) &&
+                    reference.Parameter.Type.TypeKind == TypeKind.Class)
+                    return Reject("An additional object input requires a proven unused formal.");
+            }
             return RoslynPackedStateProjection.Analyze(owner.Compilation, method, body,
                 new(type, state, selection.PackedWidth, fields.AsReadOnly())
                 {

@@ -300,7 +300,8 @@ internal static partial class CSharpHlsProduceCommand
                 var validation = new BoundedRoslynHardwareFrontend(parsed.Inputs).ExtractPackedClockedTransition(
                     direct.Selection, direct.OutputPorts, direct.SemanticId, clock, toolchain,
                     request.SourceIdentity.Repository, request.SourceIdentity.Commit, out var directWrites,
-                    registerControls: direct.RegisterControls);
+                    registerControls: direct.RegisterControls, returnPort: direct.ReturnPort,
+                    expectedReturnType: request.Root.ReturnType);
                 return PublishTransition(validation, null, directWrites, request, parsed, Sha(bytes),
                     producerImageSha256!, producerSourceSnapshotSha256!, args[7], emit, captureSupplements);
             }

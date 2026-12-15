@@ -51,7 +51,7 @@ internal sealed class BehavioralScalarExpressionLowerer(
                     throw new BehavioralExpressionRefusalException("Packed state field type changed during lowering.");
                 return stateValue;
             case IPropertyReferenceOperation property when stateValues is not null &&
-                PackedStateLocation.PropertyStorage(property.Property) is { } backing &&
+                PackedStateLocation.Storage(property) is { } backing &&
                 stateValues.TryGetValue(backing, out string? backingValue):
                 return backingValue;
             case IPropertyReferenceOperation property when stateValues is not null &&

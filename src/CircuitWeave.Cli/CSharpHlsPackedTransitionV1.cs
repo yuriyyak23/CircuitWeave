@@ -12,7 +12,8 @@ public sealed record CSharpHlsPackedTransitionV1(string Schema, string ModuleNam
     string ClockPort, string ResetPort, string? ResetBits, string EnablePort,
     PackedStateSelectionV1 Selection, IReadOnlyDictionary<string, string> OutputPorts,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    IReadOnlyDictionary<string, HwPackedRegisterControl>? RegisterControls = null)
+    IReadOnlyDictionary<string, HwPackedRegisterControl>? RegisterControls = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ReturnPort = null)
 {
     public const string Profile = "hwp-packed-transition-v1";
     public const string ContractSchema = "circuitweave.packed-transition/v1";
@@ -53,7 +54,9 @@ public sealed record CSharpHlsPackedTransitionV1(string Schema, string ModuleNam
             contract.OutputPorts is null || contract.OutputPorts.Count != selection.Fields.Count ||
             string.IsNullOrWhiteSpace(selection.AssemblyName) || string.IsNullOrWhiteSpace(selection.SourcePath) ||
             !inputs.MatchesSourcePin(selection.AssemblyName, selection.SourcePath, selection.SourceSha256) ||
-            (uint)selection.StateOrdinal >= root.ParameterTypes.Count || root.ReturnType != "System.Void" ||
+            (uint)selection.StateOrdinal >= root.ParameterTypes.Count ||
+            (root.ReturnType == "System.Void" ? contract.ReturnPort is not null :
+                !objectState || contract.ReturnPort is null || !Reserve(contract.ReturnPort)) ||
             intent.ResultWidth != selection.PackedWidth || intent.Signedness != "unsigned")
             throw new InvalidDataException("Packed-state layout, signature, controls or source pin are invalid.");
         var parameters = root.ParameterTypes.ToArray();
@@ -61,12 +64,19 @@ public sealed record CSharpHlsPackedTransitionV1(string Schema, string ModuleNam
         string id = $"M:{root.MetadataType}.{root.Member}({string.Join(",", parameters)})";
         if (selection.MethodDocumentationId != id || id.Length > 2048)
             throw new InvalidDataException("Packed-state method does not match its exact parameter signature.");
+        var enables = new HashSet<string>(StringComparer.Ordinal) { contract.EnablePort };
+        var occupied = new bool[selection.PackedWidth];
         foreach (var field in selection.Fields)
         {
             if (field is null || string.IsNullOrEmpty(field.FieldName) ||
+                field.Width is < 1 or > 64 || field.LeastSignificantBit < 0 ||
+                field.LeastSignificantBit > occupied.Length - field.Width ||
                 !field.FieldName.Split('.').All(Name) || !Reserve(field.PhysicalName) ||
                 !contract.OutputPorts.TryGetValue(field.FieldName, out var output) || !Reserve(output))
                 throw new InvalidDataException("Every packed field needs one distinct output.");
+            var slice = occupied.AsSpan(field.LeastSignificantBit, field.Width);
+            if (slice.Contains(true)) throw new InvalidDataException("Packed state fields overlap.");
+            slice.Fill(true);
             if (contract.RegisterControls is null)
             {
                 if (field.Width != contract.ResetBits!.Length)
@@ -74,7 +84,7 @@ public sealed record CSharpHlsPackedTransitionV1(string Schema, string ModuleNam
             }
             else if (!contract.RegisterControls.TryGetValue(field.FieldName, out var control) ||
                      control is null || !Bits(control.ResetBits) || field.Width != control.ResetBits.Length ||
-                     (control.EnablePort is not null && !Name(control.EnablePort)))
+                     (control.EnablePort is { } signal && enables.Add(signal) && !Reserve(signal)))
                 throw new InvalidDataException("Each register requires reset bits of its exact width and an optional enable name.");
         }
         if (contract.RegisterControls is not null && contract.RegisterControls.Count != selection.Fields.Count)

@@ -1,5 +1,6 @@
 using System.Numerics;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Operations;
 
 namespace CircuitWeave.Frontend.Roslyn.Behavioral;
@@ -37,6 +38,8 @@ internal static class OwnedConstantLookup
         var creation = source as IArrayCreationOperation;
         if (source is ILocalReferenceOperation local && tables is not null)
             tables.TryGetValue(local.Local, out creation);
+        if (source is IFieldReferenceOperation field)
+            creation = ReadPrivateTable(field);
         if (!TryReadTable(creation, out var array, out var values) ||
             read.Indices is not [var address] ||
             !SymbolEqualityComparer.Default.Equals(read.Type, array.ElementType) ||
@@ -46,6 +49,52 @@ internal static class OwnedConstantLookup
         elements = values;
         maximumIndex = (int)bound;
         return true;
+    }
+
+    // Restrict the proof to one complete source type in the already owned helper tree.
+    // Every reference must consume an element as a value. Even readonly arrays can escape.
+    private static IArrayCreationOperation? ReadPrivateTable(IFieldReferenceOperation reference)
+    {
+        var field = reference.Field;
+        var owner = field.ContainingType;
+        if (reference.SemanticModel is not { } model || !field.IsStatic || field.IsVolatile ||
+            field.DeclaredAccessibility != Accessibility.Private || field.IsImplicitlyDeclared ||
+            field.Type is not IArrayTypeSymbol || owner.ContainingType is not null || !owner.IsStatic ||
+            owner.IsGenericType || owner.DeclaringSyntaxReferences is not [var site] ||
+            site.SyntaxTree != model.SyntaxTree || site.GetSyntax() is not TypeDeclarationSyntax declaration ||
+            field.DeclaringSyntaxReferences is not [var storage] ||
+            storage.GetSyntax() is not VariableDeclaratorSyntax { Initializer: { } initializer } ||
+            owner.StaticConstructors.Any(constructor => !constructor.IsImplicitlyDeclared) ||
+            owner.GetMembers().OfType<IFieldSymbol>().Any(other => other.IsStatic && !other.IsConst &&
+                !SymbolEqualityComparer.Default.Equals(other, field)) ||
+            field.GetAttributes().Any(attribute => attribute.AttributeClass?.ToDisplayString() ==
+                "CircuitWeave.Contracts.HwIgnoreAttribute") ||
+            model.GetOperation(initializer) is not IFieldInitializerOperation
+                { Value: IArrayCreationOperation creation } || !TryReadTable(creation, out _, out _))
+            return null;
+
+        int remaining = 65536;
+        foreach (var syntax in declaration.DescendantNodes())
+        {
+            if (--remaining < 0) return null;
+            if (syntax is not IdentifierNameSyntax name || name.Identifier.ValueText != field.Name) continue;
+            var symbol = model.GetSymbolInfo(name);
+            if (symbol.Symbol is null) return null;
+            if (!SymbolEqualityComparer.Default.Equals(symbol.Symbol, field)) continue;
+            ExpressionSyntax access = name.Parent is MemberAccessExpressionSyntax member && member.Name == name
+                ? member : name;
+            if (access.Parent is not ElementAccessExpressionSyntax element || element.Expression != access ||
+                model.GetOperation(element) is not IArrayElementReferenceOperation
+                    { ArrayReference: IFieldReferenceOperation selected } read ||
+                !SymbolEqualityComparer.Default.Equals(selected.Field, field))
+                return null;
+            // These consumers cannot expose the element's address or modify the array.
+            if (read.Parent is not (IBinaryOperation { OperatorMethod: null } or
+                IConversionOperation { OperatorMethod: null, Conversion.IsNumeric: true } or
+                IUnaryOperation { OperatorMethod: null }))
+                return null;
+        }
+        return creation;
     }
 
     internal static bool TryReadTable(IArrayCreationOperation? creation,

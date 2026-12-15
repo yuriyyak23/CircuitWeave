@@ -151,13 +151,15 @@ internal static class BehavioralStateEquation
     // Explicit target overload for a bounded pure packed transition. The compatibility
     // binder above remains single-block; this overload also admits acyclic typed CFG joins.
     internal static BehavioralFunctionBoundary BindPackedResults(BehavioralFunctionBoundary values,
-        int dataCount, IReadOnlyList<BehavioralStateTarget> targets, CancellationToken token)
+        int dataCount, IReadOnlyList<BehavioralStateTarget> targets, CancellationToken token,
+        bool hasScalarReturn = false)
     {
         ArgumentNullException.ThrowIfNull(values);
         ArgumentNullException.ThrowIfNull(targets);
         if (values.Results is null || values.Parameters is null || dataCount is < 0 or > 64 ||
             values.Results.Count is < 1 or > 16 ||
-            targets.Count != values.Results.Count || values.Parameters.Count != dataCount + targets.Count ||
+            targets.Count < 1 || targets.Count + (hasScalarReturn ? 1 : 0) != values.Results.Count ||
+            values.Parameters.Count != dataCount + targets.Count ||
             targets.Count > 16 ||
             values.Body is null || values.Body.Blocks is null || values.Body.BlockArguments is null ||
             values.Selectors is null || values.Selectors.Any(selector => selector is null) ||
@@ -352,12 +354,8 @@ internal static class BehavioralStateEquation
                 if (instruction.Opcode == BehavioralOpcode.Argument) continue;
                 if (instruction.Operands.Any(operand => !available.Contains(operand) ||
                         !valueTypeById.ContainsKey(operand)) ||
-                    !BehavioralScalarOperationRules.TryGetProperties(instruction.Opcode, out var properties) ||
-                    properties is not { Effects: BehavioralScalarEffectKind.None,
-                        Faults: BehavioralScalarFaultSemantics.None, HasImplementedHwirMaterialization: true } ||
-                    !instruction.RomWords.IsDefaultOrEmpty ||
-                    !BehavioralScalarOperationRules.HasValidSignature(instruction.Opcode,
-                        instruction.Operands.Select(operand => valueTypeById[operand]).ToArray(), instruction.Type) ||
+                    !BehavioralScalarOperationRules.IsExecutableInstruction(instruction,
+                        instruction.Operands.Select(operand => valueTypeById[operand]).ToArray()) ||
                     instruction.Opcode == BehavioralOpcode.Convert &&
                         (instruction.ConversionKind is not { } conversion || instruction.Operands.Count != 1 ||
                          !BehavioralScalarOperationRules.IsConversionSignature(

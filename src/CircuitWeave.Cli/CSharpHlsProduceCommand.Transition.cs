@@ -78,12 +78,25 @@ internal static partial class CSharpHlsProduceCommand
                 "ram-transition.json", Convert.FromBase64String(request.Companion.Base64), request.Companion.Sha256));
         if (rtl is not null)
             supplements.Add(new("transition-rtl", StudioArtifactKind.SystemVerilog, "transition.sv", rtl, rtlPin!));
-        // The companion route has a stable root ID. Direct contracts currently do not carry one.
-        if (parsed.SelectedRoot is { } root)
+        var root = parsed.SelectedRoot;
+        var selection = direct?.Selection;
+        if (root is not null || selection is not null || ram is not null)
         {
-            var entry = new CSharpHlsDesignIndexEntryV1(root.RootId, "CandidateHwirPublished", "CWHLS0000",
-                "Transition HWIR candidate validated.", null, root.SourcePath, root.SourceSha256,
-                root.DeclarationStart, root.DeclarationLength, module.Name,
+            // Catalog identity follows the selected declaration across runs. Exact source and
+            // generated artifact bytes are separately pinned by the entry and the snapshot.
+            string rootId = root?.RootId ?? (selection is null ? "ram-" : "packed-") +
+                Sha(JsonSerializer.SerializeToUtf8Bytes(new
+                {
+                    assembly = selection?.AssemblyName ?? ram!.AssemblyName,
+                    selector = request.Root,
+                    stateOrdinal = selection?.StateOrdinal,
+                    refKind = selection?.StateRefKind.ToString()
+                }));
+            var entry = new CSharpHlsDesignIndexEntryV1(rootId, "CandidateHwirPublished", "CWHLS0000",
+                "Transition HWIR candidate validated.", ram?.SymbolSha256,
+                root?.SourcePath ?? selection?.SourcePath ?? ram?.SourcePath,
+                root?.SourceSha256 ?? selection?.SourceSha256 ?? ram?.SourceSha256,
+                root?.DeclarationStart, root?.DeclarationLength, module.Name,
                 "transition-design", digest, digest, design.CanonicalDigest,
                 RtlStatus: rtl is null ? "NotRun" : "CandidateOnly", RtlMapping: "Unmapped",
                 RtlArtifactId: rtl is null ? null : "transition-rtl", RtlArtifactSha256: rtlPin,
@@ -92,7 +105,7 @@ internal static partial class CSharpHlsProduceCommand
                 Diagnostics: BoundDiagnostics(design.Diagnostics, out bool truncated), DiagnosticsTruncated: truncated,
                 SourceHwirMappings: []);
             var index = new CSharpHlsDesignIndexV1(CSharpHlsDesignIndexCodecV1.Schema,
-                parsed.SnapshotDigest!, request.Companion.Sha256, root.RootId, [entry]);
+                parsed.SnapshotDigest!, request.Companion.Sha256, rootId, [entry]);
             byte[] indexBytes = CSharpHlsDesignIndexCodecV1.Serialize(index);
             supplements.Add(new("csharp-hls-design-index", StudioArtifactKind.CandidateRunProvenance,
                 "csharp-hls-design-index.json", indexBytes, Sha(indexBytes)));

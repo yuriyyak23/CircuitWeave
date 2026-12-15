@@ -70,6 +70,8 @@ internal static class BehavioralScalarOperationRules
             properties.Faults != BehavioralScalarFaultSemantics.None)
             return false;
 
+        if (instruction.Opcode != BehavioralOpcode.RomRead && !instruction.RomWords.IsDefaultOrEmpty)
+            return false;
         if (instruction.Opcode == BehavioralOpcode.Convert)
             return operands.Count == 1 && instruction.ConversionKind is { } conversion &&
                 IsConversionSignature(operands[0], instruction.Type, conversion, allowBooleanBitConversion: true);
@@ -79,7 +81,8 @@ internal static class BehavioralScalarOperationRules
 
         return instruction.Opcode != BehavioralOpcode.RomRead ||
             !instruction.RomWords.IsDefaultOrEmpty && instruction.RomWords.Length <= 256 &&
-            (operands[0].Width >= 8 || instruction.RomWords.Length <= 1 << operands[0].Width);
+            (operands[0].Width >= 8 || instruction.RomWords.Length <= 1 << operands[0].Width) &&
+            instruction.RomWords.All(word => word >= 0 && word < (System.Numerics.BigInteger.One << instruction.Type.Width));
     }
 
     public static bool TryGetBinaryOpcode(BinaryOperatorKind kind, out BehavioralOpcode opcode)

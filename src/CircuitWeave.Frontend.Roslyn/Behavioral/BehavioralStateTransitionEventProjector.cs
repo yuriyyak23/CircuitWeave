@@ -6,7 +6,10 @@ internal abstract record BehavioralStateTransitionEvent;
 internal sealed record BehavioralStateReadEvent(string State, int Version, string Value,
     BehavioralScalarType Type) : BehavioralStateTransitionEvent;
 internal sealed record BehavioralComputeEvent(string Result, BehavioralOpcode Opcode,
-    IReadOnlyList<string> Operands, BehavioralScalarType Type) : BehavioralStateTransitionEvent;
+    IReadOnlyList<string> Operands, BehavioralScalarType Type) : BehavioralStateTransitionEvent
+{
+    public System.Collections.Immutable.ImmutableArray<System.Numerics.BigInteger> RomWords { get; init; }
+}
 internal sealed record BehavioralControlFlowEvent(BehavioralTerminatorKind Kind, string? Condition,
     string? TrueTarget, string? FalseTarget,
     BehavioralPathPredicate? TruePath = null, BehavioralPathPredicate? FalsePath = null) : BehavioralStateTransitionEvent;
@@ -183,8 +186,8 @@ internal static class BehavioralStateTransitionEventProjector
                     "State transition instruction source origin is missing or malformed.");
 
             if (instruction.Operands.Any(operand => !valueTypes.ContainsKey(operand)) ||
-                !BehavioralScalarOperationRules.HasValidSignature(instruction.Opcode,
-                    instruction.Operands.Select(operand => valueTypes[operand]).ToArray(), instruction.Type))
+                !BehavioralScalarOperationRules.IsExecutableInstruction(instruction,
+                    instruction.Operands.Select(operand => valueTypes[operand]).ToArray()))
                 return BehavioralStateTransitionProjectionResult.Refuse(
                     "State transition instruction has an invalid typed operation signature.");
 
@@ -203,9 +206,6 @@ internal static class BehavioralStateTransitionEventProjector
             if (instruction.Opcode != BehavioralOpcode.Argument && instruction.ArgumentOrdinal is not null)
                 return BehavioralStateTransitionProjectionResult.Refuse(
                     "Nonargument state transition instruction carries an argument ordinal.");
-            if (!instruction.RomWords.IsDefaultOrEmpty)
-                return BehavioralStateTransitionProjectionResult.Refuse(
-                    "State transition instruction carries unsupported ROM payload metadata.");
 
             if (instruction.Opcode == BehavioralOpcode.Convert)
             {
@@ -344,10 +344,9 @@ internal static class BehavioralStateTransitionEventProjector
                     continue;
                 }
                 if (instruction.Opcode == BehavioralOpcode.Constant) continue;
-                if (instruction.Opcode == BehavioralOpcode.RomRead)
-                    return BehavioralStateTransitionProjectionResult.Refuse("ROM effects require their separate versioned contract.");
                 var computeEvent = new BehavioralComputeEvent(instruction.Result, instruction.Opcode,
-                    Array.AsReadOnly(instruction.Operands.ToArray()), instruction.Type);
+                    Array.AsReadOnly(instruction.Operands.ToArray()), instruction.Type)
+                    { RomWords = instruction.RomWords };
                 if (orderedEvents is null) events.Add(computeEvent);
                 else orderedEvents.Add((instruction.EffectOrder!.Value, computeEvent));
             }

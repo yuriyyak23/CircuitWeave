@@ -10,6 +10,8 @@ public sealed record PackedStateFieldBindingV1(IFieldSymbol Field, int LeastSign
 {
     /// <summary>Exact instance fields from the state root through the scalar leaf.</summary>
     public IReadOnlyList<IFieldSymbol>? Path { get; init; }
+    internal string StorageName => string.Join(".", (Path ?? [Field]).Select(
+        member => member.AssociatedSymbol?.Name ?? member.Name));
 }
 
 /// <summary>Explicit packed-state contract. Constructed from Roslyn symbols, not source names.</summary>
@@ -154,7 +156,7 @@ public static class RoslynPackedStateProjection
                     if (setterModel.GetOperation(setterSyntax, cancellationToken) is not IMethodBodyOperation setterBody)
                         return Refuse("Owned setter requires an executable source body.");
                     var setterLayout = new PackedStateLayoutV1(setter.ContainingType, layout.StateParameter,
-                        layout.PackedWidth, setterFields);
+                        layout.PackedWidth, setterFields) { NonNullSelectedPaths = layout.NonNullSelectedPaths };
                     var nested = AnalyzeCore(compilation, setter, setterBody, setterLayout, isPinned,
                         cancellationToken, helperStack, helperDepth + 1, helperBudget, true);
                     helperStack.Remove(setter);
@@ -179,7 +181,7 @@ public static class RoslynPackedStateProjection
                         helperModel.GetOperation(helperDeclaration, cancellationToken) is not IMethodBodyOperation helperBody)
                         return Refuse("Instance helper requires an exact executable source body.");
                     var helperLayout = new PackedStateLayoutV1(helper.ContainingType, layout.StateParameter,
-                        layout.PackedWidth, rebased);
+                        layout.PackedWidth, rebased) { NonNullSelectedPaths = layout.NonNullSelectedPaths };
                     var nested = AnalyzeCore(compilation, helper, helperBody, helperLayout, isPinned,
                         cancellationToken, helperStack, helperDepth + 1, helperBudget, true);
                     helperStack.Remove(helper);
@@ -235,11 +237,26 @@ public static class RoslynPackedStateProjection
                     continue;
                 }
                 if (operation is not (IFieldReferenceOperation or IPropertyReferenceOperation)) continue;
+                if (operation is IFieldReferenceOperation { Field.IsConst: true, ConstantValue.HasValue: true })
+                    continue;
                 if (operation is IPropertyReferenceOperation &&
                     operation.Parent is ISimpleAssignmentOperation parentAssignment &&
                     ReferenceEquals(parentAssignment.Target, operation) &&
                     stateCalls.ContainsKey((parentAssignment.Syntax.SpanStart, parentAssignment.Syntax.Span.Length)))
                     continue;
+                if (operation is IPropertyReferenceOperation assignedProperty &&
+                    assignedProperty.Property.SetMethod is { } assignedSetter &&
+                    assignedProperty.Parent is ISimpleAssignmentOperation setterAssignment &&
+                    ReferenceEquals(setterAssignment.Target, assignedProperty) &&
+                    stateCalls.ContainsKey((setterAssignment.Syntax.SpanStart, setterAssignment.Syntax.Span.Length)))
+                {
+                    if (assignedSetter.Parameters.Length != 1 ||
+                        assignedSetter.Parameters[0].RefKind != RefKind.None ||
+                        Behavioral.RoslynBehavioralScalarBuilder.ScalarType(assignedSetter.Parameters[0].Type) is not { } setterType ||
+                        Behavioral.RoslynBehavioralScalarBuilder.ScalarType(setterAssignment.Value.Type) != setterType)
+                        return Refuse("Owned setter value must bind to its one exact scalar formal.");
+                    continue;
+                }
                 IFieldSymbol? storage = PackedStateLocation.Storage(operation);
                 bool mapsField = PackedStateLocation.TryResolve(operation, layout.StateParameter, layout.Fields,
                     out PackedStateFieldBindingV1? binding, instanceRoot);

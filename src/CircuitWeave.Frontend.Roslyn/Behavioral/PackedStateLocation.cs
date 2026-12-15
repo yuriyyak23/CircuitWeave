@@ -34,7 +34,7 @@ internal static class PackedStateLocation
         _ => null
     };
 
-    private static IFieldSymbol? PropertyStorage(IPropertySymbol property)
+    internal static IFieldSymbol? PropertyStorage(IPropertySymbol property)
     {
         IFieldSymbol? field = FindStorage(property.ContainingType, property.Name);
         return field is not null && SymbolEqualityComparer.Default.Equals(field.AssociatedSymbol, property)

@@ -26,11 +26,13 @@ internal static class PackedInstanceHelperBinder
             IFieldSymbol? storage = PackedStateLocation.Storage(current);
             if (storage is null) break;
             // A value-returning property or readonly field would invoke a defensive copy.
+            bool stableReference = layout.NonNullSelectedPaths &&
+                storage.Type is INamedTypeSymbol { TypeKind: TypeKind.Class };
             bool writableValue = storage.Type.TypeKind == TypeKind.Struct && !storage.IsReadOnly;
-            bool stableReference = storage.Type is INamedTypeSymbol { TypeKind: TypeKind.Class }
-                && storage.IsReadOnly;
+            bool directAutoProperty = current is IPropertyReferenceOperation property &&
+                PropertyHasDirectStorage(property.Property);
             if (storage.IsStatic || (!writableValue && !stableReference) ||
-                current is IPropertyReferenceOperation && !stableReference) return false;
+                current is IPropertyReferenceOperation && (!stableReference || !directAutoProperty)) return false;
             prefix.Add(storage);
             current = PackedStateLocation.Receiver(current);
         }
@@ -49,6 +51,15 @@ internal static class PackedInstanceHelperBinder
         fields = rebased;
         return true;
     }
+
+    private static bool PropertyHasDirectStorage(IPropertySymbol property) =>
+        property.DeclaringSyntaxReferences is [var site] &&
+        site.GetSyntax() is PropertyDeclarationSyntax syntax &&
+        syntax.ExpressionBody is null && syntax.Initializer is null &&
+        syntax.AccessorList is { } accessors &&
+        accessors.Accessors.Count > 0 &&
+        accessors.Accessors.All(accessor => accessor.Body is null &&
+            accessor.ExpressionBody is null && !accessor.SemicolonToken.IsMissing);
 
     // The caller must additionally prove that the receiver is a writable,
     // uniquely identified state location. This check establishes the callee.

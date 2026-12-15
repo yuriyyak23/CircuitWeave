@@ -14,7 +14,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
         IReadOnlyDictionary<string, string> outputPorts, string semanticId,
         HwSequentialClockIntent clock, HwToolchainIdentity toolchain, string repository, string commit,
         out IReadOnlyList<ClockedStateWriteV1> writes, CancellationToken cancellationToken = default,
-        IReadOnlyDictionary<string, HwPackedRegisterControl>? registerControls = null)
+        IReadOnlyDictionary<string, HwPackedRegisterControl>? registerControls = null, string? returnPort = null,
+        string? expectedReturnType = null)
     {
         writes = [];
         static HwValidationResult Refuse(string reason, string? path = null, int? start = null, int? length = null) =>
@@ -37,7 +38,12 @@ public sealed partial class BoundedRoslynHardwareFrontend
             var projection = AnalyzePackedState(selection, cancellationToken);
             if (!projection.Accepted || projection.StateSsa is not { } ssa || projection.Method is not { } method)
                 return Refuse(projection.Refusal ?? "The packed state source did not produce typed SSA.");
-            if (!method.IsStatic || !method.ReturnsVoid || method.IsGenericMethod || method.IsAsync ||
+            // Documentation IDs do not encode an ordinary method's result type.
+            if (expectedReturnType is not null && (method.ReturnsVoid
+                ? expectedReturnType != "System.Void"
+                : method.ReturnType.ContainingNamespace.ToDisplayString() + "." + method.ReturnType.MetadataName != expectedReturnType))
+                return Refuse("The selected source return type differs from the requested CLR signature.");
+            if (!method.IsStatic || method.ReturnsVoid != (returnPort is null) || method.IsGenericMethod || method.IsAsync ||
                 method.IsAbstract || method.IsVirtual || method.IsOverride || method.MethodKind != MethodKind.Ordinary ||
                 method.DeclaringSyntaxReferences.Length != 1 ||
                 !(method.Parameters[selection.StateOrdinal].RefKind == RefKind.Ref &&
@@ -82,7 +88,11 @@ public sealed partial class BoundedRoslynHardwareFrontend
             foreach (string output in outputPorts.Values)
                 if (!reservedPorts.Add(output))
                     return Refuse("Clock, reset, enable and output port names must be distinct.");
-            var dataParameters = method.Parameters.Where(p => p.Ordinal != selection.StateOrdinal).ToArray();
+            if (returnPort is not null && (string.IsNullOrWhiteSpace(returnPort) || !reservedPorts.Add(returnPort) ||
+                selection.ReceiverDomain != PackedStateSelectionV1.NonNullSelectedPaths || registerControls is null))
+                return Refuse("A scalar return requires a distinct output port on a typed object transition.");
+            var dataParameters = method.Parameters.Where(p => p.Ordinal != selection.StateOrdinal &&
+                Behavioral.RoslynBehavioralScalarBuilder.ScalarType(p.Type) is not null).ToArray();
             if (dataParameters.Any(p => p.RefKind != RefKind.None ||
                     Behavioral.RoslynBehavioralScalarBuilder.ScalarType(p.Type) is null))
                 return Refuse("Ordinary method parameters must be built-in scalar values.", selection.SourcePath);
@@ -123,8 +133,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
             }
 
             var ordinalMap = new Dictionary<int, int>();
-            for (int i = 0, compact = 0; i < method.Parameters.Length; i++)
-                if (i != selection.StateOrdinal) ordinalMap.Add(i, compact++);
+            for (int i = 0; i < dataParameters.Length; i++)
+                ordinalMap.Add(dataParameters[i].Ordinal, i);
             for (int i = 0; i < selection.Fields.Count; i++)
                 ordinalMap.Add(method.Parameters.Length + i, dataParameters.Length + i);
 
@@ -173,7 +183,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
             }
 
             var resultTypes = new List<Behavioral.BehavioralFunctionResult>();
-            var resultIds = new string[selection.Fields.Count];
+            var resultIds = new string[selection.Fields.Count + (returnPort is null ? 0 : 1)];
             for (int i = 0; i < selection.Fields.Count; i++)
             {
                 var field = projection.FieldBindings[i].Field;
@@ -184,6 +194,15 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 resultIds[i] = idMap[ssa.ExitValues[field]];
             }
 
+            if (returnPort is not null)
+            {
+                if (ssa.ReturnValue is not { } returned || !idMap.TryGetValue(returned, out var value) ||
+                    Behavioral.RoslynBehavioralScalarBuilder.ScalarType(method.ReturnType) is not { } returnType ||
+                    ssa.ReturnType != returnType || remapped.Single(i => i.Result == value).Type != returnType)
+                    return Refuse("The selected method has no matching typed scalar return.");
+                resultIds[^1] = value;
+                resultTypes.Add(new(resultTypes.Count, returnPort, returnType));
+            }
             var meanings = new Dictionary<string, Behavioral.BehavioralHwirOperationMeaning>(StringComparer.Ordinal);
             foreach (var instruction in remapped)
             {
@@ -250,12 +269,13 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     [new("packed_entry", remapped, Behavioral.BehavioralTerminatorKind.Return,
                         null, null, null, resultIds)], [], Behavioral.BehavioralFunctionEffectStatus.ProvenPure));
 
-            var packedStateTargets = resultTypes.Select(result => new Behavioral.BehavioralStateTarget(
+            var packedStateTargets = resultTypes.Take(selection.Fields.Count).Select(result => new Behavioral.BehavioralStateTarget(
                 result.Name, result.Type, CurrentVersion: 0)).ToArray();
             var transition = Behavioral.BehavioralStateEquation.BindPackedResults(boundary,
-                dataParameters.Length, packedStateTargets, cancellationToken);
+                dataParameters.Length, packedStateTargets, cancellationToken, hasScalarReturn: returnPort is not null);
             var outputs = resultTypes.Select((result, ordinal) =>
-                new Behavioral.BehavioralHwirOutputBinding(ordinal, result.Name, outputPorts[selection.Fields[ordinal].FieldName],
+                new Behavioral.BehavioralHwirOutputBinding(ordinal, result.Name,
+                    ordinal == selection.Fields.Count ? returnPort! : outputPorts[selection.Fields[ordinal].FieldName],
                     "packed_driver_" + ordinal.ToString(System.Globalization.CultureInfo.InvariantCulture),
                     new(result.Type.Width, result.Type.IsSigned ? HwSignedness.Signed : HwSignedness.Unsigned),
                     AllowAlias: true)).ToArray();
@@ -298,6 +318,20 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     output.ResultOrdinal.ToString(System.Globalization.CultureInfo.InvariantCulture),
                     output.PortName, registerId, drive.Origin));
                 ports.Add(new(output.PortName, HwPortDirection.Output, output.Type));
+            }
+            if (returnPort is not null)
+            {
+                // Capture the value computed from the same pre-edge state as all next-state expressions.
+                var drive = combinational.Nodes.OfType<HwOutputDriveNode>().Single(d => d.OutputPort == returnPort);
+                var type = outputs[^1].Type;
+                string resultRegister = "packed_return_register";
+                while (reservedPorts.Contains(resultRegister) || nodes.Any(n => n.Id == resultRegister))
+                    resultRegister += "_";
+                var reset = clock.Reset with { Value = new string('0', type.Width) };
+                nodes.Add(new HwRegisterNode(resultRegister, type, clock.ClockPort, drive.Value, enable,
+                    reset, drive.Origin, HwRegisterEnablePolicy.ResetDominatesHold));
+                nodes.Add(drive with { Value = resultRegister });
+                ports.Add(new(returnPort, HwPortDirection.Output, type));
             }
             var contract = new HwHardwareContract(semanticId, HwModuleKind.Clocked, ports,
                 new(1, 1, clock.ClockPort), clock.Reset);
