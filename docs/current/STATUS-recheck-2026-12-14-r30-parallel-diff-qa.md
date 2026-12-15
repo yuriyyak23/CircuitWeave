@@ -6,7 +6,7 @@ Date: 2026-12-14 (Europe/Moscow)
 
 Core HEAD during the main QA pass: `e9e483301451b8597fd4521ad3354da12eb7f3fb`; SDK `11.0.101`, `rollForward=disable`. Parallel changes include typed straight-line schedule projection/problem construction, clocked transition composition, memory-region/access analysis, CLI scheduling and clocked SystemVerilog emission. The independent compiler-pipeline checkout was not present among the available workspace repositories; the active related changes were in Core and HardwareBridge.
 
-The implementation and test-only fixes were subsequently committed together at Core `cd328f9f59c578fd307291a6e9bcebf2d13a1adb`; the worktree is clean. The final rerun below is on this exact committed HEAD.
+The implementation and test-only fixes were subsequently committed together at Core `cd328f9f59c578fd307291a6e9bcebf2d13a1adb`; the post-commit worktree was clean at that checkpoint. The final rerun below is on this exact committed HEAD. Later changes are recorded in the R31 follow-up below.
 
 ## Checks and test-harness corrections
 
@@ -28,4 +28,15 @@ Final post-commit verification on Core `cd328f9f59c578fd307291a6e9bcebf2d13a1adb
 
 ## Outstanding coverage
 
-The focused fixture is source-pinned diagnostic coverage only. It does not establish production project capture, memory admission, RTL, or qualification. `ProjectStraightLineSchedule` and `ExtractClockedTransition` still lack direct runner calls. All compiler admission and qualification claims remain at their prior status.
+The focused fixture is source-pinned diagnostic coverage only. It does not establish production project capture, memory admission, RTL, or qualification. All compiler admission and qualification claims remain at their prior status.
+
+## R31 follow-up · current Core tree and public entry tests
+
+The current branch tip is `990cedeed40ca7cc86ea9cda6d3d513867da734a`, read from `.git/refs/heads/master` and the final `.git/logs/HEAD` transition. The bundled Git executable crashes in this checkout (`git status`, `git rev-parse`, and `git show` each exit `-1073741801`), so a full dirty-path inventory is unavailable; this follow-up includes known test/project and status-document edits. SDK remains `11.0.101`.
+
+- A direct Release build of Frontend.Roslyn passed with 996 warnings and 0 errors; its log is `C:\TempEnv\core-frontend-current-build.log`, SHA-256 `019FCF6C212FD43ED516C714E5C21EED444A56B5284DA620E6C4B20983E5D0EF`. CLI Release build passed with 3,318 warnings and 0 errors; log `C:\TempEnv\core-cli-transition-build.log`, SHA-256 `115DEBCAF2C261F00C670CB9619A9878E699664C3E7DDDE02C9E3100ECC97A2B`. Independent concurrent builds also passed; warning totals varied between incremental and full builds, and all reported zero errors.
+- The source-linked behavioral prototype project was repaired for the new production layout: its glob now excludes partial production entry routes that require the owning frontend `inputs` context or newly evolved packed-state model, and its test-only source link includes the ROM expansion dependency used by its synthetic MLIR helper. Build passed with 0 warnings/errors (152-byte log SHA-256 `04CC1F2C320A0B790AD1392A1D5E043605DC41B5F2E14DD4AC26C727742317DA`); full runner passed, log 16,679 B SHA-256 `3D2713BE9353D5277359F1713FCFE45601D382DBFBAE033705BDFB195B995AC4`.
+- Added `tests/CircuitWeave.CWINT06.PublicFrontend.Tests`, a separate public-API runner which references the built Frontend assembly rather than source-linking its partial class. Build passed with 0 warnings/errors (152-byte log SHA-256 `82D180F0DA31EE377736BFF19F3FF67D028A4392A7B8CAA1BEFE5A6477A2A951`); run passed, log SHA-256 `514F2A6DCD1CCA30142CA32AEFB91DD6BB3F6523D7E4E524BD60CD93197E1993`. It directly exercises `AnalyzeMemoryAccesses` ordering and refusal cases, plus `ExtractClockedTransition` missing-contract/no-equation refusals, cancellation, and a source-pinned enabled synchronous-reset register composition.
+- Two intermediate fixture failures were corrected without production edits: a conditional CFG refusal preserves `SymbolDigest`, and source analysis reports an out-of-view constant access as `HWMEM0002` before region-version analysis. Both tests now assert the actual public contract. Independent replays agree.
+
+This does not test multi-equation composition, `ProjectStraightLineSchedule`, transition publisher refusal/cancellation retaining a previously accepted publication, RTL emission, or an end-to-end loader route. The new clocked transition path is diagnostic/public-API coverage only; it does not prove producer policy, artifact publication, or hardware equivalence.

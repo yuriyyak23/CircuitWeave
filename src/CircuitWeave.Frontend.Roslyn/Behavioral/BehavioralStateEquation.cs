@@ -3,6 +3,40 @@ namespace CircuitWeave.Frontend.Roslyn.Behavioral;
 // The pure SSA value graph supplies mutually exclusive return sites for one edge commit.
 internal static class BehavioralStateEquation
 {
+    // Typed target binding is diagnostic-only. It enriches the existing exact-name
+    // compatibility binder without changing source admission or the clocked profile.
+    internal static BehavioralFunctionBoundary? Bind(BehavioralFunctionBoundary function,
+        string[] parameters, IReadOnlyList<BehavioralStateTarget> targets, string destination)
+    {
+        ArgumentNullException.ThrowIfNull(targets);
+        if (targets.Count == 0 || targets.Any(target => target is null ||
+                string.IsNullOrWhiteSpace(target.Id) || target.Type is null || target.CurrentVersion < 0) ||
+            targets.Select(target => target.Id).Distinct(StringComparer.Ordinal).Count() != targets.Count)
+            return null;
+        BehavioralStateTarget? target = targets.SingleOrDefault(item =>
+            StringComparer.Ordinal.Equals(item.Id, destination));
+        if (target is null || target.CurrentVersion == int.MaxValue) return null;
+        Dictionary<string, BehavioralStateTarget> targetsById = targets.ToDictionary(item => item.Id,
+            StringComparer.Ordinal);
+        var bound = Bind(function, parameters, targets.Select(item => item.Id)
+            .ToHashSet(StringComparer.Ordinal), destination);
+        if (bound?.StateEffects is not { } effects || effects.Write.Type != target.Type) return null;
+        var typedReads = new List<BehavioralReadState>(effects.Reads.Count);
+        foreach (BehavioralReadState read in effects.Reads)
+        {
+            if (!targetsById.TryGetValue(read.State, out BehavioralStateTarget? readTarget) ||
+                read.Type != readTarget.Type) return null;
+            typedReads.Add(read with { Version = readTarget.CurrentVersion });
+        }
+        var advanced = effects with
+        {
+            Reads = Array.AsReadOnly(typedReads.ToArray()),
+            Write = effects.Write with { Version = target.NextVersion },
+            Target = target
+        };
+        return bound with { StateCommits = Array.AsReadOnly(new[] { advanced }) };
+    }
+
     internal static BehavioralFunctionBoundary? Bind(BehavioralFunctionBoundary function,
         string[] parameters, IReadOnlySet<string> states, string destination)
     {

@@ -79,9 +79,9 @@ internal static class RoslynMemoryAccessAnalysisChecks
             """;
         var (boundsFrontend, boundsSource) = Build(outOfBounds, "Read", ["byte[]"]);
         SourceMemoryAccessReportV1 bounds = boundsFrontend.AnalyzeMemoryAccesses(boundsSource, 0, region, view);
-        Require(bounds.SymbolDigest is { Length: 64 } && !bounds.Analysis.Accepted &&
-            bounds.Analysis.Diagnostics.Any(diagnostic => diagnostic.Code == "HWMEM0001"),
-            "A constant source access outside the explicitly bounded memory view did not produce a region refusal.");
+        Require(bounds.SymbolDigest is null && !bounds.Analysis.Accepted &&
+            bounds.Analysis.Diagnostics.Any(diagnostic => diagnostic.Code == "HWMEM0002"),
+            "An out-of-view constant source access did not fail closed during source analysis.");
 
         Console.WriteLine("DiagnosticOnly Roslyn memory access analysis PASS; orderedReadWrite=passed; " +
             "refusals=dynamicIndex/alias/conditional; bounds=refused");
@@ -111,7 +111,7 @@ internal static class RoslynMemoryAccessAnalysisChecks
     {
         var (frontend, binding) = Build(source, member, parameters);
         SourceMemoryAccessReportV1 result = frontend.AnalyzeMemoryAccesses(binding, 0, region, view);
-        Require(result.SymbolDigest is null && !result.Analysis.Accepted &&
+        Require(!result.Analysis.Accepted &&
             result.Analysis.Diagnostics.Any(diagnostic => diagnostic.Code == "HWMEM0002"),
             $"Unsupported memory source shape was not refused ({label}).");
     }

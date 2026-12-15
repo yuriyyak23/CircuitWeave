@@ -30,7 +30,15 @@ internal sealed record BehavioralReadState(string State, int Version, string Val
     BehavioralScalarType Type, BehavioralOrigin Origin);
 internal sealed record BehavioralWriteState(string State, int Version, BehavioralScalarType Type,
     IReadOnlyList<BehavioralFunctionResultSelector> Incoming);
-internal sealed record BehavioralStateEffects(IReadOnlyList<BehavioralReadState> Reads, BehavioralWriteState Write);
+/// <summary>Typed identity and current SSA version for one explicitly bound state location.</summary>
+internal sealed record BehavioralStateTarget(string Id, BehavioralScalarType Type, int CurrentVersion)
+{
+    public int NextVersion => checked(CurrentVersion + 1);
+}
+internal sealed record BehavioralStateEffects(IReadOnlyList<BehavioralReadState> Reads, BehavioralWriteState Write)
+{
+    public BehavioralStateTarget? Target { get; init; }
+}
 
 /// <summary>Shared expression and CFG representation with explicit effect status.</summary>
 internal sealed record BehavioralFunctionBody(string EntryBlock,

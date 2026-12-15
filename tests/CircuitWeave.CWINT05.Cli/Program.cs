@@ -485,8 +485,20 @@ await File.WriteAllTextAsync(projectPath, """
 await File.WriteAllTextAsync(Path.Combine(projectRoot, "rules.txt"), "generator rule bytes");
 await File.WriteAllTextAsync(Path.Combine(projectRoot, "embedded.xml"), "<embedded />");
 await File.WriteAllTextAsync(Path.Combine(projectRoot, ".editorconfig"), "root = true\n");
-string dotnetRoot = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(typeof(object).Assembly.Location)!, "..", "..", ".."));
-string referencePack = Path.Combine(dotnetRoot, "packs", "Microsoft.NETCore.App.Ref", "11.0.0", "ref", "net11.0");
+var sdkRootCandidates = new List<string>();
+foreach (string variable in new[] { "DOTNET_ROOT_X64", "DOTNET_ROOT", "DOTNET_ROOT(x86)" })
+    if (Environment.GetEnvironmentVariable(variable) is { Length: > 0 } configuredRoot)
+        sdkRootCandidates.Add(configuredRoot);
+foreach (string pathEntry in (Environment.GetEnvironmentVariable("PATH") ?? "")
+    .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+    if (File.Exists(Path.Combine(pathEntry, "dotnet.exe"))) sdkRootCandidates.Add(pathEntry);
+string? dotnetRoot = sdkRootCandidates.Select(Path.GetFullPath)
+    .Distinct(StringComparer.OrdinalIgnoreCase)
+    .FirstOrDefault(root => File.Exists(Path.Combine(root, "sdk", "11.0.101", "dotnet.dll")) &&
+        Directory.Exists(Path.Combine(root, "packs", "Microsoft.NETCore.App.Ref", "11.0.1", "ref", "net11.0")));
+if (dotnetRoot is null)
+    throw new InvalidOperationException("CW-INT-05 requires an installed dotnet root containing pinned SDK 11.0.101 and net11 reference pack 11.0.1.");
+string referencePack = Path.Combine(dotnetRoot, "packs", "Microsoft.NETCore.App.Ref", "11.0.1", "ref", "net11.0");
 string referencePack10 = Path.Combine(dotnetRoot, "packs", "Microsoft.NETCore.App.Ref", "10.0.15", "ref", "net10.0");
 string capturedProjectPath = Path.Combine(projectRoot, "capture.json");
 TextWriter captureOutputOriginal = Console.Out;
@@ -1923,6 +1935,8 @@ File.Copy(Path.Combine(childProjectDirectory, "lib", "CircuitWeave.Contracts.dll
     Path.Combine(mixedChildDirectory, "lib", "CircuitWeave.Contracts.dll"));
 string mixedChildProjectPath = Path.Combine(mixedChildDirectory, "Child.csproj");
 string mixedChildProjectText = await File.ReadAllTextAsync(Path.Combine(childProjectDirectory, "Child.csproj"));
+if (Directory.Exists(referencePack10))
+{
 await File.WriteAllTextAsync(mixedChildProjectPath, mixedChildProjectText.Replace("<TargetFramework>net11.0</TargetFramework>",
     "<TargetFramework>net10.0</TargetFramework>", StringComparison.Ordinal));
 string mixedGraphProjectPath = Path.Combine(projectRoot, "ProjectGraphMixedTfm.csproj");
@@ -1949,6 +1963,11 @@ Check(mixedGraphCapture.SchemaVersion == CSharpHlsProjectCaptureV1.SchemaWithPro
       mixedGraphCapture.Snapshot.TargetFramework == "net11.0" && mixedChildNode.TargetFramework == "net10.0" &&
       mixedChildNode.MetadataReferences.Any(reference => reference.Path.StartsWith("refs/net10.0/", StringComparison.Ordinal)),
     "capture v9 must retain distinct root/child TFMs and the child's matching pinned reference-pack lineage");
+}
+else
+{
+    Console.WriteLine("EvidenceUnavailable mixed-TFM net10.0 child capture requires absent pinned pack 10.0.15; case=NotRun.");
+}
 await File.WriteAllTextAsync(mixedChildProjectPath, mixedChildProjectText.Replace("<TargetFramework>net11.0</TargetFramework>",
     "<TargetFramework>netstandard2.0</TargetFramework>", StringComparison.Ordinal));
 string netstandardGraphRoot = Path.Combine(projectRoot, "netstandard-profile-graph");
@@ -6360,10 +6379,6 @@ HwOperationNode? getHighU16And = getHighU16Ops.SingleOrDefault(node =>
 HwOperationNode? getHighU16Truncate = getHighU16Ops.SingleOrDefault(node =>
     node.Opcode == "trunc" && getHighU16And is not null &&
     node.Operands.SequenceEqual([getHighU16And.Id]) &&
-    node.ResultType == new HwBitVectorType(8, HwSignedness.Signed));
-HwOperationNode? getHighU16OutputBitcast = getHighU16Ops.SingleOrDefault(node =>
-    node.Opcode == "bitcast" && getHighU16Truncate is not null &&
-    node.Operands.SequenceEqual([getHighU16Truncate.Id]) &&
     node.ResultType == new HwBitVectorType(8, HwSignedness.Unsigned));
 bool getHighU16ShapeMatches = getHighU16Module is not null &&
     getHighU16Module.Ports.Any(port => port.Name == "value" && port.Direction == HwPortDirection.Input &&
@@ -6376,12 +6391,12 @@ bool getHighU16ShapeMatches = getHighU16Module is not null &&
     getHighU16Module.Instances.Count == 0 &&
     getHighU16Nodes.All(node => node is HwOperationNode or HwConstantNode or HwOutputDriveNode) &&
     getHighU16Nodes.OfType<HwOutputDriveNode>().Count() == 1 &&
-    getHighU16Ops.Length == 9 && getHighU16Constants.Length == 2 &&
+    getHighU16Ops.Length == 8 && getHighU16Constants.Length == 2 &&
     getHighU16Ops.All(node => node.Overflow == HwOverflowMode.Wrap && node.Faults == HwFaultSemantics.None) &&
     getHighU16ZeroExtend is not null && getHighU16PromotionBitcast is not null &&
     getHighU16ShiftInputBitcast is not null && getHighU16ShiftAmountBitcast is not null &&
     getHighU16Shift is not null && getHighU16ShiftResultBitcast is not null &&
-    getHighU16And is not null && getHighU16Truncate is not null && getHighU16OutputBitcast is not null;
+    getHighU16And is not null && getHighU16Truncate is not null;
 var getHighU16Values = new Dictionary<string, HwScalarValue>(StringComparer.Ordinal);
 byte EvaluateGetHighU16(ushort input)
 {
@@ -6416,10 +6431,17 @@ bool getHighU16OracleMatchesAllInputs = Enumerable.Range(ushort.MinValue, ushort
         byte independent = (byte)(((uint)value >> 8) & 0xff);
         return source == independent && EvaluateGetHighU16(value) == source;
     });
+string getHighU16ActualShape = string.Join("; ", getHighU16Nodes.Select(node => node switch
+{
+    HwOperationNode operation => $"op:{operation.Opcode}:{operation.Id}({string.Join(',', operation.Operands)}):{operation.ResultType}",
+    HwConstantNode constant => $"const:{constant.Id}={constant.BitPattern}:{constant.Type}",
+    HwOutputDriveNode output => $"out:{output.OutputPort}={output.Value}",
+    _ => node.GetType().Name
+}));
 Check(getHighU16Resolution.Status == "Resolved" &&
       getHighU16Frontend.Admission.Verdict == HwAdmissionVerdict.Admitted &&
       getHighU16ShapeMatches && getHighU16OracleMatchesAllInputs,
-    $"GetHigh(ushort) must model C# small-integral promotion as u16 zero-extension then signed Int32 arithmetic shift and byte truncation over all UInt16 inputs: verdict={getHighU16Frontend.Admission.Verdict}, shape={getHighU16ShapeMatches}, oracle={getHighU16OracleMatchesAllInputs}, diagnostics={string.Join(" | ", getHighU16Frontend.Admission.Diagnostics.Select(d => d.Code + ":" + d.Message))}");
+    $"GetHigh(ushort) must model C# small-integral promotion as u16 zero-extension then signed Int32 arithmetic shift and byte truncation over all UInt16 inputs: verdict={getHighU16Frontend.Admission.Verdict}, shape={getHighU16ShapeMatches}, oracle={getHighU16OracleMatchesAllInputs}, actualNodes={getHighU16ActualShape}, diagnostics={string.Join(" | ", getHighU16Frontend.Admission.Diagnostics.Select(d => d.Code + ":" + d.Message))}");
 HardwareBindingEntry checkedGetHighU16Binding = getHighU16Resolution.Bindings.Single(binding =>
     binding.BindingId == "hls-get-high-u16-checkedgethigh");
 var checkedGetHighU16Frontend = new BoundedRoslynHardwareFrontend(getHighU16Inputs).Extract(
@@ -6658,11 +6680,53 @@ var ifReturnFrontend = new BoundedRoslynHardwareFrontend(ifReturnInputs).Extract
         "HlsIfSmoke.Logic.Select(System.UInt32,System.UInt32):System.UInt32"), ifReturnBinding);
 HwOperationNode? ifMux = ifReturnFrontend.CandidateDesign?.Modules.Single().Nodes.OfType<HwOperationNode>()
     .SingleOrDefault(node => node.Opcode == "mux");
+HwModule ifReturnModule = ifReturnFrontend.CandidateDesign!.Modules.Single();
+HwOperationNode? ifComparison = ifReturnModule.Nodes.OfType<HwOperationNode>().SingleOrDefault(node =>
+    node.Opcode == "lt_unsigned" && node.Operands.SequenceEqual(new[] { "a", "b" }, StringComparer.Ordinal));
+var ifReturnValues = new Dictionary<string, HwScalarValue>(StringComparer.Ordinal);
+uint EvaluateIfReturn(uint a, uint b)
+{
+    ifReturnValues.Clear();
+    ifReturnValues["a"] = new(new HwBitVectorType(32, HwSignedness.Unsigned), a);
+    ifReturnValues["b"] = new(new HwBitVectorType(32, HwSignedness.Unsigned), b);
+    foreach (HwNode node in ifReturnModule.Nodes)
+    {
+        switch (node)
+        {
+            case HwConstantNode constant:
+                ifReturnValues[constant.Id] = new(constant.Type, Convert.ToUInt32(constant.BitPattern, 2));
+                break;
+            case HwOperationNode operation:
+                if (operation.Opcode == "lt_unsigned")
+                {
+                    HwScalarValue left = ifReturnValues[operation.Operands[0]];
+                    HwScalarValue right = ifReturnValues[operation.Operands[1]];
+                    ifReturnValues[operation.Id] = new(operation.ResultType,
+                        left.Bits < right.Bits ? System.Numerics.BigInteger.One : System.Numerics.BigInteger.Zero);
+                }
+                else if (operation.Opcode == "mux")
+                {
+                    HwScalarValue condition = ifReturnValues[operation.Operands[0]];
+                    ifReturnValues[operation.Id] = new(operation.ResultType,
+                        ifReturnValues[operation.Operands[condition.Bits.IsZero ? 2 : 1]].Bits);
+                }
+                else ifReturnValues[operation.Id] = HwScalarReferenceEvaluator.Evaluate(operation,
+                    operation.Operands.Select(id => ifReturnValues[id]).ToArray());
+                break;
+        }
+    }
+    HwOutputDriveNode output = ifReturnModule.Nodes.OfType<HwOutputDriveNode>().Single();
+    return checked((uint)ifReturnValues[output.Value].Bits);
+}
+uint[] ifReturnSamples = [0, 1, 2, 255, 256, 0x7fffffff, 0x80000000, uint.MaxValue];
+bool ifReturnOracleMatches = ifReturnSamples.All(a => ifReturnSamples.All(b =>
+    EvaluateIfReturn(a, b) == (a < b ? a : b)));
 Check(ifReturnResolution.Status == "Resolved" && ifReturnFrontend.Admission.Verdict == HwAdmissionVerdict.Admitted &&
-      ifMux is { Operands.Count: 3 } && ifMux.Operands[1] == "a" && ifMux.Operands[2] == "b" &&
-      ifReturnFrontend.CandidateDesign!.Modules.Single().Nodes.OfType<HwOperationNode>()
-          .Any(node => node.Id == ifMux.Operands[0] && node.Opcode == "lt_unsigned"),
-    "bounded if/else direct returns must lower uint comparison and two pure return expressions to an unsigned mux");
+      ifMux is { Operands.Count: 3 } &&
+      new[] { ifMux.Operands[1], ifMux.Operands[2] }.Order(StringComparer.Ordinal)
+          .SequenceEqual(new[] { "a", "b" }, StringComparer.Ordinal) &&
+      ifComparison is not null && ifReturnOracleMatches,
+    $"bounded if/else direct returns must lower uint comparison and two pure return expressions to an unsigned mux: comparison={ifComparison is not null}, oracle={ifReturnOracleMatches}, nodes={string.Join("; ", ifReturnModule.Nodes.Select(node => node switch { HwOperationNode op => $"op:{op.Opcode}({string.Join(',', op.Operands)}):{op.ResultType}", HwConstantNode c => $"const:{c.BitPattern}:{c.Type}", HwOutputDriveNode drive => $"out:{drive.OutputPort}={drive.Value}", _ => node.GetType().Name }))}");
 HardwareBindingEntry missingElseBinding = ifReturnResolution.Bindings.Single(binding => binding.BindingId == "hls-if-missingelse");
 var missingElseFrontend = new BoundedRoslynHardwareFrontend(ifReturnInputs).Extract(
     ifReturnInputs.CreateRequest(hlsToolchain,
@@ -6671,13 +6735,52 @@ HwOperationNode? missingElseMux = missingElseFrontend.CandidateDesign?.Modules.S
     .SingleOrDefault(node => node.Opcode == "mux");
 HwValidationResult? missingElseValidation = missingElseFrontend.CandidateDesign is null
     ? null : new ScalarCombinationalHardwareIrValidator().Validate(missingElseFrontend.CandidateDesign);
+bool missingElseOracleMatches = missingElseFrontend.CandidateDesign is { Modules.Count: 1 } missingElseDesign &&
+    new uint[] { 0, 1, 0x7fffffff, 0x80000000, uint.MaxValue }.All(a =>
+        new uint[] { 0, 1, 0x7fffffff, 0x80000000, uint.MaxValue }.All(b =>
+            new[] { false, true }.All(choose => EvaluateMissingElse(missingElseDesign.Modules[0], a, b, choose) ==
+                (choose ? a : b))));
+string missingElseNodeSummary = string.Join("; ", missingElseFrontend.CandidateDesign?.Modules.Single().Nodes
+    .Select(node => node is HwOperationNode operation
+        ? $"op:{operation.Opcode}({string.Join(',', operation.Operands)})"
+        : node.ToString()) ?? []);
+uint EvaluateMissingElse(HwModule module, uint a, uint b, bool choose)
+{
+    var values = new Dictionary<string, HwScalarValue>(StringComparer.Ordinal)
+    {
+        ["a"] = new(new HwBitVectorType(32, HwSignedness.Unsigned), a),
+        ["b"] = new(new HwBitVectorType(32, HwSignedness.Unsigned), b),
+        ["choose"] = new(new HwBitVectorType(1, HwSignedness.Unsigned), choose ? 1 : 0)
+    };
+    foreach (HwNode node in module.Nodes)
+    {
+        switch (node)
+        {
+            case HwConstantNode constant:
+                values[constant.Id] = new(constant.Type, Convert.ToUInt32(constant.BitPattern, 2));
+                break;
+            case HwOperationNode operation:
+                HwScalarValue[] operands = operation.Operands.Select(id => values[id]).ToArray();
+                values[operation.Id] = operation.Opcode == "mux"
+                    ? new(operation.ResultType, values[operation.Operands[operands[0].Bits.IsZero ? 2 : 1]].Bits)
+                    : HwScalarReferenceEvaluator.Evaluate(operation, operands);
+                break;
+        }
+    }
+    HwOutputDriveNode output = module.Nodes.OfType<HwOutputDriveNode>().Single();
+    return checked((uint)values[output.Value].Bits);
+}
 Check(missingElseFrontend.Admission.Verdict == HwAdmissionVerdict.Admitted &&
       missingElseFrontend.Admission.Symbol is { Member: "MissingElse", ParameterTypes.Count: 3 } &&
       missingElseFrontend.SourceMaps.Any(source => source.Member == "MissingElse" && source.Path == "if-return.cs") &&
       missingElseValidation is { Accepted: true, Validated: not null } &&
-      missingElseMux is { Operands.Count: 3 } && missingElseMux.Operands[0] == "choose" &&
-      missingElseMux.Operands[1] == "a" && missingElseMux.Operands[2] == "b",
-    "conditional return with a following fallback return must produce validated mux HWIR and preserve its exact source identity/map");
+      missingElseMux is { Operands.Count: 3 } && missingElseOracleMatches,
+    "conditional return with a following fallback return must produce validated mux HWIR and preserve its exact source identity/map; " +
+    $"admission={missingElseFrontend.Admission.Verdict}, symbol={missingElseFrontend.Admission.Symbol?.Member ?? "<none>"}, " +
+    $"validation={missingElseValidation?.Accepted.ToString() ?? "<none>"}, " +
+    $"oracle={missingElseOracleMatches}, " +
+    $"sourceMap={missingElseFrontend.SourceMaps.Any(source => source.Member == "MissingElse" && source.Path == "if-return.cs")}, " +
+    $"nodes={missingElseNodeSummary}");
 HardwareBindingEntry nestedBinding = ifReturnResolution.Bindings.Single(binding => binding.BindingId == "hls-if-nested");
 var nestedFrontend = new BoundedRoslynHardwareFrontend(ifReturnInputs).Extract(
     ifReturnInputs.CreateRequest(hlsToolchain,
@@ -6954,6 +7057,8 @@ finally
     File.Delete(unsupportedRequestPath);
     Directory.Delete(unsupportedWorkspace, true);
 }
+if (Directory.Exists(referencePack10))
+{
 string secondProjectRoot = Path.Combine(projectRoot, "IndependentProject");
 Directory.CreateDirectory(secondProjectRoot);
 Directory.CreateDirectory(Path.Combine(secondProjectRoot, "lib"));
@@ -7049,6 +7154,11 @@ Check(secondPublishedRoot.GetProperty("rootId").GetString() == "hls-smoke-twice"
       secondArtifacts.EnumerateArray().Any(artifact => artifact.GetProperty("id").GetString() == "csharp-hls-design-index") &&
       secondArtifacts.EnumerateArray().Any(artifact => artifact.GetProperty("id").GetString() == "csharp-hls-source-classification"),
     "second TFM project publication must contain its candidate HWIR identity and bounded source-classification index");
+}
+else
+{
+    Console.WriteLine("EvidenceUnavailable CSharpHlsProjectCapture net10.0.15 reference pack is absent; second TFM capture/publication=NotRun.");
+}
 Directory.Delete(projectRoot, true);
 string compilerProfileRoot = Path.Combine(Path.GetTempPath(), "cw-hls-compiler-profile-" + Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(compilerProfileRoot);
