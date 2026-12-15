@@ -14,7 +14,8 @@ internal static class OwnedScalarExpressions
     };
 
     internal static IReadOnlyDictionary<IMethodSymbol, IOperation> Collect(Compilation compilation,
-        IOperation root, Func<SyntaxTree, bool> isPinned, CancellationToken token)
+        IOperation root, Func<SyntaxTree, bool> isPinned, CancellationToken token,
+        IReadOnlySet<IMethodSymbol>? stateMethods = null)
     {
         const int maxMethods = 32;
         const int maxOperations = 16_384;
@@ -31,6 +32,10 @@ internal static class OwnedScalarExpressions
                     throw new BehavioralExpressionRefusalException("Owned helper operation budget exceeded.");
                 if (operation is not IInvocationOperation invocation) continue;
                 var method = invocation.TargetMethod;
+                // Stateful helpers are composed by PackedStateSsaBuilder. Their arguments still
+                // remain in this traversal, so pure scalar helpers used to compute arguments are
+                // discovered normally.
+                if (stateMethods?.Contains(method) == true) continue;
                 if (helpers.ContainsKey(method)) continue;
                 if (invocation.Instance is not null || !method.IsStatic || method.IsGenericMethod ||
                     method.MethodKind != MethodKind.Ordinary || method.IsExtern || method.IsAsync ||
