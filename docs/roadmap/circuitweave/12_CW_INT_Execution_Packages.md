@@ -231,6 +231,12 @@ Required for every implementation PR: linked ticket ID, implementation scope and
 **Refusal/mutation tests:**
 - Stale HWIR, mutated RTL same name, fake proof PASS, duplicate supplement, output crash during staging, mutable file.
 
+**Scoped lifecycle recheck · R63:** the existing synthetic CWINT09 publisher runner now observes cancellation after a bounded payload is created in private staging, then verifies last-good manifest bytes unchanged and no partial snapshot/temp files remain. CAS refusal/mutation preservation also passes. This does not close accepted publication or the real-emitter gate; see the [R63 receipt](../../current/STATUS-recheck-2026-12-15-r63-publisher-last-good-cancel.md).
+
+**Typed BIR snapshot commit · R64:** the common internal state-event projector now feeds an explicit selected-return commit adapter that checks result ordinals/types and every pre-transition state read version before atomically applying ordered multi-target writes. The non-8080 two-result CFG check passed 64 independent/compiled-source cases and stale/non-return/result mutation refusals. It remains `DiagnosticOnly/NotAdmitted`, with no new clock, HWIR or RTL claim; see the [R64 receipt](../../current/STATUS-recheck-2026-12-15-r64-typed-bir-snapshot-commit.md).
+
+**Production assembly entry · R66:** the same adapter and ordered-result checks are now exercised through the existing `PublicFrontend.Tests` workflow project against the actual Frontend DLL, with 10 compiled-C#/independent-formula cases plus malformed descriptor, ordinal, block, version, result-width and selected-return refusals. Values are supplied by the independent C# oracle; this is not a shared production BIR execution engine. See the [R66 receipt](../../current/STATUS-recheck-2026-12-15-r66-production-typed-commit-entry.md).
+
 **Output / exit gate:** Candidate-only build history and live project pointer. All missing prerequisites remain `Blocked` or `NotRun`, not `Passed`. 
 
 ## CW-INT-10 — Independent verification inputs and Golden oracle attestation

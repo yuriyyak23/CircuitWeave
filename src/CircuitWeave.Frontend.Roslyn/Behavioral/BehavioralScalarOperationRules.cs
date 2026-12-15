@@ -8,7 +8,8 @@ namespace CircuitWeave.Frontend.Roslyn.Behavioral;
 internal enum BehavioralScalarProfile { None = 0, Combinational = 1 }
 internal enum BehavioralScalarEffectKind { None, StateRead, StateWrite, MemoryRead, MemoryWrite, ControlFlow }
 internal enum BehavioralScalarOverflowSemantics { NotApplicable, Wrap, Checked, Unknown }
-internal enum BehavioralScalarFaultSemantics { None, Overflow, DivideByZero, Bounds, Unknown }
+[Flags]
+internal enum BehavioralScalarFaultSemantics { None = 0, Overflow = 1, DivideByZero = 2, Bounds = 4, Unknown = 8 }
 
 /// <summary>Semantic facts for one operation family. Presence in the catalog does not imply admission.</summary>
 internal sealed record BehavioralScalarOperationProperties(
@@ -34,6 +35,10 @@ internal static class BehavioralScalarOperationRules
             [BehavioralOpcode.Add] = Wrapping(BehavioralOpcode.Add, 2),
             [BehavioralOpcode.Subtract] = Wrapping(BehavioralOpcode.Subtract, 2),
             [BehavioralOpcode.Multiply] = Wrapping(BehavioralOpcode.Multiply, 2),
+            [BehavioralOpcode.Divide] = new(BehavioralOpcode.Divide, 2, 1,
+                BehavioralScalarEffectKind.None, BehavioralScalarOverflowSemantics.NotApplicable,
+                BehavioralScalarFaultSemantics.Overflow | BehavioralScalarFaultSemantics.DivideByZero,
+                BehavioralScalarProfile.None, HasImplementedHwirMaterialization: false),
             [BehavioralOpcode.ShiftLeft] = Shift(BehavioralOpcode.ShiftLeft),
             [BehavioralOpcode.ShiftRight] = Shift(BehavioralOpcode.ShiftRight),
             [BehavioralOpcode.BitwiseAnd] = Pure(BehavioralOpcode.BitwiseAnd, 2, BehavioralScalarProfile.Combinational),
@@ -133,7 +138,10 @@ internal static class BehavioralScalarOperationRules
                 result.Width > a.Width ? (a.IsSigned ? BehavioralConversionKind.SignExtend : BehavioralConversionKind.ZeroExtend) :
                 result.Width < a.Width ? BehavioralConversionKind.Truncate : BehavioralConversionKind.Reinterpret),
             BehavioralOpcode.Add => IsAddSignature(operands, result),
-            BehavioralOpcode.Subtract or BehavioralOpcode.Multiply or BehavioralOpcode.BitwiseAnd or
+            BehavioralOpcode.Subtract => IsSubtractSignature(operands, result),
+            BehavioralOpcode.Multiply => IsMultiplySignature(operands, result),
+            BehavioralOpcode.Divide => IsDivideSignature(operands, result),
+            BehavioralOpcode.BitwiseAnd or
                 BehavioralOpcode.BitwiseOr or BehavioralOpcode.BitwiseXor => a == b && b == result &&
                 (opcode is BehavioralOpcode.BitwiseAnd or BehavioralOpcode.BitwiseOr or BehavioralOpcode.BitwiseXor || !result.IsBoolean),
             BehavioralOpcode.ShiftLeft or BehavioralOpcode.ShiftRight => a == result && !result.IsBoolean &&
@@ -153,6 +161,29 @@ internal static class BehavioralScalarOperationRules
     public static bool IsAddSignature(IReadOnlyList<BehavioralScalarType> operands,
         BehavioralScalarType result) => operands.Count == 2 && operands[0] == operands[1] &&
         operands[0] == result && !result.IsBoolean;
+
+    public static bool IsSubtractSignature(IReadOnlyList<BehavioralScalarType> operands,
+        BehavioralScalarType result) => operands.Count == 2 && operands[0] == operands[1] &&
+        operands[0] == result && !result.IsBoolean;
+
+    public static bool IsMultiplySignature(IReadOnlyList<BehavioralScalarType> operands,
+        BehavioralScalarType result) => operands.Count == 2 && operands[0] == operands[1] &&
+        operands[0] == result && !result.IsBoolean;
+
+    public static bool IsDivideSignature(IReadOnlyList<BehavioralScalarType> operands,
+        BehavioralScalarType result) => operands.Count == 2 && operands[0] == operands[1] &&
+        operands[0] == result && (result.ClrType switch
+        {
+            "int" => result.Width == 32 && result.IsSigned && !result.IsBoolean,
+            "uint" => result.Width == 32 && !result.IsSigned && !result.IsBoolean,
+            "long" => result.Width == 64 && result.IsSigned && !result.IsBoolean,
+            "ulong" => result.Width == 64 && !result.IsSigned && !result.IsBoolean,
+            _ => false
+        });
+
+    public static bool IsSignedInt32DivideSignature(IReadOnlyList<BehavioralScalarType> operands,
+        BehavioralScalarType result) => operands.Count == 2 && operands[0] == operands[1] &&
+        operands[0] == result && result == new BehavioralScalarType("int", 32, true, false);
 
     public static bool TryGetConversionKind(BehavioralScalarType source,
         BehavioralScalarType destination, out BehavioralConversionKind kind)

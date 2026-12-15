@@ -118,7 +118,15 @@ internal sealed record BehavioralEffectMemoryTarget(string Id, BehavioralScalarT
 internal sealed record BehavioralEffectMemoryAliasProof(string LeftTargetId, string RightTargetId,
     BehavioralEffectAliasDisposition Disposition);
 
-internal sealed record BehavioralEffectFault(string Kind, string TargetId, int Index);
+internal sealed record BehavioralEffectFault(string Kind, string? TargetId, int? Index,
+    string? OperationId = null)
+{
+    public BehavioralEffectFault(string kind, string targetId, int index)
+        : this(kind, targetId, index, null) { }
+
+    public static BehavioralEffectFault ForCompute(string kind, string operationId) =>
+        new(kind, null, null, operationId);
+}
 
 internal enum BehavioralEffectAliasDisposition
 {
@@ -136,7 +144,7 @@ internal abstract record BehavioralEffectOperation(int Order);
 internal sealed record BehavioralEffectCompute(int Order, BehavioralEffectComputeOpcode Opcode,
     string ResultValueId, IReadOnlyList<string> OperandValueIds) : BehavioralEffectOperation(Order);
 
-/// <summary>Shared typed binding for the Add/Convert compute rows in the diagnostic operation catalog.</summary>
+/// <summary>Shared typed binding for Add/Subtract/Multiply/Convert diagnostic catalog rows.</summary>
 internal sealed record BehavioralEffectComputeBinding(BehavioralOpcode Opcode,
     IReadOnlyList<string> OperandValueIds, IReadOnlyList<BehavioralScalarType> OperandTypes,
     string ResultValueId, BehavioralScalarType ResultType, BehavioralConversionKind? ConversionKind)
@@ -164,8 +172,20 @@ internal sealed record BehavioralEffectComputeBinding(BehavioralOpcode Opcode,
                 opcode = BehavioralOpcode.Add;
                 conversionKind = null;
                 break;
+            case BehavioralEffectComputeOpcode.SubtractI32Unchecked:
+                opcode = BehavioralOpcode.Subtract;
+                conversionKind = null;
+                break;
+            case BehavioralEffectComputeOpcode.MultiplyI32Unchecked:
+                opcode = BehavioralOpcode.Multiply;
+                conversionKind = null;
+                break;
+            case BehavioralEffectComputeOpcode.DivideI32:
+                opcode = BehavioralOpcode.Divide;
+                conversionKind = null;
+                break;
             default:
-                refusal = "Compute opcode has no shared Add/Convert catalog row.";
+                refusal = "Compute opcode has no shared Add/Subtract/Multiply/Divide/Convert catalog row.";
                 return false;
         }
 
@@ -181,6 +201,9 @@ internal sealed record BehavioralEffectComputeBinding(BehavioralOpcode Opcode,
         bool signatureMatches = opcode switch
         {
             BehavioralOpcode.Add => BehavioralScalarOperationRules.IsAddSignature(operandTypes, result.Type),
+            BehavioralOpcode.Subtract => BehavioralScalarOperationRules.IsSubtractSignature(operandTypes, result.Type),
+            BehavioralOpcode.Multiply => BehavioralScalarOperationRules.IsMultiplySignature(operandTypes, result.Type),
+            BehavioralOpcode.Divide => BehavioralScalarOperationRules.IsSignedInt32DivideSignature(operandTypes, result.Type),
             BehavioralOpcode.Convert => operandTypes.Length == 1 && conversionKind is { } kind &&
                 BehavioralScalarOperationRules.IsConversionSignature(operandTypes[0], result.Type, kind),
             _ => false
@@ -204,6 +227,9 @@ internal enum BehavioralEffectComputeOpcode
 {
     AddU8PromoteToI32,
     AddI32Unchecked,
+    SubtractI32Unchecked,
+    MultiplyI32Unchecked,
+    DivideI32,
     ZeroExtendU8ToI32,
     TruncateI32ToU16Unchecked,
     IncrementU16Unchecked,
@@ -572,7 +598,9 @@ internal sealed class BehavioralEffectTransitionPrototypeValidator(BehavioralHel
         List<string> operationTrace = [];
         BehavioralEffectEvaluation FaultSnapshot(string pathId, BehavioralEffectFault explicitFault)
         {
-            operationTrace.Add($"Fault:{explicitFault.Kind}:{explicitFault.TargetId}[{explicitFault.Index}]");
+            operationTrace.Add(explicitFault.OperationId is { } operationId
+                ? $"Fault:{explicitFault.Kind}:Compute:{operationId}"
+                : $"Fault:{explicitFault.Kind}:{explicitFault.TargetId}[{explicitFault.Index}]");
             Dictionary<string, IReadOnlyList<object>> memorySnapshot = memoryTargets.Values.ToDictionary(
                 target => target.Id,
                 target => (IReadOnlyList<object>)memories[MemoryVersionKey(target)]
@@ -950,8 +978,19 @@ internal sealed class BehavioralEffectTransitionPrototypeValidator(BehavioralHel
             switch (operation is BehavioralHelperCall call ? helper?.Resolve(call) : operation)
             {
                 case BehavioralEffectCompute compute:
-                    if (!Compute(compute.Opcode, compute.OperandValueIds, values, out object? computed) ||
-                        computed is null ||
+                    bool computedSuccessfully = Compute(compute.Opcode, compute.OperandValueIds, values,
+                        compute.ResultValueId, out object? computed, out fault);
+                    if (!computedSuccessfully)
+                    {
+                        if (fault is { } computeFault)
+                        {
+                            operationTrace.Add($"ComputeFault:{compute.Opcode}:{compute.ResultValueId}:{computeFault.Kind}");
+                            refusal = null;
+                            return false;
+                        }
+                        return Fail("Compute operation could not define its typed result.", out refusal);
+                    }
+                    if (computed is null ||
                         !RuntimeTypeMatches(valueDefinitions[compute.ResultValueId].Type, computed) ||
                         !values.TryAdd(compute.ResultValueId, computed))
                         return Fail("Compute operation could not define its typed result.", out refusal);
@@ -1065,6 +1104,9 @@ internal sealed class BehavioralEffectTransitionPrototypeValidator(BehavioralHel
         return opcode switch
         {
             BehavioralEffectComputeOpcode.AddI32Unchecked => false,
+            BehavioralEffectComputeOpcode.SubtractI32Unchecked => false,
+            BehavioralEffectComputeOpcode.MultiplyI32Unchecked => false,
+            BehavioralEffectComputeOpcode.DivideI32 => false,
             BehavioralEffectComputeOpcode.ZeroExtendU8ToI32 => false,
             BehavioralEffectComputeOpcode.AddU8PromoteToI32 => operands.Count == 2 &&
                 values[operands[0]].Type == Byte && values[operands[1]].Type == Byte && result == Int32,
@@ -1083,16 +1125,42 @@ internal sealed class BehavioralEffectTransitionPrototypeValidator(BehavioralHel
     }
 
     private static bool Compute(BehavioralEffectComputeOpcode opcode,
-        IReadOnlyList<string> operandIds, IReadOnlyDictionary<string, object> values,
-        out object? result)
+        IReadOnlyList<string> operandIds, IReadOnlyDictionary<string, object> values, string resultValueId,
+        out object? result, out BehavioralEffectFault? fault)
     {
         result = null;
+        fault = null;
         switch (opcode)
         {
             case BehavioralEffectComputeOpcode.AddI32Unchecked when operandIds.Count == 2 &&
                 values.TryGetValue(operandIds[0], out object? integerLeft) && integerLeft is int leftInt &&
                 values.TryGetValue(operandIds[1], out object? integerRight) && integerRight is int rightInt:
                 result = unchecked(leftInt + rightInt);
+                return true;
+            case BehavioralEffectComputeOpcode.SubtractI32Unchecked when operandIds.Count == 2 &&
+                values.TryGetValue(operandIds[0], out object? subtractLeft) && subtractLeft is int leftSubtract &&
+                values.TryGetValue(operandIds[1], out object? subtractRight) && subtractRight is int rightSubtract:
+                result = unchecked(leftSubtract - rightSubtract);
+                return true;
+            case BehavioralEffectComputeOpcode.MultiplyI32Unchecked when operandIds.Count == 2 &&
+                values.TryGetValue(operandIds[0], out object? multiplyLeft) && multiplyLeft is int leftMultiply &&
+                values.TryGetValue(operandIds[1], out object? multiplyRight) && multiplyRight is int rightMultiply:
+                result = unchecked(leftMultiply * rightMultiply);
+                return true;
+            case BehavioralEffectComputeOpcode.DivideI32 when operandIds.Count == 2 &&
+                values.TryGetValue(operandIds[0], out object? divideLeft) && divideLeft is int leftDivide &&
+                values.TryGetValue(operandIds[1], out object? divideRight) && divideRight is int rightDivide:
+                if (rightDivide == 0)
+                {
+                    fault = BehavioralEffectFault.ForCompute("System.DivideByZeroException", resultValueId);
+                    return false;
+                }
+                if (leftDivide == int.MinValue && rightDivide == -1)
+                {
+                    fault = BehavioralEffectFault.ForCompute("System.OverflowException", resultValueId);
+                    return false;
+                }
+                result = leftDivide / rightDivide;
                 return true;
             case BehavioralEffectComputeOpcode.ZeroExtendU8ToI32 when operandIds.Count == 1 &&
                 values.TryGetValue(operandIds[0], out object? narrowByte) && narrowByte is byte byteValue:

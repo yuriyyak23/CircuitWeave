@@ -11,7 +11,11 @@ internal sealed record BehavioralFunctionResult(int Ordinal, string Name, Behavi
 /// Identifies the exact BIR value that supplies one result. A non-null block ID identifies
 /// a CFG return site; null is used for expression bodies with one value per result.
 /// </summary>
-internal sealed record BehavioralFunctionResultSelector(int ResultOrdinal, string? BlockId, string Value);
+internal sealed record BehavioralFunctionResultSelector(int ResultOrdinal, string? BlockId, string Value)
+{
+    /// <summary>Optional local event order for an edge-selected state write.</summary>
+    public int? EffectOrder { get; init; }
+}
 
 /// <summary>One projected body block. ReturnValues holds the complete ordered result tuple at that site.</summary>
 internal sealed record BehavioralFunctionBodyBlock(string Id, IReadOnlyList<BehavioralInstruction> Instructions,
@@ -27,7 +31,11 @@ internal enum BehavioralFunctionEffectStatus
 }
 
 internal sealed record BehavioralReadState(string State, int Version, string Value,
-    BehavioralScalarType Type, BehavioralOrigin Origin);
+    BehavioralScalarType Type, BehavioralOrigin Origin)
+{
+    /// <summary>Optional local event order. It orders diagnostic effects only and carries no cycle latency.</summary>
+    public int? EffectOrder { get; init; }
+}
 internal sealed record BehavioralWriteState(string State, int Version, BehavioralScalarType Type,
     IReadOnlyList<BehavioralFunctionResultSelector> Incoming);
 /// <summary>Typed identity and current SSA version for one explicitly bound state location.</summary>
@@ -39,6 +47,20 @@ internal sealed record BehavioralStateEffects(IReadOnlyList<BehavioralReadState>
 {
     public BehavioralStateTarget? Target { get; init; }
 }
+
+internal enum BehavioralMemoryAliasDisposition { ProvenDisjoint, MustAlias, MayAlias, Unknown }
+internal sealed record BehavioralMemoryRegionTarget(string Id, string BackingRegionId,
+    BehavioralScalarType ElementType, int ElementCount, int ElementOffset, int CurrentVersion);
+internal sealed record BehavioralMemoryAliasProof(string LeftTargetId, string RightTargetId,
+    BehavioralMemoryAliasDisposition Disposition);
+internal abstract record BehavioralMemoryOperation(int Order, string BlockId, string TargetId,
+    string IndexValueId, int InputVersion);
+internal sealed record BehavioralMemoryReadOperation(int Order, string BlockId, string TargetId,
+    string IndexValueId, int InputVersion, string ResultValueId)
+    : BehavioralMemoryOperation(Order, BlockId, TargetId, IndexValueId, InputVersion);
+internal sealed record BehavioralMemoryWriteOperation(int Order, string BlockId, string TargetId,
+    string IndexValueId, int InputVersion, int OutputVersion, string ValueId)
+    : BehavioralMemoryOperation(Order, BlockId, TargetId, IndexValueId, InputVersion);
 
 /// <summary>Shared expression and CFG representation with explicit effect status.</summary>
 internal sealed record BehavioralFunctionBody(string EntryBlock,
@@ -55,6 +77,11 @@ internal sealed record BehavioralFunctionBoundary(
 {
     // Only the explicit state binder can turn a pure next-value computation into an edge commit.
     public IReadOnlyList<BehavioralStateEffects> StateCommits { get; init; } = [];
+    // Complete typed identity/version map for every state location referenced by reads or writes.
+    public IReadOnlyList<BehavioralStateTarget> StateTargets { get; init; } = [];
+    public IReadOnlyList<BehavioralMemoryRegionTarget> MemoryTargets { get; init; } = [];
+    public IReadOnlyList<BehavioralMemoryAliasProof> MemoryAliasProofs { get; init; } = [];
+    public IReadOnlyList<BehavioralMemoryOperation> MemoryOperations { get; init; } = [];
     public BehavioralStateEffects? StateEffects => StateCommits is [var single] ? single : null;
 }
 

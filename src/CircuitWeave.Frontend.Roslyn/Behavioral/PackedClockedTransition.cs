@@ -241,8 +241,10 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     [new("packed_entry", remapped, Behavioral.BehavioralTerminatorKind.Return,
                         null, null, null, resultIds)], [], Behavioral.BehavioralFunctionEffectStatus.ProvenPure));
 
+            var packedStateTargets = resultTypes.Select(result => new Behavioral.BehavioralStateTarget(
+                result.Name, result.Type, CurrentVersion: 0)).ToArray();
             var transition = Behavioral.BehavioralStateEquation.BindPackedResults(boundary,
-                dataParameters.Length, cancellationToken);
+                dataParameters.Length, packedStateTargets, cancellationToken);
             var outputs = resultTypes.Select((result, ordinal) =>
                 new Behavioral.BehavioralHwirOutputBinding(ordinal, result.Name, outputPorts[result.Name],
                     "packed_driver_" + ordinal.ToString(System.Globalization.CultureInfo.InvariantCulture),
@@ -270,7 +272,9 @@ public sealed partial class BoundedRoslynHardwareFrontend
             foreach (var effect in transition.StateCommits)
             {
                 var output = outputs[effect.Write.Incoming.Single().ResultOrdinal];
-                if (effect.Write.State != output.ResultName || ToHwirType(effect.Write.Type) != output.Type)
+                if (effect.Target is not { CurrentVersion: 0 } target || target.Id != output.ResultName ||
+                    target.Type != effect.Write.Type || effect.Write.State != output.ResultName ||
+                    effect.Write.Version != 1 || ToHwirType(effect.Write.Type) != output.Type)
                     return Refuse("Register binding differs from the typed BIR commit.");
                 var drive = combinational.Nodes.OfType<HwOutputDriveNode>().Single(d => d.OutputPort == output.PortName);
                 string registerId = registerIds[output.ResultName];

@@ -14,5 +14,6 @@
   <ItemGroup>
     <Compile Include="../CircuitWeave.CWINT06.BehavioralMultiResultPrototype/RoslynMemoryAccessAnalysisChecks.cs" Link="RoslynMemoryAccessAnalysisChecks.cs" />
     <Compile Include="../CircuitWeave.CWINT06.BehavioralMultiResultPrototype/ClockedTransitionEntryChecks.cs" Link="ClockedTransitionEntryChecks.cs" />
+    <Compile Include="../CircuitWeave.CWINT06.BehavioralMultiResultPrototype/BehavioralClockedSnapshotTraceChecks.cs" Link="BehavioralClockedSnapshotTraceChecks.cs" />
   </ItemGroup>
 </Project>

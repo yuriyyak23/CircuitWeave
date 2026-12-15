@@ -109,6 +109,10 @@ jobs:
           grep -q '^ROM-FEASIBILITY-PASS' "$RUNNER_TEMP/rom-feasibility.log"
           grep -q '"getParityLowering": "NotEligible"' "$RUNNER_TEMP/rom-feasibility.log"
           grep -q '"rtl": "NotRun"' "$RUNNER_TEMP/rom-feasibility.log"
+          grep -q '"versionedPayloadReader": "Passed"' "$RUNNER_TEMP/rom-feasibility.log"
+          grep -q '"payloadCallerMutation": "Isolated"' "$RUNNER_TEMP/rom-feasibility.log"
+          grep -q '"hwirV02Codec": "NotImplemented"' "$RUNNER_TEMP/rom-feasibility.log"
+          grep -q 'payloadMutationRefusals=12' "$RUNNER_TEMP/rom-feasibility.log"
           grep -q 'oneByteSourceMutationRefused": "SHA-256 mismatch"' "$RUNNER_TEMP/rom-feasibility.log"
           grep -q '"oneBitTableMutationDetected": true' "$RUNNER_TEMP/rom-feasibility.log"
           echo 'FeasibilityOnly/DiagnosticOnly; no GetParity lowering, v0.2 codec/writer, RTL, or admission.'

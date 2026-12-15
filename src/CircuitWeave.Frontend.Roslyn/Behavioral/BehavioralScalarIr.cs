@@ -5,7 +5,7 @@ using Microsoft.CodeAnalysis;
 namespace CircuitWeave.Frontend.Roslyn.Behavioral;
 
 // Internal compiler types shared by scalar, CFG and ordered-result lowering.
-internal enum BehavioralOpcode { Argument, Constant, Copy, Convert, Add, Subtract, Multiply, ShiftLeft, ShiftRight, BitwiseAnd, BitwiseOr, BitwiseXor, Equal, NotEqual, LessThan, LessThanOrEqual, GreaterThan, GreaterThanOrEqual, UnaryPlus, Negate, OnesComplement, LogicalNot, Select, RomRead }
+internal enum BehavioralOpcode { Argument, Constant, Copy, Convert, Add, Subtract, Multiply, Divide, ShiftLeft, ShiftRight, BitwiseAnd, BitwiseOr, BitwiseXor, Equal, NotEqual, LessThan, LessThanOrEqual, GreaterThan, GreaterThanOrEqual, UnaryPlus, Negate, OnesComplement, LogicalNot, Select, RomRead }
 internal enum BehavioralConversionKind { SignExtend, ZeroExtend, Truncate, Reinterpret }
 
 internal sealed record BehavioralScalarType(string ClrType, int Width, bool IsSigned, bool IsBoolean);
@@ -15,6 +15,8 @@ internal sealed record BehavioralInstruction(string Result, BehavioralOpcode Opc
     BehavioralOrigin Origin, int? ArgumentOrdinal = null, BehavioralConversionKind? ConversionKind = null)
 {
     public ImmutableArray<BigInteger> RomWords { get; init; } = [];
+    /// <summary>Position in a diagnostic unified compute/memory stream; absent on legacy pure BIR.</summary>
+    public int? EffectOrder { get; init; }
 }
 internal sealed record BehavioralScalarFunction(string ExactSymbol, string SemanticTextSha256,
     IReadOnlyList<BehavioralScalarType> Parameters, BehavioralScalarType ReturnType,

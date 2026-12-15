@@ -4,3 +4,4 @@ RoslynMemoryAccessAnalysisChecks.Run();
 ClockedTransitionEntryChecks.Run();
 IfReturnBIRShapeChecks.Run();
 StraightLineScheduleEntryChecks.Run();
+TypedStateSnapshotCommitEntryChecks.Run();

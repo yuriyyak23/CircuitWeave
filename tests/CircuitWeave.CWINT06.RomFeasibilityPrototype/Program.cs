@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using CircuitWeave.HWIR;
 
 const string RelativeFixtureRoot = "tests/CircuitWeave.CWINT06.Actual8080AdcPrototype/Fixtures";
 const string SnapshotManifestName = "source-snapshot-manifest.json";
@@ -66,6 +67,17 @@ try
         throw new InvalidDataException($"Independent even-popcount oracle found {oracleMismatches} mismatching entries.");
 
     string payloadSha256 = ComputePayloadDigest(table);
+    byte[] mutableCallerBytes = (byte[])table.Clone();
+    if (!RomLookupPayloadV1.TryRead(1, RomLookupPayloadV1.ProfileId, 8, false, 1, false, false,
+            mutableCallerBytes.Length, mutableCallerBytes, payloadSha256, out RomLookupPayloadV1? validatedPayload,
+            out string? payloadRefusal) || validatedPayload is null ||
+        !validatedPayload.Entries.SequenceEqual(table) || !validatedPayload.VerifyPayloadSha256())
+        throw new InvalidDataException("Versioned immutable ROM payload reader refused pinned table: " + payloadRefusal);
+    mutableCallerBytes[0] ^= 1;
+    if (validatedPayload.Entries[0] != table[0] || !validatedPayload.VerifyPayloadSha256())
+        throw new InvalidOperationException("Accepted ROM payload retained mutable caller-owned bytes.");
+    VerifyRomPayloadRefusals(table, payloadSha256);
+
     byte[] tableMutation = (byte[])table.Clone();
     tableMutation[0] ^= 1;
     string mutatedPayloadSha256 = ComputePayloadDigest(tableMutation);
@@ -110,6 +122,9 @@ try
             payloadDigestDomain = PayloadDomain.TrimEnd('\0'),
             payloadDigestSeparator = "0x00",
             payloadSha256,
+            versionedPayloadReader = "Passed",
+            payloadCallerMutation = "Isolated",
+            payloadRefusalMutations = "version/profile/address-width/address-signed/result-width/result-signed/four-state/depth/entry/digest/uppercase-digest",
             oneBitTableMutationDetected = mutatedPayloadSha256 != payloadSha256 &&
                 tableMutation[0] != expectedTable[0],
             oneByteSourceMutationRefused = mutationRefusal,
@@ -129,7 +144,7 @@ try
     };
 
     Console.WriteLine(JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true }));
-    Console.WriteLine("ROM-FEASIBILITY-PASS; entries=256; oracleMismatches=0; sourceMutationRefused=true; tableMutationDetected=true; GetParity=NotEligible(mutable byte[]); admission=Unchanged.");
+    Console.WriteLine("ROM-FEASIBILITY-PASS; entries=256; oracleMismatches=0; payloadReader=Passed; payloadMutationRefusals=12; callerBytesIsolated=true; sourceMutationRefused=true; tableMutationDetected=true; GetParity=NotEligible(mutable byte[]); admission=Unchanged.");
 }
 catch (Exception exception) when (exception is not OutOfMemoryException && exception is not StackOverflowException)
 {
@@ -175,4 +190,32 @@ static string ComputePayloadDigest(ReadOnlySpan<byte> entries)
     domain.CopyTo(preimage, 0);
     entries.CopyTo(preimage.AsSpan(domain.Length));
     return Convert.ToHexStringLower(SHA256.HashData(preimage));
+}
+
+static void VerifyRomPayloadRefusals(byte[] table, string digest)
+{
+    void RequireRefusal(string name, int version = 1, string? profile = null, int addressWidth = 8,
+        bool addressSigned = false, int wordWidth = 1, bool wordSigned = false, bool wordFourState = false,
+        int depth = 256, byte[]? entries = null, string? expectedDigest = null)
+    {
+        if (RomLookupPayloadV1.TryRead(version, profile ?? RomLookupPayloadV1.ProfileId,
+                addressWidth, addressSigned, wordWidth, wordSigned, wordFourState, depth,
+                entries ?? table, expectedDigest ?? digest, out _, out _))
+            throw new InvalidOperationException($"Versioned ROM payload reader accepted {name} mutation.");
+    }
+
+    RequireRefusal("unsupported-version", version: 2);
+    RequireRefusal("unsupported-profile", profile: "hwp-scalar-v1");
+    RequireRefusal("wrong-address-width", addressWidth: 7);
+    RequireRefusal("signed-address", addressSigned: true);
+    RequireRefusal("wrong-result-width", wordWidth: 2);
+    RequireRefusal("signed-result", wordSigned: true);
+    RequireRefusal("four-state-result", wordFourState: true);
+    RequireRefusal("wrong-depth", depth: 255);
+    RequireRefusal("wrong-entry-count", entries: table[..^1]);
+    byte[] outOfRange = (byte[])table.Clone();
+    outOfRange[17] = 2;
+    RequireRefusal("out-of-range-entry", entries: outOfRange);
+    RequireRefusal("stale-digest", expectedDigest: new string('0', 64));
+    RequireRefusal("uppercase-digest", expectedDigest: digest.ToUpperInvariant());
 }

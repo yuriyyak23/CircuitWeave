@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using CircuitWeave.Bindings;
 using CircuitWeave.Contracts;
 using CircuitWeave.Frontend;
@@ -113,6 +114,35 @@ public sealed partial class BoundedRoslynHardwareFrontend
             }
             knownValues.Add(instruction.Result);
         }
+
+        ImmutableArray<BehavioralScalarDefUseEdge> typedValueEdges;
+        try
+        {
+            // Admission/validation has already established typed BIR. Independently derive its SSA
+            // producer/consumer edges and cross-check the edges implied by the projected operands.
+            typedValueEdges = BehavioralScalarDefUseProjector.Project(instructions);
+        }
+        catch (InvalidDataException ex)
+        {
+            return BehavioralScheduleProjectionResult.Reject(
+                "Validated BIR def-use projection refused: " + ex.Message);
+        }
+
+        Dictionary<string, BehavioralScheduleOperationV1> operationsByValue = operationNodes
+            .ToDictionary(operation => operation.ResultValueId, StringComparer.Ordinal);
+        List<(string Producer, string Consumer)> projectedEdges = typedValueEdges
+            .Select(edge => (operationsByValue[edge.ProducerValue].OperationId,
+                operationsByValue[edge.ConsumerValue].OperationId)).ToList();
+        List<(string Producer, string Consumer)> operandEdges = [];
+        HashSet<(string Producer, string Consumer)> uniqueOperandEdges = [];
+        foreach (BehavioralScheduleOperationV1 consumer in operationNodes)
+            foreach (string operand in consumer.OperandValueIds)
+                if (operationsByValue.TryGetValue(operand, out BehavioralScheduleOperationV1? producer) &&
+                    uniqueOperandEdges.Add((producer.OperationId, consumer.OperationId)))
+                    operandEdges.Add((producer.OperationId, consumer.OperationId));
+        if (!projectedEdges.SequenceEqual(operandEdges))
+            return BehavioralScheduleProjectionResult.Reject(
+                "Typed BIR def-use edges disagree with the schedule operation operand projection.");
 
         string resultValue = boundary.Body.Blocks[0].ReturnValues[0];
         if (!knownValues.Contains(resultValue))

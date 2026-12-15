@@ -24,11 +24,30 @@ if (args.Contains("--typed-dependence-only", StringComparer.Ordinal))
     CircuitWeave.CWINT06.BehavioralMultiResultPrototype.TypedDependenceScheduleChecks.Run();
     CircuitWeave.CWINT06.BehavioralMultiResultPrototype.RoslynPureDependenceProjectionChecks.Run();
     CircuitWeave.CWINT06.BehavioralMultiResultPrototype.RoslynScalarConvertAddDependenceChecks.Run();
+    CircuitWeave.CWINT06.BehavioralMultiResultPrototype.RoslynScalarSelectDependenceChecks.Run();
     return;
 }
 if (args.Contains("--typed-state-target-only", StringComparer.Ordinal))
 {
     CircuitWeave.CWINT06.BehavioralMultiResultPrototype.BehavioralTypedStateTargetChecks.Run();
+    return;
+}
+if (args.Contains("--state-transition-events-only", StringComparer.Ordinal))
+{
+    CircuitWeave.CWINT06.BehavioralMultiResultPrototype.BehavioralStateTransitionEventProjectionChecks.Run();
+    CircuitWeave.CWINT06.BehavioralMultiResultPrototype.BehavioralShiftStateTransitionChecks.Run();
+    return;
+}
+if (args.Contains("--divide-fault-only", StringComparer.Ordinal))
+{
+    CircuitWeave.CWINT06.BehavioralMultiResultPrototype.BehavioralEffectNumericDivideFaultTransitionChecks.Run();
+    return;
+}
+if (args.Contains("--typed-packed-state-only", StringComparer.Ordinal))
+{
+    CircuitWeave.CWINT06.BehavioralMultiResultPrototype.BehavioralTypedPackedStateTargetChecks.Run();
+    CircuitWeave.CWINT06.BehavioralMultiResultPrototype.BehavioralShortCircuitStateTransitionChecks.Run();
+    CircuitWeave.CWINT06.BehavioralMultiResultPrototype.BehavioralTypedSnapshotInterpreterOperationChecks.Run();
     return;
 }
 
@@ -39,8 +58,17 @@ CircuitWeave.CWINT06.BehavioralMultiResultPrototype.BehavioralEffectOperationCom
 CircuitWeave.CWINT06.BehavioralMultiResultPrototype.TypedDependenceScheduleChecks.Run();
 CircuitWeave.CWINT06.BehavioralMultiResultPrototype.RoslynPureDependenceProjectionChecks.Run();
 CircuitWeave.CWINT06.BehavioralMultiResultPrototype.RoslynScalarConvertAddDependenceChecks.Run();
+CircuitWeave.CWINT06.BehavioralMultiResultPrototype.RoslynScalarSelectDependenceChecks.Run();
 CircuitWeave.CWINT06.BehavioralMultiResultPrototype.BehavioralEffectNumericStateTransitionChecks.Run();
+CircuitWeave.CWINT06.BehavioralMultiResultPrototype.BehavioralEffectNumericSubtractStateTransitionChecks.Run();
+CircuitWeave.CWINT06.BehavioralMultiResultPrototype.BehavioralEffectNumericMultiplyStateTransitionChecks.Run();
+CircuitWeave.CWINT06.BehavioralMultiResultPrototype.BehavioralEffectNumericDivideFaultTransitionChecks.Run();
 CircuitWeave.CWINT06.BehavioralMultiResultPrototype.BehavioralTypedStateTargetChecks.Run();
+CircuitWeave.CWINT06.BehavioralMultiResultPrototype.BehavioralStateTransitionEventProjectionChecks.Run();
+CircuitWeave.CWINT06.BehavioralMultiResultPrototype.BehavioralShiftStateTransitionChecks.Run();
+CircuitWeave.CWINT06.BehavioralMultiResultPrototype.BehavioralTypedPackedStateTargetChecks.Run();
+CircuitWeave.CWINT06.BehavioralMultiResultPrototype.BehavioralShortCircuitStateTransitionChecks.Run();
+CircuitWeave.CWINT06.BehavioralMultiResultPrototype.BehavioralTypedSnapshotInterpreterOperationChecks.Run();
 CircuitWeave.CWINT06.BehavioralMultiResultPrototype.BehavioralEffectNumericStateJoinChecks.Run();
 CircuitWeave.CWINT06.BehavioralMultiResultPrototype.BehavioralEffectMemoryJoinChecks.Run();
 

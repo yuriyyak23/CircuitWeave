@@ -215,6 +215,22 @@ Check(TraceEventAdapterMapping.TryMapProcessStart(processIdentity, cscPid, paren
         parentProcessKey, mappedCreationTime, executablePath, out ProcessStarted? mappedProcess, out _) &&
     mappedProcess == new ProcessStarted(cscPid, parentPid, cscProcessKey, parentProcessKey),
     "process start mapping preserves child and parent unique keys");
+Check(TraceEventAdapterMapping.TryMapProcessStop(processIdentity, cscPid, cscProcessKey,
+        parentPid, executablePath, 0, out ProcessStopped? mappedStop, out _) &&
+    mappedStop == new ProcessStopped(cscPid, 0, cscProcessKey),
+    "process stop mapping preserves the bound child identity");
+Check(!TraceEventAdapterMapping.TryMapProcessStop(processIdentity with { ProcessId = cscPid + 1 },
+        cscPid, cscProcessKey, parentPid, executablePath, 0, out _, out string? badStopPid) &&
+    badStopPid == "CscProcessStopIdentityMismatch", "process stop PID mismatch refused");
+Check(!TraceEventAdapterMapping.TryMapProcessStop(processIdentity with { ProcessKey = cscProcessKey + 1 },
+        cscPid, cscProcessKey, parentPid, executablePath, 0, out _, out string? badStopKey) &&
+    badStopKey == "CscProcessStopIdentityMismatch", "process stop key mismatch refused");
+Check(!TraceEventAdapterMapping.TryMapProcessStop(processIdentity with { ParentProcessId = parentPid + 1 },
+        cscPid, cscProcessKey, parentPid, executablePath, 0, out _, out string? badStopParent) &&
+    badStopParent == "CscProcessStopIdentityMismatch", "process stop parent PID mismatch refused");
+Check(!TraceEventAdapterMapping.TryMapProcessStop(processIdentity with { ImagePath = Path.Combine(Path.GetTempPath(), "csc.exe") },
+        cscPid, cscProcessKey, parentPid, executablePath, 0, out _, out string? badStopImage) &&
+    badStopImage == "CscProcessStopIdentityMismatch", "process stop full image path mismatch refused");
 Check(!TraceEventAdapterMapping.TryMapProcessStart(processIdentity with { ProcessId = cscPid + 1 },
         cscPid, parentPid, parentProcessKey, mappedCreationTime, executablePath, out _, out string? badPid) &&
     badPid == "CscProcessIdentityMismatch", "process start PID mismatch refused");

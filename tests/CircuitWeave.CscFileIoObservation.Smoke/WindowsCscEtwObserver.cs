@@ -372,6 +372,7 @@ internal static class WindowsCscEtwObserver
             TaskCreationOptions.RunContinuationsAsynchronously);
         var childIdentityReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var childStopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        HostedChildCorrelation? childCorrelation = null;
         WindowsAppContainerProcessHostV1.SuspendedChildIdentity? suspendedIdentity = null;
         WindowsAppContainerProcessHostV1.Result? hostResult = null;
         int parentPid = Environment.ProcessId;
@@ -419,40 +420,20 @@ internal static class WindowsCscEtwObserver
                     return;
                 }
                 if (!WindowsEtwPath.PathEquals(observed!.ImagePath, executablePath)) return;
-                if (!suspendedIdentityReady.Task.IsCompletedSuccessfully)
+                HostedChildCorrelation? correlation = childCorrelation;
+                if (correlation is null)
                 {
-                    state.Refuse("EtwStartBeforeSuspendedIdentityBinding");
+                    state.Refuse("HostedChildCorrelationNotArmed");
                     return;
                 }
-                WindowsAppContainerProcessHostV1.SuspendedChildIdentity expected = suspendedIdentityReady.Task.Result;
-                lock (state.Gate)
+                if (!correlation.ObserveStart(new NormalizedProcessStart(observed.ProcessId,
+                        observed.ParentProcessId, observed.ProcessKey, observed.ParentProcessKey,
+                        observed.CreationTimeFileTimeUtc, observed.ImagePath)))
                 {
-                    if (observed.ProcessId != expected.ProcessId ||
-                        observed.CreationTimeFileTimeUtc != expected.CreationTimeFileTimeUtc)
-                    {
-                        state.Refuse("HostedEtwProcessIdentityMismatch");
-                        return;
-                    }
-                    if (state.ChildProcessId is not null)
-                    {
-                        state.Refuse("MultipleMatchingHostedChildren");
-                        return;
-                    }
-                    if (!TraceEventAdapterMapping.TryMapProcessStart(observed,
-                            checked((int)expected.ProcessId), parentPid, state.ParentProcessKey,
-                            expected.CreationTimeFileTimeUtc, executablePath,
-                            out ProcessStarted? started, out refusal))
-                    {
-                        state.Refuse(refusal ?? "HostedEtwProcessIdentityMismatch");
-                        return;
-                    }
-                    state.ChildProcessId = observed.ProcessId;
-                    state.ChildProcessKey = observed.ProcessKey;
-                    state.Reducer = new CscFileIoObservationReducer(new CscFileIoObservationPolicy(
-                        parentPid, observed.ProcessId, pinnedInputs.ExpectedInputs, state.ParentProcessKey));
-                    state.Reducer.Observe(started!);
-                    childIdentityReady.TrySetResult();
+                    state.Refuse(correlation.Refusal ?? "HostedEtwProcessIdentityMismatch");
+                    return;
                 }
+                TryBindMatchedHostedChild(correlation);
             };
 
             parser.ProcessStop += data =>
@@ -462,13 +443,14 @@ internal static class WindowsCscEtwObserver
                 lock (state.Gate)
                 {
                     if (state.ChildProcessId != observed!.ProcessId) return;
-                    if (state.ChildProcessKey != observed.ProcessKey)
+                    if (!TraceEventAdapterMapping.TryMapProcessStop(observed, state.ChildProcessId.Value,
+                            state.ChildProcessKey, parentPid, executablePath, data.ExitStatus,
+                            out ProcessStopped? stopped, out string? refusal))
                     {
-                        state.Refuse("HostedEtwProcessIdentityChanged");
+                        state.Refuse(refusal ?? "CscProcessStopIdentityMismatch");
                         return;
                     }
-                    state.Reducer?.Observe(new ProcessStopped(observed.ProcessId,
-                        data.ExitStatus, observed.ProcessKey));
+                    state.Reducer?.Observe(stopped!);
                     childStopped.TrySetResult();
                 }
             };
@@ -480,6 +462,7 @@ internal static class WindowsCscEtwObserver
             ulong capturedParentKey = await parentIdentityReady.Task.WaitAsync(
                 Remaining(timeout, invocation.MaximumDuration), cancellationToken).ConfigureAwait(false);
             if (capturedParentKey == 0) return Refuse("ParentProcessKeyUnavailable");
+            childCorrelation = new HostedChildCorrelation(parentPid, capturedParentKey, executablePath);
 
             hostTask = Task.Run(() => launchThroughHost(identity =>
             {
@@ -490,6 +473,14 @@ internal static class WindowsCscEtwObserver
                     throw new InvalidOperationException("Suspended child identity callback was invalid or duplicated.");
                 }
                 suspendedIdentity = identity;
+                HostedChildCorrelation? correlation = childCorrelation;
+                if (correlation is null || !correlation.BindHost(new HostedChildIdentity(
+                        identity.ProcessId, identity.CreationTimeFileTimeUtc)))
+                {
+                    state.Refuse(correlation?.Refusal ?? "HostedChildCorrelationNotArmed");
+                    throw new InvalidOperationException("Suspended child identity did not bind to the armed observer.");
+                }
+                TryBindMatchedHostedChild(correlation);
             }, hostCancellation.Token), CancellationToken.None);
             hostResult = await hostTask.WaitAsync(Remaining(timeout, invocation.MaximumDuration),
                 cancellationToken).ConfigureAwait(false);
@@ -581,6 +572,40 @@ internal static class WindowsCscEtwObserver
             ReceiptSchema, "CandidateOnly", "NotEstablishedByEtw",
             "InputsHashedAndSizedBeforeAndAfter;ReadBytesAreNotExposedByEtw",
             state.ParentProcessKey, observation.Receipt!, integrity!), null);
+
+        void TryBindMatchedHostedChild(HostedChildCorrelation correlation)
+        {
+            NormalizedProcessStart? matched = correlation.MatchedStart;
+            HostedChildIdentity? hostIdentity = correlation.HostIdentity;
+            if (matched is null || hostIdentity is null) return;
+            lock (state.Gate)
+            {
+                if (state.ChildProcessId is not null)
+                {
+                    if (state.ChildProcessId != matched.ProcessId || state.ChildProcessKey != matched.ProcessKey)
+                        state.Refuse("MultipleMatchingHostedChildren");
+                    return;
+                }
+
+                var observed = new CscProcessIdentityObservation(matched.ProcessId, matched.ParentProcessId,
+                    matched.ProcessKey, matched.ParentProcessKey, matched.CreationTimeFileTimeUtc,
+                    matched.ImagePath);
+                if (!TraceEventAdapterMapping.TryMapProcessStart(observed,
+                        checked((int)hostIdentity.ProcessId), parentPid, state.ParentProcessKey,
+                        hostIdentity.CreationTimeFileTimeUtc, executablePath,
+                        out ProcessStarted? started, out string? refusal))
+                {
+                    state.Refuse(refusal ?? "HostedEtwProcessIdentityMismatch");
+                    return;
+                }
+                state.ChildProcessId = observed.ProcessId;
+                state.ChildProcessKey = observed.ProcessKey;
+                state.Reducer = new CscFileIoObservationReducer(new CscFileIoObservationPolicy(
+                    parentPid, observed.ProcessId, pinnedInputs.ExpectedInputs, state.ParentProcessKey));
+                state.Reducer.Observe(started!);
+                childIdentityReady.TrySetResult();
+            }
+        }
     }
 #pragma warning restore CA1416
 

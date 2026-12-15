@@ -380,6 +380,31 @@ internal static class TraceEventAdapterMapping
         return true;
     }
 
+    public static bool TryMapProcessStop(
+        CscProcessIdentityObservation observed,
+        int expectedProcessId,
+        ulong expectedProcessKey,
+        int expectedParentProcessId,
+        string expectedImagePath,
+        int exitCode,
+        out ProcessStopped? processStopped,
+        out string? refusal)
+    {
+        ArgumentNullException.ThrowIfNull(observed);
+        processStopped = null;
+        refusal = null;
+        if (observed.ProcessId != expectedProcessId || observed.ProcessKey == 0 ||
+            observed.ProcessKey != expectedProcessKey || observed.ParentProcessId != expectedParentProcessId ||
+            !ImagePathEquals(observed.ImagePath, expectedImagePath))
+        {
+            refusal = "CscProcessStopIdentityMismatch";
+            return false;
+        }
+
+        processStopped = new ProcessStopped(observed.ProcessId, exitCode, observed.ProcessKey);
+        return true;
+    }
+
     public static bool TryMapFileIoRequest(
         int processId,
         int expectedProcessId,

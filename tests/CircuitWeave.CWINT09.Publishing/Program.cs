@@ -10,6 +10,7 @@ using CircuitWeave.HWIR;
 using CircuitWeave.Orchestration;
 using CircuitWeave.Orchestration.PassExecution;
 using CircuitWeave.Visualization;
+using CircuitWeave.Visualization.Export;
 using CircuitWeave.Visualization.Publishing;
 
 static string Sha(byte[] value) =>
@@ -162,6 +163,65 @@ try
         historySecond.SnapshotDigest != historyFirst.SnapshotDigest,
         "valid previous CAS allows an atomic next candidate publication");
     byte[] historyPointer = File.ReadAllBytes(historySecond.StableManifestPath);
+
+    using (var cancellationDuringPublish = new CancellationTokenSource())
+    {
+        byte[] cancellationPayload = new byte[16 * 1024 * 1024];
+        var cancellationSupplement = new StudioSupplementArtifact("cancel-fill",
+            StudioArtifactKind.CandidateRunProvenance, "000-cancel.bin", cancellationPayload,
+            Sha(cancellationPayload), Unindexed: true);
+        StudioCompilerPublicationRequest cancellationRequest = historyRequest with
+        {
+            BuildId = "history-cancelled",
+            ExpectedManifestSha256 = historySecond.ManifestSha256,
+            Supplements = historyRequest.Supplements!.Append(cancellationSupplement).ToArray()
+        };
+        var stagedFileObserved = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var stageWatcher = new FileSystemWatcher(historyRoot)
+        {
+            IncludeSubdirectories = true,
+            NotifyFilter = NotifyFilters.FileName
+        };
+        stageWatcher.Created += (_, eventArgs) =>
+        {
+            string? parent = Path.GetFileName(Path.GetDirectoryName(eventArgs.FullPath));
+            if (Path.GetFileName(eventArgs.FullPath) == "000-cancel.bin" &&
+                parent?.StartsWith(".studio-staging-", StringComparison.Ordinal) == true)
+            {
+                cancellationDuringPublish.Cancel();
+                stagedFileObserved.TrySetResult(true);
+            }
+        };
+        stageWatcher.EnableRaisingEvents = true;
+        int snapshotsBeforeCancellation = Directory.EnumerateDirectories(
+            Path.Combine(historyRoot, "snapshots")).Count();
+        bool cancellationObserved = false;
+        try
+        {
+            await historyPublisher.PublishAsync(cancellationRequest, historyRoot,
+                cancellationDuringPublish.Token);
+        }
+        catch (OperationCanceledException) { cancellationObserved = true; }
+        bool stagedCancellationObserved = stagedFileObserved.Task.IsCompletedSuccessfully ||
+            await Task.WhenAny(stagedFileObserved.Task, Task.Delay(TimeSpan.FromSeconds(10))) ==
+            stagedFileObserved.Task;
+        Check(cancellationObserved,
+            "cancellation during staged Design Set payload write aborts before committing the next pointer");
+        Check(stagedCancellationObserved,
+            "cancellation fixture observes the bounded payload inside the private staging directory");
+        Check(File.ReadAllBytes(historySecond.StableManifestPath).SequenceEqual(historyPointer),
+            "cancelled Design Set publication preserves exact last-good manifest bytes");
+        Check(!Directory.EnumerateDirectories(historyRoot).Any(path =>
+                Path.GetFileName(path).StartsWith(".studio-staging-", StringComparison.Ordinal)) &&
+            !Directory.EnumerateFiles(historyRoot).Any(path =>
+                Path.GetFileName(path).StartsWith(".studio-project-", StringComparison.Ordinal) &&
+                Path.GetFileName(path).EndsWith(".tmp", StringComparison.Ordinal)) &&
+            Directory.EnumerateDirectories(Path.Combine(historyRoot, "snapshots")).Count() ==
+                snapshotsBeforeCancellation,
+            "cancelled Design Set publication removes partial staging without creating a snapshot or pointer temp");
+    }
+    Console.WriteLine("CWSP last-good cancellation PASS: stagedPayload=observed; priorManifestBytes=unchanged; " +
+        "partialSnapshot=absent; stagingAndPointerTemps=cleaned.");
 
     async Task RefuseCurrentCas(string label,
         StudioCompilerPublicationRequest proposed, string errorCode)
@@ -561,3 +621,4 @@ sealed class ProbeComponent : HwComponent
             builder.Assign(result, Hw.Add(Hw.Read(lhs), Hw.Read(rhs)));
         });
 }
+

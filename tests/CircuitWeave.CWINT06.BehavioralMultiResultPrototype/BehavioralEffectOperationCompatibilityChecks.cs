@@ -2,7 +2,7 @@ using CircuitWeave.Frontend.Roslyn.Behavioral;
 
 namespace CircuitWeave.CWINT06.BehavioralMultiResultPrototype;
 
-/// <summary>Diagnostic operation-catalog rows for typed state reads and writes.</summary>
+/// <summary>Diagnostic operation-catalog rows for typed state and compute effects.</summary>
 internal static class BehavioralEffectOperationCompatibilityChecks
 {
     private static readonly BehavioralScalarType U16 = new("ushort", 16, false, false);
@@ -43,17 +43,23 @@ internal static class BehavioralEffectOperationCompatibilityChecks
             !BehavioralEffectComputeBinding.TryCreate(compute, values,
                 out BehavioralEffectComputeBinding? binding, out refusal))
         {
-            refusal ??= "Operation has no typed Add/Convert catalog binding.";
+            refusal ??= "Operation has no typed Add/Subtract/Multiply/Convert catalog binding.";
             return false;
         }
 
-        if (!BehavioralScalarOperationRules.TryGetProperties(binding!.Opcode,
+        bool faultingDivide = binding!.Opcode == BehavioralOpcode.Divide;
+        if (!BehavioralScalarOperationRules.TryGetProperties(binding.Opcode,
                 out BehavioralScalarOperationProperties? properties) || properties is null ||
             properties.OperandCount != binding.OperandTypes.Count || properties.ResultCount != 1 ||
             properties.Effects != BehavioralScalarEffectKind.None ||
-            properties.Faults != BehavioralScalarFaultSemantics.None ||
-            properties.Profiles != BehavioralScalarProfile.Combinational ||
-            !properties.HasImplementedHwirMaterialization ||
+            properties.Overflow != (binding.Opcode is BehavioralOpcode.Add or BehavioralOpcode.Subtract or BehavioralOpcode.Multiply
+                ? BehavioralScalarOverflowSemantics.Wrap
+                : BehavioralScalarOverflowSemantics.NotApplicable) ||
+            properties.Faults != (faultingDivide
+                ? BehavioralScalarFaultSemantics.Overflow | BehavioralScalarFaultSemantics.DivideByZero
+                : BehavioralScalarFaultSemantics.None) ||
+            properties.Profiles != (faultingDivide ? BehavioralScalarProfile.None : BehavioralScalarProfile.Combinational) ||
+            properties.HasImplementedHwirMaterialization == faultingDivide ||
             !values.TryGetValue(binding.ResultValueId, out BehavioralEffectValue? result) ||
             result.Kind != BehavioralEffectValueKind.Computed)
         {
