@@ -76,10 +76,10 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 return Refuse("Shared reset bits must match every packed register width.", selection.SourcePath);
             if (ssa.InitialValues.Count != selection.Fields.Count || ssa.ExitValues.Count != selection.Fields.Count ||
                 projection.FieldBindings.Count != selection.Fields.Count ||
-                !ssa.InitialValues.Keys.ToHashSet<IFieldSymbol>(SymbolEqualityComparer.Default)
-                    .SetEquals(projection.FieldBindings.Select(f => f.Field)) ||
-                !ssa.ExitValues.Keys.ToHashSet<IFieldSymbol>(SymbolEqualityComparer.Default)
-                    .SetEquals(projection.FieldBindings.Select(f => f.Field)))
+                !ssa.InitialValues.Keys.ToHashSet()
+                    .SetEquals(projection.FieldBindings.Select(f => f.Location)) ||
+                !ssa.ExitValues.Keys.ToHashSet()
+                    .SetEquals(projection.FieldBindings.Select(f => f.Location)))
                 return Refuse("Executable state SSA must define one initial and final value per packed field.");
 
             var reservedPorts = new HashSet<string>(StringComparer.Ordinal)
@@ -178,7 +178,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 if (type is null || type.Width != slice.Width)
                     return Refuse("Packed SSA type does not match the explicit field width.");
                 valueTypes.Add(type);
-                if (!idMap.ContainsKey(ssa.InitialValues[field]) || !idMap.ContainsKey(ssa.ExitValues[field]))
+                if (!idMap.ContainsKey(ssa.InitialValues[projection.FieldBindings[i].Location]) || !idMap.ContainsKey(ssa.ExitValues[projection.FieldBindings[i].Location]))
                     return Refuse("Packed state initial or exit value is absent from the executable graph.");
             }
 
@@ -191,7 +191,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 if (type is null || type.Width != selection.Fields[i].Width)
                     return Refuse("Packed state result type does not match its explicit field width.");
                 resultTypes.Add(new(i, selection.Fields[i].PhysicalName, type));
-                resultIds[i] = idMap[ssa.ExitValues[field]];
+                resultIds[i] = idMap[ssa.ExitValues[projection.FieldBindings[i].Location]];
             }
 
             if (returnPort is not null)

@@ -45,7 +45,7 @@ internal static class PackedInstanceHelperBinder
             if (path.Count <= prefix.Count || prefix.Where((field, index) =>
                     !SymbolEqualityComparer.Default.Equals(field, path[index])).Any())
                 continue;
-            rebased.Add(binding with { Path = path.Skip(prefix.Count).ToArray() });
+            rebased.Add(binding with { Path = path.Skip(prefix.Count).ToArray(), CallerLocation = binding.Location });
         }
         if (rebased.Count == 0) return false;
         fields = rebased;

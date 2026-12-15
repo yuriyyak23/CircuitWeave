@@ -1,0 +1,9 @@
+# P15 traceability recheck, 2026-12-16
+
+Core HEAD and origin/master were both 820f5cba7324725b97ed233616324e2275d9dec0. SDK 11.0.101. The working tree contained concurrent changes.
+
+All 36 rows were checked against current implementation and test tokens and the human matrix. The 54 stale blob pins were refreshed using Git checkout-path normalization. The baseline was advanced to the observed main revision. The old baseline 85c45bea was absent locally and the remote refused an exact fetch. Historical audit and PR observations remain historical.
+
+The mapped managed smoke projects passed, including P05 after the implicit constant conversion correction. P07 ran with --unit. P00 requires approved Golden and CIRCT inputs. P10 requires Linux tools and symlinks. Their runtime lanes were NotRun. Source and test correspondence was checked for these rows. No native acceptance was established.
+
+`python tests/CircuitWeave.P15.DocAudit/audit.py --root . --live` exited 0 with matrix SHA-256 `13d035355d33576cebb8bed63c4a6fecd3d87d4f9c128ce9948c1eccba0b6e93`. Normative parity remains UNVERIFIED_MISSING_SOURCE. Candidate and blocked statuses remain unchanged.

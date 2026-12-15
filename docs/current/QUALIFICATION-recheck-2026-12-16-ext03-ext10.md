@@ -1,0 +1,10 @@
+# EXT03 / EXT10 and U8 qualification recheck · 2026-12-16
+
+Core HEAD observed 820f5cba7324725b97ed233616324e2275d9dec0, SDK 11.0.101. Other work is in progress in this checkout.
+
+- EXT03: Release build succeeded with 0 warnings/errors. The --unit runner exited 0 with PASS=3, FAIL=0, SKIP=35. Windows refuses the Linux-only provider before fixture validation. Native simulation NotRun because approved pins were unavailable.
+- EXT10: Release build succeeded with 0 warnings/errors. Runner exited 0 with 57 source/policy checks. EDA NotRun and provider lock Blocked.
+- U8 custody: py -3 tools/qualification/VerifyEvidenceIndex.py --self-test exited 0 (8 checks, symlink cases skipped). The historical R76 index recheck exited 1 with ARTIFACT_PIN_MISMATCH for CscCaptureHost.cs, expected 22259 bytes / 84e40bca7efa1b455eb9462607debf727417a56b51465c3f11ad4ae5062161c5, observed 23106 bytes / 5d8357ca4ac659413bca5828ec9999f572df1d86448c012312d5022775cebd4a. Historical index remains unchanged.
+- M0-Q remains Blocked pending independent trust, closure and capture evidence. M6-Q/M8-Q NotRun, overall NotEstablished. No signing or admission is established. Qualification owner must supply approved independent pins and clean-host evidence before rerunning qualification. Actual ADC remains separate. FPGA/ASIC require target-specific constraints and physical evidence.
+
+Commands used dotnet build tests/CircuitWeave.EXT03.Simulation/CircuitWeave.EXT03.Simulation.csproj -c Release then dotnet run --project tests/CircuitWeave.EXT03.Simulation/CircuitWeave.EXT03.Simulation.csproj -c Release --no-build -- --unit. EXT10 used the corresponding tests/CircuitWeave.EXT10.ReusableIp project with build -c Release and run --no-build -c Release. Index command used --index-path artifacts/csharp-hls/qualification-preflight/20261215-post-r75-recheck-r76/evidence-index.json --core-root . --allowed-root .. .

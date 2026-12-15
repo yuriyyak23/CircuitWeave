@@ -18,7 +18,7 @@ internal sealed class BehavioralScalarExpressionLowerer(
     int expansionDepth = 0,
     HashSet<IMethodSymbol>? activeMethods = null,
     Action? chargeExpansion = null,
-    IReadOnlyDictionary<IFieldSymbol, string>? stateValues = null,
+    Func<IOperation, string?>? stateValues = null,
     IReadOnlyDictionary<ILocalSymbol, IArrayCreationOperation>? constantTables = null,
     Func<string, BehavioralScalarType, IOperation, ImmutableArray<BigInteger>, string>? emitRom = null)
 {
@@ -43,20 +43,20 @@ internal sealed class BehavioralScalarExpressionLowerer(
                     arguments.Add(parameter.Parameter, argument);
                 }
                 return argument;
-            case IFieldReferenceOperation field when stateValues is not null &&
-                stateValues.TryGetValue(field.Field, out string? stateValue):
+            case IFieldReferenceOperation { Field.IsConst: false } field when stateValues is not null &&
+                stateValues(field) is { } stateValue:
                 if (field.Type is null ||
                     RoslynBehavioralScalarBuilder.ScalarType(field.Type) is not { } fieldType ||
                     fieldType != type)
                     throw new BehavioralExpressionRefusalException("Packed state field type changed during lowering.");
                 return stateValue;
             case IPropertyReferenceOperation property when stateValues is not null &&
-                PackedStateLocation.Storage(property) is { } backing &&
-                stateValues.TryGetValue(backing, out string? backingValue):
+                property.Property.GetMethod is { } accessor && ownedExpressions?.ContainsKey(accessor) != true &&
+                stateValues(property) is { } backingValue:
                 return backingValue;
             case IPropertyReferenceOperation property when stateValues is not null &&
                 property.Property.GetMethod is { } getter && ownedExpressions?.ContainsKey(getter) == true:
-                return LowerOwnedCall(getter, [], property.Type, true);
+                return LowerOwnedCall(getter, [], property.Type, true, property);
             case ILocalReferenceOperation local when locals.TryGetValue(local.Local, out string? current):
                 return current;
             case IFlowCaptureReferenceOperation captureReference:
@@ -78,6 +78,15 @@ internal sealed class BehavioralScalarExpressionLowerer(
             case IConversionOperation conversion when conversion.Conversion.IsIdentity &&
                 SymbolEqualityComparer.Default.Equals(conversion.Operand.Type, conversion.Type):
                 return emit(BehavioralOpcode.Copy, [Lower(conversion.Operand)], type, conversion, null, null, null);
+            // Roslyn classifies implicit constant-expression conversions separately
+            // from numeric conversions (for example the zero in ulongValue == 0).
+            case IConversionOperation { IsImplicit: true, IsChecked: false, OperatorMethod: null,
+                Conversion: { Exists: true, IsUserDefined: false, IsNumeric: false },
+                ConstantValue: { HasValue: true, Value: { } converted },
+                Operand: ILiteralOperation { Type.SpecialType: SpecialType.System_Int32 } } literalConversion
+                when !type.IsBoolean:
+                return emit(BehavioralOpcode.Constant, [], type, literalConversion,
+                    ConstantBits(converted, type), null, null);
             case IConversionOperation conversion when BehavioralScalarOperationRules.TryGetBuiltInConversion(
                 conversion, out _, out _, out BehavioralConversionKind kind):
             {
@@ -167,7 +176,7 @@ internal sealed class BehavioralScalarExpressionLowerer(
             && expansionDepth > 0);
 
     private string LowerOwnedCall(IMethodSymbol method, ImmutableArray<IArgumentOperation> actuals,
-        ITypeSymbol? resultType, bool sameStateReceiver)
+        ITypeSymbol? resultType, bool sameStateReceiver, IOperation? getterSite = null)
     {
         if (ownedExpressions is null || expansionDepth >= MaxOwnedHelperDepth ||
             !method.IsStatic && (!sameStateReceiver || stateValues is null) ||
@@ -220,7 +229,9 @@ internal sealed class BehavioralScalarExpressionLowerer(
             // A helper can only see its own formals. Capture IDs are local to the caller's CFG.
             var nested = new BehavioralScalarExpressionLowerer(emit, new(SymbolEqualityComparer.Default),
                 bound, cancellationToken, null, ownedExpressions, expansionDepth + 1, active, chargeExpansion,
-                stateValues: method.IsStatic ? null : stateValues, emitRom: emitRom);
+                // Getter analysis proves a single field read on this. Resolve it at the caller's site.
+                stateValues: method.IsStatic ? null : getterSite is null ? stateValues : _ => stateValues!(getterSite),
+                emitRom: emitRom);
             return nested.Lower(expression);
         }
         finally

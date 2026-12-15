@@ -8,9 +8,10 @@ using Behavioral = CircuitWeave.Frontend.Roslyn.Behavioral;
 namespace CircuitWeave.Frontend.Roslyn;
 
 /// <summary>Per-field source versions. Version zero denotes the incoming state of that field.</summary>
-public sealed record PackedStateEffectV1(int Block, IFieldSymbol Field, int SpanStart,
+public sealed record PackedStateEffectV1(int Block, PackedStateFieldBindingV1 Location, int SpanStart,
     PackedStateAccessKindV1 Kind, int Before, int After)
 {
+    public IFieldSymbol Field => Location.Field;
     /// <summary>The current typed state SSA value consumed by a read or read/modify/write.</summary>
     public PackedStateSsaValueV1? ReadValue { get; init; }
     /// <summary>The typed source value produced by a direct assignment RHS.</summary>
@@ -28,19 +29,20 @@ public sealed record PackedStateEffectV1(int Block, IFieldSymbol Field, int Span
 /// <summary>A typed, source-located scalar value participating in packed state SSA.</summary>
 public sealed record PackedStateSsaValueV1(string Id, ITypeSymbol Type, int Block,
     int Sequence, int Version, IOperation Source);
-public sealed record PackedStatePhiV1(int Block, IFieldSymbol Field, int Version,
+public sealed record PackedStatePhiV1(int Block, PackedStateFieldBindingV1 Location, int Version,
     ImmutableDictionary<int, int> Incoming)
 {
+    public IFieldSymbol Field => Location.Field;
     public PackedStateSsaValueV1? Value { get; init; }
 }
 public sealed record PackedStateSsaV1(ImmutableArray<PackedStateEffectV1> Effects,
-    ImmutableArray<PackedStatePhiV1> Joins, ImmutableDictionary<IFieldSymbol, int> ExitVersions)
+    ImmutableArray<PackedStatePhiV1> Joins, ImmutableDictionary<PackedStateFieldBindingV1, int> ExitVersions)
 {
     internal ImmutableArray<Behavioral.BehavioralInstruction> ExecutableInstructions { get; init; } = [];
-    internal ImmutableDictionary<IFieldSymbol, string> InitialValues { get; init; } =
-        ImmutableDictionary<IFieldSymbol, string>.Empty.WithComparers(SymbolEqualityComparer.Default);
-    internal ImmutableDictionary<IFieldSymbol, string> ExitValues { get; init; } =
-        ImmutableDictionary<IFieldSymbol, string>.Empty.WithComparers(SymbolEqualityComparer.Default);
+    internal ImmutableDictionary<PackedStateFieldBindingV1, string> InitialValues { get; init; } =
+        ImmutableDictionary<PackedStateFieldBindingV1, string>.Empty;
+    internal ImmutableDictionary<PackedStateFieldBindingV1, string> ExitValues { get; init; } =
+        ImmutableDictionary<PackedStateFieldBindingV1, string>.Empty;
     internal string? ReturnValue { get; init; }
     internal Behavioral.BehavioralScalarType? ReturnType { get; init; }
 }
@@ -58,18 +60,15 @@ internal static class PackedStateSsaBuilder
             cfg.Blocks.Any(b => !b.IsReachable || b.EnclosingRegion.Kind is not
                 (ControlFlowRegionKind.Root or ControlFlowRegionKind.LocalLifetime)))
             throw new InvalidOperationException("Packed state requires a bounded reachable CFG without handlers.");
-        var fields = fieldBindings.Select(binding => binding.Field).ToArray();
-        var storageNames = fieldBindings.ToDictionary<PackedStateFieldBindingV1, IFieldSymbol, string>(
-            binding => binding.Field, binding => binding.StorageName, SymbolEqualityComparer.Default);
+        var fields = fieldBindings.Select(binding => binding.Location).ToArray();
         var sites = accesses.ToDictionary(a => (a.SpanStart, a.SpanLength));
         var effects = ImmutableArray.CreateBuilder<PackedStateEffectV1>();
         var phis = ImmutableArray.CreateBuilder<PackedStatePhiV1>();
-        var exits = new Dictionary<int, Dictionary<IFieldSymbol, int>>();
+        var exits = new Dictionary<int, Dictionary<PackedStateFieldBindingV1, int>>();
         var seen = new HashSet<(int, PackedStateAccessKindV1)>();
         var seenCalls = new HashSet<(int, int)>();
-        var stateValues = new Dictionary<IFieldSymbol, Dictionary<int, PackedStateSsaValueV1>>(
-            SymbolEqualityComparer.Default);
-        foreach (IFieldSymbol field in fields) stateValues.Add(field, []);
+        var stateValues = new Dictionary<PackedStateFieldBindingV1, Dictionary<int, PackedStateSsaValueV1>>();
+        foreach (PackedStateFieldBindingV1 field in fields) stateValues.Add(field, []);
         int sequence = 0;
         int version = 0;
         foreach (var block in cfg.Blocks)
@@ -81,7 +80,7 @@ internal static class PackedStateSsaBuilder
                 predecessors.Any(p => p >= block.Ordinal) ||
                 block.Kind != BasicBlockKind.Entry && predecessors.Length == 0)
                 throw new InvalidOperationException("Unsupported state CFG edge or recurrence.");
-            var current = new Dictionary<IFieldSymbol, int>(SymbolEqualityComparer.Default);
+            var current = new Dictionary<PackedStateFieldBindingV1, int>();
             foreach (var field in fields)
             {
                 int first = predecessors.Length == 0 ? 0 : exits[predecessors[0]][field];
@@ -90,8 +89,8 @@ internal static class PackedStateSsaBuilder
                     if (phis.Count >= 4096) throw new InvalidOperationException("State join budget exceeded.");
                     first = ++version;
                     IOperation phiSource = block.Operations.FirstOrDefault() ?? block.BranchValue ?? body;
-                    var phiValue = new PackedStateSsaValueV1($"packed.state.{storageNames[field]}.{first}",
-                        field.Type, block.Ordinal, sequence++, first, phiSource);
+                    var phiValue = new PackedStateSsaValueV1($"packed.state.{field.StorageName}.{first}",
+                        field.Field.Type, block.Ordinal, sequence++, first, phiSource);
                     stateValues[field][first] = phiValue;
                     phis.Add(new(block.Ordinal, field, first,
                         predecessors.ToImmutableDictionary(p => p, p => exits[p][field]))
@@ -114,10 +113,10 @@ internal static class PackedStateSsaBuilder
                     site.Kind != PackedStateAccessKindV1.ReadWrite && site.Kind != kind ||
                     !seen.Add((span.Start, kind)))
                     throw new InvalidOperationException("Ambiguous packed-state field effect.");
-                int before = current[site.Field];
+                int before = current[site.Location];
                 PackedStateSsaValueV1? readValue = null;
                 if (kind == PackedStateAccessKindV1.Read)
-                    readValue = GetStateValue(site.Field, before, reference, block.Ordinal, sequence) with
+                    readValue = GetStateValue(site.Location, before, reference, block.Ordinal, sequence) with
                     {
                         Source = reference, Block = block.Ordinal, Sequence = sequence
                     };
@@ -150,13 +149,13 @@ internal static class PackedStateSsaBuilder
                     throw new InvalidOperationException("Packed-state write has no supported value-producing assignment.");
                 if (kind == PackedStateAccessKindV1.Write)
                 {
-                    current[site.Field] = ++version;
+                    current[site.Location] = ++version;
                     IOperation source = writeSource ?? reference;
-                    var written = new PackedStateSsaValueV1($"packed.state.{storageNames[site.Field]}.{version}",
+                    var written = new PackedStateSsaValueV1($"packed.state.{site.Location.StorageName}.{version}",
                         site.Field.Type, block.Ordinal, sequence, version, source);
-                    stateValues[site.Field][version] = written;
+                    stateValues[site.Location][version] = written;
                     // RHS lowering runs after both local and state versions are known.
-                    effects.Add(new(block.Ordinal, site.Field, span.Start, kind, before, current[site.Field])
+                    effects.Add(new(block.Ordinal, site.Location, span.Start, kind, before, current[site.Location])
                     {
                         ReadValue = readValue,
                         AssignedValue = assignedValue,
@@ -166,21 +165,21 @@ internal static class PackedStateSsaBuilder
                     });
                     return;
                 }
-                effects.Add(new(block.Ordinal, site.Field, span.Start, kind, before, current[site.Field])
+                effects.Add(new(block.Ordinal, site.Location, span.Start, kind, before, current[site.Location])
                 {
                     ReadValue = readValue,
                     Sequence = sequence++
                 });
             }
 
-            PackedStateSsaValueV1 GetStateValue(IFieldSymbol field, int stateVersion,
+            PackedStateSsaValueV1 GetStateValue(PackedStateFieldBindingV1 field, int stateVersion,
                 IOperation source, int blockOrdinal, int effectSequence)
             {
                 if (!stateValues.TryGetValue(field, out Dictionary<int, PackedStateSsaValueV1>? versions))
                     stateValues.Add(field, versions = []);
                 if (versions.TryGetValue(stateVersion, out PackedStateSsaValueV1? value))
                     return value;
-                value = new($"packed.state.{storageNames[field]}.{stateVersion}", field.Type,
+                value = new($"packed.state.{field.StorageName}.{stateVersion}", field.Field.Type,
                     blockOrdinal, effectSequence, stateVersion, source);
                 versions.Add(stateVersion, value);
                 return value;
@@ -214,7 +213,7 @@ internal static class PackedStateSsaBuilder
                         int before = current[field];
                         if (usedValues.Contains(helper.Ssa.InitialValues[field]) ||
                             helper.Ssa.Effects.Any(e => e.ReadValue is { Version: 0 } &&
-                                SymbolEqualityComparer.Default.Equals(e.Field, field)))
+                                e.Location == field))
                             effects.Add(new(block.Ordinal, field, span.Start,
                                 PackedStateAccessKindV1.Read, before, before)
                             {
@@ -225,8 +224,8 @@ internal static class PackedStateSsaBuilder
                         if (helper.Ssa.ExitVersions[field] == 0) continue;
                         int after = ++version;
                         current[field] = after;
-                        var written = new PackedStateSsaValueV1($"packed.state.{storageNames[field]}.{after}",
-                            field.Type, block.Ordinal, sequence, after, op);
+                        var written = new PackedStateSsaValueV1($"packed.state.{field.StorageName}.{after}",
+                            field.Field.Type, block.Ordinal, sequence, after, op);
                         stateValues[field].Add(after, written);
                         effects.Add(new(block.Ordinal, field, span.Start, PackedStateAccessKindV1.Write, before, after)
                             { WriteValue = written, CallStart = span.Start, Sequence = sequence++ });
@@ -260,14 +259,15 @@ internal static class PackedStateSsaBuilder
         if (seenCalls.Count != stateCalls.Count)
             throw new InvalidOperationException("Not every packed helper maps to one CFG invocation.");
         var result = new PackedStateSsaV1(effects.ToImmutable(), phis.ToImmutable(),
-            exits[cfg.Blocks[^1].Ordinal].ToImmutableDictionary(SymbolEqualityComparer.Default));
-        return PackedStateExecutableGraph.Build(body, method, fieldBindings, cfg, result,
+            exits[cfg.Blocks[^1].Ordinal].ToImmutableDictionary());
+        return PackedStateExecutableGraph.Build(body, method, fieldBindings, cfg, result, sites,
             ownedExpressions, stateCalls, token);
     }
 
     internal static (IReadOnlyList<Behavioral.BehavioralInstruction> Instructions, string Result)
         LowerAssignedValue(IOperation expression,
-        IReadOnlyDictionary<IFieldSymbol, string> states, int sequence, CancellationToken token,
+        IReadOnlyDictionary<PackedStateFieldBindingV1, string> states,
+        IReadOnlyDictionary<(int, int), PackedStateAccessV1> sites, int sequence, CancellationToken token,
         Dictionary<ILocalSymbol, string> locals,
         IReadOnlyDictionary<IMethodSymbol, IOperation> ownedExpressions, Action chargeExpansion,
         IReadOnlyDictionary<ILocalSymbol, IArrayCreationOperation> constantTables)
@@ -295,7 +295,8 @@ internal static class PackedStateSsaBuilder
         }
         var lowerer = new Behavioral.BehavioralScalarExpressionLowerer(Emit, locals, arguments,
             token, ownedExpressions: ownedExpressions, chargeExpansion: chargeExpansion,
-            stateValues: states, constantTables: constantTables, emitRom: EmitRom);
+            stateValues: operation => sites.TryGetValue((operation.Syntax.SpanStart, operation.Syntax.Span.Length),
+                out var site) ? states[site.Location] : null, constantTables: constantTables, emitRom: EmitRom);
         string result;
         if (expression is ICompoundAssignmentOperation or IIncrementOrDecrementOperation)
         {

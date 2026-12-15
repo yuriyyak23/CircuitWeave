@@ -1,16 +1,36 @@
-# CircuitWeave и HardwareBridge — интеграционный TODO
+# Действующий TODO Core / HardwareBridge / Studio
+Обновлено 16.12.2026 по production-коду. Статусы отражают отдельно наличие механизма, подключение и подтверждённое исполнение.
 
-## Сверка внешнего аудита 15.12.2026
+## P0
+| ID | Владелец | Реализованная часть | Следующий результат |
+|---|---|---|---|
+| CW-AUD-37/50 | Core | Exact receiver/storage paths, getters/setters, instance helper composition | Полный logical location key вместо IFieldSymbol, несколько экземпляров одного типа, sound alias analysis |
+| CW-AUD-53 | Core | Typed scalar return совместно с state results, v3 returnPort и clocked output register | Расширить поддержанные return CFG и подтвердить unchanged stateful method на ordinary route |
+| F02c | Core | Доказанно неиспользуемые object formals | Используемые object parameters с явной областью эффектов и alias |
+| CW-AUD-51 | HB / Core / Studio | v1/v2/v3 decoder, request/result projection, receiverDomain и returnPort | Завершить совместимость Host orchestration и publication admission |
+| CW-AUD-38 | HB / Core | Csc launch identity, immutable snapshot, request binding, OS observation с проверкой PID/creation и input pins | Один execution context для всех compiler inputs, metadata references, analyzer dependencies, generated outputs. Доказательство consumption остаётся NotEstablished |
+| CW-AUD-40/41/42 | Core / Studio | Clocked/packed readers, retained schedule SHA, RAM/scheduled producer | Полные request/result/admission routes RAM и scheduled с чтением закреплённых artifact bytes |
+| F06 | Core / Studio | Кандидатная публикация и отдельные receipts/pins | Общий versioned receipt с manifest/request/toolchain/policy/artifact pins |
+| RF6-F03 | Core / Host | Проверка связанного isolation receipt и отказ CWHLS2010 при отсутствии | Штатное получение receipt и активация explicit Prototype через Host |
+| CW-AUD-32/33 | Все | Отдельные исторические capture/semantic/loader результаты | Свежая единая цепочка unchanged stateful C# project до принятой UIv2 публикации |
+| CW-AUD-45 | HB | В прежнем индексе замечен длинный TempEnv path | Подтвердить конкретную Windows checkout regression по revision, stderr и настройкам |
 
-| ID и пакет | Что подтверждено | Что остаётся закрыть |
+## P1
+| ID | Владелец | Осталось |
 |---|---|---|
-| CW-AUD-32/33 | В каталоге actual8080 есть сохранённые отдельные запуски GetLow, GetHigh и GetValue. Unified roadmap описывает их ограниченный StructuralOnly/CandidateOnly scope. В проверенных материалах отсутствует единая цепочка идентификаторов от нового запуска ADC до принятой публикации. | Открыто. Для закрытия нужны capture, точный символ ADC, request, HWIR, RTL и результат загрузки, связанные с одним запуском. |
-| CW-AUD-37 · F01/F02 | В production есть typed SSA def-use, state versions, snapshot committer, interpreter и materializer. Packed frontend разрешает выбранные цепочки полей вложенных struct от одного параметра состояния. Вызовы поддерживаются для ограниченных source-owned static helpers. | Ввести identity логического location для разных экземпляров одного типа, class receivers, свойств и instance calls. Вложенный struct даёт только часть семантики Cpu.Registers.Flags. |
-| CW-AUD-38 · F04/F05 | CoreHlsCaptureEngineV1 и CscCaptureHost сохраняют сведения о запуске. Adapter связывает snapshot с запросом. HardwareBridgeCscFileIoObservationV2Reader различает наблюдение диапазонов чтения, идентичность возвращённых байтов и semantic consumption. Последние две гарантии в этом формате отсутствуют. | Связать независимое наблюдение с точным дочерним процессом Csc, байтами каждого класса входов и generated outputs в одном request-bound контексте. Хранить semantic digest отдельно от run identity, обеспечить отмену и cleanup на всей цепочке. |
-| CW-AUD-40/41 · F06/F07 | PublishTransition берёт scheduleSha256 из retained-schedule supplement и передаёт в stdout и provenance. Studio.Integration читает внутренние packed-transition/v1 и /v2 во внешнем packed-transition-candidate/v1. Для clocked/packed принимает прежнее отсутствие scheduleSha256 и новое null. | Для scheduled/RAM нужны отдельные поддержанные профили reader, сверка реальных байтов расписания и общий versioned publication receipt. Диагностическое чтение packed не даёт Catalog admission. |
-| RF6-F03 · F08 | Для explicit Prototype policy существует TryResolveBound. Запрос policy без подтверждённого isolation receipt заканчивается CWHLS2010. | Подключить получение и проверку receipt в ordinary Host → Core execution до активации policy. |
-| CW-AUD-45 | В индексе локального checkout HybridCPU Compilers обнаружен tracked путь под HardwareBridge/TempEnv длиной 261 символ без корня checkout. Это риск для конфигураций с ограниченной длиной пути. | Регрессия checkout и её причина не установлены. Нужны revision, путь, точный stderr Git и настройки long paths проблемного окружения. |
-| F03 | BehavioralScalarOperationRules.IsExecutableInstruction применяется к инструкциям в snapshot interpreter и HWIR materializer. Общий допуск учитывает сигнатуру, эффекты, fault semantics и наличие lowering. | Согласовать оставшуюся семантику immutable ROM в transition event projector и interpreter. |
-| F09/F10 | RoslynMemoryAccessAnalysis, RomRead, BehavioralScheduleProblemBuilder и многотактный materializer уже существуют. | Объединить зависимости mutable memory с typed dependence graph и расписанием, сохранив порядок эффектов. Удерживать отдельные границы для immutable ROM и 1R/1W RAM. |
-| F11 | CompiledDesignCatalog строит проекции по manifest и индексам. PublishTransition публикует design index для маршрутов с SelectedRoot из companion. Запись содержит идентификатор корня, digest HWIR и, при наличии, ссылку на байты RTL. | Direct packed/RAM пока не передают companion root ID. Связать их точную source identity с Catalog и подтвердить чтение опубликованного индекса по digest. |
-| F12 | В коде присутствуют OwnedOperationGroup и ToolOperationCoordinator. Покрытие каждого маршрута общим владельцем операций не установлено. | По разрешённым маршрутам сопоставить старт, отмену, ожидание завершения и освобождение владельца. |
+| CW-AUD-47 | Core | Расширять общую legality с явной семантикой faults и effects. Interpreter/event projector/materializer уже используют общий допуск |
+| CW-AUD-28/44 | Core | Общая Memory SSA, immutable storage proof, alias и динамические bounds. ROM execution и bounded RAM уже существуют |
+| CW-AUD-25 | Core | Соединить scheduler с typed value/state/memory dependence graph и существующим multistage materializer |
+| F11 | Core / Studio | Подтвердить Catalog admission direct packed/RAM. Design index и стабильный root ID уже публикуются |
+| CW-AUD-39 | HB | Разделить capture adaptation, immutable snapshot, store, codec и request factory без дублирования |
+| F12 | Studio | Декомпозиция StudioRoot, единое ownership, cancellation и cleanup для оставшихся маршрутов |
+| CW-AUD-52 | Studio | Локализовать заявленный 20-секундный Yosys timeout по actual operation, revision и runtime config |
+| S08 | Studio | Восстановить pinned OpenROAD runtime closure и подтвердить physical flow synthetic ALU8080 |
+| S06–S07 | Studio | Simulation/waveform и независимая functional/temporal verification с точной design identity |
+
+## Правила статусов
+Implemented означает наличие кода. Integrated означает вызов из production entry point. Passed требует результата конкретного запуска с входами и ревизией. NotRun обозначает отсутствие такого запуска. Blocked требует указанного препятствия. IndependentlyVerified требует независимого evidence.
+
+Исторические счётчики проверок и прежние ошибки сборки находятся в архиве. Их результаты не переносятся на новый метод или revision.
+
+[Единый план](roadmap/unified-refactoring/README.md) · [Core STATUS](current/STATUS.md) · [Studio STATUS](../../CircuitWeave-Studio-main/docs/current/STATUS.md)

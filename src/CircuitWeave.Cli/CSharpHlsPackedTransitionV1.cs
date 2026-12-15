@@ -26,6 +26,9 @@ public sealed record CSharpHlsPackedTransitionV1(string Schema, string ModuleNam
         Converters = { new JsonStringEnumConverter<RefKind>(allowIntegerValues: false) }
     };
 
+    /// <summary>Serialize the companion with the same wire contract as request-from-capture.</summary>
+    public byte[] SerializeCanonical() => JsonSerializer.SerializeToUtf8Bytes(this, Wire);
+
     internal static CSharpHlsPackedTransitionV1 Decode(byte[] payload, CSharpHlsRequestV2 request,
         PinnedRoslynCandidateInputs inputs)
     {
@@ -105,7 +108,7 @@ public sealed record CSharpHlsPackedContextV1(string SchemaVersion, string Profi
     {
         if (ProfileId != CSharpHlsPackedTransitionV1.Profile || PackedTransition?.Selection is null)
             throw new InvalidDataException("Missing packed transition profile or selection.");
-        byte[] contract = JsonSerializer.SerializeToUtf8Bytes(PackedTransition, CSharpHlsPackedTransitionV1.Wire);
+        byte[] contract = PackedTransition.SerializeCanonical();
         return new(SchemaVersion, ProfileId, Configuration, Root,
             new(PackedTransition.ModuleName, PackedTransition.SemanticId, PackedTransition.Selection.PackedWidth,
                 "unsigned", "wrap", 1, 1), Target, Toolchain, SourceIdentity,

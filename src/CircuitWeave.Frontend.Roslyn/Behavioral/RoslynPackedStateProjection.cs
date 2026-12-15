@@ -10,7 +10,10 @@ public sealed record PackedStateFieldBindingV1(IFieldSymbol Field, int LeastSign
 {
     /// <summary>Exact instance fields from the state root through the scalar leaf.</summary>
     public IReadOnlyList<IFieldSymbol>? Path { get; init; }
-    internal string StorageName => string.Join(".", (Path ?? [Field]).Select(
+    // Helper layouts shorten Path to resolve "this", but retain the caller's full location.
+    internal PackedStateFieldBindingV1? CallerLocation { get; init; }
+    internal PackedStateFieldBindingV1 Location => CallerLocation ?? this;
+    public string StorageName => string.Join(".", (Path ?? [Field]).Select(
         member => member.AssociatedSymbol?.Name ?? member.Name));
 }
 
@@ -25,7 +28,10 @@ public enum PackedStateAccessKindV1 { Read, Write, ReadWrite }
 
 /// <summary>A source operation mapped to one exact field range in the declared packed layout.</summary>
 public sealed record PackedStateAccessV1(IFieldSymbol Field, int LeastSignificantBit, int Width,
-    PackedStateAccessKindV1 Kind, string SyntaxTreePath, int SpanStart, int SpanLength);
+    PackedStateAccessKindV1 Kind, string SyntaxTreePath, int SpanStart, int SpanLength)
+{
+    public required PackedStateFieldBindingV1 Location { get; init; }
+}
 
 public sealed record PackedStateProjectionResultV1(bool Accepted, string? Refusal,
     string? MethodIdentity, IReadOnlyList<PackedStateAccessV1> Accesses)
@@ -103,7 +109,7 @@ public static class RoslynPackedStateProjection
             if (helperDepth > 12 || !helperStack.Add(method))
                 return Refuse("Packed state helper recursion or depth budget exceeded.");
 
-            var bindings = new Dictionary<IFieldSymbol, PackedStateFieldBindingV1>(SymbolEqualityComparer.Default);
+            var bindings = new List<PackedStateFieldBindingV1>();
             var ranges = new List<(int Start, int End)>();
             foreach (PackedStateFieldBindingV1? binding in layout.Fields)
             {
@@ -114,8 +120,9 @@ public static class RoslynPackedStateProjection
                     (long)binding.LeastSignificantBit + binding.Width > layout.PackedWidth ||
                     field.Type is null ||
                     Behavioral.RoslynBehavioralScalarBuilder.ScalarType(field.Type) is not { } scalar ||
-                    scalar.Width != binding.Width || !bindings.TryAdd(field, binding))
+                    scalar.Width != binding.Width || bindings.Any(previous => MayOverlap(previous, binding)))
                     return Refuse("Every packed field must be an exact, unique scalar field with an explicit in-range width and offset.");
+                bindings.Add(binding);
                 int end = checked(binding.LeastSignificantBit + binding.Width);
                 if (ranges.Any(range => binding.LeastSignificantBit < range.End && range.Start < end))
                     return Refuse("Packed field bit ranges overlap.");
@@ -316,7 +323,7 @@ public static class RoslynPackedStateProjection
                     item.Value.Binding.LeastSignificantBit, item.Value.Binding.Width,
                     item.Value.Read && item.Value.Write ? PackedStateAccessKindV1.ReadWrite :
                     item.Value.Write ? PackedStateAccessKindV1.Write : PackedStateAccessKindV1.Read,
-                    item.Key.Tree.FilePath, item.Key.Start, item.Key.Length)).ToArray();
+                    item.Key.Tree.FilePath, item.Key.Start, item.Key.Length) { Location = item.Value.Binding.Location }).ToArray();
             var scalarHelpers = Behavioral.OwnedScalarExpressions.Collect(compilation, exactBody, isPinned,
                 cancellationToken, stateCalls.Values.Select(c => c.Method)
                     .ToHashSet<IMethodSymbol>(SymbolEqualityComparer.Default));
@@ -340,6 +347,20 @@ public static class RoslynPackedStateProjection
         {
             return Refuse("Packed state projection refused malformed Roslyn input: " + error.Message);
         }
+    }
+
+    // Two value-type subobjects have independent storage. Non-null class references
+    // alone do not prove disjointness after two paths diverge.
+    private static bool MayOverlap(PackedStateFieldBindingV1 left, PackedStateFieldBindingV1 right)
+    {
+        if (!SymbolEqualityComparer.Default.Equals(left.Field, right.Field)) return false;
+        IReadOnlyList<IFieldSymbol> a = left.Path ?? [left.Field];
+        IReadOnlyList<IFieldSymbol> b = right.Path ?? [right.Field];
+        int common = 0;
+        while (common < Math.Min(a.Count, b.Count) &&
+            SymbolEqualityComparer.Default.Equals(a[common], b[common])) common++;
+        return common == a.Count && common == b.Count ||
+            a.Skip(common).Concat(b.Skip(common)).Any(member => member.Type.IsReferenceType);
     }
 
     private static bool IsValidPath(PackedStateFieldBindingV1 binding, INamedTypeSymbol root,

@@ -55,8 +55,8 @@ internal sealed class PackedTransitionBinding
         var states = destinations.ToHashSet(StringComparer.Ordinal);
         if (!states.SetEquals(selection.Fields.Select(f => f.FieldName)) ||
             projection.FieldBindings.Count != selection.Fields.Count ||
-            !ssa.ExitValues.Keys.ToHashSet<IFieldSymbol>(SymbolEqualityComparer.Default)
-                .SetEquals(projection.FieldBindings.Select(f => f.Field))) return false;
+            !ssa.ExitValues.Keys.ToHashSet()
+                .SetEquals(projection.FieldBindings.Select(f => f.Location))) return false;
         for (int i = 0; i < projection.FieldBindings.Count; i++)
         {
             var field = projection.FieldBindings[i].Field;
@@ -75,7 +75,7 @@ internal sealed class PackedTransitionBinding
         {
             if (!values.TryGetValue(result, out int id)) return false;
             int index = projection.FieldBindings.ToList().FindIndex(binding =>
-                SymbolEqualityComparer.Default.Equals(binding.Field, field));
+                binding.Location == field);
             if (index < 0) return false;
             outputs.Add(selection.Fields[index].FieldName, id);
         }

@@ -1,0 +1,228 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using CircuitWeave.Cli;
+using CircuitWeave.Contracts;
+using CircuitWeave.Frontend.Roslyn;
+using CircuitWeave.Studio.Integration;
+using HybridCPU.Compiler.HardwareBridge.SourceSnapshot;
+using Microsoft.CodeAnalysis;
+
+static string Sha(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
+static void Check(bool ok, string detail)
+{
+    if (!ok) throw new InvalidDataException(detail);
+}
+const string path = "owned/Pair.cs";
+const string assembly = "PackedInterop";
+byte[] source = """
+    namespace Sample;
+    public struct Cell { public uint Word; public void Bump() { Word++; } }
+    public sealed class Pair { public Cell Left; public Cell Right; }
+    public static class Logic
+    {
+        public static uint Step(Pair state, bool take)
+        {
+            if (take) state.Left.Bump();
+            else state.Right.Word++;
+            state.Left.Word = state.Left.Word ^ state.Right.Word;
+            return state.Left.Word;
+        }
+    }
+    """u8.ToArray();
+var selection = new PackedStateSelectionV1(assembly, path, Sha(source),
+    "M:Sample.Logic.Step(Sample.Pair,System.Boolean)", 0, RefKind.None, 64,
+    [new("Left.Word", 0, 32), new("Right.Word", 32, 32)])
+    { ReceiverDomain = PackedStateSelectionV1.NonNullSelectedPaths };
+const string top = "PairStep";
+const string semantic = "pair-step";
+var outputs = new Dictionary<string, string> { ["Left.Word"] = "left_next", ["Right.Word"] = "right_next" };
+var controls = outputs.Keys.ToDictionary(k => k, k => new HwPackedRegisterControl(new string('0', 32)));
+var contract = new CSharpHlsPackedTransitionV1(CSharpHlsPackedTransitionV1.ObjectStateSchema, top, semantic,
+    "clk", "reset", null, "en", selection, outputs, controls, "result");
+byte[] companion = contract.SerializeCanonical();
+var input = new CoreHlsRequestInputV2(assembly, "C:/fixture/project", path, [new(path, source)],
+    [new("refs/core.dll", File.ReadAllBytes(typeof(object).Assembly.Location))], [],
+    new("Sample.Logic", "Step", ["Sample.Pair", "System.Boolean"], "System.UInt32"),
+    new(top, semantic, 64, "unsigned", "wrap", 1, 1), new("test-target", "generic"),
+    new(CSharpHlsRequestReaderV2.BuildSdkVersion, "15.0", typeof(IOperation).Assembly.GetName().Version!.ToString()),
+    new("fixture/repo", "0123456789abcdef0123456789abcdef01234567"), companion);
+var written = CoreCSharpHlsRequestV2.Write(input);
+var bytes = written.RequestBytes;
+var pin = Sha(bytes);
+Check(pin == written.Sha256, "HB request SHA");
+var parsed = CSharpHlsRequestReaderV2.ReadForProduction(bytes, pin, out _);
+Check(parsed.Status == "Ready", parsed.Code + " " + parsed.Message);
+var envelope = CSharpHlsRequestEnvelopeReader.Read(bytes,
+    new(StudioCSharpHlsCaptureRequestForm.DirectPacked, pin, Sha(companion), parsed.SnapshotDigest));
+Check(envelope.Transition?.ModuleName == top && envelope.Transition.ReturnPort == "result", "Studio selector");
+var frontend = new BoundedRoslynHardwareFrontend(parsed.Inputs!);
+var projection = frontend.AnalyzePackedState(selection);
+Check(projection.Accepted, projection.Refusal ?? "No projection");
+var ssa = projection.StateSsa!;
+foreach (var e in ssa.Effects) Console.WriteLine($"{e.Location.StorageName} {e.Kind} {e.Before}->{e.After}");
+Check(ssa.Joins.Length == 2 && ssa.ExitVersions.Count == 2, "independent joins");
+Console.WriteLine($"Ready {pin} {parsed.SnapshotDigest}");
+var root = Directory.CreateTempSubdirectory("cw-packed-").FullName;
+Console.WriteLine(root);
+var cli = Path.GetFullPath("src/CircuitWeave.Cli/bin/Release/net11.0/CircuitWeave.Cli.dll");
+var image = Sha(File.ReadAllBytes(cli));
+Check(image == Sha(File.ReadAllBytes(typeof(CSharpHlsRequestReaderV2).Assembly.Location)), "stale producer");
+var sources = Directory.EnumerateFiles("src", "*.cs", SearchOption.AllDirectories)
+    .Select(p => p.Replace('\\', '/')).Where(p => !p.Contains("/obj/") && !p.Contains("/bin/"))
+    .Order(StringComparer.Ordinal).Select(p => $"{Sha(File.ReadAllBytes(p))}  {p}\n");
+var manifest = Encoding.UTF8.GetBytes(string.Concat(sources));
+var snapshot = Sha(manifest);
+File.WriteAllBytes(Path.Combine(root, "producer.sources"), manifest);
+var request = Path.Combine(root, "request.json");
+File.WriteAllBytes(request, bytes);
+var workspace = Directory.CreateDirectory(Path.Combine(root, "output")).FullName;
+byte[] Produce(int expectedExit, params string[] extra)
+{
+    var start = new System.Diagnostics.ProcessStartInfo("dotnet")
+    { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
+    string[] command = [cli, "csharp-hls", "produce", "--request", request, "--request-sha256", Sha(File.ReadAllBytes(request)),
+        "--workspace", workspace, "--producer-image-sha256", image, "--producer-source-snapshot-sha256", snapshot, .. extra];
+    foreach (var arg in command) start.ArgumentList.Add(arg);
+    using var process = System.Diagnostics.Process.Start(start)!;
+    var error = process.StandardError.ReadToEndAsync();
+    using var stdout = new MemoryStream();
+    process.StandardOutput.BaseStream.CopyTo(stdout);
+    process.WaitForExit();
+    string stderr = error.GetAwaiter().GetResult();
+    Check(process.ExitCode == expectedExit, stderr + Encoding.UTF8.GetString(stdout.ToArray()));
+    return stdout.Length > 0 ? stdout.ToArray() : Encoding.UTF8.GetBytes(stderr);
+}
+var policy = Produce(2, "--validation-mode", "Prototype", "--run-policy-session", Path.Combine(root,"session.json"),
+    "--run-policy-result", Path.Combine(root,"policy.json"));
+Check(JsonDocument.Parse(policy).RootElement.GetProperty("code").GetString() == "CWHLS2010" &&
+    !Directory.EnumerateFileSystemEntries(workspace).Any() && !File.Exists(Path.Combine(root,"policy.json")), "policy bypass");
+var response = Produce(0);
+File.WriteAllBytes(Path.Combine(root,"response.json"), response);
+Console.WriteLine(Encoding.UTF8.GetString(response));
+byte[] Artifact(string file) => File.ReadAllBytes(Directory.GetFiles(workspace, file, SearchOption.AllDirectories).Single());
+var proof = Artifact("transition-provenance.json");
+var expected = new StudioCSharpHlsTransitionExpectedV1(StudioCSharpHlsTransitionProfile.DirectPacked, pin,
+    parsed.SnapshotDigest!, Sha(companion), image, snapshot, null, null, null, false);
+var result = CSharpHlsTransitionResultReader.Read(0, response, proof, expected);
+Check(result.EvidenceStatus == StudioCSharpHlsTransitionEvidenceStatus.ProvenancePinsMatched &&
+    !result.CanAdmitPublication && result.HwirSha256 == Sha(Artifact("transition.hwir.json")), "transition pins");
+Console.WriteLine($"PASS producer={image} source={snapshot}");
+using var stable = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(workspace, "studio.project.json")));
+foreach (var entry in stable.RootElement.GetProperty("artifacts").EnumerateArray())
+{
+    var relative = entry.GetProperty("relativePath").GetString()!;
+    Check(!Path.IsPathRooted(relative) && !relative.Contains(".."), "artifact path");
+    var data = File.ReadAllBytes(Path.Combine(workspace, relative));
+    Check(data.Length == entry.GetProperty("byteLength").GetInt64() &&
+        Sha(data) == entry.GetProperty("sha256").GetString(), relative);
+}
+using var design = JsonDocument.Parse(Artifact("transition.hwir.json"));
+Check(design.RootElement.GetProperty("topModule").GetString() == top, "HWIR top");
+var nodes = design.RootElement.GetProperty("modules")[0].GetProperty("nodes").EnumerateArray()
+    .ToDictionary(n => n.GetProperty("id").GetString()!);
+uint[] cases = [0, 1, 2, 0x80000000, uint.MaxValue];
+foreach (uint left in cases)
+foreach (uint right in cases)
+foreach (bool take in new[] { false, true })
+{
+    uint Eval(string id)
+    {
+        if (id == "take") return take ? 1u : 0u;
+        if (id == "packed_register_Left__Word") return left;
+        if (id == "packed_register_Right__Word") return right;
+        var node = nodes[id];
+        if (node.TryGetProperty("bitPattern", out var bits)) return Convert.ToUInt32(bits.GetString(), 2);
+        uint Arg(int ix) => Eval(node.GetProperty("operands")[ix].GetString()!);
+        return node.GetProperty("opcode").GetString() switch
+        {
+            "add" => unchecked(Arg(0) + Arg(1)), "xor" => Arg(0) ^ Arg(1),
+            "not" => Arg(0) ^ 1, "mux" => Arg(0) != 0 ? Arg(1) : Arg(2),
+            _ => throw new InvalidDataException(id)
+        };
+    }
+    uint Next(string port)
+    {
+        var drive = nodes.Values.Single(n => n.TryGetProperty("outputPort", out var p) && p.GetString() == port);
+        return Eval(nodes[drive.GetProperty("value").GetString()!].GetProperty("nextValue").GetString()!);
+    }
+    uint nextRight = take ? right : unchecked(right + 1);
+    uint nextLeft = (take ? unchecked(left + 1) : left) ^ nextRight;
+    Check(Next("left_next") == nextLeft && Next("right_next") == nextRight && Next("result") == nextLeft,
+        $"state mixed {left} {right} {take}");
+}
+Check(!frontend.AnalyzePackedState(selection with { Fields = [new("Left.Word", 0, 32), new("Left.Word", 32, 32)] }).Accepted,
+    "duplicate storage");
+Check(!frontend.AnalyzePackedState(selection with { Fields = [new("Left.Word", 0, 32)] }).Accepted,
+    "undeclared receiver");
+var missingAttestation = CSharpHlsRequestReaderV2.SerializeCanonical(parsed.Request! with
+    { SchemaVersion = CSharpHlsRequestReaderV2.SchemaWithGeneratorAttestations });
+Check(CSharpHlsRequestReaderV2.ReadForProduction(missingAttestation, Sha(missingAttestation), out _).Code == "CWHLS1017",
+    "generator attestation bypass");
+var wrongReturn = CoreCSharpHlsRequestV2.Write(input with { Root = input.Root with { ReturnType = "System.Int32" } });
+File.WriteAllBytes(request, wrongReturn.RequestBytes);
+Check(JsonDocument.Parse(Produce(2)).RootElement.GetProperty("code").GetString() == "CWHLS2018", "incorrect CLR return");
+File.WriteAllBytes(request, bytes);
+Console.WriteLine("PASS 50 HWIR vectors, artifact pins, duplicate and undeclared locations, CWHLS1017/2010/2018");
+static void Refuses(Action read, string message)
+{
+    try { read(); }
+    catch (InvalidDataException) { return; }
+    throw new Exception(message);
+}
+Refuses(() => CSharpHlsTransitionResultReader.Read(0, response, proof, expected with { ProducerImageSha256 = new string('0',64) }),
+    "wrong producer accepted");
+Refuses(() => CSharpHlsRequestEnvelopeReader.Read(bytes,
+    new(StudioCSharpHlsCaptureRequestForm.DirectPacked, new string('0',64), Sha(companion), parsed.SnapshotDigest)), "request replay");
+var legacySource = """
+    namespace Sample;
+    public struct Cell { public uint Word; }
+    public struct Pair { public Cell Left; public Cell Right; }
+    public static class Logic
+    {
+        public static void Step(ref Pair state, bool take)
+        {
+            if (take) state.Left.Word++;
+            else state.Right.Word++;
+        }
+    }
+    """u8.ToArray();
+foreach (int version in new[] { 1, 2, 3 })
+{
+    var descriptor = version == 3 ? contract : contract with
+    {
+        Schema = $"circuitweave.packed-transition/v{version}", ReturnPort = null,
+        ResetBits = version == 1 ? new string('0', 32) : null,
+        RegisterControls = version == 1 ? null : controls,
+        Selection = selection with { StateRefKind = RefKind.Ref, ReceiverDomain = null,
+            MethodDocumentationId = "M:Sample.Logic.Step(Sample.Pair@,System.Boolean)", SourceSha256 = Sha(legacySource) }
+    };
+    var payload = descriptor.SerializeCanonical();
+    var fixture = version == 3 ? input : input with
+    {
+        Sources = [new(path, legacySource)], Root = input.Root with { ReturnType = "System.Void" },
+        CanonicalCompanionJson = payload
+    };
+    var valid = CoreCSharpHlsRequestV2.Write(fixture);
+    var core = CSharpHlsRequestReaderV2.ReadForProduction(valid.RequestBytes, valid.Sha256, out _);
+    Check(core.Status == "Ready", core.Message);
+    var studio = CSharpHlsRequestEnvelopeReader.Read(valid.RequestBytes, new(StudioCSharpHlsCaptureRequestForm.DirectPacked,
+        valid.Sha256, Sha(payload), core.SnapshotDigest));
+    Check(studio.Transition?.PackedSchema == descriptor.Schema, "schema");
+    void Reject(Action<System.Text.Json.Nodes.JsonObject> mutate)
+    {
+        var node = System.Text.Json.Nodes.JsonNode.Parse(payload)!.AsObject();
+        mutate(node);
+        var bad = JsonSerializer.SerializeToUtf8Bytes(node);
+        Refuses(() => CoreCSharpHlsRequestV2.Write(fixture with { CanonicalCompanionJson = bad }), "HB reset");
+        var wire = CSharpHlsRequestReaderV2.SerializeCanonical(core.Request! with
+            { Companion = new(Sha(bad), Convert.ToBase64String(bad)) });
+        Check(CSharpHlsRequestReaderV2.ReadForProduction(wire, Sha(wire), out _).Code == "CWHLS1004", "Core reset");
+        Refuses(() => CSharpHlsRequestEnvelopeReader.Read(wire,
+            new(StudioCSharpHlsCaptureRequestForm.DirectPacked, Sha(wire), Sha(bad), core.SnapshotDigest)), "Studio reset");
+    }
+    Reject(n => n.Remove("resetBits"));
+    Reject(n => n["resetBits"] = version == 1 ? null : new string('0', 32));
+    Reject(n => { if (version == 1) n["resetBits"] = "0"; else n["registerControls"]!["Left.Word"]!["resetBits"] = "0"; });
+    Console.WriteLine($"PASS v{version} {payload.Length} {Sha(payload)}");
+}

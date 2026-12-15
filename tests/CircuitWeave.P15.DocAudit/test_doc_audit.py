@@ -47,11 +47,12 @@ class TraceabilityAuditTests(unittest.TestCase):
         self.assertEqual("UNVERIFIED_MISSING_SOURCE",
                          self.data["normative"]["coverage"])
 
-    def test_committed_registry_still_fails_closed_on_current_tree(self):
-        historical = audit.load(ROOT)
-        with self.assertRaises(audit.Refusal) as ctx:
-            audit.validate_matrix(historical, ROOT)
-        self.assertEqual("P15E_STALE_IMPLEMENTATION", ctx.exception.code)
+    def test_committed_registry_matches_and_rejects_stale_blob(self):
+        current = audit.load(ROOT)
+        audit.validate_matrix(current, ROOT)
+        current["requirements"][0]["implementation_git_blob_sha1"] = "0" * 40
+        self.refuses("P15E_STALE_IMPLEMENTATION",
+                     lambda: audit.validate_matrix(current, ROOT))
 
     def test_missing_normative_source_cannot_be_marked_complete(self):
         for coverage in ("FULL_PARITY", "SOURCE_PRESENT_UNRECONCILED"):

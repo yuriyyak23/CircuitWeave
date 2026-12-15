@@ -1,0 +1,97 @@
+[
+  {
+    "path": "TODO.md",
+    "bytes": 5791,
+    "sha256": "83d7ecba03d79c8dd0932c4645ac11b2c69861fb80ba7245efb6eeac26851fd6"
+  },
+  {
+    "path": "architecture/STUDIO_COMPILER_TODO_IMPLEMENTATION.md",
+    "bytes": 9514,
+    "sha256": "06e30b8c7d097953d0bb128d8c8b88134dd37561fabba3d45b69f33d6294e0f7"
+  },
+  {
+    "path": "current/COMPATIBILITY.md",
+    "bytes": 4280,
+    "sha256": "c5b8c8f9061b0fb4c6c908c82d4eea42e89375aed3656fe6b433518cc288e3e4"
+  },
+  {
+    "path": "current/STATUS.md",
+    "bytes": 69223,
+    "sha256": "701db4906916dc091bca5a6ab35d4343697a20106ab3fd9958f1c7dfb6f0cb01"
+  },
+  {
+    "path": "roadmap/README.md",
+    "bytes": 2392,
+    "sha256": "5713a4a2ba90f0c14c81b1142ec5820568c6650845d7b2e376a5253060e25bc4"
+  },
+  {
+    "path": "roadmap/unified-refactoring/01_POLICY.md",
+    "bytes": 21098,
+    "sha256": "370e0ed8c6e6fd3548390ee19fc5e20b765d1df1ad54986a65cebee9d90f50be"
+  },
+  {
+    "path": "roadmap/unified-refactoring/02_HARDWAREBRIDGE.md",
+    "bytes": 21723,
+    "sha256": "57ae92e628ecb2437a0764eab9d861f7df5d2246d54bd7c922e3aadab759f3d5"
+  },
+  {
+    "path": "roadmap/unified-refactoring/03_CIRCUITWEAVE_CORE_PLAN_ARCHIVE_2026-12-11.md",
+    "bytes": 53914,
+    "sha256": "74115a730522048189e3fa86ce7a2283783190926e4aede0bfc53043e67f3db7"
+  },
+  {
+    "path": "roadmap/unified-refactoring/03_CIRCUITWEAVE_CORE.md",
+    "bytes": 68757,
+    "sha256": "4aff68379f8a62fabf4c903059b127ff708f68f3ce66750c1a14c475a6f4d059"
+  },
+  {
+    "path": "roadmap/unified-refactoring/04_STUDIO.md",
+    "bytes": 26162,
+    "sha256": "2c501c0747ec661c123c00ea5dc90cdded43528cf020e84a02680bdaf76e2c02"
+  },
+  {
+    "path": "roadmap/unified-refactoring/05_TRACEABILITY.md",
+    "bytes": 20063,
+    "sha256": "12bcdb38b24fad2b337c3e0def3886bdf3b9213cfd754956b81d1d7199f1eb25"
+  },
+  {
+    "path": "roadmap/unified-refactoring/06_AUDIT_2026-12-06.md",
+    "bytes": 11461,
+    "sha256": "dde396c3f36d7dc662ea841e049379342a553be7628c4c8ef82c03fe53fd15b1"
+  },
+  {
+    "path": "roadmap/unified-refactoring/07_EXECUTION_PACKAGES.md",
+    "bytes": 35302,
+    "sha256": "ae29c7b2dc2bef442adf363b4b542e5dba068a0985e07f8ce9be606d6df38c8d"
+  },
+  {
+    "path": "roadmap/unified-refactoring/08_SEMANTIC_SLICES_EVIDENCE_ARCHIVE_2026-12-11.md",
+    "bytes": 126704,
+    "sha256": "f0a867e6d0f434ce309171eb085f2ca0017cacea71461104eeac2e87a8c776f1"
+  },
+  {
+    "path": "roadmap/unified-refactoring/08_SEMANTIC_SLICES.md",
+    "bytes": 196960,
+    "sha256": "8f2b3286c5db52d6a70d19c3618ff08cc9887b47996fcea92cf695fcd0248c63"
+  },
+  {
+    "path": "roadmap/unified-refactoring/09_UIV2_V2_CROSSWALK.md",
+    "bytes": 30619,
+    "sha256": "37c35eea6d278db72677a321c3d2395ebdee42798fdb1c0024791d6406d4d8de"
+  },
+  {
+    "path": "roadmap/unified-refactoring/EXECUTION_PROMPT.md",
+    "bytes": 8135,
+    "sha256": "5ec61728cb024ea46ea93c289353669ba0c715696eb7b0a8711094bb48710d46"
+  },
+  {
+    "path": "roadmap/unified-refactoring/README.md",
+    "bytes": 31957,
+    "sha256": "3f11f50a3f211aefde4d4e53d931f97d6f4354faf50d5f75cc71db99a1be4211"
+  },
+  {
+    "path": "roadmap/unified-refactoring/REFRACTORING_EVIDENCE_ARCHIVE_2026-12-13.md",
+    "bytes": 572802,
+    "sha256": "e6858c9af7a3aa3792278f8ff421d001205adbe371092ca0c043091a2486ea32"
+  }
+]
