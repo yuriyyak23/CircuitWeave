@@ -7,7 +7,10 @@ using CircuitWeave.ToolBridge;
 
 namespace CircuitWeave.Orchestration;
 
-public sealed record ClockedCompilationRequest(HwValidationResult Validation, bool EmitCandidateRtl);
+public sealed record ClockedCompilationRequest(HwValidationResult Validation, bool EmitCandidateRtl)
+{
+    public string? TemporalUnit { get; init; }
+}
 public sealed record ClockedCompilationOutcome(ClockedCandidate? Candidate, ImmutableArray<HwDiagnostic> Diagnostics)
 {
     public CompilerOutcome Outcome { get; internal init; } =
@@ -24,8 +27,11 @@ public sealed class ClockedCandidate
     private readonly ImmutableArray<HwDiagnostic> _diagnostics;
     private readonly string _canonicalDigest;
 
-    internal ClockedCandidate(HwValidatedDesign design, byte[] hwir)
+    public TemporalArchitecture? Temporal { get; }
+
+    internal ClockedCandidate(HwValidatedDesign design, byte[] hwir, TemporalArchitecture? temporal = null)
     {
+        Temporal = temporal;
         var module = design.Design.Modules.Single();
         _ports = [.. module.Ports.Select(port => port.Name)];
         _nodes = [.. module.Nodes.Select(node => node.Id)];
@@ -37,6 +43,7 @@ public sealed class ClockedCandidate
 
     private ClockedCandidate(ClockedCandidate snapshot, byte[]? rtl)
     {
+        Temporal = snapshot.Temporal;
         _ports = snapshot._ports;
         _nodes = snapshot._nodes;
         _diagnostics = snapshot._diagnostics;
@@ -123,24 +130,58 @@ public sealed class HardwareClockedCompilation(IManagedWorkScheduler managedWork
             if (!check.Accepted || check.Validated?.CanonicalDigest != frozen.CanonicalDigest)
                 return new ClockedCompilationOutcome(null, [.. check.Diagnostics]);
             ct.ThrowIfCancellationRequested();
+            if (request.TemporalUnit is { } opcode)
+            {
+                try
+                {
+                    var (physical, architecture) = TemporalHardwareMaterializer.Build(frozen, opcode, ct);
+                    check = new FailClosedHardwareIrValidator().Validate(physical, ct);
+                    if (!check.Accepted || check.Validated is not { } validated)
+                        return new ClockedCompilationOutcome(null, [.. check.Diagnostics]);
+                    frozen = validated;
+                    snapshot = new ClockedCandidate(frozen,
+                        new CanonicalHwirSerializer().Serialize(frozen), architecture);
+                    ct.ThrowIfCancellationRequested();
+                }
+                catch (Exception ex) when (ex is InvalidDataException or HwCanonicalException)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    return new ClockedCompilationOutcome(null,
+                        [new("HWI0304", HwDiagnosticSeverity.Error, ex.Message)]);
+                }
+            }
             if (!request.EmitCandidateRtl)
                 return new ClockedCompilationOutcome(snapshot, [.. check.Diagnostics]);
-            try
-            {
-                var rtl = Encoding.UTF8.GetBytes(emitSystemVerilog(frozen));
-                ct.ThrowIfCancellationRequested();
-                if (rtl.Length == 0)
-                    throw new InvalidDataException("Clocked emission returned an empty candidate.");
-                return new ClockedCompilationOutcome(snapshot.WithRtl(rtl), [.. check.Diagnostics]);
-            }
-            catch (Exception ex) when (ex is InvalidDataException or InvalidOperationException or
-                ArgumentException or IOException or NotSupportedException)
-            {
-                ct.ThrowIfCancellationRequested();
-                return new ClockedCompilationOutcome(null,
-                    [.. check.Diagnostics, new("HWI0304", HwDiagnosticSeverity.Error, ex.Message)])
-                    { Outcome = CompilerOutcome.BackendFailed };
-            }
+            return Emit(snapshot, frozen, [.. check.Diagnostics], ct);
         }, token);
+    }
+
+    internal Task<ClockedCompilationOutcome> EmitAsync(ClockedCandidate candidate, CancellationToken token) =>
+        managedWork.RunCpuBoundAsync(ct =>
+        {
+            ct.ThrowIfCancellationRequested();
+            var design = candidate.OpenDesign();
+            return Emit(candidate, design, [.. design.Diagnostics], ct);
+        }, token);
+
+    private ClockedCompilationOutcome Emit(ClockedCandidate snapshot, HwValidatedDesign frozen,
+        ImmutableArray<HwDiagnostic> diagnostics, CancellationToken ct)
+    {
+        try
+        {
+            var rtl = Encoding.UTF8.GetBytes(emitSystemVerilog(frozen));
+            ct.ThrowIfCancellationRequested();
+            if (rtl.Length == 0)
+                throw new InvalidDataException("Clocked emission returned an empty candidate.");
+            return new ClockedCompilationOutcome(snapshot.WithRtl(rtl), diagnostics);
+        }
+        catch (Exception ex) when (ex is InvalidDataException or InvalidOperationException or
+            ArgumentException or IOException or NotSupportedException)
+        {
+            ct.ThrowIfCancellationRequested();
+            return new ClockedCompilationOutcome(null,
+                [.. diagnostics, new("HWI0304", HwDiagnosticSeverity.Error, ex.Message)])
+                { Outcome = CompilerOutcome.BackendFailed };
+        }
     }
 }

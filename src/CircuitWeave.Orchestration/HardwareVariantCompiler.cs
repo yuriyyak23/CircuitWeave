@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Text.Json;
 using CircuitWeave.Contracts;
 using CircuitWeave.HWIR;
 using CircuitWeave.Verification.Scheduling;
@@ -18,6 +19,7 @@ public sealed record HardwareVariantResult(CompilerStageGraph Stages,
     ScheduleCertificate? Certificate, ImmutableArray<ScheduledRootBinding> Roots, ImmutableArray<ScheduledValueBinding> Values)
 {
     public ImmutableArray<ConditionalUnitBinding> ConditionalUnits { get; internal init; } = [];
+    public string? CheckpointSha256 { get; internal init; }
     public int? ForwardingRegisters { get; internal init; }
     public string? ArchitectureId => Stages.Keys.SingleOrDefault(k => k.Step == CompilerStep.Architecture)?.Digest;
 }
@@ -27,8 +29,84 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
     HardwareClockedCompilation clocked,
     Func<ScheduleProblemInput, CancellationToken, Task<ScheduleCertificate>>? solve,
     ScheduleStageStore? store = null, string? resumeScheduleSha256 = null,
-    string? expectedRequest = null, string? expectedSnapshot = null)
+    string? expectedRequest = null, string? expectedSnapshot = null,
+    CompilerStageStore? stageStore = null, string? resumeStageSha256 = null)
 {
+    internal sealed record Checkpoint(ScheduleCertificate? Certificate, byte[]? Hwir,
+        string[]? Ports, string[]? Nodes, byte[]? Rtl = null, byte[]? Semantic = null,
+        byte[]? Architecture = null, string? ArchitectureInputs = null);
+
+    internal static Checkpoint ReadCheckpoint(CompilerStageGraph stages, byte[] payload)
+    {
+        var state = JsonSerializer.Deserialize<Checkpoint>(payload, CheckpointOptions)
+            ?? throw new InvalidDataException("Missing checkpoint payload.");
+        var last = stages.Keys[^1].Step;
+        var actual = state.Rtl is not null ? CompilerStep.Rtl
+            : state.Hwir is not null ? CompilerStep.Hwir
+            : state.Certificate is not null ? CompilerStep.Schedule
+            : state.Architecture is not null ? CompilerStep.Architecture
+            : CompilerStep.Bir;
+        if (last != actual || state.Rtl is { Length: 0 } ||
+            state.Hwir is null && (state.Ports is not null || state.Nodes is not null || state.Rtl is not null) ||
+            state.Hwir is not null && (state.Certificate is null || state.Ports is null || state.Nodes is null) ||
+            (state.Architecture is null) != (state.ArchitectureInputs is null) ||
+            state.Semantic is null && (last < CompilerStep.Schedule || state.Architecture is not null) ||
+            state.Semantic is not null && last >= CompilerStep.Architecture && state.Architecture is null)
+            throw new InvalidDataException("Checkpoint payload does not match its terminal stage.");
+        return state;
+    }
+
+    private static readonly JsonSerializerOptions CheckpointOptions = new()
+    {
+        MaxDepth = 12,
+        AllowDuplicateProperties = false,
+        RespectRequiredConstructorParameters = true,
+        UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow
+    };
+
+    private static bool SameGraph(CompilerStageGraph left, CompilerStageGraph right) =>
+        left.Keys.Length == right.Keys.Length && left.Keys.Zip(right.Keys).All(pair =>
+            pair.First.Step == pair.Second.Step && pair.First.Digest == pair.Second.Digest &&
+            pair.First.Dependencies.SequenceEqual(pair.Second.Dependencies));
+
+    private static void RequirePrefix(CompilerStageGraph current, CompilerStageGraph? retained)
+    {
+        if (retained is null) return;
+        int length = Math.Min(current.Keys.Length, retained.Keys.Length);
+        if (!SameGraph(new([.. current.Keys.Take(length)]), new([.. retained.Keys.Take(length)])))
+            throw new InvalidDataException("Checkpoint differs from the admitted compilation dependencies.");
+    }
+
+    private static HwValidationResult ReopenDesign(Checkpoint checkpoint, CancellationToken token)
+    {
+        if (checkpoint.Hwir is not { Length: > 0 } bytes || checkpoint.Ports is null || checkpoint.Nodes is null)
+            throw new InvalidDataException("Missing HWIR checkpoint contents.");
+        var codec = new CanonicalHwirSerializer();
+        var design = codec.Deserialize(bytes);
+        if (design.Modules is not [var module] || module.Contract is null)
+            throw new InvalidDataException("Expected a standalone module in the checkpoint.");
+        var ports = Restore(checkpoint.Ports, module.Ports, p => p.Name);
+        var nodes = Restore(checkpoint.Nodes, module.Nodes, n => n.Id);
+        design = design with { Modules = [module with
+        {
+            Ports = ports, Nodes = nodes, Contract = module.Contract with { Ports = ports }
+        }] };
+        var validation = new FailClosedHardwareIrValidator().Validate(design, token);
+        if (!validation.Accepted || validation.Validated is null ||
+            !bytes.AsSpan().SequenceEqual(codec.Serialize(validation.Validated)))
+            throw new InvalidDataException("HWIR checkpoint did not pass canonical validation.");
+        return validation;
+
+        static T[] Restore<T>(string[] order, IReadOnlyList<T> rows, Func<T, string> id)
+        {
+            var byId = rows.ToDictionary(id, StringComparer.Ordinal);
+            if (order.Length != rows.Count || order.Distinct(StringComparer.Ordinal).Count() != rows.Count ||
+                order.Any(key => key is null || !byId.ContainsKey(key)))
+                throw new InvalidDataException("Invalid HWIR checkpoint declaration order.");
+            return order.Select(key => byId[key]).ToArray();
+        }
+    }
+
     public async IAsyncEnumerable<CompilationResult<HardwareVariantResult>> CompileVariantsAsync(
         HardwareSemanticGraph graph, ImmutableArray<HardwareVariantRequest> variants,
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken token = default)
@@ -53,10 +131,11 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
         CompilationResult<HardwareVariantResult> Refused(IEnumerable<HwDiagnostic> errors) =>
             new(invocation, c.RequestSha256, graph.InputsId, null, CompilerOutcome.Refused, [.. errors],
                 Status(stages, refused: true), [], null, new(stages, null, null, [], []));
+        string? checkpointPin = null;
         CompilationResult<HardwareVariantResult> Partial(ScheduleCertificate? certificate = null,
             ImmutableArray<ScheduledRootBinding> roots = default, ImmutableArray<ConditionalUnitBinding> units = default) =>
             new(invocation, c.RequestSha256, graph.InputsId, null, CompilerOutcome.CandidateOnly, [],
-                Status(stages, refused: false), [], null, new(stages, null, certificate, roots.IsDefault ? [] : roots, []) { ConditionalUnits = units.IsDefault ? [] : units });
+                Status(stages, refused: false), [], null, new(stages, null, certificate, roots.IsDefault ? [] : roots, []) { ConditionalUnits = units.IsDefault ? [] : units, CheckpointSha256 = checkpointPin });
         try
         {
             static bool Name(string s) => s is { Length: > 0 and <= 128 } &&
@@ -82,8 +161,10 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
                     CompilerStep.Schedule or CompilerStep.Hwir or CompilerStep.Rtl) ||
                 request.StopAfter == CompilerStep.Rtl && !request.EmitRtl ||
                 request.StopAfter is not (CompilerStep.Bir or CompilerStep.Architecture) &&
-                    request.Certificate is null && solve is null && resumeScheduleSha256 is null ||
+                    request.Certificate is null && solve is null && resumeScheduleSha256 is null && resumeStageSha256 is null ||
                 request.Certificate is not null && solve is not null ||
+                resumeStageSha256 is not null && (stageStore is null || !Pin(resumeStageSha256) ||
+                    resumeScheduleSha256 is not null) ||
                 resumeScheduleSha256 is not null && (store is null || solve is not null || request.Certificate is not null ||
                     !Pin(resumeScheduleSha256) || request.StopAfter is CompilerStep.Bir or CompilerStep.Architecture))
                 throw new InvalidDataException("Expected pinned inputs, complete variant context and one schedule source.");
@@ -91,22 +172,67 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
                 request.SemanticContract, graph.Toolchain, Projection = "bounded-roslyn/v1", request.Policy })
                 .Add(CompilerStep.Bir, new { graph.BirId, Execution = "pure-straight-line/v1" }, CompilerStep.Semantic);
 
+            CompilerStageGraph? prior = null;
+            Checkpoint? checkpoint = null;
+            if (resumeStageSha256 is not null)
+            {
+                if (graph.Resume is { } restored && restored.Digest == resumeStageSha256)
+                    (prior, checkpoint) = (restored.Stages, restored.Payload);
+                else
+                {
+                    var opened = stageStore!.Open(resumeStageSha256, token);
+                    prior = opened.Graph;
+                    checkpoint = ReadCheckpoint(prior, opened.Payload);
+                }
+                RequirePrefix(stages, prior);
+                if (checkpoint.Certificate is not null && (solve is not null || request.Certificate is not null))
+                    throw new InvalidDataException("A scheduled checkpoint already supplies its schedule.");
+            }
+            byte[]? semantic = checkpoint?.Semantic;
+            if (stageStore is not null)
+            {
+                semantic ??= SemanticCheckpointCodec.Encode(graph);
+                if (request.StopAfter == CompilerStep.Bir)
+                    checkpointPin = stageStore.Retain(stages, JsonSerializer.SerializeToUtf8Bytes(
+                        new Checkpoint(null, null, null, null, Semantic: semantic), CheckpointOptions), token);
+            }
             if (request.StopAfter == CompilerStep.Bir) return Partial();
             var clock = new HwSequentialClockIntent(request.ModuleName, c.ClockPort, HwClockEdge.Rising,
                 new(c.ResetPort, HwResetKind.Synchronous, HwResetPolarity.ActiveHigh, c.OutputResetBits), c.EnablePort, null);
-            var prepared = await graph.PrepareAsync(scheduling, c, stages.Keys[^1], token).ConfigureAwait(false);
+            string architectureInputs = CompilerStageGraph.Hash("architecture-checkpoint-inputs/v1",
+                new { Bir = stages.Keys[^1].Digest, graph.ImplementationId, request.Target,
+                    request.DedicatedForwarding, Clock = clock, Constraints = c });
+            if (checkpoint?.ArchitectureInputs is { } pinnedInputs && pinnedInputs != architectureInputs)
+                throw new InvalidDataException("Checkpoint architecture differs from the current constraints or target.");
+            var prepared = checkpoint?.Architecture is { } retainedArchitecture
+                ? ArchitectureCheckpointCodec.Decode(retainedArchitecture, token)
+                : await graph.PrepareAsync(scheduling, c, stages.Keys[^1], token).ConfigureAwait(false);
+            byte[]? architecture = checkpoint?.Architecture;
+            if (stageStore is not null)
+                architecture ??= ArchitectureCheckpointCodec.Encode(prepared);
             stages = stages.Add(CompilerStep.Architecture, new { request.Target, graph.ImplementationId, Model = HwClockedProfiles.FixedPipeline,
                 Clock = clock, request.DedicatedForwarding, Sharing = "exact-same-cycle/v1", prepared.ConditionalUnits, c.PeriodPicoseconds,
                 Timing = c.Timing.OrderBy(t => t.Signature, StringComparer.Ordinal),
                 Resources = c.Resources.OrderBy(r => r.Id, StringComparer.Ordinal),
                 c.AdditionalResults, prepared.Roots },
                 CompilerStep.Bir);
-            if (request.StopAfter == CompilerStep.Architecture) return Partial(roots: prepared.Roots, units: prepared.ConditionalUnits);
+            RequirePrefix(stages, prior);
+            if (request.StopAfter == CompilerStep.Architecture)
+            {
+                if (stageStore is not null)
+                    checkpointPin = stageStore.Retain(stages, JsonSerializer.SerializeToUtf8Bytes(
+                        new Checkpoint(null, null, null, null, Semantic: semantic, Architecture: architecture,
+                            ArchitectureInputs: architectureInputs), CheckpointOptions), token);
+                return Partial(roots: prepared.Roots, units: prepared.ConditionalUnits);
+            }
             var bir = stages.Keys.Single(k => k.Step == CompilerStep.Bir);
             var problemDigest = prepared.Problem.ComputeDigest();
-            var certificate = resumeScheduleSha256 is null
-                ? request.Certificate ?? await solve!(prepared.Problem, token).ConfigureAwait(false)
-                : store!.Open(resumeScheduleSha256, bir.Digest, problemDigest, token);
+            var certificate = checkpoint?.Certificate ?? request.Certificate;
+            if (certificate is null && resumeScheduleSha256 is not null)
+                certificate = store!.Open(resumeScheduleSha256, bir.Digest, problemDigest, token);
+            if (certificate is null && solve is not null)
+                certificate = await solve(prepared.Problem, token).ConfigureAwait(false);
+
             if (certificate is null || certificate.Assignments.IsDefaultOrEmpty ||
                 certificate.Assignments.Length > 128 || certificate.Assignments.Any(a => a is null))
                 throw new InvalidDataException("Missing or oversized schedule certificate.");
@@ -119,8 +245,13 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
             var scheduleKey = stages.Keys[^1];
             if (resumeScheduleSha256 is not null && resumeScheduleSha256 != scheduleKey.Digest)
                 throw new InvalidDataException("Reopened schedule belongs to another dependency graph.");
-            if (store is not null && resumeScheduleSha256 is null)
+            RequirePrefix(stages, prior);
+            if (store is not null && resumeScheduleSha256 is null && prior is null)
                 store.Retain(scheduleKey, certificate, token);
+            if (stageStore is not null && checkpoint?.Hwir is null)
+                checkpointPin = stageStore.Retain(stages, JsonSerializer.SerializeToUtf8Bytes(
+                    new Checkpoint(certificate, null, null, null, Semantic: semantic, Architecture: architecture,
+                        ArchitectureInputs: architectureInputs), CheckpointOptions), token);
             if (request.StopAfter == CompilerStep.Schedule) return Partial(certificate, prepared.Roots, prepared.ConditionalUnits);
             var materialization = CompilerStageGraph.Hash("fixed-materialization/v1", new
             {
@@ -131,25 +262,48 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
             // Only admitted, privately owned HWIR is cached. The clocked stage revalidates
             // it on every use and invokes the current emitter independently.
             var reopened = cached?.OpenDesign();
-            var validation = reopened is null
+            var validation = checkpoint?.Hwir is not null ? ReopenDesign(checkpoint, token) : reopened is null
                 ? FixedPipelinePlan.Emit(plan, prepared.Design, clock, request.SemanticContract, false, token)
                 : new HwValidationResult(true, reopened, reopened.Diagnostics);
-            var compiled = await clocked.CompileAsync(new(validation, request.EmitRtl && request.StopAfter != CompilerStep.Hwir), token).ConfigureAwait(false);
+            var compiled = await clocked.CompileAsync(new(validation, false), token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
-            if (compiled.Candidate is not { } candidate)
-            {
-                if (compiled.Outcome != CompilerOutcome.BackendFailed) return Refused(compiled.Diagnostics);
-                return Refused(compiled.Diagnostics) with
-                {
-                    Outcome = CompilerOutcome.BackendFailed,
-                    Stages = Status(stages, refused: false, backendFailed: true)
-                };
-            }
-            graph.RememberMaterialization(materialization, candidate, token);
+            if (compiled.Candidate is not { } candidate) return Refused(compiled.Diagnostics);
             stages = stages.Add(CompilerStep.Hwir, new { candidate.HwirSha256, plan.LatencyCycles }, CompilerStep.Architecture, CompilerStep.Schedule);
-            if (candidate.RtlSha256 is not null)
-                stages = stages.Add(CompilerStep.Rtl, new { candidate.RtlSha256, request.Target, graph.Toolchain, request.ProducerImageSha256, request.ProducerSourceSnapshotSha256 },
-                    CompilerStep.Hwir);
+            RequirePrefix(stages, prior);
+            graph.RememberMaterialization(materialization, candidate, token);
+            Checkpoint? hwirCheckpoint = null;
+            if (stageStore is not null)
+            {
+                var module = candidate.OpenDesign().Design.Modules.Single();
+                hwirCheckpoint = new(certificate, candidate.CopyHwir(), module.Ports.Select(p => p.Name).ToArray(),
+                    module.Nodes.Select(n => n.Id).ToArray(), Semantic: semantic, Architecture: architecture,
+                    ArchitectureInputs: architectureInputs);
+                checkpointPin = stageStore.Retain(stages, JsonSerializer.SerializeToUtf8Bytes(
+                    hwirCheckpoint, CheckpointOptions), token);
+            }
+
+            CompilerStageGraph RtlGraph(ClockedCandidate result) => stages.Add(CompilerStep.Rtl,
+                new { result.RtlSha256, request.Target, graph.Toolchain, request.ProducerImageSha256, request.ProducerSourceSnapshotSha256 },
+                CompilerStep.Hwir);
+            if (request.EmitRtl && request.StopAfter != CompilerStep.Hwir)
+            {
+                var retainedRtl = checkpoint?.Rtl is { Length: > 0 } bytes ? candidate.WithRtl(bytes) : null;
+                if (retainedRtl is not null && SameGraph(RtlGraph(retainedRtl), prior!))
+                    candidate = retainedRtl;
+                else
+                {
+                    compiled = await clocked.EmitAsync(candidate, token).ConfigureAwait(false);
+                    if (compiled.Candidate is not null)
+                        candidate = compiled.Candidate;
+                }
+                if (candidate.RtlSha256 is not null)
+                {
+                    stages = RtlGraph(candidate);
+                    if (stageStore is not null)
+                        checkpointPin = stageStore.Retain(stages, JsonSerializer.SerializeToUtf8Bytes(
+                            hwirCheckpoint! with { Rtl = candidate.CopyRtl() }, CheckpointOptions), token);
+                }
+            }
             var assignments = certificate.Assignments.ToDictionary(a => a.OperationId, StringComparer.Ordinal);
             var registers = plan.Registers.ToLookup(r => r.SourceValue, StringComparer.Ordinal);
             var origins = prepared.Design.Modules.Single().Nodes.ToDictionary(n => n.Id, n => n.Origin, StringComparer.Ordinal);
@@ -164,8 +318,8 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
             if (candidate.RtlSha256 is { } rtl)
                 artifacts.Add(new("transition-rtl", "SystemVerilog", "transition.sv", candidate.RtlLength, rtl));
             return new(invocation, c.RequestSha256, graph.InputsId, candidate.HwirSha256,
-                CompilerOutcome.CandidateOnly, compiled.Diagnostics, Status(stages, refused: false),
-                artifacts.ToImmutable(), null, new(stages, candidate, certificate, prepared.Roots, values) { ForwardingRegisters = plan.Registers.Length, ConditionalUnits = prepared.ConditionalUnits });
+                compiled.Outcome, compiled.Diagnostics, Status(stages, refused: false, backendFailed: compiled.Outcome == CompilerOutcome.BackendFailed),
+                artifacts.ToImmutable(), null, new(stages, candidate, certificate, prepared.Roots, values) { ForwardingRegisters = plan.Registers.Length, ConditionalUnits = prepared.ConditionalUnits, CheckpointSha256 = checkpointPin });
         }
         catch (InvalidDataException error)
         {

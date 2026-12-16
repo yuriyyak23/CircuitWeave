@@ -2,7 +2,19 @@
 
 Действующие задачи приведены в [TODO](../TODO.md), критерии завершения — в [пакетах Стратегии 4.0](../roadmap/unified-refactoring/07_EXECUTION_PACKAGES.md), проверки — в [TEST_TODO](../TEST_TODO.md).
 
-## Compiler domain после повторного аудита · 16.12.2026
+## Stateful temporal sharing · 16.12.2026
+
+Core CLI `csharp-hls produce --result-format compilation-v1 --temporal-unit <opcode>` выбирает ограниченный temporal-вариант для того же закреплённого direct packed или explicit clocked перехода. `HardwareClockedCompilation` повторно проверяет исходный HWIR, упорядочивает операции по зависимостям, материализует захват входов и фазовую FSM с одним общим FU. На заключительном разрешённом фронте состояние и выходы обновляются совместно и выставляется `out_valid`. HWIR и опциональный managed RTL публикуются как CandidateOnly с закреплённым `temporal-allocation` и отдельной идентичностью сборки по digest HWIR. Исходный переход сохраняет прежний режим CLI.
+
+Срез ограничен 2–16 операциями одного выбранного opcode и точного типа, одним общим enable и одной активной транзакцией. Статическая фазовая FSM не охватывает циклический CFG, RAM и функциональные блоки с многотактовой занятостью. Эквивалентность, исполнение RTL и физический timing отложены в TEST_TODO.
+
+## Compiler domain по ChatGPT_arh4_3 · 16.12.2026
+
+В scheduled production chain `HardwareVariantCompiler` сохраняет checkpoints Schedule, HWIR и RTL через `CompilerStageStore`. `--resume-stage` принимает SHA-256 всего манифеста с payload. После повторного admission Core сверяет DAG, проверяет сертификат и повторно валидирует HWIR. Восстановление HWIR пропускает materializer. При смене pins RTL backend выполняется заново. Ошибка RTL сохраняет HWIR в типизированном результате и указывает адрес его checkpoint в CLI. До общего сохраняемого runtime-представления Semantic/BIR/Architecture остаётся повторное вычисление этих стадий.
+
+Studio ToolProviders выбирает snapshot-addressed staging по умолчанию. Поддерживаются portable fallback для wrapped transition, ограничения envelope и явное отключение в runtime profile. Изолированный stage run с EnableStageCheckpoints принимает и выдаёт проверенные checkpoints. Host resume ограничен Schedule, HWIR и RTL в stage-only вызовах. В HardwareBridge ReplaceProjectPin атомарно заменяет закрепление только при совпадении старой пары и действующей новой аренде.
+
+## Compiler domain после предыдущего аудита · 16.12.2026
 
 Вход C# HLS проходит через `CSharpHlsProducerHost` → `CSharpHlsProduceCommand` → `CSharpHlsCompileService` → `HardwareCompiler`. Общая точка в Orchestration получает закреплённые request и snapshot, frontend, scheduler и emitter. CLI сохраняет проверку transport, выбор профиля, извлечение packed и explicit-clocked, а также подготовку публикации. Scalar, RAM, packed и explicit-clocked получают `CompilationResult<TProfile>` до публикации. `CompilerPublication<T>.CommitAsync` сообщает об успешной публикации только после возврата атомарного publisher. Отказ emitter, отмена и отказ публикации различаются. До commit отмена вычислительных стадий распространяется стандартным CancellationToken. Кандидат сам по себе не имеет независимого подтверждения.
 
@@ -32,6 +44,8 @@ HardwareBridge отделяет project pins от часовых leases. Пер�
 - Публикация проверяет identities и SHA артефактов до замены manifest. CandidateOnly и успешная структурная проверка не присваивают RTL независимую верификацию.
 
 ## Проверки
+
+По аудиту arh4_3 выполнен Roslyn Emit в памяти для Core Contracts (10), HWIR (23), Backend.Circt (11), Frontend.Abstractions (2), Frontend.Roslyn (76), Orchestration (36), CLI (83), HardwareBridge.CSharpCapture (9), Studio Integration (76) и ToolProviders (101). Использованы net11.0 reference assemblies, локальные зависимости и актуальные in-memory references между указанными выборками. Исключены CLI fixture-mode sources и Studio TestAccess. Ревизии HEAD на момент сверки по LibGit2Sharp — Core `60fde452ac1a`, Studio `dab2862b19b5`, HybridCPU Compilers `c3ef549ac1b2`. Emit выполнялся по рабочим файлам. SDK build, запуск сборок и проверка исполнения остались вне этой проверки.
 
 16.12.2026 · Compiler domain. Roslyn 5.9.0.0 Emit в MemoryStream завершён без ошибок на семи выборках production-кода. Core Frontend.Abstractions (2 файла), Frontend.Roslyn (76), Orchestration (33), CLI (83), HardwareBridge.CSharpCapture (9 явных Compile Include), Studio Integration (76) и ToolProviders (100). Ориентиры HEAD после Emit по LibGit2Sharp — Core `45b715eb51e2`, Studio `993789e4bf9d`, HybridCPU Compilers `c3ef549ac1b2`. Компилировались рабочие файлы при параллельных изменениях. Не заявляется воспроизводимая сборка этих коммитов.
 

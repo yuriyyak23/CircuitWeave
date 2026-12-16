@@ -83,6 +83,7 @@ public sealed class HardwareSemanticGraph
         return prepared;
     }
 
+    internal (string Digest, CompilerStageGraph Stages, HardwareVariantCompiler.Checkpoint Payload)? Resume { get; set; }
     internal string ImplementationId { get; }
     internal string SemanticContract { get; }
     public string InputsId { get; }

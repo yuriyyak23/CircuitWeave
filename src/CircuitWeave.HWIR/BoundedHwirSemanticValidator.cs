@@ -64,7 +64,7 @@ internal sealed class BoundedHwirSemanticValidator : IHardwareIrValidator
         if (!preflight.WellFormed) return new(false, null, preflight.Diagnostics);
 
         string profile = design.Toolchain.HardwareLanguageProfile;
-        if (profile is not ("hwp-scalar-v1" or "hwp-hwir-comb-v1" or "hwp-clocked-sync-v1" or "hwp-clocked-sync-enable-v1" or HwClockedProfiles.PerRegisterReset or HwClockedProfiles.FixedPipeline or "hwp-clocked-init-enable-v1" or "hwp-clocked-init-enable-phase-output-v1" or BoundedRamProfile) ||
+        if (profile is not ("hwp-scalar-v1" or "hwp-hwir-comb-v1" or "hwp-clocked-sync-v1" or "hwp-clocked-sync-enable-v1" or HwClockedProfiles.PerRegisterReset or HwClockedProfiles.FixedPipeline or HwClockedProfiles.Temporal or "hwp-clocked-init-enable-v1" or "hwp-clocked-init-enable-phase-output-v1" or BoundedRamProfile) ||
             string.IsNullOrWhiteSpace(design.Toolchain.LanguageVersion) ||
             string.IsNullOrWhiteSpace(design.Toolchain.SdkVersion) ||
             string.IsNullOrWhiteSpace(design.Toolchain.BackendId))
@@ -73,7 +73,7 @@ internal sealed class BoundedHwirSemanticValidator : IHardwareIrValidator
             Error("HWI0300", "Evidence references require an independent consumer gate; no proof admitted here.");
         if (profile == "hwp-scalar-v1" && design.Modules.Count != 1)
             Error("HWI0300", "Scalar profile requires exactly one module.");
-        if ((profile is "hwp-clocked-sync-v1" or "hwp-clocked-sync-enable-v1" or HwClockedProfiles.PerRegisterReset or HwClockedProfiles.FixedPipeline or "hwp-clocked-init-enable-v1" or "hwp-clocked-init-enable-phase-output-v1" or BoundedRamProfile) && design.Modules.Count != 1)
+        if ((profile is "hwp-clocked-sync-v1" or "hwp-clocked-sync-enable-v1" or HwClockedProfiles.PerRegisterReset or HwClockedProfiles.FixedPipeline or HwClockedProfiles.Temporal or "hwp-clocked-init-enable-v1" or "hwp-clocked-init-enable-phase-output-v1" or BoundedRamProfile) && design.Modules.Count != 1)
             Error("HWI0300", "Clocked profile has no qualified cross-module temporal composition.");
 
         Dictionary<string, HwModule> modules = design.Modules.ToDictionary(m => m.Id, StringComparer.Ordinal);
@@ -151,9 +151,10 @@ internal sealed class BoundedHwirSemanticValidator : IHardwareIrValidator
 
         bool clocked = contract.Kind is HwModuleKind.Clocked or HwModuleKind.Memory;
         bool pipeline = profile == HwClockedProfiles.FixedPipeline;
+        bool temporal = profile == HwClockedProfiles.Temporal;
         bool phaseOutputProfile = profile == "hwp-clocked-init-enable-phase-output-v1";
         bool initOnlyProfile = profile is "hwp-clocked-init-enable-v1" or "hwp-clocked-init-enable-phase-output-v1";
-        if ((profile is "hwp-clocked-sync-v1" or "hwp-clocked-sync-enable-v1" or HwClockedProfiles.PerRegisterReset or HwClockedProfiles.FixedPipeline or "hwp-clocked-init-enable-v1" or "hwp-clocked-init-enable-phase-output-v1") != (clocked && !ramProfile) ||
+        if ((profile is "hwp-clocked-sync-v1" or "hwp-clocked-sync-enable-v1" or HwClockedProfiles.PerRegisterReset or HwClockedProfiles.FixedPipeline or HwClockedProfiles.Temporal or "hwp-clocked-init-enable-v1" or "hwp-clocked-init-enable-phase-output-v1") != (clocked && !ramProfile) ||
             ramProfile && contract.Kind != HwModuleKind.Memory ||
             (!clocked && contract.Kind != HwModuleKind.Combinational))
             Error("HWI0305", "Module kind does not match the admitted hardware profile.");
@@ -171,10 +172,11 @@ internal sealed class BoundedHwirSemanticValidator : IHardwareIrValidator
                 : resets.Length == 1 && domain?.ResetName == resets[0].Name && reset is not null &&
                   reset.Kind == HwResetKind.Synchronous && reset.Polarity == HwResetPolarity.ActiveHigh &&
                   reset.Signal == resets[0].Name &&
-                  (profile is not (HwClockedProfiles.PerRegisterReset or HwClockedProfiles.FixedPipeline) ||
+                   (profile is not (HwClockedProfiles.PerRegisterReset or HwClockedProfiles.FixedPipeline or HwClockedProfiles.Temporal) ||
                    reset.Value == string.Empty);
             if (m.Instances.Count != 0 ||
                 (pipeline ? contract.Timing is not { LatencyCycles: >= 1 and <= 64, InitiationInterval: 1 }
+                    : temporal ? contract.Timing is not { LatencyCycles: >= 4 and <= 18 } || contract.Timing.InitiationInterval != contract.Timing.LatencyCycles
                     : contract.Timing is not { LatencyCycles: 1, InitiationInterval: 1 }) ||
                 clocks.Length != 1 ||
                 domain is null || domain.Edge != HwClockEdge.Rising ||
@@ -364,6 +366,9 @@ internal sealed class BoundedHwirSemanticValidator : IHardwareIrValidator
         if (pipeline && contract.Timing is { } timing &&
             FixedPipelineValidator.Check(m, timing.LatencyCycles, ct) is { } problem)
             Error("HWI0304", problem);
+        if (temporal && contract.Timing is { } temporalTiming &&
+            TemporalValidator.Check(m, temporalTiming.LatencyCycles, ct) is { } temporalProblem)
+            Error("HWI0304", temporalProblem);
 
         bool TypeOf(string id, out HwBitVectorType type) => signals.TryGetValue(id, out type!);
         bool DependsOnRegister(string id, HashSet<string>? visited = null)
@@ -475,7 +480,7 @@ internal sealed class BoundedHwirSemanticValidator : IHardwareIrValidator
                     bool enableContractValid = initOnlyProfile
                         ? reg.Enable is not null && reg.EnablePolicy is null
                         : reg.Enable is not null
-                            ? (profile is "hwp-clocked-sync-enable-v1" or HwClockedProfiles.PerRegisterReset or HwClockedProfiles.FixedPipeline) && reg.EnablePolicy == HwRegisterEnablePolicy.ResetDominatesHold
+                            ? (profile is "hwp-clocked-sync-enable-v1" or HwClockedProfiles.PerRegisterReset or HwClockedProfiles.FixedPipeline or HwClockedProfiles.Temporal) && reg.EnablePolicy == HwRegisterEnablePolicy.ResetDominatesHold
                             : reg.EnablePolicy is null;
                     bool initializationValid = initOnlyProfile
                         ? reg.InitialValue is not null && reg.InitialValue.Length == (reg.Type?.Width ?? 0) && reg.InitialValue.All(x => x is '0' or '1')
@@ -485,7 +490,7 @@ internal sealed class BoundedHwirSemanticValidator : IHardwareIrValidator
                     if (!clocked || clockName is null || reg.Clock != clockName ||
                         (initOnlyProfile ? reg.Reset is not null :
                             reg.Reset is not { } registerReset || contract.Reset is not { } moduleReset ||
-                            (profile == HwClockedProfiles.PerRegisterReset || pipeline
+                            (profile == HwClockedProfiles.PerRegisterReset || pipeline || temporal
                                 ? registerReset.Signal != moduleReset.Signal || registerReset.Kind != moduleReset.Kind ||
                                   registerReset.Polarity != moduleReset.Polarity
                                 : registerReset != moduleReset)) ||

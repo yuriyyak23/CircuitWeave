@@ -30,6 +30,7 @@ internal sealed partial class CSharpHlsCompileService
     private readonly CancellationToken _token;
 
     private string? _sourceDisplayRoot;
+    private string? _temporalUnit;
 
     private CSharpHlsCompileService(CancellationToken token) => _token = token;
     private sealed record AttestedGeneratorSet(RoslynGeneratorExecutionAttestationV1 Attestation,
@@ -182,7 +183,7 @@ internal sealed partial class CSharpHlsCompileService
         if (optional.Keys.Any(key => key is not ("--generator-attestation-public-key" or "--generator-attestation-public-key-sha256" or
                     "--generator-attestation-key-id" or "--producer-image-sha256" or "--producer-source-snapshot-sha256" or
                     "--capture-receipt" or "--capture-receipt-sha256" or "--packed-state" or "--packed-state-sha256" or "--schedule" or "--schedule-sha256" or "--clocked-rtl" or "--prototype-rtl-profile" or "--prototype-rtl-profile-sha256" or "--prototype-rtl-run-id" or
-                    "--schedule-store" or "--resume-schedule" or "--compare-forwarding" or "--snapshot-input" or "--stop-after" or "--result-format" or "--source-display-root" or "--schedule-circt" or "--validation-mode" or "--run-policy-session" or "--run-policy-result")))
+                    "--stage-store" or "--resume-stage" or "--schedule-store" or "--resume-schedule" or "--compare-forwarding" or "--snapshot-input" or "--stop-after" or "--result-format" or "--source-display-root" or "--schedule-circt" or "--validation-mode" or "--run-policy-session" or "--run-policy-result" or "--temporal-unit")))
             return new(CompilerOutcome.Refused, null, true);
         return await new CSharpHlsCompileService(token).ExecuteAsync(input, optional).ConfigureAwait(false);
     }
@@ -242,6 +243,16 @@ internal sealed partial class CSharpHlsCompileService
         {
             return new(CompilerOutcome.Refused, null, true);
         }
+        if (optional.TryGetValue("--temporal-unit", out string? temporalUnit))
+        {
+            if (!unifiedResult || temporalUnit is not ("add" or "sub" or "mul" or "and" or "or" or "xor") ||
+                new[] { "--schedule", "--schedule-sha256", "--schedule-circt", "--schedule-store", "--resume-schedule",
+                    "--stage-store", "--resume-stage", "--stop-after", "--compare-forwarding",
+                    "--prototype-rtl-profile", "--prototype-rtl-profile-sha256", "--prototype-rtl-run-id",
+                    "--validation-mode", "--run-policy-session", "--run-policy-result" }.Any(optional.ContainsKey))
+                return new(CompilerOutcome.Refused, null, true);
+            _temporalUnit = temporalUnit;
+        }
         string[] attestationNames = ["--generator-attestation-public-key", "--generator-attestation-public-key-sha256", "--generator-attestation-key-id"];
         bool hasAnyAttestationOption = attestationNames.Any(optional.ContainsKey);
         bool hasAllAttestationOptions = attestationNames.All(optional.ContainsKey);
@@ -298,6 +309,9 @@ internal sealed partial class CSharpHlsCompileService
             {
                 return new(parsed.Status == "NeedsContract" ? CompilerOutcome.NeedsContract : CompilerOutcome.Refused, JsonSerializer.Serialize(new { status = parsed.Status, code = parsed.Code, message = parsed.Message }));
             }
+            if (_temporalUnit is not null && (parsed.RamTransition is not null ||
+                    parsed.PackedTransition is null && transition is null))
+                return new(CompilerOutcome.Refused, null, true);
             // Both transport readers have matched this pin to the exact owned request bytes.
             string requestSha256 = inputSpec.RequestSha256.ToLowerInvariant();
             if (!hasAllImageIdentity)
@@ -343,6 +357,12 @@ internal sealed partial class CSharpHlsCompileService
             var schedule = ReadSchedule(optional, requestSha256, out var scheduleArtifact);
             string? resume = optional.GetValueOrDefault("--resume-schedule");
             string? storePath = optional.GetValueOrDefault("--schedule-store");
+            string? stagePath = optional.GetValueOrDefault("--stage-store");
+            string? stageResume = optional.GetValueOrDefault("--resume-stage");
+            if (stagePath is not null && (schedule is null || stopAfter is CompilerStep.Bir or CompilerStep.Architecture) ||
+                stageResume is not null && (stagePath is null || compare || resume is not null ||
+                    optional.ContainsKey("--schedule-circt") || !Digest(stageResume)))
+                throw new InvalidDataException("Stage resume requires a pinned checkpoint, a private store and schedule constraints.");
             if (storePath is not null && (schedule is null || stopAfter is CompilerStep.Bir or CompilerStep.Architecture) ||
                 resume is not null && (storePath is null || compare || optional.ContainsKey("--schedule-circt") || !Digest(resume)))
                 throw new InvalidDataException("Schedule resume requires an explicit store, pinned constraints and one schedule source.");
@@ -467,7 +487,8 @@ internal sealed partial class CSharpHlsCompileService
                 }
                 var compiler = domain.Variants(
                     automatic ? Solve : null, storePath is null ? null : new ScheduleStageStore(storePath),
-                    resume?.ToLowerInvariant());
+                    resume?.ToLowerInvariant(), stagePath is null ? null : new CompilerStageStore(stagePath),
+                    stageResume?.ToLowerInvariant());
                 var variantRequest = new HardwareVariantRequest(constraints, schedule.ModuleName,
                     request.Intent.SemanticId, parsed.SnapshotDigest!, new HwTargetDescription(request.Target.Name,
                         request.Target.Family, request.Target.Backend, ToolchainDigest: request.Toolchain.CirctExecutableSha256),
@@ -508,6 +529,7 @@ internal sealed partial class CSharpHlsCompileService
                         schema = "circuitweave.compiler-stage-result/v1",
                         status = variant.Outcome.ToString(), stage = stage.ToString(), variant.Invocation,
                         variant.RequestSha256, variant.SnapshotSha256, graph.SemanticId, graph.BirId,
+                        variant.Profile.CheckpointSha256,
                         scheduleInputSha256 = scheduleArtifact!.Sha256, producerImageSha256,
                         producerSourceSnapshotSha256, companionSha256 = request.Companion.Sha256,
                         variant.Profile.ArchitectureId, variant.Profile.Stages, variant.Profile.Certificate,
@@ -530,8 +552,9 @@ internal sealed partial class CSharpHlsCompileService
                 }
                 if (variant.Outcome != CompilerOutcome.CandidateOnly || variant.Profile.Candidate is not { } candidate)
                     return new(variant.Outcome == CompilerOutcome.BackendFailed ? variant.Outcome : CompilerOutcome.Refused, JsonSerializer.Serialize(new { status = "Refused", code = "CWHLS2018",
-                        diagnostics = variant.Diagnostics, snapshotDigest = parsed.SnapshotDigest }));
-                if (automatic || resume is not null)
+                        diagnostics = variant.Diagnostics, snapshotDigest = parsed.SnapshotDigest,
+                        checkpointSha256 = variant.Profile.CheckpointSha256, hwirSha256 = variant.HwirSha256 }));
+                if (automatic || resume is not null || stageResume is not null)
                 {
                     schedule = schedule with { Schema = "circuitweave.retained-schedule/v1", Certificate = variant.Profile.Certificate };
                     byte[] retained = JsonSerializer.SerializeToUtf8Bytes(schedule,

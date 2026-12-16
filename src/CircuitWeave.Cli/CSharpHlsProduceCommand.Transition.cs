@@ -19,7 +19,8 @@ internal sealed partial class CSharpHlsCompileService
         IReadOnlyList<StudioSupplementArtifact> captureSupplements, bool unifiedResult, RetainedSchedule? schedule = null,
         IReadOnlyList<ScheduledRootBinding>? scheduledRoots = null)
     {
-        var outcome = await compiler.CompileAsync(new ClockedCompilationRequest(validation, emitClocked), _token).ConfigureAwait(false);
+        var outcome = await compiler.CompileAsync(new ClockedCompilationRequest(validation, emitClocked)
+            { TemporalUnit = _temporalUnit }, _token).ConfigureAwait(false);
         if (outcome.Profile.Candidate is not { } candidate)
             return new(outcome.Outcome, JsonSerializer.Serialize(new { status = "Refused", code = "CWHLS2018",
                 diagnostics = outcome.Diagnostics, snapshotDigest = parsed.SnapshotDigest }));
@@ -48,6 +49,14 @@ internal sealed partial class CSharpHlsCompileService
             (ram is null ? 0 : 1) != 1)
             throw new InvalidDataException("Expected one transition source.");
         var module = design.Design.Modules.Single();
+        bool ramTransactionFsm = ram is not null &&
+            design.Design.Toolchain.HardwareLanguageProfile == HwClockedProfiles.TransactionFsm;
+        if (design.Design.Toolchain.HardwareLanguageProfile == HwClockedProfiles.TransactionFsm && !ramTransactionFsm)
+            throw new InvalidDataException("The transaction FSM profile is reserved for the bounded RAM source path.");
+        if (ramTransactionFsm && (module.Contract?.Timing is not { } ramTiming ||
+            module.Ports.SingleOrDefault(port => port.Name == HwClockedProfiles.ValidOutput) is not
+                { Direction: HwPortDirection.Output, Type.Width: 1 }))
+            throw new InvalidDataException("A RAM transaction FSM requires bounded timing and an explicit one-bit out_valid completion signal.");
         CSharpHlsScheduledArchitecture? architecture = null;
         if (schedule is not null)
         {
@@ -66,7 +75,9 @@ internal sealed partial class CSharpHlsCompileService
         string? rtlPin = candidate.RtlSha256;
         var evidence = new
         {
-            schema = ram is not null ? "circuitweave.csharp-hls-ram-candidate/v1" :
+            schema = candidate.Temporal is not null ? "circuitweave.csharp-hls-temporal-candidate/v1" :
+                ramTransactionFsm ? "circuitweave.csharp-hls-ram-transaction-fsm-candidate/v1" :
+                ram is not null ? "circuitweave.csharp-hls-ram-candidate/v1" :
                 schedule is not null ? "circuitweave.csharp-hls-scheduled-candidate/v1" :
                 direct is null ? "circuitweave.csharp-hls-transition-candidate/v1" :
                 "circuitweave.csharp-hls-packed-transition-candidate/v1", status = "CandidateOnly",
@@ -74,13 +85,19 @@ internal sealed partial class CSharpHlsCompileService
             companionSha256 = request.Companion.Sha256, producerImageSha256, producerSourceSnapshotSha256,
             captureReceiptSha256 = captureSupplements.SingleOrDefault(a => a.Id == "csc-capture-binding")?.Sha256,
             matchedPackedStateSha256 = captureSupplements.SingleOrDefault(a => a.Id == "packed-state-selection")?.Sha256,
-            profileId = ram is not null ? CSharpHlsRamTransitionV1.Profile :
+            profileId = candidate.Temporal is not null ? HwClockedProfiles.Temporal :
+                ramTransactionFsm ? HwClockedProfiles.TransactionFsm :
+                ram is not null ? CSharpHlsRamTransitionV1.Profile :
                 schedule is not null ? HwClockedProfiles.FixedPipeline :
                 direct is null ? CSharpHlsTransitionV1.Profile : CSharpHlsPackedTransitionV1.Profile,
             transition = (object?)ram ?? (object?)direct ?? transition, writes,
             scheduleSha256, constraintsSha256,
             latencyCycles = module.Contract!.Timing.LatencyCycles,
             initiationInterval = module.Contract.Timing.InitiationInterval,
+            timingSemantics = ramTransactionFsm
+                ? "Conservative maximum enabled-edge bounds; latencyCycles and initiationInterval both bound transaction completion and re-issue."
+                : null,
+            completionSignal = ramTransactionFsm ? HwClockedProfiles.ValidOutput : null,
             hwirSha256 = digest, validatorDigest = design.CanonicalDigest,
             rtl = rtl is null ? "NotRun" : "CandidateOnly", rtlSha256 = rtlPin,
             emitter = rtl is null ? null : "managed-clocked-systemverilog/v1",
@@ -97,6 +114,24 @@ internal sealed partial class CSharpHlsCompileService
             new("transition-design", StudioArtifactKind.HardwareIr, "transition.hwir.json", hwir, digest),
             new("transition-provenance", StudioArtifactKind.CandidateRunProvenance,
                 "transition-provenance.json", record, Sha(record))];
+        string? allocationPin = null;
+        if (candidate.Temporal is { } temporal)
+        {
+            if (!unifiedResult || schedule is not null || ram is not null ||
+                temporal.Opcode != _temporalUnit || temporal.Timing != module.Contract?.Timing ||
+                design.Design.Toolchain.HardwareLanguageProfile != HwClockedProfiles.Temporal)
+                throw new InvalidDataException("Temporal binding differs from the requested candidate.");
+            byte[] allocation = JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                schema = "circuitweave.temporal-allocation/v1", requestSha256,
+                hwirSha256 = digest, validatorDigest = design.CanonicalDigest, temporal,
+                capturePhase = 0, commitPhase = temporal.Timing.LatencyCycles - 1,
+                capacity = 1, occupancyCycles = 1, issueInterval = 1, resultLatencyCycles = 1
+            }, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+            allocationPin = Sha(allocation);
+            supplements.Add(new("temporal-allocation", StudioArtifactKind.CandidateRunProvenance,
+                "temporal-allocation.json", allocation, allocationPin));
+        }
         if (direct is not null)
             supplements.Add(new("packed-transition", StudioArtifactKind.CandidateRunProvenance,
                 "packed-transition.json", Convert.FromBase64String(request.Companion.Base64), request.Companion.Sha256));
@@ -220,6 +255,10 @@ internal sealed partial class CSharpHlsCompileService
                     compiled.ArtifactSha("transition-provenance") != Sha(record))
                     throw new InvalidDataException("Scheduled lineage differs from the candidate.");
             }
+            if (allocationPin is not null && (compiled.ArtifactSha("temporal-allocation") != allocationPin ||
+                compiled.ArtifactSha("transition-provenance") != Sha(record) ||
+                compiled.ArtifactSha("transition-design") != digest))
+                throw new InvalidDataException("Published temporal allocation differs from its candidate.");
             if (scheduleSha256 is not null && compiled.ArtifactSha("retained-schedule") != scheduleSha256 ||
                 constraintsSha256 is not null && compiled.ArtifactSha("schedule-constraints") != constraintsSha256 ||
                 rtlPin is not null && compiled.ArtifactSha("transition-rtl") != rtlPin)

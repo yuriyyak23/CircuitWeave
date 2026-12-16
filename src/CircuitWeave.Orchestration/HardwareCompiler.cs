@@ -44,10 +44,25 @@ public sealed class HardwareCompiler
         return scheduling.AnalyzeAsync(roots, token);
     }
 
+    public async Task<HardwareSemanticGraph> AnalyzeAsync(ImmutableArray<ScheduleRootSource> roots,
+        CompilerStageStore store, string resumeSha256, CancellationToken token = default)
+    {
+        if (roots.IsDefaultOrEmpty || roots.Any(root => root.Request.SourceInputsDigest != snapshot))
+            throw new InvalidDataException("Scheduling source differs from the admitted snapshot.");
+        var entry = store.Open(resumeSha256, token);
+        var payload = HardwareVariantCompiler.ReadCheckpoint(entry.Graph, entry.Payload);
+        var graph = payload.Semantic is { } retained
+            ? SemanticCheckpointCodec.Decode(retained, roots, token)
+            : await AnalyzeAsync(roots, token).ConfigureAwait(false);
+        graph.Resume = (resumeSha256, entry.Graph, payload);
+        return graph;
+    }
+
     public HardwareVariantCompiler Variants(
         Func<ScheduleProblemInput, CancellationToken, Task<ScheduleCertificate>>? solver,
-        ScheduleStageStore? store = null, string? resumeScheduleSha256 = null) =>
-        new(scheduling, clocked, solver, store, resumeScheduleSha256, request, snapshot);
+        ScheduleStageStore? store = null, string? resumeScheduleSha256 = null,
+        CompilerStageStore? stageStore = null, string? resumeStageSha256 = null) =>
+        new(scheduling, clocked, solver, store, resumeScheduleSha256, request, snapshot, stageStore, resumeStageSha256);
 
     public async Task<CompilationResult<HardwareRootCompilation>> CompileAsync(
         HardwareSourceRequest source, HardwareBindingEntry binding, CancellationToken token = default)

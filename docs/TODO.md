@@ -7,6 +7,8 @@
 
 **Параллельные потоки P0 Architecture Synthesis Engine.** Согласовать общие контракты между владельцами и развивать Semantic Core, memory/control и физический синтез как один связанный результат: одна stateful программа и общий semantic graph должны вести к нескольким архитектурным реализациям. Текущий variant compiler — ограниченная основа этого engine; не заводить конкурирующий UniversalVariantCompiler.
 
+**DEV-10/11/13/21, stateful temporal.** Ограниченный вариант подключён через `ClockedCompilationRequest.TemporalUnit` и штатную Core CLI. Открыты общий выбор архитектуры из executable BIR, циклический CFG и Memory SSA в FSM, распределение по нескольким типам и экземплярам FU, многотактовая занятость, системные constraints и независимая проверка результатов по TEST_TODO.
+
 1. DEV-04/05/24. Выделить типизированные стадии Compile Service и подключить существующий Orchestration. Расширить потребление `CompilationResult/v1` на остальные профили и довести scalar до подтверждённого admission. Studio ToolProviders managed Host уже требует v1 без legacy fallback; UI handoff и independent verification остаются отдельными gates.
 2. DEV-01/02/08/19. Объединить исполняемые операции value/state/memory и упорядоченные межпроцедурные эффекты. Расширить object identity за пределы уже поддержанного общего receiver path. DEV-03 (P1) развивает общую exit semantics.
 3. DEV-09/10/12/23. Провести address/data/guard через Memory SSA, interpreter и materializer. Добавить loop-carried зависимости, циклический CFG, FSM и временную семантику транзакций.

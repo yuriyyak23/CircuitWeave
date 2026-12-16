@@ -12,14 +12,14 @@ public sealed class ClockedRegisterSystemVerilogEmitter
         ArgumentNullException.ThrowIfNull(candidate);
         HwValidationResult checkedDesign = new FailClosedHardwareIrValidator().Validate(candidate.Design);
         if (!checkedDesign.Accepted || checkedDesign.Validated?.CanonicalDigest != candidate.CanonicalDigest ||
-            candidate.Design.Toolchain.HardwareLanguageProfile is not ("hwp-clocked-sync-enable-v1" or HwClockedProfiles.PerRegisterReset or HwClockedProfiles.FixedPipeline or "hwp-clocked-init-enable-v1" or "hwp-clocked-init-enable-phase-output-v1" or HwClockedProfiles.BoundedRam1R1W))
+            candidate.Design.Toolchain.HardwareLanguageProfile is not ("hwp-clocked-sync-enable-v1" or HwClockedProfiles.PerRegisterReset or HwClockedProfiles.FixedPipeline or HwClockedProfiles.Temporal or "hwp-clocked-init-enable-v1" or "hwp-clocked-init-enable-phase-output-v1" or HwClockedProfiles.BoundedRam1R1W))
             throw new InvalidDataException("Clocked candidate failed validation or canonical identity changed.");
         HwModule module = candidate.Design.Modules.Single();
         if (candidate.Design.Toolchain.HardwareLanguageProfile == HwClockedProfiles.BoundedRam1R1W)
             return EmitBoundedRam(candidate, module);
         HwRegisterNode[] registers = module.Nodes.OfType<HwRegisterNode>().ToArray();
         HwOutputDriveNode[] outputs = module.Nodes.OfType<HwOutputDriveNode>().ToArray();
-        if (candidate.Design.Toolchain.HardwareLanguageProfile is "hwp-clocked-sync-enable-v1" or HwClockedProfiles.PerRegisterReset or HwClockedProfiles.FixedPipeline)
+        if (candidate.Design.Toolchain.HardwareLanguageProfile is "hwp-clocked-sync-enable-v1" or HwClockedProfiles.PerRegisterReset or HwClockedProfiles.FixedPipeline or HwClockedProfiles.Temporal)
         {
             return EmitSynchronousGraph(candidate, module, registers, outputs);
         }
