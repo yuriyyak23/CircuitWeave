@@ -10,6 +10,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
     internal static IRamTransactionState StartTransaction(BehavioralFunctionBoundary boundary,
         string pin, int maximum, CancellationToken token)
     {
+        if (boundary is null) throw new InvalidDataException("Missing transaction BIR.");
         TransactionMemoryVersions.Check(boundary, token);
         if (boundary is null || pin is not { Length: 64 } || !pin.All(char.IsAsciiHexDigitLower) ||
             maximum is < 2 or > 65536 || boundary.Body?.Blocks is not { Count: >= 2 and <= 64 } ||
@@ -27,50 +28,105 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
         var memoryTargets = boundary.MemoryTargets.ToDictionary(target => target.Id, StringComparer.Ordinal);
         if (memoryTargets.Count != boundary.MemoryTargets.Count)
             throw new InvalidDataException("Duplicate logical memory identity.");
-        var backingGroups = boundary.MemoryTargets.GroupBy(target => target.BackingRegionId, StringComparer.Ordinal);
-        if (backingGroups.Any(group => group.Count() > 1 &&
-            (group.Select(target => (target.ElementOffset, target.ElementCount)).Any(range =>
-                 group.Any(other => range.ElementOffset < other.ElementOffset + other.ElementCount &&
-                     other.ElementOffset < range.ElementOffset + range.ElementCount)) ||
-             !group.All(target => target.ElementOffset >= 0 && target.ElementCount > 0)))
-            throw new InvalidDataException("Overlapping logical memory views lack a single admitted object domain.");
-        if (boundary.MemoryAliasProofs.Any(proof => proof.Disposition != BehavioralMemoryAliasDisposition.ProvenDisjoint ||
-            !memoryTargets.ContainsKey(proof.LeftTargetId) || !memoryTargets.ContainsKey(proof.RightTargetId)) ||
-            boundary.MemoryAliasProofs.Select(proof => (proof.LeftTargetId, proof.RightTargetId)).Distinct().Count() !=
-                boundary.MemoryAliasProofs.Count)
+        var targets = boundary.MemoryTargets.ToArray();
+        if (targets.Any(target => string.IsNullOrWhiteSpace(target.BackingRegionId) ||
+            target.ElementOffset != 0 || target.ElementCount <= 0) ||
+            targets.Select(target => target.BackingRegionId).Distinct(StringComparer.Ordinal).Count() != targets.Length)
+            throw new InvalidDataException("Cyclic transaction banks must own distinct bounded backing objects.");
+        var requiredAliases = targets.SelectMany((left, index) => targets.Skip(index + 1)
+            .Select(right => (left.Id, right.Id))).ToHashSet();
+        if (boundary.MemoryAliasProofs.Count != requiredAliases.Count ||
+            boundary.MemoryAliasProofs.Any(proof => proof.Disposition != BehavioralMemoryAliasDisposition.ProvenDisjoint ||
+                !memoryTargets.ContainsKey(proof.LeftTargetId) || !memoryTargets.ContainsKey(proof.RightTargetId) ||
+                !requiredAliases.Contains((proof.LeftTargetId, proof.RightTargetId)) &&
+                !requiredAliases.Contains((proof.RightTargetId, proof.LeftTargetId))))
             throw new InvalidDataException("Cyclic transaction requires explicit disjoint logical bank proofs.");
-        foreach (var block in boundary.Body.Blocks)
-        {
-            var definedHere = block.Instructions.Select(instruction => instruction.Result).ToHashSet(StringComparer.Ordinal);
-            foreach (var phi in boundary.Body.BlockArguments.Where(phi => phi.BlockId == block.Id))
-            foreach (var input in phi.IncomingByPredecessor)
-            {
-                var predecessor = boundary.Body.Blocks.SingleOrDefault(candidate => candidate.Id == input.Key);
-                if (predecessor is null || !predecessor.TrueTarget?.Equals(block.Id, StringComparison.Ordinal) == true &&
-                    !predecessor.FalseTarget?.Equals(block.Id, StringComparison.Ordinal) == true ||
-                    !definitions.TryGetValue(input.Value, out var inputType) || inputType != phi.Type)
-                    throw new InvalidDataException("Typed SSA phi input is not defined on its exact predecessor edge.");
-            }
-            foreach (var instruction in block.Instructions)
-            {
-                foreach (string operand in instruction.Operands)
-                    if (!definitions.ContainsKey(operand) ||
-                        !definedHere.Contains(operand) &&
-                        !boundary.Body.BlockArguments.Any(phi => phi.BlockId == block.Id && phi.Id == operand) &&
-                        !boundary.Parameters.Any(parameter => parameter.Ordinal == instruction.ArgumentOrdinal))
-                        throw new InvalidDataException("Cyclic instruction operand is outside its block frame.");
-                if (instruction.Opcode == BehavioralOpcode.Argument &&
-                    (instruction.ArgumentOrdinal is not int ordinal || (uint)ordinal >= (uint)boundary.Parameters.Count ||
-                     boundary.Parameters[ordinal].Ordinal != ordinal || boundary.Parameters[ordinal].Type != instruction.Type ||
-                     instruction.Operands.Count != 0))
-                    throw new InvalidDataException("Cyclic scalar argument differs from its typed ordinal.");
-            }
-        }
         var memory = boundary.MemoryOperations.ToLookup(e => e.BlockId, StringComparer.Ordinal);
         var blocks = boundary.Body.Blocks.ToDictionary(b => b.Id, StringComparer.Ordinal);
+        var orders = blocks.Values.ToDictionary(block => block.Id,
+            block => TransactionBlockOrder.Create(block, memory[block.Id]), StringComparer.Ordinal);
+        foreach (var block in boundary.Body.Blocks)
+        {
+            var order = orders[block.Id];
+            var predecessors = boundary.Body.Blocks.Where(candidate =>
+                candidate.TrueTarget == block.Id || candidate.FalseTarget == block.Id)
+                .Select(candidate => candidate.Id).ToHashSet(StringComparer.Ordinal);
+            var local = new Dictionary<string, BehavioralScalarType>(StringComparer.Ordinal);
+            foreach (var phi in boundary.Body.BlockArguments.Where(phi => phi.BlockId == block.Id))
+            {
+                if (phi.IncomingByPredecessor.Count != predecessors.Count ||
+                    !predecessors.SetEquals(phi.IncomingByPredecessor.Keys))
+                    throw new InvalidDataException("SSA phi must cover exactly the CFG predecessors.");
+                foreach (var input in phi.IncomingByPredecessor)
+                {
+                    var predOrder = orders[input.Key];
+                    var predBlock = blocks[input.Key];
+                    var exitTypes = predOrder.Positions.Aggregate(
+                        new Dictionary<string, BehavioralScalarType>(
+                            boundary.Body.BlockArguments.Where(argument => argument.BlockId == predBlock.Id)
+                                .ToDictionary(argument => argument.Id, argument => argument.Type, StringComparer.Ordinal),
+                            StringComparer.Ordinal),
+                        (frame, position) =>
+                        {
+                            if (predOrder.Instructions.TryGetValue(position, out var definition))
+                                frame.Add(definition.Result, definition.Type);
+                            else if (predOrder.Effects[position] is BehavioralMemoryReadOperation read)
+                                frame.Add(read.ResultValueId, memoryTargets[read.TargetId].ElementType);
+                            return frame;
+                        });
+                    if (!exitTypes.TryGetValue(input.Value, out var inputType) || inputType != phi.Type)
+                        throw new InvalidDataException("Typed SSA phi input has an incompatible definition.");
+                }
+            }
+            var phiIds = boundary.Body.BlockArguments.Where(phi => phi.BlockId == block.Id)
+                .Select(phi => phi.Id).ToHashSet(StringComparer.Ordinal);
+            foreach (int position in order.Positions)
+            {
+                if (order.Instructions.TryGetValue(position, out var instruction))
+                {
+                    if (instruction.Opcode == BehavioralOpcode.Argument)
+                    {
+                        int ordinal = instruction.ArgumentOrdinal ?? -1;
+                        if ((uint)ordinal >= (uint)boundary.Parameters.Count ||
+                            boundary.Parameters[ordinal].Ordinal != ordinal ||
+                            boundary.Parameters[ordinal].Type != instruction.Type || instruction.Operands.Count != 0)
+                            throw new InvalidDataException("Transaction argument differs from its typed parameter.");
+                        local.Add(instruction.Result, instruction.Type);
+                    }
+                    else
+                    {
+                        foreach (string operand in instruction.Operands)
+                            if (!local.ContainsKey(operand) && !phiIds.Contains(operand))
+                                throw new InvalidDataException("Cyclic instruction reads a value unavailable in its block frame.");
+                        local.Add(instruction.Result, instruction.Type);
+                    }
+                    continue;
+                }
+                var effect = order.Effects[position];
+                if (!memoryTargets.TryGetValue(effect.TargetId, out var target) ||
+                    effect.IndexValueId is null ||
+                    !local.TryGetValue(effect.IndexValueId, out var indexType) &&
+                    !phiIds.Contains(effect.IndexValueId) ||
+                    definitions.GetValueOrDefault(effect.IndexValueId) is not { Width: 32, IsSigned: true })
+                    throw new InvalidDataException("Memory effect index is not a signed 32-bit SSA value.");
+                foreach (string id in effect is BehavioralMemoryWriteOperation write
+                             ? [write.ValueId] : [])
+                    if ((!local.ContainsKey(id) && !phiIds.Contains(id)) ||
+                        definitions.GetValueOrDefault(id) != target.ElementType)
+                        throw new InvalidDataException("Memory write value does not match its element type.");
+                if (effect is BehavioralMemoryReadOperation read &&
+                    (local.ContainsKey(read.ResultValueId) || !definitions.TryAdd(read.ResultValueId, target.ElementType)))
+                    throw new InvalidDataException("Memory read SSA definition is duplicated.");
+                if (effect is BehavioralMemoryReadOperation readDefinition)
+                    local.Add(readDefinition.ResultValueId, target.ElementType);
+                if (effect is BehavioralMemoryReadOperation { GuardValueId: not null } or
+                    BehavioralMemoryReadOperation { HoldValueId: not null } or
+                    BehavioralMemoryWriteOperation { GuardValueId: not null })
+                    throw new InvalidDataException("Cyclic memory guards must be explicit CFG branches.");
+            }
+        }
         var program = new TransactionProgram(boundary, TransactionLoopBound.Derive(boundary, pin, maximum), blocks,
-            blocks.Values.ToDictionary(b => b.Id, b => TransactionBlockOrder.Create(b, memory[b.Id]),
-                StringComparer.Ordinal),
+            orders,
             boundary.Body.BlockArguments.ToLookup(p => p.BlockId, StringComparer.Ordinal),
             boundary.MemoryPhis.ToDictionary(p => (p.BlockId, p.TargetId)),
             boundary.MemoryBlockVersions.ToDictionary(v => (v.BlockId, v.TargetId)),

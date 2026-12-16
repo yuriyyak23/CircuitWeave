@@ -31,3 +31,9 @@ AD-01–07 идентифицируют решения предложения. �
 - §§13–17. Приоритет API и публикации сохраняется параллельно с семантикой, memory/control и аппаратным синтезом. Идентификаторы DEV сохраняются. AD-01–07 обозначают решения стратегии. Степень внедрения фиксируется по production-маршрутам и выполненным проверкам.
 
 Целевой сквозной сценарий использует неизменённый Actual8080 ADC, штатное подписанное наблюдение генераторов, общий pipeline и принятую публикацию UIv2. Для отказа и отмены проверяется сохранение последней корректной публикации. Независимая эквивалентность RTL требует отдельного свидетельства. Наличие кода, production интеграция и фактический запуск учитываются раздельно в STATUS.
+
+## upd6 · Stateful RAM architecture и evidence
+
+В CLI stage-only `temporal`/`fsm` RAM path требует одновременно `--stop-after` и `--stage-store`; complete publication требует `compilation-v1`. Cyclic Architecture checkpoint v3 сохраняет выбранный `RamAllocationPlan` поверх общего BIR. Legacy cyclic Architecture v2 нельзя продолжать как готовую архитектуру, его нужно переоткрыть от v2 Bir и повторно построить allocation. Dedicated cyclic v3 и temporal сохраняют общий Bir, legacy dedicated schema v1 остаётся отдельной.
+
+Allocation содержит фазовые bindings, банки и FU uses с исходными operation/result, operand mux и consumers. `RamArchitectureMetrics` сверяет план с candidate HWIR и пинит количества операций, FU, парных mux и регистров. Для новых cyclic publication production path требует allocation, metrics и `RamControlBinding`; legacy evidence остаётся ограниченным. Эти данные связывают BIR с физическим candidate, но не доказывают исполнения, завершения транзакции или RTL equivalence. Поддержка остаётся bounded и одно-opcode. Пакеты DEV-04/05/24, DEV-10/11/13/19/21/23 и DEV-06/07/15/20 остаются открытыми.

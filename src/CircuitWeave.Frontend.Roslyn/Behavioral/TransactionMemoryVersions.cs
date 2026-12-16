@@ -23,6 +23,7 @@ internal static class TransactionMemoryVersions
             boundary.MemoryVersionIdentities.Select(row => (row.TargetId, row.SourceVersionId)).Distinct().Count() != identities.Count)
             throw new InvalidDataException("Transaction memory versions must bind exact typed blocks and targets.");
 
+        BehavioralStateSnapshotTransitionInterpreter.CheckTransactionAddresses(boundary, token);
         foreach (var target in boundary.MemoryTargets)
         {
             string Source(int version) => identities.TryGetValue((target.Id, version), out var identity) &&

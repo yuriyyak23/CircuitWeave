@@ -106,7 +106,18 @@ public sealed class HardwareCompiler
     internal static CompilationResult<ClockedCompilationOutcome> ClockedResult(Guid run, string request,
         string snapshot, HwValidationResult validation, ClockedCompilationOutcome result)
     {
-        var candidate = result.Candidate;
+        // A backend refusal cannot retract a validated design. Keep the HWIR pin and
+        // bytes available for diagnostics without populating the publication candidate.
+        var candidate = result.Outcome switch
+        {
+            CompilerOutcome.BackendFailed when result.Candidate is null &&
+                result.PartialHwir is { RtlSha256: null } partial => partial,
+            CompilerOutcome.CandidateOnly when result.PartialHwir is null &&
+                result.Candidate is { } complete => complete,
+            CompilerOutcome.Refused or CompilerOutcome.NeedsContract or CompilerOutcome.Cancelled
+                when result.Candidate is null && result.PartialHwir is null => null,
+            _ => throw new InvalidDataException("Inconsistent clocked result and retained HWIR.")
+        };
         var artifacts = ImmutableArray.CreateBuilder<CompilerArtifact>();
         if (candidate is not null)
         {

@@ -13,6 +13,8 @@ public sealed record ClockedCompilationRequest(HwValidationResult Validation, bo
 }
 public sealed record ClockedCompilationOutcome(ClockedCandidate? Candidate, ImmutableArray<HwDiagnostic> Diagnostics)
 {
+    /// <summary>Validated HWIR retained only after failed RTL emission. Never a publication candidate.</summary>
+    public ClockedCandidate? PartialHwir { get; internal init; }
     public RamControlBinding? LoopBound { get; internal init; }
     public CircuitWeave.Frontend.RamAllocationPlan? Allocation { get; internal init; }
     public RamArchitectureMetrics? RamArchitecture { get; internal init; }
@@ -198,7 +200,7 @@ public sealed class HardwareClockedCompilation(IManagedWorkScheduler managedWork
             ct.ThrowIfCancellationRequested();
             return new ClockedCompilationOutcome(null,
                 [.. diagnostics, new("HWI0304", HwDiagnosticSeverity.Error, ex.Message)])
-                { Outcome = CompilerOutcome.BackendFailed };
+                { Outcome = CompilerOutcome.BackendFailed, PartialHwir = snapshot.WithoutRtl() };
         }
     }
 }

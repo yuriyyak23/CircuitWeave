@@ -1,0 +1,104 @@
+namespace CircuitWeave.Frontend.Roslyn.Behavioral;
+
+internal static partial class BehavioralStateSnapshotTransitionInterpreter
+{
+    /// <summary>Re-establish address safety from the executable SSA, including restored payloads.
+    /// Each fact is a superset of the bits which can be one. No path predicates are assumed.</summary>
+    internal static void CheckTransactionAddresses(BehavioralFunctionBoundary function, CancellationToken token)
+    {
+        var types = new Dictionary<string, BehavioralScalarType>(StringComparer.Ordinal);
+        var constants = new Dictionary<string, ulong>(StringComparer.Ordinal);
+        var masks = new Dictionary<string, uint>(StringComparer.Ordinal);
+        var dependents = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        var equations = new Dictionary<string, (bool And, string[] Inputs)>(StringComparer.Ordinal);
+        var pending = new Queue<string>();
+        var queued = new HashSet<string>(StringComparer.Ordinal);
+        void Schedule(string id)
+        {
+            if (queued.Add(id)) pending.Enqueue(id);
+        }
+        void Equation(string id, bool and, string[] inputs)
+        {
+            if (inputs.Length == 0) throw new InvalidDataException("Empty address SSA definition.");
+            equations.Add(id, (and, inputs));
+            foreach (var input in inputs)
+            {
+                if (!dependents.TryGetValue(input, out var users)) dependents.Add(input, users = []);
+                users.Add(id);
+            }
+            Schedule(id);
+        }
+
+        foreach (var phi in function.Body.BlockArguments)
+        {
+            types.Add(phi.Id, phi.Type);
+            if (phi.Type is { Width: 32, IsSigned: true })
+                Equation(phi.Id, false, [.. phi.IncomingByPredecessor.Values]);
+        }
+        var targets = function.MemoryTargets.ToDictionary(t => t.Id, StringComparer.Ordinal);
+        foreach (var read in function.MemoryOperations.OfType<BehavioralMemoryReadOperation>())
+            types.Add(read.ResultValueId, targets[read.TargetId].ElementType);
+        foreach (var block in function.Body.Blocks)
+        foreach (var instruction in block.Instructions.OrderBy(i => i.EffectOrder))
+        {
+            token.ThrowIfCancellationRequested();
+            string id = instruction.Result;
+            types.Add(id, instruction.Type);
+            var operands = instruction.Operands;
+            // Use the same wrap, conversion and shift semantics as reference execution for
+            // folded source masks such as (1 << 3) - 1, including their older checkpoints.
+            if (instruction.Opcode == BehavioralOpcode.Constant && instruction.ConstantBits is { } bits &&
+                bits >= 0 && bits <= Mask(instruction.Type.Width))
+                constants.Add(id, (ulong)bits);
+            else if (operands.Count != 0 && instruction.Opcode != BehavioralOpcode.RomRead &&
+                operands.All(constants.ContainsKey) && BehavioralScalarOperationRules.IsExecutableInstruction(
+                    instruction, operands.Select(x => types[x]).ToArray()))
+                constants.Add(id, EvaluateOperation(instruction, i => constants[operands[i]], types));
+
+            if (instruction.Type is not { Width: 32, IsSigned: true }) continue;
+            if (constants.TryGetValue(id, out ulong constant)) masks.Add(id, (uint)constant);
+            else if (instruction.Opcode == BehavioralOpcode.BitwiseAnd && operands.Count == 2)
+                Equation(id, true, [.. operands]);
+            else if (instruction.Opcode is BehavioralOpcode.Copy or BehavioralOpcode.UnaryPlus && operands.Count == 1)
+                Equation(id, false, [operands[0]]);
+            else masks.Add(id, uint.MaxValue);
+        }
+
+        // Solve by increasing bit sets. A phi can be seeded by its preheader before
+        // the latch is known. Any unseeded component remains unavailable and is refused.
+        int budget = 2_000_000;
+        while (pending.TryDequeue(out var id))
+        {
+            token.ThrowIfCancellationRequested();
+            queued.Remove(id);
+            var (and, inputs) = equations[id];
+            budget -= inputs.Length;
+            if (budget < 0) throw new InvalidDataException("Address SSA exceeded its analysis budget.");
+            uint value = and ? uint.MaxValue : 0;
+            bool available = false;
+            foreach (var input in inputs)
+            {
+                if (!masks.TryGetValue(input, out uint bits))
+                {
+                    if (and) { available = false; break; }
+                    continue;
+                }
+                available = true;
+                value = and ? value & bits : value | bits;
+            }
+            if (!available || masks.TryGetValue(id, out var old) && value == old) continue;
+            masks[id] = value;
+            if (dependents.TryGetValue(id, out var users))
+                foreach (var user in users) Schedule(user);
+        }
+        if (dependents.Keys.Any(input => !masks.ContainsKey(input)))
+            throw new InvalidDataException("Unresolved transaction address SSA input.");
+        foreach (var effect in function.MemoryOperations)
+        {
+            var target = targets[effect.TargetId];
+            if (!masks.TryGetValue(effect.IndexValueId, out uint upper) || target.ElementOffset != 0 ||
+                target.ElementCount <= 0 || upper >= target.ElementCount)
+                throw new InvalidDataException("Transaction index is not proven within its logical bank.");
+        }
+    }
+}
