@@ -75,7 +75,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 syntax.Body.Span.Length > 16_384 ||
                 !SymbolEqualityComparer.Default.Equals(owner.Compilation.GetSemanticModel(syntax.SyntaxTree)
                     .GetDeclaredSymbol(syntax, cancellationToken), method))
-                return Refuse("RAM body must be a small, single-block method with one explicit write and read/hold result.", source.Path);
+                return Refuse("RAM body must contain one guarded write and one bounded read/hold result.", source.Path);
             SemanticModel model = owner.Compilation.GetSemanticModel(syntax.SyntaxTree);
 
             var statements = syntax.Body.Statements;
@@ -293,7 +293,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
             // Physical 1R/1W is a restriction of this backend, not of the interpreter.
             var ordered = projected.MemoryEffects(boundary.Body.EntryBlock).ToArray();
             if (ordered.Length != 2 ||
-                ordered[0] is BehavioralMemoryReadOperation != (collision == HwReadDuringWrite.OldData) ||
+                (ordered[0] is BehavioralMemoryReadOperation) != (collision == HwReadDuringWrite.OldData) ||
                 ordered.OfType<BehavioralMemoryReadOperation>().ToArray() is not [var physicalRead] ||
                 ordered.OfType<BehavioralMemoryWriteOperation>().ToArray() is not [var physicalWrite] ||
                 physicalRead.TargetId != memoryTarget.Id || physicalWrite.TargetId != memoryTarget.Id)

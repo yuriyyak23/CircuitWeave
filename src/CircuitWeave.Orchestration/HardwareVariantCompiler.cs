@@ -6,11 +6,12 @@ using CircuitWeave.Verification.Scheduling;
 namespace CircuitWeave.Orchestration;
 
 public sealed record HardwareVariantRequest(HardwareScheduleRequest Constraints,
-    string ModuleName, string SemanticContract, string SnapshotSha256, string Target, string Toolchain,
+    string ModuleName, string SemanticContract, string SnapshotSha256, HwTargetDescription Target,
+    string ProducerImageSha256, string ProducerSourceSnapshotSha256,
     string Policy, bool EmitRtl, ScheduleCertificate? Certificate, bool DedicatedForwarding = false, CompilerStep? StopAfter = null);
 
 public sealed record ScheduledValueBinding(string LogicalValueId, string OperationId, string HwirNode,
-    ImmutableArray<string> ForwardingRegisters, ScheduleAssignment Assignment);
+    ImmutableArray<string> ForwardingRegisters, ScheduleAssignment Assignment, HwSourceOrigin? LogicalOrigin);
 
 public sealed record HardwareVariantResult(CompilerStageGraph Stages,
     ClockedCandidate? Candidate,
@@ -60,9 +61,13 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
             static bool Bits(string s) => s is { Length: > 0 and <= 64 } && s.All(ch => ch is '0' or '1');
             static bool Pin(string s) => s is { Length: 64 } && s.All(char.IsAsciiHexDigit);
             if (!Pin(request.SnapshotSha256) || request.SnapshotSha256 != graph.InputsId || !Pin(c.RequestSha256) ||
-                string.IsNullOrWhiteSpace(request.SemanticContract) || string.IsNullOrWhiteSpace(request.ModuleName) ||
-                string.IsNullOrWhiteSpace(request.Target) || string.IsNullOrWhiteSpace(request.Toolchain) ||
-                string.IsNullOrWhiteSpace(request.Policy) || c.Timing.IsDefaultOrEmpty || c.Resources.IsDefaultOrEmpty ||
+                string.IsNullOrWhiteSpace(request.SemanticContract) || request.SemanticContract != graph.SemanticContract ||
+                string.IsNullOrWhiteSpace(request.ModuleName) ||
+                request.Target is null || string.IsNullOrWhiteSpace(request.Target.Name) ||
+                string.IsNullOrWhiteSpace(request.Target.Family) || string.IsNullOrWhiteSpace(request.Target.Backend) ||
+                request.Target.ToolchainDigest is { } backend && !Pin(backend) ||
+                !Pin(request.ProducerImageSha256) || !Pin(request.ProducerSourceSnapshotSha256) ||
+                request.Policy != "CandidateOnly" || c.Timing.IsDefaultOrEmpty || c.Resources.IsDefaultOrEmpty ||
                 c.Timing.Length > 128 || c.Resources.Length > 32 || c.AdditionalResults.IsDefault ||
                 c.AdditionalResults.Length > 15 || c.Timing.Any(t => t is null) || c.Resources.Any(r => r is null) ||
                 c.AdditionalResults.Any(r => r is null || !Name(r.OutputPort) || !Bits(r.ResetBits)) ||
@@ -75,15 +80,18 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
                     request.Certificate is null && solve is null)
                 throw new InvalidDataException("Expected pinned inputs, complete variant context and one schedule source.");
             stages = stages.Add(CompilerStep.Semantic, new { graph.InputsId, request.SnapshotSha256, graph.SemanticId,
-                request.SemanticContract, request.Toolchain, request.Policy })
+                request.SemanticContract, graph.Toolchain, request.ProducerImageSha256, request.ProducerSourceSnapshotSha256, request.Policy })
                 .Add(CompilerStep.Bir, new { graph.BirId, Execution = "pure-straight-line/v1" }, CompilerStep.Semantic);
 
             if (request.StopAfter == CompilerStep.Bir) return Partial();
             var clock = new HwSequentialClockIntent(request.ModuleName, c.ClockPort, HwClockEdge.Rising,
                 new(c.ResetPort, HwResetKind.Synchronous, HwResetPolarity.ActiveHigh, c.OutputResetBits), c.EnablePort, null);
             var prepared = await graph.PrepareAsync(scheduling, c, stages.Keys[^1], token).ConfigureAwait(false);
-            stages = stages.Add(CompilerStep.Architecture, new { request.Target, Model = HwClockedProfiles.FixedPipeline,
-                Clock = clock, request.DedicatedForwarding, Sharing = "exact-same-cycle/v1", c.PeriodPicoseconds, c.Timing, c.Resources, c.AdditionalResults, graph.Roots },
+            stages = stages.Add(CompilerStep.Architecture, new { request.Target, graph.ImplementationId, Model = HwClockedProfiles.FixedPipeline,
+                Clock = clock, request.DedicatedForwarding, Sharing = "exact-same-cycle/v1", c.PeriodPicoseconds,
+                Timing = c.Timing.OrderBy(t => t.Signature, StringComparer.Ordinal),
+                Resources = c.Resources.OrderBy(r => r.Id, StringComparer.Ordinal),
+                c.AdditionalResults, prepared.Roots },
                 CompilerStep.Bir);
             if (request.StopAfter == CompilerStep.Architecture) return Partial(roots: prepared.Roots);
             var certificate = request.Certificate ?? await solve!(prepared.Problem, token).ConfigureAwait(false);
@@ -102,15 +110,16 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
             if (compiled.Candidate is not { } candidate) return Refused(compiled.Diagnostics);
             stages = stages.Add(CompilerStep.Hwir, new { candidate.HwirSha256, plan.LatencyCycles }, CompilerStep.Schedule);
             if (candidate.RtlSha256 is not null)
-                stages = stages.Add(CompilerStep.Rtl, new { candidate.RtlSha256, request.Target, request.Toolchain },
+                stages = stages.Add(CompilerStep.Rtl, new { candidate.RtlSha256, request.Target, graph.Toolchain },
                     CompilerStep.Hwir);
             var assignments = certificate.Assignments.ToDictionary(a => a.OperationId, StringComparer.Ordinal);
             var registers = plan.Registers.ToLookup(r => r.SourceValue, StringComparer.Ordinal);
+            var origins = prepared.Design.Modules.Single().Nodes.ToDictionary(n => n.Id, n => n.Origin, StringComparer.Ordinal);
             var values = prepared.Projection.Operations.Select(op => new ScheduledValueBinding(
                 CompilerStageGraph.Hash("logical-value", new { graph.BirId, op.ResultValueId }),
                 op.OperationId, plan.PhysicalNode(op.ResultValueId),
                 [.. registers[plan.PhysicalNode(op.ResultValueId)].OrderBy(r => r.Boundary).Select(r => r.Register.Id)],
-                assignments[op.OperationId])).ToImmutableArray();
+                assignments[op.OperationId], origins[op.ResultValueId])).ToImmutableArray();
             var artifacts = ImmutableArray.CreateBuilder<CompilerArtifact>();
             artifacts.Add(new("transition-design", "HardwareIr", "transition.hwir.json",
                 candidate.HwirLength, candidate.HwirSha256));

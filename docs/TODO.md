@@ -20,6 +20,8 @@
 
 **Host integration follow-up.** `CSharpHlsProducerHost` готовит diagnostic v1 для direct packed/RAM/explicit и выполняет pin/inventory/provenance checks, однако результат остаётся CandidateOnly без admission. Подключить явную admission policy после доказательства профилей. Довести Host до snapshot-addressed transport с полным request pin вместо portable export и закрыть сохранение публикации на отказах стадий.
 
+**CaptureWorkspace и scheduled forwarding follow-up.** Зафиксировать поведение lease expiry при исчерпанной локальной квоте, GC при активном reader и clock rollback после наблюдавшегося expiry. Добавить logical origin для shared aliases в lineage и проверять оба режима `--compare-forwarding` на retained HWIR/RTL.
+
 ## Проверки и связанные задачи
 
 | Область | Открытый результат |

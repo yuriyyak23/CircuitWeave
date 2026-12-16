@@ -461,8 +461,9 @@ internal sealed partial class CSharpHlsCompileService
                     new HardwareClockedCompilation(scheduleWork, new ClockedRegisterSystemVerilogEmitter().Emit),
                     automatic ? Solve : null);
                 var variantRequest = new HardwareVariantRequest(constraints, schedule.ModuleName,
-                    request.Intent.SemanticId, parsed.SnapshotDigest!, JsonSerializer.Serialize(request.Target),
-                    JsonSerializer.Serialize(new { request.Toolchain, producerImageSha256, producerSourceSnapshotSha256 }),
+                    request.Intent.SemanticId, parsed.SnapshotDigest!, new HwTargetDescription(request.Target.Name,
+                        request.Target.Family, request.Target.Backend, ToolchainDigest: request.Toolchain.CirctExecutableSha256),
+                    producerImageSha256, producerSourceSnapshotSha256,
                     "CandidateOnly", emitClocked, schedule.Certificate, schedule.DedicatedForwarding, stopAfter);
                 CompilationResult<HardwareVariantResult> variant;
                 CompilationResult<HardwareVariantResult>? alternate = null;
@@ -480,7 +481,10 @@ internal sealed partial class CSharpHlsCompileService
                     }
                     variant = results[0];
                     alternate = results[1];
-                    if (variant.Profile.ArchitectureId == alternate.Profile.ArchitectureId ||
+                    var invalidated = variant.Profile.Stages.InvalidatedBy(alternate.Profile.Stages);
+                    if (!invalidated.SequenceEqual(variant.Profile.Stages.Keys
+                            .Where(key => key.Step >= CompilerStep.Architecture).Select(key => key.Step)) ||
+                        variant.Profile.ArchitectureId == alternate.Profile.ArchitectureId ||
                         variant.Profile.Certificate != alternate.Profile.Certificate ||
                         variant.Invocation == alternate.Invocation)
                         throw new InvalidDataException("Forwarding variants must differ under one verified schedule.");

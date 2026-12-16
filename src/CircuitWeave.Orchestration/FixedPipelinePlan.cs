@@ -155,11 +155,13 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
         var assignments = certificate.Assignments.ToDictionary(a => a.OperationId, StringComparer.Ordinal);
         var resources = projection.Operations.ToDictionary(op => op.ResultValueId,
             op => assignments[op.OperationId].ResourceId, StringComparer.Ordinal);
+        // Dedicated forwarding selects register replication only. Use the same
+        // combinational implementation in both forwarding variants.
         var representatives = new List<HwOperationNode>();
         foreach (var op in module.Nodes.OfType<HwOperationNode>())
         {
             token.ThrowIfCancellationRequested();
-            if (dedicatedForwarding || !roots.Contains(op.Id) || op.Faults != HwFaultSemantics.None) continue;
+            if (!roots.Contains(op.Id) || op.Faults != HwFaultSemantics.None) continue;
             var prior = representatives.Find(other =>
                 cycles[other.Id] == cycles[op.Id] && readyByValue[other.Id] == readyByValue[op.Id] &&
                 resources[other.Id] == resources[op.Id] && other.Opcode == op.Opcode &&

@@ -61,7 +61,8 @@ public sealed partial class HardwareSchedulingStages
                 throw new InvalidDataException(source.Refusal ?? "Missing admitted scheduling candidate.");
             sources.Add(source);
         }
-        return new(inputs, roots.Select(r => r.Binding.BindingId).ToImmutableArray(), sources.MoveToImmutable());
+        return new(inputs, roots[0].Request.Toolchain, roots,
+            sources.MoveToImmutable());
     }
 
     internal Task<PreparedHardwareSchedule> PrepareAsync(HardwareSemanticGraph graph,

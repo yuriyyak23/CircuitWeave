@@ -1,3 +1,4 @@
+using CircuitWeave.Contracts;
 using System.Collections.Immutable;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -8,13 +9,24 @@ namespace CircuitWeave.Orchestration;
 /// <summary>Only the admission path constructs this handle. Physical plans never mutate the projections.</summary>
 public sealed class HardwareSemanticGraph
 {
-    internal HardwareSemanticGraph(string inputs, ImmutableArray<string> roots, ImmutableArray<BehavioralScheduleProjectionResult> sources)
+    internal HardwareSemanticGraph(string inputs, HwToolchainIdentity toolchain, ImmutableArray<ScheduleRootSource> bindings,
+        ImmutableArray<BehavioralScheduleProjectionResult> sources)
     {
         InputsId = inputs;
-        Roots = roots;
+        Toolchain = toolchain;
+        Roots = [.. bindings.Select(r => r.Binding.BindingId)];
+        SemanticContract = bindings[0].Binding.Hardware.SemanticId;
+        ImplementationId = CompilerStageGraph.Hash("implementations", bindings.Select(r =>
+            new { r.Binding.BindingId, r.Binding.Implementation, r.Binding.Policy.Target }));
         Sources = sources;
         SemanticId = CompilerStageGraph.Hash("semantic", sources.Select((s, i) =>
-            new { Root = roots[i], s.Projection!.SymbolDigest, s.Projection.TypedBodyDigest }));
+            new
+            {
+                Root = Roots[i], s.Projection!.SymbolDigest, s.Projection.TypedBodyDigest,
+                bindings[i].Binding.Hardware.SemanticId, bindings[i].Binding.Hardware.ResultWidth,
+                bindings[i].Binding.Hardware.Overflow, bindings[i].Binding.Hardware.Signedness,
+                bindings[i].Binding.Policy.LanguageProfile
+            }));
         BirId = CompilerStageGraph.Hash("bir", new { SemanticId, Bodies = sources.Select(s => s.Projection!.BehavioralDigest) });
     }
 
@@ -45,7 +57,10 @@ public sealed class HardwareSemanticGraph
         return prepared;
     }
 
+    internal string ImplementationId { get; }
+    internal string SemanticContract { get; }
     public string InputsId { get; }
+    public HwToolchainIdentity Toolchain { get; }
     public string SemanticId { get; }
     public string BirId { get; }
     public ImmutableArray<string> Roots { get; }

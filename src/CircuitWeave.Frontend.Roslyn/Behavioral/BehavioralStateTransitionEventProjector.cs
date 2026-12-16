@@ -62,17 +62,25 @@ internal static class BehavioralStateTransitionEventProjector
             function.MemoryOperations.Count > 512 || function.MemoryOperations.Any(operation => operation is null))
             return BehavioralStateTransitionProjectionResult.Refuse("Invalid memory domain or effect count.");
         var regions = new HashSet<string>(StringComparer.Ordinal);
-        var ids = new HashSet<string>(StringComparer.Ordinal);
+        var memoryTargets = new Dictionary<string, BehavioralMemoryRegionTarget>(StringComparer.Ordinal);
         foreach (var target in function.MemoryTargets)
-            if (target is null || string.IsNullOrWhiteSpace(target.Id) || target.ElementType is null ||
-                string.IsNullOrWhiteSpace(target.BackingRegionId) ||
-                !ids.Add(target.Id) || !regions.Add(target.BackingRegionId))
-                return BehavioralStateTransitionProjectionResult.Refuse("Memory domains require unique logical and backing identities.");
+            if (target is null || string.IsNullOrWhiteSpace(target.Id) ||
+                string.IsNullOrWhiteSpace(target.BackingRegionId) || target.ElementType is null ||
+                !BehavioralScalarTypeRules.IsCanonical(target.ElementType) || target.ElementCount is < 1 or > 4096 ||
+                target.ElementOffset < 0 || target.CurrentVersion < 0 || target.CurrentVersion == int.MaxValue ||
+                target.ReadDuringWrite is not (CircuitWeave.Contracts.HwReadDuringWrite.OldData or
+                    CircuitWeave.Contracts.HwReadDuringWrite.NewData) ||
+                target.InitialElements.IsDefaultOrEmpty || target.InitialElements.Length > 4096 || target.ElementOffset > int.MaxValue - target.ElementCount ||
+                target.InitialElements.Length < target.ElementOffset + target.ElementCount ||
+                target.InitialElements.Any(bits => !FitsWidth(bits, target.ElementType.Width)) ||
+                !regions.Add(target.BackingRegionId) || !memoryTargets.TryAdd(target.Id, target))
+                return BehavioralStateTransitionProjectionResult.Refuse("Memory target identity, backing region, extent, initial image, or version is invalid.");
         var pairs = new HashSet<(string, string)>();
         foreach (var proof in function.MemoryAliasProofs)
         {
             if (proof is not { Disposition: BehavioralMemoryAliasDisposition.ProvenDisjoint } ||
-                !ids.Contains(proof.LeftTargetId) || !ids.Contains(proof.RightTargetId) ||
+                string.IsNullOrWhiteSpace(proof.LeftTargetId) || string.IsNullOrWhiteSpace(proof.RightTargetId) ||
+                !memoryTargets.ContainsKey(proof.LeftTargetId) || !memoryTargets.ContainsKey(proof.RightTargetId) ||
                 proof.LeftTargetId == proof.RightTargetId)
                 return BehavioralStateTransitionProjectionResult.Refuse("Memory domains lack disjointness evidence.");
             var pair = string.CompareOrdinal(proof.LeftTargetId, proof.RightTargetId) < 0
@@ -148,7 +156,7 @@ internal static class BehavioralStateTransitionEventProjector
 
         foreach (BehavioralMemoryReadOperation read in function.MemoryOperations.OfType<BehavioralMemoryReadOperation>())
         {
-            BehavioralMemoryRegionTarget? target = function.MemoryTargets.SingleOrDefault(item => item.Id == read.TargetId);
+            BehavioralMemoryRegionTarget? target = string.IsNullOrWhiteSpace(read.TargetId) ? null : memoryTargets.GetValueOrDefault(read.TargetId);
             if (target is null || string.IsNullOrWhiteSpace(read.ResultValueId) ||
                 !valueTypes.TryAdd(read.ResultValueId, target.ElementType))
                 return BehavioralStateTransitionProjectionResult.Refuse("Memory read result SSA identity is missing or duplicated.");
@@ -253,19 +261,6 @@ internal static class BehavioralStateTransitionEventProjector
                     "Nonconversion state transition instruction carries conversion metadata.");
         }
 
-        var memoryTargets = new Dictionary<string, BehavioralMemoryRegionTarget>(StringComparer.Ordinal);
-        foreach (var target in function.MemoryTargets)
-            if (target is null || string.IsNullOrWhiteSpace(target.Id) ||
-                string.IsNullOrWhiteSpace(target.BackingRegionId) || target.ElementType is null ||
-                !BehavioralScalarTypeRules.IsCanonical(target.ElementType) || target.ElementCount is < 1 or > 4096 ||
-                target.ElementOffset < 0 || target.CurrentVersion < 0 || target.CurrentVersion == int.MaxValue ||
-                target.ReadDuringWrite is not (CircuitWeave.Contracts.HwReadDuringWrite.OldData or
-                    CircuitWeave.Contracts.HwReadDuringWrite.NewData) ||
-                target.InitialElements.IsDefaultOrEmpty || target.ElementOffset > int.MaxValue - target.ElementCount ||
-                target.InitialElements.Length < target.ElementOffset + target.ElementCount ||
-                target.InitialElements.Any(bits => !FitsWidth(bits, target.ElementType.Width)) ||
-                !memoryTargets.TryAdd(target.Id, target))
-                return BehavioralStateTransitionProjectionResult.Refuse("Memory target identity, extent, initial image, or version is invalid.");
         if (function.MemoryOperations.Count != 0 && blocks.Count != 1)
             return BehavioralStateTransitionProjectionResult.Refuse(
                 "Executable memory SSA currently requires one linear CFG block with no memory phi ambiguity.");
@@ -273,7 +268,8 @@ internal static class BehavioralStateTransitionEventProjector
             StringComparer.Ordinal);
         foreach (var operation in function.MemoryOperations.OrderBy(operation => operation.Order))
         {
-            if (operation is null || !blocks.ContainsKey(operation.BlockId) || operation.Order < 0 ||
+            if (operation is null || string.IsNullOrWhiteSpace(operation.BlockId) || string.IsNullOrWhiteSpace(operation.TargetId) ||
+                string.IsNullOrWhiteSpace(operation.IndexValueId) || !blocks.ContainsKey(operation.BlockId) || operation.Order < 0 ||
                 !memoryTargets.TryGetValue(operation.TargetId, out var target) ||
                 operation.InputVersion != memoryVersion[operation.TargetId] ||
                 !valueTypes.TryGetValue(operation.IndexValueId, out var indexType) ||
