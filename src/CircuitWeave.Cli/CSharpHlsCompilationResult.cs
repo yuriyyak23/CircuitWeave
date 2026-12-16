@@ -1,6 +1,6 @@
 using System.Text.Json;
 using System.Text;
-using CircuitWeave.HWIR;
+using CircuitWeave.Contracts;
 using CircuitWeave.Verification.Scheduling;
 using CircuitWeave.Visualization;
 using CircuitWeave.Visualization.Publishing;

@@ -5,7 +5,7 @@ HardwareBridge владеет захватом compiler inputs, Csc evidence, н
 ## Подтверждённая основа
 
 - `CoreHlsCaptureEngineV1` связывает успешный запуск Csc с response snapshot, evaluated project capture и semantic request.
-- `CoreHlsSnapshotStoreV1` ограничивает число snapshot и retained bytes, учитывает pending imports, поддерживает leases и создаёт root-specific request из сохранённого snapshot.
+- `CoreHlsSnapshotStoreV1` ограничивает число snapshot и retained bytes, учитывает pending imports, поддерживает leases и создаёт root-specific request из сохранённого snapshot. `Release`/`Dispose` немедленно отзывают lease, сохраняя учёт retained bytes до выхода уже выполняющегося `CreateRequest`.
 - Request writer использует 64 KiB chunks, SHA-256 и cancellation. Итоговый wire envelope пока materializes в один byte array.
 - Адаптер проверяет внешний capture pin, затем разбирает тот же owned buffer. Текущая локальная правка выполняет cancellable chunked copy+hash при snapshotting caller-owned bytes.
 - Наблюдение file I/O связывает supplied observation с процессом и input inventory, но имеет статус `DiagnosticOnly/NotAdmitted`.
@@ -33,4 +33,5 @@ HardwareBridge владеет захватом compiler inputs, Csc evidence, н
 
 ## Проверка локального изменения
 
-In-process Roslyn emit проверил production source list CSharpCapture (9 файлов и implicit usings) с net11 reference pack. Emit успешен, 443392 байта. Полная SDK-сборка и runtime ADC не запускались.
+In-process Roslyn emit проверил production source list CSharpCapture (9 файлов и implicit usings) с net11 reference pack. Emit успешен для 10 syntax trees, 444416 байт. Concurrent replay остаётся `NotRun`. Полная SDK-сборка и runtime ADC не запускались.
+

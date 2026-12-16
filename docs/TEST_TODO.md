@@ -34,3 +34,6 @@
 - CWHLS1017: поручить отдельному агенту штатное подписанное наблюдение генераторов на Linux с зафиксированными входными pins; проверить admission, подпись, наблюдаемые выходы и отказ при недействительном/отсутствующем подписанном входе. Запуск заблокирован отсутствием Linux host и подписанного входа в текущем окружении.
 - Studio UIv2: отдельный текущеревизионный сквозной replay при наличии результата ADC; проверить загрузку и принятие именно опубликованных HWIR/RTL и точные artifact pins. Результат пока NotRun.
 
+
+- AD-06 · HB 11c1088d + локальные изменения. Release/Dispose отзывает lease немедленно; retained bytes остаются, пока CreateRequest использует snapshot. Roslyn emit 10 syntax trees, 444416 bytes прошёл. Concurrent replay и SDK build NotRun.
+- AD-01/04 · Core 50f791b5 + локальные изменения. CompilationResult/v1 scheduledArchitecture содержит per-root inputs/outputs, timing, resources, problemDigest и certificate assignments. Проверка mutation artifact kind/SHA выполняется. Studio consumer отсутствует, интеграционный reader NotRun.
