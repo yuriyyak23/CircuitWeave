@@ -181,24 +181,61 @@ internal sealed partial class CSharpHlsCompileService
         if (optional.Keys.Any(key => key is not ("--generator-attestation-public-key" or "--generator-attestation-public-key-sha256" or
                     "--generator-attestation-key-id" or "--producer-image-sha256" or "--producer-source-snapshot-sha256" or
                     "--capture-receipt" or "--capture-receipt-sha256" or "--packed-state" or "--packed-state-sha256" or "--schedule" or "--schedule-sha256" or "--clocked-rtl" or "--prototype-rtl-profile" or "--prototype-rtl-profile-sha256" or "--prototype-rtl-run-id" or
-                    "--stop-after" or "--result-format" or "--source-display-root" or "--schedule-circt" or "--validation-mode" or "--run-policy-session" or "--run-policy-result")))
+                    "--compare-forwarding" or "--snapshot-input" or "--stop-after" or "--result-format" or "--source-display-root" or "--schedule-circt" or "--validation-mode" or "--run-policy-session" or "--run-policy-result")))
             return new(CompilerOutcome.Refused, null, true);
         return await new CSharpHlsCompileService(token).ExecuteAsync(input, optional).ConfigureAwait(false);
     }
 
-    private static async Task<byte[]> ReadRequestAsync(string path, CancellationToken token)
+    private static async Task<byte[]> ReadRequestAsync(string path, CancellationToken token, int maximum = CSharpHlsRequestReaderV2.MaxRequestBytes)
     {
         token.ThrowIfCancellationRequested();
         using var input = new FileStream(Path.GetFullPath(path), FileMode.Open, FileAccess.Read, FileShare.Read,
             bufferSize: 64 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
         long length = input.Length;
-        if (length is < 1 or > CSharpHlsRequestReaderV2.MaxRequestBytes)
+        if (length < 1 || length > maximum)
             throw new InvalidDataException("Request exceeds its wire budget.");
         byte[] bytes = new byte[(int)length];
         await input.ReadExactlyAsync(bytes, token).ConfigureAwait(false);
         if (await input.ReadAsync(new byte[1], token).ConfigureAwait(false) != 0)
             throw new InvalidDataException("Request grew during read.");
         return bytes;
+    }
+
+    private sealed record SnapshotEnvelope(string Schema, string RequestSha256, string GraphSha256,
+        int GraphBytes, byte[] Prefix, byte[] Suffix);
+
+    private static async Task<byte[]> ExpandSnapshotAsync(string path, string graphPath, string expected,
+        CancellationToken token)
+    {
+        if (!Path.IsPathFullyQualified(graphPath) || !Digest(expected))
+            throw new InvalidDataException("Expected a host-selected graph path and independent request pin.");
+        var wire = await ReadRequestAsync(path, token, 5 * 1024 * 1024).ConfigureAwait(false);
+        var envelope = JsonSerializer.Deserialize<SnapshotEnvelope>(wire, new JsonSerializerOptions
+        {
+            PropertyNamingPolicy = JsonNamingPolicy.CamelCase, MaxDepth = 3, AllowDuplicateProperties = false,
+            RespectRequiredConstructorParameters = true,
+            UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow
+        });
+        if (envelope is not { Schema: "circuitweave.snapshot-addressed-request/v1", GraphBytes: > 0,
+                Prefix.Length: > 0, Suffix.Length: > 0 } || !Digest(envelope.GraphSha256) ||
+            !StringComparer.OrdinalIgnoreCase.Equals(envelope.RequestSha256, expected) ||
+            envelope.Prefix.Length + envelope.Suffix.Length > 3 * 1024 * 1024 ||
+            envelope.GraphBytes > CSharpHlsRequestReaderV2.MaxRequestBytes - envelope.Prefix.Length - envelope.Suffix.Length)
+            throw new InvalidDataException("Snapshot envelope identity or budget mismatch.");
+        byte[] result = new byte[envelope.Prefix.Length + envelope.GraphBytes + envelope.Suffix.Length];
+        envelope.Prefix.CopyTo(result, 0);
+        var graph = result.AsMemory(envelope.Prefix.Length, envelope.GraphBytes);
+        using var stream = new FileStream(graphPath, FileMode.Open, FileAccess.Read, FileShare.Read,
+            65536, FileOptions.Asynchronous | FileOptions.SequentialScan);
+        if (stream.Length != graph.Length) throw new InvalidDataException("Snapshot graph length mismatch.");
+        await stream.ReadExactlyAsync(graph, token).ConfigureAwait(false);
+        if (await stream.ReadAsync(new byte[1], token).ConfigureAwait(false) != 0 ||
+            !CryptographicOperations.FixedTimeEquals(SHA256.HashData(graph.Span), Convert.FromHexString(envelope.GraphSha256)))
+            throw new InvalidDataException("Snapshot graph pin mismatch.");
+        envelope.Suffix.CopyTo(result, envelope.Prefix.Length + graph.Length);
+        // ReadForProduction still hashes the complete original request and performs
+        // every admission check. The transport never substitutes a new request pin.
+        return result;
     }
 
     private async Task<CSharpHlsCompileResponse> ExecuteAsync(CSharpHlsCompileInput inputSpec, Dictionary<string, string> optional)
@@ -248,7 +285,9 @@ internal sealed partial class CSharpHlsCompileService
         }
         try
         {
-            byte[] bytes = await ReadRequestAsync(inputSpec.RequestPath, _token).ConfigureAwait(false);
+            byte[] bytes = optional.TryGetValue("--snapshot-input", out string? graphPath)
+                ? await ExpandSnapshotAsync(inputSpec.RequestPath, graphPath, inputSpec.RequestSha256, _token).ConfigureAwait(false)
+                : await ReadRequestAsync(inputSpec.RequestPath, _token).ConfigureAwait(false);
             _token.ThrowIfCancellationRequested();
             CSharpHlsRequestResultV2 parsed = CSharpHlsRequestReaderV2.ReadForProduction(bytes, inputSpec.RequestSha256, out var transition, _token);
             if (parsed.Status != "Ready" || parsed.Inputs is null || parsed.Request is null)
@@ -293,6 +332,10 @@ internal sealed partial class CSharpHlsCompileService
                 "rtl" => CompilerStep.Rtl,
                 _ => throw new InvalidDataException("Unknown scheduled stop stage.")
             };
+            bool compare = optional.TryGetValue("--compare-forwarding", out string? compareMode);
+            if (compare && (compareMode != "both" || stopAfter is not (CompilerStep.Hwir or CompilerStep.Rtl) ||
+                optional.ContainsKey("--schedule-circt")))
+                throw new InvalidDataException("Forwarding comparison requires a retained schedule and an HWIR or RTL stop.");
             var schedule = ReadSchedule(optional, requestSha256, out var scheduleArtifact);
             if (stopAfter is not null && (schedule is null || unifiedResult ||
                 optional.ContainsKey("--clocked-rtl") != (stopAfter == CompilerStep.Rtl)))
@@ -421,7 +464,28 @@ internal sealed partial class CSharpHlsCompileService
                     request.Intent.SemanticId, parsed.SnapshotDigest!, JsonSerializer.Serialize(request.Target),
                     JsonSerializer.Serialize(new { request.Toolchain, producerImageSha256, producerSourceSnapshotSha256 }),
                     "CandidateOnly", emitClocked, schedule.Certificate, schedule.DedicatedForwarding, stopAfter);
-                var variant = await compiler.CompileAsync(graph, variantRequest, _token).ConfigureAwait(false);
+                CompilationResult<HardwareVariantResult> variant;
+                CompilationResult<HardwareVariantResult>? alternate = null;
+                if (compare)
+                {
+                    var results = new List<CompilationResult<HardwareVariantResult>>(2);
+                    await foreach (var item in compiler.CompileVariantsAsync(graph,
+                        [variantRequest, variantRequest with { DedicatedForwarding = !schedule.DedicatedForwarding }],
+                        _token).ConfigureAwait(false))
+                    {
+                        if (item.Outcome != CompilerOutcome.CandidateOnly || item.Profile.Candidate is null)
+                            return new(CompilerOutcome.Refused, JsonSerializer.Serialize(new { status = "Refused",
+                                code = "CWHLS2018", diagnostics = item.Diagnostics, snapshotDigest = parsed.SnapshotDigest }));
+                        results.Add(item);
+                    }
+                    variant = results[0];
+                    alternate = results[1];
+                    if (variant.Profile.ArchitectureId == alternate.Profile.ArchitectureId ||
+                        variant.Profile.Certificate != alternate.Profile.Certificate ||
+                        variant.Invocation == alternate.Invocation)
+                        throw new InvalidDataException("Forwarding variants must differ under one verified schedule.");
+                }
+                else variant = await compiler.CompileAsync(graph, variantRequest, _token).ConfigureAwait(false);
                 if (stopAfter is { } stage && variant.Outcome == CompilerOutcome.CandidateOnly)
                 {
                     _token.ThrowIfCancellationRequested();
@@ -435,6 +499,13 @@ internal sealed partial class CSharpHlsCompileService
                         scheduleInputSha256 = scheduleArtifact!.Sha256, producerImageSha256,
                         producerSourceSnapshotSha256, companionSha256 = request.Companion.Sha256,
                         variant.Profile.ArchitectureId, variant.Profile.Stages, variant.Profile.Certificate,
+                        schedule.DedicatedForwarding, variant.Profile.ForwardingRegisters,
+                        alternative = alternate is null ? null : new
+                        {
+                            alternate.Invocation, alternate.Profile.ArchitectureId, alternate.HwirSha256,
+                            rtlSha256 = alternate.Profile.Candidate?.RtlSha256,
+                            dedicatedForwarding = !schedule.DedicatedForwarding, alternate.Profile.ForwardingRegisters
+                        },
                         variant.HwirSha256, rtlSha256 = variant.Profile.Candidate?.RtlSha256,
                         publication = "NotRun", verification = "NotRun", independentlyVerified = false
                     };

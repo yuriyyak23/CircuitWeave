@@ -16,6 +16,7 @@ public sealed record HardwareVariantResult(CompilerStageGraph Stages,
     ClockedCandidate? Candidate,
     ScheduleCertificate? Certificate, ImmutableArray<ScheduledRootBinding> Roots, ImmutableArray<ScheduledValueBinding> Values)
 {
+    public int? ForwardingRegisters { get; internal init; }
     public string? ArchitectureId => Stages.Keys.SingleOrDefault(k => k.Step == CompilerStep.Architecture)?.Digest;
 }
 
@@ -81,7 +82,7 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
             var clock = new HwSequentialClockIntent(request.ModuleName, c.ClockPort, HwClockEdge.Rising,
                 new(c.ResetPort, HwResetKind.Synchronous, HwResetPolarity.ActiveHigh, c.OutputResetBits), c.EnablePort, null);
             stages = stages.Add(CompilerStep.Architecture, new { request.Target, Model = HwClockedProfiles.FixedPipeline,
-                Clock = clock, request.DedicatedForwarding, c.PeriodPicoseconds, c.Timing, c.Resources, c.AdditionalResults, graph.Roots },
+                Clock = clock, request.DedicatedForwarding, Sharing = "exact-same-cycle/v1", c.PeriodPicoseconds, c.Timing, c.Resources, c.AdditionalResults, graph.Roots },
                 CompilerStep.Bir);
             var prepared = await graph.PrepareAsync(scheduling, c, stages.Keys[^1], token).ConfigureAwait(false);
             if (request.StopAfter == CompilerStep.Architecture) return Partial(roots: prepared.Roots);
@@ -107,8 +108,8 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
             var registers = plan.Registers.ToLookup(r => r.SourceValue, StringComparer.Ordinal);
             var values = prepared.Projection.Operations.Select(op => new ScheduledValueBinding(
                 CompilerStageGraph.Hash("logical-value", new { graph.BirId, op.ResultValueId }),
-                op.OperationId, op.ResultValueId,
-                [.. registers[op.ResultValueId].OrderBy(r => r.Boundary).Select(r => r.Register.Id)],
+                op.OperationId, plan.PhysicalNode(op.ResultValueId),
+                [.. registers[plan.PhysicalNode(op.ResultValueId)].OrderBy(r => r.Boundary).Select(r => r.Register.Id)],
                 assignments[op.OperationId])).ToImmutableArray();
             var artifacts = ImmutableArray.CreateBuilder<CompilerArtifact>();
             artifacts.Add(new("transition-design", "HardwareIr", "transition.hwir.json",
@@ -117,7 +118,7 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
                 artifacts.Add(new("transition-rtl", "SystemVerilog", "transition.sv", candidate.RtlLength, rtl));
             return new(invocation, c.RequestSha256, graph.InputsId, candidate.HwirSha256,
                 CompilerOutcome.CandidateOnly, compiled.Diagnostics, Status(stages, refused: false),
-                artifacts.ToImmutable(), null, new(stages, candidate, certificate, prepared.Roots, values));
+                artifacts.ToImmutable(), null, new(stages, candidate, certificate, prepared.Roots, values) { ForwardingRegisters = plan.Registers.Length });
         }
         catch (InvalidDataException error)
         {

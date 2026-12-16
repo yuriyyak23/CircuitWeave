@@ -12,6 +12,10 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
     ImmutableArray<PipelineRegister> Registers, HwOutputDriveNode Output,
     ImmutableDictionary<string, int> OperationCycles)
 {
+    internal ImmutableDictionary<string, string> PhysicalAliases { get; init; } =
+        ImmutableDictionary<string, string>.Empty;
+    internal string PhysicalNode(string logical) => PhysicalAliases.GetValueOrDefault(logical, logical);
+
     public ImmutableArray<HwRomReadNode> RomReads { get; init; } = [];
     public ImmutableArray<HwMuxNode> Multiplexers { get; init; } = [];
     public ImmutableArray<HwOutputDriveNode> Outputs { get; init; } = [Output];
@@ -143,31 +147,57 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
             return signal;
         }
 
+        // Bind physical representatives before constructing any forwarding paths.
+        // HWIR node order is not a dependency order. Only certified, pure operations
+        // with the same resource class, input signals and availability can coalesce.
+        var aliases = new Dictionary<string, string>(StringComparer.Ordinal);
+        string ResolveAlias(string value) => aliases.GetValueOrDefault(value, value);
+        var assignments = certificate.Assignments.ToDictionary(a => a.OperationId, StringComparer.Ordinal);
+        var resources = projection.Operations.ToDictionary(op => op.ResultValueId,
+            op => assignments[op.OperationId].ResourceId, StringComparer.Ordinal);
+        var representatives = new List<HwOperationNode>();
+        foreach (var op in module.Nodes.OfType<HwOperationNode>())
+        {
+            token.ThrowIfCancellationRequested();
+            if (dedicatedForwarding || !roots.Contains(op.Id) || op.Faults != HwFaultSemantics.None) continue;
+            var prior = representatives.Find(other =>
+                cycles[other.Id] == cycles[op.Id] && readyByValue[other.Id] == readyByValue[op.Id] &&
+                resources[other.Id] == resources[op.Id] && other.Opcode == op.Opcode &&
+                other.ResultType == op.ResultType && other.Overflow == op.Overflow &&
+                other.Operands.SequenceEqual(op.Operands, StringComparer.Ordinal));
+            if (prior is null) representatives.Add(op);
+            else aliases.Add(op.Id, prior.Id);
+        }
         var rewritten = ImmutableArray.CreateBuilder<HwOperationNode>();
         var romReads = ImmutableArray.CreateBuilder<HwRomReadNode>();
         foreach (var op in module.Nodes.OfType<HwOperationNode>())
         {
             token.ThrowIfCancellationRequested();
-            rewritten.Add(op with { Operands = op.Operands.Select(v => Forward(v, cycles[op.Id])).ToImmutableArray() });
+            if (aliases.ContainsKey(op.Id)) continue;
+            rewritten.Add(op with
+            {
+                Operands = op.Operands.Select(v => Forward(ResolveAlias(v), cycles[op.Id])).ToImmutableArray()
+            });
         }
         foreach (var rom in module.Nodes.OfType<HwRomReadNode>())
         {
             token.ThrowIfCancellationRequested();
-            romReads.Add(rom with { Address = Forward(rom.Address, cycles[rom.Id]) });
+            romReads.Add(rom with { Address = Forward(ResolveAlias(rom.Address), cycles[rom.Id]) });
         }
         var muxes = module.Nodes.OfType<HwMuxNode>().Select(mux => mux with
         {
-            Condition = Forward(mux.Condition, cycles[mux.Id]),
-            WhenTrue = Forward(mux.WhenTrue, cycles[mux.Id]),
-            WhenFalse = Forward(mux.WhenFalse, cycles[mux.Id])
+            Condition = Forward(ResolveAlias(mux.Condition), cycles[mux.Id]),
+            WhenTrue = Forward(ResolveAlias(mux.WhenTrue), cycles[mux.Id]),
+            WhenFalse = Forward(ResolveAlias(mux.WhenFalse), cycles[mux.Id])
         }).ToImmutableArray();
         var outputs = drives.Select(drive => drive with
         {
-            Value = Forward(drive.Value, latency, outputResets is null ? clock.Reset!.Value : outputResets[drive.OutputPort])
+            Value = Forward(ResolveAlias(drive.Value), latency, outputResets is null ? clock.Reset!.Value : outputResets[drive.OutputPort])
         }).ToImmutableArray();
         return new(certificate.ProblemDigest, latency, rewritten.ToImmutable(), constants,
             registers.ToImmutable(), outputs[0], cycles.ToImmutableDictionary(StringComparer.Ordinal))
         {
+            PhysicalAliases = aliases.ToImmutableDictionary(StringComparer.Ordinal),
             Outputs = outputs,
             Multiplexers = muxes,
             RomReads = romReads.ToImmutable()

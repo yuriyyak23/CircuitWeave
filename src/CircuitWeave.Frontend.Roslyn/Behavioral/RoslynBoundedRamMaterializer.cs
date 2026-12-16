@@ -71,14 +71,18 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 return Refuse("RAM formals must contain one byte array, two signed int addresses, two enables and two byte values.", source.Path);
 
             SyntaxNode declaration = method.DeclaringSyntaxReferences.Single().GetSyntax(cancellationToken);
-            if (declaration is not MethodDeclarationSyntax syntax || syntax.Body is null || syntax.Body.Statements.Count is < 2 or > 3 ||
+            if (declaration is not MethodDeclarationSyntax syntax || syntax.Body is null || syntax.Body.Statements.Count is < 2 or > 4 ||
                 syntax.Body.Span.Length > 16_384 ||
                 !SymbolEqualityComparer.Default.Equals(owner.Compilation.GetSemanticModel(syntax.SyntaxTree)
                     .GetDeclaredSymbol(syntax, cancellationToken), method))
                 return Refuse("RAM body must be a small, single-block method with one explicit write and read/hold result.", source.Path);
             SemanticModel model = owner.Compilation.GetSemanticModel(syntax.SyntaxTree);
 
-            IfStatementSyntax? writeIf = syntax.Body.Statements.OfType<IfStatementSyntax>().FirstOrDefault();
+            var statements = syntax.Body.Statements;
+            bool localMerge = statements.Count == 4;
+            IfStatementSyntax? writeIf = localMerge
+                ? statements[2] as IfStatementSyntax
+                : statements.OfType<IfStatementSyntax>().FirstOrDefault();
             if (writeIf is null || writeIf.Else is not null ||
                 model.GetOperation(writeIf, cancellationToken) is not IConditionalOperation writeConditional ||
                 writeConditional.Condition is not IParameterReferenceOperation writeEnableRef ||
@@ -116,6 +120,24 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     model.GetOperation(expression, cancellationToken) is not IConditionalOperation read ||
                     !BindRead(read, out readEnable, out readElement, out previousValue))
                     return Refuse("RAM result must select between a guarded read and the previous byte.", source.Path);
+            }
+            else if (localMerge)
+            {
+                // The bypass value is the reaching definition of the local when the read is disabled.
+                if (statements[0] is not LocalDeclarationStatementSyntax { Declaration.Variables: [var variable] } ||
+                    variable.Initializer is not { } initial ||
+                    model.GetDeclaredSymbol(variable, cancellationToken) is not ILocalSymbol
+                        { RefKind: RefKind.None, Type.SpecialType: SpecialType.System_Byte } result ||
+                    model.GetOperation(initial.Value, cancellationToken) is not IParameterReferenceOperation hold ||
+                    statements[1] is not IfStatementSyntax { Else: null } readIf ||
+                    model.GetOperation(readIf, cancellationToken) is not IConditionalOperation readBranch ||
+                    GetWrite(readBranch.WhenTrue) is not { IsRef: false, Target: ILocalReferenceOperation target } load ||
+                    !SymbolEqualityComparer.Default.Equals(target.Local, result) ||
+                    statements[3] is not ReturnStatementSyntax { Expression: IdentifierNameSyntax returned } ||
+                    !SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(returned, cancellationToken).Symbol, result) ||
+                    !IsGuardedLocalFlow(graph, load, writeAssignment, result) ||
+                    !BindSelection(readBranch.Condition, load.Value, hold, out readEnable, out readElement, out previousValue))
+                    return Refuse("Read-before-write requires a byte hold local, a guarded load and an unchanged return.", source.Path);
             }
             else
             {
@@ -349,6 +371,36 @@ public sealed partial class BoundedRoslynHardwareFrontend
         }
     }
 
+    private static bool IsGuardedLocalFlow(ControlFlowGraph graph, ISimpleAssignmentOperation load,
+        ISimpleAssignmentOperation store, ILocalSymbol result)
+    {
+        // Local lifetime regions may put initialization in a separate block.
+        var blocks = graph.Blocks;
+        if (blocks.Length is not (7 or 8) || blocks.Any(block => !block.IsReachable) ||
+            blocks[0].FallThroughSuccessor?.Destination is not { } init ||
+            init.Operations is not [ISimpleAssignmentOperation { Target: ILocalReferenceOperation local }] ||
+            !SymbolEqualityComparer.Default.Equals(local.Local, result)) return false;
+        var readGuard = init.ConditionKind == ControlFlowConditionKind.None ? init.FallThroughSuccessor?.Destination : init;
+        return readGuard is { ConditionKind: ControlFlowConditionKind.WhenFalse } &&
+            (readGuard == init || readGuard.Operations.IsEmpty) &&
+            readGuard.FallThroughSuccessor?.Destination is { } loadBlock &&
+            IsSingleEffect(loadBlock, load) &&
+            readGuard.ConditionalSuccessor?.Destination is
+                { ConditionKind: ControlFlowConditionKind.WhenFalse, Operations.IsEmpty: true } writeGuard &&
+            loadBlock.FallThroughSuccessor?.Destination == writeGuard &&
+            writeGuard.FallThroughSuccessor?.Destination is { } storeBlock &&
+            IsSingleEffect(storeBlock, store) &&
+            writeGuard.ConditionalSuccessor?.Destination is
+                { Operations.IsEmpty: true, BranchValue: ILocalReferenceOperation returned } join &&
+            SymbolEqualityComparer.Default.Equals(returned.Local, result) &&
+            storeBlock.FallThroughSuccessor?.Destination == join &&
+            join.FallThroughSuccessor is { Semantics: ControlFlowBranchSemantics.Return, Destination.Kind: BasicBlockKind.Exit };
+
+        static bool IsSingleEffect(BasicBlock block, ISimpleAssignmentOperation expected) =>
+            block.ConditionKind == ControlFlowConditionKind.None &&
+            block.Operations is [IExpressionStatementOperation { Operation: ISimpleAssignmentOperation actual }] &&
+            actual.Syntax.Span == expected.Syntax.Span;
+    }
     // Use the exact graph that established Memory SSA. Both return edges must
     // belong to the same decision after the write and its bypass have joined.
     private static bool TryReturnSelection(ControlFlowGraph graph, ISimpleAssignmentOperation write,
