@@ -57,7 +57,13 @@ internal sealed partial class CSharpHlsCompileService
             module.Ports.SingleOrDefault(port => port.Name == HwClockedProfiles.ValidOutput) is not
                 { Direction: HwPortDirection.Output, Type.Width: 1 }))
             throw new InvalidDataException("A RAM transaction FSM requires bounded timing and an explicit one-bit out_valid completion signal.");
-        var transactionCompletion = ramTransactionFsm ? candidate.ReadTransactionCompletion() : null;
+        var transactionCompletion = candidate.TransactionTiming is { } timingContract && ramTransactionFsm
+            ? new BoundedTransactionCompletion(timingContract) : null;
+        if (ramTransactionFsm && transactionCompletion is null)
+            throw new InvalidDataException("The transaction FSM did not establish a validated completion contract.");
+        var transactionTiming = candidate.TransactionTiming;
+        if (ramTransactionFsm != (transactionTiming is not null))
+            throw new InvalidDataException("Finalized transaction FSM profile and typed transaction timing disagree.");
         CSharpHlsScheduledArchitecture? architecture = null;
         if (schedule is not null)
         {
@@ -96,10 +102,11 @@ internal sealed partial class CSharpHlsCompileService
             latencyCycles = module.Contract!.Timing.LatencyCycles,
             initiationInterval = module.Contract.Timing.InitiationInterval,
             timingSemantics = ramTransactionFsm
-                ? "Conservative maximum enabled-edge bounds; latencyCycles and initiationInterval both bound transaction completion and re-issue."
+                ? "Legacy timing values are ceilings. The transaction completion contract describes variable duration in enabled edges."
                 : null,
             completionSignal = transactionCompletion?.CompletionSignal,
             transactionCompletion,
+            transactionTiming = transactionTiming is null ? null : CSharpHlsCompilationResult.TransactionTimingWire(transactionTiming),
             hwirSha256 = digest, validatorDigest = design.CanonicalDigest,
             rtl = rtl is null ? "NotRun" : "CandidateOnly", rtlSha256 = rtlPin,
             emitter = rtl is null ? null : "managed-clocked-systemverilog/v1",
@@ -108,6 +115,14 @@ internal sealed partial class CSharpHlsCompileService
         byte[] record = JsonSerializer.SerializeToUtf8Bytes(evidence,
             direct is null ? new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase } :
                 CSharpHlsPackedTransitionV1.Wire);
+        if (transactionTiming is null)
+        {
+            var evidenceObject = System.Text.Json.Nodes.JsonNode.Parse(record) as System.Text.Json.Nodes.JsonObject ??
+                throw new InvalidDataException("Transition provenance is not a JSON object.");
+            evidenceObject.Remove("transactionTiming");
+            evidenceObject.Remove("transactionCompletion");
+            record = JsonSerializer.SerializeToUtf8Bytes(evidenceObject);
+        }
         var packedMethods = direct is null ? null :
             parsed.Inputs!.GetSourceMethodDeclarations(includePropertyAccessors: true).ToArray();
         List<StudioSupplementArtifact> supplements = [
@@ -261,6 +276,9 @@ internal sealed partial class CSharpHlsCompileService
                 compiled.ArtifactSha("transition-provenance") != Sha(record) ||
                 compiled.ArtifactSha("transition-design") != digest))
                 throw new InvalidDataException("Published temporal allocation differs from its candidate.");
+            if (ramTransactionFsm && (compiled.ArtifactSha("transition-provenance") != Sha(record) ||
+                compiled.ArtifactSha("transition-design") != digest))
+                throw new InvalidDataException("Published transaction timing differs from its candidate.");
             if (scheduleSha256 is not null && compiled.ArtifactSha("retained-schedule") != scheduleSha256 ||
                 constraintsSha256 is not null && compiled.ArtifactSha("schedule-constraints") != constraintsSha256 ||
                 rtlPin is not null && compiled.ArtifactSha("transition-rtl") != rtlPin)
@@ -276,6 +294,7 @@ internal sealed partial class CSharpHlsCompileService
                 rtlEmitted = rtl is not null, rtlSha256 = rtlPin, independentlyVerified = false });
         }
         return await CSharpHlsPublicationService.PublishAsync(publication, workspace, requestSha256, request.Companion.Sha256,
-            "transition-design", digest, new ClockedProfileResult(evidence.profileId, architecture, variant?.Profile, transactionCompletion), variant?.Invocation ?? invocation, PrepareResponse, _token).ConfigureAwait(false);
+            "transition-design", digest, new ClockedProfileResult(evidence.profileId, architecture, variant?.Profile,
+                transactionCompletion, transactionTiming), variant?.Invocation ?? invocation, PrepareResponse, _token).ConfigureAwait(false);
     }
 }

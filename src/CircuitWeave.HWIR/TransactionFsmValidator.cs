@@ -4,8 +4,10 @@ namespace CircuitWeave.HWIR;
 
 internal static class TransactionFsmValidator
 {
-    internal static string? Check(HwModule module, CancellationToken token)
+    internal static string? Check(HwModule module, CancellationToken token,
+        out HwTransactionFsmInterface? transactionInterface)
     {
+        transactionInterface = null;
         var regs = module.Nodes.OfType<HwRegisterNode>().ToArray();
         if (regs.FirstOrDefault()?.Enable is not { } enable ||
             regs.Any(r => r.Enable != enable || r.EnablePolicy != HwRegisterEnablePolicy.ResetDominatesHold))
@@ -79,6 +81,41 @@ internal static class TransactionFsmValidator
                 nodes.GetValueOrDefault(output.NextValue) is not HwMuxNode mux ||
                 mux.Condition != done.NextValue || mux.WhenFalse != output.Id)
                 return "Transaction result must hold until the terminal edge.";
+
+        string clock = regs[0].Clock;
+        if (module.Ports.Count(p => p.Name == clock && p.Direction == HwPortDirection.Input &&
+                p.Kind == HwSignalKind.Clock && p.Type == bit) != 1 ||
+            module.Ports.Count(p => p.Name == enable && p.Direction == HwPortDirection.Input &&
+                p.Kind == HwSignalKind.Data && p.Type == bit) != 1)
+            return "Transaction clock and enable must each bind to one explicit input port.";
+
+        // The graph establishes only a structural lower bound: branch predicates may
+        // take any supported value at runtime. Count the launch edge and the unique
+        // terminal-to-idle edge, and reject a declared bound shorter than that path.
+        int launch = edges.Keys.Single(e => e.From == 0).To;
+        int terminal = exits[0].Key.From;
+        var distance = new Dictionary<int, int> { [launch] = 1 };
+        var queue = new Queue<int>();
+        queue.Enqueue(launch);
+        while (queue.TryDequeue(out int current))
+        {
+            token.ThrowIfCancellationRequested();
+            foreach (int next in edges.Keys.Where(e => e.From == current).Select(e => e.To))
+            {
+                if (distance.ContainsKey(next)) continue;
+                distance.Add(next, distance[current] + 1);
+                queue.Enqueue(next);
+            }
+        }
+        if (!distance.TryGetValue(terminal, out int terminalDistance))
+            return "The terminal completion state is unreachable from the idle launch state.";
+        int minimumEnabledEdges = checked(terminalDistance + 1);
+        int maximumEnabledEdges = module.Contract!.Timing.LatencyCycles;
+        if (minimumEnabledEdges > maximumEnabledEdges)
+            return "The minimum structural completion path exceeds the declared maximum enabled-edge bound.";
+
+        transactionInterface = new HwTransactionFsmInterface(minimumEnabledEdges,
+            maximumEnabledEdges, clock, enable, HwClockedProfiles.ValidOutput);
         return null;
     }
 }

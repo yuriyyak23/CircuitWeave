@@ -1,5 +1,6 @@
 using CircuitWeave.Orchestration;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text;
 using CircuitWeave.Contracts;
 using CircuitWeave.Verification.Scheduling;
@@ -15,7 +16,8 @@ internal sealed record CSharpHlsScheduledArchitecture(string ProblemDigest, long
 internal abstract record HlsProfileResult(string ProfileId);
 internal sealed record ScalarProfileResult(string Id) : HlsProfileResult(Id);
 internal sealed record ClockedProfileResult(string Id, CSharpHlsScheduledArchitecture? Architecture,
-    HardwareVariantResult? Variant, BoundedTransactionCompletion? TransactionCompletion = null) : HlsProfileResult(Id);
+    HardwareVariantResult? Variant, BoundedTransactionCompletion? TransactionCompletion = null,
+    TransactionFsmTiming? TransactionTiming = null) : HlsProfileResult(Id);
 
 // Only the transport adapter knows the Studio receipt and design-index wire format.
 internal sealed record CSharpHlsCompilationResult(CompilationResult<HlsProfileResult> Domain,
@@ -43,6 +45,11 @@ internal sealed record CSharpHlsCompilationResult(CompilationResult<HlsProfileRe
             (Domain.Profile is ScalarProfileResult) != producerReceipt.HasValue)
             throw new InvalidDataException("Candidate profile, receipt or publication identity mismatch.");
         var scheduledArchitecture = (Domain.Profile as ClockedProfileResult)?.Architecture;
+        var clockedProfile = Domain.Profile as ClockedProfileResult;
+        var transactionTiming = clockedProfile?.TransactionTiming;
+        if ((Domain.Profile.ProfileId == HwClockedProfiles.TransactionFsm) != (transactionTiming is not null) ||
+            (transactionTiming is null) != (clockedProfile?.TransactionCompletion is null))
+            throw new InvalidDataException("A finalized transaction FSM profile requires typed transaction timing.");
         var bytes = JsonSerializer.SerializeToUtf8Bytes(new
         {
             schema = SchemaV1,
@@ -56,7 +63,7 @@ internal sealed record CSharpHlsCompilationResult(CompilationResult<HlsProfileRe
             publicationStatus = Publication.Status.ToString(), defaultRootId = index.DefaultRootId,
             hwirSha256 = HwirSha256, scheduleSha256 = Domain.Artifacts.SingleOrDefault(a => a.Id == "retained-schedule")?.Sha256,
             constraintsSha256 = Domain.Artifacts.SingleOrDefault(a => a.Id == "schedule-constraints")?.Sha256,
-            scheduledArchitecture, transactionCompletion = (Domain.Profile as ClockedProfileResult)?.TransactionCompletion, producerReceipt,
+            scheduledArchitecture, transactionCompletion = clockedProfile?.TransactionCompletion, producerReceipt,
             publicationEvidence = producerReceipt is null ? null : ProvenancePointer(
                 CSharpHlsPublicationEvidenceCodecV3.Schema, CSharpHlsPublicationEvidenceCodecV3.ArtifactId),
             atomicReceipt = producerReceipt is null ? null : ProvenancePointer(
@@ -67,11 +74,32 @@ internal sealed record CSharpHlsCompilationResult(CompilationResult<HlsProfileRe
             artifacts = Domain.Artifacts.OrderBy(a => a.Id, StringComparer.Ordinal).Select(a =>
                 new { a.Id, kind = a.Kind, a.RelativePath, a.ByteLength, a.Sha256 })
         }, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+        if (transactionTiming is not null)
+        {
+            var root = JsonNode.Parse(bytes) as JsonObject ?? throw new InvalidDataException("Compilation result is not a JSON object.");
+            root["transactionTiming"] = JsonSerializer.SerializeToNode(TransactionTimingWire(transactionTiming));
+            root["transactionCompletion"] = JsonSerializer.SerializeToNode(clockedProfile!.TransactionCompletion,
+                new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+            bytes = JsonSerializer.SerializeToUtf8Bytes(root);
+        }
         // The CLI terminates the JSON record with a newline inside the stdout budget.
         if (bytes.Length > CSharpHlsProducerReceiptContractV1.MaximumBytes - Encoding.UTF8.GetByteCount(Environment.NewLine))
             throw new InvalidDataException("Compilation result exceeds 512 KiB.");
         return Encoding.UTF8.GetString(bytes);
     }
+
+    internal static object TransactionTimingWire(TransactionFsmTiming timing) => new
+    {
+        minimumEnabledEdges = timing.MinimumEnabledEdges,
+        maximumEnabledEdges = timing.MaximumEnabledEdges,
+        clockPort = timing.ClockPort,
+        enablePort = timing.EnablePort,
+        completionPort = timing.CompletionPort,
+        timingKind = timing.TimingKind.ToString(),
+        launchPolicy = timing.LaunchPolicy.ToString(),
+        completionProtocol = timing.CompletionProtocol.ToString(),
+        stallPolicy = timing.StallPolicy.ToString()
+    };
 }
 
 internal static class CSharpHlsPublicationService

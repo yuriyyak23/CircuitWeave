@@ -68,12 +68,8 @@ public sealed class ClockedCandidate
     public byte[] CopyHwir() => _hwir.ToArray();
     public byte[]? CopyRtl() => _rtl?.ToArray();
 
-    public BoundedTransactionCompletion? ReadTransactionCompletion()
-    {
-        var design = OpenDesign();
-        return design.Design.Toolchain.HardwareLanguageProfile == HwClockedProfiles.TransactionFsm
-            ? BoundedTransactionCompletion.FromValidated(design) : null;
-    }
+    public BoundedTransactionCompletion? ReadTransactionCompletion() =>
+        TransactionTiming is { } timing ? new BoundedTransactionCompletion(timing) : null;
 
     public HwValidatedDesign OpenDesign()
     {

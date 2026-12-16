@@ -16,7 +16,18 @@ public sealed record HwDesign(string SchemaVersion, string TopModule,
     IReadOnlyList<HwEvidenceReference> Evidence);
 
 public sealed record HwValidatedDesign(HwDesign Design, string CanonicalDigest,
-    IReadOnlyList<HwDiagnostic> Diagnostics);
+    IReadOnlyList<HwDiagnostic> Diagnostics)
+{
+    /// <summary>
+    /// Admission-derived interface for the bounded transaction-FSM profile.
+    /// This metadata is intentionally outside HwDesign and its canonical identity.
+    /// </summary>
+    public HwTransactionFsmInterface? TransactionFsm { get; internal init; }
+}
+
+/// <summary>Validated variable-latency transaction completion and handshake signals.</summary>
+public sealed record HwTransactionFsmInterface(int MinimumEnabledEdges,
+    int MaximumEnabledEdges, string ClockPort, string EnablePort, string CompletionPort);
 
 public sealed record HwValidationResult(bool Accepted, HwValidatedDesign? Validated,
     IReadOnlyList<HwDiagnostic> Diagnostics);

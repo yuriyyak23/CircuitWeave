@@ -76,18 +76,24 @@ internal sealed class BoundedHwirSemanticValidator : IHardwareIrValidator
         if ((profile is "hwp-clocked-sync-v1" or "hwp-clocked-sync-enable-v1" or HwClockedProfiles.PerRegisterReset or HwClockedProfiles.FixedPipeline or HwClockedProfiles.Temporal or HwClockedProfiles.TransactionFsm or "hwp-clocked-init-enable-v1" or "hwp-clocked-init-enable-phase-output-v1" or BoundedRamProfile) && design.Modules.Count != 1)
             Error("HWI0300", "Clocked profile has no qualified cross-module temporal composition.");
 
+        HwTransactionFsmInterface? transactionInterface = null;
         Dictionary<string, HwModule> modules = design.Modules.ToDictionary(m => m.Id, StringComparer.Ordinal);
         foreach (HwModule? module in design.Modules.OrderBy(m => m.Id, StringComparer.Ordinal))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            CheckModule(module, modules, profile, Error, cancellationToken, allowPrototypeProvenanceGap);
+            CheckModule(module, modules, profile, Error, cancellationToken,
+                allowPrototypeProvenanceGap, out HwTransactionFsmInterface? moduleTransactionInterface);
+            transactionInterface ??= moduleTransactionInterface;
         }
 
         if (errors.Count != 0) return new(false, null, errors);
         try
         {
             string digest = new CanonicalHwirSerializer().ComputeSha256(design);
-            return new(true, new HwValidatedDesign(design, digest, []), []);
+            return new(true, new HwValidatedDesign(design, digest, [])
+            {
+                TransactionFsm = transactionInterface
+            }, []);
         }
         catch (HwCanonicalException e)
         {
@@ -127,8 +133,10 @@ internal sealed class BoundedHwirSemanticValidator : IHardwareIrValidator
 
     private static void CheckModule(HwModule m, Dictionary<string,HwModule> modules,
         string profile, Action<string,string> error, CancellationToken ct,
-        bool allowPrototypeProvenanceGap)
+        bool allowPrototypeProvenanceGap,
+        out HwTransactionFsmInterface? transactionInterface)
     {
+        transactionInterface = null;
         void Error(string code, string message) => error(code, $"Module '{m.Id}': {message}");
         if (!ValidOrigin(m.Origin, allowPrototypeProvenanceGap: allowPrototypeProvenanceGap))
             Error("HWI0301", "Pinned primary source provenance is required.");
@@ -371,8 +379,15 @@ internal sealed class BoundedHwirSemanticValidator : IHardwareIrValidator
         if (temporal && contract.Timing is { } temporalTiming &&
             TemporalValidator.Check(m, temporalTiming.LatencyCycles, ct) is { } temporalProblem)
             Error("HWI0304", temporalProblem);
-        if (transactionFsm && TransactionFsmValidator.Check(m, ct) is { } transactionProblem)
-            Error("HWI0304", transactionProblem);
+        if (transactionFsm)
+        {
+            string? transactionProblem = TransactionFsmValidator.Check(m, ct,
+                out HwTransactionFsmInterface? validatedInterface);
+            if (transactionProblem is not null)
+                Error("HWI0304", transactionProblem);
+            else
+                transactionInterface = validatedInterface;
+        }
 
         bool TypeOf(string id, out HwBitVectorType type) => signals.TryGetValue(id, out type!);
         bool DependsOnRegister(string id, HashSet<string>? visited = null)
