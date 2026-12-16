@@ -33,13 +33,19 @@ internal static class BehavioralStateSnapshotTransitionInterpreter
         BehavioralStateSnapshotEvaluationResult Refuse(string reason) => new(false, reason, null, null);
 
         if (function is null || snapshot is null || dataArguments is null || function.Parameters is null ||
-            function.Results is null || function.StateTargets is null || function.Body?.Blocks is null ||
+            function.Results is null || function.StateTargets is null || function.MemoryTargets is null ||
+            function.Body?.Blocks is null ||
             function.Body.Blocks.Count is < 1 or > 64 || function.Body.BlockArguments is null ||
             function.StateCommits is null || function.StateTargets.Count > 16 ||
             function.StateTargets.Count == 0 && function.MemoryTargets.Count == 0 ||
             function.Parameters.Count != dataArguments.Count + function.StateTargets.Count ||
             !BehavioralStateTransitionEventProjector.Project(function).Accepted)
             return Refuse("A validated typed state boundary, snapshot, and complete non-state argument vector are required.");
+
+        if (memorySnapshot is { Count: > 0 } &&
+            (memorySnapshot.Count != function.MemoryTargets.Count ||
+             function.MemoryTargets.Any(target => !memorySnapshot.ContainsKey(target.Id))))
+            return Refuse("The memory snapshot must contain exactly the declared logical targets.");
 
         var memories = ImmutableDictionary.CreateBuilder<string, BehavioralMemorySnapshotValue>(StringComparer.Ordinal);
         foreach (BehavioralMemoryRegionTarget target in function.MemoryTargets)
@@ -51,7 +57,8 @@ internal static class BehavioralStateSnapshotTransitionInterpreter
                     System.Collections.Immutable.ImmutableArray.CreateRange(target.InitialElements));
             else return Refuse("An immutable initial memory image or matching snapshot is required.");
             if (value is null || value.BackingRegionId != target.BackingRegionId ||
-                value.Elements.Length < target.ElementOffset + target.ElementCount ||
+                value.Version < target.CurrentVersion || value.Elements.IsDefault ||
+                value.Elements.Length != target.InitialElements.Length ||
                 value.Elements.Any(bits => !FitsWidth(bits, target.ElementType.Width)) || !memories.TryAdd(target.Id, value))
                 return Refuse("A memory snapshot does not match the typed logical region, version, extent, or element width.");
         }

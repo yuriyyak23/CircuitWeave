@@ -208,9 +208,9 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 readAfterWrite != load.ReachingWriteAccessIds.Contains(writeId, StringComparer.Ordinal) ||
                 readPrecedesWrite != writeAfterRead)
                 return Refuse("RAM source order and memory SSA disagree on collision behavior.", source.Path);
-            var intType = new BehavioralScalarType("System.Int32", 32, true, false);
-            var byteType = new BehavioralScalarType("System.Byte", 8, false, false);
-            var boolType = new BehavioralScalarType("System.Boolean", 1, false, true);
+            var intType = new BehavioralScalarType("int", 32, true, false);
+            var byteType = new BehavioralScalarType("byte", 8, false, false);
+            var boolType = new BehavioralScalarType("bool", 1, false, true);
             var birOrigin = new BehavioralOrigin(source.Path, syntax.SpanStart, syntax.Span.Length);
             var parameters = method.Parameters.Where(parameter => parameter.Ordinal != memory.Ordinal).ToArray();
             var instructions = new List<BehavioralInstruction>();

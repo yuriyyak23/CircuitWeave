@@ -12,6 +12,8 @@
 
 ## Проверки текущего дерева
 
+Current Core expanded in-memory Roslyn compile on .NET 11 with local Debug dependencies completed successfully in session 88826: Contracts (10), HWIR (22), FrontendAbstractions (1), Backend (14), Orchestration (23), frontend (76), CLI (83), P08 (1 file), CLI host (2 files), and PublicFrontend (9 sources). The memory-only source → shared BIR → projector → materializer path is implemented, including atomic memory snapshots/interleave behavior. Sparse RAM retains full-range validation, direct narrow ingress at depth-1, and signed32 ingress for sparse masks. HardwareBridge Capture production (9 sources) and four contract test files compiled in-memory. Studio scheduled Host→Integration consumer type-compiled successfully: ToolProviders (102 sources, 0 errors) and Integration (78 sources, 0 errors). In focused runtime session 70165, only private `CheckSourceDerivedMemoryExecution` ran by reflection in an isolated ALC after in-memory compilation of current modules and three hosts. It passed source→BIR→Project→HWIR acceptance and interpreter checks for OldData/NewData mask-5 same-address behavior, false-guard hold/content, malformed-snapshot rejection without partial output, and atomic memory commit. The run exposed noncanonical `BehavioralScalarType` values, which were corrected to canonical int/byte/bool before the passing run. Other tests were not run. SDK build, Studio launch, and ADC replay are absent. Full SDK build and end-to-end pipeline are unverified, and packages remain open.
+
 
 ## Current local regression evidence · 2026-12-16
 

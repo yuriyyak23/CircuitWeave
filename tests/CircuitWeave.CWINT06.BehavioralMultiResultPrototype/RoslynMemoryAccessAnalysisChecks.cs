@@ -130,7 +130,7 @@ internal static class RoslynMemoryAccessAnalysisChecks
             var inputs = new PinnedRoslynCandidateInputs(SourcePath, "MemoryFixture",
                 [(SourcePath, bytes, Convert.ToHexStringLower(SHA256.HashData(bytes)))], metadata);
             HardwareBindingSource binding = inputs.DescribeSource(Repository, Commit, "MemoryFixture", "Step",
-                ["System.Byte[]", "System.Int32", "System.Int32", "System.Boolean", "System.Boolean", "System.Byte", "System.Byte"],
+                ["byte[]", "System.Int32", "System.Int32", "System.Boolean", "System.Boolean", "System.Byte", "System.Byte"],
                 "System.Byte");
             var frontend = new BoundedRoslynHardwareFrontend(inputs);
             HwToolchainIdentity toolchain = new("11.0.101", "15.0", HwClockedProfiles.BoundedRam1R1W, "fixture", "1.0");
@@ -138,7 +138,8 @@ internal static class RoslynMemoryAccessAnalysisChecks
                 "clk", "read_data", new byte[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 },
                 toolchain, out BehavioralFunctionBoundary? boundary);
             Require(materialized.Accepted && boundary is not null && boundary.MemoryTargets.Single().ReadDuringWrite == collision,
-                "Source BIR and executable RAM profile disagreed on masked memory ordering.");
+                "Source BIR and executable RAM profile disagreed on masked memory ordering. " +
+                string.Join(" | ", materialized.Diagnostics.Select(diagnostic => diagnostic.Message)));
             return (boundary!, materialized);
         }
 
@@ -159,6 +160,8 @@ internal static class RoslynMemoryAccessAnalysisChecks
         })
         {
             (BehavioralFunctionBoundary boundary, _) = Build(source, collision);
+            string targetId = boundary.MemoryTargets.Single().Id;
+            string backingId = boundary.MemoryTargets.Single().BackingRegionId;
             BehavioralStateSnapshotEvaluationResult observed = Evaluate(boundary,
                 readEnable: true, writeEnable: true, writeAddress: 5, readAddress: 5, previous: 0x3C);
             Require(observed.Accepted && observed.Results!.Single().Bits == readExpected &&
@@ -172,6 +175,14 @@ internal static class RoslynMemoryAccessAnalysisChecks
                     committed.MemorySnapshot[boundary.MemoryTargets.Single().Id].Elements[5] == 0xA5 &&
                     committed.MemorySnapshot[boundary.MemoryTargets.Single().Id].Version == 1,
                 "Valid memory transition did not atomically commit its logical memory snapshot.");
+            BehavioralStateSnapshotEvaluationResult repeated = BehavioralStateSnapshotTransitionInterpreter.TryEvaluate(
+                boundary, ImmutableDictionary<string, BehavioralStateSnapshotValue>.Empty,
+                [5, 5, 1, 1, 0x5A, 0x3C], committed.MemorySnapshot);
+            ulong repeatedRead = collision == HwReadDuringWrite.OldData ? 0xA5UL : 0x5AUL;
+            Require(repeated.Accepted && repeated.Results!.Single().Bits == repeatedRead &&
+                    repeated.MemorySnapshot[targetId].Version == 2 &&
+                    repeated.MemorySnapshot[targetId].Elements[5] == 0x5A,
+                "A second transition did not rebase memory SSA versions or apply the read-during-write policy to the committed snapshot.");
 
             BehavioralStateSnapshotEvaluationResult held = Evaluate(boundary,
                 readEnable: false, writeEnable: false, writeAddress: 5, readAddress: 5, previous: 0x3C);
@@ -180,20 +191,29 @@ internal static class RoslynMemoryAccessAnalysisChecks
                     held.MemorySnapshot[boundary.MemoryTargets.Single().Id].Elements[5] == 6,
                 "Disabled read/write guards did not hold prior output and immutable memory contents.");
 
-            string targetId = boundary.MemoryTargets.Single().Id;
-            string backingId = boundary.MemoryTargets.Single().BackingRegionId;
+            var negativeVersion = ImmutableDictionary<string, BehavioralMemorySnapshotValue>.Empty
+                .Add(targetId, new(backingId, -1, boundary.MemoryTargets.Single().InitialElements));
+            var oversized = ImmutableDictionary<string, BehavioralMemorySnapshotValue>.Empty
+                .Add(targetId, new(backingId, 0,
+                    boundary.MemoryTargets.Single().InitialElements.Add(0xEE)));
+            var foreignTarget = ImmutableDictionary<string, BehavioralMemorySnapshotValue>.Empty
+                .Add(targetId, new(backingId, 0, boundary.MemoryTargets.Single().InitialElements))
+                .Add("foreign", new("foreign-region", 0, boundary.MemoryTargets.Single().InitialElements));
             var malformedMemory = ImmutableDictionary<string, BehavioralMemorySnapshotValue>.Empty
                 .Add(targetId, new(backingId, 0, ImmutableArray.CreateRange(new ulong[15])));
-            BehavioralStateSnapshotEvaluationResult invalid = BehavioralStateSnapshotTransitionInterpreter.TryEvaluate(
-                boundary, ImmutableDictionary<string, BehavioralStateSnapshotValue>.Empty,
-                [5, 5, 1, 1, 0xA5, 0x3C], malformedMemory);
-            Require(!invalid.Accepted && invalid.Results is null && invalid.MemorySnapshot.Count == 0,
-                "Out-of-bounds RAM operation partially committed a result or memory snapshot.");
-            BehavioralStateSnapshotCommitResult invalidCommit = BehavioralStateSnapshotTransitionInterpreter.TryEvaluateAndCommit(
-                boundary, ImmutableDictionary<string, BehavioralStateSnapshotValue>.Empty,
-                [5, 5, 1, 1, 0xA5, 0x3C], malformedMemory);
-            Require(!invalidCommit.Accepted && invalidCommit.Snapshot.Count == 0 && invalidCommit.MemorySnapshot.Count == 0,
-                "Refused RAM transition returned a partial scalar or memory commit.");
+            foreach (var invalidMemory in new[] { malformedMemory, oversized, negativeVersion, foreignTarget })
+            {
+                BehavioralStateSnapshotEvaluationResult invalid = BehavioralStateSnapshotTransitionInterpreter.TryEvaluate(
+                    boundary, ImmutableDictionary<string, BehavioralStateSnapshotValue>.Empty,
+                    [5, 5, 1, 1, 0xA5, 0x3C], invalidMemory);
+                Require(!invalid.Accepted && invalid.Results is null && invalid.MemorySnapshot.Count == 0,
+                    "Malformed RAM snapshot geometry/version/identity partially returned a result or memory snapshot.");
+                BehavioralStateSnapshotCommitResult invalidCommit = BehavioralStateSnapshotTransitionInterpreter.TryEvaluateAndCommit(
+                    boundary, ImmutableDictionary<string, BehavioralStateSnapshotValue>.Empty,
+                    [5, 5, 1, 1, 0xA5, 0x3C], invalidMemory);
+                Require(!invalidCommit.Accepted && invalidCommit.Snapshot.Count == 0 && invalidCommit.MemorySnapshot.Count == 0,
+                    "Refused RAM transition returned a partial scalar or memory commit.");
+            }
         }
     }
 
@@ -235,7 +255,7 @@ internal static class RoslynMemoryAccessAnalysisChecks
             var inputs = new PinnedRoslynCandidateInputs(SourcePath, "MemoryFixture",
                 [(SourcePath, bytes, Convert.ToHexStringLower(SHA256.HashData(bytes)))], metadata);
             HardwareBindingSource binding = inputs.DescribeSource(Repository, Commit, "MemoryFixture", "Step",
-                ["System.Byte[]", "System.Int32", "System.Int32", "System.Boolean", "System.Boolean", "System.Byte", "System.Byte"],
+                ["byte[]", "System.Int32", "System.Int32", "System.Boolean", "System.Boolean", "System.Byte", "System.Byte"],
                 "System.Byte");
             return new BoundedRoslynHardwareFrontend(inputs).ExtractBoundedRam(binding, "ram", "ram-step",
                 "clk", "read_data", new byte[16], toolchain);
@@ -305,7 +325,7 @@ internal static class RoslynMemoryAccessAnalysisChecks
             var inputs = new PinnedRoslynCandidateInputs(SourcePath, "MemoryFixture",
                 [(SourcePath, bytes, Convert.ToHexStringLower(SHA256.HashData(bytes)))], metadata);
             HardwareBindingSource binding = inputs.DescribeSource(Repository, Commit, "MemoryFixture", "Step",
-                ["System.Byte[]", "System.Int32", "System.Int32", "System.Boolean", "System.Boolean", "System.Byte", "System.Byte"],
+                ["byte[]", "System.Int32", "System.Int32", "System.Boolean", "System.Boolean", "System.Byte", "System.Byte"],
                 "System.Byte");
             return new BoundedRoslynHardwareFrontend(inputs).ExtractBoundedRam(binding, "ram", "ram-step",
                 "clk", "read_data", new byte[] { 1, 2, 3, 4 }, toolchain);
