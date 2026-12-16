@@ -1,9 +1,9 @@
 # Действующий TODO Core / HardwareBridge / Studio
 Обновлено 16.12.2026 по production-коду. Статусы отражают отдельно наличие механизма, подключение и подтверждённое исполнение.
 
-## Текущая интеграция Core Compile Service (Core `e1a303e9`)
+## Текущая интеграция Core Compile Service (Core `0bef0bf7` и локальные изменения)
 
-`CSharpHlsCompileService.Compile` реализован локально в CLI assembly как внутренний сервис всех produce-маршрутов. Экземпляр создаётся на вызов вместо static display root. CLI Ctrl+C передаётся до scalar/transition publisher и CIRCT scheduler. Проверена Roslyn in-process компиляция 84 CLI sources с Debug dependencies и успешным emit; это не SDK build и не подтверждение внешнего Host. HardwareBridge `11c1088d` уже содержит `CreateRequest`, многокорневое исполнение не подтверждено. Следующий шаг M1 — вынести сервис из CLI в Core и подключить Host, с версионированным `CompilationResult` и проверенной публикацией.
+`CSharpHlsCompileService.Compile` реализован локально в CLI assembly как внутренний сервис всех produce-маршрутов. Экземпляр создаётся на вызов вместо static display root. CLI Ctrl+C передаётся до scalar/transition publisher и CIRCT scheduler. Roslyn в памяти скомпилировал 78 файлов фронтенда и 84 файла CLI с обновлённым фронтендом и локальными Debug-зависимостями. Результаты выборочных проверок записаны в TEST_TODO. Это не SDK build и не подтверждение внешнего Host. HardwareBridge `11c1088d` уже содержит `CreateRequest`, многокорневое исполнение не подтверждено. Следующий шаг M1 — вынести сервис из CLI в Core и подключить Host, с версионированным `CompilationResult` и проверенной публикацией.
 
 `CWHLS1017` подписанное наблюдение генераторов требует Linux host, закреплённых pins и подписанного входа. Выполнить запуск в текущем окружении нельзя. ADC→RTL→UIv2 продолжает отдельную сквозную задачу; фактическое исполнение и принятая публикация не подтверждены.
 

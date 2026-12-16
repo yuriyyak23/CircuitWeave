@@ -199,7 +199,7 @@ public static class CSharpHlsCompanionResolverV1
             new CSharpParseOptions(LanguageVersion.CSharp15));
         if (tree.GetDiagnostics().Any(d => d.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error))
             throw new InvalidDataException("Companion C# syntax is invalid.");
-        ClassDeclarationSyntax[] documents = tree.GetRoot(token).DescendantNodes().OfType<ClassDeclarationSyntax>()
+        ClassDeclarationSyntax[] documents = tree.GetRoot().DescendantNodes().OfType<ClassDeclarationSyntax>()
             .Where(c => c.AttributeLists.SelectMany(a => a.Attributes)
                 .Any(a => a.Name.ToString() is "CSharpHlsCompanionSet" or "CSharpHlsCompanionSetAttribute"))
             .ToArray();
