@@ -25,7 +25,8 @@ public sealed class HardwareMemoryStages(IHardwareMemoryFrontend frontend, IMana
 
     public Task<HwValidationResult> ExtractBoundedRamAsync(HardwareBindingSource source, string moduleName,
         string semanticId, string clockPort, string readDataPort, ReadOnlyMemory<byte> initialBytes,
-        IReadOnlyDictionary<int, ReadOnlyMemory<byte>> additionalImages, HwToolchainIdentity toolchain,
+        IReadOnlyDictionary<int, ReadOnlyMemory<byte>> additionalImages,
+        HardwareMemoryAliasing memoryAliasing, HwToolchainIdentity toolchain,
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -34,6 +35,9 @@ public sealed class HardwareMemoryStages(IHardwareMemoryFrontend frontend, IMana
         if (additionalImages.Count == 0)
             return ExtractBoundedRamAsync(source, moduleName, semanticId, clockPort,
                 readDataPort, initialBytes, toolchain, cancellationToken);
+        if (memoryAliasing != HardwareMemoryAliasing.Disjoint)
+            throw new ArgumentException("Nonempty additional RAM images require an explicit disjoint-aliasing declaration.",
+                nameof(memoryAliasing));
         ValidateImage(initialBytes, nameof(initialBytes));
         if (additionalImages.Count is < 1 or > 3)
             throw new ArgumentException("Expected one to three additional RAM images.", nameof(additionalImages));
@@ -47,7 +51,7 @@ public sealed class HardwareMemoryStages(IHardwareMemoryFrontend frontend, IMana
         byte[] frozenImage = initialBytes.ToArray();
         var frozenSource = source with { ParameterTypes = Array.AsReadOnly(source.ParameterTypes.ToArray()) };
         return managedWork.RunCpuBoundAsync(ct => frontend.ExtractBoundedRam(frozenSource, moduleName,
-            semanticId, clockPort, readDataPort, frozenImage, frozenImages, toolchain, ct), cancellationToken);
+            semanticId, clockPort, readDataPort, frozenImage, frozenImages, memoryAliasing, toolchain, ct), cancellationToken);
     }
 
     private static void ValidateImage(ReadOnlyMemory<byte> image, string parameterName)

@@ -15,7 +15,7 @@ internal sealed record CSharpHlsScheduledArchitecture(string ProblemDigest, long
 internal abstract record HlsProfileResult(string ProfileId);
 internal sealed record ScalarProfileResult(string Id) : HlsProfileResult(Id);
 internal sealed record ClockedProfileResult(string Id, CSharpHlsScheduledArchitecture? Architecture,
-    HardwareVariantResult? Variant) : HlsProfileResult(Id);
+    HardwareVariantResult? Variant, BoundedTransactionCompletion? TransactionCompletion = null) : HlsProfileResult(Id);
 
 // Only the transport adapter knows the Studio receipt and design-index wire format.
 internal sealed record CSharpHlsCompilationResult(CompilationResult<HlsProfileResult> Domain,
@@ -56,7 +56,7 @@ internal sealed record CSharpHlsCompilationResult(CompilationResult<HlsProfileRe
             publicationStatus = Publication.Status.ToString(), defaultRootId = index.DefaultRootId,
             hwirSha256 = HwirSha256, scheduleSha256 = Domain.Artifacts.SingleOrDefault(a => a.Id == "retained-schedule")?.Sha256,
             constraintsSha256 = Domain.Artifacts.SingleOrDefault(a => a.Id == "schedule-constraints")?.Sha256,
-            scheduledArchitecture, producerReceipt,
+            scheduledArchitecture, transactionCompletion = (Domain.Profile as ClockedProfileResult)?.TransactionCompletion, producerReceipt,
             publicationEvidence = producerReceipt is null ? null : ProvenancePointer(
                 CSharpHlsPublicationEvidenceCodecV3.Schema, CSharpHlsPublicationEvidenceCodecV3.ArtifactId),
             atomicReceipt = producerReceipt is null ? null : ProvenancePointer(

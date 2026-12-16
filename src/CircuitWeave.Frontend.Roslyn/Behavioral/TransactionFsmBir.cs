@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using CircuitWeave.HWIR;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -21,8 +22,8 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
         CancellationToken cancellationToken)
     {
         refusal = null;
-        if (graph is null || method is null || regions is null || regions.Count is < 1 or > 64)
-        { refusal = "Transaction FSM requires one to sixty-four explicit memory regions."; return null; }
+        if (graph is null || method is null || regions is null || regions.Count is < 1 or > 4)
+        { refusal = "Transaction FSM requires one to four explicit memory regions."; return null; }
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -125,7 +126,7 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
                 !regions[0].Report.Blocks.Any(b => b.Id == $"b{ordinal}") ? "entry" : $"b{ordinal}";
             string headerId = MemoryId(conditionBlock.Ordinal);
             string latchId = MemoryId(backEdges[0].Source.Ordinal);
-            if (!ValidateRegions(graph, method, regions, entry, headerId, latchId, backEdges[0].Source.Ordinal,
+            if (!ValidateRegions(graph, method, regions, entry, headerId, latchId,
                     cancellationToken, out refusal)) return null;
             var result = ImmutableArray.CreateBuilder<TransactionBlock>(blocks.Length);
             foreach (BasicBlock b in blocks)
@@ -151,7 +152,7 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
 
     private static bool ValidateRegions(ControlFlowGraph graph, IMethodSymbol method,
         IReadOnlyList<TransactionMemoryRegion> regions, int entryOrdinal, string headerId, string latchId,
-        int latchOrdinal, CancellationToken cancellationToken, out string? refusal)
+        CancellationToken cancellationToken, out string? refusal)
     {
         refusal = null;
         var parameters = new HashSet<IParameterSymbol>(SymbolEqualityComparer.Default);
@@ -165,7 +166,9 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
         foreach (TransactionMemoryRegion? region in regions)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (region is null || region.Parameter is null || region.Report is null || region.InitialBytes.IsEmpty ||
+            int imageLength = region?.InitialBytes.Length ?? 0;
+            if (region is null || region.Parameter is null || region.Report is null || imageLength is < 2 or > 16 ||
+                (imageLength & (imageLength - 1)) != 0 ||
                 !parameters.Add(region.Parameter) || !ordinals.Add(region.Parameter.Ordinal) ||
                 !SymbolEqualityComparer.Default.Equals(method.Parameters.ElementAtOrDefault(region.Parameter.Ordinal), region.Parameter) ||
                 region.Parameter.Type is not IArrayTypeSymbol { IsSZArray: true, ElementType.SpecialType: SpecialType.System_Byte } ||
@@ -192,12 +195,23 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
             foreach (BasicBlock block in sourceBlocks)
             foreach (ControlFlowBranch? edge in new[] { block.FallThroughSuccessor, block.ConditionalSuccessor })
             {
-                if (edge?.Destination?.Kind == BasicBlockKind.Exit &&
+                if (edge is null) continue;
+                if (edge.Destination?.Kind == BasicBlockKind.Exit &&
                     (edge.Semantics == ControlFlowBranchSemantics.Return ||
                      method.ReturnsVoid && edge.Semantics == ControlFlowBranchSemantics.Regular)) exits.Add(block);
-                else if (edge?.Destination is { } target && ids.ContainsKey(target))
+                else if (edge.Semantics == ControlFlowBranchSemantics.Regular && edge.Destination is { } target && ids.ContainsKey(target))
                 { expectedSucc[ids[block]].Add(ids[target]); expectedPred[ids[target]].Add(ids[block]); }
+                else
+                { refusal = "Roslyn CFG contains an edge that memory analysis would refuse."; return false; }
             }
+            if (entryOrdinal != first.Ordinal || graph.Blocks.SingleOrDefault(b => b.Kind == BasicBlockKind.Entry) is not { } cfgEntry ||
+                cfgEntry.FallThroughSuccessor?.Semantics != ControlFlowBranchSemantics.Regular ||
+                cfgEntry.FallThroughSuccessor.Destination != first ||
+                first.Predecessors.Count(edge => edge.Source == cfgEntry) != 1 ||
+                sourceBlocks.Any(block => !block.Predecessors.Select(edge => edge.Source)
+                    .Where(ids.ContainsKey).Select(source => ids[source]).ToHashSet(StringComparer.Ordinal)
+                    .SetEquals(expectedPred[ids[block]])))
+            { refusal = "Roslyn predecessor edges do not exactly match the analyzed memory topology."; return false; }
             bool explicitExit = exits.Any(b => expectedSucc[ids[b]].Count != 0);
             if (explicitEntry)
             {
@@ -247,10 +261,33 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
                     { refusal = "A memory join omits or invents a phi, or fails to inherit its identical incoming version."; return false; }
                 }
             }
-            string actualLatch = "b" + latchOrdinal.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            if (!expectedPred.TryGetValue(headerId, out var headerPreds) || !headerPreds.Contains(actualLatch) ||
-                !phis.TryGetValue(headerId, out var loopPhi) || !loopPhi.IncomingByPredecessor.TryGetValue(actualLatch, out var latchIncoming) ||
-                latchIncoming != report.Analysis.ExitVersions[actualLatch])
+            if (report.Analysis.EntryVersions["entry"] != "mem_v0" ||
+                phis.Values.Any(phi => phi.Id != "mem_phi_" + phi.BlockId))
+            { refusal = "Memory SSA has an invalid initial or phi version."; return false; }
+
+            var versionsByAccess = report.Analysis.Accesses.ToDictionary(access => access.AccessId, StringComparer.Ordinal);
+            foreach (var block in report.Blocks)
+            {
+                string current = report.Analysis.EntryVersions[block.Id];
+                foreach (var effect in block.Accesses.OrderBy(effect => effect.SequenceOrder))
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    bool write = effect.Kind == HwMemoryAccessKind.Write;
+                    string next = write ? "mem_write_" + effect.Id : current;
+                    if (!versionsByAccess.Remove(effect.Id, out var access) ||
+                        access.BlockId != block.Id || access.VersionBefore != current || access.VersionAfter != next ||
+                        access.ObservedVersion != (write ? null : current))
+                    { refusal = "Memory SSA access versions do not match the ordered effects."; return false; }
+                    current = next;
+                }
+                if (report.Analysis.ExitVersions[block.Id] != current)
+                { refusal = "Memory SSA exit version does not match the final block effect."; return false; }
+            }
+            if (versionsByAccess.Count != 0)
+            { refusal = "Memory SSA contains unbound effects."; return false; }
+            if (!expectedPred.TryGetValue(headerId, out var headerPreds) || !headerPreds.Contains(latchId) ||
+                !phis.TryGetValue(headerId, out var loopPhi) || !loopPhi.IncomingByPredecessor.TryGetValue(latchId, out var latchIncoming) ||
+                latchIncoming != report.Analysis.ExitVersions[latchId])
             { refusal = "Loop header phi does not bind the exact latch exit version."; return false; }
         }
         return true;

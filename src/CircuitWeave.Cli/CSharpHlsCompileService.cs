@@ -385,6 +385,8 @@ internal sealed partial class CSharpHlsCompileService
                 var validation = await domain.Memory.ExtractBoundedRamAsync(
                     ram.ToSource(request), request.Intent.ModuleName, request.Intent.SemanticId,
                     ram.ClockPort, ram.ReadDataPort, ram.InitialBytes, ram.AdditionalImagesByOrdinal(),
+                    ram.AdditionalImages is { Count: > 0 } && ram.MemoryAliasing == "disjoint"
+                        ? HardwareMemoryAliasing.Disjoint : HardwareMemoryAliasing.Unspecified,
                     toolchain, _token).ConfigureAwait(false);
                 return await CompleteTransitionAsync(domain, validation, null, [], request, parsed, requestSha256,
                     producerImageSha256, producerSourceSnapshotSha256, inputSpec.Workspace, emit, captureSupplements, unifiedResult).ConfigureAwait(false);

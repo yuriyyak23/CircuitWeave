@@ -57,6 +57,7 @@ internal sealed partial class CSharpHlsCompileService
             module.Ports.SingleOrDefault(port => port.Name == HwClockedProfiles.ValidOutput) is not
                 { Direction: HwPortDirection.Output, Type.Width: 1 }))
             throw new InvalidDataException("A RAM transaction FSM requires bounded timing and an explicit one-bit out_valid completion signal.");
+        var transactionCompletion = ramTransactionFsm ? candidate.ReadTransactionCompletion() : null;
         CSharpHlsScheduledArchitecture? architecture = null;
         if (schedule is not null)
         {
@@ -97,7 +98,8 @@ internal sealed partial class CSharpHlsCompileService
             timingSemantics = ramTransactionFsm
                 ? "Conservative maximum enabled-edge bounds; latencyCycles and initiationInterval both bound transaction completion and re-issue."
                 : null,
-            completionSignal = ramTransactionFsm ? HwClockedProfiles.ValidOutput : null,
+            completionSignal = transactionCompletion?.CompletionSignal,
+            transactionCompletion,
             hwirSha256 = digest, validatorDigest = design.CanonicalDigest,
             rtl = rtl is null ? "NotRun" : "CandidateOnly", rtlSha256 = rtlPin,
             emitter = rtl is null ? null : "managed-clocked-systemverilog/v1",
@@ -274,6 +276,6 @@ internal sealed partial class CSharpHlsCompileService
                 rtlEmitted = rtl is not null, rtlSha256 = rtlPin, independentlyVerified = false });
         }
         return await CSharpHlsPublicationService.PublishAsync(publication, workspace, requestSha256, request.Companion.Sha256,
-            "transition-design", digest, new ClockedProfileResult(evidence.profileId, architecture, variant?.Profile), variant?.Invocation ?? invocation, PrepareResponse, _token).ConfigureAwait(false);
+            "transition-design", digest, new ClockedProfileResult(evidence.profileId, architecture, variant?.Profile, transactionCompletion), variant?.Invocation ?? invocation, PrepareResponse, _token).ConfigureAwait(false);
     }
 }

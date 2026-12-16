@@ -28,6 +28,7 @@ public sealed class ClockedCandidate
     private readonly string _canonicalDigest;
 
     public TemporalArchitecture? Temporal { get; }
+    public TransactionFsmTiming? TransactionTiming { get; }
 
     internal ClockedCandidate(HwValidatedDesign design, byte[] hwir, TemporalArchitecture? temporal = null)
     {
@@ -41,9 +42,10 @@ public sealed class ClockedCandidate
         HwirSha256 = Convert.ToHexStringLower(SHA256.HashData(hwir));
     }
 
-    private ClockedCandidate(ClockedCandidate snapshot, byte[]? rtl)
+    private ClockedCandidate(ClockedCandidate snapshot, byte[]? rtl, TransactionFsmTiming? transactionTiming)
     {
         Temporal = snapshot.Temporal;
+        TransactionTiming = transactionTiming;
         _ports = snapshot._ports;
         _nodes = snapshot._nodes;
         _diagnostics = snapshot._diagnostics;
@@ -54,8 +56,10 @@ public sealed class ClockedCandidate
         RtlSha256 = rtl is null ? null : Convert.ToHexStringLower(SHA256.HashData(rtl));
     }
 
-    internal ClockedCandidate WithoutRtl() => _rtl is null ? this : new(this, null);
-    internal ClockedCandidate WithRtl(byte[] rtl) => new(this, rtl);
+    internal ClockedCandidate WithoutRtl() => _rtl is null ? this : new(this, null, TransactionTiming);
+    internal ClockedCandidate WithRtl(byte[] rtl) => new(this, rtl, TransactionTiming);
+
+    internal ClockedCandidate WithTransactionTiming(TransactionFsmTiming timing) => new(this, _rtl, timing);
 
     public string HwirSha256 { get; }
     public string? RtlSha256 { get; }
@@ -63,6 +67,13 @@ public sealed class ClockedCandidate
     internal int RtlLength => _rtl?.Length ?? 0;
     public byte[] CopyHwir() => _hwir.ToArray();
     public byte[]? CopyRtl() => _rtl?.ToArray();
+
+    public BoundedTransactionCompletion? ReadTransactionCompletion()
+    {
+        var design = OpenDesign();
+        return design.Design.Toolchain.HardwareLanguageProfile == HwClockedProfiles.TransactionFsm
+            ? BoundedTransactionCompletion.FromValidated(design) : null;
+    }
 
     public HwValidatedDesign OpenDesign()
     {
@@ -149,6 +160,13 @@ public sealed class HardwareClockedCompilation(IManagedWorkScheduler managedWork
                     return new ClockedCompilationOutcome(null,
                         [new("HWI0304", HwDiagnosticSeverity.Error, ex.Message)]);
                 }
+            }
+            if (frozen.Design.Toolchain.HardwareLanguageProfile == HwClockedProfiles.TransactionFsm)
+            {
+                if (check.Validated?.TransactionFsm is not { } timing)
+                    return new ClockedCompilationOutcome(null,
+                        [new("HWI0304", HwDiagnosticSeverity.Error, "Transaction FSM timing is unavailable after HWIR admission.")]);
+                snapshot = snapshot.WithTransactionTiming(TransactionFsmTiming.From(timing));
             }
             if (!request.EmitCandidateRtl)
                 return new ClockedCompilationOutcome(snapshot, [.. check.Diagnostics]);

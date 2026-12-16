@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using CircuitWeave.Bindings;
 using CircuitWeave.Contracts;
+using CircuitWeave.Frontend;
 using CircuitWeave.HWIR;
 using CircuitWeave.Frontend.Roslyn.Behavioral;
 using Microsoft.CodeAnalysis;
@@ -26,21 +27,21 @@ public sealed partial class BoundedRoslynHardwareFrontend
 
     public HwValidationResult ExtractBoundedRam(HardwareBindingSource source, string moduleName,
         string semanticId, string clockPort, string readDataPort, ReadOnlyMemory<byte> initialBytes,
-        IReadOnlyDictionary<int, ReadOnlyMemory<byte>> additionalImages, HwToolchainIdentity toolchain,
+        IReadOnlyDictionary<int, ReadOnlyMemory<byte>> additionalImages, HardwareMemoryAliasing aliasing, HwToolchainIdentity toolchain,
         CancellationToken cancellationToken = default) =>
         ExtractBoundedRam(source, moduleName, semanticId, clockPort, readDataPort, initialBytes,
-            additionalImages, toolchain, out _, cancellationToken);
+            additionalImages, aliasing, toolchain, out _, cancellationToken);
 
     internal HwValidationResult ExtractBoundedRam(HardwareBindingSource source, string moduleName,
         string semanticId, string clockPort, string readDataPort, ReadOnlyMemory<byte> initialBytes,
         HwToolchainIdentity toolchain, out BehavioralFunctionBoundary? projectedBoundary,
         CancellationToken cancellationToken = default) =>
         ExtractBoundedRam(source, moduleName, semanticId, clockPort, readDataPort, initialBytes,
-            new Dictionary<int, ReadOnlyMemory<byte>>(), toolchain, out projectedBoundary, cancellationToken);
+            new Dictionary<int, ReadOnlyMemory<byte>>(), HardwareMemoryAliasing.Unspecified, toolchain, out projectedBoundary, cancellationToken);
 
     internal HwValidationResult ExtractBoundedRam(HardwareBindingSource source, string moduleName,
         string semanticId, string clockPort, string readDataPort, ReadOnlyMemory<byte> initialBytes,
-        IReadOnlyDictionary<int, ReadOnlyMemory<byte>> additionalImages, HwToolchainIdentity toolchain,
+        IReadOnlyDictionary<int, ReadOnlyMemory<byte>> additionalImages, HardwareMemoryAliasing aliasing, HwToolchainIdentity toolchain,
         out BehavioralFunctionBoundary? projectedBoundary, CancellationToken cancellationToken = default)
     {
         projectedBoundary = null;
@@ -67,13 +68,15 @@ public sealed partial class BoundedRoslynHardwareFrontend
             if (additionalImages is null || additionalImages.Count > 3 ||
                 additionalImages.Keys.Any(ordinal => ordinal < 0 || ordinal >= method.Parameters.Length))
                 return Refuse("Additional RAM images must name at most three exact formal ordinals.", source.Path);
+            if (aliasing != (additionalImages.Count == 0 ? HardwareMemoryAliasing.Unspecified : HardwareMemoryAliasing.Disjoint))
+                return Refuse("Multiple RAM images require explicit disjoint memory semantics.", source.Path);
             SyntaxNode exactDeclaration = method.DeclaringSyntaxReferences.Single().GetSyntax(cancellationToken);
             if (exactDeclaration is MethodDeclarationSyntax cyclicSyntax && cyclicSyntax.Body is not null &&
                 cyclicSyntax.DescendantNodes().OfType<ForStatementSyntax>().Any())
             {
                 IParameterSymbol[] cyclicMemories = method.Parameters.Where(parameter => parameter.Type is IArrayTypeSymbol
                     { IsSZArray: true, ElementType.SpecialType: SpecialType.System_Byte }).OrderBy(parameter => parameter.Ordinal).ToArray();
-                var admittedMemoryParameters = cyclicMemories.ToHashSet(SymbolEqualityComparer.Default);
+                var admittedMemoryParameters = new HashSet<IParameterSymbol>(cyclicMemories, SymbolEqualityComparer.Default);
                 if (!method.IsStatic || method.IsAsync || method.IsGenericMethod || method.IsAbstract ||
                     method.IsVirtual || method.IsOverride || method.ReturnsByRef || method.ReturnsByRefReadonly ||
                     method.MethodKind != MethodKind.Ordinary || method.ReturnType.SpecialType != SpecialType.System_Byte ||

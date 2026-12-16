@@ -12,7 +12,7 @@ P0 — сформировать Architecture Synthesis Engine: один неиз
 
 Для bounded stateful переходов Core добавлен выбор direct или temporal при неизменном входном запросе. Temporal переиспользует один FU выбранного opcode по фазам и публикует HWIR и при запросе RTL с картой logical operation → issue phase → shared FU → slot. Это первая фазовая реализация транзакции из закреплённого перехода. Общий переход от cyclic BIR и Memory SSA к FSM остаётся открытым.
 
-Stateful RAM маршрут Core синтезирует фазовую FSM для одного ограниченного `for` из Roslyn CFG и Memory SSA. Обратное ребро переносит версию одной регистровой byte-памяти, выход из метода формирует `out_valid`, и публикация сообщает верхнюю границу длительности по разрешённым фронтам. Общие циклические CFG, многопортовая память и независимая проверка эквивалентности остаются открытыми.
+Stateful RAM маршрут Core синтезирует фазовую FSM для bounded поддерживаемой формы `for` из Roslyn CFG и per-region Memory SSA. Несколько byte-array formals получают отдельные bounded initial images и физические banks; guarded store обновляет выбранный регион, а conditional branches и joins сохраняют версии состояния неисполняемых ветвей. Companion требует `memoryAliasing: disjoint` вместе с `additionalImages`; общая модель алиасов и совместного storage остаётся открытой. `out_valid` задаёт событие завершения, отдельно от conservative maximum enabled-edge bound, который не является точной latency. Общий variable timing model, более общий cyclic CFG, многопортовая память и независимая проверка эквивалентности остаются открытыми; наличие bounded materializer не доказывает runtime поведение.
 
 ## Приоритет
 

@@ -38,12 +38,20 @@ public interface IHardwareMemoryFrontend
     HwValidationResult ExtractBoundedRam(HardwareBindingSource source, string moduleName,
         string semanticId, string clockPort, string readDataPort, ReadOnlyMemory<byte> initialBytes,
         IReadOnlyDictionary<int, ReadOnlyMemory<byte>> additionalImages,
-        HwToolchainIdentity toolchain, CancellationToken cancellationToken = default) =>
-        additionalImages is null || additionalImages.Count != 0
+        HardwareMemoryAliasing memoryAliasing, HwToolchainIdentity toolchain,
+        CancellationToken cancellationToken = default) =>
+        additionalImages is null || (additionalImages.Count != 0 &&
+            memoryAliasing != HardwareMemoryAliasing.Disjoint)
             ? new(false, null, [new("CW-RAM-FE-001", HwDiagnosticSeverity.Error,
-                "This RAM frontend does not support multiple explicit initial images.")])
+                "This RAM frontend does not support the requested explicit initial-image aliasing.")])
             : ExtractBoundedRam(source, moduleName, semanticId, clockPort, readDataPort,
                 initialBytes, toolchain, cancellationToken);
+}
+
+public enum HardwareMemoryAliasing
+{
+    Unspecified = 0,
+    Disjoint = 1
 }
 
 public interface IHardwareSchedulingFrontend

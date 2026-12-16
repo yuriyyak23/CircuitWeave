@@ -11,7 +11,9 @@ internal sealed record CSharpHlsRamTransitionV1(string Schema, string AssemblyNa
     string SourceSha256, string SymbolSha256, string ClockPort, string ReadDataPort,
     byte[] InitialBytes, string InitialBytesSha256,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    IReadOnlyList<CSharpHlsRamImageV1>? AdditionalImages = null)
+    IReadOnlyList<CSharpHlsRamImageV1>? AdditionalImages = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    string? MemoryAliasing = null)
 {
     internal const string Profile = HwClockedProfiles.BoundedRam1R1W;
 
@@ -38,6 +40,8 @@ internal sealed record CSharpHlsRamTransitionV1(string Schema, string AssemblyNa
             throw new InvalidDataException("RAM geometry, initial image or exact source binding is invalid.");
         if (binding.AdditionalImages is { } extra)
         {
+            if (binding.MemoryAliasing != "disjoint")
+                throw new InvalidDataException("Multi-region RAM requires explicit disjoint memory aliasing.");
             int[] byteArrayOrdinals = request.Root.ParameterTypes.Select((type, ordinal) => (type, ordinal))
                 .Where(row => row.type is "System.Byte[]" or "byte[]")
                 .Select(row => row.ordinal).ToArray();
@@ -54,6 +58,10 @@ internal sealed record CSharpHlsRamTransitionV1(string Schema, string AssemblyNa
                 !extra.Select(image => image.ParameterOrdinal).Append(byteArrayOrdinals[0])
                     .Order().SequenceEqual(byteArrayOrdinals))
                 throw new InvalidDataException("RAM companion must pin one bounded initial image for each exact byte-array formal.");
+        }
+        else if (binding.MemoryAliasing is not null)
+        {
+            throw new InvalidDataException("Memory aliasing policy is only valid for multi-region RAM.");
         }
         return binding;
     }
