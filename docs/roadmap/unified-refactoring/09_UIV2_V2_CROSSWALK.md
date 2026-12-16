@@ -8,6 +8,6 @@
 | RAM | Bounded RAM producer и design index | Общий Catalog существует | RAM-aware reader/admission |
 | Explicit Prototype | Receipt validation, CWHLS2010 при отсутствии | Host integration требует продолжения | Штатное получение isolation receipt |
 
-CSharpHlsTransitionResultReader сохраняет CanAdmitPublication=false. Успешный разбор полей не завершает принятие workspace publication.
+Для scalar Host запрашивает `compilation-v1`; Core формирует `producerReceipt`, `atomicReceipt` v5 и `publicationEvidence` v3, Studio проверяет контракт. Проверка на пробных данных в `CompileServiceChecks` покрыла v1 pins и отмену до commit manifest; это не доказывает запуск ADC, Studio, RTL или admission всех профилей. Профильные таблицы выше описывают остающиеся границы, не общий статус приёма.
 
 [Studio план](04_STUDIO.md) · [TODO](../../TODO.md)

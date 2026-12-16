@@ -18,6 +18,8 @@ internal sealed record CSharpHlsCompilationResult(
     StudioPublicationReceipt Publication, string RequestSha256, string SnapshotSha256,
     string HwirSha256, IReadOnlyList<StudioArtifactReference> Artifacts, CSharpHlsDesignIndexV1? Index)
 {
+    internal const string SchemaV1 = "circuitweave.csharp-hls-compilation-result/v1";
+
     internal string ArtifactSha(string id) =>
         Artifacts.SingleOrDefault(a => a.Id == id)?.Sha256 ??
         throw new InvalidDataException("Missing publication artifact pin: " + id);
@@ -37,7 +39,7 @@ internal sealed record CSharpHlsCompilationResult(
         var index = Index ?? throw new InvalidDataException("A versioned compilation result requires a design index.");
         var bytes = JsonSerializer.SerializeToUtf8Bytes(new
         {
-            schema = "circuitweave.csharp-hls-compilation-result/v1",
+            schema = SchemaV1,
             status = "CandidateOnly", code = "CWHLS0000", profileId = profile,
             requestSha256 = RequestSha256, snapshotSha256 = SnapshotSha256,
             captureSha256 = request.CaptureSha256, companionSha256 = index.CompanionSha256,
@@ -58,7 +60,8 @@ internal sealed record CSharpHlsCompilationResult(
             artifacts = Artifacts.OrderBy(a => a.Id, StringComparer.Ordinal).Select(a =>
                 new { a.Id, kind = a.Kind.ToString(), a.RelativePath, a.ByteLength, a.Sha256 })
         }, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
-        if (bytes.Length > 512 * 1024)
+        // The CLI terminates the JSON record with a newline inside the stdout budget.
+        if (bytes.Length > CSharpHlsProducerReceiptContractV1.MaximumBytes - Encoding.UTF8.GetByteCount(Environment.NewLine))
             throw new InvalidDataException("Compilation result exceeds 512 KiB.");
         return Encoding.UTF8.GetString(bytes);
     }

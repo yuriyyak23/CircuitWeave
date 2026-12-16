@@ -18,12 +18,14 @@
 
 ## Журнал передачи
 
-- T04, T05, T06 · Core 2e32b03e, HB 93ffb208 · заняты для проверки async compile, publication и конкурентного отзыва lease.
+Исходный Core — `2e32b03e`. Повторная проверка проведена на Core `26c5c4ee` с локальными изменениями; HEAD после этого движется. HB проверялся на `93ffb208` с локальными изменениями.
 
 После проверки добавить строку с ID, ревизиями и локальными изменениями, входными SHA, способом запуска, результатом, путём к первичным данным и незакрытым риском. Passed относится к указанному запуску. IndependentlyVerified требует независимого источника подтверждения. При Blocked указывать препятствие и стадию.
 
-- T04 · Core 0bef0bf7 + локальные изменения · Частично проверено. Roslyn emit в памяти, tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CompilationReuseChecks.cs (SHA-256 dfb1a28e1ffa58fc293ab0931e2b6ec684596092aeb0d0aade2897b7a5353b4a). Прошли восемь вызовов Compile с одним набором входов, два метода, изоляция другого набора, отмена до и после заполнения кеша. Отдельно проверить Csc v2, граф ProjectReference, отмену ожидающего и повтор после отказа владельца. HB lease не проверялся.
-- T05/T06 · Core ce68f08 + локальные изменения · Частично проверено. Roslyn emit в памяти и вызов tests/CircuitWeave.CWINT05.Cli/CompileServiceChecks.cs → Run (SHA-256 871a28d9702cf4438b13dba5c198ec63a74c3fa39bf777db1828ebb0b27a219a). Два выхода, reset/enable, задержки 1/3/64, отказ 65, отмена до чтения запроса прошли. Сохранение manifest при отмене в процессе публикации и CIRCT не проверялись.
+- T04/T05/T06 · Core `26c5c4ee` + локальные изменения · Roslyn emit в памяти на .NET 11: 78 frontend и 84 CLI с существующими Debug-зависимостями — PASS. `CompilationReuseChecks.Run` на прежнем SHA — PASS. `tests/CircuitWeave.CWINT05.Cli/CompileServiceChecks.cs`, SHA-256 `185A40ADFF2898439BA5D596811BD0CFB3ED4C84CB82398A22BFE1347A9A6590`, Run — PASS. Проверены отмена до чтения и malformed async input; публикация фикстуры с v1 `producerReceipt`; `atomicReceipt` v5 / `publicationEvidence` v3 pointer pins; index substitutions; отмена после подготовки и до commit manifest (старые байты не изменились); стадии 1/3/64 и отказ 65. Первичные результаты — указанные emit и checks; полный build и реальные backend сценарии остаются открыты.
+- HB · `93ffb208` + локальные изменения · Roslyn .NET 11 emit production: 9 файлов и global usings; 4 теста и usings. `CoreHlsRequestTestHost --snapshot-store` — PASS. `Tests/CoreCSharpHlsRequestV2Tests.cs` SHA-256 `1A226D1AF53AB8E11633F94F526C140020088F476A71B8D44AF88DD29BAA67CC`; `Tests/CoreHlsRequestTestHost.cs` SHA-256 `8B8A77C38F639937A3CCF54B682CEA58A83377DE9BC89DF1DF075E44448BA35B`. Два одновременных Release читателя удерживали квоту до выхода обоих; повторный импорт старого lease отвергнут.
+
+Незакрыто: `dotnet build`, реальный Csc, CIRCT/RTL, ADC, Studio, live cancellation isolation и гонка Dispose. На будущее отдельные проверки ADC/Studio: scalar v1 → Studio identity и артефакты; сохранённый handoff с legacy receipt и v1 `producerReceipt`; мутации pin; отказ сохранить последнюю публикацию.
 
 - AD-01 / T06 · Core 50f791b5 + локальные изменения. Roslyn emit и CompileServiceChecks.Run (SHA-256 540368cbe6f208dd013906f3f208bd7940b32c8e7101c87de6d3fe17645aa732) прошли. Проверены корректная кандидатная публикация, отказы при подмене companion SHA и HWIR SHA дополнительного root и сохранение байтов manifest. Live cancellation, SDK и UIv2 остаются открыты.
 
@@ -37,5 +39,3 @@
 - Studio UIv2: отдельный текущеревизионный сквозной replay при наличии результата ADC; проверить загрузку и принятие именно опубликованных HWIR/RTL и точные artifact pins. Результат пока NotRun.
 
 
-- AD-06 · HB 11c1088d + локальные изменения. Release/Dispose отзывает lease немедленно; retained bytes остаются, пока CreateRequest использует snapshot. Roslyn emit 10 syntax trees, 444416 bytes прошёл. Concurrent replay и SDK build NotRun.
-- AD-01/04 · Core 50f791b5 + локальные изменения. CompilationResult/v1 scheduledArchitecture содержит per-root inputs/outputs, timing, resources, problemDigest и certificate assignments. Core 887167e8 + локальные изменения. Roslyn emit CLI прошёл. CompileServiceChecks отклонил ссылку RTL на HWIR с совпадающим SHA и подтвердил сохранение manifest. Сквозная scheduled-публикация и reader Studio NotRun.

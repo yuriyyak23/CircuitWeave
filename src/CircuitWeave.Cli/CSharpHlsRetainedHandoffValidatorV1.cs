@@ -141,7 +141,7 @@ internal static class CSharpHlsRetainedHandoffValidatorV1
             Require(S(h, "routeReceiptSha256") == PinSha(h["generatorRouteReceipt"]!), "Route receipt SHA join failed.");
             Require(S(Obj(h["generatorObservationBundle"]!), "routeReceiptSha256") == routeSha, "Observation bundle route receipt pin mismatch.");
             Require(S(response, "status") == "CandidateOnly", "Producer response is not CandidateOnly.");
-            JsonObject responseReceipt = Obj(response["receipt"]!);
+            JsonObject responseReceipt = ReadResponseReceipt(response, producer);
             Require(S(responseReceipt, "requestSha256").Equals(req, StringComparison.OrdinalIgnoreCase) && S(responseReceipt, "captureSha256").Equals(capture, StringComparison.OrdinalIgnoreCase) && S(responseReceipt, "producerImageSha256").Equals(image, StringComparison.OrdinalIgnoreCase) && S(responseReceipt, "producerSourceSnapshotSha256").Equals(source, StringComparison.OrdinalIgnoreCase), "Producer response identity join failed.");
             string responseCanonicalHwir = Digest(response, "hwirSha256");
             Require(S(Obj(response["atomicReceipt"]!), "sha256").Equals(atomicSha, StringComparison.OrdinalIgnoreCase), "Producer response atomic receipt pin mismatch.");
@@ -172,6 +172,7 @@ internal static class CSharpHlsRetainedHandoffValidatorV1
             VerifyZip(zip, route, routeSha);
             string loaderStatus = "EvidenceUnavailable";
             ValidatePublication(Obj(h["publication"]!), route, req, capture, image, source, atomicSha, responseCanonicalHwir, producer,
+                response.ContainsKey("schema") ? response : null,
                 handoffV3 ? h : null,
                 handoffV3 ? h["loaderReceipt"] : null, PinSha(h["producerReceipt"]!), out loaderStatus);
 
@@ -191,7 +192,7 @@ internal static class CSharpHlsRetainedHandoffValidatorV1
         }
 
         private void ValidatePublication(JsonObject publication, JsonObject route, string req, string capture, string image, string source, string atomicSha, string responseCanonicalHwir,
-            JsonObject producerReceipt,
+            JsonObject producerReceipt, JsonObject? compilationResult,
             JsonObject? handoffV3,
             JsonNode? loaderReceiptPin, string producerReceiptSha, out string loaderStatus)
         {
@@ -228,6 +229,8 @@ internal static class CSharpHlsRetainedHandoffValidatorV1
             JsonObject atomicArtifact = artifacts.Select(n => Obj(n!)).Single(a => S(a, "id") == "csharp-hls-atomic-receipt");
             string atomicPath = "publication/" + SafeRelative(S(atomicArtifact, "relativePath"));
             JsonObject atomic = ParseObject(byPath[atomicPath], "atomic receipt");
+            if (compilationResult is not null)
+                ValidateCompilationArtifacts(compilationResult, artifacts, byPath, atomic);
             string atomicRtlStatus = S(atomic, "rtlStatus");
             Require(IsSupportedAtomicRtlStatus(atomicRtlStatus),
                 "Atomic receipt RTL status is unsupported.");
@@ -274,6 +277,75 @@ internal static class CSharpHlsRetainedHandoffValidatorV1
                 loaderStatus = "SmokeObserved";
             }
             _checks.Add(new { id = "publication-manifest-and-artifact-pins", status = "Verified", canonicalHwirSha256 = canonicalHwir, previewSha256 = previewSha });
+        }
+
+        private static JsonObject ReadResponseReceipt(JsonObject response, JsonObject producer)
+        {
+            if (!response.ContainsKey("schema"))
+            {
+                Require(!response.ContainsKey("producerReceipt"), "Unversioned response contains a v1 receipt.");
+                return Obj(response["receipt"]!);
+            }
+            Require(S(response, "schema") == CSharpHlsCompilationResult.SchemaV1 && !response.ContainsKey("receipt") &&
+                S(response, "code") == "CWHLS0000" && S(response, "profileId") == "hwp-scalar-v1" &&
+                S(response, "policy") == "NotEstablished" && S(response, "verification") == "NotRun" &&
+                response["independentlyVerified"]?.GetValue<bool>() == false,
+                "Unsupported or ambiguous scalar compilation result.");
+            JsonObject receipt = Obj(response["producerReceipt"]!);
+            Require(JsonNode.DeepEquals(receipt, producer) &&
+                S(receipt, "schema") == "circuitweave.csharp-hls-receipt/v1" &&
+                S(receipt, "status") == "CandidateOnly" && S(receipt, "profileId") == S(response, "profileId"),
+                "Embedded and retained producer receipts differ.");
+            foreach (string key in new[] { "requestSha256", "snapshotSha256", "captureSha256", "companionSha256",
+                "producerImageSha256", "producerSourceSnapshotSha256", "manifestSha256" })
+                Require(Digest(response, key).Equals(Digest(receipt, key), StringComparison.OrdinalIgnoreCase),
+                    "Compilation result receipt mismatch: " + key);
+            Require(Digest(response, "studioSnapshot").Equals(Digest(receipt, "studioSnapshotSha256"), StringComparison.OrdinalIgnoreCase) &&
+                S(response, "defaultRootId") == S(Obj(receipt["designIndex"]!), "defaultRootId"),
+                "Compilation result snapshot or selected root mismatch.");
+            return receipt;
+        }
+
+        private void ValidateCompilationArtifacts(JsonObject response, JsonArray manifest,
+            IReadOnlyDictionary<string, byte[]> byPath, JsonObject atomic)
+        {
+            JsonArray rows = response["artifacts"] as JsonArray ?? throw new InvalidDataException("Missing compilation artifacts.");
+            Require(rows.Count == manifest.Count, "Compilation artifact count mismatch.");
+            var published = manifest.Select(node => Obj(node!)).ToDictionary(a => S(a, "id"), StringComparer.Ordinal);
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var node in rows)
+            {
+                JsonObject row = Obj(node!);
+                string id = S(row, "id");
+                Require(seen.Add(id) && published.ContainsKey(id), "Duplicate or unknown compilation artifact.");
+                JsonObject artifact = published[id];
+                Require(S(row, "relativePath") == S(artifact, "relativePath") &&
+                    L(row, "byteLength") == L(artifact, "byteLength") &&
+                    Digest(row, "sha256") == Digest(artifact, "sha256") &&
+                    JsonNamingPolicy.CamelCase.ConvertName(S(row, "kind")) == S(artifact, "kind"),
+                    "Compilation artifact differs from the manifest: " + id);
+            }
+            JsonObject CheckPointer(string key, string schema, string id)
+            {
+                JsonObject pointer = Obj(response[key]!);
+                Require(S(pointer, "schema") == schema && S(pointer, "artifactId") == id && published.ContainsKey(id) &&
+                    S(published[id], "kind") == "candidateRunProvenance" &&
+                    Digest(pointer, "sha256") == Digest(published[id], "sha256"), "Invalid compilation pointer: " + key);
+                return published[id];
+            }
+            CheckPointer("atomicReceipt", CSharpHlsAtomicProducerReceiptCodecV5.Schema, CSharpHlsAtomicProducerReceiptCodecV5.ArtifactId);
+            var evidenceRow = CheckPointer("publicationEvidence", CSharpHlsPublicationEvidenceCodecV3.Schema,
+                CSharpHlsPublicationEvidenceCodecV3.ArtifactId);
+            var evidence = ParseObject(byPath["publication/" + SafeRelative(S(evidenceRow, "relativePath"))], "publication evidence");
+            Require(S(atomic, "schema") == CSharpHlsAtomicProducerReceiptCodecV5.Schema &&
+                S(evidence, "schema") == CSharpHlsPublicationEvidenceCodecV3.Schema &&
+                Digest(response, "snapshotSha256") == Digest(atomic, "snapshotSha256") &&
+                Digest(response, "companionSha256") == Digest(atomic, "companionSha256"),
+                "Compilation result and atomic receipt disagree.");
+            var expected = (JsonObject)atomic.DeepClone();
+            expected.Remove("backendEmission");
+            expected["schema"] = CSharpHlsPublicationEvidenceCodecV3.Schema;
+            Require(JsonNode.DeepEquals(expected, evidence), "Publication evidence differs from the atomic receipt.");
         }
 
         internal static void ValidateProducerHwirDigestJoin(JsonObject producerReceipt, JsonObject atomicReceipt,
