@@ -200,7 +200,7 @@ version. Positive source-metadata matching is **not a behavioral PASS**.
 4. Independent target gate and source→HWIR→RTL→tool→target immutable evidence.
 
 References: [Common Cells](https://github.com/pulp-platform/common_cells),
-[AXI](https://github.com/pulp-platform/axi), [External Tools Roadmap](../roadmap/circuitweave/09_External_Tool_Adoption_2026-11-10.md),
+[AXI](https://github.com/pulp-platform/axi), [Текущее состояние](../current/STATUS.md),
 [local IP qualification](P11_IP_Provider_Qualification.md).
 
 ## Post-merge audit correction (2026-11-11)

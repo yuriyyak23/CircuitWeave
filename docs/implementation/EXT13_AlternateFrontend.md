@@ -5,8 +5,8 @@ CircuitWeave `main` `4457b4f7222b3325154365e43ca30092d0bd51d3` (original base); 
 after merged PR [#48](https://github.com/yuriyyak23/CircuitWeave/pull/48)
 and [#49](https://github.com/yuriyyak23/CircuitWeave/pull/49). The contract
 `External/AlternateFrontendContracts.cs` remains unchanged. Dependency is the
-[external tools roadmap](../roadmap/circuitweave/09_External_Tool_Adoption_2026-11-10.md),
-[G0–G8](../roadmap/circuitweave/08_Audit_Implementation_Gates.md), and existing provider scaffold.
+[Текущее состояние](../current/STATUS.md),
+[Текущее состояние](../current/STATUS.md), and existing provider scaffold.
 
 ## Upstream discovery — not four installed integrations
 

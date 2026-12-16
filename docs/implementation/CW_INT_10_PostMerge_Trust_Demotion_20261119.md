@@ -1,8 +1,8 @@
 # CW-INT-10 post-merge hardening: frozen input inventory and evidence demotion
 
 **Owner:** CircuitWeave Core / Verification S2+S6. **Backlog:** CW-INT-10,
-[11 master plan](../roadmap/circuitweave/11_Compiler_Pipeline_Automation_Master_Plan.md),
-[12 execution packages](../roadmap/circuitweave/12_CW_INT_Execution_Packages.md).
+[Текущее состояние](../current/STATUS.md),
+[Текущее состояние](../current/STATUS.md).
 **Base reviewed:** `master@26724fc70a1cb7c403aa50d8e0f41383202a22ac`
 after [CW-INT-10 PR #17](https://github.com/yuriyyak23/CircuitWeave/pull/17),
 merged 2026-11-19 15:32 UTC. This is a **small fix, not completion**.

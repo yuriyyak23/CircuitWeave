@@ -1,6 +1,6 @@
 # EXT02 — CIRCT scalar candidate and independent Verilator lint
 
-**Status: candidate-only / NOT RUN native EDA.** Base: CircuitWeave main at 4457b4f7222b3325154365e43ca30092d0bd51d3; PR #48 and #49 merged. Ownership: CIRCT backend + isolated EXT02 test/CI/docs, no edits to Studio, source admission, HWIR, ToolBridge, verification authority or common solution. Normative inputs: [External Tools Roadmap](../roadmap/circuitweave/09_External_Tool_Adoption_2026-11-10.md), [G0–G8](../roadmap/circuitweave/08_Audit_Implementation_Gates.md), merged provider scaffold and P00/P10.
+**Status: candidate-only / NOT RUN native EDA.** Base: CircuitWeave main at 4457b4f7222b3325154365e43ca30092d0bd51d3; PR #48 and #49 merged. Ownership: CIRCT backend + isolated EXT02 test/CI/docs, no edits to Studio, source admission, HWIR, ToolBridge, verification authority or common solution. Normative inputs: [Текущее состояние](../current/STATUS.md), [Текущее состояние](../current/STATUS.md), merged provider scaffold and P00/P10.
 
 ## Implemented boundary
 

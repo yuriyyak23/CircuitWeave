@@ -2,7 +2,7 @@
 
 **Owner:** CircuitWeave Core Bindings (P02); target branch `master`.
 **Initial review base:** `555672232e46cb4e8b157e2d1b1db1e873c4194e` (2026-11-19).
-**Plan:** [CW-INT-04 backlog](../roadmap/circuitweave/12_CW_INT_Execution_Packages.md) and [master plan PR #1](https://github.com/yuriyyak23/CircuitWeave/pull/1).
+**Plan:** [Текущее состояние](../current/STATUS.md) and [master plan PR #1](https://github.com/yuriyyak23/CircuitWeave/pull/1).
 
 ## Scope of this guarded slice
 

@@ -59,7 +59,7 @@ The following are proposed research checks, not implementation authorization. Pr
 | M13 ABI/CIL | Any proposed ABI layout and CIL mapping must state type, width, calling and memory semantics while preserving the existing Roslyn/HWIR path and canonical compatibility. | Refuse unsupported instructions, calling convention, layout or effects before emitting a candidate. | Pin compiler/source identity and compare an independent bounded prototype against the existing route across its declared opcode/ABI domain, with an unsupported-opcode refusal and evidence-backed justification for a separate ADR. |
 | M14 providers | Each provider lane binds executable/version, license, OS, inputs/outputs, isolation, budgets, cancellation and evidence authority. [ADR-0016](../adr/ADR-0016.md) remains proposed and does not qualify every provider. | Refuse any identity or policy mismatch, resource breach, timeout, incomplete output or unsupported evidence claim. | Run a pinned positive and negative fixture, verify output hashes and resource limits, exercise cancellation/timeout cleanup, and repeat in the declared environment before approving that provider lane. |
 
-M2–M4 and M10–M14 remain research tracks under the proposed [M0–M14 roadmap](../roadmap/circuitweave/EXTERNAL_REVIEW_MODERNIZATION_2026-11-29.md). This table creates no wire format, changes no ADR status and authorizes no implementation.
+M2–M4 and M10–M14 remain research tracks under the proposed [Текущее состояние](../current/STATUS.md). This table creates no wire format, changes no ADR status and authorizes no implementation.
 
 ## Source references
 

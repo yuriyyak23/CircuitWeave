@@ -1,6 +1,6 @@
 # P15 — Post-merge normative gap / source-of-truth audit
 
-As-of source snapshot `85c45bea27eb79acb1a3bcd1c6e2753e175b6e8e` (2026-11-10). Earlier PR #30 merged as `4e8f13a080b28ead135a4c70d2cd2d0f725c0796`, **before** the current source-tree snapshot. Its method table was pinned to `4119439...` and described subsequently merged P02–P09 implementation APIs as missing. [Updated method/test inventory](../roadmap/circuitweave/P15_Traceability.md) corrects that without treating bounded candidates as independently accepted RTL.
+As-of source snapshot `85c45bea27eb79acb1a3bcd1c6e2753e175b6e8e` (2026-11-10). Earlier PR #30 merged as `4e8f13a080b28ead135a4c70d2cd2d0f725c0796`, **before** the current source-tree snapshot. Its method table was pinned to `4119439...` and described subsequently merged P02–P09 implementation APIs as missing. [Текущее состояние](../current/STATUS.md) corrects that without treating bounded candidates as independently accepted RTL.
 
 Original detailed normative input: `HybridCPU_HWIR_Bindings_NET11_Whitebook_Roadmap_v0.2(1).zip` — **not available**. All 19 short [repo Whitebook](../whitebook/README.md) chapters have parity `UNVERIFIED_MISSING_SOURCE`. The original full v0.2 sections, their precedence/version relationships and 12 original ADRs have not been compared or invented. The [earlier architecture audit](AUDIT_2026-11-10.md) describes its historic source SHA, not a verified status at this current source snapshot.
 

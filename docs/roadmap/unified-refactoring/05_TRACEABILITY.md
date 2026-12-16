@@ -9,4 +9,4 @@
 | Request/result → Studio | Studio.Integration/CSharpHlsRequestEnvelopeReader.cs, CSharpHlsTransitionResultReader.cs; scalar Host: CircuitWeave.Studio.ToolProviders/External/CSharpHlsProducerHost |
 | Publication → Catalog | Studio.Integration/CompiledDesignCatalog.cs |
 
-Пути Core отсчитываются от CircuitWeave-main, Studio от CircuitWeave-Studio-main/src, HardwareBridge от HybridCPU Compilers/Compilers/HybridCPU_Compiler. Семантические статусы ведутся в [TODO](../../TODO.md), подробные прошлые evidence в [архиве](../../archive/2026-12-16/README.md).
+Пути Core отсчитываются от CircuitWeave-main, Studio от CircuitWeave-Studio-main/src, HardwareBridge от HybridCPU Compilers/Compilers/HybridCPU_Compiler. Семантические статусы ведутся в [TODO](../../TODO.md), подробные прошлые evidence в [Текущее состояние](../../current/STATUS.md).

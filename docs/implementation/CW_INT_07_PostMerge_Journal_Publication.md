@@ -103,5 +103,5 @@ evidence of failed unit-test assertions.
 closure qualification, CW-INT-08 genuine CIRCT candidate, CW-INT-10/11
 Golden/native independent equivalence, CW-INT-12 evidence authority,
 CW-INT-13 stateful CPU proof and CW-INT-15/16 physical target signoff.
-See the [9-seam master plan](../roadmap/circuitweave/11_Compiler_Pipeline_Automation_Master_Plan.md)
-and [CW-INT packages](../roadmap/circuitweave/12_CW_INT_Execution_Packages.md).
+See the [Текущее состояние](../current/STATUS.md)
+and [Текущее состояние](../current/STATUS.md).

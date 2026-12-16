@@ -4,7 +4,7 @@ Current execution/qualification boundaries: [STATUS](../../current/STATUS.md). E
 
 **Цель:** архитектурная карта новых декларативных extension points для существующих .NET 11 проектов CircuitWeave. Только C# интерфейсы, records и README; никаких реализаций, DI, загрузки tools, mock success и изменения текущего HWIR/verification semantics.
 
-Входные требования: [external-tool adoption roadmap](../../roadmap/circuitweave/09_External_Tool_Adoption_2026-11-10.md). Предыдущие механизмы сохраняются: `IHardwareToolBridge`, `HardwareBindingEvidenceGate`, `IHardwareVerificationLadder`, `IpLocalManifestCodec`, `CirctScalarCandidateEmitter`.
+Входные требования: [Текущее состояние](../../current/STATUS.md). Предыдущие механизмы сохраняются: `IHardwareToolBridge`, `HardwareBindingEvidenceGate`, `IHardwareVerificationLadder`, `IpLocalManifestCodec`, `CirctScalarCandidateEmitter`.
 
 | Владелец | Новая область | Для чего |
 |---|---|---|

@@ -14,7 +14,7 @@ Studio's `StudioWorkspaceLoader` validates paths, schemas and artifact identitie
 
 The CLI exposes synthetic `studio export-demo` and `studio publish-demo`, and source-specific candidate commands including `studio publish-addword` and `studio publish-working-addword`. Check current CLI help for syntax. Pinned Golden and captured working-tree revisions are distinct provenance inputs; do not substitute one for the other. Independent evidence is required for verification.
 
-For current scheduler slices see the [coverage record](../implementation/hybridcpu-repeat-admission-coverage.json) and [porting matrix](../roadmap/circuitweave/07_HybridCPU_Porting_Matrix.md). Paths under `%TEMP%` describe past runs, not durable dependencies. Full Processor, stateful scheduler and independent cycle/retire verification remain open.
+For current scheduler slices see the [coverage record](../implementation/hybridcpu-repeat-admission-coverage.json) and [Текущее состояние](../current/STATUS.md). Paths under `%TEMP%` describe past runs, not durable dependencies. Full Processor, stateful scheduler and independent cycle/retire verification remain open.
 
 Retire trace transport remains `cwstudio.retire-trace/v1` for the current strict Studio reader. Producer events with architectural lane, destination, or ordered memory effects project those fields into the existing `registerWrite` and `memoryEffects` display strings using the `cwstudio.retire-extended/v1` and `cwstudio.ordered-memory-effects/v1` markers. This keeps the manifest consumable while retaining the extra information as display text; it does not add typed columns to Studio v1 or claim retire equivalence. The producer's architectural comparator consumes typed fields before this presentation projection.
 

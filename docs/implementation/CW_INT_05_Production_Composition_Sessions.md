@@ -56,7 +56,7 @@ Resume/invalidation policy v1: every invocation creates a **new** session; stage
 
 No change to `HybridCPU-v2`, `HybridCPU-Compilers`, HardwareBridge sidecar, Studio, authoritative verification ladder, native ToolBridge, or historical `CandidateCliWorkflow`. No paired HardwareBridge PR is needed for this bounded slice. Replace integrations that previously created ad hoc `HardwareBuildSession` with `HardwareBuildSessionFactory.Create(parent, ...)` and pass the owned leaf to the existing coordinator; validate the factory marker before and after every invocation. An unowned legacy session is **not proof of an owned production workspace**; do not silently treat it as one.
 
-Related: [master plan PR #1](https://github.com/yuriyyak23/CircuitWeave/pull/1), [CW-INT packages](../roadmap/circuitweave/12_CW_INT_Execution_Packages.md), [HardwareBridge plan PR #4](https://github.com/yuriyyak23/HybridCPU-Compilers/pull/4), [P16 incomplete](P16_Processor_Traceability_20261114.md).
+Related: [master plan PR #1](https://github.com/yuriyyak23/CircuitWeave/pull/1), [Текущее состояние](../current/STATUS.md), [HardwareBridge plan PR #4](https://github.com/yuriyyak23/HybridCPU-Compilers/pull/4), [P16 incomplete](P16_Processor_Traceability_20261114.md).
 
 
 ## Post-merge continuation — externally pinned read-only replay inspection (v1)

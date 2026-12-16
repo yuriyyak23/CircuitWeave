@@ -14,4 +14,4 @@ Large logs, proof payloads and evidence may be stored outside Git. Missing files
 
 ## P15 normative provenance
 
-The 19 numbered repo pages are **short architectural adaptations**, not confirmed complete normative v0.2. Each chapter's original parity is `UNVERIFIED_MISSING_SOURCE`. See [normative gap](../architecture/NORMATIVE_GAP_P15.md) and [versioned requirement-to-method coverage](../roadmap/circuitweave/P15_Traceability.md). Scalar Golden AST candidates, RTL backend and verification adapters do not imply whole CPU equivalence.
+The 19 numbered repo pages are **short architectural adaptations**, not confirmed complete normative v0.2. Each chapter's original parity is `UNVERIFIED_MISSING_SOURCE`. See [normative gap](../architecture/NORMATIVE_GAP_P15.md) and [Текущее состояние](../current/STATUS.md). Scalar Golden AST candidates, RTL backend and verification adapters do not imply whole CPU equivalence.

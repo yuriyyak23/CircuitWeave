@@ -5,7 +5,7 @@
 ## Provenance, input and security boundary
 
 - CircuitWeave base main: 4457b4f7222b3325154365e43ca30092d0bd51d3 (merged PRs [#48](https://github.com/yuriyyak23/CircuitWeave/pull/48) and [#49](https://github.com/yuriyyak23/CircuitWeave/pull/49)).
-- Governing docs: [external-tool roadmap](../roadmap/circuitweave/09_External_Tool_Adoption_2026-11-10.md), G0–G8, existing independent verification ladder and ToolBridge ownership.
+- Governing docs: [Текущее состояние](../current/STATUS.md), G0–G8, existing independent verification ladder and ToolBridge ownership.
 - MCY upstream source **review reference only**, not an installed binary: [YosysHQ/mcy at 5a2cad0cbefceb7f23051c08348bd23128fd1046](https://github.com/YosysHQ/mcy/tree/5a2cad0cbefceb7f23051c08348bd23128fd1046).
 - Upstream formats: [MCY commands](https://mcy.readthedocs.io/en/stable/cmds.html), [configuration/logic](https://mcy.readthedocs.io/en/stable/config.html), [official mutation tutorial](https://yosyshq.readthedocs.io/projects/ap400/en/latest/).
 - Target host: .NET 11 / C# 15, repo global.json SDK 11.0.100-rc.2.26504.105. Native MCY, Yosys, interpreter, simulator and child tools **have no real installed version/hash pins in this environment**. They are not downloaded, auto-discovered or invoked.

@@ -51,7 +51,7 @@ python tools/processor-traceability/BuildFreshProcessorStudioInventory.py --repl
 3. Опубликовать неизменяемый Studio snapshot с source inventory, source map и идентификаторами; загрузка, inventory search/selection, страницы и локальный consumer harness работают. Открытый Studio runtime/build blocker: source-map relation selection не синхронизирует Inspector с выбранным HWIR узлом; Producer mapping/capture выбранной relation согласованы. Требуется повторить с чистой identity-pinned consumer сборкой и доказать reveal excerpt; Studio read-only.
 4. Для каждого реализованного среза выполнить независимые сравнения с закреплённым Golden; для состояния — cycle/retire/memory/trap трассы с reset, stall и replay. Только затем запускать полный применимый набор проверок и присваивать соответствующий статус.
 
-Текущая [матрица портирования](../roadmap/circuitweave/07_HybridCPU_Porting_Matrix.md), [машиночитаемый coverage](hybridcpu-processor-traceability-coverage.json), [последняя матрица среза](../../artifacts/processor-20261114/stage-matrix-v235-delta.json) и [протокол Studio](../architecture/Studio_Interchange.md). Исторические артефакты остаются свидетельствами конкретных запусков; их нельзя автоматически переносить на другие входные байты.
+Текущая [Текущее состояние](../current/STATUS.md), [машиночитаемый coverage](hybridcpu-processor-traceability-coverage.json), [последняя матрица среза](../../artifacts/processor-20261114/stage-matrix-v235-delta.json) и [протокол Studio](../architecture/Studio_Interchange.md). Исторические артефакты остаются свидетельствами конкретных запусков; их нельзя автоматически переносить на другие входные байты.
 
 ## Срез v223: composed page-fault delivery
 

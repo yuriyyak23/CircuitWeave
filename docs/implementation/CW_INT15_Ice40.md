@@ -1,6 +1,6 @@
 # CW-INT-15 — iCE40 HX8K CT256 acceptance-to-physical preflight
 
-Status (2026-11-19): **partial, fail-closed Core implementation**; iCE40 native synthesis/P&R/STA **BLOCKED / NOT RUN**; no physical signoff. Base `CircuitWeave/master@555672232e46cb4e8b157e2d1b1db1e873c4194e` (plan PR #1 already merged). Package: [CW-INT-15](../roadmap/circuitweave/12_CW_INT_Execution_Packages.md). Dependencies: CW-INT-08, CW-INT-12, CW-INT-14.
+Status (2026-11-19): **partial, fail-closed Core implementation**; iCE40 native synthesis/P&R/STA **BLOCKED / NOT RUN**; no physical signoff. Base `CircuitWeave/master@555672232e46cb4e8b157e2d1b1db1e873c4194e` (plan PR #1 already merged). Package: [Текущее состояние](../current/STATUS.md). Dependencies: CW-INT-08, CW-INT-12, CW-INT-14.
 
 ## Implemented owned slice (S8 input gate, no native execution)
 

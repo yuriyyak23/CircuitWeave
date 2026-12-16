@@ -4,8 +4,8 @@ Current status: [STATUS](../current/STATUS.md) and [COMPATIBILITY](../current/CO
 
 **2026-11-19.** Core-owned `master` baseline:
 `26724fc70a1cb7c403aa50d8e0f41383202a22ac` (post-merge of PR #7,
-#2, #3 and #4). [Architecture master plan](../roadmap/circuitweave/11_Compiler_Pipeline_Automation_Master_Plan.md),
-[CW-INT-04 specification](../roadmap/circuitweave/12_CW_INT_Execution_Packages.md),
+#2, #3 and #4). [Текущее состояние](../current/STATUS.md),
+[Текущее состояние](../current/STATUS.md),
 [P02 owner](P02_RESOLVER_EVIDENCE_GATE.md), [CW-INT-03 input](CW_INT_03_Strict_Bridge_Import.md).
 
 ## Why this PR exists

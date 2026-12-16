@@ -41,7 +41,7 @@ Execution in the authoring environment: **NotRun** for .NET 11 (`dotnet` is abse
 - **Scheduler/Processor:** fourth rank is undefined (three non-owner writes, four reads). HardPinned lane6 legality, store/replay, trap ordering, per-cycle memory and 4 SMT × 8 lane composition require source-authoritative external versions and qualified temporal receipts. No canonical accepted CPU top exists; P16 remains **INCOMPLETE**.
 - **Physical targets:** target observation, FPGA/ASIC signoff not attempted; structural metadata is never Physical signoff.
 
-Related: [master plan](../roadmap/circuitweave/11_Compiler_Pipeline_Automation_Master_Plan.md), [CW-INT packages](../roadmap/circuitweave/12_CW_INT_Execution_Packages.md), [P16 incomplete](P16_Processor_Traceability_20261114.md), [HardwareBridge plan PR #4](https://github.com/yuriyyak23/HybridCPU-Compilers/pull/4).
+Related: [Текущее состояние](../current/STATUS.md), [Текущее состояние](../current/STATUS.md), [P16 incomplete](P16_Processor_Traceability_20261114.md), [HardwareBridge plan PR #4](https://github.com/yuriyyak23/HybridCPU-Compilers/pull/4).
 
 
 ## Follow-up after merged #6 — hierarchical port and RAM path hardening

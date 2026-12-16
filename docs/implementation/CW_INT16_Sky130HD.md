@@ -1,7 +1,7 @@
 # CW-INT-16 — Sky130HD pinned data preflight and physical receipt refusal
 
 **Status (2026-11-19): PARTIAL / native flow BLOCKED / ASIC signoff BLOCKED.**
-This is a Core-owned incremental review slice of [CW-INT-16](../roadmap/circuitweave/12_CW_INT_Execution_Packages.md), not an implemented Sky130HD physical flow. Based on `CircuitWeave/master@555672232e46cb4e8b157e2d1b1db1e873c4194e` (planning PR [#1](https://github.com/yuriyyak23/CircuitWeave/pull/1) merged). CW-INT-14 PR #5 and CW-INT-15 PR #9 are merged as bounded slices, but isolated native ASIC execution and independent signoff remain unavailable; CW-INT-13 stateful source/RTL acceptance is not established. P16 still reports incomplete CPU. No Golden C# files or HybridCPU-Compilers files are modified.
+This is a Core-owned incremental review slice of [Текущее состояние](../current/STATUS.md), not an implemented Sky130HD physical flow. Based on `CircuitWeave/master@555672232e46cb4e8b157e2d1b1db1e873c4194e` (planning PR [#1](https://github.com/yuriyyak23/CircuitWeave/pull/1) merged). CW-INT-14 PR #5 and CW-INT-15 PR #9 are merged as bounded slices, but isolated native ASIC execution and independent signoff remain unavailable; CW-INT-13 stateful source/RTL acceptance is not established. P16 still reports incomplete CPU. No Golden C# files or HybridCPU-Compilers files are modified.
 
 ## Existing-owner integration and contract versions
 

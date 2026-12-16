@@ -19,4 +19,4 @@ At the review recorded in [status](../current/STATUS.md), production native `Emi
 - [HybridCPU-v2 frozen snapshot](https://github.com/yuriyyak23/HybridCPU-v2/tree/6946ccab9d888f7dae0a4d8e18480f436138acd9)
 - [Microsoft.UI.Reactor](https://devblogs.microsoft.com/ifdef-windows/microsoft-ui-reactor-a-c-first-way-to-build-winui-apps/)
 - [CIRCT](https://circt.llvm.org/docs/)
-- [Project roadmap](../roadmap/circuitweave/README.md)
+- [Текущее состояние](../current/STATUS.md)

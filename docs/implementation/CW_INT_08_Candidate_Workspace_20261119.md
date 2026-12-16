@@ -183,8 +183,8 @@ new CW-INT-08 evidence. No current binary exit code, current generated RTL
 SHA-256 or current mutation PASS can be asserted until the commands above
 actually execute with captured logs.
 
-**References:** [CW-INT master plan](../roadmap/circuitweave/11_Compiler_Pipeline_Automation_Master_Plan.md),
-[CW-INT dependency package](../roadmap/circuitweave/12_CW_INT_Execution_Packages.md),
+**References:** [Текущее состояние](../current/STATUS.md),
+[Текущее состояние](../current/STATUS.md),
 [Core P00](P00_CIRCT_RECOVERY.md), [P08](P08_Orchestration_Acceptance.md),
 [EXT11 isolation findings](EXT11_IsolatedFlow.md), [P16](P16_Processor_Traceability_20261114.md),
 [planning PR #1](https://github.com/yuriyyak23/CircuitWeave/pull/1),

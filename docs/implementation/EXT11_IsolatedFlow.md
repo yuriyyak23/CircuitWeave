@@ -166,7 +166,7 @@ licenses. All such decisions are **BLOCKED/UNVERIFIED** today.
 Upstream references:
 [Edalize](https://github.com/olofk/edalize),
 [FuseSoC](https://github.com/olofk/fusesoc),
-[CircuitWeave external-tools roadmap](../roadmap/circuitweave/09_External_Tool_Adoption_2026-11-10.md),
+[Текущее состояние](../current/STATUS.md),
 [tool-bridge hardening](P10_ToolBridge_Security.md).
 
 **Ready status:** reviewable data-only admission implementation and tests;

@@ -64,7 +64,7 @@ EXT01 uses a standalone executable assertion test program, as P10 does: test ent
 3. Output-file hashing and independent verification ladder remain separate authorities. Neither synthetic tool result nor source syntax can mark accepted RTL.
 4. CircuitWeave-Studio consumers, Windows platform security and unrelated modules untouched.
 
-Normative context: [external adoption roadmap](../roadmap/circuitweave/09_External_Tool_Adoption_2026-11-10.md), [provider scaffold](../architecture/external-tools/README.md), [G0-G8](../roadmap/circuitweave/08_Audit_Implementation_Gates.md), [P10 tool security](P10_ToolBridge_Security.md). This scoped PR does not claim full Whitebook parity.
+Normative context: [Текущее состояние](../current/STATUS.md), [provider scaffold](../architecture/external-tools/README.md), [Текущее состояние](../current/STATUS.md), [P10 tool security](P10_ToolBridge_Security.md). This scoped PR does not claim full Whitebook parity.
 
 ## First GitHub Actions observation (2026-11-10 UTC)
 

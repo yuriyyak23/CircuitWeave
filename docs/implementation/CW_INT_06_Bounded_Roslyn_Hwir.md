@@ -9,7 +9,7 @@ The full BehavioralMultiResultPrototype Release suite passed after the storage-l
 **Owner:** CircuitWeave Core (S4). **Status:** bounded scalar candidate frontend implemented; the general producer integration exists on current Core, while independent verification and broader language/hardware qualification remain open.
 **Base:** CircuitWeave master 555672232e46cb4e8b157e2d1b1db1e873c4194e;
 HardwareBridge master 94f59223b36659c9162620224f91349ac79fb896.
-See [execution spec](../roadmap/circuitweave/12_CW_INT_Execution_Packages.md), [master plan](../roadmap/circuitweave/11_Compiler_Pipeline_Automation_Master_Plan.md),
+See [Текущее состояние](../current/STATUS.md), [Текущее состояние](../current/STATUS.md),
 [Core plan PR #1](https://github.com/yuriyyak23/CircuitWeave/pull/1) and [Bridge plan PR #4](https://github.com/yuriyyak23/HybridCPU-Compilers/pull/4).
 
 ## Code and compatibility

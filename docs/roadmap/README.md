@@ -1,3 +1,5 @@
-# Roadmap CircuitWeave
-[Действующий единый план](unified-refactoring/README.md) · [TODO](../TODO.md) · [STATUS](../current/STATUS.md)
-[Стратегия 4.0](unified-refactoring/STRATEGY_V4.md) задаёт приоритеты Core, HardwareBridge и Studio. Архивы [circuitweave](circuitweave/README.md) и [hls-semantic-architecture](hls-semantic-architecture/README.md) сохранены по прежним путям для стабильности ссылок.
+# План развития
+
+Действующие задачи и критерии завершения ведутся в [Стратегии 4.0](unified-refactoring/STRATEGY_V4.md), [пакетах реализации](unified-refactoring/07_EXECUTION_PACKAGES.md), [TODO](../TODO.md) и [очереди проверок](../TEST_TODO.md).
+
+Фактическая интеграция и ограничения приведены в [STATUS](../current/STATUS.md).

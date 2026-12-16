@@ -126,7 +126,7 @@ was used to fetch the live master and create the Core-only diff/PR.
   are missing. Without them, changed pass outputs are research-only. No
   HardwareBridge export changes or cross-repo PR were required in this slice.
 
-References: [CW-INT-07 plan](../roadmap/circuitweave/12_CW_INT_Execution_Packages.md),
-[master plan](../roadmap/circuitweave/11_Compiler_Pipeline_Automation_Master_Plan.md),
+References: [Текущее состояние](../current/STATUS.md),
+[Текущее состояние](../current/STATUS.md),
 [CircuitWeave plan PR #1](https://github.com/yuriyyak23/CircuitWeave/pull/1),
 [HardwareBridge plan PR #4](https://github.com/yuriyyak23/HybridCPU-Compilers/pull/4).

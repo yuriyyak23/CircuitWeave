@@ -1,7 +1,7 @@
 # CW-INT-09 — Candidate artifact lifecycle and immutable publication
 
 **Scope:** CircuitWeave Core-owned publishing integration only. **Priority:** P0.
-**Plan:** [CW-INT-09 execution package](../roadmap/circuitweave/12_CW_INT_Execution_Packages.md),
+**Plan:** [Текущее состояние](../current/STATUS.md),
 [CircuitWeave plan PR #1](https://github.com/yuriyyak23/CircuitWeave/pull/1),
 [HardwareBridge plan PR #4](https://github.com/yuriyyak23/HybridCPU-Compilers/pull/4).
 **Baseline master:** `555672232e46cb4e8b157e2d1b1db1e873c4194e` on 2026-11-19;

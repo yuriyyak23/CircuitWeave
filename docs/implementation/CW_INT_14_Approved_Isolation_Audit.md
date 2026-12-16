@@ -1,6 +1,6 @@
 # CW-INT-14 — approved native EDA launch security review (partial, fail-closed)
 
-**Date:** 2026-11-19. **Owner:** CircuitWeave ToolBridge / EXT01. **Backlog:** [CW-INT-14](../roadmap/circuitweave/12_CW_INT_Execution_Packages.md). **Initial baseline:** `master@555672232e46cb4e8b157e2d1b1db1e873c4194e`; **follow-up baseline:** `master@26724fc70a1cb7c403aa50d8e0f41383202a22ac`. **Related plan:** [CircuitWeave PR #1](https://github.com/yuriyyak23/CircuitWeave/pull/1). **Dependencies:** CW-INT-01 [PR #4](https://github.com/yuriyyak23/CircuitWeave/pull/4) and CW-INT-05 [PR #10](https://github.com/yuriyyak23/CircuitWeave/pull/10) are merged, but OS isolation remains unqualified.
+**Date:** 2026-11-19. **Owner:** CircuitWeave ToolBridge / EXT01. **Backlog:** [Текущее состояние](../current/STATUS.md). **Initial baseline:** `master@555672232e46cb4e8b157e2d1b1db1e873c4194e`; **follow-up baseline:** `master@26724fc70a1cb7c403aa50d8e0f41383202a22ac`. **Related plan:** [CircuitWeave PR #1](https://github.com/yuriyyak23/CircuitWeave/pull/1). **Dependencies:** CW-INT-01 [PR #4](https://github.com/yuriyyak23/CircuitWeave/pull/4) and CW-INT-05 [PR #10](https://github.com/yuriyyak23/CircuitWeave/pull/10) are merged, but OS isolation remains unqualified.
 
 ## Implemented in this bounded slice
 

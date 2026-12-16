@@ -121,7 +121,7 @@ the optional external worktree exists. Do not waive EXT15 native No-Go.
 
 **Related:** [Core roadmap PR #1](https://github.com/yuriyyak23/CircuitWeave/pull/1),
 [HardwareBridge plan PR #4](https://github.com/yuriyyak23/HybridCPU-Compilers/pull/4),
-[CW-INT package backlog](../roadmap/circuitweave/12_CW_INT_Execution_Packages.md),
+[Текущее состояние](../current/STATUS.md),
 [P16](P16_Processor_Traceability_20261114.md).
 
 ## Current Windows/.NET runner update (2026-11-25)

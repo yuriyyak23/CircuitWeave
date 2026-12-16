@@ -28,8 +28,8 @@ Portable HWIR remains independent of CIRCT and Golden HybridCPU ISE. CIRCT is an
 
 - [Architecture and dependencies](docs/architecture/README.md)
 - [Whitebook v0.2 adaptation](docs/whitebook/README.md)
-- [Roadmap and historical milestones](docs/roadmap/README.md)
-- [External-review modernization plan](docs/roadmap/circuitweave/EXTERNAL_REVIEW_MODERNIZATION_2026-11-29.md)
+- [Strategy 4.0 and execution packages](docs/roadmap/unified-refactoring/README.md)
+- [Текущее состояние](docs/current/STATUS.md)
 - [ADRs](docs/adr/README.md)
 - [Golden ISE bindings (proposed/blocked)](samples/HybridCPU/bindings.v0.2.json)
 - [Contracts / schema](schemas/bindings.v0.2.schema.json)
