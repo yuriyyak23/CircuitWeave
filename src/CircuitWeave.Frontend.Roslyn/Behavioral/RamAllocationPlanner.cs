@@ -43,7 +43,7 @@ internal static class RamAllocationPlanner
         var wanted = opcode switch
         {
             "add,mul" or "add" => BehavioralOpcode.Add, "sub" => BehavioralOpcode.Subtract,
-            "mul" => BehavioralOpcode.Multiply, "and" => BehavioralOpcode.BitwiseAnd,
+            "mul" or "mul2" => BehavioralOpcode.Multiply, "and" => BehavioralOpcode.BitwiseAnd,
             "or" => BehavioralOpcode.BitwiseOr, "xor" => BehavioralOpcode.BitwiseXor,
             _ => throw Invalid()
         };
@@ -83,7 +83,7 @@ internal static class RamAllocationPlanner
                         var use = new RamUnitUse(inst.Result, OriginalNode(inst.Opcode, phase.Phase, position)!, phase.Phase,
                             left, right, null, null, []);
                         var bit = BigInteger.One << candidates.Count;
-                        candidates.Add(inst.Result, new(use, opcode == "add,mul" ? (inst.Opcode == BehavioralOpcode.Add ? "add" : "mul") : opcode, inst.Type, bit, ancestors));
+                        candidates.Add(inst.Result, new(use, opcode == "add,mul" ? (inst.Opcode == BehavioralOpcode.Add ? "add" : "mul") : opcode == "mul2" ? "mul" : opcode, inst.Type, bit, ancestors));
                         ancestors |= bit;
                     }
                     paths.Add(inst.Result, ancestors);
@@ -171,7 +171,7 @@ internal static class RamAllocationPlanner
                     LeftMux = j == 0 ? null : $"{prefix}0_{j}",
                     RightMux = j == 0 ? null : $"{prefix}1_{j}",
                     Consumers = uses.TryGetValue(c.Use.Result, out var consumers) ? [.. consumers] : []
-                })], opcode == "add,mul" ? group[0].Opcode : null);
+                })], opcode is "add,mul" or "mul2" ? group[0].Opcode : null, opcode == "mul2" ? new(2, 2, 3) : null);
         }).ToImmutableArray();
         if (retained is not null)
         {

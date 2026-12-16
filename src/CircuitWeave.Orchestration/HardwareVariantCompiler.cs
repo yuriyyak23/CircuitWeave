@@ -57,7 +57,7 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
         bool retainedFsm = retainedBirSha256 is { Length: 64 } && retainedBirSha256.All(char.IsAsciiHexDigitLower) &&
             analysis.Fsm is null && validation.Validated?.Design.Toolchain.HardwareLanguageProfile == HwClockedProfiles.TransactionFsm;
         if (validation.Accepted && temporalUnit is not null &&
-            (analysis.Fsm?.BirSha256 is null && !retainedFsm || temporalUnit is not ("add,mul" or "add" or "sub" or "mul" or "and" or "or" or "xor")))
+            (analysis.Fsm?.BirSha256 is null && !retainedFsm || temporalUnit is not ("mul2" or "add,mul" or "add" or "sub" or "mul" or "and" or "or" or "xor")))
             validation = Refuse("Temporal RAM sharing requires an admitted cyclic BIR and an explicit supported opcode.");
         else if (analysis.Fsm is { } fsm)
         {
