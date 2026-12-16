@@ -12,7 +12,7 @@ using Microsoft.CodeAnalysis.Operations;
 namespace CircuitWeave.Frontend.Roslyn;
 
 /// <summary>Extracts a deliberately bounded, source-pinned 1R/1W RAM transition.</summary>
-public sealed partial class BoundedRoslynHardwareFrontend
+public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysisFrontend
 {
     /// <summary>
     /// Materializes a single byte-array state parameter as executable synchronous RAM.
@@ -44,7 +44,33 @@ public sealed partial class BoundedRoslynHardwareFrontend
         IReadOnlyDictionary<int, ReadOnlyMemory<byte>> additionalImages, HardwareMemoryAliasing aliasing, HwToolchainIdentity toolchain,
         out BehavioralFunctionBoundary? projectedBoundary, CancellationToken cancellationToken = default)
     {
+        HwValidationResult result = ExtractBoundedRamCore(source, moduleName, semanticId, clockPort,
+            readDataPort, initialBytes, additionalImages, aliasing, toolchain,
+            out projectedBoundary, out HardwareRamFsmPlan? plan, deferFsm: false,
+            cancellationToken: cancellationToken);
+        return plan is null ? result : plan.Materialize(cancellationToken);
+    }
+
+    public HardwareRamAnalysis AnalyzeBoundedRam(HardwareBindingSource source, string moduleName,
+        string semanticId, string clockPort, string readDataPort, ReadOnlyMemory<byte> initialBytes,
+        IReadOnlyDictionary<int, ReadOnlyMemory<byte>> additionalImages, HardwareMemoryAliasing aliasing,
+        HwToolchainIdentity toolchain, CancellationToken cancellationToken = default)
+    {
+        HwValidationResult result = ExtractBoundedRamCore(source, moduleName, semanticId, clockPort,
+            readDataPort, initialBytes, additionalImages, aliasing, toolchain,
+            out _, out HardwareRamFsmPlan? plan, deferFsm: true,
+            cancellationToken: cancellationToken);
+        return new(result, plan);
+    }
+
+    private HwValidationResult ExtractBoundedRamCore(HardwareBindingSource source, string moduleName,
+        string semanticId, string clockPort, string readDataPort, ReadOnlyMemory<byte> initialBytes,
+        IReadOnlyDictionary<int, ReadOnlyMemory<byte>> additionalImages, HardwareMemoryAliasing aliasing,
+        HwToolchainIdentity toolchain, out BehavioralFunctionBoundary? projectedBoundary,
+        out HardwareRamFsmPlan? fsmPlan, bool deferFsm, CancellationToken cancellationToken)
+    {
         projectedBoundary = null;
+        fsmPlan = null;
         static HwValidationResult Refuse(string message, string? path = null, int? start = null, int? length = null) =>
             new(false, null, [new("CW-RAM-FE-001", HwDiagnosticSeverity.Error, message, path, start, length)]);
         cancellationToken.ThrowIfCancellationRequested();
@@ -131,6 +157,24 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     .OrderBy(parameter => parameter.Ordinal)
                     .Select(parameter => parameter.Name)
                     .ToArray();
+                if (deferFsm)
+                {
+                    BehavioralFunctionBoundary admittedBoundary = cyclicBoundary;
+                    string[] admittedPorts = orderedInputPorts.ToArray();
+                    int maximumEdges = bir.MaximumEdges;
+                    string admittedModule = moduleName, admittedSemantic = semanticId;
+                    string admittedClock = clockPort, admittedOutput = readDataPort;
+                    HwToolchainIdentity admittedToolchain = toolchain;
+                    HwSourceOrigin admittedOrigin = cyclicOrigin;
+                    fsmPlan = new HardwareRamFsmPlan(token =>
+                    {
+                        HwDesign design = Behavioral.TransactionFsmMaterializer.Build(admittedBoundary,
+                            admittedPorts, maximumEdges, admittedModule, admittedSemantic, admittedClock,
+                            admittedOutput, admittedToolchain, admittedOrigin, token);
+                        return new FailClosedHardwareIrValidator().Validate(design, token);
+                    });
+                    return new(true, null, []);
+                }
                 HwDesign cyclicDesign = Behavioral.TransactionFsmMaterializer.Build(cyclicBoundary,
                     orderedInputPorts, bir.MaximumEdges, moduleName, semanticId, clockPort, readDataPort,
                     toolchain, cyclicOrigin, cancellationToken);

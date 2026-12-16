@@ -28,6 +28,14 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 string.Join(" | ", extraction.Admission.Diagnostics.Select(d => d.Code + ": " + d.Message)));
         if (boundary is null)
             return BehavioralScheduleProjectionResult.Reject("BIR was unavailable. The legacy scalar lowering route has no scheduling projection.");
+        // The fixed-II schedule consumes only value dependencies. Do not let state or
+        // memory effects disappear when they are projected into that scalar graph.
+        // Existing admitted pure builders mark this boundary ProvenPure; an absent or
+        // unknown effect classification is not sufficient for this path.
+        if (boundary.Body.EffectStatus != BehavioralFunctionEffectStatus.ProvenPure ||
+            HasStateOrMemoryEffects(boundary))
+            return BehavioralScheduleProjectionResult.Reject(
+                "Fixed-pipeline scheduling requires a ProvenPure boundary with no state or memory effects.");
         if (boundary.Body.Blocks.Count != 1 || boundary.Body.Blocks[0].Id != boundary.Body.EntryBlock ||
             boundary.Body.BlockArguments.Count != 0 ||
             boundary.Body.Blocks[0].TerminatorKind != BehavioralTerminatorKind.Return ||
@@ -162,6 +170,13 @@ public sealed partial class BoundedRoslynHardwareFrontend
         };
         return new(projection, null) { Candidate = extraction.CandidateDesign };
     }
+
+    private static bool HasStateOrMemoryEffects(BehavioralFunctionBoundary boundary) =>
+        boundary.StateCommits.Count != 0 || boundary.StateTargets.Count != 0 ||
+        boundary.MemoryTargets.Count != 0 || boundary.MemoryAliasProofs.Count != 0 ||
+        boundary.MemoryPhis.Count != 0 || boundary.MemoryOperations.Count != 0 ||
+        boundary.MemoryBlockVersions.Count != 0 || boundary.MemoryVersionIdentities.Count != 0 ||
+        boundary.Body.Blocks.Any(block => block.Instructions.Any(instruction => instruction.EffectOrder is not null));
 
     private static string ComputeStraightLineDigest(BehavioralFunctionBoundary function)
     {

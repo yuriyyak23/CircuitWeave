@@ -28,13 +28,21 @@ public sealed class HardwareCompiler
         snapshot = snapshotSha256;
         scalar = new(frontend, new FailClosedHardwareIrValidator(), work);
         clocked = new(work, emitSystemVerilog);
+        if (frontend is IPersistentHardwareMemoryFrontend checkpointFrontend)
+            persistentMemory = new(checkpointFrontend, work);
         scheduling = new(frontend as IHardwareSchedulingFrontend ??
             throw new ArgumentException("Expected a scheduling frontend."), work);
         Memory = new(frontend as IHardwareMemoryFrontend ??
             throw new ArgumentException("Expected a memory frontend."), work);
     }
 
+    private readonly PersistentHardwareMemoryStages? persistentMemory;
     public HardwareMemoryStages Memory { get; }
+
+    public Task<MemoryBirCheckpointResult> CompileMemoryBirAsync(HardwareMemoryBirRequest input,
+        CompilerStageStore store, string? resumeSha256 = null, CancellationToken token = default) =>
+        (persistentMemory ?? throw new InvalidDataException("The RAM frontend cannot retain typed BIR."))
+            .CompileAsync(input, snapshot, request, store, resumeSha256, token);
 
     public Task<HardwareSemanticGraph> AnalyzeAsync(ImmutableArray<ScheduleRootSource> roots,
         CancellationToken token = default)
@@ -62,7 +70,7 @@ public sealed class HardwareCompiler
         Func<ScheduleProblemInput, CancellationToken, Task<ScheduleCertificate>>? solver,
         ScheduleStageStore? store = null, string? resumeScheduleSha256 = null,
         CompilerStageStore? stageStore = null, string? resumeStageSha256 = null) =>
-        new(scheduling, clocked, solver, store, resumeScheduleSha256, request, snapshot, stageStore, resumeStageSha256);
+        new(scheduling, clocked, solver, store, resumeScheduleSha256, request, snapshot, stageStore, resumeStageSha256, Memory);
 
     public async Task<CompilationResult<HardwareRootCompilation>> CompileAsync(
         HardwareSourceRequest source, HardwareBindingEntry binding, CancellationToken token = default)
@@ -91,6 +99,12 @@ public sealed class HardwareCompiler
         var run = Guid.NewGuid();
         var result = await clocked.CompileAsync(input, token).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
+        return ClockedResult(run, request, snapshot, input.Validation, result);
+    }
+
+    internal static CompilationResult<ClockedCompilationOutcome> ClockedResult(Guid run, string request,
+        string snapshot, HwValidationResult validation, ClockedCompilationOutcome result)
+    {
         var candidate = result.Candidate;
         var artifacts = ImmutableArray.CreateBuilder<CompilerArtifact>();
         if (candidate is not null)
@@ -102,7 +116,7 @@ public sealed class HardwareCompiler
         }
         return new(run, request, snapshot, candidate?.HwirSha256,
             result.Outcome, result.Diagnostics,
-            Stages(result.Outcome == CompilerOutcome.Refused ? input.Validation with { Accepted = false } : input.Validation,
+            Stages(result.Outcome == CompilerOutcome.Refused ? validation with { Accepted = false } : validation,
                 candidate?.RtlSha256 is not null, result.Outcome == CompilerOutcome.BackendFailed), artifacts.ToImmutable(), null, result);
     }
 

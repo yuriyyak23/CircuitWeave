@@ -19,7 +19,7 @@ internal sealed partial class CSharpHlsCompileService
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         bool DedicatedForwarding = false);
     private static RetainedSchedule? ReadSchedule(Dictionary<string, string> options, string requestSha256,
-        out StudioSupplementArtifact? artifact)
+        out StudioSupplementArtifact? artifact, bool clockedInterfaceOnly = false)
     {
         artifact = null;
         bool supplied = options.TryGetValue("--schedule", out var path);
@@ -50,22 +50,25 @@ internal sealed partial class CSharpHlsCompileService
         // exists. A retained certificate still takes the strict legacy admission path.
         bool constraintsOnly = schedule?.Schema == "circuitweave.schedule-constraints/v1" &&
             (options.ContainsKey("--resume-stage") || options.GetValueOrDefault("--stop-after") is "bir" or "architecture");
-        if (schedule is null || schedule.Schema != (automatic || constraintsOnly ? "circuitweave.schedule-constraints/v1" :
+        bool interfaceOnly = clockedInterfaceOnly && schedule?.Schema == "circuitweave.schedule-constraints/v1";
+        if (schedule is null || schedule.Schema != (automatic || constraintsOnly || interfaceOnly ? "circuitweave.schedule-constraints/v1" :
                 "circuitweave.retained-schedule/v1") ||
-            schedule.RequestSha256 != requestSha256 || schedule.PeriodPicoseconds <= 0 ||
+            schedule.RequestSha256 != requestSha256 || (interfaceOnly ? schedule.PeriodPicoseconds != 0 : schedule.PeriodPicoseconds <= 0) ||
             !Name(schedule.ModuleName) || !Name(schedule.ClockPort) || !Name(schedule.ResetPort) ||
             !Name(schedule.EnablePort) || schedule.OutputResetBits is not { Length: > 0 and <= 64 } ||
             schedule.OutputResetBits.Any(c => c is not ('0' or '1')) ||
             schedule.AdditionalResults is { } extra && (extra.Length is < 1 or > 15 ||
                 extra.Any(r => r is null || string.IsNullOrWhiteSpace(r.RootId) || !Name(r.OutputPort) ||
                     r.ResetBits is not { Length: > 0 and <= 64 } || r.ResetBits.Any(b => b is not ('0' or '1')))) ||
-            schedule.Timing is not { Length: >= 1 and <= 128 } || schedule.Timing.Any(x => x is null) ||
-            schedule.Resources is not { Length: >= 1 and <= 32 } || schedule.Resources.Any(x => x is null) ||
-            (automatic || constraintsOnly ? schedule.Certificate is not null :
+            (interfaceOnly ? schedule.AdditionalResults is not null || schedule.DedicatedForwarding ||
+                    schedule.Timing is not { Length: 0 } || schedule.Resources is not { Length: 0 }
+                : schedule.Timing is not { Length: >= 1 and <= 128 } || schedule.Timing.Any(x => x is null) ||
+                    schedule.Resources is not { Length: >= 1 and <= 32 } || schedule.Resources.Any(x => x is null)) ||
+            (automatic || constraintsOnly || interfaceOnly ? schedule.Certificate is not null :
                 schedule.Certificate is null || schedule.Certificate.Assignments.IsDefaultOrEmpty ||
                 schedule.Certificate.Assignments.Length > 128 || schedule.Certificate.Assignments.Any(x => x is null)))
             throw new InvalidDataException("Invalid retained schedule or request pin.");
-        string role = automatic || constraintsOnly ? "schedule-constraints" : "retained-schedule";
+        string role = interfaceOnly ? "clocked-interface-constraints" : automatic || constraintsOnly ? "schedule-constraints" : "retained-schedule";
         artifact = new(role, StudioArtifactKind.CandidateRunProvenance, role + ".json", bytes, hash);
         return schedule;
     }

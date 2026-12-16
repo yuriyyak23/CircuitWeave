@@ -2,6 +2,22 @@
 
 Действующие задачи приведены в [TODO](../TODO.md), критерии завершения — в [пакетах Стратегии 4.0](../roadmap/unified-refactoring/07_EXECUTION_PACKAGES.md), проверки — в [TEST_TODO](../TEST_TODO.md).
 
+## DEV-12A · Общий BehavioralFunctionBoundary для RAM FSM
+
+Штатный RAM frontend проецирует допущенный исходный CFG в общий `BehavioralFunctionBoundary`. В блоках передаются типизированные инструкции, упорядоченные memory effects, scalar/capture phi и per-region Memory Phi с точной таблицей исходных версий. Материализатор выбирает вход scalar phi по ребру FSM и сверяет входные и выходные версии памяти по каждому предшественнику. Roslyn operations и symbols остаются на стороне source projection. HWIR timing, completion и fail-closed admission сохраняются в действующем bounded профиле.
+
+## R4-F13 · Bounded RAM variant cutover · 16.12.2026
+
+RAM variant path now has an explicit analysis/materialization split. `HardwareMemoryStages.AnalyzeBoundedRamAsync` copies the primary and additional images and pins the source parameter list before dispatching frontend analysis. `IHardwareRamAnalysisFrontend` returns a `HardwareRamAnalysis`: bounded acyclic RAM can carry an already validated design, while cyclic RAM carries a deferred typed FSM plan. The legacy frontend fallback remains available and may materialize during analysis.
+
+`HardwareVariantCompiler.CompileRamAsync` consumes that single analysis result without resolving or analyzing the source again. It dispatches the deferred FSM plan through `MaterializeFsmAsync`, or accepts the bounded legacy RAM validation, then routes both through `HardwareClockedCompilation`. The clocked validation/publication path retains the validated `transactionTiming` contract when FSM is selected. This RAM variant path is specialized; it does not establish general multi-architecture selection or make the straight-line `CompileVariantsAsync` engine cover RAM/FSM. CandidateOnly and the bounded admission limits still apply.
+
+## Scalar architecture selection · fixed / temporal / FSM
+
+The production CLI now selects a scalar architecture over the captured common semantic graph with `--architecture fixed|temporal|fsm`; `--architecture-unit <opcode>` is required for `temporal`. `fixed` remains the default. The non-fixed scalar branch uses `CompileScalarClockedVariantAsync` and the shared architecture selection contract to materialize the temporal or transaction-FSM candidate. This is a one-root selection slice: additional semantic roots continue through the fixed path and are not jointly selected or composed with the chosen root.
+
+The proof boundary is candidate generation and validated, pinned inputs. Results remain CandidateOnly; source-to-RTL equivalence, executable/runtime behavior, timing closure and multi-root compositional correctness have not been established. Temporal scalar selection is limited to the admitted operations and clocked profile. Cyclic multi-region RAM remains available only through its bounded FSM route; it is not selected among fixed/temporal/FSM by this scalar option.
+
 ## Production compilation record · 16.12.2026
 
 Roslyn 5.9 in-memory Emit against net11.0 references succeeded on current production sources. Coverage was Contracts (10), HWIR (24), Backend.Circt (11), Frontend.Abstractions (2), Frontend.Roslyn (78), Orchestration (39), CLI (83), HardwareBridge.CSharpCapture (9), Studio Integration (76), and Studio ToolProviders (101). LibGit2Sharp HEAD observations were Core f61708481c48, Studio 3cbbb020571d, and HardwareBridge 5098433e8f79. Emit included working-tree edits.
@@ -78,6 +94,18 @@ HardwareBridge отделяет project pins от часовых leases. Пер�
 - Публикация проверяет identities и SHA артефактов до замены manifest. CandidateOnly и успешная структурная проверка не присваивают RTL независимую верификацию.
 
 ## Проверки
+
+### Persistent typed BIR RAM/FSM · 17.12.2026
+
+Roslyn Emit текущих production files без подмены прошёл для 258 файлов Core при HEAD 355a762a3d94 и изменениях рабочего дерева: Contracts 10, HWIR 24, Backend.Circt 11, Frontend.Abstractions 3, Frontend.Roslyn 85, Orchestration 42, CLI 83. Использованы reference assemblies net11.0, текущие in-memory references проверенных проектов и локальные Debug references других зависимостей. CLI fixture-mode и тестовые исходники исключены.
+
+Проверенный срез подключает typed BehavioralFunctionBoundary прямого RAM и Transaction FSM к существующему CompilerStageStore, сохраняет SHA-addressed Semantic → Bir и восстанавливает HWIR из BIR при --resume-stage. Проверка межпроцессного исполнения и совпадения результата для конкретных production-входов остаётся в TEST_TODO.
+
+### R4-F15/F18 · Контракт завершения до Host
+
+Для одобренного bounded-RAM входа Core может вернуть Transaction FSM в CandidateOnly. Нижняя граница берётся из структурного пути FSM, верхняя — из допуска исходного цикла. Core передаёт обе границы в enabled rising edges, автоматический запуск из idle, зарегистрированный out_valid и удержание при stall с приоритетом reset. Host сверяет закреплённый RAM companion и canonical HWIR, включая профиль, clock, границу и порты. Integration проверяет совпадение stdout и provenance и возвращает типизированный TransactionCompletion. LatencyCycles для FSM остаётся пустым.
+
+Roslyn Emit текущих Studio Integration (76 файлов) и ToolProviders (101 файл) прошёл без ошибок, с актуальной Integration в памяти и локальными Debug assemblies остальных зависимостей. После подключения TransactionFsmMaterializer к BehavioralFunctionBoundary Roslyn Emit на текущих исходниках без подмены прошёл в Core (252 файла): Contracts 10, HWIR 24, Backend.Circt 11, Frontend.Abstractions 2, Frontend.Roslyn 81, Orchestration 41, CLI 83. Вместе со Studio проверено 429 production-файлов. Ссылки на остальные проекты брались из локальных Debug assemblies. Тестовые исходники и CLI fixture-mode исключены, execution и SDK build не подтверждены.
 
 ### arh4_4 · Core и Host на текущих исходниках
 

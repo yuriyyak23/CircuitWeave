@@ -54,6 +54,40 @@ public sealed class HardwareMemoryStages(IHardwareMemoryFrontend frontend, IMana
             semanticId, clockPort, readDataPort, frozenImage, frozenImages, memoryAliasing, toolchain, ct), cancellationToken);
     }
 
+    public Task<HardwareRamAnalysis> AnalyzeBoundedRamAsync(HardwareBindingSource source, string moduleName,
+        string semanticId, string clockPort, string readDataPort, ReadOnlyMemory<byte> initialBytes,
+        IReadOnlyDictionary<int, ReadOnlyMemory<byte>> additionalImages, HardwareMemoryAliasing memoryAliasing,
+        HwToolchainIdentity toolchain, CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        ArgumentNullException.ThrowIfNull(source);
+        ArgumentNullException.ThrowIfNull(additionalImages);
+        ValidateImage(initialBytes, nameof(initialBytes));
+        if (additionalImages.Count > 3 || memoryAliasing != (additionalImages.Count == 0
+                ? HardwareMemoryAliasing.Unspecified : HardwareMemoryAliasing.Disjoint))
+            throw new ArgumentException("Additional RAM images require explicit disjoint storage.", nameof(additionalImages));
+        var images = new Dictionary<int, ReadOnlyMemory<byte>>();
+        foreach (var (ordinal, image) in additionalImages)
+        {
+            ValidateImage(image, nameof(additionalImages));
+            if (ordinal < 0 || !images.TryAdd(ordinal, image.ToArray()))
+                throw new ArgumentException("Expected unique nonnegative RAM ordinals.", nameof(additionalImages));
+        }
+        byte[] initial = initialBytes.ToArray();
+        var pinned = source with { ParameterTypes = Array.AsReadOnly(source.ParameterTypes.ToArray()) };
+        return managedWork.RunCpuBoundAsync(ct => frontend is IHardwareRamAnalysisFrontend analyzer
+            ? analyzer.AnalyzeBoundedRam(pinned, moduleName, semanticId, clockPort, readDataPort,
+                initial, images, memoryAliasing, toolchain, ct)
+            : images.Count == 0
+                ? new HardwareRamAnalysis(frontend.ExtractBoundedRam(pinned, moduleName, semanticId, clockPort,
+                    readDataPort, initial, toolchain, ct))
+                : new HardwareRamAnalysis(new(false, null, [new("CW-RAM-FE-001", HwDiagnosticSeverity.Error,
+                    "The RAM frontend does not support deferred analysis for multiple memory regions.")])), token);
+    }
+
+    internal Task<HwValidationResult> MaterializeFsmAsync(HardwareRamFsmPlan plan, CancellationToken token) =>
+        managedWork.RunCpuBoundAsync(plan.Materialize, token);
+
     private static void ValidateImage(ReadOnlyMemory<byte> image, string parameterName)
     {
         if (image.Length is < 2 or > 4096 || (image.Length & (image.Length - 1)) != 0)

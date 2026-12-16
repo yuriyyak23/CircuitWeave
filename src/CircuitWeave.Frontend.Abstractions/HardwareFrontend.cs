@@ -48,6 +48,31 @@ public interface IHardwareMemoryFrontend
                 initialBytes, toolchain, cancellationToken);
 }
 
+/// <summary>A source analysis either resolves a legacy RAM candidate or admits a deferred FSM plan.</summary>
+public sealed record HardwareRamAnalysis(HwValidationResult Validation, HardwareRamFsmPlan? Fsm = null);
+
+/// <summary>A reusable lowering capability over one admitted behavioral boundary.</summary>
+public sealed class HardwareRamFsmPlan(Func<CancellationToken, HwValidationResult> materialize)
+{
+    private readonly Func<CancellationToken, HwValidationResult> build =
+        materialize ?? throw new ArgumentNullException(nameof(materialize));
+
+    public HwValidationResult Materialize(CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return build(cancellationToken);
+    }
+}
+
+public interface IHardwareRamAnalysisFrontend : IHardwareMemoryFrontend
+{
+    HardwareRamAnalysis AnalyzeBoundedRam(HardwareBindingSource source, string moduleName,
+        string semanticId, string clockPort, string readDataPort, ReadOnlyMemory<byte> initialBytes,
+        IReadOnlyDictionary<int, ReadOnlyMemory<byte>> additionalImages,
+        HardwareMemoryAliasing memoryAliasing, HwToolchainIdentity toolchain,
+        CancellationToken cancellationToken = default);
+}
+
 public enum HardwareMemoryAliasing
 {
     Unspecified = 0,

@@ -78,8 +78,6 @@ internal sealed record CSharpHlsCompilationResult(CompilationResult<HlsProfileRe
         {
             var root = JsonNode.Parse(bytes) as JsonObject ?? throw new InvalidDataException("Compilation result is not a JSON object.");
             root["transactionTiming"] = JsonSerializer.SerializeToNode(TransactionTimingWire(transactionTiming));
-            root["transactionCompletion"] = JsonSerializer.SerializeToNode(clockedProfile!.TransactionCompletion,
-                new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
             bytes = JsonSerializer.SerializeToUtf8Bytes(root);
         }
         // The CLI terminates the JSON record with a newline inside the stdout budget.

@@ -1,238 +1,216 @@
-using System.Collections.Immutable;
+using System.Collections.ObjectModel;
+using System.Globalization;
 using System.Numerics;
+using System.Security.Cryptography;
+using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.FlowAnalysis;
 using Microsoft.CodeAnalysis.Operations;
 
 namespace CircuitWeave.Frontend.Roslyn.Behavioral;
 
-/// <summary>Projects an admitted transaction BIR into the shared typed behavioral boundary.</summary>
+/// <summary>Projects a source-admitted transaction into the common typed CFG.</summary>
 internal static class TransactionBoundaryProjector
 {
     internal static BehavioralFunctionBoundary Build(TransactionFsmBir bir, IMethodSymbol method,
         CancellationToken ct)
     {
-        ArgumentNullException.ThrowIfNull(bir);
-        ArgumentNullException.ThrowIfNull(method);
-        ct.ThrowIfCancellationRequested();
-        if (bir.Blocks.IsDefaultOrEmpty || bir.Blocks.Length > 64 || bir.Regions.IsDefaultOrEmpty ||
-            bir.Regions.Length > 4 || !bir.Blocks.Any(block => block.Ordinal == bir.Entry))
-            throw new InvalidDataException("Transaction BIR is outside the admitted projection bounds.");
-
-        string BlockId(int ordinal) => ordinal == bir.Entry ? "entry" : "b" + ordinal.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        var blocksByOrdinal = bir.Blocks.ToDictionary(block => block.Ordinal);
-        var successors = bir.Blocks.ToDictionary(block => block.Ordinal, block =>
-            new[] { block.OnTrue, block.OnFalse }.Where(target => target.HasValue)
-                .Select(target => target!.Value).Distinct().ToArray());
-        if (successors.Values.SelectMany(value => value).Any(target => !blocksByOrdinal.ContainsKey(target)))
-            throw new InvalidDataException("Transaction BIR has an edge to an unknown block.");
-        var predecessors = bir.Blocks.ToDictionary(block => block.Ordinal, _ => new HashSet<int>());
-        foreach (var pair in successors)
-            foreach (int target in pair.Value) predecessors[target].Add(pair.Key);
-
-        ILocalSymbol[] locals = bir.Blocks.SelectMany(block => block.Operations)
-            .SelectMany(Descendants).OfType<ILocalReferenceOperation>().Select(reference => reference.Local)
-            .Concat(bir.Blocks.SelectMany(block => block.Operations).SelectMany(Descendants)
-                .OfType<IVariableDeclaratorOperation>().Select(declaration => declaration.Symbol))
-            .Concat(bir.Blocks.SelectMany(block => block.Operations).SelectMany(Descendants)
-                .OfType<IIncrementOrDecrementOperation>().Select(increment => increment.Target)
-                .OfType<ILocalReferenceOperation>().Select(reference => reference.Local))
-            .Distinct(SymbolEqualityComparer.Default).Cast<ILocalSymbol>()
-            .OrderBy(local => local.DeclaringSyntaxReferences.FirstOrDefault()?.Span.Start ?? int.MaxValue).ToArray();
-        var localTypes = locals.ToDictionary(local => local, local => Scalar(local.Type), SymbolEqualityComparer.Default);
-        var blockArguments = new List<BehavioralBlockArgument>();
-        var incomingLocalValues = new Dictionary<(ILocalSymbol Local, int Block), string>();
-        var entryInitialValues = new Dictionary<ILocalSymbol, string>(SymbolEqualityComparer.Default);
-        int freshLocal = 0;
-        foreach (ILocalSymbol local in locals)
+        string BlockId(int ordinal) => ordinal == bir.Entry ? "entry" : $"b{ordinal.ToString(CultureInfo.InvariantCulture)}";
+        var predecessors = bir.Blocks.ToDictionary(b => b.Ordinal, _ => new SortedSet<int>());
+        foreach (var block in bir.Blocks)
         {
-            string initial = "local_initial_" + freshLocal++;
-            entryInitialValues.Add(local, initial);
-            foreach (var block in bir.Blocks)
-            {
-                string id = "local_phi_" + BlockId(block.Ordinal) + "_" + freshLocal.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                incomingLocalValues.Add((local, block.Ordinal), id);
-                var incoming = new Dictionary<string, string>(StringComparer.Ordinal);
-                if (block.Ordinal == bir.Entry)
-                    incoming.Add("$entry", initial);
-                foreach (int predecessor in predecessors[block.Ordinal].OrderBy(value => value))
-                    incoming.Add(BlockId(predecessor), "local_exit_" + BlockId(predecessor) + "_" + (freshLocal - 1));
-                blockArguments.Add(new(id, BlockId(block.Ordinal), localTypes[local], incoming));
-            }
+            if (block.OnTrue is int yes) predecessors[yes].Add(block.Ordinal);
+            if (block.OnFalse is int no) predecessors[no].Add(block.Ordinal);
         }
+        if (predecessors[bir.Entry].Count != 0)
+            throw new InvalidDataException("The transaction preheader must have no executable predecessors.");
 
-        var parameters = method.Parameters.Where(parameter => !bir.Regions.Any(region =>
-            SymbolEqualityComparer.Default.Equals(region.Parameter, parameter))).ToArray();
-        var parameterMap = parameters.Select((parameter, index) => (parameter, index))
-            .ToDictionary(pair => pair.parameter, pair => "arg_" + pair.index.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                SymbolEqualityComparer.Default);
-        var instructionsByBlock = bir.Blocks.ToDictionary(block => block.Ordinal, _ => new List<BehavioralInstruction>());
-        var exitsByBlock = new Dictionary<(ILocalSymbol Local, int Block), string>();
-        var memory = new TransactionBoundaryMemoryProjection(bir);
-        int nextValue = 0;
-        foreach (var block in bir.Blocks.OrderBy(block => block.Ordinal))
+        ILocalSymbol[] locals = bir.Blocks.SelectMany(block => block.Operations.Concat(
+                block.BranchValue is { } value ? [value] : Array.Empty<IOperation>()))
+            .SelectMany(op => op.DescendantsAndSelf()).Select(op => op switch
+            {
+                ILocalReferenceOperation use => use.Local,
+                IVariableDeclaratorOperation declaration => declaration.Symbol,
+                _ => null
+            }).OfType<ILocalSymbol>().Distinct<ILocalSymbol>(SymbolEqualityComparer.Default)
+            .OrderBy(local => local.DeclaringSyntaxReferences.FirstOrDefault()?.Span.Start ?? int.MaxValue)
+            .ToArray();
+        var captureTypes = new Dictionary<CaptureId, BehavioralScalarType>();
+        var captureOrder = new List<CaptureId>();
+        var captureDefinitions = bir.Blocks.ToDictionary(block => block.Ordinal, _ => new HashSet<CaptureId>());
+        foreach (var block in bir.Blocks)
+        foreach (var capture in block.Operations.SelectMany(op => op.DescendantsAndSelf()).OfType<IFlowCaptureOperation>())
+        {
+            var type = Scalar(capture.Value.Type);
+            if (captureTypes.TryAdd(capture.Id, type)) captureOrder.Add(capture.Id);
+            else if (captureTypes[capture.Id] != type)
+                throw new InvalidDataException("Transaction capture definitions disagree about their type.");
+            captureDefinitions[block.Ordinal].Add(capture.Id);
+        }
+        // A capture is an incoming SSA value only if every path defines it.
+        // Start from the top of the must-definition lattice, with entry empty.
+        var captureInputs = bir.Blocks.ToDictionary(block => block.Ordinal, block =>
+            block.Ordinal == bir.Entry ? new HashSet<CaptureId>() : captureOrder.ToHashSet());
+        bool changed;
+        do
         {
             ct.ThrowIfCancellationRequested();
-            string blockId = BlockId(block.Ordinal);
-            memory.Begin(blockId);
-            var instructions = instructionsByBlock[block.Ordinal];
-            var values = new Dictionary<ILocalSymbol, string>(SymbolEqualityComparer.Default);
-            foreach (ILocalSymbol local in locals)
-                values.Add(local, incomingLocalValues[(local, block.Ordinal)]);
-            var arguments = new Dictionary<IParameterSymbol, string>(parameterMap, SymbolEqualityComparer.Default);
-            var captures = new Dictionary<CaptureId, (string Value, BehavioralScalarType Type)>();
-            int order = 0;
-            string Emit(BehavioralOpcode opcode, IReadOnlyList<string> operands, BehavioralScalarType type,
-                IOperation operation, BigInteger? constant, int? ordinal, BehavioralConversionKind? conversion)
+            changed = false;
+            foreach (var block in bir.Blocks.Where(block => block.Ordinal != bir.Entry))
             {
-                string result = "tx_v" + nextValue++.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                instructions.Add(new(result, opcode, operands.ToArray(), type, constant,
+                var input = captureInputs[block.Ordinal];
+                int previousCount = input.Count;
+                foreach (int pred in predecessors[block.Ordinal])
+                    input.RemoveWhere(id => !captureInputs[pred].Contains(id) && !captureDefinitions[pred].Contains(id));
+                changed |= input.Count != previousCount;
+            }
+        } while (changed);
+        string CapturePhi(int ordinal, int capture) => $"capture_{BlockId(ordinal)}_{capture}";
+        string Phi(int ordinal, int local) => $"phi_{BlockId(ordinal)}_{local}";
+        var parameters = method.Parameters.Where(p => !bir.Regions.Any(r =>
+            SymbolEqualityComparer.Default.Equals(r.Parameter, p))).ToArray();
+        var ordinals = new Dictionary<IParameterSymbol, int>(SymbolEqualityComparer.Default);
+        for (int i = 0; i < parameters.Length; i++) ordinals.Add(parameters[i], i);
+        var blocks = new List<BehavioralFunctionBodyBlock>();
+        var selectors = new List<BehavioralFunctionResultSelector>();
+        var exits = new Dictionary<int, string[]>();
+        var captureExits = new Dictionary<int, Dictionary<CaptureId, (string Value, BehavioralScalarType Type)>>();
+        var memory = new TransactionBoundaryMemoryProjection(bir);
+        int nextValue = 0;
+        string Fresh() => "tx_v" + (nextValue++).ToString(CultureInfo.InvariantCulture);
+
+        foreach (var block in bir.Blocks)
+        {
+            ct.ThrowIfCancellationRequested();
+            string id = BlockId(block.Ordinal);
+            memory.Begin(id);
+            var instructions = new List<BehavioralInstruction>();
+            var values = new Dictionary<ILocalSymbol, string>(SymbolEqualityComparer.Default);
+            var arguments = new Dictionary<IParameterSymbol, string>(SymbolEqualityComparer.Default);
+            var captures = new Dictionary<CaptureId, (string Value, BehavioralScalarType Type)>();
+            for (int i = 0; i < captureOrder.Count; i++)
+                if (captureInputs[block.Ordinal].Contains(captureOrder[i]))
+                    captures.Add(captureOrder[i], (CapturePhi(block.Ordinal, i), captureTypes[captureOrder[i]]));
+            int order = 0;
+            var location = method.DeclaringSyntaxReferences.Single().GetSyntax(ct);
+            var source = new BehavioralOrigin(location.SyntaxTree.FilePath, location.SpanStart, location.Span.Length);
+            string Emit(BehavioralOpcode opcode, IReadOnlyList<string> operands, BehavioralScalarType type,
+                IOperation operation, BigInteger? bits, int? ordinal, BehavioralConversionKind? conversion)
+            {
+                string result = Fresh();
+                if (opcode == BehavioralOpcode.Argument && operation is IParameterReferenceOperation parameter)
+                    ordinal = ordinals[parameter.Parameter];
+                instructions.Add(new(result, opcode, Array.AsReadOnly(operands.ToArray()), type, bits,
                     new(operation.Syntax.SyntaxTree.FilePath, operation.Syntax.SpanStart, operation.Syntax.Span.Length),
                     ordinal, conversion) { EffectOrder = order++ });
                 return result;
             }
-            string Read(IArrayElementReferenceOperation element)
+            for (int i = 0; i < locals.Length; i++)
             {
-                string index = element.Indices is [var one] ? lowerer!.Lower(one) :
-                    throw new InvalidDataException("Transaction memory access must have one index.");
-                string result = "tx_memread" + nextValue++.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                memory.Read(element, index, result, order++);
+                string value = Phi(block.Ordinal, i);
+                if (block.Ordinal == bir.Entry)
+                {
+                    value = Fresh();
+                    instructions.Add(new(value, BehavioralOpcode.Constant, [], Scalar(locals[i].Type),
+                        BigInteger.Zero, source) { EffectOrder = order++ });
+                }
+                values.Add(locals[i], value);
+            }
+
+            BehavioralScalarExpressionLowerer? lowerer = null;
+            string Lower(IOperation operation) => lowerer!.Lower(operation);
+            string Address(IArrayElementReferenceOperation array) => array.Indices is [var index]
+                ? Lower(index) : throw new InvalidDataException("Transaction memory requires one index.");
+            string Read(IArrayElementReferenceOperation array)
+            {
+                string index = Address(array), result = Fresh();
+                memory.Read(array, index, result, order++);
                 return result;
             }
-            var lowerer = new BehavioralScalarExpressionLowerer(Emit, values, arguments, ct, captures,
-                loadMemory: Read);
-            void Assign(ILocalSymbol local, string value)
-            {
-                if (Scalar(local.Type) != instructionsType(value, instructions, localTypes, incomingLocalValues, local, block.Ordinal))
-                    throw new InvalidDataException("Transaction local assignment changes its scalar type.");
-                values[local] = value;
-            }
-            foreach (IOperation operation in block.Operations)
+            lowerer = new(Emit, values, arguments, ct, captures, loadMemory: Read);
+
+            void Statement(IOperation operation)
             {
                 ct.ThrowIfCancellationRequested();
                 switch (operation)
                 {
-                    case IExpressionStatementOperation { Operation: ISimpleAssignmentOperation { IsRef: false,
-                        Target: ILocalReferenceOperation target } assignment }:
-                        Assign(target.Local, lowerer.Lower(assignment.Value));
+                    case IExpressionStatementOperation statement:
+                        Statement(statement.Operation);
                         break;
-                    case IExpressionStatementOperation { Operation: ISimpleAssignmentOperation { IsRef: false,
-                        Target: IArrayElementReferenceOperation element } assignment }:
-                    {
-                        string index = element.Indices is [var one] ? lowerer.Lower(one) :
-                            throw new InvalidDataException("Transaction memory access must have one index.");
-                        string value = lowerer.Lower(assignment.Value);
-                        memory.Write(element, index, value, order++);
+                    case ISimpleAssignmentOperation { IsRef: false, Target: ILocalReferenceOperation target } assign:
+                        values[target.Local] = Lower(assign.Value);
                         break;
-                    }
-                    case IExpressionStatementOperation { Operation: IIncrementOrDecrementOperation
-                        { Kind: OperationKind.Increment, IsChecked: false, OperatorMethod: null,
-                            Target: ILocalReferenceOperation target } }:
-                        string current = values[target.Local];
-                        string oneValue = Emit(BehavioralOpcode.Constant, [], Scalar(target.Type!), operation,
-                            BigInteger.One, null, null);
-                        Assign(target.Local, Emit(BehavioralOpcode.Add, [current, oneValue], Scalar(target.Type!), operation,
-                            null, null, null));
+                    case ISimpleAssignmentOperation { IsRef: false, Target: IArrayElementReferenceOperation array } store:
+                        string index = Address(array), value = Lower(store.Value);
+                        memory.Write(array, index, value, order++);
+                        break;
+                    case IIncrementOrDecrementOperation { Kind: OperationKind.Increment, IsChecked: false,
+                        OperatorMethod: null, Target: ILocalReferenceOperation target }:
+                        var type = Scalar(target.Local.Type);
+                        string one = Emit(BehavioralOpcode.Constant, [], type, operation, BigInteger.One, null, null);
+                        values[target.Local] = Emit(BehavioralOpcode.Add, [values[target.Local], one], type,
+                            operation, null, null, null);
+                        break;
+                    case IVariableDeclaratorOperation { Initializer.Value: { } initializer } declaration:
+                        values[declaration.Symbol] = Lower(initializer);
                         break;
                     case IVariableDeclarationGroupOperation or IVariableDeclarationOperation:
-                        VisitDeclaration(operation, lowerer, Assign);
+                        foreach (var child in operation.ChildOperations) Statement(child);
                         break;
                     case IFlowCaptureOperation capture:
-                        captures.Add(capture.Id, (lowerer.Lower(capture.Value), Scalar(capture.Value.Type!)));
+                        captures[capture.Id] = (Lower(capture.Value), Scalar(capture.Value.Type));
                         break;
                     default:
                         throw new InvalidDataException($"Unsupported transaction operation {operation.Kind}.");
                 }
             }
-            var blockInstructions = instructions;
-            foreach (ILocalSymbol local in locals)
-                exitsByBlock.Add((local, block.Ordinal), values[local]);
-            // Patch the preallocated phi maps with exact predecessor exit values.
-            for (int i = 0; i < blockArguments.Count; i++)
+            foreach (var operation in block.Operations) Statement(operation);
+
+            string? branch = block.BranchValue is { } branchValue ? Lower(branchValue) : null;
+            var frozen = instructions.AsReadOnly();
+            if (block.IsReturn && branch is not null)
             {
-                BehavioralBlockArgument argument = blockArguments[i];
-                if (argument.BlockId != blockId) continue;
-                ILocalSymbol local = locals.Single(item => incomingLocalValues[(item, block.Ordinal)] == argument.Id);
-                var incoming = new Dictionary<string, string>(StringComparer.Ordinal);
-                if (block.Ordinal == bir.Entry) incoming.Add("$entry", entryInitialValues[local]);
-                foreach (int predecessor in predecessors[block.Ordinal].OrderBy(value => value))
-                    incoming.Add(BlockId(predecessor), exitsByBlock.TryGetValue((local, predecessor), out string? exitValue)
-                        ? exitValue : "local_exit_" + BlockId(predecessor) + "_" + locals.IndexOf(local));
-                blockArguments[i] = argument with { IncomingByPredecessor = incoming };
+                selectors.Add(new(0, id, branch));
+                blocks.Add(new(id, frozen, BehavioralTerminatorKind.Return, null, null, null, [branch]));
             }
+            else if (block.OnTrue is int yes && block.OnFalse is int no && branch is not null)
+                blocks.Add(new(id, frozen, BehavioralTerminatorKind.ConditionalBranch, branch, BlockId(yes), BlockId(no), []));
+            else if (block.OnTrue is int next && block.OnFalse is null && branch is null)
+                blocks.Add(new(id, frozen, BehavioralTerminatorKind.Branch, null, BlockId(next), null, []));
+            else
+                throw new InvalidDataException("Invalid transaction terminator.");
             memory.End();
+            captureExits.Add(block.Ordinal, captures);
+            exits.Add(block.Ordinal, locals.Select(local => values[local]).ToArray());
         }
 
-        var bodyBlocks = new List<BehavioralFunctionBodyBlock>();
-        var selectors = new List<BehavioralFunctionResultSelector>();
-        foreach (var block in bir.Blocks.OrderBy(block => block.Ordinal))
-        {
-            string id = BlockId(block.Ordinal);
-            if (block.IsReturn)
+        var blockArguments = new List<BehavioralBlockArgument>();
+        foreach (var block in bir.Blocks.Where(block => block.Ordinal != bir.Entry))
+            for (int i = 0; i < locals.Length; i++)
+                blockArguments.Add(new(Phi(block.Ordinal, i), BlockId(block.Ordinal), Scalar(locals[i].Type),
+                    new ReadOnlyDictionary<string, string>(predecessors[block.Ordinal].ToDictionary(
+                        BlockId, pred => exits[pred][i], StringComparer.Ordinal))));
+
+        foreach (var block in bir.Blocks.Where(block => block.Ordinal != bir.Entry))
+            for (int i = 0; i < captureOrder.Count; i++)
             {
-                if (block.BranchValue is null) throw new InvalidDataException("Transaction return has no value.");
-                string result = lowerReturn(block.Ordinal, block.BranchValue);
-                selectors.Add(new(0, id, result));
-                bodyBlocks.Add(new(id, instructionsByBlock[block.Ordinal], BehavioralTerminatorKind.Return,
-                    null, null, null, [result]));
+                CaptureId capture = captureOrder[i];
+                if (!captureInputs[block.Ordinal].Contains(capture)) continue;
+                blockArguments.Add(new(CapturePhi(block.Ordinal, i), BlockId(block.Ordinal), captureTypes[capture],
+                    new ReadOnlyDictionary<string, string>(predecessors[block.Ordinal].ToDictionary(
+                        BlockId, pred => captureExits[pred][capture].Value, StringComparer.Ordinal))));
             }
-            else if (block.OnTrue is int yes && block.OnFalse is int no && block.BranchValue is { } condition)
-            {
-                string predicate = lowerReturn(block.Ordinal, condition);
-                bodyBlocks.Add(new(id, instructionsByBlock[block.Ordinal], BehavioralTerminatorKind.ConditionalBranch,
-                    predicate, BlockId(yes), BlockId(no), []));
-            }
-            else if (block.OnTrue is int next && block.OnFalse is null)
-                bodyBlocks.Add(new(id, instructionsByBlock[block.Ordinal], BehavioralTerminatorKind.Branch,
-                    null, BlockId(next), null, []));
-            else throw new InvalidDataException("Transaction block has an unsupported terminator.");
-        }
-        var boundary = new BehavioralFunctionBoundary(method.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
-            string.Empty,
-            Array.AsReadOnly(parameters.Select(parameter => new BehavioralFunctionParameter(parameter.Ordinal,
-                Scalar(parameter.Type))).ToArray()),
-            Array.AsReadOnly([new BehavioralFunctionResult(0, "return", Scalar(method.ReturnType))]),
-            Array.AsReadOnly(selectors.ToArray()),
-            new(BlockId(bir.Entry), Array.AsReadOnly(bodyBlocks.ToArray()), Array.AsReadOnly(blockArguments.ToArray()),
-                BehavioralFunctionEffectStatus.ExplicitStateTransition));
-        return memory.Attach(boundary);
-
-        string lowerReturn(int ordinal, IOperation operation)
-        {
-            // Return/branch expressions are lowered in a dedicated pass only when the block has no trailing
-            // operations. Build() records those values below through the operation cache.
-            if (terminatorValues.TryGetValue((ordinal, operation), out string? value)) return value;
-            throw new InvalidDataException("Transaction terminator expression was not projected.");
-        }
+        var syntax = method.DeclaringSyntaxReferences.Single().GetSyntax(ct);
+        string semanticSha = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(
+            syntax.SyntaxTree.GetText(ct).ToString())));
+        return memory.Attach(new BehavioralFunctionBoundary(
+            method.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat), semanticSha,
+            Array.AsReadOnly(parameters.Select((p, i) => new BehavioralFunctionParameter(i, Scalar(p.Type))).ToArray()),
+            [new(0, "return", Scalar(method.ReturnType))], selectors.AsReadOnly(),
+            new("entry", blocks.AsReadOnly(), blockArguments.AsReadOnly(), BehavioralFunctionEffectStatus.ExplicitStateTransition)));
     }
 
-    private static IEnumerable<IOperation> Descendants(IOperation operation)
-    {
-        yield return operation;
-        foreach (IOperation child in operation.ChildOperations)
-            foreach (IOperation nested in Descendants(child)) yield return nested;
-    }
-
-    private static BehavioralScalarType Scalar(ITypeSymbol type) =>
-        RoslynBehavioralScalarBuilder.ScalarType(type) ?? throw new InvalidDataException("Transaction value is not a built-in scalar.");
-
-    private static BehavioralScalarType instructionsType(string value, List<BehavioralInstruction> instructions,
-        Dictionary<ILocalSymbol, BehavioralScalarType> localTypes,
-        Dictionary<(ILocalSymbol Local, int Block), string> blockValues, ILocalSymbol local, int block)
-    {
-        if (localTypes.TryGetValue(local, out var type) && blockValues[(local, block)] == value) return type;
-        return instructions.LastOrDefault(instruction => instruction.Result == value)?.Type ??
-            throw new InvalidDataException("Transaction value type is unavailable.");
-    }
-
-    private static void VisitDeclaration(IOperation operation, BehavioralScalarExpressionLowerer lowerer,
-        Action<ILocalSymbol, string> assign)
-    {
-        if (operation is IVariableDeclaratorOperation { Initializer.Value: { } value } declaration)
-        {
-            assign(declaration.Symbol, lowerer.Lower(value));
-            return;
-        }
-        foreach (IOperation child in operation.ChildOperations) VisitDeclaration(child, lowerer, assign);
-    }
+    private static BehavioralScalarType Scalar(ITypeSymbol? type) =>
+        RoslynBehavioralScalarBuilder.ScalarType(type) ??
+            throw new InvalidDataException("Transaction value is not a built-in scalar.");
 }

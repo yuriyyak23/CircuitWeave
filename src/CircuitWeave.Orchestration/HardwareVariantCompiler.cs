@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.Text.Json;
 using CircuitWeave.Contracts;
+using CircuitWeave.Frontend;
 using CircuitWeave.HWIR;
 using CircuitWeave.Verification.Scheduling;
 
@@ -24,14 +25,128 @@ public sealed record HardwareVariantResult(CompilerStageGraph Stages,
     public string? ArchitectureId => Stages.Keys.SingleOrDefault(k => k.Step == CompilerStep.Architecture)?.Digest;
 }
 
-/// <summary>One analyzed root set can feed multiple independent fixed-II physical implementations.</summary>
+public enum HardwareClockedVariantKind { FixedPipeline, Temporal, TransactionFsm }
+public sealed record HardwareClockedVariantSelection(HardwareClockedVariantKind Kind, string? TemporalUnit = null);
+
+public sealed record HardwareArchitectureCompilation(CompilationResult<HardwareVariantResult>? Scheduled,
+    CompilationResult<ClockedCompilationOutcome>? Clocked);
+
+/// <summary>Selects physical implementations from pinned frontend projections.</summary>
 public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
     HardwareClockedCompilation clocked,
     Func<ScheduleProblemInput, CancellationToken, Task<ScheduleCertificate>>? solve,
     ScheduleStageStore? store = null, string? resumeScheduleSha256 = null,
     string? expectedRequest = null, string? expectedSnapshot = null,
-    CompilerStageStore? stageStore = null, string? resumeStageSha256 = null)
+    CompilerStageStore? stageStore = null, string? resumeStageSha256 = null, HardwareMemoryStages? memory = null)
 {
+    /// <summary>Selects a RAM implementation from one source analysis without resolving the source again.</summary>
+    public async Task<CompilationResult<ClockedCompilationOutcome>> CompileRamAsync(HardwareRamAnalysis analysis,
+        bool emitRtl, CancellationToken token = default)
+    {
+        ArgumentNullException.ThrowIfNull(analysis);
+        token.ThrowIfCancellationRequested();
+        var run = Guid.NewGuid();
+        string requestPin = expectedRequest ?? throw new InvalidOperationException("RAM variants require an admitted request.");
+        string snapshotPin = expectedSnapshot ?? throw new InvalidOperationException("RAM variants require an admitted snapshot.");
+        HwValidationResult validation = analysis.Validation;
+        HwValidationResult Refuse(string message) => new(false, null,
+            [.. validation.Diagnostics, new("CW-RAM-VARIANT-001", HwDiagnosticSeverity.Error, message)]);
+        if (analysis.Fsm is { } fsm)
+        {
+            if (!validation.Accepted || validation.Validated is not null || memory is null)
+                validation = Refuse("Expected one admitted deferred RAM FSM input.");
+            else
+            {
+                try
+                {
+                    validation = await memory.MaterializeFsmAsync(fsm, token).ConfigureAwait(false);
+                    if (validation.Accepted &&
+                        validation.Validated?.Design.Toolchain.HardwareLanguageProfile != HwClockedProfiles.TransactionFsm)
+                        validation = Refuse("The RAM FSM strategy returned a different hardware profile.");
+                }
+                catch (Exception ex) when (ex is InvalidDataException or ArgumentException or InvalidOperationException)
+                {
+                    token.ThrowIfCancellationRequested();
+                    validation = Refuse(ex.Message);
+                }
+            }
+        }
+        else if (validation.Accepted &&
+            validation.Validated?.Design.Toolchain.HardwareLanguageProfile is not
+                (HwClockedProfiles.BoundedRam1R1W or HwClockedProfiles.TransactionFsm))
+            validation = Refuse("The RAM variant requires an admitted bounded RAM or FSM candidate.");
+
+        var result = await clocked.CompileAsync(new(validation, emitRtl), token).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
+        return HardwareCompiler.ClockedResult(run, requestPin, snapshotPin, validation, result);
+    }
+
+    /// <summary>Compiles one architecture from a previously analyzed graph.</summary>
+    public async Task<HardwareArchitectureCompilation> CompileArchitectureAsync(HardwareSemanticGraph graph,
+        HardwareVariantRequest request, HardwareClockedVariantSelection selection, CancellationToken token = default)
+    {
+        ArgumentNullException.ThrowIfNull(selection);
+        if (selection.Kind == HardwareClockedVariantKind.FixedPipeline)
+        {
+            if (selection.TemporalUnit is not null)
+                throw new InvalidDataException("Fixed-pipeline selection cannot specify a temporal unit.");
+            return new(await CompileAsync(graph, request, token).ConfigureAwait(false), null);
+        }
+        return new(null, await CompileScalarClockedVariantAsync(graph, request, selection, token).ConfigureAwait(false));
+    }
+
+    /// <summary>Uses the canonical scalar projection of the same admitted BIR as fixed scheduling.</summary>
+    private async Task<CompilationResult<ClockedCompilationOutcome>> CompileScalarClockedVariantAsync(
+        HardwareSemanticGraph graph, HardwareVariantRequest request, HardwareClockedVariantSelection selection,
+        CancellationToken token = default)
+    {
+        ArgumentNullException.ThrowIfNull(graph);
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(selection);
+        token.ThrowIfCancellationRequested();
+        string requestPin = expectedRequest ?? throw new InvalidOperationException("Clocked variants require an admitted request.");
+        string snapshotPin = expectedSnapshot ?? throw new InvalidOperationException("Clocked variants require an admitted snapshot.");
+        var run = Guid.NewGuid();
+        static HwValidationResult Refuse(string message) => new(false, null,
+            [new("CW-CLOCKED-VARIANT-001", HwDiagnosticSeverity.Error, message)]);
+        HwValidationResult validation;
+        if (graph.InputsId != snapshotPin || request.SnapshotSha256 != snapshotPin ||
+            request.Constraints.RequestSha256 != requestPin || request.SemanticContract != graph.SemanticContract ||
+            request.Policy != "CandidateOnly" || graph.Sources is not [{ Candidate: { } design }] ||
+            request.Constraints.AdditionalResults.IsDefaultOrEmpty == false || request.Constraints.PeriodPicoseconds != 0 ||
+            !request.Constraints.Timing.IsEmpty || !request.Constraints.Resources.IsEmpty ||
+            request.Certificate is not null || request.DedicatedForwarding || request.StopAfter is not null ||
+            stageStore is not null || store is not null || resumeStageSha256 is not null || resumeScheduleSha256 is not null)
+            validation = Refuse("Clocked variants require one admitted scalar root and clock/reset/enable constraints without a fixed schedule.");
+        else if (selection.Kind switch
+        {
+            HardwareClockedVariantKind.TransactionFsm => selection.TemporalUnit is not null,
+            HardwareClockedVariantKind.Temporal => selection.TemporalUnit is not ("add" or "sub" or "mul" or "and" or "or" or "xor"),
+            _ => true
+        })
+            validation = Refuse("Expected a transaction FSM or an explicitly qualified shared temporal unit.");
+        else
+        {
+            try
+            {
+                validation = await scheduling.BuildScalarTransactionAsync(design, request.Constraints, request.ModuleName,
+                    selection.Kind == HardwareClockedVariantKind.TransactionFsm, token).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is InvalidDataException or ArgumentException or InvalidOperationException)
+            {
+                token.ThrowIfCancellationRequested();
+                validation = Refuse(ex.Message);
+            }
+        }
+
+        var outcome = await clocked.CompileAsync(new(validation, request.EmitRtl)
+        {
+            TemporalUnit = selection.TemporalUnit
+        }, token).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
+        return HardwareCompiler.ClockedResult(run, requestPin, snapshotPin, validation, outcome);
+    }
+
     internal sealed record Checkpoint(ScheduleCertificate? Certificate, byte[]? Hwir,
         string[]? Ports, string[]? Nodes, byte[]? Rtl = null, byte[]? Semantic = null,
         byte[]? Architecture = null, string? ArchitectureInputs = null);

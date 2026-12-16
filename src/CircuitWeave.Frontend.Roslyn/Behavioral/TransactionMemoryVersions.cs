@@ -1,0 +1,73 @@
+namespace CircuitWeave.Frontend.Roslyn.Behavioral;
+
+/// <summary>Checks the exact version chain per bank and predecessor before register allocation.</summary>
+internal static class TransactionMemoryVersions
+{
+    internal static void Check(BehavioralFunctionBoundary boundary, CancellationToken token)
+    {
+        var body = boundary.Body;
+        var predecessors = body.Blocks.ToDictionary(block => block.Id,
+            _ => new HashSet<string>(StringComparer.Ordinal), StringComparer.Ordinal);
+        foreach (var block in body.Blocks)
+            foreach (var next in new[] { block.TrueTarget, block.FalseTarget }.OfType<string>())
+                predecessors[next].Add(block.Id);
+        var targets = boundary.MemoryTargets.Select(target => target.Id).ToHashSet(StringComparer.Ordinal);
+        var states = boundary.MemoryBlockVersions.ToDictionary(row => (row.BlockId, row.TargetId));
+        var phis = boundary.MemoryPhis.ToDictionary(phi => (phi.BlockId, phi.TargetId));
+        var effects = boundary.MemoryOperations.ToLookup(effect => (effect.BlockId, effect.TargetId));
+        var identities = boundary.MemoryVersionIdentities.ToDictionary(id => (id.TargetId, id.Version), id => id.SourceVersionId);
+        if (states.Count != targets.Count * body.Blocks.Count ||
+            phis.Keys.Any(key => !states.ContainsKey(key)) ||
+            effects.Any(group => !states.ContainsKey(group.Key)) ||
+            identities.Keys.Any(key => !targets.Contains(key.TargetId) || key.Version < 0) ||
+            boundary.MemoryVersionIdentities.Select(row => (row.TargetId, row.SourceVersionId)).Distinct().Count() != identities.Count)
+            throw new InvalidDataException("Transaction memory versions must bind exact typed blocks and targets.");
+
+        foreach (var target in boundary.MemoryTargets)
+        {
+            string Source(int version) => identities.TryGetValue((target.Id, version), out var identity) &&
+                !string.IsNullOrWhiteSpace(identity) ? identity :
+                    throw new InvalidDataException("Transaction memory version lacks its source identity.");
+            var definitions = new HashSet<int> { target.CurrentVersion };
+            if (Source(target.CurrentVersion) != "mem_v0")
+                throw new InvalidDataException("Transaction initial memory version disagrees with source SSA.");
+            foreach (var block in body.Blocks)
+            {
+                token.ThrowIfCancellationRequested();
+                var key = (block.Id, target.Id);
+                var state = states[key];
+                var pred = predecessors[block.Id];
+                var incoming = pred.ToDictionary(id => id, id => states[(id, target.Id)].ExitVersion, StringComparer.Ordinal);
+                int current = state.EntryVersion;
+                if (phis.TryGetValue(key, out var phi))
+                {
+                    if (pred.Count < 2 || phi.OutputVersion != current || Source(current) != "mem_phi_" + block.Id ||
+                        !definitions.Add(current) || !pred.SetEquals(phi.IncomingByPredecessor.Keys) ||
+                        incoming.Any(row => phi.IncomingByPredecessor[row.Key] != row.Value))
+                        throw new InvalidDataException("Memory phi must bind every exact predecessor exit version.");
+                }
+                else if (block.Id == body.EntryBlock
+                    ? pred.Count != 0 || current != target.CurrentVersion
+                    : pred.Count == 0 || incoming.Values.Any(version => version != current))
+                    throw new InvalidDataException("Memory entry version differs from its predecessor versions.");
+
+                foreach (var effect in effects[key].OrderBy(effect => effect.Order))
+                {
+                    if (effect.InputVersion != current)
+                        throw new InvalidDataException("Memory effect input version differs from the active version.");
+                    if (effect is BehavioralMemoryWriteOperation write)
+                    {
+                        if (!definitions.Add(write.OutputVersion) ||
+                            !Source(write.OutputVersion).StartsWith("mem_write_", StringComparison.Ordinal))
+                            throw new InvalidDataException("Memory write must define its own source SSA version.");
+                        current = write.OutputVersion;
+                    }
+                }
+                if (current != state.ExitVersion)
+                    throw new InvalidDataException("Memory exit version differs from the last executed effect.");
+            }
+            if (!definitions.SetEquals(identities.Keys.Where(id => id.TargetId == target.Id).Select(id => id.Version)))
+                throw new InvalidDataException("Transaction memory has missing or orphan version definitions.");
+        }
+    }
+}
