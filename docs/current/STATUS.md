@@ -195,3 +195,7 @@ The grouping is profile-specific. The list reports latency and II deltas against
 - **§17.** Для clocked и scheduled пути `OpenPartialHwir` проверяет отдельный HWIR при BackendFailed. CLI сообщает digest и publication=NotRun, в том числе при сравнении forwarding. Изолированный non-clocked backend вне этого среза.
 - **Компиляция.** Roslyn Emit 19 production-сборок Core, сеанс 39673. Точный охват и digest записаны в TEST_TODO. Исполнение не проверялось.
 
+
+## upd6 §34 · Совместное выделение ADD и MUL
+
+CLI принимает `--architecture temporal --architecture-unit add,mul` для cyclic RAM/FSM. Architecture v3 сохраняет общий BIR pin и opcode каждой физической FU в комбинированном плане. HWIR lowering и publication проверяют привязки. `ram-allocation.json` сохраняет операции, фазы, mux и потребителей по каждой FU. Одиночный opcode сохраняет прежнее представление. Текущий алгоритм обрабатывает ADD перед MUL, проверяет зависимости всего выбранного набора и отказывает, если не нашёл независимую пару для каждого opcode. Проверки исполнения записаны в TEST_TODO.
