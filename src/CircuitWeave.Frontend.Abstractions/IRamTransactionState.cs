@@ -7,6 +7,7 @@ namespace CircuitWeave.Frontend;
 public interface IRamTransactionState
 {
     string BirSha256 { get; }
+    RamLoopBound LoopBound { get; }
     string? NextBlock { get; }
     int EnabledEdges { get; }
     int MaximumEnabledEdges { get; }

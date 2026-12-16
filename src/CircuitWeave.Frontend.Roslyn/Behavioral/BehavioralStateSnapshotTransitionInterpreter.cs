@@ -5,7 +5,7 @@ namespace CircuitWeave.Frontend.Roslyn.Behavioral;
 /// <summary>
 /// Executes the bounded, pure scalar subset of a typed BIR state transition against one
 /// immutable snapshot, then delegates the selected return's atomic write to the snapshot
-/// committer. This diagnostic interpreter defines no clock or timing profile.
+/// committer. StartTransaction handles the clocked, single-backedge memory profile.
 /// </summary>
 internal static partial class BehavioralStateSnapshotTransitionInterpreter
 {

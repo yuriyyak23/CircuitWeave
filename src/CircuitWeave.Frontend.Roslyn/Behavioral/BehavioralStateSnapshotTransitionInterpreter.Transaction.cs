@@ -13,7 +13,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
         TransactionMemoryVersions.Check(boundary, token);
         var memory = boundary.MemoryOperations.ToLookup(e => e.BlockId, StringComparer.Ordinal);
         var blocks = boundary.Body.Blocks.ToDictionary(b => b.Id, StringComparer.Ordinal);
-        var program = new TransactionProgram(boundary, pin, maximum, blocks,
+        var program = new TransactionProgram(boundary, TransactionLoopBound.Derive(boundary, pin, maximum), blocks,
             blocks.Values.ToDictionary(b => b.Id, b => TransactionBlockOrder.Create(b, memory[b.Id]),
                 StringComparer.Ordinal),
             boundary.Body.BlockArguments.ToLookup(p => p.BlockId, StringComparer.Ordinal),
@@ -26,7 +26,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
         return program.Reset();
     }
 
-    private sealed record TransactionProgram(BehavioralFunctionBoundary Boundary, string Pin, int Maximum,
+    private sealed record TransactionProgram(BehavioralFunctionBoundary Boundary, RamLoopBound Bound,
         Dictionary<string, BehavioralFunctionBodyBlock> Blocks, Dictionary<string, TransactionBlockOrder> Orders,
         ILookup<string, BehavioralBlockArgument> Arguments,
         Dictionary<(string, string), BehavioralMemoryPhi> Phis,
@@ -40,8 +40,9 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
         bool OutValid, byte Result, ImmutableDictionary<string, RamBankSnapshot> Banks,
         ImmutableArray<ulong> Inputs, string? Predecessor, Dictionary<string, ulong>? Previous) : IRamTransactionState
     {
-        public string BirSha256 => Program.Pin;
-        public int MaximumEnabledEdges => Program.Maximum;
+        public RamLoopBound LoopBound => Program.Bound;
+        public string BirSha256 => LoopBound.BirSha256;
+        public int MaximumEnabledEdges => LoopBound.MaximumEnabledEdges;
 
         public IRamTransactionState RisingEdge(bool reset, bool enable, ReadOnlySpan<ulong> inputs,
             CancellationToken token = default)
@@ -66,7 +67,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                     banks.ToImmutable(), sampled, null, null);
             }
 
-            if (EnabledEdges >= Program.Maximum)
+            if (EnabledEdges >= MaximumEnabledEdges)
                 throw new InvalidDataException("Transaction exceeded its enabled-edge budget.");
             var block = Program.Blocks[NextBlock];
             var values = new Dictionary<string, ulong>(StringComparer.Ordinal);
@@ -165,7 +166,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                     block.TrueTarget is { } yes && block.FalseTarget is { } no => Read(condition) == 0 ? no : yes,
                 _ => throw new InvalidDataException("Invalid transaction terminator.")
             };
-            if (edges >= Program.Maximum || !Program.Blocks.ContainsKey(next))
+            if (edges >= MaximumEnabledEdges || !Program.Blocks.ContainsKey(next))
                 throw new InvalidDataException("Transaction cannot complete within its enabled-edge budget.");
             return new TransactionState(Program, next, edges, false, Result, banks.ToImmutable(), Inputs, block.Id, values);
         }

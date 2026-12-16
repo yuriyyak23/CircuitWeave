@@ -1,0 +1,126 @@
+using CircuitWeave.Frontend;
+
+namespace CircuitWeave.Frontend.Roslyn.Behavioral;
+
+/// <summary>Reconstructs the induction argument from SSA, independently of source syntax.
+/// Called after TransactionMemoryVersions.Check. Removing the unique latch edge leaves
+/// increasing block ordinals, so each of at most bound+1 segments visits each block once.</summary>
+internal static class TransactionLoopBound
+{
+    internal static RamLoopBound Derive(BehavioralFunctionBoundary boundary, string pin, int maximum)
+    {
+        static InvalidDataException Invalid() => new("Transaction BIR does not establish the declared loop bound.");
+        var body = boundary.Body;
+        if (body.Blocks.Count is < 2 or > 64 || body.Blocks[0].Id != body.EntryBlock)
+            throw Invalid();
+        var blocks = body.Blocks.ToDictionary(b => b.Id, StringComparer.Ordinal);
+        var phases = body.Blocks.Select((b, i) => new RamControlPhase(b.Id, i + 1, b.TrueTarget, b.FalseTarget))
+            .ToDictionary(p => p.Block, StringComparer.Ordinal);
+        var predecessors = blocks.Keys.ToDictionary(id => id, _ => new HashSet<string>(StringComparer.Ordinal));
+        var back = new List<(string From, string To)>();
+        int returns = 0;
+        foreach (var b in body.Blocks)
+        {
+            switch (b.TerminatorKind)
+            {
+                case BehavioralTerminatorKind.Return when b.TrueTarget is null && b.FalseTarget is null:
+                    returns++;
+                    break;
+                case BehavioralTerminatorKind.Branch when b.TrueTarget is not null && b.FalseTarget is null:
+                case BehavioralTerminatorKind.ConditionalBranch when b.TrueTarget is not null &&
+                    b.FalseTarget is not null && b.TrueTarget != b.FalseTarget:
+                    break;
+                default: throw Invalid();
+            }
+            foreach (string next in new[] { b.TrueTarget, b.FalseTarget }.OfType<string>())
+            {
+                if (!predecessors.TryGetValue(next, out var incoming) || !incoming.Add(b.Id)) throw Invalid();
+                if (phases[next].Phase <= phases[b.Id].Phase) back.Add((b.Id, next));
+            }
+        }
+        if (returns != 1 || back is not [var edge] || edge.To == body.EntryBlock ||
+            predecessors[edge.To].Count != 2 || predecessors.Any(p => p.Key != body.EntryBlock && p.Value.Count == 0))
+            throw Invalid();
+        string preheader = predecessors[edge.To].Single(id => id != edge.From);
+        var header = blocks[edge.To];
+        var latch = blocks[edge.From];
+        if (header.TerminatorKind != BehavioralTerminatorKind.ConditionalBranch ||
+            header.TrueTarget is null || header.FalseTarget is null || latch.TerminatorKind != BehavioralTerminatorKind.Branch)
+            throw Invalid();
+
+        // Every path to the latch must first take the true comparison edge.
+        var reachable = new HashSet<string>(StringComparer.Ordinal) { body.EntryBlock };
+        foreach (var block in body.Blocks)
+        {
+            if (!reachable.Contains(block.Id)) continue;
+            if (block.Id == latch.Id) throw Invalid();
+            if (block.Id != header.Id && block.TrueTarget is { } yes) reachable.Add(yes);
+            if (block.FalseTarget is { } no) reachable.Add(no);
+        }
+        if (!reachable.Contains(header.Id)) throw Invalid();
+
+        BehavioralInstruction Definition(BehavioralFunctionBodyBlock block, string id) =>
+            block.Instructions.SingleOrDefault(i => i.Result == id) ?? throw Invalid();
+        var comparison = Definition(header, header.Condition ?? throw Invalid());
+        if (comparison.Opcode != BehavioralOpcode.LessThan || comparison.Operands is not [var left, var right] ||
+            !comparison.Type.IsBoolean) throw Invalid();
+        var arguments = body.BlockArguments.ToDictionary(p => (p.BlockId, p.Id));
+        if (!arguments.TryGetValue((header.Id, left), out var induction) ||
+            induction.Type is not { Width: 32, IsSigned: true } ||
+            !predecessors[header.Id].SetEquals(induction.IncomingByPredecessor.Keys)) throw Invalid();
+        var initial = Definition(blocks[preheader], induction.IncomingByPredecessor[preheader]);
+        var increment = Definition(latch, induction.IncomingByPredecessor[latch.Id]);
+        if (initial.Opcode != BehavioralOpcode.Constant || initial.ConstantBits != 0 || initial.Type != induction.Type ||
+            increment.Opcode != BehavioralOpcode.Add || increment.Type != induction.Type ||
+            increment.Operands is not [var carried, var oneId]) throw Invalid();
+        var one = Definition(latch, oneId);
+        if (one.Opcode != BehavioralOpcode.Constant || one.ConstantBits != 1 || one.Type != induction.Type)
+            throw Invalid();
+
+        // Prove that the increment consumes the unchanged induction value on every path.
+        var seen = new HashSet<(string, string)>();
+        void CheckCarry(string block, string id)
+        {
+            if (block == header.Id)
+            {
+                if (id != induction.Id) throw Invalid();
+                return;
+            }
+            if (!seen.Add((block, id))) return;
+            if (!arguments.TryGetValue((block, id), out var phi) || phi.Type != induction.Type ||
+                phi.IncomingByPredecessor.Count == 0 ||
+                !predecessors[block].SetEquals(phi.IncomingByPredecessor.Keys)) throw Invalid();
+            foreach (var incoming in phi.IncomingByPredecessor) CheckCarry(incoming.Key, incoming.Value);
+        }
+        CheckCarry(latch.Id, carried);
+        var bound = Definition(header, right);
+        if (bound.Type != induction.Type) throw Invalid();
+        int? input = null;
+        int iterations;
+        if (bound.Opcode == BehavioralOpcode.Constant && bound.ConstantBits is { } bits && bits > 0 && bits <= 256)
+            iterations = (int)bits;
+        else if (bound is { Opcode: BehavioralOpcode.Convert, ConversionKind: BehavioralConversionKind.ZeroExtend,
+                     Operands: [var source] } && Definition(header, source) is { Opcode: BehavioralOpcode.Argument,
+                     ArgumentOrdinal: int ordinal, Type: { Width: 8, IsSigned: false } } argument &&
+                 (uint)ordinal < (uint)boundary.Parameters.Count && boundary.Parameters[ordinal].Type == argument.Type)
+        {
+            input = ordinal;
+            iterations = byte.MaxValue;
+        }
+        else throw Invalid();
+        if (maximum != 1 + (iterations + 1) * blocks.Count) throw Invalid();
+
+        var banks = boundary.MemoryTargets.Select(t =>
+        {
+            var phi = boundary.MemoryPhis.SingleOrDefault(p => p.BlockId == header.Id && p.TargetId == t.Id)
+                ?? throw Invalid();
+            var effects = boundary.MemoryOperations.Where(e => e.TargetId == t.Id);
+            return new RamLoopBank(t.Id, phi.OutputVersion, phi.IncomingByPredecessor[preheader],
+                phi.IncomingByPredecessor[latch.Id], effects.OfType<BehavioralMemoryReadOperation>().Count(),
+                effects.OfType<BehavioralMemoryWriteOperation>().Count());
+        });
+        return new(pin, body.EntryBlock, header.Id, latch.Id, preheader, induction.Id, initial.Result,
+            increment.Result, comparison.Result, input, iterations, maximum,
+            [.. body.Blocks.Select(b => phases[b.Id])], [.. banks]);
+    }
+}

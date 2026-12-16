@@ -1,0 +1,111 @@
+using System.Collections.Immutable;
+using CircuitWeave.Contracts;
+using CircuitWeave.Frontend;
+using CircuitWeave.HWIR;
+
+namespace CircuitWeave.Orchestration;
+
+/// <summary>Control witness for one validated candidate. Does not attest RTL or data equivalence.</summary>
+public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string RequestSha256,
+    string SnapshotSha256, RamArchitectureMetrics Architecture, string HwirSha256, string? RtlSha256,
+    string CompareNode, string InductionRegister, string IncrementNode, string CompletionEdge,
+    string Clock, string Enable, ImmutableArray<string> SharedUnits)
+{
+    internal static RamControlBinding Bind(RamLoopBound loop, ClockedCandidate candidate,
+        string request, string snapshot, RamArchitectureMetrics architecture)
+    {
+        static InvalidDataException Invalid() => new("Transaction control differs from the BIR loop witness.");
+        var design = candidate.OpenDesign();
+        if (candidate.TransactionTiming is not { } timing || timing.MaximumEnabledEdges != loop.MaximumEnabledEdges ||
+            design.Design.Toolchain.HardwareLanguageProfile != HwClockedProfiles.TransactionFsm ||
+            design.Design.Modules is not [var module] || architecture.BirSha256 != loop.BirSha256 ||
+            architecture.HwirSha256 != candidate.HwirSha256 || !architecture.MatchesDesign(module) ||
+            !HardwareBuildSession.IsSha256(request) || !HardwareBuildSession.IsSha256(snapshot))
+            throw Invalid();
+
+        // TransactionFsmValidator already established reset/enable, one-hot edge reductions,
+        // complementary guards and registered completion. Match that topology to BIR blocks.
+        var nodes = module.Nodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
+        var phases = loop.Phases.ToDictionary(p => p.Block, StringComparer.Ordinal);
+        int Phase(string block) => phases[block].Phase;
+        string Edge(int from, int to) => $"cw_edge_{from}_{to}";
+        var expected = new HashSet<string>(StringComparer.Ordinal) { Edge(0, Phase(loop.Entry)) };
+        var incoming = loop.Phases.ToDictionary(p => p.Phase, _ => new List<int>());
+        string? completion = null;
+        foreach (var p in loop.Phases)
+        {
+            if (p.TrueTarget is null)
+            {
+                completion = Edge(p.Phase, 0);
+                expected.Add(completion);
+            }
+            foreach (string next in new[] { p.TrueTarget, p.FalseTarget }.OfType<string>())
+            {
+                expected.Add(Edge(p.Phase, Phase(next)));
+                incoming[Phase(next)].Add(p.Phase);
+            }
+        }
+        if (completion is null || !expected.SetEquals(nodes.Keys.Where(id => id.StartsWith("cw_edge_", StringComparison.Ordinal))) ||
+            nodes["cw_done"] is not HwRegisterNode done || done.NextValue != completion)
+            throw Invalid();
+
+        int header = Phase(loop.Header), latch = Phase(loop.Latch);
+        string trueEdge = Edge(header, Phase(phases[loop.Header].TrueTarget!));
+        if (nodes[trueEdge] is not HwMuxNode guard ||
+            nodes[guard.WhenTrue] is not HwOperationNode { Opcode: "lt_signed", Operands: [var induction, var bound] } compare ||
+            nodes[induction] is not HwRegisterNode { Type.Width: 32 })
+            throw Invalid();
+        bool Constant(string id, int n) => nodes[id] is HwConstantNode { Type.Width: 32 } c &&
+            c.BitPattern == Convert.ToString(n, 2).PadLeft(32, '0');
+        if (loop.BoundInput is int ordinal)
+        {
+            if (nodes[bound] is not HwOperationNode { Opcode: "bitcast", Operands: [var extended] } ||
+                nodes[extended] is not HwOperationNode { Opcode: "zext", Operands: [var value] } ||
+                value != $"cw_arg_{ordinal}" || nodes[value] is not HwRegisterNode { Type.Width: 8 } ||
+                loop.MaximumIterations != byte.MaxValue) throw Invalid();
+        }
+        else if (!Constant(bound, loop.MaximumIterations)) throw Invalid();
+
+        // Resolve mux chains only for one known active edge or phase. An unknown
+        // predicate must never be treated as false when establishing the bound.
+        string Select(string id, string active, bool phase)
+        {
+            int remaining = nodes.Count;
+            while (nodes[id] is HwMuxNode mux)
+            {
+                if (--remaining < 0 || (phase
+                    ? !mux.Condition.StartsWith("cw_pc_", StringComparison.Ordinal) || nodes[mux.Condition] is not HwRegisterNode
+                    : !expected.Contains(mux.Condition))) throw Invalid();
+                id = mux.Condition == active ? mux.WhenTrue : mux.WhenFalse;
+            }
+            return id;
+        }
+        string PhiInput(string id, int from, int to)
+        {
+            if (nodes[id] is not HwRegisterNode register || !id.StartsWith("cw_phi_", StringComparison.Ordinal))
+                throw Invalid();
+            return Select(register.NextValue, Edge(from, to), false);
+        }
+        if (!Constant(PhiInput(induction, Phase(loop.Preheader), header), 0)) throw Invalid();
+        string increment = PhiInput(induction, latch, header);
+        if (nodes[increment] is not HwOperationNode { Opcode: "add", Operands: [var prior, var stride] } ||
+            !Constant(Select(stride, $"cw_pc_{latch}", true), 1)) throw Invalid();
+        var visited = new HashSet<(int, string)>();
+        void CheckCarry(int phase, string id)
+        {
+            if (phase == header)
+            {
+                if (id != induction) throw Invalid();
+                return;
+            }
+            if (!visited.Add((phase, id))) return;
+            if (incoming[phase].Count == 0) throw Invalid();
+            foreach (int from in incoming[phase]) CheckCarry(from, PhiInput(id, from, phase));
+        }
+        CheckCarry(latch, Select(prior, $"cw_pc_{latch}", true));
+        return new("circuitweave.ram-loop-bound/v1", loop, request, snapshot, architecture,
+            candidate.HwirSha256, candidate.RtlSha256, compare.Id, induction, increment, completion,
+            timing.ClockPort, timing.EnablePort,
+            [.. nodes.Keys.Where(id => id.StartsWith("cw_ram_shared_fu", StringComparison.Ordinal)).Order(StringComparer.Ordinal)]);
+    }
+}

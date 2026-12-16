@@ -13,6 +13,8 @@ public sealed record ClockedCompilationRequest(HwValidationResult Validation, bo
 }
 public sealed record ClockedCompilationOutcome(ClockedCandidate? Candidate, ImmutableArray<HwDiagnostic> Diagnostics)
 {
+    public RamControlBinding? LoopBound { get; internal init; }
+    public RamArchitectureMetrics? RamArchitecture { get; internal init; }
     public CompilerOutcome Outcome { get; internal init; } =
         Candidate is null ? CompilerOutcome.Refused : CompilerOutcome.CandidateOnly;
 }

@@ -41,7 +41,8 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
 {
     /// <summary>Selects a RAM implementation from one source analysis without resolving the source again.</summary>
     public async Task<CompilationResult<ClockedCompilationOutcome>> CompileRamAsync(HardwareRamAnalysis analysis,
-        bool emitRtl, CancellationToken token = default, string? temporalUnit = null, string? retainedBirSha256 = null)
+        bool emitRtl, CancellationToken token = default, string? temporalUnit = null, string? retainedBirSha256 = null,
+        IRamTransactionState? retainedReference = null)
     {
         ArgumentNullException.ThrowIfNull(analysis);
         token.ThrowIfCancellationRequested();
@@ -81,33 +82,41 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
                 (HwClockedProfiles.BoundedRam1R1W or HwClockedProfiles.TransactionFsm))
             validation = Refuse("The RAM variant requires an admitted bounded RAM or FSM candidate.");
 
-        if (validation.Accepted && (temporalUnit is not null || analysis.Fsm is not null) &&
+        if (validation.Accepted && (retainedFsm || temporalUnit is not null || analysis.Fsm is not null) &&
             (validation.Validated?.Design.Modules is not [var module] ||
              !HasRamSharedUnits(module, temporalUnit)))
             validation = Refuse("The RAM FSM did not implement the requested shared functional unit.");
 
         var result = await clocked.CompileAsync(new(validation, emitRtl), token).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
+        string? bir = analysis.Fsm?.BirSha256 ?? (retainedFsm ? retainedBirSha256 : null);
+        if (bir is not null && result is { Outcome: CompilerOutcome.CandidateOnly, Candidate: { } candidate })
+        {
+            var architecture = RamArchitectureMetrics.Read(candidate.OpenDesign().Design.Modules.Single(),
+                bir, candidate.HwirSha256, temporalUnit);
+            var reference = analysis.Fsm?.ReferenceState ?? (retainedFsm ? retainedReference : null);
+            try
+            {
+                result = result with
+                {
+                    RamArchitecture = architecture,
+                    LoopBound = reference is null ? null : RamControlBinding.Bind(reference.LoopBound,
+                        candidate, requestPin, snapshotPin, architecture)
+                };
+            }
+            catch (InvalidDataException ex)
+            {
+                token.ThrowIfCancellationRequested();
+                validation = Refuse(ex.Message);
+                result = new(null, [.. validation.Diagnostics]);
+            }
+        }
+        token.ThrowIfCancellationRequested();
         return HardwareCompiler.ClockedResult(run, requestPin, snapshotPin, validation, result);
     }
 
-    /// <summary>Checks the complete reserved FU namespace, including the dedicated strategy.</summary>
-    public static bool HasRamSharedUnits(HwModule module, string? opcode)
-    {
-        const string prefix = "cw_ram_shared_fu";
-        var ids = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var node in module.Nodes)
-        {
-            if (node.Id != prefix && !node.Id.StartsWith(prefix + "_", StringComparison.Ordinal)) continue;
-            if (opcode is null || node is not HwOperationNode op || op.Opcode != opcode ||
-                !ids.Add(node.Id)) return false;
-        }
-        if (opcode is null) return true;
-        if (!ids.Contains(prefix)) return false;
-        for (int index = 1; index < ids.Count; index++)
-            if (!ids.Contains($"{prefix}_{index}")) return false;
-        return true;
-    }
+    internal static bool HasRamSharedUnits(HwModule module, string? opcode) =>
+        RamArchitectureMetrics.Matches(module, opcode, out _, out _);
     /// <summary>Compiles one architecture from a previously analyzed graph.</summary>
     public async Task<HardwareArchitectureCompilation> CompileArchitectureAsync(HardwareSemanticGraph graph,
         HardwareVariantRequest request, HardwareClockedVariantSelection selection, CancellationToken token = default)

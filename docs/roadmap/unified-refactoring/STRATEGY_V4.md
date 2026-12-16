@@ -18,6 +18,7 @@ AD-01–07 идентифицируют решения предложения. �
 
 1. DEV-04/05 и DEV-24. CLI packed, RAM, explicit-clocked и scheduled consumers открывают typed `CompilationResult` через `OpenClockedPublication`, проверяя outcome, request/snapshot pins и HWIR/artifact digests. Publication остаётся отдельной операцией для допустимого immutable domain result; внешнее admission и runtime lifecycle не подтверждены.
 2. DEV-01–03, DEV-09 и DEV-19. Свести исполняемые операции состояния и памяти в общий BIR, связать их идентификаторы с Architecture Model, провести типизированные адрес, данные и guard до синтеза.
+2. DEV-01–03, DEV-09 и DEV-19. Свести исполняемые операции состояния и памяти в общий BIR, связать их идентификаторы с Architecture Model, провести типизированные адрес, данные и guard до синтеза.
 3. DEV-10–12 и DEV-21/23. Продвинуть совместно модель функционального блока, materialization resource sharing, cyclic CFG/FSM и доставку ограничений из Host. ARCH-01 требует разных входных сигнатур roots, ARCH-02 требует модели готовности операций на общем фронте.
 4. DEV-06/07/15/20 и DEV-24. Ввести сохраняемый граф и workspace с адресацией по содержимому. Повторно использовать неизменные compiler inputs и результаты стадий с проверкой ключей, политики и toolchain.
 5. DEV-14–18 и DEV-22. Связать аппаратные экземпляры и интерфейсы с расписанием и навигацией от исходного метода до HWIR и RTL.

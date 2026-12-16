@@ -109,7 +109,9 @@ internal sealed partial class CSharpHlsCompileService
         if (ram is not null && transactionFsm && ramBirSha256 is not null)
         {
             string strategy = ramSharedOpcode is null ? "DedicatedFsm" : "TemporalSharing";
-            if (!HardwareVariantCompiler.HasRamSharedUnits(module, ramSharedOpcode))
+            if (compilation.Profile is not ClockedCompilationOutcome { RamArchitecture: { } physical } ||
+                physical.BirSha256 != ramBirSha256 || physical.SharedOpcode != ramSharedOpcode ||
+                physical.HwirSha256 != digest || !physical.MatchesDesign(module))
                 throw new InvalidDataException("RAM shared functional unit does not match the declared architecture strategy.");
             ramArchitectureLineage = JsonSerializer.SerializeToUtf8Bytes(new
             {
@@ -182,6 +184,22 @@ internal sealed partial class CSharpHlsCompileService
             new("transition-design", StudioArtifactKind.HardwareIr, "transition.hwir.json", hwir, digest),
             new("transition-provenance", StudioArtifactKind.CandidateRunProvenance,
                 "transition-provenance.json", record, Sha(record))];
+        string? boundPin = null;
+        if (compilation.Profile is ClockedCompilationOutcome { LoopBound: { } loopCertificate })
+        {
+            if (ramArchitectureLineagePin is null || ramBirSha256 != loopCertificate.Loop.BirSha256 ||
+                loopCertificate.RequestSha256 != requestSha256 || loopCertificate.SnapshotSha256 != parsed.SnapshotDigest ||
+                loopCertificate.HwirSha256 != digest || loopCertificate.RtlSha256 != rtlPin ||
+                loopCertificate.Loop.MaximumEnabledEdges != transactionTiming?.MaximumEnabledEdges)
+                throw new InvalidDataException("Transaction control witness differs from the pinned candidate.");
+            byte[] payload = JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                certificate = loopCertificate, architectureLineageSha256 = ramArchitectureLineagePin
+            }, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+            boundPin = Sha(payload);
+            supplements.Add(new("ram-loop-bound", StudioArtifactKind.CandidateRunProvenance,
+                "ram-loop-bound.json", payload, boundPin));
+        }
         if (ramArchitectureLineage is not null)
             supplements.Add(new("ram-architecture-lineage", StudioArtifactKind.CandidateRunProvenance,
                 "ram-architecture-lineage.json", ramArchitectureLineage, ramArchitectureLineagePin!));
@@ -354,6 +372,8 @@ internal sealed partial class CSharpHlsCompileService
             if (transactionFsm && (compiled.ArtifactSha("transition-provenance") != Sha(record) ||
                 compiled.ArtifactSha("transition-design") != digest))
                 throw new InvalidDataException("Published transaction timing differs from its candidate.");
+            if (boundPin is not null && compiled.ArtifactSha("ram-loop-bound") != boundPin)
+                throw new InvalidDataException("Published transaction loop witness differs from its candidate.");
             if (ramArchitectureLineagePin is not null &&
                 (compiled.ArtifactSha("ram-architecture-lineage") != ramArchitectureLineagePin ||
                  compiled.ArtifactSha("transition-design") != digest || compiled.HwirSha256 != digest))

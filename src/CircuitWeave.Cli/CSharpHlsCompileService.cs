@@ -412,6 +412,7 @@ internal sealed partial class CSharpHlsCompileService
                 HardwareRamAnalysis analysis;
                 string? memoryBirCheckpointSha256 = null;
                 string? retainedRamBirSha256 = null;
+                IRamTransactionState? retainedReference = null;
                 if (stagePath is null)
                     analysis = await domain.Memory.AnalyzeBoundedRamAsync(memory.Source, memory.ModuleName, memory.SemanticId,
                         memory.ClockPort, memory.ReadDataPort, memory.InitialBytes, memory.AdditionalImages,
@@ -443,12 +444,14 @@ internal sealed partial class CSharpHlsCompileService
                     analysis = new(saved.Validation);
                     memoryBirCheckpointSha256 = saved.BirCheckpointSha256;
                     retainedRamBirSha256 = saved.BirSha256;
+                    retainedReference = saved.ReferenceState;
                 }
                 if (architecture == "fsm" && analysis.Validation.Accepted && analysis.Fsm is null &&
                     analysis.Validation.Validated?.Design.Toolchain.HardwareLanguageProfile != HwClockedProfiles.TransactionFsm)
                     throw new InvalidDataException("Explicit FSM RAM architecture requires a cyclic transaction FSM analysis.");
                 var outcome = await domain.Variants(null).CompileRamAsync(analysis, emit, _token,
-                    temporalUnit: architectureUnit, retainedBirSha256: retainedRamBirSha256).ConfigureAwait(false);
+                    temporalUnit: architectureUnit, retainedBirSha256: retainedRamBirSha256,
+                    retainedReference: retainedReference).ConfigureAwait(false);
                 return await PublishTransitionAsync(outcome, null, [], request, parsed, requestSha256,
                     producerImageSha256, producerSourceSnapshotSha256, inputSpec.Workspace, captureSupplements,
                     unifiedResult, schedule: null, scheduledRoots: null,
