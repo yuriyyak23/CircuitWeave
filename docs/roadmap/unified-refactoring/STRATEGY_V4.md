@@ -12,11 +12,11 @@
 | AD-06 | Постоянный content-addressed workspace для compiler inputs и compilation graph, с проверкой хешей, lease и лимитами. |
 | AD-07 | Инкрементальный CompilePipeline с зависимостями стадий и инвалидацией по содержимому. |
 
-AD-01–07 идентифицируют решения предложения. Статус внедрения каждого решения определяется production-вызовом и проверкой соответствующего маршрута.
+AD-01–07 идентифицируют решения предложения. Статус внедрения определяется production-вызовом и проверкой соответствующего маршрута. В Core уже выделен `CSharpHlsCompileService.CompileAsync` в CLI: для каждого вызова он ожидает bounded request read, обе ветви pipeline, изоляцию и publication; CLI сохраняет v1 scalar `producerReceipt`. Это базовая интеграция, но ещё не общий Core API и не единый Host/CLI маршрут. In-process Roslyn .NET 11 emit прошёл: 78 frontend и 84 CLI случаев; `CompilationReuseChecks` и `CompileServiceChecks` прошли. Это не `dotnet build` и не проверка ADC, Studio или RTL.
 
 ## Параллельные пакеты
 
-1. DEV-04/05 и DEV-24. Подключить consumer CompilationResult и выделить общие стадии из Compile Service. Сохранить legacy readers на внешней границе и правила принятия публикаций.
+1. DEV-04/05 и DEV-24. Довести выделенный CLI Compile Service до общего Core/Orchestration маршрута, подключить Host/Studio consumer CompilationResult и унифицировать publication identity. Базовый per-invocation pipeline и v1 scalar producerReceipt уже работают; остаются consumer и межмаршрутные контракты.
 2. DEV-01–03, DEV-09 и DEV-19. Свести исполняемые операции состояния и памяти в общий BIR, связать их идентификаторы с Architecture Model, провести типизированные адрес, данные и guard до синтеза.
 3. DEV-10–12 и DEV-21/23. Продвинуть совместно модель функционального блока, materialization resource sharing, cyclic CFG/FSM и доставку ограничений из Host. ARCH-01 требует разных входных сигнатур roots, ARCH-02 требует модели готовности операций на общем фронте.
 4. DEV-06/07/20 и DEV-24. Ввести сохраняемый граф и workspace с адресацией по содержимому. Повторно использовать неизменные compiler inputs и результаты стадий с проверкой ключей, политики и toolchain.

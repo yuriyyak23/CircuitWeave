@@ -1,3 +1,4 @@
+using System.Text.Json;
 using CircuitWeave.Cli;
 using CircuitWeave.Contracts;
 using CircuitWeave.HWIR;
@@ -69,24 +70,74 @@ internal static class CompileServiceChecks
         var workspace = Directory.CreateTempSubdirectory("cw-result-index-");
         try
         {
-            StudioPublicationReceipt Publish(CSharpHlsDesignIndexV1 candidate)
+            var requestFile = Path.Combine(workspace.FullName, "request.json");
+            byte[] malformed = "{"u8.ToArray();
+            File.WriteAllBytes(requestFile, malformed);
+            var rejected = CSharpHlsCompileService.CompileAsync(new(requestFile,
+                CSharpHlsDesignIndexCodecV1.Sha256(malformed), workspace.FullName,
+                new Dictionary<string, string> { ["--result-format"] = "compilation-v1" }), default).GetAwaiter().GetResult();
+            if (rejected.ExitCode != 2 || rejected.Payload is null || workspace.GetDirectories().Length != 0)
+                throw new InvalidOperationException("Malformed async request reached publication.");
+
+            StudioPublicationReceipt Publish(CSharpHlsDesignIndexV1 candidate,
+                CancellationTokenSource? cancelBeforeCommit = null)
             {
                 byte[] bytes = CSharpHlsDesignIndexCodecV1.Serialize(candidate);
-                var publication = new StudioCompilerPublicationRequest("probe", "Probe", "build", new(design, hwirPin, []),
+                byte[] evidence = "{}"u8.ToArray();
+                byte[] atomic = "{\"id\":1}"u8.ToArray();
+                var publication = new StudioCompilerPublicationRequest("probe", "Probe",
+                    cancelBeforeCommit is null ? "build" : "cancelled-build", new(design, hwirPin, []),
                     new("probe", "generic", "circt-cli"),
                     [new(CompilationStage.HardwareIrValidation, CompilationStageStatus.Completed, "Candidate")],
                     Supplements:
                     [
                         new(designId, StudioArtifactKind.HardwareIr, "selected.hwir.json", hwir, hwirPin),
+                        new(CSharpHlsPublicationEvidenceCodecV3.ArtifactId, StudioArtifactKind.CandidateRunProvenance,
+                            "evidence.json", evidence, CSharpHlsDesignIndexCodecV1.Sha256(evidence)),
+                        new(CSharpHlsAtomicProducerReceiptCodecV5.ArtifactId, StudioArtifactKind.CandidateRunProvenance,
+                            "atomic.json", atomic, CSharpHlsDesignIndexCodecV1.Sha256(atomic)),
                         new("csharp-hls-design-index", StudioArtifactKind.CandidateRunProvenance,
                             "index.json", bytes, CSharpHlsDesignIndexCodecV1.Sha256(bytes))
                     ], SourceDigest: snapshot);
                 return CSharpHlsPublicationService.PublishAsync(publication, workspace.FullName, request, companion,
-                    designId, hwirPin, static result => result.Publication).GetAwaiter().GetResult();
+                    designId, hwirPin, result =>
+                    {
+                        const string profile = "hwp-scalar-v1";
+                        var input = new CSharpHlsRequestV2(CSharpHlsRequestReaderV2.Schema, profile, "Release",
+                            new("ExplicitFilesOnly", "probe", "probe.cs", [], [], [], workspace.FullName),
+                            new("Probe", "Identity", ["System.Boolean"], "System.Boolean"),
+                            new("probe", "probe", 1, "unsigned"), new("probe", "generic"),
+                            new("11.0.101", "15", "5.12.0.0"), new("probe", new string('a', 40)), new(companion, ""));
+                        var payload = JsonSerializer.SerializeToElement(new { manifestSha256 = result.Publication.ManifestSha256 });
+                        using var response = JsonDocument.Parse(result.SerializeV1(publication, input, profile,
+                            request, snapshot, producerReceipt: payload));
+                        var root = response.RootElement;
+                        var pointer = root.GetProperty("atomicReceipt");
+                        if (pointer.GetProperty("schema").GetString() != CSharpHlsAtomicProducerReceiptCodecV5.Schema ||
+                            pointer.GetProperty("artifactId").GetString() != CSharpHlsAtomicProducerReceiptCodecV5.ArtifactId ||
+                            pointer.GetProperty("sha256").GetString() != CSharpHlsDesignIndexCodecV1.Sha256(atomic) ||
+                            root.GetProperty("publicationEvidence").GetProperty("sha256").GetString() != CSharpHlsDesignIndexCodecV1.Sha256(evidence) ||
+                            root.GetProperty("producerReceipt").GetProperty("manifestSha256").GetString() != result.Publication.ManifestSha256)
+                            throw new InvalidOperationException("Compilation result lost its publication pins.");
+                        cancelBeforeCommit?.Cancel();
+                        return result.Publication;
+                    }, cancelBeforeCommit?.Token ?? default).GetAwaiter().GetResult();
             }
 
             var receipt = Publish(index);
             var prior = File.ReadAllBytes(receipt.StableManifestPath);
+            using var cancel = new CancellationTokenSource();
+            try
+            {
+                Publish(index, cancel);
+                throw new InvalidOperationException("Cancelled result committed its manifest.");
+            }
+            catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+            {
+                if (!prior.AsSpan().SequenceEqual(File.ReadAllBytes(receipt.StableManifestPath)))
+                    throw new InvalidOperationException("Cancellation changed the current manifest.");
+            }
+
             void Reject(CSharpHlsDesignIndexV1 invalid)
             {
                 try

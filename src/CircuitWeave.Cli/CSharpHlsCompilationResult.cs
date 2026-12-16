@@ -22,6 +22,14 @@ internal sealed record CSharpHlsCompilationResult(
         Artifacts.SingleOrDefault(a => a.Id == id)?.Sha256 ??
         throw new InvalidDataException("Missing publication artifact pin: " + id);
 
+    internal object ProvenancePointer(string schema, string artifactId)
+    {
+        var artifact = Artifacts.SingleOrDefault(a => a.Id == artifactId);
+        if (artifact?.Kind != StudioArtifactKind.CandidateRunProvenance)
+            throw new InvalidDataException("Missing publication provenance artifact: " + artifactId);
+        return new { schema, artifactId, sha256 = artifact.Sha256 };
+    }
+
     internal string SerializeV1(StudioCompilerPublicationRequest publication, CSharpHlsRequestV2 request,
         string profile, string producerImageSha256, string producerSourceSnapshotSha256,
         CSharpHlsScheduledArchitecture? scheduledArchitecture = null, JsonElement? producerReceipt = null)
@@ -40,6 +48,10 @@ internal sealed record CSharpHlsCompilationResult(
             publicationStatus = Publication.Status.ToString(), defaultRootId = index.DefaultRootId,
             hwirSha256 = HwirSha256, scheduleSha256 = Artifacts.SingleOrDefault(a => a.Id == "retained-schedule")?.Sha256,
             scheduledArchitecture, producerReceipt,
+            publicationEvidence = producerReceipt is null ? null : ProvenancePointer(
+                CSharpHlsPublicationEvidenceCodecV3.Schema, CSharpHlsPublicationEvidenceCodecV3.ArtifactId),
+            atomicReceipt = producerReceipt is null ? null : ProvenancePointer(
+                CSharpHlsAtomicProducerReceiptCodecV5.Schema, CSharpHlsAtomicProducerReceiptCodecV5.ArtifactId),
             roots = index.Roots.Select(r => new { r.RootId, r.Status, r.Code, r.SymbolIdentitySha256,
                 r.DesignArtifactId, r.DesignArtifactSha256, r.RtlStatus, r.RtlArtifactId, r.RtlArtifactSha256 }),
             stages = publication.Stages.Select(s => new { stage = s.Stage.ToString(), status = s.Status.ToString(), s.Message }),

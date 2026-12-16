@@ -1,5 +1,5 @@
 # Единый план рефакторинга
-Актуализировано 16.12.2026 по стратегии 4.0. Действующий список задач ведётся в [TODO](../../TODO.md), фактическая интеграция в [STATUS](../../current/STATUS.md). Архив прошлых решений доступен [по ссылке](../../archive/2026-12-16/README.md).
+Актуализировано 16.12.2026 по стратегии 4.0 и состоянию Core Compile Service. Действующий список задач ведётся в [TODO](../../TODO.md), фактическая интеграция в [STATUS](../../current/STATUS.md). Архив прошлых решений доступен [по ссылке](../../archive/2026-12-16/README.md).
 
 ## Цель
 Штатная свежая компиляция неизменённого stateful C# метода с возвращаемым значением, nested object-state, helper calls и memory до canonical HWIR, RTL и принятой публикации UIv2.
@@ -8,7 +8,7 @@
 
 [Стратегия 4.0 и решения AD-01–07](STRATEGY_V4.md) · [Очередь проверок](../../TEST_TODO.md)
 
-1. Выполнить DEV-04/05 и DEV-24, подключив Studio consumer к Unified CompilationResult и выделив повторно используемые асинхронные Core services.
+1. Завершить DEV-04/05/24: подключить Host/Studio consumer к Unified CompilationResult и согласовать Core service с Orchestration. Базовый CLI service уже выделен; его вызов на каждый запрос ожидает bounded request read, обе ветви pipeline, изоляцию и publication.
 2. Параллельно развивать DEV-01–03 и DEV-09 как общий исполняемый Behavioral IR со state, memory, effects, адресами и данными.
 3. Реализовать DEV-10–12, DEV-19/21/23 через функциональные ресурсы, Architecture Model, resource sharing и циклические CFG/FSM.
 4. Развивать DEV-06/07/14–18/20/22 как content-addressed workspace, инкрементальные стадии, аппаратную иерархию и навигацию Source→BIR→HWIR→RTL.
