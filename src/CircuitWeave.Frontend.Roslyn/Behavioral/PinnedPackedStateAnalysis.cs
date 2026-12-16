@@ -21,6 +21,14 @@ public sealed record PackedStateSliceV1(string FieldName, int LeastSignificantBi
 
 public sealed partial class BoundedRoslynHardwareFrontend
 {
+    private static IEnumerable<IMethodSymbol> ResolvePackedMethods(Compilation compilation, PackedStateSelectionV1 selection) =>
+        DocumentationCommentId.GetSymbolsForDeclarationId(selection.MethodDocumentationId, compilation)
+            .OfType<IMethodSymbol>().Where(m =>
+                SymbolEqualityComparer.Default.Equals(m.ContainingAssembly, compilation.Assembly) &&
+                m.GetDocumentationCommentId() == selection.MethodDocumentationId &&
+                m.DeclaringSyntaxReferences is [var reference] &&
+                reference.SyntaxTree.FilePath.Replace('\\', '/') == selection.SourcePath);
+
     /// <summary>Infers and validates a deterministic packed layout for all scalar leaves of the selected state type.</summary>
     public PackedStateSelectionV1 InferPackedStateLayout(PackedStateSelectionV1 selector,
         CancellationToken cancellationToken = default)
@@ -28,7 +36,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
         ArgumentNullException.ThrowIfNull(selector);
         cancellationToken.ThrowIfCancellationRequested();
         if (selector.Fields is not { Count: 0 } || selector.PackedWidth != 0 ||
-            selector.MethodDocumentationId is not { Length: > 2 } ||
+            selector.MethodDocumentationId is not { Length: > 2 and <= 2048 } ||
+            !selector.MethodDocumentationId.StartsWith("M:", StringComparison.Ordinal) ||
             string.IsNullOrWhiteSpace(selector.SourcePath) || string.IsNullOrWhiteSpace(selector.AssemblyName) ||
             !inputs.SourcePins().TryGetValue(selector.SourcePath, out var pin) ||
             !string.Equals(pin, selector.SourceSha256, StringComparison.OrdinalIgnoreCase))
@@ -38,11 +47,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
             var matches = inputs.CompileSourceNodes(cancellationToken)
                 .Where(node => node.Compilation.AssemblyName == selector.AssemblyName &&
                     node.PinnedTrees.ContainsKey(selector.SourcePath))
-                .SelectMany(node => node.Compilation.GetSymbolsWithName(_ => true,
-                    SymbolFilter.Member, cancellationToken).OfType<IMethodSymbol>()
-                    .Where(method => method.GetDocumentationCommentId() == selector.MethodDocumentationId)
-                    .Select(method => (node.Compilation, Method: method))).Take(2).ToArray();
-            if (matches is not [(var compilation, var method)] ||
+                .SelectMany(node => ResolvePackedMethods(node.Compilation, selector)).Take(2).ToArray();
+            if (matches is not [var method] ||
                 (uint)selector.StateOrdinal >= (uint)method.Parameters.Length ||
                 method.Parameters[selector.StateOrdinal].Type is not INamedTypeSymbol stateType ||
                 method.Parameters[selector.StateOrdinal].RefKind != selector.StateRefKind)
@@ -80,21 +86,27 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 foreach (var member in members)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    if (++visitedMembers > 4096 ||
-                        PackedStateLocation.FindStorage(type, member.Name) is not
+                    if (++visitedMembers > 4096)
+                        return false;
+                    if (PackedStateLocation.FindStorage(type, member.Name) is not
                             { IsStatic: false, IsVolatile: false, RefKind: RefKind.None } storage ||
                         HasFieldOffset(storage) || storage.IsReadOnly && !storage.Type.IsReferenceType)
-                        return false;
+                        continue;
                     ITypeSymbol memberType = storage.Type;
                     string path = prefix.Length == 0 ? member.Name : prefix + "." + member.Name;
-                    if (memberType is INamedTypeSymbol { SpecialType: SpecialType.None } nested &&
+                    if (memberType is INamedTypeSymbol { SpecialType: SpecialType.None, IsGenericType: false,
+                            DeclaringSyntaxReferences.Length: > 0 } nested &&
                         nested.TypeKind is TypeKind.Class or TypeKind.Struct)
                     {
+                        if (!SymbolEqualityComparer.Default.Equals(nested.ContainingAssembly, method.ContainingAssembly))
+                            continue;
                         if (!Visit(nested, path, depth + 1)) { visited.Remove(type); return false; }
                         continue;
                     }
                     int width = Behavioral.RoslynBehavioralScalarBuilder.ScalarType(memberType)?.Width ?? 0;
-                    if (width == 0 || slices.Count >= 256 || offset > 4096 - width)
+                    // The subsequent body analysis rejects any access to storage omitted here.
+                    if (width == 0) continue;
+                    if (slices.Count >= 256 || offset > 4096 - width)
                     { visited.Remove(type); return false; }
                     slices.Add(new(path, offset, width));
                     offset += width;
@@ -141,12 +153,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 n.Compilation.AssemblyName == selection.AssemblyName && n.PinnedTrees.ContainsKey(selection.SourcePath));
             if (owner is null || owner.Compilation.GetDiagnostics(cancellationToken).Any(d =>
                 d.Severity == DiagnosticSeverity.Error)) return Reject("A single compilable source owner is required.");
-            var matches = DocumentationCommentId.GetSymbolsForDeclarationId(selection.MethodDocumentationId,
-                owner.Compilation).OfType<IMethodSymbol>().Where(m =>
-                    SymbolEqualityComparer.Default.Equals(m.ContainingAssembly, owner.Compilation.Assembly) &&
-                    m.GetDocumentationCommentId() == selection.MethodDocumentationId &&
-                    m.DeclaringSyntaxReferences is [var reference] &&
-                    reference.SyntaxTree.FilePath.Replace('\\', '/') == selection.SourcePath).Take(2).ToArray();
+            var matches = ResolvePackedMethods(owner.Compilation, selection).Take(2).ToArray();
             if (matches is not [var method] || !method.IsStatic || method.MethodKind != MethodKind.Ordinary ||
                 method.ContainingType.IsGenericType || method.IsVararg || method.IsExtern ||
                 method.PartialDefinitionPart is not null || method.PartialImplementationPart is not null ||

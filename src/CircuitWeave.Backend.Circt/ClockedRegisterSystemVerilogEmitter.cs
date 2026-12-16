@@ -21,9 +21,6 @@ public sealed class ClockedRegisterSystemVerilogEmitter
         HwOutputDriveNode[] outputs = module.Nodes.OfType<HwOutputDriveNode>().ToArray();
         if (candidate.Design.Toolchain.HardwareLanguageProfile is "hwp-clocked-sync-enable-v1" or HwClockedProfiles.PerRegisterReset or HwClockedProfiles.FixedPipeline)
         {
-            module = RomHwirExpansion.Expand(module);
-            registers = module.Nodes.OfType<HwRegisterNode>().ToArray();
-            outputs = module.Nodes.OfType<HwOutputDriveNode>().ToArray();
             return EmitSynchronousGraph(candidate, module, registers, outputs);
         }
         return EmitResetlessInitialCounter(candidate, module, registers, outputs);
@@ -150,7 +147,7 @@ public sealed class ClockedRegisterSystemVerilogEmitter
         // Declare every net before its continuous assignment so HWIR order is immaterial.
         var logicNodes = module.Nodes.Where(n => n is HwOperationNode or HwMuxNode)
             .OrderBy(n => n.Id, StringComparer.Ordinal).ToArray();
-        if (module.Nodes.Any(n => n is not (HwConstantNode or HwOperationNode or HwMuxNode or
+        if (module.Nodes.Any(n => n is not (HwConstantNode or HwOperationNode or HwMuxNode or HwRomReadNode or
             HwRegisterNode or HwOutputDriveNode)))
             throw new InvalidDataException("Unsupported node in synchronous graph.");
 
@@ -174,6 +171,18 @@ public sealed class ClockedRegisterSystemVerilogEmitter
         {
             int width = node is HwMuxNode mux ? mux.ResultType.Width : ((HwOperationNode)node).ResultType.Width;
             text.AppendLine($"  wire [{width - 1}:0] {node.Id};");
+        }
+        foreach (var rom in module.Nodes.OfType<HwRomReadNode>().OrderBy(n => n.Id, StringComparer.Ordinal))
+        {
+            int width = rom.ResultType.Width;
+            text.AppendLine($"  logic [{width - 1}:0] {rom.Id};");
+            text.AppendLine("  always_comb begin");
+            text.AppendLine($"    case (64'($unsigned({rom.Address})))");
+            for (int address = 0; address < rom.Words.Length; address++)
+                text.AppendLine(FormattableString.Invariant($"      64'd{address}: {rom.Id} = {width}'b{rom.Words[address]};"));
+            text.AppendLine($"      default: {rom.Id} = '0;");
+            text.AppendLine("    endcase");
+            text.AppendLine("  end");
         }
         foreach (HwNode node in logicNodes)
         {

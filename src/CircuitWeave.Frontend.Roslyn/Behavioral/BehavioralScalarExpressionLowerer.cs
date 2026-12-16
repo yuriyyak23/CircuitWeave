@@ -139,10 +139,11 @@ internal sealed class BehavioralScalarExpressionLowerer(
 
     private string LowerConstantLookup(IArrayElementReferenceOperation read, BehavioralScalarType type)
     {
-        if (!OwnedConstantLookup.TryBind(read, constantTables, out var index, out var entries, out int maximumIndex) ||
+        if (!OwnedConstantLookup.TryBind(read, constantTables, out var index, out var entries, out int maximumIndex,
+                cancellationToken) ||
             RoslynBehavioralScalarBuilder.ScalarType(index.Type) is not { } addressType)
             throw new BehavioralExpressionRefusalException(
-                "A constant lookup requires a fresh scalar array and a proven in-range index.");
+                "A constant lookup requires a fresh or proven immutable scalar array and an in-range index.");
 
         string Constant(IOperation entry) => emit(BehavioralOpcode.Constant, [], type, entry,
             ConstantBits(entry.ConstantValue.Value!, type), null, null);

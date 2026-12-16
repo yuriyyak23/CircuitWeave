@@ -29,7 +29,8 @@ internal static class OwnedConstantLookup
 
     internal static bool TryBind(IArrayElementReferenceOperation read,
         IReadOnlyDictionary<ILocalSymbol, IArrayCreationOperation>? tables,
-        out IOperation index, out IReadOnlyList<IOperation> elements, out int maximumIndex)
+        out IOperation index, out IReadOnlyList<IOperation> elements, out int maximumIndex,
+        CancellationToken cancellationToken)
     {
         index = null!;
         elements = [];
@@ -39,7 +40,7 @@ internal static class OwnedConstantLookup
         if (source is ILocalReferenceOperation local && tables is not null)
             tables.TryGetValue(local.Local, out creation);
         if (source is IFieldReferenceOperation field)
-            creation = ReadPrivateTable(field);
+            creation = ReadPrivateTable(field, cancellationToken);
         if (!TryReadTable(creation, out var array, out var values) ||
             read.Indices is not [var address] ||
             !SymbolEqualityComparer.Default.Equals(read.Type, array.ElementType) ||
@@ -53,7 +54,8 @@ internal static class OwnedConstantLookup
 
     // Restrict the proof to one complete source type in the already owned helper tree.
     // Every reference must consume an element as a value. Even readonly arrays can escape.
-    private static IArrayCreationOperation? ReadPrivateTable(IFieldReferenceOperation reference)
+    private static IArrayCreationOperation? ReadPrivateTable(IFieldReferenceOperation reference,
+        CancellationToken cancellationToken)
     {
         var field = reference.Field;
         var owner = field.ContainingType;
@@ -61,35 +63,39 @@ internal static class OwnedConstantLookup
             field.DeclaredAccessibility != Accessibility.Private || field.IsImplicitlyDeclared ||
             field.Type is not IArrayTypeSymbol || owner.ContainingType is not null || !owner.IsStatic ||
             owner.IsGenericType || owner.DeclaringSyntaxReferences is not [var site] ||
-            site.SyntaxTree != model.SyntaxTree || site.GetSyntax() is not TypeDeclarationSyntax declaration ||
+            site.SyntaxTree != model.SyntaxTree || site.GetSyntax(cancellationToken) is not TypeDeclarationSyntax declaration ||
             field.DeclaringSyntaxReferences is not [var storage] ||
-            storage.GetSyntax() is not VariableDeclaratorSyntax { Initializer: { } initializer } ||
+            storage.GetSyntax(cancellationToken) is not VariableDeclaratorSyntax { Initializer: { } initializer } ||
             owner.StaticConstructors.Any(constructor => !constructor.IsImplicitlyDeclared) ||
             owner.GetMembers().OfType<IFieldSymbol>().Any(other => other.IsStatic && !other.IsConst &&
                 !SymbolEqualityComparer.Default.Equals(other, field)) ||
             field.GetAttributes().Any(attribute => attribute.AttributeClass?.ToDisplayString() ==
                 "CircuitWeave.Contracts.HwIgnoreAttribute") ||
-            model.GetOperation(initializer) is not IFieldInitializerOperation
+            model.GetOperation(initializer, cancellationToken) is not IFieldInitializerOperation
                 { Value: IArrayCreationOperation creation } || !TryReadTable(creation, out _, out _))
             return null;
 
         int remaining = 65536;
         foreach (var syntax in declaration.DescendantNodes())
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (--remaining < 0) return null;
             if (syntax is not IdentifierNameSyntax name || name.Identifier.ValueText != field.Name) continue;
-            var symbol = model.GetSymbolInfo(name);
+            var symbol = model.GetSymbolInfo(name, cancellationToken);
             if (symbol.Symbol is null) return null;
             if (!SymbolEqualityComparer.Default.Equals(symbol.Symbol, field)) continue;
             ExpressionSyntax access = name.Parent is MemberAccessExpressionSyntax member && member.Name == name
                 ? member : name;
             if (access.Parent is not ElementAccessExpressionSyntax element || element.Expression != access ||
-                model.GetOperation(element) is not IArrayElementReferenceOperation
+                model.GetOperation(element, cancellationToken) is not IArrayElementReferenceOperation
                     { ArrayReference: IFieldReferenceOperation selected } read ||
                 !SymbolEqualityComparer.Default.Equals(selected.Field, field))
                 return null;
             // These consumers cannot expose the element's address or modify the array.
-            if (read.Parent is not (IBinaryOperation { OperatorMethod: null } or
+            IOperation value = read;
+            while (value.Parent is IParenthesizedOperation parentheses)
+                value = parentheses;
+            if (value.Parent is not (IBinaryOperation { OperatorMethod: null } or
                 IConversionOperation { OperatorMethod: null, Conversion.IsNumeric: true } or
                 IUnaryOperation { OperatorMethod: null }))
                 return null;
