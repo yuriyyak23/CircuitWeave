@@ -353,7 +353,7 @@ public static class RoslynPackedStateProjection
                         return Refuse("Every accessed state field requires an explicit packed bit range.");
                     continue;
                 }
-                if (!rootedAtState)
+                if (!rootedAtState || binding is null || storage is null)
                     return Refuse("A mapped state field is accessed through an alias or a different receiver.");
                 if (HasUnsupportedEscapeOrCallEffect(fieldReference))
                     return Refuse("Packed state fields cannot escape by ref or be mutated through an unmodeled call.");
@@ -363,9 +363,9 @@ public static class RoslynPackedStateProjection
                 bool write = IsAssignmentTarget(fieldReference);
                 if (write && !instanceRoot && layout.StateParameter.RefKind is RefKind.In or RefKind.RefReadOnlyParameter)
                     return Refuse("A read-only state parameter cannot contain packed-field writes.");
-                if (write && storage!.IsReadOnly)
+                if (write && storage.IsReadOnly)
                     return Refuse("A readonly field cannot be written by the selected method.");
-                if (write && binding!.Path is { } path && path.Take(path.Count - 1).Any(field => field.IsReadOnly && field.Type.IsValueType))
+                if (write && binding.Path is { } path && path.Take(path.Count - 1).Any(field => field.IsReadOnly && field.Type.IsValueType))
                     return Refuse("A nested write cannot mutate a readonly state field.");
                 bool read = !write || IsReadModifyWrite(fieldReference);
                 var key = (fieldReference.Syntax.SyntaxTree, fieldReference.Syntax.SpanStart,

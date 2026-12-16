@@ -1,6 +1,7 @@
 using CircuitWeave.CWINT06.BehavioralMultiResultPrototype;
 
 CompilationReuseChecks.Run();
+PackedHelperAliasChecks.Run();
 RoslynMemoryAccessAnalysisChecks.Run();
 ClockedTransitionEntryChecks.Run();
 IfReturnBIRShapeChecks.Run();

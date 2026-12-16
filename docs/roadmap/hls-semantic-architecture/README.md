@@ -1,6 +1,6 @@
 # C# HLS semantic architecture — phased design proposals
 
-Архив предложений. Действующие архитектурные границы и приоритеты собраны в [Стратегии 3.0](../unified-refactoring/STRATEGY_V3.md).
+Архив предложений. Действующие архитектурные границы и приоритеты собраны в [Стратегии 3.0](../unified-refactoring/STRATEGY_V4.md).
 
 **Status: Proposed architecture, 2026-11-29.** This package elaborates M1–M7, M10–M12 of the [external review modernization roadmap](../circuitweave/EXTERNAL_REVIEW_MODERNIZATION_2026-11-29.md). It is not a wire specification, an approved ADR, or a statement of implemented capability. Each phase must be reviewed and accepted by its contract owner before dependent implementation. The term phase below is a delivery dependency, not a replacement for the eight Studio stages, P0–P10 or CW-INT packages.
 
