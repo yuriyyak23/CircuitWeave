@@ -953,7 +953,7 @@ public sealed class BoundedRoslynCandidateException(string code, string message,
 /// hwp-scalar-v1 remains the deliberately narrow admitted HWIR profile.
 /// </summary>
 public sealed partial class BoundedRoslynHardwareFrontend(PinnedRoslynCandidateInputs inputs) :
-    IHardwareFrontend, IHardwareMemoryFrontend
+    IHardwareFrontend, IHardwareMemoryFrontend, IHardwareSchedulingFrontend
 {
     public HardwareFrontendResult Extract(HardwareSourceRequest request,
         HardwareBindingEntry binding, CancellationToken cancellationToken = default) =>

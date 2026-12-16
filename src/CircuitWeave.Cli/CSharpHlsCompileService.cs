@@ -367,8 +367,10 @@ internal sealed partial class CSharpHlsCompileService
             var frontend = new BoundedRoslynHardwareFrontend(parsed.Inputs);
             if (schedule is not null)
             {
+                using var scheduleWork = new BoundedManagedWorkScheduler(1);
+                var schedulingStages = new HardwareSchedulingStages(frontend, scheduleWork);
                 var sources = new List<BehavioralScheduleProjectionResult>
-                    { frontend.ProjectStraightLineSchedule(sourceRequest, binding, _token) };
+                    { await schedulingStages.ProjectAsync(sourceRequest, binding, _token).ConfigureAwait(false) };
                 var roots = new HashSet<string>(StringComparer.Ordinal) { selectedRoot.RootId };
                 foreach (var additional in schedule.AdditionalResults ?? [])
                 {
@@ -380,7 +382,8 @@ internal sealed partial class CSharpHlsCompileService
                         throw new InvalidDataException("Additional result needs a distinct resolved companion with matching reset width.");
                     string selector = root.MetadataType + "." + root.Member + "(" +
                         string.Join(",", root.ParameterTypes) + "):" + root.ReturnType;
-                    sources.Add(frontend.ProjectStraightLineSchedule(parsed.Inputs.CreateRequest(toolchain, selector), other, _token));
+                    sources.Add(await schedulingStages.ProjectAsync(parsed.Inputs.CreateRequest(toolchain, selector),
+                        other, _token).ConfigureAwait(false));
                 }
                 var graph = PrepareSchedule(sources, schedule, selectedRoot.RootId);
                 if (optional.TryGetValue("--schedule-circt", out var toolDirectory))

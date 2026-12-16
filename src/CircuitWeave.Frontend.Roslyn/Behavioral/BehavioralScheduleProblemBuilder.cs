@@ -4,6 +4,8 @@ using CircuitWeave.Contracts;
 using CircuitWeave.Frontend;
 using CircuitWeave.Frontend.Roslyn.Behavioral;
 
+[assembly: System.Runtime.CompilerServices.TypeForwardedTo(typeof(CircuitWeave.Frontend.Roslyn.BehavioralScheduleProjectionResult))]
+
 namespace CircuitWeave.Frontend.Roslyn;
 
 /// <summary>Production entry that projects an admitted pure straight-line BIR function to a schedule problem.</summary>
@@ -194,16 +196,6 @@ public sealed partial class BoundedRoslynHardwareFrontend
 
     private static bool IsSha256(string? value) => value is { Length: 64 } &&
         value.All(Uri.IsHexDigit);
-}
-
-public sealed record BehavioralScheduleProjectionResult(
-    BehavioralScheduleProjectionV1? Projection,
-    string? Refusal)
-{
-    public CircuitWeave.HWIR.HwDesign? Candidate { get; init; }
-    public bool Accepted => Projection is not null;
-
-    public static BehavioralScheduleProjectionResult Reject(string reason) => new(null, reason);
 }
 
 /// <summary>Canonical typed operation signature used to key explicit scheduling profiles.</summary>

@@ -36,6 +36,12 @@ public interface IHardwareMemoryFrontend
         HwToolchainIdentity toolchain, CancellationToken cancellationToken = default);
 }
 
+public interface IHardwareSchedulingFrontend
+{
+    Roslyn.BehavioralScheduleProjectionResult ProjectStraightLineSchedule(HardwareSourceRequest request,
+        HardwareBindingEntry binding, CancellationToken cancellationToken = default);
+}
+
 public interface IHardwareSourceSemanticAnalyzer
 {
     HardwareAdmissionReport Analyze(HardwareSourceRequest request,
