@@ -20,7 +20,7 @@ namespace CircuitWeave.Cli;
 
 internal static partial class CSharpHlsProduceCommand
 {
-    private const string Usage = "Usage: csharp-hls produce --request <json> --request-sha256 <sha256> --workspace <existing-directory> --producer-image-sha256 <sha256> --producer-source-snapshot-sha256 <sha256> [--source-display-root <absolute-host-root>] [--generator-attestation-public-key <pem> --generator-attestation-public-key-sha256 <sha256> --generator-attestation-key-id <id>] [--capture-receipt <json> --capture-receipt-sha256 <sha256>] [--packed-state <json> --packed-state-sha256 <sha256>] [--schedule <json> --schedule-sha256 <sha256>] [--clocked-rtl CandidateOnly] [--prototype-rtl-profile <json> --prototype-rtl-profile-sha256 <sha256> --prototype-rtl-run-id <id>] [--validation-mode Prototype --run-policy-session <session.json> --run-policy-result <new-result.json>]";
+    private const string Usage = "Usage: csharp-hls produce --request <json> --request-sha256 <sha256> --workspace <existing-directory> --producer-image-sha256 <sha256> --producer-source-snapshot-sha256 <sha256> [--source-display-root <absolute-host-root>] [--generator-attestation-public-key <pem> --generator-attestation-public-key-sha256 <sha256> --generator-attestation-key-id <id>] [--capture-receipt <json> --capture-receipt-sha256 <sha256>] [--packed-state <json> --packed-state-sha256 <sha256>] [--schedule <json> --schedule-sha256 <sha256> [--schedule-circt <pinned-linux-tool-directory>]] [--clocked-rtl CandidateOnly] [--prototype-rtl-profile <json> --prototype-rtl-profile-sha256 <sha256> --prototype-rtl-run-id <id>] [--validation-mode Prototype --run-policy-session <session.json> --run-policy-result <new-result.json>]";
     private static string? _sourceDisplayRoot;
     private sealed record AttestedGeneratorSet(RoslynGeneratorExecutionAttestationV1 Attestation,
         CSharpHlsGeneratorObservationV1 Observation, IReadOnlyList<CSharpHlsGeneratedSourceV1> Sources,
@@ -179,7 +179,7 @@ internal static partial class CSharpHlsProduceCommand
             if (args[i] is not ("--generator-attestation-public-key" or "--generator-attestation-public-key-sha256" or
                     "--generator-attestation-key-id" or "--producer-image-sha256" or "--producer-source-snapshot-sha256" or
                     "--capture-receipt" or "--capture-receipt-sha256" or "--packed-state" or "--packed-state-sha256" or "--schedule" or "--schedule-sha256" or "--clocked-rtl" or "--prototype-rtl-profile" or "--prototype-rtl-profile-sha256" or "--prototype-rtl-run-id" or
-                    "--source-display-root" or "--validation-mode" or "--run-policy-session" or "--run-policy-result") ||
+                    "--source-display-root" or "--schedule-circt" or "--validation-mode" or "--run-policy-session" or "--run-policy-result") ||
                 !optional.TryAdd(args[i], args[i + 1]))
             {
                 Console.Error.WriteLine(Usage);
@@ -357,9 +357,43 @@ internal static partial class CSharpHlsProduceCommand
             var frontend = new BoundedRoslynHardwareFrontend(parsed.Inputs);
             if (schedule is not null)
             {
-                var pipeline = frontend.MaterializePipeline(sourceRequest, binding, schedule.Clock,
-                    request.Intent.SemanticId, schedule.PeriodPicoseconds, schedule.Timing,
-                    schedule.Resources, schedule.Certificate);
+                var sources = new List<BehavioralScheduleProjectionResult>
+                    { frontend.ProjectStraightLineSchedule(sourceRequest, binding) };
+                var roots = new HashSet<string>(StringComparer.Ordinal) { selectedRoot.RootId };
+                foreach (var additional in schedule.AdditionalResults ?? [])
+                {
+                    if (!roots.Add(additional.RootId) ||
+                        companionSet.Roots.SingleOrDefault(r => r.RootId == additional.RootId) is not { } root ||
+                        resolution.Bindings.SingleOrDefault(b => b.BindingId == root.RootId) is not { } other ||
+                        !root.ParameterTypes.SequenceEqual(selectedRoot.ParameterTypes) ||
+                        root.ResultWidth != additional.ResetBits.Length)
+                        throw new InvalidDataException("Additional result needs a distinct resolved companion with matching arguments and reset width.");
+                    string selector = root.MetadataType + "." + root.Member + "(" +
+                        string.Join(",", root.ParameterTypes) + "):" + root.ReturnType;
+                    sources.Add(frontend.ProjectStraightLineSchedule(parsed.Inputs.CreateRequest(toolchain, selector), other));
+                }
+                var graph = PrepareSchedule(sources, schedule);
+                if (optional.TryGetValue("--schedule-circt", out var toolDirectory))
+                {
+                    if (!OperatingSystem.IsLinux() || !Path.IsPathFullyQualified(toolDirectory) ||
+                        !Path.IsPathFullyQualified(args[7]) || !Directory.Exists(args[7]))
+                        throw new InvalidDataException("CIRCT scheduling needs a pinned Linux tool directory and absolute workspace.");
+                    var plan = CSharpHlsScheduling.ScheduleProblemAsync(graph.Problem, toolDirectory,
+                        args[7], dedicatedPipeline: true).GetAwaiter().GetResult();
+                    schedule = schedule with { Schema = "circuitweave.retained-schedule/v1", Certificate = plan.Certificate };
+                    byte[] retained = JsonSerializer.SerializeToUtf8Bytes(schedule,
+                        new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+                    if (retained.Length > 1024 * 1024)
+                        throw new InvalidDataException("Automatic schedule exceeds the retained artifact limit.");
+                    captureSupplements = [.. captureSupplements, scheduleArtifact!];
+                    scheduleArtifact = new("retained-schedule", StudioArtifactKind.CandidateRunProvenance,
+                        "retained-schedule.json", retained, Sha(retained));
+                }
+                var datapath = ScheduledDatapathV1.Build(graph.Design.Modules.Single(), graph.Projection,
+                    graph.Problem, schedule.Certificate ?? throw new InvalidDataException("Missing schedule certificate."),
+                    schedule.Clock, graph.Names, default, graph.Resets);
+                var pipeline = ScheduledHardwareMaterializer.Emit(datapath, graph.Design, schedule.Clock,
+                    request.Intent.SemanticId, false, default);
                 return PublishTransition(pipeline, null, [], request, parsed, Sha(bytes),
                     producerImageSha256!, producerSourceSnapshotSha256!, args[7], emitClocked,
                     [.. captureSupplements, scheduleArtifact!], schedule);

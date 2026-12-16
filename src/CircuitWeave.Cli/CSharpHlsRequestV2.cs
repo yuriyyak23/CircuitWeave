@@ -193,8 +193,17 @@ public static class CSharpHlsRequestReaderV2
         ReadOnlySpan<byte> requestBytes, string expectedSha256) =>
         ReadCore(requestBytes, expectedSha256, allowStaleCompanionSnapshot: true);
 
+    // This path is callable only by the semantic request factory while it resolves a
+    // factory-only packed-elaboration contract against the decoded, pinned compiler inputs.
+    // Ordinary production readers continue to accept only the standard packed transition.
+    internal static CSharpHlsRequestResultV2 ReadPackedElaborationForFactory(
+        ReadOnlySpan<byte> requestBytes, string expectedSha256) =>
+        ReadCore(requestBytes, expectedSha256, allowStaleCompanionSnapshot: false,
+            allowPacked: true, allowPackedElaborationFactory: true);
+
     private static CSharpHlsRequestResultV2 ReadCore(ReadOnlySpan<byte> requestBytes,
-        string expectedSha256, bool allowStaleCompanionSnapshot, bool allowPacked = false)
+        string expectedSha256, bool allowStaleCompanionSnapshot, bool allowPacked = false,
+        bool allowPackedElaborationFactory = false)
     {
         try
         {
@@ -465,6 +474,9 @@ public static class CSharpHlsRequestReaderV2
             }
             if (packed)
             {
+                if (allowPackedElaborationFactory && IsPackedElaborationForFactory(companionBytes))
+                    return new("Ready", "CWHLS0000", "Pinned compiler inputs decoded for factory-only packed elaboration.",
+                        inputs, request.Root.MetadataType + "." + request.Root.Member, digest, request);
                 var direct = CSharpHlsPackedTransitionV1.Decode(companionBytes, request, inputs);
                 return new("Ready", "CWHLS0000", "Pinned packed transition validated.", inputs,
                     direct.Selection.MethodDocumentationId, digest, request) { PackedTransition = direct };
@@ -492,6 +504,16 @@ public static class CSharpHlsRequestReaderV2
         }
         catch (Exception ex) when (ex is JsonException or ArgumentException or FormatException or OverflowException or InvalidDataException)
         { return Refuse("CWHLS1004", ex.Message); }
+    }
+
+    private static bool IsPackedElaborationForFactory(byte[] payload)
+    {
+        var contract = JsonSerializer.Deserialize<CSharpHlsPackedTransitionV1>(payload,
+            CSharpHlsPackedTransitionV1.Wire);
+        return contract?.Schema == CSharpHlsPackedTransitionV1.ElaborationSchema &&
+            contract.Selection is { PackedWidth: 0, Fields.Count: 0 } &&
+            (contract.ResetBits == "0" || contract.RegisterControls is not null) &&
+            contract.OutputPorts is { Count: <= 16 };
     }
 
     private static byte[][] Decode(IReadOnlyList<CSharpHlsSnapshotFileV1> rows, int maxRows,

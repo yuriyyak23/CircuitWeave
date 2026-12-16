@@ -21,6 +21,103 @@ public sealed record PackedStateSliceV1(string FieldName, int LeastSignificantBi
 
 public sealed partial class BoundedRoslynHardwareFrontend
 {
+    /// <summary>Infers and validates a deterministic packed layout for all scalar leaves of the selected state type.</summary>
+    public PackedStateSelectionV1 InferPackedStateLayout(PackedStateSelectionV1 selector,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(selector);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (selector.Fields is not { Count: 0 } || selector.PackedWidth != 0 ||
+            selector.MethodDocumentationId is not { Length: > 2 } ||
+            string.IsNullOrWhiteSpace(selector.SourcePath) || string.IsNullOrWhiteSpace(selector.AssemblyName) ||
+            !inputs.SourcePins().TryGetValue(selector.SourcePath, out var pin) ||
+            !string.Equals(pin, selector.SourceSha256, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Automatic layout requires empty fields, zero width, a pinned source and exact method identity.");
+        try
+        {
+            var matches = inputs.CompileSourceNodes(cancellationToken)
+                .Where(node => node.Compilation.AssemblyName == selector.AssemblyName &&
+                    node.PinnedTrees.ContainsKey(selector.SourcePath))
+                .SelectMany(node => node.Compilation.GetSymbolsWithName(_ => true,
+                    SymbolFilter.Member, cancellationToken).OfType<IMethodSymbol>()
+                    .Where(method => method.GetDocumentationCommentId() == selector.MethodDocumentationId)
+                    .Select(method => (node.Compilation, Method: method))).Take(2).ToArray();
+            if (matches is not [(var compilation, var method)] ||
+                (uint)selector.StateOrdinal >= (uint)method.Parameters.Length ||
+                method.Parameters[selector.StateOrdinal].Type is not INamedTypeSymbol stateType ||
+                method.Parameters[selector.StateOrdinal].RefKind != selector.StateRefKind)
+                throw new InvalidDataException("Automatic layout could not resolve one exact state parameter.");
+            var slices = new List<PackedStateSliceV1>();
+            int offset = 0, visitedMembers = 0;
+            var visited = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
+            if (!Visit(stateType, "", 0))
+                throw new InvalidDataException("State contains unsupported, recursive, ambiguous or non-scalar storage.");
+            if (slices.Count == 0)
+                throw new InvalidDataException("State has no supported scalar storage.");
+            var expanded = selector with { PackedWidth = offset, Fields = slices.AsReadOnly() };
+            var result = AnalyzePackedState(expanded, cancellationToken);
+            if (!result.Accepted)
+                throw new InvalidDataException(result.Refusal ?? "Inferred state layout was rejected by the packed-state analyzer.");
+            return expanded;
+
+            bool Visit(INamedTypeSymbol type, string prefix, int depth)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (depth > 8 || type.IsGenericType || type.DeclaringSyntaxReferences.Length == 0 ||
+                    !visited.Add(type) || Ignored(type) ||
+                    type.GetAttributes().Any(attribute => attribute.AttributeClass?.ToDisplayString() ==
+                        "System.Runtime.InteropServices.StructLayoutAttribute" &&
+                        (attribute.ConstructorArguments.FirstOrDefault().Value?.ToString() == "2" ||
+                         attribute.NamedArguments.Any(pair => pair.Key == "Value" && pair.Value.Value?.ToString() == "2"))))
+                    return false;
+                // A computed accessor is behavior, not another register. Its body is
+                // admitted separately when read or written by the selected method.
+                var members = type.GetMembers().OfType<IFieldSymbol>()
+                    .Where(field => !field.IsStatic && !Ignored(field))
+                    .Select(field => field.AssociatedSymbol ?? field)
+                    .Where(member => !Ignored(member))
+                    .OrderBy(member => member.Name, StringComparer.Ordinal).ToArray();
+                foreach (var member in members)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (++visitedMembers > 4096 ||
+                        PackedStateLocation.FindStorage(type, member.Name) is not
+                            { IsStatic: false, IsVolatile: false, RefKind: RefKind.None } storage ||
+                        HasFieldOffset(storage) || storage.IsReadOnly && !storage.Type.IsReferenceType)
+                        return false;
+                    ITypeSymbol memberType = storage.Type;
+                    string path = prefix.Length == 0 ? member.Name : prefix + "." + member.Name;
+                    if (memberType is INamedTypeSymbol { SpecialType: SpecialType.None } nested &&
+                        nested.TypeKind is TypeKind.Class or TypeKind.Struct)
+                    {
+                        if (!Visit(nested, path, depth + 1)) { visited.Remove(type); return false; }
+                        continue;
+                    }
+                    int width = Behavioral.RoslynBehavioralScalarBuilder.ScalarType(memberType)?.Width ?? 0;
+                    if (width == 0 || slices.Count >= 256 || offset > 4096 - width)
+                    { visited.Remove(type); return false; }
+                    slices.Add(new(path, offset, width));
+                    offset += width;
+                }
+                visited.Remove(type);
+                return true;
+            }
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or
+            BoundedRoslynCandidateException or RoslynHardwareResolutionException or
+            BadImageFormatException or FormatException or OverflowException)
+        {
+            throw new InvalidDataException("Automatic packed-state layout inference failed closed: " + ex.Message, ex);
+        }
+
+        static bool Ignored(ISymbol symbol) => symbol.GetAttributes().Any(attribute =>
+            attribute.AttributeClass?.ToDisplayString() == "CircuitWeave.Contracts.HwIgnoreAttribute");
+
+        static bool HasFieldOffset(IFieldSymbol field) => field.GetAttributes().Any(attribute =>
+            attribute.AttributeClass?.ToDisplayString() == "System.Runtime.InteropServices.FieldOffsetAttribute");
+
+    }
+
     /// <summary>Analyze source state without relaxing scalar binding or admitting a ref parameter into HWIR.</summary>
     public PackedStateProjectionResultV1 AnalyzePackedState(PackedStateSelectionV1 selection,
         CancellationToken cancellationToken = default)

@@ -32,9 +32,6 @@ public static class ScheduledHardwareMaterializer
         IReadOnlyList<ScheduleResourceCapacity> resources, ScheduleCertificate certificate,
         bool singleStage, CancellationToken cancellationToken)
     {
-        static HwValidationResult Refuse(string reason) =>
-            new(false, null, [new("HWI0304", HwDiagnosticSeverity.Error, reason)]);
-
         ScheduledDatapathV1 plan;
         HwDesign design;
         try
@@ -43,6 +40,15 @@ public static class ScheduledHardwareMaterializer
                 resources, certificate, out design, cancellationToken);
         }
         catch (InvalidDataException ex) { return Refuse(ex.Message); }
+        return Emit(plan, design, clock, semanticId, singleStage, cancellationToken);
+    }
+
+    private static HwValidationResult Refuse(string reason) =>
+        new(false, null, [new("HWI0304", HwDiagnosticSeverity.Error, reason)]);
+
+    internal static HwValidationResult Emit(ScheduledDatapathV1 plan, HwDesign design,
+        HwSequentialClockIntent clock, string semanticId, bool singleStage, CancellationToken cancellationToken)
+    {
         if (singleStage && plan.LatencyCycles != 1)
             return Refuse("The current clocked HWIR profile admits one registered stage only.");
         var module = design.Modules.Single();
@@ -50,8 +56,8 @@ public static class ScheduledHardwareMaterializer
         HwPortContract[] ports = [new(clock.ClockPort, HwPortDirection.Input, new(1), HwSignalKind.Clock),
             new(reset.Signal, HwPortDirection.Input, new(1), HwSignalKind.Reset),
             new(clock.EnablePort!, HwPortDirection.Input, new(1)), .. module.Ports];
-        HwNode[] nodes = [.. plan.Constants, .. plan.Operations, .. plan.RomReads,
-            .. plan.Registers.Select(r => r.Register), plan.Output];
+        HwNode[] nodes = [.. plan.Constants, .. plan.Operations, .. plan.RomReads, .. plan.Multiplexers,
+            .. plan.Registers.Select(r => r.Register), .. plan.Outputs];
         if (!singleStage)
         {
             var names = ports.Select(p => p.Name).Concat(nodes.Select(n => n.Id)).ToHashSet(StringComparer.Ordinal);

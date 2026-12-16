@@ -18,6 +18,7 @@ public sealed record CSharpHlsPackedTransitionV1(string Schema, string ModuleNam
     public const string Profile = "hwp-packed-transition-v1";
     public const string ContractSchema = "circuitweave.packed-transition/v1";
     public const string ObjectStateSchema = "circuitweave.packed-transition/v3";
+    public const string ElaborationSchema = "circuitweave.packed-elaboration/v1";
     internal static readonly JsonSerializerOptions Wire = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase, MaxDepth = 12,
@@ -110,7 +111,11 @@ public sealed record CSharpHlsPackedContextV1(string SchemaVersion, string Profi
 {
     internal CSharpHlsSemanticRequestContextV1 ToContext()
     {
-        if (ProfileId != CSharpHlsPackedTransitionV1.Profile || PackedTransition?.Selection is null)
+        bool elaboration = PackedTransition?.Schema == CSharpHlsPackedTransitionV1.ElaborationSchema;
+        if (ProfileId != CSharpHlsPackedTransitionV1.Profile || PackedTransition?.Selection is null ||
+            elaboration && (PackedTransition.Selection.PackedWidth != 0 || PackedTransition.Selection.Fields is not { Count: 0 } ||
+                PackedTransition.ResetBits is not "0" && PackedTransition.RegisterControls is null ||
+                PackedTransition.OutputPorts is null || PackedTransition.OutputPorts.Count > 16))
             throw new InvalidDataException("Missing packed transition profile or selection.");
         byte[] contract = PackedTransition.SerializeCanonical();
         return new(SchemaVersion, ProfileId, Configuration, Root,

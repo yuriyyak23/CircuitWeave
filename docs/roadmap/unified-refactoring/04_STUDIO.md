@@ -3,7 +3,7 @@
 
 Приоритеты CW-AUD-51, CW-AUD-40/41/42, F06 и RF6-F03.
 - Провести v3 receiverDomain/returnPort через Host и ordinary import.
-- Дополнить clocked/packed readers полными RAM/scheduled request/result routes.
+- Распространить единый контракт публикации на clocked, packed, RAM и scheduled.
 - Связать общий versioned receipt с manifest, request, toolchain, policy и artifact bytes.
 - Получать isolation receipt штатным маршрутом explicit Prototype.
 - Довести direct packed/RAM design index до immutable Catalog admission.
@@ -18,7 +18,7 @@ Studio checkout проверен на revision `253f4aeca67edbc10d5f5252f9665fb6
 | Направление | Подтверждённое состояние | Приоритет и следующий шаг |
 |---|---|---|
 | Packed v3, CW-AUD-51 | Request и diagnostic result readers понимают packed v3 с `receiverDomain`, mixed register controls и `returnPort`. Внешний result envelope остаётся packed candidate v1. | P0. Довести contract через Host ordinary import и связать точный source/root identity. Сохранять wire v1/v2. |
-| Scheduled profile, CW-AUD-40/41/42 | Для Scheduled reader сверяет байты расписания с внешним SHA, request, stdout и provenance, проверяет latency по startCycle и II=1. Clocked/packed принимают только отсутствующий или null scheduleSha256. | P0. Передавать retained bytes из обычного Host, обеспечить общий publication receipt и допуск в Catalog. Диагностический reader сохраняет CanAdmitPublication=false. |
+| Scheduled profile, CW-AUD-40/41/42 | Host передаёт retained schedule. WorkspaceLoadCoordinator вызывает CSharpHlsScheduledPublication.Bind для проверки запроса, provenance, manifest, индекса, HWIR и RTL. Catalog хранит latency и SHA расписания. | P0. Заменить раздельные адаптеры общим publication receipt. Диагностический reader сохраняет CanAdmitPublication=false. Исполнение NotRun. |
 | RAM profile | Production request/result admission до immutable Catalog этим чтением не подтверждены. | P0. Согласовать RAM schema, pins initialization/ports и result artifact с Core producer и Catalog. |
 | F06 общий receipt | Scalar receipt reader имеется. Transition reader сверяет ограниченный stdout/provenance pins, но `CanAdmitPublication` остаётся `false`. | P0. Ввести общий versioned receipt для request, manifest bytes, toolchain, policy и всех artifact bytes, затем подключить его к Catalog. |
 | RF6-F03 Prototype | Bound isolation receipt требуется защитной проверкой. Обычная передача и валидация receipt через Host не подтверждены. | P0. Подключить штатное получение и проверку receipt до explicit Prototype admission. |

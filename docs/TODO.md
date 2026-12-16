@@ -5,7 +5,7 @@
 
 [Пакеты и критерии завершения](roadmap/unified-refactoring/07_EXECUTION_PACKAGES.md) · [Тестовые и регрессионные долги](TEST_TODO.md)
 
-Параллельные приоритеты P0 — M1 (DEV-01–03, DEV-08) и M2 (DEV-04–07). В M1 объединены несколько скалярных return по предикатам выхода packed CFG. В M2 Studio получила диагностическую сверку retained schedule с запросом и публикацией. Оба изменения собраны, исполнение NotRun. Следующие границы — используемые object parameters с доказанным alias domain, передача pinned schedule и общего receipt через Host, повторное использование capture lease при смене root.
+По [сверке стратегии v2.0](roadmap/unified-refactoring/07_EXECUTION_PACKAGES.md) M1 и M2 идут параллельно с основой M3 и M4. DEV-09/10 переведены в P0. DEV-19/20 дополняют M1/M2. DEV-21 охватывает интеграцию CIRCT в production. Выполнение новых маршрутов NotRun.
 
 ## P0
 | ID | Владелец | Реализованная часть | Следующий результат |
@@ -20,8 +20,11 @@
 | CW-AUD-60 | Core | Историческая debug-запись из аудита `6e97c054` отсутствует в текущем tracked source на local ref `cd4fddb`; `CSharpHlsProduceCommand.cs` совпадает с текущим index blob и не содержит `debug-supplements.txt`/`CW_DIAGNOSTIC_SUPPLEMENT_IDS`. Не считать активной source-регрессией; runtime producer refusal на этом ref не проверен | Не добавлять код-fix без нового воспроизведения; после восстановления ресурсов проверить success/refusal workspace inventory на текущем ref |
 | CW-AUD-51 | HB / Core / Studio | v1/v2/v3 decoder, request/result projection, receiverDomain и returnPort. Исправлен подтверждённый разрыв: direct packed production exit выдавал design-index v3 без обязательного `csharp-hls-rtl-location-map`; producer теперь публикует canonical identity-bound `Unmapped` map. Предыдущий production packed v3 output прошёл UIv2 loader; omission mutation строго отклонена. Полный HEAD tuple не записан в receipt, поэтому current-ref replay NotRun. | Завершить совместимость Host orchestration и publication admission; current request остаётся CandidateOnly/Blocked и Source→RTL Unmapped. См. [v3 route receipt](current/PACKED-V3-PUBLICATION-RECHECK-2026-12-16.md) |
 | CW-AUD-38 | HB / Core | Csc launch identity, immutable snapshot, request binding, OS observation с проверкой PID/creation и input pins | Один execution context для всех compiler inputs, metadata references, analyzer dependencies, generated outputs. Доказательство consumption остаётся NotEstablished |
-| DEV-06/07 · CW-AUD-38/39 | HB / Host | Snapshot store позволяет создавать запросы для нескольких roots через CreateRequest | Провести lease через обычный Host, переиспользовать проверенный граф при смене root и освобождать lease при отмене. Полноту captured inputs устанавливать отдельно для каждого запуска |
-| CW-AUD-40/41/42 | Core / Studio | Clocked/packed readers, RAM/scheduled producer. Scheduled reader сверяет байты расписания, request, stdout, provenance и latency. CanAdmitPublication остаётся false | Подключить передачу закреплённых байтов через Host, затем общую проверку receipt и admission в Catalog для RAM и scheduled. Сверка SHA не доказывает корректность расписания |
+| DEV-06/07/20 · CW-AUD-38/39 | HB / Host | Snapshot store поддерживает CreateRequest. В UIv2 доступно повторное использование захваченных байтов в одном диалоге | Общая lease через границу HB и Host, процессы и выходы всех ProjectReference, независимая идентификация прочитанных байтов |
+| CW-AUD-40/41/42 | Core / Studio | Scheduled Host и Catalog связаны через CSharpHlsScheduledPublication.Bind. Диагностический reader сохраняет CanAdmitPublication=false | Унифицировать версионированный receipt и admission для scalar, clocked, packed, RAM и scheduled. Проверить на свежем запуске |
+| DEV-19 · CW-AUD-37/50 | Core | Разрешение локальных receiver aliases и одного объектного аргумента статического helper | Автоматический вывод layout и проверка overrides с доказательством отсутствия конфликтов |
+| DEV-09 · CW-AUD-28/44 | Core | Guarded 1R/1W использует Memory SSA при выборе поведения коллизий | Общие typed read/write, адреса, данные, alias и динамические bounds между helpers и блоками CFG |
+| DEV-10/21 · CW-AUD-25 | Core | CLI вызывает CIRCT SSP по закреплённым constraints для одного scalar результата и материализует проверенный сертификат | Расширить typed dependencies на несколько результатов, state и memory. Передать constraints через Host |
 | F06 | Core / Studio | Кандидатная публикация и отдельные receipts/pins | Общий versioned receipt с manifest/request/toolchain/policy/artifact pins |
 | RF6-F03 | Core / Host | Проверка связанного isolation receipt и отказ CWHLS2010 при отсутствии | Штатное получение receipt и активация explicit Prototype через Host |
 | CW-AUD-32/33 | Все | Отдельные исторические capture/semantic/loader результаты | Свежая единая цепочка unchanged stateful C# project до принятой UIv2 публикации |
@@ -31,8 +34,7 @@
 | ID | Владелец | Осталось |
 |---|---|---|
 | CW-AUD-47 | Core | Расширять общую legality с явной семантикой faults и effects. Interpreter/event projector/materializer уже используют общий допуск |
-| CW-AUD-28/44 | Core | Соединить существующие ROM и bounded RAM с общей Memory SSA через C# helpers, CFG, scheduler и emission. Открыты immutable storage proof, alias и динамические bounds |
-| CW-AUD-25 | Core | Соединить scheduler с typed value/state/memory dependence graph и существующим multistage materializer |
+| DEV-22/23/24 | Core / Host | Семантические связи до строк RTL, временная модель commit и выделение повторяемых стадий из CLI. См. [пакеты](roadmap/unified-refactoring/07_EXECUTION_PACKAGES.md) |
 | F11 | Core / Studio | Подтвердить Catalog admission direct packed/RAM. Design index и стабильный root ID уже публикуются |
 | CW-AUD-39 | HB | Разделить capture adaptation, immutable snapshot, store, codec и request factory без дублирования |
 | F12 | Studio | Декомпозиция StudioRoot, единое ownership, cancellation и cleanup для оставшихся маршрутов |

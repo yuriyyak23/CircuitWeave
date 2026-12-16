@@ -17,6 +17,7 @@ public sealed record BehavioralScheduleProjectionV1(
     string ReturnValueId)
 {
     public required string BehavioralDigest { get; init; }
+    public IReadOnlyList<string> ReturnValueIds { get; init; } = [ReturnValueId];
 
     public static string OperationPrefix(string symbolDigest, string typedBodyDigest, string behavioralDigest)
     {

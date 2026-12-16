@@ -165,7 +165,28 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 method.ContainingType.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat), method.Name,
                 identityDigest, HwSourceRole.Primary, line.Line + 1, line.Character + 1,
                 syntax.SpanStart, syntax.Span.Length);
-            HwReadDuringWrite collision = readPrecedesWrite ? HwReadDuringWrite.OldData : HwReadDuringWrite.NewData;
+            // Both masked dynamic addresses range over the full view. The guarded write
+            // has a bypass edge: the read may observe either version after the join.
+            var region = new HwMemoryRegionV1(memory.Name, (ulong)depth);
+            var view = new HwMemoryViewV1("array", region.Id, 0, region.Extent);
+            var report = AnalyzeResolvedMemory(exact, owner.Compilation, memory.Ordinal, region, view, cancellationToken);
+            if (!report.Analysis.Accepted)
+                return new(false, null, report.Analysis.Diagnostics);
+            var effects = report.Blocks.SelectMany(block => block.Accesses).ToArray();
+            if (effects.Length != 2 || effects.Count(access => access.Kind == HwMemoryAccessKind.Read) != 1)
+                return Refuse("The executable RAM graph requires one guarded write and one read.", source.Path);
+            string readId = effects.Single(access => access.Kind == HwMemoryAccessKind.Read).Id;
+            string writeId = effects.Single(access => access.Kind == HwMemoryAccessKind.Write).Id;
+            var load = report.Analysis.Accesses.Single(access => access.AccessId == readId);
+            var store = report.Analysis.Accesses.Single(access => access.AccessId == writeId);
+            bool readAfterWrite = load.DependencePredecessorAccessIds.Contains(writeId, StringComparer.Ordinal);
+            bool writeAfterRead = store.DependencePredecessorAccessIds.Contains(readId, StringComparer.Ordinal);
+            HwReadDuringWrite collision = readAfterWrite
+                ? HwReadDuringWrite.NewData : HwReadDuringWrite.OldData;
+            if (readAfterWrite == writeAfterRead ||
+                readAfterWrite != load.ReachingWriteAccessIds.Contains(writeId, StringComparer.Ordinal) ||
+                readPrecedesWrite != writeAfterRead)
+                return Refuse("RAM source order and memory SSA disagree on collision behavior.", source.Path);
             HwMemoryContract memoryContract = new(depth, 8, 1, 1, 1, collision, clockPort, false);
             string Fresh(string basis)
             {
@@ -189,23 +210,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 int extent, out IParameterSymbol? address)
             {
                 address = null;
-                if (indices is not [{ } index]) return false;
-                if (Behavioral.OwnedConstantLookup.Unwrap(index) is not IBinaryOperation { OperatorKind: Microsoft.CodeAnalysis.Operations.BinaryOperatorKind.And,
-                        OperatorMethod: null, IsChecked: false } and) return false;
-                var left = Behavioral.OwnedConstantLookup.Unwrap(and.LeftOperand);
-                var right = Behavioral.OwnedConstantLookup.Unwrap(and.RightOperand);
-                IParameterReferenceOperation? parameterRef = left as IParameterReferenceOperation;
-                IOperation maskOperation = right;
-                if (parameterRef is null)
-                {
-                    parameterRef = right as IParameterReferenceOperation;
-                    maskOperation = left;
-                }
-                if (parameterRef is null || !addressFormals.Contains(parameterRef.Parameter, SymbolEqualityComparer.Default) ||
-                    parameterRef.Parameter.Type.SpecialType != SpecialType.System_Int32 ||
-                    maskOperation.ConstantValue is not { HasValue: true, Value: int mask } || mask != extent - 1)
-                    return false;
-                address = parameterRef.Parameter; return true;
+                return indices is [var index] && TryMaskedAddress(index, (ulong)extent, out address, out int mask) &&
+                    mask == extent - 1 && addressFormals.Contains(address, SymbolEqualityComparer.Default);
             }
 
             static ISimpleAssignmentOperation? GetWrite(IOperation? operation) => operation switch

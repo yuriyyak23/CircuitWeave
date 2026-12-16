@@ -6,7 +6,7 @@
 
 ## Приоритет
 
-[Программа M1–M5 и соответствие DEV-01–18](07_EXECUTION_PACKAGES.md) · [Очередь проверок для агентов тестирования](../../TEST_TODO.md)
+[Стратегия v2.0, M1–M5 и соответствие DEV-01–24](07_EXECUTION_PACKAGES.md) · [Очередь проверок для агентов тестирования](../../TEST_TODO.md)
 
 1. Завершить logical location identity, alias и mixed return/state через существующий typed BIR.
 2. Согласовать HB → Core → Studio → Host по v3 и всем исполняемым профилям.

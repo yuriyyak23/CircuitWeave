@@ -59,7 +59,9 @@ public static class ScheduleProblemBuilder
             expectedOperations.Add(new(operation.OperationId, operation.Signature,
                 operation.ResultValueId, operation.OperandValueIds));
         }
-        if (!knownValues.Contains(projection.ReturnValueId))
+        if (projection.ReturnValueIds is not { Count: >= 1 and <= 16 } ||
+            projection.ReturnValueIds[0] != projection.ReturnValueId ||
+            projection.ReturnValueIds.Any(id => !knownValues.Contains(id)))
             return ScheduleProblemBuildResult.Reject("Projected return value is not a declared input or operation result.");
 
         return BuildStraightLinePure(clockDomain, clockPeriodPicoseconds,

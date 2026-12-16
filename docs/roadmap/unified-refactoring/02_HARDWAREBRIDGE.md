@@ -1,5 +1,11 @@
 # HardwareBridge plan
 
+## DEV-06/07/20 · strategy v2.0 · 2026-12-16
+
+Review baseline `5ab3bb0`. The current working tree extends the single-node observation path. The bind command accepts separately supplied observations for referenced projects via `--node-observations`. Each node must match its project digest, configuration, framework, build, run manifest and local staged inventory. The join rejects missing nodes, unused nodes and reused compiler identities. Root and child observations stay on the run lease across root selection. The semantic snapshot digest excludes execution observations.
+
+The join checks supplied observations. It does not collect the complete project graph by itself. External framework inputs, the relationship between child output assemblies and parent reference bytes, collector authentication and returned byte identity remain open. No ETW claim is promoted. The UIv2 frozen project option reuses the captured artifact for another root in one dialog. Direct reuse of a shared HB and Roslyn session across Host calls remains open.
+
 Reviewed against the external strategy at `C:\Users\Yuriy\Downloads\ChatGPT_рекомендацииразвития.md` and the local production checkout on 2026-12-16. The reviewed Bridge HEAD is recorded as `19ab9e5714a5130299c04f2dfb5144085bb3f9c0` on master. This review covers production sources and project wiring. It does not claim an end-to-end execution result.
 
 ## Confirmed production capabilities

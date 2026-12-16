@@ -13,14 +13,16 @@ public sealed record ScheduledDatapathV1(string ProblemDigest, int LatencyCycles
     ImmutableDictionary<string, int> OperationCycles)
 {
     public ImmutableArray<HwRomReadNode> RomReads { get; init; } = [];
+    public ImmutableArray<HwMuxNode> Multiplexers { get; init; } = [];
+    public ImmutableArray<HwOutputDriveNode> Outputs { get; init; } = [Output];
 
     internal static ScheduledDatapathV1 Build(HwModule module, BehavioralScheduleProjectionV1 projection,
         ScheduleProblemInput problem, ScheduleCertificate certificate, HwSequentialClockIntent clock,
-        HashSet<string> names, CancellationToken token)
+        HashSet<string> names, CancellationToken token, IReadOnlyDictionary<string,string>? outputResets = null)
     {
         var check = ScheduleCertificateVerifier.Verify(problem, certificate);
         if (!check.Feasible) throw new InvalidDataException(check.Refusal);
-        if (problem.Operations.Any(op => op.ResultLatencyCycles != 0 || op.RequiredResourceId is null ||
+        if (problem.Operations.Any(op => op.ResultLatencyCycles is not (>= 0 and <= 64) || op.RequiredResourceId is null ||
                 op.ResourceOccupancyCycles != 1) || problem.Resources.Any(r => r.IssueIntervalCycles != 1) ||
             certificate.Assignments.Any(a => a.StartCycle >= 64) ||
             certificate.Assignments.Select(a => (a.ResourceId, a.ResourceInstance)).Distinct().Count()
@@ -29,14 +31,22 @@ public sealed record ScheduledDatapathV1(string ProblemDigest, int LatencyCycles
 
         var starts = certificate.Assignments.ToDictionary(a => a.OperationId, a => a.StartCycle, StringComparer.Ordinal);
         int latency = starts.Values.Max() + 1;
+        // Model registered result latency by explicit forwarding after a single-cycle
+        // combinational implementation. This never relaxes the clock period check.
+        var ready = problem.Operations.ToDictionary(op => op.Id,
+            op => starts[op.Id] + op.ResultLatencyCycles!.Value, StringComparer.Ordinal);
+        if (ready.Values.Any(cycle => cycle > latency) ||
+            problem.Dependences.Any(edge => starts[edge.ConsumerId] < ready[edge.ProducerId]))
+            throw new InvalidDataException("Registered result is unavailable at the scheduled use or commit edge.");
         var cycles = projection.Operations.ToDictionary(op => op.ResultValueId, op => starts[op.OperationId],
             StringComparer.Ordinal);
-        var ops = module.Nodes.Where(n => n is HwOperationNode or HwRomReadNode)
+        var ops = module.Nodes.Where(n => n is HwOperationNode or HwRomReadNode or HwMuxNode)
             .ToDictionary(n => n.Id, StringComparer.Ordinal);
         static IReadOnlyList<string> Operands(HwNode node) => node switch
         {
             HwOperationNode op => op.Operands,
             HwRomReadNode rom => [rom.Address],
+            HwMuxNode mux => [mux.Condition, mux.WhenTrue, mux.WhenFalse],
             _ => throw new InvalidDataException("Unsupported scheduled operation.")
         };
         var constants = module.Nodes.OfType<HwConstantNode>().ToImmutableArray();
@@ -44,9 +54,17 @@ public sealed record ScheduledDatapathV1(string ProblemDigest, int LatencyCycles
         var types = module.Ports.Where(p => p.Direction == HwPortDirection.Input)
             .ToDictionary(p => p.Name, p => p.Type, StringComparer.Ordinal);
         foreach (var op in ops.Values)
-            types.Add(op.Id, op is HwOperationNode operation ? operation.ResultType : ((HwRomReadNode)op).ResultType);
+            types.Add(op.Id, op switch
+            {
+                HwOperationNode operation => operation.ResultType,
+                HwMuxNode mux => mux.ResultType,
+                HwRomReadNode rom => rom.ResultType,
+                _ => throw new InvalidDataException("Unknown scheduled result type.")
+            });
         foreach (var c in constants) types.Add(c.Id, c.Type);
-        if (module.Nodes.Count != ops.Count + constants.Length + 1 || cycles.Keys.Any(id => !ops.ContainsKey(id)))
+        var drives = module.Nodes.OfType<HwOutputDriveNode>().ToArray();
+        if (drives.Length is < 1 or > 16 || drives.Length != projection.ReturnValueIds.Count ||
+            module.Nodes.Count != ops.Count + constants.Length + drives.Length || cycles.Keys.Any(id => !ops.ContainsKey(id)))
             throw new InvalidDataException("Scheduled BIR results do not map to the scalar operation graph.");
 
         // Lowering may expand one BIR op into several casts, comparisons or shifts.
@@ -70,26 +88,26 @@ public sealed record ScheduledDatapathV1(string ProblemDigest, int LatencyCycles
         if (cycles.Count != ops.Count) throw new InvalidDataException("Unscheduled scalar logic remains.");
 
         var registers = ImmutableArray.CreateBuilder<ScheduledRegisterV1>();
-        var paths = new Dictionary<(string, int), string>();
-        string Forward(string value, int consumer, bool output = false)
+        var paths = new Dictionary<(string, int, string), string>();
+        string Forward(string value, int consumer, string? outputReset = null)
         {
             int birth = cycles.GetValueOrDefault(value);
             if (birth > consumer) throw new InvalidDataException("An operand is used before its scheduled definition.");
-            if (literals.Contains(value)) birth = output ? 0 : consumer;
+            if (literals.Contains(value)) birth = outputReset is null ? consumer : 0;
             string signal = value;
             for (int edge = birth; edge < consumer; edge++)
             {
-                if (paths.TryGetValue((value, edge), out var prior)) { signal = prior; continue; }
-                if (registers.Count >= 4096) throw new InvalidDataException("Forwarding register budget exceeded.");
                 var type = types[value];
-                var reset = clock.Reset! with { Value = output && edge == consumer - 1
-                    ? clock.Reset!.Value : new string('0', type.Width) };
+                string bits = edge == consumer - 1 && outputReset is not null ? outputReset : new string('0', type.Width);
+                if (paths.TryGetValue((value, edge, bits), out var prior)) { signal = prior; continue; }
+                if (registers.Count >= 4096) throw new InvalidDataException("Forwarding register budget exceeded.");
+                var reset = clock.Reset! with { Value = bits };
                 string id = FormattableString.Invariant($"stage{edge}_r{registers.Count}");
                 while (!names.Add(id)) id += "_";
                 var reg = new HwRegisterNode(id, type, clock.ClockPort, signal, clock.EnablePort, reset,
                     ops.GetValueOrDefault(value)?.Origin ?? module.Origin, HwRegisterEnablePolicy.ResetDominatesHold);
                 registers.Add(new(value, edge, reg));
-                paths.Add((value, edge), id);
+                paths.Add((value, edge, bits), id);
                 signal = id;
             }
             return signal;
@@ -107,11 +125,21 @@ public sealed record ScheduledDatapathV1(string ProblemDigest, int LatencyCycles
             token.ThrowIfCancellationRequested();
             romReads.Add(rom with { Address = Forward(rom.Address, cycles[rom.Id]) });
         }
-        var drive = module.Nodes.OfType<HwOutputDriveNode>().Single();
-        var outputDrive = drive with { Value = Forward(drive.Value, latency, true) };
-        return new(certificate.ProblemDigest, latency, rewritten.ToImmutable(), constants,
-            registers.ToImmutable(), outputDrive, cycles.ToImmutableDictionary(StringComparer.Ordinal))
+        var muxes = module.Nodes.OfType<HwMuxNode>().Select(mux => mux with
         {
+            Condition = Forward(mux.Condition, cycles[mux.Id]),
+            WhenTrue = Forward(mux.WhenTrue, cycles[mux.Id]),
+            WhenFalse = Forward(mux.WhenFalse, cycles[mux.Id])
+        }).ToImmutableArray();
+        var outputs = drives.Select(drive => drive with
+        {
+            Value = Forward(drive.Value, latency, outputResets is null ? clock.Reset!.Value : outputResets[drive.OutputPort])
+        }).ToImmutableArray();
+        return new(certificate.ProblemDigest, latency, rewritten.ToImmutable(), constants,
+            registers.ToImmutable(), outputs[0], cycles.ToImmutableDictionary(StringComparer.Ordinal))
+        {
+            Outputs = outputs,
+            Multiplexers = muxes,
             RomReads = romReads.ToImmutable()
         };
     }

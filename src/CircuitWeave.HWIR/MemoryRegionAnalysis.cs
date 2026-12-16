@@ -14,7 +14,11 @@ public enum HwMemoryAccessKind { Read, Write }
 
 /// <summary>One source-ordered logical access. SequenceOrder must be supplied by a semantic producer.</summary>
 public sealed record HwMemoryAccessV1(string Id, string ViewId, ulong Offset, ulong Length,
-    long SequenceOrder, HwMemoryAccessKind Kind);
+    long SequenceOrder, HwMemoryAccessKind Kind)
+{
+    // A dynamic index can touch any element in the range, not necessarily every element.
+    public bool IsPossibleRange { get; init; }
+}
 
 public sealed record HwMemoryAccessVersionV1(string AccessId, long VersionBefore,
     long VersionAfter, long? ObservedVersion);
@@ -34,7 +38,11 @@ public sealed record HwMemoryVersionPhiV1(string Id, string BlockId,
     IReadOnlyDictionary<string, string> IncomingByPredecessor);
 
 public sealed record HwMemorySsaAccessV1(string AccessId, string BlockId,
-    string VersionBefore, string VersionAfter, string? ObservedVersion);
+    string VersionBefore, string VersionAfter, string? ObservedVersion)
+{
+    public IReadOnlyList<string> ReachingWriteAccessIds { get; init; } = [];
+    public IReadOnlyList<string> DependencePredecessorAccessIds { get; init; } = [];
+}
 
 public sealed record HwMemorySsaAnalysisV1(
     IReadOnlyList<HwMemoryVersionPhiV1> Phis,
@@ -253,10 +261,16 @@ public static class HwMemoryRegionAnalyzerV1
         }
 
         const string initialVersion = "mem_v0";
+        var allAccesses = blockMap.Values.SelectMany(block => block.Accesses)
+            .ToDictionary(access => access.Id, StringComparer.Ordinal);
         Dictionary<string, string> exits = new(StringComparer.Ordinal);
         Dictionary<string, string> entries = new(StringComparer.Ordinal);
         List<HwMemoryVersionPhiV1> phis = [];
         List<HwMemorySsaAccessV1> resultAccesses = [];
+        // Carry explicit reaching definitions independently from the whole-region version
+        // chain. A read's byte range can therefore identify writes that may supply its data.
+        Dictionary<string, HashSet<string>> reachingWritesByBlock = new(StringComparer.Ordinal);
+        Dictionary<string, HashSet<string>> reachingReadsByBlock = new(StringComparer.Ordinal);
         foreach (string blockId in order)
         {
             HwMemoryEffectBlockV1 block = blockMap[blockId];
@@ -276,18 +290,76 @@ public static class HwMemoryRegionAnalyzerV1
                 }
             }
             entries.Add(blockId, current);
+            HashSet<string> reachingWrites = blockId == entryBlockId
+                ? new(StringComparer.Ordinal)
+                : blockMap[blockId].Predecessors.SelectMany(id => reachingWritesByBlock[id])
+                    .ToHashSet(StringComparer.Ordinal);
+            HashSet<string> reachingReads = blockId == entryBlockId
+                ? new(StringComparer.Ordinal)
+                : block.Predecessors.SelectMany(id => reachingReadsByBlock[id])
+                    .ToHashSet(StringComparer.Ordinal);
             foreach (HwMemoryAccessV1 access in block.Accesses.OrderBy(access => access.SequenceOrder))
             {
                 string before = current;
-                string? observed = access.Kind == HwMemoryAccessKind.Read ? current : null;
-                if (access.Kind == HwMemoryAccessKind.Write) current = "mem_write_" + access.Id;
-                resultAccesses.Add(new(access.Id, blockId, before, current, observed));
+                var dependencies = new HashSet<string>(StringComparer.Ordinal);
+                IEnumerable<string> priorEffects = access.Kind == HwMemoryAccessKind.Read
+                    ? reachingWrites
+                    : reachingWrites.Concat(reachingReads);
+                foreach (string priorId in priorEffects)
+                {
+                    HwMemoryAccessV1 prior = allAccesses[priorId];
+                    if (!MayOverlap(access, prior, viewMap)) continue;
+                    dependencies.Add(priorId);
+                }
+                string[] reaching = access.Kind == HwMemoryAccessKind.Read
+                    ? dependencies.Order(StringComparer.Ordinal).ToArray()
+                    : [];
+                string? observed = access.Kind == HwMemoryAccessKind.Read ? before : null;
+                if (access.Kind == HwMemoryAccessKind.Write)
+                {
+                    current = "mem_write_" + access.Id;
+                    // This write becomes the newest possible writer. Earlier writes are
+                    // removed only when every byte of the old write is definitely covered.
+                    foreach (string previous in reachingWrites.Where(writeId => MustOverwrite(access, allAccesses[writeId], viewMap)).ToArray())
+                        reachingWrites.Remove(previous);
+                    reachingWrites.Add(access.Id);
+                    // This write orders after all reaching overlapping reads and writes.
+                    // It then kills read dependencies only for ranges it wholly covers.
+                    foreach (string previous in reachingReads.Where(readId => MustOverwrite(access, allAccesses[readId], viewMap)).ToArray())
+                        reachingReads.Remove(previous);
+                }
+                else reachingReads.Add(access.Id);
+                resultAccesses.Add(new(access.Id, blockId, before, current, observed)
+                    {
+                        ReachingWriteAccessIds = Array.AsReadOnly(reaching),
+                        DependencePredecessorAccessIds = Array.AsReadOnly(dependencies.Order(StringComparer.Ordinal).ToArray())
+                    });
             }
+            reachingWritesByBlock.Add(blockId, reachingWrites);
+            reachingReadsByBlock.Add(blockId, reachingReads);
             exits.Add(blockId, current);
         }
         return new(phis.AsReadOnly(), resultAccesses.AsReadOnly(),
             new System.Collections.ObjectModel.ReadOnlyDictionary<string, string>(entries),
             new System.Collections.ObjectModel.ReadOnlyDictionary<string, string>(exits), diagnostics.AsReadOnly());
+
+        static bool MayOverlap(HwMemoryAccessV1 read, HwMemoryAccessV1 write,
+            IReadOnlyDictionary<string, HwMemoryViewV1> views)
+        {
+            HwMemoryViewV1 a = views[read.ViewId], b = views[write.ViewId];
+            ulong startA = a.Offset + read.Offset, startB = b.Offset + write.Offset;
+            return a.RegionId == b.RegionId && startA < startB + write.Length && startB < startA + read.Length;
+        }
+
+        static bool MustOverwrite(HwMemoryAccessV1 newer, HwMemoryAccessV1 older,
+            IReadOnlyDictionary<string, HwMemoryViewV1> views)
+        {
+            if (newer.IsPossibleRange) return false;
+            HwMemoryViewV1 a = views[newer.ViewId], b = views[older.ViewId];
+            ulong startA = a.Offset + newer.Offset, startB = b.Offset + older.Offset;
+            return a.RegionId == b.RegionId && startA <= startB &&
+                startA + newer.Length >= startB + older.Length;
+        }
     }
 
     internal static bool IsPowerOfTwoExtent(int extent) => extent > 0 && (extent & (extent - 1)) == 0;

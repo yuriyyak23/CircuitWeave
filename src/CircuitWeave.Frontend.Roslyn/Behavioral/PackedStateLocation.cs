@@ -41,6 +41,10 @@ internal sealed class PackedReceiverAliases
         {
             token.ThrowIfCancellationRequested();
             if (!aliases.Contains(reference.Local) || aliases.IsInitializer(reference)) continue;
+            // AnalyzeCore must subsequently bind this exact argument to a recursively
+            // admitted state formal. No other use as an argument is transparent.
+            if (reference.Parent is IArgumentOperation { Parameter.RefKind: RefKind.None,
+                Parent: IInvocationOperation { TargetMethod.IsStatic: true } }) continue;
             if (reference.Parent is not { } parent ||
                 !ReferenceEquals(PackedStateLocation.Receiver(parent), reference) &&
                 !(parent is IInvocationOperation call && ReferenceEquals(call.Instance, reference)))

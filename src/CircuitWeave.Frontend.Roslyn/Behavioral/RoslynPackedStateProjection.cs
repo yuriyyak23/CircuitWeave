@@ -38,6 +38,7 @@ public sealed record PackedStateProjectionResultV1(bool Accepted, string? Refusa
     string? MethodIdentity, IReadOnlyList<PackedStateAccessV1> Accesses)
 {
     public PackedStateSsaV1? StateSsa { get; init; }
+    public PackedStateSelectionV1? Selection { get; init; }
     internal IMethodSymbol? Method { get; init; }
     internal IReadOnlyList<PackedStateFieldBindingV1> FieldBindings { get; init; } = [];
     internal IReadOnlyList<IMethodSymbol> OwnedHelpers { get; init; } = [];
@@ -147,6 +148,7 @@ public static class RoslynPackedStateProjection
             var accessBySyntax = new Dictionary<(SyntaxTree Tree, int Start, int Length),
                 (PackedStateFieldBindingV1 Binding, bool Read, bool Write)>();
             var stateCalls = new Dictionary<(int Start, int Length), Behavioral.PackedStateCall>();
+            var stateActuals = new HashSet<IOperation>(ReferenceEqualityComparer.Instance);
             var ownedStateHelpers = new List<IMethodSymbol>();
             var getterExpressions = new Dictionary<IMethodSymbol, IOperation>(SymbolEqualityComparer.Default);
             foreach (IOperation operation in operations)
@@ -208,34 +210,57 @@ public static class RoslynPackedStateProjection
                     IVariableDeclaratorOperation { Symbol.RefKind: not RefKind.None } ||
                     method.ReturnsByRef || method.ReturnsByRefReadonly)
                     return Refuse("Indirect assignments, references and nested executable bodies are unsupported.");
+                if (operation is ILocalReferenceOperation alias && aliases.Contains(alias.Local) &&
+                    alias.Parent is IArgumentOperation && !stateActuals.Contains(alias))
+                    return Refuse("An object alias may only bind to an admitted state formal.");
                 if (operation is IParameterReferenceOperation reference &&
                     SymbolEqualityComparer.Default.Equals(reference.Parameter, layout.StateParameter) &&
                     !aliases.IsInitializer(reference) &&
+                    !stateActuals.Contains(reference) &&
                     reference.Parent is not (IFieldReferenceOperation or IPropertyReferenceOperation) &&
                     !(reference.Parent is IInvocationOperation receiverCall && ReferenceEquals(receiverCall.Instance, reference)) &&
                     !IsRefHelperActual(reference, layout.StateParameter))
                     return Refuse("Whole-state reads, writes and escapes require an explicit projection.");
                 if (operation is IInvocationOperation invocation &&
-                    (ReferencesParameter(invocation.Instance, layout.StateParameter) ||
+                    (layout.NonNullSelectedPaths && invocation.TargetMethod.IsStatic &&
+                         invocation.Arguments.Any(a => a.Parameter?.Type.TypeKind == TypeKind.Class) ||
+                     ReferencesParameter(invocation.Instance, layout.StateParameter) ||
                      invocation.Arguments.Any(argument => argument.Parameter?.RefKind != RefKind.None &&
                          ReferencesParameter(argument.Value, layout.StateParameter))))
                 {
                     if (++helperBudget[0] > 256)
                         return Refuse("Packed state helper call budget exceeded.");
-                    if (!TryStateArgument(invocation, layout.StateParameter, out int stateOrdinal) ||
-                        !IsSupportedStateHelper(invocation.TargetMethod, layout.StateType, compilation, isPinned,
-                            cancellationToken))
-                        return Refuse("Calls that receive or mutate the packed state require an owned static ref helper.");
                     IMethodSymbol helper = invocation.TargetMethod;
+                    int stateOrdinal;
+                    INamedTypeSymbol receiverType = layout.StateType;
+                    IReadOnlyList<PackedStateFieldBindingV1> helperFields = layout.Fields;
+                    var objects = invocation.Arguments.Where(a => a.Parameter?.Type.TypeKind == TypeKind.Class).ToArray();
+                    if (objects.Length != 0)
+                    {
+                        if (!layout.NonNullSelectedPaths || objects is not [var actual] ||
+                            actual is not { ArgumentKind: ArgumentKind.Explicit,
+                                Parameter: { RefKind: RefKind.None, Type: INamedTypeSymbol formalType } formal } ||
+                            actual.InConversion.IsIdentity == false || invocation.Instance is not null ||
+                            !SymbolEqualityComparer.Default.Equals(actual.Value.Type, formalType) ||
+                            !Behavioral.PackedInstanceHelperBinder.TryRebaseReceiver(actual.Value,
+                                layout, instanceRoot, out helperFields))
+                            return Refuse("The helper requires one exact, non-escaping selected object receiver.");
+                        stateOrdinal = formal.Ordinal;
+                        receiverType = formalType;
+                        stateActuals.Add(actual.Value);
+                    }
+                    else if (!TryStateArgument(invocation, layout.StateParameter, out stateOrdinal))
+                        return Refuse("The state helper requires one exact ref parameter.");
+                    if (!IsSupportedStateHelper(helper, receiverType, compilation, isPinned, cancellationToken))
+                        return Refuse("State calls require an owned static helper with scalar value arguments.");
                     SyntaxReference helperSite = helper.DeclaringSyntaxReferences[0];
                     SyntaxNode helperSyntax = helperSite.GetSyntax(cancellationToken);
                     SemanticModel helperModel = compilation.GetSemanticModel(helperSite.SyntaxTree);
                     if (helperSyntax is not MethodDeclarationSyntax helperDeclaration ||
-                        helperModel.GetOperation(helperDeclaration, cancellationToken) is not IMethodBodyOperation helperBody ||
-                        helper.Parameters[stateOrdinal].RefKind != RefKind.Ref)
-                        return Refuse("Owned state helper requires one exact executable method body and ref state formal.");
-                    var helperLayout = new PackedStateLayoutV1(layout.StateType, helper.Parameters[stateOrdinal],
-                        layout.PackedWidth, layout.Fields);
+                        helperModel.GetOperation(helperDeclaration, cancellationToken) is not IMethodBodyOperation helperBody)
+                        return Refuse("Owned state helper requires one exact executable method body.");
+                    var helperLayout = new PackedStateLayoutV1(receiverType, helper.Parameters[stateOrdinal],
+                        layout.PackedWidth, helperFields) { NonNullSelectedPaths = layout.NonNullSelectedPaths };
                     PackedStateProjectionResultV1 nested = AnalyzeCore(compilation, helper, helperBody, helperLayout,
                         isPinned, cancellationToken, helperStack, helperDepth + 1, helperBudget, false);
                     helperStack.Remove(helper);
@@ -289,7 +314,8 @@ public static class RoslynPackedStateProjection
                 {
                     if (rootedAtState && IsDeclaredPathPrefix(fieldReference, layout.Fields, layout.StateParameter, instanceRoot, aliases))
                     {
-                        if (!IsReceiverOnly(fieldReference) && !aliases.IsInitializer(fieldReference))
+                        if (!IsReceiverOnly(fieldReference) && !aliases.IsInitializer(fieldReference) &&
+                            !stateActuals.Contains(fieldReference))
                             return Refuse("Selected receiver paths cannot escape or be reassigned.");
                         continue;
                     }
@@ -525,7 +551,8 @@ public static class RoslynPackedStateProjection
         int stateFormals = 0;
         foreach (IParameterSymbol parameter in method.Parameters)
         {
-            if (parameter.RefKind == RefKind.Ref && SymbolEqualityComparer.Default.Equals(parameter.Type, stateType))
+            if (parameter.RefKind == (stateType.TypeKind == TypeKind.Class ? RefKind.None : RefKind.Ref) &&
+                SymbolEqualityComparer.Default.Equals(parameter.Type, stateType))
                 stateFormals++;
             else if (parameter.RefKind != RefKind.None ||
                      Behavioral.RoslynBehavioralScalarBuilder.ScalarType(parameter.Type) is null)

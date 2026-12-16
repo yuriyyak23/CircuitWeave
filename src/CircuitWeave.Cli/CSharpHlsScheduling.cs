@@ -20,11 +20,18 @@ public static class CSharpHlsScheduling
     public static async Task<CSharpHlsScheduleV1> ScheduleAsync(this BoundedRoslynHardwareFrontend frontend,
         HardwareSourceRequest request, HardwareBindingEntry binding, string clockDomain, long periodPicoseconds,
         IReadOnlyList<ScheduleOperationTimingBinding> timing, IReadOnlyList<ScheduleResourceCapacity> resources,
-        string toolDirectory, string workspace, CancellationToken cancellationToken = default)
+        string toolDirectory, string workspace, CancellationToken cancellationToken = default,
+        bool dedicatedPipeline = false)
     {
         var built = frontend.BuildStraightLineScheduleProblem(request, binding, clockDomain,
             periodPicoseconds, timing, resources, cancellationToken);
         var problem = built.Problem ?? throw new InvalidDataException(built.Refusal);
+        return await ScheduleProblemAsync(problem, toolDirectory, workspace, dedicatedPipeline, cancellationToken);
+    }
+
+    internal static async Task<CSharpHlsScheduleV1> ScheduleProblemAsync(ScheduleProblemInput problem,
+        string toolDirectory, string workspace, bool dedicatedPipeline, CancellationToken cancellationToken = default)
+    {
         string digest = problem.ComputeDigest();
         var operations = problem.Operations;
         if (operations.Any(op => op.RequiredResourceId is null || op.ResourceOccupancyCycles != 1 ||
@@ -34,6 +41,10 @@ public static class CSharpHlsScheduling
 
         var resourceIndex = problem.Resources.Select((r, i) => (r.Id, i))
             .ToDictionary(row => row.Id, row => row.i, StringComparer.Ordinal);
+        if (dedicatedPipeline && (problem.Resources.Any(resource => resource.IssueIntervalCycles != 1) ||
+            operations.GroupBy(op => op.RequiredResourceId!, StringComparer.Ordinal)
+                .Any(group => group.Count() > problem.Resources[resourceIndex[group.Key]].Capacity)))
+            throw new InvalidDataException("Fixed II=1 requires a dedicated instance for each operation.");
         var index = operations.Select((op, i) => (op.Id, i))
             .ToDictionary(row => row.Id, row => row.i, StringComparer.Ordinal);
         var inputs = problem.Dependences.ToLookup(d => d.ConsumerId, d => index[d.ProducerId]);
@@ -87,7 +98,8 @@ public static class CSharpHlsScheduling
         for (int i = 0; i < operations.Length; i++)
         {
             string resource = operations[i].RequiredResourceId!;
-            var key = (resource, start[i]);
+            // Concurrent transactions overlap across cycles of a fixed II=1 pipeline.
+            var key = (resource, dedicatedPipeline ? 0 : start[i]);
             int instance = usage.GetValueOrDefault(key);
             usage[key] = instance + 1;
             assignments.Add(new(operations[i].Id, start[i], resource, instance));

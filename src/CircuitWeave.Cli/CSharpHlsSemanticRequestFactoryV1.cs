@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using CircuitWeave.Contracts;
+using CircuitWeave.Frontend.Roslyn;
 
 namespace CircuitWeave.Cli;
 
@@ -171,6 +172,31 @@ public static class CSharpHlsSemanticRequestFactoryV1
                     Convert.ToBase64String(context.CompanionBytes)), expectedCaptureSha256.ToLowerInvariant());
             byte[] requestBytes = CSharpHlsRequestReaderV2.SerializeCanonical(request);
             string requestSha256 = Sha256(requestBytes);
+            if (context.ProfileId == CSharpHlsPackedTransitionV1.Profile &&
+                TryReadPackedElaboration(context.CompanionBytes, out CSharpHlsPackedTransitionV1? elaboration))
+            {
+                CSharpHlsRequestResultV2 pinned = CSharpHlsRequestReaderV2.ReadPackedElaborationForFactory(
+                    requestBytes, requestSha256);
+                if (pinned.Status != "Ready" || pinned.Inputs is null)
+                    return Refuse(pinned.Code, pinned.Message);
+                CSharpHlsPackedTransitionV1 resolved = ResolvePackedElaboration(elaboration!,
+                    new BoundedRoslynHardwareFrontend(pinned.Inputs), context.Root, cancellationToken: default);
+                byte[] resolvedBytes = resolved.SerializeCanonical();
+                context = context with
+                {
+                    Intent = context.Intent with { ResultWidth = resolved.Selection.PackedWidth },
+                    CompanionBytes = resolvedBytes,
+                    CompanionSha256 = Sha256(resolvedBytes)
+                };
+                request = request with
+                {
+                    Intent = context.Intent,
+                    Companion = new CSharpHlsCompanionPayloadV1(context.CompanionSha256,
+                        Convert.ToBase64String(context.CompanionBytes))
+                };
+                requestBytes = CSharpHlsRequestReaderV2.SerializeCanonical(request);
+                requestSha256 = Sha256(requestBytes);
+            }
             CSharpHlsRequestResultV2 validation = CSharpHlsRequestReaderV2.ReadForProduction(requestBytes, requestSha256, out _);
             if (validation.Status != "Ready")
                 return Refuse(validation.Code, validation.Message);
@@ -205,6 +231,56 @@ public static class CSharpHlsSemanticRequestFactoryV1
         {
             return Refuse("CWHLS1002", "Capture or semantic context is malformed: " + ex.Message);
         }
+    }
+
+    private static bool TryReadPackedElaboration(byte[] payload,
+        out CSharpHlsPackedTransitionV1? elaboration)
+    {
+        elaboration = JsonSerializer.Deserialize<CSharpHlsPackedTransitionV1>(payload,
+            CSharpHlsPackedTransitionV1.Wire);
+        return elaboration?.Schema == CSharpHlsPackedTransitionV1.ElaborationSchema;
+    }
+
+    private static CSharpHlsPackedTransitionV1 ResolvePackedElaboration(
+        CSharpHlsPackedTransitionV1 elaboration, BoundedRoslynHardwareFrontend frontend,
+        CSharpHlsRootSelectorV1 root, CancellationToken cancellationToken)
+    {
+        if (elaboration.Selection is not { PackedWidth: 0, Fields.Count: 0 } selection ||
+            elaboration.RegisterControls is null && elaboration.ResetBits != "0" ||
+            elaboration.RegisterControls is not null && elaboration.ResetBits is not null ||
+            elaboration.OutputPorts is null || elaboration.OutputPorts.Count > 16)
+            throw new InvalidDataException("Packed elaboration requires an empty zero-width selection and either reset '0' or explicit register controls.");
+        PackedStateSelectionV1 resolvedSelection = frontend.InferPackedStateLayout(selection, cancellationToken);
+        if (resolvedSelection.Fields.Count is < 1 or > 16 || root.GenericArity != 0 ||
+            root.ParameterTypes is null || (uint)resolvedSelection.StateOrdinal >= (uint)root.ParameterTypes.Count)
+            throw new InvalidDataException("Inferred packed state exceeds the production transition bound or root signature.");
+        bool objectState = resolvedSelection.StateRefKind == Microsoft.CodeAnalysis.RefKind.None;
+        if (objectState != (resolvedSelection.ReceiverDomain == PackedStateSelectionV1.NonNullSelectedPaths))
+            throw new InvalidDataException("Object state requires the explicit NonNullSelectedPaths receiver domain.");
+
+        Dictionary<string, string> outputs = new(StringComparer.Ordinal);
+        HashSet<string> fieldNames = resolvedSelection.Fields.Select(field => field.FieldName)
+            .ToHashSet(StringComparer.Ordinal);
+        foreach (var pair in elaboration.OutputPorts)
+        {
+            if (!fieldNames.Contains(pair.Key) || pair.Value is null || !outputs.TryAdd(pair.Key, pair.Value))
+                throw new InvalidDataException("Packed output overrides must uniquely name inferred fields.");
+        }
+        foreach (PackedStateSliceV1 field in resolvedSelection.Fields)
+            outputs.TryAdd(field.FieldName, field.PhysicalName + "_out");
+
+        IReadOnlyDictionary<string, HwPackedRegisterControl> controls = elaboration.RegisterControls is { } explicitControls
+            ? explicitControls.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal)
+            : resolvedSelection.Fields.ToDictionary(field => field.FieldName,
+                field => new HwPackedRegisterControl(new string('0', field.Width)), StringComparer.Ordinal);
+        string? returnPort = root.ReturnType == "System.Void" ? null : elaboration.ReturnPort ?? "result";
+        if (root.ReturnType != "System.Void" && !objectState)
+            throw new InvalidDataException("A returning packed-state method requires object-state transition v3.");
+        string schema = objectState ? CSharpHlsPackedTransitionV1.ObjectStateSchema :
+            "circuitweave.packed-transition/v2";
+        return new CSharpHlsPackedTransitionV1(schema, elaboration.ModuleName, elaboration.SemanticId,
+            elaboration.ClockPort, elaboration.ResetPort, null, elaboration.EnablePort, resolvedSelection,
+            outputs, controls, returnPort);
     }
 
     /// <summary>

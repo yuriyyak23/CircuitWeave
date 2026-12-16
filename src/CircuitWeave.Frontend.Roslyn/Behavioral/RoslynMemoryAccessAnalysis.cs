@@ -59,17 +59,13 @@ public sealed partial class BoundedRoslynHardwareFrontend
     }
 
     /// <summary>
-    /// Extracts constant-index byte accesses from one pinned method into a bounded acyclic CFG.
+    /// Extracts constant and masked byte accesses from one pinned method into a bounded acyclic CFG.
     /// It reports memory versions and join phis while leaving hardware admission closed.
     /// </summary>
     public SourceMemorySsaReportV1 AnalyzeMemorySsa(HardwareBindingSource source,
         int parameterOrdinal, HwMemoryRegionV1 region, HwMemoryViewV1 view,
         CancellationToken cancellationToken = default)
     {
-        static SourceMemorySsaReportV1 Refuse(string message) =>
-            new(null, null, null, null, "Unavailable", [], new([], [], new Dictionary<string, string>(),
-                new Dictionary<string, string>(), [new("HWMEM0002", HwDiagnosticSeverity.Error, message)]));
-
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(region);
         ArgumentNullException.ThrowIfNull(view);
@@ -87,6 +83,29 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 .Any(d => d.Severity == DiagnosticSeverity.Error))
                 return Refuse("Memory analysis requires one compilable pinned owner.");
             var exact = new RoslynHardwareSymbolResolver().ResolveWithEvidence(owner.Compilation, source);
+            return AnalyzeResolvedMemory(exact, owner.Compilation, parameterOrdinal, region, view, cancellationToken);
+        }
+        catch (Exception exception) when (exception is RoslynHardwareResolutionException or
+            BoundedRoslynCandidateException or ArgumentException or InvalidOperationException or
+            BadImageFormatException or OverflowException)
+        {
+            return Refuse(exception.Message);
+        }
+
+        static SourceMemorySsaReportV1 Refuse(string message) => RefuseMemory(message);
+    }
+
+    private static SourceMemorySsaReportV1 RefuseMemory(string message) =>
+        new(null, null, null, null, "Unavailable", [], new([], [], new Dictionary<string, string>(),
+            new Dictionary<string, string>(), [new("HWMEM0002", HwDiagnosticSeverity.Error, message)]));
+
+    private static SourceMemorySsaReportV1 AnalyzeResolvedMemory(ExactRoslynMethodResolution exact,
+        Compilation compilation, int parameterOrdinal, HwMemoryRegionV1 region, HwMemoryViewV1 view,
+        CancellationToken cancellationToken)
+    {
+        static SourceMemorySsaReportV1 Refuse(string message) => RefuseMemory(message);
+        try
+        {
             var method = exact.Method;
             if (!method.IsStatic || method.IsAsync || method.IsExtern || method.IsGenericMethod ||
                 method.IsVirtual || method.IsOverride || method.IsAbstract || method.ReturnsByRef || method.ReturnsByRefReadonly ||
@@ -101,9 +120,9 @@ public sealed partial class BoundedRoslynHardwareFrontend
             IParameterSymbol memory = method.Parameters[parameterOrdinal];
             SyntaxNode declaration = method.DeclaringSyntaxReferences.Single().GetSyntax(cancellationToken);
             if (declaration is not Microsoft.CodeAnalysis.CSharp.Syntax.MethodDeclarationSyntax methodSyntax ||
-                !SymbolEqualityComparer.Default.Equals(owner.Compilation.GetSemanticModel(declaration.SyntaxTree)
+                !SymbolEqualityComparer.Default.Equals(compilation.GetSemanticModel(declaration.SyntaxTree)
                     .GetDeclaredSymbol(methodSyntax, cancellationToken), method) ||
-                owner.Compilation.GetSemanticModel(declaration.SyntaxTree)
+                compilation.GetSemanticModel(declaration.SyntaxTree)
                     .GetOperation(methodSyntax, cancellationToken) is not IMethodBodyOperation body)
                 return Refuse("Memory access body is unavailable or not bound to the exact selected method.");
 
@@ -160,13 +179,22 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 {
                     if (element.ArrayReference is not IParameterReferenceOperation reference ||
                         !SymbolEqualityComparer.Default.Equals(reference.Parameter, memory) ||
-                        element.Indices is not [{ ConstantValue: { HasValue: true, Value: int index } }] ||
-                        index < 0 || (ulong)index >= view.Extent || accesses.Count >= 512)
+                        element.Indices is not [var address] || accesses.Count >= 512)
                         return false;
+                    ulong offset = 0, length = 1;
+                    if (address.ConstantValue is { HasValue: true, Value: int index })
+                    {
+                        if (index < 0 || (ulong)index >= view.Extent) return false;
+                        offset = (ulong)index;
+                    }
+                    else if (TryMaskedAddress(address, view.Extent, out _, out var mask))
+                        length = (ulong)mask + 1;
+                    else return false;
                     string id = exact.SymbolDigest + "/" + ids[block] + "/" +
                         accesses.Count.ToString(System.Globalization.CultureInfo.InvariantCulture) + "/" +
                         element.Syntax.SpanStart.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                    accesses.Add(new(id, view.Id, (ulong)index, 1, accesses.Count, kind));
+                    accesses.Add(new(id, view.Id, offset, length, accesses.Count, kind)
+                        { IsPossibleRange = length > 1 });
                     return true;
                 }
                 bool Visit(IOperation operation, int depth)
@@ -176,8 +204,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     switch (operation)
                     {
                         case ISimpleAssignmentOperation { IsRef: false, Target: IArrayElementReferenceOperation target } write:
-                            // The byte index must be a constant and its array receiver a direct formal.
-                            // Therefore there are no hidden effects evaluating the LHS address.
+                            // Access admits only side-effect-free constants and masked formals.
                             return Visit(write.Value, depth + 1) && Access(target, HwMemoryAccessKind.Write);
                         case IArrayElementReferenceOperation read:
                             return Access(read, HwMemoryAccessKind.Read);
@@ -239,5 +266,21 @@ public sealed partial class BoundedRoslynHardwareFrontend
         {
             return Refuse(exception.Message);
         }
+    }
+    private static bool TryMaskedAddress(IOperation index, ulong extent, out IParameterSymbol? address, out int mask)
+    {
+        address = null;
+        mask = -1;
+        if (index is not IBinaryOperation { OperatorKind: BinaryOperatorKind.And, OperatorMethod: null,
+            IsLifted: false, Type.SpecialType: SpecialType.System_Int32 } bitwise) return false;
+        var (parameter, constant) = bitwise.LeftOperand is IParameterReferenceOperation
+            ? (bitwise.LeftOperand, bitwise.RightOperand) : (bitwise.RightOperand, bitwise.LeftOperand);
+        if (parameter is not IParameterReferenceOperation { Parameter: { RefKind: RefKind.None,
+                Type.SpecialType: SpecialType.System_Int32 } formal } ||
+            constant.ConstantValue is not { HasValue: true, Value: int bits } || bits < 0 || (ulong)bits >= extent)
+            return false;
+        address = formal;
+        mask = bits;
+        return true;
     }
 }
