@@ -845,7 +845,10 @@ public sealed class PinnedRoslynCandidateInputs
 
     /// <summary>Returns exact declared method identities and identifier locations for bounded source navigation.</summary>
     public IReadOnlyList<PinnedRoslynMethodDeclarationV1> GetSourceMethodDeclarations(
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) => GetSourceMethodDeclarations(false, cancellationToken);
+
+    public IReadOnlyList<PinnedRoslynMethodDeclarationV1> GetSourceMethodDeclarations(
+        bool includePropertyAccessors, CancellationToken cancellationToken = default)
     {
         List<PinnedRoslynMethodDeclarationV1> methods = [];
         foreach (RoslynProjectCompilationNode sourceNode in CompileSourceNodes(cancellationToken))
@@ -854,14 +857,22 @@ public sealed class PinnedRoslynCandidateInputs
             foreach (SyntaxTree tree in compilation.SyntaxTrees)
             {
                 SemanticModel model = compilation.GetSemanticModel(tree);
-                foreach (MethodDeclarationSyntax syntax in tree.GetRoot(cancellationToken).DescendantNodes().OfType<MethodDeclarationSyntax>())
+                foreach (SyntaxNode syntax in tree.GetRoot(cancellationToken).DescendantNodes())
                 {
+                    SyntaxToken identifier;
+                    if (syntax is MethodDeclarationSyntax ordinary) identifier = ordinary.Identifier;
+                    else if (includePropertyAccessors && syntax is AccessorDeclarationSyntax accessor &&
+                        accessor.Parent?.Parent is PropertyDeclarationSyntax &&
+                        accessor.Keyword.ValueText is "get" or "set" &&
+                        (accessor.Body is not null || accessor.ExpressionBody is not null))
+                        identifier = accessor.Keyword;
+                    else continue;
                     cancellationToken.ThrowIfCancellationRequested();
                     if (model.GetDeclaredSymbol(syntax, cancellationToken) is not IMethodSymbol method ||
                         !SymbolEqualityComparer.Default.Equals(method.ContainingAssembly, compilation.Assembly)) continue;
                     string? memberId = method.GetDocumentationCommentId();
                     if (memberId is null || !memberId.StartsWith("M:", StringComparison.Ordinal)) continue;
-                    FileLinePositionSpan location = syntax.Identifier.GetLocation().GetLineSpan();
+                    FileLinePositionSpan location = identifier.GetLocation().GetLineSpan();
                     methods.Add(new(method.ContainingType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat), memberId,
                         tree.FilePath, location.StartLinePosition.Line + 1, location.StartLinePosition.Character + 1,
                         "method", method.DeclaredAccessibility.ToString().ToLowerInvariant(), method.IsStatic,

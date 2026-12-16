@@ -1113,8 +1113,8 @@ internal static partial class CSharpHlsProduceCommand
                     string methodPath = SourceDisplayPath(request.Snapshot.SourceRoot, method.RelativePath);
                     var locations = new List<(int Line, int Column)>();
                     int signatureStart = method.MemberId.IndexOf('(');
-                    string methodPrefix = method.MemberId.StartsWith("M:", StringComparison.Ordinal) && signatureStart > 2
-                        ? method.MemberId[2..signatureStart] : "";
+                    string methodPrefix = method.MemberId.StartsWith("M:", StringComparison.Ordinal)
+                        ? method.MemberId[2..(signatureStart < 0 ? method.MemberId.Length : signatureStart)] : "";
                     foreach (HwSourceOrigin origin in sourceMaps.Where(o => o.Type + "." + o.Member == methodPrefix &&
                         o.Assembly == method.AssemblyName &&
                         o.SpanStart is int start && o.SpanLength is int length && length > 0 &&

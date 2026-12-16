@@ -64,7 +64,8 @@ internal static partial class CSharpHlsProduceCommand
         byte[] record = JsonSerializer.SerializeToUtf8Bytes(evidence,
             direct is null ? new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase } :
                 CSharpHlsPackedTransitionV1.Wire);
-        var packedMethods = direct is null ? null : parsed.Inputs!.GetSourceMethodDeclarations().ToArray();
+        var packedMethods = direct is null ? null :
+            parsed.Inputs!.GetSourceMethodDeclarations(includePropertyAccessors: true).ToArray();
         List<StudioSupplementArtifact> supplements = [
             .. captureSupplements,
             .. CreateSourceSupplements(request, parsed, origins, packedMethods),
@@ -103,14 +104,14 @@ internal static partial class CSharpHlsProduceCommand
             {
                 packedRoot = new(selection.SourcePath, selection.SourceSha256, start, length,
                     declaration.Type + "." + declaration.Member, declaration.IdentityDigest);
-                // The Studio inventory contains ordinary method declarations only. Keep other
-                // origins in canonical HWIR, but count their endpoints as omitted in this index.
-                var members = packedMethods!.Where(m => m.MemberId.StartsWith("M:", StringComparison.Ordinal)
-                        && m.MemberId.IndexOf('(') > 2)
-                    .Select(m => (m.AssemblyName, m.RelativePath.Replace('\\', '/'),
-                        m.MemberId[2..m.MemberId.IndexOf('(')])).ToHashSet();
+                // Parameterless getters have no parentheses in Roslyn documentation IDs.
+                var members = packedMethods!.Where(m => m.MemberId.StartsWith("M:", StringComparison.Ordinal))
+                    .ToLookup(m => (m.AssemblyName, m.RelativePath.Replace('\\', '/'),
+                        m.MemberId.IndexOf('(') is int p && p > 2 ? m.MemberId[2..p] : m.MemberId[2..]));
                 var indexedOrigins = origins.Append(declaration).Where(o =>
-                    members.Contains((o.Assembly, o.Path, o.Type + "." + o.Member)));
+                    o.SpanStart is int start && o.SpanLength is int length &&
+                    members[(o.Assembly, o.Path, o.Type + "." + o.Member)].Count(m =>
+                        start >= m.DeclarationSpan.Start && (long)start + length <= m.DeclarationSpan.End) == 1);
                 mapping = BuildSourceHwirMappings(request, design, indexedOrigins, hwir, digest, packedRoot);
             }
             var entry = new CSharpHlsDesignIndexEntryV1(rootId, "CandidateHwirPublished", "CWHLS0000",

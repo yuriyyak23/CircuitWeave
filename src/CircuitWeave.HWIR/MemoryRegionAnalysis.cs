@@ -298,6 +298,21 @@ public static class HwMemoryRegionAnalyzerV1
                 ? new(StringComparer.Ordinal)
                 : block.Predecessors.SelectMany(id => reachingReadsByBlock[id])
                     .ToHashSet(StringComparer.Ordinal);
+            // A write can kill a reaching definition only when it dominates every
+            // incoming path. Apply coverage at the join, after unioning predecessor sets.
+            if (block.Predecessors.Count > 1)
+            {
+                foreach (HwMemoryAccessV1 overwrite in block.Accesses
+                    .OrderBy(access => access.SequenceOrder).Where(access => access.Kind == HwMemoryAccessKind.Write))
+                {
+                    foreach (string previous in reachingWrites.Where(writeId =>
+                        MustOverwrite(overwrite, allAccesses[writeId], viewMap)).ToArray())
+                        reachingWrites.Remove(previous);
+                    foreach (string previous in reachingReads.Where(readId =>
+                        MustOverwrite(overwrite, allAccesses[readId], viewMap)).ToArray())
+                        reachingReads.Remove(previous);
+                }
+            }
             foreach (HwMemoryAccessV1 access in block.Accesses.OrderBy(access => access.SequenceOrder))
             {
                 string before = current;
