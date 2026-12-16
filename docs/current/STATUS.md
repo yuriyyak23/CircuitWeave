@@ -199,3 +199,9 @@ The grouping is profile-specific. The list reports latency and II deltas against
 ## upd6 §34 · Совместное выделение ADD и MUL
 
 CLI принимает `--architecture temporal --architecture-unit add,mul` для cyclic RAM/FSM. Architecture v3 сохраняет общий BIR pin и opcode каждой физической FU в комбинированном плане. HWIR lowering и publication проверяют привязки. `ram-allocation.json` сохраняет операции, фазы, mux и потребителей по каждой FU. Одиночный opcode сохраняет прежнее представление. Текущий алгоритм обрабатывает ADD перед MUL, проверяет зависимости всего выбранного набора и отказывает, если не нашёл независимую пару для каждого opcode. Проверки исполнения записаны в TEST_TODO.
+
+## upd6 §34 · MUL с частичными произведениями
+
+Для cyclic RAM `--architecture temporal --architecture-unit mul3` сохраняет в Architecture v3 timing FU 3/3/4 и исходный BIR. HWIR использует один общий множитель на группу, регистры операндов и частичного результата, две фазы произведения и исходную фазу commit. Lineage связывает физические фазы и регистр результата с SSA use. Поддержаны wrapping 32/64-битные операции. Выбор независимых групп и транзакции без перекрытия сохраняются.
+
+Roslyn Emit, сеанс 48246, выпустил 19 production-сборок Core и portable CLI по 444 входным файлам с SHA-256 `19b4eb9c4c2d7831d77074398db6cc01ad6f90cf93bc4754731892eeaeec13b8`. Компиляция в памяти, без MSBuild, тестов и исполнения. Сценарии проверки записаны в TEST_TODO.
