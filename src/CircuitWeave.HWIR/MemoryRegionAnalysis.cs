@@ -69,8 +69,8 @@ public static class HwMemoryRegionAnalyzerV1
             throw new ArgumentException("Symbolic address identities and bounded views are required.");
         if (!StringComparer.Ordinal.Equals(leftRegion.Id, rightRegion.Id))
         {
-            bool disjoint = leftRegion.ProvenDisjointRegionIds?.Contains(rightRegion.Id) == true &&
-                rightRegion.ProvenDisjointRegionIds?.Contains(leftRegion.Id) == true;
+            bool disjoint = ContainsOrdinal(leftRegion.ProvenDisjointRegionIds, rightRegion.Id) &&
+                ContainsOrdinal(rightRegion.ProvenDisjointRegionIds, leftRegion.Id);
             return disjoint ? HwMemoryAliasKind.ProvenDisjoint : HwMemoryAliasKind.MayAlias;
         }
         if (leftRegion.Extent != rightRegion.Extent)
@@ -99,8 +99,8 @@ public static class HwMemoryRegionAnalyzerV1
 
         if (!StringComparer.Ordinal.Equals(leftRegion.Id, rightRegion.Id))
         {
-            bool disjoint = leftRegion.ProvenDisjointRegionIds?.Contains(rightRegion.Id) == true &&
-                rightRegion.ProvenDisjointRegionIds?.Contains(leftRegion.Id) == true;
+            bool disjoint = ContainsOrdinal(leftRegion.ProvenDisjointRegionIds, rightRegion.Id) &&
+                ContainsOrdinal(rightRegion.ProvenDisjointRegionIds, leftRegion.Id);
             return disjoint ? HwMemoryAliasKind.ProvenDisjoint : HwMemoryAliasKind.MayAlias;
         }
         if (leftRegion.Extent != rightRegion.Extent)
@@ -204,25 +204,25 @@ public static class HwMemoryRegionAnalyzerV1
         {
             if (block.Predecessors.Distinct(StringComparer.Ordinal).Count() != block.Predecessors.Count ||
                 block.Successors.Distinct(StringComparer.Ordinal).Count() != block.Successors.Count ||
-                block.Predecessors.Any(id => !blockMap.ContainsKey(id)) ||
-                block.Successors.Any(id => !blockMap.ContainsKey(id)) ||
+                block.Predecessors.Any(id => string.IsNullOrWhiteSpace(id) || !blockMap.ContainsKey(id)) ||
+                block.Successors.Any(id => string.IsNullOrWhiteSpace(id) || !blockMap.ContainsKey(id)) ||
                 block.Accesses.Any(access => access is null || string.IsNullOrWhiteSpace(access.Id) ||
                     !allAccessIds.Add(access.Id)))
                 Refuse("Memory SSA CFG edges or access identities are malformed or duplicated.");
             if (allAccessIds.Count > MaxAccesses)
                 Refuse("Memory SSA access count exceeds its global bound.");
             foreach (string successor in block.Successors)
-                if (blockMap.TryGetValue(successor, out HwMemoryEffectBlockV1? successorBlock) &&
+                if (!string.IsNullOrWhiteSpace(successor) && blockMap.TryGetValue(successor, out HwMemoryEffectBlockV1? successorBlock) &&
                     !successorBlock.Predecessors.Contains(block.Id, StringComparer.Ordinal))
                     Refuse("Memory SSA predecessor/successor maps are asymmetric.");
             foreach (string predecessor in block.Predecessors)
-                if (blockMap.TryGetValue(predecessor, out HwMemoryEffectBlockV1? predecessorBlock) &&
+                if (!string.IsNullOrWhiteSpace(predecessor) && blockMap.TryGetValue(predecessor, out HwMemoryEffectBlockV1? predecessorBlock) &&
                     !predecessorBlock.Successors.Contains(block.Id, StringComparer.Ordinal))
                     Refuse("Memory SSA predecessor/successor maps are asymmetric.");
             HashSet<long> localOrders = [];
             foreach (HwMemoryAccessV1? access in block.Accesses)
                 if (access is null || access.SequenceOrder < 0 || !localOrders.Add(access.SequenceOrder) ||
-                    !Enum.IsDefined(access.Kind) || access.Length == 0 ||
+                    !Enum.IsDefined(access.Kind) || access.Length == 0 || string.IsNullOrWhiteSpace(access.ViewId) ||
                     !viewMap.TryGetValue(access.ViewId, out HwMemoryViewV1? view) ||
                     !ValidRange(view.Extent, access.Offset, access.Length))
                     Refuse("Memory SSA access order, view, kind, or bounds are ambiguous.");
@@ -291,6 +291,9 @@ public static class HwMemoryRegionAnalyzerV1
     }
 
     internal static bool IsPowerOfTwoExtent(int extent) => extent > 0 && (extent & (extent - 1)) == 0;
+
+    private static bool ContainsOrdinal(IReadOnlySet<string>? ids, string id) =>
+        ids?.Any(candidate => StringComparer.Ordinal.Equals(candidate, id)) == true;
 
     private static bool ValidView(HwMemoryRegionV1 region, HwMemoryViewV1 view) =>
         !string.IsNullOrWhiteSpace(region.Id) && !string.IsNullOrWhiteSpace(view.Id) &&

@@ -14,3 +14,6 @@ Run with SDK 11.0.101 and the explicit project path. The script verifies the sou
 ```
 
 The script compares every file in the supplied project directory with the source pins, then copies the pinned fixture source and its pinned `emu8080.Core.csproj` into TempEnv and builds that isolated copy. Restore uses only the locally cached package whose archive SHA-256 is pinned in the script; it does not modify package locks. Source snapshot manifest: `Fixtures/source-snapshot-manifest.json`.
+
+
+The diagnostic pins the manifest itself to SHA-256 `cb84bf4e7fe83fb4a3837fe3119a716baaba4ff7b7d448309e5598cc19a682e0`. The harness rejects a modified manifest before reading its file pins and checks this refusal with a mutation. This pin establishes the fixture manifest identity only.

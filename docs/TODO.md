@@ -4,8 +4,8 @@
 ## P0
 | ID | Владелец | Реализованная часть | Следующий результат |
 |---|---|---|---|
-| CW-AUD-37/50 | Core | Exact receiver/storage paths, getters/setters, instance helper composition | Полный logical location key вместо IFieldSymbol, несколько экземпляров одного типа, sound alias analysis |
-| CW-AUD-53 | Core | Typed scalar return совместно с state results, v3 returnPort и clocked output register | Расширить поддержанные return CFG и подтвердить unchanged stateful method на ordinary route |
+| CW-AUD-37/50 | Core | Полный PackedStateFieldBindingV1 key с receiver path вместо IFieldSymbol; PairStep читает и пишет отдельные Left/Right Cell.Word, включает helper, CFG joins, versions и typed return. Межпроектный replay сравнен с исполнением исходного C# и прошёл 50 HWIR vectors | Расширять модель за пределы явно закреплённых packed locations; доказуемый alias analysis для ссылочных объектов и dynamic receiver paths остаётся ограничением. См. [receipt](current/PACKED-INTEROP-2026-12-16.md) |
+| CW-AUD-53 | Core | Typed scalar return вместе с state results, v3 returnPort и clocked output register. Исходный Pair.Step компилируется и исполняется как oracle для direct production CLI request, возвращаемое значение сверяется с v3 return port на 50 векторах | Расширить поддержанные return CFG за пределы проверенного if/else fixture и подтвердить unchanged stateful method на полном captured-host route. См. [receipt](current/PACKED-INTEROP-2026-12-16.md) |
 | F02c | Core | Доказанно неиспользуемые object formals | Используемые object parameters с явной областью эффектов и alias |
 | CW-AUD-51 | HB / Core / Studio | v1/v2/v3 decoder, request/result projection, receiverDomain и returnPort | Завершить совместимость Host orchestration и publication admission |
 | CW-AUD-38 | HB / Core | Csc launch identity, immutable snapshot, request binding, OS observation с проверкой PID/creation и input pins | Один execution context для всех compiler inputs, metadata references, analyzer dependencies, generated outputs. Доказательство consumption остаётся NotEstablished |
@@ -13,7 +13,7 @@
 | F06 | Core / Studio | Кандидатная публикация и отдельные receipts/pins | Общий versioned receipt с manifest/request/toolchain/policy/artifact pins |
 | RF6-F03 | Core / Host | Проверка связанного isolation receipt и отказ CWHLS2010 при отсутствии | Штатное получение receipt и активация explicit Prototype через Host |
 | CW-AUD-32/33 | Все | Отдельные исторические capture/semantic/loader результаты | Свежая единая цепочка unchanged stateful C# project до принятой UIv2 публикации |
-| CW-AUD-45 | HB | В прежнем индексе замечен длинный TempEnv path | Подтвердить конкретную Windows checkout regression по revision, stderr и настройкам |
+| CW-AUD-45 | HB | 17 indexed cache entries удалены; текущий index не содержит TempEnv SDK/telemetry/cache files, .dotnet и .nuget ignored, probe source и исторические receipts сохранены | Повторно проверять index/ignore при последующем добавлении TempEnv fixtures. См. HardwareBridge STATUS R45 |
 
 ## P1
 | ID | Владелец | Осталось |

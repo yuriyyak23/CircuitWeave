@@ -39,7 +39,6 @@ jobs:
         run: |
           set -euo pipefail
           dotnet run --project tests/CircuitWeave.EXT10.ReusableIp/CircuitWeave.EXT10.ReusableIp.csproj --no-build -c Release | tee ext10-assertions.log
-          grep -Eq '^EXT10 source/policy checks PASS: [1-9][0-9]*; EDA NOT RUN; provider lock BLOCKED
- ext10-assertions.log
+          grep -Eq '^EXT10 source/policy checks PASS: [1-9][0-9]*; EDA NOT RUN; provider lock BLOCKED$' ext10-assertions.log
       - name: dotnet test smoke command (console project has no discoverable unit tests)
         run: dotnet test tests/CircuitWeave.EXT10.ReusableIp/CircuitWeave.EXT10.ReusableIp.csproj --no-restore -c Release

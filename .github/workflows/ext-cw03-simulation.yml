@@ -82,4 +82,5 @@ jobs:
       - name: Report qualified native test result
         if: steps.native.outputs.ready == 'true' && success()
         shell: bash
-        run: echo "Native EDA: test executable reported PASS (scoped raw vector observations only)." >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          echo "Native EDA: test executable reported PASS (scoped raw vector observations only)." >> "$GITHUB_STEP_SUMMARY"

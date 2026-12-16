@@ -17,3 +17,11 @@ At subsequent HEAD fb642cc78477403ded002082a55b646dcaf16a37 the snapshot audit a
 ## Latest live replay
 
 After the packed null-input correction, snapshot and live P15 audits both exited 0 with 36 rows and matrix SHA-256 13d035355d33576cebb8bed63c4a6fecd3d87d4f9c128ce9948c1eccba0b6e93. The 15 unit tests passed. The earlier ownership refusal above remains historical.
+
+## Live recheck at e19a92c582bb3f406f323e920b53cbeb375134b0
+
+SDK 11.0.101. With the installed runtime Git directory present on PATH, live audit exited 0 with matrix SHA-256 13d035355d33576cebb8bed63c4a6fecd3d87d4f9c128ce9948c1eccba0b6e93, 36 rows, and changed-files=0. Snapshot audit exited 0. Unit test discovery with tests/CircuitWeave.P15.DocAudit/test_doc_audit.py passed 15/15. Normative status remains UNVERIFIED_MISSING_SOURCE. No source or pin updates were needed.
+
+## Fresh independent replay · 2026-12-16
+
+At Core HEAD `e19a92c582bb3f406f323e920b53cbeb375134b0` with SDK `11.0.101`, `python tests/CircuitWeave.P15.DocAudit/audit.py --root . --live` exited 0: 36 rows, matrix SHA-256 `13d035355d33576cebb8bed63c4a6fecd3d87d4f9c128ce9948c1eccba0b6e93`, `changed-files=0`, normative `UNVERIFIED_MISSING_SOURCE`. `python -m unittest discover -s tests/CircuitWeave.P15.DocAudit -p test_doc_audit.py -v` passed 15/15. No traceability rows or pins were changed by this replay.

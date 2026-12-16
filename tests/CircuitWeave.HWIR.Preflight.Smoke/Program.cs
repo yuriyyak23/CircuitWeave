@@ -1,6 +1,8 @@
 using CircuitWeave.Contracts;
 using CircuitWeave.HWIR;
 
+MemoryRegionRegressionChecks.Run();
+
 static void Check(bool condition, string message)
 {
     if (!condition) throw new InvalidOperationException(message);

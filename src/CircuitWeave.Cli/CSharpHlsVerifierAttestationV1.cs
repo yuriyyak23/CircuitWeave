@@ -97,7 +97,7 @@ public static class CSharpHlsVerifierAttestationV1Codec
             issuedUtc.ToUniversalTime().ToString("O", System.Globalization.CultureInfo.InvariantCulture));
         using ECDsa signer = ECDsa.Create();
         signer.ImportFromPem(privateKeyPem);
-        if (signer.KeySize != 256)
+        if (!IsP256(signer))
             throw new InvalidDataException("Verifier attestation signing key must be ECDSA P-256.");
         byte[] signature = signer.SignData(JsonSerializer.SerializeToUtf8Bytes(payload, Json), HashAlgorithmName.SHA256);
         CSharpHlsVerifierAttestationV1 result = FromPayload(payload, Convert.ToBase64String(signature));
@@ -141,7 +141,7 @@ public static class CSharpHlsVerifierAttestationV1Codec
         {
             using ECDsa verifier = ECDsa.Create();
             verifier.ImportFromPem(Encoding.UTF8.GetString(trustedPublicKeyPem));
-            return verifier.KeySize == 256 && verifier.VerifyData(
+            return IsP256(verifier) && verifier.VerifyData(
                 JsonSerializer.SerializeToUtf8Bytes(ToPayload(attestation), Json), signature, HashAlgorithmName.SHA256);
         }
         catch (CryptographicException) { return false; }
@@ -175,6 +175,8 @@ public static class CSharpHlsVerifierAttestationV1Codec
         return value;
     }
 
+    private static bool IsP256(ECDsa key) =>
+        key.KeySize == 256 && key.ExportParameters(false).Curve.Oid.Value == "1.2.840.10045.3.1.7";
     private static CSharpHlsVerifierAttestationBindingV1 Binding(CSharpHlsVerifierAttestationV1 value) => new(
         value.RequestSha256, value.CaptureSha256, value.ProducerImageSha256, value.ProducerSourceSnapshotSha256,
         value.SourceSha256, value.CanonicalHwirSha256, value.ValidatorDigest, value.RtlSha256,

@@ -126,10 +126,19 @@ public static class RoslynAdcCfgProbe
         return false;
     }
 
+    internal static void VerifyManifest(byte[] bytes)
+    {
+        const string expectedManifestSha256 = "cb84bf4e7fe83fb4a3837fe3119a716baaba4ff7b7d448309e5598cc19a682e0";
+        string digest = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+        if (digest != expectedManifestSha256)
+            throw new InvalidOperationException("Source snapshot manifest SHA-256 mismatch.");
+    }
     private static IReadOnlyList<PinnedSource> ReadAndVerifyPinnedSources(string root)
     {
         string manifestPath = Path.Combine(root, "source-snapshot-manifest.json");
-        using JsonDocument manifest = JsonDocument.Parse(File.ReadAllBytes(manifestPath));
+        byte[] manifestBytes = File.ReadAllBytes(manifestPath);
+        VerifyManifest(manifestBytes);
+        using JsonDocument manifest = JsonDocument.Parse(manifestBytes);
         var result = new List<PinnedSource>();
         foreach (JsonElement pin in manifest.RootElement.GetProperty("files").EnumerateArray())
         {

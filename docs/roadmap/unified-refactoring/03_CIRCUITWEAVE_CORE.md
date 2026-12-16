@@ -1,3 +1,7 @@
+## EXT03 and EXT10 workflow recheck
+
+[CI receipt](../../current/CI-recheck-2026-12-16-ext03-ext10-yaml.md) records the corrected YAML and local checks. All 51 workflow files parse. EXT10 source-policy checks passed. EXT03 Linux-only and native checks remain unverified on this Windows host.
+
 # План Core
 Текущая реализация описана в [STATUS](../../current/STATUS.md), открытые ID в [TODO](../../TODO.md).
 

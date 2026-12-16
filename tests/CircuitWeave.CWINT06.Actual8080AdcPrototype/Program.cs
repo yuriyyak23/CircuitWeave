@@ -9,7 +9,14 @@ string? rootArg = GetArg(args, "--source-snapshot-root");
 if (rootArg is null) return Fail("Missing --source-snapshot-root");
 string root = Path.GetFullPath(rootArg);
 string manifestPath = Path.Combine(root, "source-snapshot-manifest.json");
-using JsonDocument manifestDoc = JsonDocument.Parse(File.ReadAllBytes(manifestPath));
+byte[] manifestBytes = File.ReadAllBytes(manifestPath);
+CircuitWeave.CWINT06.Actual8080AdcPrototype.RoslynAdcCfgProbe.VerifyManifest(manifestBytes);
+byte[] mutatedManifest = [.. manifestBytes, (byte)' '];
+bool rejectedManifestMutation = false;
+try { CircuitWeave.CWINT06.Actual8080AdcPrototype.RoslynAdcCfgProbe.VerifyManifest(mutatedManifest); }
+catch (InvalidOperationException) { rejectedManifestMutation = true; }
+if (!rejectedManifestMutation) return Fail("Manifest mutation was accepted");
+using JsonDocument manifestDoc = JsonDocument.Parse(manifestBytes);
 JsonElement manifest = manifestDoc.RootElement;
 var sourcePins = manifest.GetProperty("files").EnumerateArray().ToArray();
 foreach (JsonElement pin in sourcePins)

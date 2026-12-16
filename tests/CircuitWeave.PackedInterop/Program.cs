@@ -1,12 +1,14 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Reflection;
 using CircuitWeave.Cli;
 using CircuitWeave.Contracts;
 using CircuitWeave.Frontend.Roslyn;
 using CircuitWeave.Studio.Integration;
 using HybridCPU.Compiler.HardwareBridge.SourceSnapshot;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 
 static string Sha(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
 static void Check(bool ok, string detail)
@@ -103,12 +105,35 @@ byte[] Produce(int expectedExit, params string[] extra)
     Check(process.ExitCode == expectedExit, stderr + Encoding.UTF8.GetString(stdout.ToArray()));
     return stdout.Length > 0 ? stdout.ToArray() : Encoding.UTF8.GetBytes(stderr);
 }
-var policy = Produce(2, "--validation-mode", "Prototype", "--run-policy-session", Path.Combine(root,"session.json"),
-    "--run-policy-result", Path.Combine(root,"policy.json"));
-Check(JsonDocument.Parse(policy).RootElement.GetProperty("code").GetString() == "CWHLS2010" &&
-    !Directory.EnumerateFileSystemEntries(workspace).Any() && !File.Exists(Path.Combine(root,"policy.json")), "policy bypass");
 var response = Produce(0);
 File.WriteAllBytes(Path.Combine(root,"response.json"), response);
+string[] WorkspaceState() => Directory.EnumerateFiles(workspace, "*", SearchOption.AllDirectories)
+    .Select(file => Path.GetRelativePath(workspace, file).Replace('\\', '/') + "\t" +
+        new FileInfo(file).Length.ToString(System.Globalization.CultureInfo.InvariantCulture) + "\t" + Sha(File.ReadAllBytes(file)))
+    .Order(StringComparer.Ordinal).ToArray();
+string[] previousPublication = WorkspaceState();
+string sessionPath = Path.Combine(root, "session.json");
+byte[] sessionBefore = "{\"sentinel\":\"preserve-prior-session\"}"u8.ToArray();
+File.WriteAllBytes(sessionPath, sessionBefore);
+string priorResultPath = Path.Combine(root, "policy.json");
+byte[] resultBefore = "{\"sentinel\":\"preserve-prior-result\"}"u8.ToArray();
+File.WriteAllBytes(priorResultPath, resultBefore);
+var policy = Produce(2, "--validation-mode", "Prototype", "--run-policy-session", sessionPath,
+    "--run-policy-result", priorResultPath);
+Check(JsonDocument.Parse(policy).RootElement.GetProperty("code").GetString() == "CWHLS2010" &&
+    previousPublication.Length > 0 && previousPublication.Any(entry => entry.StartsWith("studio.project.json\t", StringComparison.Ordinal)) &&
+    WorkspaceState().SequenceEqual(previousPublication, StringComparer.Ordinal) &&
+    File.ReadAllBytes(sessionPath).SequenceEqual(sessionBefore) &&
+    File.ReadAllBytes(priorResultPath).SequenceEqual(resultBefore),
+    "policy refusal preserves prior publication, session and result bytes");
+string newResultPath = Path.Combine(root, "new-policy.json");
+var policyNoCreate = Produce(2, "--validation-mode", "Prototype", "--run-policy-session", sessionPath,
+    "--run-policy-result", newResultPath);
+Check(JsonDocument.Parse(policyNoCreate).RootElement.GetProperty("code").GetString() == "CWHLS2010" &&
+    WorkspaceState().SequenceEqual(previousPublication, StringComparer.Ordinal) &&
+    File.ReadAllBytes(sessionPath).SequenceEqual(sessionBefore) && !File.Exists(newResultPath),
+    "policy refusal creates no result and preserves the prior session/publication");
+Console.WriteLine("PASS CWHLS2010 preserves existing workspace/session/result bytes and does not create a new result");
 Console.WriteLine(Encoding.UTF8.GetString(response));
 byte[] Artifact(string file) => File.ReadAllBytes(Directory.GetFiles(workspace, file, SearchOption.AllDirectories).Single());
 var proof = Artifact("transition-provenance.json");
@@ -131,6 +156,41 @@ using var design = JsonDocument.Parse(Artifact("transition.hwir.json"));
 Check(design.RootElement.GetProperty("topModule").GetString() == top, "HWIR top");
 var nodes = design.RootElement.GetProperty("modules")[0].GetProperty("nodes").EnumerateArray()
     .ToDictionary(n => n.GetProperty("id").GetString()!);
+var oracleTree = CSharpSyntaxTree.ParseText(Encoding.UTF8.GetString(source),
+    new CSharpParseOptions(LanguageVersion.Preview), path);
+var trustedAssemblies = ((string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") ??
+    throw new InvalidOperationException("Trusted platform assemblies are unavailable."))
+    .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries);
+var oracleCompilation = CSharpCompilation.Create("PackedInteropSourceOracle_" + Guid.NewGuid().ToString("N"),
+    [oracleTree], trustedAssemblies.Select(assemblyPath => MetadataReference.CreateFromFile(assemblyPath)),
+    new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, optimizationLevel: OptimizationLevel.Release));
+using var oraclePe = new MemoryStream();
+var oracleEmit = oracleCompilation.Emit(oraclePe);
+Check(oracleEmit.Success, "source oracle compilation: " +
+    string.Join(" | ", oracleEmit.Diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error)));
+var oracleAssembly = Assembly.Load(oraclePe.ToArray());
+var oracleCell = oracleAssembly.GetType("Sample.Cell", throwOnError: true)!;
+var oraclePair = oracleAssembly.GetType("Sample.Pair", throwOnError: true)!;
+var oracleStep = oracleAssembly.GetType("Sample.Logic", throwOnError: true)!.GetMethod("Step")!;
+ (uint Left, uint Right, uint Result) RunSource(uint left, uint right, bool take)
+{
+    object MakeCell(uint word)
+    {
+        object cell = Activator.CreateInstance(oracleCell)!;
+        oracleCell.GetField("Word")!.SetValue(cell, word);
+        return cell;
+    }
+    object pair = Activator.CreateInstance(oraclePair)!;
+    oraclePair.GetField("Left")!.SetValue(pair, MakeCell(left));
+    oraclePair.GetField("Right")!.SetValue(pair, MakeCell(right));
+    var result = (uint)oracleStep.Invoke(null, [pair, take])!;
+    uint ReadWord(string fieldName)
+    {
+        object cell = oraclePair.GetField(fieldName)!.GetValue(pair)!;
+        return (uint)oracleCell.GetField("Word")!.GetValue(cell)!;
+    }
+    return (ReadWord("Left"), ReadWord("Right"), result);
+}
 uint[] cases = [0, 1, 2, 0x80000000, uint.MaxValue];
 foreach (uint left in cases)
 foreach (uint right in cases)
@@ -160,6 +220,9 @@ foreach (bool take in new[] { false, true })
     uint nextLeft = (take ? unchecked(left + 1) : left) ^ nextRight;
     Check(Next("left_next") == nextLeft && Next("right_next") == nextRight && Next("result") == nextLeft,
         $"state mixed {left} {right} {take}");
+    var sourceResult = RunSource(left, right, take);
+    Check(sourceResult == (Next("left_next"), Next("right_next"), Next("result")) &&
+        sourceResult.Result == nextLeft, "compiled source oracle differs from packed transition");
 }
 Check(!frontend.AnalyzePackedState(selection with { Fields = [new("Left.Word", 0, 32), new("Left.Word", 32, 32)] }).Accepted,
     "duplicate storage");
@@ -173,7 +236,7 @@ var wrongReturn = CoreCSharpHlsRequestV2.Write(input with { Root = input.Root wi
 File.WriteAllBytes(request, wrongReturn.RequestBytes);
 Check(JsonDocument.Parse(Produce(2)).RootElement.GetProperty("code").GetString() == "CWHLS2018", "incorrect CLR return");
 File.WriteAllBytes(request, bytes);
-Console.WriteLine("PASS 50 HWIR vectors, artifact pins, duplicate and undeclared locations, CWHLS1017/2010/2018");
+Console.WriteLine($"PASS 50 HWIR vectors against independently compiled Pair.Step source={selection.SourceSha256}, artifact pins, duplicate and undeclared locations, CWHLS1017/2010/2018");
 static void Refuses(Action read, string message)
 {
     try { read(); }
@@ -264,3 +327,35 @@ foreach (string property in new[] { "semanticId", "selection", "outputPorts", "r
     Check(refusal.Status == "Refused", $"null {property} was accepted");
 }
 Console.WriteLine("PASS malformed packed null fields refused");
+
+// The wire reader must enforce the same packed signature and timing profile as HB.
+foreach (var altered in new[]
+{
+    parsed.Request! with { Root = parsed.Request.Root with { GenericArity = 1 } },
+    parsed.Request! with { Intent = parsed.Request.Intent with { Overflow = "checked" } },
+    parsed.Request! with { Intent = parsed.Request.Intent with { LatencyCycles = 2 } },
+    parsed.Request! with { Intent = parsed.Request.Intent with { InitiationInterval = 2 } }
+})
+{
+    byte[] wire = CSharpHlsRequestReaderV2.SerializeCanonical(altered);
+    Check(CSharpHlsRequestReaderV2.ReadForProduction(wire, Sha(wire), out _).Status == "Refused",
+        "invalid packed signature or timing accepted");
+}
+Console.WriteLine("PASS packed arity and timing refusals");
+
+// A matching request and companion cannot authorize an invalid semantic identity.
+foreach (string semanticId in new[] { "bad id", new string('x', 129), "bad/id" })
+{
+    var descriptor = System.Text.Json.Nodes.JsonNode.Parse(companion)!.AsObject();
+    descriptor["semanticId"] = semanticId;
+    byte[] payload = JsonSerializer.SerializeToUtf8Bytes(descriptor);
+    var altered = parsed.Request! with
+    {
+        Intent = parsed.Request.Intent with { SemanticId = semanticId },
+        Companion = new(Sha(payload), Convert.ToBase64String(payload))
+    };
+    byte[] wire = CSharpHlsRequestReaderV2.SerializeCanonical(altered);
+    Check(CSharpHlsRequestReaderV2.ReadForProduction(wire, Sha(wire), out _).Code == "CWHLS1004",
+        "invalid packed semantic identity did not reach the packed validator");
+}
+Console.WriteLine("PASS invalid packed semantic identities refused");

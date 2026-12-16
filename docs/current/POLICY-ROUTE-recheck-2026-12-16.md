@@ -1,0 +1,19 @@
+# Core packed mode-binding route audit · 2026-12-16
+
+Core HEAD `e19a92c582bb3f406f323e920b53cbeb375134b0`, dirty worktree preserved; SDK `11.0.101`.
+
+## Current checks
+
+- `dotnet build tests/CircuitWeave.RunPolicy.Smoke/CircuitWeave.RunPolicy.Smoke.csproj -c Release -m:1 -nr:false --no-restore -p:RunAnalyzers=false` and the runner with `tests/CircuitWeave.RunPolicy.Smoke/Fixtures` both exited `0`. Shared prototype/engineering/qualification pairs, typed requested/effective resolution, run/request/snapshot/producer binding, mismatch refusals, seven result and five session refusals, six size boundaries, no-write refusals and legacy transport passed.
+- `dotnet build tests/CircuitWeave.ProcessIsolationReceipt.Smoke/CircuitWeave.ProcessIsolationReceipt.Smoke.csproj -c Release -m:1 -nr:false --no-restore -p:RunAnalyzers=false` and its runner both exited `0`. The shared receipt positive, seven refusal mutations, external process pin mismatch, artifact-set digest and `CandidateOnly`/`NotAdmitted`/`AuthenticationNotEstablished` invariants passed.
+- Current `CircuitWeave.PackedInterop` replay exercised the complete v3 serializer/readers/producer route and `CWHLS2010` refusal against a pre-existing nonempty publication, sentinel session, and sentinel result; sorted path/length/SHA inventory and both existing files stayed identical, and a separate missing result path remained absent. Build and runner exited `0`; see [packed interop receipt](PACKED-INTEROP-recheck-2026-12-16-current.md).
+
+## Route finding and blocker
+
+The CLI producer (`src/CircuitWeave.Cli/CSharpHlsProduceCommand.cs`, policy gate near lines 201–212) refuses incomplete/non-Prototype policy argument groups with `CWHLS2010`. Even a complete Prototype group is refused with `CWHLS2010` before publication because no verifiable isolation receipt is bound to the producer execution; session/result and publication remain untouched. This is the intended strict behavior and must not be bypassed.
+
+The structural process-isolation receipt reader validates requested/effective mode, request and snapshot SHA, session and producer identity, host pins, process creation identity, grants/limits, manifest and artifact rows. Its output explicitly stays `AuthenticationNotEstablished` and `NotAdmitted`; the positive JSON fixture is not evidence that a real host ran or authenticated those claims. The current-process isolation helper does not launch a child or produce a same-run authenticated publication receipt. The RunPolicy and receipt suites prove reader contracts and synthetic binding only; they do not prove a packed-v3 production publication with a positive requested/effective pair.
+
+**Owner:** Core producer-host and isolation/security contract owners. **Retry condition:** implement and review a real OS-isolated host that captures process identity and authenticates a receipt, binds its unique run ID to exact request/snapshot SHA, producer and host pins, and immutable artifact lengths/hashes, then passes that receipt through the production serializer/readers for a stateful v3 request. Keep `CWHLS2010` until this route exists and its substitution/replay/cancellation gates pass. No admission or qualification promotion follows from current smoke results.
+
+Raw logs are in `%TEMP%/cw-policy-current-20261216/`. Policy build/run SHA-256: `F77BC85A18E18CE000815A8A0416CEE95689D541729E6ADC9A2E1E046C811555` / `BBF747AFB1171B7DA9E562CBA4331DCED44EA9097B6410C9E0CEA295D936246C`; isolation build/run: `D44B4B7732FF48FB07B8E3FA6906783CFB123CA300112D1D2B48E29F27ED40D6` / `9DFFA743F0724FFB1C3112ADAF66378CEE053AB4C40BA4C45B70590A32A4AE2D`. Local logs are diagnostic, not custody artifacts.

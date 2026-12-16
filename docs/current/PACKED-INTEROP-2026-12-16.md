@@ -22,23 +22,47 @@ dotnet tests/CircuitWeave.PackedInterop/bin/Release/net11.0/CircuitWeave.PackedI
 
 ## Replay pins
 
-Temporary local output at C:/Users/Yuriy/AppData/Local/Temp/cw-packed-felfvv02.bt4. Core semantic digest 27f55ae054c49e1b44ae953e7688d6ab657dda849c2ca125be367bf729615c05. Studio snapshot e5a566ed9ed5dec8867200a2978becf617f650e134eaec7a24e8a93408e05093. The stable manifest records all artifact lengths and digests. These bytes have no independent custody claim.
+Temporary local output at C:/Users/Yuriy/AppData/Local/Temp/cw-packed-bkhzldkp.iot. Core semantic digest 27f55ae054c49e1b44ae953e7688d6ab657dda849c2ca125be367bf729615c05. Studio snapshot d5b9c2bd5c6c4670d5a5c0679caa1abbe2df7bd1b29200075403acfb088aca61. The stable manifest records all artifact lengths and digests. These bytes have no independent custody claim.
 
 | File | Bytes | SHA-256 |
 |---|---:|---|
-| producer.sources | 44298 | 10ae5df6d24b5c0d852e7b13c4f7dbba1d20ac3a85af4ff54dcb818199e22c88 |
+| producer.sources | 44298 | 0880b467f8c65bd34a4bd00b31155716ccde322e2282d4833fe241ad486c4800 |
 | request.json | 25270199 | a25d4e8e8dc313b2c2bc131130f02e9d99207d5cfc79ba669c879e07f26825eb |
-| response.json | 690 | d13e0ac721af8a59c05424eb978efcb63f27b195261140ed5693a7529e075d6e |
+| response.json | 690 | 06ad173139aab1b18f61eb89cb57590a7bccbead71898e699d032de61222ce55 |
 | v1.json | 685 | 1f37759ee169373090c1f10e9693a29b75f7d14529f1d9efe38dccee872529de |
 | v2.json | 835 | b2742e6592fcd163fff81f316ae3cc1f40e25694c19d43d3f372798b07771aa2 |
 | v3.json | 897 | 623cafa1bfbbf665d391595bd206bfe1c1d3bddb712e3b3beb5fd743ca02829e |
-| studio.project.json | 3443 | 4af290984c24e17ed8fe5d65dfe7ce617d0d3f2c290dfb5eb9e5776b05b6cefb |
-| transition-provenance.json | 2859 | f228f56cbeb0fac87ac54575a0034d429183f2cc9e17e476124df20ee3c361f9 |
+| studio.project.json | 3443 | 0eb1112ba57a8a16d06516ad9d5f1613f264778395e98f3e73b5b1dab014c3ab |
+| transition-provenance.json | 2859 | 7c4dbc0017bb308bee0f34e13358cf67776fc6c51efd243c37b00fec5dd182ea |
 | transition.hwir.json | 10966 | 48d9e08a324ac0b8f79d2e5da274ad974a75508df5e280c3da5202a7b1210288 |
-| CircuitWeave.Cli.dll | 2267136 | 3b0b815dc22b91106183984baf11fa9c5070ae7e92dd8f2d2c854e890a0b9ffb |
-| HardwareBridge.CSharpCapture.dll | 397312 | 786ff9c6ede9ea60abfd604b0d63e062a2b9db333c824abe317be48a22526ed7 |
-| CircuitWeave.Studio.Integration.dll | 1399296 | aba5517fe27cbe1805ddda73c983777f99d02bfab328f3caa3fd41607a16751d |
+| CircuitWeave.Cli.dll | 2267136 | 6ae912d63ddd46a68c50fcab2a37826c698a2965e25c4d9870cdd7f223aaa62a |
+| HardwareBridge.CSharpCapture.dll | 397824 | ded6d69ddd6e6ac33043e848a820b4e089b51ae4f901572fbd7ab00c97c1497f |
+| CircuitWeave.Studio.Integration.dll | 1400320 | 8720c699c872aac4de5a0428f1915e879b514b2e0ef5ec5a0678cbeecb6212a7 |
 
 ## 2026-12-16 · malformed packed inputs and build references
 
 Core rejects a null semantic ID before dereferencing it. Cross-project replay exited 0 with null semantic ID, selection, output ports and register controls refused. HardwareBridge V2 contract project now references the production capture project and includes the real Csc and graph test helpers. Release build passed with zero warnings and errors. The full V2 runner reached the owned-workspace symlink test and failed because Windows denied symlink creation. A privileged Windows or Linux runner is required for that test.
+
+Core packed decoding now enforces zero generic arity, at most 16 parameters, wrap overflow and 1/1 timing. The replay refused mutations for each setting. Build and replay exited 0.
+
+Latest replay after capture-store replay and Studio lifetime changes exited 0. Per-store replay protection is bounded and does not establish durable cross-process protection.
+
+Final replay with the updated HB capture and identity validation passed (exit 0).
+
+Core and HB now agree on the packed semantic identifier format. The final replay rejected whitespace, slash and overlong identifiers and passed all 50 HWIR vectors.
+
+The semantic identifier refusal was additionally checked for CWHLS1004. The final build and replay exited 0.
+
+## Compiled source oracle recheck at e19a92c582bb3f406f323e920b53cbeb375134b0
+
+The PackedInterop fixture now compiles the exact pinned Pair.Step source independently with the SDK Roslyn compiler and executes it through reflection for all 50 packed vectors. Each result and both mutated Cell.Word locations match the production-generated HWIR next-state and return ports. Source SHA-256 is 7a2e988adbbc0cee7f882374ae03386735568b56f2681636df6c2fcdd835f047. This strengthens semantic parity evidence for the two receiver paths; it does not establish that a real project Csc consumed the same compiler inputs.
+
+With HardwareBridgeRoot and StudioRoot set to the sibling repository roots, dotnet build tests/CircuitWeave.PackedInterop -c Release -m:1 -nr:false --no-restore -p:RunAnalyzers=false exited 0 and the runner exited 0. v1/v2/v3 canonical fixtures, reset absence/null/length refusals, CWHLS1017/2010/2018, request mutation refusals, and 50 source/HWIR comparisons passed. Producer image SHA-256 was 7e0f54c0c60caa95342fbd0122c17332d2f7ed2091eaf34946912bb687e873ce, source snapshot SHA-256 was 28b548411b9478c24b7c044bea949ad6225294440c08d8bd091eba7ad66f368e, and request SHA-256 was a25d4e8e8dc313b2c2bc131130f02e9d99207d5cfc79ba669c879e07f26825eb. The local diagnostic log SHA-256 is eb900bfb4d8cb567b2d62b0f89d86f313691503700e3dd2cce5fcd3b4d8708b8.
+
+The test source SHA-256 is 17a41a24203be6ef07fbb05167559aad6a1416220151b0b8716861810e869ebf; its project file SHA-256 is c216d485aed165136e5fbdd6e8811418857db9444690a563f7cf9a7489fb3c1a.
+
+## Current-tree focused rerun · SDK 11.0.101
+
+On the current Core, HardwareBridge, and Studio UIv2 trees, the HardwareBridge V2 contract Release build exited 0 with zero warnings and errors, and `--capture-contracts` exited 0. Packed v1/v2/v3 tests accepted the canonical positive fixtures and refused missing `resetBits`, invalid shared reset/null representations, wrong reset lengths, return-port mutations, and generic-arity mutations. The capture checks retained cancellation, replay, and substitution refusals. The production Csc fixture ran twice, but consumption remains `NotEstablished` and admission remains `NotAdmitted`.
+
+The Core `CircuitWeave.PackedInterop` Release build and runner also exited 0 after setting the sibling `HardwareBridgeRoot` and `StudioRoot` MSBuild properties. One v3 request traversed the Core/HB serializer, HB reader, Studio reader, and Core CLI producer. V1/v2/v3 fixtures, reset absence/null/length refusals, `CWHLS1017`/`CWHLS2010`/`CWHLS2018`, and 50 independently compiled source-versus-HWIR vectors passed. Request SHA-256 remained `a25d4e8e8dc313b2c2bc131130f02e9d99207d5cfc79ba669c879e07f26825eb`. Result stays `CandidateOnly`; publication is blocked and RTL is not emitted.

@@ -751,6 +751,8 @@ internal static partial class CSharpHlsProduceCommand
             byte[] receiptBoundPreflight = SerializeBoundedReceipt(CreateReceiptPayload(
                 placeholderSha, placeholderSha, designIndexSha, sourceClassificationSha,
                 selectedRtlArtifactId is null ? null : placeholderSha, placeholderSha, placeholderSha));
+            File.WriteAllText(Path.Combine(Path.GetFullPath(args[7]), "debug-supplements.txt"),
+                string.Join("\n", publication.Supplements!.Select(item => item.Id)));
             StudioPublicationReceipt receipt = new StudioSnapshotPublisher().PublishAsync(
                 publication, Path.GetFullPath(args[7])).GetAwaiter().GetResult();
             byte[] manifestBytes = File.ReadAllBytes(receipt.StableManifestPath);

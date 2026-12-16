@@ -44,7 +44,9 @@ public sealed record CSharpHlsPackedTransitionV1(string Schema, string ModuleNam
         bool Reserve(string s) => Name(s) && names.Add(s);
         bool objectState = contract.Schema == ObjectStateSchema;
         if (contract.Schema is not (ContractSchema or "circuitweave.packed-transition/v2" or ObjectStateSchema) || !Name(contract.ModuleName) ||
-            intent.ModuleName != contract.ModuleName || string.IsNullOrEmpty(contract.SemanticId) || contract.SemanticId != intent.SemanticId ||
+            intent.ModuleName != contract.ModuleName || contract.SemanticId is not { Length: > 0 and <= 128 } ||
+            contract.SemanticId.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('_' or '-' or '.')) ||
+            contract.SemanticId != intent.SemanticId ||
             contract.SemanticId.Length > 128 ||
             contract.SemanticId.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('_' or '-' or '.')) ||
             !Reserve(contract.ClockPort) || !Reserve(contract.ResetPort) || !Reserve(contract.EnablePort) ||
@@ -57,10 +59,12 @@ public sealed record CSharpHlsPackedTransitionV1(string Schema, string ModuleNam
             contract.OutputPorts is null || contract.OutputPorts.Count != selection.Fields.Count ||
             string.IsNullOrWhiteSpace(selection.AssemblyName) || string.IsNullOrWhiteSpace(selection.SourcePath) ||
             !inputs.MatchesSourcePin(selection.AssemblyName, selection.SourcePath, selection.SourceSha256) ||
+            root.GenericArity != 0 || root.ParameterTypes.Count > 16 ||
             (uint)selection.StateOrdinal >= root.ParameterTypes.Count ||
             (root.ReturnType == "System.Void" ? contract.ReturnPort is not null :
                 !objectState || contract.ReturnPort is null || !Reserve(contract.ReturnPort)) ||
-            intent.ResultWidth != selection.PackedWidth || intent.Signedness != "unsigned")
+            intent.ResultWidth != selection.PackedWidth || intent.Signedness != "unsigned" ||
+            intent.Overflow != "wrap" || intent.LatencyCycles != 1 || intent.InitiationInterval != 1)
             throw new InvalidDataException("Packed-state layout, signature, controls or source pin are invalid.");
         var parameters = root.ParameterTypes.ToArray();
         if (!objectState) parameters[selection.StateOrdinal] += "@";

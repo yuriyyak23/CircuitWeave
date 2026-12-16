@@ -1,3 +1,7 @@
+## Diagnostic recheck · 2026-12-16
+
+The isolated Actual8080 ADC diagnostic passed 917,504 vectors on SDK 11.0.101. The manifest is now pinned in the probe, with a mutation refusal check. The script exited 0 with an existing NU1510 warning. CFG report SHA-256 8370176bc567b0caad3b7e1453c382ac840f553d6f89076be9426dd599ecf17e. Actual compiler consumption and source-to-binary lineage remain unestablished. Production BIR, RTL and publication remain NotRun. Source→RTL remains Unmapped without signed v3.
+
 # Shared effect IR and Actual ADC vertical slice · 2026-12-14
 
 **Status: fact-checked proposal; implementation gate not yet met.** This note records the nearest coherent HLS/EDA slice after checking the Actual8080 ADC fixture and the current Core/HWIR boundaries. It does not define a wire format, change admission policy, or authorize ADC-specific lowering.
