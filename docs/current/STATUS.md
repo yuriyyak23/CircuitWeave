@@ -24,6 +24,10 @@
 
 **DEV-04/05/24 · typed publication.** CLI packed, RAM, explicit-clocked и scheduled consumers получают `CompilationResult` и используют `OpenClockedPublication` для извлечения допустимого domain candidate с проверкой pins и artifact digests. Runtime lifecycle и внешнее admission не подтверждены.
 
+## Semantic Core · upd6 §§17, 34
+
+В bounded RAM source analysis `RoslynMemoryIndexDataflow` вычисляет консервативную маску reaching index-local через CFG, включая merge/backedge paths. При создании и восстановлении cyclic BIR `CheckTransactionAddresses` повторно выводит границы адресов по typed executable SSA и отказывает, если индекс банка не доказан в пределах региона. Transaction interpreter проверяет block-local SSA frames, типы аргументов/операндов/effects и точное покрытие predecessor inputs в phi. Для `BackendFailed` typed compilation result сохраняет отдельно закреплённый validated PartialHwir без RTL; `OpenPartialHwir` сверяет request/snapshot и HWIR digest. Эти изменения описывают статические admission/integrity checks и сохранение промежуточного результата, без claims об исполнении или RTL equivalence.
+
 **CWHLS1017 · Actual8080 ADC.** Закреплённый gate останавливает путь до admission: capture требует generated sources либо zero-output observation с подписанной generator attestation. Qualified Linux host и подписанные pinned inputs недоступны. Локальные fixture/runtime artifacts не закрывают требование; сквозной путь до canonical HWIR, RTL и принятой publication не выполнен.
 
 17.12.2026 прошла компиляция в памяти Roslyn Emit для 19 production-сборок Core, включая portable CLI. Точный охват и digest снимка приведены в [очереди проверок](../TEST_TODO.md). MSBuild, тесты и исполнение не подтверждены. R4-F20–23 остаются идентификаторами аудита вне реестра ARCH.

@@ -606,8 +606,7 @@ internal sealed partial class CSharpHlsCompileService
                         _token).ConfigureAwait(false))
                     {
                         if (item.Outcome != CompilerOutcome.CandidateOnly || item.Profile.Candidate is null)
-                            return new(item.Outcome == CompilerOutcome.BackendFailed ? item.Outcome : CompilerOutcome.Refused, JsonSerializer.Serialize(new { status = "Refused",
-                                code = "CWHLS2018", diagnostics = item.Diagnostics, snapshotDigest = parsed.SnapshotDigest }));
+                            return ClockedFailure(item, requestSha256, parsed.SnapshotDigest!);
                         results.Add(item);
                     }
                     variant = results[0];
@@ -654,9 +653,7 @@ internal sealed partial class CSharpHlsCompileService
                     return new(CompilerOutcome.CandidateOnly, Encoding.UTF8.GetString(payload));
                 }
                 if (variant.Outcome != CompilerOutcome.CandidateOnly)
-                    return new(variant.Outcome, JsonSerializer.Serialize(new { status = variant.Outcome.ToString(), code = "CWHLS2018",
-                        diagnostics = variant.Diagnostics, snapshotDigest = parsed.SnapshotDigest,
-                        checkpointSha256 = variant.Profile.CheckpointSha256, hwirSha256 = variant.HwirSha256 }));
+                    return ClockedFailure(variant, requestSha256, parsed.SnapshotDigest!);
                 if (schedule.Certificate is null)
                 {
                     schedule = schedule with { Schema = "circuitweave.retained-schedule/v1", Certificate = variant.Profile.Certificate };

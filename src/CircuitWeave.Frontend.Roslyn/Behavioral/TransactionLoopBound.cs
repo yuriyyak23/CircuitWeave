@@ -63,18 +63,23 @@ internal static class TransactionLoopBound
             block.Instructions.SingleOrDefault(i => i.Result == id) ?? throw Invalid();
         var comparison = Definition(header, header.Condition ?? throw Invalid());
         if (comparison.Opcode != BehavioralOpcode.LessThan || comparison.Operands is not [var left, var right] ||
-            !comparison.Type.IsBoolean) throw Invalid();
+            !comparison.Type.IsBoolean || comparison.Type.Width != 1 ||
+            comparison.Type.ClrType is not ("bool" or "global::System.Boolean")) throw Invalid();
         var arguments = body.BlockArguments.ToDictionary(p => (p.BlockId, p.Id));
         if (!arguments.TryGetValue((header.Id, left), out var induction) ||
             induction.Type is not { Width: 32, IsSigned: true } ||
+            induction.Type.ClrType is not ("int" or "global::System.Int32") ||
             !predecessors[header.Id].SetEquals(induction.IncomingByPredecessor.Keys)) throw Invalid();
         var initial = Definition(blocks[preheader], induction.IncomingByPredecessor[preheader]);
         var increment = Definition(latch, induction.IncomingByPredecessor[latch.Id]);
-        if (initial.Opcode != BehavioralOpcode.Constant || initial.ConstantBits != 0 || initial.Type != induction.Type ||
+        if (initial.Opcode != BehavioralOpcode.Constant || initial.ConstantBits != 0 ||
+            initial.Type != induction.Type || initial.EffectOrder is null ||
             increment.Opcode != BehavioralOpcode.Add || increment.Type != induction.Type ||
             increment.Operands is not [var carried, var oneId]) throw Invalid();
         var one = Definition(latch, oneId);
-        if (one.Opcode != BehavioralOpcode.Constant || one.ConstantBits != 1 || one.Type != induction.Type)
+        if (one.Opcode != BehavioralOpcode.Constant || one.ConstantBits != 1 ||
+            one.Type != induction.Type || increment.EffectOrder is null || one.EffectOrder is null ||
+            carried != induction.Id && !arguments.ContainsKey((latch.Id, carried)))
             throw Invalid();
 
         // Prove that the increment consumes the unchanged induction value on every path.
@@ -94,7 +99,8 @@ internal static class TransactionLoopBound
         }
         CheckCarry(latch.Id, carried);
         var bound = Definition(header, right);
-        if (bound.Type != induction.Type) throw Invalid();
+        if (bound.Type != induction.Type || comparison.EffectOrder is null ||
+            comparison.Operands.Count != 2) throw Invalid();
         int? input = null;
         int iterations;
         if (bound.Opcode == BehavioralOpcode.Constant && bound.ConstantBits is { } bits && bits > 0 && bits <= 256)
@@ -102,7 +108,8 @@ internal static class TransactionLoopBound
         else if (bound is { Opcode: BehavioralOpcode.Convert, ConversionKind: BehavioralConversionKind.ZeroExtend,
                      Operands: [var source] } && Definition(header, source) is { Opcode: BehavioralOpcode.Argument,
                      ArgumentOrdinal: int ordinal, Type: { Width: 8, IsSigned: false } } argument &&
-                 (uint)ordinal < (uint)boundary.Parameters.Count && boundary.Parameters[ordinal].Type == argument.Type)
+                 (uint)ordinal < (uint)boundary.Parameters.Count &&
+                 boundary.Parameters[ordinal].Ordinal == ordinal && boundary.Parameters[ordinal].Type == argument.Type)
         {
             input = ordinal;
             iterations = byte.MaxValue;

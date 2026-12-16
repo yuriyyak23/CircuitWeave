@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Numerics;
 using CircuitWeave.Frontend;
 
 namespace CircuitWeave.Frontend.Roslyn.Behavioral;
@@ -7,7 +8,13 @@ namespace CircuitWeave.Frontend.Roslyn.Behavioral;
 /// the ordered SSA graph without running the grouping heuristic again.</summary>
 internal static class RamAllocationPlanner
 {
-    private sealed record Candidate(RamUnitUse Use, BehavioralScalarType Type, HashSet<string> Ancestors);
+    // One bit per candidate keeps transitive dependency sets bounded even on long SSA chains.
+    private sealed record Candidate(RamUnitUse Use, BehavioralScalarType Type, BigInteger Bit, BigInteger Ancestors);
+
+    internal static string? OriginalNode(BehavioralOpcode opcode, int phase, int position) =>
+        opcode is BehavioralOpcode.Add or BehavioralOpcode.Subtract or BehavioralOpcode.Multiply or
+            BehavioralOpcode.BitwiseAnd or BehavioralOpcode.BitwiseOr or BehavioralOpcode.BitwiseXor
+            ? $"cw_alloc_{phase}_{position}" : null;
 
     internal static RamAllocationPlan Prepare(BehavioralFunctionBoundary boundary, string pin,
         string? opcode, RamAllocationPlan? retained, CancellationToken token)
@@ -56,16 +63,16 @@ internal static class RamAllocationPlanner
             var (instructions, effects, order) = TransactionBlockOrder.Create(block, memory[block.Id]);
             // Block arguments and bank inputs cross a register. Within the block, reads
             // depend on the address and all preceding writes to the same bank.
-            var paths = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
-            var writes = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+            var paths = new Dictionary<string, BigInteger>(StringComparer.Ordinal);
+            var writes = new Dictionary<string, BigInteger>(StringComparer.Ordinal);
             foreach (int position in order)
             {
                 token.ThrowIfCancellationRequested();
-                var ancestors = new HashSet<string>(StringComparer.Ordinal);
+                var ancestors = BigInteger.Zero;
                 void Input(string id, string destination)
                 {
                     Use(id, destination);
-                    if (paths.TryGetValue(id, out var prior)) ancestors.UnionWith(prior);
+                    if (paths.TryGetValue(id, out var prior)) ancestors |= prior;
                 }
                 if (instructions.TryGetValue(position, out var inst))
                 {
@@ -73,16 +80,17 @@ internal static class RamAllocationPlanner
                     if (inst.Opcode == wanted)
                     {
                         if (inst.Operands is not [var left, var right] || candidates.Count >= 3500) throw Invalid();
-                        var use = new RamUnitUse(inst.Result, $"cw_alloc_{phase.Phase}_{position}", phase.Phase,
+                        var use = new RamUnitUse(inst.Result, OriginalNode(inst.Opcode, phase.Phase, position)!, phase.Phase,
                             left, right, null, null, []);
-                        candidates.Add(inst.Result, new(use, inst.Type, new(ancestors, StringComparer.Ordinal)));
-                        ancestors.Add(inst.Result);
+                        var bit = BigInteger.One << candidates.Count;
+                        candidates.Add(inst.Result, new(use, inst.Type, bit, ancestors));
+                        ancestors |= bit;
                     }
                     paths.Add(inst.Result, ancestors);
                     continue;
                 }
                 var effect = effects[position];
-                if (writes.TryGetValue(effect.TargetId, out var previous)) ancestors.UnionWith(previous);
+                if (writes.TryGetValue(effect.TargetId, out var previous)) ancestors |= previous;
                 if (effect is BehavioralMemoryWriteOperation write)
                 {
                     string destination = $"{write.TargetId}@{write.OutputVersion}";
@@ -103,8 +111,10 @@ internal static class RamAllocationPlanner
         if (candidates.Count < 2 || candidates.Values.Select(c => (c.Type.Width, c.Type.IsSigned)).Distinct().Count() != 1)
             throw new InvalidDataException("Sharing requires compatible operations in different FSM phases.");
 
-        var selected = new HashSet<string>(StringComparer.Ordinal);
-        var dependencies = new HashSet<string>(StringComparer.Ordinal);
+        var selected = BigInteger.Zero;
+        var dependencies = BigInteger.Zero;
+        bool Independent(Candidate c) => ((selected | dependencies) & c.Bit).IsZero &&
+            (selected & c.Ancestors).IsZero;
         var groups = new List<List<Candidate>>();
         if (retained is null)
         {
@@ -117,12 +127,12 @@ internal static class RamAllocationPlanner
             {
                 token.ThrowIfCancellationRequested();
                 var group = rows.Where(row => i < row.Length).Select(row => row[i])
-                    .Where(c => !dependencies.Contains(c.Use.Result) && !c.Ancestors.Overlaps(selected)).ToList();
+                    .Where(Independent).ToList();
                 if (group.Count < 2) continue;
                 foreach (var c in group)
                 {
-                    selected.Add(c.Use.Result);
-                    dependencies.UnionWith(c.Ancestors);
+                    selected |= c.Bit;
+                    dependencies |= c.Ancestors;
                 }
                 groups.Add(group);
             }
@@ -138,9 +148,10 @@ internal static class RamAllocationPlanner
                 foreach (var use in unit.Uses)
                 {
                     if (use?.Result is null || !candidates.TryGetValue(use.Result, out var c) ||
-                        !selected.Add(use.Result) || dependencies.Contains(use.Result) || c.Ancestors.Overlaps(selected) ||
+                        !Independent(c) ||
                         group.Count > 0 && group[^1].Use.Phase >= c.Use.Phase) throw Invalid();
-                    dependencies.UnionWith(c.Ancestors);
+                    selected |= c.Bit;
+                    dependencies |= c.Ancestors;
                     group.Add(c);
                 }
                 groups.Add(group);

@@ -19,6 +19,7 @@ public sealed record HardwareVariantResult(CompilerStageGraph Stages,
     ClockedCandidate? Candidate,
     ScheduleCertificate? Certificate, ImmutableArray<ScheduledRootBinding> Roots, ImmutableArray<ScheduledValueBinding> Values)
 {
+    public ClockedCandidate? PartialHwir { get; internal init; }
     public ImmutableArray<ConditionalUnitBinding> ConditionalUnits { get; internal init; } = [];
     public string? CheckpointSha256 { get; internal init; }
     public int? ForwardingRegisters { get; internal init; }
@@ -449,6 +450,10 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
                     compiled = await clocked.EmitAsync(candidate, token).ConfigureAwait(false);
                     if (compiled.Candidate is not null)
                         candidate = compiled.Candidate;
+                    else if (compiled.Outcome == CompilerOutcome.BackendFailed &&
+                        compiled.PartialHwir is { RtlSha256: null } partial && partial.HwirSha256 == candidate.HwirSha256)
+                        candidate = partial;
+                    else return Refused(compiled.Diagnostics);
                 }
                 if (candidate.RtlSha256 is not null)
                 {
@@ -473,7 +478,12 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
                 artifacts.Add(new("transition-rtl", "SystemVerilog", "transition.sv", candidate.RtlLength, rtl));
             return new(invocation, c.RequestSha256, graph.InputsId, candidate.HwirSha256,
                 compiled.Outcome, compiled.Diagnostics, Status(stages, refused: false, backendFailed: compiled.Outcome == CompilerOutcome.BackendFailed),
-                artifacts.ToImmutable(), null, new(stages, candidate, certificate, prepared.Roots, values) { ForwardingRegisters = plan.Registers.Length, ConditionalUnits = prepared.ConditionalUnits, CheckpointSha256 = checkpointPin });
+                artifacts.ToImmutable(), null, new(stages, compiled.Outcome == CompilerOutcome.CandidateOnly ? candidate : null,
+                    certificate, prepared.Roots, values)
+                {
+                    PartialHwir = compiled.PartialHwir, ForwardingRegisters = plan.Registers.Length,
+                    ConditionalUnits = prepared.ConditionalUnits, CheckpointSha256 = checkpointPin
+                });
         }
         catch (InvalidDataException error)
         {

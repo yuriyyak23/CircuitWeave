@@ -126,6 +126,15 @@ internal static class BehavioralScalarOperationRules
             UnaryOperatorKind.BitwiseNegation or UnaryOperatorKind.Not;
     }
 
+    // Roslyn classifies implicit constant-expression narrowing separately from
+    // numeric conversions. Admission and lowering must agree on this exact subset.
+    internal static bool IsImplicitIntegerLiteral(IConversionOperation conversion) =>
+        conversion is { IsImplicit: true, IsChecked: false, OperatorMethod: null,
+            Conversion: { Exists: true, IsUserDefined: false, IsNumeric: false },
+            ConstantValue: { HasValue: true, Value: not null },
+            Operand: ILiteralOperation { Type.SpecialType: SpecialType.System_Int32 }, Type: { } type } &&
+        RoslynBehavioralScalarBuilder.ScalarType(type) is { IsBoolean: false };
+
     public static bool TryGetBuiltInConversion(IConversionOperation conversion,
         out BehavioralScalarType source, out BehavioralScalarType destination,
         out BehavioralConversionKind kind)

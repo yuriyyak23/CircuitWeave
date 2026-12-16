@@ -22,6 +22,10 @@ AD-01–07 идентифицируют решения предложения. �
 4. DEV-06/07/15/20 и DEV-24. Ввести сохраняемый граф и workspace с адресацией по содержимому. Повторно использовать неизменные compiler inputs и результаты стадий с проверкой ключей, политики и toolchain.
 5. DEV-14–18 и DEV-22. Связать аппаратные экземпляры и интерфейсы с расписанием и навигацией от исходного метода до HWIR и RTL.
 
+### Semantic Core · upd6 §§17, 34
+
+В RAM extraction `RoslynMemoryIndexDataflow` строит консервативный reaching-mask для int index locals по CFG, включая merge и backedge flow. При валидации BIR `CheckTransactionAddresses` независимо перепроверяет допустимость каждого memory index по typed SSA, в том числе после восстановления checkpoint. Transaction reference interpreter проверяет typed block frames и exact predecessor/phi bindings. `CompilationResult.OpenPartialHwir` открывает pinned validated HWIR при `BackendFailed`, если RTL отсутствует, после сверки request/snapshot и canonical digest. Срез повышает fail-closed admission и сохраняет диагностический intermediate; runtime semantics, RTL correctness и независимая проверка остаются отдельными критериями.
+
 ## Сверка внешнего аудита
 
 - §§3–4. В CLI действует асинхронный сервис на один запрос. DEV-24A/B закрывают типизированные границы стадий и вызов существующего Orchestration из штатных entry points. Scalar Host уже запрашивает v1, а Core публикует receipt и указатели артефактов. Приём в UIv2 и подключение остальных профилей проверяются отдельно.

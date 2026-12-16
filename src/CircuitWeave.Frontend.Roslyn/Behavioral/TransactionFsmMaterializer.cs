@@ -61,11 +61,11 @@ internal static class TransactionFsmMaterializer
         var options = new BehavioralFunctionHwirMaterializationOptions(moduleName, moduleName, semanticId,
             inputRegisters, [], new(0, 1), HwOverflowMode.Wrap, HwFaultSemantics.None, meanings, origin, toolchain, []);
         int nextId = 0;
-        string Fresh()
+        string Fresh(string? assigned = null)
         {
             if (nodes.Count >= 3500) throw new InvalidDataException("Transaction FSM exceeds its HWIR node budget.");
-            string id = $"cw_v_{nextId++}";
-            reserved.Add(id);
+            string id = assigned ?? $"cw_v_{nextId++}";
+            if (!reserved.Add(id)) throw new InvalidDataException("Duplicate transaction wire.");
             return id;
         }
         string Const(int value, HwBitVectorType type)
@@ -159,8 +159,9 @@ internal static class TransactionFsmMaterializer
                         continue;
                     }
                     var binding = bindings?.GetValueOrDefault(instruction.Result);
-                    string id = binding?.OriginalNode ?? Fresh();
-                    if (binding is not null && (!reserved.Add(id) || binding.Phase != phase ||
+                    // Keep the dedicated identity stable when an operation is folded into a shared FU.
+                    string id = Fresh(allocation is null ? null : RamAllocationPlanner.OriginalNode(instruction.Opcode, phase, position));
+                    if (binding is not null && (binding.OriginalNode != id || binding.Phase != phase ||
                         instruction.Operands is not [var left, var right] || left != binding.Left || right != binding.Right))
                         throw new InvalidDataException("RAM operand binding differs from its BIR instruction.");
                     var operands = instruction.Operands.Distinct(StringComparer.Ordinal)

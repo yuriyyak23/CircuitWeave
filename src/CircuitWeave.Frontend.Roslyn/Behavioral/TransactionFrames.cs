@@ -1,0 +1,94 @@
+namespace CircuitWeave.Frontend.Roslyn.Behavioral;
+
+/// <summary>Validate the same edge-local values for reference execution and physical lowering.
+/// The predecessor frames are immutable after their block has been visited.</summary>
+internal static class TransactionFrames
+{
+    internal static Dictionary<string, TransactionBlockOrder> Validate(BehavioralFunctionBoundary boundary,
+        Dictionary<string, HashSet<string>> predecessors, CancellationToken token)
+    {
+        var targets = boundary.MemoryTargets.ToDictionary(t => t.Id, StringComparer.Ordinal);
+        if (targets.Values.Any(t => string.IsNullOrWhiteSpace(t.BackingRegionId) ||
+                t.ElementOffset != 0 || t.ElementCount is < 2 or > 16 ||
+                !System.Numerics.BitOperations.IsPow2(t.ElementCount) || t.InitialElements.IsDefault ||
+                t.InitialElements.Length != t.ElementCount || t.InitialElements.Any(v => v > byte.MaxValue) ||
+                !BehavioralScalarTypeRules.IsCanonical(t.ElementType) || t.ElementType is not { Width: 8, IsSigned: false }) ||
+            targets.Values.Select(t => t.BackingRegionId).Distinct(StringComparer.Ordinal).Count() != targets.Count)
+            throw new InvalidDataException("Cyclic banks require independent bounded byte images.");
+        var pairs = boundary.MemoryTargets.SelectMany((left, i) => boundary.MemoryTargets.Skip(i + 1)
+            .Select(right => (left.Id, right.Id))).ToHashSet();
+        foreach (var proof in boundary.MemoryAliasProofs)
+            if (proof.Disposition != BehavioralMemoryAliasDisposition.ProvenDisjoint ||
+                !pairs.Remove((proof.LeftTargetId, proof.RightTargetId)) &&
+                !pairs.Remove((proof.RightTargetId, proof.LeftTargetId)))
+                throw new InvalidDataException("Unexpected or repeated disjoint bank proof.");
+        if (pairs.Count != 0) throw new InvalidDataException("Missing disjoint bank proof.");
+
+        var definitions = new HashSet<string>(StringComparer.Ordinal);
+        var frames = new Dictionary<string, Dictionary<string, BehavioralScalarType>>(StringComparer.Ordinal);
+        var orders = new Dictionary<string, TransactionBlockOrder>(StringComparer.Ordinal);
+        var memory = boundary.MemoryOperations.ToLookup(e => e.BlockId, StringComparer.Ordinal);
+        var arguments = boundary.Body.BlockArguments.ToLookup(p => p.BlockId, StringComparer.Ordinal);
+        foreach (var block in boundary.Body.Blocks)
+        {
+            token.ThrowIfCancellationRequested();
+            var frame = new Dictionary<string, BehavioralScalarType>(StringComparer.Ordinal);
+            void Define(string id, BehavioralScalarType type)
+            {
+                if (string.IsNullOrWhiteSpace(id) || !definitions.Add(id) || !BehavioralScalarTypeRules.IsCanonical(type))
+                    throw new InvalidDataException("Duplicate or malformed transaction SSA definition.");
+                frame.Add(id, type);
+            }
+            BehavioralScalarType TypeOf(string id) => frame.TryGetValue(id, out var type) ? type :
+                throw new InvalidDataException("Value unavailable at its transaction effect position.");
+            foreach (var phi in arguments[block.Id]) Define(phi.Id, phi.Type);
+            var order = TransactionBlockOrder.Create(block, memory[block.Id]);
+            orders.Add(block.Id, order);
+            foreach (int position in order.Positions)
+            {
+                if (order.Instructions.TryGetValue(position, out var instruction))
+                {
+                    if (!BehavioralScalarOperationRules.IsExecutableInstruction(instruction,
+                            instruction.Operands.Select(TypeOf).ToArray()) ||
+                        instruction.Opcode == BehavioralOpcode.Argument &&
+                            (instruction.ArgumentOrdinal is not int ordinal || (uint)ordinal >= (uint)boundary.Parameters.Count ||
+                             boundary.Parameters[ordinal].Type != instruction.Type))
+                        throw new InvalidDataException("Invalid transaction instruction signature or argument.");
+                    Define(instruction.Result, instruction.Type);
+                    continue;
+                }
+                var effect = order.Effects[position];
+                var target = targets[effect.TargetId];
+                if (TypeOf(effect.IndexValueId) is not { Width: 32, IsSigned: true })
+                    throw new InvalidDataException("Transaction index must be a signed int.");
+                switch (effect)
+                {
+                    case BehavioralMemoryReadOperation { GuardValueId: null, HoldValueId: null } read:
+                        Define(read.ResultValueId, target.ElementType);
+                        break;
+                    case BehavioralMemoryWriteOperation { GuardValueId: null } write when TypeOf(write.ValueId) == target.ElementType:
+                        break;
+                    default:
+                        throw new InvalidDataException("Expected a typed transaction effect guarded by its CFG block.");
+                }
+            }
+            if (block.TerminatorKind == BehavioralTerminatorKind.ConditionalBranch &&
+                (block.Condition is null || !TypeOf(block.Condition).IsBoolean) ||
+                block.TerminatorKind == BehavioralTerminatorKind.Return &&
+                (block.ReturnValues is not [var result] || boundary.Results is not [var output] ||
+                 TypeOf(result) != output.Type || output.Type is not { Width: 8, IsSigned: false }))
+                throw new InvalidDataException("Invalid transaction predicate or return value.");
+            frames.Add(block.Id, frame);
+        }
+
+        foreach (var phi in boundary.Body.BlockArguments)
+        {
+            if (!predecessors.TryGetValue(phi.BlockId, out var incoming) || incoming.Count == 0 ||
+                !incoming.SetEquals(phi.IncomingByPredecessor.Keys) ||
+                phi.IncomingByPredecessor.Any(input =>
+                    !frames[input.Key].TryGetValue(input.Value, out var type) || type != phi.Type))
+                throw new InvalidDataException("Typed SSA phi must bind each exact predecessor exit frame.");
+        }
+        return orders;
+    }
+}

@@ -39,6 +39,23 @@ internal sealed partial class CSharpHlsCompileService
             null, null, graph: graph, scalarClockedVariant: true).ConfigureAwait(false);
     }
 
+    private static CSharpHlsCompileResponse ClockedFailure<TProfile>(CompilationResult<TProfile> compilation,
+        string requestSha256, string snapshotDigest)
+    {
+        if (compilation.Outcome == CompilerOutcome.BackendFailed)
+            _ = compilation.OpenPartialHwir(requestSha256, snapshotDigest);
+        if (compilation.Outcome == CompilerOutcome.CandidateOnly)
+            throw new InvalidDataException("A partial stage cannot be reported as a completed clocked failure.");
+        return new(compilation.Outcome, JsonSerializer.Serialize(new
+        {
+            status = compilation.Outcome.ToString(), code = "CWHLS2018",
+            diagnostics = compilation.Diagnostics, snapshotDigest, requestSha256,
+            invocation = compilation.Invocation, hwirSha256 = compilation.HwirSha256,
+            checkpointSha256 = (compilation.Profile as HardwareVariantResult)?.CheckpointSha256,
+            publication = "NotRun", verification = "NotRun"
+        }));
+    }
+
     private async Task<CSharpHlsCompileResponse> PublishTransitionAsync<TProfile>(CompilationResult<TProfile> compilation,
         CSharpHlsTransitionV1? transition, IReadOnlyList<ClockedStateWriteV1> writes,
         CSharpHlsRequestV2 request, CSharpHlsRequestResultV2 parsed, string requestSha256,
@@ -51,11 +68,7 @@ internal sealed partial class CSharpHlsCompileService
     {
         _token.ThrowIfCancellationRequested();
         if (compilation.Outcome != CompilerOutcome.CandidateOnly)
-            return new(compilation.Outcome, JsonSerializer.Serialize(new
-            {
-                status = compilation.Outcome.ToString(), code = "CWHLS2018",
-                diagnostics = compilation.Diagnostics, snapshotDigest = parsed.SnapshotDigest
-            }));
+            return ClockedFailure(compilation, requestSha256, parsed.SnapshotDigest!);
         var variant = compilation as CompilationResult<HardwareVariantResult>;
         var (candidate, design) = compilation.OpenClockedPublication(requestSha256, parsed.SnapshotDigest!);
         var direct = parsed.PackedTransition;

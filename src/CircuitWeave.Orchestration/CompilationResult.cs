@@ -58,6 +58,28 @@ public sealed record CompilationResult<TProfile>(
         return design;
     }
 
+    /// <summary>Open validated HWIR for inspection following a failed RTL emission.</summary>
+    public HwValidatedDesign OpenPartialHwir(string expectedRequest, string expectedSnapshot)
+    {
+        if (Outcome != CompilerOutcome.BackendFailed || Invocation == Guid.Empty || ManifestSha256 is not null ||
+            !HardwareBuildSession.IsSha256(expectedRequest) || !HardwareBuildSession.IsSha256(expectedSnapshot) ||
+            RequestSha256 != expectedRequest || SnapshotSha256 != expectedSnapshot ||
+            Artifacts.IsDefaultOrEmpty || Artifacts.Any(a => a.Id == "transition-rtl"))
+            throw new InvalidDataException("Expected an unpublished backend failure for the admitted inputs.");
+        var partial = Profile switch
+        {
+            ClockedCompilationOutcome { Outcome: CompilerOutcome.BackendFailed, Candidate: null,
+                PartialHwir: { RtlSha256: null } value } => value,
+            HardwareVariantResult { Candidate: null, PartialHwir: { RtlSha256: null } value } => value,
+            _ => throw new InvalidDataException("The failed compilation has no isolated HWIR snapshot.")
+        };
+        var design = partial.OpenDesign();
+        if (ArtifactSha("transition-design") != partial.HwirSha256 || HwirSha256 != partial.HwirSha256 ||
+            design.CanonicalDigest != HwirSha256)
+            throw new InvalidDataException("Partial HWIR differs from its compilation result.");
+        return design;
+    }
+
     /// <summary>Bind an unpublished clocked result to its intended request before staging any files.</summary>
     public (ClockedCandidate Candidate, HwValidatedDesign Design) OpenClockedPublication(
         string expectedRequest, string expectedSnapshot)
@@ -67,8 +89,8 @@ public sealed record CompilationResult<TProfile>(
             throw new InvalidDataException("Expected an unpublished result of the admitted request and snapshot.");
         var candidate = Profile switch
         {
-            ClockedCompilationOutcome { Outcome: CompilerOutcome.CandidateOnly, Candidate: { } value } => value,
-            HardwareVariantResult { Candidate: { } value } => value,
+            ClockedCompilationOutcome { Outcome: CompilerOutcome.CandidateOnly, PartialHwir: null, Candidate: { } value } => value,
+            HardwareVariantResult { PartialHwir: null, Candidate: { } value } => value,
             _ => throw new InvalidDataException("Missing clocked publication candidate.")
         };
         var design = RequireCandidateDesign(_ => candidate);

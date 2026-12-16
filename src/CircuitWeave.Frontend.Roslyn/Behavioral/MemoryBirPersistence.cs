@@ -118,7 +118,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
         {
             if (temporalUnit is not null && !IsSupportedTemporalUnit(temporalUnit))
                 throw new InvalidDataException("Unsupported temporal RAM unit opcode.");
-            var plan = RamAllocationPlanner.Prepare(boundary, Convert.ToHexStringLower(SHA256.HashData(entry.Boundary)),
+            var plan = legacyV1 ? null : RamAllocationPlanner.Prepare(boundary, Convert.ToHexStringLower(SHA256.HashData(entry.Boundary)),
                 temporalUnit, retained, token);
             var design = TransactionFsmMaterializer.Build(boundary, entry.OrderedInputPorts, maximum,
                 request.ModuleName, request.SemanticId, request.ClockPort, request.ReadDataPort,

@@ -260,15 +260,9 @@ public sealed partial class BoundedRoslynHardwareFrontend
                                 increment.Type?.SpecialType == SpecialType.System_Int32:
                         case IVariableDeclarationGroupOperation or IVariableDeclarationOperation or IVariableInitializerOperation:
                         case IExpressionStatementOperation or IReturnOperation or IParenthesizedOperation or ILiteralOperation:
-                        // Match the scalar lowerer for built-in constant-expression narrowing
-                        // (e.g. byte initializers). Roslyn does not mark these as numeric.
-                        case IConversionOperation { IsImplicit: true, IsChecked: false, OperatorMethod: null,
-                            Conversion: { Exists: true, IsUserDefined: false, IsNumeric: false },
-                            ConstantValue: { HasValue: true, Value: not null },
-                            Operand: ILiteralOperation { Type.SpecialType: SpecialType.System_Int32 } } literal
-                            when Behavioral.RoslynBehavioralScalarBuilder.ScalarType(literal.Type!) is { IsBoolean: false }:
                         case IConversionOperation { OperatorMethod: null, IsChecked: false } conversion
-                            when conversion.Conversion.IsIdentity || conversion.Conversion.IsNumeric:
+                            when conversion.Conversion.IsIdentity || conversion.Conversion.IsNumeric ||
+                                 Behavioral.BehavioralScalarOperationRules.IsImplicitIntegerLiteral(conversion):
                         case IBinaryOperation { OperatorMethod: null, IsChecked: false, IsLifted: false } binary
                             when Behavioral.BehavioralScalarOperationRules.TryGetBinaryOpcode(binary.OperatorKind, out _):
                         case IUnaryOperation { OperatorMethod: null, IsChecked: false } unary

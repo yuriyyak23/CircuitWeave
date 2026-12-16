@@ -3,27 +3,37 @@ namespace CircuitWeave.Frontend.Roslyn.Behavioral;
 /// <summary>Checks the exact version chain per bank and predecessor before register allocation.</summary>
 internal static class TransactionMemoryVersions
 {
-    internal static void Check(BehavioralFunctionBoundary boundary, CancellationToken token)
+    internal static Dictionary<string, TransactionBlockOrder> Check(BehavioralFunctionBoundary boundary, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         var body = boundary.Body;
+        if (body?.Blocks is not { Count: >= 2 and <= 64 } || body.BlockArguments is null ||
+            boundary.MemoryTargets is not { Count: >= 1 and <= 4 } ||
+            boundary.Parameters.Where((p, i) => p.Ordinal != i || !BehavioralScalarTypeRules.IsCanonical(p.Type)).Any())
+            throw new InvalidDataException("Invalid transaction boundary or scalar signature.");
+        var ordinal = body.Blocks.Select((block, index) => (block.Id, index))
+            .ToDictionary(pair => pair.Id, pair => pair.index, StringComparer.Ordinal);
         var predecessors = body.Blocks.ToDictionary(block => block.Id,
             _ => new HashSet<string>(StringComparer.Ordinal), StringComparer.Ordinal);
         foreach (var block in body.Blocks)
             foreach (var next in new[] { block.TrueTarget, block.FalseTarget }.OfType<string>())
-                predecessors[next].Add(block.Id);
+                if (!predecessors.TryGetValue(next, out var incomingBlocks) || !incomingBlocks.Add(block.Id))
+                    throw new InvalidDataException("Unknown or repeated transaction successor.");
         var targets = boundary.MemoryTargets.Select(target => target.Id).ToHashSet(StringComparer.Ordinal);
         var states = boundary.MemoryBlockVersions.ToDictionary(row => (row.BlockId, row.TargetId));
         var phis = boundary.MemoryPhis.ToDictionary(phi => (phi.BlockId, phi.TargetId));
         var effects = boundary.MemoryOperations.ToLookup(effect => (effect.BlockId, effect.TargetId));
         var identities = boundary.MemoryVersionIdentities.ToDictionary(id => (id.TargetId, id.Version), id => id.SourceVersionId);
-        if (states.Count != targets.Count * body.Blocks.Count ||
+        if (targets.Count != boundary.MemoryTargets.Count ||
+            states.Count != targets.Count * body.Blocks.Count ||
+            states.Keys.Any(key => !targets.Contains(key.TargetId) || !ordinal.ContainsKey(key.BlockId)) ||
             phis.Keys.Any(key => !states.ContainsKey(key)) ||
             effects.Any(group => !states.ContainsKey(group.Key)) ||
             identities.Keys.Any(key => !targets.Contains(key.TargetId) || key.Version < 0) ||
             boundary.MemoryVersionIdentities.Select(row => (row.TargetId, row.SourceVersionId)).Distinct().Count() != identities.Count)
             throw new InvalidDataException("Transaction memory versions must bind exact typed blocks and targets.");
 
-        BehavioralStateSnapshotTransitionInterpreter.CheckTransactionAddresses(boundary, token);
+
         foreach (var target in boundary.MemoryTargets)
         {
             string Source(int version) => identities.TryGetValue((target.Id, version), out var identity) &&
@@ -40,6 +50,13 @@ internal static class TransactionMemoryVersions
                 var pred = predecessors[block.Id];
                 var incoming = pred.ToDictionary(id => id, id => states[(id, target.Id)].ExitVersion, StringComparer.Ordinal);
                 int current = state.EntryVersion;
+                // Match source SSA even for a read-only bank. A backedge carries a
+                // version through the header, but plain joins with identical versions
+                // inherit it and must not manufacture an extra definition.
+                bool loopHeader = pred.Any(id => ordinal[id] >= ordinal[block.Id]);
+                bool needPhi = loopHeader || incoming.Values.Distinct().Skip(1).Any();
+                if (phis.ContainsKey(key) != needPhi)
+                    throw new InvalidDataException("Memory phi presence differs from the exact incoming versions.");
                 if (phis.TryGetValue(key, out var phi))
                 {
                     if (pred.Count < 2 || phi.OutputVersion != current || Source(current) != "mem_phi_" + block.Id ||
@@ -70,5 +87,8 @@ internal static class TransactionMemoryVersions
             if (!definitions.SetEquals(identities.Keys.Where(id => id.TargetId == target.Id).Select(id => id.Version)))
                 throw new InvalidDataException("Transaction memory has missing or orphan version definitions.");
         }
+        var orders = TransactionFrames.Validate(boundary, predecessors, token);
+        BehavioralStateSnapshotTransitionInterpreter.CheckTransactionAddresses(boundary, token);
+        return orders;
     }
 }

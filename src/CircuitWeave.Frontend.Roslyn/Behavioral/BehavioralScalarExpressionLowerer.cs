@@ -81,15 +81,10 @@ internal sealed class BehavioralScalarExpressionLowerer(
             case IConversionOperation conversion when conversion.Conversion.IsIdentity &&
                 SymbolEqualityComparer.Default.Equals(conversion.Operand.Type, conversion.Type):
                 return emit(BehavioralOpcode.Copy, [Lower(conversion.Operand)], type, conversion, null, null, null);
-            // Roslyn classifies implicit constant-expression conversions separately
-            // from numeric conversions (for example the zero in ulongValue == 0).
-            case IConversionOperation { IsImplicit: true, IsChecked: false, OperatorMethod: null,
-                Conversion: { Exists: true, IsUserDefined: false, IsNumeric: false },
-                ConstantValue: { HasValue: true, Value: { } converted },
-                Operand: ILiteralOperation { Type.SpecialType: SpecialType.System_Int32 } } literalConversion
-                when !type.IsBoolean:
+            case IConversionOperation literalConversion when
+                BehavioralScalarOperationRules.IsImplicitIntegerLiteral(literalConversion):
                 return emit(BehavioralOpcode.Constant, [], type, literalConversion,
-                    ConstantBits(converted, type), null, null);
+                    ConstantBits(literalConversion.ConstantValue.Value!, type), null, null);
             case IConversionOperation conversion when BehavioralScalarOperationRules.TryGetBuiltInConversion(
                 conversion, out _, out _, out BehavioralConversionKind kind):
             {
