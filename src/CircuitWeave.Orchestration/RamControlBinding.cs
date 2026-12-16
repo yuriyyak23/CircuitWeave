@@ -12,11 +12,11 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
     string Clock, string Enable, ImmutableArray<string> SharedUnits)
 {
     internal static RamControlBinding Bind(RamLoopBound loop, ClockedCandidate candidate,
-        string request, string snapshot, RamArchitectureMetrics architecture)
+        string request, string snapshot, RamArchitectureMetrics architecture, RamAllocationPlan? allocation)
     {
         static InvalidDataException Invalid() => new("Transaction control differs from the BIR loop witness.");
         var design = candidate.OpenDesign();
-        if (candidate.TransactionTiming is not { } timing || timing.MaximumEnabledEdges != loop.MaximumEnabledEdges ||
+        if (candidate.TransactionTiming is not { } timing || timing.MaximumEnabledEdges != (allocation?.MaximumEnabledEdges(loop.MaximumEnabledEdges) ?? loop.MaximumEnabledEdges) ||
             design.Design.Toolchain.HardwareLanguageProfile != HwClockedProfiles.TransactionFsm ||
             design.Design.Modules is not [var module] || architecture.BirSha256 != loop.BirSha256 ||
             architecture.HwirSha256 != candidate.HwirSha256 || !architecture.MatchesDesign(module) ||
@@ -29,7 +29,20 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
         var phases = loop.Phases.ToDictionary(p => p.Block, StringComparer.Ordinal);
         int Phase(string block) => phases[block].Phase;
         string Edge(int from, int to) => $"cw_edge_{from}_{to}";
-        var expected = new HashSet<string>(StringComparer.Ordinal) { Edge(0, Phase(loop.Entry)) };
+        int Launch(int phase) => allocation?.LaunchPhase(phase) ?? phase;
+        var expected = new HashSet<string>(StringComparer.Ordinal) { Edge(0, Launch(Phase(loop.Entry))) };
+        foreach (var p in loop.Phases)
+        {
+            int launch = Launch(p.Phase);
+            if (launch == p.Phase) continue;
+            foreach (var edge in new[] { Edge(launch, launch + 1), Edge(launch + 1, launch + 2), Edge(launch + 2, p.Phase) })
+            {
+                if (nodes.GetValueOrDefault(edge) is not HwMuxNode mux ||
+                    nodes.GetValueOrDefault(mux.WhenTrue) is not HwConstantNode { BitPattern: "1" })
+                    throw Invalid();
+                expected.Add(edge);
+            }
+        }
         var incoming = loop.Phases.ToDictionary(p => p.Phase, _ => new List<int>());
         string? completion = null;
         foreach (var p in loop.Phases)
@@ -41,7 +54,7 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
             }
             foreach (string next in new[] { p.TrueTarget, p.FalseTarget }.OfType<string>())
             {
-                expected.Add(Edge(p.Phase, Phase(next)));
+                expected.Add(Edge(p.Phase, Launch(Phase(next))));
                 incoming[Phase(next)].Add(p.Phase);
             }
         }
@@ -50,7 +63,7 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
             throw Invalid();
 
         int header = Phase(loop.Header), latch = Phase(loop.Latch);
-        string trueEdge = Edge(header, Phase(phases[loop.Header].TrueTarget!));
+        string trueEdge = Edge(header, Launch(Phase(phases[loop.Header].TrueTarget!)));
         if (nodes[trueEdge] is not HwMuxNode guard ||
             nodes[guard.WhenTrue] is not HwOperationNode { Opcode: "lt_signed", Operands: [var induction, var bound] } compare ||
             nodes[induction] is not HwRegisterNode { Type.Width: 32 })
@@ -84,7 +97,7 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
         {
             if (nodes[id] is not HwRegisterNode register || !id.StartsWith("cw_phi_", StringComparison.Ordinal))
                 throw Invalid();
-            return Select(register.NextValue, Edge(from, to), false);
+            return Select(register.NextValue, Edge(from, Launch(to)), false);
         }
         if (!Constant(PhiInput(induction, Phase(loop.Preheader), header), 0)) throw Invalid();
         string increment = PhiInput(induction, latch, header);

@@ -172,3 +172,8 @@ Inputs: pinned Core request/capture and original BIR with a conditional expressi
 
 - Через штатный produce из одного закреплённого cyclic BIR получить dedicated, add, mul и `--architecture temporal --architecture-unit add,mul`. В комбинированном варианте требуются физические FU обоих opcode, отдельные пары operand mux, неизменный BIR digest и совпадающие pins HWIR, lineage и loop witness. Сверить fresh и resume Architecture/HWIR, scalar и straight RAM admission, подмену opcode одного FU и отказ при отсутствии независимой пары одного ресурса.
 - Проверить зависимости ADD→MUL и MUL→ADD в одной фазе, включая передачу через запись и чтение банка. Общий набор выбранных операций должен исключать комбинационную обратную связь. Сопоставить исполнение обоих HWIR с reference transaction при reset, stall и completion. Выбор групп консервативен, ADD обрабатывается первым. Multi-cycle и overlap вне этого среза.
+
+## upd6 §34 · Многотактовый MUL в cyclic RAM
+
+- Через produce с `--architecture temporal --architecture-unit mul3` получить plan, HWIR и publication из того же bounded BIR, что dedicated и обычный mul. Проверить сохранение тайминга 3/3/4 в Architecture, resume и lineage, связь hardware result register с исходными SSA uses и физические launch/low/high/commit phases.
+- Сверить wrapping 32/64-bit произведения, включая отрицательные операнды, перенос и переполнение. При stall на каждом фронте и reset посередине проверить удержание или сброс partial/result, отсутствие преждевременной записи банка и completion. Проверить phi на входе расширенной фазы и после обратного ребра. Отдельно сверить физический enabled-edge ceiling и отказ при подмене timing, opcode, phase или HWIR pin. Перекрытие транзакций не предусмотрено.

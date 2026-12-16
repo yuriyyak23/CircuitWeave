@@ -43,7 +43,7 @@ internal static class RamAllocationPlanner
         var wanted = opcode switch
         {
             "add,mul" or "add" => BehavioralOpcode.Add, "sub" => BehavioralOpcode.Subtract,
-            "mul" or "mul2" => BehavioralOpcode.Multiply, "and" => BehavioralOpcode.BitwiseAnd,
+            "mul" or "mul3" => BehavioralOpcode.Multiply, "and" => BehavioralOpcode.BitwiseAnd,
             "or" => BehavioralOpcode.BitwiseOr, "xor" => BehavioralOpcode.BitwiseXor,
             _ => throw Invalid()
         };
@@ -83,7 +83,7 @@ internal static class RamAllocationPlanner
                         var use = new RamUnitUse(inst.Result, OriginalNode(inst.Opcode, phase.Phase, position)!, phase.Phase,
                             left, right, null, null, []);
                         var bit = BigInteger.One << candidates.Count;
-                        candidates.Add(inst.Result, new(use, opcode == "add,mul" ? (inst.Opcode == BehavioralOpcode.Add ? "add" : "mul") : opcode == "mul2" ? "mul" : opcode, inst.Type, bit, ancestors));
+                        candidates.Add(inst.Result, new(use, opcode == "add,mul" ? (inst.Opcode == BehavioralOpcode.Add ? "add" : "mul") : opcode == "mul3" ? "mul" : opcode, inst.Type, bit, ancestors));
                         ancestors |= bit;
                     }
                     paths.Add(inst.Result, ancestors);
@@ -111,7 +111,7 @@ internal static class RamAllocationPlanner
         if (candidates.Count < 2 || candidates.Values.GroupBy(c => c.Opcode).Any(g => g.Select(c => (c.Type.Width, c.Type.IsSigned)).Distinct().Count() != 1))
             throw new InvalidDataException("Sharing requires compatible operations in different FSM phases.");
 
-        if (opcode == "mul2" && candidates.Values.Any(c => c.Type.Width is not (32 or 64)))
+        if (opcode == "mul3" && candidates.Values.Any(c => c.Type.Width is not (32 or 64)))
             throw new InvalidDataException("Split MUL requires 32- or 64-bit wrapping operands.");
         var selected = BigInteger.Zero;
         var dependencies = BigInteger.Zero;
@@ -173,7 +173,7 @@ internal static class RamAllocationPlanner
                     LeftMux = j == 0 ? null : $"{prefix}0_{j}",
                     RightMux = j == 0 ? null : $"{prefix}1_{j}",
                     Consumers = uses.TryGetValue(c.Use.Result, out var consumers) ? [.. consumers] : []
-                })], opcode is "add,mul" or "mul2" ? group[0].Opcode : null, opcode == "mul2" ? new(3, 3, 4) : null);
+                })], opcode is "add,mul" or "mul3" ? group[0].Opcode : null, opcode == "mul3" ? new(3, 3, 4) : null);
         }).ToImmutableArray();
         if (retained is not null)
         {

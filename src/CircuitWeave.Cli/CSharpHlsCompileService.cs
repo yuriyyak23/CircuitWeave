@@ -260,7 +260,7 @@ internal sealed partial class CSharpHlsCompileService
         bool ramStageOnly = optional.ContainsKey("--stop-after") && optional.ContainsKey("--stage-store");
         if (architecture is not ("fixed" or "temporal" or "fsm") ||
             architecture == "temporal" != (architectureUnit is not null) ||
-            architectureUnit is not null && architectureUnit is not ("mul2" or "add,mul" or "add" or "sub" or "mul" or "and" or "or" or "xor") ||
+            architectureUnit is not null && architectureUnit is not ("mul3" or "add,mul" or "add" or "sub" or "mul" or "and" or "or" or "xor") ||
             architecture != "fixed" && (!unifiedResult && !ramStageOnly || optional.ContainsKey("--temporal-unit") ||
                 optional.ContainsKey("--result-format") && optional["--result-format"] != "compilation-v1"))
             return new(CompilerOutcome.Refused, null, true);
@@ -363,7 +363,7 @@ internal sealed partial class CSharpHlsCompileService
             };
             bool compare = optional.TryGetValue("--compare-forwarding", out string? compareMode);
             bool pinnedRam = parsed.RamTransition is not null;
-            if (architectureUnit is ("add,mul" or "mul2") && !pinnedRam)
+            if (architectureUnit is ("add,mul" or "mul3") && !pinnedRam)
                 throw new InvalidDataException("This temporal allocation requires a cyclic RAM input.");
             if (compare && (compareMode != "both" || stopAfter is not (CompilerStep.Hwir or CompilerStep.Rtl) ||
                 optional.ContainsKey("--schedule-circt")))

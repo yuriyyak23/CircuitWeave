@@ -46,7 +46,7 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
                 .ToImmutableSortedDictionary(row => row.Key, row => (ReadOnlyMemory<byte>)row.Value.ToArray())
         };
         var frozen = request;
-        if (temporalUnit is not null and not ("mul2" or "add,mul" or "add" or "sub" or "mul" or "and" or "or" or "xor"))
+        if (temporalUnit is not null and not ("mul3" or "add,mul" or "add" or "sub" or "mul" or "and" or "or" or "xor"))
             throw new InvalidDataException("Invalid temporal RAM unit opcode.");
         var semantic = new CompilerStageGraph([]).Add(CompilerStep.Semantic, new
         {

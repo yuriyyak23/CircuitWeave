@@ -139,7 +139,18 @@ internal sealed partial class CSharpHlsCompileService
             {
                 schema = "circuitweave.ram-allocation/v1",
                 requestSha256, snapshotSha256 = parsed.SnapshotDigest,
-                hwirSha256 = digest, rtlSha256 = rtlPin, allocation, metrics = physical
+                hwirSha256 = digest, rtlSha256 = rtlPin, allocation, metrics = physical,
+                multiCycleUnits = allocation.Units.Where(unit => unit.Timing is not null).Select(unit => new
+                {
+                    unit.Id, unit.Timing,
+                    resultRegister = unit.Id.Replace("shared_fu", "mul_result", StringComparison.Ordinal),
+                    uses = unit.Uses.Select(use => new
+                    {
+                        use.Result, launch = allocation.LaunchPhase(use.Phase),
+                        low = allocation.LaunchPhase(use.Phase) + 1,
+                        high = allocation.LaunchPhase(use.Phase) + 2, commit = use.Phase
+                    })
+                })
             }, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
             ramAllocationPin = Sha(allocationBytes);
             ramArchitectureLineage = JsonSerializer.SerializeToUtf8Bytes(new
@@ -219,7 +230,8 @@ internal sealed partial class CSharpHlsCompileService
             if (ramArchitectureLineagePin is null || ramBirSha256 != loopCertificate.Loop.BirSha256 ||
                 loopCertificate.RequestSha256 != requestSha256 || loopCertificate.SnapshotSha256 != parsed.SnapshotDigest ||
                 loopCertificate.HwirSha256 != digest || loopCertificate.RtlSha256 != rtlPin ||
-                loopCertificate.Loop.MaximumEnabledEdges != transactionTiming?.MaximumEnabledEdges)
+                compilation.Profile is not ClockedCompilationOutcome { Allocation: { } loopAllocation } ||
+                loopAllocation.MaximumEnabledEdges(loopCertificate.Loop.MaximumEnabledEdges) != transactionTiming?.MaximumEnabledEdges)
                 throw new InvalidDataException("Transaction control witness differs from the pinned candidate.");
             byte[] payload = JsonSerializer.SerializeToUtf8Bytes(new
             {
