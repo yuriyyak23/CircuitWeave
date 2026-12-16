@@ -23,6 +23,8 @@
 - T04 · Core 0bef0bf7 + локальные изменения · Частично проверено. Roslyn emit в памяти, tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CompilationReuseChecks.cs (SHA-256 dfb1a28e1ffa58fc293ab0931e2b6ec684596092aeb0d0aade2897b7a5353b4a). Прошли восемь вызовов Compile с одним набором входов, два метода, изоляция другого набора, отмена до и после заполнения кеша. Отдельно проверить Csc v2, граф ProjectReference, отмену ожидающего и повтор после отказа владельца. HB lease не проверялся.
 - T05/T06 · Core ce68f08 + локальные изменения · Частично проверено. Roslyn emit в памяти и вызов tests/CircuitWeave.CWINT05.Cli/CompileServiceChecks.cs → Run (SHA-256 871a28d9702cf4438b13dba5c198ec63a74c3fa39bf777db1828ebb0b27a219a). Два выхода, reset/enable, задержки 1/3/64, отказ 65, отмена до чтения запроса прошли. Сохранение manifest при отмене в процессе публикации и CIRCT не проверялись.
 
+- AD-01 / T06 · Core 50f791b5 + локальные изменения. Roslyn emit и CompileServiceChecks.Run (SHA-256 540368cbe6f208dd013906f3f208bd7940b32c8e7101c87de6d3fe17645aa732) прошли. Проверены корректная кандидатная публикация, отказы при подмене companion SHA и HWIR SHA дополнительного root и сохранение байтов manifest. Live cancellation, SDK и UIv2 остаются открыты.
+
 ## Actual8080 ADC
 
 - Воспроизвести на неизменённом `emu8080.Core/Ops.cs` путь ADC от свежего capture до canonical HWIR, RTL и принятой публикации в Studio UIv2. Закрепить точные pins проекта, запроса и артефактов. Включить ветви с carry и без carry, обновление флагов и счётчика команд, возвращаемый байт и чтение таблицы parity.

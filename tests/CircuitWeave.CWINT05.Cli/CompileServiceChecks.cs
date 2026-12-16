@@ -57,7 +57,8 @@ internal static class CompileServiceChecks
             [new HwOutputDriveNode("drive", "y", "x")], []);
         var design = new HwDesign("hwir/v0.1", "probe", [module],
             new("11.0.101", "15", "hwp-scalar-v1", "circt-cli"), []);
-        var hwir = new CanonicalHwirSerializer().Serialize(new HwValidatedDesign(design, new string('a', 64), []));
+        var codec = new CanonicalHwirSerializer();
+        var hwir = codec.Serialize(new HwValidatedDesign(design, codec.ComputeSha256(design), []));
         string hwirPin = CSharpHlsDesignIndexCodecV1.Sha256(hwir);
         string companion = new('b', 64);
         string snapshot = new('c', 64);

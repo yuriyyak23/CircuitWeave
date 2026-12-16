@@ -16,7 +16,7 @@ internal sealed partial class CSharpHlsCompileService
 
     // Independent wire reader. The external pin binds content, it does not authorize the compiler.
     private static StudioSupplementArtifact[] ReadCaptureReceipt(Dictionary<string, string> options,
-        byte[] bytes, CSharpHlsRequestV2 request, bool transition)
+        byte[] bytes, string requestSha256, CSharpHlsRequestV2 request, bool transition)
     {
         bool supplied = options.TryGetValue("--capture-receipt", out var path);
         if (!options.TryGetValue("--capture-receipt-sha256", out var pin) && !supplied) return [];
@@ -42,7 +42,7 @@ internal sealed partial class CSharpHlsCompileService
             !Identity(r.BuildRunId, 128) || !Identity(r.NodeKey, 512) ||
             !Digest(r.CscLogSha256) || !Digest(r.CompilerSha256) || !Digest(r.ResponseSha256) ||
             !Digest(r.TargetInputReceiptSha256) || !Digest(r.CaptureSha256) || !Digest(r.ProjectSha256) ||
-            r.RequestSha256 != Sha(bytes) || r.CaptureSha256 != request.CaptureSha256 ||
+            r.RequestSha256 != requestSha256 || r.CaptureSha256 != request.CaptureSha256 ||
             r.ProjectSha256 != request.Snapshot.ProjectSha256 || r.Configuration != request.Configuration ||
             r.TargetFramework != request.Snapshot.TargetFramework || r.SdkVersion != request.Toolchain.SdkVersion ||
             r.ReceiptSha256 != Sha(JsonSerializer.SerializeToUtf8Bytes(new
