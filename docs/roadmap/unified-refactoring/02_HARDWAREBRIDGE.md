@@ -12,11 +12,11 @@ HardwareBridge владеет захватом compiler inputs, Csc evidence, н
 
 Эти механизмы реализуют ограниченное переиспользование в памяти. Persistent content-addressed workspace и stage-level reuse пока не подтверждены.
 
-## Приоритеты AD-06/07
+## Приоритеты AD-06/07 · DEV-06/07/15/20
 
 1. Ввести content-addressed хранение неизменяемых compiler inputs и project graph. Ключи должны включать все семантически влияющие inputs, configuration, TFM и toolchain.
 2. Сохранять graph identity отдельно от execution/run identity. Fresh Csc запуск создаёт новое evidence binding, не подменяя семантический snapshot.
-3. Передавать lease через Host и Core CompilePipeline для нескольких roots и стадий. При отмене, отказе и новом запуске корректно освобождать ссылки и инвалидировать только зависящие результаты.
+3. Передавать lease через Host и Core CompilePipeline для нескольких roots и стадий. Проверять content identity при повторном открытии и привязывать результаты стадий к конкретным входам. При отмене, отказе и новом запуске освобождать ссылки и инвалидировать зависимые результаты.
 4. Удалять полный request byte array только после появления совместимого streaming transport с теми же строгими schema, budgets, cancellation и digest guarantees.
 5. Не продвигать incomplete file-I/O observation до semantic-consumption proof без подтверждения actual reads и process identity.
 
@@ -31,7 +31,7 @@ HardwareBridge владеет захватом compiler inputs, Csc evidence, н
 
 Исторические capture/recheck receipts и прежние ревизии описаны в [STATUS](../../current/STATUS.md) и [очереди проверок](../../TEST_TODO.md). Они не подтверждают текущую production ревизию.
 
-## Проверка локального изменения
+## Граница подтверждения
 
-In-process Roslyn emit проверил production source list CSharpCapture (9 файлов и implicit usings) с net11 reference pack. Emit успешен для 10 syntax trees, 444416 байт. Concurrent replay остаётся `NotRun`. Полная SDK-сборка и runtime ADC не запускались.
+В выборочном `--snapshot-store` проверены два одновременных читателя на Release, сохранение квоты до выхода последнего читателя и отказ старому lease после повторного импорта. Проверка относится к локальному срезу, указанному в [TEST_TODO](../../TEST_TODO.md). Сквозной путь свежего Csc capture через один shared compilation для нескольких roots остаётся открытым.
 

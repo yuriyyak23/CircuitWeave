@@ -6,7 +6,7 @@
 
 ## Приоритет
 
-[Стратегия 4.0 и решения AD-01–07](STRATEGY_V4.md) · [Очередь проверок](../../TEST_TODO.md)
+[Стратегия 4.0 и решения AD-01–07](STRATEGY_V4.md) · [Рабочий промпт](EXECUTION_PROMPT.md) · [Очередь проверок](../../TEST_TODO.md)
 
 1. Завершить DEV-04/05/24: подключить Host/Studio consumer к Unified CompilationResult и согласовать Core service с Orchestration. Базовый CLI service уже выделен; его вызов на каждый запрос ожидает bounded request read, обе ветви pipeline, изоляцию и publication.
 2. Параллельно развивать DEV-01–03 и DEV-09 как общий исполняемый Behavioral IR со state, memory, effects, адресами и данными.

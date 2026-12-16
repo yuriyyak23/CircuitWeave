@@ -19,7 +19,7 @@ Core содержит общий typed BIR с ordered results, CFG/phi, value/st
 
 ### Зависимости и границы
 
-M1 и M3 должны определить совместимые typed effects, identity и memory versions до расширения M4 schedule graph. M4 materializes только проверенное назначение; длинные операции, resource sharing, runtime loops/FSM и modulo scheduling требуют новых моделей ресурсов и управления. DEV-06/07/20 остаются отдельным слоем: постоянный content-addressed workspace и точная stage invalidation не следуют из in-memory reuse или compiler service.
+M1 и M3 должны определить совместимые typed effects, identity и memory versions до расширения M4 schedule graph. M4 materializes только проверенное назначение; длинные операции, resource sharing, runtime loops/FSM и modulo scheduling требуют новых моделей ресурсов и управления. DEV-06/07/15/20 остаются отдельным слоем: постоянный content-addressed workspace и точная stage invalidation не следуют из in-memory reuse или compiler service.
 
 DEV-21 сохраняет вход constraints и retained schedule отдельными артефактами, проверяет назначения существующим checker и допускает повторный запуск с готовым расписанием без solver. Это не закрывает автоматический UIv2 маршрут или schedule из общего многооперационного графа.
 
@@ -29,7 +29,7 @@ DEV-21 сохраняет вход constraints и retained schedule отдель
 
 ## Первичные receipts
 
-- [CompilationReuseChecks и CompileServiceChecks](../../current/TEST_TODO.md)
+- [CompilationReuseChecks и CompileServiceChecks](../../TEST_TODO.md)
 - [Packed interoperability receipt](../../current/PACKED-INTEROP-2026-12-16.md)
 - [Qualification recheck](../../current/QUALIFICATION-recheck-2026-12-16-ext03-ext10.md)
 - [Production-входы](05_TRACEABILITY.md) · [Пакеты](07_EXECUTION_PACKAGES.md)
