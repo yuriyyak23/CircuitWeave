@@ -104,7 +104,16 @@ internal static class TransactionFsmMaterializer
                 throw new InvalidDataException("Repeated transaction edge.");
             nodes.Add(new HwMuxNode(id, Pc(from), predicate, zero, bit));
         }
-        Edge(0, slots[body.EntryBlock], one);
+        int Launch(int phase) => allocation?.LaunchPhase(phase) ?? phase;
+        Edge(0, Launch(slots[body.EntryBlock]), one);
+        foreach (int phase in slots.Values)
+        {
+            int launch = Launch(phase);
+            if (launch == phase) continue;
+            Edge(launch, launch + 1, one);
+            Edge(launch + 1, launch + 2, one);
+            Edge(launch + 2, phase, one);
+        }
         foreach (var p in boundary.Parameters)
         {
             string id = inputRegisters[p.Ordinal];
@@ -213,11 +222,11 @@ internal static class TransactionFsmMaterializer
                 case BehavioralTerminatorKind.ConditionalBranch when block.Condition is { } condition &&
                     block.TrueTarget is { } yes && block.FalseTarget is { } no && Reference(condition).Type.IsBoolean:
                     string predicate = Reference(condition).Wire;
-                    Edge(phase, slots[yes], predicate);
-                    Edge(phase, slots[no], Op("not", bit, predicate));
+                    Edge(phase, Launch(slots[yes]), predicate);
+                    Edge(phase, Launch(slots[no]), Op("not", bit, predicate));
                     break;
                 case BehavioralTerminatorKind.Branch when block.TrueTarget is { } next && block.FalseTarget is null:
-                    Edge(phase, slots[next], one);
+                    Edge(phase, Launch(slots[next]), one);
                     break;
                 default:
                     throw new InvalidDataException("Unsupported cyclic BIR terminator.");
@@ -237,8 +246,8 @@ internal static class TransactionFsmMaterializer
 
         foreach (var (argument, wire) in blockArguments)
         {
-            int target = slots[argument.BlockId];
-            var incoming = edges.Where(edge => edge.Key.To == target && edge.Key.From != 0)
+            int target = Launch(slots[argument.BlockId]);
+            var incoming = edges.Where(edge => edge.Key.To == target && edge.Key.From > 0 && edge.Key.From <= slots.Count)
                 .ToDictionary(edge => body.Blocks[edge.Key.From - 1].Id, edge => edge.Value, StringComparer.Ordinal);
             if (!incoming.Keys.ToHashSet(StringComparer.Ordinal).SetEquals(argument.IncomingByPredecessor.Keys))
                 throw new InvalidDataException("Scalar phi inputs differ from the exact CFG predecessors.");
@@ -253,7 +262,7 @@ internal static class TransactionFsmMaterializer
             Register(wire, Type(argument.Type), next, Bits(0, argument.Type.Width));
         }
 
-        for (int phase = 0; phase <= slots.Count; phase++)
+        for (int phase = 0; phase <= (allocation?.PhysicalPhaseCount() ?? slots.Count); phase++)
         {
             string[] incoming = edges.Where(edge => edge.Key.To == phase).Select(edge => edge.Value).ToArray();
             if (incoming.Length == 0) throw new InvalidDataException("Transaction state has no incoming edge.");
@@ -268,7 +277,8 @@ internal static class TransactionFsmMaterializer
         nodes.Add(new HwOutputDriveNode("cw_return_drive", output, "cw_result"));
         nodes.Add(new HwOutputDriveNode("cw_valid_drive", HwClockedProfiles.ValidOutput, "cw_done"));
         if (allocation?.Opcode is not null)
-            RamFsmTemporalAllocation.Apply(nodes, allocation, token);
+            RamFsmTemporalAllocation.Apply(nodes, allocation, clock, enable, reset, token);
+        maximumEnabledEdges = allocation?.MaximumEnabledEdges(maximumEnabledEdges) ?? maximumEnabledEdges;
         var timing = new HwTimingContract(maximumEnabledEdges, maximumEnabledEdges, clock);
         var contract = new HwHardwareContract(semanticId, HwModuleKind.Clocked, ports.ToArray(), timing, reset);
         var module = new HwModule(moduleName, moduleName, contract.Ports, nodes.ToArray(), [], contract, origin,

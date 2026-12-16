@@ -15,7 +15,7 @@ internal static class TransactionFsmValidator
         var nodes = module.Nodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
         var bit = new HwBitVectorType(1);
         var pcs = regs.Where(r => r.Id.StartsWith("cw_pc_", StringComparison.Ordinal)).ToArray();
-        if (pcs.Length is < 3 or > 33) return "Invalid transaction FSM state count.";
+        if (pcs.Length is < 3 or > 129) return "Invalid transaction FSM state count.";
         var index = Enumerable.Range(0, pcs.Length).ToDictionary(i => $"cw_pc_{i}");
         if (pcs.Any(r => !index.ContainsKey(r.Id) || r.Type != bit ||
             r.Reset?.Value != (r.Id == "cw_pc_0" ? "1" : "0")))

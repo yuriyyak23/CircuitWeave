@@ -6,7 +6,7 @@ namespace CircuitWeave.Frontend.Roslyn.Behavioral;
 /// <summary>Lower a checked BIR allocation. No resource selection happens here.</summary>
 internal static class RamFsmTemporalAllocation
 {
-    internal static void Apply(List<HwNode> nodes, RamAllocationPlan plan, CancellationToken token)
+    internal static void Apply(List<HwNode> nodes, RamAllocationPlan plan, string clock, string enable, HwResetContract reset, CancellationToken token)
     {
         var byId = nodes.ToDictionary(node => node.Id, StringComparer.Ordinal);
         var additions = new List<HwNode>();
@@ -23,7 +23,7 @@ internal static class RamFsmTemporalAllocation
                     op.Opcode != opcode || op.ResultType != type || op.Operands.Count != 2 ||
                     op.Overflow != HwOverflowMode.Wrap || op.Faults != HwFaultSemantics.None ||
                     byId.GetValueOrDefault($"cw_pc_{use.Phase}") is not HwRegisterNode ||
-                    !replacements.TryAdd(op.Id, unit.Id))
+                    !replacements.TryAdd(op.Id, unit.Timing is null ? unit.Id : unit.Id.Replace("shared_fu", "mul_result")))
                     throw new InvalidDataException("RAM allocation refers to an incompatible operation or phase.");
                 operations.Add(op);
             }
@@ -35,13 +35,60 @@ internal static class RamFsmTemporalAllocation
                     var use = unit.Uses[i];
                     string id = (index == 0 ? use.LeftMux : use.RightMux)
                         ?? throw new InvalidDataException("Missing phase operand selector.");
-                    additions.Add(new HwMuxNode(id, $"cw_pc_{use.Phase}", operations[i].Operands[index], value, type));
+                    additions.Add(new HwMuxNode(id, $"cw_pc_{(unit.Timing is null ? use.Phase : plan.LaunchPhase(use.Phase))}", operations[i].Operands[index], value, type));
                     value = id;
                 }
                 return value;
             }
-            additions.Add(new HwOperationNode(unit.Id, opcode, [Operand(0), Operand(1)], type));
+            string left = Operand(0), right = Operand(1);
+            if (unit.Timing is null)
+                additions.Add(new HwOperationNode(unit.Id, opcode, [left, right], type));
+            else
+                SplitMultiply(unit, left, right, type);
         }
+        void SplitMultiply(RamSharedUnit unit, string left, string right, HwBitVectorType type)
+        {
+            string prefix = unit.Id.Replace("shared_fu", "mul_stage");
+            var bits = type with { Signedness = HwSignedness.Unsigned };
+            var bit = new HwBitVectorType(1);
+            string Name(string suffix) => $"{prefix}_{suffix}";
+            string Op(string suffix, string opcode, HwBitVectorType output, params string[] args)
+            {
+                string id = Name(suffix);
+                additions.Add(new HwOperationNode(id, opcode, args, output));
+                return id;
+            }
+            string Active(int offset) => unit.Uses.Select(u => $"cw_pc_{plan.LaunchPhase(u.Phase) + offset}")
+                .Aggregate((a, b) => Op($"active_{offset}_{b}", "or", bit, a, b));
+            string Register(string id, string data, string phase, HwBitVectorType output)
+            {
+                string hold = id + "_hold";
+                additions.Add(new HwMuxNode(hold, phase, data, id, output));
+                additions.Add(new HwRegisterNode(id, output, clock, hold, enable,
+                    reset with { Value = new string('0', output.Width) },
+                    EnablePolicy: HwRegisterEnablePolicy.ResetDominatesHold));
+                return id;
+            }
+
+            int half = type.Width / 2;
+            string shift = Name("shift"), mask = Name("mask");
+            additions.Add(new HwConstantNode(shift, new HwBitVectorType(32),
+                Convert.ToString(half, 2).PadLeft(32, '0')));
+            additions.Add(new HwConstantNode(mask, bits, new string('0', half) + new string('1', half)));
+            string launch = Active(0), low = Active(1), high = Active(2);
+            string a = Register(Name("lhs"), Op("lhs_bits", "bitcast", bits, left), launch, bits);
+            string b = Register(Name("rhs"), Op("rhs_bits", "bitcast", bits, right), launch, bits);
+            string lowBits = Op("low_bits", "and", bits, b, mask);
+            string highBits = Op("high_bits", type.Width == 32 ? "lshr32_mask5" : "lshr64_mask6", bits, b, shift);
+            string slice = Name("slice");
+            additions.Add(new HwMuxNode(slice, high, highBits, lowBits, bits));
+            additions.Add(new HwOperationNode(unit.Id, "mul", [a, slice], bits));
+            string partial = Register(Name("partial"), unit.Id, low, bits);
+            string shifted = Op("shifted", type.Width == 32 ? "shl32_mask5" : "shl64_mask6", bits, unit.Id, shift);
+            string sum = Op("sum", "add", bits, partial, shifted);
+            Register(unit.Id.Replace("shared_fu", "mul_result"), Op("result_bits", "bitcast", type, sum), high, type);
+        }
+
         if (additions.Any(node => byId.ContainsKey(node.Id)))
             throw new InvalidDataException("RAM allocation collides with an existing node.");
         string Map(string id) => replacements.GetValueOrDefault(id, id);

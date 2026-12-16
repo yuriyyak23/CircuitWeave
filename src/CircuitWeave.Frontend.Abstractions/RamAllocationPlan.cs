@@ -14,10 +14,10 @@ public sealed record RamAllocationPlan(string BirSha256, string? Opcode,
         var expanded = Units.Where(unit => unit.Timing is not null).SelectMany(unit => unit.Uses)
             .Select(use => use.Phase).Distinct().Order().ToArray();
         int index = Array.IndexOf(expanded, phase);
-        return index < 0 ? phase : Phases.Length + 1 + 2 * index;
+        return index < 0 ? phase : Phases.Length + 1 + 3 * index;
     }
 
-    public int PhysicalPhaseCount() => Phases.Length + 2 * Units.Where(unit => unit.Timing is not null)
+    public int PhysicalPhaseCount() => Phases.Length + 3 * Units.Where(unit => unit.Timing is not null)
         .SelectMany(unit => unit.Uses).Select(use => use.Phase).Distinct().Count();
 
     public int MaximumEnabledEdges(int logicalMaximum) =>

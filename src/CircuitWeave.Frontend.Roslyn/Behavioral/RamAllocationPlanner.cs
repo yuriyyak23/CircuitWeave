@@ -111,6 +111,8 @@ internal static class RamAllocationPlanner
         if (candidates.Count < 2 || candidates.Values.GroupBy(c => c.Opcode).Any(g => g.Select(c => (c.Type.Width, c.Type.IsSigned)).Distinct().Count() != 1))
             throw new InvalidDataException("Sharing requires compatible operations in different FSM phases.");
 
+        if (opcode == "mul2" && candidates.Values.Any(c => c.Type.Width is not (32 or 64)))
+            throw new InvalidDataException("Split MUL requires 32- or 64-bit wrapping operands.");
         var selected = BigInteger.Zero;
         var dependencies = BigInteger.Zero;
         bool Independent(Candidate c) => ((selected | dependencies) & c.Bit).IsZero &&
@@ -171,7 +173,7 @@ internal static class RamAllocationPlanner
                     LeftMux = j == 0 ? null : $"{prefix}0_{j}",
                     RightMux = j == 0 ? null : $"{prefix}1_{j}",
                     Consumers = uses.TryGetValue(c.Use.Result, out var consumers) ? [.. consumers] : []
-                })], opcode is "add,mul" or "mul2" ? group[0].Opcode : null, opcode == "mul2" ? new(2, 2, 3) : null);
+                })], opcode is "add,mul" or "mul2" ? group[0].Opcode : null, opcode == "mul2" ? new(3, 3, 4) : null);
         }).ToImmutableArray();
         if (retained is not null)
         {
