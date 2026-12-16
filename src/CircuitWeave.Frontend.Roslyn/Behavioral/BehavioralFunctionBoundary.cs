@@ -59,6 +59,9 @@ internal sealed record BehavioralMemoryRegionTarget(string Id, string BackingReg
 }
 internal sealed record BehavioralMemoryAliasProof(string LeftTargetId, string RightTargetId,
     BehavioralMemoryAliasDisposition Disposition);
+internal sealed record BehavioralMemoryPhi(string BlockId, string TargetId, int OutputVersion,
+    System.Collections.Immutable.ImmutableDictionary<string, int> IncomingByPredecessor);
+
 internal abstract record BehavioralMemoryOperation(int Order, string BlockId, string TargetId,
     string IndexValueId, int InputVersion);
 internal sealed record BehavioralMemoryReadOperation(int Order, string BlockId, string TargetId,
@@ -95,6 +98,7 @@ internal sealed record BehavioralFunctionBoundary(
     public IReadOnlyList<BehavioralStateTarget> StateTargets { get; init; } = [];
     public IReadOnlyList<BehavioralMemoryRegionTarget> MemoryTargets { get; init; } = [];
     public IReadOnlyList<BehavioralMemoryAliasProof> MemoryAliasProofs { get; init; } = [];
+    public IReadOnlyList<BehavioralMemoryPhi> MemoryPhis { get; init; } = [];
     public IReadOnlyList<BehavioralMemoryOperation> MemoryOperations { get; init; } = [];
     public BehavioralStateEffects? StateEffects => StateCommits is [var single] ? single : null;
 }

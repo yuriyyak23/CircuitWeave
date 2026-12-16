@@ -1,0 +1,110 @@
+using System.Collections.Immutable;
+using System.Security.Cryptography;
+using CircuitWeave.Bindings;
+using CircuitWeave.Contracts;
+using CircuitWeave.Frontend;
+using CircuitWeave.HWIR;
+using CircuitWeave.ToolBridge;
+using CircuitWeave.Verification.Scheduling;
+
+namespace CircuitWeave.Orchestration;
+
+/// <summary>One admitted input set. The owner supplies the scheduler lifetime and publication policy.</summary>
+public sealed class HardwareCompiler
+{
+    private readonly HardwareFrontendStages scalar;
+    private readonly HardwareClockedCompilation clocked;
+    private readonly HardwareSchedulingStages scheduling;
+    private readonly string request;
+    private readonly string snapshot;
+
+    public HardwareCompiler(string requestSha256, string snapshotSha256, IHardwareFrontend frontend,
+        IManagedWorkScheduler work, Func<HwValidatedDesign, string> emitSystemVerilog)
+    {
+        static bool Pin(string pin) => pin is { Length: 64 } && pin.All(char.IsAsciiHexDigitLower);
+        if (!Pin(requestSha256) || !Pin(snapshotSha256))
+            throw new InvalidDataException("Expected canonical input and request pins.");
+        request = requestSha256;
+        snapshot = snapshotSha256;
+        scalar = new(frontend, new FailClosedHardwareIrValidator(), work);
+        clocked = new(work, emitSystemVerilog);
+        scheduling = new(frontend as IHardwareSchedulingFrontend ??
+            throw new ArgumentException("Expected a scheduling frontend."), work);
+        Memory = new(frontend as IHardwareMemoryFrontend ??
+            throw new ArgumentException("Expected a memory frontend."), work);
+    }
+
+    public HardwareMemoryStages Memory { get; }
+
+    public Task<HardwareSemanticGraph> AnalyzeAsync(ImmutableArray<ScheduleRootSource> roots,
+        CancellationToken token = default)
+    {
+        if (roots.IsDefaultOrEmpty || roots.Any(r => r.Request.SourceInputsDigest != snapshot))
+            throw new InvalidDataException("Scheduling source differs from the admitted snapshot.");
+        return scheduling.AnalyzeAsync(roots, token);
+    }
+
+    public HardwareVariantCompiler Variants(
+        Func<ScheduleProblemInput, CancellationToken, Task<ScheduleCertificate>>? solver,
+        ScheduleStageStore? store = null, string? resumeScheduleSha256 = null) =>
+        new(scheduling, clocked, solver, store, resumeScheduleSha256, request, snapshot);
+
+    public async Task<CompilationResult<HardwareRootCompilation>> CompileAsync(
+        HardwareSourceRequest source, HardwareBindingEntry binding, CancellationToken token = default)
+    {
+        if (source.SourceInputsDigest != snapshot)
+            throw new InvalidDataException("Scalar source differs from the admitted snapshot.");
+        var run = Guid.NewGuid();
+        var root = await scalar.CompileAsync(source, binding, token).ConfigureAwait(false);
+        var diagnostics = root.Frontend.Admission.Diagnostics.Concat(root.Validation?.Diagnostics ?? []);
+        string? digest = null;
+        ImmutableArray<CompilerArtifact> artifacts = [];
+        if (root.Outcome == CompilerOutcome.CandidateOnly)
+        {
+            byte[] bytes = new CanonicalHwirSerializer().Serialize(root.Validation!.Validated!);
+            digest = Convert.ToHexStringLower(SHA256.HashData(bytes));
+            artifacts = [new("root-design", "HardwareIr", "root.hwir.json", bytes.Length, digest)];
+        }
+        token.ThrowIfCancellationRequested();
+        return new(run, request, snapshot, digest, root.Outcome, [.. diagnostics],
+            Stages(root.Validation, false), artifacts, null, root);
+    }
+
+    public async Task<CompilationResult<ClockedCompilationOutcome>> CompileAsync(
+        ClockedCompilationRequest input, CancellationToken token = default)
+    {
+        var run = Guid.NewGuid();
+        var result = await clocked.CompileAsync(input, token).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
+        var candidate = result.Candidate;
+        var artifacts = ImmutableArray.CreateBuilder<CompilerArtifact>();
+        if (candidate is not null)
+        {
+            artifacts.Add(new("transition-design", "HardwareIr", "transition.hwir.json",
+                candidate.HwirLength, candidate.HwirSha256));
+            if (candidate.RtlSha256 is { } rtl)
+                artifacts.Add(new("transition-rtl", "SystemVerilog", "transition.sv", candidate.RtlLength, rtl));
+        }
+        return new(run, request, snapshot, candidate?.HwirSha256,
+            candidate is null ? CompilerOutcome.Refused : CompilerOutcome.CandidateOnly, result.Diagnostics,
+            Stages(candidate is null ? input.Validation with { Accepted = false } : input.Validation,
+                candidate?.RtlSha256 is not null), artifacts.ToImmutable(), null, result);
+    }
+
+    private static ImmutableArray<CompilationStageRecord> Stages(HwValidationResult? validation, bool rtl) =>
+        [.. Enum.GetValues<CompilationStage>().Select(step =>
+        {
+            var status = step switch
+            {
+                CompilationStage.SourceAdmission when validation is null => CompilationStageStatus.Refused,
+                CompilationStage.SourceAdmission => CompilationStageStatus.Completed,
+                CompilationStage.HardwareIrValidation when validation is not null =>
+                    validation.Accepted && validation.Validated is not null
+                        ? CompilationStageStatus.Completed : CompilationStageStatus.Refused,
+                CompilationStage.RtlEmission when rtl => CompilationStageStatus.Completed,
+                _ => CompilationStageStatus.NotRun
+            };
+            return new CompilationStageRecord(step, status, status == CompilationStageStatus.NotRun
+                ? "No claim for this stage." : "Candidate compilation.");
+        })];
+}

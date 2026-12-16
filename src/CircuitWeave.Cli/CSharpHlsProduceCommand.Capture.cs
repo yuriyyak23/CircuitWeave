@@ -16,7 +16,7 @@ internal sealed partial class CSharpHlsCompileService
 
     // Independent wire reader. The external pin binds content, it does not authorize the compiler.
     private static StudioSupplementArtifact[] ReadCaptureReceipt(Dictionary<string, string> options,
-        byte[] bytes, string requestSha256, CSharpHlsRequestV2 request, bool transition)
+        byte[] bytes, string requestSha256, CSharpHlsRequestV2 request, bool transition, bool segmented)
     {
         bool supplied = options.TryGetValue("--capture-receipt", out var path);
         if (!options.TryGetValue("--capture-receipt-sha256", out var pin) && !supplied) return [];
@@ -65,7 +65,7 @@ internal sealed partial class CSharpHlsCompileService
             domain = "hardwarebridge/core-hls-compilation-snapshot/v1",
             schema = request.SchemaVersion, profile = request.ProfileId, configuration = request.Configuration,
             captureSha256 = r.CaptureSha256, projectSha256 = r.ProjectSha256,
-            snapshot = scalar.GetProperty("snapshot"), toolchain = request.Toolchain,
+            snapshot = segmented ? root : scalar.GetProperty("snapshot"), toolchain = request.Toolchain,
             sourceIdentity = request.SourceIdentity
         });
         sink.FlushFinalBlock();

@@ -288,10 +288,44 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 MemoryTargets = [memoryTarget],
                 MemoryOperations = readAfterWrite ? [writeEffect, readEffect] : [readEffect, writeEffect]
             };
+            // For an explicit read/hold branch keep the guarded store and its
+            // bypass as CFG edges. The join consumes either the input image or
+            // the updated image. Both paths then execute the same guarded read.
+            if (readAfterWrite && statements[1] is IfStatementSyntax)
+            {
+                // Preserve the actual store and join identities from the source
+                // CFG. The BIR version numbers name these exact definitions.
+                var sourcePhi = report.Analysis.Phis.SingleOrDefault(item => item.Id == load.VersionBefore);
+                string storeBlock = store.BlockId;
+                if (sourcePhi is null || sourcePhi.IncomingByPredecessor.Count != 2 ||
+                    !sourcePhi.IncomingByPredecessor.TryGetValue(storeBlock, out var updated) ||
+                    updated != store.VersionAfter ||
+                    !sourcePhi.IncomingByPredecessor.TryGetValue("entry", out var bypass) ||
+                    bypass != store.VersionBefore || bypass != report.Analysis.EntryVersions["entry"])
+                    return Refuse("Guarded RAM load requires a join of the exact store and bypass versions.", source.Path);
+                string join = sourcePhi.BlockId;
+                var phi = new BehavioralMemoryPhi(join, memoryTarget.Id, 2,
+                    ImmutableDictionary<string, int>.Empty.Add("entry", 0).Add(storeBlock, 1));
+                boundary = boundary with
+                {
+                    Body = boundary.Body with
+                    {
+                        Blocks = [
+                            new("entry", instructions.AsReadOnly(), BehavioralTerminatorKind.ConditionalBranch,
+                                writeEffect.GuardValueId, storeBlock, join, []),
+                            new(storeBlock, [], BehavioralTerminatorKind.Branch, null, join, null, []),
+                            new(join, [], BehavioralTerminatorKind.Return, null, null, null, [readEffect.ResultValueId])]
+                    },
+                    Selectors = [new(0, join, readEffect.ResultValueId)],
+                    MemoryPhis = [phi],
+                    MemoryOperations = [writeEffect with { BlockId = storeBlock },
+                        readEffect with { BlockId = join, InputVersion = phi.OutputVersion }]
+                };
+            }
             var projected = BehavioralStateTransitionEventProjector.Project(boundary);
             if (!projected.Accepted) return Refuse(projected.Refusal ?? "Memory BIR validation refused.", source.Path);
             // Physical 1R/1W is a restriction of this backend, not of the interpreter.
-            var ordered = projected.MemoryEffects(boundary.Body.EntryBlock).ToArray();
+            var ordered = projected.Blocks.SelectMany(block => projected.MemoryEffects(block.BlockId)).ToArray();
             if (ordered.Length != 2 ||
                 (ordered[0] is BehavioralMemoryReadOperation) != (collision == HwReadDuringWrite.OldData) ||
                 ordered.OfType<BehavioralMemoryReadOperation>().ToArray() is not [var physicalRead] ||
@@ -301,7 +335,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
             projectedBoundary = boundary;
 
             // Materialize the same validated memory effects and SSA address expressions.
-            var definitions = boundary.Body.Blocks.Single().Instructions.ToDictionary(item => item.Result, StringComparer.Ordinal);
+            var definitions = boundary.Body.Blocks.SelectMany(block => block.Instructions).ToDictionary(item => item.Result, StringComparer.Ordinal);
             string ArgumentPort(string id)
             {
                 var argument = definitions[id];

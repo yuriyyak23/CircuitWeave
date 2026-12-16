@@ -146,12 +146,15 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 return Refuse("Memory access CFG exceeds the bound or contains unsupported regions.");
             if (entry.FallThroughSuccessor?.Semantics != ControlFlowBranchSemantics.Regular ||
                 entry.FallThroughSuccessor.Destination is not { Kind: BasicBlockKind.Block } first ||
-                !sourceBlocks.Contains(first) || first.Predecessors.Length != 1 ||
-                !ReferenceEquals(first.Predecessors[0].Source, entry))
+                !sourceBlocks.Contains(first) || first.Predecessors.Count(edge => ReferenceEquals(edge.Source, entry)) != 1)
                 return Refuse("Memory access CFG entry topology is unsupported.");
 
+            // If the first executable block is a loop header, keep the real
+            // entry edge distinct from the latch. Preserve existing DAG IDs.
+            bool explicitEntry = first.Predecessors.Length > 1;
+            var exiting = new HashSet<BasicBlock>();
             Dictionary<BasicBlock, string> ids = sourceBlocks.ToDictionary(block => block,
-                block => ReferenceEquals(block, first) ? "entry" : "b" + block.Ordinal.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                block => !explicitEntry && ReferenceEquals(block, first) ? "entry" : "b" + block.Ordinal.ToString(System.Globalization.CultureInfo.InvariantCulture));
             Dictionary<BasicBlock, HashSet<BasicBlock>> predecessors = sourceBlocks.ToDictionary(block => block,
                 _ => new HashSet<BasicBlock>());
             Dictionary<BasicBlock, HashSet<BasicBlock>> successors = sourceBlocks.ToDictionary(block => block,
@@ -168,7 +171,10 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 if (edge.Destination?.Kind == BasicBlockKind.Exit &&
                     (edge.Semantics == ControlFlowBranchSemantics.Return ||
                      method.ReturnsVoid && edge.Semantics == ControlFlowBranchSemantics.Regular))
+                {
+                    exiting.Add(sourceBlock);
                     return;
+                }
                 if (edge.Semantics != ControlFlowBranchSemantics.Regular || edge.Destination is not { } target ||
                     !successors.ContainsKey(target))
                     throw new InvalidOperationException("Memory access CFG contains an unsupported control-flow edge.");
@@ -177,6 +183,12 @@ public sealed partial class BoundedRoslynHardwareFrontend
             }
 
             List<HwMemoryEffectBlockV1> blocks = new(sourceBlocks.Length);
+            // A loop's false edge can go straight to Roslyn Exit. Dropping
+            // this edge would make a terminating loop appear closed.
+            bool explicitExit = exiting.Any(block => successors[block].Count != 0);
+            if (sourceBlocks.Length + (explicitEntry ? 1 : 0) + (explicitExit ? 1 : 0) > 64)
+                return Refuse("The explicit memory CFG exceeds its block budget.");
+            if (explicitEntry) blocks.Add(new("entry", [], [ids[first]], []));
             int budget = 8192;
             foreach (BasicBlock block in sourceBlocks)
             {
@@ -253,9 +265,15 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 if (!expectedPredecessors.SequenceEqual(predecessors[block].OrderBy(sourceBlock => sourceBlock.Ordinal)))
                     return Refuse("Roslyn predecessor edges do not match the bounded memory CFG.");
 
-                blocks.Add(new(ids[block], predecessors[block].Select(p => ids[p]).Order(StringComparer.Ordinal).ToArray(),
-                    successors[block].Select(s => ids[s]).Order(StringComparer.Ordinal).ToArray(), accesses.AsReadOnly()));
+                IEnumerable<string> incoming = predecessors[block].Select(p => ids[p]);
+                IEnumerable<string> outgoing = successors[block].Select(s => ids[s]);
+                if (explicitEntry && ReferenceEquals(block, first)) incoming = incoming.Append("entry");
+                if (explicitExit && exiting.Contains(block)) outgoing = outgoing.Append("exit");
+                blocks.Add(new(ids[block], incoming.Order(StringComparer.Ordinal).ToArray(),
+                    outgoing.Order(StringComparer.Ordinal).ToArray(), accesses.AsReadOnly()));
             }
+            if (explicitExit)
+                blocks.Add(new("exit", exiting.Select(block => ids[block]).Order(StringComparer.Ordinal).ToArray(), [], []));
             if (exit.Predecessors.Length == 0)
                 return Refuse("Memory CFG has no returning or exiting source path.");
 

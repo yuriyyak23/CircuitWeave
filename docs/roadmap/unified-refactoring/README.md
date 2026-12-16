@@ -4,19 +4,25 @@ Host теперь может получать diagnostic result v1 для direct
 Актуализировано 16.12.2026 по стратегии 4.0 и состоянию Core Compile Service. Действующий список задач ведётся в [TODO](../../TODO.md), фактическая интеграция в [STATUS](../../current/STATUS.md). Архив прошлых решений доступен [Текущее состояние](../../current/STATUS.md).
 
 ## Цель
-Штатная свежая компиляция неизменённого stateful C# метода с возвращаемым значением, nested object-state, helper calls и memory до canonical HWIR, RTL и принятой публикации UIv2.
+P0 — сформировать Architecture Synthesis Engine: один неизменённый stateful C# semantic graph должен стать входом для различных физических архитектур с согласованными state, memory effects, scheduling, allocation и materialization. Сквозная цель продукта — штатная свежая компиляция такого метода с возвращаемым значением, nested object-state, helper calls и memory до canonical HWIR, RTL и принятой публикации UIv2.
 
 ## Граница реализации 16.12.2026
 
-Общая композиция scheduled roots находится в Orchestration. FixedPipelinePlan схлопывает идентичные чистые операции одного цикла, сохраняя dedicated resources и II=1; это не temporal sharing. Для RAM, packed, explicit clocked и scheduled публикация принимает ClockedCandidate после валидации и опциональной эмиссии. Studio ToolProviders managed Host требует `CompilationResult/v1` без legacy fallback, но UI handoff и независимая verification остаются отдельными gates. Привязка исходных контрактов и адаптер публикации остаются частично в CLI. RAM CFG сохраняет прежние BIR effects и поддерживает bounded `OldData` форму с hold local init, conditional load, guarded write и return local на том же BIR. До DEV-09/10 остаются общий перенос эффектов, циклы и transaction semantics.
+Общая композиция scheduled roots находится в Orchestration. FixedPipelinePlan уже объединяет эквивалентные чистые операции одного цикла и закрепляет за физическим представителем `PhysicalNode`; dedicated resources и II=1 сохраняются, temporal sharing между циклами не реализован. Variant compiler остаётся ограничен straight-line/fixed-pipeline маршрутом, без общей циклической stateful модели и hardware hierarchy. Для RAM, packed, explicit clocked и scheduled публикация принимает ClockedCandidate после валидации и опциональной эмиссии. Studio ToolProviders managed Host требует `CompilationResult/v1` без legacy fallback, но UI handoff и независимая verification остаются отдельными gates. Привязка исходных контрактов и адаптер публикации остаются частично в CLI. MemoryEffects projection общая для interpreter/materializer; projector допускает до 16 disjoint targets, при этом исходная RAM realization ограничена 1R/1W. Bounded `OldData` CFG сохраняет прежние BIR effects. До DEV-09/10 остаются общие версии и merge effects, циклы и transaction semantics.
 
 ## Приоритет
 
+### R4 follow-up
+
+В Orchestration теперь есть общий typed `HardwareCompiler` domain. Для schedule реализованы `--schedule-store` / `--resume-schedule` с SHA-addressed certificate, а R4-F02 разделяет schedule identity от forwarding architecture identity, чтобы schedule key оставался прежним при переключении forwarding. Реализованы segmented `ReadSnapshot` и `PinProject` / `UnpinProject` для retention. Это закрывает часть persistent workflow, но не общий сохраняемый DAG всех stage results и resume с произвольной стадии. Полноту artifact persistence, проверку retained certificate против всех scheduler inputs и поведение при процессном crash следует подтвердить адресными проверками.
+
+Capture workspace теперь различает project retention pins и bounded leases. Проверить lifecycle, quota/expiry взаимодействие, crash recovery и anti-rollback authority. Architecture synthesis пока ограничен straight-line fixed-II моделью, без общей state/memory/control semantics, temporal resource sharing и target resource catalog. Эти ограничения остаются открытыми направлениями DEV-01/09/10/11/12/18/19/21/23.
+
 [Стратегия 4.0 и решения AD-01–07](STRATEGY_V4.md) · [Рабочий промпт](EXECUTION_PROMPT.md) · [Очередь проверок](../../TEST_TODO.md)
 
-1. Завершить DEV-04/05/24: распространить Unified CompilationResult на оставшиеся profile consumers, подтвердить scalar admission и закончить UI handoff и independent verification. Studio ToolProviders managed Host уже требует v1; согласовать Core service с Orchestration. Базовый CLI service уже выделен; его вызов на каждый запрос ожидает bounded request read, обе ветви pipeline, изоляцию и publication.
-2. Параллельно развивать DEV-01–03 и DEV-09 как общий исполняемый Behavioral IR со state, memory, effects, адресами и данными.
-3. Реализовать DEV-10–12, DEV-19/21/23 через функциональные ресурсы, Architecture Model, temporal resource sharing и циклические CFG/FSM. Объединение идентичных операций в одном цикле не заменяет sharing между циклами.
+1. P0 Architecture Synthesis Engine: объединить DEV-01/02/08/19, DEV-09/10/12/23 и DEV-10/11/13/21 вокруг общего stateful graph, memory/control effects и выбора физических реализаций; один graph должен поддержать несколько вариантов архитектуры. Существующие CSE одного цикла и общий MemoryEffects projection являются основой, не завершением этого результата.
+2. Завершить DEV-04/05/24: распространить Unified CompilationResult на оставшиеся profile consumers, подтвердить scalar admission и закончить UI handoff и independent verification. Studio ToolProviders managed Host уже требует v1; согласовать Core service с Orchestration. Базовый CLI service уже выделен; его вызов на каждый запрос ожидает bounded request read, обе ветви pipeline, изоляцию и publication.
+3. В рамках Engine реализовать общие версии/merge effects, Logical Storage Graph, cyclic CFG/FSM, Functional Unit Model и temporal resource sharing. Разделять logical memory targets и физические порты; текущая исходная RAM realization ограничена 1R/1W. CSE одного цикла не заменяет sharing между циклами.
 4. Развивать DEV-06/07/14–18/20/22 как content-addressed workspace, инкрементальные стадии, аппаратную иерархию и навигацию Source→BIR→HWIR→RTL.
 5. Провести неизменённый Actual8080 ADC через подписанное наблюдение, общий pipeline, RTL и admission в UIv2.
 

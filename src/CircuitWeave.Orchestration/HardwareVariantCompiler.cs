@@ -17,6 +17,7 @@ public sealed record HardwareVariantResult(CompilerStageGraph Stages,
     ClockedCandidate? Candidate,
     ScheduleCertificate? Certificate, ImmutableArray<ScheduledRootBinding> Roots, ImmutableArray<ScheduledValueBinding> Values)
 {
+    public ImmutableArray<ConditionalUnitBinding> ConditionalUnits { get; internal init; } = [];
     public int? ForwardingRegisters { get; internal init; }
     public string? ArchitectureId => Stages.Keys.SingleOrDefault(k => k.Step == CompilerStep.Architecture)?.Digest;
 }
@@ -24,7 +25,9 @@ public sealed record HardwareVariantResult(CompilerStageGraph Stages,
 /// <summary>One analyzed root set can feed multiple independent fixed-II physical implementations.</summary>
 public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
     HardwareClockedCompilation clocked,
-    Func<ScheduleProblemInput, CancellationToken, Task<ScheduleCertificate>>? solve)
+    Func<ScheduleProblemInput, CancellationToken, Task<ScheduleCertificate>>? solve,
+    ScheduleStageStore? store = null, string? resumeScheduleSha256 = null,
+    string? expectedRequest = null, string? expectedSnapshot = null)
 {
     public async IAsyncEnumerable<CompilationResult<HardwareVariantResult>> CompileVariantsAsync(
         HardwareSemanticGraph graph, ImmutableArray<HardwareVariantRequest> variants,
@@ -51,16 +54,18 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
             new(invocation, c.RequestSha256, graph.InputsId, null, CompilerOutcome.Refused, [.. errors],
                 Status(stages, refused: true), [], null, new(stages, null, null, [], []));
         CompilationResult<HardwareVariantResult> Partial(ScheduleCertificate? certificate = null,
-            ImmutableArray<ScheduledRootBinding> roots = default) =>
+            ImmutableArray<ScheduledRootBinding> roots = default, ImmutableArray<ConditionalUnitBinding> units = default) =>
             new(invocation, c.RequestSha256, graph.InputsId, null, CompilerOutcome.CandidateOnly, [],
-                Status(stages, refused: false), [], null, new(stages, null, certificate, roots.IsDefault ? [] : roots, []));
+                Status(stages, refused: false), [], null, new(stages, null, certificate, roots.IsDefault ? [] : roots, []) { ConditionalUnits = units.IsDefault ? [] : units });
         try
         {
             static bool Name(string s) => s is { Length: > 0 and <= 128 } &&
                 (char.IsAsciiLetter(s[0]) || s[0] == '_') && s.All(ch => char.IsAsciiLetterOrDigit(ch) || ch == '_');
             static bool Bits(string s) => s is { Length: > 0 and <= 64 } && s.All(ch => ch is '0' or '1');
             static bool Pin(string s) => s is { Length: 64 } && s.All(char.IsAsciiHexDigit);
-            if (!Pin(request.SnapshotSha256) || request.SnapshotSha256 != graph.InputsId || !Pin(c.RequestSha256) ||
+            if (expectedRequest is not null && c.RequestSha256 != expectedRequest ||
+                expectedSnapshot is not null && graph.InputsId != expectedSnapshot ||
+                !Pin(request.SnapshotSha256) || request.SnapshotSha256 != graph.InputsId || !Pin(c.RequestSha256) ||
                 string.IsNullOrWhiteSpace(request.SemanticContract) || request.SemanticContract != graph.SemanticContract ||
                 string.IsNullOrWhiteSpace(request.ModuleName) ||
                 request.Target is null || string.IsNullOrWhiteSpace(request.Target.Name) ||
@@ -77,10 +82,12 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
                     CompilerStep.Schedule or CompilerStep.Hwir or CompilerStep.Rtl) ||
                 request.StopAfter == CompilerStep.Rtl && !request.EmitRtl ||
                 request.StopAfter is not (CompilerStep.Bir or CompilerStep.Architecture) &&
-                    request.Certificate is null && solve is null)
+                    request.Certificate is null && solve is null && resumeScheduleSha256 is null ||
+                resumeScheduleSha256 is not null && (store is null || solve is not null || request.Certificate is not null ||
+                    !Pin(resumeScheduleSha256) || request.StopAfter is CompilerStep.Bir or CompilerStep.Architecture))
                 throw new InvalidDataException("Expected pinned inputs, complete variant context and one schedule source.");
             stages = stages.Add(CompilerStep.Semantic, new { graph.InputsId, request.SnapshotSha256, graph.SemanticId,
-                request.SemanticContract, graph.Toolchain, request.ProducerImageSha256, request.ProducerSourceSnapshotSha256, request.Policy })
+                request.SemanticContract, graph.Toolchain, Projection = "bounded-roslyn/v1", request.Policy })
                 .Add(CompilerStep.Bir, new { graph.BirId, Execution = "pure-straight-line/v1" }, CompilerStep.Semantic);
 
             if (request.StopAfter == CompilerStep.Bir) return Partial();
@@ -88,29 +95,39 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
                 new(c.ResetPort, HwResetKind.Synchronous, HwResetPolarity.ActiveHigh, c.OutputResetBits), c.EnablePort, null);
             var prepared = await graph.PrepareAsync(scheduling, c, stages.Keys[^1], token).ConfigureAwait(false);
             stages = stages.Add(CompilerStep.Architecture, new { request.Target, graph.ImplementationId, Model = HwClockedProfiles.FixedPipeline,
-                Clock = clock, request.DedicatedForwarding, Sharing = "exact-same-cycle/v1", c.PeriodPicoseconds,
+                Clock = clock, request.DedicatedForwarding, Sharing = "exact-same-cycle/v1", prepared.ConditionalUnits, c.PeriodPicoseconds,
                 Timing = c.Timing.OrderBy(t => t.Signature, StringComparer.Ordinal),
                 Resources = c.Resources.OrderBy(r => r.Id, StringComparer.Ordinal),
                 c.AdditionalResults, prepared.Roots },
                 CompilerStep.Bir);
-            if (request.StopAfter == CompilerStep.Architecture) return Partial(roots: prepared.Roots);
-            var certificate = request.Certificate ?? await solve!(prepared.Problem, token).ConfigureAwait(false);
+            if (request.StopAfter == CompilerStep.Architecture) return Partial(roots: prepared.Roots, units: prepared.ConditionalUnits);
+            var bir = stages.Keys.Single(k => k.Step == CompilerStep.Bir);
+            var problemDigest = prepared.Problem.ComputeDigest();
+            var certificate = resumeScheduleSha256 is null
+                ? request.Certificate ?? await solve!(prepared.Problem, token).ConfigureAwait(false)
+                : store!.Open(resumeScheduleSha256, bir.Digest, problemDigest, token);
             if (certificate is null || certificate.Assignments.IsDefaultOrEmpty ||
                 certificate.Assignments.Length > 128 || certificate.Assignments.Any(a => a is null))
                 throw new InvalidDataException("Missing or oversized schedule certificate.");
             token.ThrowIfCancellationRequested();
             var plan = FixedPipelinePlan.Build(prepared.Design.Modules.Single(), prepared.Projection,
                 prepared.Problem, certificate, clock, new(prepared.Names, StringComparer.Ordinal), token, prepared.Resets, request.DedicatedForwarding);
-            stages = stages.Add(CompilerStep.Schedule, new { certificate.ProblemDigest, Assignments = certificate.Assignments.OrderBy(a => a.OperationId, StringComparer.Ordinal) },
-                CompilerStep.Architecture);
-            if (request.StopAfter == CompilerStep.Schedule) return Partial(certificate, prepared.Roots);
+            // Allocation affects materialization, not the feasibility of an unchanged problem.
+            stages = stages.Add(CompilerStep.Schedule, new { problemDigest, request.Target,
+                Model = "fixed-II1/v1", certificate.Assignments }, CompilerStep.Bir);
+            var scheduleKey = stages.Keys[^1];
+            if (resumeScheduleSha256 is not null && resumeScheduleSha256 != scheduleKey.Digest)
+                throw new InvalidDataException("Reopened schedule belongs to another dependency graph.");
+            if (store is not null && resumeScheduleSha256 is null)
+                store.Retain(scheduleKey, certificate, token);
+            if (request.StopAfter == CompilerStep.Schedule) return Partial(certificate, prepared.Roots, prepared.ConditionalUnits);
             var validation = FixedPipelinePlan.Emit(plan, prepared.Design, clock, request.SemanticContract, false, token);
             var compiled = await clocked.CompileAsync(new(validation, request.EmitRtl && request.StopAfter != CompilerStep.Hwir), token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
             if (compiled.Candidate is not { } candidate) return Refused(compiled.Diagnostics);
-            stages = stages.Add(CompilerStep.Hwir, new { candidate.HwirSha256, plan.LatencyCycles }, CompilerStep.Schedule);
+            stages = stages.Add(CompilerStep.Hwir, new { candidate.HwirSha256, plan.LatencyCycles }, CompilerStep.Architecture, CompilerStep.Schedule);
             if (candidate.RtlSha256 is not null)
-                stages = stages.Add(CompilerStep.Rtl, new { candidate.RtlSha256, request.Target, graph.Toolchain },
+                stages = stages.Add(CompilerStep.Rtl, new { candidate.RtlSha256, request.Target, graph.Toolchain, request.ProducerImageSha256, request.ProducerSourceSnapshotSha256 },
                     CompilerStep.Hwir);
             var assignments = certificate.Assignments.ToDictionary(a => a.OperationId, StringComparer.Ordinal);
             var registers = plan.Registers.ToLookup(r => r.SourceValue, StringComparer.Ordinal);
@@ -127,7 +144,7 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
                 artifacts.Add(new("transition-rtl", "SystemVerilog", "transition.sv", candidate.RtlLength, rtl));
             return new(invocation, c.RequestSha256, graph.InputsId, candidate.HwirSha256,
                 CompilerOutcome.CandidateOnly, compiled.Diagnostics, Status(stages, refused: false),
-                artifacts.ToImmutable(), null, new(stages, candidate, certificate, prepared.Roots, values) { ForwardingRegisters = plan.Registers.Length });
+                artifacts.ToImmutable(), null, new(stages, candidate, certificate, prepared.Roots, values) { ForwardingRegisters = plan.Registers.Length, ConditionalUnits = prepared.ConditionalUnits });
         }
         catch (InvalidDataException error)
         {

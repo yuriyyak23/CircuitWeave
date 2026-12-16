@@ -48,7 +48,7 @@ internal static class BehavioralStateTransitionEventProjector
             function.StateTargets is null ||
             function.Parameters is null || function.Results is null ||
             function.Selectors is null ||
-            function.MemoryTargets is null || function.MemoryAliasProofs is null || function.MemoryOperations is null ||
+            function.MemoryTargets is null || function.MemoryAliasProofs is null || function.MemoryOperations is null || function.MemoryPhis is null || function.MemoryPhis.Count > 512 ||
             string.IsNullOrWhiteSpace(function.Body.EntryBlock) ||
             function.Parameters.Any(parameter => parameter is null || parameter.Type is null))
             return BehavioralStateTransitionProjectionResult.Refuse("An explicit typed state or memory transition boundary is required.");
@@ -59,7 +59,9 @@ internal static class BehavioralStateTransitionEventProjector
         // Require one explicit disjointness proof per unordered pair.
         int count = function.MemoryTargets.Count;
         if (count > 16 || function.MemoryAliasProofs.Count != count * (count - 1) / 2 ||
-            function.MemoryOperations.Count > 512 || function.MemoryOperations.Any(operation => operation is null))
+            function.MemoryOperations.Count > 512 || function.MemoryOperations.Any(operation =>
+                operation is null || string.IsNullOrWhiteSpace(operation.BlockId) ||
+                string.IsNullOrWhiteSpace(operation.TargetId) || string.IsNullOrWhiteSpace(operation.IndexValueId)))
             return BehavioralStateTransitionProjectionResult.Refuse("Invalid memory domain or effect count.");
         var regions = new HashSet<string>(StringComparer.Ordinal);
         var memoryTargets = new Dictionary<string, BehavioralMemoryRegionTarget>(StringComparer.Ordinal);
@@ -261,22 +263,15 @@ internal static class BehavioralStateTransitionEventProjector
                     "Nonconversion state transition instruction carries conversion metadata.");
         }
 
-        if (function.MemoryOperations.Count != 0 && blocks.Count != 1)
-            return BehavioralStateTransitionProjectionResult.Refuse(
-                "Executable memory SSA currently requires one linear CFG block with no memory phi ambiguity.");
-        var memoryVersion = memoryTargets.Values.ToDictionary(target => target.Id, target => target.CurrentVersion,
-            StringComparer.Ordinal);
-        foreach (var operation in function.MemoryOperations.OrderBy(operation => operation.Order))
+        foreach (var operation in function.MemoryOperations)
         {
             if (operation is null || string.IsNullOrWhiteSpace(operation.BlockId) || string.IsNullOrWhiteSpace(operation.TargetId) ||
                 string.IsNullOrWhiteSpace(operation.IndexValueId) || !blocks.ContainsKey(operation.BlockId) || operation.Order < 0 ||
                 !memoryTargets.TryGetValue(operation.TargetId, out var target) ||
-                operation.InputVersion != memoryVersion[operation.TargetId] ||
                 !valueTypes.TryGetValue(operation.IndexValueId, out var indexType) ||
                 indexType.Width is < 1 or > 64 || operation is BehavioralMemoryWriteOperation write &&
-                    (!valueTypes.TryGetValue(write.ValueId, out var dataType) || dataType != target.ElementType ||
-                     write.InputVersion == int.MaxValue ||
-                     write.OutputVersion != write.InputVersion + 1) ||
+                    (string.IsNullOrWhiteSpace(write.ValueId) || !valueTypes.TryGetValue(write.ValueId, out var dataType) || dataType != target.ElementType ||
+                     write.InputVersion == int.MaxValue || write.OutputVersion != write.InputVersion + 1) ||
                 operation is not BehavioralMemoryReadOperation and not BehavioralMemoryWriteOperation ||
                 operation is BehavioralMemoryReadOperation read &&
                     (!valueTypes.TryGetValue(read.ResultValueId, out var resultType) || resultType != target.ElementType ||
@@ -286,9 +281,10 @@ internal static class BehavioralStateTransitionEventProjector
                 operation is BehavioralMemoryWriteOperation guardedWrite && guardedWrite.GuardValueId is { } wg &&
                     (!valueTypes.TryGetValue(wg, out var wgt) || !wgt.IsBoolean))
                 return BehavioralStateTransitionProjectionResult.Refuse("Memory operation has an invalid SSA operand, guard, version, or target.");
-            if (operation is BehavioralMemoryWriteOperation versionedWrite)
-                memoryVersion[operation.TargetId] = versionedWrite.OutputVersion;
         }
+        if ((function.MemoryOperations.Count != 0 || function.MemoryPhis.Count != 0) && !TryValidateMemorySsaFlow(function, blocks, memoryTargets,
+                topologicalOrder, out string? memoryFlowRefusal))
+            return BehavioralStateTransitionProjectionResult.Refuse(memoryFlowRefusal!);
 
         foreach (BehavioralStateEffects effects in stateWrites)
         {
@@ -509,6 +505,101 @@ internal static class BehavioralStateTransitionEventProjector
         return seen.Count == resultsByOrdinal.Count * returnBlocks.Count;
     }
 
+    private static bool TryValidateMemorySsaFlow(BehavioralFunctionBoundary function,
+        IReadOnlyDictionary<string, BehavioralFunctionBodyBlock> blocks,
+        IReadOnlyDictionary<string, BehavioralMemoryRegionTarget> targets,
+        IReadOnlyList<string> topologicalOrder, out string? refusal)
+    {
+        refusal = null;
+        Dictionary<string, HashSet<int>> definedVersions = targets.Values.ToDictionary(target => target.Id,
+            target => new HashSet<int>([target.CurrentVersion]), StringComparer.Ordinal);
+        foreach (BehavioralMemoryWriteOperation write in function.MemoryOperations.OfType<BehavioralMemoryWriteOperation>())
+            if (!definedVersions[write.TargetId].Add(write.OutputVersion))
+            {
+                refusal = "Memory SSA write output versions must identify one unique write per logical target.";
+                return false;
+            }
+        Dictionary<string, HashSet<string>> predecessors = blocks.Keys.ToDictionary(id => id,
+            _ => new HashSet<string>(StringComparer.Ordinal), StringComparer.Ordinal);
+        foreach (BehavioralFunctionBodyBlock block in blocks.Values)
+        {
+            IEnumerable<string> successors = block.TerminatorKind switch
+            {
+                BehavioralTerminatorKind.Branch => [block.TrueTarget!],
+                BehavioralTerminatorKind.ConditionalBranch => [block.TrueTarget!, block.FalseTarget!],
+                _ => []
+            };
+            foreach (string successor in successors) predecessors[successor].Add(block.Id);
+        }
+
+        var merges = new Dictionary<(string Block, string Target), BehavioralMemoryPhi>();
+        foreach (var phi in function.MemoryPhis)
+        {
+            if (phi is null || string.IsNullOrWhiteSpace(phi.BlockId) || string.IsNullOrWhiteSpace(phi.TargetId) ||
+                !predecessors.TryGetValue(phi.BlockId, out var edges) || edges.Count < 2 ||
+                !targets.TryGetValue(phi.TargetId, out var target) || phi.OutputVersion <= target.CurrentVersion ||
+                phi.IncomingByPredecessor is null || !edges.SetEquals(phi.IncomingByPredecessor.Keys) ||
+                !merges.TryAdd((phi.BlockId, phi.TargetId), phi) ||
+                !definedVersions[phi.TargetId].Add(phi.OutputVersion))
+            {
+                refusal = "Memory phi requires one fresh definition and the exact incoming CFG edges.";
+                return false;
+            }
+        }
+        Dictionary<string, Dictionary<string, int>> outgoing = new(StringComparer.Ordinal);
+        foreach (string blockId in topologicalOrder)
+        {
+            Dictionary<string, int> incoming = new(StringComparer.Ordinal);
+            if (blockId == function.Body.EntryBlock)
+            {
+                foreach (BehavioralMemoryRegionTarget target in targets.Values)
+                    incoming.Add(target.Id, target.CurrentVersion);
+            }
+            else
+            {
+                string[] pred = predecessors[blockId].ToArray();
+                if (pred.Length == 0 || pred.Any(id => !outgoing.ContainsKey(id)))
+                {
+                    refusal = "Memory SSA block has an unavailable predecessor version.";
+                    return false;
+                }
+                foreach (BehavioralMemoryRegionTarget target in targets.Values)
+                {
+                    int[] versions = pred.Select(id => outgoing[id][target.Id]).Distinct().ToArray();
+                    if (merges.TryGetValue((blockId, target.Id), out var phi))
+                    {
+                        if (versions.Length < 2 || pred.Any(id => phi.IncomingByPredecessor[id] != outgoing[id][target.Id]))
+                        {
+                            refusal = "Memory phi inputs must equal the actual outgoing versions on their edges.";
+                            return false;
+                        }
+                        incoming.Add(target.Id, phi.OutputVersion);
+                        continue;
+                    }
+                    if (versions.Length != 1)
+                    {
+                        refusal = "Different reaching memory versions require a memory phi.";
+                        return false;
+                    }
+                    incoming.Add(target.Id, versions[0]);
+                }
+            }
+
+            foreach (BehavioralMemoryOperation operation in function.MemoryOperations
+                         .Where(operation => operation.BlockId == blockId).OrderBy(operation => operation.Order))
+            {
+                if (operation.InputVersion != incoming[operation.TargetId])
+                {
+                    refusal = "Memory operation input version does not match its CFG predecessor version.";
+                    return false;
+                }
+                if (operation is BehavioralMemoryWriteOperation write)
+                    incoming[operation.TargetId] = write.OutputVersion;
+            }
+            outgoing.Add(blockId, incoming);
+        }
+        return true;
+    }
     private static bool TryValidateCfgTopology(string entryBlock,
         IReadOnlyDictionary<string, BehavioralFunctionBodyBlock> blocks, out string? refusal,
         out string[] topologicalOrder)
@@ -668,7 +759,7 @@ internal static class BehavioralStateTransitionEventProjector
                 BehavioralInstruction instruction = block.Instructions[index];
                 if (!BehavioralScalarTypeRules.IsCanonical(instruction.Type) ||
                     instruction.Operands.Any(operand => string.IsNullOrWhiteSpace(operand) ||
-                        !AvailableAt(operand, blockId, index)))
+                        !AvailableAt(operand, blockId, sites[instruction.Result].Order)))
                 {
                     refusal = "Instruction operands must be defined and available in SSA order.";
                     return false;

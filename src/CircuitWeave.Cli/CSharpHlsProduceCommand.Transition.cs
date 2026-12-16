@@ -12,22 +12,20 @@ namespace CircuitWeave.Cli;
 
 internal sealed partial class CSharpHlsCompileService
 {
-    private async Task<CSharpHlsCompileResponse> CompleteTransitionAsync(HwValidationResult validation, CSharpHlsTransitionV1? transition,
+    private async Task<CSharpHlsCompileResponse> CompleteTransitionAsync(HardwareCompiler compiler, HwValidationResult validation, CSharpHlsTransitionV1? transition,
         IReadOnlyList<ClockedStateWriteV1> writes, CSharpHlsRequestV2 request,
         CSharpHlsRequestResultV2 parsed, string requestSha256,
         string producerImageSha256, string producerSourceSnapshotSha256, string workspace, bool emitClocked,
         IReadOnlyList<StudioSupplementArtifact> captureSupplements, bool unifiedResult, RetainedSchedule? schedule = null,
         IReadOnlyList<ScheduledRootBinding>? scheduledRoots = null)
     {
-        using var work = new BoundedManagedWorkScheduler(1);
-        var compiler = new HardwareClockedCompilation(work, new ClockedRegisterSystemVerilogEmitter().Emit);
-        var outcome = await compiler.CompileAsync(new(validation, emitClocked), _token).ConfigureAwait(false);
-        if (outcome.Candidate is not { } candidate)
+        var outcome = await compiler.CompileAsync(new ClockedCompilationRequest(validation, emitClocked), _token).ConfigureAwait(false);
+        if (outcome.Profile.Candidate is not { } candidate)
             return new(CompilerOutcome.Refused, JsonSerializer.Serialize(new { status = "Refused", code = "CWHLS2018",
                 diagnostics = outcome.Diagnostics, snapshotDigest = parsed.SnapshotDigest }));
         return await PublishTransitionAsync(candidate, transition, writes, request, parsed, requestSha256,
             producerImageSha256, producerSourceSnapshotSha256, workspace, captureSupplements,
-            unifiedResult, schedule, scheduledRoots).ConfigureAwait(false);
+            unifiedResult, schedule, scheduledRoots, invocation: outcome.Invocation).ConfigureAwait(false);
     }
 
     private async Task<CSharpHlsCompileResponse> PublishTransitionAsync(ClockedCandidate candidate,
@@ -36,7 +34,7 @@ internal sealed partial class CSharpHlsCompileService
         string producerImageSha256, string producerSourceSnapshotSha256, string workspace,
         IReadOnlyList<StudioSupplementArtifact> captureSupplements, bool unifiedResult,
         RetainedSchedule? schedule, IReadOnlyList<ScheduledRootBinding>? scheduledRoots, CompilationResult<HardwareVariantResult>? variant = null,
-        HardwareSemanticGraph? graph = null)
+        HardwareSemanticGraph? graph = null, Guid invocation = default)
     {
         _token.ThrowIfCancellationRequested();
         var design = candidate.OpenDesign();
@@ -198,7 +196,7 @@ internal sealed partial class CSharpHlsCompileService
             byte[] lineage = JsonSerializer.SerializeToUtf8Bytes(new
             {
                 schema = "circuitweave.scheduled-lineage/v1", graph.InputsId, graph.SemanticId, graph.BirId,
-                graph.Roots, variant.Profile.ArchitectureId, schedule!.DedicatedForwarding, variant.Profile.Values, Stages = publicationStages,
+                graph.Roots, variant.Profile.ArchitectureId, schedule!.DedicatedForwarding, variant.Profile.Values, variant.Profile.ConditionalUnits, Stages = publicationStages,
                 candidate.HwirSha256, candidate.RtlSha256, scheduleSha256, requestSha256,
                 EvidenceSha256 = Sha(record)
             }, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
@@ -236,7 +234,7 @@ internal sealed partial class CSharpHlsCompileService
                 publicationStatus = receipt.Status.ToString(), provenanceSha256 = compiled.ArtifactSha("transition-provenance"),
                 rtlEmitted = rtl is not null, rtlSha256 = rtlPin, independentlyVerified = false });
         }
-        return new(CompilerOutcome.CandidateOnly, await CSharpHlsPublicationService.PublishAsync(publication, workspace, requestSha256, request.Companion.Sha256,
-            "transition-design", digest, new ClockedProfileResult(evidence.profileId, architecture, variant?.Profile), variant?.Invocation ?? _invocation, PrepareResponse, _token).ConfigureAwait(false));
+        return await CSharpHlsPublicationService.PublishAsync(publication, workspace, requestSha256, request.Companion.Sha256,
+            "transition-design", digest, new ClockedProfileResult(evidence.profileId, architecture, variant?.Profile), variant?.Invocation ?? invocation, PrepareResponse, _token).ConfigureAwait(false);
     }
 }

@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Security.Cryptography;
 using System.Reflection;
 using System.Text.Json;
@@ -208,23 +209,63 @@ public static class CSharpHlsRequestReaderV2
         ReadCore(requestBytes, expectedSha256, allowStaleCompanionSnapshot: false,
             allowPacked: true, allowPackedElaborationFactory: true);
 
+    // Only owned buffers from the local transport adapter reach this path. All three
+    // segments remain private until both request admission and receipt checking finish.
+    internal static CSharpHlsRequestResultV2 ReadSnapshot(byte[] prefix, byte[] graph, byte[] suffix,
+        string expected, CancellationToken token)
+    {
+        if (!Digest(expected) || (long)prefix.Length + graph.Length + suffix.Length > MaxRequestBytes)
+            return Refuse("CWHLS1001", "Invalid segmented request.");
+        var first = new Segment(prefix);
+        var last = first.Append(graph).Append(suffix);
+        var bytes = new ReadOnlySequence<byte>(first, 0, last, suffix.Length);
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        foreach (var segment in bytes)
+        {
+            for (int offset = 0; offset < segment.Length; offset += 65536)
+            {
+                token.ThrowIfCancellationRequested();
+                hash.AppendData(segment.Span.Slice(offset, Math.Min(65536, segment.Length - offset)));
+            }
+        }
+        if (!CryptographicOperations.FixedTimeEquals(hash.GetHashAndReset(), Convert.FromHexString(expected)))
+            return Refuse("CWHLS1001", "Segmented request pin mismatch.");
+        return ReadCore(default, expected, false, allowPacked: true, cancellationToken: token,
+            owned: bytes, snapshotStart: prefix.Length, snapshotLength: graph.Length);
+    }
+
+    private sealed class Segment : ReadOnlySequenceSegment<byte>
+    {
+        internal Segment(byte[] bytes) => Memory = bytes;
+        internal Segment Append(byte[] bytes)
+        {
+            var segment = new Segment(bytes) { RunningIndex = RunningIndex + Memory.Length };
+            Next = segment;
+            return segment;
+        }
+    }
+
     private static CSharpHlsRequestResultV2 ReadCore(ReadOnlySpan<byte> requestBytes,
         string expectedSha256, bool allowStaleCompanionSnapshot, bool allowPacked = false,
-        bool allowPackedElaborationFactory = false, CancellationToken cancellationToken = default)
+        bool allowPackedElaborationFactory = false, CancellationToken cancellationToken = default,
+        ReadOnlySequence<byte> owned = default, int snapshotStart = -1, int snapshotLength = 0)
     {
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (requestBytes.Length is < 1 or > MaxRequestBytes || !Digest(expectedSha256))
+            if ((owned.IsEmpty && requestBytes.Length is < 1 or > MaxRequestBytes) || !Digest(expectedSha256))
                 return Refuse("CWHLS1001", "Request size or externally pinned request SHA-256 is invalid.");
             // Hash and parse the same owned bytes even when a caller mutates its backing array.
-            requestBytes = FreezeRequest(requestBytes, expectedSha256, cancellationToken);
-            if (requestBytes.Length == 0)
+            if (owned.IsEmpty)
+                owned = new ReadOnlySequence<byte>(FreezeRequest(requestBytes, expectedSha256, cancellationToken));
+            if (owned.IsEmpty)
                 return Refuse("CWHLS1001", "Request size or externally pinned request SHA-256 is invalid.");
             var (hasNuGetBuildEffectsField, hasProjectEdgeMetadataField, hasFrameworkReferenceProfileField,
-                hasIncomingGlobalPropertiesField) = InspectRequestProperties(requestBytes, cancellationToken);
+                hasIncomingGlobalPropertiesField) = InspectRequestProperties(owned, cancellationToken, snapshotStart, snapshotLength);
             cancellationToken.ThrowIfCancellationRequested();
-            var request = JsonSerializer.Deserialize<CSharpHlsRequestV2>(requestBytes, Strict);
+            var reader = new Utf8JsonReader(owned, new JsonReaderOptions { MaxDepth = 16 });
+            var request = JsonSerializer.Deserialize<CSharpHlsRequestV2>(ref reader, Strict);
+            if (reader.Read()) throw new JsonException("Trailing request data.");
             cancellationToken.ThrowIfCancellationRequested();
             bool packed = allowPacked && request?.ProfileId == CSharpHlsPackedTransitionV1.Profile;
             bool ram = allowPacked && request?.ProfileId == CSharpHlsRamTransitionV1.Profile;
@@ -1006,14 +1047,31 @@ public static class CSharpHlsRequestReaderV2
             .Any(part => part is "." or "..");
     }
     private static (bool BuildEffects, bool EdgeMetadata, bool Framework, bool Incoming)
-        InspectRequestProperties(ReadOnlySpan<byte> bytes, CancellationToken cancellationToken)
+        InspectRequestProperties(ReadOnlySequence<byte> bytes, CancellationToken cancellationToken,
+            int snapshotStart, int snapshotLength)
     {
         bool buildEffects = false, edgeMetadata = false, framework = false, incoming = false;
         var reader = new Utf8JsonReader(bytes, new JsonReaderOptions { MaxDepth = 16 });
+        bool snapshotSeen = false;
+        bool snapshotComplete = false;
+        bool expectSnapshot = false;
         Stack<HashSet<string>> scopes = new();
         while (reader.Read())
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (expectSnapshot)
+            {
+                if (reader.TokenType != JsonTokenType.StartObject || reader.TokenStartIndex != snapshotStart)
+                    throw new JsonException("Snapshot segment must start at the root snapshot value.");
+                snapshotSeen = true;
+                expectSnapshot = false;
+            }
+            if (snapshotSeen && !snapshotComplete && reader.TokenType == JsonTokenType.EndObject && reader.CurrentDepth == 1)
+            {
+                if (reader.BytesConsumed != snapshotStart + snapshotLength)
+                    throw new JsonException("Snapshot segment must end exactly at the root snapshot boundary.");
+                snapshotComplete = true;
+            }
             if (reader.TokenType == JsonTokenType.StartObject)
                 scopes.Push(new HashSet<string>(StringComparer.Ordinal));
             else if (reader.TokenType == JsonTokenType.EndObject)
@@ -1021,6 +1079,7 @@ public static class CSharpHlsRequestReaderV2
             else if (reader.TokenType == JsonTokenType.PropertyName)
             {
                 string name = reader.GetString()!;
+                if (snapshotStart >= 0 && reader.CurrentDepth == 1 && name == "snapshot") expectSnapshot = true;
                 if (!scopes.Peek().Add(name)) throw new JsonException("Duplicate request property: " + name);
                 switch (name)
                 {
@@ -1031,6 +1090,7 @@ public static class CSharpHlsRequestReaderV2
                 }
             }
         }
+        if (snapshotStart >= 0 && !snapshotComplete) throw new JsonException("Missing snapshot segment.");
         return (buildEffects, edgeMetadata, framework, incoming);
     }
     private static bool Identifier(string? value) => value is { Length: > 0 and <= 512 } &&

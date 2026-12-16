@@ -11,8 +11,8 @@
 - `RunStageAsync` подключён через `--stop-after` для bir/architecture/schedule/hwir/rtl; `--compare-forwarding` сравнивает оба режима на retained HWIR/RTL. `CompileVariantsAsync` использует общий graph с отдельными invocations. Snapshot transport разделён на `ExportSnapshotAddressed` и Core `--snapshot-input` с полным request pin. Host пока использует portable export.
 
 - В Core вызовы packed, explicit clocked, RAM и fixed pipeline проходят через HardwareClockedCompilation. Стадия закрепляет canonical HWIR до передачи в scheduler, повторно валидирует снимок и по запросу вызывает managed emitter. ClockedCandidate хранит приватные байты с SHA-256 и восстанавливает порядок портов и узлов при открытии. PublishTransitionAsync получает готовый кандидат. Контекст публикации и перевод отказов в CLI остаются в Compile Service.
-- Композиция scheduled roots, сопоставление входов, выходов и reset и вызов ScheduleProblemBuilder перенесены в HardwareSchedulingStages. FixedPipelinePlan объединяет идентичные чистые операции одного назначенного цикла, сохраняя выделенный ресурс и II=1. Это схлопывание в одном цикле, а не temporal resource sharing.
-- RoslynBoundedRamMaterializer использует CFG из AnalyzeResolvedMemory для двух выходов после guarded write. Поддержан `OldData` шаблон: guarded local init из hold-параметра, conditional load, guarded write и return local. Пути на том же BIR связываются с прежними effects, масками и Memory SSA. Это локальное расширение 1R/1W; широкий набор эффектов, циклы и общая transaction semantics не покрыты.
+- Композиция scheduled roots, сопоставление входов, выходов и reset и вызов ScheduleProblemBuilder перенесены в HardwareSchedulingStages. FixedPipelinePlan объединяет эквивалентные чистые операции одного назначенного цикла; последующие physical operations используют общий `PhysicalNode` представителя. Это уже подключённый CSE в пределах цикла, но он сохраняет dedicated resources и II=1 и не выполняет temporal resource sharing.
+- RoslynBoundedRamMaterializer использует CFG из AnalyzeResolvedMemory для двух выходов после guarded write. Поддержан `OldData` шаблон: guarded local init из hold-параметра, conditional load, guarded write и return local. MemoryEffects projection общая для interpreter и materializer; projector допускает до 16 disjoint targets, тогда как исходная bounded RAM realization по-прежнему ограничена одной read и одной write (1R/1W). Пути связываются с прежними effects, масками и Memory SSA. Широкие эффекты, несколько логических регионов, циклы и общая transaction semantics не покрыты.
 
 ## Production-интеграция
 
@@ -38,7 +38,8 @@ Type compilation Studio ToolProviders (102 исходника) и Integration (7
 ## Открытые задачи
 
 - Расширить общий сервис и `CompilationResult/v1` на остальные профили и подтвердить scalar admission; завершить отдельные UI handoff и independent verification gates.
-- Более широкие memory effects, alias и межпроцедурные эффекты, циклический CFG и FSM.
-- Functional Unit Model, физический temporal resource sharing и constraints Host до scheduler; текущее объединение операций одного цикла этих задач не закрывает.
+- P0 Architecture Synthesis Engine: один stateful semantic graph как основа нескольких различных реализаций; развивать согласованно Logical Storage Graph, Memory SSA/control, functional units, scheduling/allocation и materialization. Текущий HardwareVariantCompiler остаётся ограниченным straight-line/fixed-pipeline маршрутом; hardware hierarchy и циклическая stateful семантика не заявляются как готовые.
+- Более широкие memory effects, alias и межпроцедурные эффекты, loop-carried CFG/Memory SSA и FSM. MemoryEffects projection уже общая; расширять общий graph/projector, сохраняя различие logical targets и физических портов (исходная RAM реализация 1R/1W).
+- Functional Unit Model, физический temporal resource sharing и constraints Host до scheduler. CSE эквивалентных операций цикла и `PhysicalNode` уже подключены, но не закрывают sharing между циклами.
 - Доверенная anti-rollback защита ledger directory, автоматический lifecycle authority, Compilation DAG и полноценная stage invalidation.
 - Штатное подписанное наблюдение генераторов Actual8080 на квалифицированном Linux с закреплёнными входами, затем HWIR, RTL и принятие публикации UIv2.

@@ -23,7 +23,7 @@ internal sealed partial class CSharpHlsCompileService
     {
         artifact = null;
         bool supplied = options.TryGetValue("--schedule", out var path);
-        bool automatic = options.ContainsKey("--schedule-circt");
+        bool automatic = options.ContainsKey("--schedule-circt") || options.ContainsKey("--resume-schedule");
         if (automatic && !supplied)
             throw new InvalidDataException("Automatic scheduling requires pinned constraints.");
         if (!options.TryGetValue("--schedule-sha256", out var pin) && !supplied) return null;

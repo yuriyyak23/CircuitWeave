@@ -76,7 +76,26 @@ internal sealed record CSharpHlsCompilationResult(CompilationResult<HlsProfileRe
 
 internal static class CSharpHlsPublicationService
 {
-    internal static Task<TResult> PublishAsync<TResult>(StudioCompilerPublicationRequest publication,
+    internal static async Task<CSharpHlsCompileResponse> PublishAsync(StudioCompilerPublicationRequest publication,
+        string workspace, string requestSha256, string companionSha256, string hwirArtifactId, string hwirSha256,
+        HlsProfileResult profile, Guid invocation, Func<CSharpHlsCompilationResult, string> prepare, CancellationToken token)
+    {
+        var publicationResult = await CompilerPublication<string>.CommitAsync(ct =>
+            PrepareAndCommitAsync(publication, workspace, requestSha256, companionSha256, hwirArtifactId,
+                hwirSha256, profile, invocation, prepare, ct), token).ConfigureAwait(false);
+        return publicationResult.Outcome switch
+        {
+            PublicationOutcome.Committed => new(CompilerOutcome.CandidateOnly, publicationResult.Result,
+                Publication: PublicationOutcome.Committed),
+            PublicationOutcome.Cancelled => new(CompilerOutcome.Cancelled, JsonSerializer.Serialize(new
+                { status = "Cancelled", publication = "Cancelled" }), true, PublicationOutcome.Cancelled),
+            _ => new(CompilerOutcome.CandidateOnly, JsonSerializer.Serialize(new
+                { status = "Refused", code = "CWHLS2003", publication = "Failed", message = publicationResult.Failure }),
+                true, PublicationOutcome.Failed)
+        };
+    }
+
+    private static Task<TResult> PrepareAndCommitAsync<TResult>(StudioCompilerPublicationRequest publication,
         string workspace, string requestSha256, string companionSha256, string hwirArtifactId, string hwirSha256,
         HlsProfileResult profile, Guid invocation, Func<CSharpHlsCompilationResult, TResult> prepare, CancellationToken token = default)
     {

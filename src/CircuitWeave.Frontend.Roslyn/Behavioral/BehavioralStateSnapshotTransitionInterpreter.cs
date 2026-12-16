@@ -64,10 +64,11 @@ internal static class BehavioralStateSnapshotTransitionInterpreter
         }
         ImmutableDictionary<string, BehavioralMemorySnapshotValue> initialMemories = memories.ToImmutable();
         var changedAddresses = new HashSet<(string Target, int Address)>();
-        var memoryVersions = memories.ToDictionary(pair => pair.Key, pair => pair.Value.Version,
+        // SSA names are local to one invocation. Only writes advance the
+        // persistent snapshot version. A phi selects an edge without a write.
+        var memoryVersions = function.MemoryTargets.ToDictionary(t => t.Id, t => t.CurrentVersion,
             StringComparer.Ordinal);
-        var memoryBaseVersions = new Dictionary<string, int>(memoryVersions, StringComparer.Ordinal);
-
+        var memoryPhis = function.MemoryPhis.ToLookup(phi => phi.BlockId, StringComparer.Ordinal);
         int dataCount = dataArguments.Count;
         var blocks = function.Body.Blocks.ToDictionary(block => block.Id, StringComparer.Ordinal);
         var phis = function.Body.BlockArguments.ToLookup(argument => argument.BlockId, StringComparer.Ordinal);
@@ -92,9 +93,7 @@ internal static class BehavioralStateSnapshotTransitionInterpreter
                 !values.TryGetValue(operation.IndexValueId, out ulong indexBits) ||
                 indexBits >= (ulong)target.ElementCount)
                 return "A memory operation address or target is unavailable or outside the declared bounds.";
-            long expectedInput = (long)memoryBaseVersions[operation.TargetId] +
-                operation.InputVersion - target.CurrentVersion;
-            if (memoryVersions[operation.TargetId] != expectedInput)
+            if (memoryVersions[operation.TargetId] != operation.InputVersion)
                 return "A memory operation input version does not match the current transition snapshot.";
             int address = checked((int)indexBits + target.ElementOffset);
             if ((uint)address >= (uint)memory.Elements.Length)
@@ -130,14 +129,9 @@ internal static class BehavioralStateSnapshotTransitionInterpreter
             }
             else if (operation is BehavioralMemoryWriteOperation write)
             {
-                long expectedWriteInput = (long)memoryBaseVersions[write.TargetId] +
-                    write.InputVersion - target.CurrentVersion;
-                long expectedOutput = (long)memoryBaseVersions[write.TargetId] +
-                    write.OutputVersion - target.CurrentVersion;
-                if (memoryVersions[write.TargetId] != expectedWriteInput ||
-                    write.OutputVersion != write.InputVersion + 1 || expectedOutput > int.MaxValue)
-                    return "A memory write does not match the current memory SSA version.";
-                int outputVersion = checked((int)expectedOutput);
+                if (memory.Version == int.MaxValue)
+                    return "The persistent memory version is exhausted.";
+                int outputVersion = memory.Version + 1;
                 if (enabled)
                 {
                     if (!values.TryGetValue(write.ValueId, out ulong data))
@@ -148,7 +142,7 @@ internal static class BehavioralStateSnapshotTransitionInterpreter
                     changedAddresses.Add((write.TargetId, address));
                 }
                 else memories[write.TargetId] = memory with { Version = outputVersion };
-                memoryVersions[write.TargetId] = outputVersion;
+                memoryVersions[write.TargetId] = write.OutputVersion;
             }
             return null;
         }
@@ -160,6 +154,13 @@ internal static class BehavioralStateSnapshotTransitionInterpreter
             if (!blocks.TryGetValue(current, out BehavioralFunctionBodyBlock? block))
                 return Refuse("A BIR control-flow edge targets an unknown block.");
 
+            foreach (var phi in memoryPhis[current])
+            {
+                if (predecessor is null || !phi.IncomingByPredecessor.TryGetValue(predecessor, out int selected) ||
+                    memoryVersions[phi.TargetId] != selected)
+                    return Refuse("Memory phi does not match the selected predecessor.");
+                memoryVersions[phi.TargetId] = phi.OutputVersion;
+            }
             foreach (BehavioralBlockArgument phi in phis[current])
             {
                 if (predecessor is null || !phi.IncomingByPredecessor.TryGetValue(predecessor, out string? incoming) ||

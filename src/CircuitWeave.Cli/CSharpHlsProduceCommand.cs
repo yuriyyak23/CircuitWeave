@@ -4,7 +4,7 @@ namespace CircuitWeave.Cli;
 
 internal static class CSharpHlsProduceCommand
 {
-    private const string Usage = "Usage: csharp-hls produce --request <json> --request-sha256 <sha256> --workspace <existing-directory> --producer-image-sha256 <sha256> --producer-source-snapshot-sha256 <sha256> [--result-format compilation-v1 | --stop-after bir|architecture|schedule|hwir|rtl] [--compare-forwarding both] [--snapshot-input <absolute-graph-file>] [--source-display-root <absolute-host-root>] [--generator-attestation-public-key <pem> --generator-attestation-public-key-sha256 <sha256> --generator-attestation-key-id <id>] [--capture-receipt <json> --capture-receipt-sha256 <sha256>] [--packed-state <json> --packed-state-sha256 <sha256>] [--schedule <json> --schedule-sha256 <sha256> [--schedule-circt <pinned-linux-tool-directory>]] [--clocked-rtl CandidateOnly] [--prototype-rtl-profile <json> --prototype-rtl-profile-sha256 <sha256> --prototype-rtl-run-id <id>] [--validation-mode Prototype --run-policy-session <session.json> --run-policy-result <new-result.json>]";
+    private const string Usage = "Usage: csharp-hls produce --request <json> --request-sha256 <sha256> --workspace <existing-directory> --producer-image-sha256 <sha256> --producer-source-snapshot-sha256 <sha256> [--result-format compilation-v1 | --stop-after bir|architecture|schedule|hwir|rtl] [--compare-forwarding both] [--schedule-store <private-directory> [--resume-schedule <stage-sha256>]] [--snapshot-input <absolute-graph-file>] [--source-display-root <absolute-host-root>] [--generator-attestation-public-key <pem> --generator-attestation-public-key-sha256 <sha256> --generator-attestation-key-id <id>] [--capture-receipt <json> --capture-receipt-sha256 <sha256>] [--packed-state <json> --packed-state-sha256 <sha256>] [--schedule <json> --schedule-sha256 <sha256> [--schedule-circt <pinned-linux-tool-directory>]] [--clocked-rtl CandidateOnly] [--prototype-rtl-profile <json> --prototype-rtl-profile-sha256 <sha256> --prototype-rtl-run-id <id>] [--validation-mode Prototype --run-policy-session <session.json> --run-policy-result <new-result.json>]";
 
     internal static bool TryFindUniqueResultAssignment(string rtlText, out string moduleName,
         out int line, out int column) =>
@@ -39,7 +39,10 @@ internal static class CSharpHlsProduceCommand
             var response = await CSharpHlsCompileService.CompileAsync(
                 new(args[3], args[5], args[7], optional), cancellation.Token).ConfigureAwait(false);
             (response.StandardError ? Console.Error : Console.Out).WriteLine(response.Payload ?? Usage);
-            return response.Outcome == Orchestration.CompilerOutcome.CandidateOnly ? 0 : 2;
+            if (response.Outcome == Orchestration.CompilerOutcome.Cancelled) return 130;
+            return response.Outcome == Orchestration.CompilerOutcome.CandidateOnly &&
+                response.Publication is Orchestration.PublicationOutcome.NotRun or Orchestration.PublicationOutcome.Committed
+                ? 0 : 2;
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {

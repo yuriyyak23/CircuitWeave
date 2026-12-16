@@ -20,7 +20,10 @@ public sealed record HardwareScheduleRequest(string RequestSha256, string ClockP
 
 public sealed record PreparedHardwareSchedule(HwDesign Design, BehavioralScheduleProjectionV1 Projection,
     ScheduleProblemInput Problem, ImmutableHashSet<string> Names, ImmutableDictionary<string, string> Resets,
-    ImmutableArray<ScheduledRootBinding> Roots);
+    ImmutableArray<ScheduledRootBinding> Roots)
+{
+    public ImmutableArray<ConditionalUnitBinding> ConditionalUnits { get; internal init; } = [];
+}
 
 public sealed partial class HardwareSchedulingStages
 {
@@ -199,6 +202,9 @@ public sealed partial class HardwareSchedulingStages
         projection = projection with { ReturnValueId = returns[0], ReturnValueIds = returns.ToArray() };
         var built = ScheduleProblemBuilder.BuildStraightLinePure(projection, schedule.ClockPort,
             schedule.PeriodPicoseconds, schedule.Timing, schedule.Resources);
-        return new(design, projection, built.Problem ?? throw new InvalidDataException(built.Refusal), names.ToImmutableHashSet(StringComparer.Ordinal), resets.ToImmutableDictionary(StringComparer.Ordinal), rootBindings.ToImmutableArray());
+        var prepared = new PreparedHardwareSchedule(design, projection,
+            built.Problem ?? throw new InvalidDataException(built.Refusal), names.ToImmutableHashSet(StringComparer.Ordinal),
+            resets.ToImmutableDictionary(StringComparer.Ordinal), rootBindings.ToImmutableArray());
+        return ConditionalUnitAllocation.Allocate(prepared, schedule, token);
     }
 }
