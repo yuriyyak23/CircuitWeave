@@ -110,18 +110,15 @@ public static class ScheduledHardwareMaterializer
         var source = frontend.ProjectStraightLineSchedule(request, binding, cancellationToken);
         if (source.Candidate is not { Modules: [var module] } design ||
             module.Contract is not { Kind: HwModuleKind.Combinational, Faults: HwFaultSemantics.None } ||
-            module.Origin is null || module.Instances.Count != 0 ||
-            module.Nodes.OfType<HwOutputDriveNode>().ToArray() is not [_] ||
-            module.Ports.Where(p => p.Direction == HwPortDirection.Output).ToArray() is not [var output])
-            throw new InvalidDataException(source.Refusal ?? "Expected one pure scalar result.");
+            module.Origin is null || module.Instances.Count != 0 || source.Projection is null)
+            throw new InvalidDataException(source.Refusal ?? "Expected a projected pure combinational design.");
         var built = ScheduleProblemBuilder.BuildStraightLinePure(source.Projection, clock.ClockPort,
             periodPicoseconds, timing, resources);
         if (built.Problem is not { } problem) throw new InvalidDataException(built.Refusal ?? "Missing schedule problem.");
         var names = module.Ports.Select(p => p.Name).Concat(module.Nodes.Select(n => n.Id))
             .ToHashSet(StringComparer.Ordinal);
-        if (new[] { clock.ClockPort, reset.Signal, enable }.Any(id => string.IsNullOrWhiteSpace(id) || !names.Add(id)) ||
-            reset.Value?.Length != output.Type.Width || reset.Value.Any(bit => bit is not ('0' or '1')))
-            throw new InvalidDataException("Control names must be distinct and reset bits must match the result.");
+        if (new[] { clock.ClockPort, reset.Signal, enable }.Any(id => string.IsNullOrWhiteSpace(id) || !names.Add(id)))
+            throw new InvalidDataException("Control names must be distinct.");
         scalarDesign = design;
         return ScheduledDatapathV1.Build(module, source.Projection!, problem, certificate, clock, names, cancellationToken);
     }

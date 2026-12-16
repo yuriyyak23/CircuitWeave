@@ -63,9 +63,20 @@ public sealed record ScheduledDatapathV1(string ProblemDigest, int LatencyCycles
             });
         foreach (var c in constants) types.Add(c.Id, c.Type);
         var drives = module.Nodes.OfType<HwOutputDriveNode>().ToArray();
+        var outputsByName = module.Ports.Where(p => p.Direction == HwPortDirection.Output).ToArray();
         if (drives.Length is < 1 or > 16 || drives.Length != projection.ReturnValueIds.Count ||
+            outputsByName.Length != drives.Length || drives.Select(d => d.OutputPort).Distinct(StringComparer.Ordinal).Count() != drives.Length ||
+            outputResets is not null && outputResets.Count != drives.Length ||
             module.Nodes.Count != ops.Count + constants.Length + drives.Length || cycles.Keys.Any(id => !ops.ContainsKey(id)))
             throw new InvalidDataException("Scheduled BIR results do not map to the scalar operation graph.");
+        foreach (var drive in drives)
+        {
+            var bits = outputResets is null ? clock.Reset?.Value : outputResets.GetValueOrDefault(drive.OutputPort);
+            if (outputsByName.Where(p => p.Name == drive.OutputPort).ToArray() is not [var port] ||
+                !types.TryGetValue(drive.Value, out var type) || type != port.Type ||
+                bits is null || bits.Length != type.Width || bits.Any(bit => bit is not ('0' or '1')))
+                throw new InvalidDataException("Each scheduled drive requires a unique typed output and matching reset bits.");
+        }
 
         // Lowering may expand one BIR op into several casts, comparisons or shifts.
         // Internal nodes inherit their owner's cycle, never a new independent schedule slot.
