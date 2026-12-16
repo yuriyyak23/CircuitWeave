@@ -20,7 +20,8 @@ internal static class CompilationReuseChecks
         }
         CheckCancellation();
         var tasks = Enumerable.Range(0, 8).Select(_ => Task.Run(() => inputs.Compile())).ToArray();
-        Task.WaitAll(tasks);
+        if (!Task.WaitAll(tasks, TimeSpan.FromSeconds(15)))
+            throw new TimeoutException("Concurrent compilation did not complete.");
         var first = tasks[0].Result;
         if (tasks.Any(task => !ReferenceEquals(first, task.Result)) ||
             first.GetTypeByMetadataName("C") is not { } type ||
