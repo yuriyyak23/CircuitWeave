@@ -7,7 +7,7 @@ namespace CircuitWeave.Orchestration;
 
 public sealed record HardwareVariantRequest(HardwareScheduleRequest Constraints,
     string ModuleName, string SemanticContract, string SnapshotSha256, string Target, string Toolchain,
-    string Policy, bool EmitRtl, ScheduleCertificate? Certificate);
+    string Policy, bool EmitRtl, ScheduleCertificate? Certificate, bool DedicatedForwarding = false);
 
 public sealed record ScheduledValueBinding(string LogicalValueId, string OperationId, string HwirNode,
     ImmutableArray<string> ForwardingRegisters, ScheduleAssignment Assignment);
@@ -57,7 +57,7 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
             var clock = new HwSequentialClockIntent(request.ModuleName, c.ClockPort, HwClockEdge.Rising,
                 new(c.ResetPort, HwResetKind.Synchronous, HwResetPolarity.ActiveHigh, c.OutputResetBits), c.EnablePort, null);
             stages = stages.Add(CompilerStep.Architecture, new { request.Target, Model = HwClockedProfiles.FixedPipeline,
-                Clock = clock, c.PeriodPicoseconds, c.Timing, c.Resources, c.AdditionalResults, graph.Roots },
+                Clock = clock, request.DedicatedForwarding, c.PeriodPicoseconds, c.Timing, c.Resources, c.AdditionalResults, graph.Roots },
                 CompilerStep.Bir);
             var prepared = await graph.PrepareAsync(scheduling, c, stages.Keys[^1], token).ConfigureAwait(false);
             var certificate = request.Certificate ?? await solve!(prepared.Problem, token).ConfigureAwait(false);
@@ -66,7 +66,7 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
                 throw new InvalidDataException("Missing or oversized schedule certificate.");
             token.ThrowIfCancellationRequested();
             var plan = FixedPipelinePlan.Build(prepared.Design.Modules.Single(), prepared.Projection,
-                prepared.Problem, certificate, clock, new(prepared.Names, StringComparer.Ordinal), token, prepared.Resets);
+                prepared.Problem, certificate, clock, new(prepared.Names, StringComparer.Ordinal), token, prepared.Resets, request.DedicatedForwarding);
             stages = stages.Add(CompilerStep.Schedule, new { certificate.ProblemDigest, certificate.Assignments },
                 CompilerStep.Architecture);
             var validation = FixedPipelinePlan.Emit(plan, prepared.Design, clock, request.SemanticContract, false, token);

@@ -18,7 +18,7 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
 
     public static FixedPipelinePlan Build(HwModule module, BehavioralScheduleProjectionV1 projection,
         ScheduleProblemInput problem, ScheduleCertificate certificate, HwSequentialClockIntent clock,
-        HashSet<string> names, CancellationToken token, IReadOnlyDictionary<string,string>? outputResets = null)
+        HashSet<string> names, CancellationToken token, IReadOnlyDictionary<string,string>? outputResets = null, bool dedicatedForwarding = false)
     {
         var check = ScheduleCertificateVerifier.Verify(problem, certificate);
         if (!check.Feasible) throw new InvalidDataException(check.Refusal);
@@ -127,7 +127,7 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
             {
                 var type = types[value];
                 string bits = edge == consumer - 1 && outputReset is not null ? outputReset : new string('0', type.Width);
-                if (paths.TryGetValue((value, edge, bits), out var prior)) { signal = prior; continue; }
+                if (!dedicatedForwarding && paths.TryGetValue((value, edge, bits), out var prior)) { signal = prior; continue; }
                 if (registers.Count >= 4096) throw new InvalidDataException("Forwarding register budget exceeded.");
                 var reset = clock.Reset! with { Value = bits };
                 string id = FormattableString.Invariant($"stage{edge}_r{registers.Count}");
@@ -135,7 +135,9 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
                 var reg = new HwRegisterNode(id, type, clock.ClockPort, signal, clock.EnablePort, reset,
                     ops.GetValueOrDefault(value)?.Origin ?? module.Origin, HwRegisterEnablePolicy.ResetDominatesHold);
                 registers.Add(new(value, edge, reg));
-                paths.Add((value, edge, bits), id);
+                // Dedicated forwarding replicates a delay chain per operand/output use.
+                // Both policies preserve the same sampled value, boundary and reset.
+                if (!dedicatedForwarding) paths.Add((value, edge, bits), id);
                 signal = id;
             }
             return signal;

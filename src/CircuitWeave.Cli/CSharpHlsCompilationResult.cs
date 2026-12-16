@@ -78,7 +78,7 @@ internal static class CSharpHlsPublicationService
 {
     internal static Task<TResult> PublishAsync<TResult>(StudioCompilerPublicationRequest publication,
         string workspace, string requestSha256, string companionSha256, string hwirArtifactId, string hwirSha256,
-        HlsProfileResult profile, Func<CSharpHlsCompilationResult, TResult> prepare, CancellationToken token = default)
+        HlsProfileResult profile, Guid invocation, Func<CSharpHlsCompilationResult, TResult> prepare, CancellationToken token = default)
     {
         if (publication.SourceDigest is not { Length: 64 } snapshot ||
             requestSha256.Length != 64 || !requestSha256.All(Uri.IsHexDigit))
@@ -89,9 +89,9 @@ internal static class CSharpHlsPublicationService
         return new StudioSnapshotPublisher().PublishWithResultAsync(publication, Path.GetFullPath(workspace),
             (receipt, artifacts) =>
             {
-                var variant = (profile as ClockedProfileResult)?.Variant;
+                if (invocation == Guid.Empty) throw new InvalidDataException("Missing compiler invocation.");
                 var domain = new CompilationResult<HlsProfileResult>(
-                    variant?.Invocation ?? Guid.NewGuid(), requestSha256, snapshot, hwirSha256,
+                    invocation, requestSha256, snapshot, hwirSha256,
                     CompilerOutcome.CandidateOnly, [.. publication.ValidatedDesign.Diagnostics],
                     [.. publication.Stages], [.. artifacts.Select(a => new CompilerArtifact(a.Id, a.Kind.ToString(),
                         a.RelativePath, a.ByteLength ?? throw new InvalidDataException("Missing artifact length."),

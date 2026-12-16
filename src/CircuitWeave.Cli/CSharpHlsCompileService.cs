@@ -27,6 +27,7 @@ internal sealed record CSharpHlsCompileResponse(CompilerOutcome Outcome, string?
 internal sealed partial class CSharpHlsCompileService
 {
     private readonly CancellationToken _token;
+    private readonly Guid _invocation = Guid.NewGuid();
     private string? _sourceDisplayRoot;
 
     private CSharpHlsCompileService(CancellationToken token) => _token = token;
@@ -406,7 +407,7 @@ internal sealed partial class CSharpHlsCompileService
                 var variant = await compiler.CompileAsync(graph, new(constraints, schedule.ModuleName,
                     request.Intent.SemanticId, parsed.SnapshotDigest!, JsonSerializer.Serialize(request.Target),
                     JsonSerializer.Serialize(new { request.Toolchain, producerImageSha256, producerSourceSnapshotSha256 }),
-                    "CandidateOnly", emitClocked, schedule.Certificate), _token).ConfigureAwait(false);
+                    "CandidateOnly", emitClocked, schedule.Certificate, schedule.DedicatedForwarding), _token).ConfigureAwait(false);
                 if (variant.Outcome != CompilerOutcome.CandidateOnly || variant.Candidate is not { } candidate)
                     return new(CompilerOutcome.Refused, JsonSerializer.Serialize(new { status = "Refused", code = "CWHLS2018",
                         diagnostics = variant.Diagnostics, snapshotDigest = parsed.SnapshotDigest }));
@@ -833,7 +834,7 @@ internal sealed partial class CSharpHlsCompileService
                 rtlEmitted = anyRtlCandidate || rtlAttempt.IsolationCandidateStatus == "CandidateOnly" });
             }
             return new(CompilerOutcome.CandidateOnly, await CSharpHlsPublicationService.PublishAsync(publication, inputSpec.Workspace, requestSha256, request.Companion.Sha256,
-                selectedEvidenceRoot.DesignArtifactId!, Sha(hwir), new ScalarProfileResult(request.ProfileId), PrepareResponse, _token).ConfigureAwait(false));
+                selectedEvidenceRoot.DesignArtifactId!, Sha(hwir), new ScalarProfileResult(request.ProfileId), _invocation, PrepareResponse, _token).ConfigureAwait(false));
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or JsonException)
         {

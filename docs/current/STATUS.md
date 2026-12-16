@@ -4,8 +4,9 @@
 
 ## Clocked-кандидат и выходы RAM CFG · 16.12.2026
 
-- Scheduled production chain теперь проходит через CLI `AnalyzeAsync` и `HardwareVariantCompiler.CompileAsync`, готовит общий граф, затем использует retained scheduling или CIRCT, `FixedPipelinePlan.Build/Emit`, `HardwareClockedCompilation` и `PublishTransitionAsync`. Scheduled lineage сохраняется в sidecar. Scheduled reader Integration напрямую читает поля v1.
-- HardwareBridge capture получил opt-in durable ledger `CaptureEngine(directory, authorityKey, create)`, leases сроком в один час, сохранённые capture blobs, `Reopen(snapshot, capture, context)` для создания нового run без binding и `CollectUnleasedCaptures`. Ledger пока не защищает доверенную директорию от rollback и не управляет lifecycle сервиса автоматически.
+- Scheduled production chain проходит через CLI `AnalyzeAsync` и `HardwareVariantCompiler.CompileAsync`, подготавливает общий граф, затем использует retained scheduling или CIRCT, `FixedPipelinePlan.Build/Emit`, `HardwareClockedCompilation` и `PublishTransitionAsync`. Последняя composed problem повторно используется для графа. Scalar primary и secondary обрабатываются `HardwareFrontendStages.CompileAsync`. Prepared publication типизирована как `CompilationResult<TProfile>`, CLI отображает её outcome в exit code. Scheduled lineage с HWIR node origins передаётся в Catalog. Integration reader напрямую потребляет поля v1.
+- HardwareBridge capture использует opt-in durable ledger `CoreHlsCaptureEngineV1(directory, authorityKey, create)`, leases сроком в один час, сохранённые capture blobs, `Reopen(snapshot, capture, context)` для создания нового run без binding и `CollectUnleasedCaptures`. Ledger пока не защищает доверенную директорию от rollback и не управляет lifecycle сервиса автоматически.
+- Для explicit, packed и RAM доступны diagnostic result v1, но Host admission для этих профилей не подключён.
 
 - В Core вызовы packed, explicit clocked, RAM и fixed pipeline проходят через HardwareClockedCompilation. Стадия закрепляет canonical HWIR до передачи в scheduler, повторно валидирует снимок и по запросу вызывает managed emitter. ClockedCandidate хранит приватные байты с SHA-256 и восстанавливает порядок портов и узлов при открытии. PublishTransitionAsync получает готовый кандидат. Контекст публикации и перевод отказов в CLI остаются в Compile Service.
 - Композиция scheduled roots, сопоставление входов, выходов и reset и вызов ScheduleProblemBuilder перенесены в HardwareSchedulingStages. В общем дереве этот код используется HardwareVariantCompiler. Ограничение выделенных ресурсов при II=1 сохранено.
@@ -22,7 +23,7 @@
 
 ## Проверки
 
-Текущая выборочная in-memory Roslyn type compilation охватила Frontend.Abstractions (2), Frontend.Roslyn (76), Orchestration (29), CLI (83), HardwareBridge Capture (9) и выбранные Integration production files (76), без TestAccess. Это проверка компиляции перечисленных production sources, не SDK build, тесты или runtime.
+Текущая выборочная in-memory Roslyn type compilation охватила Frontend.Abstractions (2), Frontend.Roslyn (76), Orchestration (30), CLI (83), HardwareBridge Capture (9) и выбранные Integration production files (76), без TestAccess. Это проверка компиляции перечисленных production sources, не SDK build, тесты или runtime.
 
 Выборочная компиляция Roslyn в памяти прошла для Core Contracts, HWIR, Frontend.Abstractions, Backend.Circt, Orchestration, Roslyn frontend, CLI и трёх Core test hosts. После выделения scheduling stage компилировались 2 файла Frontend.Abstractions и 24 файла Orchestration. HardwareBridge Capture и четыре contract test файла также прошли выборочную компиляцию.
 

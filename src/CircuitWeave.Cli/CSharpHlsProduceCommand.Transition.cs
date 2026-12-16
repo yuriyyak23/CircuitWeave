@@ -198,7 +198,7 @@ internal sealed partial class CSharpHlsCompileService
             byte[] lineage = JsonSerializer.SerializeToUtf8Bytes(new
             {
                 schema = "circuitweave.scheduled-lineage/v1", graph.InputsId, graph.SemanticId, graph.BirId,
-                graph.Roots, variant.ArchitectureId, variant.Values, Stages = publicationStages,
+                graph.Roots, variant.ArchitectureId, schedule!.DedicatedForwarding, variant.Values, Stages = publicationStages,
                 candidate.HwirSha256, candidate.RtlSha256, scheduleSha256, requestSha256,
                 EvidenceSha256 = Sha(record)
             }, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
@@ -235,6 +235,6 @@ internal sealed partial class CSharpHlsCompileService
                 rtlEmitted = rtl is not null, rtlSha256 = rtlPin, independentlyVerified = false });
         }
         return new(CompilerOutcome.CandidateOnly, await CSharpHlsPublicationService.PublishAsync(publication, workspace, requestSha256, request.Companion.Sha256,
-            "transition-design", digest, new ClockedProfileResult(evidence.profileId, architecture, variant), PrepareResponse, _token).ConfigureAwait(false));
+            "transition-design", digest, new ClockedProfileResult(evidence.profileId, architecture, variant), variant?.Invocation ?? _invocation, PrepareResponse, _token).ConfigureAwait(false));
     }
 }

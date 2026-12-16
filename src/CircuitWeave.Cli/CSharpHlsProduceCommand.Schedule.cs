@@ -18,13 +18,9 @@ internal sealed partial class CSharpHlsCompileService
         long PeriodPicoseconds, ScheduleOperationTimingBinding[] Timing,
         ScheduleResourceCapacity[] Resources, ScheduleCertificate? Certificate = null,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        ScheduledOutput[]? AdditionalResults = null)
-    {
-        [JsonIgnore]
-        internal HwSequentialClockIntent Clock => new(ModuleName, ClockPort, HwClockEdge.Rising,
-            new(ResetPort, HwResetKind.Synchronous, HwResetPolarity.ActiveHigh, OutputResetBits), EnablePort, null);
-    }
-
+        ScheduledOutput[]? AdditionalResults = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        bool DedicatedForwarding = false);
     private static RetainedSchedule? ReadSchedule(Dictionary<string, string> options, string requestSha256,
         out StudioSupplementArtifact? artifact)
     {
