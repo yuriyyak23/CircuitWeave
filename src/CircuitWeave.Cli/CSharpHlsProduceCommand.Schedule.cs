@@ -1,9 +1,6 @@
 using CircuitWeave.Orchestration;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using CircuitWeave.Contracts;
-using CircuitWeave.Frontend.Roslyn;
-using CircuitWeave.HWIR;
 using CircuitWeave.Verification.Scheduling;
 using CircuitWeave.Visualization;
 using CircuitWeave.Visualization.Publishing;
@@ -49,7 +46,11 @@ internal sealed partial class CSharpHlsCompileService
         static bool Name(string? value) => value is { Length: > 0 and <= 128 } &&
             (char.IsAsciiLetter(value[0]) || value[0] == '_') &&
             value.All(c => char.IsAsciiLetterOrDigit(c) || c == '_');
-        if (schedule is null || schedule.Schema != (automatic ? "circuitweave.schedule-constraints/v1" :
+        // Projection and architecture inspection may use constraints before a solver
+        // exists. A retained certificate still takes the strict legacy admission path.
+        bool constraintsOnly = schedule?.Schema == "circuitweave.schedule-constraints/v1" &&
+            options.GetValueOrDefault("--stop-after") is "bir" or "architecture";
+        if (schedule is null || schedule.Schema != (automatic || constraintsOnly ? "circuitweave.schedule-constraints/v1" :
                 "circuitweave.retained-schedule/v1") ||
             schedule.RequestSha256 != requestSha256 || schedule.PeriodPicoseconds <= 0 ||
             !Name(schedule.ModuleName) || !Name(schedule.ClockPort) || !Name(schedule.ResetPort) ||
@@ -60,11 +61,11 @@ internal sealed partial class CSharpHlsCompileService
                     r.ResetBits is not { Length: > 0 and <= 64 } || r.ResetBits.Any(b => b is not ('0' or '1')))) ||
             schedule.Timing is not { Length: >= 1 and <= 128 } || schedule.Timing.Any(x => x is null) ||
             schedule.Resources is not { Length: >= 1 and <= 32 } || schedule.Resources.Any(x => x is null) ||
-            (automatic ? schedule.Certificate is not null :
+            (automatic || constraintsOnly ? schedule.Certificate is not null :
                 schedule.Certificate is null || schedule.Certificate.Assignments.IsDefaultOrEmpty ||
                 schedule.Certificate.Assignments.Length > 128 || schedule.Certificate.Assignments.Any(x => x is null)))
             throw new InvalidDataException("Invalid retained schedule or request pin.");
-        string role = automatic ? "schedule-constraints" : "retained-schedule";
+        string role = automatic || constraintsOnly ? "schedule-constraints" : "retained-schedule";
         artifact = new(role, StudioArtifactKind.CandidateRunProvenance, role + ".json", bytes, hash);
         return schedule;
     }

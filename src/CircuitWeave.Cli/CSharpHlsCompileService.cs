@@ -253,7 +253,7 @@ internal sealed partial class CSharpHlsCompileService
             CSharpHlsRequestResultV2 parsed = CSharpHlsRequestReaderV2.ReadForProduction(bytes, inputSpec.RequestSha256, out var transition, _token);
             if (parsed.Status != "Ready" || parsed.Inputs is null || parsed.Request is null)
             {
-                return new(CompilerOutcome.Refused, JsonSerializer.Serialize(new { status = parsed.Status, code = parsed.Code, message = parsed.Message }));
+                return new(parsed.Status == "NeedsContract" ? CompilerOutcome.NeedsContract : CompilerOutcome.Refused, JsonSerializer.Serialize(new { status = parsed.Status, code = parsed.Code, message = parsed.Message }));
             }
             // ReadForProduction has already matched this pin to the owned request bytes.
             string requestSha256 = inputSpec.RequestSha256.ToLowerInvariant();
@@ -432,6 +432,8 @@ internal sealed partial class CSharpHlsCompileService
                         schema = "circuitweave.compiler-stage-result/v1",
                         status = variant.Outcome.ToString(), stage = stage.ToString(), variant.Invocation,
                         variant.RequestSha256, variant.SnapshotSha256, graph.SemanticId, graph.BirId,
+                        scheduleInputSha256 = scheduleArtifact!.Sha256, producerImageSha256,
+                        producerSourceSnapshotSha256, companionSha256 = request.Companion.Sha256,
                         variant.Profile.ArchitectureId, variant.Profile.Stages, variant.Profile.Certificate,
                         variant.HwirSha256, rtlSha256 = variant.Profile.Candidate?.RtlSha256,
                         publication = "NotRun", verification = "NotRun", independentlyVerified = false
