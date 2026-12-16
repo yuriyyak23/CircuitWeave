@@ -75,6 +75,7 @@ public sealed class PinnedRoslynCandidateInputs
     private readonly string _implicitUsingsMode = "disable";
     private readonly string? _languageVersion;
     private readonly string? _outputType;
+    private readonly SemaphoreSlim _compileGate = new(1, 1);
     private CSharpCompilation? _compiledRoot;
     private PinnedRoslynProjectGraphCompilationV1? _compiledGraph;
 
@@ -631,20 +632,37 @@ public sealed class PinnedRoslynCandidateInputs
         };
     }
 
-    internal CSharpCompilation Compile(CancellationToken cancellationToken = default)
+    internal CSharpCompilation Compile(CancellationToken cancellationToken = default) =>
+        HasProjectReferences ? GetCompiledGraph(cancellationToken).Root :
+            GetOrCompile(ref _compiledRoot, CompileRoot, cancellationToken);
+
+    // Per immutable input set. A cancelled waiter leaves the owner running, and
+    // a failed owner never caches its exception or a partially built graph.
+    private T GetOrCompile<T>(ref T? slot, Func<CancellationToken, T> build, CancellationToken token)
+        where T : class
     {
-        cancellationToken.ThrowIfCancellationRequested();
-        if (_profiledCapture is not null)
-            return RoslynIndependentBindingSourceVerifier.Compile(_profiledCapture, cancellationToken);
-        if (HasProjectReferences) return GetCompiledGraph(cancellationToken).Root;
-        if (Volatile.Read(ref _compiledRoot) is { } cached) return cached;
-        CSharpCompilation result = CompileRoot(cancellationToken);
-        cancellationToken.ThrowIfCancellationRequested();
-        return Interlocked.CompareExchange(ref _compiledRoot, result, null) ?? result;
+        token.ThrowIfCancellationRequested();
+        if (Volatile.Read(ref slot) is { } cached) return cached;
+        _compileGate.Wait(token);
+        try
+        {
+            token.ThrowIfCancellationRequested();
+            if (slot is { } completed) return completed;
+            var result = build(token);
+            token.ThrowIfCancellationRequested();
+            Volatile.Write(ref slot, result);
+            return result;
+        }
+        finally
+        {
+            _compileGate.Release();
+        }
     }
 
     private CSharpCompilation CompileRoot(CancellationToken cancellationToken)
     {
+        if (_profiledCapture is not null)
+            return RoslynIndependentBindingSourceVerifier.Compile(_profiledCapture, cancellationToken);
         if (_explicitSources is not null)
         {
             CSharpParseOptions options = new(ToRoslynLanguageVersion(_languageVersion), DocumentationMode.Parse,
@@ -661,7 +679,7 @@ public sealed class PinnedRoslynCandidateInputs
         string text = DecodeUtf8Source(_source);
         CSharpParseOptions parse = new(ToRoslynLanguageVersion(_languageVersion),
             DocumentationMode.Parse, SourceCodeKind.Regular, preprocessorSymbols: _defines);
-        SyntaxTree tree = CSharpSyntaxTree.ParseText(text, parse, SourcePath, Encoding.UTF8);
+        SyntaxTree tree = CSharpSyntaxTree.ParseText(text, parse, SourcePath, Encoding.UTF8, cancellationToken);
         return CSharpCompilation.Create(AssemblyName, [tree],
             [MetadataReference.CreateFromImage(_coreLibrary)],
             new CSharpCompilationOptions(ToRoslynOutputKind(_outputType),
@@ -688,14 +706,8 @@ public sealed class PinnedRoslynCandidateInputs
         }).ToArray());
     }
 
-    internal PinnedRoslynProjectGraphCompilationV1 GetCompiledGraph(CancellationToken cancellationToken = default)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        if (Volatile.Read(ref _compiledGraph) is { } cached) return cached;
-        var graph = BuildProjectGraph(cancellationToken);
-        cancellationToken.ThrowIfCancellationRequested();
-        return Interlocked.CompareExchange(ref _compiledGraph, graph, null) ?? graph;
-    }
+    internal PinnedRoslynProjectGraphCompilationV1 GetCompiledGraph(CancellationToken cancellationToken = default) =>
+        GetOrCompile(ref _compiledGraph, BuildProjectGraph, cancellationToken);
 
     private PinnedRoslynProjectGraphCompilationV1 BuildProjectGraph(CancellationToken cancellationToken)
     {
@@ -721,7 +733,7 @@ public sealed class PinnedRoslynCandidateInputs
             CSharpParseOptions parse = new(ToRoslynLanguageVersion(node.LanguageVersion), DocumentationMode.Parse,
                 SourceCodeKind.Regular, preprocessorSymbols: node.Defines);
             SyntaxTree[] trees = node.FrozenSources.Select(file => CSharpSyntaxTree.ParseText(
-                DecodeUtf8Source(file.Bytes), parse, projectPrefix + file.Path, Encoding.UTF8)).ToArray();
+                DecodeUtf8Source(file.Bytes), parse, projectPrefix + file.Path, Encoding.UTF8, cancellationToken)).ToArray();
             CSharpCompilation compilation = CSharpCompilation.Create(node.AssemblyName, trees, references,
                 new CSharpCompilationOptions(ToRoslynOutputKind(node.OutputType),
                     optimizationLevel: OptimizationFor(node.Configuration), checkOverflow: false,
@@ -755,7 +767,7 @@ public sealed class PinnedRoslynCandidateInputs
         CSharpParseOptions rootParse = new(ToRoslynLanguageVersion(_languageVersion), DocumentationMode.Parse,
             SourceCodeKind.Regular, preprocessorSymbols: _defines);
         SyntaxTree[] rootTrees = _explicitSources!.Select(file => CSharpSyntaxTree.ParseText(
-            DecodeUtf8Source(file.Bytes.Span), rootParse, file.RelativePath, Encoding.UTF8)).ToArray();
+            DecodeUtf8Source(file.Bytes.Span), rootParse, file.RelativePath, Encoding.UTF8, cancellationToken)).ToArray();
         CSharpCompilation root = CSharpCompilation.Create(AssemblyName, rootTrees, rootReferences,
             new CSharpCompilationOptions(ToRoslynOutputKind(_outputType),
                 optimizationLevel: OptimizationFor(_configuration), checkOverflow: false,
