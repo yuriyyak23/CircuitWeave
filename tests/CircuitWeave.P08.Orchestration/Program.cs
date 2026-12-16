@@ -53,6 +53,42 @@ var fixture = new Fixture();
     {
     }
 }
+// Scheduling projection must use the managed queue and forward its token to
+// the frontend. A cancellation while queued must skip frontend execution.
+{
+    var schedulingFrontend = new CapturingSchedulingFrontend();
+    var scheduler = new DeferredManagedScheduler();
+    var stages = new HardwareSchedulingStages(schedulingFrontend, scheduler);
+    using var cancellation = new CancellationTokenSource();
+    Task<CircuitWeave.Frontend.Roslyn.BehavioralScheduleProjectionResult> pending = stages.ProjectAsync(
+        fixture.Request.Source, fixture.Request.Binding, cancellation.Token);
+    Check(schedulingFrontend.Calls == 0, "schedule projection must remain queued until scheduled work runs.");
+    scheduler.Execute();
+    var projected = await pending;
+    Check(!projected.Accepted && schedulingFrontend.Calls == 1 &&
+          schedulingFrontend.ReceivedToken == cancellation.Token &&
+          scheduler.ReceivedToken == cancellation.Token,
+        "schedule projection must forward the caller token through the managed scheduler into the frontend.");
+
+    using var queuedCancellation = new CancellationTokenSource();
+    var cancelledFrontend = new CapturingSchedulingFrontend();
+    var cancellingScheduler = new CancellationAwareDeferredManagedScheduler();
+    Task<CircuitWeave.Frontend.Roslyn.BehavioralScheduleProjectionResult> cancelled = new HardwareSchedulingStages(
+        cancelledFrontend, cancellingScheduler).ProjectAsync(fixture.Request.Source,
+            fixture.Request.Binding, queuedCancellation.Token);
+    queuedCancellation.Cancel();
+    try
+    {
+        cancellingScheduler.Execute();
+        await cancelled;
+        throw new Exception("P08 assertion failed: queued schedule projection ignored cancellation.");
+    }
+    catch (OperationCanceledException) when (cancellingScheduler.ReceivedToken == queuedCancellation.Token)
+    {
+    }
+    Check(cancelledFrontend.Calls == 0,
+        "queued schedule projection cancellation must prevent frontend execution.");
+}
 {
     byte[] initialImage = [1, 2, 3, 4];
     var memoryFrontend = new CapturingMemoryFrontend();
@@ -896,6 +932,50 @@ sealed class DeferredManagedScheduler : IManagedWorkScheduler
     {
         try { _completion!.SetResult(_operation!(ReceivedToken)); }
         catch (Exception error) { _completion!.SetException(error); }
+    }
+}
+
+sealed class CancellationAwareDeferredManagedScheduler : IManagedWorkScheduler
+{
+    private Func<CancellationToken, object?>? _operation;
+    private TaskCompletionSource<object?>? _completion;
+    public CancellationToken ReceivedToken { get; private set; }
+
+    public Task<T> RunCpuBoundAsync<T>(Func<CancellationToken, T> operation,
+        CancellationToken cancellationToken = default)
+    {
+        ReceivedToken = cancellationToken;
+        _operation = token => operation(token);
+        _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        return Await<T>(_completion.Task);
+
+        async Task<T> Await<T>(Task<object?> task) => (T)(await task)!;
+    }
+
+    public void Execute()
+    {
+        try
+        {
+            ReceivedToken.ThrowIfCancellationRequested();
+            _completion!.SetResult(_operation!(ReceivedToken));
+        }
+        catch (Exception error) { _completion!.SetException(error); }
+    }
+}
+
+sealed class CapturingSchedulingFrontend : IHardwareSchedulingFrontend
+{
+    public int Calls { get; private set; }
+    public CancellationToken ReceivedToken { get; private set; }
+
+    public CircuitWeave.Frontend.Roslyn.BehavioralScheduleProjectionResult ProjectStraightLineSchedule(
+        HardwareSourceRequest request, HardwareBindingEntry binding,
+        CancellationToken cancellationToken = default)
+    {
+        ReceivedToken = cancellationToken;
+        cancellationToken.ThrowIfCancellationRequested();
+        Calls++;
+        return CircuitWeave.Frontend.Roslyn.BehavioralScheduleProjectionResult.Reject("fixture refusal");
     }
 }
 

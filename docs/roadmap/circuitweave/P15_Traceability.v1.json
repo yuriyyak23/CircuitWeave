@@ -334,7 +334,7 @@
       "source_doc": "docs/roadmap/circuitweave/08_Audit_Implementation_Gates.md",
       "whitebook_ref": "docs/whitebook/10_Tooling_and_Artifacts.md",
       "limitation": "Bounded implementation/test coverage only; not independently accepted full CPU/RTL proof.",
-      "implementation_git_blob_sha1": "95dbc308c97cc470772a3a80e1b1cc530ebfe5ce",
+      "implementation_git_blob_sha1": "b0b0ad6343e74c03881b9c20bf6468bc850fea41",
       "test_git_blob_sha1": "a618b2b2e6b535d8316d2bdaf1baba702f677342"
     },
     {
@@ -351,8 +351,8 @@
       "source_doc": "docs/roadmap/circuitweave/08_Audit_Implementation_Gates.md",
       "whitebook_ref": "docs/whitebook/08_HybridCPU_Migration.md",
       "limitation": "Unimplemented CPU-wide or target-qualified semantics despite explicit fail-closed contract.",
-      "implementation_git_blob_sha1": "922ed78d1188e1d87bc9984a6111c13c212f6141",
-      "test_git_blob_sha1": "28d391f8b75bcd6dd8cb65fc6f9adcddc76f9e90"
+      "implementation_git_blob_sha1": "bebd601caf5ec92157e3fdaf15f61b4f5201c25e",
+      "test_git_blob_sha1": "4651615d23497154ea45fcddfe7ec2b666aed826"
     },
     {
       "id": "P0-SOURCE-001",
@@ -531,15 +531,15 @@
       "implementation_path": "src/CircuitWeave.Orchestration/HardwareCompilationCoordinator.cs",
       "symbol_token": "ResearchCandidateAsync(",
       "test_path": "tests/CircuitWeave.P08.Orchestration/Program.cs",
-      "test_token": "HardwareCandidateStatus.Candidate",
-      "negative_case": "Explicit refused/negative or mutation witness: HardwareCandidateStatus.Candidate",
+      "test_token": "compatibility.Status == HardwareCandidateStatus.Refused",
+      "negative_case": "Explicit refusal witness: compatibility.Status == HardwareCandidateStatus.Refused (UnsupportedPolicy; no candidate emitted).",
       "limitation": "Bounded current implementation only; no independently proven full CPU or accepted RTL.",
       "status": "CANDIDATE_ONLY",
       "acceptance": "CANDIDATE_ONLY",
       "source_doc": "docs/roadmap/circuitweave/01_Milestones.md",
       "whitebook_ref": "docs/whitebook/09_Verification.md",
-      "implementation_git_blob_sha1": "922ed78d1188e1d87bc9984a6111c13c212f6141",
-      "test_git_blob_sha1": "28d391f8b75bcd6dd8cb65fc6f9adcddc76f9e90"
+      "implementation_git_blob_sha1": "bebd601caf5ec92157e3fdaf15f61b4f5201c25e",
+      "test_git_blob_sha1": "4651615d23497154ea45fcddfe7ec2b666aed826"
     },
     {
       "id": "P6-SCALAR-002",
@@ -640,8 +640,8 @@
       "source_doc": "docs/roadmap/circuitweave/01_Milestones.md",
       "whitebook_ref": "docs/whitebook/10_Tooling_and_Artifacts.md",
       "limitation": "Unimplemented CPU-wide or target-qualified semantics despite explicit fail-closed contract.",
-      "implementation_git_blob_sha1": "922ed78d1188e1d87bc9984a6111c13c212f6141",
-      "test_git_blob_sha1": "28d391f8b75bcd6dd8cb65fc6f9adcddc76f9e90"
+      "implementation_git_blob_sha1": "bebd601caf5ec92157e3fdaf15f61b4f5201c25e",
+      "test_git_blob_sha1": "4651615d23497154ea45fcddfe7ec2b666aed826"
     }
   ],
   "snapshot_semantics": "Baseline is an ancestor; exact source and test Git blob identities determine freshness after own docs-only merge",
