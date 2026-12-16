@@ -205,3 +205,7 @@ CLI принимает `--architecture temporal --architecture-unit add,mul` д�
 Для cyclic RAM `--architecture temporal --architecture-unit mul3` сохраняет в Architecture v3 timing FU 3/3/4 и исходный BIR. HWIR использует один общий множитель на группу, регистры операндов и частичного результата, две фазы произведения и исходную фазу commit. Lineage связывает физические фазы и регистр результата с SSA use. Поддержаны wrapping 32/64-битные операции. Выбор независимых групп и транзакции без перекрытия сохраняются.
 
 Roslyn Emit, сеанс 48246, выпустил 19 production-сборок Core и portable CLI по 444 входным файлам с SHA-256 `19b4eb9c4c2d7831d77074398db6cc01ad6f90cf93bc4754731892eeaeec13b8`. Компиляция в памяти, без MSBuild, тестов и исполнения. Сценарии проверки записаны в TEST_TODO.
+
+## upd7 · R4-F34 и R4-F36
+
+Для mul3 общий RamArchitectureMetrics проверяет operand steering по исходному типу, восстановленному из выходного регистра. MatchesPlan сверяет этот тип с Architecture, проверяет unsigned datapath, обе половины множителя, маску, сдвиги, сумму, удержание и фазы регистров. Проверка включена в HardwareVariantCompiler, PersistentHardwareMemoryStages и CLI publication. Область этого среза — структурная проверка существующего split MUL 32/64. Независимая сверка исполнения и сопоставление каждого logical SSA operand с конкретным входным проводом остаются в работе.

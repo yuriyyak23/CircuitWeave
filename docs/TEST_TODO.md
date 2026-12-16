@@ -177,3 +177,9 @@ Inputs: pinned Core request/capture and original BIR with a conditional expressi
 
 - Через produce с `--architecture temporal --architecture-unit mul3` получить plan, HWIR и publication из того же bounded BIR, что dedicated и обычный mul. Проверить сохранение тайминга 3/3/4 в Architecture, resume и lineage, связь hardware result register с исходными SSA uses и физические launch/low/high/commit phases.
 - Сверить wrapping 32/64-bit произведения, включая отрицательные операнды, перенос и переполнение. При stall на каждом фронте и reset посередине проверить удержание или сброс partial/result, отсутствие преждевременной записи банка и completion. Проверить phi на входе расширенной фазы и после обратного ребра. Отдельно сверить физический enabled-edge ceiling и отказ при подмене timing, opcode, phase или HWIR pin. Перекрытие транзакций не предусмотрено.
+
+## upd7 · R4-F34 и R4-F36 · signed mul3
+
+Для одного закреплённого cyclic RAM/FSM BIR с независимыми умножениями в двух и более фазах вызвать штатный produce с temporal/mul3 для int, uint, long и ulong. Сопоставить fresh, resume Architecture и resume HWIR. Ожидать допуск mux исходного типа, bitcast в unsigned на обоих входах, unsigned частичные произведения, возврат в тип результата и согласованные pins публикации. Добавить случаи с отрицательными операндами, старшим битом, переполнением, stall между low/high и reset перед commit.
+
+Для структурной проверки сохранить допустимые HWIR-типы, но подменить маску, величину или направление сдвига, вход суммы, обратную связь hold, направление slice mux либо фазу launch/low/high. Ожидать отказ MatchesPlan до публикации и сохранение прежнего manifest. Отдельно подменить signedness входного mux при неизменном выходном регистре. Проверка исполнения и независимая сверка RTL ведутся отдельным заданием.

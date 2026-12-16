@@ -48,7 +48,8 @@ public sealed record RamArchitectureMetrics(string BirSha256, string HwirSha256,
                     nodes.GetValueOrDefault(result) is not HwRegisterNode output ||
                     output.Type.Width != unit.Width || unit.Signed != (output.Type.Signedness == HwSignedness.Signed) ||
                     nodes.GetValueOrDefault(prefix + "_partial") is not HwRegisterNode ||
-                    !op.Operands.SequenceEqual(new[] { prefix + "_lhs", prefix + "_slice" }))
+                    !op.Operands.SequenceEqual(new[] { prefix + "_lhs", prefix + "_slice" }) ||
+                    !MatchesSplitProduct(nodes, plan, unit, op, output))
                     return false;
             }
             else if (unit.Timing is not null) return false;
@@ -63,6 +64,53 @@ public sealed record RamArchitectureMetrics(string BirSha256, string HwirSha256,
             }
         }
         return muxes == 0;
+    }
+
+    private static bool MatchesSplitProduct(Dictionary<string, HwNode> nodes,
+        CircuitWeave.Frontend.RamAllocationPlan plan, CircuitWeave.Frontend.RamSharedUnit unit,
+        HwOperationNode multiply, HwRegisterNode result)
+    {
+        string prefix = unit.Id.Replace("shared_fu", "mul_stage") + "_";
+        var bits = multiply.ResultType;
+        if (bits.Width is not (32 or 64) || bits.Signedness != HwSignedness.Unsigned) return false;
+        int half = bits.Width / 2;
+        bool Operation(string id, string opcode, HwBitVectorType type, params string[] inputs) =>
+            nodes.GetValueOrDefault(id) is HwOperationNode op && op.Opcode == opcode &&
+            op.ResultType == type && op.Operands.SequenceEqual(inputs);
+        bool ClockPhase(string condition, int offset)
+        {
+            // Resolve the emitted OR tree to exactly the planned launch, low or high states.
+            for (int i = unit.Uses.Length - 1; i > 0; i--)
+            {
+                string pc = $"cw_pc_{plan.LaunchPhase(unit.Uses[i].Phase) + offset}";
+                if (nodes.GetValueOrDefault(condition) is not HwOperationNode
+                    { Opcode: "or", ResultType.Width: 1, Operands: [var previous, var current] } || current != pc)
+                    return false;
+                condition = previous;
+            }
+            return condition == $"cw_pc_{plan.LaunchPhase(unit.Uses[0].Phase) + offset}";
+        }
+        bool Capture(string id, string data, HwBitVectorType type, int offset) =>
+            nodes.GetValueOrDefault(id) is HwRegisterNode reg && reg.Type == type &&
+            nodes.GetValueOrDefault(reg.NextValue) is HwMuxNode mux && mux.WhenTrue == data &&
+            mux.WhenFalse == id && mux.ResultType == type && ClockPhase(mux.Condition, offset);
+
+        string lhs = prefix + "lhs", rhs = prefix + "rhs", shift = prefix + "shift", mask = prefix + "mask";
+        string low = prefix + "low_bits", high = prefix + "high_bits", partial = prefix + "partial";
+        string shifted = prefix + "shifted", sum = prefix + "sum", converted = prefix + "result_bits";
+        return Capture(lhs, prefix + "lhs_bits", bits, 0) && Capture(rhs, prefix + "rhs_bits", bits, 0) &&
+            nodes.GetValueOrDefault(mask) is HwConstantNode m && m.Type == bits &&
+            m.BitPattern == new string('0', half) + new string('1', half) &&
+            nodes.GetValueOrDefault(shift) is HwConstantNode s && s.Type == new HwBitVectorType(32) &&
+            s.BitPattern == Convert.ToString(half, 2).PadLeft(32, '0') &&
+            Operation(low, "and", bits, rhs, mask) &&
+            Operation(high, bits.Width == 32 ? "lshr32_mask5" : "lshr64_mask6", bits, rhs, shift) &&
+            nodes.GetValueOrDefault(prefix + "slice") is HwMuxNode slice && slice.WhenTrue == high &&
+            slice.WhenFalse == low && slice.ResultType == bits && ClockPhase(slice.Condition, 2) &&
+            Capture(partial, multiply.Id, bits, 1) &&
+            Operation(shifted, bits.Width == 32 ? "shl32_mask5" : "shl64_mask6", bits, multiply.Id, shift) &&
+            Operation(sum, "add", bits, partial, shifted) && Operation(converted, "bitcast", result.Type, sum) &&
+            Capture(result.Id, converted, result.Type, 2);
     }
 
     internal static bool Matches(HwModule module, string? opcode, out int units, out int muxes)
@@ -80,15 +128,21 @@ public sealed record RamArchitectureMetrics(string BirSha256, string HwirSha256,
             if (nodes.GetValueOrDefault(id) is not HwOperationNode op || (opcode == "add,mul" ? op.Opcode is not ("add" or "mul") : op.Opcode != (opcode == "mul3" ? "mul" : opcode)) ||
                 op.Overflow != HwOverflowMode.Wrap || op.Faults != HwFaultSemantics.None ||
                 op.Operands is not [var left, var right]) return false;
+            var steeringType = op.ResultType;
             if (opcode == "mul3")
             {
                 string stem = id.Replace("shared_fu", "mul_stage");
+                if (nodes.GetValueOrDefault(id.Replace("shared_fu", "mul_result")) is not HwRegisterNode output ||
+                    output.Type.Width != op.ResultType.Width || op.ResultType.Signedness != HwSignedness.Unsigned)
+                    return false;
+                steeringType = output.Type;
                 string OperandRoot(string side)
                 {
                     return nodes.GetValueOrDefault($"{stem}_{side}") is HwRegisterNode reg &&
-                        nodes.GetValueOrDefault(reg.NextValue) is HwMuxNode hold &&
+                        reg.Type == op.ResultType && nodes.GetValueOrDefault(reg.NextValue) is HwMuxNode hold &&
+                        hold.WhenFalse == reg.Id && hold.ResultType == reg.Type &&
                         nodes.GetValueOrDefault(hold.WhenTrue) is HwOperationNode
-                            { Opcode: "bitcast", Operands: [var input] } ? input : "";
+                            { Opcode: "bitcast", Operands: [var input] } cast && cast.ResultType == op.ResultType ? input : "";
                 }
                 left = OperandRoot("lhs");
                 right = OperandRoot("rhs");
@@ -101,7 +155,7 @@ public sealed record RamArchitectureMetrics(string BirSha256, string HwirSha256,
                 if (left != $"{prefix}0_{depth}" || right != $"{prefix}1_{depth}" ||
                     nodes.GetValueOrDefault(left) is not HwMuxNode a ||
                     nodes.GetValueOrDefault(right) is not HwMuxNode b ||
-                    a.ResultType != op.ResultType || b.ResultType != op.ResultType ||
+                    a.ResultType != steeringType || b.ResultType != steeringType ||
                     a.Condition != b.Condition || !phases.Add(a.Condition) ||
                     !a.Condition.StartsWith("cw_pc_", StringComparison.Ordinal) || a.Condition == "cw_pc_0" ||
                     nodes.GetValueOrDefault(a.Condition) is not HwRegisterNode { Type.Width: 1 }) return false;
