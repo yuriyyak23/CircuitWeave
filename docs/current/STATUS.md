@@ -20,13 +20,13 @@
 
 **AUD-R4-F22 — граница semantic persistence.** Штатный `CompileMemoryBirAsync` сохраняет общий BIR до выбора архитектуры. Для v2 cyclic RAM при открытии BIR восстанавливается `ReferenceState` по digest границы и закреплённым начальным образам. `Architecture` и `Hwir` сохраняются отдельно. Dedicated использует Architecture v1, temporal с несколькими физическими FU одного opcode использует v2. Для прежней temporal Architecture требуется повторный выбор из общего Bir. Межпроцессное восстановление и изоляция нескольких roots остаются в очереди проверок.
 
-**AUD-R4-F23 — bounded completion evidence:** `TransactionLoopBound.Derive` выводит ограниченную границу из BIR/SSA induction structure. `RamControlBinding.Bind` связывает witness с request/snapshot, architecture lineage, HWIR, RTL и физическими compare/increment/completion/control bindings. Штатная publication прикладывает `ram-loop-bound.json` как candidate-run provenance supplement. Это структурно связанный witness в bounded admitted profile, без runtime termination, timing closure или equivalence proof; независимая проверка и execution evidence открыты.
+**AUD-R4-F23 — bounded completion evidence:** `TransactionLoopBound.Derive` выводит ограниченную границу из BIR/SSA induction structure. `RamControlBinding.Bind` сверяет request/snapshot, метрики архитектуры, HWIR, необязательный RTL и физические узлы сравнения, инкремента и завершения. При публикации добавляется digest архитектурного артефакта. Штатная publication прикладывает `ram-loop-bound.json` как candidate-run provenance supplement. Это структурно связанный witness в bounded admitted profile, без runtime termination, timing closure или equivalence proof; независимая проверка и execution evidence открыты.
 
 **DEV-04/05/24 · typed publication.** CLI packed, RAM, explicit-clocked и scheduled consumers получают `CompilationResult` и используют `OpenClockedPublication` для извлечения допустимого domain candidate с проверкой pins и artifact digests. Runtime lifecycle и внешнее admission не подтверждены.
 
 **CWHLS1017 · Actual8080 ADC.** Закреплённый gate останавливает путь до admission: capture требует generated sources либо zero-output observation с подписанной generator attestation. Qualified Linux host и подписанные pinned inputs недоступны. Локальные fixture/runtime artifacts не закрывают требование; сквозной путь до canonical HWIR, RTL и принятой publication не выполнен.
 
-Проверен source call chain и перечисленные типы/поля. Production compile, тесты, runtime и UI не запускались. Эти четыре аудиторских ID оставлены вне namespace `ARCH-*`.
+17.12.2026 прошла компиляция в памяти Roslyn Emit для 19 production-сборок Core, включая portable CLI. Точный охват и digest снимка приведены в [очереди проверок](../TEST_TODO.md). MSBuild, тесты и исполнение не подтверждены. R4-F20–23 остаются идентификаторами аудита вне реестра ARCH.
 
 ## R4-F13 · Bounded RAM variant cutover · 16.12.2026
 

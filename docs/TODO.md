@@ -18,7 +18,7 @@
 
 **Аудиторский follow-up 17.12.2026.** Сверка выводов R4-F20–23 и границы по каждому срезу описаны в [STATUS](current/STATUS.md). Идентификаторы аудита не изменяют реестр ARCH.
 
-**R4-F21 upd5 — bounded RAM temporal sharing.** Зафиксировать и далее расширять узкий режим: stock RAM FSM по умолчанию, явный FSM или один поддержанный shared opcode между разными one-hot фазами одного admitted BIR; сохранять общий BIR digest lineage, Memory Phi и CandidateOnly. Не принимать неподдерживаемые группы. Dedicated и temporal используют один persistent BIR; закрепить независимые Architecture/HWIR identities и отказ несовместимого resume отдельной проверкой. Открыты pipelined loop sharing, multi-cycle FU scheduling и loop-bound certificates.
+**R4-F21 upd5 — bounded RAM temporal sharing.** Зафиксировать и далее расширять узкий режим: stock RAM FSM по умолчанию, явный FSM или один поддержанный shared opcode между разными one-hot фазами одного admitted BIR; сохранять общий BIR digest lineage, Memory Phi и CandidateOnly. Не принимать неподдерживаемые группы. Dedicated и temporal используют один persistent BIR; закрепить независимые Architecture/HWIR identities и отказ несовместимого resume отдельной проверкой. Открыты перекрытие итераций, планирование многоцикловых FU и независимая проверка опубликованного свидетельства границы цикла.
 
 [Roadmap и решения AD-01–07](roadmap/unified-refactoring/STRATEGY_V4.md) · [Результаты и ограничения](current/STATUS.md) · [Очередь проверок и история ревизий](TEST_TODO.md)
 
