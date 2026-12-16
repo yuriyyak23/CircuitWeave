@@ -29,8 +29,8 @@ internal sealed record BehavioralStateTransitionProjectionResult(
 }
 
 /// <summary>
-/// Projects an already validated, explicitly typed state boundary into ordered per-block events.
-/// It does not infer helper calls, fault edges, clocks, timing, or memory effects.
+/// Projects an already validated, explicitly typed state and bounded memory boundary into
+/// ordered per-block events. It does not infer helper calls, fault edges, clocks, or timing.
 /// </summary>
 internal static class BehavioralStateTransitionEventProjector
 {
@@ -47,7 +47,7 @@ internal static class BehavioralStateTransitionEventProjector
             function.MemoryTargets is null || function.MemoryAliasProofs is null || function.MemoryOperations is null ||
             string.IsNullOrWhiteSpace(function.Body.EntryBlock) ||
             function.Parameters.Any(parameter => parameter is null || parameter.Type is null))
-            return BehavioralStateTransitionProjectionResult.Refuse("A nonempty explicit typed-state boundary is required.");
+            return BehavioralStateTransitionProjectionResult.Refuse("An explicit typed state or memory transition boundary is required.");
 
         if (function.StateCommits.Count == 0 && function.MemoryTargets.Count == 0)
             return BehavioralStateTransitionProjectionResult.Refuse("A state or memory transition is required.");
@@ -259,6 +259,7 @@ internal static class BehavioralStateTransitionEventProjector
                 !valueTypes.TryGetValue(operation.IndexValueId, out var indexType) ||
                 indexType.Width is < 1 or > 64 || operation is BehavioralMemoryWriteOperation write &&
                     (!valueTypes.TryGetValue(write.ValueId, out var dataType) || dataType != target.ElementType ||
+                     write.InputVersion == int.MaxValue ||
                      write.OutputVersion != write.InputVersion + 1) ||
                 operation is not BehavioralMemoryReadOperation and not BehavioralMemoryWriteOperation ||
                 operation is BehavioralMemoryReadOperation read &&
@@ -626,6 +627,22 @@ internal static class BehavioralStateTransitionEventProjector
         bool AvailableAt(string value, string blockId, int order) =>
             sites.TryGetValue(value, out var site) && dominators[blockId].Contains(site.BlockId) &&
             (site.BlockId != blockId || site.Order < order);
+
+        foreach (BehavioralMemoryOperation operation in function.MemoryOperations)
+        {
+            IEnumerable<string?> inputs = operation switch
+            {
+                BehavioralMemoryReadOperation read => [read.IndexValueId, read.GuardValueId, read.HoldValueId],
+                BehavioralMemoryWriteOperation write => [write.IndexValueId, write.ValueId, write.GuardValueId],
+                _ => []
+            };
+            if (inputs.Where(value => value is not null).Any(value =>
+                    !AvailableAt(value!, operation.BlockId, operation.Order)))
+            {
+                refusal = "Memory operation operands must be defined and available before their ordered effect.";
+                return false;
+            }
+        }
 
         foreach (string blockId in topologicalOrder)
         {

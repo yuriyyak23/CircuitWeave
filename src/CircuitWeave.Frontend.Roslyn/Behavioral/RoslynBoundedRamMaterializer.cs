@@ -170,7 +170,10 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 HwPortDirection.Input,
                 SymbolEqualityComparer.Default.Equals(parameter, readAddress) ||
                 SymbolEqualityComparer.Default.Equals(parameter, writeAddress)
-                    ? new HwBitVectorType(32, HwSignedness.Signed) : Type(parameter.Type),
+                    ? (SymbolEqualityComparer.Default.Equals(parameter, readAddress) && readMask != depth - 1 ||
+                       SymbolEqualityComparer.Default.Equals(parameter, writeAddress) && writeMask != depth - 1
+                        ? new HwBitVectorType(32, HwSignedness.Signed)
+                        : new HwBitVectorType(addressWidth)) : Type(parameter.Type),
                 HwSignalKind.Data, clockPort)).ToList();
             ports.Insert(0, new(clockPort, HwPortDirection.Input, new(1), HwSignalKind.Clock, clockPort));
             ports.Add(new(readDataPort, HwPortDirection.Output, new(8), HwSignalKind.Data, clockPort));
@@ -205,29 +208,97 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 readAfterWrite != load.ReachingWriteAccessIds.Contains(writeId, StringComparer.Ordinal) ||
                 readPrecedesWrite != writeAfterRead)
                 return Refuse("RAM source order and memory SSA disagree on collision behavior.", source.Path);
-            HwMemoryContract memoryContract = new(depth, 8, 1, 1, 1, collision, clockPort, false);
+            var intType = new BehavioralScalarType("System.Int32", 32, true, false);
+            var byteType = new BehavioralScalarType("System.Byte", 8, false, false);
+            var boolType = new BehavioralScalarType("System.Boolean", 1, false, true);
+            var birOrigin = new BehavioralOrigin(source.Path, syntax.SpanStart, syntax.Span.Length);
+            var parameters = method.Parameters.Where(parameter => parameter.Ordinal != memory.Ordinal).ToArray();
+            var instructions = new List<BehavioralInstruction>();
+            var argumentIds = new Dictionary<IParameterSymbol, string>(SymbolEqualityComparer.Default);
+            int order = 0;
+            for (int i = 0; i < parameters.Length; i++)
+            {
+                var parameter = parameters[i];
+                var type = parameter.Type.SpecialType == SpecialType.System_Int32 ? intType :
+                    parameter.Type.SpecialType == SpecialType.System_Boolean ? boolType : byteType;
+                string id = "ram_arg_" + i;
+                argumentIds.Add(parameter, id);
+                instructions.Add(new(id, BehavioralOpcode.Argument, [], type, null, birOrigin, i));
+            }
+            string Address(IParameterSymbol parameter, int mask, string role)
+            {
+                string literal = role + "_mask";
+                string address = role + "_address";
+                instructions.Add(new(literal, BehavioralOpcode.Constant, [], intType, mask, birOrigin));
+                instructions.Add(new(address, BehavioralOpcode.BitwiseAnd,
+                    [argumentIds[parameter], literal], intType, null, birOrigin) { EffectOrder = order++ });
+                return address;
+            }
+            string readIndex = Address(readAddress!, readMask, "read");
+            string writeIndex = Address(writeAddress!, writeMask, "write");
+            var memoryTarget = new BehavioralMemoryRegionTarget(view.Id, region.Id, byteType, depth, 0, 0)
+            {
+                InitialElements = initialBytes.ToArray().Select(value => (ulong)value).ToImmutableArray(),
+                ReadDuringWrite = collision
+            };
+            var writeEffect = new BehavioralMemoryWriteOperation(readAfterWrite ? order : order + 1,
+                "entry", memoryTarget.Id, writeIndex, 0, 1, argumentIds[writeValue])
+                { GuardValueId = argumentIds[writeEnableSymbol] };
+            var readEffect = new BehavioralMemoryReadOperation(readAfterWrite ? order + 1 : order,
+                "entry", memoryTarget.Id, readIndex, readAfterWrite ? 1 : 0, "ram_read_result")
+                { GuardValueId = argumentIds[readEnable], HoldValueId = argumentIds[previousValue] };
+            var boundary = new BehavioralFunctionBoundary(exact.SymbolDigest, source.SourceDigest!,
+                parameters.Select((parameter, i) => new BehavioralFunctionParameter(i,
+                    instructions[i].Type)).ToArray(),
+                [new(0, readDataPort, byteType)], [new(0, "entry", readEffect.ResultValueId)],
+                new("entry", [new("entry", instructions.AsReadOnly(), BehavioralTerminatorKind.Return,
+                    null, null, null, [readEffect.ResultValueId])], [],
+                    BehavioralFunctionEffectStatus.ExplicitStateTransition))
+            {
+                MemoryTargets = [memoryTarget],
+                MemoryOperations = readAfterWrite ? [writeEffect, readEffect] : [readEffect, writeEffect]
+            };
+            var projected = BehavioralStateTransitionEventProjector.Project(boundary);
+            if (!projected.Accepted) return Refuse(projected.Refusal ?? "Memory BIR validation refused.", source.Path);
+            projectedBoundary = boundary;
+
+            // Materialize the same validated memory effects and SSA address expressions.
+            var definitions = boundary.Body.Blocks.Single().Instructions.ToDictionary(item => item.Result, StringComparer.Ordinal);
+            string ArgumentPort(string id)
+            {
+                var argument = definitions[id];
+                if (argument.Opcode != BehavioralOpcode.Argument || argument.ArgumentOrdinal is not int ordinal)
+                    throw new InvalidOperationException("Memory BIR port must bind an exact source formal.");
+                return parameters[ordinal].Name;
+            }
             string Fresh(string basis)
             {
                 while (!reserved.Add(basis)) basis += "_";
                 return basis;
             }
-            string BindMaskedAddress(IParameterSymbol address, int mask, string role)
+            string BindMaskedAddress(string id, string role)
             {
-                if (mask == depth - 1) return address.Name;
-                string constantId = Fresh($"{role}_mask_constant");
-                string operationId = Fresh($"{role}_masked_address");
-                nodes.Add(new HwConstantNode(constantId, new HwBitVectorType(32, HwSignedness.Signed),
+                var operation = definitions[id];
+                var constant = definitions[operation.Operands[1]];
+                int mask = checked((int)constant.ConstantBits!.Value);
+                string port = ArgumentPort(operation.Operands[0]);
+                if (mask == depth - 1) return port;
+                string constantId = Fresh(role + "_mask_constant");
+                string operationId = Fresh(role + "_masked_address");
+                nodes.Add(new HwConstantNode(constantId, new(32, HwSignedness.Signed),
                     Convert.ToString(mask, 2).PadLeft(32, '0'), origin));
-                nodes.Add(new HwOperationNode(operationId, "and", [address.Name, constantId],
-                    new HwBitVectorType(32, HwSignedness.Signed), Origin: origin));
+                nodes.Add(new HwOperationNode(operationId, "and", [port, constantId],
+                    new(32, HwSignedness.Signed), Origin: origin));
                 return operationId;
             }
-            string readAddressSignal = BindMaskedAddress(readAddress!, readMask, "ram_read");
-            string writeAddressSignal = BindMaskedAddress(writeAddress!, writeMask, "ram_write");
+            HwMemoryContract memoryContract = new(memoryTarget.ElementCount, memoryTarget.ElementType.Width,
+                1, 1, 1, memoryTarget.ReadDuringWrite, clockPort, false);
+            string readAddressSignal = BindMaskedAddress(readEffect.IndexValueId, "ram_read");
+            string writeAddressSignal = BindMaskedAddress(writeEffect.IndexValueId, "ram_write");
             string ramId = Fresh("ram_state");
             HwRam1R1WNode ram = new(ramId, memoryContract, clockPort,
-                readAddressSignal, readEnable.Name, writeAddressSignal, writeValue.Name,
-                writeEnableSymbol.Name, ImmutableArray.CreateRange(initialBytes.ToArray()), origin);
+                readAddressSignal, ArgumentPort(readEffect.GuardValueId!), writeAddressSignal, ArgumentPort(writeEffect.ValueId),
+                ArgumentPort(writeEffect.GuardValueId!), memoryTarget.InitialElements.Select(value => (byte)value).ToImmutableArray(), origin);
             nodes.Add(ram);
             nodes.Add(new HwOutputDriveNode(Fresh("ram_read_output"), readDataPort, ramId, origin));
             HwHardwareContract contract = new(semanticId, HwModuleKind.Memory, ports,

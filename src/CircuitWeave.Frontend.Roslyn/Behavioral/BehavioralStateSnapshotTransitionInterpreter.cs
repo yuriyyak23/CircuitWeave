@@ -51,15 +51,15 @@ internal static class BehavioralStateSnapshotTransitionInterpreter
                     System.Collections.Immutable.ImmutableArray.CreateRange(target.InitialElements));
             else return Refuse("An immutable initial memory image or matching snapshot is required.");
             if (value is null || value.BackingRegionId != target.BackingRegionId ||
-                value.Version != target.CurrentVersion ||
                 value.Elements.Length < target.ElementOffset + target.ElementCount ||
                 value.Elements.Any(bits => !FitsWidth(bits, target.ElementType.Width)) || !memories.TryAdd(target.Id, value))
                 return Refuse("A memory snapshot does not match the typed logical region, version, extent, or element width.");
         }
         ImmutableDictionary<string, BehavioralMemorySnapshotValue> initialMemories = memories.ToImmutable();
         var changedAddresses = new HashSet<(string Target, int Address)>();
-        var memoryVersions = function.MemoryTargets.ToDictionary(target => target.Id, target => target.CurrentVersion,
+        var memoryVersions = memories.ToDictionary(pair => pair.Key, pair => pair.Value.Version,
             StringComparer.Ordinal);
+        var memoryBaseVersions = new Dictionary<string, int>(memoryVersions, StringComparer.Ordinal);
 
         int dataCount = dataArguments.Count;
         var blocks = function.Body.Blocks.ToDictionary(block => block.Id, StringComparer.Ordinal);
@@ -85,17 +85,26 @@ internal static class BehavioralStateSnapshotTransitionInterpreter
                 !values.TryGetValue(operation.IndexValueId, out ulong indexBits) ||
                 indexBits >= (ulong)target.ElementCount)
                 return "A memory operation address or target is unavailable or outside the declared bounds.";
+            long expectedInput = (long)memoryBaseVersions[operation.TargetId] +
+                operation.InputVersion - target.CurrentVersion;
+            if (memoryVersions[operation.TargetId] != expectedInput)
+                return "A memory operation input version does not match the current transition snapshot.";
             int address = checked((int)indexBits + target.ElementOffset);
             if ((uint)address >= (uint)memory.Elements.Length)
                 return "A memory view address exceeds its backing region bounds.";
-            bool enabled = operation switch
+            string? guardId = operation switch
             {
-                BehavioralMemoryReadOperation { GuardValueId: { } guard } when values.TryGetValue(guard, out ulong gb) => gb != 0,
-                BehavioralMemoryReadOperation { GuardValueId: not null } => false,
-                BehavioralMemoryWriteOperation { GuardValueId: { } guard } when values.TryGetValue(guard, out ulong wb) => wb != 0,
-                BehavioralMemoryWriteOperation { GuardValueId: not null } => false,
-                _ => true
+                BehavioralMemoryReadOperation readGuard => readGuard.GuardValueId,
+                BehavioralMemoryWriteOperation writeGuard => writeGuard.GuardValueId,
+                _ => null
             };
+            bool enabled = true;
+            if (guardId is not null)
+            {
+                if (!values.TryGetValue(guardId, out ulong guardBits))
+                    return "A memory operation guard value is unavailable at its effect order.";
+                enabled = guardBits != 0;
+            }
             if (operation is BehavioralMemoryReadOperation read)
             {
                 ulong resultBits;
@@ -114,19 +123,25 @@ internal static class BehavioralStateSnapshotTransitionInterpreter
             }
             else if (operation is BehavioralMemoryWriteOperation write)
             {
-                if (memoryVersions[write.TargetId] != write.InputVersion || write.OutputVersion != write.InputVersion + 1)
+                long expectedWriteInput = (long)memoryBaseVersions[write.TargetId] +
+                    write.InputVersion - target.CurrentVersion;
+                long expectedOutput = (long)memoryBaseVersions[write.TargetId] +
+                    write.OutputVersion - target.CurrentVersion;
+                if (memoryVersions[write.TargetId] != expectedWriteInput ||
+                    write.OutputVersion != write.InputVersion + 1 || expectedOutput > int.MaxValue)
                     return "A memory write does not match the current memory SSA version.";
+                int outputVersion = checked((int)expectedOutput);
                 if (enabled)
                 {
                     if (!values.TryGetValue(write.ValueId, out ulong data))
                         return "A memory write data value is unavailable.";
                     var elements = memory.Elements.ToBuilder();
                     elements[address] = data;
-                    memories[write.TargetId] = memory with { Version = write.OutputVersion, Elements = elements.ToImmutable() };
+                    memories[write.TargetId] = memory with { Version = outputVersion, Elements = elements.ToImmutable() };
                     changedAddresses.Add((write.TargetId, address));
                 }
-                else memories[write.TargetId] = memory with { Version = write.OutputVersion };
-                memoryVersions[write.TargetId] = write.OutputVersion;
+                else memories[write.TargetId] = memory with { Version = outputVersion };
+                memoryVersions[write.TargetId] = outputVersion;
             }
             return null;
         }

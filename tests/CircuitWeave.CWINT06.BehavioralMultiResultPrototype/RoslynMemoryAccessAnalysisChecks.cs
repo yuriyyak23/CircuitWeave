@@ -1,8 +1,10 @@
+using System.Collections.Immutable;
 using System.Text;
 using System.Security.Cryptography;
 using CircuitWeave.Bindings;
 using CircuitWeave.Contracts;
 using CircuitWeave.Frontend.Roslyn;
+using CircuitWeave.Frontend.Roslyn.Behavioral;
 using CircuitWeave.HWIR;
 
 namespace CircuitWeave.CWINT06.BehavioralMultiResultPrototype;
@@ -17,6 +19,7 @@ internal static class RoslynMemoryAccessAnalysisChecks
     {
         CheckBoundedRamReadPolarity();
         CheckSparseAddressMasks();
+        CheckSourceDerivedMemoryExecution();
         const string positiveSource = """
             public static class MemoryFixture
             {
@@ -88,6 +91,110 @@ internal static class RoslynMemoryAccessAnalysisChecks
 
         Console.WriteLine("DiagnosticOnly Roslyn memory access analysis PASS; orderedReadWrite=passed; " +
             "refusals=dynamicIndex/alias/conditional; bounds=refused");
+    }
+
+    private static void CheckSourceDerivedMemoryExecution()
+    {
+        const string readBeforeWrite = """
+            public static class MemoryFixture
+            {
+                public static byte Step(byte[] memory, int readAddress, int writeAddress,
+                    bool readEnable, bool writeEnable, byte writeValue, byte previous) {
+                    byte result = readEnable ? memory[readAddress & 5] : previous;
+                    if (writeEnable) memory[writeAddress & 5] = writeValue;
+                    return result;
+                }
+            }
+            """;
+        const string writeBeforeRead = """
+            public static class MemoryFixture
+            {
+                public static byte Step(byte[] memory, int readAddress, int writeAddress,
+                    bool readEnable, bool writeEnable, byte writeValue, byte previous) {
+                    if (writeEnable) memory[writeAddress & 5] = writeValue;
+                    return readEnable ? memory[readAddress & 5] : previous;
+                }
+            }
+            """;
+
+        (BehavioralFunctionBoundary Boundary, HwValidationResult Materialized) Build(string source,
+            HwReadDuringWrite collision)
+        {
+            byte[] bytes = Encoding.UTF8.GetBytes(source);
+            byte[] coreLibrary = File.ReadAllBytes(typeof(object).Assembly.Location);
+            var metadata = new[]
+            {
+                ($"references/core.dll", coreLibrary,
+                    Convert.ToHexStringLower(SHA256.HashData(coreLibrary)))
+            };
+            var inputs = new PinnedRoslynCandidateInputs(SourcePath, "MemoryFixture",
+                [(SourcePath, bytes, Convert.ToHexStringLower(SHA256.HashData(bytes)))], metadata);
+            HardwareBindingSource binding = inputs.DescribeSource(Repository, Commit, "MemoryFixture", "Step",
+                ["System.Byte[]", "System.Int32", "System.Int32", "System.Boolean", "System.Boolean", "System.Byte", "System.Byte"],
+                "System.Byte");
+            var frontend = new BoundedRoslynHardwareFrontend(inputs);
+            HwToolchainIdentity toolchain = new("11.0.101", "15.0", HwClockedProfiles.BoundedRam1R1W, "fixture", "1.0");
+            HwValidationResult materialized = frontend.ExtractBoundedRam(binding, "ram", "ram-step",
+                "clk", "read_data", new byte[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 },
+                toolchain, out BehavioralFunctionBoundary? boundary);
+            Require(materialized.Accepted && boundary is not null && boundary.MemoryTargets.Single().ReadDuringWrite == collision,
+                "Source BIR and executable RAM profile disagreed on masked memory ordering.");
+            return (boundary!, materialized);
+        }
+
+        static BehavioralStateSnapshotEvaluationResult Evaluate(BehavioralFunctionBoundary boundary,
+            bool readEnable, bool writeEnable, ulong writeAddress, ulong readAddress, ulong previous)
+        {
+            ulong[] arguments = [readAddress, writeAddress, readEnable ? 1UL : 0UL,
+                writeEnable ? 1UL : 0UL, 0xA5, previous];
+            return BehavioralStateSnapshotTransitionInterpreter.TryEvaluate(boundary,
+                ImmutableDictionary<string, BehavioralStateSnapshotValue>.Empty,
+                arguments, ImmutableDictionary<string, BehavioralMemorySnapshotValue>.Empty);
+        }
+
+        foreach (var (source, collision, readExpected) in new[]
+        {
+            (readBeforeWrite, HwReadDuringWrite.OldData, 6UL),
+            (writeBeforeRead, HwReadDuringWrite.NewData, 0xA5UL)
+        })
+        {
+            (BehavioralFunctionBoundary boundary, _) = Build(source, collision);
+            BehavioralStateSnapshotEvaluationResult observed = Evaluate(boundary,
+                readEnable: true, writeEnable: true, writeAddress: 5, readAddress: 5, previous: 0x3C);
+            Require(observed.Accepted && observed.Results!.Single().Bits == readExpected &&
+                    observed.MemorySnapshot[boundary.MemoryTargets.Single().Id].Elements[5] == 0xA5 &&
+                    observed.MemorySnapshot[boundary.MemoryTargets.Single().Id].Version == 1,
+                "Masked RAM read/write ordering or collision policy produced the wrong snapshot result.");
+            BehavioralStateSnapshotCommitResult committed = BehavioralStateSnapshotTransitionInterpreter.TryEvaluateAndCommit(
+                boundary, ImmutableDictionary<string, BehavioralStateSnapshotValue>.Empty,
+                [5, 5, 1, 1, 0xA5, 0x3C]);
+            Require(committed.Accepted && committed.Snapshot.Count == 0 &&
+                    committed.MemorySnapshot[boundary.MemoryTargets.Single().Id].Elements[5] == 0xA5 &&
+                    committed.MemorySnapshot[boundary.MemoryTargets.Single().Id].Version == 1,
+                "Valid memory transition did not atomically commit its logical memory snapshot.");
+
+            BehavioralStateSnapshotEvaluationResult held = Evaluate(boundary,
+                readEnable: false, writeEnable: false, writeAddress: 5, readAddress: 5, previous: 0x3C);
+            Require(held.Accepted && held.Results!.Single().Bits == 0x3C &&
+                    held.MemorySnapshot[boundary.MemoryTargets.Single().Id].Version == 1 &&
+                    held.MemorySnapshot[boundary.MemoryTargets.Single().Id].Elements[5] == 6,
+                "Disabled read/write guards did not hold prior output and immutable memory contents.");
+
+            string targetId = boundary.MemoryTargets.Single().Id;
+            string backingId = boundary.MemoryTargets.Single().BackingRegionId;
+            var malformedMemory = ImmutableDictionary<string, BehavioralMemorySnapshotValue>.Empty
+                .Add(targetId, new(backingId, 0, ImmutableArray.CreateRange(new ulong[15])));
+            BehavioralStateSnapshotEvaluationResult invalid = BehavioralStateSnapshotTransitionInterpreter.TryEvaluate(
+                boundary, ImmutableDictionary<string, BehavioralStateSnapshotValue>.Empty,
+                [5, 5, 1, 1, 0xA5, 0x3C], malformedMemory);
+            Require(!invalid.Accepted && invalid.Results is null && invalid.MemorySnapshot.Count == 0,
+                "Out-of-bounds RAM operation partially committed a result or memory snapshot.");
+            BehavioralStateSnapshotCommitResult invalidCommit = BehavioralStateSnapshotTransitionInterpreter.TryEvaluateAndCommit(
+                boundary, ImmutableDictionary<string, BehavioralStateSnapshotValue>.Empty,
+                [5, 5, 1, 1, 0xA5, 0x3C], malformedMemory);
+            Require(!invalidCommit.Accepted && invalidCommit.Snapshot.Count == 0 && invalidCommit.MemorySnapshot.Count == 0,
+                "Refused RAM transition returned a partial scalar or memory commit.");
+        }
     }
 
     private static void CheckSparseAddressMasks()

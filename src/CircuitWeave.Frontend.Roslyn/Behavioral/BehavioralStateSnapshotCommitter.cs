@@ -96,15 +96,6 @@ internal static class BehavioralStateSnapshotCommitter
             results.Count != function.Results.Count)
             return Refuse("The selected block must be a return site with the complete typed result set.");
 
-        if (function.StateCommits.Count == 0)
-        {
-            if (snapshot.Any(pair => string.IsNullOrWhiteSpace(pair.Key) || pair.Value is null ||
-                    pair.Value.Type is null || !BehavioralScalarTypeRules.IsCanonical(pair.Value.Type) ||
-                    pair.Value.Version < 0 || !FitsWidth(pair.Value.Bits, pair.Value.Type.Width)))
-                return Refuse("The scalar input snapshot is malformed.");
-            return new(snapshot.ToImmutableDictionary(StringComparer.Ordinal), null);
-        }
-
         var valuesByOrdinal = new Dictionary<int, BehavioralStateResultValue>();
         foreach (BehavioralStateResultValue? result in results)
             if (result is null || result.Ordinal < 0 || result.Type is null ||
@@ -113,6 +104,15 @@ internal static class BehavioralStateSnapshotCommitter
                 return Refuse("A selected return result has an invalid ordinal, type, width, or duplicate identity.");
         if (!valuesByOrdinal.Keys.Order().SequenceEqual(Enumerable.Range(0, function.Results.Count)))
             return Refuse("The selected return result ordinals are incomplete.");
+
+        if (function.StateCommits.Count == 0)
+        {
+            if (snapshot.Any(pair => string.IsNullOrWhiteSpace(pair.Key) || pair.Value is null ||
+                    pair.Value.Type is null || !BehavioralScalarTypeRules.IsCanonical(pair.Value.Type) ||
+                    pair.Value.Version < 0 || !FitsWidth(pair.Value.Bits, pair.Value.Type.Width)))
+                return Refuse("The scalar input snapshot is malformed.");
+            return new(snapshot.ToImmutableDictionary(StringComparer.Ordinal), null);
+        }
 
         var writes = new List<BehavioralStateSnapshotWrite>(function.StateCommits.Count);
         foreach (BehavioralStateEffects? effects in function.StateCommits)
