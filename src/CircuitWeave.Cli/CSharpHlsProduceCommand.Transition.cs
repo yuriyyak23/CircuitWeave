@@ -166,13 +166,21 @@ internal static partial class CSharpHlsProduceCommand
             "C# transition " + (schedule?.ModuleName ?? direct?.ModuleName ?? transition?.ModuleName ?? module.Name), "transition-" + digest[..24], design,
             new HwTargetDescription(request.Target.Name, request.Target.Family, request.Target.Backend),
             stages, Supplements: supplements, SourceDigest: parsed.SnapshotDigest);
-        var receipt = new StudioSnapshotPublisher().PublishAsync(publication, Path.GetFullPath(workspace))
-            .GetAwaiter().GetResult();
-        Console.WriteLine(JsonSerializer.Serialize(new { status = "CandidateOnly", code = "CWHLS0000",
-            publication = receipt.StableManifestPath, studioSnapshot = receipt.SnapshotDigest,
-            snapshotDigest = parsed.SnapshotDigest, hwirSha256 = digest, requestSha256, scheduleSha256,
-            publicationStatus = receipt.Status.ToString(), provenanceSha256 = Sha(record),
-            rtlEmitted = rtl is not null, rtlSha256 = rtlPin, independentlyVerified = false }));
+        string PrepareResponse(CSharpHlsCompilationResult compiled)
+        {
+            var receipt = compiled.Publication;
+            if (scheduleSha256 is not null && compiled.ArtifactSha("retained-schedule") != scheduleSha256 ||
+                rtlPin is not null && compiled.ArtifactSha("transition-rtl") != rtlPin)
+                throw new InvalidDataException("Transition schedule or RTL pin differs from the publication.");
+            return JsonSerializer.Serialize(new { status = "CandidateOnly", code = "CWHLS0000",
+                publication = receipt.StableManifestPath, studioSnapshot = receipt.SnapshotDigest,
+                snapshotDigest = compiled.SnapshotSha256, hwirSha256 = compiled.HwirSha256,
+                requestSha256 = compiled.RequestSha256, scheduleSha256,
+                publicationStatus = receipt.Status.ToString(), provenanceSha256 = compiled.ArtifactSha("transition-provenance"),
+                rtlEmitted = rtl is not null, rtlSha256 = rtlPin, independentlyVerified = false });
+        }
+        Console.WriteLine(CSharpHlsPublicationService.PublishAsync(publication, workspace, requestSha256,
+            "transition-design", digest, PrepareResponse).GetAwaiter().GetResult());
         return 0;
     }
 }

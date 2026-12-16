@@ -1,5 +1,7 @@
 # C# HLS semantic architecture — phased design proposals
 
+Архив предложений. Действующие архитектурные границы и приоритеты собраны в [Стратегии 3.0](../unified-refactoring/STRATEGY_V3.md).
+
 **Status: Proposed architecture, 2026-11-29.** This package elaborates M1–M7, M10–M12 of the [external review modernization roadmap](../circuitweave/EXTERNAL_REVIEW_MODERNIZATION_2026-11-29.md). It is not a wire specification, an approved ADR, or a statement of implemented capability. Each phase must be reviewed and accepted by its contract owner before dependent implementation. The term phase below is a delivery dependency, not a replacement for the eight Studio stages, P0–P10 or CW-INT packages.
 
 **Decision checkpoint · 2026-12-04:** ADR-0020 is accepted and bounds state/memory/timing admission. ADR-0021 accepts only a future immutable combinational-ROM direction; its implementation and HWIR v0.2 gates are not approved. ADR-0022 remains proposed. Canonical HWIR v0.1 is unchanged. At that checkpoint the retained replay and GetLow proof attachment were limited to their own inputs. The fresh 8080 diagnostics and Prototype evidence now have separate run identities in [Core STATUS](../../current/STATUS.md). The [ADR index](../../adr/README.md) records current review status.

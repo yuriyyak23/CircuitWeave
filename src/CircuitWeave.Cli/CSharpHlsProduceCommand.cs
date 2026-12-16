@@ -777,37 +777,19 @@ internal static partial class CSharpHlsProduceCommand
             byte[] receiptBoundPreflight = SerializeBoundedReceipt(CreateReceiptPayload(
                 placeholderSha, placeholderSha, designIndexSha, sourceClassificationSha,
                 selectedRtlArtifactId is null ? null : placeholderSha, placeholderSha, placeholderSha));
-            StudioPublicationReceipt receipt = new StudioSnapshotPublisher().PublishAsync(
-                publication, Path.GetFullPath(args[7])).GetAwaiter().GetResult();
-            byte[] manifestBytes = File.ReadAllBytes(receipt.StableManifestPath);
-            string manifestSha = Sha(manifestBytes);
-            using JsonDocument manifest = JsonDocument.Parse(manifestBytes);
-            JsonElement artifacts = manifest.RootElement.GetProperty("artifacts");
-            string ArtifactSha(string id)
+            string PrepareResponse(CSharpHlsCompilationResult compiled)
             {
-                JsonElement artifact = artifacts.EnumerateArray().Single(a => a.GetProperty("id").GetString() == id);
-                string relative = artifact.GetProperty("relativePath").GetString()!;
-                byte[] artifactBytes = File.ReadAllBytes(Path.Combine(Path.GetDirectoryName(receipt.StableManifestPath)!, relative));
-                string actual = Sha(artifactBytes);
-                if (!string.Equals(actual, artifact.GetProperty("sha256").GetString(), StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidDataException("Published artifact changed before receipt creation: " + id);
-                return actual;
-            }
-            string hwirPreviewSha = ArtifactSha("hwir");
-            string sourceMapSha = ArtifactSha("source-map");
-            string publishedDesignIndexSha = ArtifactSha("csharp-hls-design-index");
-            string publishedSourceClassificationSha = ArtifactSha("csharp-hls-source-classification");
-            string? rtlArtifactSha = selectedRtlArtifactId is null ? null : ArtifactSha(selectedRtlArtifactId);
-            object receiptPayload = CreateReceiptPayload(hwirPreviewSha, sourceMapSha,
-                publishedDesignIndexSha, publishedSourceClassificationSha, rtlArtifactSha,
-                manifestSha, receipt.SnapshotDigest);
-            byte[] receiptBytes = SerializeBoundedReceipt(receiptPayload);
-            if (receiptBytes.Length != receiptBoundPreflight.Length)
-                throw new InvalidDataException("CWHLS2003: Producer receipt size changed after publication preflight.");
-            using JsonDocument receiptDocument = JsonDocument.Parse(receiptBytes);
-            JsonElement receiptView = receiptDocument.RootElement.Clone();
-            Console.WriteLine(JsonSerializer.Serialize(new { status = "CandidateOnly", code = "CWHLS0000",
-                snapshotDigest = parsed.SnapshotDigest, hwirSha256 = Convert.ToHexString(SHA256.HashData(hwir)).ToLowerInvariant(),
+                var receipt = compiled.Publication;
+                object receiptPayload = CreateReceiptPayload(compiled.ArtifactSha("hwir"), compiled.ArtifactSha("source-map"),
+                    compiled.ArtifactSha("csharp-hls-design-index"), compiled.ArtifactSha("csharp-hls-source-classification"),
+                    selectedRtlArtifactId is null ? null : compiled.ArtifactSha(selectedRtlArtifactId),
+                    receipt.ManifestSha256, receipt.SnapshotDigest);
+                byte[] receiptBytes = SerializeBoundedReceipt(receiptPayload);
+                if (receiptBytes.Length != receiptBoundPreflight.Length)
+                    throw new InvalidDataException("CWHLS2003: Producer receipt size changed after publication preflight.");
+                using JsonDocument receiptDocument = JsonDocument.Parse(receiptBytes);
+                return JsonSerializer.Serialize(new { status = "CandidateOnly", code = "CWHLS0000",
+                snapshotDigest = compiled.SnapshotSha256, hwirSha256 = compiled.HwirSha256,
                 publication = receipt.StableManifestPath, studioSnapshot = receipt.SnapshotDigest,
                 publicationEvidence = new { schema = CSharpHlsPublicationEvidenceCodecV3.Schema,
                     artifactId = CSharpHlsPublicationEvidenceCodecV3.ArtifactId,
@@ -815,9 +797,12 @@ internal static partial class CSharpHlsProduceCommand
                 atomicReceipt = new { schema = CSharpHlsAtomicProducerReceiptCodecV5.Schema,
                     artifactId = CSharpHlsAtomicProducerReceiptCodecV5.ArtifactId,
                     sha256 = atomicReceiptSha },
-                receipt = receiptView,
+                receipt = receiptDocument.RootElement,
                 sourceMaps = result.SourceMaps, independentlyVerified = false,
-                rtlEmitted = anyRtlCandidate || rtlAttempt.IsolationCandidateStatus == "CandidateOnly" }));
+                rtlEmitted = anyRtlCandidate || rtlAttempt.IsolationCandidateStatus == "CandidateOnly" });
+            }
+            Console.WriteLine(CSharpHlsPublicationService.PublishAsync(publication, args[7], Sha(bytes),
+                selectedEvidenceRoot.DesignArtifactId!, Sha(hwir), PrepareResponse).GetAwaiter().GetResult());
             return 0;
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or JsonException)

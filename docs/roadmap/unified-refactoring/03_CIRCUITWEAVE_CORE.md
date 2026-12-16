@@ -1,3 +1,12 @@
+# Core · [Стратегия 3.0](STRATEGY_V3.md)
+
+| Поток | Действующий маршрут | Следующая граница |
+|---|---|---|
+| A · M1 | PinnedPackedStateAnalysis → PackedStateLocation → typed SSA → PackedClockedTransition | Согласовать receiver paths, эффекты нескольких объектов и возвращаемые значения в общем BIR. |
+| B · M3 | MemoryRegionAnalysis → RoslynBoundedRamMaterializer | Сохранить зависимости на join до выполнения перекрывающей записи. Вывести операции адреса, данных и разрешения в исполняемый граф вместе с loop-carried SSA. |
+| C · M4 | PrepareSchedule → ScheduleProblemBuilder → проверка сертификата → ScheduledDatapath → ScheduledHardwareMaterializer | Проверять тип и reset каждого выхода. Вывести варианты ресурсов в Architecture IR, затем материализовать выбранные блоки, занятость, арбитраж и II. |
+| D · M2 | CSharpHlsProduceCommand и PublishTransition | Свести различия профилей к входам одного Core Compile Service и CompilationResult, сохранив диагностику и отказ до атомарной публикации. |
+
 ## EXT03 and EXT10 workflow recheck
 
 [CI receipt](../../current/CI-recheck-2026-12-16-ext03-ext10-yaml.md) records the corrected YAML and local checks. All 51 workflow files parse. EXT10 source-policy checks passed. EXT03 Linux-only and native checks remain unverified on this Windows host.

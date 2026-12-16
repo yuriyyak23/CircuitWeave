@@ -1,5 +1,7 @@
 # Roadmap v0.2
 
+Архив. Действующий план и приоритеты перенесены в [Стратегию 3.0](../unified-refactoring/STRATEGY_V3.md).
+
 Original HybridCPU Hardware Compiler P0–P10 plan represented as CircuitWeave-independent implementation work.
 
 - [Manifest-first, golden-preserving delivery](00_Roadmap_Strategy.md)

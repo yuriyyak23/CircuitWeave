@@ -271,13 +271,33 @@ public sealed partial class BoundedRoslynHardwareFrontend
     {
         address = null;
         mask = -1;
-        if (index is not IBinaryOperation { OperatorKind: BinaryOperatorKind.And, OperatorMethod: null,
-            IsLifted: false, Type.SpecialType: SpecialType.System_Int32 } bitwise) return false;
-        var (parameter, constant) = bitwise.LeftOperand is IParameterReferenceOperation
-            ? (bitwise.LeftOperand, bitwise.RightOperand) : (bitwise.RightOperand, bitwise.LeftOperand);
-        if (parameter is not IParameterReferenceOperation { Parameter: { RefKind: RefKind.None,
-                Type.SpecialType: SpecialType.System_Int32 } formal } ||
-            constant.ConstantValue is not { HasValue: true, Value: int bits } || bits < 0 || (ulong)bits >= extent)
+        // Only fold built-in int masks around one formal. A sparse mask is a safe
+        // range bound for SSA, but the RAM port binder still requires extent - 1.
+        int bits = -1;
+        while (true)
+        {
+            if (index is IParenthesizedOperation group) { index = group.Operand; continue; }
+            if (index is IConversionOperation { OperatorMethod: null, Conversion.IsIdentity: true } identity)
+            {
+                index = identity.Operand;
+                continue;
+            }
+            if (index is not IBinaryOperation { OperatorKind: BinaryOperatorKind.And, OperatorMethod: null,
+                IsLifted: false, Type.SpecialType: SpecialType.System_Int32 } bitwise) break;
+            if (bitwise.RightOperand.ConstantValue is { HasValue: true, Value: int right })
+            {
+                bits &= right;
+                index = bitwise.LeftOperand;
+            }
+            else if (bitwise.LeftOperand.ConstantValue is { HasValue: true, Value: int left })
+            {
+                bits &= left;
+                index = bitwise.RightOperand;
+            }
+            else return false;
+        }
+        if (index is not IParameterReferenceOperation { Parameter: { RefKind: RefKind.None,
+                Type.SpecialType: SpecialType.System_Int32 } formal } || bits < 0 || (ulong)bits >= extent)
             return false;
         address = formal;
         mask = bits;

@@ -6,13 +6,12 @@
 
 ## Приоритет
 
-[Стратегия v2.0, M1–M5 и соответствие DEV-01–24](07_EXECUTION_PACKAGES.md) · [Очередь проверок для агентов тестирования](../../TEST_TODO.md)
+[Стратегия 3.0, M1–M5 и DEV-01–24](STRATEGY_V3.md) · [Зависимости и история пакетов](07_EXECUTION_PACKAGES.md) · [Очередь проверок](../../TEST_TODO.md)
 
-1. Завершить logical location identity, alias и mixed return/state через существующий typed BIR.
-2. Согласовать HB → Core → Studio → Host по v3 и всем исполняемым профилям.
-3. Связать capture, consumption observation, generated outputs и request одним execution context.
-4. Завершить общий publication receipt и explicit Prototype isolation.
-5. Интегрировать typed scheduling, multi-stage HWIR и memory dependencies.
+1. Объединить CompilationResult, Core Compile Service и публикацию всех профилей.
+2. Развивать общий executable BIR, межпроцедурные эффекты и Memory SSA.
+3. Выделить Architecture IR, провести ресурсные ограничения и циклы до HWIR.
+4. Связать единый workspace HardwareBridge с Host, автоматическим scheduling и Design Catalog.
 
 ## Ответственность
 - [Core](03_CIRCUITWEAVE_CORE.md)

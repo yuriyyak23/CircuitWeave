@@ -1,4 +1,7 @@
 # План Studio и Host
+
+По [Стратегии 3.0](STRATEGY_V3.md) потоки D и F используют единый CompilationResult. Host передаёт ограничения в Core, получает проверенное расписание и его SHA-256 вместе с HWIR. Catalog сохраняет root identity для всех профилей. Для source navigation различать подтверждённую связь с HWIR, координату сигнала RTL и функциональную эквивалентность. Отмена операции не заменяет последнюю принятую публикацию.
+
 [Действующий план Studio](../../../../CircuitWeave-Studio-main/docs/roadmap/STUDIO_CORE_REFACTORING_ROADMAP.md) · [STATUS](../../../../CircuitWeave-Studio-main/docs/current/STATUS.md)
 
 Приоритеты CW-AUD-51, CW-AUD-40/41/42, F06 и RF6-F03.

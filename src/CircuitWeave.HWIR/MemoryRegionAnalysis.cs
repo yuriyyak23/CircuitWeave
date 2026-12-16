@@ -313,28 +313,27 @@ public static class HwMemoryRegionAnalyzerV1
                     if (!MayOverlap(access, prior, viewMap)) continue;
                     dependencies.Add(priorId);
                 }
-                string[] reaching = access.Kind == HwMemoryAccessKind.Read
-                    ? dependencies.Order(StringComparer.Ordinal).ToArray()
-                    : [];
+                var predecessors = Array.AsReadOnly(dependencies.Order(StringComparer.Ordinal).ToArray());
                 string? observed = access.Kind == HwMemoryAccessKind.Read ? before : null;
                 if (access.Kind == HwMemoryAccessKind.Write)
                 {
                     current = "mem_write_" + access.Id;
-                    // This write becomes the newest possible writer. Earlier writes are
-                    // removed only when every byte of the old write is definitely covered.
-                    foreach (string previous in reachingWrites.Where(writeId => MustOverwrite(access, allAccesses[writeId], viewMap)).ToArray())
-                        reachingWrites.Remove(previous);
+                    // Only overlapping predecessors can be killed. Preserve their edges on
+                    // this write while pruning the frontier seen by subsequent operations.
+                    if (!access.IsPossibleRange)
+                        foreach (string id in predecessors)
+                        {
+                            var prior = allAccesses[id];
+                            if (!MustOverwrite(access, prior, viewMap)) continue;
+                            (prior.Kind == HwMemoryAccessKind.Write ? reachingWrites : reachingReads).Remove(id);
+                        }
                     reachingWrites.Add(access.Id);
-                    // This write orders after all reaching overlapping reads and writes.
-                    // It then kills read dependencies only for ranges it wholly covers.
-                    foreach (string previous in reachingReads.Where(readId => MustOverwrite(access, allAccesses[readId], viewMap)).ToArray())
-                        reachingReads.Remove(previous);
                 }
                 else reachingReads.Add(access.Id);
                 resultAccesses.Add(new(access.Id, blockId, before, current, observed)
                     {
-                        ReachingWriteAccessIds = Array.AsReadOnly(reaching),
-                        DependencePredecessorAccessIds = Array.AsReadOnly(dependencies.Order(StringComparer.Ordinal).ToArray())
+                        ReachingWriteAccessIds = access.Kind == HwMemoryAccessKind.Read ? predecessors : Array.Empty<string>(),
+                        DependencePredecessorAccessIds = predecessors
                     });
             }
             reachingWritesByBlock.Add(blockId, reachingWrites);

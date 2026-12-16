@@ -32,11 +32,20 @@ public sealed class StudioSnapshotPublisher(
     private const int MaxTotal = 128 * 1024 * 1024;
     private const int MaxSupplements = 128;
 
-    public async Task<StudioPublicationReceipt> PublishAsync(
+    public Task<StudioPublicationReceipt> PublishAsync(
         StudioCompilerPublicationRequest request, string workspaceRoot,
+        CancellationToken cancellationToken = default) =>
+        PublishWithResultAsync(request, workspaceRoot, static (receipt, _) => receipt, cancellationToken);
+
+    /// <summary>Prepare the caller's result under the publication lock. A failure leaves
+    /// the stable pointer untouched. The result is returned only after atomic commit.</summary>
+    public async Task<TResult> PublishWithResultAsync<TResult>(
+        StudioCompilerPublicationRequest request, string workspaceRoot,
+        Func<StudioPublicationReceipt, IReadOnlyList<StudioArtifactReference>, TResult> prepareResult,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(prepareResult);
         cancellationToken.ThrowIfCancellationRequested();
         if (!ValidName(request.BuildId) || !ValidName(request.ProjectId) ||
             string.IsNullOrWhiteSpace(request.Title) || request.Title.Length > 160 ||
@@ -328,6 +337,10 @@ public sealed class StudioSnapshotPublisher(
             // Includes newly staged snapshots: reject a damaged file before
             // any stable manifest replace. No repair of an existing snapshot.
             await VerifyExistingAsync(finalSnapshot, payloads, cancellationToken);
+            var receipt = new StudioPublicationReceipt(current, finalSnapshot, snapshotDigest,
+                Sha(currentManifestBytes), reused, publicationStatus);
+            var result = prepareResult(receipt, Array.AsReadOnly(currentManifest.Artifacts.ToArray()));
+            cancellationToken.ThrowIfCancellationRequested();
             temporaryManifest = Path.Combine(root.FullName,
                 ".studio-project-" + Guid.NewGuid().ToString("N") + ".tmp");
             await using (FileStream output = new FileStream(temporaryManifest, FileMode.CreateNew,
@@ -341,8 +354,7 @@ public sealed class StudioSnapshotPublisher(
             // The Studio file watcher sees only fully materialized snapshots.
             File.Move(temporaryManifest, current, overwrite: true);
             temporaryManifest = null;
-            return new(current, finalSnapshot, snapshotDigest, Sha(currentManifestBytes),
-                reused, publicationStatus);
+            return result;
         }
         finally
         {

@@ -1,5 +1,11 @@
 # HardwareBridge plan
 
+## [Стратегия 3.0](STRATEGY_V3.md) · E · DEV-06, 07, 15, 20A
+
+1. Связывать каждый узел с конкретным запуском Csc. Для ребра parent → child проверять фактические сохранённые байты reference родителя против /out или /refout ребёнка. В `BindProjectReferenceOutput` это выполняет потоковая проверка длины и SHA-256. Это доказывает совпадение сохранённых данных с заявленным output digest. Факт чтения компилятором требует дополнительного наблюдения.
+2. При нормализации DAG хранить общую зависимость один раз, отдельно от входящих рёбер. Ключ узла включает конфигурацию, TFM и компиляционные входы. Не объединять узлы по одному пути проекта. Сохранять отдельные идентификаторы запусков и отклонять циклы и неоднозначные привязки.
+3. В `CoreHlsSnapshotStoreV1` импорт резервирует run ID, слот и байты до адаптации. При отказе освобождаются незавершённые резервы. Развивать переиспользование закреплённых Roslyn-моделей по lease и инвалидацию зависимых стадий без повторного capture.
+
 ## DEV-06/07/20 · strategy v2.0 · 2026-12-16
 
 Review baseline `5ab3bb0`. The current working tree extends the single-node observation path. The bind command accepts separately supplied observations for referenced projects via `--node-observations`. Each node must match its project digest, configuration, framework, build, run manifest and local staged inventory. The join rejects missing nodes, unused nodes and reused compiler identities. Root and child observations stay on the run lease across root selection. The semantic snapshot digest excludes execution observations.

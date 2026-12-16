@@ -5,7 +5,7 @@
 
 [Пакеты и критерии завершения](roadmap/unified-refactoring/07_EXECUTION_PACKAGES.md) · [Тестовые и регрессионные долги](TEST_TODO.md)
 
-По [сверке стратегии v2.0](roadmap/unified-refactoring/07_EXECUTION_PACKAGES.md) M1 и M2 идут параллельно с основой M3 и M4. DEV-09/10 переведены в P0. DEV-19/20 дополняют M1/M2. DEV-21 охватывает интеграцию CIRCT в production. Выполнение новых маршрутов NotRun.
+По [Стратегии 3.0](roadmap/unified-refactoring/STRATEGY_V3.md) параллельно идут M1–M4. К P0 добавлены DEV-11, 12, 23 и 24. Первыми объединяются CompilationResult и Core Compile Service. Общая Architecture IR связывает logical state, память и функциональные блоки с расписанием. Для DEV-21 нужен маршрут от ограничений Host до проверенного и материализованного расписания CIRCT. Ниже сохраняется история прежних приоритетов.
 
 ## P0
 | ID | Владелец | Реализованная часть | Следующий результат |

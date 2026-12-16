@@ -13,9 +13,13 @@ internal sealed class PackedReceiverAliases
 
     internal IOperation? Resolve(IOperation? operation)
     {
-        while (operation is ILocalReferenceOperation local && values.TryGetValue(local.Local, out var value))
-            operation = value;
-        return operation;
+        while (true)
+        {
+            if (operation is IParenthesizedOperation group) operation = group.Operand;
+            else if (operation is ILocalReferenceOperation local && values.TryGetValue(local.Local, out var value))
+                operation = value;
+            else return operation;
+        }
     }
 
     internal bool IsInitializer(IOperation operation) =>
@@ -40,14 +44,17 @@ internal sealed class PackedReceiverAliases
         foreach (var reference in operations.OfType<ILocalReferenceOperation>())
         {
             token.ThrowIfCancellationRequested();
-            if (!aliases.Contains(reference.Local) || aliases.IsInitializer(reference)) continue;
+            if (!aliases.Contains(reference.Local)) continue;
+            IOperation use = reference;
+            while (use.Parent is IParenthesizedOperation group) use = group;
+            if (aliases.IsInitializer(use)) continue;
             // AnalyzeCore must subsequently bind this exact argument to a recursively
             // admitted state formal. No other use as an argument is transparent.
             if (reference.Parent is IArgumentOperation { Parameter.RefKind: RefKind.None,
                 Parent: IInvocationOperation { TargetMethod.IsStatic: true } }) continue;
-            if (reference.Parent is not { } parent ||
-                !ReferenceEquals(PackedStateLocation.Receiver(parent), reference) &&
-                !(parent is IInvocationOperation call && ReferenceEquals(call.Instance, reference)))
+            if (use.Parent is not { } parent ||
+                !ReferenceEquals(PackedStateLocation.Receiver(parent), use) &&
+                !(parent is IInvocationOperation call && ReferenceEquals(call.Instance, use)))
                 throw new InvalidOperationException("A packed receiver alias cannot be reassigned, passed or returned.");
         }
         return aliases;
