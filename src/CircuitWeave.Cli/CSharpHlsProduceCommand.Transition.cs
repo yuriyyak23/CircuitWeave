@@ -173,7 +173,7 @@ internal sealed partial class CSharpHlsCompileService
                 throw new InvalidDataException("Transition schedule or RTL pin differs from the publication.");
             if (unifiedResult)
                 return compiled.SerializeV1(publication, request, evidence.profileId, producerImageSha256,
-                    producerSourceSnapshotSha256, "transition-design");
+                    producerSourceSnapshotSha256);
             return JsonSerializer.Serialize(new { status = "CandidateOnly", code = "CWHLS0000",
                 publication = receipt.StableManifestPath, studioSnapshot = receipt.SnapshotDigest,
                 snapshotDigest = compiled.SnapshotSha256, hwirSha256 = compiled.HwirSha256,
@@ -181,7 +181,7 @@ internal sealed partial class CSharpHlsCompileService
                 publicationStatus = receipt.Status.ToString(), provenanceSha256 = compiled.ArtifactSha("transition-provenance"),
                 rtlEmitted = rtl is not null, rtlSha256 = rtlPin, independentlyVerified = false });
         }
-        return new(0, CSharpHlsPublicationService.PublishAsync(publication, workspace, requestSha256,
+        return new(0, CSharpHlsPublicationService.PublishAsync(publication, workspace, requestSha256, request.Companion.Sha256,
             "transition-design", digest, PrepareResponse, _token).GetAwaiter().GetResult());
     }
 }

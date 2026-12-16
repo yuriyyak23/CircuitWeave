@@ -7,28 +7,16 @@ namespace CircuitWeave.Cli;
 
 internal sealed record CSharpHlsCompilationResult(
     StudioPublicationReceipt Publication, string RequestSha256, string SnapshotSha256,
-    string HwirSha256, IReadOnlyList<StudioArtifactReference> Artifacts)
+    string HwirSha256, IReadOnlyList<StudioArtifactReference> Artifacts, CSharpHlsDesignIndexV1? Index)
 {
     internal string ArtifactSha(string id) =>
         Artifacts.SingleOrDefault(a => a.Id == id)?.Sha256 ??
         throw new InvalidDataException("Missing publication artifact pin: " + id);
 
     internal string SerializeV1(StudioCompilerPublicationRequest publication, CSharpHlsRequestV2 request,
-        string profile, string producerImageSha256, string producerSourceSnapshotSha256, string selectedArtifactId)
+        string profile, string producerImageSha256, string producerSourceSnapshotSha256)
     {
-        var indexArtifact = publication.Supplements!.Single(a => a.Id == "csharp-hls-design-index");
-        var index = CSharpHlsDesignIndexCodecV1.Parse(indexArtifact.Bytes);
-        var selected = index.Roots.Single(r => r.RootId == index.DefaultRootId);
-        if (index.SnapshotSha256 != SnapshotSha256 || index.CompanionSha256 != request.Companion.Sha256 ||
-            selected.DesignArtifactId != selectedArtifactId || selected.CanonicalHwirSha256 != HwirSha256 ||
-            ArtifactSha(indexArtifact.Id) != CSharpHlsDesignIndexCodecV1.Sha256(indexArtifact.Bytes))
-            throw new InvalidDataException("Compilation result and published design index disagree.");
-        foreach (var root in index.Roots)
-        {
-            if (root.DesignArtifactId is { } design && ArtifactSha(design) != root.DesignArtifactSha256 ||
-                root.RtlArtifactId is { } rtl && ArtifactSha(rtl) != root.RtlArtifactSha256)
-                throw new InvalidDataException("Compilation result contains an unbound design or RTL artifact.");
-        }
+        var index = Index ?? throw new InvalidDataException("A versioned compilation result requires a design index.");
         var bytes = JsonSerializer.SerializeToUtf8Bytes(new
         {
             schema = "circuitweave.csharp-hls-compilation-result/v1",
@@ -56,19 +44,41 @@ internal sealed record CSharpHlsCompilationResult(
 internal static class CSharpHlsPublicationService
 {
     internal static Task<TResult> PublishAsync<TResult>(StudioCompilerPublicationRequest publication,
-        string workspace, string requestSha256, string hwirArtifactId, string hwirSha256,
+        string workspace, string requestSha256, string companionSha256, string hwirArtifactId, string hwirSha256,
         Func<CSharpHlsCompilationResult, TResult> prepare, CancellationToken token = default)
     {
         if (publication.SourceDigest is not { Length: 64 } snapshot ||
             requestSha256.Length != 64 || !requestSha256.All(Uri.IsHexDigit))
             throw new InvalidDataException("Missing compilation identity.");
+        var indexArtifact = publication.Supplements?.SingleOrDefault(a => a.Id == "csharp-hls-design-index");
+        var index = indexArtifact is null ? null : CSharpHlsDesignIndexCodecV1.Parse(indexArtifact.Bytes);
+        string? indexSha256 = indexArtifact is null ? null : CSharpHlsDesignIndexCodecV1.Sha256(indexArtifact.Bytes);
         return new StudioSnapshotPublisher().PublishWithResultAsync(publication, Path.GetFullPath(workspace),
             (receipt, artifacts) =>
             {
-                var result = new CSharpHlsCompilationResult(receipt, requestSha256, snapshot, hwirSha256, artifacts);
+                var result = new CSharpHlsCompilationResult(receipt, requestSha256, snapshot, hwirSha256, artifacts, index);
                 if (!string.Equals(result.ArtifactSha(hwirArtifactId), hwirSha256, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException("Selected HWIR differs from the publication artifact.");
+                if (index is not null && indexSha256 is not null)
+                    VerifyIndex(result, index, indexSha256,
+                        companionSha256, hwirArtifactId);
                 return prepare(result);
             }, token);
+    }
+
+    private static void VerifyIndex(CSharpHlsCompilationResult result, CSharpHlsDesignIndexV1 index,
+        string indexSha256, string companionSha256, string hwirArtifactId)
+    {
+        var selected = index.Roots.Single(r => r.RootId == index.DefaultRootId);
+        if (index.SnapshotSha256 != result.SnapshotSha256 || index.CompanionSha256 != companionSha256 ||
+            selected.DesignArtifactId != hwirArtifactId || selected.CanonicalHwirSha256 != result.HwirSha256 ||
+            result.ArtifactSha("csharp-hls-design-index") != indexSha256)
+            throw new InvalidDataException("Compilation result and published design index disagree.");
+        foreach (var root in index.Roots)
+        {
+            if (root.DesignArtifactId is { } design && result.ArtifactSha(design) != root.DesignArtifactSha256 ||
+                root.RtlArtifactId is { } rtl && result.ArtifactSha(rtl) != root.RtlArtifactSha256)
+                throw new InvalidDataException("Compilation result contains an unbound design or RTL artifact.");
+        }
     }
 }
