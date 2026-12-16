@@ -12,33 +12,41 @@ internal sealed record CSharpHlsScheduledArchitecture(string ProblemDigest, long
     IReadOnlyList<ScheduleResourceCapacity> Resources,
     IReadOnlyList<ScheduledRootBinding> Roots, IReadOnlyList<ScheduleAssignment> Assignments);
 
-internal sealed record CSharpHlsCompilationResult(
-    StudioPublicationReceipt Publication, string RequestSha256, string SnapshotSha256,
-    string HwirSha256, IReadOnlyList<StudioArtifactReference> Artifacts, CSharpHlsDesignIndexV1? Index)
+internal abstract record HlsProfileResult(string ProfileId);
+internal sealed record ScalarProfileResult(string Id) : HlsProfileResult(Id);
+internal sealed record ClockedProfileResult(string Id, CSharpHlsScheduledArchitecture? Architecture,
+    HardwareVariantResult? Variant) : HlsProfileResult(Id);
+
+// Only the transport adapter knows the Studio receipt and design-index wire format.
+internal sealed record CSharpHlsCompilationResult(CompilationResult<HlsProfileResult> Domain,
+    StudioPublicationReceipt Publication, CSharpHlsDesignIndexV1? Index)
 {
     internal const string SchemaV1 = "circuitweave.csharp-hls-compilation-result/v1";
-
-    internal string ArtifactSha(string id) =>
-        Artifacts.SingleOrDefault(a => a.Id == id)?.Sha256 ??
-        throw new InvalidDataException("Missing publication artifact pin: " + id);
-
+    internal string SnapshotSha256 => Domain.SnapshotSha256;
+    internal string RequestSha256 => Domain.RequestSha256;
+    internal string HwirSha256 => Domain.HwirSha256 ?? throw new InvalidDataException("Missing HWIR.");
+    internal string ArtifactSha(string id) => Domain.ArtifactSha(id);
     internal object ProvenancePointer(string schema, string artifactId)
     {
-        var artifact = Artifacts.SingleOrDefault(a => a.Id == artifactId);
-        if (artifact?.Kind != StudioArtifactKind.CandidateRunProvenance)
+        var artifact = Domain.Artifacts.SingleOrDefault(a => a.Id == artifactId);
+        if (artifact?.Kind != nameof(StudioArtifactKind.CandidateRunProvenance))
             throw new InvalidDataException("Missing publication provenance artifact: " + artifactId);
         return new { schema, artifactId, sha256 = artifact.Sha256 };
     }
 
-    internal string SerializeV1(StudioCompilerPublicationRequest publication, CSharpHlsRequestV2 request,
-        string profile, string producerImageSha256, string producerSourceSnapshotSha256,
-        CSharpHlsScheduledArchitecture? scheduledArchitecture = null, JsonElement? producerReceipt = null)
+    internal string SerializeV1(CSharpHlsRequestV2 request,
+        string producerImageSha256, string producerSourceSnapshotSha256,
+        JsonElement? producerReceipt = null)
     {
         var index = Index ?? throw new InvalidDataException("A versioned compilation result requires a design index.");
+        if (Domain.Outcome != CompilerOutcome.CandidateOnly || Domain.ManifestSha256 != Publication.ManifestSha256 ||
+            (Domain.Profile is ScalarProfileResult) != producerReceipt.HasValue)
+            throw new InvalidDataException("Candidate profile, receipt or publication identity mismatch.");
+        var scheduledArchitecture = (Domain.Profile as ClockedProfileResult)?.Architecture;
         var bytes = JsonSerializer.SerializeToUtf8Bytes(new
         {
             schema = SchemaV1,
-            status = "CandidateOnly", code = "CWHLS0000", profileId = profile,
+            status = Domain.Outcome.ToString(), code = "CWHLS0000", profileId = Domain.Profile.ProfileId,
             requestSha256 = RequestSha256, snapshotSha256 = SnapshotSha256,
             captureSha256 = request.CaptureSha256, companionSha256 = index.CompanionSha256,
             producerImageSha256, producerSourceSnapshotSha256,
@@ -46,8 +54,8 @@ internal sealed record CSharpHlsCompilationResult(
             independentlyVerified = false, publication = Publication.StableManifestPath,
             manifestSha256 = Publication.ManifestSha256, studioSnapshot = Publication.SnapshotDigest,
             publicationStatus = Publication.Status.ToString(), defaultRootId = index.DefaultRootId,
-            hwirSha256 = HwirSha256, scheduleSha256 = Artifacts.SingleOrDefault(a => a.Id == "retained-schedule")?.Sha256,
-            constraintsSha256 = Artifacts.SingleOrDefault(a => a.Id == "schedule-constraints")?.Sha256,
+            hwirSha256 = HwirSha256, scheduleSha256 = Domain.Artifacts.SingleOrDefault(a => a.Id == "retained-schedule")?.Sha256,
+            constraintsSha256 = Domain.Artifacts.SingleOrDefault(a => a.Id == "schedule-constraints")?.Sha256,
             scheduledArchitecture, producerReceipt,
             publicationEvidence = producerReceipt is null ? null : ProvenancePointer(
                 CSharpHlsPublicationEvidenceCodecV3.Schema, CSharpHlsPublicationEvidenceCodecV3.ArtifactId),
@@ -55,9 +63,9 @@ internal sealed record CSharpHlsCompilationResult(
                 CSharpHlsAtomicProducerReceiptCodecV5.Schema, CSharpHlsAtomicProducerReceiptCodecV5.ArtifactId),
             roots = index.Roots.Select(r => new { r.RootId, r.Status, r.Code, r.SymbolIdentitySha256,
                 r.DesignArtifactId, r.DesignArtifactSha256, r.RtlStatus, r.RtlArtifactId, r.RtlArtifactSha256 }),
-            stages = publication.Stages.Select(s => new { stage = s.Stage.ToString(), status = s.Status.ToString(), s.Message }),
-            artifacts = Artifacts.OrderBy(a => a.Id, StringComparer.Ordinal).Select(a =>
-                new { a.Id, kind = a.Kind.ToString(), a.RelativePath, a.ByteLength, a.Sha256 })
+            stages = Domain.Stages.Select(s => new { stage = s.Stage.ToString(), status = s.Status.ToString(), s.Message }),
+            artifacts = Domain.Artifacts.OrderBy(a => a.Id, StringComparer.Ordinal).Select(a =>
+                new { a.Id, kind = a.Kind, a.RelativePath, a.ByteLength, a.Sha256 })
         }, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
         // The CLI terminates the JSON record with a newline inside the stdout budget.
         if (bytes.Length > CSharpHlsProducerReceiptContractV1.MaximumBytes - Encoding.UTF8.GetByteCount(Environment.NewLine))
@@ -70,7 +78,7 @@ internal static class CSharpHlsPublicationService
 {
     internal static Task<TResult> PublishAsync<TResult>(StudioCompilerPublicationRequest publication,
         string workspace, string requestSha256, string companionSha256, string hwirArtifactId, string hwirSha256,
-        Func<CSharpHlsCompilationResult, TResult> prepare, CancellationToken token = default)
+        HlsProfileResult profile, Func<CSharpHlsCompilationResult, TResult> prepare, CancellationToken token = default)
     {
         if (publication.SourceDigest is not { Length: 64 } snapshot ||
             requestSha256.Length != 64 || !requestSha256.All(Uri.IsHexDigit))
@@ -81,7 +89,15 @@ internal static class CSharpHlsPublicationService
         return new StudioSnapshotPublisher().PublishWithResultAsync(publication, Path.GetFullPath(workspace),
             (receipt, artifacts) =>
             {
-                var result = new CSharpHlsCompilationResult(receipt, requestSha256, snapshot, hwirSha256, artifacts, index);
+                var variant = (profile as ClockedProfileResult)?.Variant;
+                var domain = new CompilationResult<HlsProfileResult>(
+                    variant?.Invocation ?? Guid.NewGuid(), requestSha256, snapshot, hwirSha256,
+                    CompilerOutcome.CandidateOnly, [.. publication.ValidatedDesign.Diagnostics],
+                    [.. publication.Stages], [.. artifacts.Select(a => new CompilerArtifact(a.Id, a.Kind.ToString(),
+                        a.RelativePath, a.ByteLength ?? throw new InvalidDataException("Missing artifact length."),
+                        a.Sha256 ?? throw new InvalidDataException("Missing artifact digest.")))],
+                    receipt.ManifestSha256, profile);
+                var result = new CSharpHlsCompilationResult(domain, receipt, index);
                 if (!string.Equals(result.ArtifactSha(hwirArtifactId), hwirSha256, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException("Selected HWIR differs from the publication artifact.");
                 if (index is not null && indexSha256 is not null)
@@ -98,9 +114,9 @@ internal static class CSharpHlsPublicationService
         if (index.SnapshotSha256 != result.SnapshotSha256 || index.CompanionSha256 != companionSha256 ||
             selected.DesignArtifactId != hwirArtifactId || selected.CanonicalHwirSha256 != result.HwirSha256)
             throw new InvalidDataException("Compilation result and published design index disagree.");
-        var artifacts = result.Artifacts.ToDictionary(a => a.Id, StringComparer.Ordinal);
+        var artifacts = result.Domain.Artifacts.ToDictionary(a => a.Id, StringComparer.Ordinal);
         bool Matches(string id, StudioArtifactKind kind, string? sha) =>
-            artifacts.TryGetValue(id, out var artifact) && artifact.Kind == kind && artifact.Sha256 == sha;
+            artifacts.TryGetValue(id, out var artifact) && artifact.Kind == kind.ToString() && artifact.Sha256 == sha;
         if (!Matches("csharp-hls-design-index", StudioArtifactKind.CandidateRunProvenance, indexSha256))
             throw new InvalidDataException("Compilation result and published design index disagree.");
         foreach (var root in index.Roots)

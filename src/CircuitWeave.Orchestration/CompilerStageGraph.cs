@@ -21,6 +21,28 @@ public sealed class HardwareSemanticGraph
         BirId = CompilerStageGraph.Hash("bir", new { SemanticId, Bodies = sources.Select(s => s.Projection!.BehavioralDigest) });
     }
 
+    // Keep only the last composed problem. A graph never owns solver evidence or
+    // publication state. Alternating variants still share the expensive Roslyn projection.
+    private readonly object _gate = new();
+    private (string Key, PreparedHardwareSchedule Problem)? _prepared;
+
+    internal async Task<PreparedHardwareSchedule> PrepareAsync(HardwareSchedulingStages stages,
+        HardwareScheduleRequest constraints, CompilerStageKey architecture, CancellationToken token)
+    {
+        // The legacy joint-result certificate also binds the specific request envelope.
+        string key = CompilerStageGraph.Hash("composition", new { architecture.Digest, constraints.RequestSha256 });
+        token.ThrowIfCancellationRequested();
+        lock (_gate)
+            if (_prepared is { } hit && hit.Key == key) return hit.Problem;
+        var prepared = await stages.PrepareAsync(this, constraints, token).ConfigureAwait(false);
+        lock (_gate)
+        {
+            token.ThrowIfCancellationRequested();
+            _prepared = (key, prepared);
+        }
+        return prepared;
+    }
+
     public string InputsId { get; }
     public string SemanticId { get; }
     public string BirId { get; }

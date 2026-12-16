@@ -819,7 +819,7 @@ internal sealed partial class CSharpHlsCompileService
                     throw new InvalidDataException("CWHLS2003: Producer receipt size changed after publication preflight.");
                 using JsonDocument receiptDocument = JsonDocument.Parse(receiptBytes);
                 if (unifiedResult)
-                    return compiled.SerializeV1(publication, request, request.ProfileId, producerImageSha256,
+                    return compiled.SerializeV1(request, producerImageSha256,
                         producerSourceSnapshotSha256, producerReceipt: receiptDocument.RootElement);
                 return JsonSerializer.Serialize(new { status = "CandidateOnly", code = "CWHLS0000",
                 snapshotDigest = compiled.SnapshotSha256, hwirSha256 = compiled.HwirSha256,
@@ -833,7 +833,7 @@ internal sealed partial class CSharpHlsCompileService
                 rtlEmitted = anyRtlCandidate || rtlAttempt.IsolationCandidateStatus == "CandidateOnly" });
             }
             return new(CompilerOutcome.CandidateOnly, await CSharpHlsPublicationService.PublishAsync(publication, inputSpec.Workspace, requestSha256, request.Companion.Sha256,
-                selectedEvidenceRoot.DesignArtifactId!, Sha(hwir), PrepareResponse, _token).ConfigureAwait(false));
+                selectedEvidenceRoot.DesignArtifactId!, Sha(hwir), new ScalarProfileResult(request.ProfileId), PrepareResponse, _token).ConfigureAwait(false));
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or JsonException)
         {
