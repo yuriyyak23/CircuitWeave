@@ -483,7 +483,7 @@ internal sealed partial class CSharpHlsCompileService
                         _token).ConfigureAwait(false))
                     {
                         if (item.Outcome != CompilerOutcome.CandidateOnly || item.Profile.Candidate is null)
-                            return new(CompilerOutcome.Refused, JsonSerializer.Serialize(new { status = "Refused",
+                            return new(item.Outcome == CompilerOutcome.BackendFailed ? item.Outcome : CompilerOutcome.Refused, JsonSerializer.Serialize(new { status = "Refused",
                                 code = "CWHLS2018", diagnostics = item.Diagnostics, snapshotDigest = parsed.SnapshotDigest }));
                         results.Add(item);
                     }
@@ -529,7 +529,7 @@ internal sealed partial class CSharpHlsCompileService
                     return new(CompilerOutcome.CandidateOnly, Encoding.UTF8.GetString(payload));
                 }
                 if (variant.Outcome != CompilerOutcome.CandidateOnly || variant.Profile.Candidate is not { } candidate)
-                    return new(CompilerOutcome.Refused, JsonSerializer.Serialize(new { status = "Refused", code = "CWHLS2018",
+                    return new(variant.Outcome == CompilerOutcome.BackendFailed ? variant.Outcome : CompilerOutcome.Refused, JsonSerializer.Serialize(new { status = "Refused", code = "CWHLS2018",
                         diagnostics = variant.Diagnostics, snapshotDigest = parsed.SnapshotDigest }));
                 if (automatic || resume is not null)
                 {

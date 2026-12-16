@@ -86,12 +86,12 @@ public sealed class HardwareCompiler
                 artifacts.Add(new("transition-rtl", "SystemVerilog", "transition.sv", candidate.RtlLength, rtl));
         }
         return new(run, request, snapshot, candidate?.HwirSha256,
-            candidate is null ? CompilerOutcome.Refused : CompilerOutcome.CandidateOnly, result.Diagnostics,
-            Stages(candidate is null ? input.Validation with { Accepted = false } : input.Validation,
-                candidate?.RtlSha256 is not null), artifacts.ToImmutable(), null, result);
+            result.Outcome, result.Diagnostics,
+            Stages(result.Outcome == CompilerOutcome.Refused ? input.Validation with { Accepted = false } : input.Validation,
+                candidate?.RtlSha256 is not null, result.Outcome == CompilerOutcome.BackendFailed), artifacts.ToImmutable(), null, result);
     }
 
-    private static ImmutableArray<CompilationStageRecord> Stages(HwValidationResult? validation, bool rtl) =>
+    private static ImmutableArray<CompilationStageRecord> Stages(HwValidationResult? validation, bool rtl, bool backendFailed = false) =>
         [.. Enum.GetValues<CompilationStage>().Select(step =>
         {
             var status = step switch
@@ -101,6 +101,7 @@ public sealed class HardwareCompiler
                 CompilationStage.HardwareIrValidation when validation is not null =>
                     validation.Accepted && validation.Validated is not null
                         ? CompilationStageStatus.Completed : CompilationStageStatus.Refused,
+                CompilationStage.RtlEmission when backendFailed => CompilationStageStatus.Refused,
                 CompilationStage.RtlEmission when rtl => CompilationStageStatus.Completed,
                 _ => CompilationStageStatus.NotRun
             };

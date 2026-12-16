@@ -8,7 +8,11 @@ using CircuitWeave.ToolBridge;
 namespace CircuitWeave.Orchestration;
 
 public sealed record ClockedCompilationRequest(HwValidationResult Validation, bool EmitCandidateRtl);
-public sealed record ClockedCompilationOutcome(ClockedCandidate? Candidate, ImmutableArray<HwDiagnostic> Diagnostics);
+public sealed record ClockedCompilationOutcome(ClockedCandidate? Candidate, ImmutableArray<HwDiagnostic> Diagnostics)
+{
+    public CompilerOutcome Outcome { get; internal init; } =
+        Candidate is null ? CompilerOutcome.Refused : CompilerOutcome.CandidateOnly;
+}
 
 /// <summary>A candidate owns its exact bytes. No backend result conveys proof or publication authority.</summary>
 public sealed class ClockedCandidate
@@ -121,12 +125,22 @@ public sealed class HardwareClockedCompilation(IManagedWorkScheduler managedWork
             ct.ThrowIfCancellationRequested();
             if (!request.EmitCandidateRtl)
                 return new ClockedCompilationOutcome(snapshot, [.. check.Diagnostics]);
-            var rtl = Encoding.UTF8.GetBytes(emitSystemVerilog(frozen));
-            ct.ThrowIfCancellationRequested();
-            if (rtl.Length == 0)
-                throw new InvalidDataException("Clocked emission returned an empty candidate.");
-            return new ClockedCompilationOutcome(snapshot.WithRtl(rtl),
-                [.. check.Diagnostics]);
+            try
+            {
+                var rtl = Encoding.UTF8.GetBytes(emitSystemVerilog(frozen));
+                ct.ThrowIfCancellationRequested();
+                if (rtl.Length == 0)
+                    throw new InvalidDataException("Clocked emission returned an empty candidate.");
+                return new ClockedCompilationOutcome(snapshot.WithRtl(rtl), [.. check.Diagnostics]);
+            }
+            catch (Exception ex) when (ex is InvalidDataException or InvalidOperationException or
+                ArgumentException or IOException or NotSupportedException)
+            {
+                ct.ThrowIfCancellationRequested();
+                return new ClockedCompilationOutcome(null,
+                    [.. check.Diagnostics, new("HWI0304", HwDiagnosticSeverity.Error, ex.Message)])
+                    { Outcome = CompilerOutcome.BackendFailed };
+            }
         }, token);
     }
 }

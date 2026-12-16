@@ -83,6 +83,7 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
                 request.StopAfter == CompilerStep.Rtl && !request.EmitRtl ||
                 request.StopAfter is not (CompilerStep.Bir or CompilerStep.Architecture) &&
                     request.Certificate is null && solve is null && resumeScheduleSha256 is null ||
+                request.Certificate is not null && solve is not null ||
                 resumeScheduleSha256 is not null && (store is null || solve is not null || request.Certificate is not null ||
                     !Pin(resumeScheduleSha256) || request.StopAfter is CompilerStep.Bir or CompilerStep.Architecture))
                 throw new InvalidDataException("Expected pinned inputs, complete variant context and one schedule source.");
@@ -135,7 +136,15 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
                 : new HwValidationResult(true, reopened, reopened.Diagnostics);
             var compiled = await clocked.CompileAsync(new(validation, request.EmitRtl && request.StopAfter != CompilerStep.Hwir), token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
-            if (compiled.Candidate is not { } candidate) return Refused(compiled.Diagnostics);
+            if (compiled.Candidate is not { } candidate)
+            {
+                if (compiled.Outcome != CompilerOutcome.BackendFailed) return Refused(compiled.Diagnostics);
+                return Refused(compiled.Diagnostics) with
+                {
+                    Outcome = CompilerOutcome.BackendFailed,
+                    Stages = Status(stages, refused: false, backendFailed: true)
+                };
+            }
             graph.RememberMaterialization(materialization, candidate, token);
             stages = stages.Add(CompilerStep.Hwir, new { candidate.HwirSha256, plan.LatencyCycles }, CompilerStep.Architecture, CompilerStep.Schedule);
             if (candidate.RtlSha256 is not null)
@@ -164,16 +173,17 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
         }
     }
 
-    private static ImmutableArray<CompilationStageRecord> Status(CompilerStageGraph stages, bool refused) =>
+    private static ImmutableArray<CompilationStageRecord> Status(CompilerStageGraph stages, bool refused, bool backendFailed = false) =>
         [.. Enum.GetValues<CompilationStage>().Select(stage =>
         {
             var status = stage switch
             {
                 CompilationStage.SourceAdmission or CompilationStage.SymbolResolution => CompilationStageStatus.Completed,
-                CompilationStage.HardwareIrValidation when stages.Keys.Any(k => k.Step == CompilerStep.Hwir)
+                CompilationStage.HardwareIrValidation when backendFailed || stages.Keys.Any(k => k.Step == CompilerStep.Hwir)
                     => CompilationStageStatus.Completed,
                 CompilationStage.HardwareIrValidation when refused && stages.Keys.Any(k => k.Step == CompilerStep.Schedule)
                     => CompilationStageStatus.Refused,
+                CompilationStage.RtlEmission when backendFailed => CompilationStageStatus.Refused,
                 CompilationStage.RtlEmission when stages.Keys.Any(k => k.Step == CompilerStep.Rtl)
                     => CompilationStageStatus.Completed,
                 _ => CompilationStageStatus.NotRun

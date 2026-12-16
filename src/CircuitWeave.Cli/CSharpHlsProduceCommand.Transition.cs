@@ -21,7 +21,7 @@ internal sealed partial class CSharpHlsCompileService
     {
         var outcome = await compiler.CompileAsync(new ClockedCompilationRequest(validation, emitClocked), _token).ConfigureAwait(false);
         if (outcome.Profile.Candidate is not { } candidate)
-            return new(CompilerOutcome.Refused, JsonSerializer.Serialize(new { status = "Refused", code = "CWHLS2018",
+            return new(outcome.Outcome, JsonSerializer.Serialize(new { status = "Refused", code = "CWHLS2018",
                 diagnostics = outcome.Diagnostics, snapshotDigest = parsed.SnapshotDigest }));
         return await PublishTransitionAsync(candidate, transition, writes, request, parsed, requestSha256,
             producerImageSha256, producerSourceSnapshotSha256, workspace, captureSupplements,
