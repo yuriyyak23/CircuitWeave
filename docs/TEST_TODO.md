@@ -18,6 +18,8 @@
 
 ## Журнал передачи
 
+- T04, T05, T06 · Core 2e32b03e, HB 93ffb208 · заняты для проверки async compile, publication и конкурентного отзыва lease.
+
 После проверки добавить строку с ID, ревизиями и локальными изменениями, входными SHA, способом запуска, результатом, путём к первичным данным и незакрытым риском. Passed относится к указанному запуску. IndependentlyVerified требует независимого источника подтверждения. При Blocked указывать препятствие и стадию.
 
 - T04 · Core 0bef0bf7 + локальные изменения · Частично проверено. Roslyn emit в памяти, tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CompilationReuseChecks.cs (SHA-256 dfb1a28e1ffa58fc293ab0931e2b6ec684596092aeb0d0aade2897b7a5353b4a). Прошли восемь вызовов Compile с одним набором входов, два метода, изоляция другого набора, отмена до и после заполнения кеша. Отдельно проверить Csc v2, граф ProjectReference, отмену ожидающего и повтор после отказа владельца. HB lease не проверялся.
@@ -36,4 +38,4 @@
 
 
 - AD-06 · HB 11c1088d + локальные изменения. Release/Dispose отзывает lease немедленно; retained bytes остаются, пока CreateRequest использует snapshot. Roslyn emit 10 syntax trees, 444416 bytes прошёл. Concurrent replay и SDK build NotRun.
-- AD-01/04 · Core 50f791b5 + локальные изменения. CompilationResult/v1 scheduledArchitecture содержит per-root inputs/outputs, timing, resources, problemDigest и certificate assignments. Проверка mutation artifact kind/SHA выполняется. Studio consumer отсутствует, интеграционный reader NotRun.
+- AD-01/04 · Core 50f791b5 + локальные изменения. CompilationResult/v1 scheduledArchitecture содержит per-root inputs/outputs, timing, resources, problemDigest и certificate assignments. Core 887167e8 + локальные изменения. Roslyn emit CLI прошёл. CompileServiceChecks отклонил ссылку RTL на HWIR с совпадающим SHA и подтвердил сохранение manifest. Сквозная scheduled-публикация и reader Studio NotRun.

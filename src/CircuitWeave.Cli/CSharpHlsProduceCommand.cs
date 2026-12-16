@@ -10,7 +10,7 @@ internal static class CSharpHlsProduceCommand
         out int line, out int column) =>
         CSharpHlsCompileService.TryFindUniqueResultAssignment(rtlText, out moduleName, out line, out column);
 
-    public static int Run(string[] args)
+    public static async Task<int> RunAsync(string[] args)
     {
         if (args.Length < 8 || args.Length % 2 != 0 || args[0] != "csharp-hls" || args[1] != "produce" ||
             args[2] != "--request" || args[4] != "--request-sha256" || args[6] != "--workspace")
@@ -36,8 +36,8 @@ internal static class CSharpHlsProduceCommand
         Console.CancelKeyPress += Cancel;
         try
         {
-            var response = CSharpHlsCompileService.Compile(
-                new(args[3], args[5], args[7], optional), cancellation.Token);
+            var response = await CSharpHlsCompileService.CompileAsync(
+                new(args[3], args[5], args[7], optional), cancellation.Token).ConfigureAwait(false);
             (response.StandardError ? Console.Error : Console.Out).WriteLine(response.Payload ?? Usage);
             return response.ExitCode;
         }

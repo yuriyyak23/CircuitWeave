@@ -24,7 +24,7 @@ internal sealed record CSharpHlsCompilationResult(
 
     internal string SerializeV1(StudioCompilerPublicationRequest publication, CSharpHlsRequestV2 request,
         string profile, string producerImageSha256, string producerSourceSnapshotSha256,
-        CSharpHlsScheduledArchitecture? scheduledArchitecture = null)
+        CSharpHlsScheduledArchitecture? scheduledArchitecture = null, JsonElement? producerReceipt = null)
     {
         var index = Index ?? throw new InvalidDataException("A versioned compilation result requires a design index.");
         var bytes = JsonSerializer.SerializeToUtf8Bytes(new
@@ -39,7 +39,7 @@ internal sealed record CSharpHlsCompilationResult(
             manifestSha256 = Publication.ManifestSha256, studioSnapshot = Publication.SnapshotDigest,
             publicationStatus = Publication.Status.ToString(), defaultRootId = index.DefaultRootId,
             hwirSha256 = HwirSha256, scheduleSha256 = Artifacts.SingleOrDefault(a => a.Id == "retained-schedule")?.Sha256,
-            scheduledArchitecture,
+            scheduledArchitecture, producerReceipt,
             roots = index.Roots.Select(r => new { r.RootId, r.Status, r.Code, r.SymbolIdentitySha256,
                 r.DesignArtifactId, r.DesignArtifactSha256, r.RtlStatus, r.RtlArtifactId, r.RtlArtifactSha256 }),
             stages = publication.Stages.Select(s => new { stage = s.Stage.ToString(), status = s.Status.ToString(), s.Message }),

@@ -173,7 +173,7 @@ internal sealed partial class CSharpHlsCompileService
         }
     }
 
-    internal static CSharpHlsCompileResponse Compile(CSharpHlsCompileInput input, CancellationToken token)
+    internal static async Task<CSharpHlsCompileResponse> CompileAsync(CSharpHlsCompileInput input, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var optional = new Dictionary<string, string>(input.Options, StringComparer.Ordinal);
@@ -182,10 +182,25 @@ internal sealed partial class CSharpHlsCompileService
                     "--capture-receipt" or "--capture-receipt-sha256" or "--packed-state" or "--packed-state-sha256" or "--schedule" or "--schedule-sha256" or "--clocked-rtl" or "--prototype-rtl-profile" or "--prototype-rtl-profile-sha256" or "--prototype-rtl-run-id" or
                     "--result-format" or "--source-display-root" or "--schedule-circt" or "--validation-mode" or "--run-policy-session" or "--run-policy-result")))
             return new(2, null, true);
-        return new CSharpHlsCompileService(token).Execute(input, optional);
+        return await new CSharpHlsCompileService(token).ExecuteAsync(input, optional).ConfigureAwait(false);
     }
 
-    private CSharpHlsCompileResponse Execute(CSharpHlsCompileInput inputSpec, Dictionary<string, string> optional)
+    private static async Task<byte[]> ReadRequestAsync(string path, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        using var input = new FileStream(Path.GetFullPath(path), FileMode.Open, FileAccess.Read, FileShare.Read,
+            bufferSize: 64 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
+        long length = input.Length;
+        if (length is < 1 or > CSharpHlsRequestReaderV2.MaxRequestBytes)
+            throw new InvalidDataException("Request exceeds its wire budget.");
+        byte[] bytes = new byte[(int)length];
+        await input.ReadExactlyAsync(bytes, token).ConfigureAwait(false);
+        if (await input.ReadAsync(new byte[1], token).ConfigureAwait(false) != 0)
+            throw new InvalidDataException("Request grew during read.");
+        return bytes;
+    }
+
+    private async Task<CSharpHlsCompileResponse> ExecuteAsync(CSharpHlsCompileInput inputSpec, Dictionary<string, string> optional)
     {
         bool unifiedResult = optional.TryGetValue("--result-format", out string? format);
         if (unifiedResult && format != "compilation-v1")
@@ -232,13 +247,7 @@ internal sealed partial class CSharpHlsCompileService
         }
         try
         {
-            string path = Path.GetFullPath(inputSpec.RequestPath);
-            using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-            if (input.Length is < 1 or > CSharpHlsRequestReaderV2.MaxRequestBytes)
-                throw new InvalidDataException("Request exceeds its wire budget.");
-            byte[] bytes = new byte[(int)input.Length];
-            input.ReadExactly(bytes);
-            if (input.ReadByte() != -1) throw new InvalidDataException("Request grew during read.");
+            byte[] bytes = await ReadRequestAsync(inputSpec.RequestPath, _token).ConfigureAwait(false);
             _token.ThrowIfCancellationRequested();
             CSharpHlsRequestResultV2 parsed = CSharpHlsRequestReaderV2.ReadForProduction(bytes, inputSpec.RequestSha256, out var transition);
             if (parsed.Status != "Ready" || parsed.Inputs is null || parsed.Request is null)
@@ -290,8 +299,8 @@ internal sealed partial class CSharpHlsCompileService
                 var validation = new BoundedRoslynHardwareFrontend(parsed.Inputs).ExtractBoundedRam(
                     ram.ToSource(request), request.Intent.ModuleName, request.Intent.SemanticId,
                     ram.ClockPort, ram.ReadDataPort, ram.InitialBytes, toolchain, _token);
-                return PublishTransition(validation, null, [], request, parsed, requestSha256,
-                    producerImageSha256, producerSourceSnapshotSha256, inputSpec.Workspace, emit, captureSupplements, unifiedResult);
+                return await PublishTransitionAsync(validation, null, [], request, parsed, requestSha256,
+                    producerImageSha256, producerSourceSnapshotSha256, inputSpec.Workspace, emit, captureSupplements, unifiedResult).ConfigureAwait(false);
             }
             if (parsed.PackedTransition is { } direct)
             {
@@ -307,8 +316,8 @@ internal sealed partial class CSharpHlsCompileService
                     request.SourceIdentity.Repository, request.SourceIdentity.Commit, out var directWrites, _token,
                     registerControls: direct.RegisterControls, returnPort: direct.ReturnPort,
                     expectedReturnType: request.Root.ReturnType);
-                return PublishTransition(validation, null, directWrites, request, parsed, requestSha256,
-                    producerImageSha256, producerSourceSnapshotSha256, inputSpec.Workspace, emit, captureSupplements, unifiedResult);
+                return await PublishTransitionAsync(validation, null, directWrites, request, parsed, requestSha256,
+                    producerImageSha256, producerSourceSnapshotSha256, inputSpec.Workspace, emit, captureSupplements, unifiedResult).ConfigureAwait(false);
             }
             byte[] companionBytes = Convert.FromBase64String(request.Companion.Base64);
             CSharpHlsCompanionSetV1 companionSet = parsed.Companions ??
@@ -353,8 +362,8 @@ internal sealed partial class CSharpHlsCompileService
                 if (isolatedRtl) throw new InvalidDataException("Prototype CIRCT isolation supports scalar requests only.");
                 var clocked = new BoundedRoslynHardwareFrontend(parsed.Inputs).ExtractClockedTransition(
                     transition, companionSet, resolution, selectedRoot.RootId, toolchain, out var writes, _token, packedState: packed);
-                return PublishTransition(clocked, transition, writes, request, parsed, requestSha256,
-                    producerImageSha256, producerSourceSnapshotSha256, inputSpec.Workspace, emitClocked, captureSupplements, unifiedResult);
+                return await PublishTransitionAsync(clocked, transition, writes, request, parsed, requestSha256,
+                    producerImageSha256, producerSourceSnapshotSha256, inputSpec.Workspace, emitClocked, captureSupplements, unifiedResult).ConfigureAwait(false);
             }
             HardwareBindingEntry binding = selectedBinding;
             HardwareSourceRequest sourceRequest = parsed.Inputs.CreateRequest(toolchain, parsed.RootSelector!);
@@ -382,8 +391,8 @@ internal sealed partial class CSharpHlsCompileService
                     if (!OperatingSystem.IsLinux() || !Path.IsPathFullyQualified(toolDirectory) ||
                         !Path.IsPathFullyQualified(inputSpec.Workspace) || !Directory.Exists(inputSpec.Workspace))
                         throw new InvalidDataException("CIRCT scheduling needs a pinned Linux tool directory and absolute workspace.");
-                    var plan = CSharpHlsScheduling.ScheduleProblemAsync(graph.Problem, toolDirectory,
-                        inputSpec.Workspace, dedicatedPipeline: true, cancellationToken: _token).GetAwaiter().GetResult();
+                    var plan = await CSharpHlsScheduling.ScheduleProblemAsync(graph.Problem, toolDirectory,
+                        inputSpec.Workspace, dedicatedPipeline: true, cancellationToken: _token).ConfigureAwait(false);
                     schedule = schedule with { Schema = "circuitweave.retained-schedule/v1", Certificate = plan.Certificate };
                     byte[] retained = JsonSerializer.SerializeToUtf8Bytes(schedule,
                         new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
@@ -398,9 +407,9 @@ internal sealed partial class CSharpHlsCompileService
                     schedule.Clock, graph.Names, _token, graph.Resets);
                 var pipeline = ScheduledHardwareMaterializer.Emit(datapath, graph.Design, schedule.Clock,
                     request.Intent.SemanticId, false, _token);
-                return PublishTransition(pipeline, null, [], request, parsed, requestSha256,
+                return await PublishTransitionAsync(pipeline, null, [], request, parsed, requestSha256,
                     producerImageSha256, producerSourceSnapshotSha256, inputSpec.Workspace, emitClocked,
-                    [.. captureSupplements, scheduleArtifact!], unifiedResult, schedule, graph.Roots);
+                    [.. captureSupplements, scheduleArtifact!], unifiedResult, schedule, graph.Roots).ConfigureAwait(false);
             }
             HardwareFrontendResult result = frontend.Extract(sourceRequest, binding, _token);
             if (result.Admission.Verdict != HwAdmissionVerdict.Admitted || result.CandidateDesign is null)
@@ -415,9 +424,9 @@ internal sealed partial class CSharpHlsCompileService
             }
             var canonicalSerializer = new CanonicalHwirSerializer();
             CSharpHlsRtlAttemptV1 rtlAttempt = isolatedRtl
-                ? DispatchPrototypeRtl(validated.Validated, optional, request.Toolchain, requestSha256,
+                ? await DispatchPrototypeRtlAsync(validated.Validated, optional, request.Toolchain, requestSha256,
                     selectedRoot.SourceSha256.ToLowerInvariant(), binding.Source.SymbolDigest!, parsed,
-                    producerImageSha256, producerSourceSnapshotSha256)
+                    producerImageSha256, producerSourceSnapshotSha256).ConfigureAwait(false)
                 : EmitSelectedRootRtl(validated.Validated, request.Toolchain);
             if (isolatedRtl && rtlAttempt.IsolationCandidateStatus != "CandidateOnly")
             {
@@ -713,7 +722,7 @@ internal sealed partial class CSharpHlsCompileService
                 string publishedDesignIndexSha, string publishedSourceClassificationSha,
                 string? rtlArtifactSha, string manifestSha, string studioSnapshotSha) =>
                 new { schema = "circuitweave.csharp-hls-receipt/v1", status = "CandidateOnly",
-                    requestSha256 = requestSha256, snapshotSha256 = parsed.SnapshotDigest,
+                    requestSha256, snapshotSha256 = parsed.SnapshotDigest,
                     captureSha256 = request.CaptureSha256,
                     companionSha256 = request.Companion.Sha256, profileId = request.ProfileId,
                     configuration = request.Configuration, targetFramework = request.Snapshot.TargetFramework,
@@ -789,10 +798,10 @@ internal sealed partial class CSharpHlsCompileService
                 byte[] receiptBytes = SerializeBoundedReceipt(receiptPayload);
                 if (receiptBytes.Length != receiptBoundPreflight.Length)
                     throw new InvalidDataException("CWHLS2003: Producer receipt size changed after publication preflight.");
+                using JsonDocument receiptDocument = JsonDocument.Parse(receiptBytes);
                 if (unifiedResult)
                     return compiled.SerializeV1(publication, request, request.ProfileId, producerImageSha256,
-                        producerSourceSnapshotSha256);
-                using JsonDocument receiptDocument = JsonDocument.Parse(receiptBytes);
+                        producerSourceSnapshotSha256, producerReceipt: receiptDocument.RootElement);
                 return JsonSerializer.Serialize(new { status = "CandidateOnly", code = "CWHLS0000",
                 snapshotDigest = compiled.SnapshotSha256, hwirSha256 = compiled.HwirSha256,
                 publication = receipt.StableManifestPath, studioSnapshot = receipt.SnapshotDigest,
@@ -806,8 +815,8 @@ internal sealed partial class CSharpHlsCompileService
                 sourceMaps = result.SourceMaps, independentlyVerified = false,
                 rtlEmitted = anyRtlCandidate || rtlAttempt.IsolationCandidateStatus == "CandidateOnly" });
             }
-            return new(0, CSharpHlsPublicationService.PublishAsync(publication, inputSpec.Workspace, requestSha256, request.Companion.Sha256,
-                selectedEvidenceRoot.DesignArtifactId!, Sha(hwir), PrepareResponse, _token).GetAwaiter().GetResult());
+            return new(0, await CSharpHlsPublicationService.PublishAsync(publication, inputSpec.Workspace, requestSha256, request.Companion.Sha256,
+                selectedEvidenceRoot.DesignArtifactId!, Sha(hwir), PrepareResponse, _token).ConfigureAwait(false));
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or JsonException)
         {

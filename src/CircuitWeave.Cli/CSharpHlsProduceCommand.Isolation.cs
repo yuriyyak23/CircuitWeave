@@ -12,7 +12,7 @@ internal sealed partial class CSharpHlsCompileService
 {
     // Isolated output is carried into the ordinary publication as a separately identified candidate.
     // It does not satisfy the audited workspace receipt required by the ordinary RTL status contract.
-    private static CSharpHlsRtlAttemptV1 DispatchPrototypeRtl(HwValidatedDesign design,
+    private async Task<CSharpHlsRtlAttemptV1> DispatchPrototypeRtlAsync(HwValidatedDesign design,
         Dictionary<string, string> options, CSharpHlsToolchainV1 toolchain, string requestPin,
         string sourcePin, string symbolPin, CSharpHlsRequestResultV2 parsed,
         string producerImageSha256, string producerSourceSnapshotSha256)
@@ -35,8 +35,8 @@ internal sealed partial class CSharpHlsCompileService
                 throw new InvalidDataException("Request and isolation profile must pin the same firtool.");
             string directory = Path.Combine(profile.CandidateOutputRoot, "candidate-" +
                 Sha(System.Text.Encoding.UTF8.GetBytes(runId + "\n" + requestPin)));
-            var emission = new CirctCliBackend().EmitIsolatedPrototypeCandidateAsync(design, profileBytes,
-                profilePin, runId, requestPin, sourcePin, symbolPin, directory).GetAwaiter().GetResult();
+            var emission = await new CirctCliBackend().EmitIsolatedPrototypeCandidateAsync(design, profileBytes,
+                profilePin, runId, requestPin, sourcePin, symbolPin, directory, _token).ConfigureAwait(false);
             var request = parsed.Request!;
             string snapshotPin = parsed.SnapshotDigest!;
             byte[] rtl = System.Text.Encoding.UTF8.GetBytes(emission.Rtl.Content);
@@ -61,6 +61,10 @@ internal sealed partial class CSharpHlsCompileService
                 IsolationCandidateStatus: "CandidateOnly", IsolationCandidateDirectory: directory,
                 IsolationTrust: emission.TrustState, IsolationReceipt: emission.Receipt,
                 AdditionalSupplements: supplements);
+        }
+        catch (OperationCanceledException) when (_token.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or
             InvalidOperationException or ArgumentException or JsonException or OverflowException or

@@ -13,7 +13,7 @@ internal static class CompileServiceChecks
         var input = new CSharpHlsCompileInput("", "", "", new Dictionary<string, string>());
         try
         {
-            CSharpHlsCompileService.Compile(input, new CancellationToken(true));
+            CSharpHlsCompileService.CompileAsync(input, new CancellationToken(true)).GetAwaiter().GetResult();
             throw new InvalidOperationException("Cancelled input reached request admission.");
         }
         catch (OperationCanceledException) { }

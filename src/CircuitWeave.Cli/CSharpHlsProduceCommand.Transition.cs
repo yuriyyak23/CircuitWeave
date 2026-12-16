@@ -11,7 +11,7 @@ namespace CircuitWeave.Cli;
 
 internal sealed partial class CSharpHlsCompileService
 {
-    private CSharpHlsCompileResponse PublishTransition(HwValidationResult validation, CSharpHlsTransitionV1? transition,
+    private async Task<CSharpHlsCompileResponse> PublishTransitionAsync(HwValidationResult validation, CSharpHlsTransitionV1? transition,
         IReadOnlyList<ClockedStateWriteV1> writes, CSharpHlsRequestV2 request,
         CSharpHlsRequestResultV2 parsed, string requestSha256,
         string producerImageSha256, string producerSourceSnapshotSha256, string workspace, bool emitClocked,
@@ -193,7 +193,7 @@ internal sealed partial class CSharpHlsCompileService
                 publicationStatus = receipt.Status.ToString(), provenanceSha256 = compiled.ArtifactSha("transition-provenance"),
                 rtlEmitted = rtl is not null, rtlSha256 = rtlPin, independentlyVerified = false });
         }
-        return new(0, CSharpHlsPublicationService.PublishAsync(publication, workspace, requestSha256, request.Companion.Sha256,
-            "transition-design", digest, PrepareResponse, _token).GetAwaiter().GetResult());
+        return new(0, await CSharpHlsPublicationService.PublishAsync(publication, workspace, requestSha256, request.Companion.Sha256,
+            "transition-design", digest, PrepareResponse, _token).ConfigureAwait(false));
     }
 }

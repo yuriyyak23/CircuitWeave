@@ -14,7 +14,7 @@ public static class Program
     public static async Task<int> Main(string[] args)
     {
         if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "produce")
-            return CSharpHlsProduceCommand.Run(args);
+            return await CSharpHlsProduceCommand.RunAsync(args).ConfigureAwait(false);
         if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "attach-rtl-lineage")
             return CSharpHlsAttachRtlLineageCommand.Run(args);
         if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "validate-retained-handoff")

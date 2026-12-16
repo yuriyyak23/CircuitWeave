@@ -88,6 +88,9 @@ project.fragment.lock.json
 artifacts/
 .artifacts/
 
+# Disposable local capture diagnostics and isolated build outputs
+TempEnv/
+
 # ASP.NET Scaffolding
 ScaffoldingReadMe.txt
 
