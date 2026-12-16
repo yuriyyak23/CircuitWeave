@@ -9,7 +9,9 @@ namespace CircuitWeave.Cli;
 
 internal sealed record CSharpHlsRamTransitionV1(string Schema, string AssemblyName, string SourcePath,
     string SourceSha256, string SymbolSha256, string ClockPort, string ReadDataPort,
-    byte[] InitialBytes, string InitialBytesSha256)
+    byte[] InitialBytes, string InitialBytesSha256,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    IReadOnlyList<CSharpHlsRamImageV1>? AdditionalImages = null)
 {
     internal const string Profile = HwClockedProfiles.BoundedRam1R1W;
 
@@ -19,7 +21,7 @@ internal sealed record CSharpHlsRamTransitionV1(string Schema, string AssemblyNa
         if (payload.Length is < 1 or > 16384) throw new InvalidDataException("Invalid RAM contract size.");
         var binding = JsonSerializer.Deserialize<CSharpHlsRamTransitionV1>(payload, new JsonSerializerOptions
         {
-            PropertyNamingPolicy = JsonNamingPolicy.CamelCase, MaxDepth = 3,
+            PropertyNamingPolicy = JsonNamingPolicy.CamelCase, MaxDepth = 4,
             AllowDuplicateProperties = false, RespectRequiredConstructorParameters = true,
             UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
         }) ?? throw new InvalidDataException("Missing RAM contract.");
@@ -34,8 +36,31 @@ internal sealed record CSharpHlsRamTransitionV1(string Schema, string AssemblyNa
             !System.Numerics.BitOperations.IsPow2(initial.Length) ||
             Convert.ToHexStringLower(SHA256.HashData(initial)) != binding.InitialBytesSha256)
             throw new InvalidDataException("RAM geometry, initial image or exact source binding is invalid.");
+        if (binding.AdditionalImages is { } extra)
+        {
+            int[] byteArrayOrdinals = request.Root.ParameterTypes.Select((type, ordinal) => (type, ordinal))
+                .Where(row => row.type is "System.Byte[]" or "byte[]")
+                .Select(row => row.ordinal).ToArray();
+            if (extra.Count is < 1 or > 3 || byteArrayOrdinals.Length is < 2 or > 4 ||
+                initial.Length is < 2 or > 16 || extra.Any(image => image is null ||
+                    image.ParameterOrdinal < 0 || image.ParameterOrdinal >= request.Root.ParameterTypes.Count ||
+                    !byteArrayOrdinals.Contains(image.ParameterOrdinal) ||
+                    image.InitialBytes is not { Length: >= 2 and <= 16 } bytes ||
+                    !System.Numerics.BitOperations.IsPow2(bytes.Length) ||
+                    !Sha(image.InitialBytesSha256) ||
+                    Convert.ToHexStringLower(SHA256.HashData(bytes)) != image.InitialBytesSha256) ||
+                extra.Select(image => image.ParameterOrdinal).Distinct().Count() != extra.Count ||
+                extra.Any(image => image.ParameterOrdinal == byteArrayOrdinals[0]) ||
+                !extra.Select(image => image.ParameterOrdinal).Append(byteArrayOrdinals[0])
+                    .Order().SequenceEqual(byteArrayOrdinals))
+                throw new InvalidDataException("RAM companion must pin one bounded initial image for each exact byte-array formal.");
+        }
         return binding;
     }
+
+    internal IReadOnlyDictionary<int, ReadOnlyMemory<byte>> AdditionalImagesByOrdinal() =>
+        (AdditionalImages ?? []).ToDictionary(image => image.ParameterOrdinal,
+            image => (ReadOnlyMemory<byte>)image.InitialBytes);
 
     internal HardwareBindingSource ToSource(CSharpHlsRequestV2 request) => new()
     {
@@ -53,6 +78,9 @@ internal sealed record CSharpHlsRamTransitionV1(string Schema, string AssemblyNa
         (char.IsAsciiLetter(value[0]) || value[0] == '_') &&
         value.All(c => char.IsAsciiLetterOrDigit(c) || c == '_');
 }
+
+internal sealed record CSharpHlsRamImageV1(int ParameterOrdinal, byte[] InitialBytes,
+    string InitialBytesSha256);
 
 internal sealed record CSharpHlsRamContextV1(string SchemaVersion, string ProfileId, string Configuration,
     CSharpHlsRootSelectorV1 Root, CSharpHlsIntentV1 Intent, CSharpHlsTargetV1 Target,

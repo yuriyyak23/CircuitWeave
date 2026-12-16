@@ -2,6 +2,29 @@
 
 Действующие задачи приведены в [TODO](../TODO.md), критерии завершения — в [пакетах Стратегии 4.0](../roadmap/unified-refactoring/07_EXECUTION_PACKAGES.md), проверки — в [TEST_TODO](../TEST_TODO.md).
 
+## Production compilation record · 16.12.2026
+
+Roslyn 5.9 in-memory Emit against net11.0 references succeeded on current production sources. Coverage was Contracts (10), HWIR (24), Backend.Circt (11), Frontend.Abstractions (2), Frontend.Roslyn (78), Orchestration (39), CLI (83), HardwareBridge.CSharpCapture (9), Studio Integration (76), and Studio ToolProviders (101). LibGit2Sharp HEAD observations were Core f61708481c48, Studio 3cbbb020571d, and HardwareBridge 5098433e8f79. Emit included working-tree edits.
+
+The Roslyn check used in-memory project metadata for selected components and prebuilt Debug references for remaining dependencies. CLI default mode excluded CandidateCliWorkflow.cs, InventoryEvidenceValidator.cs, and CapturedWordContext.cs. Studio excluded TestAccess.cs. An SDK build was not confirmed because starting the dotnet host failed with Win32Exception 8, insufficient memory. Tests and runtime execution were not performed.
+## Bounded RAM transaction FSM · 16.12.2026
+
+В Core добавлен ограниченный source-derived маршрут для stateful RAM-методов с циклом: `CSharpHlsCompileService` сохраняет RAM companion как единственный source selector и вызывает `HardwareMemoryStages.ExtractBoundedRamAsync`; `RoslynBoundedRamMaterializer` при обнаружении циклического CFG и Memory SSA направляет метод в `TransactionFsmBir` и `TransactionFsmMaterializer`. BIR проверяет ограниченный CFG, единственный ограниченный `for`-цикл, индукцию и Memory SSA; materializer разворачивает control/data в регистровый FSM с persistent byte memory, локальным и operand state, одним byte result и явным `out_valid`. HWIR проходит fail-closed validation, включая `TransactionFsmValidator`; managed clocked SystemVerilog emitter принимает профиль. CLI provenance различает `circuitweave.csharp-hls-ram-transaction-fsm-candidate/v1`, закрепляет `TransactionFsm` profile и описывает `latencyCycles`/`initiationInterval` как консервативные максимальные границы enabled edges; завершение транзакции сигнализируется `out_valid`. Публикация остаётся CandidateOnly. Это ограниченная реализация, не общее исполнение циклов и не подтверждение эквивалентности.
+
+Проверки, сборка и package closure для этого среза ожидают отдельной верификации; текущая запись фиксирует наличие кода и штатного пути, не успешное исполнение.
+
+Текущие production-исходники Core, включая Transaction FSM и CLI, прошли Roslyn Emit в памяти в сеансе `68008`. Охват и входной digest записаны в [TEST_TODO](../TEST_TODO.md#dev-12a--циклический-bir-и-transaction-fsm). Проверка исполнения и полной SDK-сборки остаётся открытой.
+
+## DEV-12A: несколько RAM-регионов в bounded transaction FSM · 16.12.2026
+
+RAM companion теперь может задавать отдельный bounded initial image для каждого byte-array formal по его ordinal. Для циклического source-derived маршрута принимаются 1–4 независимых региона с изображениями power-of-two размера 2–16 байт; decoder закрепляет ordinals и SHA-256 изображений. `RoslynBoundedRamMaterializer` строит Memory SSA отдельно для каждого formal на одном и том же точном CFG, а `TransactionFsmBir` сверяет per-region версии, guarded effects и каждый join/loop-header phi с фактическими predecessor exit versions. `TransactionFsmMaterializer` создаёт отдельный bank на регион: guarded write меняет только адресуемое состояние выбранного formal, а неисполняемая ветвь сохраняет состояние через phase-controlled join.
+
+Область остаётся ограниченной ровно одним поддержанным `for`-циклом, bounded CFG и лимитами транзакционного FSM; это не общее исполнение циклов. Новая multi-region runtime verification, полная SDK-сборка и package closure ещё не выполнены. Кандидат остаётся CandidateOnly.
+
+## Studio UIv2 stages and persistent schedule workflow · 16.12.2026
+
+At Studio revision 244a832ef90dc56524cea6db3eb94d3a808c9148, UIv2 routes capture and project stages through CSharpHlsBuildCoordinator to managed Host and Core --stop-after; successful observations return stage DAG and physical IDs. The UI exposes BIR, Architecture, Schedule, HWIR and RTL targets. It supports --schedule-store / --resume-schedule and separate --stage-store / --resume-stage. A Schedule result can be saved as .cw-schedule and reopened with exact request and null-certificate constraints to continue through Schedule, HWIR or RTL. Approval pins schedule entry bytes and stage key, verified by Core. Forwarding comparison is exposed where supported. Build could not start twice because Windows could not allocate process resources. No tests, host execution or persistence runtime checks were performed. Project retention pin replacement and Catalog saved-variant browsing remain disconnected. Full logical-to-physical operation/FU lineage is absent from producer payload. ADC still requires qualified Linux run with pinned signed generator observation inputs.
+
 ## Stateful temporal sharing · 16.12.2026
 
 Core CLI `csharp-hls produce --result-format compilation-v1 --temporal-unit <opcode>` выбирает ограниченный temporal-вариант для того же закреплённого direct packed или explicit clocked перехода. `HardwareClockedCompilation` повторно проверяет исходный HWIR, упорядочивает операции по зависимостям, материализует захват входов и фазовую FSM с одним общим FU. На заключительном разрешённом фронте состояние и выходы обновляются совместно и выставляется `out_valid`. HWIR и опциональный managed RTL публикуются как CandidateOnly с закреплённым `temporal-allocation` и отдельной идентичностью сборки по digest HWIR. Исходный переход сохраняет прежний режим CLI.
@@ -73,3 +96,4 @@ Type compilation Studio ToolProviders (102 исходника) и Integration (7
 - Functional Unit Model, общее физическое temporal resource sharing и constraints Host до scheduler. CSE с `PhysicalNode` и условное объединение допустимых приватных Select-ветвей в один FU с input mux уже подключены; последнее перестраивает ScheduleProblem до solver, но не является runtime или межцикловым temporal sharing.
 - Доверенная anti-rollback защита ledger directory, автоматический lifecycle authority, Compilation DAG и полноценная stage invalidation.
 - Штатное подписанное наблюдение генераторов Actual8080 на квалифицированном Linux с закреплёнными входами, затем HWIR, RTL и принятие публикации UIv2.
+

@@ -107,6 +107,16 @@ public sealed partial class BoundedRoslynHardwareFrontend
     private static SourceMemorySsaReportV1 AnalyzeResolvedMemory(ExactRoslynMethodResolution exact,
         Compilation compilation, int parameterOrdinal, HwMemoryRegionV1 region, HwMemoryViewV1 view,
         CancellationToken cancellationToken, out ControlFlowGraph? analyzedGraph)
+        => AnalyzeResolvedMemory(exact, compilation, parameterOrdinal, region, view, cancellationToken,
+            out analyzedGraph, null);
+
+    // Multi-image extraction runs the same source CFG once per explicitly declared
+    // array image. Reads/writes through the other admitted formals are ignored in
+    // this image's report; their RHS expressions are still traversed in source order.
+    private static SourceMemorySsaReportV1 AnalyzeResolvedMemory(ExactRoslynMethodResolution exact,
+        Compilation compilation, int parameterOrdinal, HwMemoryRegionV1 region, HwMemoryViewV1 view,
+        CancellationToken cancellationToken, out ControlFlowGraph? analyzedGraph,
+        IReadOnlySet<IParameterSymbol>? admittedMemoryParameters, ControlFlowGraph? sharedGraph = null)
     {
         analyzedGraph = null;
         static SourceMemorySsaReportV1 Refuse(string message) => RefuseMemory(message);
@@ -119,7 +129,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 method.Parameters[parameterOrdinal].Type is not IArrayTypeSymbol
                     { IsSZArray: true, ElementType.SpecialType: SpecialType.System_Byte } ||
                 method.Parameters.Any(p => p.RefKind != RefKind.None || p.Ordinal != parameterOrdinal &&
-                    Behavioral.RoslynBehavioralScalarBuilder.ScalarType(p.Type) is null) ||
+                    (admittedMemoryParameters?.Contains(p) != true &&
+                     Behavioral.RoslynBehavioralScalarBuilder.ScalarType(p.Type) is null)) ||
                 !method.ReturnsVoid && Behavioral.RoslynBehavioralScalarBuilder.ScalarType(method.ReturnType) is null)
                 return Refuse("Expected one explicit byte-array parameter and ordinary scalar data.");
 
@@ -132,7 +143,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     .GetOperation(methodSyntax, cancellationToken) is not IMethodBodyOperation body)
                 return Refuse("Memory access body is unavailable or not bound to the exact selected method.");
 
-            ControlFlowGraph graph = ControlFlowGraph.Create(body, cancellationToken);
+            ControlFlowGraph graph = sharedGraph ?? ControlFlowGraph.Create(body, cancellationToken);
             BasicBlock entry = graph.Blocks.SingleOrDefault(block => block.Kind == BasicBlockKind.Entry)
                 ?? throw new InvalidOperationException("Roslyn CFG entry is missing.");
             BasicBlock exit = graph.Blocks.SingleOrDefault(block => block.Kind == BasicBlockKind.Exit)
@@ -196,9 +207,11 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 bool Access(IArrayElementReferenceOperation element, HwMemoryAccessKind kind)
                 {
                     if (element.ArrayReference is not IParameterReferenceOperation reference ||
-                        !SymbolEqualityComparer.Default.Equals(reference.Parameter, memory) ||
-                        element.Indices is not [var address] || accesses.Count >= 512)
+                        element.Indices is not [var address])
                         return false;
+                    if (!SymbolEqualityComparer.Default.Equals(reference.Parameter, memory))
+                        return admittedMemoryParameters?.Contains(reference.Parameter) == true;
+                    if (accesses.Count >= 512) return false;
                     ulong offset = 0, length = 1;
                     if (address.ConstantValue is { HasValue: true, Value: int index })
                     {
@@ -239,8 +252,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
                         case ILocalReferenceOperation { Local.RefKind: RefKind.None }:
                         case IIncrementOrDecrementOperation { OperatorMethod: null, IsChecked: false,
                             Target: ILocalReferenceOperation { Local.RefKind: RefKind.None } } increment
-                            when increment.Type?.SpecialType == SpecialType.System_Int32:
-                            return Visit(increment.Target, depth + 1);
+                            when increment.Kind == OperationKind.Increment &&
+                                increment.Type?.SpecialType == SpecialType.System_Int32:
                         case IVariableDeclarationGroupOperation or IVariableDeclarationOperation or IVariableInitializerOperation:
                         case IExpressionStatementOperation or IReturnOperation or IParenthesizedOperation or ILiteralOperation:
                         case IConversionOperation { OperatorMethod: null, IsChecked: false } conversion

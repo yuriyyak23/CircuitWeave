@@ -24,10 +24,24 @@ public sealed partial class BoundedRoslynHardwareFrontend
         ExtractBoundedRam(source, moduleName, semanticId, clockPort, readDataPort, initialBytes,
             toolchain, out _, cancellationToken);
 
+    public HwValidationResult ExtractBoundedRam(HardwareBindingSource source, string moduleName,
+        string semanticId, string clockPort, string readDataPort, ReadOnlyMemory<byte> initialBytes,
+        IReadOnlyDictionary<int, ReadOnlyMemory<byte>> additionalImages, HwToolchainIdentity toolchain,
+        CancellationToken cancellationToken = default) =>
+        ExtractBoundedRam(source, moduleName, semanticId, clockPort, readDataPort, initialBytes,
+            additionalImages, toolchain, out _, cancellationToken);
+
     internal HwValidationResult ExtractBoundedRam(HardwareBindingSource source, string moduleName,
         string semanticId, string clockPort, string readDataPort, ReadOnlyMemory<byte> initialBytes,
         HwToolchainIdentity toolchain, out BehavioralFunctionBoundary? projectedBoundary,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        ExtractBoundedRam(source, moduleName, semanticId, clockPort, readDataPort, initialBytes,
+            new Dictionary<int, ReadOnlyMemory<byte>>(), toolchain, out projectedBoundary, cancellationToken);
+
+    internal HwValidationResult ExtractBoundedRam(HardwareBindingSource source, string moduleName,
+        string semanticId, string clockPort, string readDataPort, ReadOnlyMemory<byte> initialBytes,
+        IReadOnlyDictionary<int, ReadOnlyMemory<byte>> additionalImages, HwToolchainIdentity toolchain,
+        out BehavioralFunctionBoundary? projectedBoundary, CancellationToken cancellationToken = default)
     {
         projectedBoundary = null;
         static HwValidationResult Refuse(string message, string? path = null, int? start = null, int? length = null) =>
@@ -50,35 +64,56 @@ public sealed partial class BoundedRoslynHardwareFrontend
             ExactRoslynMethodResolution exact = new RoslynHardwareSymbolResolver()
                 .ResolveWithEvidence(owner.Compilation, source);
             IMethodSymbol method = exact.Method;
+            if (additionalImages is null || additionalImages.Count > 3 ||
+                additionalImages.Keys.Any(ordinal => ordinal < 0 || ordinal >= method.Parameters.Length))
+                return Refuse("Additional RAM images must name at most three exact formal ordinals.", source.Path);
             SyntaxNode exactDeclaration = method.DeclaringSyntaxReferences.Single().GetSyntax(cancellationToken);
             if (exactDeclaration is MethodDeclarationSyntax cyclicSyntax && cyclicSyntax.Body is not null &&
                 cyclicSyntax.DescendantNodes().OfType<ForStatementSyntax>().Any())
             {
+                IParameterSymbol[] cyclicMemories = method.Parameters.Where(parameter => parameter.Type is IArrayTypeSymbol
+                    { IsSZArray: true, ElementType.SpecialType: SpecialType.System_Byte }).OrderBy(parameter => parameter.Ordinal).ToArray();
+                var admittedMemoryParameters = cyclicMemories.ToHashSet(SymbolEqualityComparer.Default);
                 if (!method.IsStatic || method.IsAsync || method.IsGenericMethod || method.IsAbstract ||
                     method.IsVirtual || method.IsOverride || method.ReturnsByRef || method.ReturnsByRefReadonly ||
                     method.MethodKind != MethodKind.Ordinary || method.ReturnType.SpecialType != SpecialType.System_Byte ||
                     method.Parameters.Any(parameter => parameter.RefKind != RefKind.None) ||
-                    method.Parameters.Count(parameter => parameter.Type is IArrayTypeSymbol
-                        { IsSZArray: true, ElementType.SpecialType: SpecialType.System_Byte }) != 1 ||
+                    cyclicMemories.Length is < 1 or > 4 || additionalImages.Count != cyclicMemories.Length - 1 ||
+                    !additionalImages.Keys.ToHashSet().SetEquals(cyclicMemories.Skip(1).Select(parameter => parameter.Ordinal)) ||
                     method.Parameters.Where(parameter => parameter.Type is not IArrayTypeSymbol
                         { IsSZArray: true, ElementType.SpecialType: SpecialType.System_Byte })
                         .Any(parameter => Behavioral.RoslynBehavioralScalarBuilder.ScalarType(parameter.Type) is null) ||
-                    initialBytes.Length is < 2 or > 16 ||
+                    initialBytes.Length is < 2 or > 16 || (initialBytes.Length & (initialBytes.Length - 1)) != 0 ||
+                    additionalImages.Values.Any(image => image.Length is < 2 or > 16 ||
+                        (image.Length & (image.Length - 1)) != 0) ||
                     toolchain.HardwareLanguageProfile is not (HwClockedProfiles.BoundedRam1R1W or HwClockedProfiles.TransactionFsm) ||
                     method.GetAttributes().Concat(method.ContainingType.GetAttributes())
                         .Concat(method.ContainingAssembly.GetAttributes()).Any(attribute =>
                             attribute.AttributeClass?.Name is "HwIgnoreAttribute" or "HardwareIgnoreAttribute"))
-                    return Refuse("Cyclic RAM requires one bounded byte image and an ordinary byte-returning method with by-value scalar controls.", source.Path);
-                IParameterSymbol cyclicMemory = method.Parameters.Single(parameter => parameter.Type is IArrayTypeSymbol
-                    { IsSZArray: true, ElementType.SpecialType: SpecialType.System_Byte });
-                var cyclicRegion = new HwMemoryRegionV1(cyclicMemory.Name, (ulong)initialBytes.Length);
-                var cyclicView = new HwMemoryViewV1("array", cyclicRegion.Id, 0, cyclicRegion.Extent);
-                SourceMemorySsaReportV1 cyclicReport = AnalyzeResolvedMemory(exact, owner.Compilation,
-                    cyclicMemory.Ordinal, cyclicRegion, cyclicView, cancellationToken, out var cyclicGraph);
-                if (!cyclicReport.Analysis.Accepted || cyclicGraph is null)
-                    return new(false, null, cyclicReport.Analysis.Diagnostics);
-                Behavioral.TransactionFsmBir? bir = Behavioral.TransactionFsmBir.Build(cyclicGraph,
-                    method, cyclicMemory, cyclicReport, out string? refusal, cancellationToken);
+                    return Refuse("Cyclic RAM requires one to four exact byte-array images and an ordinary byte-returning method with by-value scalar controls.", source.Path);
+                var cyclicRegions = new List<Behavioral.TransactionMemoryRegion>(cyclicMemories.Length);
+                ControlFlowGraph? cyclicGraph = null;
+                for (int index = 0; index < cyclicMemories.Length; index++)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    IParameterSymbol cyclicMemory = cyclicMemories[index];
+                    ReadOnlyMemory<byte> image = index == 0 ? initialBytes : additionalImages[cyclicMemory.Ordinal];
+                    var cyclicRegion = new HwMemoryRegionV1(cyclicMemory.Name, (ulong)image.Length,
+                        cyclicMemories.Where(other => !SymbolEqualityComparer.Default.Equals(other, cyclicMemory))
+                            .Select(other => other.Name).ToHashSet(StringComparer.Ordinal));
+                    var cyclicView = new HwMemoryViewV1(cyclicMemory.Name + ".view", cyclicRegion.Id, 0, cyclicRegion.Extent);
+                    SourceMemorySsaReportV1 cyclicReport = AnalyzeResolvedMemory(exact, owner.Compilation,
+                        cyclicMemory.Ordinal, cyclicRegion, cyclicView, cancellationToken, out var regionGraph,
+                        admittedMemoryParameters, cyclicGraph);
+                    if (!cyclicReport.Analysis.Accepted || regionGraph is null)
+                        return new(false, null, cyclicReport.Analysis.Diagnostics);
+                    if (cyclicGraph is not null && !SameCfgShape(cyclicGraph, regionGraph))
+                        return Refuse("Per-image memory analyses did not retain the same exact source CFG.", source.Path);
+                    cyclicGraph ??= regionGraph;
+                    cyclicRegions.Add(new(cyclicMemory, image, cyclicReport));
+                }
+                Behavioral.TransactionFsmBir? bir = Behavioral.TransactionFsmBir.Build(cyclicGraph!,
+                    method, cyclicRegions, out string? refusal, cancellationToken);
                 if (bir is null) return Refuse(refusal ?? "Cyclic RAM control flow is unsupported.", source.Path);
                 var cyclicLine = cyclicSyntax.GetLocation().GetLineSpan().StartLinePosition;
                 HwSourceOrigin cyclicOrigin = new(source.Repository, source.Commit, source.Path.Replace('\\', '/'),
@@ -86,11 +121,13 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     method.ContainingType.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat), method.Name,
                     exact.SymbolDigest, HwSourceRole.Primary, cyclicLine.Line + 1, cyclicLine.Character + 1,
                     cyclicSyntax.SpanStart, cyclicSyntax.Span.Length);
-                HwDesign cyclicDesign = Behavioral.TransactionFsmMaterializer.Build(bir, method, cyclicMemory,
-                    moduleName, semanticId, clockPort, readDataPort, initialBytes, toolchain, cyclicOrigin,
+                HwDesign cyclicDesign = Behavioral.TransactionFsmMaterializer.Build(bir, method,
+                    moduleName, semanticId, clockPort, readDataPort, toolchain, cyclicOrigin,
                     cancellationToken);
                 return new FailClosedHardwareIrValidator().Validate(cyclicDesign, cancellationToken);
             }
+            if (additionalImages.Count != 0)
+                return Refuse("Additional RAM images are admitted only by the bounded cyclic route.", source.Path);
             if (initialBytes.Length is < 2 or > 4096 || (initialBytes.Length & (initialBytes.Length - 1)) != 0 ||
                 toolchain.HardwareLanguageProfile != HwClockedProfiles.BoundedRam1R1W ||
                 !method.IsStatic || method.IsAsync || method.IsGenericMethod || method.IsAbstract ||
@@ -452,6 +489,23 @@ public sealed partial class BoundedRoslynHardwareFrontend
         {
             return Refuse(exception.Message, source?.Path);
         }
+    }
+
+    private static bool SameCfgShape(ControlFlowGraph left, ControlFlowGraph right)
+    {
+        if (left.Blocks.Length != right.Blocks.Length) return false;
+        for (int i = 0; i < left.Blocks.Length; i++)
+        {
+            BasicBlock a = left.Blocks[i], b = right.Blocks[i];
+            if (a.Ordinal != b.Ordinal || a.Kind != b.Kind || a.ConditionKind != b.ConditionKind ||
+                a.Predecessors.Length != b.Predecessors.Length) return false;
+            static int? Dest(ControlFlowBranch? edge) => edge?.Destination?.Ordinal;
+            if (Dest(a.FallThroughSuccessor) != Dest(b.FallThroughSuccessor) ||
+                Dest(a.ConditionalSuccessor) != Dest(b.ConditionalSuccessor) ||
+                a.FallThroughSuccessor?.Semantics != b.FallThroughSuccessor?.Semantics ||
+                a.ConditionalSuccessor?.Semantics != b.ConditionalSuccessor?.Semantics) return false;
+        }
+        return true;
     }
 
     private static bool IsGuardedLocalFlow(ControlFlowGraph graph, ISimpleAssignmentOperation load,

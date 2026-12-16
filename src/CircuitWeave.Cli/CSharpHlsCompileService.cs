@@ -384,7 +384,8 @@ internal sealed partial class CSharpHlsCompileService
                     throw new InvalidDataException("A bounded RAM request accepts only optional managed CandidateOnly RTL.");
                 var validation = await domain.Memory.ExtractBoundedRamAsync(
                     ram.ToSource(request), request.Intent.ModuleName, request.Intent.SemanticId,
-                    ram.ClockPort, ram.ReadDataPort, ram.InitialBytes, toolchain, _token).ConfigureAwait(false);
+                    ram.ClockPort, ram.ReadDataPort, ram.InitialBytes, ram.AdditionalImagesByOrdinal(),
+                    toolchain, _token).ConfigureAwait(false);
                 return await CompleteTransitionAsync(domain, validation, null, [], request, parsed, requestSha256,
                     producerImageSha256, producerSourceSnapshotSha256, inputSpec.Workspace, emit, captureSupplements, unifiedResult).ConfigureAwait(false);
             }

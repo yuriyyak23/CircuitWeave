@@ -9,8 +9,8 @@ namespace CircuitWeave.Frontend.Roslyn.Behavioral;
 
 internal static class TransactionFsmMaterializer
 {
-    internal static HwDesign Build(TransactionFsmBir bir, IMethodSymbol method, IParameterSymbol memory,
-        string moduleName, string semanticId, string clock, string output, ReadOnlyMemory<byte> initialBytes,
+    internal static HwDesign Build(TransactionFsmBir bir, IMethodSymbol method,
+        string moduleName, string semanticId, string clock, string output,
         HwToolchainIdentity toolchain, HwSourceOrigin origin, CancellationToken token)
     {
         const string resetSignal = "reset", enable = "enable";
@@ -18,10 +18,14 @@ internal static class TransactionFsmMaterializer
         var octet = new HwBitVectorType(8);
         var int32 = new HwBitVectorType(32, HwSignedness.Signed);
         var reset = new HwResetContract(resetSignal, HwResetKind.Synchronous, HwResetPolarity.ActiveHigh, "");
-        int depth = initialBytes.Length;
-        if (depth is < 2 or > 16 || bir.Blocks.Length is < 2 or > 32)
+        if (bir.Regions.Length is < 1 or > 4 || bir.Blocks.Length is < 2 or > 32 ||
+            bir.Regions.Any(r => r.InitialBytes.Length is < 2 or > 16))
             throw new InvalidDataException("Transaction FSM exceeds its memory or CFG budget.");
-        var parameters = method.Parameters.Where(p => p.Ordinal != memory.Ordinal).ToArray();
+        var banks = bir.Regions.OrderBy(r => r.Parameter.Ordinal)
+            .Select(region => new MemoryBank(region, bir.Regions.Length == 1)).ToArray();
+        var memoryParameters = new HashSet<IParameterSymbol>(
+            banks.Select(bank => bank.Region.Parameter), SymbolEqualityComparer.Default);
+        var parameters = method.Parameters.Where(p => !memoryParameters.Contains(p)).ToArray();
         var ports = new List<HwPortContract>
         {
             new(clock, HwPortDirection.Input, bit, HwSignalKind.Clock),
@@ -104,11 +108,10 @@ internal static class TransactionFsmMaterializer
                 localRegisters.Add(local, id = Value($"cw_local_{localRegisters.Count}", Scalar(local.Type)));
             return id;
         }
-        var memoryRegs = Enumerable.Range(0, depth).Select(i => $"cw_mem_{i}").ToArray();
-        var memoryNext = memoryRegs.ToArray();
         var localNext = new Dictionary<ILocalSymbol, string>(SymbolEqualityComparer.Default);
         string? resultNext = null;
-        string[] addresses = Enumerable.Range(0, depth).Select(i => Const(i, int32)).ToArray();
+        string[] addresses = Enumerable.Range(0, banks.Max(bank => bank.Registers.Length))
+            .Select(i => Const(i, int32)).ToArray();
 
         foreach (var block in bir.Blocks)
         {
@@ -122,26 +125,13 @@ internal static class TransactionFsmMaterializer
 
             var assigned = new HashSet<ILocalSymbol>(SymbolEqualityComparer.Default);
             var captures = new Dictionary<CaptureId, (string Value, BehavioralScalarType Type)>();
-            var image = memoryRegs.ToArray();
-            string memoryBlockId = block.Ordinal == bir.Entry && !bir.MemorySsa.Blocks.Any(b => b.Id == $"b{block.Ordinal}")
-                ? "entry" : $"b{block.Ordinal}";
-            var accessOrder = bir.MemorySsa.Blocks.Single(b => b.Id == memoryBlockId).Accesses;
-            var versionAt = bir.MemorySsa.Analysis.EntryVersions[memoryBlockId];
-            int accessIndex = 0;
-            var versions = bir.MemorySsa.Analysis.Accesses.Where(a => a.BlockId == memoryBlockId)
-                .ToDictionary(a => a.AccessId, StringComparer.Ordinal);
-            void Access(IArrayElementReferenceOperation element, HwMemoryAccessKind kind)
-            {
-                var span = "/" + element.Syntax.SpanStart.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                if (element.ArrayReference is not IParameterReferenceOperation p ||
-                    !SymbolEqualityComparer.Default.Equals(memory, p.Parameter) ||
-                    accessIndex >= accessOrder.Count || accessOrder[accessIndex++] is not { } access ||
-                    access.Kind != kind || !access.Id.EndsWith(span, StringComparison.Ordinal) ||
-                    !versions.TryGetValue(access.Id, out var version) || version.VersionBefore != versionAt ||
-                    (kind == HwMemoryAccessKind.Read && version.ObservedVersion != versionAt))
-                    throw new InvalidDataException("Executable memory access differs from its ordered Memory SSA binding.");
-                versionAt = version.VersionAfter;
-            }
+            var memories = new Dictionary<IParameterSymbol, BlockMemory>(SymbolEqualityComparer.Default);
+            foreach (var bank in banks)
+                memories.Add(bank.Region.Parameter, new BlockMemory(bank, block.Ordinal, bir.Entry));
+
+            BlockMemory Memory(IArrayElementReferenceOperation element) =>
+                element.ArrayReference is IParameterReferenceOperation p && memories.TryGetValue(p.Parameter, out var bound)
+                    ? bound : throw new InvalidDataException("Array access has no exact transaction memory binding.");
 
             string Emit(BehavioralOpcode opcode, IReadOnlyList<string> operands, BehavioralScalarType type,
                 IOperation operation, BigInteger? constant, int? ordinal, BehavioralConversionKind? conversion)
@@ -166,11 +156,12 @@ internal static class TransactionFsmMaterializer
             }
             string Read(IArrayElementReferenceOperation e)
             {
+                var memory = Memory(e);
                 string address = Address(e);
-                Access(e, HwMemoryAccessKind.Read);
-                string result = image[0];
-                for (int i = 1; i < depth; i++)
-                    result = Mux(Op("eq", bit, address, addresses[i]), image[i], result, octet);
+                memory.Consume(e, HwMemoryAccessKind.Read);
+                string result = memory.Image[0];
+                for (int i = 1; i < memory.Image.Length; i++)
+                    result = Mux(Op("eq", bit, address, addresses[i]), memory.Image[i], result, octet);
                 return Value(result, Scalar(e.Type));
             }
 
@@ -196,11 +187,12 @@ internal static class TransactionFsmMaterializer
                         break;
                     case ISimpleAssignmentOperation { IsRef: false, Target: IArrayElementReferenceOperation array } store:
                     {
+                        var memory = Memory(array);
                         string address = Address(array);
                         string value = values[Lower(store.Value)];
-                        Access(array, HwMemoryAccessKind.Write);
-                        for (int i = 0; i < depth; i++)
-                            image[i] = Mux(Op("eq", bit, address, addresses[i]), value, image[i], octet);
+                        memory.Consume(array, HwMemoryAccessKind.Write);
+                        for (int i = 0; i < memory.Image.Length; i++)
+                            memory.Image[i] = Mux(Op("eq", bit, address, addresses[i]), value, memory.Image[i], octet);
                         break;
                     }
                     case IIncrementOrDecrementOperation { Kind: OperationKind.Increment, IsChecked: false,
@@ -242,12 +234,16 @@ internal static class TransactionFsmMaterializer
             else
                 throw new InvalidDataException("Unsupported transaction terminator.");
 
-            if (accessIndex != accessOrder.Count ||
-                versionAt != bir.MemorySsa.Analysis.ExitVersions[memoryBlockId])
-                throw new InvalidDataException("Executable block did not consume its exact Memory SSA version chain.");
-            for (int i = 0; i < depth; i++)
-                if (image[i] != memoryRegs[i])
-                    memoryNext[i] = Mux(Pc(phase), image[i], memoryNext[i], octet);
+            foreach (var bank in banks)
+            {
+                var memory = memories[bank.Region.Parameter];
+                memory.Complete();
+                // Only the executed branch updates the bank. A bypass carries
+                // its register image through the join and loop-header phis.
+                for (int i = 0; i < bank.Registers.Length; i++)
+                    if (memory.Image[i] != bank.Registers[i])
+                        bank.Next[i] = Mux(Pc(phase), memory.Image[i], bank.Next[i], octet);
+            }
             foreach (var local in assigned.OrderBy(Local, StringComparer.Ordinal))
             {
                 string id = Local(local);
@@ -269,8 +265,9 @@ internal static class TransactionFsmMaterializer
             var type = Type(Scalar(local.Type));
             Register(id, type, localNext.GetValueOrDefault(local, id), Bits(0, type.Width));
         }
-        for (int i = 0; i < depth; i++)
-            Register(memoryRegs[i], octet, memoryNext[i], Bits(initialBytes.Span[i], 8));
+        foreach (var bank in banks)
+            for (int i = 0; i < bank.Registers.Length; i++)
+                Register(bank.Registers[i], octet, bank.Next[i], Bits(bank.Region.InitialBytes.Span[i], 8));
         Register("cw_done", bit, edges[0][0], "0");
         Register("cw_result", octet, Mux(edges[0][0], resultNext, "cw_result", octet), Bits(0, 8));
         nodes.Add(new HwOutputDriveNode("cw_return_drive", output, "cw_result"));
@@ -281,6 +278,66 @@ internal static class TransactionFsmMaterializer
             ClockDomains: [new(clock, HwClockEdge.Rising, resetSignal)]);
         return new("hwir/v0.1", moduleName, [module],
             toolchain with { HardwareLanguageProfile = HwClockedProfiles.TransactionFsm }, []);
+    }
+
+    private sealed class MemoryBank
+    {
+        internal TransactionMemoryRegion Region { get; }
+        internal string[] Registers { get; }
+        internal string[] Next { get; }
+
+        internal MemoryBank(TransactionMemoryRegion region, bool single)
+        {
+            Region = region;
+            string prefix = single ? "cw_mem_" : $"cw_mem_{region.Parameter.Ordinal}_";
+            Registers = Enumerable.Range(0, region.InitialBytes.Length).Select(i => prefix + i).ToArray();
+            Next = Registers.ToArray();
+        }
+    }
+
+    private sealed class BlockMemory
+    {
+        private readonly IReadOnlyList<HwMemoryAccessV1> accessOrder;
+        private readonly Dictionary<string, HwMemorySsaAccessV1> versions;
+        private readonly string exitVersion;
+        private string currentVersion;
+        private int accessIndex;
+
+        internal string[] Image { get; }
+
+        internal BlockMemory(MemoryBank bank, int blockOrdinal, int entryOrdinal)
+        {
+            var report = bank.Region.Report;
+            string blockId = $"b{blockOrdinal}";
+            if (blockOrdinal == entryOrdinal && !report.Blocks.Any(block => block.Id == blockId))
+                blockId = "entry";
+            accessOrder = report.Blocks.Single(block => block.Id == blockId).Accesses;
+            currentVersion = report.Analysis.EntryVersions[blockId];
+            exitVersion = report.Analysis.ExitVersions[blockId];
+            versions = report.Analysis.Accesses.Where(access => access.BlockId == blockId)
+                .ToDictionary(access => access.AccessId, StringComparer.Ordinal);
+            Image = bank.Registers.ToArray();
+        }
+
+        internal void Consume(IArrayElementReferenceOperation element, HwMemoryAccessKind kind)
+        {
+            string sourceSpan = "/" + element.Syntax.SpanStart.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            if (accessIndex >= accessOrder.Count || accessOrder[accessIndex] is not { } access ||
+                access.Kind != kind || !access.Id.EndsWith(sourceSpan, StringComparison.Ordinal) ||
+                !versions.TryGetValue(access.Id, out var version) || version.VersionBefore != currentVersion ||
+                (kind == HwMemoryAccessKind.Read
+                    ? version.ObservedVersion != currentVersion || version.VersionAfter != currentVersion
+                    : version.ObservedVersion is not null || version.VersionAfter == currentVersion))
+                throw new InvalidDataException("Executable memory access differs from its ordered Memory SSA binding.");
+            currentVersion = version.VersionAfter;
+            accessIndex++;
+        }
+
+        internal void Complete()
+        {
+            if (accessIndex != accessOrder.Count || currentVersion != exitVersion)
+                throw new InvalidDataException("Executable block did not consume its exact Memory SSA version chain.");
+        }
     }
 
     private static BehavioralScalarType Scalar(ITypeSymbol? type) =>

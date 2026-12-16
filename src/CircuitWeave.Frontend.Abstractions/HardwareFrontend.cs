@@ -34,6 +34,16 @@ public interface IHardwareMemoryFrontend
     HwValidationResult ExtractBoundedRam(HardwareBindingSource source, string moduleName,
         string semanticId, string clockPort, string readDataPort, ReadOnlyMemory<byte> initialBytes,
         HwToolchainIdentity toolchain, CancellationToken cancellationToken = default);
+
+    HwValidationResult ExtractBoundedRam(HardwareBindingSource source, string moduleName,
+        string semanticId, string clockPort, string readDataPort, ReadOnlyMemory<byte> initialBytes,
+        IReadOnlyDictionary<int, ReadOnlyMemory<byte>> additionalImages,
+        HwToolchainIdentity toolchain, CancellationToken cancellationToken = default) =>
+        additionalImages is null || additionalImages.Count != 0
+            ? new(false, null, [new("CW-RAM-FE-001", HwDiagnosticSeverity.Error,
+                "This RAM frontend does not support multiple explicit initial images.")])
+            : ExtractBoundedRam(source, moduleName, semanticId, clockPort, readDataPort,
+                initialBytes, toolchain, cancellationToken);
 }
 
 public interface IHardwareSchedulingFrontend
