@@ -13,6 +13,8 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Reflection;
 
+CompileServiceChecks.Run();
+
 static void Check(bool passed, string message)
 {
     if (!passed) throw new InvalidOperationException("CW-INT-05 integration: " + message);

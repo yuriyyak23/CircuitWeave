@@ -30,12 +30,14 @@ public sealed record ScheduledDatapathV1(string ProblemDigest, int LatencyCycles
             throw new InvalidDataException("A fixed II=1 pipeline needs dedicated combinational instances and at most 64 stages.");
 
         var starts = certificate.Assignments.ToDictionary(a => a.OperationId, a => a.StartCycle, StringComparer.Ordinal);
-        int latency = starts.Values.Max() + 1;
         // Model registered result latency by explicit forwarding after a single-cycle
         // combinational implementation. This never relaxes the clock period check.
         var ready = problem.Operations.ToDictionary(op => op.Id,
             op => starts[op.Id] + op.ResultLatencyCycles!.Value, StringComparer.Ordinal);
-        if (ready.Values.Any(cycle => cycle > latency) ||
+        // All outputs commit together. A registered terminal operation can finish
+        // after the last issue cycle, even when it has no scheduled consumer.
+        int latency = Math.Max(starts.Values.Max() + 1, ready.Values.Max());
+        if (latency > 64 ||
             problem.Dependences.Any(edge => starts[edge.ConsumerId] < ready[edge.ProducerId]))
             throw new InvalidDataException("Registered result is unavailable at the scheduled use or commit edge.");
         var cycles = projection.Operations.ToDictionary(op => op.ResultValueId, op => starts[op.OperationId],

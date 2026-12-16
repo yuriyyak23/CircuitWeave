@@ -9,7 +9,7 @@ using CircuitWeave.Visualization.Publishing;
 
 namespace CircuitWeave.Cli;
 
-internal static partial class CSharpHlsProduceCommand
+internal sealed partial class CSharpHlsCompileService
 {
     private sealed record AdditionalResult(string RootId, string OutputPort, string ResetBits);
     private sealed record RetainedSchedule(string Schema, string RequestSha256,

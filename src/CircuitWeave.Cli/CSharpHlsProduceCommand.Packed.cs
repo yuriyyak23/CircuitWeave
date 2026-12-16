@@ -6,7 +6,7 @@ using CircuitWeave.Visualization.Publishing;
 
 namespace CircuitWeave.Cli;
 
-internal static partial class CSharpHlsProduceCommand
+internal sealed partial class CSharpHlsCompileService
 {
     private static PackedStateSelectionV1? ReadPackedState(Dictionary<string, string> options,
         bool transition, ref StudioSupplementArtifact[] supplements)

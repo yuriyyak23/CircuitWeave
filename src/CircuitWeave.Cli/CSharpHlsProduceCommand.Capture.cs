@@ -6,7 +6,7 @@ using CircuitWeave.Visualization.Publishing;
 
 namespace CircuitWeave.Cli;
 
-internal static partial class CSharpHlsProduceCommand
+internal sealed partial class CSharpHlsCompileService
 {
     private sealed record CaptureReceipt(string Schema, string RunId, string CaptureSha256,
         string SnapshotSha256, string RequestSha256, string? ScalarRequestSha256, string CscLogSha256,

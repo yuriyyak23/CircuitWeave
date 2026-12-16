@@ -9,9 +9,9 @@ using CircuitWeave.Visualization.Publishing;
 
 namespace CircuitWeave.Cli;
 
-internal static partial class CSharpHlsProduceCommand
+internal sealed partial class CSharpHlsCompileService
 {
-    private static int PublishTransition(HwValidationResult validation, CSharpHlsTransitionV1? transition,
+    private CSharpHlsCompileResponse PublishTransition(HwValidationResult validation, CSharpHlsTransitionV1? transition,
         IReadOnlyList<ClockedStateWriteV1> writes, CSharpHlsRequestV2 request,
         CSharpHlsRequestResultV2 parsed, string requestSha256,
         string producerImageSha256, string producerSourceSnapshotSha256, string workspace, bool emitClocked,
@@ -19,9 +19,8 @@ internal static partial class CSharpHlsProduceCommand
     {
         if (!validation.Accepted || validation.Validated is not { } design)
         {
-            Console.WriteLine(JsonSerializer.Serialize(new { status = "Refused", code = "CWHLS2018",
+            return new(2, JsonSerializer.Serialize(new { status = "Refused", code = "CWHLS2018",
                 diagnostics = validation.Diagnostics, snapshotDigest = parsed.SnapshotDigest }));
-            return 2;
         }
         var direct = parsed.PackedTransition;
         var ram = parsed.RamTransition;
@@ -182,8 +181,7 @@ internal static partial class CSharpHlsProduceCommand
                 publicationStatus = receipt.Status.ToString(), provenanceSha256 = compiled.ArtifactSha("transition-provenance"),
                 rtlEmitted = rtl is not null, rtlSha256 = rtlPin, independentlyVerified = false });
         }
-        Console.WriteLine(CSharpHlsPublicationService.PublishAsync(publication, workspace, requestSha256,
-            "transition-design", digest, PrepareResponse).GetAwaiter().GetResult());
-        return 0;
+        return new(0, CSharpHlsPublicationService.PublishAsync(publication, workspace, requestSha256,
+            "transition-design", digest, PrepareResponse, _token).GetAwaiter().GetResult());
     }
 }

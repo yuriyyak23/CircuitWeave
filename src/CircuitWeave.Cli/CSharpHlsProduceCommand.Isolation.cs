@@ -8,7 +8,7 @@ using CircuitWeave.ToolBridge.External;
 
 namespace CircuitWeave.Cli;
 
-internal static partial class CSharpHlsProduceCommand
+internal sealed partial class CSharpHlsCompileService
 {
     // Isolated output is carried into the ordinary publication as a separately identified candidate.
     // It does not satisfy the audited workspace receipt required by the ordinary RTL status contract.

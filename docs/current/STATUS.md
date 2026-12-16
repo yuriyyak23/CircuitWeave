@@ -118,3 +118,11 @@ This execution receipt does not record the complete Core/HardwareBridge/Studio H
 
 Confirmed and fixed the direct packed production exit: it returned through PublishTransition before the scalar map publication block, leaving design-index v3 without its required RTL location-map artifact. PublishTransition now emits the canonical snapshot/companion-bound map and keeps its row Unmapped. With SDK 11.0.101, the Core CircuitWeave.PackedInterop Release build exited 0 (978 warnings, 0 errors) and its full runner exited 0. A real request written by HardwareBridge CoreCSharpHlsRequestV2 passed Core production read/produce and the Studio request reader; 50 independently compiled Pair.Step source/HWIR vectors passed, and CWHLS1017/2010/2018 plus reset/return/arity refusals passed. Publication map pin: 802 bytes / SHA-256 8bc86f4b1a837e0091cfbd281c3527c1c35975562a8138af6cf7aa84c0633fb1; request SHA a25d4e8e8dc313b2c2bc131130f02e9d99207d5cfc79ba669c879e07f26825eb; snapshot SHA 27f55ae054c49e1b44ae953e7688d6ab657dda849c2ca125be367bf729615c05. UIv2 positive loader and missing-map strict refusal passed their dedicated smoke modes. Evidence and limits: [packed v3 route receipt](PACKED-V3-PUBLICATION-RECHECK-2026-12-16.md). Result remains CandidateOnly/Blocked; RTL NotRun; Source→RTL Unmapped; stateful accepted publication and native GUI NotRun.
 
+
+## Compile scheduling integration — Core e1a303e9
+
+Implemented fixed-II=1 terminal scheduling using max(lastStart + 1, maxReady), bounded to 64 stages. The token is passed through CIRCT scheduler, datapath, Emit, and publication. This is a source integration report only. Build, execution, latency/multi-output verification, and publication checks are NotRun.
+
+## Compile scheduling integration — Core e1a303e9
+
+Implemented fixed-II=1 terminal scheduling using max(lastStart + 1, maxReady), bounded to 64 stages. The token is passed through CIRCT scheduler, datapath, Emit, and publication. This is a source integration report only. Build, execution, latency/multi-output verification, and publication checks are NotRun.
