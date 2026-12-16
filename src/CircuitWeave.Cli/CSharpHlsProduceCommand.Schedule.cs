@@ -23,7 +23,7 @@ internal sealed partial class CSharpHlsCompileService
     {
         artifact = null;
         bool supplied = options.TryGetValue("--schedule", out var path);
-        bool automatic = options.ContainsKey("--schedule-circt") || options.ContainsKey("--resume-schedule") || options.ContainsKey("--resume-stage");
+        bool automatic = options.ContainsKey("--schedule-circt") || options.ContainsKey("--resume-schedule");
         if (automatic && !supplied)
             throw new InvalidDataException("Automatic scheduling requires pinned constraints.");
         if (!options.TryGetValue("--schedule-sha256", out var pin) && !supplied) return null;
@@ -49,7 +49,7 @@ internal sealed partial class CSharpHlsCompileService
         // Projection and architecture inspection may use constraints before a solver
         // exists. A retained certificate still takes the strict legacy admission path.
         bool constraintsOnly = schedule?.Schema == "circuitweave.schedule-constraints/v1" &&
-            options.GetValueOrDefault("--stop-after") is "bir" or "architecture";
+            (options.ContainsKey("--resume-stage") || options.GetValueOrDefault("--stop-after") is "bir" or "architecture");
         if (schedule is null || schedule.Schema != (automatic || constraintsOnly ? "circuitweave.schedule-constraints/v1" :
                 "circuitweave.retained-schedule/v1") ||
             schedule.RequestSha256 != requestSha256 || schedule.PeriodPicoseconds <= 0 ||

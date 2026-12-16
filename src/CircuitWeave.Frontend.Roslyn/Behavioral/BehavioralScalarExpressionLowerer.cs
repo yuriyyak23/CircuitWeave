@@ -20,7 +20,8 @@ internal sealed class BehavioralScalarExpressionLowerer(
     Action? chargeExpansion = null,
     Func<IOperation, string?>? stateValues = null,
     IReadOnlyDictionary<ILocalSymbol, IArrayCreationOperation>? constantTables = null,
-    Func<string, BehavioralScalarType, IOperation, ImmutableArray<BigInteger>, string>? emitRom = null)
+    Func<string, BehavioralScalarType, IOperation, ImmutableArray<BigInteger>, string>? emitRom = null,
+    Func<IArrayElementReferenceOperation, string>? loadMemory = null)
 {
     private const int MaxOwnedHelperDepth = 8;
 
@@ -31,6 +32,8 @@ internal sealed class BehavioralScalarExpressionLowerer(
             throw new BehavioralExpressionRefusalException("Only built-in scalar typed expressions are supported.");
         switch (operation)
         {
+            case IArrayElementReferenceOperation element when loadMemory is not null:
+                return loadMemory(element);
             case IParenthesizedOperation parenthesized:
                 return Lower(parenthesized.Operand);
             case IParameterReferenceOperation parameter:

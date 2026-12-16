@@ -14,6 +14,7 @@ public sealed class HardwareSemanticGraph
     {
         InputsId = inputs;
         Toolchain = toolchain;
+        RootBindings = bindings;
         Roots = [.. bindings.Select(r => r.Binding.BindingId)];
         SemanticContract = bindings[0].Binding.Hardware.SemanticId;
         ImplementationId = CompilerStageGraph.Hash("implementations", bindings.Select(r =>
@@ -83,6 +84,7 @@ public sealed class HardwareSemanticGraph
         return prepared;
     }
 
+    internal ImmutableArray<ScheduleRootSource> RootBindings { get; }
     internal (string Digest, CompilerStageGraph Stages, HardwareVariantCompiler.Checkpoint Payload)? Resume { get; set; }
     internal string ImplementationId { get; }
     internal string SemanticContract { get; }

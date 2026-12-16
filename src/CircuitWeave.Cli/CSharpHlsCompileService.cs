@@ -359,9 +359,9 @@ internal sealed partial class CSharpHlsCompileService
             string? storePath = optional.GetValueOrDefault("--schedule-store");
             string? stagePath = optional.GetValueOrDefault("--stage-store");
             string? stageResume = optional.GetValueOrDefault("--resume-stage");
-            if (stagePath is not null && (schedule is null || stopAfter is CompilerStep.Bir or CompilerStep.Architecture) ||
+            if (stagePath is not null && schedule is null ||
                 stageResume is not null && (stagePath is null || compare || resume is not null ||
-                    optional.ContainsKey("--schedule-circt") || !Digest(stageResume)))
+                    !Digest(stageResume)))
                 throw new InvalidDataException("Stage resume requires a pinned checkpoint, a private store and schedule constraints.");
             if (storePath is not null && (schedule is null || stopAfter is CompilerStep.Bir or CompilerStep.Architecture) ||
                 resume is not null && (storePath is null || compare || optional.ContainsKey("--schedule-circt") || !Digest(resume)))
@@ -471,7 +471,11 @@ internal sealed partial class CSharpHlsCompileService
                     sources.Add(new(parsed.Inputs.CreateRequest(toolchain, selector),
                         other));
                 }
-                var graph = await domain.AnalyzeAsync([.. sources], _token).ConfigureAwait(false);
+                var checkpointStore = stagePath is null ? null : new CompilerStageStore(stagePath);
+                string? checkpointAddress = stageResume?.ToLowerInvariant();
+                var graph = checkpointAddress is null
+                    ? await domain.AnalyzeAsync([.. sources], _token).ConfigureAwait(false)
+                    : await domain.AnalyzeAsync([.. sources], checkpointStore!, checkpointAddress, _token).ConfigureAwait(false);
                 var constraints = new HardwareScheduleRequest(schedule.RequestSha256, schedule.ClockPort,
                     schedule.ResetPort, schedule.EnablePort, schedule.OutputResetBits, schedule.PeriodPicoseconds,
                     [.. schedule.Timing], [.. schedule.Resources], [.. schedule.AdditionalResults ?? []]);
@@ -487,8 +491,7 @@ internal sealed partial class CSharpHlsCompileService
                 }
                 var compiler = domain.Variants(
                     automatic ? Solve : null, storePath is null ? null : new ScheduleStageStore(storePath),
-                    resume?.ToLowerInvariant(), stagePath is null ? null : new CompilerStageStore(stagePath),
-                    stageResume?.ToLowerInvariant());
+                    resume?.ToLowerInvariant(), checkpointStore, checkpointAddress);
                 var variantRequest = new HardwareVariantRequest(constraints, schedule.ModuleName,
                     request.Intent.SemanticId, parsed.SnapshotDigest!, new HwTargetDescription(request.Target.Name,
                         request.Target.Family, request.Target.Backend, ToolchainDigest: request.Toolchain.CirctExecutableSha256),
@@ -554,7 +557,7 @@ internal sealed partial class CSharpHlsCompileService
                     return new(variant.Outcome == CompilerOutcome.BackendFailed ? variant.Outcome : CompilerOutcome.Refused, JsonSerializer.Serialize(new { status = "Refused", code = "CWHLS2018",
                         diagnostics = variant.Diagnostics, snapshotDigest = parsed.SnapshotDigest,
                         checkpointSha256 = variant.Profile.CheckpointSha256, hwirSha256 = variant.HwirSha256 }));
-                if (automatic || resume is not null || stageResume is not null)
+                if (schedule.Certificate is null)
                 {
                     schedule = schedule with { Schema = "circuitweave.retained-schedule/v1", Certificate = variant.Profile.Certificate };
                     byte[] retained = JsonSerializer.SerializeToUtf8Bytes(schedule,
@@ -978,7 +981,7 @@ internal sealed partial class CSharpHlsCompileService
             return await CSharpHlsPublicationService.PublishAsync(publication, inputSpec.Workspace, requestSha256, request.Companion.Sha256,
                 selectedEvidenceRoot.DesignArtifactId!, primaryDigest, new ScalarProfileResult(request.ProfileId), primary.Invocation, PrepareResponse, _token).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or JsonException)
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or JsonException or HwCanonicalException)
         {
             return new(CompilerOutcome.Refused, JsonSerializer.Serialize(new { status = "Refused", code = "CWHLS2003", message = ex.Message }), true);
         }

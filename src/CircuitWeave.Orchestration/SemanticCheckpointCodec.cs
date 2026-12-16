@@ -1,0 +1,128 @@
+using System.Collections.Immutable;
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using CircuitWeave.Contracts;
+using CircuitWeave.Frontend.Roslyn;
+using CircuitWeave.HWIR;
+
+namespace CircuitWeave.Orchestration;
+
+/// <summary>Stores admitted semantic projections without treating the stored bytes as admission evidence.</summary>
+internal static class SemanticCheckpointCodec
+{
+    private const string Schema = "circuitweave.semantic-checkpoint/v1";
+    private const int MaximumBytes = 64 * 1024 * 1024;
+
+    private sealed record Source(string RootId, string BindingSha256, string RequestSha256,
+        string SymbolDigest, string TypedBodyDigest, string BehavioralDigest,
+        BehavioralScheduleProjectionV1 Projection, CheckpointDesign Candidate);
+
+    private sealed record Payload(string Schema, string InputsId, HwToolchainIdentity Toolchain,
+        string SemanticId, string BirId, Source[] Sources);
+
+    private static readonly JsonSerializerOptions Options = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        PropertyNameCaseInsensitive = false,
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
+        RespectRequiredConstructorParameters = true,
+        AllowDuplicateProperties = false,
+        MaxDepth = 48,
+        Converters = { new JsonStringEnumConverter(namingPolicy: null, allowIntegerValues: false) }
+    };
+
+    internal static byte[] Encode(HardwareSemanticGraph graph)
+    {
+        ArgumentNullException.ThrowIfNull(graph);
+        if (graph.Sources.IsDefaultOrEmpty || graph.Sources.Length != graph.RootBindings.Length)
+            throw new InvalidDataException("Semantic graph is incomplete.");
+        var sources = graph.Sources.Select((source, index) =>
+        {
+            var projection = source.Projection ?? throw new InvalidDataException("Missing admitted BIR projection.");
+            var candidate = source.Candidate ?? throw new InvalidDataException("Missing admitted semantic candidate.");
+            return new Source(graph.RootBindings[index].Binding.BindingId,
+                BindingDigest(graph.RootBindings[index]), RequestDigest(graph.RootBindings[index].Request),
+                projection.SymbolDigest, projection.TypedBodyDigest, projection.BehavioralDigest,
+                Freeze(projection), CheckpointDesign.Capture(candidate));
+        }).ToArray();
+        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(new Payload(Schema, graph.InputsId,
+            graph.Toolchain, graph.SemanticId, graph.BirId, sources), Options);
+        if (bytes.Length > MaximumBytes) throw new InvalidDataException("Semantic checkpoint exceeds its byte budget.");
+        return bytes;
+    }
+
+    internal static HardwareSemanticGraph Decode(byte[] bytes,
+        ImmutableArray<ScheduleRootSource> bindings, CancellationToken token)
+    {
+        ArgumentNullException.ThrowIfNull(bytes);
+        token.ThrowIfCancellationRequested();
+        if (bytes.Length is < 1 or > MaximumBytes || bindings.IsDefaultOrEmpty || bindings.Length > 16)
+            throw new InvalidDataException("Invalid semantic checkpoint size or bindings.");
+        var payload = JsonSerializer.Deserialize<Payload>(bytes, Options)
+            ?? throw new InvalidDataException("Missing semantic checkpoint payload.");
+        if (payload.Schema != Schema || payload.Sources is null || payload.Sources.Length != bindings.Length ||
+            !bytes.AsSpan().SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(payload, Options)))
+            throw new InvalidDataException("Semantic checkpoint is malformed or noncanonical.");
+
+        var results = ImmutableArray.CreateBuilder<BehavioralScheduleProjectionResult>(bindings.Length);
+        string? inputId = bindings[0].Request.SourceInputsDigest;
+        var toolchain = bindings[0].Request.Toolchain;
+        if (inputId is null || payload.InputsId != inputId || payload.Toolchain != toolchain ||
+            bindings.Any(b => b.Request.SourceInputsDigest != inputId || b.Request.Toolchain != toolchain))
+            throw new InvalidDataException("Semantic checkpoint inputs or toolchain differ from current admission.");
+
+        for (int i = 0; i < bindings.Length; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            var stored = payload.Sources[i];
+            var binding = bindings[i];
+            if (stored is null || stored.RootId != binding.Binding.BindingId ||
+                stored.BindingSha256 != BindingDigest(binding) || stored.RequestSha256 != RequestDigest(binding.Request) ||
+                stored.Projection is null || stored.Candidate is null ||
+                stored.SymbolDigest != stored.Projection.SymbolDigest ||
+                stored.TypedBodyDigest != stored.Projection.TypedBodyDigest ||
+                stored.BehavioralDigest != stored.Projection.BehavioralDigest)
+                throw new InvalidDataException("Semantic checkpoint differs from a current root contract.");
+            var candidate = stored.Candidate.Open();
+            // Re-admit stored structure against the current fail-closed HWIR validator.
+            var validation = new FailClosedHardwareIrValidator().Validate(candidate, token);
+            if (!validation.Accepted || validation.Validated is null)
+                throw new InvalidDataException("Semantic checkpoint candidate failed current HWIR admission.");
+            var projection = Freeze(stored.Projection);
+            results.Add(new BehavioralScheduleProjectionResult(projection, null) { Candidate = candidate });
+        }
+
+        token.ThrowIfCancellationRequested();
+        var graph = new HardwareSemanticGraph(inputId, toolchain, bindings, results.MoveToImmutable());
+        if (graph.SemanticId != payload.SemanticId || graph.BirId != payload.BirId)
+            throw new InvalidDataException("Semantic checkpoint identities differ from recomputed identities.");
+        return graph;
+    }
+
+    private static BehavioralScheduleProjectionV1 Freeze(BehavioralScheduleProjectionV1 projection) =>
+        projection with
+        {
+            InputValueIds = Array.AsReadOnly(projection.InputValueIds.ToArray()),
+            Operations = Array.AsReadOnly(projection.Operations.Select(operation => operation with
+            {
+                OperandValueIds = Array.AsReadOnly(operation.OperandValueIds.ToArray())
+            }).ToArray()),
+            ReturnValueIds = Array.AsReadOnly(projection.ReturnValueIds.ToArray()),
+            InputArgumentOrdinals = projection.InputArgumentOrdinals.ToImmutableDictionary(StringComparer.Ordinal)
+        };
+
+    private static string BindingDigest(ScheduleRootSource source) => CompilerStageGraph.Hash("semantic-binding/v1", new
+    {
+        source.Binding.BindingId, source.Binding.Hardware, source.Binding.Source, source.Binding.Implementation,
+        source.Binding.Policy, source.Binding.Status, source.Binding.Evidence
+    });
+
+    private static string RequestDigest(CircuitWeave.Frontend.HardwareSourceRequest request) =>
+        CompilerStageGraph.Hash("semantic-request/v1", new
+        {
+            request.SourceInputsDigest, request.Toolchain,
+            request.SourcePaths, request.OwnedBodyReferences, request.MetadataOnlyReferences,
+            request.RootSelectors
+        });
+}

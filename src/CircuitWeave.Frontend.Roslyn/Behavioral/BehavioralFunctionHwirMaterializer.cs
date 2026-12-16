@@ -757,7 +757,7 @@ internal static class BehavioralFunctionHwirMaterializer
         return BehavioralScalarOperationRules.IsExecutableInstruction(instruction, operands);
     }
 
-    private static void EmitInstruction(BehavioralInstruction instruction,
+    internal static void EmitInstruction(BehavioralInstruction instruction,
         BehavioralFunctionHwirMaterializationOptions options,
         List<HwNode> nodes,
         Dictionary<string, string> signalByValue,

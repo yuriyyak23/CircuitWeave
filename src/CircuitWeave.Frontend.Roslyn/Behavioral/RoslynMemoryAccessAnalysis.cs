@@ -237,6 +237,10 @@ public sealed partial class BoundedRoslynHardwareFrontend
                             Behavioral.RoslynBehavioralScalarBuilder.ScalarType(local.Symbol.Type) is not null:
                         case ISimpleAssignmentOperation { IsRef: false, Target: ILocalReferenceOperation }:
                         case ILocalReferenceOperation { Local.RefKind: RefKind.None }:
+                        case IIncrementOrDecrementOperation { OperatorMethod: null, IsChecked: false,
+                            Target: ILocalReferenceOperation { Local.RefKind: RefKind.None } } increment
+                            when increment.Type?.SpecialType == SpecialType.System_Int32:
+                            return Visit(increment.Target, depth + 1);
                         case IVariableDeclarationGroupOperation or IVariableDeclarationOperation or IVariableInitializerOperation:
                         case IExpressionStatementOperation or IReturnOperation or IParenthesizedOperation or ILiteralOperation:
                         case IConversionOperation { OperatorMethod: null, IsChecked: false } conversion
@@ -321,10 +325,16 @@ public sealed partial class BoundedRoslynHardwareFrontend
             }
             else return false;
         }
-        if (index is not IParameterReferenceOperation { Parameter: { RefKind: RefKind.None,
-                Type.SpecialType: SpecialType.System_Int32 } formal } || bits < 0 || (ulong)bits >= extent)
+        if (index is IParameterReferenceOperation { Parameter: { RefKind: RefKind.None,
+                Type.SpecialType: SpecialType.System_Int32 } formal } && bits >= 0 && (ulong)bits < extent)
+        {
+            address = formal;
+            mask = bits;
+            return true;
+        }
+        if (index is not ILocalReferenceOperation { Local: { RefKind: RefKind.None,
+                Type.SpecialType: SpecialType.System_Int32 } } || bits < 0 || (ulong)bits >= extent)
             return false;
-        address = formal;
         mask = bits;
         return true;
     }
