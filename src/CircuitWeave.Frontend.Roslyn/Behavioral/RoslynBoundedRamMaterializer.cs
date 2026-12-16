@@ -124,10 +124,20 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     method.ContainingType.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat), method.Name,
                     exact.SymbolDigest, HwSourceRole.Primary, cyclicLine.Line + 1, cyclicLine.Character + 1,
                     cyclicSyntax.SpanStart, cyclicSyntax.Span.Length);
-                HwDesign cyclicDesign = Behavioral.TransactionFsmMaterializer.Build(bir, method,
-                    moduleName, semanticId, clockPort, readDataPort, toolchain, cyclicOrigin,
-                    cancellationToken);
-                return new FailClosedHardwareIrValidator().Validate(cyclicDesign, cancellationToken);
+                BehavioralFunctionBoundary cyclicBoundary = Behavioral.TransactionBoundaryProjector.Build(
+                    bir, method, cancellationToken);
+                string[] orderedInputPorts = method.Parameters
+                    .Where(parameter => !admittedMemoryParameters.Contains(parameter))
+                    .OrderBy(parameter => parameter.Ordinal)
+                    .Select(parameter => parameter.Name)
+                    .ToArray();
+                HwDesign cyclicDesign = Behavioral.TransactionFsmMaterializer.Build(cyclicBoundary,
+                    orderedInputPorts, bir.MaximumEdges, moduleName, semanticId, clockPort, readDataPort,
+                    toolchain, cyclicOrigin, cancellationToken);
+                HwValidationResult cyclicValidation = new FailClosedHardwareIrValidator()
+                    .Validate(cyclicDesign, cancellationToken);
+                if (cyclicValidation.Accepted) projectedBoundary = cyclicBoundary;
+                return cyclicValidation;
             }
             if (additionalImages.Count != 0)
                 return Refuse("Additional RAM images are admitted only by the bounded cyclic route.", source.Path);

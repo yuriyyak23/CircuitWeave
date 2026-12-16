@@ -6,6 +6,14 @@
 
 Для scheduled вызывающая сторона передаёт в `AnalyzeAsync` до 16 разрешённых roots одного snapshot и toolchain. Один граф можно передать в `Variants(...).CompileVariantsAsync` с набором до 64 запросов. Варианты имеют отдельные invocation. Равенство содержимого не переносит свидетельства запуска. Источником расписания служит один из трёх вариантов — переданный certificate, решатель или открываемая запись. Остановки на BIR и Architecture допускают отсутствие источника.
 
+## Transaction FSM: временной контракт и граница BIR
+
+После fail-closed проверки замороженного HWIR Core выводит `HwTransactionFsmInterface` и переносит его в `TransactionFsmTiming` на `ClockedCandidate`. Интерфейс содержит conservative minimum/maximum разрешённых фронтов, включая запуск и завершение, и имена clock/enable/completion портов. Публичная модель помечает длительность как `BoundedVariable`, запуск — `WhenIdleOnEnabledEdge`, завершение — `RegisteredValid`, а stall — `HoldUnlessReset`. Это bounds, не фиксированная latency или II; при enable=0 состояние удерживается, reset прерывает транзакцию и имеет приоритет.
+
+CLI включает типизированное `transactionTiming` в compilation-v1 и transition provenance только для допущенного transaction-FSM кандидата; legacy `transactionCompletion` сохраняется как совместимое поле. Финализация результата требует согласованности профиля и timing, а HWIR digest/transition provenance закреплены артефактами результата. Статус результата остаётся `CandidateOnly`: publication и наличие RTL не означают admission, эквивалентность или независимую проверку. Host/Integration должны сверять typed contract с закреплёнными candidate HWIR и provenance; их production-consumer проверка остаётся отдельным пунктом [TEST_TODO](../TEST_TODO.md).
+
+Общий typed BIR для обычного bounded-RAM и cyclic transaction-FSM ещё не достигнут. Текущий `TransactionFsmBir` строится из Roslyn `ControlFlowGraph`/`IMethodSymbol`, хранит `IOperation`, а `TransactionFsmMaterializer` принимает Roslyn symbols/operations. Поэтому FSM projection и materialization остаются frontend-specific; наличие FSM-specific BIR не подтверждает общий versioned BIR или parity memory effects/CFG с RAM. Следующий срез должен перенести обе стратегии на общие typed CFG, operations, value/memory effects и provenance, сохранив Roslyn как source adapter. До этого не заявлять единый semantic representation для RAM и FSM.
+
 ## Стадии и повторное использование
 
 `--stop-after bir|architecture|schedule|hwir|rtl` требует `--schedule` с закреплённым SHA-256 и исключает `--result-format`. Для остановки на RTL нужен `--clocked-rtl CandidateOnly`. При `--compare-forwarding both` обе реализации используют переданный retained schedule, остановка возможна на HWIR или RTL. Host проверяет равенство ключа Schedule и различие архитектур. Порядок ключей в отчёте не задаёт линейную зависимость.
