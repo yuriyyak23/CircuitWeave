@@ -5,6 +5,9 @@
 Штатная свежая компиляция неизменённого stateful C# метода с возвращаемым значением, nested object-state, helper calls и memory до canonical HWIR, RTL и принятой публикации UIv2.
 
 ## Приоритет
+
+[Программа M1–M5 и соответствие DEV-01–18](07_EXECUTION_PACKAGES.md) · [Очередь проверок для агентов тестирования](../../TEST_TODO.md)
+
 1. Завершить logical location identity, alias и mixed return/state через существующий typed BIR.
 2. Согласовать HB → Core → Studio → Host по v3 и всем исполняемым профилям.
 3. Связать capture, consumption observation, generated outputs и request одним execution context.

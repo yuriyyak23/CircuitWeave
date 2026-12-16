@@ -4,6 +4,52 @@ using Microsoft.CodeAnalysis.Operations;
 
 namespace CircuitWeave.Frontend.Roslyn;
 
+// A local reference is transparent only if its declaration names one stable
+// selected receiver and every use preserves that identity. Struct copies never alias.
+internal sealed class PackedReceiverAliases
+{
+    private readonly Dictionary<ILocalSymbol, IOperation> values = new(SymbolEqualityComparer.Default);
+    internal bool Contains(ILocalSymbol symbol) => values.ContainsKey(symbol);
+
+    internal IOperation? Resolve(IOperation? operation)
+    {
+        while (operation is ILocalReferenceOperation local && values.TryGetValue(local.Local, out var value))
+            operation = value;
+        return operation;
+    }
+
+    internal bool IsInitializer(IOperation operation) =>
+        operation.Parent is IVariableInitializerOperation { Parent: IVariableDeclaratorOperation declaration } &&
+        values.TryGetValue(declaration.Symbol, out var value) && ReferenceEquals(operation, value);
+
+    internal static PackedReceiverAliases Analyze(IEnumerable<IOperation> operations, PackedStateLayoutV1 layout,
+        bool instanceRoot, CancellationToken token)
+    {
+        var aliases = new PackedReceiverAliases();
+        if (!layout.NonNullSelectedPaths) return aliases;
+        foreach (var declaration in operations.OfType<IVariableDeclaratorOperation>())
+        {
+            token.ThrowIfCancellationRequested();
+            if (declaration.Symbol is not { RefKind: RefKind.None, Type.TypeKind: TypeKind.Class } local ||
+                declaration.Initializer?.Value is not { } value ||
+                !SymbolEqualityComparer.Default.Equals(local.Type, value.Type)) continue;
+            if (layout.Fields.Any(binding => PackedStateLocation.TryResolvePrefix(value, layout.StateParameter,
+                    binding, out int length, instanceRoot, aliases) && length < (binding.Path?.Count ?? 1)))
+                aliases.values.Add(local, value);
+        }
+        foreach (var reference in operations.OfType<ILocalReferenceOperation>())
+        {
+            token.ThrowIfCancellationRequested();
+            if (!aliases.Contains(reference.Local) || aliases.IsInitializer(reference)) continue;
+            if (reference.Parent is not { } parent ||
+                !ReferenceEquals(PackedStateLocation.Receiver(parent), reference) &&
+                !(parent is IInvocationOperation call && ReferenceEquals(call.Instance, reference)))
+                throw new InvalidOperationException("A packed receiver alias cannot be reassigned, passed or returned.");
+        }
+        return aliases;
+    }
+}
+
 /// <summary>Resolves exact storage paths, including source auto-properties with direct storage.</summary>
 internal static class PackedStateLocation
 {
@@ -50,7 +96,7 @@ internal static class PackedStateLocation
 
     internal static bool TryResolve(IOperation operation, IParameterSymbol root,
         IReadOnlyList<PackedStateFieldBindingV1> bindings, out PackedStateFieldBindingV1? binding,
-        bool instanceRoot = false)
+        bool instanceRoot = false, PackedReceiverAliases? aliases = null)
     {
         binding = null;
         foreach (var candidate in bindings)
@@ -66,6 +112,7 @@ internal static class PackedStateLocation
                     break;
                 }
                 current = Receiver(current);
+                if (aliases is not null) current = aliases.Resolve(current);
             }
             if (matches && IsRoot(current, root, instanceRoot))
             {
@@ -83,11 +130,12 @@ internal static class PackedStateLocation
               SymbolEqualityComparer.Default.Equals(parameter.Parameter, root);
 
     internal static bool TryResolvePrefix(IOperation? operation, IParameterSymbol root,
-        PackedStateFieldBindingV1 binding, out int prefixLength, bool instanceRoot = false)
+        PackedStateFieldBindingV1 binding, out int prefixLength, bool instanceRoot = false,
+        PackedReceiverAliases? aliases = null)
     {
         prefixLength = 0;
         IReadOnlyList<IFieldSymbol> path = binding.Path ?? [binding.Field];
-        IOperation? current = operation;
+        IOperation? current = aliases is null ? operation : aliases.Resolve(operation);
         var reversed = new List<IFieldSymbol>();
         while (current is not null && !IsRoot(current, root, instanceRoot))
         {
@@ -95,6 +143,7 @@ internal static class PackedStateLocation
             if (field is null || reversed.Count >= path.Count) return false;
             reversed.Add(field);
             current = Receiver(current);
+            if (aliases is not null) current = aliases.Resolve(current);
         }
         if (!IsRoot(current, root, instanceRoot)) return false;
         for (int index = 0; index < reversed.Count; index++)

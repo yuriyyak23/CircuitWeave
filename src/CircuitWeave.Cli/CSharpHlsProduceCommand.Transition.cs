@@ -118,6 +118,11 @@ internal static partial class CSharpHlsProduceCommand
         }
         var stages = Enum.GetValues<CompilationStage>().Select(stage => stage switch
         {
+            // Schedule validation checks timing and dependencies. The resolved scalar
+            // companion supplies source intent only, with no verified binding lock.
+            CompilationStage.BindingAuthorization when schedule is not null =>
+                new CompilationStageRecord(stage, CompilationStageStatus.NotRun,
+                    "Scheduled research candidate. No independent binding authorization."),
             CompilationStage.BindingAuthorization when direct is not null || ram is not null =>
                 new CompilationStageRecord(stage, CompilationStageStatus.NotRun,
                     "Explicit source contract only. No independent binding authorization."),

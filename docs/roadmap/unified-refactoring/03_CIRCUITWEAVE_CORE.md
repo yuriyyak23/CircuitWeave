@@ -10,17 +10,53 @@
 
 Packed v3 поддерживает выбранный class receiver, NonNullSelectedPaths и optional returnPort. Getter/setter и exact owned instance helpers связываются с выбранными storage paths. Возвращаемый scalar и state outputs вычисляются из одного source graph и захватываются clocked registers.
 
+## Сверка стратегии 16.12.2026
+
+Локальный стратегический аудит проверен по текущим production границам. Ревизия Core в локальном roadmap recheck указана как cd4fddb. Runtime результаты требуют привязки к конкретному producer build и run.
+
+### Typed BIR и состояние
+
+Существуют ordered BIR results, CFG, phi, typed state commits, snapshot interpreter и clocked HWIR materialization. Packed v3 задаёт выбранные object storage paths, scalar return port и несколько register results.
+
+CW-AUD-37/50. PackedStateSsaBuilder и PackedStateExecutableGraph используют PackedStateFieldBindingV1 с полным путём. Для DEV-02 остаются используемые объектные параметры и доказательство независимости ссылочных путей, включая перенос эффектов через вызовы. При неизвестном alias сохраняется отказ.
+
+CW-AUD-53 / DEV-03. В ациклическом packed CFG каждый предшественник выхода возвращает типизированное значение. В выходном блоке PackedStateExecutableGraph выбирает его по тем же предикатам, что и версии полей. PackedClockedTransition передаёт один скалярный результат и набор state results в общий BIR. Граница пока исключает возвраты через обработчики исключений и циклические CFG. Исполнение нескольких return sites имеет статус NotRun.
+
+F02c покрывается только доказуемо неиспользуемыми object formals с сохранением ordinal, либо использованными formal при поддержанной instance identity. Другие используемые object parameters остаются открытыми.
+
+### Memory и control flow
+
+HWIR memory-region анализатор имеет regions, views, alias kinds, ordered accesses и memory phi. В Roslyn существуют source-derived memory analysis, immutable lookup lowering, ROM read node, bounded RAM profile и memory scheduling nodes. Это не доказывает общий executable Memory SSA путь для C# массивов через helper composition, CFG, scheduler и emission.
+
+CW-AUD-28/44 требуют memory versions общего BIR, RAW/WAR/WAW joins, консервативный alias анализ и proof immutable storage. Bounds, loop-carried dependencies и physical mapping должны оставаться fail-closed до поддержки.
+
+Conditional CFG, path predicates и typed phi работают в ограниченном packed маршруте. General switch, loops с runtime termination, FSM synthesis, loop-carried SSA и modulo scheduling остаются открытыми.
+
+### Scheduling и аппаратная реализация
+
+Подтверждённое узкое место сохраняется. BehavioralScheduleProblemBuilder принимает один straight-line block, один return result и ограниченное число инструкций. Следующий CW-AUD-25 milestone — строить schedule problem из общего value/state/memory dependency graph и использовать проверенный schedule через существующий pipeline materializer.
+
+ScheduledDatapath и ScheduledHardwareMaterializer уже поддерживают многотактную материализацию для выделенных комбинационных ресурсов, II=1 и не более 64 стадий. Следующее расширение охватывает совместное использование ресурсов, ненулевую задержку операторов и зависимости состояния и памяти. Физические результаты требуют отдельного подтверждения.
+
+### Статусы проверок и долги
+
+Implemented означает наличие production API. Integrated означает достижимость из ordinary production call chain. Passed требует запуска и связанного receipt. Native EDA, full fresh project E2E и независимая functional/temporal verification не выводятся из сборки Core.
+
+Сборка CircuitWeave.Cli после изменения DEV-03 завершена без ошибок, с 4780 предупреждениями. Исполнение нескольких путей возврата и сверка результатов переданы в [очередь проверок T01–T03 и T08](../../TEST_TODO.md).
+
 ## Осталось
-- CW-AUD-37/50. Перейти с leaf IFieldSymbol к полному logical location key и доказательствам alias.
-- CW-AUD-53/F02c. Расширить return CFG и используемые дополнительные object inputs.
+- CW-AUD-37/50. Перевести state/def-use/phi/materialization accesses на полный logical location identity и доказательства alias.
+- CW-AUD-53/F02c. Закрыть multi-return mixed state/result и используемые object formals с identity.
 - CW-AUD-47. Согласовывать legality, conversion, overflow, effects и faults между исполнением и materialization.
-- CW-AUD-25/28/44. Scheduling typed dependencies, Memory SSA, bounded address/alias и immutable static storage.
-- F06/F11. Versioned publication receipt и admission всех design profiles в Catalog.
+- CW-AUD-25. Подключить общий scheduler к typed value/state/memory dependency graph и materializer.
+- CW-AUD-28/44. Замкнуть Memory SSA, bounds, alias, effects и immutable static storage.
+- Multi-stage execution. Canonical HWIR, register insertion, forwarding и temporal/valid semantics.
+- F06/F11. Versioned publication receipt и приём соответствующих design profiles в Catalog.
 
 [Production-входы](05_TRACEABILITY.md) · [Пакеты](07_EXECUTION_PACKAGES.md)
 
 ## CW-AUD-48/50 · logical storage recheck · 2026-12-16
 
-Full bindings distinguish independent instances sharing a leaf field. PairStep exercises two Cell structs through two CFG joins, helper and return. Candidate only. Aliasing remains unsupported. See [packed interoperability receipt](../../current/PACKED-INTEROP-2026-12-16.md).
+Source review on local Core ref `cd4fddb` confirms full packed bindings carry exact receiver paths and `PackedStateLocation.Storage(IOperation)` callers are within the Core frontend assembly. Historical PairStep compile/oracle evidence on Core `f67478d` exercises two Cell structs through two CFG joins, helper and return; current-ref build/test remains `NotRun` because Git/.NET cannot start under process-resource pressure. Candidate only; general class aliasing remains unsupported. See [historical packed interoperability receipt](../../current/PACKED-INTEROP-2026-12-16.md).
 
 EXT03/10 and qualification recheck is recorded in [receipt](../../current/QUALIFICATION-recheck-2026-12-16-ext03-ext10.md). Native EDA NotRun; M0-Q Blocked, M6-Q/M8-Q NotRun, qualification NotEstablished.

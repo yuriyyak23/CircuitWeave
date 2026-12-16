@@ -16,7 +16,7 @@ internal static class PackedStateExecutableGraph
         PackedStateSsaV1 ssa, IReadOnlyDictionary<(int, int), PackedStateAccessV1> sites,
         IReadOnlyDictionary<IMethodSymbol, IOperation> ownedExpressions,
         IReadOnlyDictionary<(int Start, int Length), Behavioral.PackedStateCall> stateCalls,
-        CancellationToken token)
+        CancellationToken token, PackedReceiverAliases aliases, IParameterSymbol stateRoot, bool instanceRoot)
     {
         if (fieldBindings.Count is < 1 or > 256 ||
             fieldBindings.Select(field => field.Location).Distinct().Count() != fieldBindings.Count)
@@ -34,7 +34,10 @@ internal static class PackedStateExecutableGraph
         var edgeGuards = new Dictionary<Edge, string?>();
         var argumentValues = new Dictionary<int, string>();
         string? returnValue = null;
-        Behavioral.BehavioralScalarType? returnType = null;
+        var returnType = method.ReturnsVoid ? null :
+            Behavioral.RoslynBehavioralScalarBuilder.ScalarType(method.ReturnType) ??
+            throw new InvalidOperationException("Packed results require a built-in scalar return type.");
+        var returnValues = new Dictionary<int, string>();
         var joins = ssa.Joins.GroupBy(join => join.Block).ToDictionary(group => group.Key, group => group.ToArray());
         var effects = ssa.Effects.GroupBy(effect => effect.Block)
             .ToDictionary(group => group.Key, group => group.OrderBy(effect => effect.Sequence).ToArray());
@@ -137,6 +140,23 @@ internal static class PackedStateExecutableGraph
             var incomingPathTerms = predecessors.Select(predecessor =>
                 Combine(Behavioral.BehavioralOpcode.BitwiseAnd, blockGuards[predecessor],
                     edgeGuards.GetValueOrDefault(new(predecessor, block.Ordinal)), block.BranchValue ?? body)).ToArray();
+            if (block.Kind == BasicBlockKind.Exit && returnType is not null)
+            {
+                // Select the scalar result and all committed fields on the same CFG path.
+                if (predecessors.Length == 0 || predecessors.Length != returnValues.Count ||
+                    block.Predecessors.Any(edge => edge.Semantics != ControlFlowBranchSemantics.Return) ||
+                    predecessors.Length > 1 && incomingPathTerms.Any(guard => guard is null))
+                    throw new InvalidOperationException("Every packed exit path must return a guarded scalar value.");
+                for (int i = 0; i < predecessors.Length; i++)
+                {
+                    if (!returnValues.TryGetValue(predecessors[i], out var incoming))
+                        throw new InvalidOperationException("Missing packed result for an exit predecessor.");
+                    if (returnValue is null) returnValue = incoming;
+                    else if (returnValue != incoming)
+                        returnValue = Emit(Behavioral.BehavioralOpcode.Select,
+                            [incomingPathTerms[i]!, incoming, returnValue], returnType, body);
+                }
+            }
             var current = new Dictionary<PackedStateFieldBindingV1, string>();
             var versions = new Dictionary<PackedStateFieldBindingV1, int>();
             foreach (PackedStateFieldBindingV1 field in stateVersions.Keys)
@@ -302,6 +322,7 @@ internal static class PackedStateExecutableGraph
                     }
                     continue;
                 }
+                if (IsReceiverDeclaration(operation)) continue;
                 if (operation is ISimpleAssignmentOperation
                     { Target: ILocalReferenceOperation { Type: IArrayTypeSymbol } tableLocal } tableAssignment)
                 {
@@ -388,16 +409,16 @@ internal static class PackedStateExecutableGraph
 
             bool returnsValue = block.FallThroughSuccessor?.Semantics == ControlFlowBranchSemantics.Return ||
                 block.ConditionalSuccessor?.Semantics == ControlFlowBranchSemantics.Return;
-            if (returnsValue && !method.ReturnsVoid)
+            if (returnsValue && returnType is not null)
             {
-                if (block.BranchValue is null || returnValue is not null ||
-                    Behavioral.RoslynBehavioralScalarBuilder.ScalarType(block.BranchValue.Type) is not { } scalarReturn)
-                    throw new InvalidOperationException("Packed helper requires one typed scalar return value.");
+                if (block.ConditionKind != ControlFlowConditionKind.None || block.BranchValue is null ||
+                    block.FallThroughSuccessor?.Destination?.Kind != BasicBlockKind.Exit ||
+                    Behavioral.RoslynBehavioralScalarBuilder.ScalarType(block.BranchValue.Type) != returnType)
+                    throw new InvalidOperationException("Packed return edge does not match the declared scalar result.");
                 var returned = PackedStateSsaBuilder.LowerAssignedValue(block.BranchValue, current, sites,
                     graphSequence++, token, locals, ownedExpressions, ChargeExpansion, tables);
                 Append(returned.Instructions);
-                returnValue = returned.Result;
-                returnType = scalarReturn;
+                returnValues.Add(block.Ordinal, returned.Result);
             }
             blockValues.Add(block.Ordinal, current);
             blockVersions.Add(block.Ordinal, versions);
@@ -470,6 +491,10 @@ internal static class PackedStateExecutableGraph
             new(source.Syntax.SyntaxTree.FilePath ?? string.Empty, source.Syntax.SpanStart,
                 source.Syntax.Span.Length);
 
+        bool IsReceiverDeclaration(IOperation op) => op is ISimpleAssignmentOperation
+            { IsRef: false, Target: ILocalReferenceOperation { IsDeclaration: true } local } &&
+            aliases.Contains(local.Local);
+
         void ValidateBlock(BasicBlock block)
         {
             foreach (var statement in block.Operations)
@@ -487,6 +512,7 @@ internal static class PackedStateExecutableGraph
             while (pending.TryPop(out IOperation? operation))
             {
                 token.ThrowIfCancellationRequested();
+                if (IsReceiverDeclaration(operation)) continue;
                 if (operation is IObjectCreationOperation or
                     IVariableDeclarationGroupOperation or IFlowCaptureOperation or IFlowCaptureReferenceOperation or
                     IThrowOperation or IAwaitOperation or IAnonymousFunctionOperation or ILocalFunctionOperation)
@@ -516,8 +542,8 @@ internal static class PackedStateExecutableGraph
                 }
                 if (operation is IFieldReferenceOperation { Field.IsConst: false } access &&
                     !sites.ContainsKey((access.Syntax.SpanStart, access.Syntax.Span.Length)) &&
-                    !method.Parameters.Any(parameter => RoslynPackedStateProjection.IsDeclaredPathPrefix(
-                        access, fieldBindings, parameter)))
+                    !RoslynPackedStateProjection.IsDeclaredPathPrefix(
+                        access, fieldBindings, stateRoot, instanceRoot, aliases))
                     throw new InvalidOperationException("Packed transition reads a field without a declared state slice.");
                 foreach (IOperation child in operation.ChildOperations)
                 {

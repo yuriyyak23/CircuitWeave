@@ -22,6 +22,7 @@ public sealed record PackedStateLayoutV1(INamedTypeSymbol StateType, IParameterS
     int PackedWidth, IReadOnlyList<PackedStateFieldBindingV1> Fields)
 {
     public bool NonNullSelectedPaths { get; init; }
+    internal PackedReceiverAliases? Aliases { get; init; }
 }
 
 public enum PackedStateAccessKindV1 { Read, Write, ReadWrite }
@@ -141,6 +142,8 @@ public static class RoslynPackedStateProjection
                 foreach (IOperation child in operation.ChildOperations.Reverse()) pending.Push(child);
             }
 
+            var aliases = PackedReceiverAliases.Analyze(operations, layout, instanceRoot, cancellationToken);
+            layout = layout with { Aliases = aliases };
             var accessBySyntax = new Dictionary<(SyntaxTree Tree, int Start, int Length),
                 (PackedStateFieldBindingV1 Binding, bool Read, bool Write)>();
             var stateCalls = new Dictionary<(int Start, int Length), Behavioral.PackedStateCall>();
@@ -207,6 +210,7 @@ public static class RoslynPackedStateProjection
                     return Refuse("Indirect assignments, references and nested executable bodies are unsupported.");
                 if (operation is IParameterReferenceOperation reference &&
                     SymbolEqualityComparer.Default.Equals(reference.Parameter, layout.StateParameter) &&
+                    !aliases.IsInitializer(reference) &&
                     reference.Parent is not (IFieldReferenceOperation or IPropertyReferenceOperation) &&
                     !(reference.Parent is IInvocationOperation receiverCall && ReferenceEquals(receiverCall.Instance, reference)) &&
                     !IsRefHelperActual(reference, layout.StateParameter))
@@ -266,9 +270,9 @@ public static class RoslynPackedStateProjection
                 }
                 IFieldSymbol? storage = PackedStateLocation.Storage(operation);
                 bool mapsField = PackedStateLocation.TryResolve(operation, layout.StateParameter, layout.Fields,
-                    out PackedStateFieldBindingV1? binding, instanceRoot);
+                    out PackedStateFieldBindingV1? binding, instanceRoot, aliases);
                 IOperation fieldReference = operation;
-                bool rootedAtState = IsRootedAtStateParameter(fieldReference, layout.StateParameter, instanceRoot);
+                bool rootedAtState = IsRootedAtStateParameter(fieldReference, layout.StateParameter, instanceRoot, aliases);
                 if (!mapsField && rootedAtState && operation is IPropertyReferenceOperation getterRead &&
                     Behavioral.RoslynBehavioralScalarBuilder.ScalarType(getterRead.Type) is not null &&
                     !IsAssignmentTarget(operation))
@@ -283,9 +287,9 @@ public static class RoslynPackedStateProjection
                 }
                 if (!mapsField)
                 {
-                    if (rootedAtState && IsDeclaredPathPrefix(fieldReference, layout.Fields, layout.StateParameter, instanceRoot))
+                    if (rootedAtState && IsDeclaredPathPrefix(fieldReference, layout.Fields, layout.StateParameter, instanceRoot, aliases))
                     {
-                        if (!IsReceiverOnly(fieldReference))
+                        if (!IsReceiverOnly(fieldReference) && !aliases.IsInitializer(fieldReference))
                             return Refuse("Selected receiver paths cannot escape or be reassigned.");
                         continue;
                     }
@@ -334,7 +338,7 @@ public static class RoslynPackedStateProjection
                 Array.AsReadOnly(accesses))
             {
                 StateSsa = PackedStateSsaBuilder.Build(exactBody, accesses, method, layout.Fields,
-                    helpers, stateCalls, cancellationToken),
+                    helpers, stateCalls, cancellationToken, aliases, layout.StateParameter, instanceRoot),
                 Method = method,
                 FieldBindings = layout.Fields,
                 OwnedHelpers = helpers.Keys.Concat(stateCalls.Values.Select(c => c.Method))
@@ -356,11 +360,18 @@ public static class RoslynPackedStateProjection
         if (!SymbolEqualityComparer.Default.Equals(left.Field, right.Field)) return false;
         IReadOnlyList<IFieldSymbol> a = left.Path ?? [left.Field];
         IReadOnlyList<IFieldSymbol> b = right.Path ?? [right.Field];
-        int common = 0;
-        while (common < Math.Min(a.Count, b.Count) &&
-            SymbolEqualityComparer.Default.Equals(a[common], b[common])) common++;
-        return common == a.Count && common == b.Count ||
-            a.Skip(common).Concat(b.Skip(common)).Any(member => member.Type.IsReferenceType);
+        // Even if two references denote the same object, distinct inline struct
+        // slots below that object cannot overlap. Stop at the last dereference
+        // on either side: different reference fields can hold the same object.
+        int i = a.Count - 1, j = b.Count - 1;
+        while (i >= 0 && j >= 0)
+        {
+            if (a[i].Type.IsReferenceType || b[j].Type.IsReferenceType) return true;
+            if (!SymbolEqualityComparer.Default.Equals(a[i], b[j])) return false;
+            i--;
+            j--;
+        }
+        return true;
     }
 
     private static bool IsValidPath(PackedStateFieldBindingV1 binding, INamedTypeSymbol root,
@@ -389,7 +400,9 @@ public static class RoslynPackedStateProjection
         static bool Ignored(ISymbol symbol) => symbol.GetAttributes().Any(attribute =>
             attribute.AttributeClass?.ToDisplayString() == "CircuitWeave.Contracts.HwIgnoreAttribute");
         ISymbol storage = field.AssociatedSymbol ?? field;
-        if (Ignored(field) || Ignored(storage) || Ignored(field.ContainingType) ||
+        if (field.GetAttributes().Any(attribute => attribute.AttributeClass?.ToDisplayString() ==
+                "System.Runtime.InteropServices.FieldOffsetAttribute") ||
+            Ignored(field) || Ignored(storage) || Ignored(field.ContainingType) ||
             field.ContainingType.DeclaringSyntaxReferences.Length == 0 ||
             !field.ContainingType.DeclaringSyntaxReferences.All(site => isPinned(site.SyntaxTree)))
             return false;
@@ -434,26 +447,27 @@ public static class RoslynPackedStateProjection
         => IsDeclaredPathPrefix((IOperation)operation, bindings, root);
 
     internal static bool IsDeclaredPathPrefix(IOperation operation,
-        IReadOnlyList<PackedStateFieldBindingV1> bindings, IParameterSymbol root, bool instanceRoot = false)
+        IReadOnlyList<PackedStateFieldBindingV1> bindings, IParameterSymbol root, bool instanceRoot = false,
+        PackedReceiverAliases? aliases = null)
     {
         foreach (var binding in bindings)
-            if (PackedStateLocation.TryResolvePrefix(operation, root, binding, out int length, instanceRoot) &&
+            if (PackedStateLocation.TryResolvePrefix(operation, root, binding, out int length, instanceRoot, aliases) &&
                 length > 0 && length < (binding.Path?.Count ?? 1))
                 return true;
         IOperation current = operation;
         while (current.Parent is { } parent && ReferenceEquals(PackedStateLocation.Receiver(parent), current))
             current = parent;
         return !ReferenceEquals(current, operation) &&
-            PackedStateLocation.TryResolve(current, root, bindings, out _, instanceRoot);
+            PackedStateLocation.TryResolve(current, root, bindings, out _, instanceRoot, aliases);
     }
 
     private static bool IsRootedAtStateParameter(IOperation field,
-        IParameterSymbol stateParameter, bool instanceRoot = false)
+        IParameterSymbol stateParameter, bool instanceRoot, PackedReceiverAliases aliases)
     {
         IOperation? current = PackedStateLocation.Receiver(field);
         while (current is not null)
         {
-            current = Unwrap(current);
+            current = aliases.Resolve(Unwrap(current))!;
             if (PackedStateLocation.IsRoot(current, stateParameter, instanceRoot)) return true;
             if (current is IParameterReferenceOperation parameter)
                 return SymbolEqualityComparer.Default.Equals(parameter.Parameter, stateParameter);

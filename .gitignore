@@ -432,3 +432,15 @@ FodyWeavers.xsd
 /schemas/fixtures/*
 !/schemas/fixtures/csharp-hls-prototype-linux-emitter-receipt-v2/
 !/schemas/fixtures/csharp-hls-prototype-linux-emitter-receipt-v2/**
+# Contract fixtures copied by WindowsAppContainerHost.Tests must be tracked.
+!/schemas/fixtures/csc-analyzer-crosswalk-v2/
+/schemas/fixtures/csc-analyzer-crosswalk-v2/*
+!/schemas/fixtures/csc-analyzer-crosswalk-v2/positive-diagnostic.json
+!/schemas/fixtures/csharp-hls-target-resolved-analyzer-inventory-v1/
+/schemas/fixtures/csharp-hls-target-resolved-analyzer-inventory-v1/*
+!/schemas/fixtures/csharp-hls-target-resolved-analyzer-inventory-v1/positive-diagnostic.json
+!/schemas/fixtures/csharp-hls-target-resolved-analyzer-inventory-v1/negative/
+/schemas/fixtures/csharp-hls-target-resolved-analyzer-inventory-v1/negative/*
+!/schemas/fixtures/csharp-hls-target-resolved-analyzer-inventory-v1/negative/admission-promoted.json
+
+

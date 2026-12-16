@@ -77,7 +77,7 @@ internal static class PackedStateGetter
         return layout.Fields.SingleOrDefault(binding =>
             SymbolEqualityComparer.Default.Equals(binding.Field, storage) &&
             PackedStateLocation.TryResolvePrefix(access.Instance, layout.StateParameter, binding,
-                out int length, instanceRoot) && length == (binding.Path?.Count ?? 1) - 1);
+                out int length, instanceRoot, layout.Aliases) && length == (binding.Path?.Count ?? 1) - 1);
     }
 
     private static ExpressionSyntax? Returned(BlockSyntax? body) =>

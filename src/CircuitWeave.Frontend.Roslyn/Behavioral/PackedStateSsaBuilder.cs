@@ -53,7 +53,7 @@ internal static class PackedStateSsaBuilder
         IMethodSymbol method, IReadOnlyList<PackedStateFieldBindingV1> fieldBindings,
         IReadOnlyDictionary<IMethodSymbol, IOperation> ownedExpressions,
         IReadOnlyDictionary<(int Start, int Length), Behavioral.PackedStateCall> stateCalls,
-        CancellationToken token)
+        CancellationToken token, PackedReceiverAliases aliases, IParameterSymbol stateRoot, bool instanceRoot)
     {
         var cfg = ControlFlowGraph.Create(body, token);
         if (cfg.Blocks.Length > 128 || accesses.Length > 1024 ||
@@ -261,7 +261,7 @@ internal static class PackedStateSsaBuilder
         var result = new PackedStateSsaV1(effects.ToImmutable(), phis.ToImmutable(),
             exits[cfg.Blocks[^1].Ordinal].ToImmutableDictionary());
         return PackedStateExecutableGraph.Build(body, method, fieldBindings, cfg, result, sites,
-            ownedExpressions, stateCalls, token);
+            ownedExpressions, stateCalls, token, aliases, stateRoot, instanceRoot);
     }
 
     internal static (IReadOnlyList<Behavioral.BehavioralInstruction> Instructions, string Result)

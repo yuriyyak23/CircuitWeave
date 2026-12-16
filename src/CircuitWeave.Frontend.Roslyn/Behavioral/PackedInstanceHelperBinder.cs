@@ -15,7 +15,7 @@ internal static class PackedInstanceHelperBinder
     {
         fields = [];
         var prefix = new List<IFieldSymbol>();
-        IOperation? current = receiver;
+        IOperation? current = layout.Aliases?.Resolve(receiver) ?? receiver;
         while (current is not null)
         {
             if (current is IParenthesizedOperation parenthesized)
@@ -35,6 +35,7 @@ internal static class PackedInstanceHelperBinder
                 current is IPropertyReferenceOperation && (!stableReference || !directAutoProperty)) return false;
             prefix.Add(storage);
             current = PackedStateLocation.Receiver(current);
+            if (layout.Aliases is { } aliases) current = aliases.Resolve(current);
         }
         if (!PackedStateLocation.IsRoot(current, layout.StateParameter, instanceRoot)) return false;
         prefix.Reverse();
