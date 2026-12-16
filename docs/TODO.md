@@ -56,3 +56,11 @@
 | Воспроизводимость | RF6-F04, CW-INT-01, CW-INT-06, P15. Повторить актуальные SDK и hosted проверки с точными входами и ревизиями. |
 
 
+
+## UIv2 stage-result navigation · 17.12.2026
+
+Studio 87082d1d добавил только dialog-local history успешных `StageObservation`: не более 4 записей / 128 MiB, выбор root/invocation, просмотр Host `StageKeys` и dependency edges, экспорт checkpoint или сохранённого Schedule выбранной записи. Последующий отказ/отмена сохраняет выбранный предыдущий результат. Это не persistent workspace cache. Текущий Host при exit != 0 выбрасывает исключение до разбора producer result, поэтому typed partial result от этой же неуспешной компиляции не доставляется. Для этого нужен квалифицированный Core CLI partial envelope и согласованный Host transport/API; не расширять consumer без domain contract. Проверочные входы и outcomes внесены в TEST_TODO.
+
+## R4-F07 / DEV-19/22 · Conditional unit lineage contract
+
+Core serialized `variant.Profile.ConditionalUnits` in `scheduled-lineage/v1` is present in `CSharpHlsProduceCommand.Transition.cs`; `ConditionalUnitAllocation` carries true/false operation IDs, selector/result, operand muxes and resources, and rewrites physical operation IDs. Studio `CSharpHlsScheduledPublication` currently consumes scheduled values and certificate assignments while ignoring `conditionalUnits`. The missing integration evidence is an explicit, validated original-BIR membership relation and `LogicalOperationId → PhysicalOperationId → FunctionalUnitId → ScheduleAssignment → HWIR node` binding. The FU instance is identified by resource class plus certificate `resourceInstance`; multiple logical branch operations may map to that shared physical FU. Extend the compiler-domain contract with sufficient source-BIR membership/pins and exact physical mappings, then consume fail-closed in Integration/Catalog/UI. Require complete membership, one-to-many mapping where declared, exact allocation/certificate agreement and HWIR node resolution; reject duplicates, omissions, foreign BIR IDs, dangling resources or schedule/node mismatches. Current status is source-level; no production runtime proof is claimed.
