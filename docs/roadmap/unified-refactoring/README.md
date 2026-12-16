@@ -1,5 +1,7 @@
 # Единый план рефакторинга
 
+Выводы upd5 по Core и текущий статус R4-F20–23 приведены в [STATUS](../../current/STATUS.md). Ранний semantic checkpoint уже доступен для свежего циклического RAM/FSM. Отдельные этапы Architecture и HWIR, общий циклический интерпретатор и независимое доказательство завершения остаются открытыми.
+
 Host теперь может получать diagnostic result v1 для direct packed, RAM и explicit clocked и проверяет managed inventory/index/provenance. Admission остаётся CandidateOnly. Общие стадии, сравнение forwarding и компиляция variants подключены к Host. Snapshot-addressed staging включён по умолчанию. Stage-only checkpoint export и resume доступны при EnableStageCheckpoints. Отдельными задачами остаются политика допуска и публикация через Host при resume.
 Актуализировано 16.12.2026 по стратегии 4.0 и состоянию Core Compile Service. Действующий список задач ведётся в [TODO](../../TODO.md), фактическая интеграция в [STATUS](../../current/STATUS.md). Архив прошлых решений доступен [Текущее состояние](../../current/STATUS.md).
 

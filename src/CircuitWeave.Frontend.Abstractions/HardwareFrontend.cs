@@ -52,15 +52,36 @@ public interface IHardwareMemoryFrontend
 public sealed record HardwareRamAnalysis(HwValidationResult Validation, HardwareRamFsmPlan? Fsm = null);
 
 /// <summary>A reusable lowering capability over one admitted behavioral boundary.</summary>
-public sealed class HardwareRamFsmPlan(Func<CancellationToken, HwValidationResult> materialize)
+public sealed class HardwareRamFsmPlan
 {
-    private readonly Func<CancellationToken, HwValidationResult> build =
-        materialize ?? throw new ArgumentNullException(nameof(materialize));
+    private readonly Func<string?, CancellationToken, HwValidationResult> build;
 
-    public HwValidationResult Materialize(CancellationToken cancellationToken = default)
+    public IRamTransactionState? ReferenceState { get; init; }
+    public string? BirSha256 { get; }
+
+    public HardwareRamFsmPlan(Func<CancellationToken, HwValidationResult> materialize)
+    {
+        ArgumentNullException.ThrowIfNull(materialize);
+        build = (opcode, token) => opcode is null ? materialize(token) :
+            new(false, null, [new("CW-RAM-VARIANT-001", HwDiagnosticSeverity.Error,
+                "This RAM plan does not support temporal sharing.")]);
+    }
+
+    public HardwareRamFsmPlan(string birSha256, Func<string?, CancellationToken, HwValidationResult> materialize)
+    {
+        if (birSha256 is not { Length: 64 } || !birSha256.All(char.IsAsciiHexDigitLower))
+            throw new ArgumentException("Expected a canonical SHA-256 BIR pin.", nameof(birSha256));
+        BirSha256 = birSha256;
+        build = materialize ?? throw new ArgumentNullException(nameof(materialize));
+    }
+
+    public HwValidationResult Materialize(CancellationToken cancellationToken = default) =>
+        Materialize(null, cancellationToken);
+
+    public HwValidationResult Materialize(string? sharedOpcode, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        return build(cancellationToken);
+        return build(sharedOpcode, cancellationToken);
     }
 }
 

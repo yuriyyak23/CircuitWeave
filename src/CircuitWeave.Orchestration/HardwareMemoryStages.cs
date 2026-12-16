@@ -85,8 +85,8 @@ public sealed class HardwareMemoryStages(IHardwareMemoryFrontend frontend, IMana
                     "The RAM frontend does not support deferred analysis for multiple memory regions.")])), token);
     }
 
-    internal Task<HwValidationResult> MaterializeFsmAsync(HardwareRamFsmPlan plan, CancellationToken token) =>
-        managedWork.RunCpuBoundAsync(plan.Materialize, token);
+    internal Task<HwValidationResult> MaterializeFsmAsync(HardwareRamFsmPlan plan, string? sharedOpcode,
+        CancellationToken token) => managedWork.RunCpuBoundAsync(ct => plan.Materialize(sharedOpcode, ct), token);
 
     private static void ValidateImage(ReadOnlyMemory<byte> image, string parameterName)
     {

@@ -1,3 +1,4 @@
+using CircuitWeave.HWIR;
 using System.Collections.Immutable;
 using CircuitWeave.Contracts;
 
@@ -40,6 +41,43 @@ public sealed record CompilationResult<TProfile>(
     ImmutableArray<CompilationStageRecord> Stages, ImmutableArray<CompilerArtifact> Artifacts,
     string? ManifestSha256, TProfile Profile)
 {
+    /// <summary>Returns a detached, validated design only for a complete candidate compilation.</summary>
+    public HwValidatedDesign RequireCandidateDesign(Func<TProfile, ClockedCandidate?> candidateSelector)
+    {
+        ArgumentNullException.ThrowIfNull(candidateSelector);
+        if (Outcome != CompilerOutcome.CandidateOnly ||
+            !HardwareBuildSession.IsSha256(RequestSha256) ||
+            !HardwareBuildSession.IsSha256(SnapshotSha256) ||
+            HwirSha256 is not { } digest || !HardwareBuildSession.IsSha256(digest) ||
+            candidateSelector(Profile) is not { } candidate || candidate.HwirSha256 != digest)
+            throw new InvalidDataException("Compilation result does not contain a pinned candidate design.");
+
+        var design = candidate.OpenDesign();
+        if (design.CanonicalDigest != digest)
+            throw new InvalidDataException("Candidate design differs from its compilation result pin.");
+        return design;
+    }
+
+    /// <summary>Bind an unpublished clocked result to its intended request before staging any files.</summary>
+    public (ClockedCandidate Candidate, HwValidatedDesign Design) OpenClockedPublication(
+        string expectedRequest, string expectedSnapshot)
+    {
+        if (Invocation == Guid.Empty || ManifestSha256 is not null || RequestSha256 != expectedRequest ||
+            SnapshotSha256 != expectedSnapshot || Artifacts.IsDefaultOrEmpty)
+            throw new InvalidDataException("Expected an unpublished result of the admitted request and snapshot.");
+        var candidate = Profile switch
+        {
+            ClockedCompilationOutcome { Outcome: CompilerOutcome.CandidateOnly, Candidate: { } value } => value,
+            HardwareVariantResult { Candidate: { } value } => value,
+            _ => throw new InvalidDataException("Missing clocked publication candidate.")
+        };
+        var design = RequireCandidateDesign(_ => candidate);
+        if (ArtifactSha("transition-design") != candidate.HwirSha256 ||
+            Artifacts.SingleOrDefault(a => a.Id == "transition-rtl")?.Sha256 != candidate.RtlSha256)
+            throw new InvalidDataException("Clocked artifact pins differ from the domain result.");
+        return (candidate, design);
+    }
+
     public string ArtifactSha(string id) =>
         Artifacts.SingleOrDefault(a => a.Id == id)?.Sha256 ??
         throw new InvalidDataException("Missing compiler artifact pin: " + id);

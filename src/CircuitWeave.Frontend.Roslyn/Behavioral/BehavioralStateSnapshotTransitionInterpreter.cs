@@ -7,7 +7,7 @@ namespace CircuitWeave.Frontend.Roslyn.Behavioral;
 /// immutable snapshot, then delegates the selected return's atomic write to the snapshot
 /// committer. This diagnostic interpreter defines no clock or timing profile.
 /// </summary>
-internal static class BehavioralStateSnapshotTransitionInterpreter
+internal static partial class BehavioralStateSnapshotTransitionInterpreter
 {
     public static BehavioralStateSnapshotCommitResult TryEvaluateAndCommit(
         BehavioralFunctionBoundary function,

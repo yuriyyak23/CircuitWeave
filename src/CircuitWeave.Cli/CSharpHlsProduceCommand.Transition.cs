@@ -21,12 +21,9 @@ internal sealed partial class CSharpHlsCompileService
     {
         var outcome = await compiler.CompileAsync(new ClockedCompilationRequest(validation, emitClocked)
             { TemporalUnit = _temporalUnit }, _token).ConfigureAwait(false);
-        if (outcome.Profile.Candidate is not { } candidate)
-            return new(outcome.Outcome, JsonSerializer.Serialize(new { status = "Refused", code = "CWHLS2018",
-                diagnostics = outcome.Diagnostics, snapshotDigest = parsed.SnapshotDigest }));
-        return await PublishTransitionAsync(candidate, transition, writes, request, parsed, requestSha256,
+        return await PublishTransitionAsync(outcome, transition, writes, request, parsed, requestSha256,
             producerImageSha256, producerSourceSnapshotSha256, workspace, captureSupplements,
-            unifiedResult, schedule, scheduledRoots, invocation: outcome.Invocation).ConfigureAwait(false);
+            unifiedResult, schedule, scheduledRoots).ConfigureAwait(false);
     }
 
     private async Task<CSharpHlsCompileResponse> PublishScalarClockedVariantAsync(
@@ -35,35 +32,41 @@ internal sealed partial class CSharpHlsCompileService
         string producerImageSha256, string producerSourceSnapshotSha256, string workspace,
         IReadOnlyList<StudioSupplementArtifact> captureSupplements)
     {
-        if (outcome.Profile.Candidate is not { } candidate)
-            return new(outcome.Outcome, JsonSerializer.Serialize(new { status = "Refused", code = "CWHLS2018",
-                diagnostics = outcome.Diagnostics, snapshotDigest = parsed.SnapshotDigest }));
-        if (outcome.Outcome != CompilerOutcome.CandidateOnly || outcome.RequestSha256 != requestSha256 ||
-            outcome.SnapshotSha256 != parsed.SnapshotDigest || graph.InputsId != parsed.SnapshotDigest ||
-            outcome.HwirSha256 != candidate.HwirSha256 || graph.Roots.Length != 1 || parsed.SelectedRoot is null)
+        if (graph.InputsId != parsed.SnapshotDigest || graph.Roots.Length != 1 || parsed.SelectedRoot is null)
             throw new InvalidDataException("Clocked architecture variant differs from its admitted scalar root.");
-        return await PublishTransitionAsync(candidate, null, [], request, parsed, requestSha256,
+        return await PublishTransitionAsync(outcome, null, [], request, parsed, requestSha256,
             producerImageSha256, producerSourceSnapshotSha256, workspace, captureSupplements, true,
-            null, null, graph: graph, invocation: outcome.Invocation, scalarClockedVariant: true).ConfigureAwait(false);
+            null, null, graph: graph, scalarClockedVariant: true).ConfigureAwait(false);
     }
 
-    private async Task<CSharpHlsCompileResponse> PublishTransitionAsync(ClockedCandidate candidate,
+    private async Task<CSharpHlsCompileResponse> PublishTransitionAsync<TProfile>(CompilationResult<TProfile> compilation,
         CSharpHlsTransitionV1? transition, IReadOnlyList<ClockedStateWriteV1> writes,
         CSharpHlsRequestV2 request, CSharpHlsRequestResultV2 parsed, string requestSha256,
         string producerImageSha256, string producerSourceSnapshotSha256, string workspace,
         IReadOnlyList<StudioSupplementArtifact> captureSupplements, bool unifiedResult,
-        RetainedSchedule? schedule, IReadOnlyList<ScheduledRootBinding>? scheduledRoots, CompilationResult<HardwareVariantResult>? variant = null,
-        HardwareSemanticGraph? graph = null, Guid invocation = default, bool scalarClockedVariant = false,
-        string? memoryBirCheckpointSha256 = null)
+        RetainedSchedule? schedule, IReadOnlyList<ScheduledRootBinding>? scheduledRoots,
+        HardwareSemanticGraph? graph = null, bool scalarClockedVariant = false,
+        string? memoryBirCheckpointSha256 = null, string? ramBirSha256 = null,
+        string? ramSharedOpcode = null)
     {
         _token.ThrowIfCancellationRequested();
-        var design = candidate.OpenDesign();
+        if (compilation.Outcome != CompilerOutcome.CandidateOnly)
+            return new(compilation.Outcome, JsonSerializer.Serialize(new
+            {
+                status = compilation.Outcome.ToString(), code = "CWHLS2018",
+                diagnostics = compilation.Diagnostics, snapshotDigest = parsed.SnapshotDigest
+            }));
+        var variant = compilation as CompilationResult<HardwareVariantResult>;
+        var (candidate, design) = compilation.OpenClockedPublication(requestSha256, parsed.SnapshotDigest!);
         var direct = parsed.PackedTransition;
         var ram = parsed.RamTransition;
         string? scheduleSha256 = captureSupplements.SingleOrDefault(a => a.Id == "retained-schedule")?.Sha256;
         string? constraintsSha256 = captureSupplements.SingleOrDefault(a => a.Id == "schedule-constraints")?.Sha256;
         if (memoryBirCheckpointSha256 is not null && (ram is null || !Digest(memoryBirCheckpointSha256)))
             throw new InvalidDataException("Only a RAM candidate can report a pinned memory BIR checkpoint.");
+        if (ramBirSha256 is not null && (ram is null || !Digest(ramBirSha256)) ||
+            ramSharedOpcode is not null && (ram is null || ramBirSha256 is null))
+            throw new InvalidDataException("RAM architecture lineage requires a pinned RAM BIR candidate.");
         if ((schedule is null) != (scheduleSha256 is null))
             throw new InvalidDataException("A scheduled publication requires its retained schedule artifact.");
         if ((transition is null ? 0 : 1) + (direct is null ? 0 : 1) + (schedule is null ? 0 : 1) +
@@ -101,6 +104,27 @@ internal sealed partial class CSharpHlsCompileService
         string digest = candidate.HwirSha256;
         byte[]? rtl = candidate.CopyRtl();
         string? rtlPin = candidate.RtlSha256;
+        string? ramArchitectureLineagePin = null;
+        byte[]? ramArchitectureLineage = null;
+        if (ram is not null && transactionFsm && ramBirSha256 is not null)
+        {
+            string strategy = ramSharedOpcode is null ? "DedicatedFsm" : "TemporalSharing";
+            if (!HardwareVariantCompiler.HasRamSharedUnits(module, ramSharedOpcode))
+                throw new InvalidDataException("RAM shared functional unit does not match the declared architecture strategy.");
+            ramArchitectureLineage = JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                schema = "circuitweave.ram-architecture-lineage/v1",
+                profile = HwClockedProfiles.TransactionFsm,
+                ramBirSha256,
+                strategy,
+                sharedOpcode = ramSharedOpcode,
+                requestSha256,
+                snapshotSha256 = parsed.SnapshotDigest,
+                hwirSha256 = digest,
+                rtlSha256 = rtlPin
+            }, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+            ramArchitectureLineagePin = Sha(ramArchitectureLineage);
+        }
         var evidence = new
         {
             schema = candidate.Temporal is not null ? "circuitweave.csharp-hls-temporal-candidate/v1" :
@@ -158,6 +182,9 @@ internal sealed partial class CSharpHlsCompileService
             new("transition-design", StudioArtifactKind.HardwareIr, "transition.hwir.json", hwir, digest),
             new("transition-provenance", StudioArtifactKind.CandidateRunProvenance,
                 "transition-provenance.json", record, Sha(record))];
+        if (ramArchitectureLineage is not null)
+            supplements.Add(new("ram-architecture-lineage", StudioArtifactKind.CandidateRunProvenance,
+                "ram-architecture-lineage.json", ramArchitectureLineage, ramArchitectureLineagePin!));
         string? allocationPin = null;
         if (candidate.Temporal is { } temporal)
         {
@@ -327,6 +354,10 @@ internal sealed partial class CSharpHlsCompileService
             if (transactionFsm && (compiled.ArtifactSha("transition-provenance") != Sha(record) ||
                 compiled.ArtifactSha("transition-design") != digest))
                 throw new InvalidDataException("Published transaction timing differs from its candidate.");
+            if (ramArchitectureLineagePin is not null &&
+                (compiled.ArtifactSha("ram-architecture-lineage") != ramArchitectureLineagePin ||
+                 compiled.ArtifactSha("transition-design") != digest || compiled.HwirSha256 != digest))
+                throw new InvalidDataException("Published RAM architecture lineage differs from its finalized design.");
             if (scheduleSha256 is not null && compiled.ArtifactSha("retained-schedule") != scheduleSha256 ||
                 constraintsSha256 is not null && compiled.ArtifactSha("schedule-constraints") != constraintsSha256 ||
                 rtlPin is not null && compiled.ArtifactSha("transition-rtl") != rtlPin)
@@ -343,6 +374,6 @@ internal sealed partial class CSharpHlsCompileService
         }
         return await CSharpHlsPublicationService.PublishAsync(publication, workspace, requestSha256, request.Companion.Sha256,
             "transition-design", digest, new ClockedProfileResult(evidence.profileId, architecture, variant?.Profile,
-                transactionCompletion, transactionTiming), variant?.Invocation ?? invocation, PrepareResponse, _token).ConfigureAwait(false);
+                transactionCompletion, transactionTiming), compilation.Invocation, PrepareResponse, _token).ConfigureAwait(false);
     }
 }

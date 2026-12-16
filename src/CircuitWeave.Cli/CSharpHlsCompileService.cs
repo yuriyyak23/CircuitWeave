@@ -361,6 +361,7 @@ internal sealed partial class CSharpHlsCompileService
                 _ => throw new InvalidDataException("Unknown scheduled stop stage.")
             };
             bool compare = optional.TryGetValue("--compare-forwarding", out string? compareMode);
+            bool pinnedRam = parsed.RamTransition is not null;
             if (compare && (compareMode != "both" || stopAfter is not (CompilerStep.Hwir or CompilerStep.Rtl) ||
                 optional.ContainsKey("--schedule-circt")))
                 throw new InvalidDataException("Forwarding comparison requires a retained schedule and an HWIR or RTL stop.");
@@ -369,11 +370,13 @@ internal sealed partial class CSharpHlsCompileService
                 clockedInterfaceOnly: alternateArchitecture);
             if (!alternateArchitecture && optional.ContainsKey("--architecture") && schedule is null)
                 throw new InvalidDataException("Explicit fixed-pipeline selection requires a pinned schedule.");
-            if (alternateArchitecture && (schedule is null ||
-                new[] { "--schedule-circt", "--schedule-store", "--resume-schedule", "--stage-store", "--resume-stage",
-                    "--stop-after", "--compare-forwarding" }.Any(optional.ContainsKey) ||
-                schedule.Certificate is not null || schedule.AdditionalResults is not null || schedule.DedicatedForwarding))
-                throw new InvalidDataException("Temporal and FSM scalar variants require a pinned interface-only schedule and do not accept fixed-scheduler options.");
+            if (alternateArchitecture && (pinnedRam
+                ? schedule is not null || new[] { "--schedule-circt", "--schedule-store", "--resume-schedule",
+                    "--compare-forwarding" }.Any(optional.ContainsKey)
+                : schedule is null || new[] { "--schedule-circt", "--schedule-store", "--resume-schedule",
+                    "--stage-store", "--resume-stage", "--stop-after", "--compare-forwarding" }.Any(optional.ContainsKey) ||
+                    schedule.Certificate is not null || schedule.AdditionalResults is not null || schedule.DedicatedForwarding))
+                throw new InvalidDataException("Alternate RAM architectures use the pinned RAM companion; scalar variants require interface-only constraints.");
             string? resume = optional.GetValueOrDefault("--resume-schedule");
             string? storePath = optional.GetValueOrDefault("--schedule-store");
             string? stagePath = optional.GetValueOrDefault("--stage-store");
@@ -385,7 +388,8 @@ internal sealed partial class CSharpHlsCompileService
             if (storePath is not null && (schedule is null || stopAfter is CompilerStep.Bir or CompilerStep.Architecture) ||
                 resume is not null && (storePath is null || compare || optional.ContainsKey("--schedule-circt") || !Digest(resume)))
                 throw new InvalidDataException("Schedule resume requires an explicit store, pinned constraints and one schedule source.");
-            if (stopAfter is not null && (schedule is null && !(parsed.RamTransition is not null && stagePath is not null && stopAfter == CompilerStep.Bir) || unifiedResult ||
+            if (stopAfter is not null && (schedule is null && !(parsed.RamTransition is not null && stagePath is not null &&
+                    stopAfter is CompilerStep.Bir or CompilerStep.Architecture or CompilerStep.Hwir) || unifiedResult ||
                 optional.ContainsKey("--clocked-rtl") != (stopAfter == CompilerStep.Rtl)))
                 throw new InvalidDataException("A stage response requires a schedule or persisted RAM BIR, no publication format, and RTL only for the rtl stage.");
             if (schedule is not null && (parsed.PackedTransition is not null || parsed.RamTransition is not null ||
@@ -407,6 +411,7 @@ internal sealed partial class CSharpHlsCompileService
                         ? HardwareMemoryAliasing.Disjoint : HardwareMemoryAliasing.Unspecified, toolchain);
                 HardwareRamAnalysis analysis;
                 string? memoryBirCheckpointSha256 = null;
+                string? retainedRamBirSha256 = null;
                 if (stagePath is null)
                     analysis = await domain.Memory.AnalyzeBoundedRamAsync(memory.Source, memory.ModuleName, memory.SemanticId,
                         memory.ClockPort, memory.ReadDataPort, memory.InitialBytes, memory.AdditionalImages,
@@ -414,31 +419,41 @@ internal sealed partial class CSharpHlsCompileService
                 else
                 {
                     var saved = await domain.CompileMemoryBirAsync(memory, new CompilerStageStore(stagePath),
-                        stageResume?.ToLowerInvariant(), _token).ConfigureAwait(false);
+                        stageResume?.ToLowerInvariant(), _token, stopAfter ?? CompilerStep.Hwir, architectureUnit).ConfigureAwait(false);
 
-                    if (stopAfter == CompilerStep.Bir && saved.Validation.Accepted)
+                    if (stopAfter is { } terminal)
+                    {
+                        if (!saved.Validation.Accepted)
+                            return new(CompilerOutcome.Refused, JsonSerializer.Serialize(new
+                            { status = "Refused", diagnostics = saved.Validation.Diagnostics }));
+                        if (saved.Stages.Keys[^1].Step != terminal)
+                            throw new InvalidDataException("Memory compiler stopped at a different stage.");
                         return new(CompilerOutcome.CandidateOnly, JsonSerializer.Serialize(new
                         {
-                            schema = "circuitweave.memory-bir-stage-result/v1", status = "CandidateOnly", stage = "Bir",
+                            schema = terminal == CompilerStep.Bir ? "circuitweave.memory-bir-stage-result/v1"
+                                : "circuitweave.memory-stage-result/v1",
+                            status = "CandidateOnly", stage = terminal.ToString(),
                             invocation = Guid.NewGuid(), requestSha256, snapshotSha256 = parsed.SnapshotDigest,
                             producerImageSha256, producerSourceSnapshotSha256, companionSha256 = request.Companion.Sha256,
-                            saved.CheckpointSha256, independentlyVerified = false,
+                            saved.CheckpointSha256, saved.BirCheckpointSha256, saved.ArchitectureCheckpointSha256,
+                            hwirCanonicalDigest = saved.Validation.Validated?.CanonicalDigest, independentlyVerified = false,
                             saved.Stages, publication = "NotRun", verification = "NotRun"
                         }, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }));
-                    if (stopAfter == CompilerStep.Bir)
-                        return new(CompilerOutcome.Refused, JsonSerializer.Serialize(new
-                        { status = "Refused", diagnostics = saved.Validation.Diagnostics }));
+                    }
                     analysis = new(saved.Validation);
-                    memoryBirCheckpointSha256 = saved.CheckpointSha256;
+                    memoryBirCheckpointSha256 = saved.BirCheckpointSha256;
+                    retainedRamBirSha256 = saved.BirSha256;
                 }
-                var outcome = await domain.Variants(null).CompileRamAsync(analysis, emit, _token).ConfigureAwait(false);
-                if (outcome.Profile.Candidate is not { } candidate)
-                    return new(outcome.Outcome, JsonSerializer.Serialize(new { status = "Refused", code = "CWHLS2018",
-                        diagnostics = outcome.Diagnostics, snapshotDigest = parsed.SnapshotDigest }));
-                return await PublishTransitionAsync(candidate, null, [], request, parsed, requestSha256,
+                if (architecture == "fsm" && analysis.Validation.Accepted && analysis.Fsm is null &&
+                    analysis.Validation.Validated?.Design.Toolchain.HardwareLanguageProfile != HwClockedProfiles.TransactionFsm)
+                    throw new InvalidDataException("Explicit FSM RAM architecture requires a cyclic transaction FSM analysis.");
+                var outcome = await domain.Variants(null).CompileRamAsync(analysis, emit, _token,
+                    temporalUnit: architectureUnit, retainedBirSha256: retainedRamBirSha256).ConfigureAwait(false);
+                return await PublishTransitionAsync(outcome, null, [], request, parsed, requestSha256,
                     producerImageSha256, producerSourceSnapshotSha256, inputSpec.Workspace, captureSupplements,
-                    unifiedResult, schedule: null, scheduledRoots: null, invocation: outcome.Invocation,
-                    memoryBirCheckpointSha256: memoryBirCheckpointSha256).ConfigureAwait(false);
+                    unifiedResult, schedule: null, scheduledRoots: null,
+                    memoryBirCheckpointSha256: memoryBirCheckpointSha256,
+                    ramBirSha256: analysis.Fsm?.BirSha256 ?? retainedRamBirSha256, ramSharedOpcode: architectureUnit).ConfigureAwait(false);
             }
             if (parsed.PackedTransition is { } direct)
             {
@@ -549,9 +564,6 @@ internal sealed partial class CSharpHlsCompileService
                     var clockedCompiler = domain.Variants(null);
                     var outcome = (await clockedCompiler.CompileArchitectureAsync(graph, interfaceVariantRequest,
                         selector, _token).ConfigureAwait(false)).Clocked!;
-                    if (outcome.Profile.Candidate is null)
-                        return new(outcome.Outcome, JsonSerializer.Serialize(new { status = "Refused", code = "CWHLS2018",
-                            diagnostics = outcome.Diagnostics, snapshotDigest = parsed.SnapshotDigest }));
                     return await PublishScalarClockedVariantAsync(outcome, graph, request, parsed, requestSha256,
                         producerImageSha256, producerSourceSnapshotSha256, inputSpec.Workspace,
                         [.. captureSupplements, scheduleArtifact!]).ConfigureAwait(false);
@@ -634,8 +646,8 @@ internal sealed partial class CSharpHlsCompileService
                         throw new InvalidDataException("Stage report exceeds the output budget.");
                     return new(CompilerOutcome.CandidateOnly, Encoding.UTF8.GetString(payload));
                 }
-                if (variant.Outcome != CompilerOutcome.CandidateOnly || variant.Profile.Candidate is not { } candidate)
-                    return new(variant.Outcome == CompilerOutcome.BackendFailed ? variant.Outcome : CompilerOutcome.Refused, JsonSerializer.Serialize(new { status = "Refused", code = "CWHLS2018",
+                if (variant.Outcome != CompilerOutcome.CandidateOnly)
+                    return new(variant.Outcome, JsonSerializer.Serialize(new { status = variant.Outcome.ToString(), code = "CWHLS2018",
                         diagnostics = variant.Diagnostics, snapshotDigest = parsed.SnapshotDigest,
                         checkpointSha256 = variant.Profile.CheckpointSha256, hwirSha256 = variant.HwirSha256 }));
                 if (schedule.Certificate is null)
@@ -649,10 +661,10 @@ internal sealed partial class CSharpHlsCompileService
                     scheduleArtifact = new("retained-schedule", StudioArtifactKind.CandidateRunProvenance,
                         "retained-schedule.json", retained, Sha(retained));
                 }
-                return await PublishTransitionAsync(candidate, null, [], request, parsed, requestSha256,
+                return await PublishTransitionAsync(variant, null, [], request, parsed, requestSha256,
                     producerImageSha256, producerSourceSnapshotSha256, inputSpec.Workspace,
                     [.. captureSupplements, scheduleArtifact!], unifiedResult, schedule, variant.Profile.Roots,
-                    variant, graph).ConfigureAwait(false);
+                    graph).ConfigureAwait(false);
             }
 
             var primary = await domain.CompileAsync(sourceRequest, binding, _token).ConfigureAwait(false);

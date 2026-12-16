@@ -1,0 +1,173 @@
+using System.Collections.Immutable;
+using CircuitWeave.Frontend;
+
+namespace CircuitWeave.Frontend.Roslyn.Behavioral;
+
+internal static partial class BehavioralStateSnapshotTransitionInterpreter
+{
+    // This entry consumes the source-admitted transaction boundary. The straight-line
+    // snapshot API retains its own acyclic admission and atomic commit contract.
+    internal static IRamTransactionState StartTransaction(BehavioralFunctionBoundary boundary,
+        string pin, int maximum, CancellationToken token)
+    {
+        TransactionMemoryVersions.Check(boundary, token);
+        var memory = boundary.MemoryOperations.ToLookup(e => e.BlockId, StringComparer.Ordinal);
+        var blocks = boundary.Body.Blocks.ToDictionary(b => b.Id, StringComparer.Ordinal);
+        var program = new TransactionProgram(boundary, pin, maximum, blocks,
+            blocks.Values.ToDictionary(b => b.Id, b => TransactionBlockOrder.Create(b, memory[b.Id]),
+                StringComparer.Ordinal),
+            boundary.Body.BlockArguments.ToLookup(p => p.BlockId, StringComparer.Ordinal),
+            boundary.MemoryPhis.ToDictionary(p => (p.BlockId, p.TargetId)),
+            boundary.MemoryBlockVersions.ToDictionary(v => (v.BlockId, v.TargetId)),
+            boundary.MemoryTargets.ToImmutableDictionary(t => t.Id,
+                t => new RamBankSnapshot(t.CurrentVersion, 0,
+                    t.InitialElements.Select(element => checked((byte)element)).ToImmutableArray()),
+                StringComparer.Ordinal));
+        return program.Reset();
+    }
+
+    private sealed record TransactionProgram(BehavioralFunctionBoundary Boundary, string Pin, int Maximum,
+        Dictionary<string, BehavioralFunctionBodyBlock> Blocks, Dictionary<string, TransactionBlockOrder> Orders,
+        ILookup<string, BehavioralBlockArgument> Arguments,
+        Dictionary<(string, string), BehavioralMemoryPhi> Phis,
+        Dictionary<(string, string), BehavioralMemoryBlockVersion> Versions,
+        ImmutableDictionary<string, RamBankSnapshot> Initial)
+    {
+        internal TransactionState Reset() => new(this, null, 0, false, 0, Initial, [], null, null);
+    }
+
+    private sealed record TransactionState(TransactionProgram Program, string? NextBlock, int EnabledEdges,
+        bool OutValid, byte Result, ImmutableDictionary<string, RamBankSnapshot> Banks,
+        ImmutableArray<ulong> Inputs, string? Predecessor, Dictionary<string, ulong>? Previous) : IRamTransactionState
+    {
+        public string BirSha256 => Program.Pin;
+        public int MaximumEnabledEdges => Program.Maximum;
+
+        public IRamTransactionState RisingEdge(bool reset, bool enable, ReadOnlySpan<ulong> inputs,
+            CancellationToken token = default)
+        {
+            token.ThrowIfCancellationRequested();
+            if (reset) return Program.Reset();
+            if (!enable) return this;
+            var boundary = Program.Boundary;
+            var banks = Banks.ToBuilder();
+            if (NextBlock is null)
+            {
+                if (inputs.Length != boundary.Parameters.Count)
+                    throw new ArgumentException("Expected one input per scalar BIR parameter.", nameof(inputs));
+                var sampled = inputs.ToImmutableArray();
+                foreach (var p in boundary.Parameters)
+                    if (!FitsWidth(sampled[p.Ordinal], p.Type.Width))
+                        throw new ArgumentException("RAM launch input exceeds its scalar width.", nameof(inputs));
+                // SSA names restart at entry. Bank contents survive successive transactions.
+                foreach (var t in boundary.MemoryTargets)
+                    banks[t.Id] = banks[t.Id] with { SsaVersion = t.CurrentVersion };
+                return new TransactionState(Program, boundary.Body.EntryBlock, 1, false, Result,
+                    banks.ToImmutable(), sampled, null, null);
+            }
+
+            if (EnabledEdges >= Program.Maximum)
+                throw new InvalidDataException("Transaction exceeded its enabled-edge budget.");
+            var block = Program.Blocks[NextBlock];
+            var values = new Dictionary<string, ulong>(StringComparer.Ordinal);
+            var types = new Dictionary<string, BehavioralScalarType>(StringComparer.Ordinal);
+            void Define(string id, BehavioralScalarType type, ulong bits)
+            {
+                if (!FitsWidth(bits, type.Width) || !values.TryAdd(id, bits))
+                    throw new InvalidDataException("Invalid transaction SSA definition.");
+                types.Add(id, type);
+            }
+            ulong Read(string id) => values.TryGetValue(id, out var bits) ? bits :
+                throw new InvalidDataException("Unavailable block-local SSA value.");
+
+            // Parallel copies read only the previous frame, including on the backedge.
+            foreach (var phi in Program.Arguments[block.Id])
+            {
+                if (Predecessor is null || Previous is null ||
+                    !phi.IncomingByPredecessor.TryGetValue(Predecessor, out var incoming) ||
+                    !Previous.TryGetValue(incoming, out var value))
+                    throw new InvalidDataException("Missing transaction phi input.");
+                Define(phi.Id, phi.Type, value);
+            }
+            foreach (var t in boundary.MemoryTargets)
+            {
+                var key = (block.Id, t.Id);
+                var bank = banks[t.Id];
+                if (Program.Phis.TryGetValue(key, out var phi))
+                {
+                    if (Predecessor is null || !phi.IncomingByPredecessor.TryGetValue(Predecessor, out int incoming) ||
+                        incoming != bank.SsaVersion)
+                        throw new InvalidDataException("Memory phi differs from the selected edge.");
+                    banks[t.Id] = bank = bank with { SsaVersion = phi.OutputVersion };
+                }
+                if (Program.Versions[key].EntryVersion != bank.SsaVersion)
+                    throw new InvalidDataException("Invalid transaction bank entry version.");
+            }
+
+            var order = Program.Orders[block.Id];
+            foreach (int position in order.Positions)
+            {
+                token.ThrowIfCancellationRequested();
+                if (order.Instructions.TryGetValue(position, out var instruction))
+                {
+                    var operands = instruction.Operands.Select(id => types[id]).ToArray();
+                    if (!BehavioralScalarOperationRules.IsExecutableInstruction(instruction, operands))
+                        throw new InvalidDataException("Unsupported transaction scalar instruction.");
+                    ulong Operand(int n) => Read(instruction.Operands[n]);
+                    ulong mask = Mask(instruction.Type.Width);
+                    ulong bits = instruction.Opcode switch
+                    {
+                        BehavioralOpcode.Argument when instruction.ArgumentOrdinal is int i &&
+                            (uint)i < (uint)Inputs.Length && boundary.Parameters[i].Type == instruction.Type => Inputs[i],
+                        BehavioralOpcode.Constant when instruction.ConstantBits is { } c && c >= 0 && c <= mask => (ulong)c,
+                        BehavioralOpcode.RomRead when Operand(0) < (ulong)instruction.RomWords.Length =>
+                            (ulong)instruction.RomWords[(int)Operand(0)],
+                        BehavioralOpcode.Argument or BehavioralOpcode.Constant or BehavioralOpcode.RomRead =>
+                            throw new InvalidDataException("Invalid transaction scalar input."),
+                        _ => EvaluateOperation(instruction, Operand, types)
+                    };
+                    Define(instruction.Result, instruction.Type, bits & mask);
+                    continue;
+                }
+
+                var effect = order.Effects[position];
+                var target = boundary.MemoryTargets.Single(t => t.Id == effect.TargetId);
+                var bank = banks[target.Id];
+                ulong index = Read(effect.IndexValueId);
+                if (effect.InputVersion != bank.SsaVersion || index >= (ulong)bank.Elements.Length)
+                    throw new InvalidDataException("Invalid transaction memory version or address.");
+                // Each source read observes its exact SSA input, including earlier writes in this block.
+                switch (effect)
+                {
+                    case BehavioralMemoryReadOperation { GuardValueId: null, HoldValueId: null } read:
+                        Define(read.ResultValueId, target.ElementType, bank.Elements[(int)index]);
+                        break;
+                    case BehavioralMemoryWriteOperation { GuardValueId: null } write:
+                        banks[target.Id] = new(write.OutputVersion, checked(bank.Writes + 1),
+                            bank.Elements.SetItem((int)index, checked((byte)Read(write.ValueId))));
+                        break;
+                    default:
+                        throw new InvalidDataException("Transaction guards require explicit CFG edges.");
+                }
+            }
+            foreach (var t in boundary.MemoryTargets)
+                if (banks[t.Id].SsaVersion != Program.Versions[(block.Id, t.Id)].ExitVersion)
+                    throw new InvalidDataException("Invalid transaction bank exit version.");
+
+            int edges = EnabledEdges + 1;
+            if (block.TerminatorKind == BehavioralTerminatorKind.Return && block.ReturnValues is [var result])
+                return new TransactionState(Program, null, edges, true, checked((byte)Read(result)),
+                    banks.ToImmutable(), [], null, null);
+            string next = block.TerminatorKind switch
+            {
+                BehavioralTerminatorKind.Branch when block.TrueTarget is { } successor => successor,
+                BehavioralTerminatorKind.ConditionalBranch when block.Condition is { } condition &&
+                    block.TrueTarget is { } yes && block.FalseTarget is { } no => Read(condition) == 0 ? no : yes,
+                _ => throw new InvalidDataException("Invalid transaction terminator.")
+            };
+            if (edges >= Program.Maximum || !Program.Blocks.ContainsKey(next))
+                throw new InvalidDataException("Transaction cannot complete within its enabled-edge budget.");
+            return new TransactionState(Program, next, edges, false, Result, banks.ToImmutable(), Inputs, block.Id, values);
+        }
+    }
+}

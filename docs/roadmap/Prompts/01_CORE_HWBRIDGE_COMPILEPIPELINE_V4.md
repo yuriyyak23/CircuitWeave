@@ -6,11 +6,13 @@
 
 ## Вводные
 
+- [Аудит Architecture 4.0 upd5](<C:/Users/Yuriy/Downloads/ChatGPT_arh4.0_upd5.md>). Сверяй выводы с текущим деревом и закреплёнными входами. R4-F20–27 — идентификаторы замечаний аудита, их регистрация не меняет реестр ARCH.
+
 - [Внешний аудит Арх40](<C:/Users/Yuriy/Downloads/ChatGPT_Арх40.md>), особенно AD-01–07, §§15–27, 34–43.
 - [Стратегия](../unified-refactoring/STRATEGY_V4.md), [единый план](../unified-refactoring/README.md), [пакеты и критерии завершения](../unified-refactoring/07_EXECUTION_PACKAGES.md).
 - [Текущие задачи](../../TODO.md), [статус](../../current/STATUS.md), [очередь проверок](../../TEST_TODO.md).
 - Локальные деревья [Core](C:/Users/Yuriy/Desktop/CircuitWeave-main) и [HybridCPU Compilers](<C:/Users/Yuriy/Desktop/HybridCPU Compilers>), включая [HardwareBridge](<C:/Users/Yuriy/Desktop/HybridCPU Compilers/Compilers/HybridCPU_Compiler/HardwareBridge>).
-- Отдельное направление [общего compiler domain](02_UNIFIED_COMPILER_DOMAIN_V4.md). UIv2 ведётся по [отдельному промпту](../Prompts/03_STUDIO_UIV2_V4.md).
+- Отдельное направление [общего compiler domain](02_UNIFIED_COMPILER_DOMAIN_V4.md). UIv2 ведётся по [отдельному промпту](03_STUDIO_UIV2_V4.md).
 
 Перед правками прочитай AGENTS.md, сверь текущие локальные ревизии, рабочие изменения и production call chains. Код и результаты с закреплёнными входами определяют факты. Выводы аудита сверяй с текущим деревом. Номера ARCH-17–22 в аудите предварительные, перед регистрацией проверь коллизии.
 
@@ -23,7 +25,13 @@
 5. **DEV-06/07/15/20.** Используй существующие immutable inputs, snapshots и leases. Согласуй stage identity и dependency-aware invalidation до расширения кэшей. Подключай нормализованный DAG и постоянный content-addressed workspace для нескольких roots, с crash recovery, quota, lifetime и межпроцессным управлением. Content identity и evidence конкретного запуска учитывай раздельно.
 6. **Actual8080 ADC / CWHLS1017.** Поручи отдельному агенту штатный production-путь неизменённого C# через квалифицированный Linux generator-observe с подписью и закреплёнными входами до HWIR, RTL и публикации. При отсутствии prerequisites фиксируй точную границу и продолжай независимые срезы. Studio-интеграцию поручай отдельному агенту.
 
-Учитывай выполненное. Scalar и scheduled v1 уже подключены, memory BIR исполняется для ограниченного маршрута, root interfaces проверяются consumer. Исходный ARCH-02 latency defect устранён в исследованном fixed pipeline. Следующие задачи — расширение применимости и общий синтез, включая физический sharing и объединённый compiler domain.
+## Фактическая отправная точка и приоритет upd5
+
+- Штатный Core уже выбирает fixed pipeline, temporal и FSM из одного анализа поддерживаемого скалярного root. Циклический RAM FSM потребляет общий BehavioralFunctionBoundary и поддерживает ограниченный цикл, до четырёх явно disjoint byte-банков, условные записи, точные scalar/capture и Memory Phi, зарегистрированный out_valid и stall по enable. Сохраняй эти пути и их ограничения.
+- **R4-F20.** Доведи общий эталонный интерпретатор до того же cyclic BIR. Критерий включает выбор scalar/Memory Phi по ребру, порядок эффектов, reset, hold и observable completion. При расширении CFG используй существующий boundary.
+- **R4-F21.** Штатная CLI подключает dedicated FSM и фазовый temporal sharing из одного допущенного stateful RAM BIR, включая общий BIR checkpoint и раздельные физические стадии. Подтверждена компиляция production-кода, проверки исполнения находятся в TEST_TODO. Доведи расширение применимости и инструментальное сравнение микроархитектур. Сверяй граф, BIR digest, физические FU и pins публикации. Поддержка одного opcode между разными one-hot фазами ограничена. Multi-cycle units и перекрытие итераций остаются следующими срезами после сохранения memory/control dependencies.
+- **R4-F23.** Сквозной машинно проверяемый сертификат границы цикла должен связывать CFG, скалярную SSA, Memory SSA, физические состояния и разрешённые фронты. Структурная достижимость завершения, min/max в transactionTiming и CandidateOnly сами по себе не доказывают верхнюю границу, equivalence или timing.
+- **R4-F22.** Для opt-in RAM/FSM Core уже имеет Semantic/Bir, отдельные Architecture/Hwir checkpoints и восстановление. Изменения схем, ancestor selection и общего lifecycle согласуй с потоком 02. Держи выбор opcode в ключе Architecture и сохраняй общий BIR для вариантов. Работу по Host/Catalog передавай потоку 03.
 
 ## Требования
 

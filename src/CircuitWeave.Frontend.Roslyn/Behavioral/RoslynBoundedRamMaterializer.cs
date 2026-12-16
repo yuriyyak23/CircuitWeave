@@ -46,7 +46,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
     {
         HwValidationResult result = ExtractBoundedRamCore(source, moduleName, semanticId, clockPort,
             readDataPort, initialBytes, additionalImages, aliasing, toolchain,
-            out projectedBoundary, out HardwareRamFsmPlan? plan, deferFsm: false,
+            out projectedBoundary, out HardwareRamFsmPlan? plan, out _, deferFsm: false,
             cancellationToken: cancellationToken);
         return plan is null ? result : plan.Materialize(cancellationToken);
     }
@@ -58,19 +58,24 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
     {
         HwValidationResult result = ExtractBoundedRamCore(source, moduleName, semanticId, clockPort,
             readDataPort, initialBytes, additionalImages, aliasing, toolchain,
-            out _, out HardwareRamFsmPlan? plan, deferFsm: true,
+            out _, out HardwareRamFsmPlan? plan, out _, deferFsm: true,
             cancellationToken: cancellationToken);
         return new(result, plan);
     }
+
+    private sealed record CyclicRamBirCapture(BehavioralFunctionBoundary Boundary,
+        string[] OrderedInputPorts, int? MaximumEnabledEdges, HwSourceOrigin Origin);
 
     private HwValidationResult ExtractBoundedRamCore(HardwareBindingSource source, string moduleName,
         string semanticId, string clockPort, string readDataPort, ReadOnlyMemory<byte> initialBytes,
         IReadOnlyDictionary<int, ReadOnlyMemory<byte>> additionalImages, HardwareMemoryAliasing aliasing,
         HwToolchainIdentity toolchain, out BehavioralFunctionBoundary? projectedBoundary,
-        out HardwareRamFsmPlan? fsmPlan, bool deferFsm, CancellationToken cancellationToken)
+        out HardwareRamFsmPlan? fsmPlan, out CyclicRamBirCapture? cyclicCapture, bool deferFsm,
+        bool deferMaterialization = false, CancellationToken cancellationToken = default)
     {
         projectedBoundary = null;
         fsmPlan = null;
+        cyclicCapture = null;
         static HwValidationResult Refuse(string message, string? path = null, int? start = null, int? length = null) =>
             new(false, null, [new("CW-RAM-FE-001", HwDiagnosticSeverity.Error, message, path, start, length)]);
         cancellationToken.ThrowIfCancellationRequested();
@@ -157,22 +162,35 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
                     .OrderBy(parameter => parameter.Ordinal)
                     .Select(parameter => parameter.Name)
                     .ToArray();
+                if (deferMaterialization)
+                {
+                    cyclicCapture = new(cyclicBoundary, orderedInputPorts, bir.MaximumEdges, cyclicOrigin);
+                    projectedBoundary = cyclicBoundary;
+                    return new(true, null, []);
+                }
                 if (deferFsm)
                 {
                     BehavioralFunctionBoundary admittedBoundary = cyclicBoundary;
                     string[] admittedPorts = orderedInputPorts.ToArray();
                     int maximumEdges = bir.MaximumEdges;
+                    cyclicCapture = new(admittedBoundary, admittedPorts, maximumEdges, cyclicOrigin);
                     string admittedModule = moduleName, admittedSemantic = semanticId;
                     string admittedClock = clockPort, admittedOutput = readDataPort;
                     HwToolchainIdentity admittedToolchain = toolchain;
                     HwSourceOrigin admittedOrigin = cyclicOrigin;
-                    fsmPlan = new HardwareRamFsmPlan(token =>
+                    string birPin = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(
+                        MemoryBoundaryCheckpointCodec.Encode(admittedBoundary)));
+                    fsmPlan = new HardwareRamFsmPlan(birPin, (sharedOpcode, token) =>
                     {
                         HwDesign design = Behavioral.TransactionFsmMaterializer.Build(admittedBoundary,
                             admittedPorts, maximumEdges, admittedModule, admittedSemantic, admittedClock,
-                            admittedOutput, admittedToolchain, admittedOrigin, token);
+                            admittedOutput, admittedToolchain, admittedOrigin, token, sharedOpcode);
                         return new FailClosedHardwareIrValidator().Validate(design, token);
-                    });
+                    })
+                    {
+                        ReferenceState = BehavioralStateSnapshotTransitionInterpreter.StartTransaction(
+                            admittedBoundary, birPin, maximumEdges, cancellationToken)
+                    };
                     return new(true, null, []);
                 }
                 HwDesign cyclicDesign = Behavioral.TransactionFsmMaterializer.Build(cyclicBoundary,
@@ -468,6 +486,15 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
                 physicalRead.TargetId != memoryTarget.Id || physicalWrite.TargetId != memoryTarget.Id)
                 return Refuse("The RAM backend requires one ordered read/write pair on one logical target.", source.Path);
             projectedBoundary = boundary;
+
+            if (deferMaterialization)
+            {
+                string[] orderedInputPorts = parameters
+                    .Select((parameter, ordinal) => ordinal == HoldOrdinal(boundary) ? "" : parameter.Name)
+                    .ToArray();
+                cyclicCapture = new(boundary, orderedInputPorts, null, origin);
+                return new(true, null, []);
+            }
 
             // Materialize the same validated memory effects and SSA address expressions.
             var definitions = boundary.Body.Blocks.SelectMany(block => block.Instructions).ToDictionary(item => item.Result, StringComparer.Ordinal);

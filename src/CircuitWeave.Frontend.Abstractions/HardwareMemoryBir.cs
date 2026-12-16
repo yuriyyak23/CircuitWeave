@@ -9,12 +9,26 @@ public sealed record HardwareMemoryBirRequest(HardwareBindingSource Source, stri
     IReadOnlyDictionary<int, ReadOnlyMemory<byte>> AdditionalImages, HardwareMemoryAliasing MemoryAliasing,
     HwToolchainIdentity Toolchain);
 
-public sealed record HardwareMemoryBirResult(HwValidationResult Validation, byte[]? Bir);
+public sealed record HardwareMemoryBirResult(HwValidationResult Validation, byte[]? Bir)
+{
+    public string? BirSha256 { get; init; }
+}
 
 /// <summary>Source extraction and materialization from an independently pinned typed BIR payload.</summary>
 public interface IPersistentHardwareMemoryFrontend
 {
+    IRamTransactionState? OpenTransaction(HardwareMemoryBirRequest request, ReadOnlyMemory<byte> payload,
+        string expectedBirSha256, CancellationToken token = default) =>
+        null;
     HardwareMemoryBirResult ExtractMemoryBir(HardwareMemoryBirRequest request, CancellationToken token);
+    string SelectMemoryArchitecture(HardwareMemoryBirRequest request, ReadOnlyMemory<byte> payload,
+        CancellationToken token);
+    string? GetMemoryBirSha256(HardwareMemoryBirRequest request, ReadOnlyMemory<byte> payload,
+        CancellationToken token) => null;
     HwValidationResult MaterializeMemoryBir(HardwareMemoryBirRequest request, ReadOnlyMemory<byte> payload,
         CancellationToken token);
+    HwValidationResult MaterializeMemoryBir(HardwareMemoryBirRequest request, ReadOnlyMemory<byte> payload,
+        CancellationToken token, string? temporalUnit) => temporalUnit is null
+            ? MaterializeMemoryBir(request, payload, token)
+            : throw new NotSupportedException("This memory frontend does not support temporal RAM variants.");
 }

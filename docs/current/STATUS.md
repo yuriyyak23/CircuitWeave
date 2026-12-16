@@ -6,6 +6,28 @@
 
 Штатный RAM frontend проецирует допущенный исходный CFG в общий `BehavioralFunctionBoundary`. В блоках передаются типизированные инструкции, упорядоченные memory effects, scalar/capture phi и per-region Memory Phi с точной таблицей исходных версий. Материализатор выбирает вход scalar phi по ребру FSM и сверяет входные и выходные версии памяти по каждому предшественнику. Roslyn operations и symbols остаются на стороне source projection. HWIR timing, completion и fail-closed admission сохраняются в действующем bounded профиле.
 
+## Аудит Architecture 4.0 · AUD-R4-F20–23 · 17.12.2026
+
+Идентификаторы `AUD-R4-F20`…`AUD-R4-F23` относятся только к замечаниям аудита; они не являются пунктами нормативного реестра `ARCH-*` или заменой DEV backlog. Scope ограничен Core: Studio UIv2, HardwareBridge runtime и любые проверки/сборки не оценивались.
+
+**AUD-R4-F20 — общий cyclic interpreter:** `HardwareRamFsmPlan` теперь предоставляет `ReferenceState` типа `IRamTransactionState`, создаваемый из того же допущенного `BehavioralFunctionBoundary` и BIR digest. Пошаговое исполнение применяет scalar и Memory Phi по выбранному ребру, упорядочивает инструкции и эффекты, сохраняет банки между транзакциями и моделирует reset, hold, `out_valid` и бюджет enabled edges. Общий interpreter ещё ограничен bounded RAM/FSM профилем, текущими admission limits и поддерживаемыми операциями. Поведение не подтверждено исполнением.
+
+Fresh-source маршрут проходит через `HardwareMemoryStages.AnalyzeBoundedRamAsync`. `TransactionBlockOrder` общий для reference interpreter и HWIR materializer; `Fsm.ReferenceState.RisingEdge` моделирует snapshot SSA и Memory Phi по ребру CFG, ordered effects, registered valid, hold при stall и reset. Это ограниченный production путь без execution evidence, completion certificate или equivalence proof. Пакет остаётся открытым.
+
+**AUD-R4-F21 — единый variant selector:** `HardwareVariantCompiler` предоставляет fixed/temporal/FSM scalar selection для одного admitted root, а RAM analysis/materialization split остаётся отдельным специализированным маршрутом. Не подтверждено единое multi-root/stateful входное представление и совместная композиция профилей. Статус: частично реализовано.
+
+**R4-F21 update (upd5).** Production source now admits bounded RAM through `AnalyzeBoundedRamAsync` into a deferred FSM carrying the same `BehavioralFunctionBoundary` BIR, then selects default stock FSM or explicit `--architecture fsm`. The explicit RAM temporal option accepts only an admitted cyclic BIR and supported opcode, and materializes independent physical FU groups for the same opcode across distinct one-hot phases. Each FU takes at most one operation per phase; dependency checks fail closed. Checkpoint validation and publication verify the opcode and dense FU identifiers. Same-phase groups remain separate physical resources. The candidate retains common BIR digest lineage, existing Memory Phi and `CandidateOnly` publication. Both implementations can resume one BIR checkpoint through `--stage-store` and `--resume-stage`. The opcode is a physical architecture input. An already materialized checkpoint must name a matching strategy. Pipelined-loop sharing, multi-cycle FU scheduling, and loop-bound certificates remain open; no runtime/equivalence claim is made.
+
+**AUD-R4-F22 — граница semantic persistence:** свежий циклический RAM/FSM `--stop-after bir` теперь записывает typed memory-BIR checkpoint в persistent store и возвращает до HWIR materialization. Его `Semantic` stage пинит запрос/snapshot, а `Bir` stage адресует payload; это semantic checkpoint до выбора/materialization HWIR для данного bounded profile. Новый semantic payload содержит boundary без canonical HWIR digest. При resume Core материализует этот boundary без повторного анализа C#. Проверка canonical digest сохраняется для checkpoint старой схемы. Legacy noncyclic RAM остаётся already-materialized path с replay/parity, а не независимым pre-HWIR checkpoint. Раздельные `Architecture` и `Hwir` checkpoint stages для memory profile не подтверждены и остаются открытой границей. Статус: существенный ограниченный прогресс, общий independent semantic/architecture DAG не завершён.
+
+**AUD-R4-F23 — bounded completion evidence:** bounded transaction contract передаёт conservative minimum/maximum enabled-edge bounds и `out_valid` handshake; границы не являются точной latency или доказательством termination. Machine-readable loop-bound certificate, криптографически/структурно связанный с CFG, SSA, memory effects и physical control states, в просмотренном production call chain не подтверждён. Статус: частично реализовано; certificate и независимое подтверждение открыты.
+
+**DEV-04/05/24 · typed publication.** CLI packed, RAM, explicit-clocked и scheduled consumers получают `CompilationResult` и используют `OpenClockedPublication` для извлечения допустимого domain candidate с проверкой pins и artifact digests. Runtime lifecycle и внешнее admission не подтверждены.
+
+**CWHLS1017 · Actual8080 ADC.** Закреплённый gate останавливает путь до admission: capture требует generated sources либо zero-output observation с подписанной generator attestation. Qualified Linux host и подписанные pinned inputs недоступны. Локальные fixture/runtime artifacts не закрывают требование; сквозной путь до canonical HWIR, RTL и принятой publication не выполнен.
+
+Проверен source call chain и перечисленные типы/поля. Production compile, тесты, runtime и UI не запускались. Эти четыре аудиторских ID оставлены вне namespace `ARCH-*`.
+
 ## R4-F13 · Bounded RAM variant cutover · 16.12.2026
 
 RAM variant path now has an explicit analysis/materialization split. `HardwareMemoryStages.AnalyzeBoundedRamAsync` copies the primary and additional images and pins the source parameter list before dispatching frontend analysis. `IHardwareRamAnalysisFrontend` returns a `HardwareRamAnalysis`: bounded acyclic RAM can carry an already validated design, while cyclic RAM carries a deferred typed FSM plan. The legacy frontend fallback remains available and may materialize during analysis.
@@ -94,6 +116,18 @@ HardwareBridge отделяет project pins от часовых leases. Пер�
 - Публикация проверяет identities и SHA артефактов до замены manifest. CandidateOnly и успешная структурная проверка не присваивают RTL независимую верификацию.
 
 ## Проверки
+### R4-F22 · Отдельные checkpoints RAM/FSM
+
+В opt-in CLI цепочке CompilerStageStore запись Semantic → Bir создаётся до HWIR. Отдельная Architecture запись фиксирует штатную стратегию 1R/1W RAM или Transaction FSM и адрес BIR. HWIR checkpoint привязан к Architecture. При открытии Core сверяет DAG и повторно валидирует сохранённый HWIR, сохраняя порядок объявления портов и узлов. Legacy BIR по-прежнему открывается. Host продолжает использовать BIR checkpoint, а остановки Architecture и Hwir доступны через CLI. Несколько физических реализаций одного сохранённого stateful BIR отслеживаются в R4-F21.
+
+Roslyn Emit на текущих исходниках без подмены прошёл для 260 production-файлов Core. Contracts 10, HWIR 24, Backend.Circt 11, Frontend.Abstractions 3, Frontend.Roslyn 86, Orchestration 43, CLI 83. Использованы net11.0 reference assemblies, ссылки в памяти между проверенными проектами и локальные Debug dependencies остальных проектов. CLI fixture-mode исключён. Тесты, SDK build и исполнение не включались.
+
+
+### Host RAM/FSM resume и обновление аудита · 17.12.2026
+
+ToolProviders сохраняет memory BIR через RunStageAsync и возобновляет публикацию через RunAsync с новым approval. Host сверяет SHA-256 записи и DAG с отчётом Core, а Integration проверяет ожидаемый checkpoint в provenance RAM/FSM. Результат CandidateOnly. Stage-only preview отклоняется в RunAsync независимо от resume. R4-F22, R4-F20/21/23 и оставшиеся workflow-задачи внесены в TODO.
+
+Roslyn Emit текущих исходников без подмены прошёл для Core (259 файлов: Contracts 10, HWIR 24, Backend.Circt 11, Frontend.Abstractions 3, Frontend.Roslyn 85, Orchestration 43, CLI 83) и Studio Integration 77, ToolProviders 101. HEAD по LibGit2Sharp после проверки: Core 416f227ef31c, Studio 9b242c4433f3. В выборку вошли рабочие правки, использованы net11.0 reference assemblies и локальные Debug assemblies остальных зависимостей. SDK-сборка и execution в этом срезе не проверялись. Тестовые и UIv2 проекты исключены.
 
 ### Persistent typed BIR RAM/FSM · 17.12.2026
 
@@ -139,3 +173,9 @@ Type compilation Studio ToolProviders (102 исходника) и Integration (7
 - Штатное подписанное наблюдение генераторов Actual8080 на квалифицированном Linux с закреплёнными входами, затем HWIR, RTL и принятие публикации UIv2.
 
 
+
+## Studio saved architecture variants and profile limits · 17.12.2026
+
+UIv2 currently discovers same-profile scheduled variants by shared Core snapshot, root, SemanticId and BirId. ProjectId is derived from request identity and intentionally differs across requests, so it is not used to group them. ArchitectureId, schedule digest and HWIR digest distinguish candidates. Switching reopens through normal workspace admission and compares the requested design, architecture, schedule and pinned HWIR before commit. Recent publication paths alone do not establish trusted scheduled request context. This is source-level integration; no Studio build or runtime was performed.
+
+The grouping is profile-specific. The list reports latency and II deltas against the active variant, while related-assembly identity and cross-profile comparisons remain open. Host publication/stage API crossover is fail-closed. Both Studio import routes now pass a selected .cw-stage checkpoint through one-use approval to the publication API. Integration checks the original constraints and produced retained schedule separately, then uses the retained schedule for Catalog and reopen. This is source integration; Windows resource exhaustion blocked build confirmation and runtime checks remain queued.

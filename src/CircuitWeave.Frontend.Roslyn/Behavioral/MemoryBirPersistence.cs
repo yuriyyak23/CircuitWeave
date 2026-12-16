@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Security.Cryptography;
 using CircuitWeave.Contracts;
 using CircuitWeave.Frontend;
 using CircuitWeave.Frontend.Roslyn.Behavioral;
@@ -10,9 +11,11 @@ namespace CircuitWeave.Frontend.Roslyn;
 public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareMemoryFrontend
 {
     private const string MemoryBirSchema = "circuitweave.memory-materialization-input/v1";
+    private const string SemanticMemoryBirSchema = "circuitweave.memory-semantic-input/v1";
+    private const string MemoryBirSchemaV2 = "circuitweave.memory-materialization-input/v2";
     private const int MemoryBirMaximumBytes = 8 * 1024 * 1024;
     private sealed record MemoryBirEnvelope(string Schema, byte[] Boundary, HwSourceOrigin Origin,
-        string[] OrderedInputPorts, int? MaximumEnabledEdges, string CanonicalHwirDigest);
+        string[] OrderedInputPorts, int? MaximumEnabledEdges, string? CanonicalHwirDigest);
 
     private static readonly JsonSerializerOptions MemoryBirWire = new()
     {
@@ -25,65 +28,68 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
     HardwareMemoryBirResult IPersistentHardwareMemoryFrontend.ExtractMemoryBir(HardwareMemoryBirRequest request,
         CancellationToken token)
     {
-        var validation = ExtractBoundedRam(request.Source, request.ModuleName, request.SemanticId,
+        var validation = ExtractBoundedRamCore(request.Source, request.ModuleName, request.SemanticId,
             request.ClockPort, request.ReadDataPort, request.InitialBytes, request.AdditionalImages,
-            request.MemoryAliasing, request.Toolchain, out var boundary, token);
-        if (!validation.Accepted || validation.Validated is not { } validated)
+            request.MemoryAliasing, request.Toolchain, out var boundary, out _, out var cyclicCapture,
+            deferFsm: false, deferMaterialization: true, cancellationToken: token);
+        if (!validation.Accepted || cyclicCapture is not { } captured)
             return new(validation, null);
-        var module = validated.Design.Modules.Single();
-        bool cyclic = validated.Design.Toolchain.HardwareLanguageProfile == HwClockedProfiles.TransactionFsm;
-        var ports = module.Ports.Where(port => port.Direction == HwPortDirection.Input &&
-                port.Kind == HwSignalKind.Data && (!cyclic || port.Name != validated.TransactionFsm?.EnablePort))
-            .Select(port => port.Name).ToArray();
-        if (!cyclic && boundary is not null)
-        {
-            int hold = HoldOrdinal(boundary);
-            if (hold < 0 || hold > ports.Length)
-                throw new InvalidDataException("RAM hold operand does not identify an omitted port.");
-            var ordered = ports.ToList();
-            ordered.Insert(hold, "");
-            ports = ordered.ToArray();
-        }
-        if (boundary is null || module.Origin is null || cyclic != (validated.TransactionFsm is not null) ||
-            ports.Length != boundary.Parameters.Count)
-            throw new InvalidDataException("Validated RAM omitted its typed boundary or interface.");
-        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(new MemoryBirEnvelope(MemoryBirSchema,
-            MemoryBoundaryCheckpointCodec.Encode(boundary), module.Origin, ports,
-            validated.TransactionFsm?.MaximumEnabledEdges, validated.CanonicalDigest), MemoryBirWire);
+        if (boundary is null || !ReferenceEquals(boundary, captured.Boundary) ||
+            captured.OrderedInputPorts.Length != boundary.Parameters.Count)
+            throw new InvalidDataException("Admitted RAM omitted its typed boundary or interface.");
+        byte[] bytes = EncodeMemoryBir(new MemoryBirEnvelope(MemoryBirSchemaV2,
+            MemoryBoundaryCheckpointCodec.Encode(captured.Boundary), captured.Origin,
+            captured.OrderedInputPorts, captured.MaximumEnabledEdges, null));
+        return new(new(true, null, validation.Diagnostics), bytes)
+            { BirSha256 = Convert.ToHexStringLower(SHA256.HashData(MemoryBoundaryCheckpointCodec.Encode(captured.Boundary))) };
+    }
+
+    string IPersistentHardwareMemoryFrontend.SelectMemoryArchitecture(HardwareMemoryBirRequest request,
+        ReadOnlyMemory<byte> payload, CancellationToken token)
+    {
+        MemoryBirEnvelope entry = ReadMemoryBirEnvelope(request, payload, token, out _);
+        return entry.MaximumEnabledEdges is null ? "bounded-ram-1r1w/v1" : "transaction-fsm/v1";
+    }
+
+    string? IPersistentHardwareMemoryFrontend.GetMemoryBirSha256(HardwareMemoryBirRequest request,
+        ReadOnlyMemory<byte> payload, CancellationToken token)
+    {
+        var entry = ReadMemoryBirEnvelope(request, payload, token, out _);
+        return Convert.ToHexStringLower(SHA256.HashData(entry.Boundary));
+    }
+
+    IRamTransactionState? IPersistentHardwareMemoryFrontend.OpenTransaction(HardwareMemoryBirRequest request,
+        ReadOnlyMemory<byte> payload, string expectedBirSha256, CancellationToken token)
+    {
+        var entry = ReadMemoryBirEnvelope(request, payload, token, out var boundary);
+        if (entry.Schema != MemoryBirSchemaV2 || entry.MaximumEnabledEdges is not int maximum) return null;
+        string pin = Convert.ToHexStringLower(SHA256.HashData(entry.Boundary));
+        if (maximum < 2 || pin != expectedBirSha256)
+            throw new InvalidDataException("Reference execution requires the pinned cyclic semantic BIR.");
+        return BehavioralStateSnapshotTransitionInterpreter.StartTransaction(boundary, pin,
+            maximum, token);
+    }
+
+    private static byte[] EncodeMemoryBir(MemoryBirEnvelope envelope)
+    {
+        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(envelope, MemoryBirWire);
         if (bytes.Length > MemoryBirMaximumBytes)
             throw new InvalidDataException("Memory materialization checkpoint exceeds its byte budget.");
-        return new(validation, bytes);
+        return bytes;
     }
 
     HwValidationResult IPersistentHardwareMemoryFrontend.MaterializeMemoryBir(HardwareMemoryBirRequest request,
         ReadOnlyMemory<byte> payload, CancellationToken token)
+        => ((IPersistentHardwareMemoryFrontend)this).MaterializeMemoryBir(request, payload, token, null);
+
+    HwValidationResult IPersistentHardwareMemoryFrontend.MaterializeMemoryBir(HardwareMemoryBirRequest request,
+        ReadOnlyMemory<byte> payload, CancellationToken token, string? temporalUnit)
     {
-        token.ThrowIfCancellationRequested();
-        if (payload.Length is < 1 or > MemoryBirMaximumBytes)
-            throw new InvalidDataException("Memory materialization checkpoint exceeds its byte budget.");
-        var entry = JsonSerializer.Deserialize<MemoryBirEnvelope>(payload.Span, MemoryBirWire)
-            ?? throw new InvalidDataException("Missing memory checkpoint envelope.");
-        if (entry.Schema != MemoryBirSchema || entry.Boundary is not { Length: > 0 } ||
-            entry.Origin is not { Role: HwSourceRole.Primary } origin ||
-            origin.Repository != request.Source.Repository || origin.Commit != request.Source.Commit ||
-            origin.Path != request.Source.Path.Replace('\\', '/') || origin.IdentityDigest != request.Source.SymbolDigest ||
-            origin.Assembly != (request.Source.Assembly ?? inputs.AssemblyName) ||
-            entry.CanonicalHwirDigest is not { Length: 64 } || !entry.CanonicalHwirDigest.All(char.IsAsciiHexDigitLower) ||
-            entry.OrderedInputPorts is not { Length: <= 128 } ||
-            entry.OrderedInputPorts.Distinct(StringComparer.Ordinal).Count() != entry.OrderedInputPorts.Length)
-            throw new InvalidDataException("Memory materialization checkpoint differs from the pinned source.");
-        var boundary = MemoryBoundaryCheckpointCodec.Decode(entry.Boundary);
-        int holdOrdinal = entry.MaximumEnabledEdges is null ? HoldOrdinal(boundary) : -1;
-        if (boundary.Parameters.Count != entry.OrderedInputPorts.Length ||
-            entry.OrderedInputPorts.Where((port, index) => string.IsNullOrWhiteSpace(port) != (index == holdOrdinal)).Any() ||
-            entry.MaximumEnabledEdges is null && (holdOrdinal < 0 || holdOrdinal >= entry.OrderedInputPorts.Length))
-            throw new InvalidDataException("Memory materialization checkpoint has incompatible ports.");
-        var images = new[] { request.InitialBytes }.Concat(request.AdditionalImages.OrderBy(item => item.Key)
-            .Select(item => item.Value)).ToArray();
-        if (boundary.MemoryTargets.Count != images.Length ||
-            boundary.MemoryTargets.Where((target, ordinal) =>
-                !target.InitialElements.SequenceEqual(images[ordinal].ToArray().Select(value => (ulong)value))).Any())
-            throw new InvalidDataException("Memory materialization checkpoint differs from the admitted initial images.");
+        MemoryBirEnvelope entry = ReadMemoryBirEnvelope(request, payload, token, out BehavioralFunctionBoundary boundary);
+        bool legacyV1 = entry.Schema == MemoryBirSchema;
+        if (temporalUnit is not null && (legacyV1 || entry.MaximumEnabledEdges is null))
+            throw new InvalidDataException("Temporal sharing requires a semantic transaction FSM checkpoint.");
+        HwSourceOrigin origin = entry.Origin;
 
         HwValidationResult result;
         if (entry.MaximumEnabledEdges is not { } maximum)
@@ -92,14 +98,57 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
                 request.Toolchain, origin, token);
         else
         {
+            if (temporalUnit is not null && !IsSupportedTemporalUnit(temporalUnit))
+                throw new InvalidDataException("Unsupported temporal RAM unit opcode.");
             var design = TransactionFsmMaterializer.Build(boundary, entry.OrderedInputPorts, maximum,
                 request.ModuleName, request.SemanticId, request.ClockPort, request.ReadDataPort,
-                request.Toolchain, origin, token);
+                request.Toolchain, origin, token, temporalUnit);
             result = new FailClosedHardwareIrValidator().Validate(design, token);
         }
-        if (result.Accepted && result.Validated?.CanonicalDigest != entry.CanonicalHwirDigest)
+        if (legacyV1 && result.Accepted && result.Validated?.CanonicalDigest != entry.CanonicalHwirDigest)
             throw new InvalidDataException("Reopened memory BIR produced a different canonical HWIR.");
         return result;
+    }
+
+    private static bool IsSupportedTemporalUnit(string opcode) => opcode is "add" or "sub" or "mul" or "and" or "or" or "xor";
+
+    private MemoryBirEnvelope ReadMemoryBirEnvelope(HardwareMemoryBirRequest request,
+        ReadOnlyMemory<byte> payload, CancellationToken token, out BehavioralFunctionBoundary boundary)
+    {
+        token.ThrowIfCancellationRequested();
+        if (payload.Length is < 1 or > MemoryBirMaximumBytes)
+            throw new InvalidDataException("Memory materialization checkpoint exceeds its byte budget.");
+        var entry = JsonSerializer.Deserialize<MemoryBirEnvelope>(payload.Span, MemoryBirWire)
+            ?? throw new InvalidDataException("Missing memory checkpoint envelope.");
+        bool legacyV1 = entry.Schema == MemoryBirSchema;
+        bool legacySemantic = entry.Schema == SemanticMemoryBirSchema;
+        if (entry.Schema is not (MemoryBirSchema or SemanticMemoryBirSchema or MemoryBirSchemaV2) ||
+            legacySemantic && (entry.MaximumEnabledEdges is null || entry.CanonicalHwirDigest is not null) ||
+            entry.Boundary is not { Length: > 0 } ||
+            entry.Origin is not { Role: HwSourceRole.Primary } origin ||
+            origin.Repository != request.Source.Repository || origin.Commit != request.Source.Commit ||
+            origin.Path != request.Source.Path.Replace('\\', '/') || origin.IdentityDigest != request.Source.SymbolDigest ||
+            origin.Assembly != (request.Source.Assembly ?? inputs.AssemblyName) ||
+            legacyV1 && (entry.CanonicalHwirDigest is not { Length: 64 } || !entry.CanonicalHwirDigest.All(char.IsAsciiHexDigitLower)) ||
+            !legacyV1 && entry.CanonicalHwirDigest is not null ||
+            entry.MaximumEnabledEdges is < 1 or > 65536 ||
+            entry.OrderedInputPorts is not { Length: <= 128 } ||
+            entry.OrderedInputPorts.Distinct(StringComparer.Ordinal).Count() != entry.OrderedInputPorts.Length)
+            throw new InvalidDataException("Memory materialization checkpoint differs from the pinned source.");
+        boundary = MemoryBoundaryCheckpointCodec.Decode(entry.Boundary);
+        int holdOrdinal = entry.MaximumEnabledEdges is null ? HoldOrdinal(boundary) : -1;
+        if (boundary.Parameters.Count != entry.OrderedInputPorts.Length ||
+            entry.OrderedInputPorts.Where((port, index) => string.IsNullOrWhiteSpace(port) != (index == holdOrdinal)).Any() ||
+            entry.MaximumEnabledEdges is null && (holdOrdinal < 0 || holdOrdinal >= entry.OrderedInputPorts.Length))
+            throw new InvalidDataException("Memory materialization checkpoint has incompatible ports.");
+        var images = new[] { request.InitialBytes }.Concat(request.AdditionalImages.OrderBy(item => item.Key)
+            .Select(item => item.Value)).ToArray();
+        if (request.MemoryAliasing != (images.Length == 1 ? HardwareMemoryAliasing.Unspecified : HardwareMemoryAliasing.Disjoint) ||
+            boundary.MemoryTargets.Count != images.Length ||
+            boundary.MemoryTargets.Where((target, ordinal) =>
+                !target.InitialElements.SequenceEqual(images[ordinal].ToArray().Select(value => (ulong)value))).Any())
+            throw new InvalidDataException("Memory materialization checkpoint differs from the admitted initial images.");
+        return entry;
     }
 
     private static int HoldOrdinal(BehavioralFunctionBoundary boundary)

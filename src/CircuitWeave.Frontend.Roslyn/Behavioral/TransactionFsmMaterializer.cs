@@ -9,7 +9,7 @@ internal static class TransactionFsmMaterializer
     internal static HwDesign Build(BehavioralFunctionBoundary boundary,
         IReadOnlyList<string> orderedInputPorts, int maximumEnabledEdges,
         string moduleName, string semanticId, string clock, string output,
-        HwToolchainIdentity toolchain, HwSourceOrigin origin, CancellationToken token)
+        HwToolchainIdentity toolchain, HwSourceOrigin origin, CancellationToken token, string? sharedOpcode = null)
     {
         const string resetSignal = "reset", enable = "enable";
         var bit = new HwBitVectorType(1);
@@ -52,6 +52,7 @@ internal static class TransactionFsmMaterializer
 
         var nodes = new List<HwNode>();
         var globalDefinitions = new HashSet<string>(StringComparer.Ordinal);
+        var operationPhases = new Dictionary<string, int>(StringComparer.Ordinal);
         var meanings = new Dictionary<string, BehavioralHwirOperationMeaning>(StringComparer.Ordinal);
         string[] inputRegisters = boundary.Parameters.Select(p => $"cw_arg_{p.Ordinal}").ToArray();
         var options = new BehavioralFunctionHwirMaterializationOptions(moduleName, moduleName, semanticId,
@@ -129,12 +130,7 @@ internal static class TransactionFsmMaterializer
             int phase = slots[block.Id];
             var frame = frames[block.Id];
             var images = banks.ToDictionary(bank => bank.Target.Id, bank => bank.Registers.ToArray(), StringComparer.Ordinal);
-            var instructions = block.Instructions.ToDictionary(
-                i => i.EffectOrder ?? throw new InvalidDataException("Cyclic BIR requires exact instruction order."));
-            var effects = memoryEffects[block.Id].ToDictionary(effect => effect.Order);
-            var order = instructions.Keys.Concat(effects.Keys).Order().ToArray();
-            if (order.Distinct().Count() != order.Length || order.Any(i => i < 0))
-                throw new InvalidDataException("Cyclic BIR instruction/effect order overlaps.");
+            var (instructions, effects, order) = TransactionBlockOrder.Create(block, memoryEffects[block.Id]);
 
             (string Wire, BehavioralScalarType Type) Reference(string id) =>
                 frame.TryGetValue(id, out var value) ? value :
@@ -166,6 +162,9 @@ internal static class TransactionFsmMaterializer
                     meanings.Add(id, new(HwOverflowMode.Wrap, HwFaultSemantics.None));
                     BehavioralFunctionHwirMaterializer.EmitInstruction(instruction with { Result = id },
                         options, nodes, valueWires, valueTypes, reserved);
+                    if (sharedOpcode is not null && nodes[^1] is HwOperationNode operation &&
+                        operation.Id == id && operation.Opcode == sharedOpcode)
+                        operationPhases.Add(id, phase);
                     Define(instruction.Result, valueWires[id], instruction.Type);
                     continue;
                 }
@@ -261,6 +260,8 @@ internal static class TransactionFsmMaterializer
         Register("cw_result", octet, Mux(completion, result, "cw_result", octet), Bits(0, 8));
         nodes.Add(new HwOutputDriveNode("cw_return_drive", output, "cw_result"));
         nodes.Add(new HwOutputDriveNode("cw_valid_drive", HwClockedProfiles.ValidOutput, "cw_done"));
+        if (sharedOpcode is not null)
+            RamFsmTemporalAllocation.Apply(nodes, operationPhases, sharedOpcode, token);
         var timing = new HwTimingContract(maximumEnabledEdges, maximumEnabledEdges, clock);
         var contract = new HwHardwareContract(semanticId, HwModuleKind.Clocked, ports.ToArray(), timing, reset);
         var module = new HwModule(moduleName, moduleName, contract.Ports, nodes.ToArray(), [], contract, origin,

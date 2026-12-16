@@ -41,7 +41,7 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
 {
     /// <summary>Selects a RAM implementation from one source analysis without resolving the source again.</summary>
     public async Task<CompilationResult<ClockedCompilationOutcome>> CompileRamAsync(HardwareRamAnalysis analysis,
-        bool emitRtl, CancellationToken token = default)
+        bool emitRtl, CancellationToken token = default, string? temporalUnit = null, string? retainedBirSha256 = null)
     {
         ArgumentNullException.ThrowIfNull(analysis);
         token.ThrowIfCancellationRequested();
@@ -51,7 +51,12 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
         HwValidationResult validation = analysis.Validation;
         HwValidationResult Refuse(string message) => new(false, null,
             [.. validation.Diagnostics, new("CW-RAM-VARIANT-001", HwDiagnosticSeverity.Error, message)]);
-        if (analysis.Fsm is { } fsm)
+        bool retainedFsm = retainedBirSha256 is { Length: 64 } && retainedBirSha256.All(char.IsAsciiHexDigitLower) &&
+            analysis.Fsm is null && validation.Validated?.Design.Toolchain.HardwareLanguageProfile == HwClockedProfiles.TransactionFsm;
+        if (validation.Accepted && temporalUnit is not null &&
+            (analysis.Fsm?.BirSha256 is null && !retainedFsm || temporalUnit is not ("add" or "sub" or "mul" or "and" or "or" or "xor")))
+            validation = Refuse("Temporal RAM sharing requires an admitted cyclic BIR and an explicit supported opcode.");
+        else if (analysis.Fsm is { } fsm)
         {
             if (!validation.Accepted || validation.Validated is not null || memory is null)
                 validation = Refuse("Expected one admitted deferred RAM FSM input.");
@@ -59,7 +64,7 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
             {
                 try
                 {
-                    validation = await memory.MaterializeFsmAsync(fsm, token).ConfigureAwait(false);
+                    validation = await memory.MaterializeFsmAsync(fsm, temporalUnit, token).ConfigureAwait(false);
                     if (validation.Accepted &&
                         validation.Validated?.Design.Toolchain.HardwareLanguageProfile != HwClockedProfiles.TransactionFsm)
                         validation = Refuse("The RAM FSM strategy returned a different hardware profile.");
@@ -76,11 +81,33 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
                 (HwClockedProfiles.BoundedRam1R1W or HwClockedProfiles.TransactionFsm))
             validation = Refuse("The RAM variant requires an admitted bounded RAM or FSM candidate.");
 
+        if (validation.Accepted && (temporalUnit is not null || analysis.Fsm is not null) &&
+            (validation.Validated?.Design.Modules is not [var module] ||
+             !HasRamSharedUnits(module, temporalUnit)))
+            validation = Refuse("The RAM FSM did not implement the requested shared functional unit.");
+
         var result = await clocked.CompileAsync(new(validation, emitRtl), token).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
         return HardwareCompiler.ClockedResult(run, requestPin, snapshotPin, validation, result);
     }
 
+    /// <summary>Checks the complete reserved FU namespace, including the dedicated strategy.</summary>
+    public static bool HasRamSharedUnits(HwModule module, string? opcode)
+    {
+        const string prefix = "cw_ram_shared_fu";
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var node in module.Nodes)
+        {
+            if (node.Id != prefix && !node.Id.StartsWith(prefix + "_", StringComparison.Ordinal)) continue;
+            if (opcode is null || node is not HwOperationNode op || op.Opcode != opcode ||
+                !ids.Add(node.Id)) return false;
+        }
+        if (opcode is null) return true;
+        if (!ids.Contains(prefix)) return false;
+        for (int index = 1; index < ids.Count; index++)
+            if (!ids.Contains($"{prefix}_{index}")) return false;
+        return true;
+    }
     /// <summary>Compiles one architecture from a previously analyzed graph.</summary>
     public async Task<HardwareArchitectureCompilation> CompileArchitectureAsync(HardwareSemanticGraph graph,
         HardwareVariantRequest request, HardwareClockedVariantSelection selection, CancellationToken token = default)

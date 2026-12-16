@@ -1,5 +1,8 @@
 using System.Collections.Immutable;
 using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using CircuitWeave.Contracts;
 using CircuitWeave.Frontend;
 using CircuitWeave.HWIR;
 using CircuitWeave.ToolBridge;
@@ -7,16 +10,26 @@ using CircuitWeave.ToolBridge;
 namespace CircuitWeave.Orchestration;
 
 public sealed record MemoryBirCheckpointResult(HwValidationResult Validation, CompilerStageGraph Stages,
-    string? CheckpointSha256);
+    string? CheckpointSha256)
+{
+    /// <summary>Reset state for an executable cyclic BIR, independent of physical implementation.</summary>
+    [JsonIgnore]
+    public IRamTransactionState? ReferenceState { get; init; }
+    public string? BirCheckpointSha256 { get; init; }
+    public string? BirSha256 { get; init; }
+    public string? ArchitectureCheckpointSha256 { get; init; }
+}
 
 public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFrontend frontend,
     IManagedWorkScheduler work)
 {
     public Task<MemoryBirCheckpointResult> CompileAsync(HardwareMemoryBirRequest request,
         string snapshotSha256, string requestSha256, CompilerStageStore store, string? resumeSha256,
-        CancellationToken token = default)
+        CancellationToken token = default, CompilerStep stopAfter = CompilerStep.Hwir, string? temporalUnit = null)
     {
         token.ThrowIfCancellationRequested();
+        if (stopAfter is not (CompilerStep.Bir or CompilerStep.Architecture or CompilerStep.Hwir))
+            throw new ArgumentOutOfRangeException(nameof(stopAfter));
         static bool Digest(string value) => value is { Length: 64 } && value.All(char.IsAsciiHexDigitLower);
         if (!Digest(snapshotSha256) || !Digest(requestSha256) || !Digest(request.Source.SymbolDigest!) ||
             !Digest(request.Source.SourceDigest!) || request.AdditionalImages.Count > 3 ||
@@ -32,6 +45,8 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
                 .ToImmutableSortedDictionary(row => row.Key, row => (ReadOnlyMemory<byte>)row.Value.ToArray())
         };
         var frozen = request;
+        if (temporalUnit is not null and not ("add" or "sub" or "mul" or "and" or "or" or "xor"))
+            throw new InvalidDataException("Invalid temporal RAM unit opcode.");
         var semantic = new CompilerStageGraph([]).Add(CompilerStep.Semantic, new
         {
             Contract = "circuitweave.memory-bir-checkpoint/v1", snapshotSha256, requestSha256, frozen
@@ -40,33 +55,153 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
             new { Profile = "bounded-ram-or-transaction-fsm/v1", Sha256 = Convert.ToHexStringLower(SHA256.HashData(payload)) },
             CompilerStep.Semantic);
 
-        return work.RunCpuBoundAsync(ct =>
+        return work.RunCpuBoundAsync<MemoryBirCheckpointResult>(ct =>
         {
-            if (resumeSha256 is not null)
+            (CompilerStageGraph Graph, byte[] Payload)? retained = resumeSha256 is null ? null : store.Open(resumeSha256, ct);
+            var last = retained?.Graph.Keys[^1].Step;
+            if (last is not (null or CompilerStep.Bir or CompilerStep.Architecture or CompilerStep.Hwir) ||
+                last is { } step && step > stopAfter)
+                throw new InvalidDataException("Unsupported memory checkpoint stage or stop before resumed stage.");
+
+            HwirEntry? savedHwir = last == CompilerStep.Hwir ? Decode<HwirEntry>(retained!.Value.Payload) : null;
+            var architectureAddress = savedHwir?.Architecture ?? (last == CompilerStep.Architecture ? resumeSha256 : null);
+            var savedArchitecture = architectureAddress is not null ? store.Open(architectureAddress, ct) : default;
+            var architectureEntry = architectureAddress is not null ? Decode<ArchitectureEntry>(savedArchitecture.Payload) : null;
+            if (architectureEntry is not null && (architectureEntry.Schema is not (ArchitectureSchema or TemporalArchitectureSchema) || !Digest(architectureEntry.Bir)))
+                throw new InvalidDataException("Invalid memory architecture checkpoint.");
+            if (architectureEntry is not null && architectureEntry.TemporalUnit != temporalUnit)
+                throw new InvalidDataException("Memory temporal unit differs from the admitted architecture checkpoint.");
+            string? birAddress = architectureEntry?.Bir ?? (last == CompilerStep.Bir ? resumeSha256 : null);
+            var birEntry = birAddress is not null ? store.Open(birAddress, ct) : default;
+            byte[] bir;
+
+            if (birAddress is not null)
             {
-                var retained = store.Open(resumeSha256, ct);
-                var current = Graph(retained.Payload);
-                if (retained.Graph.Keys.Length != current.Keys.Length ||
-                    retained.Graph.Keys.Zip(current.Keys).Any(pair =>
-                        pair.First.Step != pair.Second.Step || pair.First.Digest != pair.Second.Digest ||
-                        !pair.First.Dependencies.SequenceEqual(pair.Second.Dependencies)))
-                    throw new InvalidDataException("Memory BIR checkpoint differs from the admitted inputs or BIR identity.");
-                var reopened = frontend.MaterializeMemoryBir(frozen, retained.Payload, ct);
-                return new MemoryBirCheckpointResult(reopened, current, resumeSha256);
+                bir = birEntry.Payload;
+                RequireGraph(birEntry.Graph, Graph(bir));
+            }
+            else
+            {
+                var extracted = frontend.ExtractMemoryBir(frozen, ct);
+                if (!extracted.Validation.Accepted)
+                    return new(extracted.Validation, semantic, null);
+                bir = extracted.Bir ?? throw new InvalidDataException("Memory frontend omitted typed BIR.");
+                if (extracted.Validation.Validated is not null)
+                    throw new InvalidDataException("Memory BIR extraction returned a materialized design.");
             }
 
-            var extracted = frontend.ExtractMemoryBir(frozen, ct);
-            if (!extracted.Validation.Accepted)
-                return new MemoryBirCheckpointResult(extracted.Validation, semantic, null);
-            var bir = extracted.Bir ?? throw new InvalidDataException("Memory frontend omitted typed BIR.");
-            // A checkpoint is published only if the replay backend reproduces the admitted design.
-            // This also keeps old and newly supported RAM profiles from saving an unusable entry.
-            var replay = frontend.MaterializeMemoryBir(frozen, bir, ct);
-            if (!replay.Accepted || replay.Validated is not { } restored ||
-                extracted.Validation.Validated?.CanonicalDigest != restored.CanonicalDigest)
-                throw new InvalidDataException("Memory BIR did not reproduce the admitted canonical HWIR.");
             var graph = Graph(bir);
-            return new MemoryBirCheckpointResult(extracted.Validation, graph, store.Retain(graph, bir, ct));
+            string? birSha256 = frontend.GetMemoryBirSha256(frozen, bir, ct);
+            var reference = birSha256 is null ? null : frontend.OpenTransaction(frozen, bir, birSha256, ct);
+            if (reference is not null && (reference.BirSha256 != birSha256 || reference.NextBlock is not null ||
+                reference.EnabledEdges != 0 || reference.OutValid || reference.MaximumEnabledEdges is < 2 or > 65536))
+                throw new InvalidDataException("Memory reference state differs from the admitted BIR or reset phase.");
+            birAddress ??= store.Retain(graph, bir, ct);
+            var partial = new HwValidationResult(true, null, []);
+            if (stopAfter == CompilerStep.Bir)
+                return new(partial, graph, birAddress) { BirCheckpointSha256 = birAddress, BirSha256 = birSha256, ReferenceState = reference };
+
+            string implementation = frontend.SelectMemoryArchitecture(frozen, bir, ct);
+            if (implementation is not ("bounded-ram-1r1w/v1" or "transaction-fsm/v1"))
+                throw new InvalidDataException("Unsupported memory architecture strategy.");
+            if (temporalUnit is not null && implementation != "transaction-fsm/v1")
+                throw new InvalidDataException("Temporal RAM variants require a transaction FSM.");
+            var plan = new ArchitectureEntry(temporalUnit is null ? ArchitectureSchema : TemporalArchitectureSchema,
+                birAddress, implementation, temporalUnit);
+            graph = graph.Add(CompilerStep.Architecture, plan, CompilerStep.Bir);
+            if (architectureEntry is not null)
+            {
+                if (architectureEntry != plan)
+                    throw new InvalidDataException("Memory architecture differs from its admitted BIR.");
+                RequireGraph(savedArchitecture.Graph, graph);
+            }
+            architectureAddress ??= store.Retain(graph, JsonSerializer.SerializeToUtf8Bytes(plan, Wire), ct);
+            if (stopAfter == CompilerStep.Architecture)
+                return new(partial, graph, architectureAddress)
+                    { BirCheckpointSha256 = birAddress, ArchitectureCheckpointSha256 = architectureAddress, BirSha256 = birSha256, ReferenceState = reference };
+
+            HwValidationResult validation;
+            if (savedHwir is not null)
+                validation = OpenHwir(savedHwir, ct);
+            else
+                validation = frontend.MaterializeMemoryBir(frozen, bir, ct, temporalUnit);
+            if (!validation.Accepted || validation.Validated is not { } design)
+                return new(validation, graph, architectureAddress)
+                    { BirCheckpointSha256 = birAddress, ArchitectureCheckpointSha256 = architectureAddress, BirSha256 = birSha256, ReferenceState = reference };
+            if (design.Design.Toolchain.HardwareLanguageProfile != (implementation == "transaction-fsm/v1"
+                    ? HwClockedProfiles.TransactionFsm : HwClockedProfiles.BoundedRam1R1W))
+                throw new InvalidDataException("Memory HWIR differs from the selected architecture.");
+            if (implementation == "transaction-fsm/v1" && !HardwareVariantCompiler.HasRamSharedUnits(
+                    design.Design.Modules.Single(), temporalUnit))
+                throw new InvalidDataException("Memory HWIR omitted or changed its selected temporal shared units.");
+            var codec = new CanonicalHwirSerializer();
+            var module = design.Design.Modules.Single();
+            var hwir = new HwirEntry(HwirSchema, architectureAddress, codec.Serialize(design),
+                module.Ports.Select(p => p.Name).ToArray(), module.Nodes.Select(n => n.Id).ToArray());
+            graph = graph.Add(CompilerStep.Hwir, new { Schema = HwirSchema, design.CanonicalDigest, hwir.Ports, hwir.Nodes },
+                CompilerStep.Architecture);
+            if (savedHwir is not null)
+                RequireGraph(retained!.Value.Graph, graph);
+            string hwirAddress = savedHwir is not null ? resumeSha256! :
+                store.Retain(graph, JsonSerializer.SerializeToUtf8Bytes(hwir, Wire), ct);
+            return new(validation, graph, hwirAddress)
+                { BirCheckpointSha256 = birAddress, ArchitectureCheckpointSha256 = architectureAddress, BirSha256 = birSha256, ReferenceState = reference };
         }, token);
+    }
+
+    // Only temporal allocation changed. Dedicated architecture and common BIR remain reusable.
+    private const string TemporalArchitectureSchema = "circuitweave.memory-architecture-checkpoint/v2";
+    private const string ArchitectureSchema = "circuitweave.memory-architecture-checkpoint/v1";
+    private const string HwirSchema = "circuitweave.memory-hwir-checkpoint/v1";
+    private sealed record ArchitectureEntry(string Schema, string Bir, string Implementation,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? TemporalUnit = null);
+    private sealed record HwirEntry(string Schema, string Architecture, byte[] Bytes, string[] Ports, string[] Nodes);
+
+    private static readonly JsonSerializerOptions Wire = new()
+    {
+        AllowDuplicateProperties = false,
+        RespectRequiredConstructorParameters = true,
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
+        MaxDepth = 16
+    };
+
+    private static T Decode<T>(byte[] bytes) where T : class =>
+        JsonSerializer.Deserialize<T>(bytes, Wire) ?? throw new InvalidDataException("Missing memory stage payload.");
+
+    private static void RequireGraph(CompilerStageGraph retained, CompilerStageGraph current)
+    {
+        if (retained.Keys.Length != current.Keys.Length || retained.Keys.Zip(current.Keys).Any(pair =>
+            pair.First.Step != pair.Second.Step || pair.First.Digest != pair.Second.Digest ||
+            !pair.First.Dependencies.SequenceEqual(pair.Second.Dependencies)))
+            throw new InvalidDataException("Memory checkpoint differs from the admitted inputs or stage dependencies.");
+    }
+
+    private static HwValidationResult OpenHwir(HwirEntry entry, CancellationToken token)
+    {
+        if (entry.Schema != HwirSchema || entry.Bytes is not { Length: > 0 } || entry.Ports is null || entry.Nodes is null)
+            throw new InvalidDataException("Incomplete memory HWIR checkpoint.");
+        var codec = new CanonicalHwirSerializer();
+        var design = codec.Deserialize(entry.Bytes);
+        if (design.Modules is not [var module] || module.Contract is null)
+            throw new InvalidDataException("Memory HWIR checkpoint requires a standalone module.");
+        var ports = Order(entry.Ports, module.Ports, port => port.Name);
+        var nodes = Order(entry.Nodes, module.Nodes, node => node.Id);
+        design = design with { Modules = [module with
+        {
+            Ports = ports, Nodes = nodes, Contract = module.Contract with { Ports = ports }
+        }] };
+        var result = new FailClosedHardwareIrValidator().Validate(design, token);
+        if (!result.Accepted || result.Validated is not { } validated || !entry.Bytes.AsSpan().SequenceEqual(codec.Serialize(validated)))
+            throw new InvalidDataException("Reopened memory HWIR failed validation or canonical replay.");
+        return result;
+
+        static T[] Order<T>(string[] order, IReadOnlyList<T> rows, Func<T, string> id)
+        {
+            var byId = rows.ToDictionary(id, StringComparer.Ordinal);
+            if (order.Length != byId.Count || order.Distinct(StringComparer.Ordinal).Count() != byId.Count ||
+                order.Any(key => key is null || !byId.ContainsKey(key)))
+                throw new InvalidDataException("Invalid declaration order in memory HWIR checkpoint.");
+            return order.Select(key => byId[key]).ToArray();
+        }
     }
 }
