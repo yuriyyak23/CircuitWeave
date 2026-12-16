@@ -21,7 +21,7 @@
 После проверки добавить строку с ID, ревизиями и локальными изменениями, входными SHA, способом запуска, результатом, путём к первичным данным и незакрытым риском. Passed относится к указанному запуску. IndependentlyVerified требует независимого источника подтверждения. При Blocked указывать препятствие и стадию.
 
 - T04 · Core 0bef0bf7 + локальные изменения · Частично проверено. Roslyn emit в памяти, tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CompilationReuseChecks.cs (SHA-256 dfb1a28e1ffa58fc293ab0931e2b6ec684596092aeb0d0aade2897b7a5353b4a). Прошли восемь вызовов Compile с одним набором входов, два метода, изоляция другого набора, отмена до и после заполнения кеша. Отдельно проверить Csc v2, граф ProjectReference, отмену ожидающего и повтор после отказа владельца. HB lease не проверялся.
-- T05/T06 · Core 0bef0bf7 + локальные изменения · Частично проверено. Roslyn emit в памяти и вызов tests/CircuitWeave.CWINT05.Cli/CompileServiceChecks.cs → Run (SHA-256 871a28d9702cf4438b13dba5c198ec63a74c3fa39bf777db1828ebb0b27a219a). Два выхода, reset/enable, задержки 1/3/64, отказ 65, отмена до чтения запроса прошли. Сохранение manifest при отмене в процессе публикации и CIRCT не проверялись.
+- T05/T06 · Core ce68f08 + локальные изменения · Частично проверено. Roslyn emit в памяти и вызов tests/CircuitWeave.CWINT05.Cli/CompileServiceChecks.cs → Run (SHA-256 871a28d9702cf4438b13dba5c198ec63a74c3fa39bf777db1828ebb0b27a219a). Два выхода, reset/enable, задержки 1/3/64, отказ 65, отмена до чтения запроса прошли. Сохранение manifest при отмене в процессе публикации и CIRCT не проверялись.
 
 ## Actual8080 ADC
 
