@@ -26,7 +26,7 @@
 
 ## Semantic Core · upd6 §§17, 34
 
-В bounded RAM source analysis `RoslynMemoryIndexDataflow` вычисляет консервативную маску reaching index-local через CFG, включая merge/backedge paths. При создании и восстановлении cyclic BIR `CheckTransactionAddresses` повторно выводит границы адресов по typed executable SSA и отказывает, если индекс банка не доказан в пределах региона. Transaction interpreter проверяет block-local SSA frames, типы аргументов/операндов/effects и точное покрытие predecessor inputs в phi. Для `BackendFailed` typed compilation result сохраняет отдельно закреплённый validated PartialHwir без RTL; `OpenPartialHwir` сверяет request/snapshot и HWIR digest. Эти изменения описывают статические admission/integrity checks и сохранение промежуточного результата, без claims об исполнении или RTL equivalence.
+Анализ CFG в Roslyn сохраняет границу локального индекса после маскирования, слияния ветвей и обратного ребра. Для исходного и восстановленного BIR общий путь интерпретатора и HWIR проверяет адреса по SSA, порядок определений, типы эффектов и полный набор входов Phi. При отказе RTL backend сохраняется валидированный HWIR без RTL. Вызов `OpenPartialHwir` сверяет запрос, снимок и digest. Охват компиляции и открытые проверки исполнения перечислены в [TEST_TODO](../TEST_TODO.md).
 
 **CWHLS1017 · Actual8080 ADC.** Закреплённый gate останавливает путь до admission: capture требует generated sources либо zero-output observation с подписанной generator attestation. Qualified Linux host и подписанные pinned inputs недоступны. Локальные fixture/runtime artifacts не закрывают требование; сквозной путь до canonical HWIR, RTL и принятой publication не выполнен.
 

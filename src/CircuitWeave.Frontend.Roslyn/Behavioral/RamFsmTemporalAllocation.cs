@@ -15,11 +15,12 @@ internal static class RamFsmTemporalAllocation
         {
             token.ThrowIfCancellationRequested();
             var type = new HwBitVectorType(unit.Width, unit.Signed ? HwSignedness.Signed : HwSignedness.Unsigned);
+            string opcode = unit.Opcode ?? plan.Opcode ?? throw new InvalidDataException("Missing FU opcode.");
             var operations = new List<HwOperationNode>();
             foreach (var use in unit.Uses)
             {
                 if (byId.GetValueOrDefault(use.OriginalNode) is not HwOperationNode op ||
-                    op.Opcode != plan.Opcode || op.ResultType != type || op.Operands.Count != 2 ||
+                    op.Opcode != opcode || op.ResultType != type || op.Operands.Count != 2 ||
                     op.Overflow != HwOverflowMode.Wrap || op.Faults != HwFaultSemantics.None ||
                     byId.GetValueOrDefault($"cw_pc_{use.Phase}") is not HwRegisterNode ||
                     !replacements.TryAdd(op.Id, unit.Id))
@@ -39,7 +40,7 @@ internal static class RamFsmTemporalAllocation
                 }
                 return value;
             }
-            additions.Add(new HwOperationNode(unit.Id, plan.Opcode!, [Operand(0), Operand(1)], type));
+            additions.Add(new HwOperationNode(unit.Id, opcode, [Operand(0), Operand(1)], type));
         }
         if (additions.Any(node => byId.ContainsKey(node.Id)))
             throw new InvalidDataException("RAM allocation collides with an existing node.");

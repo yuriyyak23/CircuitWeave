@@ -38,7 +38,7 @@ public sealed record RamArchitectureMetrics(string BirSha256, string HwirSha256,
         {
             if (unit.Uses.IsDefault || unit.Uses.Length < 2 ||
                 nodes.GetValueOrDefault(unit.Id) is not HwOperationNode op ||
-                op.ResultType.Width != unit.Width || unit.Signed != (op.ResultType.Signedness == HwSignedness.Signed))
+                op.Opcode != (unit.Opcode ?? plan.Opcode) || op.ResultType.Width != unit.Width || unit.Signed != (op.ResultType.Signedness == HwSignedness.Signed))
                 return false;
             for (int i = 1; i < unit.Uses.Length; i++)
             {
@@ -60,12 +60,12 @@ public sealed record RamArchitectureMetrics(string BirSha256, string HwirSha256,
         units = nodes.Keys.Count(id => id == unit || id.StartsWith(unit + "_", StringComparison.Ordinal));
         muxes = nodes.Keys.Count(id => id.StartsWith(operand, StringComparison.Ordinal));
         if (opcode is null) return units == 0 && muxes == 0;
-        if (units == 0 || opcode is not ("add" or "sub" or "mul" or "and" or "or" or "xor")) return false;
+        if (units == 0 || opcode is not ("add,mul" or "add" or "sub" or "mul" or "and" or "or" or "xor")) return false;
         int visited = 0;
         for (int i = 0; i < units; i++)
         {
             string id = i == 0 ? unit : $"{unit}_{i}";
-            if (nodes.GetValueOrDefault(id) is not HwOperationNode op || op.Opcode != opcode ||
+            if (nodes.GetValueOrDefault(id) is not HwOperationNode op || (opcode == "add,mul" ? op.Opcode is not ("add" or "mul") : op.Opcode != opcode) ||
                 op.Overflow != HwOverflowMode.Wrap || op.Faults != HwFaultSemantics.None ||
                 op.Operands is not [var left, var right]) return false;
             string prefix = units == 1 ? operand : $"{operand}{i}_";
@@ -87,6 +87,8 @@ public sealed record RamArchitectureMetrics(string BirSha256, string HwirSha256,
                     !right.StartsWith(operand, StringComparison.Ordinal)) break;
             }
         }
-        return visited == muxes;
+        return visited == muxes && (opcode != "add,mul" ||
+            nodes.Values.OfType<HwOperationNode>().Where(op => op.Id == unit ||
+                op.Id.StartsWith(unit + "_", StringComparison.Ordinal)).Select(op => op.Opcode).Distinct().Count() == 2);
     }
 }

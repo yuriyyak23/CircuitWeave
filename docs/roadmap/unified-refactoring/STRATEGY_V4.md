@@ -24,7 +24,7 @@ AD-01–07 идентифицируют решения предложения. �
 
 ### Semantic Core · upd6 §§17, 34
 
-В RAM extraction `RoslynMemoryIndexDataflow` строит консервативный reaching-mask для int index locals по CFG, включая merge и backedge flow. При валидации BIR `CheckTransactionAddresses` независимо перепроверяет допустимость каждого memory index по typed SSA, в том числе после восстановления checkpoint. Transaction reference interpreter проверяет typed block frames и exact predecessor/phi bindings. `CompilationResult.OpenPartialHwir` открывает pinned validated HWIR при `BackendFailed`, если RTL отсутствует, после сверки request/snapshot и canonical digest. Срез повышает fail-closed admission и сохраняет диагностический intermediate; runtime semantics, RTL correctness и независимая проверка остаются отдельными критериями.
+Для RAM с циклом анализатор Roslyn переносит границы локальных индексов через CFG. Общая проверка интерпретатора и материализатора выводит границы заново из SSA и сверяет типы, порядок эффектов и входы Phi. При отказе RTL backend доступ к HWIR идёт через `OpenPartialHwir`. Для завершения среза нужны сравнение с исходным C#, проверка восстановления и независимая верификация RTL.
 
 ## Сверка внешнего аудита
 

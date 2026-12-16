@@ -9,7 +9,7 @@ namespace CircuitWeave.Frontend.Roslyn.Behavioral;
 internal static class RamAllocationPlanner
 {
     // One bit per candidate keeps transitive dependency sets bounded even on long SSA chains.
-    private sealed record Candidate(RamUnitUse Use, BehavioralScalarType Type, BigInteger Bit, BigInteger Ancestors);
+    private sealed record Candidate(RamUnitUse Use, string Opcode, BehavioralScalarType Type, BigInteger Bit, BigInteger Ancestors);
 
     internal static string? OriginalNode(BehavioralOpcode opcode, int phase, int position) =>
         opcode is BehavioralOpcode.Add or BehavioralOpcode.Subtract or BehavioralOpcode.Multiply or
@@ -42,7 +42,7 @@ internal static class RamAllocationPlanner
         }
         var wanted = opcode switch
         {
-            "add" => BehavioralOpcode.Add, "sub" => BehavioralOpcode.Subtract,
+            "add,mul" or "add" => BehavioralOpcode.Add, "sub" => BehavioralOpcode.Subtract,
             "mul" => BehavioralOpcode.Multiply, "and" => BehavioralOpcode.BitwiseAnd,
             "or" => BehavioralOpcode.BitwiseOr, "xor" => BehavioralOpcode.BitwiseXor,
             _ => throw Invalid()
@@ -77,13 +77,13 @@ internal static class RamAllocationPlanner
                 if (instructions.TryGetValue(position, out var inst))
                 {
                     foreach (string id in inst.Operands) Input(id, inst.Result);
-                    if (inst.Opcode == wanted)
+                    if (inst.Opcode == wanted || opcode == "add,mul" && inst.Opcode == BehavioralOpcode.Multiply)
                     {
                         if (inst.Operands is not [var left, var right] || candidates.Count >= 3500) throw Invalid();
                         var use = new RamUnitUse(inst.Result, OriginalNode(inst.Opcode, phase.Phase, position)!, phase.Phase,
                             left, right, null, null, []);
                         var bit = BigInteger.One << candidates.Count;
-                        candidates.Add(inst.Result, new(use, inst.Type, bit, ancestors));
+                        candidates.Add(inst.Result, new(use, opcode == "add,mul" ? (inst.Opcode == BehavioralOpcode.Add ? "add" : "mul") : opcode, inst.Type, bit, ancestors));
                         ancestors |= bit;
                     }
                     paths.Add(inst.Result, ancestors);
@@ -108,7 +108,7 @@ internal static class RamAllocationPlanner
             if (block.Condition is { } condition) Use(condition, $"branch:{block.Id}");
             foreach (string value in block.ReturnValues) Use(value, "cw_result");
         }
-        if (candidates.Count < 2 || candidates.Values.Select(c => (c.Type.Width, c.Type.IsSigned)).Distinct().Count() != 1)
+        if (candidates.Count < 2 || candidates.Values.GroupBy(c => c.Opcode).Any(g => g.Select(c => (c.Type.Width, c.Type.IsSigned)).Distinct().Count() != 1))
             throw new InvalidDataException("Sharing requires compatible operations in different FSM phases.");
 
         var selected = BigInteger.Zero;
@@ -120,21 +120,24 @@ internal static class RamAllocationPlanner
         {
             // One operation per phase per unit. All selected operations must form an
             // antichain, including across units, to exclude combinational feedback.
-            var rows = candidates.Values.GroupBy(c => c.Use.Phase).OrderBy(g => g.Key)
-                .Select(g => g.ToArray()).ToArray();
-            int width = rows.Max(row => row.Length);
-            for (int i = 0; i < width; i++)
+            foreach (var resource in candidates.Values.GroupBy(c => c.Opcode).OrderBy(g => g.Key, StringComparer.Ordinal))
             {
-                token.ThrowIfCancellationRequested();
-                var group = rows.Where(row => i < row.Length).Select(row => row[i])
-                    .Where(Independent).ToList();
-                if (group.Count < 2) continue;
-                foreach (var c in group)
+                var rows = resource.GroupBy(c => c.Use.Phase).OrderBy(g => g.Key)
+                    .Select(g => g.ToArray()).ToArray();
+                int width = rows.Max(row => row.Length);
+                for (int i = 0; i < width; i++)
                 {
-                    selected |= c.Bit;
-                    dependencies |= c.Ancestors;
+                    token.ThrowIfCancellationRequested();
+                    var group = rows.Where(row => i < row.Length).Select(row => row[i])
+                        .Where(Independent).ToList();
+                    if (group.Count < 2) continue;
+                    foreach (var c in group)
+                    {
+                        selected |= c.Bit;
+                        dependencies |= c.Ancestors;
+                    }
+                    groups.Add(group);
                 }
-                groups.Add(group);
             }
         }
         else
@@ -149,7 +152,7 @@ internal static class RamAllocationPlanner
                 {
                     if (use?.Result is null || !candidates.TryGetValue(use.Result, out var c) ||
                         !Independent(c) ||
-                        group.Count > 0 && group[^1].Use.Phase >= c.Use.Phase) throw Invalid();
+                        group.Count > 0 && (group[^1].Use.Phase >= c.Use.Phase || group[0].Opcode != c.Opcode)) throw Invalid();
                     selected |= c.Bit;
                     dependencies |= c.Ancestors;
                     group.Add(c);
@@ -157,7 +160,7 @@ internal static class RamAllocationPlanner
                 groups.Add(group);
             }
         }
-        if (groups.Count == 0) throw new InvalidDataException("No independent cross-phase pair for requested RAM unit.");
+        if (groups.Count == 0 || opcode == "add,mul" && groups.Select(g => g[0].Opcode).Distinct().Count() != 2) throw new InvalidDataException("No independent cross-phase pair for requested RAM unit.");
         var units = groups.Select((group, i) =>
         {
             string prefix = groups.Count == 1 ? "cw_ram_share_operand_" : $"cw_ram_share_operand_{i}_";
@@ -168,7 +171,7 @@ internal static class RamAllocationPlanner
                     LeftMux = j == 0 ? null : $"{prefix}0_{j}",
                     RightMux = j == 0 ? null : $"{prefix}1_{j}",
                     Consumers = uses.TryGetValue(c.Use.Result, out var consumers) ? [.. consumers] : []
-                })]);
+                })], opcode == "add,mul" ? group[0].Opcode : null);
         }).ToImmutableArray();
         if (retained is not null)
         {

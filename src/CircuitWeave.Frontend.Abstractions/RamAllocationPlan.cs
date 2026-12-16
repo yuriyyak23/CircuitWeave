@@ -10,7 +10,9 @@ public sealed record RamAllocationPlan(string BirSha256, string? Opcode,
     ImmutableArray<RamSharedUnit> Units);
 
 public sealed record RamRegisterBank(string Target, int Ordinal, int Elements);
-public sealed record RamSharedUnit(string Id, int Width, bool Signed, ImmutableArray<RamUnitUse> Uses);
+public sealed record RamSharedUnit(string Id, int Width, bool Signed, ImmutableArray<RamUnitUse> Uses,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    string? Opcode = null);
 public sealed record RamUnitUse(string Result, string OriginalNode, int Phase, string Left, string Right,
     string? LeftMux, string? RightMux, ImmutableArray<string> Consumers);
 public sealed record RamMaterialization(HwValidationResult Validation, RamAllocationPlan? Allocation);
