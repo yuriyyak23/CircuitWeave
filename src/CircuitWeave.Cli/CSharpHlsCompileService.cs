@@ -287,7 +287,7 @@ internal sealed partial class CSharpHlsCompileService
                     throw new InvalidDataException("A bounded RAM request accepts only optional managed CandidateOnly RTL.");
                 var validation = new BoundedRoslynHardwareFrontend(parsed.Inputs).ExtractBoundedRam(
                     ram.ToSource(request), request.Intent.ModuleName, request.Intent.SemanticId,
-                    ram.ClockPort, ram.ReadDataPort, ram.InitialBytes, toolchain);
+                    ram.ClockPort, ram.ReadDataPort, ram.InitialBytes, toolchain, _token);
                 return PublishTransition(validation, null, [], request, parsed, Sha(bytes),
                     producerImageSha256, producerSourceSnapshotSha256, inputSpec.Workspace, emit, captureSupplements, unifiedResult);
             }
@@ -302,7 +302,7 @@ internal sealed partial class CSharpHlsCompileService
                     direct.EnablePort, null);
                 var validation = new BoundedRoslynHardwareFrontend(parsed.Inputs).ExtractPackedClockedTransition(
                     direct.Selection, direct.OutputPorts, direct.SemanticId, clock, toolchain,
-                    request.SourceIdentity.Repository, request.SourceIdentity.Commit, out var directWrites,
+                    request.SourceIdentity.Repository, request.SourceIdentity.Commit, out var directWrites, _token,
                     registerControls: direct.RegisterControls, returnPort: direct.ReturnPort,
                     expectedReturnType: request.Root.ReturnType);
                 return PublishTransition(validation, null, directWrites, request, parsed, Sha(bytes),
@@ -312,14 +312,14 @@ internal sealed partial class CSharpHlsCompileService
             CSharpHlsCompanionSetV1 companionSet = parsed.Companions ??
                 throw new InvalidDataException("Missing pinned companions.");
             IReadOnlyList<CSharpHlsUncompanionedIntentV1> discoveredIntents =
-                CSharpHlsCompanionResolverV1.DiscoverUncompanionedIntents(parsed.Inputs, companionSet);
+                CSharpHlsCompanionResolverV1.DiscoverUncompanionedIntents(parsed.Inputs, companionSet, _token);
             if (companionSet.Roots.Count + discoveredIntents.Count > CSharpHlsDesignIndexCodecV1.MaxRoots)
                 throw new InvalidDataException("Companion roots and discovered hardware-intent methods exceed the publication root bound.");
             CSharpHlsCompanionRootV1 selectedRoot = parsed.SelectedRoot ??
                 throw new InvalidDataException("Missing exact selected root.");
             CSharpHlsCompanionResolutionV1 resolution = CSharpHlsCompanionResolverV1.Resolve(
                 companionBytes, parsed.SnapshotDigest!, request.SourceIdentity.Repository,
-                request.SourceIdentity.Commit, parsed.Inputs, toolchain);
+                request.SourceIdentity.Commit, parsed.Inputs, toolchain, _token);
             HardwareBindingEntry? selectedBinding = resolution.Bindings.SingleOrDefault(b => b.BindingId == selectedRoot.RootId);
             object[] rootResolution = (resolution.RootOutcomes ?? Array.Empty<CSharpHlsRootResolutionOutcomeV1>())
                 .Select(o => (object)new { rootId = o.RootId,
@@ -350,7 +350,7 @@ internal sealed partial class CSharpHlsCompileService
             {
                 if (isolatedRtl) throw new InvalidDataException("Prototype CIRCT isolation supports scalar requests only.");
                 var clocked = new BoundedRoslynHardwareFrontend(parsed.Inputs).ExtractClockedTransition(
-                    transition, companionSet, resolution, selectedRoot.RootId, toolchain, out var writes, packedState: packed);
+                    transition, companionSet, resolution, selectedRoot.RootId, toolchain, out var writes, _token, packedState: packed);
                 return PublishTransition(clocked, transition, writes, request, parsed, Sha(bytes),
                     producerImageSha256, producerSourceSnapshotSha256, inputSpec.Workspace, emitClocked, captureSupplements, unifiedResult);
             }
@@ -360,7 +360,7 @@ internal sealed partial class CSharpHlsCompileService
             if (schedule is not null)
             {
                 var sources = new List<BehavioralScheduleProjectionResult>
-                    { frontend.ProjectStraightLineSchedule(sourceRequest, binding) };
+                    { frontend.ProjectStraightLineSchedule(sourceRequest, binding, _token) };
                 var roots = new HashSet<string>(StringComparer.Ordinal) { selectedRoot.RootId };
                 foreach (var additional in schedule.AdditionalResults ?? [])
                 {
@@ -372,7 +372,7 @@ internal sealed partial class CSharpHlsCompileService
                         throw new InvalidDataException("Additional result needs a distinct resolved companion with matching reset width.");
                     string selector = root.MetadataType + "." + root.Member + "(" +
                         string.Join(",", root.ParameterTypes) + "):" + root.ReturnType;
-                    sources.Add(frontend.ProjectStraightLineSchedule(parsed.Inputs.CreateRequest(toolchain, selector), other));
+                    sources.Add(frontend.ProjectStraightLineSchedule(parsed.Inputs.CreateRequest(toolchain, selector), other, _token));
                 }
                 var graph = PrepareSchedule(sources, schedule);
                 if (optional.TryGetValue("--schedule-circt", out var toolDirectory))
@@ -400,7 +400,7 @@ internal sealed partial class CSharpHlsCompileService
                     producerImageSha256, producerSourceSnapshotSha256, inputSpec.Workspace, emitClocked,
                     [.. captureSupplements, scheduleArtifact!], unifiedResult, schedule);
             }
-            HardwareFrontendResult result = frontend.Extract(sourceRequest, binding);
+            HardwareFrontendResult result = frontend.Extract(sourceRequest, binding, _token);
             if (result.Admission.Verdict != HwAdmissionVerdict.Admitted || result.CandidateDesign is null)
             {
                 return new(2, JsonSerializer.Serialize(new { status = "NeedsContract", code = "CWHLS2001",
@@ -466,7 +466,7 @@ internal sealed partial class CSharpHlsCompileService
                     string selector = rootBinding.Source.Type + "." + rootBinding.Source.Member + "(" +
                         string.Join(",", rootBinding.Source.ParameterTypes) + "):" + rootBinding.Source.ReturnType;
                     HardwareSourceRequest rootRequest = parsed.Inputs.CreateRequest(toolchain, selector);
-                    rootResult = new BoundedRoslynHardwareFrontend(parsed.Inputs).Extract(rootRequest, rootBinding);
+                    rootResult = frontend.Extract(rootRequest, rootBinding, _token);
                     rootSourceDependencies[companionRoot.RootId] = rootResult.OwnedBodySourcePaths ?? [];
                     if (rootResult.Admission.Verdict != HwAdmissionVerdict.Admitted || rootResult.CandidateDesign is null)
                     {

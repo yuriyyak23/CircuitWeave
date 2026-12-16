@@ -41,13 +41,18 @@ public static class CSharpHlsCompanionResolverV1
 
     /// <summary>Find explicit method-, type-, field- or property-level hardware intent that has no exact companion selector.</summary>
     public static IReadOnlyList<CSharpHlsUncompanionedIntentV1> DiscoverUncompanionedIntents(
-        PinnedRoslynCandidateInputs inputs, CSharpHlsCompanionSetV1 companions)
+        PinnedRoslynCandidateInputs inputs, CSharpHlsCompanionSetV1 companions) =>
+        DiscoverUncompanionedIntents(inputs, companions, default);
+
+    public static IReadOnlyList<CSharpHlsUncompanionedIntentV1> DiscoverUncompanionedIntents(
+        PinnedRoslynCandidateInputs inputs, CSharpHlsCompanionSetV1 companions, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(inputs);
         ArgumentNullException.ThrowIfNull(companions);
         IReadOnlyList<CSharpCompilation> compilations = inputs.HasProjectReferences
-            ? inputs.GetCompiledGraph().Nodes.Select(node => (CSharpCompilation)node.Compilation).ToArray()
-            : [inputs.Compile()];
+            ? inputs.GetCompiledGraph(token).Nodes.Select(node => (CSharpCompilation)node.Compilation).ToArray()
+            : [inputs.Compile(token)];
         Dictionary<string, string> sourcePins = inputs.SourcePins();
         List<CSharpHlsUncompanionedIntentV1> findings = [];
         HashSet<string> discoveredTypes = new(StringComparer.Ordinal);
@@ -58,7 +63,7 @@ public static class CSharpHlsCompanionResolverV1
             {
             if (!sourcePins.TryGetValue(tree.FilePath.Replace('\\', '/'), out string? sourceSha)) continue;
             SemanticModel model = compilation.GetSemanticModel(tree);
-            foreach (MethodDeclarationSyntax declaration in tree.GetRoot().DescendantNodes()
+            foreach (MethodDeclarationSyntax declaration in tree.GetRoot(token).DescendantNodes()
                          .OfType<MethodDeclarationSyntax>().OrderBy(m => m.SpanStart))
             {
                 if (model.GetDeclaredSymbol(declaration) is not IMethodSymbol method || method.IsImplicitlyDeclared ||
@@ -100,7 +105,7 @@ public static class CSharpHlsCompanionResolverV1
                 findings.Add(new(rootId, tree.FilePath.Replace('\\', '/'), sourceSha, span.Start, span.Length,
                     metadataType, method.Name, parameters, returnType, intentLabel, moduleName, outcomeCode, ignoreReason));
             }
-            foreach (TypeDeclarationSyntax declaration in tree.GetRoot().DescendantNodes()
+            foreach (TypeDeclarationSyntax declaration in tree.GetRoot(token).DescendantNodes()
                          .OfType<TypeDeclarationSyntax>().OrderBy(t => t.SpanStart))
             {
                 if (model.GetDeclaredSymbol(declaration) is not INamedTypeSymbol type) continue;
@@ -133,7 +138,7 @@ public static class CSharpHlsCompanionResolverV1
                 findings.Add(new(rootId, tree.FilePath.Replace('\\', '/'), sourceSha, span.Start, span.Length,
                     metadataType, "<type>", [], "", intentLabel, moduleName, outcomeCode, ignoreReason));
             }
-            foreach (MemberDeclarationSyntax declaration in tree.GetRoot().DescendantNodes()
+            foreach (MemberDeclarationSyntax declaration in tree.GetRoot(token).DescendantNodes()
                          .Where(node => node is FieldDeclarationSyntax or PropertyDeclarationSyntax)
                          .OfType<MemberDeclarationSyntax>().OrderBy(node => node.SpanStart))
             {
@@ -194,7 +199,7 @@ public static class CSharpHlsCompanionResolverV1
             new CSharpParseOptions(LanguageVersion.CSharp15));
         if (tree.GetDiagnostics().Any(d => d.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error))
             throw new InvalidDataException("Companion C# syntax is invalid.");
-        ClassDeclarationSyntax[] documents = tree.GetRoot().DescendantNodes().OfType<ClassDeclarationSyntax>()
+        ClassDeclarationSyntax[] documents = tree.GetRoot(token).DescendantNodes().OfType<ClassDeclarationSyntax>()
             .Where(c => c.AttributeLists.SelectMany(a => a.Attributes)
                 .Any(a => a.Name.ToString() is "CSharpHlsCompanionSet" or "CSharpHlsCompanionSetAttribute"))
             .ToArray();
@@ -218,8 +223,14 @@ public static class CSharpHlsCompanionResolverV1
 
     public static CSharpHlsCompanionResolutionV1 Resolve(ReadOnlySpan<byte> canonicalJson,
         string expectedSnapshotDigest, string repository, string commit,
-        PinnedRoslynCandidateInputs inputs, HwToolchainIdentity toolchain)
+        PinnedRoslynCandidateInputs inputs, HwToolchainIdentity toolchain) =>
+        Resolve(canonicalJson, expectedSnapshotDigest, repository, commit, inputs, toolchain, default);
+
+    public static CSharpHlsCompanionResolutionV1 Resolve(ReadOnlySpan<byte> canonicalJson,
+        string expectedSnapshotDigest, string repository, string commit,
+        PinnedRoslynCandidateInputs inputs, HwToolchainIdentity toolchain, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         try
         {
             CSharpHlsCompanionSetV1 companions = Parse(canonicalJson);
@@ -229,8 +240,8 @@ public static class CSharpHlsCompanionResolverV1
             if (string.IsNullOrWhiteSpace(repository) || commit.Length != 40 || commit.Any(c => !Uri.IsHexDigit(c)))
                 return Refused("CWHLS1102", "Repository and full commit identity are required.");
             PinnedRoslynProjectGraphCompilationV1? graph = inputs.HasProjectReferences
-                ? inputs.GetCompiledGraph() : null;
-            CSharpCompilation rootCompilation = graph?.Root ?? inputs.Compile();
+                ? inputs.GetCompiledGraph(token) : null;
+            CSharpCompilation rootCompilation = graph?.Root ?? inputs.Compile(token);
             RoslynProjectCompilationNode[] compilationNodes = graph?.Nodes.ToArray() ??
                 [new RoslynProjectCompilationNode(rootCompilation, inputs.SourcePins())];
             Dictionary<string, string> sourceAssemblies = inputs.SourceAssemblyPins();
@@ -238,6 +249,7 @@ public static class CSharpHlsCompanionResolverV1
             var outcomes = new List<CSharpHlsRootResolutionOutcomeV1>();
             foreach (CSharpHlsCompanionRootV1 root in companions.Roots)
             {
+                token.ThrowIfCancellationRequested();
                 try
                 {
                     RoslynProjectCompilationNode[] owners = compilationNodes.Where(node =>
