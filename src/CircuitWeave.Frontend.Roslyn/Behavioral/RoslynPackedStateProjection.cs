@@ -23,6 +23,7 @@ public sealed record PackedStateLayoutV1(INamedTypeSymbol StateType, IParameterS
 {
     public bool NonNullSelectedPaths { get; init; }
     internal PackedReceiverAliases? Aliases { get; init; }
+    internal IReadOnlyList<IParameterSymbol> ReceiverFormals { get; init; } = [];
 }
 
 public enum PackedStateAccessKindV1 { Read, Write, ReadWrite }
@@ -214,7 +215,8 @@ public static class RoslynPackedStateProjection
                     alias.Parent is IArgumentOperation && !stateActuals.Contains(alias))
                     return Refuse("An object alias may only bind to an admitted state formal.");
                 if (operation is IParameterReferenceOperation reference &&
-                    SymbolEqualityComparer.Default.Equals(reference.Parameter, layout.StateParameter) &&
+                    (SymbolEqualityComparer.Default.Equals(reference.Parameter, layout.StateParameter) ||
+                        aliases.Contains(reference.Parameter)) &&
                     !aliases.IsInitializer(reference) &&
                     !stateActuals.Contains(reference) &&
                     reference.Parent is not (IFieldReferenceOperation or IPropertyReferenceOperation) &&
@@ -235,19 +237,38 @@ public static class RoslynPackedStateProjection
                     INamedTypeSymbol receiverType = layout.StateType;
                     IReadOnlyList<PackedStateFieldBindingV1> helperFields = layout.Fields;
                     var objects = invocation.Arguments.Where(a => a.Parameter?.Type.TypeKind == TypeKind.Class).ToArray();
+                    var receivers = new List<IParameterSymbol>();
                     if (objects.Length != 0)
                     {
-                        if (!layout.NonNullSelectedPaths || objects is not [var actual] ||
-                            actual is not { ArgumentKind: ArgumentKind.Explicit,
-                                Parameter: { RefKind: RefKind.None, Type: INamedTypeSymbol formalType } formal } ||
-                            actual.InConversion.IsIdentity == false || invocation.Instance is not null ||
-                            !SymbolEqualityComparer.Default.Equals(actual.Value.Type, formalType) ||
-                            !Behavioral.PackedInstanceHelperBinder.TryRebaseReceiver(actual.Value,
-                                layout, instanceRoot, out helperFields))
-                            return Refuse("The helper requires one exact, non-escaping selected object receiver.");
-                        stateOrdinal = formal.Ordinal;
-                        receiverType = formalType;
-                        stateActuals.Add(actual.Value);
+                        if (!layout.NonNullSelectedPaths || invocation.Instance is not null ||
+                            invocation.Arguments.Length != helper.Parameters.Length)
+                            return Refuse("The helper requires exact, non-escaping selected object arguments.");
+                        foreach (var actual in objects)
+                        {
+                            cancellationToken.ThrowIfCancellationRequested();
+                            if (actual is not { ArgumentKind: ArgumentKind.Explicit,
+                                    Parameter: { RefKind: RefKind.None, Type: INamedTypeSymbol formalType } formal } ||
+                                !actual.InConversion.IsIdentity ||
+                                !SymbolEqualityComparer.Default.Equals(actual.Value.Type, formalType) ||
+                                !Behavioral.PackedInstanceHelperBinder.TryRebaseReceiver(actual.Value,
+                                    layout, instanceRoot, out var fields))
+                                return Refuse("Object argument does not resolve to an exact selected receiver.");
+                            // A shared leaf type alone cannot prove aliasing. Require the exact same
+                            // caller bindings and the same remaining path under each receiver.
+                            if (receivers.Count == 0)
+                            {
+                                receiverType = formalType;
+                                helperFields = fields;
+                            }
+                            else if (!SymbolEqualityComparer.Default.Equals(receiverType, formalType) ||
+                                fields.Count != helperFields.Count || fields.Where((field, i) =>
+                                    !ReferenceEquals(field.Location, helperFields[i].Location) ||
+                                    !field.Path!.SequenceEqual(helperFields[i].Path!, SymbolEqualityComparer.Default)).Any())
+                                return Refuse("Object arguments require one proven shared storage path.");
+                            receivers.Add(formal);
+                            stateActuals.Add(actual.Value);
+                        }
+                        stateOrdinal = receivers[0].Ordinal;
                     }
                     else if (!TryStateArgument(invocation, layout.StateParameter, out stateOrdinal))
                         return Refuse("The state helper requires one exact ref parameter.");
@@ -260,7 +281,11 @@ public static class RoslynPackedStateProjection
                         helperModel.GetOperation(helperDeclaration, cancellationToken) is not IMethodBodyOperation helperBody)
                         return Refuse("Owned state helper requires one exact executable method body.");
                     var helperLayout = new PackedStateLayoutV1(receiverType, helper.Parameters[stateOrdinal],
-                        layout.PackedWidth, helperFields) { NonNullSelectedPaths = layout.NonNullSelectedPaths };
+                        layout.PackedWidth, helperFields)
+                    {
+                        NonNullSelectedPaths = layout.NonNullSelectedPaths,
+                        ReceiverFormals = receivers
+                    };
                     PackedStateProjectionResultV1 nested = AnalyzeCore(compilation, helper, helperBody, helperLayout,
                         isPinned, cancellationToken, helperStack, helperDepth + 1, helperBudget, false);
                     helperStack.Remove(helper);
@@ -269,7 +294,10 @@ public static class RoslynPackedStateProjection
                     ownedStateHelpers.Add(helper);
                     ownedStateHelpers.AddRange(nested.OwnedHelpers);
                     stateCalls[(invocation.Syntax.SpanStart, invocation.Syntax.Span.Length)] =
-                        new(helper, stateOrdinal, nested.StateSsa);
+                        new(helper, stateOrdinal, nested.StateSsa)
+                        {
+                            ReceiverOrdinals = receivers.Count > 1 ? receivers.Select(p => p.Ordinal).ToHashSet() : null
+                        };
                     continue;
                 }
                 if (operation is not (IFieldReferenceOperation or IPropertyReferenceOperation)) continue;
@@ -494,7 +522,7 @@ public static class RoslynPackedStateProjection
         while (current is not null)
         {
             current = aliases.Resolve(Unwrap(current))!;
-            if (PackedStateLocation.IsRoot(current, stateParameter, instanceRoot)) return true;
+            if (PackedStateLocation.IsRoot(current, stateParameter, instanceRoot, aliases)) return true;
             if (current is IParameterReferenceOperation parameter)
                 return SymbolEqualityComparer.Default.Equals(parameter.Parameter, stateParameter);
             current = PackedStateLocation.Receiver(current);
@@ -558,7 +586,7 @@ public static class RoslynPackedStateProjection
                      Behavioral.RoslynBehavioralScalarBuilder.ScalarType(parameter.Type) is null)
                 return false;
         }
-        return stateFormals == 1;
+        return stateType.TypeKind == TypeKind.Class ? stateFormals >= 1 : stateFormals == 1;
     }
 
     private static bool HasUnsupportedEscapeOrCallEffect(IOperation field)

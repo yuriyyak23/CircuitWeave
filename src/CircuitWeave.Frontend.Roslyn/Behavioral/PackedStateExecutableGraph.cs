@@ -272,7 +272,7 @@ internal static class PackedStateExecutableGraph
                                 (uint)formal.Ordinal >= helper.Method.Parameters.Length ||
                                 !SymbolEqualityComparer.Default.Equals(helper.Method.Parameters[formal.Ordinal], formal))
                                 throw new InvalidOperationException("Packed helper argument lacks an exact formal.");
-                            if (formal.Ordinal == helper.StateOrdinal) continue;
+                            if (helper.IsReceiver(formal.Ordinal)) continue;
                             if (formal.RefKind != RefKind.None ||
                                 Behavioral.RoslynBehavioralScalarBuilder.ScalarType(formal.Type) is not { } argumentType ||
                                 Behavioral.RoslynBehavioralScalarBuilder.ScalarType(argument.Value.Type) != argumentType)

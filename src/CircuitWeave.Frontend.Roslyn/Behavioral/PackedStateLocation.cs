@@ -9,6 +9,8 @@ namespace CircuitWeave.Frontend.Roslyn;
 internal sealed class PackedReceiverAliases
 {
     private readonly Dictionary<ILocalSymbol, IOperation> values = new(SymbolEqualityComparer.Default);
+    private readonly HashSet<IParameterSymbol> _receiverFormals = new(SymbolEqualityComparer.Default);
+    internal bool Contains(IParameterSymbol symbol) => _receiverFormals.Contains(symbol);
     internal bool Contains(ILocalSymbol symbol) => values.ContainsKey(symbol);
 
     internal IOperation? Resolve(IOperation? operation)
@@ -31,6 +33,8 @@ internal sealed class PackedReceiverAliases
     {
         var aliases = new PackedReceiverAliases();
         if (!layout.NonNullSelectedPaths) return aliases;
+        foreach (var formal in layout.ReceiverFormals)
+            aliases._receiverFormals.Add(formal);
         foreach (var declaration in operations.OfType<IVariableDeclaratorOperation>())
         {
             token.ThrowIfCancellationRequested();
@@ -125,7 +129,7 @@ internal static class PackedStateLocation
                 current = Receiver(current);
                 if (aliases is not null) current = aliases.Resolve(current);
             }
-            if (matches && IsRoot(current, root, instanceRoot))
+            if (matches && IsRoot(current, root, instanceRoot, aliases))
             {
                 binding = candidate;
                 return true;
@@ -134,11 +138,12 @@ internal static class PackedStateLocation
         return false;
     }
 
-    internal static bool IsRoot(IOperation? operation, IParameterSymbol root, bool instanceRoot = false) =>
+    internal static bool IsRoot(IOperation? operation, IParameterSymbol root, bool instanceRoot = false,
+        PackedReceiverAliases? aliases = null) =>
         instanceRoot
             ? operation is IInstanceReferenceOperation { ReferenceKind: InstanceReferenceKind.ContainingTypeInstance }
             : operation is IParameterReferenceOperation parameter &&
-              SymbolEqualityComparer.Default.Equals(parameter.Parameter, root);
+              (SymbolEqualityComparer.Default.Equals(parameter.Parameter, root) || aliases?.Contains(parameter.Parameter) == true);
 
     internal static bool TryResolvePrefix(IOperation? operation, IParameterSymbol root,
         PackedStateFieldBindingV1 binding, out int prefixLength, bool instanceRoot = false,
@@ -148,7 +153,7 @@ internal static class PackedStateLocation
         IReadOnlyList<IFieldSymbol> path = binding.Path ?? [binding.Field];
         IOperation? current = aliases is null ? operation : aliases.Resolve(operation);
         var reversed = new List<IFieldSymbol>();
-        while (current is not null && !IsRoot(current, root, instanceRoot))
+        while (current is not null && !IsRoot(current, root, instanceRoot, aliases))
         {
             IFieldSymbol? field = Storage(current);
             if (field is null || reversed.Count >= path.Count) return false;
@@ -156,7 +161,7 @@ internal static class PackedStateLocation
             current = Receiver(current);
             if (aliases is not null) current = aliases.Resolve(current);
         }
-        if (!IsRoot(current, root, instanceRoot)) return false;
+        if (!IsRoot(current, root, instanceRoot, aliases)) return false;
         for (int index = 0; index < reversed.Count; index++)
             if (!SymbolEqualityComparer.Default.Equals(reversed[reversed.Count - index - 1], path[index]))
                 return false;

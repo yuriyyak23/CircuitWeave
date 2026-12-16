@@ -37,7 +37,7 @@ internal static class PackedInstanceHelperBinder
             current = PackedStateLocation.Receiver(current);
             if (layout.Aliases is { } aliases) current = aliases.Resolve(current);
         }
-        if (!PackedStateLocation.IsRoot(current, layout.StateParameter, instanceRoot)) return false;
+        if (!PackedStateLocation.IsRoot(current, layout.StateParameter, instanceRoot, layout.Aliases)) return false;
         prefix.Reverse();
         var rebased = new List<PackedStateFieldBindingV1>();
         foreach (var binding in layout.Fields)

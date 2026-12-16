@@ -201,7 +201,7 @@ internal static class PackedStateSsaBuilder
                         Visit(setter.Value, depth + 1);
                     else if (op is IInvocationOperation invocation)
                         foreach (var argument in invocation.Arguments.OrderBy(a => a.Syntax.SpanStart))
-                            if (argument.Parameter?.Ordinal != helper.StateOrdinal)
+                            if (argument.Parameter is not { } formal || !helper.IsReceiver(formal.Ordinal))
                                 Visit(argument.Value, depth + 1);
                     var usedValues = helper.Ssa.ExecutableInstructions.SelectMany(i => i.Operands)
                         .ToHashSet(StringComparer.Ordinal);
