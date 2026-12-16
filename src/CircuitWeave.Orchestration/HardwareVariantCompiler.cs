@@ -121,10 +121,22 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
             if (store is not null && resumeScheduleSha256 is null)
                 store.Retain(scheduleKey, certificate, token);
             if (request.StopAfter == CompilerStep.Schedule) return Partial(certificate, prepared.Roots, prepared.ConditionalUnits);
-            var validation = FixedPipelinePlan.Emit(plan, prepared.Design, clock, request.SemanticContract, false, token);
+            var materialization = CompilerStageGraph.Hash("fixed-materialization/v1", new
+            {
+                Architecture = stages.Keys.Single(k => k.Step == CompilerStep.Architecture).Digest,
+                Schedule = scheduleKey.Digest
+            });
+            var cached = graph.FindMaterialization(materialization);
+            // Only admitted, privately owned HWIR is cached. The clocked stage revalidates
+            // it on every use and invokes the current emitter independently.
+            var reopened = cached?.OpenDesign();
+            var validation = reopened is null
+                ? FixedPipelinePlan.Emit(plan, prepared.Design, clock, request.SemanticContract, false, token)
+                : new HwValidationResult(true, reopened, reopened.Diagnostics);
             var compiled = await clocked.CompileAsync(new(validation, request.EmitRtl && request.StopAfter != CompilerStep.Hwir), token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
             if (compiled.Candidate is not { } candidate) return Refused(compiled.Diagnostics);
+            graph.RememberMaterialization(materialization, candidate, token);
             stages = stages.Add(CompilerStep.Hwir, new { candidate.HwirSha256, plan.LatencyCycles }, CompilerStep.Architecture, CompilerStep.Schedule);
             if (candidate.RtlSha256 is not null)
                 stages = stages.Add(CompilerStep.Rtl, new { candidate.RtlSha256, request.Target, graph.Toolchain, request.ProducerImageSha256, request.ProducerSourceSnapshotSha256 },

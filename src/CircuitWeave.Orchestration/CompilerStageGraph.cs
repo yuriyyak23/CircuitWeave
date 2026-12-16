@@ -34,6 +34,32 @@ public sealed class HardwareSemanticGraph
     // publication state. Alternating variants still share the expensive Roslyn projection.
     private readonly object _gate = new();
     private (string Key, PreparedHardwareSchedule Problem)? _prepared;
+    private readonly Dictionary<string, ClockedCandidate> _materialized = new(StringComparer.Ordinal);
+    private const int MaxMaterializedBytes = 16 * 1024 * 1024;
+
+    internal ClockedCandidate? FindMaterialization(string key)
+    {
+        lock (_gate) return _materialized.GetValueOrDefault(key);
+    }
+
+    internal void RememberMaterialization(string key, ClockedCandidate candidate, CancellationToken token)
+    {
+        if (candidate.HwirLength > MaxMaterializedBytes) return;
+        lock (_gate)
+        {
+            token.ThrowIfCancellationRequested();
+            if (_materialized.TryGetValue(key, out var existing))
+            {
+                if (existing.HwirSha256 != candidate.HwirSha256)
+                    throw new InvalidDataException("Inconsistent materialization for the same architecture and schedule.");
+                return;
+            }
+            while (_materialized.Count >= 4 ||
+                _materialized.Values.Sum(item => item.HwirLength) > MaxMaterializedBytes - candidate.HwirLength)
+                _materialized.Remove(_materialized.Keys.Min(StringComparer.Ordinal)!);
+            _materialized.Add(key, candidate.WithoutRtl());
+        }
+    }
 
     internal async Task<PreparedHardwareSchedule> PrepareAsync(HardwareSchedulingStages stages,
         HardwareScheduleRequest constraints, CompilerStageKey bir, CancellationToken token)

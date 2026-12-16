@@ -31,7 +31,7 @@ public sealed class ClockedCandidate
         HwirSha256 = Convert.ToHexStringLower(SHA256.HashData(hwir));
     }
 
-    private ClockedCandidate(ClockedCandidate snapshot, byte[] rtl)
+    private ClockedCandidate(ClockedCandidate snapshot, byte[]? rtl)
     {
         _ports = snapshot._ports;
         _nodes = snapshot._nodes;
@@ -40,9 +40,10 @@ public sealed class ClockedCandidate
         _hwir = snapshot._hwir;
         HwirSha256 = snapshot.HwirSha256;
         _rtl = rtl;
-        RtlSha256 = Convert.ToHexStringLower(SHA256.HashData(rtl));
+        RtlSha256 = rtl is null ? null : Convert.ToHexStringLower(SHA256.HashData(rtl));
     }
 
+    internal ClockedCandidate WithoutRtl() => _rtl is null ? this : new(this, null);
     internal ClockedCandidate WithRtl(byte[] rtl) => new(this, rtl);
 
     public string HwirSha256 { get; }
