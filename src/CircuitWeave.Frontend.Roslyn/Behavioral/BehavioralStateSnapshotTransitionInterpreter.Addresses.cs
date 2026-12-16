@@ -51,8 +51,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                 bits >= 0 && bits <= Mask(instruction.Type.Width))
                 constants.Add(id, (ulong)bits);
             else if (operands.Count != 0 && instruction.Opcode != BehavioralOpcode.RomRead &&
-                operands.All(constants.ContainsKey) && BehavioralScalarOperationRules.IsExecutableInstruction(
-                    instruction, operands.Select(x => types[x]).ToArray()))
+                operands.All(constants.ContainsKey))
                 constants.Add(id, EvaluateOperation(instruction, i => constants[operands[i]], types));
 
             if (instruction.Type is not { Width: 32, IsSigned: true }) continue;

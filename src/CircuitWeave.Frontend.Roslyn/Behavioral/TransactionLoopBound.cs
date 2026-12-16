@@ -79,7 +79,7 @@ internal static class TransactionLoopBound
         var one = Definition(latch, oneId);
         if (one.Opcode != BehavioralOpcode.Constant || one.ConstantBits != 1 ||
             one.Type != induction.Type || increment.EffectOrder is null || one.EffectOrder is null ||
-            carried != induction.Id && !arguments.ContainsKey((latch.Id, carried)))
+            one.EffectOrder >= increment.EffectOrder)
             throw Invalid();
 
         // Prove that the increment consumes the unchanged induction value on every path.
@@ -100,7 +100,7 @@ internal static class TransactionLoopBound
         CheckCarry(latch.Id, carried);
         var bound = Definition(header, right);
         if (bound.Type != induction.Type || comparison.EffectOrder is null ||
-            comparison.Operands.Count != 2) throw Invalid();
+            bound.EffectOrder is null || bound.EffectOrder >= comparison.EffectOrder) throw Invalid();
         int? input = null;
         int iterations;
         if (bound.Opcode == BehavioralOpcode.Constant && bound.ConstantBits is { } bits && bits > 0 && bits <= 256)

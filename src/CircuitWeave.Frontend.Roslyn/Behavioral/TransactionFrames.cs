@@ -7,6 +7,11 @@ internal static class TransactionFrames
     internal static Dictionary<string, TransactionBlockOrder> Validate(BehavioralFunctionBoundary boundary,
         Dictionary<string, HashSet<string>> predecessors, CancellationToken token)
     {
+        if (boundary.Body.EffectStatus != BehavioralFunctionEffectStatus.ExplicitStateTransition ||
+            boundary.StateTargets.Count != 0 || boundary.StateCommits.Count != 0 ||
+            boundary.Results is not [{ Ordinal: 0, Type: { Width: 8, IsSigned: false } resultType }] ||
+            boundary.Selectors is not [{ ResultOrdinal: 0 } selector])
+            throw new InvalidDataException("Expected a single byte result and explicit transaction memory effects.");
         var targets = boundary.MemoryTargets.ToDictionary(t => t.Id, StringComparer.Ordinal);
         if (targets.Values.Any(t => string.IsNullOrWhiteSpace(t.BackingRegionId) ||
                 t.ElementOffset != 0 || t.ElementCount is < 2 or > 16 ||
@@ -48,7 +53,11 @@ internal static class TransactionFrames
             {
                 if (order.Instructions.TryGetValue(position, out var instruction))
                 {
-                    if (!BehavioralScalarOperationRules.IsExecutableInstruction(instruction,
+                    if (!BehavioralScalarTypeRules.IsCanonical(instruction.Type) ||
+                        instruction.Opcode == BehavioralOpcode.Constant &&
+                            (instruction.ConstantBits is not { } bits || bits < 0 ||
+                             bits >= (System.Numerics.BigInteger.One << instruction.Type.Width)) ||
+                        !BehavioralScalarOperationRules.IsExecutableInstruction(instruction,
                             instruction.Operands.Select(TypeOf).ToArray()) ||
                         instruction.Opcode == BehavioralOpcode.Argument &&
                             (instruction.ArgumentOrdinal is not int ordinal || (uint)ordinal >= (uint)boundary.Parameters.Count ||
@@ -75,8 +84,8 @@ internal static class TransactionFrames
             if (block.TerminatorKind == BehavioralTerminatorKind.ConditionalBranch &&
                 (block.Condition is null || !TypeOf(block.Condition).IsBoolean) ||
                 block.TerminatorKind == BehavioralTerminatorKind.Return &&
-                (block.ReturnValues is not [var result] || boundary.Results is not [var output] ||
-                 TypeOf(result) != output.Type || output.Type is not { Width: 8, IsSigned: false }))
+                (block.ReturnValues is not [var result] || selector.BlockId != block.Id ||
+                 selector.Value != result || TypeOf(result) != resultType))
                 throw new InvalidDataException("Invalid transaction predicate or return value.");
             frames.Add(block.Id, frame);
         }

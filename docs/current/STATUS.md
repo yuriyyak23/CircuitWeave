@@ -187,8 +187,11 @@ The grouping is profile-specific. The list reports latency and II deltas against
 ## upd6 · R4-F28/29/31/33 · 17.12.2026
 
 - **R4-F28:** штатный CLI допускает `temporal`/`fsm` stage-only RAM только при паре `--stop-after` и `--stage-store`; temporal selection запрещает несовместимые legacy temporal/schedule flags. Полный publication по-прежнему требует `compilation-v1`.
-- **R4-F29:** cyclic Architecture checkpoint v3 содержит `RamAllocationPlan` с фазами, банками, FU, исходными операциями, использованием, фазами исполнения, mux и consumers. Для старого cyclic Architecture checkpoint schema v2 с тем же BIR resume отказывает с требованием переоткрыть Bir и заново принять allocation. Dedicated cyclic v3 и temporal сохраняют общий Bir; dedicated schema v1 остаётся отдельным.
+- **R4-F29:** cyclic Architecture checkpoint v3 содержит `RamAllocationPlan` с фазами, банками, FU, исходными операциями, использованием, фазами исполнения, mux и consumers. Для старого cyclic Architecture checkpoint schema v2 с тем же BIR resume отказывает с требованием переоткрыть Bir и заново принять allocation. Dedicated cyclic v3 и temporal сохраняют общий Bir; прямой 1R/1W сохраняет Architecture v1. Старые cyclic dedicated v1 и temporal v2 требуют повторного выбора из BIR v2.
 - **R4-F31:** `RamArchitectureMetrics` сверяет allocation с HWIR и фиксирует BIR/HWIR pins, physical operations, FU count, paired operand mux count и registers. Plan сохраняет связи original operation/result/phase/mux/consumers. Это structural lineage, без утверждений об area, timing или эквивалентности.
-- **R4-F33:** CLI production publication требует `RamAllocationPlan`, matching metrics и `RamControlBinding` для нового cyclic BIR; failures fail closed. Legacy cyclic candidates без полного witness могут иметь лишь ограниченный evidence status.
+- **R4-F33:** CLI production publication требует `RamAllocationPlan`, matching metrics и `RamControlBinding` для нового cyclic BIR; failures fail closed. Публикация cyclic RAM без полного witness отклоняется.
 
 Ограничения: один opcode, bounded cyclic RAM/FSM и текущие классы allocations. Свидетельства описывают связь BIR с candidate HWIR/control topology, не подтверждают execution, termination либо RTL equivalence. Пакеты остаются открытыми.
+- **§17.** Для clocked и scheduled пути `OpenPartialHwir` проверяет отдельный HWIR при BackendFailed. CLI сообщает digest и publication=NotRun, в том числе при сравнении forwarding. Изолированный non-clocked backend вне этого среза.
+- **Компиляция.** Roslyn Emit 19 production-сборок Core, сеанс 39673. Точный охват и digest записаны в TEST_TODO. Исполнение не проверялось.
+

@@ -112,9 +112,6 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                 token.ThrowIfCancellationRequested();
                 if (order.Instructions.TryGetValue(position, out var instruction))
                 {
-                    var operands = instruction.Operands.Select(id => types[id]).ToArray();
-                    if (!BehavioralScalarOperationRules.IsExecutableInstruction(instruction, operands))
-                        throw new InvalidDataException("Unsupported transaction scalar instruction.");
                     ulong Operand(int n) => Read(instruction.Operands[n]);
                     ulong mask = Mask(instruction.Type.Width);
                     ulong bits = instruction.Opcode switch
@@ -128,10 +125,6 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                             throw new InvalidDataException("Invalid transaction scalar input."),
                         _ => EvaluateOperation(instruction, Operand, types)
                     };
-                    if (instruction.Opcode == BehavioralOpcode.RomRead &&
-                        (instruction.RomWords.IsDefaultOrEmpty || instruction.RomWords.Length > 256 ||
-                         instruction.RomWords.Any(word => word < 0 || word > mask)))
-                        throw new InvalidDataException("Cyclic ROM contents are invalid.");
                     Define(instruction.Result, instruction.Type, bits & mask);
                     continue;
                 }
