@@ -22,7 +22,7 @@ namespace CircuitWeave.Cli;
 internal sealed record CSharpHlsCompileInput(string RequestPath, string RequestSha256, string Workspace,
     IReadOnlyDictionary<string, string> Options);
 
-internal sealed record CSharpHlsCompileResponse(int ExitCode, string? Payload, bool StandardError = false);
+internal sealed record CSharpHlsCompileResponse(CompilerOutcome Outcome, string? Payload, bool StandardError = false);
 
 internal sealed partial class CSharpHlsCompileService
 {
@@ -181,7 +181,7 @@ internal sealed partial class CSharpHlsCompileService
                     "--generator-attestation-key-id" or "--producer-image-sha256" or "--producer-source-snapshot-sha256" or
                     "--capture-receipt" or "--capture-receipt-sha256" or "--packed-state" or "--packed-state-sha256" or "--schedule" or "--schedule-sha256" or "--clocked-rtl" or "--prototype-rtl-profile" or "--prototype-rtl-profile-sha256" or "--prototype-rtl-run-id" or
                     "--result-format" or "--source-display-root" or "--schedule-circt" or "--validation-mode" or "--run-policy-session" or "--run-policy-result")))
-            return new(2, null, true);
+            return new(CompilerOutcome.Refused, null, true);
         return await new CSharpHlsCompileService(token).ExecuteAsync(input, optional).ConfigureAwait(false);
     }
 
@@ -205,7 +205,7 @@ internal sealed partial class CSharpHlsCompileService
         bool unifiedResult = optional.TryGetValue("--result-format", out string? format);
         if (unifiedResult && format != "compilation-v1")
         {
-            return new(2, null, true);
+            return new(CompilerOutcome.Refused, null, true);
         }
         string[] attestationNames = ["--generator-attestation-public-key", "--generator-attestation-public-key-sha256", "--generator-attestation-key-id"];
         bool hasAnyAttestationOption = attestationNames.Any(optional.ContainsKey);
@@ -216,33 +216,33 @@ internal sealed partial class CSharpHlsCompileService
         if (hasAnyAttestationOption != hasAllAttestationOptions || hasAnyImageIdentity != hasAllImageIdentity ||
             hasAllImageIdentity && imageNames.Any(name => !Digest(optional[name])))
         {
-            return new(2, JsonSerializer.Serialize(new
+            return new(CompilerOutcome.Refused, JsonSerializer.Serialize(new
             { status = "Refused", code = "CWHLS2003", message = "Producer image identity and generator attestation options must each be supplied as complete, valid groups." }), true);
         }
         string[] policyOptions = ["--validation-mode", "--run-policy-session", "--run-policy-result"];
         bool hasAnyPolicyOption = policyOptions.Any(optional.ContainsKey);
         if (hasAnyPolicyOption && (!policyOptions.All(optional.ContainsKey) || optional["--validation-mode"] != "Prototype"))
         {
-            return new(2, JsonSerializer.Serialize(new
+            return new(CompilerOutcome.Refused, JsonSerializer.Serialize(new
             { status = "Refused", code = "CWHLS2010", message = "The experimental policy transport requires all three options and currently supports Prototype only; Engineering and Qualification remain NotRun." }), true);
         }
         if (hasAnyPolicyOption)
         {
-            return new(2, JsonSerializer.Serialize(new
+            return new(CompilerOutcome.Refused, JsonSerializer.Serialize(new
             { status = "Refused", code = "CWHLS2010", message = "Prototype policy publication requires a verifiable isolation receipt bound to this producer execution; no such receipt is available. The session/result pair and publication are left untouched." }), true);
         }
         string[] rtlOptions = ["--prototype-rtl-profile", "--prototype-rtl-profile-sha256", "--prototype-rtl-run-id"];
         bool isolatedRtl = rtlOptions.Any(optional.ContainsKey);
         if (isolatedRtl && (!rtlOptions.All(optional.ContainsKey) || !Digest(optional[rtlOptions[1]])))
         {
-            return new(2, null, true);
+            return new(CompilerOutcome.Refused, null, true);
         }
         bool signedOptions = hasAllAttestationOptions;
         _sourceDisplayRoot = optional.TryGetValue("--source-display-root", out string? displayRoot) && IsPortableAbsoluteRoot(displayRoot)
             ? displayRoot : null;
         if (optional.ContainsKey("--source-display-root") && _sourceDisplayRoot is null)
         {
-            return new(2, JsonSerializer.Serialize(new
+            return new(CompilerOutcome.Refused, JsonSerializer.Serialize(new
             { status = "Refused", code = "CWHLS2003", message = "Source display root must be a bounded absolute Windows, UNC or POSIX path." }), true);
         }
         try
@@ -252,7 +252,7 @@ internal sealed partial class CSharpHlsCompileService
             CSharpHlsRequestResultV2 parsed = CSharpHlsRequestReaderV2.ReadForProduction(bytes, inputSpec.RequestSha256, out var transition, _token);
             if (parsed.Status != "Ready" || parsed.Inputs is null || parsed.Request is null)
             {
-                return new(2, JsonSerializer.Serialize(new { status = parsed.Status, code = parsed.Code, message = parsed.Message }));
+                return new(CompilerOutcome.Refused, JsonSerializer.Serialize(new { status = parsed.Status, code = parsed.Code, message = parsed.Message }));
             }
             // ReadForProduction has already matched this pin to the owned request bytes.
             string requestSha256 = inputSpec.RequestSha256.ToLowerInvariant();
@@ -347,7 +347,7 @@ internal sealed partial class CSharpHlsCompileService
                     selected = false })).ToArray();
             if (selectedBinding is null)
             {
-                return new(2, JsonSerializer.Serialize(new { status = "NeedsContract", code = resolution.RootOutcomes?
+                return new(CompilerOutcome.NeedsContract, JsonSerializer.Serialize(new { status = "NeedsContract", code = resolution.RootOutcomes?
                     .SingleOrDefault(o => o.RootId == selectedRoot.RootId)?.Code ?? resolution.Code,
                     selectedRoot = selectedRoot.RootId, rootResolution, diagnostics = resolution.Diagnostics }));
             }
@@ -407,8 +407,8 @@ internal sealed partial class CSharpHlsCompileService
                     request.Intent.SemanticId, parsed.SnapshotDigest!, JsonSerializer.Serialize(request.Target),
                     JsonSerializer.Serialize(new { request.Toolchain, producerImageSha256, producerSourceSnapshotSha256 }),
                     "CandidateOnly", emitClocked, schedule.Certificate), _token).ConfigureAwait(false);
-                if (variant.Outcome != VariantOutcome.CandidateOnly || variant.Candidate is not { } candidate)
-                    return new(2, JsonSerializer.Serialize(new { status = "Refused", code = "CWHLS2018",
+                if (variant.Outcome != CompilerOutcome.CandidateOnly || variant.Candidate is not { } candidate)
+                    return new(CompilerOutcome.Refused, JsonSerializer.Serialize(new { status = "Refused", code = "CWHLS2018",
                         diagnostics = variant.Diagnostics, snapshotDigest = parsed.SnapshotDigest }));
                 if (automatic)
                 {
@@ -428,16 +428,17 @@ internal sealed partial class CSharpHlsCompileService
             }
             using var managedWork = new BoundedManagedWorkScheduler(1);
             var frontendStages = new HardwareFrontendStages(frontend, new FailClosedHardwareIrValidator(), managedWork);
-            HardwareFrontendResult result = await frontendStages.ExtractAsync(sourceRequest, binding, _token).ConfigureAwait(false);
-            if (result.Admission.Verdict != HwAdmissionVerdict.Admitted || result.CandidateDesign is null)
+            var primary = await frontendStages.CompileAsync(sourceRequest, binding, _token).ConfigureAwait(false);
+            var result = primary.Frontend;
+            if (primary.Outcome == CompilerOutcome.NeedsContract)
             {
-                return new(2, JsonSerializer.Serialize(new { status = "NeedsContract", code = "CWHLS2001",
+                return new(CompilerOutcome.NeedsContract, JsonSerializer.Serialize(new { status = "NeedsContract", code = "CWHLS2001",
                     diagnostics = result.Admission.Diagnostics, snapshotDigest = parsed.SnapshotDigest, rootResolution }));
             }
-            HwValidationResult validated = await frontendStages.ValidateAsync(result.CandidateDesign, _token).ConfigureAwait(false);
+            var validated = primary.Validation!;
             if (!validated.Accepted || validated.Validated is null)
             {
-                return new(2, JsonSerializer.Serialize(new { status = "Refused", code = "CWHLS2002", diagnostics = validated.Diagnostics }));
+                return new(CompilerOutcome.Refused, JsonSerializer.Serialize(new { status = "Refused", code = "CWHLS2002", diagnostics = validated.Diagnostics }));
             }
             var canonicalSerializer = new CanonicalHwirSerializer();
             CSharpHlsRtlAttemptV1 rtlAttempt = isolatedRtl
@@ -447,7 +448,7 @@ internal sealed partial class CSharpHlsCompileService
                 : EmitSelectedRootRtl(validated.Validated, request.Toolchain);
             if (isolatedRtl && rtlAttempt.IsolationCandidateStatus != "CandidateOnly")
             {
-                return new(2, JsonSerializer.Serialize(new
+                return new(CompilerOutcome.Refused, JsonSerializer.Serialize(new
                     { status = "Refused", code = rtlAttempt.Code, message = BoundMessage(rtlAttempt.Message) }), true);
             }
             var bindingById = resolution.Bindings.ToDictionary(b => b.BindingId, StringComparer.Ordinal);
@@ -494,9 +495,10 @@ internal sealed partial class CSharpHlsCompileService
                     string selector = rootBinding.Source.Type + "." + rootBinding.Source.Member + "(" +
                         string.Join(",", rootBinding.Source.ParameterTypes) + "):" + rootBinding.Source.ReturnType;
                     HardwareSourceRequest rootRequest = parsed.Inputs.CreateRequest(toolchain, selector);
-                    rootResult = await frontendStages.ExtractAsync(rootRequest, rootBinding, _token).ConfigureAwait(false);
+                    var secondary = await frontendStages.CompileAsync(rootRequest, rootBinding, _token).ConfigureAwait(false);
+                    rootResult = secondary.Frontend;
                     rootSourceDependencies[companionRoot.RootId] = rootResult.OwnedBodySourcePaths ?? [];
-                    if (rootResult.Admission.Verdict != HwAdmissionVerdict.Admitted || rootResult.CandidateDesign is null)
+                    if (secondary.Outcome == CompilerOutcome.NeedsContract)
                     {
                         string detail = string.Join(" | ", rootResult.Admission.Diagnostics.Take(
                             CSharpHlsDesignIndexCodecV1.MaxDiagnosticsPerRoot).Select(d => d.Message));
@@ -509,7 +511,7 @@ internal sealed partial class CSharpHlsCompileService
                             SourceHwirMappings: []));
                         continue;
                     }
-                    HwValidationResult rootValidation = await frontendStages.ValidateAsync(rootResult.CandidateDesign, _token).ConfigureAwait(false);
+                    var rootValidation = secondary.Validation!;
                     if (!rootValidation.Accepted || rootValidation.Validated is null)
                     {
                         string detail = string.Join(" | ", rootValidation.Diagnostics.Take(
@@ -830,12 +832,12 @@ internal sealed partial class CSharpHlsCompileService
                 sourceMaps = result.SourceMaps, independentlyVerified = false,
                 rtlEmitted = anyRtlCandidate || rtlAttempt.IsolationCandidateStatus == "CandidateOnly" });
             }
-            return new(0, await CSharpHlsPublicationService.PublishAsync(publication, inputSpec.Workspace, requestSha256, request.Companion.Sha256,
+            return new(CompilerOutcome.CandidateOnly, await CSharpHlsPublicationService.PublishAsync(publication, inputSpec.Workspace, requestSha256, request.Companion.Sha256,
                 selectedEvidenceRoot.DesignArtifactId!, Sha(hwir), PrepareResponse, _token).ConfigureAwait(false));
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or JsonException)
         {
-            return new(2, JsonSerializer.Serialize(new { status = "Refused", code = "CWHLS2003", message = ex.Message }), true);
+            return new(CompilerOutcome.Refused, JsonSerializer.Serialize(new { status = "Refused", code = "CWHLS2003", message = ex.Message }), true);
         }
     }
 

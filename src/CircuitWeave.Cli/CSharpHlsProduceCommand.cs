@@ -39,7 +39,7 @@ internal static class CSharpHlsProduceCommand
             var response = await CSharpHlsCompileService.CompileAsync(
                 new(args[3], args[5], args[7], optional), cancellation.Token).ConfigureAwait(false);
             (response.StandardError ? Console.Error : Console.Out).WriteLine(response.Payload ?? Usage);
-            return response.ExitCode;
+            return response.Outcome == Orchestration.CompilerOutcome.CandidateOnly ? 0 : 2;
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {

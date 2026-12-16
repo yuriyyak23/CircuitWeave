@@ -23,7 +23,7 @@ internal sealed partial class CSharpHlsCompileService
         var compiler = new HardwareClockedCompilation(work, new ClockedRegisterSystemVerilogEmitter().Emit);
         var outcome = await compiler.CompileAsync(new(validation, emitClocked), _token).ConfigureAwait(false);
         if (outcome.Candidate is not { } candidate)
-            return new(2, JsonSerializer.Serialize(new { status = "Refused", code = "CWHLS2018",
+            return new(CompilerOutcome.Refused, JsonSerializer.Serialize(new { status = "Refused", code = "CWHLS2018",
                 diagnostics = outcome.Diagnostics, snapshotDigest = parsed.SnapshotDigest }));
         return await PublishTransitionAsync(candidate, transition, writes, request, parsed, requestSha256,
             producerImageSha256, producerSourceSnapshotSha256, workspace, captureSupplements,
@@ -234,7 +234,7 @@ internal sealed partial class CSharpHlsCompileService
                 publicationStatus = receipt.Status.ToString(), provenanceSha256 = compiled.ArtifactSha("transition-provenance"),
                 rtlEmitted = rtl is not null, rtlSha256 = rtlPin, independentlyVerified = false });
         }
-        return new(0, await CSharpHlsPublicationService.PublishAsync(publication, workspace, requestSha256, request.Companion.Sha256,
+        return new(CompilerOutcome.CandidateOnly, await CSharpHlsPublicationService.PublishAsync(publication, workspace, requestSha256, request.Companion.Sha256,
             "transition-design", digest, PrepareResponse, _token).ConfigureAwait(false));
     }
 }

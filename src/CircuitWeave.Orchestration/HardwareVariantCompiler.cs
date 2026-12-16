@@ -9,13 +9,13 @@ public sealed record HardwareVariantRequest(HardwareScheduleRequest Constraints,
     string ModuleName, string SemanticContract, string SnapshotSha256, string Target, string Toolchain,
     string Policy, bool EmitRtl, ScheduleCertificate? Certificate);
 
-public enum VariantOutcome { CandidateOnly, Refused }
+public enum CompilerOutcome { Refused, NeedsContract, CandidateOnly }
 
 public sealed record ScheduledValueBinding(string LogicalValueId, string OperationId, string HwirNode,
     ImmutableArray<string> ForwardingRegisters, ScheduleAssignment Assignment);
 
 public sealed record HardwareVariantResult(Guid Invocation, string RequestSha256, CompilerStageGraph Stages,
-    VariantOutcome Outcome, ImmutableArray<HwDiagnostic> Diagnostics, ClockedCandidate? Candidate,
+    CompilerOutcome Outcome, ImmutableArray<HwDiagnostic> Diagnostics, ClockedCandidate? Candidate,
     ScheduleCertificate? Certificate, ImmutableArray<ScheduledRootBinding> Roots, ImmutableArray<ScheduledValueBinding> Values)
 {
     public string? ArchitectureId => Stages.Keys.SingleOrDefault(k => k.Step == CompilerStep.Architecture)?.Digest;
@@ -34,7 +34,7 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
         var c = request.Constraints;
         var stages = new CompilerStageGraph([]);
         HardwareVariantResult Refused(IEnumerable<HwDiagnostic> errors) =>
-            new(invocation, c.RequestSha256, stages, VariantOutcome.Refused, [.. errors], null, null, [], []);
+            new(invocation, c.RequestSha256, stages, CompilerOutcome.Refused, [.. errors], null, null, [], []);
         try
         {
             static bool Pin(string s) => s is { Length: 64 } && s.All(char.IsAsciiHexDigit);
@@ -74,7 +74,7 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
                 op.OperationId, op.ResultValueId,
                 [.. registers[op.ResultValueId].OrderBy(r => r.Boundary).Select(r => r.Register.Id)],
                 assignments[op.OperationId])).ToImmutableArray();
-            return new(invocation, c.RequestSha256, stages, VariantOutcome.CandidateOnly, compiled.Diagnostics,
+            return new(invocation, c.RequestSha256, stages, CompilerOutcome.CandidateOnly, compiled.Diagnostics,
                 candidate, certificate, prepared.Roots, values);
         }
         catch (InvalidDataException error)
