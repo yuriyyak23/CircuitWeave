@@ -195,25 +195,22 @@ internal static class PackedStateSsaBuilder
                 {
                     if (!seenCalls.Add((span.Start, span.Length)))
                         throw new InvalidOperationException("A packed helper cannot represent more than one CFG operation.");
-                    if (effects.Count > 8192 - fields.Length * 2)
-                        throw new InvalidOperationException("Packed helper effect budget exceeded.");
                     if (op is ISimpleAssignmentOperation setter)
                         Visit(setter.Value, depth + 1);
                     else if (op is IInvocationOperation invocation)
                         foreach (var argument in invocation.Arguments.OrderBy(a => a.Syntax.SpanStart))
                             if (argument.Parameter is not { } formal || !helper.IsReceiver(formal.Ordinal))
                                 Visit(argument.Value, depth + 1);
-                    var usedValues = helper.Ssa.ExecutableInstructions.SelectMany(i => i.Operands)
-                        .ToHashSet(StringComparer.Ordinal);
-                    // Record the boundary effects after evaluating all value arguments.
-                    foreach (var field in helper.Ssa.InitialValues.Keys)
+                    // Evaluate value arguments before entering the callee, even with named arguments.
+                    foreach (var (field, kind) in helper.BoundaryEffects())
                     {
-                        if (!current.ContainsKey(field) || !helper.Ssa.ExitVersions.ContainsKey(field))
+                        token.ThrowIfCancellationRequested();
+                        if (effects.Count >= 8192)
+                            throw new InvalidOperationException("Packed helper effect budget exceeded.");
+                        if (!current.TryGetValue(field, out int before))
                             throw new InvalidOperationException("Packed helper refers to an unbound state location.");
-                        int before = current[field];
-                        if (usedValues.Contains(helper.Ssa.InitialValues[field]) ||
-                            helper.Ssa.Effects.Any(e => e.ReadValue is { Version: 0 } &&
-                                e.Location == field))
+                        if (kind == PackedStateAccessKindV1.Read)
+                        {
                             effects.Add(new(block.Ordinal, field, span.Start,
                                 PackedStateAccessKindV1.Read, before, before)
                             {
@@ -221,7 +218,8 @@ internal static class PackedStateSsaBuilder
                                     { Source = op, Block = block.Ordinal, Sequence = sequence },
                                 CallStart = span.Start, Sequence = sequence++
                             });
-                        if (helper.Ssa.ExitVersions[field] == 0) continue;
+                            continue;
+                        }
                         int after = ++version;
                         current[field] = after;
                         var written = new PackedStateSsaValueV1($"packed.state.{field.StorageName}.{after}",

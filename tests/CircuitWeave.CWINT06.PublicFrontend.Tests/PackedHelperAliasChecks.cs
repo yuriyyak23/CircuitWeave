@@ -1,7 +1,9 @@
 using CircuitWeave.Frontend.Roslyn;
 using CircuitWeave.Frontend.Roslyn.Behavioral;
 using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp;
+using CircuitWeave.Contracts;
+using CircuitWeave.HWIR;
+using System.Text;
 using Microsoft.CodeAnalysis.Operations;
 
 internal static class PackedHelperAliasChecks
@@ -18,6 +20,22 @@ internal static class PackedHelperAliasChecks
                 {
                     writer.X = value;
                     reader.Y = reader.X ^ reader.Y;
+                }
+
+                static void Choose(State writer, State reader, bool condition)
+                {
+                    if (condition) writer.X = 1u;
+                    else reader.Y = reader.X;
+                }
+
+                public static void Conditional(State s, bool condition)
+                {
+                    Choose(s, s, condition);
+                }
+
+                public static void WithArgument(State s)
+                {
+                    Update(reader: s, value: s.X, writer: s);
                 }
 
                 static void Replace(State writer, State reader)
@@ -43,10 +61,10 @@ internal static class PackedHelperAliasChecks
                 }
             }
             """;
-        var tree = CSharpSyntaxTree.ParseText(source, path: "State.cs");
-        var compilation = CSharpCompilation.Create("SharedState", [tree],
-            [MetadataReference.CreateFromFile(typeof(object).Assembly.Location)],
-            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        var inputs = new PinnedRoslynCandidateInputs("State.cs", "SharedState", Encoding.UTF8.GetBytes(source),
+            File.ReadAllBytes(typeof(object).Assembly.Location));
+        var compilation = inputs.Compile();
+        var tree = compilation.SyntaxTrees.Single(t => t.FilePath == "State.cs");
         if (compilation.GetDiagnostics().Any(d => d.Severity == DiagnosticSeverity.Error))
             throw new InvalidOperationException("Invalid receiver fixture.");
         var state = compilation.GetTypeByMetadataName("State")!;
@@ -63,6 +81,19 @@ internal static class PackedHelperAliasChecks
         var result = Project("Step");
         if (!result.Accepted || result.StateSsa is not { } ssa)
             throw new InvalidOperationException("Shared state call refused: " + result.Refusal);
+        if (!ssa.Effects.Select(e => (e.Location, e.Kind)).SequenceEqual([
+                (x, PackedStateAccessKindV1.Write), (y, PackedStateAccessKindV1.Read), (y, PackedStateAccessKindV1.Write)]))
+            throw new InvalidOperationException("Helper boundary changed the source order.");
+        var withArgument = Project("WithArgument");
+        if (withArgument.StateSsa?.Effects is not
+            [{ Kind: PackedStateAccessKindV1.Read, CallStart: null, Before: 0 },
+             { Kind: PackedStateAccessKindV1.Write, CallStart: not null }, ..])
+            throw new InvalidOperationException("Argument read must precede the helper: " + withArgument.Refusal);
+        var conditional = Project("Conditional");
+        if (conditional.StateSsa is not { } joined ||
+            joined.Effects.Count(e => e.Kind == PackedStateAccessKindV1.Read && e.Before == 0) != 2 ||
+            joined.Effects.Count(e => e.Kind == PackedStateAccessKindV1.Write) != 2)
+            throw new InvalidOperationException("Branch hold lost an incoming dependency: " + conditional.Refusal);
         var definitions = ssa.ExecutableInstructions.ToDictionary(i => i.Result);
         string Resolve(string value)
         {
@@ -78,5 +109,21 @@ internal static class PackedHelperAliasChecks
             throw new InvalidOperationException("Aliased read did not see the preceding write and the incoming Y.");
         if (Project("Different").Accepted || Project("Reassigned").Accepted)
             throw new InvalidOperationException("Unproven or reassigned state identity was accepted.");
+
+        var frontend = new BoundedRoslynHardwareFrontend(inputs);
+        var selector = new PackedStateSelectionV1("SharedState", "State.cs", inputs.SourcePins()["State.cs"],
+            state.GetMembers("Step").Single().GetDocumentationCommentId()!, 0, RefKind.None, 0, [])
+            { ReceiverDomain = PackedStateSelectionV1.NonNullSelectedPaths };
+        var layout = frontend.InferPackedStateLayout(selector, new HashSet<string>(), default);
+        if (layout.PackedWidth != 64 || !layout.Fields.Select(f => f.FieldName).SequenceEqual(["X", "Y"]))
+            throw new InvalidOperationException("Automatic layout lost helper effects.");
+        var validation = frontend.ExtractPackedClockedTransition(layout,
+            new Dictionary<string, string> { ["X"] = "next_x", ["Y"] = "next_y" }, "shared-state",
+            new("shared_state", "clk", HwClockEdge.Rising,
+                new("rst", HwResetKind.Synchronous, HwResetPolarity.ActiveHigh, new string('0', 32)), "en", null),
+            new("11.0.101", "15", "hwp-scalar-v1", "circt-cli"), "shared-state", new string('a', 40), out var writes);
+        if (!validation.Accepted || writes.Count != 2)
+            throw new InvalidOperationException("Shared state HWIR refused: " +
+                string.Join(", ", validation.Diagnostics.Select(d => d.Message)));
     }
 }

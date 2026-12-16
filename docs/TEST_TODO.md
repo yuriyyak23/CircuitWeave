@@ -18,16 +18,18 @@
 
 ## Журнал передачи
 
-- T01 · Core 45d108d5 и локальные правки · занято для проверки нескольких параметров helper, связанных с одним и тем же объектом.
+- T01 · Core 37caf353 · занято для сверки порядка эффектов на границе helper.
 
 Исходный Core — `2e32b03e`. Повторная проверка проведена на Core `26c5c4ee` с локальными изменениями; HEAD после этого движется. HB проверялся на `93ffb208` с локальными изменениями.
 
 После проверки добавить строку с ID, ревизиями и локальными изменениями, входными SHA, способом запуска, результатом, путём к первичным данным и незакрытым риском. Passed относится к указанному запуску. IndependentlyVerified требует независимого источника подтверждения. При Blocked указывать препятствие и стадию.
 
+- T01 · Core `45d108d5`; повторная проверка `f19e15bd` + локальные изменения · in-process Roslyn .NET 11 emit: 78 frontend и 84 CLI с существующими Debug-зависимостями. `tests/CircuitWeave.CWINT06.PublicFrontend.Tests/PackedHelperAliasChecks.cs`, SHA-256 `819A039D8801FB8644C8A8C54CE215957DB3446632DB8B144ADE92E40A093350`, Run — PASS. Проверены static void helper с двумя формальными class параметрами одного state и скалярным параметром с именованными аргументами через локальный alias, read-after-write в executable SSA, отказ для разных объектов и переназначения, авто layout 64 бита, валидированный clocked HWIR с двумя записями. `CompilationReuseChecks` и `CompileServiceChecks` повторно PASS. RTL и общие межпроцедурные alias не проверены.
+
 - T04/T05/T06 · Core `26c5c4ee` + локальные изменения · Roslyn emit в памяти на .NET 11: 78 frontend и 84 CLI с существующими Debug-зависимостями — PASS. `CompilationReuseChecks.Run` на прежнем SHA — PASS. `tests/CircuitWeave.CWINT05.Cli/CompileServiceChecks.cs`, SHA-256 `185A40ADFF2898439BA5D596811BD0CFB3ED4C84CB82398A22BFE1347A9A6590`, Run — PASS. Проверены отмена до чтения и malformed async input; публикация фикстуры с v1 `producerReceipt`; `atomicReceipt` v5 / `publicationEvidence` v3 pointer pins; index substitutions; отмена после подготовки и до commit manifest (старые байты не изменились); стадии 1/3/64 и отказ 65. Первичные результаты — указанные emit и checks; полный build и реальные backend сценарии остаются открыты.
 - HB · `93ffb208` + локальные изменения · Roslyn .NET 11 emit production: 9 файлов и global usings; 4 теста и usings. `CoreHlsRequestTestHost --snapshot-store` — PASS. `Tests/CoreCSharpHlsRequestV2Tests.cs` SHA-256 `1A226D1AF53AB8E11633F94F526C140020088F476A71B8D44AF88DD29BAA67CC`; `Tests/CoreHlsRequestTestHost.cs` SHA-256 `8B8A77C38F639937A3CCF54B682CEA58A83377DE9BC89DF1DF075E44448BA35B`. Два одновременных Release читателя удерживали квоту до выхода обоих; повторный импорт старого lease отвергнут.
 
-Незакрыто: `dotnet build`, реальный Csc, CIRCT/RTL, ADC, Studio, live cancellation isolation и гонка Dispose. На будущее отдельные проверки ADC/Studio: scalar v1 → Studio identity и артефакты; сохранённый handoff с legacy receipt и v1 `producerReceipt`; мутации pin; отказ сохранить последнюю публикацию.
+Незакрыто: `dotnet build`, реальный Csc, CIRCT/RTL, ADC, Studio, live cancellation isolation и гонка Dispose. На будущее отдельные проверки ADC/Studio: scalar v1 → Studio identity и артефакты; сохранённый handoff с legacy receipt и v1 `producerReceipt`; мутации pin; сохранение последней публикации при отказе.
 
 - AD-01 / T06 · Core 50f791b5 + локальные изменения. Roslyn emit и CompileServiceChecks.Run (SHA-256 540368cbe6f208dd013906f3f208bd7940b32c8e7101c87de6d3fe17645aa732) прошли. Проверены корректная кандидатная публикация, отказы при подмене companion SHA и HWIR SHA дополнительного root и сохранение байтов manifest. Live cancellation, SDK и UIv2 остаются открыты.
 

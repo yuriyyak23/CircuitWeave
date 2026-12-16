@@ -5,8 +5,8 @@
 
 [Roadmap и решения AD-01–07](roadmap/unified-refactoring/STRATEGY_V4.md) · [Результаты и ограничения](current/STATUS.md) · [Очередь проверок и история ревизий](TEST_TODO.md)
 
-1. DEV-04/05 и DEV-24. Подключить UIv2 к CompilationResult/v1 и producer evidence; завершить admission и выделить общие стадии из CLI.
-2. DEV-01–03/09/19. Объединить исполняемые операции value, state и memory. Ввести общую Architecture Model для storage, memory и ресурсов.
+1. DEV-04/05 и DEV-24. Подключить UIv2 к CompilationResult/v1 и producer evidence; проверить replay handoff и admission, выделить общие стадии из CLI.
+2. DEV-01–03/09/19. Расширить доказательство независимости объектов за пределы доказанно общего receiver path; объединить исполняемые операции value, state и memory и ввести общую Architecture Model для storage, memory и ресурсов.
 3. DEV-10–12/21/23. Материализовать распределение ресурсов и циклические графы. Устранить расхождения ARCH-01/02 на маршруте Host.
 4. DEV-06/07/20. Развить проверенные snapshot leases HardwareBridge до постоянного content-addressed workspace. Добавить ключи стадий и инвалидацию.
 5. CWHLS1017. Выполнить штатное подписанное наблюдение генераторов и провести неизменённый Actual8080 ADC до canonical HWIR, RTL и принятой публикации UIv2.
