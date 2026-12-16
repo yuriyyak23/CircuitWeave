@@ -35,7 +35,7 @@ internal sealed partial class CSharpHlsCompileService
         CSharpHlsRequestV2 request, CSharpHlsRequestResultV2 parsed, string requestSha256,
         string producerImageSha256, string producerSourceSnapshotSha256, string workspace,
         IReadOnlyList<StudioSupplementArtifact> captureSupplements, bool unifiedResult,
-        RetainedSchedule? schedule, IReadOnlyList<ScheduledRootBinding>? scheduledRoots, HardwareVariantResult? variant = null,
+        RetainedSchedule? schedule, IReadOnlyList<ScheduledRootBinding>? scheduledRoots, CompilationResult<HardwareVariantResult>? variant = null,
         HardwareSemanticGraph? graph = null)
     {
         _token.ThrowIfCancellationRequested();
@@ -193,12 +193,12 @@ internal sealed partial class CSharpHlsCompileService
         if (variant is not null && graph is not null)
         {
             var inventory = supplements.OrderBy(a => a.Id, StringComparer.Ordinal).Select(a => new { a.Id, a.Sha256 });
-            var publicationStages = variant.Stages.ForPublication(requestSha256, Sha(record),
+            var publicationStages = variant.Profile.Stages.ForPublication(requestSha256, Sha(record),
                 "CandidateOnly/v1", Sha(JsonSerializer.SerializeToUtf8Bytes(inventory)));
             byte[] lineage = JsonSerializer.SerializeToUtf8Bytes(new
             {
                 schema = "circuitweave.scheduled-lineage/v1", graph.InputsId, graph.SemanticId, graph.BirId,
-                graph.Roots, variant.ArchitectureId, schedule!.DedicatedForwarding, variant.Values, Stages = publicationStages,
+                graph.Roots, variant.Profile.ArchitectureId, schedule!.DedicatedForwarding, variant.Profile.Values, Stages = publicationStages,
                 candidate.HwirSha256, candidate.RtlSha256, scheduleSha256, requestSha256,
                 EvidenceSha256 = Sha(record)
             }, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
@@ -215,7 +215,9 @@ internal sealed partial class CSharpHlsCompileService
             var receipt = compiled.Publication;
             if (variant is not null)
             {
-                if (variant.RequestSha256 != compiled.RequestSha256 || variant.Candidate != candidate ||
+                if (variant.Outcome != CompilerOutcome.CandidateOnly || variant.SnapshotSha256 != compiled.SnapshotSha256 ||
+                    variant.RequestSha256 != compiled.RequestSha256 || variant.Profile.Candidate != candidate ||
+                    variant.Artifacts.Any(a => compiled.ArtifactSha(a.Id) != a.Sha256) ||
                     lineagePin is null || compiled.ArtifactSha("scheduled-lineage") != lineagePin ||
                     compiled.ArtifactSha("transition-provenance") != Sha(record))
                     throw new InvalidDataException("Scheduled lineage differs from the candidate.");
@@ -235,6 +237,6 @@ internal sealed partial class CSharpHlsCompileService
                 rtlEmitted = rtl is not null, rtlSha256 = rtlPin, independentlyVerified = false });
         }
         return new(CompilerOutcome.CandidateOnly, await CSharpHlsPublicationService.PublishAsync(publication, workspace, requestSha256, request.Companion.Sha256,
-            "transition-design", digest, new ClockedProfileResult(evidence.profileId, architecture, variant), variant?.Invocation ?? _invocation, PrepareResponse, _token).ConfigureAwait(false));
+            "transition-design", digest, new ClockedProfileResult(evidence.profileId, architecture, variant?.Profile), variant?.Invocation ?? _invocation, PrepareResponse, _token).ConfigureAwait(false));
     }
 }

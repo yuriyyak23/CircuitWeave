@@ -181,7 +181,7 @@ internal sealed partial class CSharpHlsCompileService
         if (optional.Keys.Any(key => key is not ("--generator-attestation-public-key" or "--generator-attestation-public-key-sha256" or
                     "--generator-attestation-key-id" or "--producer-image-sha256" or "--producer-source-snapshot-sha256" or
                     "--capture-receipt" or "--capture-receipt-sha256" or "--packed-state" or "--packed-state-sha256" or "--schedule" or "--schedule-sha256" or "--clocked-rtl" or "--prototype-rtl-profile" or "--prototype-rtl-profile-sha256" or "--prototype-rtl-run-id" or
-                    "--result-format" or "--source-display-root" or "--schedule-circt" or "--validation-mode" or "--run-policy-session" or "--run-policy-result")))
+                    "--stop-after" or "--result-format" or "--source-display-root" or "--schedule-circt" or "--validation-mode" or "--run-policy-session" or "--run-policy-result")))
             return new(CompilerOutcome.Refused, null, true);
         return await new CSharpHlsCompileService(token).ExecuteAsync(input, optional).ConfigureAwait(false);
     }
@@ -283,7 +283,20 @@ internal sealed partial class CSharpHlsCompileService
             if (request.Toolchain.RoslynVersion != typeof(Microsoft.CodeAnalysis.CSharp.CSharpCompilation)
                     .Assembly.GetName().Version?.ToString())
                 throw new InvalidDataException("Pinned Roslyn version differs from the loaded compiler.");
+            CompilerStep? stopAfter = optional.GetValueOrDefault("--stop-after") switch
+            {
+                null => null,
+                "bir" => CompilerStep.Bir,
+                "architecture" => CompilerStep.Architecture,
+                "schedule" => CompilerStep.Schedule,
+                "hwir" => CompilerStep.Hwir,
+                "rtl" => CompilerStep.Rtl,
+                _ => throw new InvalidDataException("Unknown scheduled stop stage.")
+            };
             var schedule = ReadSchedule(optional, requestSha256, out var scheduleArtifact);
+            if (stopAfter is not null && (schedule is null || unifiedResult ||
+                optional.ContainsKey("--clocked-rtl") != (stopAfter == CompilerStep.Rtl)))
+                throw new InvalidDataException("A stage response requires a schedule, no publication format, and RTL only for the rtl stage.");
             if (schedule is not null && (parsed.PackedTransition is not null || parsed.RamTransition is not null ||
                 transition is not null || isolatedRtl))
                 throw new InvalidDataException("A retained schedule requires a scalar pinned root.");
@@ -404,16 +417,37 @@ internal sealed partial class CSharpHlsCompileService
                 var compiler = new HardwareVariantCompiler(schedulingStages,
                     new HardwareClockedCompilation(scheduleWork, new ClockedRegisterSystemVerilogEmitter().Emit),
                     automatic ? Solve : null);
-                var variant = await compiler.CompileAsync(graph, new(constraints, schedule.ModuleName,
+                var variantRequest = new HardwareVariantRequest(constraints, schedule.ModuleName,
                     request.Intent.SemanticId, parsed.SnapshotDigest!, JsonSerializer.Serialize(request.Target),
                     JsonSerializer.Serialize(new { request.Toolchain, producerImageSha256, producerSourceSnapshotSha256 }),
-                    "CandidateOnly", emitClocked, schedule.Certificate, schedule.DedicatedForwarding), _token).ConfigureAwait(false);
-                if (variant.Outcome != CompilerOutcome.CandidateOnly || variant.Candidate is not { } candidate)
+                    "CandidateOnly", emitClocked, schedule.Certificate, schedule.DedicatedForwarding, stopAfter);
+                var variant = await compiler.CompileAsync(graph, variantRequest, _token).ConfigureAwait(false);
+                if (stopAfter is { } stage && variant.Outcome == CompilerOutcome.CandidateOnly)
+                {
+                    _token.ThrowIfCancellationRequested();
+                    if (variant.Profile.Stages.Keys[^1].Step != stage)
+                        throw new InvalidDataException("Compiler stopped at a different stage.");
+                    var report = new
+                    {
+                        schema = "circuitweave.compiler-stage-result/v1",
+                        status = variant.Outcome.ToString(), stage = stage.ToString(), variant.Invocation,
+                        variant.RequestSha256, variant.SnapshotSha256, graph.SemanticId, graph.BirId,
+                        variant.Profile.ArchitectureId, variant.Profile.Stages, variant.Profile.Certificate,
+                        variant.HwirSha256, rtlSha256 = variant.Profile.Candidate?.RtlSha256,
+                        publication = "NotRun", verification = "NotRun", independentlyVerified = false
+                    };
+                    byte[] payload = JsonSerializer.SerializeToUtf8Bytes(report,
+                        new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+                    if (payload.Length > CSharpHlsProducerReceiptContractV1.MaximumBytes - 2)
+                        throw new InvalidDataException("Stage report exceeds the output budget.");
+                    return new(CompilerOutcome.CandidateOnly, Encoding.UTF8.GetString(payload));
+                }
+                if (variant.Outcome != CompilerOutcome.CandidateOnly || variant.Profile.Candidate is not { } candidate)
                     return new(CompilerOutcome.Refused, JsonSerializer.Serialize(new { status = "Refused", code = "CWHLS2018",
                         diagnostics = variant.Diagnostics, snapshotDigest = parsed.SnapshotDigest }));
                 if (automatic)
                 {
-                    schedule = schedule with { Schema = "circuitweave.retained-schedule/v1", Certificate = variant.Certificate };
+                    schedule = schedule with { Schema = "circuitweave.retained-schedule/v1", Certificate = variant.Profile.Certificate };
                     byte[] retained = JsonSerializer.SerializeToUtf8Bytes(schedule,
                         new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
                     if (retained.Length > 1024 * 1024)
@@ -424,7 +458,7 @@ internal sealed partial class CSharpHlsCompileService
                 }
                 return await PublishTransitionAsync(candidate, null, [], request, parsed, requestSha256,
                     producerImageSha256, producerSourceSnapshotSha256, inputSpec.Workspace,
-                    [.. captureSupplements, scheduleArtifact!], unifiedResult, schedule, variant.Roots,
+                    [.. captureSupplements, scheduleArtifact!], unifiedResult, schedule, variant.Profile.Roots,
                     variant, graph).ConfigureAwait(false);
             }
             using var managedWork = new BoundedManagedWorkScheduler(1);

@@ -47,6 +47,8 @@ public sealed class ClockedCandidate
 
     public string HwirSha256 { get; }
     public string? RtlSha256 { get; }
+    internal int HwirLength => _hwir.Length;
+    internal int RtlLength => _rtl?.Length ?? 0;
     public byte[] CopyHwir() => _hwir.ToArray();
     public byte[]? CopyRtl() => _rtl?.ToArray();
 

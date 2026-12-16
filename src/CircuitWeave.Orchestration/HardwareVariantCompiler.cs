@@ -7,13 +7,13 @@ namespace CircuitWeave.Orchestration;
 
 public sealed record HardwareVariantRequest(HardwareScheduleRequest Constraints,
     string ModuleName, string SemanticContract, string SnapshotSha256, string Target, string Toolchain,
-    string Policy, bool EmitRtl, ScheduleCertificate? Certificate, bool DedicatedForwarding = false);
+    string Policy, bool EmitRtl, ScheduleCertificate? Certificate, bool DedicatedForwarding = false, CompilerStep? StopAfter = null);
 
 public sealed record ScheduledValueBinding(string LogicalValueId, string OperationId, string HwirNode,
     ImmutableArray<string> ForwardingRegisters, ScheduleAssignment Assignment);
 
-public sealed record HardwareVariantResult(Guid Invocation, string RequestSha256, CompilerStageGraph Stages,
-    CompilerOutcome Outcome, ImmutableArray<HwDiagnostic> Diagnostics, ClockedCandidate? Candidate,
+public sealed record HardwareVariantResult(CompilerStageGraph Stages,
+    ClockedCandidate? Candidate,
     ScheduleCertificate? Certificate, ImmutableArray<ScheduledRootBinding> Roots, ImmutableArray<ScheduledValueBinding> Values)
 {
     public string? ArchitectureId => Stages.Keys.SingleOrDefault(k => k.Step == CompilerStep.Architecture)?.Digest;
@@ -24,22 +24,41 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
     HardwareClockedCompilation clocked,
     Func<ScheduleProblemInput, CancellationToken, Task<ScheduleCertificate>>? solve)
 {
-    public async Task<HardwareVariantResult> CompileAsync(HardwareSemanticGraph graph,
+    public async IAsyncEnumerable<CompilationResult<HardwareVariantResult>> CompileVariantsAsync(
+        HardwareSemanticGraph graph, ImmutableArray<HardwareVariantRequest> variants,
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken token = default)
+    {
+        if (variants.IsDefaultOrEmpty || variants.Length > 64 || variants.Any(v => v is null ||
+            v.SemanticContract != variants[0].SemanticContract || v.SnapshotSha256 != graph.InputsId))
+            throw new InvalidDataException("A variant set requires one pinned semantic graph and at most 64 variants.");
+        foreach (var variant in variants)
+        {
+            token.ThrowIfCancellationRequested();
+            yield return await CompileAsync(graph, variant, token).ConfigureAwait(false);
+        }
+    }
+
+    public async Task<CompilationResult<HardwareVariantResult>> CompileAsync(HardwareSemanticGraph graph,
         HardwareVariantRequest request, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
         var invocation = Guid.NewGuid();
         var c = request.Constraints;
         var stages = new CompilerStageGraph([]);
-        HardwareVariantResult Refused(IEnumerable<HwDiagnostic> errors) =>
-            new(invocation, c.RequestSha256, stages, CompilerOutcome.Refused, [.. errors], null, null, [], []);
+        CompilationResult<HardwareVariantResult> Refused(IEnumerable<HwDiagnostic> errors) =>
+            new(invocation, c.RequestSha256, graph.InputsId, null, CompilerOutcome.Refused, [.. errors],
+                Status(stages, refused: true), [], null, new(stages, null, null, [], []));
+        CompilationResult<HardwareVariantResult> Partial(ScheduleCertificate? certificate = null,
+            ImmutableArray<ScheduledRootBinding> roots = default) =>
+            new(invocation, c.RequestSha256, graph.InputsId, null, CompilerOutcome.CandidateOnly, [],
+                Status(stages, refused: false), [], null, new(stages, null, certificate, roots.IsDefault ? [] : roots, []));
         try
         {
             static bool Name(string s) => s is { Length: > 0 and <= 128 } &&
                 (char.IsAsciiLetter(s[0]) || s[0] == '_') && s.All(ch => char.IsAsciiLetterOrDigit(ch) || ch == '_');
             static bool Bits(string s) => s is { Length: > 0 and <= 64 } && s.All(ch => ch is '0' or '1');
             static bool Pin(string s) => s is { Length: 64 } && s.All(char.IsAsciiHexDigit);
-            if (!Pin(request.SnapshotSha256) || !Pin(c.RequestSha256) ||
+            if (!Pin(request.SnapshotSha256) || request.SnapshotSha256 != graph.InputsId || !Pin(c.RequestSha256) ||
                 string.IsNullOrWhiteSpace(request.SemanticContract) || string.IsNullOrWhiteSpace(request.ModuleName) ||
                 string.IsNullOrWhiteSpace(request.Target) || string.IsNullOrWhiteSpace(request.Toolchain) ||
                 string.IsNullOrWhiteSpace(request.Policy) || c.Timing.IsDefaultOrEmpty || c.Resources.IsDefaultOrEmpty ||
@@ -48,18 +67,24 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
                 c.AdditionalResults.Any(r => r is null || !Name(r.OutputPort) || !Bits(r.ResetBits)) ||
                 !Name(request.ModuleName) || !Name(c.ClockPort) || !Name(c.ResetPort) || !Name(c.EnablePort) ||
                 !Bits(c.OutputResetBits) || c.PeriodPicoseconds <= 0 ||
-                (request.Certificate is null) == (solve is null))
+                request.StopAfter is not (null or CompilerStep.Bir or CompilerStep.Architecture or
+                    CompilerStep.Schedule or CompilerStep.Hwir or CompilerStep.Rtl) ||
+                request.StopAfter == CompilerStep.Rtl && !request.EmitRtl ||
+                request.StopAfter is not (CompilerStep.Bir or CompilerStep.Architecture) &&
+                    request.Certificate is null && solve is null)
                 throw new InvalidDataException("Expected pinned inputs, complete variant context and one schedule source.");
             stages = stages.Add(CompilerStep.Semantic, new { graph.InputsId, request.SnapshotSha256, graph.SemanticId,
                 request.SemanticContract, request.Toolchain, request.Policy })
                 .Add(CompilerStep.Bir, new { graph.BirId, Execution = "pure-straight-line/v1" }, CompilerStep.Semantic);
 
+            if (request.StopAfter == CompilerStep.Bir) return Partial();
             var clock = new HwSequentialClockIntent(request.ModuleName, c.ClockPort, HwClockEdge.Rising,
                 new(c.ResetPort, HwResetKind.Synchronous, HwResetPolarity.ActiveHigh, c.OutputResetBits), c.EnablePort, null);
             stages = stages.Add(CompilerStep.Architecture, new { request.Target, Model = HwClockedProfiles.FixedPipeline,
                 Clock = clock, request.DedicatedForwarding, c.PeriodPicoseconds, c.Timing, c.Resources, c.AdditionalResults, graph.Roots },
                 CompilerStep.Bir);
             var prepared = await graph.PrepareAsync(scheduling, c, stages.Keys[^1], token).ConfigureAwait(false);
+            if (request.StopAfter == CompilerStep.Architecture) return Partial(roots: prepared.Roots);
             var certificate = request.Certificate ?? await solve!(prepared.Problem, token).ConfigureAwait(false);
             if (certificate is null || certificate.Assignments.IsDefaultOrEmpty ||
                 certificate.Assignments.Length > 128 || certificate.Assignments.Any(a => a is null))
@@ -69,8 +94,9 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
                 prepared.Problem, certificate, clock, new(prepared.Names, StringComparer.Ordinal), token, prepared.Resets, request.DedicatedForwarding);
             stages = stages.Add(CompilerStep.Schedule, new { certificate.ProblemDigest, certificate.Assignments },
                 CompilerStep.Architecture);
+            if (request.StopAfter == CompilerStep.Schedule) return Partial(certificate, prepared.Roots);
             var validation = FixedPipelinePlan.Emit(plan, prepared.Design, clock, request.SemanticContract, false, token);
-            var compiled = await clocked.CompileAsync(new(validation, request.EmitRtl), token).ConfigureAwait(false);
+            var compiled = await clocked.CompileAsync(new(validation, request.EmitRtl && request.StopAfter != CompilerStep.Hwir), token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
             if (compiled.Candidate is not { } candidate) return Refused(compiled.Diagnostics);
             stages = stages.Add(CompilerStep.Hwir, new { candidate.HwirSha256, plan.LatencyCycles }, CompilerStep.Schedule);
@@ -84,12 +110,36 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
                 op.OperationId, op.ResultValueId,
                 [.. registers[op.ResultValueId].OrderBy(r => r.Boundary).Select(r => r.Register.Id)],
                 assignments[op.OperationId])).ToImmutableArray();
-            return new(invocation, c.RequestSha256, stages, CompilerOutcome.CandidateOnly, compiled.Diagnostics,
-                candidate, certificate, prepared.Roots, values);
+            var artifacts = ImmutableArray.CreateBuilder<CompilerArtifact>();
+            artifacts.Add(new("transition-design", "HardwareIr", "transition.hwir.json",
+                candidate.HwirLength, candidate.HwirSha256));
+            if (candidate.RtlSha256 is { } rtl)
+                artifacts.Add(new("transition-rtl", "SystemVerilog", "transition.sv", candidate.RtlLength, rtl));
+            return new(invocation, c.RequestSha256, graph.InputsId, candidate.HwirSha256,
+                CompilerOutcome.CandidateOnly, compiled.Diagnostics, Status(stages, refused: false),
+                artifacts.ToImmutable(), null, new(stages, candidate, certificate, prepared.Roots, values));
         }
         catch (InvalidDataException error)
         {
             return Refused([new("HWI0304", HwDiagnosticSeverity.Error, error.Message)]);
         }
     }
+
+    private static ImmutableArray<CompilationStageRecord> Status(CompilerStageGraph stages, bool refused) =>
+        [.. Enum.GetValues<CompilationStage>().Select(stage =>
+        {
+            var status = stage switch
+            {
+                CompilationStage.SourceAdmission or CompilationStage.SymbolResolution => CompilationStageStatus.Completed,
+                CompilationStage.HardwareIrValidation when stages.Keys.Any(k => k.Step == CompilerStep.Hwir)
+                    => CompilationStageStatus.Completed,
+                CompilationStage.HardwareIrValidation when refused && stages.Keys.Any(k => k.Step == CompilerStep.Schedule)
+                    => CompilationStageStatus.Refused,
+                CompilationStage.RtlEmission when stages.Keys.Any(k => k.Step == CompilerStep.Rtl)
+                    => CompilationStageStatus.Completed,
+                _ => CompilationStageStatus.NotRun
+            };
+            return new CompilationStageRecord(stage, status, status == CompilationStageStatus.NotRun
+                ? "No claim for this stage." : "Scheduled candidate only.");
+        })];
 }
