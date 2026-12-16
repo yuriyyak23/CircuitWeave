@@ -8,7 +8,11 @@ Core CLI `csharp-hls produce --result-format compilation-v1 --temporal-unit <opc
 
 Срез ограничен 2–16 операциями одного выбранного opcode и точного типа, одним общим enable и одной активной транзакцией. Статическая фазовая FSM не охватывает циклический CFG, RAM и функциональные блоки с многотактовой занятостью. Эквивалентность, исполнение RTL и физический timing отложены в TEST_TODO.
 
-## Compiler domain по ChatGPT_arh4_3 · 16.12.2026
+## Повторное открытие ранних стадий и Host publication · 16.12.2026
+
+Новые scheduled checkpoints включают semantic projections и BIR, начиная с остановки Bir, и подготовленную Architecture с проблемой расписания, начиная с остановки Architecture. Resume проверяет текущие root bindings, снимок, toolchain и DAG, восстанавливает порядок и использует сохранённые результаты вместо Roslyn projection и Compose. Старые Schedule/HWIR/RTL записи читаются с восстановлением ранних стадий прежним путём. Host RunAsync допускает ResumeCheckpoint при StopAfter=null после нового approval и сверяет pinned constraints и опубликованный retained schedule до возврата CandidateOnly. Описание приведено в [COMPILER_DOMAIN](COMPILER_DOMAIN.md).
+
+## Предыдущий срез compiler domain по ChatGPT_arh4_3 · 16.12.2026
 
 В scheduled production chain `HardwareVariantCompiler` сохраняет checkpoints Schedule, HWIR и RTL через `CompilerStageStore`. `--resume-stage` принимает SHA-256 всего манифеста с payload. После повторного admission Core сверяет DAG, проверяет сертификат и повторно валидирует HWIR. Восстановление HWIR пропускает materializer. При смене pins RTL backend выполняется заново. Ошибка RTL сохраняет HWIR в типизированном результате и указывает адрес его checkpoint в CLI. До общего сохраняемого runtime-представления Semantic/BIR/Architecture остаётся повторное вычисление этих стадий.
 
@@ -44,6 +48,8 @@ HardwareBridge отделяет project pins от часовых leases. Пер�
 - Публикация проверяет identities и SHA артефактов до замены manifest. CandidateOnly и успешная структурная проверка не присваивают RTL независимую верификацию.
 
 ## Проверки
+
+Для повторного открытия ранних стадий Roslyn Emit в памяти прошёл на текущих Core Contracts (10), HWIR (23), Backend.Circt (11), Frontend.Abstractions (2), Orchestration (39), Studio Integration (76) и ToolProviders (101). Полный проход по текущим рабочим файлам Frontend.Roslyn и CLI выявил ошибки параллельной ветви Transaction FSM/RAM, включая CS1513 в TransactionFsmMaterializer, CS1628 в TransactionFsmBir, CS0165 в RoslynMemoryAccessAnalysis и отсутствующую константу HwClockedProfiles.TransactionFsm. Затем CLI (83 файла) прошёл адресную компиляцию с локальной ссылкой Frontend.Roslyn и единственным замещённым исходником CSharpHlsProduceCommand.Transition.cs из `60fde452ac1a`, прочитанным через LibGit2Sharp в память. Проверка использовала net11.0 reference assemblies и production sources. Тесты и исполнение не запускались.
 
 По аудиту arh4_3 выполнен Roslyn Emit в памяти для Core Contracts (10), HWIR (23), Backend.Circt (11), Frontend.Abstractions (2), Frontend.Roslyn (76), Orchestration (36), CLI (83), HardwareBridge.CSharpCapture (9), Studio Integration (76) и ToolProviders (101). Использованы net11.0 reference assemblies, локальные зависимости и актуальные in-memory references между указанными выборками. Исключены CLI fixture-mode sources и Studio TestAccess. Ревизии HEAD на момент сверки по LibGit2Sharp — Core `60fde452ac1a`, Studio `dab2862b19b5`, HybridCPU Compilers `c3ef549ac1b2`. Emit выполнялся по рабочим файлам. SDK build, запуск сборок и проверка исполнения остались вне этой проверки.
 

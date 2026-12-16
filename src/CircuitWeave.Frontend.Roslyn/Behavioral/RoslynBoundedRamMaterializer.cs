@@ -37,9 +37,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
         {
             if (source is null || toolchain is null || string.IsNullOrWhiteSpace(moduleName) ||
                 string.IsNullOrWhiteSpace(semanticId) || string.IsNullOrWhiteSpace(clockPort) ||
-                string.IsNullOrWhiteSpace(readDataPort) || initialBytes.Length is < 2 or > 4096 ||
-                (initialBytes.Length & (initialBytes.Length - 1)) != 0 ||
-                toolchain.HardwareLanguageProfile != HwClockedProfiles.BoundedRam1R1W ||
+                string.IsNullOrWhiteSpace(readDataPort) ||
                 string.IsNullOrWhiteSpace(source.Repository) || string.IsNullOrWhiteSpace(source.Commit) ||
                 source.SourceDigest is not { Length: 64 } || source.SymbolDigest is not { Length: 64 })
                 return Refuse("RAM extraction requires a pinned source, explicit bounded initial image, identities and the bounded RAM profile.", source?.Path);
@@ -52,7 +50,50 @@ public sealed partial class BoundedRoslynHardwareFrontend
             ExactRoslynMethodResolution exact = new RoslynHardwareSymbolResolver()
                 .ResolveWithEvidence(owner.Compilation, source);
             IMethodSymbol method = exact.Method;
-            if (!method.IsStatic || method.IsAsync || method.IsGenericMethod || method.IsAbstract ||
+            SyntaxNode exactDeclaration = method.DeclaringSyntaxReferences.Single().GetSyntax(cancellationToken);
+            if (exactDeclaration is MethodDeclarationSyntax cyclicSyntax && cyclicSyntax.Body is not null &&
+                cyclicSyntax.DescendantNodes().OfType<ForStatementSyntax>().Any())
+            {
+                if (!method.IsStatic || method.IsAsync || method.IsGenericMethod || method.IsAbstract ||
+                    method.IsVirtual || method.IsOverride || method.ReturnsByRef || method.ReturnsByRefReadonly ||
+                    method.MethodKind != MethodKind.Ordinary || method.ReturnType.SpecialType != SpecialType.System_Byte ||
+                    method.Parameters.Any(parameter => parameter.RefKind != RefKind.None) ||
+                    method.Parameters.Count(parameter => parameter.Type is IArrayTypeSymbol
+                        { IsSZArray: true, ElementType.SpecialType: SpecialType.System_Byte }) != 1 ||
+                    method.Parameters.Where(parameter => parameter.Type is not IArrayTypeSymbol
+                        { IsSZArray: true, ElementType.SpecialType: SpecialType.System_Byte })
+                        .Any(parameter => Behavioral.RoslynBehavioralScalarBuilder.ScalarType(parameter.Type) is null) ||
+                    initialBytes.Length is < 2 or > 16 ||
+                    toolchain.HardwareLanguageProfile is not (HwClockedProfiles.BoundedRam1R1W or HwClockedProfiles.TransactionFsm) ||
+                    method.GetAttributes().Concat(method.ContainingType.GetAttributes())
+                        .Concat(method.ContainingAssembly.GetAttributes()).Any(attribute =>
+                            attribute.AttributeClass?.Name is "HwIgnoreAttribute" or "HardwareIgnoreAttribute"))
+                    return Refuse("Cyclic RAM requires one bounded byte image and an ordinary byte-returning method with by-value scalar controls.", source.Path);
+                IParameterSymbol cyclicMemory = method.Parameters.Single(parameter => parameter.Type is IArrayTypeSymbol
+                    { IsSZArray: true, ElementType.SpecialType: SpecialType.System_Byte });
+                var cyclicRegion = new HwMemoryRegionV1(cyclicMemory.Name, (ulong)initialBytes.Length);
+                var cyclicView = new HwMemoryViewV1("array", cyclicRegion.Id, 0, cyclicRegion.Extent);
+                SourceMemorySsaReportV1 cyclicReport = AnalyzeResolvedMemory(exact, owner.Compilation,
+                    cyclicMemory.Ordinal, cyclicRegion, cyclicView, cancellationToken, out var cyclicGraph);
+                if (!cyclicReport.Analysis.Accepted || cyclicGraph is null)
+                    return new(false, null, cyclicReport.Analysis.Diagnostics);
+                Behavioral.TransactionFsmBir? bir = Behavioral.TransactionFsmBir.Build(cyclicGraph,
+                    method, cyclicMemory, cyclicReport, out string? refusal, cancellationToken);
+                if (bir is null) return Refuse(refusal ?? "Cyclic RAM control flow is unsupported.", source.Path);
+                var cyclicLine = cyclicSyntax.GetLocation().GetLineSpan().StartLinePosition;
+                HwSourceOrigin cyclicOrigin = new(source.Repository, source.Commit, source.Path.Replace('\\', '/'),
+                    source.Assembly ?? inputs.AssemblyName,
+                    method.ContainingType.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat), method.Name,
+                    exact.SymbolDigest, HwSourceRole.Primary, cyclicLine.Line + 1, cyclicLine.Character + 1,
+                    cyclicSyntax.SpanStart, cyclicSyntax.Span.Length);
+                HwDesign cyclicDesign = Behavioral.TransactionFsmMaterializer.Build(bir, method, cyclicMemory,
+                    moduleName, semanticId, clockPort, readDataPort, initialBytes, toolchain, cyclicOrigin,
+                    cancellationToken);
+                return new FailClosedHardwareIrValidator().Validate(cyclicDesign, cancellationToken);
+            }
+            if (initialBytes.Length is < 2 or > 4096 || (initialBytes.Length & (initialBytes.Length - 1)) != 0 ||
+                toolchain.HardwareLanguageProfile != HwClockedProfiles.BoundedRam1R1W ||
+                !method.IsStatic || method.IsAsync || method.IsGenericMethod || method.IsAbstract ||
                 method.IsVirtual || method.IsOverride || method.ReturnsByRef || method.ReturnsByRefReadonly ||
                 method.MethodKind != MethodKind.Ordinary || method.Parameters.Length != 7 ||
                 method.Parameters.Any(parameter => parameter.RefKind != RefKind.None) ||
@@ -407,7 +448,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
         }
         catch (Exception exception) when (exception is RoslynHardwareResolutionException or
             BoundedRoslynCandidateException or ArgumentException or InvalidOperationException or
-            BadImageFormatException or OverflowException)
+            BadImageFormatException or OverflowException or InvalidDataException or Behavioral.BehavioralExpressionRefusalException)
         {
             return Refuse(exception.Message, source?.Path);
         }

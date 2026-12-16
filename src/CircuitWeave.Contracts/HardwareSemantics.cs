@@ -32,6 +32,8 @@ public static class HwClockedProfiles
     // value. Each register owns its exact typed reset bit pattern.
     public const string PerRegisterReset = "hwp-clocked-per-register-reset-v1";
     public const string Temporal = "hwp-clocked-temporal-v1";
+    /// <summary>Bounded data dependent FSM; timing values are conservative enabled-edge upper bounds.</summary>
+    public const string TransactionFsm = "hwp-clocked-transaction-fsm-v1";
     public const string FixedPipeline = "hwp-clocked-fixed-pipeline-v1";
     public const string BoundedRam1R1W = "hwp-bounded-ram-1r1w-v1";
     public const string ValidInput = "in_valid";

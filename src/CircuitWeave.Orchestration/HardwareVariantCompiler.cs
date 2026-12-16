@@ -128,10 +128,10 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
         var invocation = Guid.NewGuid();
         var c = request.Constraints;
         var stages = new CompilerStageGraph([]);
+        string? checkpointPin = null;
         CompilationResult<HardwareVariantResult> Refused(IEnumerable<HwDiagnostic> errors) =>
             new(invocation, c.RequestSha256, graph.InputsId, null, CompilerOutcome.Refused, [.. errors],
-                Status(stages, refused: true), [], null, new(stages, null, null, [], []));
-        string? checkpointPin = null;
+                Status(stages, refused: true), [], null, new(stages, null, null, [], []) { CheckpointSha256 = checkpointPin });
         CompilationResult<HardwareVariantResult> Partial(ScheduleCertificate? certificate = null,
             ImmutableArray<ScheduledRootBinding> roots = default, ImmutableArray<ConditionalUnitBinding> units = default) =>
             new(invocation, c.RequestSha256, graph.InputsId, null, CompilerOutcome.CandidateOnly, [],
@@ -192,7 +192,7 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
             if (stageStore is not null)
             {
                 semantic ??= SemanticCheckpointCodec.Encode(graph);
-                if (request.StopAfter == CompilerStep.Bir)
+                if (prior is null || request.StopAfter == CompilerStep.Bir)
                     checkpointPin = stageStore.Retain(stages, JsonSerializer.SerializeToUtf8Bytes(
                         new Checkpoint(null, null, null, null, Semantic: semantic), CheckpointOptions), token);
             }
@@ -217,14 +217,12 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
                 c.AdditionalResults, prepared.Roots },
                 CompilerStep.Bir);
             RequirePrefix(stages, prior);
+            if (stageStore is not null && (checkpoint?.Architecture is null || request.StopAfter == CompilerStep.Architecture))
+                checkpointPin = stageStore.Retain(stages, JsonSerializer.SerializeToUtf8Bytes(
+                    new Checkpoint(null, null, null, null, Semantic: semantic, Architecture: architecture,
+                        ArchitectureInputs: architectureInputs), CheckpointOptions), token);
             if (request.StopAfter == CompilerStep.Architecture)
-            {
-                if (stageStore is not null)
-                    checkpointPin = stageStore.Retain(stages, JsonSerializer.SerializeToUtf8Bytes(
-                        new Checkpoint(null, null, null, null, Semantic: semantic, Architecture: architecture,
-                            ArchitectureInputs: architectureInputs), CheckpointOptions), token);
                 return Partial(roots: prepared.Roots, units: prepared.ConditionalUnits);
-            }
             var bir = stages.Keys.Single(k => k.Step == CompilerStep.Bir);
             var problemDigest = prepared.Problem.ComputeDigest();
             var certificate = checkpoint?.Certificate ?? request.Certificate;
@@ -248,7 +246,7 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
             RequirePrefix(stages, prior);
             if (store is not null && resumeScheduleSha256 is null && prior is null)
                 store.Retain(scheduleKey, certificate, token);
-            if (stageStore is not null && checkpoint?.Hwir is null)
+            if (stageStore is not null && (checkpoint?.Hwir is null || request.StopAfter == CompilerStep.Schedule))
                 checkpointPin = stageStore.Retain(stages, JsonSerializer.SerializeToUtf8Bytes(
                     new Checkpoint(certificate, null, null, null, Semantic: semantic, Architecture: architecture,
                         ArchitectureInputs: architectureInputs), CheckpointOptions), token);

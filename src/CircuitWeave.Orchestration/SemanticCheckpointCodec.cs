@@ -44,7 +44,11 @@ internal static class SemanticCheckpointCodec
             return new Source(graph.RootBindings[index].Binding.BindingId,
                 BindingDigest(graph.RootBindings[index]), RequestDigest(graph.RootBindings[index].Request),
                 projection.SymbolDigest, projection.TypedBodyDigest, projection.BehavioralDigest,
-                Freeze(projection), CheckpointDesign.Capture(candidate));
+                Freeze(projection) with
+                {
+                    InputArgumentOrdinals = projection.InputArgumentOrdinals.OrderBy(pair => pair.Key, StringComparer.Ordinal)
+                        .ToDictionary(StringComparer.Ordinal)
+                }, CheckpointDesign.Capture(candidate));
         }).ToArray();
         byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(new Payload(Schema, graph.InputsId,
             graph.Toolchain, graph.SemanticId, graph.BirId, sources), Options);
@@ -115,7 +119,7 @@ internal static class SemanticCheckpointCodec
     private static string BindingDigest(ScheduleRootSource source) => CompilerStageGraph.Hash("semantic-binding/v1", new
     {
         source.Binding.BindingId, source.Binding.Hardware, source.Binding.Source, source.Binding.Implementation,
-        source.Binding.Policy, source.Binding.Status, source.Binding.Evidence
+        source.Binding.Policy, source.Binding.Status, source.Binding.Evidence, source.Binding.Revision, source.Binding.BlockReason
     });
 
     private static string RequestDigest(CircuitWeave.Frontend.HardwareSourceRequest request) =>
