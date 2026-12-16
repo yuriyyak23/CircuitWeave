@@ -1,6 +1,7 @@
 using System.Text;
 using System.Security.Cryptography;
 using CircuitWeave.Bindings;
+using CircuitWeave.Contracts;
 using CircuitWeave.Frontend.Roslyn;
 using CircuitWeave.HWIR;
 
@@ -14,6 +15,8 @@ internal static class RoslynMemoryAccessAnalysisChecks
 
     public static void Run()
     {
+        CheckBoundedRamReadPolarity();
+        CheckSparseAddressMasks();
         const string positiveSource = """
             public static class MemoryFixture
             {
@@ -85,6 +88,136 @@ internal static class RoslynMemoryAccessAnalysisChecks
 
         Console.WriteLine("DiagnosticOnly Roslyn memory access analysis PASS; orderedReadWrite=passed; " +
             "refusals=dynamicIndex/alias/conditional; bounds=refused");
+    }
+
+    private static void CheckSparseAddressMasks()
+    {
+        const string supported = """
+            public static class MemoryFixture
+            {
+                public static byte Step(byte[] memory, int readAddress, int writeAddress,
+                    bool readEnable, bool writeEnable, byte writeValue, byte previous) {
+                    if (writeEnable) memory[writeAddress & 5] = writeValue;
+                    return readEnable ? memory[readAddress & 5] : previous;
+                }
+            }
+            """;
+        const string outsideDepth = """
+            public static class MemoryFixture
+            {
+                public static byte Step(byte[] memory, int readAddress, int writeAddress,
+                    bool readEnable, bool writeEnable, byte writeValue, byte previous) {
+                    if (writeEnable) memory[writeAddress & 16] = writeValue;
+                    return readEnable ? memory[readAddress & 5] : previous;
+                }
+            }
+            """;
+        HwToolchainIdentity toolchain = new("11.0.101", "15.0", HwClockedProfiles.BoundedRam1R1W, "fixture", "1.0");
+        HwValidationResult Extract(string source)
+        {
+            byte[] bytes = Encoding.UTF8.GetBytes(source);
+            string[] referencePaths = ((string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") ??
+                throw new InvalidOperationException("Runtime reference set is unavailable."))
+                .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries);
+            var metadata = referencePaths.Select((path, index) =>
+            {
+                byte[] reference = File.ReadAllBytes(path);
+                return ($"references/{index}.dll", reference,
+                    Convert.ToHexStringLower(SHA256.HashData(reference)));
+            }).ToArray();
+            var inputs = new PinnedRoslynCandidateInputs(SourcePath, "MemoryFixture",
+                [(SourcePath, bytes, Convert.ToHexStringLower(SHA256.HashData(bytes)))], metadata);
+            HardwareBindingSource binding = inputs.DescribeSource(Repository, Commit, "MemoryFixture", "Step",
+                ["System.Byte[]", "System.Int32", "System.Int32", "System.Boolean", "System.Boolean", "System.Byte", "System.Byte"],
+                "System.Byte");
+            return new BoundedRoslynHardwareFrontend(inputs).ExtractBoundedRam(binding, "ram", "ram-step",
+                "clk", "read_data", new byte[16], toolchain);
+        }
+        HwValidationResult admitted = Extract(supported);
+        Require(admitted.Accepted && admitted.Validated is not null,
+            "Sparse in-range RAM address masks were refused.");
+        HwRam1R1WNode ram = admitted.Validated!.Design.Modules.Single().Nodes.OfType<HwRam1R1WNode>().Single();
+        HwOperationNode[] addressMasks = admitted.Validated.Design.Modules.Single().Nodes
+            .OfType<HwOperationNode>().Where(operation => operation.Opcode == "and").ToArray();
+        Require(addressMasks.Length == 2 && addressMasks.All(operation => operation.Operands.Any(operand =>
+                admitted.Validated.Design.Modules.Single().Nodes.OfType<HwConstantNode>()
+                    .Any(constant => constant.Id == operand && constant.BitPattern.EndsWith("0101", StringComparison.Ordinal)))) &&
+            addressMasks.Any(operation => operation.Id == ram.ReadAddress) &&
+            addressMasks.Any(operation => operation.Id == ram.WriteAddress),
+            "Sparse RAM address masks were not materialized as read and write ingress AND nodes.");
+        HwValidationResult refused = Extract(outsideDepth);
+        Require(!refused.Accepted && refused.Validated is null,
+            "RAM address mask outside the memory depth was accepted.");
+    }
+
+    private static void CheckBoundedRamReadPolarity()
+    {
+        const string activeHigh = """
+            public static class MemoryFixture
+            {
+                public static byte Step(byte[] memory, int readAddress, int writeAddress,
+                    bool readEnable, bool writeEnable, byte writeValue, byte previous) {
+                    if (writeEnable) memory[writeAddress & 3] = writeValue;
+                    return readEnable ? memory[readAddress & 3] : previous;
+                }
+            }
+            """;
+        const string activeLow = """
+            public static class MemoryFixture
+            {
+                public static byte Step(byte[] memory, int readAddress, int writeAddress,
+                    bool readEnable, bool writeEnable, byte writeValue, byte previous) {
+                    if (writeEnable) memory[writeAddress & 3] = writeValue;
+                    return !readEnable ? previous : memory[readAddress & 3];
+                }
+            }
+            """;
+        const string wrongPolarity = """
+            public static class MemoryFixture
+            {
+                public static byte Step(byte[] memory, int readAddress, int writeAddress,
+                    bool readEnable, bool writeEnable, byte writeValue, byte previous) {
+                    if (writeEnable) memory[writeAddress & 3] = writeValue;
+                    return !readEnable ? memory[readAddress & 3] : previous;
+                }
+            }
+            """;
+        HwToolchainIdentity toolchain = new("11.0.101", "15.0", HwClockedProfiles.BoundedRam1R1W, "fixture", "1.0");
+        HwValidationResult Extract(string source)
+        {
+            byte[] bytes = Encoding.UTF8.GetBytes(source);
+            string[] referencePaths = ((string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") ??
+                throw new InvalidOperationException("Runtime reference set is unavailable."))
+                .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries);
+            var metadata = referencePaths.Select((path, index) =>
+            {
+                byte[] reference = File.ReadAllBytes(path);
+                return ($"references/{index}.dll", reference,
+                    Convert.ToHexStringLower(SHA256.HashData(reference)));
+            }).ToArray();
+            var inputs = new PinnedRoslynCandidateInputs(SourcePath, "MemoryFixture",
+                [(SourcePath, bytes, Convert.ToHexStringLower(SHA256.HashData(bytes)))], metadata);
+            HardwareBindingSource binding = inputs.DescribeSource(Repository, Commit, "MemoryFixture", "Step",
+                ["System.Byte[]", "System.Int32", "System.Int32", "System.Boolean", "System.Boolean", "System.Byte", "System.Byte"],
+                "System.Byte");
+            return new BoundedRoslynHardwareFrontend(inputs).ExtractBoundedRam(binding, "ram", "ram-step",
+                "clk", "read_data", new byte[] { 1, 2, 3, 4 }, toolchain);
+        }
+        foreach (string source in new[] { activeHigh, activeLow })
+        {
+            HwValidationResult result = Extract(source);
+            Require(result.Accepted && result.Validated is not null,
+                "RAM read/hold was not materialized for supported read-enable polarity.");
+            HwRam1R1WNode ram = result.Validated!.Design.Modules.Single().Nodes.OfType<HwRam1R1WNode>().Single();
+            Require(ram.ReadEnable == "readEnable" && ram.InitialBytes.SequenceEqual(new byte[] { 1, 2, 3, 4 }) &&
+                    ram.Contract.ReadDuringWrite == HwReadDuringWrite.NewData &&
+                    result.Validated.Design.Modules.Single().Nodes.OfType<HwOutputDriveNode>()
+                        .Single(node => node.OutputPort == "read_data").Value == ram.Id,
+                "RAM materialization lost read-enable identity, initial image, write-before-read collision contract or output data binding.");
+        }
+        HwValidationResult refused = Extract(wrongPolarity);
+        Require(!refused.Accepted && refused.Validated is null,
+            "RAM materializer accepted read data on the disabled polarity.");
     }
 
     private static (BoundedRoslynHardwareFrontend Frontend, HardwareBindingSource Source) Build(

@@ -952,7 +952,8 @@ public sealed class BoundedRoslynCandidateException(string code, string message,
 /// Does not read source paths, invoke BridgeHwir compilers, or grant verification authority.
 /// hwp-scalar-v1 remains the deliberately narrow admitted HWIR profile.
 /// </summary>
-public sealed partial class BoundedRoslynHardwareFrontend(PinnedRoslynCandidateInputs inputs) : IHardwareFrontend
+public sealed partial class BoundedRoslynHardwareFrontend(PinnedRoslynCandidateInputs inputs) :
+    IHardwareFrontend, IHardwareMemoryFrontend
 {
     public HardwareFrontendResult Extract(HardwareSourceRequest request,
         HardwareBindingEntry binding, CancellationToken cancellationToken = default) =>

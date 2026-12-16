@@ -4,18 +4,34 @@ namespace CircuitWeave.Frontend.Roslyn.Behavioral;
 
 internal sealed record BehavioralStateSnapshotValue(BehavioralScalarType Type, int Version, ulong Bits);
 
+/// <summary>Immutable contents and SSA version of one logical memory region/view.</summary>
+internal sealed record BehavioralMemorySnapshotValue(string BackingRegionId, int Version,
+    ImmutableArray<ulong> Elements);
+
+internal sealed record BehavioralMemorySnapshotCommitResult(
+    ImmutableDictionary<string, BehavioralMemorySnapshotValue> Snapshot, string? Refusal)
+{
+    public bool Accepted => Refusal is null;
+}
+
 internal sealed record BehavioralStateSnapshotWrite(string State, int InputVersion, int OutputVersion,
     BehavioralScalarType Type, ulong Bits);
 
 internal sealed record BehavioralStateResultValue(int Ordinal, BehavioralScalarType Type, ulong Bits);
 
 internal sealed record BehavioralStateSnapshotEvaluationResult(bool Accepted, string? RefusalReason,
-    string? ReturnBlockId, IReadOnlyList<BehavioralStateResultValue>? Results);
+    string? ReturnBlockId, IReadOnlyList<BehavioralStateResultValue>? Results)
+{
+    public ImmutableDictionary<string, BehavioralMemorySnapshotValue> MemorySnapshot { get; init; } =
+        ImmutableDictionary<string, BehavioralMemorySnapshotValue>.Empty.WithComparers(StringComparer.Ordinal);
+}
 
 internal sealed record BehavioralStateSnapshotCommitResult(
     ImmutableDictionary<string, BehavioralStateSnapshotValue> Snapshot, string? Refusal)
 {
     public bool Accepted => Refusal is null;
+    public ImmutableDictionary<string, BehavioralMemorySnapshotValue> MemorySnapshot { get; init; } =
+        ImmutableDictionary<string, BehavioralMemorySnapshotValue>.Empty.WithComparers(StringComparer.Ordinal);
 }
 
 /// <summary>
@@ -24,6 +40,37 @@ internal sealed record BehavioralStateSnapshotCommitResult(
 /// </summary>
 internal static class BehavioralStateSnapshotCommitter
 {
+    /// <summary>Atomically applies validated writes to an immutable logical memory snapshot.</summary>
+    public static BehavioralMemorySnapshotCommitResult TryCommitMemory(
+        IReadOnlyDictionary<string, BehavioralMemorySnapshotValue> snapshot,
+        IReadOnlyList<BehavioralMemorySnapshotWrite> writes)
+    {
+        static BehavioralMemorySnapshotCommitResult Refuse(string reason) => new(
+            ImmutableDictionary<string, BehavioralMemorySnapshotValue>.Empty.WithComparers(StringComparer.Ordinal), reason);
+        if (snapshot is null || writes is null || snapshot.Count is < 1 or > 16 || writes.Count > 16)
+            return Refuse("A bounded memory snapshot and write set are required.");
+        var before = ImmutableDictionary.CreateBuilder<string, BehavioralMemorySnapshotValue>(StringComparer.Ordinal);
+        foreach (var (id, memory) in snapshot)
+            if (string.IsNullOrWhiteSpace(id) || memory is null || string.IsNullOrWhiteSpace(memory.BackingRegionId) ||
+                memory.Version < 0 || memory.Elements.IsDefaultOrEmpty || memory.Elements.Length > 4096 ||
+                !before.TryAdd(id, memory with { Elements = ImmutableArray.CreateRange(memory.Elements) }))
+                return Refuse("The memory snapshot contains a malformed logical region.");
+        var preEdge = before.ToImmutable();
+        var next = preEdge.ToBuilder();
+        foreach (BehavioralMemorySnapshotWrite write in writes)
+        {
+            if (write is null || !next.TryGetValue(write.TargetId, out var region) ||
+                region.BackingRegionId != write.BackingRegionId || region.Version != write.InputVersion ||
+                region.Version == int.MaxValue || write.OutputVersion != region.Version + 1 ||
+                (uint)write.Address >= (uint)region.Elements.Length)
+                return Refuse("A memory write does not match the pre-edge logical region, version, or bounds.");
+            var elements = region.Elements.ToBuilder();
+            elements[write.Address] = write.Bits;
+            next[write.TargetId] = region with { Version = write.OutputVersion, Elements = elements.ToImmutable() };
+        }
+        return new(next.ToImmutable(), null);
+    }
+
     /// <summary>
     /// Commits the selected return values of an already bound typed BIR state transition.
     /// This is a diagnostic transaction adapter; it assigns no clock or timing semantics.
@@ -48,6 +95,15 @@ internal static class BehavioralStateSnapshotCommitter
         if (returnBlock is null || returnBlock.TerminatorKind != BehavioralTerminatorKind.Return ||
             results.Count != function.Results.Count)
             return Refuse("The selected block must be a return site with the complete typed result set.");
+
+        if (function.StateCommits.Count == 0)
+        {
+            if (snapshot.Any(pair => string.IsNullOrWhiteSpace(pair.Key) || pair.Value is null ||
+                    pair.Value.Type is null || !BehavioralScalarTypeRules.IsCanonical(pair.Value.Type) ||
+                    pair.Value.Version < 0 || !FitsWidth(pair.Value.Bits, pair.Value.Type.Width)))
+                return Refuse("The scalar input snapshot is malformed.");
+            return new(snapshot.ToImmutableDictionary(StringComparer.Ordinal), null);
+        }
 
         var valuesByOrdinal = new Dictionary<int, BehavioralStateResultValue>();
         foreach (BehavioralStateResultValue? result in results)
@@ -129,3 +185,6 @@ internal static class BehavioralStateSnapshotCommitter
     private static bool FitsWidth(ulong bits, int width) => width is > 0 and <= 64 &&
         (width == 64 || bits < (1UL << width));
 }
+
+internal sealed record BehavioralMemorySnapshotWrite(string TargetId, string BackingRegionId,
+    int InputVersion, int OutputVersion, int Address, ulong Bits);

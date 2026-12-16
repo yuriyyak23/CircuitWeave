@@ -45,6 +45,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
         string prefix = BehavioralScheduleProjectionV1.OperationPrefix(symbolDigest!, typedBodyDigest!,
             behavioralDigest);
         var inputValues = new HashSet<string>(StringComparer.Ordinal);
+        var inputArgumentOrdinals = new Dictionary<string, int>(StringComparer.Ordinal);
         var valueAliases = new Dictionary<string, string>(StringComparer.Ordinal);
         var valueTypes = new Dictionary<string, BehavioralScalarType>(StringComparer.Ordinal);
         var operationNodes = new List<BehavioralScheduleOperationV1>();
@@ -84,6 +85,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                         !argumentOrdinals.Add(argumentOrdinal))
                         return BehavioralScheduleProjectionResult.Reject("BIR argument does not match the ordered parameter boundary.");
                     inputValues.Add(instruction.Result);
+                    inputArgumentOrdinals.Add(instruction.Result, argumentOrdinal);
                     break;
 
                 case BehavioralOpcode.Constant:
@@ -151,7 +153,11 @@ public sealed partial class BoundedRoslynHardwareFrontend
 
         var projection = new BehavioralScheduleProjectionV1(boundary.ExactSymbol, symbolDigest!,
             typedBodyDigest!, Array.AsReadOnly(inputValues.Order(StringComparer.Ordinal).ToArray()),
-            Array.AsReadOnly(operationNodes.ToArray()), resultValue) { BehavioralDigest = behavioralDigest };
+            Array.AsReadOnly(operationNodes.ToArray()), resultValue)
+        {
+            BehavioralDigest = behavioralDigest,
+            InputArgumentOrdinals = inputArgumentOrdinals.ToImmutableDictionary(StringComparer.Ordinal)
+        };
         return new(projection, null) { Candidate = extraction.CandidateDesign };
     }
 

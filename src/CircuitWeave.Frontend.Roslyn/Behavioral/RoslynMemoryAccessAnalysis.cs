@@ -271,8 +271,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
     {
         address = null;
         mask = -1;
-        // Only fold built-in int masks around one formal. A sparse mask is a safe
-        // range bound for SSA, but the RAM port binder still requires extent - 1.
+        // Fold built-in int masks around one formal. A sparse mask is a safe
+        // range bound for SSA and is materialized as an exact HWIR AND operation.
         int bits = -1;
         while (true)
         {

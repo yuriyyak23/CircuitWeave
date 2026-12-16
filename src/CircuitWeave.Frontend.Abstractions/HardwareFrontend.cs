@@ -29,6 +29,13 @@ public interface IHardwareFrontend
         HardwareBindingEntry binding, CancellationToken cancellationToken = default);
 }
 
+public interface IHardwareMemoryFrontend
+{
+    HwValidationResult ExtractBoundedRam(HardwareBindingSource source, string moduleName,
+        string semanticId, string clockPort, string readDataPort, ReadOnlyMemory<byte> initialBytes,
+        HwToolchainIdentity toolchain, CancellationToken cancellationToken = default);
+}
+
 public interface IHardwareSourceSemanticAnalyzer
 {
     HardwareAdmissionReport Analyze(HardwareSourceRequest request,

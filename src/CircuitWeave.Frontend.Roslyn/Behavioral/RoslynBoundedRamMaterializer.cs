@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using CircuitWeave.Bindings;
 using CircuitWeave.Contracts;
 using CircuitWeave.HWIR;
+using CircuitWeave.Frontend.Roslyn.Behavioral;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Operations;
@@ -18,8 +19,16 @@ public sealed partial class BoundedRoslynHardwareFrontend
     /// </summary>
     public HwValidationResult ExtractBoundedRam(HardwareBindingSource source, string moduleName,
         string semanticId, string clockPort, string readDataPort, ReadOnlyMemory<byte> initialBytes,
-        HwToolchainIdentity toolchain, CancellationToken cancellationToken = default)
+        HwToolchainIdentity toolchain, CancellationToken cancellationToken = default) =>
+        ExtractBoundedRam(source, moduleName, semanticId, clockPort, readDataPort, initialBytes,
+            toolchain, out _, cancellationToken);
+
+    internal HwValidationResult ExtractBoundedRam(HardwareBindingSource source, string moduleName,
+        string semanticId, string clockPort, string readDataPort, ReadOnlyMemory<byte> initialBytes,
+        HwToolchainIdentity toolchain, out BehavioralFunctionBoundary? projectedBoundary,
+        CancellationToken cancellationToken = default)
     {
+        projectedBoundary = null;
         static HwValidationResult Refuse(string message, string? path = null, int? start = null, int? length = null) =>
             new(false, null, [new("CW-RAM-FE-001", HwDiagnosticSeverity.Error, message, path, start, length)]);
         cancellationToken.ThrowIfCancellationRequested();
@@ -113,12 +122,21 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 out IArrayElementReferenceOperation? element, out IParameterSymbol? previous)
             {
                 enable = null; element = null; previous = null;
-                if (candidate.Condition is not IParameterReferenceOperation condition ||
+                IOperation predicate = candidate.Condition;
+                var readArm = candidate.WhenTrue;
+                var holdArm = candidate.WhenFalse;
+                if (predicate is IUnaryOperation { OperatorKind: UnaryOperatorKind.Not,
+                    OperatorMethod: null, IsLifted: false } negation)
+                {
+                    predicate = negation.Operand;
+                    (readArm, holdArm) = (holdArm, readArm);
+                }
+                if (predicate is not IParameterReferenceOperation condition ||
                     !booleans.Contains(condition.Parameter, SymbolEqualityComparer.Default) ||
-                    candidate.WhenTrue is not IArrayElementReferenceOperation arrayRead ||
+                    readArm is not IArrayElementReferenceOperation arrayRead ||
                     arrayRead.ArrayReference is not IParameterReferenceOperation arrayRef ||
                     !SymbolEqualityComparer.Default.Equals(arrayRef.Parameter, memory) ||
-                    candidate.WhenFalse is not IParameterReferenceOperation fallback ||
+                    holdArm is not IParameterReferenceOperation fallback ||
                     !bytes.Contains(fallback.Parameter, SymbolEqualityComparer.Default) ||
                     SymbolEqualityComparer.Default.Equals(fallback.Parameter, writeValueRef.Parameter)) return false;
                 enable = condition.Parameter; element = arrayRead; previous = fallback.Parameter; return true;
@@ -130,8 +148,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 SymbolEqualityComparer.Default.Equals(writeValue, previousValue) ||
                 readElement.Type?.SpecialType != SpecialType.System_Byte ||
                 writeElement.Type?.SpecialType != SpecialType.System_Byte ||
-                !TryBindAddress(readElement.Indices, integers, (int)initialBytes.Length, out IParameterSymbol? readAddress) ||
-                !TryBindAddress(writeElement.Indices, integers, (int)initialBytes.Length, out IParameterSymbol? writeAddress) ||
+                !TryBindAddress(readElement.Indices, integers, (int)initialBytes.Length, out IParameterSymbol? readAddress, out int readMask) ||
+                !TryBindAddress(writeElement.Indices, integers, (int)initialBytes.Length, out IParameterSymbol? writeAddress, out int writeMask) ||
                 SymbolEqualityComparer.Default.Equals(readAddress, writeAddress))
                 return Refuse("RAM controls or addresses are ambiguous, unbounded, or do not preserve byte values.", source.Path);
             if (source.Path is null || source.Path.Length == 0)
@@ -151,8 +169,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
             var ports = dataParameters.Select(parameter => new HwPortContract(parameter.Name,
                 HwPortDirection.Input,
                 SymbolEqualityComparer.Default.Equals(parameter, readAddress) ||
-                    SymbolEqualityComparer.Default.Equals(parameter, writeAddress)
-                        ? new HwBitVectorType(addressWidth) : Type(parameter.Type),
+                SymbolEqualityComparer.Default.Equals(parameter, writeAddress)
+                    ? new HwBitVectorType(32, HwSignedness.Signed) : Type(parameter.Type),
                 HwSignalKind.Data, clockPort)).ToList();
             ports.Insert(0, new(clockPort, HwPortDirection.Input, new(1), HwSignalKind.Clock, clockPort));
             ports.Add(new(readDataPort, HwPortDirection.Output, new(8), HwSignalKind.Data, clockPort));
@@ -193,9 +211,22 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 while (!reserved.Add(basis)) basis += "_";
                 return basis;
             }
+            string BindMaskedAddress(IParameterSymbol address, int mask, string role)
+            {
+                if (mask == depth - 1) return address.Name;
+                string constantId = Fresh($"{role}_mask_constant");
+                string operationId = Fresh($"{role}_masked_address");
+                nodes.Add(new HwConstantNode(constantId, new HwBitVectorType(32, HwSignedness.Signed),
+                    Convert.ToString(mask, 2).PadLeft(32, '0'), origin));
+                nodes.Add(new HwOperationNode(operationId, "and", [address.Name, constantId],
+                    new HwBitVectorType(32, HwSignedness.Signed), Origin: origin));
+                return operationId;
+            }
+            string readAddressSignal = BindMaskedAddress(readAddress!, readMask, "ram_read");
+            string writeAddressSignal = BindMaskedAddress(writeAddress!, writeMask, "ram_write");
             string ramId = Fresh("ram_state");
             HwRam1R1WNode ram = new(ramId, memoryContract, clockPort,
-                readAddress.Name, readEnable.Name, writeAddress.Name, writeValue.Name,
+                readAddressSignal, readEnable.Name, writeAddressSignal, writeValue.Name,
                 writeEnableSymbol.Name, ImmutableArray.CreateRange(initialBytes.ToArray()), origin);
             nodes.Add(ram);
             nodes.Add(new HwOutputDriveNode(Fresh("ram_read_output"), readDataPort, ramId, origin));
@@ -207,11 +238,12 @@ public sealed partial class BoundedRoslynHardwareFrontend
             return new FailClosedHardwareIrValidator().Validate(design, cancellationToken);
 
             bool TryBindAddress(ImmutableArray<IOperation> indices, IParameterSymbol[] addressFormals,
-                int extent, out IParameterSymbol? address)
+                int extent, out IParameterSymbol? address, out int mask)
             {
                 address = null;
-                return indices is [var index] && TryMaskedAddress(index, (ulong)extent, out address, out int mask) &&
-                    mask == extent - 1 && addressFormals.Contains(address, SymbolEqualityComparer.Default);
+                mask = -1;
+                return indices is [var index] && TryMaskedAddress(index, (ulong)extent, out address, out mask) &&
+                    addressFormals.Contains(address, SymbolEqualityComparer.Default);
             }
 
             static ISimpleAssignmentOperation? GetWrite(IOperation? operation) => operation switch

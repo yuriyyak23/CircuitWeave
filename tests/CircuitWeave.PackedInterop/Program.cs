@@ -25,6 +25,22 @@ byte[] source = """
     {
         public static uint Step(Pair state, bool take)
         {
+            if (take)
+            {
+                state.Left.Bump();
+                return state.Left.Word;
+            }
+            state.Right.Word++;
+            return state.Right.Word;
+        }
+        public static uint Throws(Pair state, bool take)
+        {
+            if (take) { state.Left.Word++; return state.Left.Word; }
+            state.Right.Word++;
+            throw new System.InvalidOperationException();
+        }
+        public static uint JoinAfter(Pair state, bool take)
+        {
             if (take) state.Left.Bump();
             else state.Right.Word++;
             state.Left.Word = state.Left.Word ^ state.Right.Word;
@@ -59,6 +75,12 @@ var envelope = CSharpHlsRequestEnvelopeReader.Read(bytes,
     new(StudioCSharpHlsCaptureRequestForm.DirectPacked, pin, Sha(companion), parsed.SnapshotDigest));
 Check(envelope.Transition?.ModuleName == top && envelope.Transition.ReturnPort == "result", "Studio selector");
 var frontend = new BoundedRoslynHardwareFrontend(parsed.Inputs!);
+var throwingSelection = selection with
+    { MethodDocumentationId = "M:Sample.Logic.Throws(Sample.Pair,System.Boolean)" };
+var throwingProjection = frontend.AnalyzePackedState(throwingSelection);
+Check(!throwingProjection.Accepted && throwingProjection.Refusal?.Contains(
+    "Unsupported state CFG edge or recurrence.", StringComparison.Ordinal) == true,
+    $"non-returning exceptional path must be refused: {throwingProjection.Refusal}");
 var projection = frontend.AnalyzePackedState(selection);
 Check(projection.Accepted, projection.Refusal ?? "No projection");
 var ssa = projection.StateSsa!;
@@ -68,8 +90,21 @@ foreach (var phi in ssa.Joins)
 {
     var writes = ssa.Effects.Where(e => e.Location == phi.Location && e.Kind == PackedStateAccessKindV1.Write).ToArray();
     Check(phi.Incoming.Values.Order().SequenceEqual(new[] { 0, writes[0].After }) &&
-        ssa.Effects.Any(e => e.Location == phi.Location && e.Kind == PackedStateAccessKindV1.Read && e.Before == phi.Version) &&
-        ssa.ExitVersions[phi.Location] == (writes.Length == 1 ? phi.Version : writes[^1].After), "location versions");
+        ssa.ExitVersions[phi.Location] == phi.Version, "multi-return location versions and exit join");
+}
+var joinedSelection = selection with
+    { MethodDocumentationId = "M:Sample.Logic.JoinAfter(Sample.Pair,System.Boolean)" };
+var joinedProjection = frontend.AnalyzePackedState(joinedSelection);
+Check(joinedProjection.Accepted, joinedProjection.Refusal ?? "No post-join projection");
+var joinedSsa = joinedProjection.StateSsa!;
+Check(joinedSsa.Joins.Length == 2 && joinedSsa.ExitVersions.Count == 2, "post-branch joins");
+foreach (var phi in joinedSsa.Joins)
+{
+    var writes = joinedSsa.Effects.Where(e => e.Location == phi.Location && e.Kind == PackedStateAccessKindV1.Write).ToArray();
+    Check(phi.Incoming.Values.Order().SequenceEqual(new[] { 0, writes[0].After }) &&
+        joinedSsa.Effects.Any(e => e.Location == phi.Location && e.Kind == PackedStateAccessKindV1.Read && e.Before == phi.Version) &&
+        joinedSsa.ExitVersions[phi.Location] == (writes.Length == 1 ? phi.Version : writes[^1].After),
+        "post-join location versions and reads");
 }
 Console.WriteLine($"Ready {pin} {parsed.SnapshotDigest}");
 var root = Directory.CreateTempSubdirectory("cw-packed-").FullName;
@@ -228,12 +263,13 @@ foreach (bool take in new[] { false, true })
         return Eval(nodes[drive.GetProperty("value").GetString()!].GetProperty("nextValue").GetString()!);
     }
     uint nextRight = take ? right : unchecked(right + 1);
-    uint nextLeft = (take ? unchecked(left + 1) : left) ^ nextRight;
-    Check(Next("left_next") == nextLeft && Next("right_next") == nextRight && Next("result") == nextLeft,
-        $"state mixed {left} {right} {take}");
+    uint nextLeft = take ? unchecked(left + 1) : left;
+    uint resultValue = take ? nextLeft : nextRight;
+    Check(Next("left_next") == nextLeft && Next("right_next") == nextRight && Next("result") == resultValue,
+        $"multi-return state/result mixed {left} {right} {take}");
     var sourceResult = RunSource(left, right, take);
     Check(sourceResult == (Next("left_next"), Next("right_next"), Next("result")) &&
-        sourceResult.Result == nextLeft, "compiled source oracle differs from packed transition");
+        sourceResult.Result == resultValue, "compiled source oracle differs from packed multi-return transition");
 }
 Check(!frontend.AnalyzePackedState(selection with { Fields = [new("Left.Word", 0, 32), new("Left.Word", 32, 32)] }).Accepted,
     "duplicate storage");
@@ -247,7 +283,7 @@ var wrongReturn = CoreCSharpHlsRequestV2.Write(input with { Root = input.Root wi
 File.WriteAllBytes(request, wrongReturn.RequestBytes);
 Check(JsonDocument.Parse(Produce(2)).RootElement.GetProperty("code").GetString() == "CWHLS2018", "incorrect CLR return");
 File.WriteAllBytes(request, bytes);
-Console.WriteLine($"PASS 50 HWIR vectors against independently compiled Pair.Step source={selection.SourceSha256}, artifact pins, duplicate and undeclared locations, CWHLS1017/2010/2018");
+Console.WriteLine($"PASS 50 HWIR vectors against independently compiled multi-return Pair.Step source={selection.SourceSha256}, artifact pins, duplicate and undeclared locations, CWHLS1017/2010/2018");
 static void Refuses(Action read, string message)
 {
     try { read(); }

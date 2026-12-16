@@ -26,6 +26,7 @@ internal sealed partial class CSharpHlsCompileService
         var direct = parsed.PackedTransition;
         var ram = parsed.RamTransition;
         string? scheduleSha256 = captureSupplements.SingleOrDefault(a => a.Id == "retained-schedule")?.Sha256;
+        string? constraintsSha256 = captureSupplements.SingleOrDefault(a => a.Id == "schedule-constraints")?.Sha256;
         if ((schedule is null) != (scheduleSha256 is null))
             throw new InvalidDataException("A scheduled publication requires its retained schedule artifact.");
         if ((transition is null ? 0 : 1) + (direct is null ? 0 : 1) + (schedule is null ? 0 : 1) +
@@ -64,7 +65,7 @@ internal sealed partial class CSharpHlsCompileService
                 schedule is not null ? HwClockedProfiles.FixedPipeline :
                 direct is null ? CSharpHlsTransitionV1.Profile : CSharpHlsPackedTransitionV1.Profile,
             transition = (object?)ram ?? (object?)direct ?? transition, writes,
-            scheduleSha256,
+            scheduleSha256, constraintsSha256,
             latencyCycles = module.Contract!.Timing.LatencyCycles,
             initiationInterval = module.Contract.Timing.InitiationInterval,
             hwirSha256 = digest, validatorDigest = design.CanonicalDigest,
@@ -181,6 +182,7 @@ internal sealed partial class CSharpHlsCompileService
         {
             var receipt = compiled.Publication;
             if (scheduleSha256 is not null && compiled.ArtifactSha("retained-schedule") != scheduleSha256 ||
+                constraintsSha256 is not null && compiled.ArtifactSha("schedule-constraints") != constraintsSha256 ||
                 rtlPin is not null && compiled.ArtifactSha("transition-rtl") != rtlPin)
                 throw new InvalidDataException("Transition schedule or RTL pin differs from the publication.");
             if (unifiedResult)
@@ -189,7 +191,7 @@ internal sealed partial class CSharpHlsCompileService
             return JsonSerializer.Serialize(new { status = "CandidateOnly", code = "CWHLS0000",
                 publication = receipt.StableManifestPath, studioSnapshot = receipt.SnapshotDigest,
                 snapshotDigest = compiled.SnapshotSha256, hwirSha256 = compiled.HwirSha256,
-                requestSha256 = compiled.RequestSha256, scheduleSha256,
+                requestSha256 = compiled.RequestSha256, scheduleSha256, constraintsSha256,
                 publicationStatus = receipt.Status.ToString(), provenanceSha256 = compiled.ArtifactSha("transition-provenance"),
                 rtlEmitted = rtl is not null, rtlSha256 = rtlPin, independentlyVerified = false });
         }

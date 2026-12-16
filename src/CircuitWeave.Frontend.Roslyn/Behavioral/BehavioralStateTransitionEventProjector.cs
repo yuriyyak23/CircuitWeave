@@ -16,6 +16,7 @@ internal sealed record BehavioralControlFlowEvent(BehavioralTerminatorKind Kind,
 internal sealed record BehavioralPathPredicate(string ConditionValue, bool ExpectedValue, string TargetBlock);
 internal sealed record BehavioralStateWriteEvent(string State, int InputVersion, int OutputVersion,
     string Value, BehavioralScalarType Type) : BehavioralStateTransitionEvent;
+internal sealed record BehavioralMemoryOperationEvent(BehavioralMemoryOperation Operation) : BehavioralStateTransitionEvent;
 internal sealed record BehavioralStateTransitionBlockEvents(string BlockId,
     ImmutableArray<BehavioralStateTransitionEvent> Events);
 
@@ -40,7 +41,7 @@ internal static class BehavioralStateTransitionEventProjector
             !IsLowerHexSha256(function.SemanticTextSha256) ||
             function.Body is null || function.Body.EffectStatus != BehavioralFunctionEffectStatus.ExplicitStateTransition ||
             function.Body.Blocks is null || function.Body.Blocks.Count == 0 || function.StateCommits is null ||
-            function.StateCommits.Count == 0 || function.StateTargets is null ||
+            function.StateTargets is null ||
             function.Parameters is null || function.Results is null ||
             function.Selectors is null ||
             function.MemoryTargets is null || function.MemoryAliasProofs is null || function.MemoryOperations is null ||
@@ -48,12 +49,11 @@ internal static class BehavioralStateTransitionEventProjector
             function.Parameters.Any(parameter => parameter is null || parameter.Type is null))
             return BehavioralStateTransitionProjectionResult.Refuse("A nonempty explicit typed-state boundary is required.");
 
-        // The shared transition event stream currently has no validated memory/alias contract.
-        // Refuse rather than silently dropping memory data attached to the boundary.
-        if (function.MemoryTargets.Count != 0 || function.MemoryAliasProofs.Count != 0 ||
-            function.MemoryOperations.Count != 0)
+        if (function.StateCommits.Count == 0 && function.MemoryTargets.Count == 0)
+            return BehavioralStateTransitionProjectionResult.Refuse("A state or memory transition is required.");
+        if (function.MemoryTargets.Count > 1 || function.MemoryAliasProofs.Count != 0)
             return BehavioralStateTransitionProjectionResult.Refuse(
-                "Memory targets, alias proofs, and operations require the later validated memory-state slice.");
+                "This executable memory slice accepts one logical view and no unresolved shared-backing aliases.");
 
         Dictionary<string, BehavioralFunctionBodyBlock> blocks = new(StringComparer.Ordinal);
         foreach (BehavioralFunctionBodyBlock? block in function.Body.Blocks)
@@ -120,6 +120,14 @@ internal static class BehavioralStateTransitionEventProjector
                 argument.IncomingByPredecessor is null || string.IsNullOrWhiteSpace(argument.BlockId) ||
                 !blocks.ContainsKey(argument.BlockId) || !valueTypes.TryAdd(argument.Id, argument.Type))
                 return BehavioralStateTransitionProjectionResult.Refuse("CFG block argument identity is missing or duplicated.");
+
+        foreach (BehavioralMemoryReadOperation read in function.MemoryOperations.OfType<BehavioralMemoryReadOperation>())
+        {
+            BehavioralMemoryRegionTarget? target = function.MemoryTargets.SingleOrDefault(item => item.Id == read.TargetId);
+            if (target is null || string.IsNullOrWhiteSpace(read.ResultValueId) ||
+                !valueTypes.TryAdd(read.ResultValueId, target.ElementType))
+                return BehavioralStateTransitionProjectionResult.Refuse("Memory read result SSA identity is missing or duplicated.");
+        }
 
         foreach (BehavioralFunctionBodyBlock block in blocks.Values)
             if (block.TerminatorKind == BehavioralTerminatorKind.ConditionalBranch &&
@@ -220,6 +228,51 @@ internal static class BehavioralStateTransitionEventProjector
                     "Nonconversion state transition instruction carries conversion metadata.");
         }
 
+        var memoryTargets = new Dictionary<string, BehavioralMemoryRegionTarget>(StringComparer.Ordinal);
+        foreach (var target in function.MemoryTargets)
+            if (target is null || string.IsNullOrWhiteSpace(target.Id) ||
+                string.IsNullOrWhiteSpace(target.BackingRegionId) || target.ElementType is null ||
+                !BehavioralScalarTypeRules.IsCanonical(target.ElementType) || target.ElementCount is < 1 or > 4096 ||
+                target.ElementOffset < 0 || target.CurrentVersion < 0 || target.CurrentVersion == int.MaxValue ||
+                target.ReadDuringWrite is not (CircuitWeave.Contracts.HwReadDuringWrite.OldData or
+                    CircuitWeave.Contracts.HwReadDuringWrite.NewData) ||
+                target.InitialElements.IsDefaultOrEmpty || target.ElementOffset > int.MaxValue - target.ElementCount ||
+                target.InitialElements.Length < target.ElementOffset + target.ElementCount ||
+                target.InitialElements.Any(bits => !FitsWidth(bits, target.ElementType.Width)) ||
+                !memoryTargets.TryAdd(target.Id, target))
+                return BehavioralStateTransitionProjectionResult.Refuse("Memory target identity, extent, initial image, or version is invalid.");
+        if (function.MemoryAliasProofs.Any(proof => proof is null ||
+                !memoryTargets.ContainsKey(proof.LeftTargetId) || !memoryTargets.ContainsKey(proof.RightTargetId) ||
+                proof.Disposition is BehavioralMemoryAliasDisposition.MayAlias or BehavioralMemoryAliasDisposition.Unknown) ||
+            function.MemoryOperations.Count > 512)
+            return BehavioralStateTransitionProjectionResult.Refuse("Memory alias evidence is incomplete or ambiguous.");
+        if (function.MemoryOperations.Count != 0 && blocks.Count != 1)
+            return BehavioralStateTransitionProjectionResult.Refuse(
+                "Executable memory SSA currently requires one linear CFG block with no memory phi ambiguity.");
+        var memoryVersion = memoryTargets.Values.ToDictionary(target => target.Id, target => target.CurrentVersion,
+            StringComparer.Ordinal);
+        foreach (var operation in function.MemoryOperations.OrderBy(operation => operation.Order))
+        {
+            if (operation is null || !blocks.ContainsKey(operation.BlockId) || operation.Order < 0 ||
+                !memoryTargets.TryGetValue(operation.TargetId, out var target) ||
+                operation.InputVersion != memoryVersion[operation.TargetId] ||
+                !valueTypes.TryGetValue(operation.IndexValueId, out var indexType) ||
+                indexType.Width is < 1 or > 64 || operation is BehavioralMemoryWriteOperation write &&
+                    (!valueTypes.TryGetValue(write.ValueId, out var dataType) || dataType != target.ElementType ||
+                     write.OutputVersion != write.InputVersion + 1) ||
+                operation is not BehavioralMemoryReadOperation and not BehavioralMemoryWriteOperation ||
+                operation is BehavioralMemoryReadOperation read &&
+                    (!valueTypes.TryGetValue(read.ResultValueId, out var resultType) || resultType != target.ElementType ||
+                     read.GuardValueId is { } rg && (!valueTypes.TryGetValue(rg, out var gt) || !gt.IsBoolean ||
+                         read.HoldValueId is not { } hold || !valueTypes.TryGetValue(hold, out var holdType) || holdType != target.ElementType) ||
+                     read.GuardValueId is null && read.HoldValueId is not null) ||
+                operation is BehavioralMemoryWriteOperation guardedWrite && guardedWrite.GuardValueId is { } wg &&
+                    (!valueTypes.TryGetValue(wg, out var wgt) || !wgt.IsBoolean))
+                return BehavioralStateTransitionProjectionResult.Refuse("Memory operation has an invalid SSA operand, guard, version, or target.");
+            if (operation is BehavioralMemoryWriteOperation versionedWrite)
+                memoryVersion[operation.TargetId] = versionedWrite.OutputVersion;
+        }
+
         foreach (BehavioralStateEffects effects in stateWrites)
         {
             HashSet<string> selectedReturns = new(StringComparer.Ordinal);
@@ -246,7 +299,7 @@ internal static class BehavioralStateTransitionEventProjector
 
         bool explicitEffectOrder = stateReads.Values.Any(read => read.EffectOrder is not null) ||
             stateWrites.Any(effects => effects.Write.Incoming.Any(selector => selector.EffectOrder is not null)) ||
-            definitions.Values.Any(instruction => instruction.EffectOrder is not null);
+            definitions.Values.Any(instruction => instruction.EffectOrder is not null) || function.MemoryOperations.Count != 0;
         if (explicitEffectOrder)
         {
             if (stateReads.Values.Any(read => read.EffectOrder is not int order || order < 0) ||
@@ -304,6 +357,10 @@ internal static class BehavioralStateTransitionEventProjector
                             return BehavioralStateTransitionProjectionResult.Refuse(
                                 "A state read must precede every compute that consumes its SSA value.");
                 }
+                foreach (BehavioralMemoryOperation operation in function.MemoryOperations.Where(operation => operation.BlockId == block.Id))
+                    if (!ordersByBlock[block.Id].Add(operation.Order))
+                        return BehavioralStateTransitionProjectionResult.Refuse(
+                            "Memory operation order duplicates another state or compute effect in its CFG block.");
             }
             foreach (BehavioralFunctionBodyBlock block in returnBlocks)
             {
@@ -349,6 +406,13 @@ internal static class BehavioralStateTransitionEventProjector
                     { RomWords = instruction.RomWords };
                 if (orderedEvents is null) events.Add(computeEvent);
                 else orderedEvents.Add((instruction.EffectOrder!.Value, computeEvent));
+            }
+
+            foreach (BehavioralMemoryOperation operation in function.MemoryOperations.Where(operation => operation.BlockId == block.Id))
+            {
+                var memoryEvent = new BehavioralMemoryOperationEvent(operation);
+                if (orderedEvents is null) events.Add(memoryEvent);
+                else orderedEvents.Add((operation.Order, memoryEvent));
             }
 
             if (orderedEvents is not null && block.TerminatorKind == BehavioralTerminatorKind.Return)
@@ -520,7 +584,19 @@ internal static class BehavioralStateTransitionEventProjector
         var sites = new Dictionary<string, (string BlockId, int Order)>(StringComparer.Ordinal);
         foreach (BehavioralFunctionBodyBlock block in blocks.Values)
             for (int index = 0; index < block.Instructions.Count; index++)
-                sites.Add(block.Instructions[index].Result, (block.Id, index));
+            {
+                BehavioralInstruction instruction = block.Instructions[index];
+                int order = function.MemoryOperations.Count == 0 ? index :
+                    instruction.EffectOrder ?? (instruction.Opcode is BehavioralOpcode.Argument or BehavioralOpcode.Constant
+                        ? -1 : index);
+                sites.Add(instruction.Result, (block.Id, order));
+            }
+        foreach (BehavioralMemoryReadOperation read in function.MemoryOperations.OfType<BehavioralMemoryReadOperation>())
+            if (!sites.TryAdd(read.ResultValueId, (read.BlockId, read.Order)))
+            {
+                refusal = "Memory read result SSA identity is duplicated.";
+                return false;
+            }
 
         foreach (BehavioralBlockArgument? argument in function.Body.BlockArguments)
         {
@@ -583,4 +659,7 @@ internal static class BehavioralStateTransitionEventProjector
 
     private static bool IsLowerHexSha256(string? value) => value is { Length: 64 } &&
         value.All(character => character is >= '0' and <= '9' or >= 'a' and <= 'f');
+
+    private static bool FitsWidth(ulong value, int width) => width is >= 1 and <= 64 &&
+        (width == 64 || value < (1UL << width));
 }

@@ -127,11 +127,10 @@ internal sealed partial class CSharpHlsCompileService
     private static void VerifyGeneratorAttestations(CSharpHlsSnapshotV1 snapshot,
         string publicKeyPath, string expectedPublicKeySha256, string trustedKeyId)
     {
-        if (string.IsNullOrWhiteSpace(publicKeyPath) || !File.Exists(publicKeyPath) ||
-            (File.GetAttributes(publicKeyPath) & FileAttributes.ReparsePoint) != 0 ||
-            expectedPublicKeySha256 is not { Length: 64 } || !expectedPublicKeySha256.All(Uri.IsHexDigit))
-            throw new InvalidDataException("Pinned generator attestation public key path or SHA-256 is invalid.");
-        byte[] pem = File.ReadAllBytes(publicKeyPath);
+        if (!CSharpHlsGeneratorAttestationTrustReaderV1.TryRead(Path.GetFullPath(publicKeyPath),
+                expectedPublicKeySha256, trustedKeyId,
+                out CSharpHlsGeneratorAttestationTrustV1? trust, out string? trustError) || trust is null)
+            throw new InvalidDataException(trustError ?? "Pinned generator attestation trust is invalid.");
         List<AttestedGeneratorSet> sets = [];
         if (snapshot.GeneratorAttestation is { } rootAttestation)
         {
@@ -165,8 +164,8 @@ internal sealed partial class CSharpHlsCompileService
                 CSharpHlsGeneratedSourceManifestV1.SchemaId, set.Observation.InputSnapshotSha256,
                 set.Observation.SandboxRequestSha256, set.Observation.Evidence, set.Observation.Execution, rows);
             byte[] manifestBytes = CSharpHlsGeneratedSourceManifestV1.SerializeCanonical(manifest);
-            if (!RoslynGeneratorExecutionAttestationV1Codec.VerifyBound(set.Attestation, trustedKeyId,
-                    pem, expectedPublicKeySha256, set.Attestation.RequestDocumentSha256,
+            if (!RoslynGeneratorExecutionAttestationV1Codec.VerifyBound(set.Attestation, trust.KeyId,
+                    trust.PublicKeyPem, trust.PublicKeySha256, set.Attestation.RequestDocumentSha256,
                     set.Observation.SandboxRequestSha256, set.Observation.InputSnapshotSha256,
                     manifestBytes, rows.Length, DateTimeOffset.UtcNow))
                 throw new InvalidDataException("CWHLS1017: generator execution signature, key pin, request, input snapshot, output manifest or freshness check failed.");
@@ -249,7 +248,7 @@ internal sealed partial class CSharpHlsCompileService
         {
             byte[] bytes = await ReadRequestAsync(inputSpec.RequestPath, _token).ConfigureAwait(false);
             _token.ThrowIfCancellationRequested();
-            CSharpHlsRequestResultV2 parsed = CSharpHlsRequestReaderV2.ReadForProduction(bytes, inputSpec.RequestSha256, out var transition);
+            CSharpHlsRequestResultV2 parsed = CSharpHlsRequestReaderV2.ReadForProduction(bytes, inputSpec.RequestSha256, out var transition, _token);
             if (parsed.Status != "Ready" || parsed.Inputs is null || parsed.Request is null)
             {
                 return new(2, JsonSerializer.Serialize(new { status = parsed.Status, code = parsed.Code, message = parsed.Message }));
@@ -264,12 +263,8 @@ internal sealed partial class CSharpHlsCompileService
             var captureSupplements = ReadCaptureReceipt(optional, bytes, requestSha256, request, transition is not null);
             bool hasGeneratorAttestations = request.Snapshot.GeneratorAttestation is not null ||
                 ContainsProjectAttestations(request.Snapshot.ProjectReferences);
-            bool schemaSupportsGeneratorAttestations = request.SchemaVersion is
-                CSharpHlsRequestReaderV2.SchemaWithGeneratorAttestations or
-                CSharpHlsRequestReaderV2.SchemaWithCaptureIdentity or
-                CSharpHlsRequestReaderV2.SchemaWithCompilerProfile or
-                CSharpHlsRequestReaderV2.SchemaWithProjectLanguageVersion or
-                CSharpHlsRequestReaderV2.SchemaWithProjectOutputType;
+            bool schemaSupportsGeneratorAttestations =
+                CSharpHlsRequestReaderV2.SupportsGeneratorAttestations(request.SchemaVersion);
             if (hasGeneratorAttestations)
             {
                 if (!signedOptions || !schemaSupportsGeneratorAttestations)
@@ -296,9 +291,11 @@ internal sealed partial class CSharpHlsCompileService
                 if (isolatedRtl || optional.ContainsKey("--packed-state") || optional.ContainsKey("--packed-state-sha256") ||
                     emit && mode != "CandidateOnly")
                     throw new InvalidDataException("A bounded RAM request accepts only optional managed CandidateOnly RTL.");
-                var validation = new BoundedRoslynHardwareFrontend(parsed.Inputs).ExtractBoundedRam(
+                using var memoryWork = new BoundedManagedWorkScheduler(1);
+                var memoryStages = new HardwareMemoryStages(new BoundedRoslynHardwareFrontend(parsed.Inputs), memoryWork);
+                var validation = await memoryStages.ExtractBoundedRamAsync(
                     ram.ToSource(request), request.Intent.ModuleName, request.Intent.SemanticId,
-                    ram.ClockPort, ram.ReadDataPort, ram.InitialBytes, toolchain, _token);
+                    ram.ClockPort, ram.ReadDataPort, ram.InitialBytes, toolchain, _token).ConfigureAwait(false);
                 return await PublishTransitionAsync(validation, null, [], request, parsed, requestSha256,
                     producerImageSha256, producerSourceSnapshotSha256, inputSpec.Workspace, emit, captureSupplements, unifiedResult).ConfigureAwait(false);
             }
@@ -411,13 +408,15 @@ internal sealed partial class CSharpHlsCompileService
                     producerImageSha256, producerSourceSnapshotSha256, inputSpec.Workspace, emitClocked,
                     [.. captureSupplements, scheduleArtifact!], unifiedResult, schedule, graph.Roots).ConfigureAwait(false);
             }
-            HardwareFrontendResult result = frontend.Extract(sourceRequest, binding, _token);
+            using var managedWork = new BoundedManagedWorkScheduler(1);
+            var frontendStages = new HardwareFrontendStages(frontend, new FailClosedHardwareIrValidator(), managedWork);
+            HardwareFrontendResult result = await frontendStages.ExtractAsync(sourceRequest, binding, _token).ConfigureAwait(false);
             if (result.Admission.Verdict != HwAdmissionVerdict.Admitted || result.CandidateDesign is null)
             {
                 return new(2, JsonSerializer.Serialize(new { status = "NeedsContract", code = "CWHLS2001",
                     diagnostics = result.Admission.Diagnostics, snapshotDigest = parsed.SnapshotDigest, rootResolution }));
             }
-            HwValidationResult validated = new FailClosedHardwareIrValidator().Validate(result.CandidateDesign);
+            HwValidationResult validated = await frontendStages.ValidateAsync(result.CandidateDesign, _token).ConfigureAwait(false);
             if (!validated.Accepted || validated.Validated is null)
             {
                 return new(2, JsonSerializer.Serialize(new { status = "Refused", code = "CWHLS2002", diagnostics = validated.Diagnostics }));
@@ -477,7 +476,7 @@ internal sealed partial class CSharpHlsCompileService
                     string selector = rootBinding.Source.Type + "." + rootBinding.Source.Member + "(" +
                         string.Join(",", rootBinding.Source.ParameterTypes) + "):" + rootBinding.Source.ReturnType;
                     HardwareSourceRequest rootRequest = parsed.Inputs.CreateRequest(toolchain, selector);
-                    rootResult = frontend.Extract(rootRequest, rootBinding, _token);
+                    rootResult = await frontendStages.ExtractAsync(rootRequest, rootBinding, _token).ConfigureAwait(false);
                     rootSourceDependencies[companionRoot.RootId] = rootResult.OwnedBodySourcePaths ?? [];
                     if (rootResult.Admission.Verdict != HwAdmissionVerdict.Admitted || rootResult.CandidateDesign is null)
                     {
@@ -492,7 +491,7 @@ internal sealed partial class CSharpHlsCompileService
                             SourceHwirMappings: []));
                         continue;
                     }
-                    HwValidationResult rootValidation = new FailClosedHardwareIrValidator().Validate(rootResult.CandidateDesign);
+                    HwValidationResult rootValidation = await frontendStages.ValidateAsync(rootResult.CandidateDesign, _token).ConfigureAwait(false);
                     if (!rootValidation.Accepted || rootValidation.Validated is null)
                     {
                         string detail = string.Join(" | ", rootValidation.Diagnostics.Take(

@@ -29,7 +29,7 @@ public sealed class ClockedRegisterSystemVerilogEmitter
     private static string EmitBoundedRam(HwValidatedDesign candidate, HwModule module)
     {
         if (module.Instances.Count != 0 || module.Nodes.Count(n => n is HwRam1R1WNode) != 1 ||
-            module.Nodes.Any(n => n is not (HwRam1R1WNode or HwOutputDriveNode)) ||
+            module.Nodes.Any(n => n is not (HwRam1R1WNode or HwOutputDriveNode or HwOperationNode or HwConstantNode)) ||
             !ScalarCirctMlirLowerer.SafeName(module.Name))
             throw new InvalidDataException("Bounded RAM profile requires one standalone RAM and output drives.");
 
@@ -54,9 +54,15 @@ public sealed class ClockedRegisterSystemVerilogEmitter
 
         int addressWidth = System.Numerics.BitOperations.Log2((uint)contract.Depth);
         HwPortContract clock = RequiredPort(ram.Clock, HwPortDirection.Input, HwSignalKind.Clock, 1);
-        HwPortContract readAddress = RequiredPort(ram.ReadAddress, HwPortDirection.Input, HwSignalKind.Data, addressWidth);
+        HwOperationNode[] addressMasks = module.Nodes.OfType<HwOperationNode>().ToArray();
+        HwConstantNode[] constants = module.Nodes.OfType<HwConstantNode>().ToArray();
+        (string readAddressPort, string readAddressExpression) = AddressPort(ram.ReadAddress);
+        (string writeAddressPort, string writeAddressExpression) = AddressPort(ram.WriteAddress);
+        HwPortContract readAddress = RequiredPort(readAddressPort, HwPortDirection.Input, HwSignalKind.Data,
+            readAddressPort == ram.ReadAddress ? addressWidth : 32);
         HwPortContract readEnable = RequiredPort(ram.ReadEnable, HwPortDirection.Input, HwSignalKind.Data, 1);
-        HwPortContract writeAddress = RequiredPort(ram.WriteAddress, HwPortDirection.Input, HwSignalKind.Data, addressWidth);
+        HwPortContract writeAddress = RequiredPort(writeAddressPort, HwPortDirection.Input, HwSignalKind.Data,
+            writeAddressPort == ram.WriteAddress ? addressWidth : 32);
         HwPortContract writeData = RequiredPort(ram.WriteData, HwPortDirection.Input, HwSignalKind.Data, 8);
         HwPortContract writeEnable = RequiredPort(ram.WriteEnable, HwPortDirection.Input, HwSignalKind.Data, 1);
         HwOutputDriveNode drive = module.Nodes.OfType<HwOutputDriveNode>().Single();
@@ -64,6 +70,10 @@ public sealed class ClockedRegisterSystemVerilogEmitter
         if (module.Ports.Count != 7 || clock.ClockDomain != contract.ClockDomain ||
             new[] { readAddress, readEnable, writeAddress, writeData, writeEnable }.Any(p => p.ClockDomain is not null && p.ClockDomain != contract.ClockDomain))
             throw new InvalidDataException("Bounded RAM ports do not match its single clock-domain contract.");
+
+        if (addressMasks.Any(operation => operation.Id != ram.ReadAddress && operation.Id != ram.WriteAddress) ||
+            constants.Any(constant => !addressMasks.Any(operation => operation.Operands.Contains(constant.Id, StringComparer.Ordinal))))
+            throw new InvalidDataException("Bounded RAM allows only address mask operations and their constants.");
 
         StringBuilder text = new();
         text.AppendLine("// Candidate only; synchronous bounded 1R/1W RAM lowering.");
@@ -84,18 +94,18 @@ public sealed class ClockedRegisterSystemVerilogEmitter
         text.AppendLine("  end");
         // The array and read register also have explicit initialization.
         text.AppendLine($"  always @(posedge {clock.Name}) begin");
-        text.AppendLine($"    if ({writeEnable.Name}) {storage}[{writeAddress.Name}] <= {writeData.Name};");
+        text.AppendLine($"    if ({writeEnable.Name}) {storage}[{writeAddressExpression}] <= {writeData.Name};");
         if (contract.ReadDuringWrite == HwReadDuringWrite.NoChange)
-            text.AppendLine($"    if ({readEnable.Name} && !({writeEnable.Name} && ({writeAddress.Name} == {readAddress.Name}))) {ram.Id} <= {storage}[{readAddress.Name}];");
+            text.AppendLine($"    if ({readEnable.Name} && !({writeEnable.Name} && ({writeAddressExpression} == {readAddressExpression}))) {ram.Id} <= {storage}[{readAddressExpression}];");
         else if (contract.ReadDuringWrite == HwReadDuringWrite.NewData)
         {
             text.AppendLine($"    if ({readEnable.Name}) begin");
-            text.AppendLine($"      if ({writeEnable.Name} && ({writeAddress.Name} == {readAddress.Name})) {ram.Id} <= {writeData.Name};");
-            text.AppendLine($"      else {ram.Id} <= {storage}[{readAddress.Name}];");
+            text.AppendLine($"      if ({writeEnable.Name} && ({writeAddressExpression} == {readAddressExpression})) {ram.Id} <= {writeData.Name};");
+            text.AppendLine($"      else {ram.Id} <= {storage}[{readAddressExpression}];");
             text.AppendLine("    end");
         }
         else
-            text.AppendLine($"    if ({readEnable.Name}) {ram.Id} <= {storage}[{readAddress.Name}];");
+            text.AppendLine($"    if ({readEnable.Name}) {ram.Id} <= {storage}[{readAddressExpression}];");
         text.AppendLine("  end");
         text.AppendLine($"  assign {output.Name} = {ram.Id};");
         text.AppendLine("endmodule");
@@ -109,6 +119,25 @@ public sealed class ClockedRegisterSystemVerilogEmitter
                 port.Type.FourState || !ScalarCirctMlirLowerer.SafeName(port.Name))
                 throw new InvalidDataException("Bounded RAM port has an unsupported type or direction.");
             return port;
+        }
+
+        (string Port, string Expression) AddressPort(string signal)
+        {
+            HwOperationNode? operation = addressMasks.SingleOrDefault(node => node.Id == signal);
+            if (operation is null) return (signal, signal);
+            if (operation.Opcode != "and" || operation.Operands.Count != 2 ||
+                operation.ResultType != new HwBitVectorType(32, HwSignedness.Signed))
+                throw new InvalidDataException("Bounded RAM address operation is not a signed int32 mask.");
+            HwConstantNode constant = constants.Single(node => operation.Operands.Contains(node.Id, StringComparer.Ordinal));
+            string input = operation.Operands.Single(value => value != constant.Id);
+            int mask = Convert.ToInt32(constant.BitPattern, 2);
+            int width = module.Ports.SingleOrDefault(port => port.Name == input &&
+                port.Direction == HwPortDirection.Input)?.Type.Width ?? 0;
+            if (mask < 0 || mask >= contract.Depth || width is not (32) && width != addressWidth ||
+                module.Ports.Count(port => port.Name == input && port.Direction == HwPortDirection.Input &&
+                    port.Type == (width == 32 ? new HwBitVectorType(32, HwSignedness.Signed) : new HwBitVectorType(addressWidth))) != 1)
+                throw new InvalidDataException("Bounded RAM address mask is outside its exact source and depth bounds.");
+            return (input, $"({input} & 32'b{constant.BitPattern})");
         }
     }
 

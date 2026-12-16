@@ -42,6 +42,8 @@ public sealed record ScheduledDatapathV1(string ProblemDigest, int LatencyCycles
             throw new InvalidDataException("Registered result is unavailable at the scheduled use or commit edge.");
         var cycles = projection.Operations.ToDictionary(op => op.ResultValueId, op => starts[op.OperationId],
             StringComparer.Ordinal);
+        var readyByValue = projection.Operations.ToDictionary(op => op.ResultValueId, op => ready[op.OperationId],
+            StringComparer.Ordinal);
         var ops = module.Nodes.Where(n => n is HwOperationNode or HwRomReadNode or HwMuxNode)
             .ToDictionary(n => n.Id, StringComparer.Ordinal);
         static IReadOnlyList<string> Operands(HwNode node) => node switch
@@ -65,14 +67,25 @@ public sealed record ScheduledDatapathV1(string ProblemDigest, int LatencyCycles
             });
         foreach (var c in constants) types.Add(c.Id, c.Type);
         var drives = module.Nodes.OfType<HwOutputDriveNode>().ToArray();
+        var inputPorts = module.Ports.Where(p => p.Direction == HwPortDirection.Input).ToArray();
         var outputsByName = module.Ports.Where(p => p.Direction == HwPortDirection.Output).ToArray();
         if (drives.Length is < 1 or > 16 || drives.Length != projection.ReturnValueIds.Count ||
             outputsByName.Length != drives.Length || drives.Select(d => d.OutputPort).Distinct(StringComparer.Ordinal).Count() != drives.Length ||
             outputResets is not null && outputResets.Count != drives.Length ||
             module.Nodes.Count != ops.Count + constants.Length + drives.Length || cycles.Keys.Any(id => !ops.ContainsKey(id)))
             throw new InvalidDataException("Scheduled BIR results do not map to the scalar operation graph.");
-        foreach (var drive in drives)
+        for (int i = 0; i < drives.Length; i++)
         {
+            var drive = drives[i];
+            string resultValue = projection.ReturnValueIds[i];
+            if (projection.InputArgumentOrdinals.TryGetValue(resultValue, out int argumentOrdinal))
+            {
+                if (argumentOrdinal < 0 || argumentOrdinal >= inputPorts.Length)
+                    throw new InvalidDataException("Root return argument ordinal is outside its formal input list.");
+                resultValue = inputPorts[argumentOrdinal].Name;
+            }
+            if (drive.Value != resultValue)
+                throw new InvalidDataException("A scheduled output drives a different operation result than its root returns.");
             var bits = outputResets is null ? clock.Reset?.Value : outputResets.GetValueOrDefault(drive.OutputPort);
             if (outputsByName.Where(p => p.Name == drive.OutputPort).ToArray() is not [var port] ||
                 !types.TryGetValue(drive.Value, out var type) || type != port.Type ||
@@ -105,6 +118,8 @@ public sealed record ScheduledDatapathV1(string ProblemDigest, int LatencyCycles
         string Forward(string value, int consumer, string? outputReset = null)
         {
             int birth = cycles.GetValueOrDefault(value);
+            if (readyByValue.TryGetValue(value, out int readyCycle) && consumer < readyCycle)
+                throw new InvalidDataException("A physical operand is used before its scheduled result is ready.");
             if (birth > consumer) throw new InvalidDataException("An operand is used before its scheduled definition.");
             if (literals.Contains(value)) birth = outputReset is null ? consumer : 0;
             string signal = value;

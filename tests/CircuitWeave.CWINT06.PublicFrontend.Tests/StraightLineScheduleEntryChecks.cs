@@ -21,6 +21,16 @@ internal static class StraightLineScheduleEntryChecks
             projection.Operations.Select(operation => operation.OperationId).Distinct(StringComparer.Ordinal).Count() != 2)
             throw new InvalidOperationException("Public schedule projection lost the two-operation SSA dependency or result binding.");
 
+        const string inputReturnSource = "public static class Fixture { public static uint Compute(uint a, uint b, uint c) { uint alias = a; return alias; } }";
+        var (inputReturnInputs, inputReturnBinding, inputReturnRequest) = Fixture(inputReturnSource);
+        BehavioralScheduleProjectionV1 inputReturn = new BoundedRoslynHardwareFrontend(inputReturnInputs)
+            .ProjectStraightLineSchedule(inputReturnRequest, inputReturnBinding).Projection ??
+            throw new InvalidOperationException("Public schedule projection refused a copy-through input return.");
+        if (inputReturn.ReturnValueId != inputReturn.InputValueIds[0] ||
+            !inputReturn.InputArgumentOrdinals.TryGetValue(inputReturn.ReturnValueId, out int returnedOrdinal) ||
+            returnedOrdinal != 0)
+            throw new InvalidOperationException("Copy-through return lost its formal argument ordinal in scheduled projection.");
+
         const string cfgSource = "public static class Fixture { public static uint Compute(uint a, uint b, uint c) { if (a < b) return a + c; return b + c; } }";
         var (cfgInputs, cfgBinding, cfgRequest) = Fixture(cfgSource);
         BehavioralScheduleProjectionResult refused = new BoundedRoslynHardwareFrontend(cfgInputs)

@@ -1,12 +1,13 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
+    <HardwareBridgeArtifactsPath Condition="'$(HardwareBridgeArtifactsPath)' == '' and '$(HardwareBridgeRoot)' != ''">$([System.IO.Path]::GetFullPath('$(HardwareBridgeRoot)/../../../HWEnv/Artifacts/HardwareBridge/BuildCache'))</HardwareBridgeArtifactsPath>
     <OutputType>Exe</OutputType>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/CircuitWeave.Cli/CircuitWeave.Cli.csproj" />
     <Reference Include="Microsoft.CodeAnalysis" HintPath="$(MSBuildSDKsPath)/../Roslyn/bincore/Microsoft.CodeAnalysis.dll" />
     <Reference Include="Microsoft.CodeAnalysis.CSharp" HintPath="$(MSBuildSDKsPath)/../Roslyn/bincore/Microsoft.CodeAnalysis.CSharp.dll" />
-    <Reference Include="HardwareBridge.CSharpCapture" HintPath="$(HardwareBridgeRoot)/.artifacts/bin/HardwareBridge.CSharpCapture/net11.0/HardwareBridge.CSharpCapture.dll" />
+    <Reference Include="HardwareBridge.CSharpCapture" HintPath="$(HardwareBridgeArtifactsPath)/bin/HardwareBridge.CSharpCapture/net11.0/HardwareBridge.CSharpCapture.dll" />
     <Reference Include="CircuitWeave.Studio.Integration" HintPath="$(StudioRoot)/src/CircuitWeave.Studio.Integration/bin/Release/net11.0/CircuitWeave.Studio.Integration.dll" />
   </ItemGroup>
 </Project>

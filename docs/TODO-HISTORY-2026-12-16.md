@@ -70,3 +70,9 @@ Implemented означает наличие кода. Integrated означае�
 
 
 
+
+## RF6 current-tree correction · 2026-12-16
+
+The earlier audit entry above records a then-current raw-index parse that reported the NET11 fixture paths absent. A corrected v2 index parser and direct HEAD tree walk now establish that all three paths are committed at local Core HEAD `47318e63d10159f68a7377d743fc4738d4d1f330`; index, HEAD tree and worktree blob IDs agree. See [current RF6 recheck](current/RF6-recheck-2026-12-16.md). Preserve the earlier row as historical audit context; its index-absence statement must not be used as current state. NET11 execution remains `NotRun`.
+
+The active RF6 recheck also now records the direct SHA-256 for the 1,505-byte file as `F26AB4BE570115CFD711CEF775BDDC992FBF3FE8C9B7DA9491114D0BAC65FF4F` (64 hex characters); an earlier note contained an extra `C`.

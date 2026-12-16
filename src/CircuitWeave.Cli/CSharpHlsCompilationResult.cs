@@ -49,6 +49,7 @@ internal sealed record CSharpHlsCompilationResult(
             manifestSha256 = Publication.ManifestSha256, studioSnapshot = Publication.SnapshotDigest,
             publicationStatus = Publication.Status.ToString(), defaultRootId = index.DefaultRootId,
             hwirSha256 = HwirSha256, scheduleSha256 = Artifacts.SingleOrDefault(a => a.Id == "retained-schedule")?.Sha256,
+            constraintsSha256 = Artifacts.SingleOrDefault(a => a.Id == "schedule-constraints")?.Sha256,
             scheduledArchitecture, producerReceipt,
             publicationEvidence = producerReceipt is null ? null : ProvenancePointer(
                 CSharpHlsPublicationEvidenceCodecV3.Schema, CSharpHlsPublicationEvidenceCodecV3.ArtifactId),

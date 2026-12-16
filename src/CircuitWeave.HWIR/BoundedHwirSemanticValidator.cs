@@ -196,20 +196,41 @@ internal sealed class BoundedHwirSemanticValidator : IHardwareIrValidator
         HwRam1R1WNode[] executableRams = m.Nodes.OfType<HwRam1R1WNode>().ToArray();
         if (ramProfile)
         {
-            if (executableRams.Length != 1 || m.Nodes.Count != 2 ||
+            if (executableRams.Length != 1 || m.Nodes.Count < 2 || m.Nodes.Count > 6 ||
                 m.Nodes.OfType<HwOutputDriveNode>().Count() != 1 || m.Instances.Count != 0 ||
-                registers.Length != 0 || m.Nodes.Any(node => node is HwMemoryNode or HwOperationNode or
-                    HwMuxNode or HwConstantNode or HwRomReadNode or HwWireNode or HwChannelNode or HwAssertionNode))
-                Error("HWI0306", "Bounded RAM profile requires exactly one executable RAM and one output drive, with no other nodes or hierarchy.");
+                registers.Length != 0 || m.Nodes.Any(node => node is HwMemoryNode or
+                    HwMuxNode or HwRomReadNode or HwWireNode or HwChannelNode or HwAssertionNode))
+                Error("HWI0306", "Bounded RAM profile allows one executable RAM, one output drive and bounded address-mask nodes only.");
             if (executableRams.Length == 1)
             {
                 HwRam1R1WNode ram = executableRams[0];
                 HwMemoryContract? memory = ram.Contract;
                 int addressWidth = memory is null ? 0 : AddressWidth(memory.Depth);
+                HwOperationNode[] addressMasks = m.Nodes.OfType<HwOperationNode>().ToArray();
+                bool AddressSignal(string signal)
+                {
+                    HwOperationNode? operation = addressMasks.SingleOrDefault(node => node.Id == signal);
+                    if (operation is null || operation.Opcode != "and" ||
+                        operation.ResultType != new HwBitVectorType(32, HwSignedness.Signed) ||
+                        operation.Overflow != HwOverflowMode.Wrap || operation.Faults != HwFaultSemantics.None ||
+                        operation.Operands.Count != 2) return false;
+                    HwConstantNode? constant = m.Nodes.OfType<HwConstantNode>()
+                        .SingleOrDefault(node => operation.Operands.Contains(node.Id, StringComparer.Ordinal));
+                    if (constant is null || constant.Type != operation.ResultType) return false;
+                    string[] inputs = operation.Operands.Where(value => value != constant.Id).ToArray();
+                    if (inputs.Length != 1) return false;
+                    string input = inputs[0];
+                    if (m.Ports.Count(value => value.Name == input && value.Direction == HwPortDirection.Input &&
+                        value.Kind == HwSignalKind.Data && value.Type == new HwBitVectorType(32, HwSignedness.Signed)) != 1)
+                        return false;
+                    if (!System.Numerics.BigInteger.TryParse(constant.BitPattern,
+                        System.Globalization.NumberStyles.BinaryNumber, null, out var bits)) return false;
+                    return bits >= 0 && bits < memory!.Depth;
+                }
                 bool powerOfTwo = memory is { Depth: >= 2 and <= 4096 } &&
                     (memory.Depth & (memory.Depth - 1)) == 0;
-                string[] signalNames = [ram.Clock, ram.ReadAddress, ram.ReadEnable,
-                    ram.WriteAddress, ram.WriteData, ram.WriteEnable];
+                string[] signalNames = [ram.Clock, ram.ReadEnable,
+                    ram.WriteData, ram.WriteEnable];
                 Func<string, HwPortDirection, int, HwSignalKind, bool> boundPort =
                     (string name, HwPortDirection direction, int width, HwSignalKind kind) =>
                     m.Ports.Count(port => port.Name == name && port.Direction == direction &&
@@ -225,12 +246,17 @@ internal sealed class BoundedHwirSemanticValidator : IHardwareIrValidator
                     signalNames.Distinct(StringComparer.Ordinal).Count() != signalNames.Length ||
                     !boundPort(ram.Clock, HwPortDirection.Input, 1, HwSignalKind.Clock) ||
                     m.Ports.Count(port => port.Name == ram.Clock && port.ClockDomain == ram.Clock) != 1 ||
-                    !boundPort(ram.ReadAddress, HwPortDirection.Input, addressWidth, HwSignalKind.Data) ||
+                    !(boundPort(ram.ReadAddress, HwPortDirection.Input, addressWidth, HwSignalKind.Data) ||
+                      AddressSignal(ram.ReadAddress)) ||
                     !boundPort(ram.ReadEnable, HwPortDirection.Input, 1, HwSignalKind.Data) ||
-                    !boundPort(ram.WriteAddress, HwPortDirection.Input, addressWidth, HwSignalKind.Data) ||
+                    !(boundPort(ram.WriteAddress, HwPortDirection.Input, addressWidth, HwSignalKind.Data) ||
+                      AddressSignal(ram.WriteAddress)) ||
                     !boundPort(ram.WriteData, HwPortDirection.Input, 8, HwSignalKind.Data) ||
                     !boundPort(ram.WriteEnable, HwPortDirection.Input, 1, HwSignalKind.Data) ||
                     m.Ports.Count != 7 || contract.Kind != HwModuleKind.Memory ||
+                    addressMasks.Any(operation => operation.Id != ram.ReadAddress && operation.Id != ram.WriteAddress) ||
+                    addressMasks.Any(operation => !m.Nodes.OfType<HwConstantNode>().Any(constant => operation.Operands.Contains(constant.Id, StringComparer.Ordinal))) ||
+                    addressMasks.Any(operation => operation.Operands.Where(value => !m.Nodes.OfType<HwConstantNode>().Any(constant => constant.Id == value)).Any(value => !m.Ports.Any(port => port.Name == value))) ||
                     contract.Memory != memory || contract.Reset is not null ||
                     ramDomain != new HwClockDomain(ram.Clock, HwClockEdge.Rising, null) ||
                     contract.Timing != new HwTimingContract(1, 1, ram.Clock) ||

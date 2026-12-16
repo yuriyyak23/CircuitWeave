@@ -132,11 +132,17 @@ public static class CSharpHlsRequestReaderV2
     public static CSharpHlsRequestResultV2 Read(ReadOnlySpan<byte> requestBytes, string expectedSha256) =>
         ReadCore(requestBytes, expectedSha256, allowStaleCompanionSnapshot: false);
 
+    internal static bool SupportsGeneratorAttestations(string schema) => schema is
+        SchemaWithGeneratorAttestations or SchemaWithCaptureIdentity or SchemaWithCompilerProfile or
+        SchemaWithProjectLanguageVersion or SchemaWithProjectOutputType or SchemaWithNuGetBuildEffects or
+        SchemaWithProjectEdgeMetadata or SchemaWithFrameworkReferenceProfile or SchemaWithIncomingGlobalProperties;
+
     // Only the ordinary producer understands the transition envelope. Scalar-only consumers
     // must continue to reject it instead of silently publishing its first equation.
     public static CSharpHlsRequestResultV2 ReadForProduction(ReadOnlySpan<byte> bytes, string expectedSha256,
-        out CSharpHlsTransitionV1? transition)
+        out CSharpHlsTransitionV1? transition, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         transition = null;
         if (bytes.Length is < 1 or > MaxRequestBytes || !Digest(expectedSha256))
             return Refuse("CWHLS1001", "Invalid request size or pin.");
@@ -146,9 +152,9 @@ public static class CSharpHlsRequestReaderV2
             if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject ||
                 !reader.Read() || reader.TokenType != JsonTokenType.PropertyName || !reader.ValueTextEquals("schemaVersion") ||
                 !reader.Read() || reader.TokenType != JsonTokenType.String || !reader.ValueTextEquals(CSharpHlsTransitionV1.Schema))
-                return ReadCore(bytes, expectedSha256, allowStaleCompanionSnapshot: false, allowPacked: true);
-            byte[] frozen = bytes.ToArray();
-            if (!CryptographicOperations.FixedTimeEquals(SHA256.HashData(frozen), Convert.FromHexString(expectedSha256)))
+                return ReadCore(bytes, expectedSha256, allowStaleCompanionSnapshot: false, allowPacked: true, cancellationToken: cancellationToken);
+            byte[] frozen = FreezeRequest(bytes, expectedSha256, cancellationToken);
+            if (frozen.Length == 0)
                 return Refuse("CWHLS1001", "Transition request SHA-256 mismatch.");
             reader = new Utf8JsonReader(frozen, new JsonReaderOptions { MaxDepth = 17 });
             if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject ||
@@ -172,7 +178,8 @@ public static class CSharpHlsRequestReaderV2
             size = (int)reader.BytesConsumed - start;
             if (!reader.Read() || reader.TokenType != JsonTokenType.EndObject || reader.Read())
                 return Refuse("CWHLS1018", "Unexpected transition envelope fields.");
-            var parsed = Read(frozen.AsSpan(start, size), pin);
+            var parsed = ReadCore(frozen.AsSpan(start, size), pin, allowStaleCompanionSnapshot: false,
+                cancellationToken: cancellationToken);
             if (parsed.Request is not { } request || parsed.Status != "Ready") return parsed;
             if (parsed.Companions is null || parsed.SelectedRoot is null)
                 return Refuse("CWHLS1018", "Missing selected equation.");
@@ -203,19 +210,22 @@ public static class CSharpHlsRequestReaderV2
 
     private static CSharpHlsRequestResultV2 ReadCore(ReadOnlySpan<byte> requestBytes,
         string expectedSha256, bool allowStaleCompanionSnapshot, bool allowPacked = false,
-        bool allowPackedElaborationFactory = false)
+        bool allowPackedElaborationFactory = false, CancellationToken cancellationToken = default)
     {
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (requestBytes.Length is < 1 or > MaxRequestBytes || !Digest(expectedSha256))
                 return Refuse("CWHLS1001", "Request size or externally pinned request SHA-256 is invalid.");
             // Hash and parse the same owned bytes even when a caller mutates its backing array.
-            requestBytes = requestBytes.ToArray();
-            if (!CryptographicOperations.FixedTimeEquals(SHA256.HashData(requestBytes), Convert.FromHexString(expectedSha256)))
+            requestBytes = FreezeRequest(requestBytes, expectedSha256, cancellationToken);
+            if (requestBytes.Length == 0)
                 return Refuse("CWHLS1001", "Request size or externally pinned request SHA-256 is invalid.");
             var (hasNuGetBuildEffectsField, hasProjectEdgeMetadataField, hasFrameworkReferenceProfileField,
-                hasIncomingGlobalPropertiesField) = InspectRequestProperties(requestBytes);
+                hasIncomingGlobalPropertiesField) = InspectRequestProperties(requestBytes, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
             var request = JsonSerializer.Deserialize<CSharpHlsRequestV2>(requestBytes, Strict);
+            cancellationToken.ThrowIfCancellationRequested();
             bool packed = allowPacked && request?.ProfileId == CSharpHlsPackedTransitionV1.Profile;
             bool ram = allowPacked && request?.ProfileId == CSharpHlsRamTransitionV1.Profile;
             if (request is null || request.SchemaVersion is not (Schema or SchemaWithProjectGraph or SchemaWithGeneratedSources or SchemaWithGeneratorInputs or SchemaWithAnalyzerDependencies or SchemaWithProjectNodeGeneratorInputs or SchemaWithGeneratorObservations or SchemaWithGeneratorAttestations or SchemaWithCaptureIdentity or SchemaWithCompilerProfile or SchemaWithProjectLanguageVersion or SchemaWithProjectOutputType or SchemaWithNuGetBuildEffects or SchemaWithProjectEdgeMetadata or SchemaWithFrameworkReferenceProfile or SchemaWithIncomingGlobalProperties) || (!packed && !ram && request.ProfileId != Profile) ||
@@ -240,7 +250,8 @@ public static class CSharpHlsRequestReaderV2
                 return Refuse("CWHLS1026", incomingGlobalPropertiesSchema
                     ? "Request schema v17 requires incoming global-property arrays on ProjectReference nodes."
                     : "Incoming ProjectReference global properties require request schema v17.");
-            bool captureIdentitySchema = request.SchemaVersion is SchemaWithCaptureIdentity or SchemaWithCompilerProfile or SchemaWithProjectLanguageVersion or SchemaWithProjectOutputType or SchemaWithNuGetBuildEffects or SchemaWithProjectEdgeMetadata or SchemaWithFrameworkReferenceProfile or SchemaWithIncomingGlobalProperties;
+            bool captureIdentitySchema = request.SchemaVersion != SchemaWithGeneratorAttestations &&
+                SupportsGeneratorAttestations(request.SchemaVersion);
             bool compilerProfileSchema = request.SchemaVersion is SchemaWithCompilerProfile or SchemaWithProjectLanguageVersion or SchemaWithProjectOutputType or SchemaWithNuGetBuildEffects or SchemaWithProjectEdgeMetadata or SchemaWithFrameworkReferenceProfile or SchemaWithIncomingGlobalProperties;
             bool projectLanguageVersionSchema = request.SchemaVersion is SchemaWithProjectLanguageVersion or SchemaWithProjectOutputType or SchemaWithNuGetBuildEffects or SchemaWithProjectEdgeMetadata or SchemaWithFrameworkReferenceProfile or SchemaWithIncomingGlobalProperties;
             bool projectOutputTypeSchema = request.SchemaVersion is SchemaWithProjectOutputType or SchemaWithNuGetBuildEffects or SchemaWithProjectEdgeMetadata or SchemaWithFrameworkReferenceProfile or SchemaWithIncomingGlobalProperties;
@@ -358,13 +369,13 @@ public static class CSharpHlsRequestReaderV2
             if (string.IsNullOrWhiteSpace(snapshot.SourceRoot) || !PortableAbsolutePath(snapshot.SourceRoot) ||
                 snapshot.SourceRoot.Length > 4096 || snapshot.SourceRoot.Any(char.IsControl))
                 return Refuse("CWHLS1011", "Snapshot source root must be an explicit absolute Windows or POSIX path.");
-            byte[][] sources = Decode(snapshot.Sources, 2048, 4 * 1024 * 1024, 16 * 1024 * 1024);
+            byte[][] sources = Decode(snapshot.Sources, 2048, 4 * 1024 * 1024, 16 * 1024 * 1024, cancellationToken);
             if (compilerProfileSchema && snapshot.ImplicitUsingsMode == "enable" &&
                 !HasCapturedGlobalUsings(snapshot.Sources, sources))
                 return Refuse("CWHLS1021", "ImplicitUsings=enable requires the exact SDK-generated GlobalUsings.g.cs bytes in the source snapshot.");
-            byte[][] metadata = Decode(snapshot.MetadataReferences, 2048, 32 * 1024 * 1024, 128 * 1024 * 1024);
+            byte[][] metadata = Decode(snapshot.MetadataReferences, 2048, 32 * 1024 * 1024, 128 * 1024 * 1024, cancellationToken);
             PinnedRoslynGeneratedSourceV1[] generatedSources = DecodeGeneratedSources(
-                snapshot.GeneratedSources ?? [], snapshot.Sources);
+                snapshot.GeneratedSources ?? [], snapshot.Sources, cancellationToken);
             if (HasGeneratedSourceAnalyzerLineageMismatch(snapshot))
                 return Refuse("CWHLS1017", "Generated-source analyzer path and SHA-256 must match the captured analyzer inputs for the same compilation.");
             long graphSources = sources.Sum(bytes => (long)bytes.Length);
@@ -385,7 +396,7 @@ public static class CSharpHlsRequestReaderV2
                     edgeMetadataSchema,
                     frameworkReferenceProfileSchema,
                     incomingGlobalPropertiesSchema,
-                    1, ref graphNodes, graphIds, ref graphSources, ref graphMetadata));
+                    1, ref graphNodes, graphIds, ref graphSources, ref graphMetadata, cancellationToken));
             PinnedRoslynProjectNodeV1[] projectReferences = decodedProjectReferences.ToArray();
             if (graphNodes > RoslynProjectGraphOwnedClosureAnalyzer.MaxProjectNodes ||
                 graphSources > 16 * 1024 * 1024 || graphMetadata > 128 * 1024 * 1024)
@@ -517,24 +528,44 @@ public static class CSharpHlsRequestReaderV2
     }
 
     private static byte[][] Decode(IReadOnlyList<CSharpHlsSnapshotFileV1> rows, int maxRows,
-        int maxRowBytes, int maxTotalBytes)
+        int maxRowBytes, int maxTotalBytes, CancellationToken cancellationToken = default)
     {
         if (rows is null || rows.Count is < 1 || rows.Count > maxRows) throw new ArgumentException("Snapshot row count out of bounds.");
         long total = 0;
         var result = new byte[rows.Count][];
         for (int i = 0; i < rows.Count; i++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             CSharpHlsSnapshotFileV1 row = rows[i] ?? throw new ArgumentException("Null snapshot row.");
             if (row.Base64 is null || row.Base64.Length > ((maxRowBytes + 2) / 3) * 4) throw new ArgumentException("Encoded input exceeds limit.");
             byte[] bytes = Convert.FromBase64String(row.Base64);
             total += bytes.Length;
+            if (total > maxTotalBytes) throw new ArgumentException("Snapshot total byte budget exceeded.");
             if (bytes.Length is < 1 || bytes.Length > maxRowBytes || !Digest(row.Sha256) ||
                 !CryptographicOperations.FixedTimeEquals(SHA256.HashData(bytes), Convert.FromHexString(row.Sha256)))
                 throw new ArgumentException("Snapshot byte SHA-256 mismatch or row size invalid: " + row.Path);
             result[i] = bytes;
         }
-        if (total > maxTotalBytes) throw new ArgumentException("Snapshot total byte budget exceeded.");
         return result;
+    }
+
+    private static byte[] FreezeRequest(ReadOnlySpan<byte> bytes, string expectedSha256,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        byte[] frozen = new byte[bytes.Length];
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        const int chunkBytes = 64 * 1024;
+        for (int offset = 0; offset < bytes.Length; offset += chunkBytes)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            int count = Math.Min(chunkBytes, bytes.Length - offset);
+            bytes.Slice(offset, count).CopyTo(frozen.AsSpan(offset, count));
+            hash.AppendData(frozen.AsSpan(offset, count));
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+        return CryptographicOperations.FixedTimeEquals(hash.GetHashAndReset(),
+            Convert.FromHexString(expectedSha256)) ? frozen : [];
     }
 
     public static string ValidateGeneratorInputs(CSharpHlsGeneratorInputCaptureV1 inputs)
@@ -636,8 +667,9 @@ public static class CSharpHlsRequestReaderV2
         bool projectOutputTypeSchema, bool edgeMetadataSchema, bool frameworkReferenceProfileSchema,
         bool incomingGlobalPropertiesSchema,
         int depth, ref int nodeCount,
-        HashSet<string> projectIds, ref long totalSources, ref long totalMetadata)
+        HashSet<string> projectIds, ref long totalSources, ref long totalMetadata, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (node is null || depth > MaxProjectGraphDepth ||
             ++nodeCount > RoslynProjectGraphOwnedClosureAnalyzer.MaxProjectNodes ||
             string.IsNullOrWhiteSpace(node.ProjectId) || !projectIds.Add(node.ProjectId) ||
@@ -691,11 +723,11 @@ public static class CSharpHlsRequestReaderV2
         if (node.Sources.Select(source => source.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count() != node.Sources.Count ||
             node.MetadataReferences.Select(reference => reference.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count() != node.MetadataReferences.Count)
             throw new InvalidDataException("Project graph source/reference paths must be unique within each project node.");
-        byte[][] sources = Decode(node.Sources, 2048, 4 * 1024 * 1024, 16 * 1024 * 1024);
+        byte[][] sources = Decode(node.Sources, 2048, 4 * 1024 * 1024, 16 * 1024 * 1024, cancellationToken);
         if (compilerProfileSchema && node.ImplicitUsingsMode == "enable" &&
             !HasCapturedGlobalUsings(node.Sources, sources))
             throw new InvalidDataException("ImplicitUsings=enable requires the exact SDK-generated GlobalUsings.g.cs bytes in each project node source snapshot.");
-        byte[][] metadata = Decode(node.MetadataReferences, 2048, 32 * 1024 * 1024, 128 * 1024 * 1024);
+        byte[][] metadata = Decode(node.MetadataReferences, 2048, 32 * 1024 * 1024, 128 * 1024 * 1024, cancellationToken);
         if (frameworkReferenceProfileSchema)
         {
             CSharpHlsFrameworkReferenceProfileCodecV1.Validate(node.FrameworkReferenceProfile, node.TargetFramework,
@@ -707,7 +739,7 @@ public static class CSharpHlsRequestReaderV2
                 throw new InvalidDataException("Selected framework reference byte total differs from the pinned profile.");
         }
         PinnedRoslynGeneratedSourceV1[] generatedSources = DecodeGeneratedSources(
-            node.GeneratedSources ?? [], node.Sources);
+            node.GeneratedSources ?? [], node.Sources, cancellationToken);
         if (node.GeneratorInputs is not null &&
             CSharpHlsProjectCaptureV1.ContainsSourceGenerators(node.GeneratorInputs.Analyzers) &&
             generatedSources.Length == 0 &&
@@ -730,7 +762,7 @@ public static class CSharpHlsRequestReaderV2
                 perNodeGeneratorInputsSchema, observationSchema, compilerProfileSchema, projectLanguageVersionSchema,
                 projectOutputTypeSchema, edgeMetadataSchema, frameworkReferenceProfileSchema,
                 incomingGlobalPropertiesSchema, depth + 1,
-                ref nodeCount, projectIds, ref totalSources, ref totalMetadata));
+                ref nodeCount, projectIds, ref totalSources, ref totalMetadata, cancellationToken));
         PinnedRoslynProjectNodeV1[] childNodes = decodedChildren.ToArray();
         var sourceRows = node.Sources.Select((file, index) => new PinnedRoslynProjectFileV1(file.Path, sources[index], file.Sha256)).ToArray();
         var referenceRows = node.MetadataReferences.Select((file, index) => new PinnedRoslynProjectFileV1(file.Path, metadata[index], file.Sha256)).ToArray();
@@ -912,7 +944,7 @@ public static class CSharpHlsRequestReaderV2
 
     private static PinnedRoslynGeneratedSourceV1[] DecodeGeneratedSources(
         IReadOnlyList<CSharpHlsGeneratedSourceV1> generatedSources,
-        IReadOnlyList<CSharpHlsSnapshotFileV1> sourceFiles)
+        IReadOnlyList<CSharpHlsSnapshotFileV1> sourceFiles, CancellationToken cancellationToken = default)
     {
         if (generatedSources is null || generatedSources.Count > 2048)
             throw new InvalidDataException("Generated-source provenance count is outside its bound.");
@@ -923,6 +955,7 @@ public static class CSharpHlsRequestReaderV2
         string? sandboxRequestSha = null;
         foreach (CSharpHlsGeneratedSourceV1 generated in generatedSources)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (generated is null || !SafeSnapshotPath(generated.Path) ||
                 !generated.Path.StartsWith("generated/", StringComparison.Ordinal) || Path.GetExtension(generated.Path) != ".cs" ||
                 generated.HintName is not { Length: > 0 and <= 1024 } || generated.HintName.Any(char.IsControl) ||
@@ -973,13 +1006,14 @@ public static class CSharpHlsRequestReaderV2
             .Any(part => part is "." or "..");
     }
     private static (bool BuildEffects, bool EdgeMetadata, bool Framework, bool Incoming)
-        InspectRequestProperties(ReadOnlySpan<byte> bytes)
+        InspectRequestProperties(ReadOnlySpan<byte> bytes, CancellationToken cancellationToken)
     {
         bool buildEffects = false, edgeMetadata = false, framework = false, incoming = false;
         var reader = new Utf8JsonReader(bytes, new JsonReaderOptions { MaxDepth = 16 });
         Stack<HashSet<string>> scopes = new();
         while (reader.Read())
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (reader.TokenType == JsonTokenType.StartObject)
                 scopes.Push(new HashSet<string>(StringComparer.Ordinal));
             else if (reader.TokenType == JsonTokenType.EndObject)

@@ -37,6 +37,54 @@ static VerificationEvidence Reseal(VerificationEvidence e) =>
     e with { EvidenceId = ImmutableVerificationEvidence.ComputeId(e) };
 
 var fixture = new Fixture();
+// The standalone frontend stages must pass the caller's cancellation token
+// through the managed scheduler and into HWIR validation.
+{
+    using var cancellation = new CancellationTokenSource();
+    var validator = new CancellationObservingValidator(cancellation);
+    var stages = new HardwareFrontendStages(fixture.Frontend, validator,
+        new CancellingManagedScheduler(cancellation));
+    try
+    {
+        await stages.ValidateAsync(fixture.Design, cancellation.Token);
+        throw new Exception("P08 assertion failed: HWIR validation ignored cancellation");
+    }
+    catch (OperationCanceledException) when (validator.ReceivedToken)
+    {
+    }
+}
+{
+    byte[] initialImage = [1, 2, 3, 4];
+    var memoryFrontend = new CapturingMemoryFrontend();
+    var scheduler = new DeferredManagedScheduler();
+    var stages = new HardwareMemoryStages(memoryFrontend, scheduler);
+    Task<HwValidationResult> pending = stages.ExtractBoundedRamAsync(fixture.Request.Binding.Source,
+        "ram", "ram-step", "clk", "read_data", initialImage, fixture.Design.Toolchain);
+    initialImage[0] = 99;
+    scheduler.Execute();
+    _ = await pending;
+    Check(memoryFrontend.InitialImage!.SequenceEqual(new byte[] { 1, 2, 3, 4 }),
+        "RAM stage must freeze caller-owned initial bytes before scheduling.");
+    Check(memoryFrontend.ReceivedToken == scheduler.ReceivedToken,
+        "RAM stage must forward scheduler cancellation token to the memory frontend.");
+
+    using var cancellation = new CancellationTokenSource();
+    var cancellingFrontend = new CapturingMemoryFrontend();
+    var cancellingScheduler = new DeferredManagedScheduler();
+    Task<HwValidationResult> cancelled = new HardwareMemoryStages(cancellingFrontend, cancellingScheduler)
+        .ExtractBoundedRamAsync(fixture.Request.Binding.Source, "ram", "ram-step", "clk", "read_data",
+            new byte[] { 1, 2, 3, 4 }, fixture.Design.Toolchain, cancellation.Token);
+    cancellation.Cancel();
+    try
+    {
+        cancellingScheduler.Execute();
+        await cancelled;
+        throw new Exception("P08 assertion failed: RAM extraction ignored cancellation.");
+    }
+    catch (OperationCanceledException) when (cancellingFrontend.ReceivedToken == cancellation.Token)
+    {
+    }
+}
 try
 {
     // Candidate research is explicitly unqualified, even for proposed intent.
@@ -505,6 +553,7 @@ sealed class Fixture : IDisposable
     public VerificationLadderResult GoodLadder { get; }
     public FakeResolver Resolver { get; }
     public FakeFrontend Frontend { get; }
+    public HwDesign Design { get; }
     public FakeBackend Backend { get; }
     public FakeLadder Ladder { get; }
     public FakeGate Gate { get; }
@@ -585,6 +634,7 @@ sealed class Fixture : IDisposable
                 [new HwOperationNode("calc", "add", ["lhs", "rhs"],
                     new HwBitVectorType(64))], [], contract)],
             toolchain, []);
+        Design = design;
         var validated = new HwValidatedDesign(design,
             new CanonicalHwirSerializer().ComputeSha256(design), []);
         const string sv = "module scalar_addw(input logic a, output logic y); assign y = a; endmodule\n";
@@ -707,6 +757,30 @@ sealed class FakeFrontend(HardwareFrontendResult result) : IHardwareFrontend
         };
     }
 }
+sealed class CancellationObservingValidator(CancellationTokenSource cancellation)
+    : IHardwareIrValidator
+{
+    public bool ReceivedToken { get; private set; }
+    public HwValidationResult Validate(HwDesign design,
+        CancellationToken cancellationToken = default)
+    {
+        ReceivedToken = cancellationToken == cancellation.Token;
+        cancellationToken.ThrowIfCancellationRequested();
+        throw new InvalidOperationException("validation should observe cancellation");
+    }
+}
+sealed class CancellingManagedScheduler(CancellationTokenSource cancellation)
+    : IManagedWorkScheduler
+{
+    public Task<T> RunCpuBoundAsync<T>(Func<CancellationToken, T> operation,
+        CancellationToken cancellationToken = default)
+    {
+        if (cancellationToken != cancellation.Token)
+            throw new InvalidOperationException("scheduler did not receive caller token");
+        cancellation.Cancel();
+        return Task.FromResult(operation(cancellationToken));
+    }
+}
 sealed class FakeValidator(HwValidationResult result) : IHardwareIrValidator
 {
     public HwValidationResult Validate(HwDesign design,
@@ -800,6 +874,43 @@ sealed class InlineManagedScheduler : IManagedWorkScheduler
     {
         cancellationToken.ThrowIfCancellationRequested();
         return Task.FromResult(operation(cancellationToken));
+    }
+}
+
+sealed class DeferredManagedScheduler : IManagedWorkScheduler
+{
+    private Func<CancellationToken, object?>? _operation;
+    private TaskCompletionSource<object?>? _completion;
+    public CancellationToken ReceivedToken { get; private set; }
+    public Task<T> RunCpuBoundAsync<T>(Func<CancellationToken, T> operation,
+        CancellationToken cancellationToken = default)
+    {
+        ReceivedToken = cancellationToken;
+        _operation = token => operation(token);
+        _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        return Await<T>(_completion.Task);
+
+        async Task<T> Await<T>(Task<object?> task) => (T)(await task)!;
+    }
+    public void Execute()
+    {
+        try { _completion!.SetResult(_operation!(ReceivedToken)); }
+        catch (Exception error) { _completion!.SetException(error); }
+    }
+}
+
+sealed class CapturingMemoryFrontend : IHardwareMemoryFrontend
+{
+    public byte[]? InitialImage { get; private set; }
+    public CancellationToken ReceivedToken { get; private set; }
+    public HwValidationResult ExtractBoundedRam(HardwareBindingSource source, string moduleName,
+        string semanticId, string clockPort, string readDataPort, ReadOnlyMemory<byte> initialBytes,
+        HwToolchainIdentity toolchain, CancellationToken cancellationToken = default)
+    {
+        ReceivedToken = cancellationToken;
+        cancellationToken.ThrowIfCancellationRequested();
+        InitialImage = initialBytes.ToArray();
+        return new(false, null, []);
     }
 }
 

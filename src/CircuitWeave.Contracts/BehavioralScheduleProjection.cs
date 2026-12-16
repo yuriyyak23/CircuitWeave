@@ -18,6 +18,9 @@ public sealed record BehavioralScheduleProjectionV1(
 {
     public required string BehavioralDigest { get; init; }
     public IReadOnlyList<string> ReturnValueIds { get; init; } = [ReturnValueId];
+    /// <summary>Maps argument SSA identities to the exact ordered formal parameter ordinal.</summary>
+    public IReadOnlyDictionary<string, int> InputArgumentOrdinals { get; init; } =
+        System.Collections.Immutable.ImmutableDictionary<string, int>.Empty;
 
     public static string OperationPrefix(string symbolDigest, string typedBodyDigest, string behavioralDigest)
     {

@@ -29,6 +29,8 @@ public sealed class HardwareCompilationCoordinator(
     IHardwareBindingEvidenceGate evidenceGate,
     IManagedWorkScheduler managedWork) : IHardwareCompilationCoordinator
 {
+    private readonly HardwareFrontendStages _frontendStages = new(frontend, validator, managedWork);
+
     public async Task<HardwareCompilationResult> CompileAsync(
         HardwareCompilationRequest request, CancellationToken cancellationToken = default)
     {
@@ -174,9 +176,8 @@ public sealed class HardwareCompilationCoordinator(
             s.Complete(current, "Exact source symbol and owned closure checked against resolver result.");
 
             current = CompilationStage.SourceAdmission;
-            HardwareFrontendResult? extracted = await managedWork.RunCpuBoundAsync(
-                ct => frontend.Extract(request.Source, request.Binding, ct),
-                cancellationToken).ConfigureAwait(false);
+            HardwareFrontendResult? extracted = await _frontendStages.ExtractAsync(
+                request.Source, request.Binding, cancellationToken).ConfigureAwait(false);
             if (extracted is null || extracted.Admission is null)
                 return s.Refuse(current, OrchestrationDiagnosticCodes.SourceRefused,
                     "Frontend admission report is missing.");
@@ -193,9 +194,8 @@ public sealed class HardwareCompilationCoordinator(
             s.Complete(current, "Source was admitted under the exact resolved symbol and language profile.");
 
             current = CompilationStage.HardwareIrValidation;
-            HwValidationResult? ir = await managedWork.RunCpuBoundAsync(
-                ct => validator.Validate(extracted.CandidateDesign, ct),
-                cancellationToken).ConfigureAwait(false);
+            HwValidationResult? ir = await _frontendStages.ValidateAsync(
+                extracted.CandidateDesign, cancellationToken).ConfigureAwait(false);
             if (ir is null)
                 return s.Refuse(current, OrchestrationDiagnosticCodes.HwirRefused,
                     "HWIR validator returned no result.");
@@ -262,9 +262,8 @@ public sealed class HardwareCompilationCoordinator(
                     return s.Refuse(current, OrchestrationDiagnosticCodes.OptimizationRefused,
                         "Pass journal disagrees with the original frozen HWIR.");
 
-                HwValidationResult? post = await managedWork.RunCpuBoundAsync(
-                    ct => validator.Validate(run.CandidateDesign, ct),
-                    cancellationToken).ConfigureAwait(false);
+                HwValidationResult? post = await _frontendStages.ValidateAsync(
+                    run.CandidateDesign, cancellationToken).ConfigureAwait(false);
                 if (post is null || !post.Accepted || post.Validated is null ||
                     post.Diagnostics is null || post.Diagnostics.Any(d =>
                         d.Severity == HwDiagnosticSeverity.Error) ||

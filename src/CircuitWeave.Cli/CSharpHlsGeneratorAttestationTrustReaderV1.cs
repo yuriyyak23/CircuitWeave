@@ -26,9 +26,14 @@ internal static class CSharpHlsGeneratorAttestationTrustReaderV1
             return false;
         }
 
-        string path = options[Names[0]];
-        string expectedSha = options[Names[1]];
-        string keyId = options[Names[2]];
+        return TryRead(options[Names[0]], options[Names[1]], options[Names[2]], out trust, out error);
+    }
+
+    internal static bool TryRead(string path, string expectedSha, string keyId,
+        out CSharpHlsGeneratorAttestationTrustV1? trust, out string? error)
+    {
+        trust = null;
+        error = null;
         if (!Path.IsPathFullyQualified(path) || Path.GetFullPath(path) != path ||
             keyId.Length is < 1 or > 128 || expectedSha.Length != 64 || !expectedSha.All(Uri.IsHexDigit))
         {
@@ -39,22 +44,32 @@ internal static class CSharpHlsGeneratorAttestationTrustReaderV1
         try
         {
             FileInfo info = new(path);
-            if (!info.Exists || info.LinkTarget is not null || info.Length is < 1 or > MaximumKeyBytes)
+            if (!info.Exists || (info.Attributes & FileAttributes.ReparsePoint) != 0 ||
+                info.Length is < 1 or > MaximumKeyBytes)
             {
                 error = "Pinned generator attestation public key must be a bounded regular non-linked file.";
                 return false;
             }
             for (DirectoryInfo? parent = info.Directory; parent is not null; parent = parent.Parent)
             {
-                if (parent.LinkTarget is not null)
+                if ((parent.Attributes & FileAttributes.ReparsePoint) != 0)
                 {
                     error = "Pinned generator attestation public-key path has a linked parent directory.";
                     return false;
                 }
             }
 
-            byte[] bytes = File.ReadAllBytes(path);
-            if (bytes.Length != info.Length || !CryptographicOperations.FixedTimeEquals(
+            using FileStream stream = new(path, FileMode.Open, FileAccess.Read, FileShare.Read,
+                bufferSize: MaximumKeyBytes, FileOptions.SequentialScan);
+            long pinnedLength = stream.Length;
+            if (pinnedLength is < 1 or > MaximumKeyBytes || pinnedLength != info.Length)
+            {
+                error = "Pinned generator attestation public key changed or exceeds its byte bound.";
+                return false;
+            }
+            byte[] bytes = new byte[(int)pinnedLength];
+            stream.ReadExactly(bytes);
+            if (stream.ReadByte() != -1 || !CryptographicOperations.FixedTimeEquals(
                     SHA256.HashData(bytes), Convert.FromHexString(expectedSha)))
             {
                 error = "Pinned generator attestation public key differs from its external SHA-256.";

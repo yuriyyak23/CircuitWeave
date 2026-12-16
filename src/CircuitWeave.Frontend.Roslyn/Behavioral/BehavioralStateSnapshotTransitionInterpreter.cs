@@ -1,3 +1,5 @@
+using System.Collections.Immutable;
+
 namespace CircuitWeave.Frontend.Roslyn.Behavioral;
 
 /// <summary>
@@ -10,30 +12,54 @@ internal static class BehavioralStateSnapshotTransitionInterpreter
     public static BehavioralStateSnapshotCommitResult TryEvaluateAndCommit(
         BehavioralFunctionBoundary function,
         IReadOnlyDictionary<string, BehavioralStateSnapshotValue> snapshot,
-        IReadOnlyList<ulong> dataArguments)
+        IReadOnlyList<ulong> dataArguments,
+        IReadOnlyDictionary<string, BehavioralMemorySnapshotValue>? memorySnapshot = null)
     {
-        BehavioralStateSnapshotEvaluationResult evaluation = TryEvaluate(function, snapshot, dataArguments);
+        BehavioralStateSnapshotEvaluationResult evaluation = TryEvaluate(function, snapshot, dataArguments, memorySnapshot);
         if (!evaluation.Accepted || evaluation.ReturnBlockId is null || evaluation.Results is null)
             return new(System.Collections.Immutable.ImmutableDictionary<string, BehavioralStateSnapshotValue>
                 .Empty.WithComparers(StringComparer.Ordinal), evaluation.RefusalReason ?? "BIR evaluation refused.");
-        return BehavioralStateSnapshotCommitter.TryCommitReturn(function, snapshot, evaluation.ReturnBlockId,
-            evaluation.Results);
+        BehavioralStateSnapshotCommitResult scalar = BehavioralStateSnapshotCommitter.TryCommitReturn(
+            function, snapshot, evaluation.ReturnBlockId, evaluation.Results);
+        return scalar.Accepted ? scalar with { MemorySnapshot = evaluation.MemorySnapshot } : scalar;
     }
 
     public static BehavioralStateSnapshotEvaluationResult TryEvaluate(
         BehavioralFunctionBoundary function,
         IReadOnlyDictionary<string, BehavioralStateSnapshotValue> snapshot,
-        IReadOnlyList<ulong> dataArguments)
+        IReadOnlyList<ulong> dataArguments,
+        IReadOnlyDictionary<string, BehavioralMemorySnapshotValue>? memorySnapshot = null)
     {
         BehavioralStateSnapshotEvaluationResult Refuse(string reason) => new(false, reason, null, null);
 
         if (function is null || snapshot is null || dataArguments is null || function.Parameters is null ||
             function.Results is null || function.StateTargets is null || function.Body?.Blocks is null ||
             function.Body.Blocks.Count is < 1 or > 64 || function.Body.BlockArguments is null ||
-            function.StateCommits is null || function.StateTargets.Count is < 1 or > 16 ||
+            function.StateCommits is null || function.StateTargets.Count > 16 ||
+            function.StateTargets.Count == 0 && function.MemoryTargets.Count == 0 ||
             function.Parameters.Count != dataArguments.Count + function.StateTargets.Count ||
             !BehavioralStateTransitionEventProjector.Project(function).Accepted)
             return Refuse("A validated typed state boundary, snapshot, and complete non-state argument vector are required.");
+
+        var memories = ImmutableDictionary.CreateBuilder<string, BehavioralMemorySnapshotValue>(StringComparer.Ordinal);
+        foreach (BehavioralMemoryRegionTarget target in function.MemoryTargets)
+        {
+            BehavioralMemorySnapshotValue value;
+            if (memorySnapshot is not null && memorySnapshot.TryGetValue(target.Id, out var supplied)) value = supplied;
+            else if (!target.InitialElements.IsDefaultOrEmpty)
+                value = new(target.BackingRegionId, target.CurrentVersion,
+                    System.Collections.Immutable.ImmutableArray.CreateRange(target.InitialElements));
+            else return Refuse("An immutable initial memory image or matching snapshot is required.");
+            if (value is null || value.BackingRegionId != target.BackingRegionId ||
+                value.Version != target.CurrentVersion ||
+                value.Elements.Length < target.ElementOffset + target.ElementCount ||
+                value.Elements.Any(bits => !FitsWidth(bits, target.ElementType.Width)) || !memories.TryAdd(target.Id, value))
+                return Refuse("A memory snapshot does not match the typed logical region, version, extent, or element width.");
+        }
+        ImmutableDictionary<string, BehavioralMemorySnapshotValue> initialMemories = memories.ToImmutable();
+        var changedAddresses = new HashSet<(string Target, int Address)>();
+        var memoryVersions = function.MemoryTargets.ToDictionary(target => target.Id, target => target.CurrentVersion,
+            StringComparer.Ordinal);
 
         int dataCount = dataArguments.Count;
         var blocks = function.Body.Blocks.ToDictionary(block => block.Id, StringComparer.Ordinal);
@@ -45,7 +71,65 @@ internal static class BehavioralStateSnapshotTransitionInterpreter
         foreach (BehavioralInstruction instruction in function.Body.Blocks.SelectMany(block => block.Instructions))
             if (instruction is null || !types.TryAdd(instruction.Result, instruction.Type))
                 return Refuse("The typed BIR contains a duplicate or malformed SSA definition.");
+        foreach (BehavioralMemoryReadOperation read in function.MemoryOperations.OfType<BehavioralMemoryReadOperation>())
+            if (!types.TryAdd(read.ResultValueId,
+                    function.MemoryTargets.Single(target => target.Id == read.TargetId).ElementType))
+                return Refuse("The typed BIR contains a duplicate memory-read SSA definition.");
         var values = new Dictionary<string, ulong>(StringComparer.Ordinal);
+        BehavioralMemoryOperation[] blockMemoryOperations = [];
+        int nextMemoryOperation = 0;
+        string? ApplyMemory(BehavioralMemoryOperation operation)
+        {
+            BehavioralMemoryRegionTarget target = function.MemoryTargets.Single(item => item.Id == operation.TargetId);
+            if (!memories.TryGetValue(operation.TargetId, out var memory) ||
+                !values.TryGetValue(operation.IndexValueId, out ulong indexBits) ||
+                indexBits >= (ulong)target.ElementCount)
+                return "A memory operation address or target is unavailable or outside the declared bounds.";
+            int address = checked((int)indexBits + target.ElementOffset);
+            if ((uint)address >= (uint)memory.Elements.Length)
+                return "A memory view address exceeds its backing region bounds.";
+            bool enabled = operation switch
+            {
+                BehavioralMemoryReadOperation { GuardValueId: { } guard } when values.TryGetValue(guard, out ulong gb) => gb != 0,
+                BehavioralMemoryReadOperation { GuardValueId: not null } => false,
+                BehavioralMemoryWriteOperation { GuardValueId: { } guard } when values.TryGetValue(guard, out ulong wb) => wb != 0,
+                BehavioralMemoryWriteOperation { GuardValueId: not null } => false,
+                _ => true
+            };
+            if (operation is BehavioralMemoryReadOperation read)
+            {
+                ulong resultBits;
+                if (!enabled)
+                {
+                    if (read.HoldValueId is null || !values.TryGetValue(read.HoldValueId, out resultBits))
+                        return "A disabled memory read requires an available explicit hold value.";
+                }
+                else if (function.MemoryTargets.Single(t => t.Id == read.TargetId).ReadDuringWrite ==
+                         CircuitWeave.Contracts.HwReadDuringWrite.NewData &&
+                         changedAddresses.Contains((read.TargetId, address)))
+                    resultBits = memories[read.TargetId].Elements[address];
+                else resultBits = initialMemories[read.TargetId].Elements[address];
+                if (!values.TryAdd(read.ResultValueId, resultBits & Mask(function.MemoryTargets.Single(t => t.Id == read.TargetId).ElementType.Width)))
+                    return "A memory read result SSA value was defined more than once.";
+            }
+            else if (operation is BehavioralMemoryWriteOperation write)
+            {
+                if (memoryVersions[write.TargetId] != write.InputVersion || write.OutputVersion != write.InputVersion + 1)
+                    return "A memory write does not match the current memory SSA version.";
+                if (enabled)
+                {
+                    if (!values.TryGetValue(write.ValueId, out ulong data))
+                        return "A memory write data value is unavailable.";
+                    var elements = memory.Elements.ToBuilder();
+                    elements[address] = data;
+                    memories[write.TargetId] = memory with { Version = write.OutputVersion, Elements = elements.ToImmutable() };
+                    changedAddresses.Add((write.TargetId, address));
+                }
+                else memories[write.TargetId] = memory with { Version = write.OutputVersion };
+                memoryVersions[write.TargetId] = write.OutputVersion;
+            }
+            return null;
+        }
         string current = function.Body.EntryBlock;
         string? predecessor = null;
 
@@ -61,8 +145,15 @@ internal static class BehavioralStateSnapshotTransitionInterpreter
                     return Refuse("A BIR phi value has no value for the selected predecessor edge.");
             }
 
+            blockMemoryOperations = function.MemoryOperations.Where(operation => operation.BlockId == block.Id)
+                .OrderBy(operation => operation.Order).ToArray();
+            nextMemoryOperation = 0;
             foreach (BehavioralInstruction instruction in block.Instructions)
             {
+                while (instruction.EffectOrder is int effectOrder && nextMemoryOperation < blockMemoryOperations.Length &&
+                       blockMemoryOperations[nextMemoryOperation].Order < effectOrder)
+                    if (ApplyMemory(blockMemoryOperations[nextMemoryOperation++]) is { } memoryError)
+                        return Refuse(memoryError);
                 var operandTypes = new List<BehavioralScalarType>(instruction.Operands.Count);
                 foreach (string operandId in instruction.Operands)
                 {
@@ -137,6 +228,10 @@ internal static class BehavioralStateSnapshotTransitionInterpreter
                     return Refuse("The selected BIR path defined an SSA value more than once.");
             }
 
+            while (nextMemoryOperation < blockMemoryOperations.Length)
+                if (ApplyMemory(blockMemoryOperations[nextMemoryOperation++]) is { } memoryError)
+                    return Refuse(memoryError);
+
             switch (block.TerminatorKind)
             {
                 case BehavioralTerminatorKind.Return:
@@ -152,7 +247,7 @@ internal static class BehavioralStateSnapshotTransitionInterpreter
                             return Refuse("A selected BIR return result is unavailable or malformed.");
                         results[ordinal] = new(ordinal, result.Type, bits);
                     }
-                    return new(true, null, block.Id, Array.AsReadOnly(results));
+                    return new(true, null, block.Id, Array.AsReadOnly(results)) { MemorySnapshot = memories.ToImmutable() };
                 }
                 case BehavioralTerminatorKind.Branch when block.TrueTarget is not null:
                     predecessor = current;

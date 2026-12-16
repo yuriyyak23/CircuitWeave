@@ -19,6 +19,21 @@ internal static class CompileServiceChecks
         }
         catch (OperationCanceledException) { }
 
+        bool invalidRequestCancelled = false;
+        try
+        {
+            using var cancelled = new CancellationTokenSource();
+            cancelled.Cancel();
+            _ = CSharpHlsRequestReaderV2.ReadForProduction("not-json"u8, "invalid", out _, cancelled.Token);
+        }
+        catch (OperationCanceledException) { invalidRequestCancelled = true; }
+        if (!invalidRequestCancelled)
+            throw new InvalidOperationException("Pre-cancelled production request parsing did not take precedence over malformed input.");
+        CSharpHlsRequestResultV2 invalidRequest = CSharpHlsRequestReaderV2.ReadForProduction(
+            "not-json"u8, "invalid", out _);
+        if (invalidRequest.Status == "Ready")
+            throw new InvalidOperationException("Uncancelled malformed production request was accepted.");
+
         CheckPublicationIndex();
 
         var plan = Plan(0, 3);
@@ -41,6 +56,11 @@ internal static class CompileServiceChecks
         }
         if (Plan(0, 0).LatencyCycles != 1 || Plan(1, 63).LatencyCycles != 64)
             throw new InvalidOperationException("Pipeline commit boundary mismatch.");
+        RefusePlan(0);
+        RefusePlan(1);
+        AcceptCopyRoot();
+        RefuseNonOperationRoot(false);
+        RefuseNonOperationRoot(true);
         try
         {
             Plan(1, 64);
@@ -191,5 +211,99 @@ internal static class CompileServiceChecks
             new("joint", "clk", HwClockEdge.Rising,
                 new("rst", HwResetKind.Synchronous, HwResetPolarity.ActiveHigh, "0"), "en", null),
             new(StringComparer.Ordinal), default, new Dictionary<string, string> { ["fast"] = "0", ["slow"] = "1" });
+    }
+
+    private static void RefusePlan(int mutation)
+    {
+        bool refusedForExpectedReason = false;
+        var type = new HwBitVectorType(1);
+        var module = new HwModule("joint", "joint",
+            [new("x", HwPortDirection.Input, type), new("fast", HwPortDirection.Output, type),
+             new("slow", HwPortDirection.Output, type)],
+            [new HwOperationNode("fast_value", "not", [mutation == 1 ? "slow_value" : "x"], type),
+             new HwOperationNode("slow_value", "not", ["x"], type),
+             new HwOutputDriveNode("d0", "fast", mutation == 0 ? "slow_value" : "fast_value"),
+             new HwOutputDriveNode("d1", "slow", "slow_value")], []);
+        var projection = new BehavioralScheduleProjectionV1("joint", "symbol", "body", ["x"],
+            [new("a", "not", "fast_value", ["x"]), new("b", "not", "slow_value", ["x"])],
+            "fast_value") { BehavioralDigest = "joint", ReturnValueIds = ["fast_value", "slow_value"] };
+        var problem = new ScheduleProblemInput("clk", 100, null,
+            [new("a", 0, 10, true, "alu", 1), new("b", 1, 10, true, "alu", 1)],
+            [],
+            [new("alu", 2, 1)]);
+        var certificate = new ScheduleCertificate(problem.ComputeDigest(),
+            [new("a", 0, "alu", 0), new("b", 0, "alu", 1)]);
+        try
+        {
+            ScheduledDatapathV1.Build(module, projection, problem, certificate,
+                new("joint", "clk", HwClockEdge.Rising,
+                    new("rst", HwResetKind.Synchronous, HwResetPolarity.ActiveHigh, "0"), "en", null),
+                new(StringComparer.Ordinal), default);
+            throw new InvalidOperationException("ScheduledDatapath accepted the physical return or operand mismatch.");
+        }
+        catch (InvalidDataException ex) when (mutation == 0 && ex.Message.Contains("different operation result", StringComparison.Ordinal) ||
+                                               mutation == 1 && ex.Message.Contains("used before its scheduled result is ready", StringComparison.Ordinal))
+        {
+            refusedForExpectedReason = true;
+        }
+        if (!refusedForExpectedReason)
+            throw new InvalidOperationException("ScheduledDatapath refused for an unrelated reason.");
+    }
+
+    private static void AcceptCopyRoot()
+    {
+        var type = new HwBitVectorType(1);
+        var module = new HwModule("copy", "copy",
+            [new("x", HwPortDirection.Input, type), new("y", HwPortDirection.Output, type),
+             new("other", HwPortDirection.Output, type)],
+            [new HwOperationNode("dummy", "not", ["x"], type),
+             new HwOutputDriveNode("copy_drive", "y", "x"),
+             new HwOutputDriveNode("other_drive", "other", "dummy")], []);
+        var projection = new BehavioralScheduleProjectionV1("copy", "symbol", "body", ["arg0"],
+            [new("dummy_op", "not", "dummy", ["x"])], "arg0")
+        {
+            BehavioralDigest = "copy",
+            ReturnValueIds = ["arg0", "dummy"],
+            InputArgumentOrdinals = System.Collections.Immutable.ImmutableDictionary<string, int>.Empty.Add("arg0", 0)
+        };
+        var problem = new ScheduleProblemInput("clk", 100, null,
+            [new("dummy_op", 0, 10, true, "alu", 1)], [], [new("alu", 1, 1)]);
+        var certificate = new ScheduleCertificate(problem.ComputeDigest(), [new("dummy_op", 0, "alu", 0)]);
+        _ = ScheduledDatapathV1.Build(module, projection, problem, certificate,
+            new("copy", "clk", HwClockEdge.Rising,
+                new("rst", HwResetKind.Synchronous, HwResetPolarity.ActiveHigh, "0"), "en", null),
+            new(StringComparer.Ordinal), default);
+    }
+
+    private static void RefuseNonOperationRoot(bool constantRoot)
+    {
+        var type = new HwBitVectorType(1);
+        var module = new HwModule("copy", "copy",
+            [new("x", HwPortDirection.Input, type), new("z", HwPortDirection.Input, type),
+             new("y", HwPortDirection.Output, type)],
+            constantRoot
+                ? [new HwOperationNode("dummy", "not", ["x"], type), new HwConstantNode("zero", type, "0"), new HwOutputDriveNode("drive", "y", "zero")]
+                : [new HwOperationNode("dummy", "not", ["x"], type), new HwOutputDriveNode("drive", "y", "z")], []);
+        var projection = new BehavioralScheduleProjectionV1("copy", "symbol", "body", ["arg0"],
+            [new("dummy_op", "not", "dummy", ["x"])], "arg0")
+        {
+            BehavioralDigest = "copy",
+            ReturnValueIds = ["arg0"],
+            InputArgumentOrdinals = System.Collections.Immutable.ImmutableDictionary<string, int>.Empty.Add("arg0", 0)
+        };
+        var problem = new ScheduleProblemInput("clk", 100, null,
+            [new("dummy_op", 0, 10, true, "alu", 1)], [], [new("alu", 1, 1)]);
+        var certificate = new ScheduleCertificate(problem.ComputeDigest(), [new("dummy_op", 0, "alu", 0)]);
+        try
+        {
+            ScheduledDatapathV1.Build(module, projection, problem, certificate,
+                new("copy", "clk", HwClockEdge.Rising,
+                    new("rst", HwResetKind.Synchronous, HwResetPolarity.ActiveHigh, "0"), "en", null),
+                new(StringComparer.Ordinal), default);
+            throw new InvalidOperationException("ScheduledDatapath accepted a root return/drive mismatch.");
+        }
+        catch (InvalidDataException ex) when (ex.Message.Contains("different operation result", StringComparison.Ordinal))
+        {
+        }
     }
 }

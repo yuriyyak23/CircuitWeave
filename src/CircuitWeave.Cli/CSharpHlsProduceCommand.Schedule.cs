@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using CircuitWeave.Contracts;
@@ -129,11 +130,26 @@ internal sealed partial class CSharpHlsCompileService
             throw new InvalidDataException("Scheduled control ports must be distinct.");
         if (sources.Count > 1)
         {
+            var inputOrdinals = new Dictionary<string, int>(StringComparer.Ordinal);
+            for (int i = 0; i < sources.Count; i++)
+            {
+                string scope = FormattableString.Invariant($"res{i}_");
+                foreach ((string argumentId, int ordinal) in sources[i].Projection!.InputArgumentOrdinals)
+                {
+                    if (ordinal < 0 || ordinal >= rootInputs[i].Length)
+                        throw new InvalidDataException("Root argument ordinal is outside its formal input list.");
+                    string portName = shared[rootInputs[i][ordinal].Name].Name;
+                    inputOrdinals.Add(scope + argumentId,
+                        ports.Where(port => port.Direction == HwPortDirection.Input)
+                            .ToList().FindIndex(port => port.Name == portName));
+                }
+            }
             projection = projection with { Operations = operations.ToArray(), InputValueIds = inputs.ToArray(),
-                ReturnValueId = returns[0], ReturnValueIds = returns.ToArray() };
+                InputArgumentOrdinals = inputOrdinals.ToImmutableDictionary(StringComparer.Ordinal) };
             design = design with { Modules = [primary with { Nodes = nodes.ToArray(), Ports = ports.ToArray(),
                 Contract = primary.Contract! with { Ports = ports.ToArray() } }] };
         }
+        projection = projection with { ReturnValueId = returns[0], ReturnValueIds = returns.ToArray() };
         var built = ScheduleProblemBuilder.BuildStraightLinePure(projection, schedule.ClockPort,
             schedule.PeriodPicoseconds, schedule.Timing, schedule.Resources);
         return new(design, projection, built.Problem ?? throw new InvalidDataException(built.Refusal), names, resets, rootBindings.AsReadOnly());

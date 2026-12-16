@@ -50,17 +50,31 @@ internal sealed record BehavioralStateEffects(IReadOnlyList<BehavioralReadState>
 
 internal enum BehavioralMemoryAliasDisposition { ProvenDisjoint, MustAlias, MayAlias, Unknown }
 internal sealed record BehavioralMemoryRegionTarget(string Id, string BackingRegionId,
-    BehavioralScalarType ElementType, int ElementCount, int ElementOffset, int CurrentVersion);
+    BehavioralScalarType ElementType, int ElementCount, int ElementOffset, int CurrentVersion)
+{
+    /// <summary>Immutable logical-region image at the input snapshot.</summary>
+    public System.Collections.Immutable.ImmutableArray<ulong> InitialElements { get; init; } = [];
+    public CircuitWeave.Contracts.HwReadDuringWrite ReadDuringWrite { get; init; } =
+        CircuitWeave.Contracts.HwReadDuringWrite.OldData;
+}
 internal sealed record BehavioralMemoryAliasProof(string LeftTargetId, string RightTargetId,
     BehavioralMemoryAliasDisposition Disposition);
 internal abstract record BehavioralMemoryOperation(int Order, string BlockId, string TargetId,
     string IndexValueId, int InputVersion);
 internal sealed record BehavioralMemoryReadOperation(int Order, string BlockId, string TargetId,
     string IndexValueId, int InputVersion, string ResultValueId)
-    : BehavioralMemoryOperation(Order, BlockId, TargetId, IndexValueId, InputVersion);
+    : BehavioralMemoryOperation(Order, BlockId, TargetId, IndexValueId, InputVersion)
+{
+    public string? GuardValueId { get; init; }
+    /// <summary>Explicit previous-output SSA value selected when GuardValueId is false.</summary>
+    public string? HoldValueId { get; init; }
+}
 internal sealed record BehavioralMemoryWriteOperation(int Order, string BlockId, string TargetId,
     string IndexValueId, int InputVersion, int OutputVersion, string ValueId)
-    : BehavioralMemoryOperation(Order, BlockId, TargetId, IndexValueId, InputVersion);
+    : BehavioralMemoryOperation(Order, BlockId, TargetId, IndexValueId, InputVersion)
+{
+    public string? GuardValueId { get; init; }
+}
 
 /// <summary>Shared expression and CFG representation with explicit effect status.</summary>
 internal sealed record BehavioralFunctionBody(string EntryBlock,
