@@ -152,6 +152,17 @@ foreach (var entry in stable.RootElement.GetProperty("artifacts").EnumerateArray
     Check(data.Length == entry.GetProperty("byteLength").GetInt64() &&
         Sha(data) == entry.GetProperty("sha256").GetString(), relative);
 }
+using var publishedIndex = JsonDocument.Parse(Artifact("csharp-hls-design-index.json"));
+var publishedIndexRoot = publishedIndex.RootElement;
+Check(publishedIndexRoot.GetProperty("schema").GetString() == CSharpHlsDesignIndexCodecV1.Schema,
+    "packed publication uses the current design-index schema");
+var locationMapBytes = Artifact(CSharpHlsRtlLocationMapCodecV1.FileName);
+var locationMap = CSharpHlsRtlLocationMapCodecV1.Read(locationMapBytes);
+Check(locationMap.SnapshotSha256 == parsed.SnapshotDigest &&
+    locationMap.CompanionSha256 == Sha(companion) && locationMap.Roots.Count == 1 &&
+    locationMap.Roots[0].RootId == publishedIndexRoot.GetProperty("roots")[0].GetProperty("rootId").GetString() &&
+    locationMap.Roots[0].Status == "Unmapped",
+    "packed v3 publication includes a canonical, identity-bound Unmapped RTL location map");
 using var design = JsonDocument.Parse(Artifact("transition.hwir.json"));
 Check(design.RootElement.GetProperty("topModule").GetString() == top, "HWIR top");
 var nodes = design.RootElement.GetProperty("modules")[0].GetProperty("nodes").EnumerateArray()

@@ -159,7 +159,6 @@ public sealed class StudioSnapshotPublisher(
                         ContentType(item.Kind), frozenBytes));
             }
         }
-
         StudioBuildState buildState = new StudioBuildState(
             StudioPublishingSchemas.BuildState, request.ProjectId, request.BuildId,
             publicationStatus,

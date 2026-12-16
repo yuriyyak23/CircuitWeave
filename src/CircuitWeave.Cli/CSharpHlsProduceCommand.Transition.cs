@@ -106,6 +106,12 @@ internal static partial class CSharpHlsProduceCommand
                 SourceHwirMappings: []);
             var index = new CSharpHlsDesignIndexV1(CSharpHlsDesignIndexCodecV1.Schema,
                 parsed.SnapshotDigest!, request.Companion.Sha256, rootId, [entry]);
+            CSharpHlsRtlLocationMapV1 locationMap = BuildRtlLocationMap(parsed.SnapshotDigest!,
+                request.Companion.Sha256, [entry]);
+            byte[] locationMapBytes = CSharpHlsRtlLocationMapCodecV1.Serialize(locationMap);
+            supplements.Add(new(CSharpHlsRtlLocationMapCodecV1.ArtifactId,
+                StudioArtifactKind.CandidateRunProvenance, CSharpHlsRtlLocationMapCodecV1.FileName,
+                locationMapBytes, Sha(locationMapBytes)));
             byte[] indexBytes = CSharpHlsDesignIndexCodecV1.Serialize(index);
             supplements.Add(new("csharp-hls-design-index", StudioArtifactKind.CandidateRunProvenance,
                 "csharp-hls-design-index.json", indexBytes, Sha(indexBytes)));
