@@ -31,7 +31,12 @@ public sealed partial class BoundedRoslynHardwareFrontend
 
     /// <summary>Infers and validates a deterministic packed layout for all scalar leaves of the selected state type.</summary>
     public PackedStateSelectionV1 InferPackedStateLayout(PackedStateSelectionV1 selector,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        InferPackedStateLayout(selector, null, cancellationToken);
+
+    /// <summary>Retain the complete SSA effect footprint plus explicitly requested observable locations.</summary>
+    public PackedStateSelectionV1 InferPackedStateLayout(PackedStateSelectionV1 selector,
+        IReadOnlySet<string>? observableFields, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(selector);
         cancellationToken.ThrowIfCancellationRequested();
@@ -64,7 +69,31 @@ public sealed partial class BoundedRoslynHardwareFrontend
             var result = AnalyzePackedState(expanded, cancellationToken);
             if (!result.Accepted)
                 throw new InvalidDataException(result.Refusal ?? "Inferred state layout was rejected by the packed-state analyzer.");
-            return expanded;
+            if (observableFields is null || result.StateSsa is not { } ssa) return expanded;
+            var required = ssa.Effects.Select(effect => effect.Location.StorageName)
+                .ToHashSet(StringComparer.Ordinal);
+            required.UnionWith(observableFields);
+            if (required.Count == 0) return expanded;
+            var selected = new List<PackedStateSliceV1>();
+            int width = 0;
+            foreach (var slice in slices)
+            {
+                if (!required.Remove(slice.FieldName)) continue;
+                selected.Add(slice with { LeastSignificantBit = width });
+                width += slice.Width;
+            }
+            if (required.Count != 0)
+                throw new InvalidDataException("A requested state location is missing from the inferred layout.");
+            if (selected.Count == slices.Count) return expanded;
+            var compact = expanded with { Fields = selected.AsReadOnly(), PackedWidth = width };
+            var projected = AnalyzePackedState(compact, cancellationToken);
+            if (!projected.Accepted || projected.StateSsa is not { } reduced ||
+                !ssa.Effects.Select(Identity).SequenceEqual(reduced.Effects.Select(Identity)))
+                throw new InvalidDataException(projected.Refusal ?? "State projection changed ordered storage effects.");
+            return compact;
+
+            static (int, int, string, PackedStateAccessKindV1) Identity(PackedStateEffectV1 effect) =>
+                (effect.Block, effect.SpanStart, effect.Location.StorageName, effect.Kind);
 
             bool Visit(INamedTypeSymbol type, string prefix, int depth)
             {

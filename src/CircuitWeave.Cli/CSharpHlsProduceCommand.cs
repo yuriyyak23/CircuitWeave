@@ -505,15 +505,7 @@ internal static partial class CSharpHlsProduceCommand
                 byte[] canonicalHwir = canonicalSerializer.Serialize(rootValidated);
                 string canonicalHwirSha256 = Sha(canonicalHwir);
                 (string Status, CSharpHlsSourceHwirMappingV1[] Rows, int Omitted) sourceHwirMap =
-                    BuildSourceHwirMappings(request, parsed, rootValidated, rootResult, canonicalHwirSha256);
-                HashSet<string> mappedSourcePaths = sourceHwirMap.Rows.Select(row => row.SourcePath)
-                    .ToHashSet(StringComparer.Ordinal);
-                Dictionary<string, (byte[] Bytes, string AssemblyName)> mappingSources = EnumerateCapturedSources(request.Snapshot)
-                    .Where(source => mappedSourcePaths.Contains(source.Path))
-                    .ToDictionary(source => source.Path,
-                        source => (Convert.FromBase64String(source.File.Base64), source.AssemblyName), StringComparer.Ordinal);
-                sourceHwirMap = CSharpHlsSourceHwirMappingValidatorV1.Validate(sourceHwirMap.Rows,
-                    sourceHwirMap.Omitted, canonicalHwir, canonicalHwirSha256, mappingSources,
+                    BuildSourceHwirMappings(request, rootValidated, rootResult.SourceMaps, canonicalHwir, canonicalHwirSha256,
                     new CSharpHlsSourceHwirRootIdentityV1(companionRoot.SourcePath,
                         companionRoot.SourceSha256, companionRoot.DeclarationStart, companionRoot.DeclarationLength,
                         rootBinding.Source.Type + "." + rootBinding.Source.Member,
@@ -943,8 +935,8 @@ internal static partial class CSharpHlsProduceCommand
     }
 
     private static (string Status, CSharpHlsSourceHwirMappingV1[] Rows, int Omitted) BuildSourceHwirMappings(
-        CSharpHlsRequestV2 request, CSharpHlsRequestResultV2 parsed,
-        HwValidatedDesign design, HardwareFrontendResult frontend, string canonicalHwirSha256)
+        CSharpHlsRequestV2 request, HwValidatedDesign design, IEnumerable<HwSourceOrigin> sourceMaps,
+        byte[] canonicalHwir, string canonicalHwirSha256, CSharpHlsSourceHwirRootIdentityV1 selectedRoot)
     {
         List<(string Kind, string Id, HwSourceOrigin? Origin)> elements = [];
         foreach (HwModule module in design.Design.Modules.OrderBy(m => m.Id, StringComparer.Ordinal))
@@ -958,7 +950,8 @@ internal static partial class CSharpHlsProduceCommand
 
         Dictionary<string, CapturedSourceEntry> sources = EnumerateCapturedSources(request.Snapshot)
             .ToDictionary(s => s.Path, StringComparer.Ordinal);
-        HashSet<HwSourceOrigin> frontendOrigins = frontend.SourceMaps.ToHashSet();
+        HashSet<HwSourceOrigin> frontendOrigins = sourceMaps.ToHashSet();
+        Dictionary<string, (byte[] Bytes, string AssemblyName)> mappingSources = new(StringComparer.Ordinal);
         Dictionary<string, (string Text, SourceText PositionText)> sourceTexts = new(StringComparer.Ordinal);
         List<CSharpHlsSourceHwirMappingV1> rows = [];
         int omitted = 0;
@@ -967,7 +960,6 @@ internal static partial class CSharpHlsProduceCommand
             if (origin is null || !frontendOrigins.Contains(origin) ||
                 !sources.TryGetValue(origin.Path, out CapturedSourceEntry? source) ||
                 !string.Equals(origin.Assembly, source.AssemblyName, StringComparison.Ordinal) ||
-                !source.File.Sha256.Equals(Sha(Convert.FromBase64String(source.File.Base64)), StringComparison.OrdinalIgnoreCase) ||
                 origin.IdentityDigest.Length != 64 || !origin.IdentityDigest.All(Uri.IsHexDigit) ||
                 origin.Role is not (HwSourceRole.Primary or HwSourceRole.DependencyBody))
             {
@@ -981,8 +973,11 @@ internal static partial class CSharpHlsProduceCommand
 
             if (!sourceTexts.TryGetValue(origin.Path, out (string Text, SourceText PositionText) capturedText))
             {
-                string decoded = PinnedRoslynCandidateInputs.DecodeUtf8Source(
-                    Convert.FromBase64String(source.File.Base64));
+                byte[] bytes = Convert.FromBase64String(source.File.Base64);
+                if (!source.File.Sha256.Equals(Sha(bytes), StringComparison.OrdinalIgnoreCase))
+                    return ("Unmapped", [], elements.Count);
+                mappingSources.Add(origin.Path, (bytes, source.AssemblyName));
+                string decoded = PinnedRoslynCandidateInputs.DecodeUtf8Source(bytes);
                 capturedText = (decoded, SourceText.From(decoded, Encoding.UTF8));
                 sourceTexts.Add(origin.Path, capturedText);
             }
@@ -1002,11 +997,13 @@ internal static partial class CSharpHlsProduceCommand
         CSharpHlsSourceHwirMappingV1[] frozen = rows.OrderBy(r => r.SourcePath, StringComparer.Ordinal)
             .ThenBy(r => r.SourceSpanStart).ThenBy(r => r.HwirElementKind, StringComparer.Ordinal)
             .ThenBy(r => r.HwirElementId, StringComparer.Ordinal).ToArray();
-        return (frozen.Length > 0 ? "Partial" : "Unmapped", frozen, omitted);
+        return CSharpHlsSourceHwirMappingValidatorV1.Validate(frozen, omitted, canonicalHwir,
+            canonicalHwirSha256, mappingSources, selectedRoot);
     }
 
     private static IReadOnlyList<StudioSupplementArtifact> CreateSourceSupplements(
-        CSharpHlsRequestV2 request, CSharpHlsRequestResultV2 parsed, IReadOnlyList<HwSourceOrigin> sourceMaps)
+        CSharpHlsRequestV2 request, CSharpHlsRequestResultV2 parsed, IReadOnlyList<HwSourceOrigin> sourceMaps,
+        PinnedRoslynMethodDeclarationV1[]? pinnedMethods = null)
     {
         IReadOnlyList<CapturedSourceEntry> capturedSources = EnumerateCapturedSources(request.Snapshot);
         Dictionary<string, CSharpHlsGeneratedSourceV1> generatedByPath =
@@ -1079,7 +1076,7 @@ internal static partial class CSharpHlsProduceCommand
             writer.WritePropertyName("symbols"); writer.WriteStartArray();
             PinnedRoslynTypeDeclarationV1[] typeDeclarations = parsed.Inputs!
                 .GetSourceTypeDeclarations().ToArray();
-            PinnedRoslynMethodDeclarationV1[] methods = parsed.Inputs.GetSourceMethodDeclarations().ToArray();
+            PinnedRoslynMethodDeclarationV1[] methods = pinnedMethods ?? parsed.Inputs.GetSourceMethodDeclarations().ToArray();
             foreach (IGrouping<string, PinnedRoslynTypeDeclarationV1> type in typeDeclarations
                 .GroupBy(d => d.AssemblyName + "\n" + d.Symbol, StringComparer.Ordinal).OrderBy(g => g.Key, StringComparer.Ordinal))
             {
@@ -1119,6 +1116,9 @@ internal static partial class CSharpHlsProduceCommand
                     string methodPrefix = method.MemberId.StartsWith("M:", StringComparison.Ordinal) && signatureStart > 2
                         ? method.MemberId[2..signatureStart] : "";
                     foreach (HwSourceOrigin origin in sourceMaps.Where(o => o.Type + "." + o.Member == methodPrefix &&
+                        o.Assembly == method.AssemblyName &&
+                        o.SpanStart is int start && o.SpanLength is int length && length > 0 &&
+                        start >= method.DeclarationSpan.Start && (long)start + length <= method.DeclarationSpan.End &&
                         string.Equals(o.Path.Replace('\\', '/'), method.RelativePath.Replace('\\', '/'), StringComparison.Ordinal) &&
                         o.Line is not null && o.Column is not null))
                         locations.Add((origin.Line!.Value, origin.Column!.Value));

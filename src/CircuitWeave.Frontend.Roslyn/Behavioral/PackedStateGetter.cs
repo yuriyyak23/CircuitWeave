@@ -49,6 +49,9 @@ internal static class PackedStateGetter
                     MethodDeclarationSyntax m => m.ExpressionBody?.Expression ?? Returned(m.Body),
                     _ => null
                 };
+                // Roslyn binds the operation to the enclosed expression for redundant parentheses.
+                while (value is ParenthesizedExpressionSyntax grouped)
+                    value = grouped.Expression;
                 if (value is null || compilation.GetSemanticModel(declaration.SyntaxTree).GetOperation(value, token)
                     is not { } op || !SymbolEqualityComparer.Default.Equals(op.Type, method.ReturnType))
                     return false;

@@ -64,9 +64,10 @@ internal static partial class CSharpHlsProduceCommand
         byte[] record = JsonSerializer.SerializeToUtf8Bytes(evidence,
             direct is null ? new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase } :
                 CSharpHlsPackedTransitionV1.Wire);
+        var packedMethods = direct is null ? null : parsed.Inputs!.GetSourceMethodDeclarations().ToArray();
         List<StudioSupplementArtifact> supplements = [
             .. captureSupplements,
-            .. CreateSourceSupplements(request, parsed, origins),
+            .. CreateSourceSupplements(request, parsed, origins, packedMethods),
             new("transition-design", StudioArtifactKind.HardwareIr, "transition.hwir.json", hwir, digest),
             new("transition-provenance", StudioArtifactKind.CandidateRunProvenance,
                 "transition-provenance.json", record, Sha(record))];
@@ -92,18 +93,40 @@ internal static partial class CSharpHlsProduceCommand
                     stateOrdinal = selection?.StateOrdinal,
                     refKind = selection?.StateRefKind.ToString()
                 }));
+            CSharpHlsSourceHwirRootIdentityV1? packedRoot = null;
+            (string Status, CSharpHlsSourceHwirMappingV1[] Rows, int Omitted) mapping = ("Unmapped", [], 0);
+            if (selection is not null && module.Origin is { Role: HwSourceRole.Primary,
+                    SpanStart: int start, SpanLength: int length } declaration &&
+                declaration.Path == selection.SourcePath && declaration.Assembly == selection.AssemblyName &&
+                writes.Count > 0 && writes.All(w => w.RootId == selection.MethodDocumentationId &&
+                    w.SymbolDigest == declaration.IdentityDigest))
+            {
+                packedRoot = new(selection.SourcePath, selection.SourceSha256, start, length,
+                    declaration.Type + "." + declaration.Member, declaration.IdentityDigest);
+                // The Studio inventory contains ordinary method declarations only. Keep other
+                // origins in canonical HWIR, but count their endpoints as omitted in this index.
+                var members = packedMethods!.Where(m => m.MemberId.StartsWith("M:", StringComparison.Ordinal)
+                        && m.MemberId.IndexOf('(') > 2)
+                    .Select(m => (m.AssemblyName, m.RelativePath.Replace('\\', '/'),
+                        m.MemberId[2..m.MemberId.IndexOf('(')])).ToHashSet();
+                var indexedOrigins = origins.Append(declaration).Where(o =>
+                    members.Contains((o.Assembly, o.Path, o.Type + "." + o.Member)));
+                mapping = BuildSourceHwirMappings(request, design, indexedOrigins, hwir, digest, packedRoot);
+            }
             var entry = new CSharpHlsDesignIndexEntryV1(rootId, "CandidateHwirPublished", "CWHLS0000",
-                "Transition HWIR candidate validated.", ram?.SymbolSha256,
+                "Transition HWIR candidate validated.", ram?.SymbolSha256 ?? packedRoot?.SymbolIdentitySha256,
                 root?.SourcePath ?? selection?.SourcePath ?? ram?.SourcePath,
                 root?.SourceSha256 ?? selection?.SourceSha256 ?? ram?.SourceSha256,
-                root?.DeclarationStart, root?.DeclarationLength, module.Name,
+                root?.DeclarationStart ?? packedRoot?.DeclarationStart,
+                root?.DeclarationLength ?? packedRoot?.DeclarationLength, module.Name,
                 "transition-design", digest, digest, design.CanonicalDigest,
                 RtlStatus: rtl is null ? "NotRun" : "CandidateOnly", RtlMapping: "Unmapped",
                 RtlArtifactId: rtl is null ? null : "transition-rtl", RtlArtifactSha256: rtlPin,
                 RtlCode: rtl is null ? "CWHLS2102" : "CWHLS0000",
                 RtlMessage: rtl is null ? "Managed RTL was not requested." : "Managed RTL candidate emitted.",
                 Diagnostics: BoundDiagnostics(design.Diagnostics, out bool truncated), DiagnosticsTruncated: truncated,
-                SourceHwirMappings: []);
+                SourceHwirMappingStatus: mapping.Status, SourceHwirMappings: mapping.Rows,
+                SourceHwirMappingsOmitted: mapping.Omitted);
             var index = new CSharpHlsDesignIndexV1(CSharpHlsDesignIndexCodecV1.Schema,
                 parsed.SnapshotDigest!, request.Companion.Sha256, rootId, [entry]);
             CSharpHlsRtlLocationMapV1 locationMap = BuildRtlLocationMap(parsed.SnapshotDigest!,
@@ -112,7 +135,7 @@ internal static partial class CSharpHlsProduceCommand
             supplements.Add(new(CSharpHlsRtlLocationMapCodecV1.ArtifactId,
                 StudioArtifactKind.CandidateRunProvenance, CSharpHlsRtlLocationMapCodecV1.FileName,
                 locationMapBytes, Sha(locationMapBytes)));
-            byte[] indexBytes = CSharpHlsDesignIndexCodecV1.Serialize(index);
+            byte[] indexBytes = CSharpHlsDesignIndexCodecV1.SerializeTransition(index);
             supplements.Add(new("csharp-hls-design-index", StudioArtifactKind.CandidateRunProvenance,
                 "csharp-hls-design-index.json", indexBytes, Sha(indexBytes)));
         }

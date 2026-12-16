@@ -250,7 +250,10 @@ public static class CSharpHlsSemanticRequestFactoryV1
             elaboration.RegisterControls is not null && elaboration.ResetBits is not null ||
             elaboration.OutputPorts is null || elaboration.OutputPorts.Count > 16)
             throw new InvalidDataException("Packed elaboration requires an empty zero-width selection and either reset '0' or explicit register controls.");
-        PackedStateSelectionV1 resolvedSelection = frontend.InferPackedStateLayout(selection, cancellationToken);
+        var observable = elaboration.OutputPorts.Keys.ToHashSet(StringComparer.Ordinal);
+        if (elaboration.RegisterControls is { } controlsByField)
+            observable.UnionWith(controlsByField.Keys);
+        PackedStateSelectionV1 resolvedSelection = frontend.InferPackedStateLayout(selection, observable, cancellationToken);
         if (resolvedSelection.Fields.Count is < 1 or > 16 || root.GenericArity != 0 ||
             root.ParameterTypes is null || (uint)resolvedSelection.StateOrdinal >= (uint)root.ParameterTypes.Count)
             throw new InvalidDataException("Inferred packed state exceeds the production transition bound or root signature.");
@@ -308,6 +311,28 @@ public static class CSharpHlsSemanticRequestFactoryV1
 
             RejectDuplicateProperties(captureSnapshot);
             RejectDuplicateProperties(contextSnapshot);
+            using var document = JsonDocument.Parse(contextSnapshot, new JsonDocumentOptions { MaxDepth = 16 });
+            if (document.RootElement.ValueKind == JsonValueKind.Object &&
+                document.RootElement.TryGetProperty("packedTransition", out _))
+            {
+                var packed = JsonSerializer.Deserialize<CSharpHlsPackedContextV1>(contextSnapshot,
+                    CSharpHlsPackedTransitionV1.Wire) ?? throw new InvalidDataException("Missing packed context.");
+                // Packed descriptors carry source pins directly. Resolve automatic layouts only
+                // against the observed snapshot and retain the validated concrete companion.
+                var checkedRequest = CreateFromCaptureSnapshot(captureSnapshot, expectedCaptureSha256,
+                    packed.ToContext(), generatorTrust, capturePinAlreadyVerified: true);
+                if (checkedRequest.Status != "Ready" || checkedRequest.RequestBytes is null)
+                    return BindRefuse(checkedRequest.Code, checkedRequest.Message);
+                using var ready = JsonDocument.Parse(checkedRequest.RequestBytes);
+                byte[] payload = ready.RootElement.GetProperty("companion").GetProperty("base64").GetBytesFromBase64();
+                var resolved = JsonSerializer.Deserialize<CSharpHlsPackedTransitionV1>(payload,
+                    CSharpHlsPackedTransitionV1.Wire) ?? throw new InvalidDataException("Missing resolved packed descriptor.");
+                byte[] bound = JsonSerializer.SerializeToUtf8Bytes(packed with { PackedTransition = resolved },
+                    CSharpHlsPackedTransitionV1.Wire);
+                if (bound.Length > MaxSemanticContextBytes)
+                    return BindRefuse("CWHLS1002", "Resolved packed context exceeds its byte budget.");
+                return new("Ready", "CWHLS2010", "Packed descriptor bound to the observed capture.", Sha256(bound), bound);
+            }
             CSharpHlsProjectCaptureResultV1? capture = JsonSerializer.Deserialize<CSharpHlsProjectCaptureResultV1>(captureSnapshot, StrictJson);
             if (capture is not null) CSharpHlsProjectCaptureV1.ValidateBuildImportClosure(capture);
             CSharpHlsSemanticRequestContextV1? context = JsonSerializer.Deserialize<CSharpHlsSemanticRequestContextV1>(contextSnapshot, StrictJson);

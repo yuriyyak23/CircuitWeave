@@ -34,7 +34,11 @@ public sealed record PinnedRoslynTypeDeclarationV1(string Symbol, string Kind,
     string RelativePath, int StartLine, int StartColumn, string AssemblyName = "");
 public sealed record PinnedRoslynMethodDeclarationV1(string ContainingType, string MemberId,
     string RelativePath, int StartLine, int StartColumn, string Kind, string Accessibility, bool IsStatic,
-    string AssemblyName = "");
+    string AssemblyName = "")
+{
+    [System.Text.Json.Serialization.JsonIgnore]
+    public Microsoft.CodeAnalysis.Text.TextSpan DeclarationSpan { get; init; }
+}
 
 /// <summary>
 /// Immutable compiler input byte snapshot for the bounded candidate-only semantic frontend.
@@ -861,7 +865,7 @@ public sealed class PinnedRoslynCandidateInputs
                     methods.Add(new(method.ContainingType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat), memberId,
                         tree.FilePath, location.StartLinePosition.Line + 1, location.StartLinePosition.Character + 1,
                         "method", method.DeclaredAccessibility.ToString().ToLowerInvariant(), method.IsStatic,
-                        compilation.AssemblyName));
+                        compilation.AssemblyName) { DeclarationSpan = syntax.Span });
                     if (methods.Count > 100_000) throw new InvalidDataException("Source method inventory exceeds 100,000 declarations.");
                 }
             }

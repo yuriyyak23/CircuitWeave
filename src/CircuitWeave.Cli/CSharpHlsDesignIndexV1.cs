@@ -47,7 +47,11 @@ public static class CSharpHlsDesignIndexCodecV1
         MaxDepth = 12
     };
 
-    public static byte[] Serialize(CSharpHlsDesignIndexV1 index)
+    public static byte[] Serialize(CSharpHlsDesignIndexV1 index) => SerializeCore(index, false);
+
+    internal static byte[] SerializeTransition(CSharpHlsDesignIndexV1 index) => SerializeCore(index, true);
+
+    private static byte[] SerializeCore(CSharpHlsDesignIndexV1 index, bool allowMappingOmission)
     {
         CSharpHlsDesignIndexV1 canonical = index with
         {
@@ -57,6 +61,17 @@ public static class CSharpHlsDesignIndexCodecV1
         };
         Validate(canonical);
         byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(canonical, Options);
+        if (bytes.Length > 2 * 1024 * 1024 && allowMappingOmission &&
+            canonical.Roots is [{ RtlMapping: "Unmapped", SourceHwirMappings.Count: > 0 } root])
+        {
+            // Optional source navigation must not displace a valid transition publication.
+            return Serialize(canonical with { Roots = [root with
+            {
+                SourceHwirMappingStatus = "Unmapped",
+                SourceHwirMappingsOmitted = root.SourceHwirMappingsOmitted + root.SourceHwirMappings.Count,
+                SourceHwirMappings = []
+            }] });
+        }
         if (bytes.Length > 2 * 1024 * 1024)
             throw new InvalidDataException("C# HLS design index exceeds 2 MiB.");
         return bytes;

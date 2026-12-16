@@ -3,6 +3,7 @@ using System.Text;
 using CircuitWeave.Contracts;
 using CircuitWeave.Frontend.Roslyn;
 using CircuitWeave.HWIR;
+using Microsoft.CodeAnalysis.Text;
 
 namespace CircuitWeave.Cli;
 
@@ -48,6 +49,7 @@ internal static class CSharpHlsSourceHwirMappingValidatorV1
         }
 
         bool selectedRootMapped = false;
+        Dictionary<string, (string Sha, SourceText Text)> files = new(StringComparer.Ordinal);
         foreach (CSharpHlsSourceHwirMappingV1 row in rows)
         {
             if (row is null || string.IsNullOrEmpty(row.SourcePath) ||
@@ -57,8 +59,19 @@ internal static class CSharpHlsSourceHwirMappingValidatorV1
                 !endpoints.TryGetValue((row.HwirElementKind, row.HwirElementId), out List<HwSourceOrigin?>? matches) ||
                 matches.Count != 1 || matches[0] is not { } origin ||
                 !capturedSources.TryGetValue(row.SourcePath, out (byte[] Bytes, string AssemblyName) source) ||
-                source.Bytes is null || !string.Equals(Sha256(source.Bytes), row.SourceSha256, StringComparison.OrdinalIgnoreCase) ||
-                !OriginMatches(row, origin, source.AssemblyName) || !SpanMatches(row, source.Bytes))
+                source.Bytes is null || !OriginMatches(row, origin, source.AssemblyName))
+                return Unmapped(rows.Count, omitted);
+
+            if (!files.TryGetValue(row.SourcePath, out var file))
+            {
+                string sha = Sha256(source.Bytes);
+                if (!string.Equals(sha, row.SourceSha256, StringComparison.OrdinalIgnoreCase))
+                    return Unmapped(rows.Count, omitted);
+                try { file = (sha, SourceText.From(PinnedRoslynCandidateInputs.DecodeUtf8Source(source.Bytes), Encoding.UTF8)); }
+                catch (DecoderFallbackException) { return Unmapped(rows.Count, omitted); }
+                files.Add(row.SourcePath, file);
+            }
+            if (!string.Equals(file.Sha, row.SourceSha256, StringComparison.OrdinalIgnoreCase) || !SpanMatches(row, file.Text))
                 return Unmapped(rows.Count, omitted);
 
             if (string.Equals(row.SourceRole, HwSourceRole.Primary.ToString(), StringComparison.Ordinal))
@@ -95,17 +108,14 @@ internal static class CSharpHlsSourceHwirMappingValidatorV1
         origin.SpanStart == row.SourceSpanStart && origin.SpanLength == row.SourceSpanLength &&
         origin.Line == row.SourceLine && origin.Column == row.SourceColumn;
 
-    private static bool SpanMatches(CSharpHlsSourceHwirMappingV1 row, byte[] sourceBytes)
+    private static bool SpanMatches(CSharpHlsSourceHwirMappingV1 row, SourceText text)
     {
-        string text;
-        try { text = PinnedRoslynCandidateInputs.DecodeUtf8Source(sourceBytes); }
-        catch (DecoderFallbackException) { return false; }
         if (row.SourceSpanStart < 0 || row.SourceSpanLength < 1 || row.SourceSpanStart > text.Length ||
             row.SourceSpanLength > text.Length - row.SourceSpanStart ||
             !CSharpHlsSourcePositionV1.Matches(text, row.SourceSpanStart, row.SourceLine, row.SourceColumn))
             return false;
 
-        string span = text.Substring(row.SourceSpanStart, row.SourceSpanLength);
+        string span = text.ToString(new TextSpan(row.SourceSpanStart, row.SourceSpanLength));
         return string.Equals(Sha256(Encoding.UTF8.GetBytes(span)), row.SourceSpanSha256,
             StringComparison.OrdinalIgnoreCase);
     }
