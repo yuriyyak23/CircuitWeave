@@ -4,6 +4,10 @@
 ## Цель
 Штатная свежая компиляция неизменённого stateful C# метода с возвращаемым значением, nested object-state, helper calls и memory до canonical HWIR, RTL и принятой публикации UIv2.
 
+## Граница реализации 16.12.2026
+
+Общая композиция scheduled roots находится в Orchestration. Для RAM, packed, explicit clocked и scheduled публикация принимает ClockedCandidate после валидации и опциональной эмиссии. Привязка исходных контрактов и адаптер публикации остаются частично в CLI. Следующий шаг AD-01/02 охватывает общий consumer и lifecycle Host. Для AD-04 два прямых выхода RAM CFG используют прежние read/hold effects. До выхода DEV-09/10 остаются общий перенос эффектов, циклы и транзакции.
+
 ## Приоритет
 
 [Стратегия 4.0 и решения AD-01–07](STRATEGY_V4.md) · [Рабочий промпт](EXECUTION_PROMPT.md) · [Очередь проверок](../../TEST_TODO.md)
@@ -25,3 +29,6 @@
 - [Согласование UIv2](09_UIV2_V2_CROSSWALK.md)
 
 Исторические аудиты и журналы доступны через [Текущее состояние](../../current/STATUS.md). Старые распределения усилий, номера циклов и количества проверок исключены из текущего плана.
+# Остаточный объём
+
+Общий scheduled маршрут и opt-in durable capture workspace подключены частично. Остаётся миграция профильных Host consumers на полный общий result contract, общий semantic graph для произвольных roots и architecture variants, повторное использование графа и cache по stage keys, а также rollback-защита доверенного workspace ledger. Эти возможности требуют production-интеграции и последующей runtime-проверки.

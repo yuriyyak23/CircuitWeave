@@ -2,6 +2,15 @@
 
 Действующие задачи приведены в [TODO](../TODO.md), критерии завершения — в [пакетах Стратегии 4.0](../roadmap/unified-refactoring/07_EXECUTION_PACKAGES.md), проверки — в [TEST_TODO](../TEST_TODO.md).
 
+## Clocked-кандидат и выходы RAM CFG · 16.12.2026
+
+- Scheduled production chain теперь проходит через CLI `AnalyzeAsync` и `HardwareVariantCompiler.CompileAsync`, готовит общий граф, затем использует retained scheduling или CIRCT, `FixedPipelinePlan.Build/Emit`, `HardwareClockedCompilation` и `PublishTransitionAsync`. Scheduled lineage сохраняется в sidecar. Scheduled reader Integration напрямую читает поля v1.
+- HardwareBridge capture получил opt-in durable ledger `CaptureEngine(directory, authorityKey, create)`, leases сроком в один час, сохранённые capture blobs, `Reopen(snapshot, capture, context)` для создания нового run без binding и `CollectUnleasedCaptures`. Ledger пока не защищает доверенную директорию от rollback и не управляет lifecycle сервиса автоматически.
+
+- В Core вызовы packed, explicit clocked, RAM и fixed pipeline проходят через HardwareClockedCompilation. Стадия закрепляет canonical HWIR до передачи в scheduler, повторно валидирует снимок и по запросу вызывает managed emitter. ClockedCandidate хранит приватные байты с SHA-256 и восстанавливает порядок портов и узлов при открытии. PublishTransitionAsync получает готовый кандидат. Контекст публикации и перевод отказов в CLI остаются в Compile Service.
+- Композиция scheduled roots, сопоставление входов, выходов и reset и вызов ScheduleProblemBuilder перенесены в HardwareSchedulingStages. В общем дереве этот код используется HardwareVariantCompiler. Ограничение выделенных ресурсов при II=1 сохранено.
+- RoslynBoundedRamMaterializer использует граф из AnalyzeResolvedMemory для двух выходов после guarded write. Ветви read/hold связываются с прежними BIR effects, масками и Memory SSA. Допустимы только два прямых возврата из одного решения после слияния записи и обхода. Это локальное расширение 1R/1W. Исполнение и эквивалентность не проверены.
+
 ## Production-интеграция
 
 - CompilePipeline использует CSharpHlsCompileService. Типизированные HardwareFrontendStages, HardwareMemoryStages и HardwareSchedulingStages в Orchestration вызываются из CLI. Отмена передаётся в frontend, scheduling и publication. RAM stage фиксирует initial image и parameter types до очереди scheduler.
@@ -12,6 +21,8 @@
 - Публикация проверяет identities и SHA артефактов до замены manifest. CandidateOnly и успешная структурная проверка не присваивают RTL независимую верификацию.
 
 ## Проверки
+
+Текущая выборочная in-memory Roslyn type compilation охватила Frontend.Abstractions (2), Frontend.Roslyn (76), Orchestration (29), CLI (83), HardwareBridge Capture (9) и выбранные Integration production files (76), без TestAccess. Это проверка компиляции перечисленных production sources, не SDK build, тесты или runtime.
 
 Выборочная компиляция Roslyn в памяти прошла для Core Contracts, HWIR, Frontend.Abstractions, Backend.Circt, Orchestration, Roslyn frontend, CLI и трёх Core test hosts. После выделения scheduling stage компилировались 2 файла Frontend.Abstractions и 24 файла Orchestration. HardwareBridge Capture и четыре contract test файла также прошли выборочную компиляцию.
 
@@ -26,5 +37,5 @@ Type compilation Studio ToolProviders (102 исходника) и Integration (7
 - Общий сервис и CompilationResult для остальных профилей, подтверждённый scalar admission.
 - Более широкие memory effects, alias и межпроцедурные эффекты, циклический CFG и FSM.
 - Functional Unit Model, физический resource sharing и constraints Host до scheduler.
-- Постоянный content-addressed workspace, межпроцессные leases, Compilation DAG и stage invalidation.
+- Доверенная anti-rollback защита ledger directory, автоматический lifecycle authority, Compilation DAG и полноценная stage invalidation.
 - Штатное подписанное наблюдение генераторов Actual8080 на квалифицированном Linux с закреплёнными входами, затем HWIR, RTL и принятие публикации UIv2.

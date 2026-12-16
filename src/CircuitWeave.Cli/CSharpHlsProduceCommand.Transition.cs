@@ -1,3 +1,4 @@
+using CircuitWeave.ToolBridge;
 using System.Text.Json;
 using CircuitWeave.Backend.Circt;
 using CircuitWeave.Contracts;
@@ -11,18 +12,34 @@ namespace CircuitWeave.Cli;
 
 internal sealed partial class CSharpHlsCompileService
 {
-    private async Task<CSharpHlsCompileResponse> PublishTransitionAsync(HwValidationResult validation, CSharpHlsTransitionV1? transition,
+    private async Task<CSharpHlsCompileResponse> CompleteTransitionAsync(HwValidationResult validation, CSharpHlsTransitionV1? transition,
         IReadOnlyList<ClockedStateWriteV1> writes, CSharpHlsRequestV2 request,
         CSharpHlsRequestResultV2 parsed, string requestSha256,
         string producerImageSha256, string producerSourceSnapshotSha256, string workspace, bool emitClocked,
         IReadOnlyList<StudioSupplementArtifact> captureSupplements, bool unifiedResult, RetainedSchedule? schedule = null,
-        IReadOnlyList<CSharpHlsScheduledRootBinding>? scheduledRoots = null)
+        IReadOnlyList<ScheduledRootBinding>? scheduledRoots = null)
     {
-        if (!validation.Accepted || validation.Validated is not { } design)
-        {
+        using var work = new BoundedManagedWorkScheduler(1);
+        var compiler = new HardwareClockedCompilation(work, new ClockedRegisterSystemVerilogEmitter().Emit);
+        var outcome = await compiler.CompileAsync(new(validation, emitClocked), _token).ConfigureAwait(false);
+        if (outcome.Candidate is not { } candidate)
             return new(2, JsonSerializer.Serialize(new { status = "Refused", code = "CWHLS2018",
-                diagnostics = validation.Diagnostics, snapshotDigest = parsed.SnapshotDigest }));
-        }
+                diagnostics = outcome.Diagnostics, snapshotDigest = parsed.SnapshotDigest }));
+        return await PublishTransitionAsync(candidate, transition, writes, request, parsed, requestSha256,
+            producerImageSha256, producerSourceSnapshotSha256, workspace, captureSupplements,
+            unifiedResult, schedule, scheduledRoots).ConfigureAwait(false);
+    }
+
+    private async Task<CSharpHlsCompileResponse> PublishTransitionAsync(ClockedCandidate candidate,
+        CSharpHlsTransitionV1? transition, IReadOnlyList<ClockedStateWriteV1> writes,
+        CSharpHlsRequestV2 request, CSharpHlsRequestResultV2 parsed, string requestSha256,
+        string producerImageSha256, string producerSourceSnapshotSha256, string workspace,
+        IReadOnlyList<StudioSupplementArtifact> captureSupplements, bool unifiedResult,
+        RetainedSchedule? schedule, IReadOnlyList<ScheduledRootBinding>? scheduledRoots, HardwareVariantResult? variant = null,
+        HardwareSemanticGraph? graph = null)
+    {
+        _token.ThrowIfCancellationRequested();
+        var design = candidate.OpenDesign();
         var direct = parsed.PackedTransition;
         var ram = parsed.RamTransition;
         string? scheduleSha256 = captureSupplements.SingleOrDefault(a => a.Id == "retained-schedule")?.Sha256;
@@ -45,12 +62,10 @@ internal sealed partial class CSharpHlsCompileService
                 Array.AsReadOnly(schedule.Resources), scheduledRoots, certificate.Assignments);
         }
         var origins = module.Nodes.Select(n => n.Origin).OfType<HwSourceOrigin>().Distinct().ToArray();
-        byte[] hwir = new CanonicalHwirSerializer().Serialize(design);
-        string digest = Sha(hwir);
-        // Managed structural emission invokes no external executable or simulator.
-        byte[]? rtl = emitClocked ? System.Text.Encoding.UTF8.GetBytes(
-            new ClockedRegisterSystemVerilogEmitter().Emit(design)) : null;
-        string? rtlPin = rtl is null ? null : Sha(rtl);
+        byte[] hwir = candidate.CopyHwir();
+        string digest = candidate.HwirSha256;
+        byte[]? rtl = candidate.CopyRtl();
+        string? rtlPin = candidate.RtlSha256;
         var evidence = new
         {
             schema = ram is not null ? "circuitweave.csharp-hls-ram-candidate/v1" :
@@ -174,6 +189,23 @@ internal sealed partial class CSharpHlsCompileService
             _ => new CompilationStageRecord(stage, CompilationStageStatus.NotRun,
                 "Outside the synchronous candidate publication.")
         }).ToArray();
+        string? lineagePin = null;
+        if (variant is not null && graph is not null)
+        {
+            var inventory = supplements.OrderBy(a => a.Id, StringComparer.Ordinal).Select(a => new { a.Id, a.Sha256 });
+            var publicationStages = variant.Stages.ForPublication(requestSha256, Sha(record),
+                "CandidateOnly/v1", Sha(JsonSerializer.SerializeToUtf8Bytes(inventory)));
+            byte[] lineage = JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                schema = "circuitweave.scheduled-lineage/v1", graph.InputsId, graph.SemanticId, graph.BirId,
+                graph.Roots, variant.ArchitectureId, variant.Values, Stages = publicationStages,
+                candidate.HwirSha256, candidate.RtlSha256, scheduleSha256, requestSha256,
+                EvidenceSha256 = Sha(record)
+            }, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+            lineagePin = Sha(lineage);
+            supplements.Add(new("scheduled-lineage", StudioArtifactKind.CandidateRunProvenance,
+                "scheduled-lineage.json", lineage, lineagePin));
+        }
         var publication = new StudioCompilerPublicationRequest("transition-" + requestSha256[..24],
             "C# transition " + (schedule?.ModuleName ?? direct?.ModuleName ?? transition?.ModuleName ?? module.Name), "transition-" + digest[..24], design,
             new HwTargetDescription(request.Target.Name, request.Target.Family, request.Target.Backend),
@@ -181,6 +213,13 @@ internal sealed partial class CSharpHlsCompileService
         string PrepareResponse(CSharpHlsCompilationResult compiled)
         {
             var receipt = compiled.Publication;
+            if (variant is not null)
+            {
+                if (variant.RequestSha256 != compiled.RequestSha256 || variant.Candidate != candidate ||
+                    lineagePin is null || compiled.ArtifactSha("scheduled-lineage") != lineagePin ||
+                    compiled.ArtifactSha("transition-provenance") != Sha(record))
+                    throw new InvalidDataException("Scheduled lineage differs from the candidate.");
+            }
             if (scheduleSha256 is not null && compiled.ArtifactSha("retained-schedule") != scheduleSha256 ||
                 constraintsSha256 is not null && compiled.ArtifactSha("schedule-constraints") != constraintsSha256 ||
                 rtlPin is not null && compiled.ArtifactSha("transition-rtl") != rtlPin)

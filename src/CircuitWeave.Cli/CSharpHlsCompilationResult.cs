@@ -1,3 +1,4 @@
+using CircuitWeave.Orchestration;
 using System.Text.Json;
 using System.Text;
 using CircuitWeave.Contracts;
@@ -7,12 +8,9 @@ using CircuitWeave.Visualization.Publishing;
 
 namespace CircuitWeave.Cli;
 
-internal sealed record CSharpHlsScheduledRootBinding(string RootId,
-    IReadOnlyList<HwPortContract> Inputs, HwPortContract Output);
-
 internal sealed record CSharpHlsScheduledArchitecture(string ProblemDigest, long PeriodPicoseconds, HwTimingContract Timing,
     IReadOnlyList<ScheduleResourceCapacity> Resources,
-    IReadOnlyList<CSharpHlsScheduledRootBinding> Roots, IReadOnlyList<ScheduleAssignment> Assignments);
+    IReadOnlyList<ScheduledRootBinding> Roots, IReadOnlyList<ScheduleAssignment> Assignments);
 
 internal sealed record CSharpHlsCompilationResult(
     StudioPublicationReceipt Publication, string RequestSha256, string SnapshotSha256,

@@ -5,7 +5,7 @@ using CircuitWeave.ToolBridge;
 
 namespace CircuitWeave.Orchestration;
 
-public sealed class HardwareSchedulingStages(IHardwareSchedulingFrontend frontend, IManagedWorkScheduler managedWork)
+public sealed partial class HardwareSchedulingStages(IHardwareSchedulingFrontend frontend, IManagedWorkScheduler managedWork)
 {
     public Task<BehavioralScheduleProjectionResult> ProjectAsync(HardwareSourceRequest request,
         HardwareBindingEntry binding, CancellationToken cancellationToken = default) =>

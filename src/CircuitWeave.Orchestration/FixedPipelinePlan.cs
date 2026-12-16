@@ -1,0 +1,224 @@
+using System.Collections.Immutable;
+using CircuitWeave.Contracts;
+using CircuitWeave.HWIR;
+using CircuitWeave.Verification.Scheduling;
+
+namespace CircuitWeave.Orchestration;
+
+/// <summary>A structural plan, without timing admission. A boundary is the edge after its zero-based cycle.</summary>
+public sealed record PipelineRegister(string SourceValue, int Boundary, HwRegisterNode Register);
+public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
+    ImmutableArray<HwOperationNode> Operations, ImmutableArray<HwConstantNode> Constants,
+    ImmutableArray<PipelineRegister> Registers, HwOutputDriveNode Output,
+    ImmutableDictionary<string, int> OperationCycles)
+{
+    public ImmutableArray<HwRomReadNode> RomReads { get; init; } = [];
+    public ImmutableArray<HwMuxNode> Multiplexers { get; init; } = [];
+    public ImmutableArray<HwOutputDriveNode> Outputs { get; init; } = [Output];
+
+    public static FixedPipelinePlan Build(HwModule module, BehavioralScheduleProjectionV1 projection,
+        ScheduleProblemInput problem, ScheduleCertificate certificate, HwSequentialClockIntent clock,
+        HashSet<string> names, CancellationToken token, IReadOnlyDictionary<string,string>? outputResets = null)
+    {
+        var check = ScheduleCertificateVerifier.Verify(problem, certificate);
+        if (!check.Feasible) throw new InvalidDataException(check.Refusal);
+        if (problem.Operations.Any(op => op.ResultLatencyCycles is not (>= 0 and <= 64) || op.RequiredResourceId is null ||
+                op.ResourceOccupancyCycles != 1) || problem.Resources.Any(r => r.IssueIntervalCycles != 1) ||
+            certificate.Assignments.Any(a => a.StartCycle >= 64) ||
+            certificate.Assignments.Select(a => (a.ResourceId, a.ResourceInstance)).Distinct().Count()
+                != certificate.Assignments.Length)
+            throw new InvalidDataException("A fixed II=1 pipeline needs dedicated combinational instances and at most 64 stages.");
+
+        var starts = certificate.Assignments.ToDictionary(a => a.OperationId, a => a.StartCycle, StringComparer.Ordinal);
+        // Model registered result latency by explicit forwarding after a single-cycle
+        // combinational implementation. This never relaxes the clock period check.
+        var ready = problem.Operations.ToDictionary(op => op.Id,
+            op => starts[op.Id] + op.ResultLatencyCycles!.Value, StringComparer.Ordinal);
+        // All outputs commit together. A registered terminal operation can finish
+        // after the last issue cycle, even when it has no scheduled consumer.
+        int latency = Math.Max(starts.Values.Max() + 1, ready.Values.Max());
+        if (latency > 64 ||
+            problem.Dependences.Any(edge => starts[edge.ConsumerId] < ready[edge.ProducerId]))
+            throw new InvalidDataException("Registered result is unavailable at the scheduled use or commit edge.");
+        var cycles = projection.Operations.ToDictionary(op => op.ResultValueId, op => starts[op.OperationId],
+            StringComparer.Ordinal);
+        var readyByValue = projection.Operations.ToDictionary(op => op.ResultValueId, op => ready[op.OperationId],
+            StringComparer.Ordinal);
+        var ops = module.Nodes.Where(n => n is HwOperationNode or HwRomReadNode or HwMuxNode)
+            .ToDictionary(n => n.Id, StringComparer.Ordinal);
+        static IReadOnlyList<string> Operands(HwNode node) => node switch
+        {
+            HwOperationNode op => op.Operands,
+            HwRomReadNode rom => [rom.Address],
+            HwMuxNode mux => [mux.Condition, mux.WhenTrue, mux.WhenFalse],
+            _ => throw new InvalidDataException("Unsupported scheduled operation.")
+        };
+        var constants = module.Nodes.OfType<HwConstantNode>().ToImmutableArray();
+        var literals = constants.Select(c => c.Id).ToHashSet(StringComparer.Ordinal);
+        var types = module.Ports.Where(p => p.Direction == HwPortDirection.Input)
+            .ToDictionary(p => p.Name, p => p.Type, StringComparer.Ordinal);
+        foreach (var op in ops.Values)
+            types.Add(op.Id, op switch
+            {
+                HwOperationNode operation => operation.ResultType,
+                HwMuxNode mux => mux.ResultType,
+                HwRomReadNode rom => rom.ResultType,
+                _ => throw new InvalidDataException("Unknown scheduled result type.")
+            });
+        foreach (var c in constants) types.Add(c.Id, c.Type);
+        var drives = module.Nodes.OfType<HwOutputDriveNode>().ToArray();
+        var inputPorts = module.Ports.Where(p => p.Direction == HwPortDirection.Input).ToArray();
+        var outputsByName = module.Ports.Where(p => p.Direction == HwPortDirection.Output).ToArray();
+        if (drives.Length is < 1 or > 16 || drives.Length != projection.ReturnValueIds.Count ||
+            outputsByName.Length != drives.Length || drives.Select(d => d.OutputPort).Distinct(StringComparer.Ordinal).Count() != drives.Length ||
+            outputResets is not null && outputResets.Count != drives.Length ||
+            module.Nodes.Count != ops.Count + constants.Length + drives.Length || cycles.Keys.Any(id => !ops.ContainsKey(id)))
+            throw new InvalidDataException("Scheduled BIR results do not map to the scalar operation graph.");
+        for (int i = 0; i < drives.Length; i++)
+        {
+            var drive = drives[i];
+            string resultValue = projection.ReturnValueIds[i];
+            if (projection.InputArgumentOrdinals.TryGetValue(resultValue, out int argumentOrdinal))
+            {
+                if (argumentOrdinal < 0 || argumentOrdinal >= inputPorts.Length)
+                    throw new InvalidDataException("Root return argument ordinal is outside its formal input list.");
+                resultValue = inputPorts[argumentOrdinal].Name;
+            }
+            if (drive.Value != resultValue)
+                throw new InvalidDataException("A scheduled output drives a different operation result than its root returns.");
+            var bits = outputResets is null ? clock.Reset?.Value : outputResets.GetValueOrDefault(drive.OutputPort);
+            if (outputsByName.Where(p => p.Name == drive.OutputPort).ToArray() is not [var port] ||
+                !types.TryGetValue(drive.Value, out var type) || type != port.Type ||
+                bits is null || bits.Length != type.Width || bits.Any(bit => bit is not ('0' or '1')))
+                throw new InvalidDataException("Each scheduled drive requires a unique typed output and matching reset bits.");
+        }
+
+        // Lowering may expand one BIR op into several casts, comparisons or shifts.
+        // Internal nodes inherit their owner's cycle, never a new independent schedule slot.
+        var roots = cycles.Keys.ToHashSet(StringComparer.Ordinal);
+        void AssignAuxiliaries(string id, int cycle)
+        {
+            foreach (string value in Operands(ops[id]))
+            {
+                if (!ops.ContainsKey(value) || roots.Contains(value)) continue;
+                if (cycles.TryGetValue(value, out int assigned))
+                {
+                    if (assigned != cycle) throw new InvalidDataException("Ambiguous auxiliary operation owner.");
+                    continue;
+                }
+                cycles.Add(value, cycle);
+                AssignAuxiliaries(value, cycle);
+            }
+        }
+        foreach (var root in roots) AssignAuxiliaries(root, cycles[root]);
+        if (cycles.Count != ops.Count) throw new InvalidDataException("Unscheduled scalar logic remains.");
+
+        var registers = ImmutableArray.CreateBuilder<PipelineRegister>();
+        var paths = new Dictionary<(string, int, string), string>();
+        string Forward(string value, int consumer, string? outputReset = null)
+        {
+            int birth = cycles.GetValueOrDefault(value);
+            if (readyByValue.TryGetValue(value, out int readyCycle) && consumer < readyCycle)
+                throw new InvalidDataException("A physical operand is used before its scheduled result is ready.");
+            if (birth > consumer) throw new InvalidDataException("An operand is used before its scheduled definition.");
+            if (literals.Contains(value)) birth = outputReset is null ? consumer : 0;
+            string signal = value;
+            for (int edge = birth; edge < consumer; edge++)
+            {
+                var type = types[value];
+                string bits = edge == consumer - 1 && outputReset is not null ? outputReset : new string('0', type.Width);
+                if (paths.TryGetValue((value, edge, bits), out var prior)) { signal = prior; continue; }
+                if (registers.Count >= 4096) throw new InvalidDataException("Forwarding register budget exceeded.");
+                var reset = clock.Reset! with { Value = bits };
+                string id = FormattableString.Invariant($"stage{edge}_r{registers.Count}");
+                while (!names.Add(id)) id += "_";
+                var reg = new HwRegisterNode(id, type, clock.ClockPort, signal, clock.EnablePort, reset,
+                    ops.GetValueOrDefault(value)?.Origin ?? module.Origin, HwRegisterEnablePolicy.ResetDominatesHold);
+                registers.Add(new(value, edge, reg));
+                paths.Add((value, edge, bits), id);
+                signal = id;
+            }
+            return signal;
+        }
+
+        var rewritten = ImmutableArray.CreateBuilder<HwOperationNode>();
+        var romReads = ImmutableArray.CreateBuilder<HwRomReadNode>();
+        foreach (var op in module.Nodes.OfType<HwOperationNode>())
+        {
+            token.ThrowIfCancellationRequested();
+            rewritten.Add(op with { Operands = op.Operands.Select(v => Forward(v, cycles[op.Id])).ToImmutableArray() });
+        }
+        foreach (var rom in module.Nodes.OfType<HwRomReadNode>())
+        {
+            token.ThrowIfCancellationRequested();
+            romReads.Add(rom with { Address = Forward(rom.Address, cycles[rom.Id]) });
+        }
+        var muxes = module.Nodes.OfType<HwMuxNode>().Select(mux => mux with
+        {
+            Condition = Forward(mux.Condition, cycles[mux.Id]),
+            WhenTrue = Forward(mux.WhenTrue, cycles[mux.Id]),
+            WhenFalse = Forward(mux.WhenFalse, cycles[mux.Id])
+        }).ToImmutableArray();
+        var outputs = drives.Select(drive => drive with
+        {
+            Value = Forward(drive.Value, latency, outputResets is null ? clock.Reset!.Value : outputResets[drive.OutputPort])
+        }).ToImmutableArray();
+        return new(certificate.ProblemDigest, latency, rewritten.ToImmutable(), constants,
+            registers.ToImmutable(), outputs[0], cycles.ToImmutableDictionary(StringComparer.Ordinal))
+        {
+            Outputs = outputs,
+            Multiplexers = muxes,
+            RomReads = romReads.ToImmutable()
+        };
+    }
+    private static HwValidationResult Refuse(string reason) =>
+        new(false, null, [new("HWI0304", HwDiagnosticSeverity.Error, reason)]);
+
+    public static HwValidationResult Emit(FixedPipelinePlan plan, HwDesign design,
+        HwSequentialClockIntent clock, string semanticId, bool singleStage, CancellationToken cancellationToken)
+    {
+        if (singleStage && plan.LatencyCycles != 1)
+            return Refuse("The current clocked HWIR profile admits one registered stage only.");
+        var module = design.Modules.Single();
+        var reset = clock.Reset!;
+        HwPortContract[] ports = [new(clock.ClockPort, HwPortDirection.Input, new(1), HwSignalKind.Clock),
+            new(reset.Signal, HwPortDirection.Input, new(1), HwSignalKind.Reset),
+            new(clock.EnablePort!, HwPortDirection.Input, new(1)), .. module.Ports];
+        HwNode[] nodes = [.. plan.Constants, .. plan.Operations, .. plan.RomReads, .. plan.Multiplexers,
+            .. plan.Registers.Select(r => r.Register), .. plan.Outputs];
+        if (!singleStage)
+        {
+            var names = ports.Select(p => p.Name).Concat(nodes.Select(n => n.Id)).ToHashSet(StringComparer.Ordinal);
+            if (!names.Add(HwClockedProfiles.ValidInput) || !names.Add(HwClockedProfiles.ValidOutput))
+                return Refuse("The schedule collides with reserved pipeline valid ports.");
+            ports = [.. ports, new(HwClockedProfiles.ValidInput, HwPortDirection.Input, new(1)),
+                new(HwClockedProfiles.ValidOutput, HwPortDirection.Output, new(1))];
+            var validNodes = new List<HwNode>();
+            string signal = HwClockedProfiles.ValidInput;
+            string Fresh(string id)
+            {
+                while (!names.Add(id)) id += "_";
+                return id;
+            }
+            for (int i = 0; i < plan.LatencyCycles; i++)
+            {
+                string next = Fresh(FormattableString.Invariant($"stage{i}_valid"));
+                validNodes.Add(new HwRegisterNode(next, new(1), clock.ClockPort, signal, clock.EnablePort,
+                    reset with { Value = "0" }, module.Origin, HwRegisterEnablePolicy.ResetDominatesHold));
+                signal = next;
+            }
+            validNodes.Add(new HwOutputDriveNode(Fresh("pipeline_valid_drive"), HwClockedProfiles.ValidOutput,
+                signal, module.Origin));
+            nodes = [.. nodes, .. validNodes];
+        }
+        var contract = new HwHardwareContract(semanticId, HwModuleKind.Clocked, ports,
+            new(plan.LatencyCycles, 1, clock.ClockPort), singleStage ? reset : reset with { Value = "" });
+        var stage = new HwModule(clock.ModuleId, clock.ModuleId, ports, nodes, [], contract, module.Origin,
+            ClockDomains: [new(clock.ClockPort, clock.Edge, reset.Signal)]);
+        var candidate = new HwDesign("hwir/v0.1", stage.Id, [stage],
+            design.Toolchain with { HardwareLanguageProfile = singleStage ? "hwp-clocked-sync-enable-v1" : HwClockedProfiles.FixedPipeline }, []);
+        return new FailClosedHardwareIrValidator().Validate(candidate, cancellationToken);
+    }
+
+}
+

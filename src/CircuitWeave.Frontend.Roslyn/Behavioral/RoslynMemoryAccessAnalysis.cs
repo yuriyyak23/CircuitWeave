@@ -101,8 +101,14 @@ public sealed partial class BoundedRoslynHardwareFrontend
 
     private static SourceMemorySsaReportV1 AnalyzeResolvedMemory(ExactRoslynMethodResolution exact,
         Compilation compilation, int parameterOrdinal, HwMemoryRegionV1 region, HwMemoryViewV1 view,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken) =>
+        AnalyzeResolvedMemory(exact, compilation, parameterOrdinal, region, view, cancellationToken, out _);
+
+    private static SourceMemorySsaReportV1 AnalyzeResolvedMemory(ExactRoslynMethodResolution exact,
+        Compilation compilation, int parameterOrdinal, HwMemoryRegionV1 region, HwMemoryViewV1 view,
+        CancellationToken cancellationToken, out ControlFlowGraph? analyzedGraph)
     {
+        analyzedGraph = null;
         static SourceMemorySsaReportV1 Refuse(string message) => RefuseMemory(message);
         try
         {
@@ -255,6 +261,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
 
             HwMemorySsaAnalysisV1 analysis = HwMemoryRegionAnalyzerV1.AnalyzeControlFlow(
                 region, [view], blocks.AsReadOnly(), "entry");
+            analyzedGraph = graph;
             return new(exact.SymbolDigest, memory.Ordinal,
                 memory.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat), region.Id,
                 "ExternallyDeclaredRegionExtent",

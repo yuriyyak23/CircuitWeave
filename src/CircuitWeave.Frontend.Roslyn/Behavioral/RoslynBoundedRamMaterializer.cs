@@ -5,6 +5,7 @@ using CircuitWeave.HWIR;
 using CircuitWeave.Frontend.Roslyn.Behavioral;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.FlowAnalysis;
 using Microsoft.CodeAnalysis.Operations;
 
 namespace CircuitWeave.Frontend.Roslyn;
@@ -77,7 +78,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 return Refuse("RAM body must be a small, single-block method with one explicit write and read/hold result.", source.Path);
             SemanticModel model = owner.Compilation.GetSemanticModel(syntax.SyntaxTree);
 
-            IfStatementSyntax? writeIf = syntax.Body.Statements.OfType<IfStatementSyntax>().SingleOrDefault();
+            IfStatementSyntax? writeIf = syntax.Body.Statements.OfType<IfStatementSyntax>().FirstOrDefault();
             if (writeIf is null || writeIf.Else is not null ||
                 model.GetOperation(writeIf, cancellationToken) is not IConditionalOperation writeConditional ||
                 writeConditional.Condition is not IParameterReferenceOperation writeEnableRef ||
@@ -92,17 +93,29 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 return Refuse("RAM write must be one `if (enable) array[address] = byteFormal` operation with no else branch.", source.Path,
                     writeIf?.SpanStart, writeIf?.Span.Length);
 
+            int depth = initialBytes.Length;
+            var region = new HwMemoryRegionV1(memory.Name, (ulong)depth);
+            var view = new HwMemoryViewV1("array", region.Id, 0, region.Extent);
+            var report = AnalyzeResolvedMemory(exact, owner.Compilation, memory.Ordinal, region, view,
+                cancellationToken, out var graph);
+            if (!report.Analysis.Accepted || graph is null)
+                return new(false, null, report.Analysis.Diagnostics);
             IParameterSymbol? readEnable = null, previousValue = null, writeValue = writeValueRef.Parameter;
             IArrayElementReferenceOperation? readElement = null;
             bool readPrecedesWrite = syntax.Body.Statements.IndexOf(writeIf) > 0;
             if (!readPrecedesWrite)
             {
-                if (syntax.Body.Statements.LastOrDefault() is not ReturnStatementSyntax returned || returned.Expression is null ||
-                    model.GetOperation(returned.Expression, cancellationToken) is not IConditionalOperation read ||
+                if (syntax.Body.Statements[1] is IfStatementSyntax)
+                {
+                    if (!TryReturnSelection(graph, writeAssignment, out var predicate, out var onTrue, out var onFalse) ||
+                        !BindSelection(predicate, onTrue, onFalse, out readEnable, out readElement, out previousValue))
+                        return Refuse("RAM return paths must select one array read or the unchanged hold value.", source.Path);
+                }
+                else if (syntax.Body.Statements.Count != 2 ||
+                    syntax.Body.Statements[1] is not ReturnStatementSyntax { Expression: { } expression } ||
+                    model.GetOperation(expression, cancellationToken) is not IConditionalOperation read ||
                     !BindRead(read, out readEnable, out readElement, out previousValue))
-                    return Refuse("RAM result must be `readEnable ? array[address] : previousByte`.", source.Path);
-                if (syntax.Body.Statements.Count != 2)
-                    return Refuse("RAM method contains an operation outside the exact guarded-write/read-result profile.", source.Path);
+                    return Refuse("RAM result must select between a guarded read and the previous byte.", source.Path);
             }
             else
             {
@@ -120,11 +133,13 @@ public sealed partial class BoundedRoslynHardwareFrontend
 
             bool BindRead(IConditionalOperation candidate, out IParameterSymbol? enable,
                 out IArrayElementReferenceOperation? element, out IParameterSymbol? previous)
+                => BindSelection(candidate.Condition, candidate.WhenTrue, candidate.WhenFalse,
+                    out enable, out element, out previous);
+
+            bool BindSelection(IOperation predicate, IOperation? readArm, IOperation? holdArm,
+                out IParameterSymbol? enable, out IArrayElementReferenceOperation? element, out IParameterSymbol? previous)
             {
                 enable = null; element = null; previous = null;
-                IOperation predicate = candidate.Condition;
-                var readArm = candidate.WhenTrue;
-                var holdArm = candidate.WhenFalse;
                 if (predicate is IUnaryOperation { OperatorKind: UnaryOperatorKind.Not,
                     OperatorMethod: null, IsLifted: false } negation)
                 {
@@ -164,7 +179,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     [readAddress, writeAddress, readEnable, writeEnableSymbol, writeValue]) ||
                 dataParameters.Any(parameter => !reserved.Add(parameter.Name)))
                 return Refuse("RAM input names collide with controls or the five bound data inputs.", source.Path);
-            int depth = initialBytes.Length;
+
             int addressWidth = System.Numerics.BitOperations.Log2((uint)depth);
             var ports = dataParameters.Select(parameter => new HwPortContract(parameter.Name,
                 HwPortDirection.Input,
@@ -186,13 +201,6 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 method.ContainingType.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat), method.Name,
                 identityDigest, HwSourceRole.Primary, line.Line + 1, line.Character + 1,
                 syntax.SpanStart, syntax.Span.Length);
-            // Both masked dynamic addresses range over the full view. The guarded write
-            // has a bypass edge: the read may observe either version after the join.
-            var region = new HwMemoryRegionV1(memory.Name, (ulong)depth);
-            var view = new HwMemoryViewV1("array", region.Id, 0, region.Extent);
-            var report = AnalyzeResolvedMemory(exact, owner.Compilation, memory.Ordinal, region, view, cancellationToken);
-            if (!report.Analysis.Accepted)
-                return new(false, null, report.Analysis.Diagnostics);
             var effects = report.Blocks.SelectMany(block => block.Accesses).ToArray();
             if (effects.Length != 2 || effects.Count(access => access.Kind == HwMemoryAccessKind.Read) != 1)
                 return Refuse("The executable RAM graph requires one guarded write and one read.", source.Path);
@@ -339,5 +347,38 @@ public sealed partial class BoundedRoslynHardwareFrontend
         {
             return Refuse(exception.Message, source?.Path);
         }
+    }
+
+    // Use the exact graph that established Memory SSA. Both return edges must
+    // belong to the same decision after the write and its bypass have joined.
+    private static bool TryReturnSelection(ControlFlowGraph graph, ISimpleAssignmentOperation write,
+        out IOperation predicate, out IOperation onTrue, out IOperation onFalse)
+    {
+        predicate = onTrue = onFalse = null!;
+        var exit = graph.Blocks[^1];
+        if (graph.Blocks.Length != 7 || graph.Blocks.Any(block => !block.IsReachable) ||
+            graph.Blocks[0].FallThroughSuccessor?.Destination is not { } writeGuard ||
+            writeGuard.ConditionKind != ControlFlowConditionKind.WhenFalse ||
+            writeGuard.FallThroughSuccessor?.Destination is not { } writeBlock ||
+            exit.Predecessors is not [var left, var right] ||
+            left.Semantics != ControlFlowBranchSemantics.Return || right.Semantics != ControlFlowBranchSemantics.Return ||
+            left.Source.Operations.Length != 0 || right.Source.Operations.Length != 0 ||
+            left.Source.Predecessors is not [var a] || right.Source.Predecessors is not [var b] ||
+            a.Source != b.Source || a.Source is not { BranchValue: { } condition } decision ||
+            decision.ConditionKind is not (ControlFlowConditionKind.WhenTrue or ControlFlowConditionKind.WhenFalse) ||
+            decision.ConditionalSuccessor?.Destination?.BranchValue is not { } taken ||
+            decision.FallThroughSuccessor?.Destination?.BranchValue is not { } other ||
+            writeGuard.ConditionalSuccessor?.Destination != decision ||
+            writeBlock.FallThroughSuccessor?.Destination != decision ||
+            writeBlock.ConditionKind != ControlFlowConditionKind.None ||
+            decision.Predecessors.Length != 2 || writeBlock.Operations.Length != 1 ||
+            graph.Blocks.SelectMany(block => block.Operations).ToArray() is not
+                [IExpressionStatementOperation { Operation: ISimpleAssignmentOperation assignment }] ||
+            assignment.Syntax.Span != write.Syntax.Span)
+            return false;
+        predicate = condition;
+        (onTrue, onFalse) = decision.ConditionKind == ControlFlowConditionKind.WhenTrue
+            ? (taken, other) : (other, taken);
+        return true;
     }
 }

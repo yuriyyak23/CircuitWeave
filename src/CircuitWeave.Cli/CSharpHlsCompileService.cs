@@ -1,3 +1,4 @@
+using CircuitWeave.Verification.Scheduling;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -296,7 +297,7 @@ internal sealed partial class CSharpHlsCompileService
                 var validation = await memoryStages.ExtractBoundedRamAsync(
                     ram.ToSource(request), request.Intent.ModuleName, request.Intent.SemanticId,
                     ram.ClockPort, ram.ReadDataPort, ram.InitialBytes, toolchain, _token).ConfigureAwait(false);
-                return await PublishTransitionAsync(validation, null, [], request, parsed, requestSha256,
+                return await CompleteTransitionAsync(validation, null, [], request, parsed, requestSha256,
                     producerImageSha256, producerSourceSnapshotSha256, inputSpec.Workspace, emit, captureSupplements, unifiedResult).ConfigureAwait(false);
             }
             if (parsed.PackedTransition is { } direct)
@@ -313,7 +314,7 @@ internal sealed partial class CSharpHlsCompileService
                     request.SourceIdentity.Repository, request.SourceIdentity.Commit, out var directWrites, _token,
                     registerControls: direct.RegisterControls, returnPort: direct.ReturnPort,
                     expectedReturnType: request.Root.ReturnType);
-                return await PublishTransitionAsync(validation, null, directWrites, request, parsed, requestSha256,
+                return await CompleteTransitionAsync(validation, null, directWrites, request, parsed, requestSha256,
                     producerImageSha256, producerSourceSnapshotSha256, inputSpec.Workspace, emit, captureSupplements, unifiedResult).ConfigureAwait(false);
             }
             byte[] companionBytes = Convert.FromBase64String(request.Companion.Base64);
@@ -359,7 +360,7 @@ internal sealed partial class CSharpHlsCompileService
                 if (isolatedRtl) throw new InvalidDataException("Prototype CIRCT isolation supports scalar requests only.");
                 var clocked = new BoundedRoslynHardwareFrontend(parsed.Inputs).ExtractClockedTransition(
                     transition, companionSet, resolution, selectedRoot.RootId, toolchain, out var writes, _token, packedState: packed);
-                return await PublishTransitionAsync(clocked, transition, writes, request, parsed, requestSha256,
+                return await CompleteTransitionAsync(clocked, transition, writes, request, parsed, requestSha256,
                     producerImageSha256, producerSourceSnapshotSha256, inputSpec.Workspace, emitClocked, captureSupplements, unifiedResult).ConfigureAwait(false);
             }
             HardwareBindingEntry binding = selectedBinding;
@@ -369,8 +370,8 @@ internal sealed partial class CSharpHlsCompileService
             {
                 using var scheduleWork = new BoundedManagedWorkScheduler(1);
                 var schedulingStages = new HardwareSchedulingStages(frontend, scheduleWork);
-                var sources = new List<BehavioralScheduleProjectionResult>
-                    { await schedulingStages.ProjectAsync(sourceRequest, binding, _token).ConfigureAwait(false) };
+                var sources = new List<ScheduleRootSource>
+                    { new(sourceRequest, binding) };
                 var roots = new HashSet<string>(StringComparer.Ordinal) { selectedRoot.RootId };
                 foreach (var additional in schedule.AdditionalResults ?? [])
                 {
@@ -382,18 +383,36 @@ internal sealed partial class CSharpHlsCompileService
                         throw new InvalidDataException("Additional result needs a distinct resolved companion with matching reset width.");
                     string selector = root.MetadataType + "." + root.Member + "(" +
                         string.Join(",", root.ParameterTypes) + "):" + root.ReturnType;
-                    sources.Add(await schedulingStages.ProjectAsync(parsed.Inputs.CreateRequest(toolchain, selector),
-                        other, _token).ConfigureAwait(false));
+                    sources.Add(new(parsed.Inputs.CreateRequest(toolchain, selector),
+                        other));
                 }
-                var graph = PrepareSchedule(sources, schedule, selectedRoot.RootId);
-                if (optional.TryGetValue("--schedule-circt", out var toolDirectory))
+                var graph = await schedulingStages.AnalyzeAsync([.. sources], _token).ConfigureAwait(false);
+                var constraints = new HardwareScheduleRequest(schedule.RequestSha256, schedule.ClockPort,
+                    schedule.ResetPort, schedule.EnablePort, schedule.OutputResetBits, schedule.PeriodPicoseconds,
+                    [.. schedule.Timing], [.. schedule.Resources], [.. schedule.AdditionalResults ?? []]);
+                bool automatic = optional.TryGetValue("--schedule-circt", out var toolDirectory);
+                async Task<ScheduleCertificate> Solve(ScheduleProblemInput problem, CancellationToken ct)
                 {
-                    if (!OperatingSystem.IsLinux() || !Path.IsPathFullyQualified(toolDirectory) ||
+                    if (!OperatingSystem.IsLinux() || !Path.IsPathFullyQualified(toolDirectory!) ||
                         !Path.IsPathFullyQualified(inputSpec.Workspace) || !Directory.Exists(inputSpec.Workspace))
                         throw new InvalidDataException("CIRCT scheduling needs a pinned Linux tool directory and absolute workspace.");
-                    var plan = await CSharpHlsScheduling.ScheduleProblemAsync(graph.Problem, toolDirectory,
-                        inputSpec.Workspace, dedicatedPipeline: true, cancellationToken: _token).ConfigureAwait(false);
-                    schedule = schedule with { Schema = "circuitweave.retained-schedule/v1", Certificate = plan.Certificate };
+                    var plan = await CSharpHlsScheduling.ScheduleProblemAsync(problem, toolDirectory!,
+                        inputSpec.Workspace, dedicatedPipeline: true, cancellationToken: ct).ConfigureAwait(false);
+                    return plan.Certificate;
+                }
+                var compiler = new HardwareVariantCompiler(schedulingStages,
+                    new HardwareClockedCompilation(scheduleWork, new ClockedRegisterSystemVerilogEmitter().Emit),
+                    automatic ? Solve : null);
+                var variant = await compiler.CompileAsync(graph, new(constraints, schedule.ModuleName,
+                    request.Intent.SemanticId, parsed.SnapshotDigest!, JsonSerializer.Serialize(request.Target),
+                    JsonSerializer.Serialize(new { request.Toolchain, producerImageSha256, producerSourceSnapshotSha256 }),
+                    "CandidateOnly", emitClocked, schedule.Certificate), _token).ConfigureAwait(false);
+                if (variant.Outcome != VariantOutcome.CandidateOnly || variant.Candidate is not { } candidate)
+                    return new(2, JsonSerializer.Serialize(new { status = "Refused", code = "CWHLS2018",
+                        diagnostics = variant.Diagnostics, snapshotDigest = parsed.SnapshotDigest }));
+                if (automatic)
+                {
+                    schedule = schedule with { Schema = "circuitweave.retained-schedule/v1", Certificate = variant.Certificate };
                     byte[] retained = JsonSerializer.SerializeToUtf8Bytes(schedule,
                         new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
                     if (retained.Length > 1024 * 1024)
@@ -402,14 +421,10 @@ internal sealed partial class CSharpHlsCompileService
                     scheduleArtifact = new("retained-schedule", StudioArtifactKind.CandidateRunProvenance,
                         "retained-schedule.json", retained, Sha(retained));
                 }
-                var datapath = ScheduledDatapathV1.Build(graph.Design.Modules.Single(), graph.Projection,
-                    graph.Problem, schedule.Certificate ?? throw new InvalidDataException("Missing schedule certificate."),
-                    schedule.Clock, graph.Names, _token, graph.Resets);
-                var pipeline = ScheduledHardwareMaterializer.Emit(datapath, graph.Design, schedule.Clock,
-                    request.Intent.SemanticId, false, _token);
-                return await PublishTransitionAsync(pipeline, null, [], request, parsed, requestSha256,
-                    producerImageSha256, producerSourceSnapshotSha256, inputSpec.Workspace, emitClocked,
-                    [.. captureSupplements, scheduleArtifact!], unifiedResult, schedule, graph.Roots).ConfigureAwait(false);
+                return await PublishTransitionAsync(candidate, null, [], request, parsed, requestSha256,
+                    producerImageSha256, producerSourceSnapshotSha256, inputSpec.Workspace,
+                    [.. captureSupplements, scheduleArtifact!], unifiedResult, schedule, variant.Roots,
+                    variant, graph).ConfigureAwait(false);
             }
             using var managedWork = new BoundedManagedWorkScheduler(1);
             var frontendStages = new HardwareFrontendStages(frontend, new FailClosedHardwareIrValidator(), managedWork);

@@ -1,0 +1,129 @@
+using System.Collections.Immutable;
+using System.Security.Cryptography;
+using System.Text;
+using CircuitWeave.Contracts;
+using CircuitWeave.HWIR;
+using CircuitWeave.ToolBridge;
+
+namespace CircuitWeave.Orchestration;
+
+public sealed record ClockedCompilationRequest(HwValidationResult Validation, bool EmitCandidateRtl);
+public sealed record ClockedCompilationOutcome(ClockedCandidate? Candidate, ImmutableArray<HwDiagnostic> Diagnostics);
+
+/// <summary>A candidate owns its exact bytes. No backend result conveys proof or publication authority.</summary>
+public sealed class ClockedCandidate
+{
+    private readonly byte[] _hwir;
+    private readonly byte[]? _rtl;
+    private readonly ImmutableArray<string> _ports;
+    private readonly ImmutableArray<string> _nodes;
+    private readonly ImmutableArray<HwDiagnostic> _diagnostics;
+    private readonly string _canonicalDigest;
+
+    internal ClockedCandidate(HwValidatedDesign design, byte[] hwir)
+    {
+        var module = design.Design.Modules.Single();
+        _ports = [.. module.Ports.Select(port => port.Name)];
+        _nodes = [.. module.Nodes.Select(node => node.Id)];
+        _diagnostics = [.. design.Diagnostics];
+        _canonicalDigest = design.CanonicalDigest;
+        _hwir = hwir;
+        HwirSha256 = Convert.ToHexStringLower(SHA256.HashData(hwir));
+    }
+
+    private ClockedCandidate(ClockedCandidate snapshot, byte[] rtl)
+    {
+        _ports = snapshot._ports;
+        _nodes = snapshot._nodes;
+        _diagnostics = snapshot._diagnostics;
+        _canonicalDigest = snapshot._canonicalDigest;
+        _hwir = snapshot._hwir;
+        HwirSha256 = snapshot.HwirSha256;
+        _rtl = rtl;
+        RtlSha256 = Convert.ToHexStringLower(SHA256.HashData(rtl));
+    }
+
+    internal ClockedCandidate WithRtl(byte[] rtl) => new(this, rtl);
+
+    public string HwirSha256 { get; }
+    public string? RtlSha256 { get; }
+    public byte[] CopyHwir() => _hwir.ToArray();
+    public byte[]? CopyRtl() => _rtl?.ToArray();
+
+    public HwValidatedDesign OpenDesign()
+    {
+        // Canonical encoding sorts ports and nodes. Preserve declaration order for
+        // the emitter, source maps and consumers without retaining mutable lists.
+        var design = new CanonicalHwirSerializer().Deserialize(_hwir);
+        var module = design.Modules.Single();
+        if (module.Contract is null || !module.Contract.Ports.SequenceEqual(module.Ports))
+            throw new InvalidDataException("Clocked contract differs from the frozen module interface.");
+        var ports = module.Ports.ToDictionary(p => p.Name, StringComparer.Ordinal);
+        var nodes = module.Nodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
+        var ordered = _ports.Select(name => ports[name]).ToArray();
+        module = module with
+        {
+            Ports = ordered,
+            Contract = module.Contract! with { Ports = ordered },
+            Nodes = _nodes.Select(id => nodes[id]).ToArray()
+        };
+        return new(design with { Modules = [module] }, _canonicalDigest, _diagnostics);
+    }
+}
+
+public sealed class HardwareClockedCompilation(IManagedWorkScheduler managedWork,
+    Func<HwValidatedDesign, string> emitSystemVerilog)
+{
+    public Task<ClockedCompilationOutcome> CompileAsync(ClockedCompilationRequest request,
+        CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        ArgumentNullException.ThrowIfNull(request);
+        var validation = request.Validation;
+        ArgumentNullException.ThrowIfNull(validation);
+        if (!validation.Accepted || validation.Validated is not { } design)
+            return Task.FromResult(new ClockedCompilationOutcome(null, [.. validation.Diagnostics]));
+
+        // Freeze before crossing the scheduler boundary. A public validation record
+        // alone is insufficient to admit an externally supplied design.
+        if (design.Design.Modules is not [{ Contract.Kind: HwModuleKind.Clocked or HwModuleKind.Memory, Instances.Count: 0 }])
+            throw new InvalidDataException("Expected a single standalone clocked module.");
+        byte[] bytes;
+        try
+        {
+            bytes = new CanonicalHwirSerializer().Serialize(design);
+        }
+        catch (HwCanonicalException error)
+        {
+            return Task.FromResult(new ClockedCompilationOutcome(null,
+                [new(error.Code, HwDiagnosticSeverity.Error, error.Message)]));
+        }
+        token.ThrowIfCancellationRequested();
+        var snapshot = new ClockedCandidate(design, bytes);
+        return managedWork.RunCpuBoundAsync(ct =>
+        {
+            ct.ThrowIfCancellationRequested();
+            HwValidatedDesign frozen;
+            try
+            {
+                frozen = snapshot.OpenDesign();
+            }
+            catch (HwCanonicalException error)
+            {
+                return new ClockedCompilationOutcome(null, [new(error.Code, HwDiagnosticSeverity.Error, error.Message)]);
+            }
+            var check = new FailClosedHardwareIrValidator().Validate(frozen.Design, ct);
+            if (!check.Accepted || check.Validated?.CanonicalDigest != frozen.CanonicalDigest)
+                return new ClockedCompilationOutcome(null, [.. check.Diagnostics]);
+            ct.ThrowIfCancellationRequested();
+            if (!request.EmitCandidateRtl)
+                return new ClockedCompilationOutcome(snapshot, [.. check.Diagnostics]);
+            var rtl = Encoding.UTF8.GetBytes(emitSystemVerilog(frozen));
+            ct.ThrowIfCancellationRequested();
+            if (rtl.Length == 0)
+                throw new InvalidDataException("Clocked emission returned an empty candidate.");
+            return new ClockedCompilationOutcome(snapshot.WithRtl(rtl),
+                [.. check.Diagnostics]);
+        }, token);
+    }
+}

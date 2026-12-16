@@ -14,6 +14,10 @@
 5. DEV-06/07/15/20. Довести замыкание compiler inputs (DEV-06, P0), определить ключи стадий и инвалидацию (DEV-15A, P0). Затем подключить постоянное хранилище и нормализованный DAG (DEV-07/15B/20, P1) к одному production-маршруту для нескольких roots.
 6. DEV-14/18/22. Развивать hardware composition и mappings после базовых semantic и architecture models.
 7. CWHLS1017 / Actual8080 ADC. Завершить квалифицированный штатный путь до canonical HWIR, RTL и принятой публикации UIv2.
+**Следующие зависимости после выделения ClockedCandidate.** Перенести в общий API привязку packed и explicit clocked к исходным методам и контекст публикации. Провести один reader через оставшиеся Host/Studio consumers с сохранением всех проверок pins. Для DEV-09/10 обобщить установленную связь CFG и Memory SSA с двух выходов read/hold на несколько эффектов, merge версий и циклическое управление. Физический лимит 1R/1W проверять при выборе реализации.
+
+**Оставшийся scope общего compiler domain.** Мигрировать остальные профильные Host consumers на полную типизированную CompilationResult без обратного преобразования в legacy-структуры. Обобщить semantic graph и архитектурные variants за текущий scheduled маршрут. Подключить повторное использование snapshot и stage cache к реальным стадиям и ключам. Для HardwareBridge определить доверенную authority и rollback-защиту workspace ledger, затем подтвердить межпроцессный lifecycle.
+
 ## Проверки и связанные задачи
 
 | Область | Открытый результат |
