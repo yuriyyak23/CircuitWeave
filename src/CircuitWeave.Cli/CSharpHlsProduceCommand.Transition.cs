@@ -15,7 +15,8 @@ internal sealed partial class CSharpHlsCompileService
         IReadOnlyList<ClockedStateWriteV1> writes, CSharpHlsRequestV2 request,
         CSharpHlsRequestResultV2 parsed, string requestSha256,
         string producerImageSha256, string producerSourceSnapshotSha256, string workspace, bool emitClocked,
-        IReadOnlyList<StudioSupplementArtifact> captureSupplements, bool unifiedResult, RetainedSchedule? schedule = null)
+        IReadOnlyList<StudioSupplementArtifact> captureSupplements, bool unifiedResult, RetainedSchedule? schedule = null,
+        IReadOnlyList<CSharpHlsScheduledRootBinding>? scheduledRoots = null)
     {
         if (!validation.Accepted || validation.Validated is not { } design)
         {
@@ -31,6 +32,17 @@ internal sealed partial class CSharpHlsCompileService
             (ram is null ? 0 : 1) != 1)
             throw new InvalidDataException("Expected one transition source.");
         var module = design.Design.Modules.Single();
+        CSharpHlsScheduledArchitecture? architecture = null;
+        if (schedule is not null)
+        {
+            if (scheduledRoots is null || schedule.Certificate is not { } certificate ||
+                module.Contract?.Timing is not { } timing ||
+                scheduledRoots.Any(root => !module.Ports.Contains(root.Output) ||
+                    root.Inputs.Any(input => !module.Ports.Contains(input))))
+                throw new InvalidDataException("Scheduled architecture disagrees with the validated pipeline.");
+            architecture = new(certificate.ProblemDigest, schedule.PeriodPicoseconds, timing,
+                Array.AsReadOnly(schedule.Resources), scheduledRoots, certificate.Assignments);
+        }
         var origins = module.Nodes.Select(n => n.Origin).OfType<HwSourceOrigin>().Distinct().ToArray();
         byte[] hwir = new CanonicalHwirSerializer().Serialize(design);
         string digest = Sha(hwir);
@@ -173,7 +185,7 @@ internal sealed partial class CSharpHlsCompileService
                 throw new InvalidDataException("Transition schedule or RTL pin differs from the publication.");
             if (unifiedResult)
                 return compiled.SerializeV1(publication, request, evidence.profileId, producerImageSha256,
-                    producerSourceSnapshotSha256);
+                    producerSourceSnapshotSha256, architecture);
             return JsonSerializer.Serialize(new { status = "CandidateOnly", code = "CWHLS0000",
                 publication = receipt.StableManifestPath, studioSnapshot = receipt.SnapshotDigest,
                 snapshotDigest = compiled.SnapshotSha256, hwirSha256 = compiled.HwirSha256,

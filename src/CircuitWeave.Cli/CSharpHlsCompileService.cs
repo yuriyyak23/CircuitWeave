@@ -376,7 +376,7 @@ internal sealed partial class CSharpHlsCompileService
                         string.Join(",", root.ParameterTypes) + "):" + root.ReturnType;
                     sources.Add(frontend.ProjectStraightLineSchedule(parsed.Inputs.CreateRequest(toolchain, selector), other, _token));
                 }
-                var graph = PrepareSchedule(sources, schedule);
+                var graph = PrepareSchedule(sources, schedule, selectedRoot.RootId);
                 if (optional.TryGetValue("--schedule-circt", out var toolDirectory))
                 {
                     if (!OperatingSystem.IsLinux() || !Path.IsPathFullyQualified(toolDirectory) ||
@@ -400,7 +400,7 @@ internal sealed partial class CSharpHlsCompileService
                     request.Intent.SemanticId, false, _token);
                 return PublishTransition(pipeline, null, [], request, parsed, requestSha256,
                     producerImageSha256, producerSourceSnapshotSha256, inputSpec.Workspace, emitClocked,
-                    [.. captureSupplements, scheduleArtifact!], unifiedResult, schedule);
+                    [.. captureSupplements, scheduleArtifact!], unifiedResult, schedule, graph.Roots);
             }
             HardwareFrontendResult result = frontend.Extract(sourceRequest, binding, _token);
             if (result.Admission.Verdict != HwAdmissionVerdict.Admitted || result.CandidateDesign is null)

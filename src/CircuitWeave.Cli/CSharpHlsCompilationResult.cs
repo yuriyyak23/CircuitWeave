@@ -1,9 +1,18 @@
 using System.Text.Json;
 using System.Text;
+using CircuitWeave.HWIR;
+using CircuitWeave.Verification.Scheduling;
 using CircuitWeave.Visualization;
 using CircuitWeave.Visualization.Publishing;
 
 namespace CircuitWeave.Cli;
+
+internal sealed record CSharpHlsScheduledRootBinding(string RootId,
+    IReadOnlyList<HwPortContract> Inputs, HwPortContract Output);
+
+internal sealed record CSharpHlsScheduledArchitecture(string ProblemDigest, long PeriodPicoseconds, HwTimingContract Timing,
+    IReadOnlyList<ScheduleResourceCapacity> Resources,
+    IReadOnlyList<CSharpHlsScheduledRootBinding> Roots, IReadOnlyList<ScheduleAssignment> Assignments);
 
 internal sealed record CSharpHlsCompilationResult(
     StudioPublicationReceipt Publication, string RequestSha256, string SnapshotSha256,
@@ -14,7 +23,8 @@ internal sealed record CSharpHlsCompilationResult(
         throw new InvalidDataException("Missing publication artifact pin: " + id);
 
     internal string SerializeV1(StudioCompilerPublicationRequest publication, CSharpHlsRequestV2 request,
-        string profile, string producerImageSha256, string producerSourceSnapshotSha256)
+        string profile, string producerImageSha256, string producerSourceSnapshotSha256,
+        CSharpHlsScheduledArchitecture? scheduledArchitecture = null)
     {
         var index = Index ?? throw new InvalidDataException("A versioned compilation result requires a design index.");
         var bytes = JsonSerializer.SerializeToUtf8Bytes(new
@@ -29,6 +39,7 @@ internal sealed record CSharpHlsCompilationResult(
             manifestSha256 = Publication.ManifestSha256, studioSnapshot = Publication.SnapshotDigest,
             publicationStatus = Publication.Status.ToString(), defaultRootId = index.DefaultRootId,
             hwirSha256 = HwirSha256, scheduleSha256 = Artifacts.SingleOrDefault(a => a.Id == "retained-schedule")?.Sha256,
+            scheduledArchitecture,
             roots = index.Roots.Select(r => new { r.RootId, r.Status, r.Code, r.SymbolIdentitySha256,
                 r.DesignArtifactId, r.DesignArtifactSha256, r.RtlStatus, r.RtlArtifactId, r.RtlArtifactSha256 }),
             stages = publication.Stages.Select(s => new { stage = s.Stage.ToString(), status = s.Status.ToString(), s.Message }),
@@ -71,13 +82,17 @@ internal static class CSharpHlsPublicationService
     {
         var selected = index.Roots.Single(r => r.RootId == index.DefaultRootId);
         if (index.SnapshotSha256 != result.SnapshotSha256 || index.CompanionSha256 != companionSha256 ||
-            selected.DesignArtifactId != hwirArtifactId || selected.CanonicalHwirSha256 != result.HwirSha256 ||
-            result.ArtifactSha("csharp-hls-design-index") != indexSha256)
+            selected.DesignArtifactId != hwirArtifactId || selected.CanonicalHwirSha256 != result.HwirSha256)
+            throw new InvalidDataException("Compilation result and published design index disagree.");
+        var artifacts = result.Artifacts.ToDictionary(a => a.Id, StringComparer.Ordinal);
+        bool Matches(string id, StudioArtifactKind kind, string? sha) =>
+            artifacts.TryGetValue(id, out var artifact) && artifact.Kind == kind && artifact.Sha256 == sha;
+        if (!Matches("csharp-hls-design-index", StudioArtifactKind.CandidateRunProvenance, indexSha256))
             throw new InvalidDataException("Compilation result and published design index disagree.");
         foreach (var root in index.Roots)
         {
-            if (root.DesignArtifactId is { } design && result.ArtifactSha(design) != root.DesignArtifactSha256 ||
-                root.RtlArtifactId is { } rtl && result.ArtifactSha(rtl) != root.RtlArtifactSha256)
+            if (root.DesignArtifactId is { } design && !Matches(design, StudioArtifactKind.HardwareIr, root.DesignArtifactSha256) ||
+                root.RtlArtifactId is { } rtl && !Matches(rtl, StudioArtifactKind.SystemVerilog, root.RtlArtifactSha256))
                 throw new InvalidDataException("Compilation result contains an unbound design or RTL artifact.");
         }
     }

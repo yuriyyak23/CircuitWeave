@@ -4,7 +4,7 @@
 
 | Направление | Реализация и проверка | Открытый результат |
 |---|---|---|
-| AD-01/02 · Core и публикация | Production CLI вызывает Compile Service. Общий издатель проверяет snapshot, companion, основной root и SHA-256 HWIR/RTL до замены manifest для обоих форматов ответа. | Core service пока находится в CLI. UIv2 consumer CompilationResult/v1 и сквозной admission остаются открыты. |
+| AD-01/02 · Core и публикация | Production CLI вызывает Compile Service. Общий издатель проверяет snapshot, companion, основной root и SHA-256 HWIR/RTL до замены manifest для обоих форматов ответа. После admission стадии повторно используют проверенный SHA-256 запроса. | Core service пока находится в CLI. UIv2 consumer CompilationResult/v1 и сквозной admission остаются открыты. |
 | AD-03/04 · Semantic и Architecture IR | Действуют профильные маршруты packed state, scalar и guarded RAM. | Общие исполняемые memory effects, interprocedural alias analysis, storage/resource model и циклический CFG. |
 | AD-05 · Scheduling | Проверяемый fixed II=1 pipeline с выделенными ресурсами и общим фронтом фиксации выходов. Проверены 1, 3 и 64 стадии, отказ на 65 стадиях, reset/enable двух выходов. | Физический resource sharing, scheduling из Host, ARCH-01/02, CIRCT и проверка RTL. |
 | AD-06/07 · Capture и инкрементальность | HardwareBridge повторно формирует request из snapshot lease. Capture копирует ограниченные блоки, вычисляет SHA-256 по скопированным байтам и учитывает отмену. В Core кеш Roslyn разделяется вызовами одного набора входов. | Постоянное content-addressed хранилище, межпроцессные leases и инвалидация стадий. |

@@ -25,10 +25,11 @@ internal sealed partial class CSharpHlsCompileService
     }
 
     private sealed record PreparedSchedule(HwDesign Design, BehavioralScheduleProjectionV1 Projection,
-        ScheduleProblemInput Problem, HashSet<string> Names, Dictionary<string,string> Resets);
+        ScheduleProblemInput Problem, HashSet<string> Names, Dictionary<string,string> Resets,
+        IReadOnlyList<CSharpHlsScheduledRootBinding> Roots);
 
     private static PreparedSchedule PrepareSchedule(List<BehavioralScheduleProjectionResult> sources,
-        RetainedSchedule schedule)
+        RetainedSchedule schedule, string selectedRootId)
     {
         var ports = new List<HwPortContract>();
         var nodes = new List<HwNode>();
@@ -37,6 +38,7 @@ internal sealed partial class CSharpHlsCompileService
         var operations = new List<BehavioralScheduleOperationV1>();
         var inputs = new List<string>();
         var returns = new List<string>();
+        var rootBindings = new List<CSharpHlsScheduledRootBinding>();
         foreach (var source in sources)
             if (source.Projection is null || source.Candidate is not { Modules: [_] })
                 throw new InvalidDataException(source.Refusal ?? "Missing admitted scheduling candidate.");
@@ -92,7 +94,9 @@ internal sealed partial class CSharpHlsCompileService
             string reset = extra?.ResetBits ?? schedule.OutputResetBits;
             if (reset.Length != output.Type.Width || !names.Add(port))
                 throw new InvalidDataException("Conflicting output name or reset width.");
-            ports.Add(output with { Name = port });
+            var outputPort = output with { Name = port };
+            ports.Add(outputPort);
+            rootBindings.Add(new(extra?.RootId ?? selectedRootId, Array.AsReadOnly(rootInputs[i]), outputPort));
             resets.Add(port, reset);
             string scope = sources.Count == 1 ? "" : FormattableString.Invariant($"res{i}_");
             string Ssa(string id) => scope + id;
@@ -132,7 +136,7 @@ internal sealed partial class CSharpHlsCompileService
         }
         var built = ScheduleProblemBuilder.BuildStraightLinePure(projection, schedule.ClockPort,
             schedule.PeriodPicoseconds, schedule.Timing, schedule.Resources);
-        return new(design, projection, built.Problem ?? throw new InvalidDataException(built.Refusal), names, resets);
+        return new(design, projection, built.Problem ?? throw new InvalidDataException(built.Refusal), names, resets, rootBindings.AsReadOnly());
     }
 
     private static RetainedSchedule? ReadSchedule(Dictionary<string, string> options, string requestSha256,

@@ -103,6 +103,10 @@ internal static class CompileServiceChecks
             }
 
             Reject(index with { CompanionSha256 = request });
+            Reject(index with { Roots = [index.Roots[0] with
+            {
+                RtlStatus = "CandidateOnly", RtlArtifactId = designId, RtlArtifactSha256 = hwirPin
+            }] });
             Reject(index with { Roots = [index.Roots[0], index.Roots[0] with
             {
                 RootId = "other", DesignArtifactSha256 = request, CanonicalHwirSha256 = request
