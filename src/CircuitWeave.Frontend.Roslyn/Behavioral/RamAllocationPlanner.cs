@@ -1,0 +1,183 @@
+using System.Collections.Immutable;
+using CircuitWeave.Frontend;
+
+namespace CircuitWeave.Frontend.Roslyn.Behavioral;
+
+/// <summary>Bind one-hot phases before HWIR exists. A retained plan is checked against
+/// the ordered SSA graph without running the grouping heuristic again.</summary>
+internal static class RamAllocationPlanner
+{
+    private sealed record Candidate(RamUnitUse Use, BehavioralScalarType Type, HashSet<string> Ancestors);
+
+    internal static RamAllocationPlan Prepare(BehavioralFunctionBoundary boundary, string pin,
+        string? opcode, RamAllocationPlan? retained, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var body = boundary.Body;
+        if (body.Blocks.Count is < 2 or > 32 || boundary.MemoryTargets.Count is < 1 or > 4 ||
+            boundary.MemoryTargets.Any(t => t.ElementOffset != 0 || t.ElementType.Width != 8 ||
+                t.ElementCount is < 2 or > 16 || !System.Numerics.BitOperations.IsPow2(t.ElementCount)) ||
+            boundary.MemoryTargets.Select(t => t.BackingRegionId).Distinct(StringComparer.Ordinal).Count() !=
+                boundary.MemoryTargets.Count)
+            throw new InvalidDataException("RAM allocation requires bounded independent register banks.");
+        var phases = body.Blocks.Select((b, i) => new RamControlPhase(b.Id, i + 1, b.TrueTarget, b.FalseTarget))
+            .ToImmutableArray();
+        var banks = boundary.MemoryTargets.Select((t, i) => new RamRegisterBank(t.Id, i, t.ElementCount))
+            .ToImmutableArray();
+        if (retained is not null && (retained.BirSha256 != pin || retained.Opcode != opcode ||
+            retained.Phases.IsDefault || !phases.SequenceEqual(retained.Phases) ||
+            retained.Banks.IsDefault || !banks.SequenceEqual(retained.Banks) || retained.Units.IsDefault))
+            throw Invalid();
+        if (opcode is null)
+        {
+            if (retained is not null && !retained.Units.IsEmpty) throw Invalid();
+            return retained ?? new(pin, null, phases, banks, []);
+        }
+        var wanted = opcode switch
+        {
+            "add" => BehavioralOpcode.Add, "sub" => BehavioralOpcode.Subtract,
+            "mul" => BehavioralOpcode.Multiply, "and" => BehavioralOpcode.BitwiseAnd,
+            "or" => BehavioralOpcode.BitwiseOr, "xor" => BehavioralOpcode.BitwiseXor,
+            _ => throw Invalid()
+        };
+        var candidates = new Dictionary<string, Candidate>(StringComparer.Ordinal);
+        var uses = new Dictionary<string, SortedSet<string>>(StringComparer.Ordinal);
+        void Use(string id, string consumer)
+        {
+            if (!uses.TryGetValue(id, out var rows)) uses.Add(id, rows = new(StringComparer.Ordinal));
+            rows.Add(consumer);
+        }
+        foreach (var phi in body.BlockArguments)
+            foreach (var value in phi.IncomingByPredecessor.Values) Use(value, phi.Id);
+        var memory = boundary.MemoryOperations.ToLookup(e => e.BlockId, StringComparer.Ordinal);
+        foreach (var phase in phases)
+        {
+            var block = body.Blocks[phase.Phase - 1];
+            var (instructions, effects, order) = TransactionBlockOrder.Create(block, memory[block.Id]);
+            // Block arguments and bank inputs cross a register. Within the block, reads
+            // depend on the address and all preceding writes to the same bank.
+            var paths = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+            var writes = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+            foreach (int position in order)
+            {
+                token.ThrowIfCancellationRequested();
+                var ancestors = new HashSet<string>(StringComparer.Ordinal);
+                void Input(string id, string destination)
+                {
+                    Use(id, destination);
+                    if (paths.TryGetValue(id, out var prior)) ancestors.UnionWith(prior);
+                }
+                if (instructions.TryGetValue(position, out var inst))
+                {
+                    foreach (string id in inst.Operands) Input(id, inst.Result);
+                    if (inst.Opcode == wanted)
+                    {
+                        if (inst.Operands is not [var left, var right] || candidates.Count >= 3500) throw Invalid();
+                        var use = new RamUnitUse(inst.Result, $"cw_alloc_{phase.Phase}_{position}", phase.Phase,
+                            left, right, null, null, []);
+                        candidates.Add(inst.Result, new(use, inst.Type, new(ancestors, StringComparer.Ordinal)));
+                        ancestors.Add(inst.Result);
+                    }
+                    paths.Add(inst.Result, ancestors);
+                    continue;
+                }
+                var effect = effects[position];
+                if (writes.TryGetValue(effect.TargetId, out var previous)) ancestors.UnionWith(previous);
+                if (effect is BehavioralMemoryWriteOperation write)
+                {
+                    string destination = $"{write.TargetId}@{write.OutputVersion}";
+                    Input(write.IndexValueId, destination);
+                    Input(write.ValueId, destination);
+                    writes[write.TargetId] = ancestors;
+                }
+                else if (effect is BehavioralMemoryReadOperation read)
+                {
+                    Input(read.IndexValueId, read.ResultValueId);
+                    paths.Add(read.ResultValueId, ancestors);
+                }
+                else throw Invalid();
+            }
+            if (block.Condition is { } condition) Use(condition, $"branch:{block.Id}");
+            foreach (string value in block.ReturnValues) Use(value, "cw_result");
+        }
+        if (candidates.Count < 2 || candidates.Values.Select(c => (c.Type.Width, c.Type.IsSigned)).Distinct().Count() != 1)
+            throw new InvalidDataException("Sharing requires compatible operations in different FSM phases.");
+
+        var selected = new HashSet<string>(StringComparer.Ordinal);
+        var dependencies = new HashSet<string>(StringComparer.Ordinal);
+        var groups = new List<List<Candidate>>();
+        if (retained is null)
+        {
+            // One operation per phase per unit. All selected operations must form an
+            // antichain, including across units, to exclude combinational feedback.
+            var rows = candidates.Values.GroupBy(c => c.Use.Phase).OrderBy(g => g.Key)
+                .Select(g => g.ToArray()).ToArray();
+            int width = rows.Max(row => row.Length);
+            for (int i = 0; i < width; i++)
+            {
+                token.ThrowIfCancellationRequested();
+                var group = rows.Where(row => i < row.Length).Select(row => row[i])
+                    .Where(c => !dependencies.Contains(c.Use.Result) && !c.Ancestors.Overlaps(selected)).ToList();
+                if (group.Count < 2) continue;
+                foreach (var c in group)
+                {
+                    selected.Add(c.Use.Result);
+                    dependencies.UnionWith(c.Ancestors);
+                }
+                groups.Add(group);
+            }
+        }
+        else
+        {
+            foreach (var unit in retained.Units)
+            {
+                token.ThrowIfCancellationRequested();
+                if (unit is null || unit.Uses.IsDefault || unit.Uses.Length < 2 || unit.Uses.Length > phases.Length)
+                    throw Invalid();
+                var group = new List<Candidate>();
+                foreach (var use in unit.Uses)
+                {
+                    if (use?.Result is null || !candidates.TryGetValue(use.Result, out var c) ||
+                        !selected.Add(use.Result) || dependencies.Contains(use.Result) || c.Ancestors.Overlaps(selected) ||
+                        group.Count > 0 && group[^1].Use.Phase >= c.Use.Phase) throw Invalid();
+                    dependencies.UnionWith(c.Ancestors);
+                    group.Add(c);
+                }
+                groups.Add(group);
+            }
+        }
+        if (groups.Count == 0) throw new InvalidDataException("No independent cross-phase pair for requested RAM unit.");
+        var units = groups.Select((group, i) =>
+        {
+            string prefix = groups.Count == 1 ? "cw_ram_share_operand_" : $"cw_ram_share_operand_{i}_";
+            var type = group[0].Type;
+            return new RamSharedUnit(i == 0 ? "cw_ram_shared_fu" : $"cw_ram_shared_fu_{i}", type.Width, type.IsSigned,
+                [.. group.Select((c, j) => c.Use with
+                {
+                    LeftMux = j == 0 ? null : $"{prefix}0_{j}",
+                    RightMux = j == 0 ? null : $"{prefix}1_{j}",
+                    Consumers = uses.TryGetValue(c.Use.Result, out var consumers) ? [.. consumers] : []
+                })]);
+        }).ToImmutableArray();
+        if (retained is not null)
+        {
+            for (int i = 0; i < units.Length; i++)
+            {
+                var saved = retained.Units[i];
+                if (saved with { Uses = units[i].Uses } != units[i]) throw Invalid();
+                for (int j = 0; j < saved.Uses.Length; j++)
+                {
+                    var expected = units[i].Uses[j];
+                    var actual = saved.Uses[j];
+                    if (actual.Consumers.IsDefault || !actual.Consumers.SequenceEqual(expected.Consumers) ||
+                        actual with { Consumers = expected.Consumers } != expected) throw Invalid();
+                }
+            }
+            return retained;
+        }
+        return new(pin, opcode, phases, banks, units);
+    }
+
+    private static InvalidDataException Invalid() =>
+        new("RAM allocation differs from the pinned BIR, bank layout or independent phase assignments.");
+}

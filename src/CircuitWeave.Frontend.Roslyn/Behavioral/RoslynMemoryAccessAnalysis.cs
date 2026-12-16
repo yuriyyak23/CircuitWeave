@@ -59,7 +59,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
     }
 
     /// <summary>
-    /// Extracts constant and masked byte accesses from one pinned method into a bounded acyclic CFG.
+    /// Extracts bounded byte accesses and loop-carried memory versions from one pinned CFG.
     /// It reports memory versions and join phis while leaving hardware admission closed.
     /// </summary>
     public SourceMemorySsaReportV1 AnalyzeMemorySsa(HardwareBindingSource source,
@@ -200,6 +200,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
             if (sourceBlocks.Length + (explicitEntry ? 1 : 0) + (explicitExit ? 1 : 0) > 64)
                 return Refuse("The explicit memory CFG exceeds its block budget.");
             if (explicitEntry) blocks.Add(new("entry", [], [ids[first]], []));
+            var localMasks = LocalIndexMasks(sourceBlocks, first, successors, cancellationToken);
             int budget = 8192;
             foreach (BasicBlock block in sourceBlocks)
             {
@@ -218,6 +219,9 @@ public sealed partial class BoundedRoslynHardwareFrontend
                         if (index < 0 || (ulong)index >= view.Extent) return false;
                         offset = (ulong)index;
                     }
+                    else if (localMasks.TryGetValue(address, out uint possible) &&
+                             possible <= int.MaxValue && possible < view.Extent)
+                        length = (ulong)possible + 1;
                     else if (TryMaskedAddress(address, view.Extent, out _, out var mask))
                         length = (ulong)mask + 1;
                     else return false;
@@ -235,7 +239,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     switch (operation)
                     {
                         case ISimpleAssignmentOperation { IsRef: false, Target: IArrayElementReferenceOperation target } write:
-                            // Access admits only side-effect-free constants and masked formals.
+                            // Admitted addresses are side-effect-free. The store follows all RHS effects.
                             return Visit(write.Value, depth + 1) && Access(target, HwMemoryAccessKind.Write);
                         case IArrayElementReferenceOperation read:
                             return Access(read, HwMemoryAccessKind.Read);
@@ -256,6 +260,13 @@ public sealed partial class BoundedRoslynHardwareFrontend
                                 increment.Type?.SpecialType == SpecialType.System_Int32:
                         case IVariableDeclarationGroupOperation or IVariableDeclarationOperation or IVariableInitializerOperation:
                         case IExpressionStatementOperation or IReturnOperation or IParenthesizedOperation or ILiteralOperation:
+                        // Match the scalar lowerer for built-in constant-expression narrowing
+                        // (e.g. byte initializers). Roslyn does not mark these as numeric.
+                        case IConversionOperation { IsImplicit: true, IsChecked: false, OperatorMethod: null,
+                            Conversion: { Exists: true, IsUserDefined: false, IsNumeric: false },
+                            ConstantValue: { HasValue: true, Value: not null },
+                            Operand: ILiteralOperation { Type.SpecialType: SpecialType.System_Int32 } } literal
+                            when Behavioral.RoslynBehavioralScalarBuilder.ScalarType(literal.Type!) is { IsBoolean: false }:
                         case IConversionOperation { OperatorMethod: null, IsChecked: false } conversion
                             when conversion.Conversion.IsIdentity || conversion.Conversion.IsNumeric:
                         case IBinaryOperation { OperatorMethod: null, IsChecked: false, IsLifted: false } binary

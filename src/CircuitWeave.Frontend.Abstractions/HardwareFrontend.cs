@@ -49,7 +49,10 @@ public interface IHardwareMemoryFrontend
 }
 
 /// <summary>A source analysis either resolves a legacy RAM candidate or admits a deferred FSM plan.</summary>
-public sealed record HardwareRamAnalysis(HwValidationResult Validation, HardwareRamFsmPlan? Fsm = null);
+public sealed record HardwareRamAnalysis(HwValidationResult Validation, HardwareRamFsmPlan? Fsm = null)
+{
+    public RamAllocationPlan? RetainedAllocation { get; init; }
+}
 
 /// <summary>A reusable lowering capability over one admitted behavioral boundary.</summary>
 public sealed class HardwareRamFsmPlan
@@ -57,6 +60,22 @@ public sealed class HardwareRamFsmPlan
     private readonly Func<string?, CancellationToken, HwValidationResult> build;
 
     public IRamTransactionState? ReferenceState { get; init; }
+    private readonly Func<string?, CancellationToken, RamMaterialization>? lowerWithPlan;
+
+    public HardwareRamFsmPlan(string pin, IRamTransactionState reference,
+        Func<string?, CancellationToken, RamMaterialization> lower)
+        : this(pin, (opcode, token) => lower(opcode, token).Validation)
+    {
+        if (reference.BirSha256 != pin) throw new InvalidDataException("Reference and plan BIR pins differ.");
+        ReferenceState = reference;
+        lowerWithPlan = lower ?? throw new ArgumentNullException(nameof(lower));
+    }
+
+    public RamMaterialization MaterializeWithPlan(string? opcode, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        return lowerWithPlan?.Invoke(opcode, token) ?? new(build(opcode, token), null);
+    }
     public string? BirSha256 { get; }
 
     public HardwareRamFsmPlan(Func<CancellationToken, HwValidationResult> materialize)

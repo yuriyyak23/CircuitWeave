@@ -18,6 +18,7 @@ public sealed record MemoryBirCheckpointResult(HwValidationResult Validation, Co
     public string? BirCheckpointSha256 { get; init; }
     public string? BirSha256 { get; init; }
     public string? ArchitectureCheckpointSha256 { get; init; }
+    public RamAllocationPlan? Allocation { get; init; }
 }
 
 public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFrontend frontend,
@@ -67,7 +68,7 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
             var architectureAddress = savedHwir?.Architecture ?? (last == CompilerStep.Architecture ? resumeSha256 : null);
             var savedArchitecture = architectureAddress is not null ? store.Open(architectureAddress, ct) : default;
             var architectureEntry = architectureAddress is not null ? Decode<ArchitectureEntry>(savedArchitecture.Payload) : null;
-            if (architectureEntry is not null && (architectureEntry.Schema is not (ArchitectureSchema or TemporalArchitectureSchema) || !Digest(architectureEntry.Bir)))
+            if (architectureEntry is not null && (architectureEntry.Schema is not (ArchitectureSchema or CyclicArchitectureSchema) || !Digest(architectureEntry.Bir)))
                 throw new InvalidDataException("Invalid memory architecture checkpoint.");
             if (architectureEntry is not null && architectureEntry.TemporalUnit != temporalUnit)
                 throw new InvalidDataException("Memory temporal unit differs from the admitted architecture checkpoint.");
@@ -106,33 +107,42 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
                 throw new InvalidDataException("Unsupported memory architecture strategy.");
             if (temporalUnit is not null && implementation != "transaction-fsm/v1")
                 throw new InvalidDataException("Temporal RAM variants require a transaction FSM.");
-            var plan = new ArchitectureEntry(temporalUnit is null ? ArchitectureSchema : TemporalArchitectureSchema,
-                birAddress, implementation, temporalUnit);
+            bool cyclic = implementation == "transaction-fsm/v1";
+            string schema = cyclic ? CyclicArchitectureSchema : ArchitectureSchema;
+            if (architectureEntry is not null && (architectureEntry.Schema != schema ||
+                architectureEntry.Implementation != implementation || (architectureEntry.Allocation is not null) != cyclic))
+                throw new InvalidDataException("Architecture checkpoint has no matching resource plan. Resume from Bir.");
+            if (cyclic && reference is null)
+                throw new InvalidDataException("Cyclic architecture requires a reference state from a v2 BIR.");
+            var allocation = cyclic ? frontend.PlanTransaction(frozen, bir, temporalUnit, architectureEntry?.Allocation, ct) : null;
+            if (cyclic && (allocation is null || allocation.BirSha256 != birSha256 || allocation.Opcode != temporalUnit))
+                throw new InvalidDataException("Allocation differs from the admitted BIR or requested opcode.");
+            var plan = new ArchitectureEntry(schema, birAddress, implementation, temporalUnit, allocation);
             graph = graph.Add(CompilerStep.Architecture, plan, CompilerStep.Bir);
             if (architectureEntry is not null)
             {
-                if (architectureEntry != plan)
+                if (!JsonSerializer.SerializeToUtf8Bytes(plan, Wire).AsSpan().SequenceEqual(savedArchitecture.Payload))
                     throw new InvalidDataException("Memory architecture differs from its admitted BIR.");
                 RequireGraph(savedArchitecture.Graph, graph);
             }
             architectureAddress ??= store.Retain(graph, JsonSerializer.SerializeToUtf8Bytes(plan, Wire), ct);
             if (stopAfter == CompilerStep.Architecture)
                 return new(partial, graph, architectureAddress)
-                    { BirCheckpointSha256 = birAddress, ArchitectureCheckpointSha256 = architectureAddress, BirSha256 = birSha256, ReferenceState = reference };
+                    { BirCheckpointSha256 = birAddress, ArchitectureCheckpointSha256 = architectureAddress, BirSha256 = birSha256, ReferenceState = reference, Allocation = allocation };
 
             HwValidationResult validation;
             if (savedHwir is not null)
                 validation = OpenHwir(savedHwir, ct);
             else
-                validation = frontend.MaterializeMemoryBir(frozen, bir, ct, temporalUnit);
+                validation = allocation is null ? frontend.MaterializeMemoryBir(frozen, bir, ct, temporalUnit) :
+                    frontend.MaterializeTransaction(frozen, bir, allocation, ct);
             if (!validation.Accepted || validation.Validated is not { } design)
                 return new(validation, graph, architectureAddress)
-                    { BirCheckpointSha256 = birAddress, ArchitectureCheckpointSha256 = architectureAddress, BirSha256 = birSha256, ReferenceState = reference };
+                    { BirCheckpointSha256 = birAddress, ArchitectureCheckpointSha256 = architectureAddress, BirSha256 = birSha256, ReferenceState = reference, Allocation = allocation };
             if (design.Design.Toolchain.HardwareLanguageProfile != (implementation == "transaction-fsm/v1"
                     ? HwClockedProfiles.TransactionFsm : HwClockedProfiles.BoundedRam1R1W))
                 throw new InvalidDataException("Memory HWIR differs from the selected architecture.");
-            if (implementation == "transaction-fsm/v1" && !HardwareVariantCompiler.HasRamSharedUnits(
-                    design.Design.Modules.Single(), temporalUnit))
+            if (allocation is not null && !RamArchitectureMetrics.MatchesPlan(design.Design.Modules.Single(), allocation))
                 throw new InvalidDataException("Memory HWIR omitted or changed its selected temporal shared units.");
             var codec = new CanonicalHwirSerializer();
             var module = design.Design.Modules.Single();
@@ -145,16 +155,17 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
             string hwirAddress = savedHwir is not null ? resumeSha256! :
                 store.Retain(graph, JsonSerializer.SerializeToUtf8Bytes(hwir, Wire), ct);
             return new(validation, graph, hwirAddress)
-                { BirCheckpointSha256 = birAddress, ArchitectureCheckpointSha256 = architectureAddress, BirSha256 = birSha256, ReferenceState = reference };
+                { BirCheckpointSha256 = birAddress, ArchitectureCheckpointSha256 = architectureAddress, BirSha256 = birSha256, ReferenceState = reference, Allocation = allocation };
         }, token);
     }
 
-    // Only temporal allocation changed. Dedicated architecture and common BIR remain reusable.
-    private const string TemporalArchitectureSchema = "circuitweave.memory-architecture-checkpoint/v2";
+    // Earlier FSM entries described intent only. Their common semantic BIR remains reusable.
+    private const string CyclicArchitectureSchema = "circuitweave.memory-architecture-checkpoint/v3";
     private const string ArchitectureSchema = "circuitweave.memory-architecture-checkpoint/v1";
     private const string HwirSchema = "circuitweave.memory-hwir-checkpoint/v1";
     private sealed record ArchitectureEntry(string Schema, string Bir, string Implementation,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? TemporalUnit = null);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? TemporalUnit = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] RamAllocationPlan? Allocation = null);
     private sealed record HwirEntry(string Schema, string Architecture, byte[] Bytes, string[] Ports, string[] Nodes);
 
     private static readonly JsonSerializerOptions Wire = new()

@@ -75,6 +75,7 @@ internal sealed partial class CSharpHlsCompileService
         var module = design.Design.Modules.Single();
         bool transactionFsm = (ram is not null || scalarClockedVariant) &&
             design.Design.Toolchain.HardwareLanguageProfile == HwClockedProfiles.TransactionFsm;
+        bool cyclicRamFsm = ram is not null && transactionFsm;
         if (design.Design.Toolchain.HardwareLanguageProfile == HwClockedProfiles.TransactionFsm && !transactionFsm)
             throw new InvalidDataException("Unexpected transaction FSM source.");
         if (transactionFsm && (module.Contract?.Timing is not { } ramTiming ||
@@ -88,6 +89,9 @@ internal sealed partial class CSharpHlsCompileService
         var transactionTiming = candidate.TransactionTiming;
         if (transactionFsm != (transactionTiming is not null))
             throw new InvalidDataException("Finalized transaction FSM profile and typed transaction timing disagree.");
+        if (cyclicRamFsm && (ramBirSha256 is null || !Digest(ramBirSha256) ||
+                memoryBirCheckpointSha256 is not null && !Digest(memoryBirCheckpointSha256)))
+            throw new InvalidDataException("A cyclic RAM FSM publication requires pinned RAM BIR identity and valid checkpoint lineage.");
         CSharpHlsScheduledArchitecture? architecture = null;
         if (schedule is not null)
         {
@@ -106,13 +110,25 @@ internal sealed partial class CSharpHlsCompileService
         string? rtlPin = candidate.RtlSha256;
         string? ramArchitectureLineagePin = null;
         byte[]? ramArchitectureLineage = null;
-        if (ram is not null && transactionFsm && ramBirSha256 is not null)
+        byte[]? allocationBytes = null;
+        string? ramAllocationPin = null;
+        if (cyclicRamFsm)
         {
             string strategy = ramSharedOpcode is null ? "DedicatedFsm" : "TemporalSharing";
-            if (compilation.Profile is not ClockedCompilationOutcome { RamArchitecture: { } physical } ||
+            if (compilation.Profile is not ClockedCompilationOutcome
+                    { RamArchitecture: { } physical, Allocation: { } allocation, LoopBound: { } bound } ||
+                bound.Architecture != physical || allocation.BirSha256 != ramBirSha256 ||
+                allocation.Opcode != ramSharedOpcode || !RamArchitectureMetrics.MatchesPlan(module, allocation) ||
                 physical.BirSha256 != ramBirSha256 || physical.SharedOpcode != ramSharedOpcode ||
                 physical.HwirSha256 != digest || !physical.MatchesDesign(module))
                 throw new InvalidDataException("RAM shared functional unit does not match the declared architecture strategy.");
+            allocationBytes = JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                schema = "circuitweave.ram-allocation/v1",
+                requestSha256, snapshotSha256 = parsed.SnapshotDigest,
+                hwirSha256 = digest, rtlSha256 = rtlPin, allocation, metrics = physical
+            }, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+            ramAllocationPin = Sha(allocationBytes);
             ramArchitectureLineage = JsonSerializer.SerializeToUtf8Bytes(new
             {
                 schema = "circuitweave.ram-architecture-lineage/v1",
@@ -194,12 +210,17 @@ internal sealed partial class CSharpHlsCompileService
                 throw new InvalidDataException("Transaction control witness differs from the pinned candidate.");
             byte[] payload = JsonSerializer.SerializeToUtf8Bytes(new
             {
-                certificate = loopCertificate, architectureLineageSha256 = ramArchitectureLineagePin
+                certificate = loopCertificate, architectureLineageSha256 = ramArchitectureLineagePin, allocationSha256 = ramAllocationPin
             }, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
             boundPin = Sha(payload);
             supplements.Add(new("ram-loop-bound", StudioArtifactKind.CandidateRunProvenance,
                 "ram-loop-bound.json", payload, boundPin));
         }
+        if (cyclicRamFsm && boundPin is null)
+            throw new InvalidDataException("A cyclic RAM FSM publication requires a validated loop-bound witness.");
+        if (allocationBytes is not null)
+            supplements.Add(new("ram-allocation", StudioArtifactKind.CandidateRunProvenance,
+                "ram-allocation.json", allocationBytes, ramAllocationPin!));
         if (ramArchitectureLineage is not null)
             supplements.Add(new("ram-architecture-lineage", StudioArtifactKind.CandidateRunProvenance,
                 "ram-architecture-lineage.json", ramArchitectureLineage, ramArchitectureLineagePin!));
@@ -372,9 +393,13 @@ internal sealed partial class CSharpHlsCompileService
             if (transactionFsm && (compiled.ArtifactSha("transition-provenance") != Sha(record) ||
                 compiled.ArtifactSha("transition-design") != digest))
                 throw new InvalidDataException("Published transaction timing differs from its candidate.");
-            if (boundPin is not null && compiled.ArtifactSha("ram-loop-bound") != boundPin)
+            if ((cyclicRamFsm && boundPin is null) ||
+                boundPin is not null && compiled.ArtifactSha("ram-loop-bound") != boundPin)
                 throw new InvalidDataException("Published transaction loop witness differs from its candidate.");
-            if (ramArchitectureLineagePin is not null &&
+            if (cyclicRamFsm && (ramAllocationPin is null || compiled.ArtifactSha("ram-allocation") != ramAllocationPin))
+                throw new InvalidDataException("Published RAM allocation differs from its candidate.");
+            if (cyclicRamFsm && ramArchitectureLineagePin is null ||
+                ramArchitectureLineagePin is not null &&
                 (compiled.ArtifactSha("ram-architecture-lineage") != ramArchitectureLineagePin ||
                  compiled.ArtifactSha("transition-design") != digest || compiled.HwirSha256 != digest))
                 throw new InvalidDataException("Published RAM architecture lineage differs from its finalized design.");

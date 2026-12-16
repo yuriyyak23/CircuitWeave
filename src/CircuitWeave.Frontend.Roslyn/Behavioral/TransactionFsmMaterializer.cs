@@ -9,7 +9,7 @@ internal static class TransactionFsmMaterializer
     internal static HwDesign Build(BehavioralFunctionBoundary boundary,
         IReadOnlyList<string> orderedInputPorts, int maximumEnabledEdges,
         string moduleName, string semanticId, string clock, string output,
-        HwToolchainIdentity toolchain, HwSourceOrigin origin, CancellationToken token, string? sharedOpcode = null)
+        HwToolchainIdentity toolchain, HwSourceOrigin origin, CancellationToken token, RamAllocationPlan? allocation = null)
     {
         const string resetSignal = "reset", enable = "enable";
         var bit = new HwBitVectorType(1);
@@ -25,7 +25,9 @@ internal static class TransactionFsmMaterializer
             boundary.Parameters.Count != orderedInputPorts.Count ||
             boundary.Parameters.Where((p, i) => p.Ordinal != i).Any())
             throw new InvalidDataException("Transaction BIR exceeds the bounded FSM profile.");
-        var banks = boundary.MemoryTargets.Select((target, ordinal) => new MemoryBank(target, ordinal)).ToArray();
+        var banks = allocation is null
+            ? boundary.MemoryTargets.Select((target, ordinal) => new MemoryBank(target, ordinal)).ToArray()
+            : allocation.Banks.Select(bank => new MemoryBank(boundary.MemoryTargets[bank.Ordinal], bank.Ordinal)).ToArray();
         if (banks.Any(b => Type(b.Target.ElementType) != octet || b.Target.ElementOffset != 0 ||
                 b.Target.ElementCount is < 2 or > 16 || !System.Numerics.BitOperations.IsPow2(b.Target.ElementCount) ||
                 b.Target.InitialElements.Length != b.Target.ElementCount || b.Target.InitialElements.Any(v => v > 255)) ||
@@ -52,7 +54,8 @@ internal static class TransactionFsmMaterializer
 
         var nodes = new List<HwNode>();
         var globalDefinitions = new HashSet<string>(StringComparer.Ordinal);
-        var operationPhases = new Dictionary<string, int>(StringComparer.Ordinal);
+        var bindings = allocation?.Units.SelectMany(unit => unit.Uses)
+            .ToDictionary(use => use.Result, StringComparer.Ordinal);
         var meanings = new Dictionary<string, BehavioralHwirOperationMeaning>(StringComparer.Ordinal);
         string[] inputRegisters = boundary.Parameters.Select(p => $"cw_arg_{p.Ordinal}").ToArray();
         var options = new BehavioralFunctionHwirMaterializationOptions(moduleName, moduleName, semanticId,
@@ -90,8 +93,9 @@ internal static class TransactionFsmMaterializer
         static string Bits(int v, int width) => Convert.ToString((long)v, 2).PadLeft(width, '0');
         static string Pc(int n) => $"cw_pc_{n}";
         string zero = Const(0, bit), one = Const(1, bit);
-        var slots = body.Blocks.Select((block, i) => (block.Id, Phase: i + 1))
-            .ToDictionary(entry => entry.Id, entry => entry.Phase, StringComparer.Ordinal);
+        var slots = allocation?.Phases.ToDictionary(p => p.Block, p => p.Phase, StringComparer.Ordinal) ??
+            body.Blocks.Select((block, i) => (block.Id, Phase: i + 1))
+                .ToDictionary(entry => entry.Id, entry => entry.Phase, StringComparer.Ordinal);
         var edges = new Dictionary<(int From, int To), string>();
         void Edge(int from, int to, string predicate)
         {
@@ -154,7 +158,11 @@ internal static class TransactionFsmMaterializer
                         Define(instruction.Result, inputRegisters[n], instruction.Type);
                         continue;
                     }
-                    string id = Fresh();
+                    var binding = bindings?.GetValueOrDefault(instruction.Result);
+                    string id = binding?.OriginalNode ?? Fresh();
+                    if (binding is not null && (!reserved.Add(id) || binding.Phase != phase ||
+                        instruction.Operands is not [var left, var right] || left != binding.Left || right != binding.Right))
+                        throw new InvalidDataException("RAM operand binding differs from its BIR instruction.");
                     var operands = instruction.Operands.Distinct(StringComparer.Ordinal)
                         .ToDictionary(x => x, Reference, StringComparer.Ordinal);
                     var valueWires = operands.ToDictionary(p => p.Key, p => p.Value.Wire, StringComparer.Ordinal);
@@ -162,9 +170,7 @@ internal static class TransactionFsmMaterializer
                     meanings.Add(id, new(HwOverflowMode.Wrap, HwFaultSemantics.None));
                     BehavioralFunctionHwirMaterializer.EmitInstruction(instruction with { Result = id },
                         options, nodes, valueWires, valueTypes, reserved);
-                    if (sharedOpcode is not null && nodes[^1] is HwOperationNode operation &&
-                        operation.Id == id && operation.Opcode == sharedOpcode)
-                        operationPhases.Add(id, phase);
+
                     Define(instruction.Result, valueWires[id], instruction.Type);
                     continue;
                 }
@@ -260,8 +266,8 @@ internal static class TransactionFsmMaterializer
         Register("cw_result", octet, Mux(completion, result, "cw_result", octet), Bits(0, 8));
         nodes.Add(new HwOutputDriveNode("cw_return_drive", output, "cw_result"));
         nodes.Add(new HwOutputDriveNode("cw_valid_drive", HwClockedProfiles.ValidOutput, "cw_done"));
-        if (sharedOpcode is not null)
-            RamFsmTemporalAllocation.Apply(nodes, operationPhases, sharedOpcode, token);
+        if (allocation?.Opcode is not null)
+            RamFsmTemporalAllocation.Apply(nodes, allocation, token);
         var timing = new HwTimingContract(maximumEnabledEdges, maximumEnabledEdges, clock);
         var contract = new HwHardwareContract(semanticId, HwModuleKind.Clocked, ports.ToArray(), timing, reset);
         var module = new HwModule(moduleName, moduleName, contract.Ports, nodes.ToArray(), [], contract, origin,

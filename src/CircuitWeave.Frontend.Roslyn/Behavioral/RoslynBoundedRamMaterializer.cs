@@ -180,17 +180,16 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
                     HwSourceOrigin admittedOrigin = cyclicOrigin;
                     string birPin = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(
                         MemoryBoundaryCheckpointCodec.Encode(admittedBoundary)));
-                    fsmPlan = new HardwareRamFsmPlan(birPin, (sharedOpcode, token) =>
+                    var reference = BehavioralStateSnapshotTransitionInterpreter.StartTransaction(
+                        admittedBoundary, birPin, maximumEdges, cancellationToken);
+                    fsmPlan = new HardwareRamFsmPlan(birPin, reference, (sharedOpcode, token) =>
                     {
+                        var plan = RamAllocationPlanner.Prepare(admittedBoundary, birPin, sharedOpcode, null, token);
                         HwDesign design = Behavioral.TransactionFsmMaterializer.Build(admittedBoundary,
                             admittedPorts, maximumEdges, admittedModule, admittedSemantic, admittedClock,
-                            admittedOutput, admittedToolchain, admittedOrigin, token, sharedOpcode);
-                        return new FailClosedHardwareIrValidator().Validate(design, token);
-                    })
-                    {
-                        ReferenceState = BehavioralStateSnapshotTransitionInterpreter.StartTransaction(
-                            admittedBoundary, birPin, maximumEdges, cancellationToken)
-                    };
+                            admittedOutput, admittedToolchain, admittedOrigin, token, plan);
+                        return new RamMaterialization(new FailClosedHardwareIrValidator().Validate(design, token), plan);
+                    });
                     return new(true, null, []);
                 }
                 HwDesign cyclicDesign = Behavioral.TransactionFsmMaterializer.Build(cyclicBoundary,

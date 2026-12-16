@@ -257,10 +257,11 @@ internal sealed partial class CSharpHlsCompileService
         }
         string architecture = optional.GetValueOrDefault("--architecture", "fixed");
         string? architectureUnit = optional.GetValueOrDefault("--architecture-unit");
+        bool ramStageOnly = optional.ContainsKey("--stop-after") && optional.ContainsKey("--stage-store");
         if (architecture is not ("fixed" or "temporal" or "fsm") ||
             architecture == "temporal" != (architectureUnit is not null) ||
             architectureUnit is not null && architectureUnit is not ("add" or "sub" or "mul" or "and" or "or" or "xor") ||
-            architecture != "fixed" && (!unifiedResult || optional.ContainsKey("--temporal-unit") ||
+            architecture != "fixed" && (!unifiedResult && !ramStageOnly || optional.ContainsKey("--temporal-unit") ||
                 optional.ContainsKey("--result-format") && optional["--result-format"] != "compilation-v1"))
             return new(CompilerOutcome.Refused, null, true);
         string[] attestationNames = ["--generator-attestation-public-key", "--generator-attestation-public-key-sha256", "--generator-attestation-key-id"];
@@ -390,7 +391,8 @@ internal sealed partial class CSharpHlsCompileService
                 throw new InvalidDataException("Schedule resume requires an explicit store, pinned constraints and one schedule source.");
             if (stopAfter is not null && (schedule is null && !(parsed.RamTransition is not null && stagePath is not null &&
                     stopAfter is CompilerStep.Bir or CompilerStep.Architecture or CompilerStep.Hwir) || unifiedResult ||
-                optional.ContainsKey("--clocked-rtl") != (stopAfter == CompilerStep.Rtl)))
+                optional.ContainsKey("--clocked-rtl") != (stopAfter == CompilerStep.Rtl) ||
+                alternateArchitecture && (!pinnedRam || stopAfter is not (CompilerStep.Bir or CompilerStep.Architecture or CompilerStep.Hwir))))
                 throw new InvalidDataException("A stage response requires a schedule or persisted RAM BIR, no publication format, and RTL only for the rtl stage.");
             if (schedule is not null && (parsed.PackedTransition is not null || parsed.RamTransition is not null ||
                 transition is not null || isolatedRtl))
@@ -427,6 +429,8 @@ internal sealed partial class CSharpHlsCompileService
                         if (!saved.Validation.Accepted)
                             return new(CompilerOutcome.Refused, JsonSerializer.Serialize(new
                             { status = "Refused", diagnostics = saved.Validation.Diagnostics }));
+                        if (alternateArchitecture && saved.ReferenceState is null)
+                            throw new InvalidDataException("An explicit RAM FSM stage requires cyclic BIR.");
                         if (saved.Stages.Keys[^1].Step != terminal)
                             throw new InvalidDataException("Memory compiler stopped at a different stage.");
                         return new(CompilerOutcome.CandidateOnly, JsonSerializer.Serialize(new
@@ -441,7 +445,7 @@ internal sealed partial class CSharpHlsCompileService
                             saved.Stages, publication = "NotRun", verification = "NotRun"
                         }, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }));
                     }
-                    analysis = new(saved.Validation);
+                    analysis = new(saved.Validation) { RetainedAllocation = saved.Allocation };
                     memoryBirCheckpointSha256 = saved.BirCheckpointSha256;
                     retainedRamBirSha256 = saved.BirSha256;
                     retainedReference = saved.ReferenceState;

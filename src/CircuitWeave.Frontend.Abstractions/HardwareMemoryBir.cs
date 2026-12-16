@@ -20,6 +20,12 @@ public interface IPersistentHardwareMemoryFrontend
     IRamTransactionState? OpenTransaction(HardwareMemoryBirRequest request, ReadOnlyMemory<byte> payload,
         string expectedBirSha256, CancellationToken token = default) =>
         null;
+    RamAllocationPlan PlanTransaction(HardwareMemoryBirRequest request, ReadOnlyMemory<byte> payload,
+        string? opcode, RamAllocationPlan? retained, CancellationToken token) =>
+        throw new NotSupportedException("This frontend cannot plan cyclic memory.");
+    HwValidationResult MaterializeTransaction(HardwareMemoryBirRequest request, ReadOnlyMemory<byte> payload,
+        RamAllocationPlan plan, CancellationToken token) =>
+        throw new NotSupportedException("This frontend cannot lower a cyclic memory plan.");
     HardwareMemoryBirResult ExtractMemoryBir(HardwareMemoryBirRequest request, CancellationToken token);
     string SelectMemoryArchitecture(HardwareMemoryBirRequest request, ReadOnlyMemory<byte> payload,
         CancellationToken token);

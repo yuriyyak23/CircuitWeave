@@ -83,11 +83,29 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
         => ((IPersistentHardwareMemoryFrontend)this).MaterializeMemoryBir(request, payload, token, null);
 
     HwValidationResult IPersistentHardwareMemoryFrontend.MaterializeMemoryBir(HardwareMemoryBirRequest request,
-        ReadOnlyMemory<byte> payload, CancellationToken token, string? temporalUnit)
+        ReadOnlyMemory<byte> payload, CancellationToken token, string? temporalUnit) =>
+        LowerMemory(request, payload, token, temporalUnit, null);
+
+    RamAllocationPlan IPersistentHardwareMemoryFrontend.PlanTransaction(HardwareMemoryBirRequest request,
+        ReadOnlyMemory<byte> payload, string? opcode, RamAllocationPlan? retained, CancellationToken token)
+    {
+        var entry = ReadMemoryBirEnvelope(request, payload, token, out var boundary);
+        if (entry.MaximumEnabledEdges is null || entry.Schema != MemoryBirSchemaV2)
+            throw new InvalidDataException("Cyclic architecture planning requires a semantic v2 BIR.");
+        return RamAllocationPlanner.Prepare(boundary, Convert.ToHexStringLower(SHA256.HashData(entry.Boundary)),
+            opcode, retained, token);
+    }
+
+    HwValidationResult IPersistentHardwareMemoryFrontend.MaterializeTransaction(HardwareMemoryBirRequest request,
+        ReadOnlyMemory<byte> payload, RamAllocationPlan plan, CancellationToken token) =>
+        LowerMemory(request, payload, token, plan.Opcode, plan);
+
+    private HwValidationResult LowerMemory(HardwareMemoryBirRequest request, ReadOnlyMemory<byte> payload,
+        CancellationToken token, string? temporalUnit, RamAllocationPlan? retained)
     {
         MemoryBirEnvelope entry = ReadMemoryBirEnvelope(request, payload, token, out BehavioralFunctionBoundary boundary);
         bool legacyV1 = entry.Schema == MemoryBirSchema;
-        if (temporalUnit is not null && (legacyV1 || entry.MaximumEnabledEdges is null))
+        if ((temporalUnit is not null || retained is not null) && (legacyV1 || entry.MaximumEnabledEdges is null))
             throw new InvalidDataException("Temporal sharing requires a semantic transaction FSM checkpoint.");
         HwSourceOrigin origin = entry.Origin;
 
@@ -100,9 +118,11 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
         {
             if (temporalUnit is not null && !IsSupportedTemporalUnit(temporalUnit))
                 throw new InvalidDataException("Unsupported temporal RAM unit opcode.");
+            var plan = RamAllocationPlanner.Prepare(boundary, Convert.ToHexStringLower(SHA256.HashData(entry.Boundary)),
+                temporalUnit, retained, token);
             var design = TransactionFsmMaterializer.Build(boundary, entry.OrderedInputPorts, maximum,
                 request.ModuleName, request.SemanticId, request.ClockPort, request.ReadDataPort,
-                request.Toolchain, origin, token, temporalUnit);
+                request.Toolchain, origin, token, plan);
             result = new FailClosedHardwareIrValidator().Validate(design, token);
         }
         if (legacyV1 && result.Accepted && result.Validated?.CanonicalDigest != entry.CanonicalHwirDigest)

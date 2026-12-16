@@ -50,6 +50,7 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
         string requestPin = expectedRequest ?? throw new InvalidOperationException("RAM variants require an admitted request.");
         string snapshotPin = expectedSnapshot ?? throw new InvalidOperationException("RAM variants require an admitted snapshot.");
         HwValidationResult validation = analysis.Validation;
+        RamAllocationPlan? allocation = analysis.RetainedAllocation;
         HwValidationResult Refuse(string message) => new(false, null,
             [.. validation.Diagnostics, new("CW-RAM-VARIANT-001", HwDiagnosticSeverity.Error, message)]);
         bool retainedFsm = retainedBirSha256 is { Length: 64 } && retainedBirSha256.All(char.IsAsciiHexDigitLower) &&
@@ -65,7 +66,9 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
             {
                 try
                 {
-                    validation = await memory.MaterializeFsmAsync(fsm, temporalUnit, token).ConfigureAwait(false);
+                    var lowered = await memory.MaterializeFsmAsync(fsm, temporalUnit, token).ConfigureAwait(false);
+                    validation = lowered.Validation;
+                    allocation = lowered.Allocation;
                     if (validation.Accepted &&
                         validation.Validated?.Design.Toolchain.HardwareLanguageProfile != HwClockedProfiles.TransactionFsm)
                         validation = Refuse("The RAM FSM strategy returned a different hardware profile.");
@@ -82,23 +85,26 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
                 (HwClockedProfiles.BoundedRam1R1W or HwClockedProfiles.TransactionFsm))
             validation = Refuse("The RAM variant requires an admitted bounded RAM or FSM candidate.");
 
-        if (validation.Accepted && (retainedFsm || temporalUnit is not null || analysis.Fsm is not null) &&
-            (validation.Validated?.Design.Modules is not [var module] ||
-             !HasRamSharedUnits(module, temporalUnit)))
+        string? bir = analysis.Fsm?.BirSha256 ?? (retainedFsm ? retainedBirSha256 : null);
+        var reference = analysis.Fsm?.ReferenceState ?? (retainedFsm ? retainedReference : null);
+        if (validation.Accepted && validation.Validated?.Design.Toolchain.HardwareLanguageProfile == HwClockedProfiles.TransactionFsm &&
+            (allocation is null || allocation.Opcode != temporalUnit || allocation.BirSha256 != bir ||
+             reference is null || reference.BirSha256 != bir ||
+             validation.Validated.Design.Modules is not [var module] || !RamArchitectureMetrics.MatchesPlan(module, allocation)))
             validation = Refuse("The RAM FSM did not implement the requested shared functional unit.");
 
         var result = await clocked.CompileAsync(new(validation, emitRtl), token).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
-        string? bir = analysis.Fsm?.BirSha256 ?? (retainedFsm ? retainedBirSha256 : null);
         if (bir is not null && result is { Outcome: CompilerOutcome.CandidateOnly, Candidate: { } candidate })
         {
             var architecture = RamArchitectureMetrics.Read(candidate.OpenDesign().Design.Modules.Single(),
                 bir, candidate.HwirSha256, temporalUnit);
-            var reference = analysis.Fsm?.ReferenceState ?? (retainedFsm ? retainedReference : null);
+
             try
             {
                 result = result with
                 {
+                    Allocation = allocation,
                     RamArchitecture = architecture,
                     LoopBound = reference is null ? null : RamControlBinding.Bind(reference.LoopBound,
                         candidate, requestPin, snapshotPin, architecture)
@@ -115,8 +121,7 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
         return HardwareCompiler.ClockedResult(run, requestPin, snapshotPin, validation, result);
     }
 
-    internal static bool HasRamSharedUnits(HwModule module, string? opcode) =>
-        RamArchitectureMetrics.Matches(module, opcode, out _, out _);
+
     /// <summary>Compiles one architecture from a previously analyzed graph.</summary>
     public async Task<HardwareArchitectureCompilation> CompileArchitectureAsync(HardwareSemanticGraph graph,
         HardwareVariantRequest request, HardwareClockedVariantSelection selection, CancellationToken token = default)

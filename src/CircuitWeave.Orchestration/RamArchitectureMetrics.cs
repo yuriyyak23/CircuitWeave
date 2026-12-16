@@ -21,6 +21,38 @@ public sealed record RamArchitectureMetrics(string BirSha256, string HwirSha256,
             units, muxes, module.Nodes.OfType<HwRegisterNode>().Count());
     }
 
+    public static bool MatchesPlan(HwModule module, CircuitWeave.Frontend.RamAllocationPlan plan)
+    {
+        if (plan.Units.IsDefault || plan.Phases.IsDefaultOrEmpty || plan.Banks.IsDefaultOrEmpty ||
+            !Matches(module, plan.Opcode, out int units, out int muxes) || units != plan.Units.Length)
+            return false;
+        var nodes = module.Nodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
+        if (nodes.Keys.Count(id => id.StartsWith("cw_pc_", StringComparison.Ordinal)) != plan.Phases.Length + 1 ||
+            nodes.Keys.Count(id => id.StartsWith("cw_mem_", StringComparison.Ordinal)) != plan.Banks.Sum(b => b.Elements))
+            return false;
+        foreach (var bank in plan.Banks)
+            for (int i = 0; i < bank.Elements; i++)
+                if (nodes.GetValueOrDefault($"cw_mem_{bank.Ordinal}_{i}") is not HwRegisterNode { Type.Width: 8 })
+                    return false;
+        foreach (var unit in plan.Units)
+        {
+            if (unit.Uses.IsDefault || unit.Uses.Length < 2 ||
+                nodes.GetValueOrDefault(unit.Id) is not HwOperationNode op ||
+                op.ResultType.Width != unit.Width || unit.Signed != (op.ResultType.Signedness == HwSignedness.Signed))
+                return false;
+            for (int i = 1; i < unit.Uses.Length; i++)
+            {
+                var use = unit.Uses[i];
+                if (use.LeftMux is null || use.RightMux is null ||
+                    nodes.GetValueOrDefault(use.LeftMux) is not HwMuxNode left ||
+                    nodes.GetValueOrDefault(use.RightMux) is not HwMuxNode right ||
+                    left.Condition != $"cw_pc_{use.Phase}" || right.Condition != left.Condition) return false;
+                muxes -= 2;
+            }
+        }
+        return muxes == 0;
+    }
+
     internal static bool Matches(HwModule module, string? opcode, out int units, out int muxes)
     {
         const string unit = "cw_ram_shared_fu", operand = "cw_ram_share_operand_";

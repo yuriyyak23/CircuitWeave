@@ -1,0 +1,113 @@
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.FlowAnalysis;
+using Microsoft.CodeAnalysis.Operations;
+
+namespace CircuitWeave.Frontend.Roslyn;
+
+public sealed partial class BoundedRoslynHardwareFrontend
+{
+    // Resolve the value reaching a local index, not the first assignment to its name.
+    // Each bit in a fact may be one. OR joins all incoming paths, including the latch.
+    private static Dictionary<IOperation, uint> LocalIndexMasks(BasicBlock[] blocks, BasicBlock entry,
+        Dictionary<BasicBlock, HashSet<BasicBlock>> successors, CancellationToken token)
+    {
+        var uses = new Dictionary<IOperation, uint>(ReferenceEqualityComparer.Instance);
+        var transfers = new Dictionary<BasicBlock, List<(ILocalSymbol Local, IOperation? Value, bool Read)>>();
+        int budget = 8192;
+        foreach (var block in blocks)
+        {
+            token.ThrowIfCancellationRequested();
+            var actions = transfers[block] = [];
+            void Scan(IOperation operation, int depth)
+            {
+                if (--budget < 0 || depth > 64)
+                    throw new InvalidOperationException("Memory index analysis exceeded the CFG operation budget.");
+                switch (operation)
+                {
+                    case ISimpleAssignmentOperation { Target: ILocalReferenceOperation target } assignment:
+                        Scan(assignment.Value, depth + 1);
+                        actions.Add((target.Local, assignment.Value, false));
+                        break;
+                    case IVariableDeclaratorOperation variable:
+                        if (variable.Initializer is { } initializer) Scan(initializer.Value, depth + 1);
+                        actions.Add((variable.Symbol, variable.Initializer?.Value, false));
+                        break;
+                    case IIncrementOrDecrementOperation { Target: ILocalReferenceOperation increment }:
+                        actions.Add((increment.Local, null, false));
+                        break;
+                    case IArrayElementReferenceOperation { Indices: [ILocalReferenceOperation index] }
+                        when index.Local is { RefKind: RefKind.None, Type.SpecialType: SpecialType.System_Int32 }:
+                        actions.Add((index.Local, index, true));
+                        break;
+                    default:
+                        foreach (var child in operation.ChildOperations) Scan(child, depth + 1);
+                        break;
+                }
+            }
+            foreach (var operation in block.Operations) Scan(operation, 0);
+            if (block.BranchValue is { } branch) Scan(branch, 0);
+        }
+        if (!transfers.Values.Any(rows => rows.Any(row => row.Read))) return uses;
+
+        // Missing means unknown, including an uninitialized local at method entry.
+        var inputs = new Dictionary<BasicBlock, Dictionary<ILocalSymbol, uint>>
+        {
+            [entry] = new(SymbolEqualityComparer.Default)
+        };
+        var pending = new Queue<BasicBlock>();
+        var queued = new HashSet<BasicBlock> { entry };
+        pending.Enqueue(entry);
+        int remaining = 1_048_576;
+        while (pending.TryDequeue(out var block))
+        {
+            token.ThrowIfCancellationRequested();
+            queued.Remove(block);
+            var facts = new Dictionary<ILocalSymbol, uint>(inputs[block], SymbolEqualityComparer.Default);
+            uint Mask(IOperation? value) => value switch
+            {
+                { ConstantValue: { HasValue: true, Value: int n } } => unchecked((uint)n),
+                ILocalReferenceOperation { Local.RefKind: RefKind.None } local =>
+                    facts.GetValueOrDefault(local.Local, uint.MaxValue),
+                IParenthesizedOperation group => Mask(group.Operand),
+                IConversionOperation { OperatorMethod: null, Conversion.IsIdentity: true } copy => Mask(copy.Operand),
+                IBinaryOperation { OperatorKind: BinaryOperatorKind.And, OperatorMethod: null, IsLifted: false,
+                    Type.SpecialType: SpecialType.System_Int32 } andOp => Mask(andOp.LeftOperand) & Mask(andOp.RightOperand),
+                _ => uint.MaxValue
+            };
+            remaining -= transfers[block].Count + facts.Count + 1;
+            if (remaining < 0) throw new InvalidOperationException("Memory index dataflow budget exhausted.");
+            foreach (var (local, value, read) in transfers[block])
+            {
+                if (read) uses[value!] = facts.GetValueOrDefault(local, uint.MaxValue);
+                else if (local is { Type.SpecialType: SpecialType.System_Int32, RefKind: RefKind.None })
+                {
+                    uint bits = Mask(value);
+                    if (bits == uint.MaxValue) facts.Remove(local);
+                    else facts[local] = bits;
+                }
+            }
+            foreach (var next in successors[block])
+            {
+                bool changed = false;
+                if (!inputs.TryGetValue(next, out var merged))
+                {
+                    inputs.Add(next, new(facts, SymbolEqualityComparer.Default));
+                    changed = true;
+                }
+                else
+                {
+                    foreach (var (local, prior) in merged.ToArray())
+                    {
+                        uint union = prior | facts.GetValueOrDefault(local, uint.MaxValue);
+                        if (union == prior) continue;
+                        if (union == uint.MaxValue) merged.Remove(local);
+                        else merged[local] = union;
+                        changed = true;
+                    }
+                }
+                if (changed && queued.Add(next)) pending.Enqueue(next);
+            }
+        }
+        return uses;
+    }
+}
