@@ -131,12 +131,12 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     model.GetOperation(initial.Value, cancellationToken) is not IParameterReferenceOperation hold ||
                     statements[1] is not IfStatementSyntax { Else: null } readIf ||
                     model.GetOperation(readIf, cancellationToken) is not IConditionalOperation readBranch ||
-                    GetWrite(readBranch.WhenTrue) is not { IsRef: false, Target: ILocalReferenceOperation target } load ||
+                    GetWrite(readBranch.WhenTrue) is not { IsRef: false, Target: ILocalReferenceOperation target } guardedLoad ||
                     !SymbolEqualityComparer.Default.Equals(target.Local, result) ||
                     statements[3] is not ReturnStatementSyntax { Expression: IdentifierNameSyntax returned } ||
                     !SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(returned, cancellationToken).Symbol, result) ||
-                    !IsGuardedLocalFlow(graph, load, writeAssignment, result) ||
-                    !BindSelection(readBranch.Condition, load.Value, hold, out readEnable, out readElement, out previousValue))
+                    !IsGuardedLocalFlow(graph, guardedLoad, writeAssignment, result) ||
+                    !BindSelection(readBranch.Condition, guardedLoad.Value, hold, out readEnable, out readElement, out previousValue))
                     return Refuse("Read-before-write requires a byte hold local, a guarded load and an unchanged return.", source.Path);
             }
             else
@@ -290,6 +290,14 @@ public sealed partial class BoundedRoslynHardwareFrontend
             };
             var projected = BehavioralStateTransitionEventProjector.Project(boundary);
             if (!projected.Accepted) return Refuse(projected.Refusal ?? "Memory BIR validation refused.", source.Path);
+            // Physical 1R/1W is a restriction of this backend, not of the interpreter.
+            var ordered = projected.MemoryEffects(boundary.Body.EntryBlock).ToArray();
+            if (ordered.Length != 2 ||
+                ordered[0] is BehavioralMemoryReadOperation != (collision == HwReadDuringWrite.OldData) ||
+                ordered.OfType<BehavioralMemoryReadOperation>().ToArray() is not [var physicalRead] ||
+                ordered.OfType<BehavioralMemoryWriteOperation>().ToArray() is not [var physicalWrite] ||
+                physicalRead.TargetId != memoryTarget.Id || physicalWrite.TargetId != memoryTarget.Id)
+                return Refuse("The RAM backend requires one ordered read/write pair on one logical target.", source.Path);
             projectedBoundary = boundary;
 
             // Materialize the same validated memory effects and SSA address expressions.
@@ -323,12 +331,12 @@ public sealed partial class BoundedRoslynHardwareFrontend
             }
             HwMemoryContract memoryContract = new(memoryTarget.ElementCount, memoryTarget.ElementType.Width,
                 1, 1, 1, memoryTarget.ReadDuringWrite, clockPort, false);
-            string readAddressSignal = BindMaskedAddress(readEffect.IndexValueId, "ram_read");
-            string writeAddressSignal = BindMaskedAddress(writeEffect.IndexValueId, "ram_write");
+            string readAddressSignal = BindMaskedAddress(physicalRead.IndexValueId, "ram_read");
+            string writeAddressSignal = BindMaskedAddress(physicalWrite.IndexValueId, "ram_write");
             string ramId = Fresh("ram_state");
             HwRam1R1WNode ram = new(ramId, memoryContract, clockPort,
-                readAddressSignal, ArgumentPort(readEffect.GuardValueId!), writeAddressSignal, ArgumentPort(writeEffect.ValueId),
-                ArgumentPort(writeEffect.GuardValueId!), memoryTarget.InitialElements.Select(value => (byte)value).ToImmutableArray(), origin);
+                readAddressSignal, ArgumentPort(physicalRead.GuardValueId!), writeAddressSignal, ArgumentPort(physicalWrite.ValueId),
+                ArgumentPort(physicalWrite.GuardValueId!), memoryTarget.InitialElements.Select(value => (byte)value).ToImmutableArray(), origin);
             nodes.Add(ram);
             nodes.Add(new HwOutputDriveNode(Fresh("ram_read_output"), readDataPort, ramId, origin));
             HwHardwareContract contract = new(semanticId, HwModuleKind.Memory, ports,

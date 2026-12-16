@@ -1,10 +1,7 @@
 using System.Collections.Immutable;
 using System.Security.Cryptography;
 using System.Text.Json;
-using CircuitWeave.Contracts;
 using CircuitWeave.Frontend.Roslyn;
-using CircuitWeave.HWIR;
-using CircuitWeave.Verification.Scheduling;
 
 namespace CircuitWeave.Orchestration;
 
@@ -27,13 +24,18 @@ public sealed class HardwareSemanticGraph
     private (string Key, PreparedHardwareSchedule Problem)? _prepared;
 
     internal async Task<PreparedHardwareSchedule> PrepareAsync(HardwareSchedulingStages stages,
-        HardwareScheduleRequest constraints, CompilerStageKey architecture, CancellationToken token)
+        HardwareScheduleRequest constraints, CompilerStageKey bir, CancellationToken token)
     {
         // The legacy joint-result certificate also binds the specific request envelope.
-        string key = CompilerStageGraph.Hash("composition", new { architecture.Digest, constraints.RequestSha256 });
+        // Forwarding policy changes physical storage only. Both variants can share
+        // this exact composition but each certificate must still be checked.
+        string key = CompilerStageGraph.Hash("composition", new { bir.Digest, Constraints = constraints });
         token.ThrowIfCancellationRequested();
         lock (_gate)
+        {
+            token.ThrowIfCancellationRequested();
             if (_prepared is { } hit && hit.Key == key) return hit.Problem;
+        }
         var prepared = await stages.PrepareAsync(this, constraints, token).ConfigureAwait(false);
         lock (_gate)
         {

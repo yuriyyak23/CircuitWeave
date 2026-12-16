@@ -39,7 +39,7 @@ internal static class BehavioralStateSnapshotTransitionInterpreter
             function.StateCommits is null || function.StateTargets.Count > 16 ||
             function.StateTargets.Count == 0 && function.MemoryTargets.Count == 0 ||
             function.Parameters.Count != dataArguments.Count + function.StateTargets.Count ||
-            !BehavioralStateTransitionEventProjector.Project(function).Accepted)
+            BehavioralStateTransitionEventProjector.Project(function) is not { Accepted: true } projection)
             return Refuse("A validated typed state boundary, snapshot, and complete non-state argument vector are required.");
 
         if (memorySnapshot is { Count: > 0 } &&
@@ -120,12 +120,12 @@ internal static class BehavioralStateSnapshotTransitionInterpreter
                     if (read.HoldValueId is null || !values.TryGetValue(read.HoldValueId, out resultBits))
                         return "A disabled memory read requires an available explicit hold value.";
                 }
-                else if (function.MemoryTargets.Single(t => t.Id == read.TargetId).ReadDuringWrite ==
+                else if (target.ReadDuringWrite ==
                          CircuitWeave.Contracts.HwReadDuringWrite.NewData &&
                          changedAddresses.Contains((read.TargetId, address)))
                     resultBits = memories[read.TargetId].Elements[address];
                 else resultBits = initialMemories[read.TargetId].Elements[address];
-                if (!values.TryAdd(read.ResultValueId, resultBits & Mask(function.MemoryTargets.Single(t => t.Id == read.TargetId).ElementType.Width)))
+                if (!values.TryAdd(read.ResultValueId, resultBits & Mask(target.ElementType.Width)))
                     return "A memory read result SSA value was defined more than once.";
             }
             else if (operation is BehavioralMemoryWriteOperation write)
@@ -167,8 +167,7 @@ internal static class BehavioralStateSnapshotTransitionInterpreter
                     return Refuse("A BIR phi value has no value for the selected predecessor edge.");
             }
 
-            blockMemoryOperations = function.MemoryOperations.Where(operation => operation.BlockId == block.Id)
-                .OrderBy(operation => operation.Order).ToArray();
+            blockMemoryOperations = projection.MemoryEffects(block.Id).ToArray();
             nextMemoryOperation = 0;
             foreach (BehavioralInstruction instruction in block.Instructions)
             {

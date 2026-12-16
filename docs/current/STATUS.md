@@ -7,11 +7,12 @@
 - Scheduled production chain проходит через CLI `AnalyzeAsync` и `HardwareVariantCompiler.CompileAsync`, подготавливает общий граф, затем использует retained scheduling или CIRCT, `FixedPipelinePlan.Build/Emit`, `HardwareClockedCompilation` и `PublishTransitionAsync`. Последняя composed problem повторно используется для графа. Scalar primary и secondary обрабатываются `HardwareFrontendStages.CompileAsync`. Prepared publication типизирована как `CompilationResult<TProfile>`, CLI отображает её outcome в exit code. Scheduled lineage с HWIR node origins передаётся в Catalog. Integration reader напрямую потребляет поля v1.
 - HardwareBridge capture использует opt-in durable ledger `CoreHlsCaptureEngineV1(directory, authorityKey, create)`, leases сроком в один час, сохранённые capture blobs, `Reopen(snapshot, capture, context)` для создания нового run без binding и `CollectUnleasedCaptures`. Ledger пока не защищает доверенную директорию от rollback и не управляет lifecycle сервиса автоматически.
 - `CSharpHlsProducerHost.PrepareAsync` / `RunAsync` теперь запрашивают result v1 и для direct packed, RAM и explicit clocked, проверяя managed inventory, index и provenance. Результат остаётся CandidateOnly, Host admission не присваивается.
+- Studio ToolProviders Host для managed profiles требует `CompilationResult/v1` вместо legacy fallback. Этот admission не завершает UI handoff и независимую verification: это отдельные gates.
 - `RunStageAsync` подключён через `--stop-after` для bir/architecture/schedule/hwir/rtl; `--compare-forwarding` сравнивает оба режима на retained HWIR/RTL. `CompileVariantsAsync` использует общий graph с отдельными invocations. Snapshot transport разделён на `ExportSnapshotAddressed` и Core `--snapshot-input` с полным request pin. Host пока использует portable export.
 
 - В Core вызовы packed, explicit clocked, RAM и fixed pipeline проходят через HardwareClockedCompilation. Стадия закрепляет canonical HWIR до передачи в scheduler, повторно валидирует снимок и по запросу вызывает managed emitter. ClockedCandidate хранит приватные байты с SHA-256 и восстанавливает порядок портов и узлов при открытии. PublishTransitionAsync получает готовый кандидат. Контекст публикации и перевод отказов в CLI остаются в Compile Service.
-- Композиция scheduled roots, сопоставление входов, выходов и reset и вызов ScheduleProblemBuilder перенесены в HardwareSchedulingStages. В общем дереве этот код используется HardwareVariantCompiler. Ограничение выделенных ресурсов при II=1 сохранено.
-- RoslynBoundedRamMaterializer использует граф из AnalyzeResolvedMemory для двух выходов после guarded write. Ветви read/hold связываются с прежними BIR effects, масками и Memory SSA. Допустимы только два прямых возврата из одного решения после слияния записи и обхода. Это локальное расширение 1R/1W. Исполнение и эквивалентность не проверены.
+- Композиция scheduled roots, сопоставление входов, выходов и reset и вызов ScheduleProblemBuilder перенесены в HardwareSchedulingStages. FixedPipelinePlan объединяет идентичные чистые операции одного назначенного цикла, сохраняя выделенный ресурс и II=1. Это схлопывание в одном цикле, а не temporal resource sharing.
+- RoslynBoundedRamMaterializer использует CFG из AnalyzeResolvedMemory для двух выходов после guarded write. Поддержан `OldData` шаблон: guarded local init из hold-параметра, conditional load, guarded write и return local. Пути на том же BIR связываются с прежними effects, масками и Memory SSA. Это локальное расширение 1R/1W; широкий набор эффектов, циклы и общая transaction semantics не покрыты.
 
 ## Production-интеграция
 
@@ -36,8 +37,8 @@ Type compilation Studio ToolProviders (102 исходника) и Integration (7
 
 ## Открытые задачи
 
-- Общий сервис и CompilationResult для остальных профилей, подтверждённый scalar admission.
+- Расширить общий сервис и `CompilationResult/v1` на остальные профили и подтвердить scalar admission; завершить отдельные UI handoff и independent verification gates.
 - Более широкие memory effects, alias и межпроцедурные эффекты, циклический CFG и FSM.
-- Functional Unit Model, физический resource sharing и constraints Host до scheduler.
+- Functional Unit Model, физический temporal resource sharing и constraints Host до scheduler; текущее объединение операций одного цикла этих задач не закрывает.
 - Доверенная anti-rollback защита ledger directory, автоматический lifecycle authority, Compilation DAG и полноценная stage invalidation.
 - Штатное подписанное наблюдение генераторов Actual8080 на квалифицированном Linux с закреплёнными входами, затем HWIR, RTL и принятие публикации UIv2.

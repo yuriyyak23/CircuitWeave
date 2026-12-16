@@ -81,10 +81,10 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
             if (request.StopAfter == CompilerStep.Bir) return Partial();
             var clock = new HwSequentialClockIntent(request.ModuleName, c.ClockPort, HwClockEdge.Rising,
                 new(c.ResetPort, HwResetKind.Synchronous, HwResetPolarity.ActiveHigh, c.OutputResetBits), c.EnablePort, null);
+            var prepared = await graph.PrepareAsync(scheduling, c, stages.Keys[^1], token).ConfigureAwait(false);
             stages = stages.Add(CompilerStep.Architecture, new { request.Target, Model = HwClockedProfiles.FixedPipeline,
                 Clock = clock, request.DedicatedForwarding, Sharing = "exact-same-cycle/v1", c.PeriodPicoseconds, c.Timing, c.Resources, c.AdditionalResults, graph.Roots },
                 CompilerStep.Bir);
-            var prepared = await graph.PrepareAsync(scheduling, c, stages.Keys[^1], token).ConfigureAwait(false);
             if (request.StopAfter == CompilerStep.Architecture) return Partial(roots: prepared.Roots);
             var certificate = request.Certificate ?? await solve!(prepared.Problem, token).ConfigureAwait(false);
             if (certificate is null || certificate.Assignments.IsDefaultOrEmpty ||
@@ -93,7 +93,7 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
             token.ThrowIfCancellationRequested();
             var plan = FixedPipelinePlan.Build(prepared.Design.Modules.Single(), prepared.Projection,
                 prepared.Problem, certificate, clock, new(prepared.Names, StringComparer.Ordinal), token, prepared.Resets, request.DedicatedForwarding);
-            stages = stages.Add(CompilerStep.Schedule, new { certificate.ProblemDigest, certificate.Assignments },
+            stages = stages.Add(CompilerStep.Schedule, new { certificate.ProblemDigest, Assignments = certificate.Assignments.OrderBy(a => a.OperationId, StringComparer.Ordinal) },
                 CompilerStep.Architecture);
             if (request.StopAfter == CompilerStep.Schedule) return Partial(certificate, prepared.Roots);
             var validation = FixedPipelinePlan.Emit(plan, prepared.Design, clock, request.SemanticContract, false, token);

@@ -25,6 +25,10 @@ internal sealed record BehavioralStateTransitionProjectionResult(
 {
     public bool Accepted => Refusal is null;
 
+    public IEnumerable<BehavioralMemoryOperation> MemoryEffects(string blockId) =>
+        Blocks.Single(block => block.BlockId == blockId).Events
+            .OfType<BehavioralMemoryOperationEvent>().Select(item => item.Operation);
+
     public static BehavioralStateTransitionProjectionResult Refuse(string reason) => new([], reason);
 }
 
@@ -51,10 +55,31 @@ internal static class BehavioralStateTransitionEventProjector
 
         if (function.StateCommits.Count == 0 && function.MemoryTargets.Count == 0)
             return BehavioralStateTransitionProjectionResult.Refuse("A state or memory transition is required.");
-        if (function.MemoryTargets.Count > 1 || function.MemoryAliasProofs.Count != 0)
-            return BehavioralStateTransitionProjectionResult.Refuse(
-                "This executable memory slice accepts one logical view and no unresolved shared-backing aliases.");
-
+        // An independent snapshot is sound only for distinct backing regions.
+        // Require one explicit disjointness proof per unordered pair.
+        int count = function.MemoryTargets.Count;
+        if (count > 16 || function.MemoryAliasProofs.Count != count * (count - 1) / 2 ||
+            function.MemoryOperations.Count > 512 || function.MemoryOperations.Any(operation => operation is null))
+            return BehavioralStateTransitionProjectionResult.Refuse("Invalid memory domain or effect count.");
+        var regions = new HashSet<string>(StringComparer.Ordinal);
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var target in function.MemoryTargets)
+            if (target is null || string.IsNullOrWhiteSpace(target.Id) || target.ElementType is null ||
+                string.IsNullOrWhiteSpace(target.BackingRegionId) ||
+                !ids.Add(target.Id) || !regions.Add(target.BackingRegionId))
+                return BehavioralStateTransitionProjectionResult.Refuse("Memory domains require unique logical and backing identities.");
+        var pairs = new HashSet<(string, string)>();
+        foreach (var proof in function.MemoryAliasProofs)
+        {
+            if (proof is not { Disposition: BehavioralMemoryAliasDisposition.ProvenDisjoint } ||
+                !ids.Contains(proof.LeftTargetId) || !ids.Contains(proof.RightTargetId) ||
+                proof.LeftTargetId == proof.RightTargetId)
+                return BehavioralStateTransitionProjectionResult.Refuse("Memory domains lack disjointness evidence.");
+            var pair = string.CompareOrdinal(proof.LeftTargetId, proof.RightTargetId) < 0
+                ? (proof.LeftTargetId, proof.RightTargetId) : (proof.RightTargetId, proof.LeftTargetId);
+            if (!pairs.Add(pair))
+                return BehavioralStateTransitionProjectionResult.Refuse("Duplicate memory alias proof.");
+        }
         Dictionary<string, BehavioralFunctionBodyBlock> blocks = new(StringComparer.Ordinal);
         foreach (BehavioralFunctionBodyBlock? block in function.Body.Blocks)
             if (block is null || string.IsNullOrWhiteSpace(block.Id) || block.Instructions is null ||
@@ -241,11 +266,6 @@ internal static class BehavioralStateTransitionEventProjector
                 target.InitialElements.Any(bits => !FitsWidth(bits, target.ElementType.Width)) ||
                 !memoryTargets.TryAdd(target.Id, target))
                 return BehavioralStateTransitionProjectionResult.Refuse("Memory target identity, extent, initial image, or version is invalid.");
-        if (function.MemoryAliasProofs.Any(proof => proof is null ||
-                !memoryTargets.ContainsKey(proof.LeftTargetId) || !memoryTargets.ContainsKey(proof.RightTargetId) ||
-                proof.Disposition is BehavioralMemoryAliasDisposition.MayAlias or BehavioralMemoryAliasDisposition.Unknown) ||
-            function.MemoryOperations.Count > 512)
-            return BehavioralStateTransitionProjectionResult.Refuse("Memory alias evidence is incomplete or ambiguous.");
         if (function.MemoryOperations.Count != 0 && blocks.Count != 1)
             return BehavioralStateTransitionProjectionResult.Refuse(
                 "Executable memory SSA currently requires one linear CFG block with no memory phi ambiguity.");
