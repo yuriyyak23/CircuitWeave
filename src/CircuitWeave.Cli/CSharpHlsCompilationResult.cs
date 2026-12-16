@@ -1,9 +1,10 @@
+using System.Text.Json;
+using System.Text;
 using CircuitWeave.Visualization;
 using CircuitWeave.Visualization.Publishing;
 
 namespace CircuitWeave.Cli;
 
-// Keep the wire projection profile-specific until all consumers accept a common envelope.
 internal sealed record CSharpHlsCompilationResult(
     StudioPublicationReceipt Publication, string RequestSha256, string SnapshotSha256,
     string HwirSha256, IReadOnlyList<StudioArtifactReference> Artifacts)
@@ -11,6 +12,45 @@ internal sealed record CSharpHlsCompilationResult(
     internal string ArtifactSha(string id) =>
         Artifacts.SingleOrDefault(a => a.Id == id)?.Sha256 ??
         throw new InvalidDataException("Missing publication artifact pin: " + id);
+
+    internal string SerializeV1(StudioCompilerPublicationRequest publication, CSharpHlsRequestV2 request,
+        string profile, string producerImageSha256, string producerSourceSnapshotSha256, string selectedArtifactId)
+    {
+        var indexArtifact = publication.Supplements!.Single(a => a.Id == "csharp-hls-design-index");
+        var index = CSharpHlsDesignIndexCodecV1.Parse(indexArtifact.Bytes);
+        var selected = index.Roots.Single(r => r.RootId == index.DefaultRootId);
+        if (index.SnapshotSha256 != SnapshotSha256 || index.CompanionSha256 != request.Companion.Sha256 ||
+            selected.DesignArtifactId != selectedArtifactId || selected.CanonicalHwirSha256 != HwirSha256 ||
+            ArtifactSha(indexArtifact.Id) != CSharpHlsDesignIndexCodecV1.Sha256(indexArtifact.Bytes))
+            throw new InvalidDataException("Compilation result and published design index disagree.");
+        foreach (var root in index.Roots)
+        {
+            if (root.DesignArtifactId is { } design && ArtifactSha(design) != root.DesignArtifactSha256 ||
+                root.RtlArtifactId is { } rtl && ArtifactSha(rtl) != root.RtlArtifactSha256)
+                throw new InvalidDataException("Compilation result contains an unbound design or RTL artifact.");
+        }
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            schema = "circuitweave.csharp-hls-compilation-result/v1",
+            status = "CandidateOnly", code = "CWHLS0000", profileId = profile,
+            requestSha256 = RequestSha256, snapshotSha256 = SnapshotSha256,
+            captureSha256 = request.CaptureSha256, companionSha256 = index.CompanionSha256,
+            producerImageSha256, producerSourceSnapshotSha256,
+            toolchain = request.Toolchain, policy = "NotEstablished", verification = "NotRun",
+            independentlyVerified = false, publication = Publication.StableManifestPath,
+            manifestSha256 = Publication.ManifestSha256, studioSnapshot = Publication.SnapshotDigest,
+            publicationStatus = Publication.Status.ToString(), defaultRootId = index.DefaultRootId,
+            hwirSha256 = HwirSha256, scheduleSha256 = Artifacts.SingleOrDefault(a => a.Id == "retained-schedule")?.Sha256,
+            roots = index.Roots.Select(r => new { r.RootId, r.Status, r.Code, r.SymbolIdentitySha256,
+                r.DesignArtifactId, r.DesignArtifactSha256, r.RtlStatus, r.RtlArtifactId, r.RtlArtifactSha256 }),
+            stages = publication.Stages.Select(s => new { stage = s.Stage.ToString(), status = s.Status.ToString(), s.Message }),
+            artifacts = Artifacts.OrderBy(a => a.Id, StringComparer.Ordinal).Select(a =>
+                new { a.Id, kind = a.Kind.ToString(), a.RelativePath, a.ByteLength, a.Sha256 })
+        }, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+        if (bytes.Length > 512 * 1024)
+            throw new InvalidDataException("Compilation result exceeds 512 KiB.");
+        return Encoding.UTF8.GetString(bytes);
+    }
 }
 
 internal static class CSharpHlsPublicationService

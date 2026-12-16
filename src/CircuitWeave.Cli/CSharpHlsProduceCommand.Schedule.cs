@@ -43,9 +43,22 @@ internal static partial class CSharpHlsProduceCommand
         var design = sources[0].Candidate!;
         var primary = design.Modules.Single();
         var projection = sources[0].Projection!;
-        var shared = primary.Ports.Where(p => p.Direction == HwPortDirection.Input).ToArray();
-        ports.AddRange(shared);
-        foreach (var input in shared) names.Add(input.Name);
+        var rootInputs = sources.Select(source => source.Candidate!.Modules.Single().Ports
+            .Where(p => p.Direction == HwPortDirection.Input).ToArray()).ToArray();
+        var shared = new Dictionary<string, HwPortContract>(StringComparer.Ordinal);
+        foreach (var formals in rootInputs)
+        {
+            var local = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var input in formals)
+            {
+                if (!local.Add(input.Name) ||
+                    shared.TryGetValue(input.Name, out var previous) && previous != input)
+                    throw new InvalidDataException("A scheduled input is duplicated or has conflicting port contracts.");
+                if (!shared.TryAdd(input.Name, input)) continue;
+                names.Add(input.Name);
+                ports.Add(input);
+            }
+        }
         if (sources.Count > 1)
         {
             string identity = Sha(JsonSerializer.SerializeToUtf8Bytes(new
@@ -54,6 +67,13 @@ internal static partial class CSharpHlsProduceCommand
                 schedule.AdditionalResults, Functions = sources.Select(s =>
                     new { s.Projection!.SymbolDigest, s.Projection.TypedBodyDigest, s.Projection.BehavioralDigest })
             }));
+            // Preserve existing certificates for identical signatures. Otherwise bind the
+            // ordered formal-to-port mapping, including every port's complete type.
+            if (rootInputs.Skip(1).Any(formals => !formals.SequenceEqual(rootInputs[0])))
+                identity = Sha(JsonSerializer.SerializeToUtf8Bytes(new
+                {
+                    Domain = "cw-joint-inputs/v1", Results = identity, Inputs = rootInputs
+                }));
             projection = projection with { BehavioralDigest = identity };
         }
         string prefix = BehavioralScheduleProjectionV1.OperationPrefix(projection.SymbolDigest,
@@ -64,10 +84,9 @@ internal static partial class CSharpHlsProduceCommand
             var bir = sources[i].Projection!;
             if (module.Contract is not { Kind: HwModuleKind.Combinational, Faults: HwFaultSemantics.None } ||
                 module.Origin is null || module.Instances.Count != 0 ||
-                !module.Ports.Where(p => p.Direction == HwPortDirection.Input).SequenceEqual(shared) ||
                 module.Ports.Where(p => p.Direction == HwPortDirection.Output).ToArray() is not [var output] ||
                 module.Nodes.OfType<HwOutputDriveNode>().ToArray() is not [var drive] || drive.OutputPort != output.Name)
-                throw new InvalidDataException("Scheduling requires pure scalar roots with identical ordered input ports.");
+                throw new InvalidDataException("Scheduling requires pure scalar roots with a unique output drive.");
             var extra = i == 0 ? null : schedule.AdditionalResults![i - 1];
             string port = extra?.OutputPort ?? output.Name;
             string reset = extra?.ResetBits ?? schedule.OutputResetBits;
@@ -77,7 +96,10 @@ internal static partial class CSharpHlsProduceCommand
             resets.Add(port, reset);
             string scope = sources.Count == 1 ? "" : FormattableString.Invariant($"res{i}_");
             string Ssa(string id) => scope + id;
-            string Signal(string id) => shared.Any(p => p.Name == id) ? id : Ssa(id);
+            // A local signal can have the same name as another root's formal.
+            // Only ports declared by this root escape its SSA namespace.
+            var inputBindings = rootInputs[i].ToDictionary(p => p.Name, p => shared[p.Name].Name, StringComparer.Ordinal);
+            string Signal(string id) => inputBindings.TryGetValue(id, out var portName) ? portName : Ssa(id);
             inputs.AddRange(bir.InputValueIds.Select(Ssa));
             returns.Add(Ssa(bir.ReturnValueId));
             foreach (var op in bir.Operations)

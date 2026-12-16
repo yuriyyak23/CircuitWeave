@@ -15,7 +15,7 @@ internal static partial class CSharpHlsProduceCommand
         IReadOnlyList<ClockedStateWriteV1> writes, CSharpHlsRequestV2 request,
         CSharpHlsRequestResultV2 parsed, string requestSha256,
         string producerImageSha256, string producerSourceSnapshotSha256, string workspace, bool emitClocked,
-        IReadOnlyList<StudioSupplementArtifact> captureSupplements, RetainedSchedule? schedule = null)
+        IReadOnlyList<StudioSupplementArtifact> captureSupplements, bool unifiedResult, RetainedSchedule? schedule = null)
     {
         if (!validation.Accepted || validation.Validated is not { } design)
         {
@@ -172,6 +172,9 @@ internal static partial class CSharpHlsProduceCommand
             if (scheduleSha256 is not null && compiled.ArtifactSha("retained-schedule") != scheduleSha256 ||
                 rtlPin is not null && compiled.ArtifactSha("transition-rtl") != rtlPin)
                 throw new InvalidDataException("Transition schedule or RTL pin differs from the publication.");
+            if (unifiedResult)
+                return compiled.SerializeV1(publication, request, evidence.profileId, producerImageSha256,
+                    producerSourceSnapshotSha256, "transition-design");
             return JsonSerializer.Serialize(new { status = "CandidateOnly", code = "CWHLS0000",
                 publication = receipt.StableManifestPath, studioSnapshot = receipt.SnapshotDigest,
                 snapshotDigest = compiled.SnapshotSha256, hwirSha256 = compiled.HwirSha256,

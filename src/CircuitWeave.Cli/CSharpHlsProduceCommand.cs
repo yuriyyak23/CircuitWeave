@@ -20,7 +20,7 @@ namespace CircuitWeave.Cli;
 
 internal static partial class CSharpHlsProduceCommand
 {
-    private const string Usage = "Usage: csharp-hls produce --request <json> --request-sha256 <sha256> --workspace <existing-directory> --producer-image-sha256 <sha256> --producer-source-snapshot-sha256 <sha256> [--source-display-root <absolute-host-root>] [--generator-attestation-public-key <pem> --generator-attestation-public-key-sha256 <sha256> --generator-attestation-key-id <id>] [--capture-receipt <json> --capture-receipt-sha256 <sha256>] [--packed-state <json> --packed-state-sha256 <sha256>] [--schedule <json> --schedule-sha256 <sha256> [--schedule-circt <pinned-linux-tool-directory>]] [--clocked-rtl CandidateOnly] [--prototype-rtl-profile <json> --prototype-rtl-profile-sha256 <sha256> --prototype-rtl-run-id <id>] [--validation-mode Prototype --run-policy-session <session.json> --run-policy-result <new-result.json>]";
+    private const string Usage = "Usage: csharp-hls produce --request <json> --request-sha256 <sha256> --workspace <existing-directory> --producer-image-sha256 <sha256> --producer-source-snapshot-sha256 <sha256> [--result-format compilation-v1] [--source-display-root <absolute-host-root>] [--generator-attestation-public-key <pem> --generator-attestation-public-key-sha256 <sha256> --generator-attestation-key-id <id>] [--capture-receipt <json> --capture-receipt-sha256 <sha256>] [--packed-state <json> --packed-state-sha256 <sha256>] [--schedule <json> --schedule-sha256 <sha256> [--schedule-circt <pinned-linux-tool-directory>]] [--clocked-rtl CandidateOnly] [--prototype-rtl-profile <json> --prototype-rtl-profile-sha256 <sha256> --prototype-rtl-run-id <id>] [--validation-mode Prototype --run-policy-session <session.json> --run-policy-result <new-result.json>]";
     private static string? _sourceDisplayRoot;
     private sealed record AttestedGeneratorSet(RoslynGeneratorExecutionAttestationV1 Attestation,
         CSharpHlsGeneratorObservationV1 Observation, IReadOnlyList<CSharpHlsGeneratedSourceV1> Sources,
@@ -179,12 +179,18 @@ internal static partial class CSharpHlsProduceCommand
             if (args[i] is not ("--generator-attestation-public-key" or "--generator-attestation-public-key-sha256" or
                     "--generator-attestation-key-id" or "--producer-image-sha256" or "--producer-source-snapshot-sha256" or
                     "--capture-receipt" or "--capture-receipt-sha256" or "--packed-state" or "--packed-state-sha256" or "--schedule" or "--schedule-sha256" or "--clocked-rtl" or "--prototype-rtl-profile" or "--prototype-rtl-profile-sha256" or "--prototype-rtl-run-id" or
-                    "--source-display-root" or "--schedule-circt" or "--validation-mode" or "--run-policy-session" or "--run-policy-result") ||
+                    "--result-format" or "--source-display-root" or "--schedule-circt" or "--validation-mode" or "--run-policy-session" or "--run-policy-result") ||
                 !optional.TryAdd(args[i], args[i + 1]))
             {
                 Console.Error.WriteLine(Usage);
                 return 2;
             }
+        bool unifiedResult = optional.TryGetValue("--result-format", out string? format);
+        if (unifiedResult && format != "compilation-v1")
+        {
+            Console.Error.WriteLine(Usage);
+            return 2;
+        }
         string[] attestationNames = ["--generator-attestation-public-key", "--generator-attestation-public-key-sha256", "--generator-attestation-key-id"];
         bool hasAnyAttestationOption = attestationNames.Any(optional.ContainsKey);
         bool hasAllAttestationOptions = attestationNames.All(optional.ContainsKey);
@@ -286,7 +292,7 @@ internal static partial class CSharpHlsProduceCommand
                     ram.ToSource(request), request.Intent.ModuleName, request.Intent.SemanticId,
                     ram.ClockPort, ram.ReadDataPort, ram.InitialBytes, toolchain);
                 return PublishTransition(validation, null, [], request, parsed, Sha(bytes),
-                    producerImageSha256!, producerSourceSnapshotSha256!, args[7], emit, captureSupplements);
+                    producerImageSha256!, producerSourceSnapshotSha256!, args[7], emit, captureSupplements, unifiedResult);
             }
             if (parsed.PackedTransition is { } direct)
             {
@@ -303,7 +309,7 @@ internal static partial class CSharpHlsProduceCommand
                     registerControls: direct.RegisterControls, returnPort: direct.ReturnPort,
                     expectedReturnType: request.Root.ReturnType);
                 return PublishTransition(validation, null, directWrites, request, parsed, Sha(bytes),
-                    producerImageSha256!, producerSourceSnapshotSha256!, args[7], emit, captureSupplements);
+                    producerImageSha256!, producerSourceSnapshotSha256!, args[7], emit, captureSupplements, unifiedResult);
             }
             byte[] companionBytes = Convert.FromBase64String(request.Companion.Base64);
             CSharpHlsCompanionSetV1 companionSet = parsed.Companions ??
@@ -350,7 +356,7 @@ internal static partial class CSharpHlsProduceCommand
                 var clocked = new BoundedRoslynHardwareFrontend(parsed.Inputs).ExtractClockedTransition(
                     transition, companionSet, resolution, selectedRoot.RootId, toolchain, out var writes, packedState: packed);
                 return PublishTransition(clocked, transition, writes, request, parsed, Sha(bytes),
-                    producerImageSha256!, producerSourceSnapshotSha256!, args[7], emitClocked, captureSupplements);
+                    producerImageSha256!, producerSourceSnapshotSha256!, args[7], emitClocked, captureSupplements, unifiedResult);
             }
             HardwareBindingEntry binding = selectedBinding;
             HardwareSourceRequest sourceRequest = parsed.Inputs.CreateRequest(toolchain, parsed.RootSelector!);
@@ -365,9 +371,8 @@ internal static partial class CSharpHlsProduceCommand
                     if (!roots.Add(additional.RootId) ||
                         companionSet.Roots.SingleOrDefault(r => r.RootId == additional.RootId) is not { } root ||
                         resolution.Bindings.SingleOrDefault(b => b.BindingId == root.RootId) is not { } other ||
-                        !root.ParameterTypes.SequenceEqual(selectedRoot.ParameterTypes) ||
                         root.ResultWidth != additional.ResetBits.Length)
-                        throw new InvalidDataException("Additional result needs a distinct resolved companion with matching arguments and reset width.");
+                        throw new InvalidDataException("Additional result needs a distinct resolved companion with matching reset width.");
                     string selector = root.MetadataType + "." + root.Member + "(" +
                         string.Join(",", root.ParameterTypes) + "):" + root.ReturnType;
                     sources.Add(frontend.ProjectStraightLineSchedule(parsed.Inputs.CreateRequest(toolchain, selector), other));
@@ -396,7 +401,7 @@ internal static partial class CSharpHlsProduceCommand
                     request.Intent.SemanticId, false, default);
                 return PublishTransition(pipeline, null, [], request, parsed, Sha(bytes),
                     producerImageSha256!, producerSourceSnapshotSha256!, args[7], emitClocked,
-                    [.. captureSupplements, scheduleArtifact!], schedule);
+                    [.. captureSupplements, scheduleArtifact!], unifiedResult, schedule);
             }
             HardwareFrontendResult result = frontend.Extract(sourceRequest, binding);
             if (result.Admission.Verdict != HwAdmissionVerdict.Admitted || result.CandidateDesign is null)
@@ -787,6 +792,9 @@ internal static partial class CSharpHlsProduceCommand
                 byte[] receiptBytes = SerializeBoundedReceipt(receiptPayload);
                 if (receiptBytes.Length != receiptBoundPreflight.Length)
                     throw new InvalidDataException("CWHLS2003: Producer receipt size changed after publication preflight.");
+                if (unifiedResult)
+                    return compiled.SerializeV1(publication, request, request.ProfileId, producerImageSha256!,
+                        producerSourceSnapshotSha256!, selectedEvidenceRoot.DesignArtifactId!);
                 using JsonDocument receiptDocument = JsonDocument.Parse(receiptBytes);
                 return JsonSerializer.Serialize(new { status = "CandidateOnly", code = "CWHLS0000",
                 snapshotDigest = compiled.SnapshotSha256, hwirSha256 = compiled.HwirSha256,
