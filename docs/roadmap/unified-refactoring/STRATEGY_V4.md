@@ -16,7 +16,7 @@ AD-01–07 идентифицируют решения предложения. �
 
 ## Параллельные пакеты
 
-1. DEV-04/05 и DEV-24. Довести выделенный CLI Compile Service до общего Core/Orchestration маршрута, подключить Host/Studio consumer CompilationResult и унифицировать publication identity. Базовый per-invocation pipeline и v1 scalar producerReceipt уже работают; остаются consumer и межмаршрутные контракты.
+1. DEV-04/05 и DEV-24. Scalar reader уже включён в код Host; runtime-приём не проверен. Остаются остальные profile consumers, их contract/admission checks и согласование Core/Orchestration publication identity. Scalar consumer повторно внедрять не требуется.
 2. DEV-01–03, DEV-09 и DEV-19. Свести исполняемые операции состояния и памяти в общий BIR, связать их идентификаторы с Architecture Model, провести типизированные адрес, данные и guard до синтеза.
 3. DEV-10–12 и DEV-21/23. Продвинуть совместно модель функционального блока, materialization resource sharing, cyclic CFG/FSM и доставку ограничений из Host. ARCH-01 требует разных входных сигнатур roots, ARCH-02 требует модели готовности операций на общем фронте.
 4. DEV-06/07/20 и DEV-24. Ввести сохраняемый граф и workspace с адресацией по содержимому. Повторно использовать неизменные compiler inputs и результаты стадий с проверкой ключей, политики и toolchain.
