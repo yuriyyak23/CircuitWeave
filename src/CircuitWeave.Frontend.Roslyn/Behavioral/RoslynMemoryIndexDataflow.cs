@@ -42,7 +42,11 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     case IArrayElementReferenceOperation { Indices: [var index] } access:
                         Scan(access.ArrayReference, depth + 1);
                         Scan(index, depth + 1);
-                        if (index.Type?.SpecialType == SpecialType.System_Int32)
+                        if (index.Type?.SpecialType == SpecialType.System_Int32 &&
+                            index.DescendantsAndSelf().All(op => op is ILocalReferenceOperation or
+                                IParameterReferenceOperation or ILiteralOperation or IParenthesizedOperation or
+                                IBinaryOperation { OperatorMethod: null, IsChecked: false, IsLifted: false } or
+                                IConversionOperation { OperatorMethod: null, IsChecked: false }))
                             actions.Add((null, index, true));
                         break;
                     default:

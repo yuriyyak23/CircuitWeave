@@ -14,16 +14,33 @@ internal static class RamVariantPipelineChecks
         const string source = """
             public static class MemoryFixture
             {
+                private sealed class Accumulator
+                {
+                    public byte Value;
+                    public void Update(byte input, int factor, byte delta)
+                    {
+                        Value = unchecked((byte)(Value + input * factor + delta));
+                    }
+                }
+
                 public static byte Step(byte[] state, byte[] data, byte count)
                 {
+                    var first = new Accumulator();
+                    var second = new Accumulator();
                     byte result = 0;
                     for (int i = 0; i < count; i++)
                     {
                         int address = (i & 6) | (i & 1);
                         if ((i & 1) == 0)
-                            result = unchecked((byte)(state[address] * 3 + data[address]));
+                        {
+                            first.Update(state[address], 3, data[address]);
+                            result = first.Value;
+                        }
                         else
-                            result = unchecked((byte)(data[address] * 5 + state[address]));
+                        {
+                            second.Update(data[address], 5, state[address]);
+                            result = second.Value;
+                        }
                         state[address] = result;
                     }
                     return result;
@@ -89,6 +106,14 @@ internal static class RamVariantPipelineChecks
             if (rows.Select(r => r.HwirSha256).Distinct().Count() < 3)
                 throw new Exception("Expected distinct dedicated, shared and split-product datapaths.");
             Console.WriteLine("RAM candidate RTL: " + string.Join(" / ", rows.Select(r => r.Selection)));
+            var expected = state.ToArray();
+            byte[] sums = [0, 0];
+            for (int i = 0; i < 10; i++)
+            {
+                int address = i & 7;
+                int term = i % 2 == 0 ? expected[address] * 3 + data[address] : data[address] * 5 + expected[address];
+                expected[address] = sums[i % 2] = unchecked((byte)(sums[i % 2] + term));
+            }
             foreach (var row in rows)
             {
                 var restored = await compiler.CompileMemoryBirAsync(request, reopened, row.HwirCheckpointSha256,
@@ -112,8 +137,8 @@ internal static class RamVariantPipelineChecks
                         failed.OpenPartialHwir(Pin(bytes), Pin(bytes)).CanonicalDigest != design.CanonicalDigest)
                         throw new Exception("Backend failure lost its validated HWIR.");
                 }
-                if (execution.Logical.Result != 42 || !execution.Logical.Banks.Values.Any(b => b.Elements.SequenceEqual(data)) ||
-                    !execution.Logical.Banks.Values.Any(b => b.Writes == 10 && b.Elements[0] == 255 && b.Elements[1] == 42))
+                if (execution.Logical.Result != sums[1] || !execution.Logical.Banks.Values.Any(b => b.Elements.SequenceEqual(data)) ||
+                    !execution.Logical.Banks.Values.Any(b => b.Writes == 10 && b.Elements.SequenceEqual(expected)))
                     throw new Exception("Unexpected memory trace.");
             }
         }

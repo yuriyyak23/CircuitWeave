@@ -13,7 +13,7 @@ namespace CircuitWeave.Frontend.Roslyn.Behavioral;
 internal static class TransactionBoundaryProjector
 {
     internal static BehavioralFunctionBoundary Build(TransactionFsmBir bir, IMethodSymbol method,
-        CancellationToken ct)
+        CancellationToken ct, IReadOnlyDictionary<IMethodSymbol, IOperation> helpers, TransactionLocalReceivers receivers)
     {
         string BlockId(int ordinal) => ordinal == bir.Entry ? "entry" : $"b{ordinal.ToString(CultureInfo.InvariantCulture)}";
         var predecessors = bir.Blocks.ToDictionary(b => b.Ordinal, _ => new SortedSet<int>());
@@ -35,6 +35,8 @@ internal static class TransactionBoundaryProjector
             }).OfType<ILocalSymbol>().Distinct<ILocalSymbol>(SymbolEqualityComparer.Default)
             .OrderBy(local => local.DeclaringSyntaxReferences.FirstOrDefault()?.Span.Start ?? int.MaxValue)
             .ToArray();
+        BehavioralScalarType LocalType(ILocalSymbol local) =>
+            Scalar(receivers.Fields.TryGetValue(local, out var field) ? field.Type : local.Type);
         var captureTypes = new Dictionary<CaptureId, BehavioralScalarType>();
         var captureOrder = new List<CaptureId>();
         var captureDefinitions = bir.Blocks.ToDictionary(block => block.Ordinal, _ => new HashSet<CaptureId>());
@@ -76,7 +78,11 @@ internal static class TransactionBoundaryProjector
         var exits = new Dictionary<int, string[]>();
         var captureExits = new Dictionary<int, Dictionary<CaptureId, (string Value, BehavioralScalarType Type)>>();
         var memory = new TransactionBoundaryMemoryProjection(bir);
-        int nextValue = 0;
+        int nextValue = 0, expansions = 0;
+        void ChargeHelper()
+        {
+            if (++expansions > 256) throw new InvalidDataException("Cyclic helper expansion budget exceeded.");
+        }
         string Fresh() => "tx_v" + (nextValue++).ToString(CultureInfo.InvariantCulture);
 
         foreach (var block in bir.Blocks)
@@ -111,7 +117,7 @@ internal static class TransactionBoundaryProjector
                 if (block.Ordinal == bir.Entry)
                 {
                     value = Fresh();
-                    instructions.Add(new(value, BehavioralOpcode.Constant, [], Scalar(locals[i].Type),
+                    instructions.Add(new(value, BehavioralOpcode.Constant, [], LocalType(locals[i]),
                         BigInteger.Zero, source) { EffectOrder = order++ });
                 }
                 values.Add(locals[i], value);
@@ -127,7 +133,9 @@ internal static class TransactionBoundaryProjector
                 memory.Read(array, index, result, order++);
                 return result;
             }
-            lowerer = new(Emit, values, arguments, ct, captures, loadMemory: Read);
+            lowerer = new(Emit, values, arguments, ct, captures, helpers, chargeExpansion: ChargeHelper,
+                stateValues: op => op is IFieldReferenceOperation { Instance: ILocalReferenceOperation receiver } field &&
+                    receivers.IsField(field) ? values[receiver.Local] : null, loadMemory: Read);
 
             void Statement(IOperation operation)
             {
@@ -137,6 +145,25 @@ internal static class TransactionBoundaryProjector
                     case IExpressionStatementOperation statement:
                         Statement(statement.Operation);
                         break;
+                    case ISimpleAssignmentOperation { IsImplicit: true, Target: ILocalReferenceOperation created,
+                        Value: IObjectCreationOperation } when receivers.Fields.ContainsKey(created.Local):
+                        values[created.Local] = Emit(BehavioralOpcode.Constant, [], LocalType(created.Local),
+                            operation, BigInteger.Zero, null, null);
+                        break;
+                    case IInvocationOperation { Instance: ILocalReferenceOperation receiver } call when receivers.IsUpdate(call):
+                    {
+                        ChargeHelper();
+                        var actuals = new Dictionary<IParameterSymbol, string>(SymbolEqualityComparer.Default);
+                        foreach (var actual in call.Arguments.OrderBy(a => a.Syntax.SpanStart))
+                            actuals.Add(actual.Parameter!, Lower(actual.Value));
+                        string prior = values[receiver.Local];
+                        var rhs = new BehavioralScalarExpressionLowerer(Emit, new(SymbolEqualityComparer.Default),
+                            actuals, ct, expansionDepth: 1, stateValues: op =>
+                                op is IFieldReferenceOperation f && SymbolEqualityComparer.Default.Equals(
+                                    f.Field, receivers.Fields[receiver.Local]) ? prior : null);
+                        values[receiver.Local] = rhs.Lower(receivers.Updates[call.TargetMethod]);
+                        break;
+                    }
                     case ISimpleAssignmentOperation { IsRef: false, Target: ILocalReferenceOperation target } assign:
                         values[target.Local] = Lower(assign.Value);
                         break;
@@ -187,7 +214,7 @@ internal static class TransactionBoundaryProjector
         var blockArguments = new List<BehavioralBlockArgument>();
         foreach (var block in bir.Blocks.Where(block => block.Ordinal != bir.Entry))
             for (int i = 0; i < locals.Length; i++)
-                blockArguments.Add(new(Phi(block.Ordinal, i), BlockId(block.Ordinal), Scalar(locals[i].Type),
+                blockArguments.Add(new(Phi(block.Ordinal, i), BlockId(block.Ordinal), LocalType(locals[i]),
                     new ReadOnlyDictionary<string, string>(predecessors[block.Ordinal].ToDictionary(
                         BlockId, pred => exits[pred][i], StringComparer.Ordinal))));
 

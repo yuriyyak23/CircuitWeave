@@ -116,7 +116,9 @@ public sealed partial class BoundedRoslynHardwareFrontend
     private static SourceMemorySsaReportV1 AnalyzeResolvedMemory(ExactRoslynMethodResolution exact,
         Compilation compilation, int parameterOrdinal, HwMemoryRegionV1 region, HwMemoryViewV1 view,
         CancellationToken cancellationToken, out ControlFlowGraph? analyzedGraph,
-        IReadOnlySet<IParameterSymbol>? admittedMemoryParameters, ControlFlowGraph? sharedGraph = null)
+        IReadOnlySet<IParameterSymbol>? admittedMemoryParameters, ControlFlowGraph? sharedGraph = null,
+        IReadOnlyDictionary<IMethodSymbol, IOperation>? helpers = null,
+        Behavioral.TransactionLocalReceivers? receivers = null)
     {
         analyzedGraph = null;
         static SourceMemorySsaReportV1 Refuse(string message) => RefuseMemory(message);
@@ -243,6 +245,17 @@ public sealed partial class BoundedRoslynHardwareFrontend
                             return Visit(write.Value, depth + 1) && Access(target, HwMemoryAccessKind.Write);
                         case IArrayElementReferenceOperation read:
                             return Access(read, HwMemoryAccessKind.Read);
+                        case ISimpleAssignmentOperation { IsImplicit: true, Target: ILocalReferenceOperation created,
+                            Value: IObjectCreationOperation } when receivers?.Fields.ContainsKey(created.Local) == true:
+                            return true;
+                        case IFieldReferenceOperation field when receivers?.IsField(field) == true:
+                            return true;
+                        case IInvocationOperation call when receivers?.IsUpdate(call) == true ||
+                            call.Instance is null && helpers?.ContainsKey(call.TargetMethod) == true:
+                            // All effects occur in the by-value arguments, evaluated in caller order.
+                            return call.Arguments.OrderBy(a => a.Syntax.SpanStart).All(a =>
+                                a.ArgumentKind == ArgumentKind.Explicit && a.Parameter?.RefKind == RefKind.None &&
+                                Visit(a.Value, depth + 1));
                         case IFlowCaptureOperation capture:
                             return Visit(capture.Value, depth + 1);
                         case IFlowCaptureReferenceOperation:

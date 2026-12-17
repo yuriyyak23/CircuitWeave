@@ -125,6 +125,15 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
                         .Concat(method.ContainingAssembly.GetAttributes()).Any(attribute =>
                             attribute.AttributeClass?.Name is "HwIgnoreAttribute" or "HardwareIgnoreAttribute"))
                     return Refuse("Cyclic RAM requires one to four exact byte-array images and an ordinary byte-returning method with by-value scalar controls.", source.Path);
+                var rootBody = owner.Compilation.GetSemanticModel(cyclicSyntax.SyntaxTree)
+                    .GetOperation(cyclicSyntax, cancellationToken);
+                if (rootBody is null) return Refuse("Missing cyclic method body.", source.Path);
+                var receivers = Behavioral.TransactionLocalReceivers.Collect(owner.Compilation, rootBody, cancellationToken);
+                var helpers = Behavioral.OwnedScalarExpressions.Collect(owner.Compilation, rootBody,
+                    tree => tree == cyclicSyntax.SyntaxTree, cancellationToken, receivers.Updates.Keys.ToHashSet<IMethodSymbol>(SymbolEqualityComparer.Default));
+                if (helpers.Keys.Any(helper => !SymbolEqualityComparer.Default.Equals(helper.ContainingType,
+                        method.ContainingType) || helper.ContainingType.StaticConstructors.Any(c => !c.IsImplicitlyDeclared)))
+                    return Refuse("RAM helpers must be pure scalar methods of the same pinned type.", source.Path);
                 var cyclicRegions = new List<Behavioral.TransactionMemoryRegion>(cyclicMemories.Length);
                 ControlFlowGraph? cyclicGraph = null;
                 for (int index = 0; index < cyclicMemories.Length; index++)
@@ -138,7 +147,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
                     var cyclicView = new HwMemoryViewV1(cyclicMemory.Name + ".view", cyclicRegion.Id, 0, cyclicRegion.Extent);
                     SourceMemorySsaReportV1 cyclicReport = AnalyzeResolvedMemory(exact, owner.Compilation,
                         cyclicMemory.Ordinal, cyclicRegion, cyclicView, cancellationToken, out var regionGraph,
-                        admittedMemoryParameters, cyclicGraph);
+                        admittedMemoryParameters, cyclicGraph, helpers, receivers);
                     if (!cyclicReport.Analysis.Accepted || regionGraph is null)
                         return new(false, null, cyclicReport.Analysis.Diagnostics);
                     if (cyclicGraph is not null && !SameCfgShape(cyclicGraph, regionGraph))
@@ -156,7 +165,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
                     exact.SymbolDigest, HwSourceRole.Primary, cyclicLine.Line + 1, cyclicLine.Character + 1,
                     cyclicSyntax.SpanStart, cyclicSyntax.Span.Length);
                 BehavioralFunctionBoundary cyclicBoundary = Behavioral.TransactionBoundaryProjector.Build(
-                    bir, method, cancellationToken);
+                    bir, method, cancellationToken, helpers, receivers);
                 string[] orderedInputPorts = method.Parameters
                     .Where(parameter => !admittedMemoryParameters.Contains(parameter))
                     .OrderBy(parameter => parameter.Ordinal)
