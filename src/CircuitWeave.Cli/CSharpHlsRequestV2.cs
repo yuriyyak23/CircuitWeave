@@ -352,6 +352,8 @@ public static class CSharpHlsRequestReaderV2
             bool hasAttestations = snapshot.GeneratorAttestation is not null || ContainsGeneratorAttestation(snapshot.ProjectReferences);
             if (attestationSchema != hasAttestations)
                 return Refuse("CWHLS1017", "Generator execution attestation is required exactly by request schema v9.");
+            if (captureIdentitySchema && !CSharpHlsGeneratorAttestationVerifierV1.HasExactReceiptCoverage(snapshot))
+                return Refuse("CWHLS1017", "Each captured analyzer node requires its own generator attestation and distinct isolation receipt.");
             if (attestationSchema && TryFindUnattestedGeneratorInputs(snapshot, out string unattestedNode, out string unattestedAnalyzers))
                 return Refuse("CWHLS1017", $"Source-generator evidence missing at {unattestedNode}: signed generator execution attestation is required for analyzer(s) {unattestedAnalyzers}.");
             if (snapshot.GeneratorAttestation is { } rootAttestation &&
@@ -444,6 +446,7 @@ public static class CSharpHlsRequestReaderV2
                 return Refuse("CWHLS1016", "Project graph input count or aggregate source/metadata byte bound exceeded.");
             if (!projectLanguageVersionSchema && generatedSchema && generatedSources.Length == 0 && snapshot.GeneratorObservation is null &&
                 !projectReferences.Any(ProjectNodeHasGeneratedSources) &&
+                !(captureIdentitySchema && hasAttestations && projectReferences.Any(ProjectNodeHasGeneratorObservation)) &&
                 !((request.SchemaVersion is SchemaWithProjectNodeGeneratorInputs or SchemaWithGeneratorObservations or
                     SchemaWithGeneratorAttestations) &&
                   projectReferences.Any(ProjectNodeHasGeneratorInputs)))
@@ -1022,19 +1025,6 @@ public static class CSharpHlsRequestReaderV2
     private static bool ContainsGeneratorAttestation(IReadOnlyList<CSharpHlsProjectNodeSnapshotV1>? nodes) =>
         nodes is not null && nodes.Any(node => node.GeneratorAttestation is not null ||
             ContainsGeneratorAttestation(node.ProjectReferences));
-
-    private static bool HasUnattestedGeneratorInputs(CSharpHlsSnapshotV1 snapshot) =>
-        (snapshot.GeneratorInputs is { } rootInputs &&
-            CSharpHlsProjectCaptureV1.ContainsSourceGenerators(rootInputs.Analyzers) &&
-            snapshot.GeneratorAttestation is null) ||
-        HasUnattestedGeneratorInputs(snapshot.ProjectReferences);
-
-    private static bool HasUnattestedGeneratorInputs(IReadOnlyList<CSharpHlsProjectNodeSnapshotV1>? nodes) =>
-        nodes?.Any(node =>
-            (node.GeneratorInputs is { } inputs &&
-                CSharpHlsProjectCaptureV1.ContainsSourceGenerators(inputs.Analyzers) &&
-                node.GeneratorAttestation is null) ||
-            HasUnattestedGeneratorInputs(node.ProjectReferences)) == true;
 
     private static bool ValidAttestationShape(RoslynGeneratorExecutionAttestationV1 value,
         CSharpHlsGeneratorObservationV1? observation, int generatedCount) =>

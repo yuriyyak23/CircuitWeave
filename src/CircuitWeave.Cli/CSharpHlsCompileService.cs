@@ -14,7 +14,6 @@ using CircuitWeave.Orchestration;
 using CircuitWeave.Visualization.Publishing;
 using CircuitWeave.Visualization;
 using CircuitWeave.ToolBridge;
-using CircuitWeave.RoslynSandbox;
 using Microsoft.CodeAnalysis.Text;
 
 namespace CircuitWeave.Cli;
@@ -33,9 +32,6 @@ internal sealed partial class CSharpHlsCompileService
     private string? _temporalUnit;
 
     private CSharpHlsCompileService(CancellationToken token) => _token = token;
-    private sealed record AttestedGeneratorSet(RoslynGeneratorExecutionAttestationV1 Attestation,
-        CSharpHlsGeneratorObservationV1 Observation, IReadOnlyList<CSharpHlsGeneratedSourceV1> Sources,
-        IReadOnlyList<CSharpHlsSnapshotFileV1> Files);
     private sealed record CapturedSourceEntry(string Path, string DisplayPath, string AssemblyName,
         CSharpHlsSnapshotFileV1 File);
     private sealed record CapturedGeneratedSourceEntry(string Path, CSharpHlsGeneratedSourceV1 Source);
@@ -109,71 +105,15 @@ internal sealed partial class CSharpHlsCompileService
     private static bool ContainsProjectAttestations(IReadOnlyList<CSharpHlsProjectNodeSnapshotV1>? nodes) =>
         nodes?.Any(node => node.GeneratorAttestation is not null || ContainsProjectAttestations(node.ProjectReferences)) == true;
 
-    private static CSharpHlsGeneratorObservationV1 ResolveAttestedObservation(
-        RoslynGeneratorExecutionAttestationV1 attestation, CSharpHlsGeneratorObservationV1? observation,
-        IReadOnlyList<CSharpHlsGeneratedSourceV1> generatedSources)
-    {
-        if (observation is not null) return observation;
-        if (generatedSources.Count == 0)
-            throw new InvalidDataException("Signed zero-output generator result has no explicit observation record.");
-        CSharpHlsGeneratedSourceV1 first = generatedSources[0];
-        if (generatedSources.Any(source => source.InputSnapshotSha256 != first.InputSnapshotSha256 ||
-                source.SandboxRequestSha256 != first.SandboxRequestSha256 || source.Evidence != first.Evidence ||
-                source.Execution != first.Execution) ||
-            first.InputSnapshotSha256 != attestation.InputSnapshotSha256 ||
-            first.SandboxRequestSha256 != attestation.RequestDigest ||
-            generatedSources.Count != attestation.GeneratedSourceCount)
-            throw new InvalidDataException("Signed generated-source rows disagree with their host attestation.");
-        return new(first.InputSnapshotSha256, first.SandboxRequestSha256, generatedSources.Count,
-            first.Evidence, first.Execution);
-    }
-
     private static void VerifyGeneratorAttestations(CSharpHlsSnapshotV1 snapshot,
-        string publicKeyPath, string expectedPublicKeySha256, string trustedKeyId)
+        string publicKeyPath, string expectedPublicKeySha256, string trustedKeyId, bool pinnedCapture)
     {
         if (!CSharpHlsGeneratorAttestationTrustReaderV1.TryRead(Path.GetFullPath(publicKeyPath),
                 expectedPublicKeySha256, trustedKeyId,
                 out CSharpHlsGeneratorAttestationTrustV1? trust, out string? trustError) || trust is null)
             throw new InvalidDataException(trustError ?? "Pinned generator attestation trust is invalid.");
-        List<AttestedGeneratorSet> sets = [];
-        if (snapshot.GeneratorAttestation is { } rootAttestation)
-        {
-            IReadOnlyList<CSharpHlsGeneratedSourceV1> generated = snapshot.GeneratedSources ?? [];
-            sets.Add(new(rootAttestation, ResolveAttestedObservation(rootAttestation,
-                snapshot.GeneratorObservation, generated), generated, snapshot.Sources));
-        }
-        void Add(CSharpHlsProjectNodeSnapshotV1 node)
-        {
-            if (node.GeneratorAttestation is { } attestation)
-            {
-                IReadOnlyList<CSharpHlsGeneratedSourceV1> generated = node.GeneratedSources ?? [];
-                sets.Add(new(attestation, ResolveAttestedObservation(attestation,
-                    node.GeneratorObservation, generated), generated, node.Sources));
-            }
-            foreach (CSharpHlsProjectNodeSnapshotV1 child in node.ProjectReferences) Add(child);
-        }
-        foreach (CSharpHlsProjectNodeSnapshotV1 node in snapshot.ProjectReferences ?? []) Add(node);
-        if (sets.Count == 0) throw new InvalidDataException("No generator attestations were supplied.");
-        foreach (AttestedGeneratorSet set in sets)
-        {
-            Dictionary<string, CSharpHlsSnapshotFileV1> byPath = set.Files.ToDictionary(row => row.Path, StringComparer.Ordinal);
-            CSharpHlsGeneratedSourceEntryV1[] rows = set.Sources.OrderBy(row => row.Path, StringComparer.Ordinal).Select(source =>
-            {
-                if (!byPath.TryGetValue(source.Path, out CSharpHlsSnapshotFileV1? file))
-                    throw new InvalidDataException("Attested generator output has no exact source bytes in the compiler snapshot.");
-                return new CSharpHlsGeneratedSourceEntryV1(source.Path, source.HintName,
-                    source.GeneratorTypeIdentity, source.AnalyzerPath, source.AnalyzerSha256, source.Sha256, file.Base64);
-            }).ToArray();
-            var manifest = new CSharpHlsGeneratedSourceManifestV1(
-                CSharpHlsGeneratedSourceManifestV1.SchemaId, set.Observation.InputSnapshotSha256,
-                set.Observation.SandboxRequestSha256, set.Observation.Evidence, set.Observation.Execution, rows);
-            byte[] manifestBytes = CSharpHlsGeneratedSourceManifestV1.SerializeCanonical(manifest);
-            if (!RoslynGeneratorExecutionAttestationV1Codec.VerifyBound(set.Attestation, trust.KeyId,
-                    trust.PublicKeyPem, trust.PublicKeySha256, set.Attestation.RequestDocumentSha256,
-                    set.Observation.SandboxRequestSha256, set.Observation.InputSnapshotSha256,
-                    manifestBytes, rows.Length, DateTimeOffset.UtcNow))
-                throw new InvalidDataException("CWHLS1017: generator execution signature, key pin, request, input snapshot, output manifest or freshness check failed.");
-        }
+        if (CSharpHlsGeneratorAttestationVerifierV1.HasUnconfirmedAnalyzerOutputs(snapshot, trust, pinnedCapture))
+            throw new InvalidDataException("CWHLS1017: generator signature, key pin, node inputs, receipt, output manifest or freshness check failed.");
     }
 
     internal static async Task<CSharpHlsCompileResponse> CompileAsync(CSharpHlsCompileInput input, CancellationToken token)
@@ -350,7 +290,7 @@ internal sealed partial class CSharpHlsCompileService
                 if (!signedOptions || !schemaSupportsGeneratorAttestations)
                     throw new InvalidDataException("CWHLS1017: request schema with generator attestations requires the externally pinned public key and key id.");
                 VerifyGeneratorAttestations(request.Snapshot, optional["--generator-attestation-public-key"],
-                    optional["--generator-attestation-public-key-sha256"], optional["--generator-attestation-key-id"]);
+                    optional["--generator-attestation-public-key-sha256"], optional["--generator-attestation-key-id"], request.CaptureSha256 is not null);
             }
             else if (request.SchemaVersion == CSharpHlsRequestReaderV2.SchemaWithGeneratorAttestations)
                 throw new InvalidDataException("CWHLS1017: request schema v9 has no signed generator observation.");

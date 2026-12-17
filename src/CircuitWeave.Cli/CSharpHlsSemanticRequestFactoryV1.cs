@@ -33,7 +33,7 @@ public sealed record CSharpHlsSemanticContextBindingResultV1(
     string? ContextSha256 = null,
     byte[]? ContextBytes = null);
 
-/// <summary>Externally pinned trust material used to confirm signed zero-output generator observations.</summary>
+/// <summary>Externally pinned trust material used to confirm signed generator manifests.</summary>
 public sealed record CSharpHlsGeneratorAttestationTrustV1(
     string KeyId,
     byte[] PublicKeyPem,
@@ -145,7 +145,7 @@ public static class CSharpHlsSemanticRequestFactoryV1
                 return Refuse("CWHLS1006", "Semantic context SDK does not match the SDK recorded in the capture.");
 
             if (HasUnobservedGenerators(capture.Snapshot, generatorTrust))
-                return Refuse("CWHLS1017", "Captured analyzer inputs require generated sources or a zero-output observation with its signed generator attestation.");
+                return Refuse("CWHLS1017", "Captured analyzer inputs require a distinct, trusted signed manifest per project node, including zero outputs.");
             string requestSchema = capture.SchemaVersion == CSharpHlsProjectCaptureV1.SchemaWithIncomingGlobalProperties
                 ? CSharpHlsRequestReaderV2.SchemaWithIncomingGlobalProperties
                 : capture.SchemaVersion == CSharpHlsProjectCaptureV1.SchemaWithFrameworkReferenceProfile
@@ -352,7 +352,7 @@ public static class CSharpHlsSemanticRequestFactoryV1
             if (capture.SdkVersion != context.Toolchain.SdkVersion)
                 return BindRefuse("CWHLS1006", "Semantic context SDK does not match the SDK recorded in the capture.");
             if (HasUnobservedGenerators(capture.Snapshot, generatorTrust))
-                return BindRefuse("CWHLS1017", "Captured analyzer inputs require generated sources or a zero-output observation with its signed generator attestation.");
+                return BindRefuse("CWHLS1017", "Captured analyzer inputs require a distinct, trusted signed manifest per project node, including zero outputs.");
 
             string requestSchema = capture.SchemaVersion == CSharpHlsProjectCaptureV1.SchemaWithIncomingGlobalProperties
                 ? CSharpHlsRequestReaderV2.SchemaWithIncomingGlobalProperties

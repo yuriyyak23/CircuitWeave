@@ -4,83 +4,104 @@ using CircuitWeave.RoslynSandbox;
 
 namespace CircuitWeave.Cli;
 
-/// <summary>Verifies signed zero-output observations before semantic request creation admits them.</summary>
+/// <summary>One node-local manifest reconstruction for capture binding and compilation.</summary>
 internal static class CSharpHlsGeneratorAttestationVerifierV1
 {
-    private const int MaximumPublicKeyBytes = 16 * 1024;
+    private sealed record Node(CSharpHlsGeneratorInputCaptureV1? Inputs,
+        IReadOnlyList<CSharpHlsGeneratedSourceV1>? Outputs, CSharpHlsGeneratorObservationV1? Observation,
+        RoslynGeneratorExecutionAttestationV1? Attestation, IReadOnlyList<CSharpHlsSnapshotFileV1> Files);
 
-    /// <summary>
-    /// Returns true when every analyzer-bearing compilation either has captured generated source bytes
-    /// or has an externally trusted, signed observation that produced exactly zero sources.
-    /// </summary>
-    public static bool HasUnconfirmedAnalyzerOutputs(CSharpHlsSnapshotV1 snapshot,
-        CSharpHlsGeneratorAttestationTrustV1? trust)
+    private static IEnumerable<Node> Nodes(CSharpHlsSnapshotV1 root)
     {
-        if (snapshot is null) return true;
-        if (RequiresZeroOutputConfirmation(snapshot.GeneratorInputs, snapshot.GeneratedSources))
+        yield return new(root.GeneratorInputs, root.GeneratedSources, root.GeneratorObservation,
+            root.GeneratorAttestation, root.Sources);
+        var pending = new Queue<CSharpHlsProjectNodeSnapshotV1>(root.ProjectReferences ?? []);
+        while (pending.TryDequeue(out var node))
         {
-            if (!VerifyZeroOutput(snapshot.GeneratorObservation, snapshot.GeneratorAttestation,
-                    snapshot.GeneratedSources, trust))
-                return true;
+            if (node is null || node.ProjectReferences is null)
+                throw new InvalidDataException("Missing captured project or child list.");
+            yield return new(node.GeneratorInputs, node.GeneratedSources, node.GeneratorObservation,
+                node.GeneratorAttestation, node.Sources);
+            foreach (var child in node.ProjectReferences) pending.Enqueue(child);
         }
-
-        return (snapshot.ProjectReferences ?? []).Any(node => node is null ||
-            HasUnconfirmedAnalyzerOutputs(node, trust));
     }
 
-    private static bool HasUnconfirmedAnalyzerOutputs(CSharpHlsProjectNodeSnapshotV1 node,
-        CSharpHlsGeneratorAttestationTrustV1? trust)
+    // Mirrors the captured-request writer. A structural check alone cannot authorize execution.
+    internal static bool HasExactReceiptCoverage(CSharpHlsSnapshotV1 snapshot)
     {
-        if (RequiresZeroOutputConfirmation(node.GeneratorInputs, node.GeneratedSources) &&
-            !VerifyZeroOutput(node.GeneratorObservation, node.GeneratorAttestation,
-                node.GeneratedSources, trust))
-            return true;
-
-        return (node.ProjectReferences ?? []).Any(child => child is null ||
-            HasUnconfirmedAnalyzerOutputs(child, trust));
+        var receipts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var node in Nodes(snapshot))
+        {
+            bool analyzers = node.Inputs?.Analyzers is { Count: > 0 };
+            if (!analyzers && (node.Outputs is { Count: > 0 } || node.Observation is not null)) return false;
+            if (analyzers != (node.Attestation is not null)) return false;
+            if (node.Attestation is { } signed && (!receipts.Add(signed.IsolationReceiptSha256) ||
+                (node.Outputs is { Count: > 0 } ? node.Observation is not null :
+                    node.Observation is not { GeneratedSourceCount: 0 }))) return false;
+        }
+        return true;
     }
 
-    private static bool RequiresZeroOutputConfirmation(CSharpHlsGeneratorInputCaptureV1? inputs,
-        IReadOnlyList<CSharpHlsGeneratedSourceV1>? generatedSources) =>
-        inputs?.Analyzers is { Count: > 0 } && generatedSources is not { Count: > 0 };
-
-    private static bool VerifyZeroOutput(CSharpHlsGeneratorObservationV1? observation,
-        RoslynGeneratorExecutionAttestationV1? attestation,
-        IReadOnlyList<CSharpHlsGeneratedSourceV1>? generatedSources,
-        CSharpHlsGeneratorAttestationTrustV1? trust)
+    public static bool HasUnconfirmedAnalyzerOutputs(CSharpHlsSnapshotV1 snapshot,
+        CSharpHlsGeneratorAttestationTrustV1? trust, bool pinnedCapture = true)
     {
-        if (observation is not { GeneratedSourceCount: 0 } || generatedSources is { Count: > 0 } ||
-            attestation is null || trust is null || trust.PublicKeyPem is not { Length: > 0 and <= MaximumPublicKeyBytes } ||
-            trust.KeyId is not { Length: > 0 and <= 128 } || !IsSha256(trust.PublicKeySha256) ||
-            !IsSha256(observation.InputSnapshotSha256) || !IsSha256(observation.SandboxRequestSha256) ||
-            !IsSha256(attestation.RequestDocumentSha256))
-            return false;
-
         try
         {
-            // Zero output has no generated-source payload rows. Keep the signed evidence state and
-            // both observer digests exactly as captured; serialization enforces canonical field order.
-            CSharpHlsGeneratedSourceManifestV1 manifest = new(
-                CSharpHlsGeneratedSourceManifestV1.SchemaId,
-                observation.InputSnapshotSha256,
-                observation.SandboxRequestSha256,
-                observation.Evidence,
-                observation.Execution,
-                []);
-            byte[] manifestBytes = CSharpHlsGeneratedSourceManifestV1.SerializeCanonical(manifest);
-            byte[] publicKeyPem = trust.PublicKeyPem.ToArray();
-            return RoslynGeneratorExecutionAttestationV1Codec.VerifyBound(attestation,
-                trust.KeyId, publicKeyPem, trust.PublicKeySha256,
-                attestation.RequestDocumentSha256, observation.SandboxRequestSha256,
-                observation.InputSnapshotSha256, manifestBytes, expectedGeneratedSourceCount: 0,
-                now: DateTimeOffset.UtcNow);
+            if (snapshot is null || pinnedCapture && !HasExactReceiptCoverage(snapshot)) return true;
+            byte[]? key = trust?.PublicKeyPem is { Length: > 0 and <= 16384 } bytes ? bytes.ToArray() : null;
+            foreach (var node in Nodes(snapshot))
+            {
+                if (node.Attestation is not { } signed)
+                {
+                    if (node.Inputs?.Analyzers is { Count: > 0 } && node.Outputs is not { Count: > 0 }) return true;
+                    continue;
+                }
+                if (key is null || trust is not { KeyId.Length: > 0 and <= 128, PublicKeySha256.Length: 64 } ||
+                    node.Files is null || node.Outputs is { Count: > CSharpHlsGeneratedSourceManifestV1.MaxSources } ||
+                    signed.GeneratedSourceCount != (node.Outputs?.Count ?? 0)) return true;
+                var outputs = node.Outputs ?? [];
+                if (outputs.Any(row => row is null) || node.Files.Any(row => row is null)) return true;
+                var observation = node.Observation;
+                if (outputs.Count == 0)
+                {
+                    if (observation is not { GeneratedSourceCount: 0 }) return true;
+                }
+                else
+                {
+                    if (observation is not null) return true;
+                    var first = outputs[0];
+                    observation = new(first.InputSnapshotSha256, first.SandboxRequestSha256, outputs.Count,
+                        first.Evidence, first.Execution);
+                }
+                if (observation.InputSnapshotSha256 != signed.InputSnapshotSha256 ||
+                    observation.SandboxRequestSha256 != signed.RequestDigest) return true;
+                var files = node.Files.ToDictionary(f => f.Path, StringComparer.Ordinal);
+                var entries = new List<CSharpHlsGeneratedSourceEntryV1>(outputs.Count);
+                foreach (var row in outputs.OrderBy(r => r.Path, StringComparer.Ordinal))
+                {
+                    if (row.InputSnapshotSha256 != observation.InputSnapshotSha256 ||
+                        row.SandboxRequestSha256 != observation.SandboxRequestSha256 ||
+                        row.Evidence != observation.Evidence || row.Execution != observation.Execution ||
+                        !files.TryGetValue(row.Path, out var file) || file.Sha256 != row.Sha256 ||
+                        file.Base64 is null || node.Inputs?.Analyzers?.Any(a => a is not null &&
+                            a.Path == row.AnalyzerPath && a.Sha256 == row.AnalyzerSha256) != true) return true;
+                    entries.Add(new(row.Path, row.HintName, row.GeneratorTypeIdentity, row.AnalyzerPath,
+                        row.AnalyzerSha256, row.Sha256, file.Base64));
+                }
+                var manifest = new CSharpHlsGeneratedSourceManifestV1(CSharpHlsGeneratedSourceManifestV1.SchemaId,
+                    observation.InputSnapshotSha256, observation.SandboxRequestSha256, observation.Evidence,
+                    observation.Execution, entries);
+                if (!RoslynGeneratorExecutionAttestationV1Codec.VerifyBound(signed, trust.KeyId, key,
+                    trust.PublicKeySha256, signed.RequestDocumentSha256, observation.SandboxRequestSha256,
+                    observation.InputSnapshotSha256, CSharpHlsGeneratedSourceManifestV1.SerializeCanonical(manifest),
+                    entries.Count, DateTimeOffset.UtcNow)) return true;
+            }
+            return false;
         }
         catch (Exception error) when (error is InvalidDataException or ArgumentException or
             FormatException or CryptographicException or JsonException)
         {
-            return false;
+            return true;
         }
     }
-
-    private static bool IsSha256(string? value) => value is { Length: 64 } && value.All(Uri.IsHexDigit);
 }
