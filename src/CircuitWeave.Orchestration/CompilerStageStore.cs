@@ -45,24 +45,29 @@ public sealed class CompilerStageStore
     // alone cannot authorize reuse of an unpinned semantic payload.
     public Func<CancellationToken, IEnumerable<string>>? WorkspaceCheckpoints { private get; init; }
 
-    internal string? DiscoverBir(string semanticKey, CancellationToken token)
+    private long opens, readBytes, writes, writtenBytes, validatedEntries;
+    public CompilerStageStoreMetrics Metrics => new(Interlocked.Read(ref opens), Interlocked.Read(ref readBytes),
+        Interlocked.Read(ref writes), Interlocked.Read(ref writtenBytes), Interlocked.Read(ref validatedEntries));
+
+    internal IEnumerable<(string Address, CompilerStageGraph Graph, byte[] Payload)> Discover(
+        string semanticKey, CompilerStep terminal, CancellationToken token)
     {
-        if (WorkspaceCheckpoints is null) return null;
-        string? match = null;
+        if (WorkspaceCheckpoints is null) yield break;
         int count = 0;
+        long bytes = 0;
         foreach (string pin in WorkspaceCheckpoints(token))
         {
             token.ThrowIfCancellationRequested();
             if (++count > MaximumEntries)
                 throw new InvalidDataException("Workspace checkpoint discovery budget exceeded.");
-            var keys = Open(pin, token).Graph.Keys;
-            if (keys.Length != 2 || keys[1].Step != CompilerStep.Bir || keys[0].Digest != semanticKey)
-                continue;
-            if (match is not null && match != pin)
-                throw new InvalidDataException("Ambiguous BIR checkpoints for one semantic key.");
-            match = pin;
+            var entry = Open(pin, token);
+            bytes += entry.Payload.Length;
+            if (bytes > 1024L * 1024 * 1024)
+                throw new InvalidDataException("Workspace checkpoint discovery byte budget exceeded.");
+            var keys = entry.Graph.Keys;
+            if (keys[0].Digest == semanticKey && keys[^1].Step <= terminal)
+                yield return (pin, entry.Graph, entry.Payload);
         }
-        return match;
     }
 
     private string Location(string digest)
@@ -113,6 +118,8 @@ public sealed class CompilerStageStore
             // A retained checkpoint becomes authoritative before the local cache entry is visible.
             commitRetained?.Invoke(graph, bytes, token);
             File.Move(pending, path);
+            Interlocked.Increment(ref writes);
+            Interlocked.Add(ref writtenBytes, bytes.Length);
         }
         finally
         {
@@ -160,6 +167,8 @@ public sealed class CompilerStageStore
             if (bytes.Length is < 1 or > MaximumEntryBytes)
                 throw new InvalidDataException("Retained checkpoint exceeds the stage entry budget.");
         }
+        Interlocked.Increment(ref opens);
+        Interlocked.Add(ref readBytes, bytes.Length);
         if (!CryptographicOperations.FixedTimeEquals(SHA256.HashData(bytes), Convert.FromHexString(manifestSha256)))
             throw new InvalidDataException("Compiler stage manifest address mismatch.");
         var entry = JsonSerializer.Deserialize<Entry>(bytes, Options);
@@ -170,6 +179,7 @@ public sealed class CompilerStageStore
             throw new InvalidDataException("Invalid compiler stage manifest or payload.");
         ValidateGraph(entry.Graph);
         token.ThrowIfCancellationRequested();
+        Interlocked.Increment(ref validatedEntries);
         return (entry.Graph, entry.Payload);
     }
 
@@ -222,3 +232,6 @@ public sealed class CompilerStageStore
 
     private static bool Digest(string value) => value is { Length: 64 } && value.All(char.IsAsciiHexDigitLower);
 }
+
+public readonly record struct CompilerStageStoreMetrics(long ManifestOpens, long ManifestBytesRead,
+    long LocalWrites, long LocalBytesWritten, long IntegrityValidations);

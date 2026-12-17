@@ -58,6 +58,7 @@ public sealed class HardwareCompiler
 
     private readonly PersistentHardwareMemoryStages? persistentMemory;
     public HardwareMemoryStages Memory { get; }
+    public MemoryStageMetrics? MemoryMetrics => persistentMemory?.Metrics;
 
     public Task<MemoryBirCheckpointResult> CompileMemoryBirAsync(HardwareMemoryBirRequest input,
         CompilerStageStore store, string? resumeSha256 = null, CancellationToken token = default,
@@ -82,18 +83,27 @@ public sealed class HardwareCompiler
     /// <summary>Build the bounded stateful architecture comparison from one retained BIR.</summary>
     public async Task<ImmutableArray<RamVariantCheckpoint>> CompileRamVariantsAsync(HardwareMemoryBirRequest input,
         CompilerStageStore store, string birCheckpoint, CancellationToken token = default, bool emitRtl = false,
-        IReadOnlyList<string>? capacities = null, RamCapacitySearch? search = null)
+        IReadOnlyList<string>? capacities = null, RamCapacitySearch? search = null) =>
+        (await ExploreRamVariantsAsync(input, store, birCheckpoint, token, emitRtl, capacities, search)
+            .ConfigureAwait(false)).Variants;
+
+    public async Task<RamVariantSearchResult> ExploreRamVariantsAsync(HardwareMemoryBirRequest input,
+        CompilerStageStore store, string? birCheckpoint = null, CancellationToken token = default, bool emitRtl = false,
+        IReadOnlyList<string>? capacities = null, RamCapacitySearch? search = null, RamPhysicalBudget? budget = null)
     {
+        if (budget is { Add: < 0 } or { Mul: < 0 }) throw new ArgumentOutOfRangeException(nameof(budget));
+        var rejected = ImmutableArray.CreateBuilder<RamInfeasibleSelection>();
         if (search is not null && (capacities is not null || !search.Valid))
             throw new InvalidDataException("Invalid RAM capacity search.");
         var selections = search is null
             ? RamVariantSelections(capacities ?? [DefaultRamVariantCapacity])
             : RamVariantSelections(search.Policies().ToArray());
-        if (!HardwareBuildSession.IsSha256(birCheckpoint))
+        if (birCheckpoint is not null && !HardwareBuildSession.IsSha256(birCheckpoint))
             throw new InvalidDataException("RAM variant selection requires a pinned BIR checkpoint.");
         var common = await CompileMemoryBirAsync(input, store, birCheckpoint, token, CompilerStep.Bir)
             .ConfigureAwait(false);
-        if (common.BirCheckpointSha256 != birCheckpoint || common.BirSha256 is not { } bir ||
+        birCheckpoint ??= common.BirCheckpointSha256;
+        if (birCheckpoint is null || common.BirCheckpointSha256 != birCheckpoint || common.BirSha256 is not { } bir ||
             common.ReferenceState?.BirSha256 != bir || !common.Validation.Accepted)
             throw new InvalidDataException("Expected an admitted cyclic BIR with reference execution.");
 
@@ -109,15 +119,25 @@ public sealed class HardwareCompiler
                 saved = await CompileMemoryBirAsync(input, store, birCheckpoint, token, CompilerStep.Hwir, opcode)
                     .ConfigureAwait(false);
             }
-            catch (RamCapacityUnavailableException) when (search is not null &&
+            catch (RamCapacityUnavailableException unavailable) when (search is not null &&
                 RamAllocationPlan.TryChannelCounts(opcode, out _, out _))
             {
+                rejected.Add(new(selection, unavailable.Message, null));
                 continue;
             }
             if (saved.BirCheckpointSha256 != birCheckpoint || saved.BirSha256 != bir ||
                 saved.ArchitectureCheckpointSha256 is not { } architecture || saved.CheckpointSha256 is not { } hwir ||
                 saved.Allocation is not { } allocation || allocation.Opcode != opcode || allocation.BirSha256 != bir)
                 throw new InvalidDataException("RAM variant checkpoint lost its BIR or architecture binding.");
+            if (budget is not null && saved.Validation.Validated is { } validated)
+            {
+                var required = RamPhysicalBudget.Count(validated.Design.Modules.Single());
+                if (!budget.Allows(required))
+                {
+                    rejected.Add(new(selection, "Physical ADD/MUL operator budget exceeded.", required));
+                    continue;
+                }
+            }
             var result = await compiler.CompileRamAsync(new(saved.Validation) { RetainedAllocation = allocation },
                 emitRtl, token, opcode, bir, saved.ReferenceState).ConfigureAwait(false);
             if (result.Outcome == CompilerOutcome.BackendFailed)
@@ -143,7 +163,7 @@ public sealed class HardwareCompiler
             });
         }
         token.ThrowIfCancellationRequested();
-        return rows.ToImmutable();
+        return new(rows.ToImmutable(), rejected.ToImmutable(), budget);
     }
 
     public Task<HardwareSemanticGraph> AnalyzeAsync(ImmutableArray<ScheduleRootSource> roots,

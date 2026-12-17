@@ -437,21 +437,19 @@ internal sealed partial class CSharpHlsCompileService
                     throw new InvalidDataException("RAM receiver images require --stage-store for persisted execution.");
                 if (variantSet)
                 {
-                    string birCheckpoint = stageResume?.ToLowerInvariant() ??
-                        (await domain.CompileMemoryBirAsync(memory, checkpointStore!, token: _token,
-                            stopAfter: CompilerStep.Bir).ConfigureAwait(false)).BirCheckpointSha256 ??
-                        throw new InvalidDataException("RAM variants require an admitted BIR.");
-                    System.Collections.Immutable.ImmutableArray<RamVariantCheckpoint> variants;
+                    RamVariantSearchResult exploration;
                     try
                     {
-                        variants = await domain.CompileRamVariantsAsync(memory, checkpointStore!, birCheckpoint, _token,
-                            emitRtl: stopAfter is null, capacities: capacities, search: capacitySearch).ConfigureAwait(false);
+                        exploration = await domain.ExploreRamVariantsAsync(memory, checkpointStore!,
+                            stageResume?.ToLowerInvariant(), _token, emitRtl: stopAfter is null,
+                            capacities: capacities, search: capacitySearch).ConfigureAwait(false);
                     }
                     catch (RamVariantBackendException failure)
                     {
                         return ClockedFailure(failure.Failure, requestSha256, parsed.SnapshotDigest!, failure.BirCheckpoint,
                             failure.ArchitectureCheckpoint, failure.HwirCheckpoint, failure.Selection);
                     }
+                    var variants = exploration.Variants;
                     var publications = new List<JsonElement>(variants.Length);
                     var invocation = Guid.NewGuid();
                     string? setManifest = null, setManifestSha256 = null;
@@ -486,6 +484,7 @@ internal sealed partial class CSharpHlsCompileService
                     {
                         schema = CSharpHlsOpenRamVariantsCommand.CurrentSchema, status = "CandidateOnly", invocation,
                         capacities = variants.Skip(3).Select(item => item.Selection).ToArray(), capacitySearch,
+                        infeasible = exploration.Infeasible,
                         requestSha256, snapshotSha256 = parsed.SnapshotDigest, producerImageSha256,
                         producerSourceSnapshotSha256, companionSha256 = request.Companion.Sha256,
                         variants, publications, publication = stopAfter is null ? "Committed" : "NotRun", verification = "NotRun"

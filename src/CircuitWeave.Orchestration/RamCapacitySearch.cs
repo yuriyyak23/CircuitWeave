@@ -16,8 +16,9 @@ public sealed record RamCapacitySearch(int AddMin, int AddMax, int MulMin, int M
         return Policies().Where(selected.Contains).SequenceEqual(capacities);
     }
 
-    internal IEnumerable<string> Policies()
+    public IEnumerable<string> Policies()
     {
+        if (!Valid) throw new InvalidDataException("Invalid RAM capacity search range.");
         for (long add = AddMin; add <= AddMax; add++)
             for (long mul = MulMin; mul <= MulMax; mul++)
                 yield return FormattableString.Invariant($"add{add},mul{mul}");
@@ -44,3 +45,24 @@ public sealed record RamCapacitySearch(int AddMin, int AddMax, int MulMin, int M
         int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out count) &&
         count.ToString(CultureInfo.InvariantCulture) == value;
 }
+
+/// <summary>All ADD/MUL operators in the validated module, including dedicated and
+/// split-product support arithmetic. These counts do not predict mapped DSP usage.</summary>
+public sealed record RamPhysicalBudget(int Add, int Mul)
+{
+    public bool Allows(RamPhysicalBudget usage) => Add >= usage.Add && Mul >= usage.Mul;
+    public static RamPhysicalBudget Count(CircuitWeave.HWIR.HwModule module)
+    {
+        int add = 0, mul = 0;
+        foreach (var op in module.Nodes.OfType<CircuitWeave.HWIR.HwOperationNode>())
+            if (op.Opcode == "add") add++;
+            else if (op.Opcode == "mul") mul++;
+        return new(add, mul);
+    }
+}
+
+public sealed record RamInfeasibleSelection(string Selection, string Reason, RamPhysicalBudget? Required);
+public sealed record RamVariantSearchResult(
+    System.Collections.Immutable.ImmutableArray<RamVariantCheckpoint> Variants,
+    System.Collections.Immutable.ImmutableArray<RamInfeasibleSelection> Infeasible,
+    RamPhysicalBudget? RequestedBudget);

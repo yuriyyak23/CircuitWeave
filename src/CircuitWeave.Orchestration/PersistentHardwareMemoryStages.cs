@@ -30,9 +30,55 @@ public sealed record MemoryBirCheckpointResult(HwValidationResult Validation, Co
     public RamAllocationPlan? Allocation { get; init; }
 }
 
+public readonly record struct MemoryStageMetrics(long Extractions, long FreshPlans, long PlanRevalidations,
+    long Materializations, long ReplayMaterializations);
+
 public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFrontend frontend,
     IManagedWorkScheduler work)
 {
+    private long extractions, plans, revalidations, materializations, replays;
+    public MemoryStageMetrics Metrics => new(Interlocked.Read(ref extractions), Interlocked.Read(ref plans),
+        Interlocked.Read(ref revalidations), Interlocked.Read(ref materializations), Interlocked.Read(ref replays));
+
+    private static string? Discover(CompilerStageStore store, CompilerStageGraph semantic, CompilerStep terminal,
+        string? unit, CancellationToken token)
+    {
+        string? bir = null, architecture = null;
+        var physical = new List<(string Pin, string Parent)>();
+        static void Unique(ref string? selected, string address)
+        {
+            if (selected is not null && selected != address)
+                throw new InvalidDataException("Ambiguous retained stages for the same RAM inputs and intent.");
+            selected = address;
+        }
+        foreach (var (pin, graph, payload) in store.Discover(semantic.Keys[0].Digest, terminal, token))
+        {
+            switch (graph.Keys[^1].Step)
+            {
+                case CompilerStep.Bir:
+                    Unique(ref bir, pin);
+                    break;
+                case CompilerStep.Architecture:
+                    var plan = Decode<ArchitectureEntry>(payload);
+                    if (plan.Schema is not (CyclicArchitectureSchema or ArchitectureSchema) || plan.TemporalUnit != unit)
+                        continue;
+                    Unique(ref architecture, pin);
+                    Unique(ref bir, plan.Bir);
+                    break;
+                case CompilerStep.Hwir:
+                    var design = Decode<HwirEntry>(payload);
+                    if (design.Schema == HwirSchema) physical.Add((pin, design.Architecture));
+                    break;
+            }
+        }
+        if (architecture is null) return bir;
+        string? hwir = null;
+        foreach (var item in physical)
+            if (item.Parent == architecture) Unique(ref hwir, item.Pin);
+        // The ordinary resume path reopens all parents, rederives keys and checks the physical design.
+        return hwir ?? architecture;
+    }
+
     public Task<MemoryBirCheckpointResult> CompileAsync(HardwareMemoryBirRequest request,
         string snapshotSha256, string requestSha256, CompilerStageStore store, string? resumeSha256,
         CancellationToken token = default, CompilerStep stopAfter = CompilerStep.Hwir, string? temporalUnit = null, bool selectCompatibleBir = false)
@@ -67,7 +113,7 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
 
         return work.RunCpuBoundAsync<MemoryBirCheckpointResult>(ct =>
         {
-            resumeSha256 ??= store.DiscoverBir(semantic.Keys[0].Digest, ct);
+            resumeSha256 ??= Discover(store, semantic, stopAfter, temporalUnit, ct);
             (CompilerStageGraph Graph, byte[] Payload)? retained = resumeSha256 is null ? null : store.Open(resumeSha256, ct);
             var last = retained?.Graph.Keys[^1].Step;
             if (last is not (null or CompilerStep.Bir or CompilerStep.Architecture or CompilerStep.Hwir) ||
@@ -78,7 +124,7 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
             if (savedHwir is not null && !Digest(savedHwir.Architecture))
                 throw new InvalidDataException("Memory HWIR has no pinned Architecture parent.");
             var architectureAddress = savedHwir?.Architecture ?? (last == CompilerStep.Architecture ? resumeSha256 : null);
-            var savedArchitecture = architectureAddress is not null ? store.Open(architectureAddress, ct) : default;
+            var savedArchitecture = last == CompilerStep.Architecture ? retained!.Value : architectureAddress is not null ? store.Open(architectureAddress, ct) : default;
             var architectureEntry = architectureAddress is not null ? Decode<ArchitectureEntry>(savedArchitecture.Payload) : null;
             if (architectureEntry is not null && (architectureEntry.Schema is not (ArchitectureSchema or CyclicArchitectureSchema) || !Digest(architectureEntry.Bir)))
                 throw new InvalidDataException("Invalid memory architecture checkpoint.");
@@ -98,6 +144,7 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
             }
             else
             {
+                Interlocked.Increment(ref extractions);
                 var extracted = frontend.ExtractMemoryBir(frozen, ct);
                 if (!extracted.Validation.Accepted)
                     return new(extracted.Validation, semantic, null);
@@ -123,6 +170,7 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
                     oldPlan.Opcode != source.TemporalUnit ||
                     frontend.SelectMemoryArchitecture(frozen, bir, ct) != source.Implementation)
                     throw new InvalidDataException("Incompatible cyclic architecture ancestor.");
+                Interlocked.Increment(ref revalidations);
                 var checkedPlan = frontend.PlanTransaction(frozen, bir, source.TemporalUnit, oldPlan, ct);
                 var checkedEntry = source with { Allocation = checkedPlan };
                 if (!JsonSerializer.SerializeToUtf8Bytes(checkedEntry, Wire).AsSpan().SequenceEqual(savedArchitecture.Payload))
@@ -132,7 +180,8 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
                 if (savedHwir is not null)
                 {
                     var previous = OpenHwir(savedHwir, ct).Validated!;
-                    var replay = frontend.MaterializeTransaction(frozen, bir, checkedPlan, ct);
+                    Interlocked.Increment(ref replays);
+                var replay = frontend.MaterializeTransaction(frozen, bir, checkedPlan, ct);
                     if (!replay.Accepted || replay.Validated?.CanonicalDigest != previous.CanonicalDigest ||
                         previous.Design.Toolchain.HardwareLanguageProfile != HwClockedProfiles.TransactionFsm ||
                         !RamArchitectureMetrics.MatchesPlan(previous.Design.Modules.Single(), checkedPlan))
@@ -162,6 +211,11 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
                 throw new InvalidDataException("Architecture checkpoint has no matching resource plan. Resume from Bir.");
             if (cyclic && reference is null)
                 throw new InvalidDataException("Cyclic architecture requires a reference state from a v2 BIR.");
+            if (cyclic)
+            {
+                if (architectureEntry is null) Interlocked.Increment(ref plans);
+                else Interlocked.Increment(ref revalidations);
+            }
             var allocation = cyclic ? frontend.PlanTransaction(frozen, bir, temporalUnit, architectureEntry?.Allocation, ct) : null;
             if (cyclic && (allocation is null || allocation.BirSha256 != birSha256 || allocation.Opcode != temporalUnit))
                 throw new InvalidDataException("Allocation differs from the admitted BIR or requested opcode.");
@@ -178,6 +232,7 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
                 return new(partial, graph, architectureAddress)
                     { BirCheckpointSha256 = birAddress, ArchitectureCheckpointSha256 = architectureAddress, BirSha256 = birSha256, ReferenceState = reference, Allocation = allocation };
 
+            if (savedHwir is null) Interlocked.Increment(ref materializations);
             HwValidationResult validation;
             if (savedHwir is not null)
                 validation = OpenHwir(savedHwir, ct);
@@ -193,6 +248,7 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
             // Replay the admitted BIR and plan to verify every data, guard and commit edge.
             if (savedHwir is not null && allocation is not null)
             {
+                Interlocked.Increment(ref replays);
                 var replay = frontend.MaterializeTransaction(frozen, bir, allocation, ct);
                 if (!replay.Accepted || replay.Validated?.CanonicalDigest != design.CanonicalDigest)
                     throw new InvalidDataException("Retained transaction wiring differs from the admitted BIR and allocation.");

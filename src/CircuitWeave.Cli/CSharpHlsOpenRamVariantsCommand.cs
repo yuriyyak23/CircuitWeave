@@ -80,6 +80,13 @@ internal static class CSharpHlsOpenRamVariantsCommand
                 ?? throw new InvalidDataException("Missing RAM variant capacity.")).ToArray()
             : [singleCapacity ? Text(set, "capacity") : HardwareCompiler.DefaultRamVariantCapacity];
         if (search is not null) Require(search.Matches(capacities));
+        if (current && set.TryGetProperty("infeasible", out var refusals))
+        {
+            var rejected = Read<RamInfeasibleSelection[]>(refusals);
+            Require(rejected.All(r => r is { Required: null } && !string.IsNullOrWhiteSpace(r.Reason)) &&
+                rejected.Select(r => r.Selection).SequenceEqual(
+                    search?.Policies().Except(capacities, StringComparer.Ordinal) ?? []));
+        }
         string[] selections = current || explicitList || singleCapacity || fixedCapacity
             ? HardwareCompiler.RamVariantSelections(capacities, allowEmpty: search is not null).ToArray()
             : ["dedicated", "add,mul", "mul3"];
@@ -237,6 +244,7 @@ internal static class CSharpHlsOpenRamVariantsCommand
             hwirNodes = module.Nodes.Count,
             muxes,
             physicalPhases = plan.PhysicalPhaseCount(),
+            physicalOperators = RamPhysicalBudget.Count(module),
             transactionTiming = new
             {
                 model = "VariableEnabledEdges",
