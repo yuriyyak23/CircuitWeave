@@ -9,6 +9,26 @@ using CircuitWeave.Verification.Scheduling;
 
 namespace CircuitWeave.Orchestration;
 
+/// <summary>Preserve the failed variant and its retained parents without publishing an incomplete set.</summary>
+public sealed class RamVariantBackendException : InvalidOperationException
+{
+    internal RamVariantBackendException(string selection, CompilationResult<ClockedCompilationOutcome> failure,
+        string bir, string architecture, string hwir) : base($"RAM variant {selection} failed RTL emission.")
+    {
+        Selection = selection;
+        Failure = failure;
+        BirCheckpoint = bir;
+        ArchitectureCheckpoint = architecture;
+        HwirCheckpoint = hwir;
+    }
+
+    public string Selection { get; }
+    public CompilationResult<ClockedCompilationOutcome> Failure { get; }
+    public string BirCheckpoint { get; }
+    public string ArchitectureCheckpoint { get; }
+    public string HwirCheckpoint { get; }
+}
+
 /// <summary>One admitted input set. The owner supplies the scheduler lifetime and publication policy.</summary>
 public sealed class HardwareCompiler
 {
@@ -100,6 +120,13 @@ public sealed class HardwareCompiler
                 throw new InvalidDataException("RAM variant checkpoint lost its BIR or architecture binding.");
             var result = await compiler.CompileRamAsync(new(saved.Validation) { RetainedAllocation = allocation },
                 emitRtl, token, opcode, bir, saved.ReferenceState).ConfigureAwait(false);
+            if (result.Outcome == CompilerOutcome.BackendFailed)
+            {
+                var partial = result.OpenPartialHwir(request, snapshot);
+                if (partial.CanonicalDigest != saved.Validation.Validated?.CanonicalDigest)
+                    throw new InvalidDataException("RAM backend failure refers to a different physical plan.");
+                throw new RamVariantBackendException(selection, result, birCheckpoint, architecture, hwir);
+            }
             if (result.Outcome != CompilerOutcome.CandidateOnly)
                 throw new InvalidDataException("RAM variant refused: " + string.Join(", ", result.Diagnostics.Select(d => d.Message)));
             var (candidate, design) = result.OpenClockedPublication(request, snapshot);

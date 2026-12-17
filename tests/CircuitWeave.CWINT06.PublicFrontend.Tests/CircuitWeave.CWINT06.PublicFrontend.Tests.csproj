@@ -9,6 +9,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj" />
+    <ProjectReference Include="../../src/CircuitWeave.Backend.Circt/CircuitWeave.Backend.Circt.csproj" />
     <ProjectReference Include="../../src/CircuitWeave.Orchestration/CircuitWeave.Orchestration.csproj" />
     <ProjectReference Include="../../src/CircuitWeave.Verification/CircuitWeave.Verification.csproj" />
   </ItemGroup>

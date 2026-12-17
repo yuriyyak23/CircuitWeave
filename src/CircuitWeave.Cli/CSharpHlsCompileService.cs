@@ -436,20 +436,27 @@ internal sealed partial class CSharpHlsCompileService
                         (await domain.CompileMemoryBirAsync(memory, checkpointStore!, token: _token,
                             stopAfter: CompilerStep.Bir).ConfigureAwait(false)).BirCheckpointSha256 ??
                         throw new InvalidDataException("RAM variants require an admitted BIR.");
-                    var variants = await domain.CompileRamVariantsAsync(memory, checkpointStore!,
-                        birCheckpoint, _token, emitRtl: stopAfter is null, capacities: capacities, search: capacitySearch).ConfigureAwait(false);
+                    System.Collections.Immutable.ImmutableArray<RamVariantCheckpoint> variants;
+                    try
+                    {
+                        variants = await domain.CompileRamVariantsAsync(memory, checkpointStore!, birCheckpoint, _token,
+                            emitRtl: stopAfter is null, capacities: capacities, search: capacitySearch).ConfigureAwait(false);
+                    }
+                    catch (RamVariantBackendException failure)
+                    {
+                        return ClockedFailure(failure.Failure, requestSha256, parsed.SnapshotDigest!, failure.BirCheckpoint,
+                            failure.ArchitectureCheckpoint, failure.HwirCheckpoint, failure.Selection);
+                    }
                     var publications = new List<JsonElement>(variants.Length);
                     var invocation = Guid.NewGuid();
                     string? setManifest = null, setManifestSha256 = null;
+                    using var pending = new PendingRamGeneration();
                     if (stopAfter is null)
                     {
                         string workspace = Path.GetFullPath(inputSpec.Workspace);
                         if ((File.GetAttributes(workspace) & FileAttributes.ReparsePoint) != 0)
                             throw new InvalidDataException("RAM variant set workspace cannot be a reparse point.");
-                        string generation = Path.Combine(workspace, $"ram-set-{invocation:N}");
-                        var generationFolder = Directory.CreateDirectory(generation);
-                        if ((generationFolder.Attributes & FileAttributes.ReparsePoint) != 0)
-                            throw new InvalidDataException("RAM variant generation cannot be a reparse point.");
+                        string generation = pending.Create(workspace, invocation);
                         foreach (var item in variants)
                         {
                             _token.ThrowIfCancellationRequested();
@@ -487,6 +494,7 @@ internal sealed partial class CSharpHlsCompileService
                     string payload = JsonSerializer.Serialize(new { setManifest, setManifestSha256, report }, wire);
                     CSharpHlsOpenRamVariantsCommand.ValidatePending(setManifest, manifest, _token);
                     CommitVariantSet(setManifest, manifest, _token);
+                    pending.Complete();
                     return new(CompilerOutcome.CandidateOnly, payload, Publication: PublicationOutcome.Committed);
                 }
                 HardwareRamAnalysis analysis;

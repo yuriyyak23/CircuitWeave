@@ -111,12 +111,15 @@ internal static class CSharpHlsOpenRamVariantsCommand
             var reported = Inventory(publication);
             Require(inventory.Count == reported.Count);
             string prefix = "snapshots/" + Pin(publication, "studioSnapshot") + "/";
+            var evidence = new Dictionary<string, byte[]>(StringComparer.Ordinal);
             foreach (var (id, row) in inventory)
             {
                 Require(reported.TryGetValue(id, out var reference) &&
                     Text(row, "relativePath") == Text(reference, "relativePath") &&
                     Pin(row, "sha256") == Pin(reference, "sha256") && Length(row) == Length(reference));
-                VerifyArtifact(row);
+                var verified = VerifyArtifact(row);
+                if (id is "ram-architecture-lineage" or "ram-allocation" or "ram-loop-bound" or
+                    "transition-provenance" or "transition-design") evidence.Add(id, verified);
             }
             Require(Pin(inventory["transition-design"], "sha256") == hwir &&
                 Pin(inventory["transition-rtl"], "sha256") == rtl);
@@ -152,9 +155,9 @@ internal static class CSharpHlsOpenRamVariantsCommand
             if (current || explicitList || singleCapacity || fixedCapacity) Require(a.TryGetProperty("channelPools", out _));
             if (current || explicitList || singleCapacity || fixedCapacity || compare)
                 comparisons.Add(CompareVariant(selection, variant, a, witness.GetProperty("certificate"),
-                    VerifyArtifact(inventory["transition-design"]), bir, hwir, opcode));
+                    evidence["transition-design"], bir, hwir, opcode));
 
-            JsonDocument Artifact(string id) => Parse(VerifyArtifact(inventory[id]));
+            JsonDocument Artifact(string id) => Parse(evidence[id]);
             byte[] VerifyArtifact(JsonElement row)
             {
                 token.ThrowIfCancellationRequested();
@@ -202,6 +205,8 @@ internal static class CSharpHlsOpenRamVariantsCommand
             metrics.MatchesDesign(module) && RamArchitectureMetrics.MatchesPlan(module, plan) &&
             !witness.Phases.IsDefault && witness.Phases.SequenceEqual(plan.Phases));
         Require(plan.TryReservations(out var reservations));
+        if (allocation.TryGetProperty("unitReservations", out var publishedReservations))
+            Require(JsonElement.DeepEquals(publishedReservations, JsonSerializer.SerializeToElement(reservations, Wire)));
         if (allocation.TryGetProperty("channelPools", out var pools))
             Require(JsonElement.DeepEquals(pools, JsonSerializer.SerializeToElement(plan.ChannelPools(), Wire)));
         int logicalBound = variant.GetProperty("logicalMaximumEnabledEdges").GetInt32();

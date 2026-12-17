@@ -39,11 +39,27 @@ internal sealed partial class CSharpHlsCompileService
             null, null, graph: graph, scalarClockedVariant: true).ConfigureAwait(false);
     }
 
+    private sealed record PartialStageReference(string stage, string checkpointSha256);
+    private sealed record PartialRamArtifacts(string schema, PartialStageReference bir,
+        PartialStageReference architecture, PartialStageReference hwir, string artifactId, string artifactSha256);
+
     private static CSharpHlsCompileResponse ClockedFailure<TProfile>(CompilationResult<TProfile> compilation,
-        string requestSha256, string snapshotDigest)
+        string requestSha256, string snapshotDigest, string? bir = null, string? architecture = null, string? hwir = null, string? failedSelection = null)
     {
+        PartialRamArtifacts? partial = null;
         if (compilation.Outcome == CompilerOutcome.BackendFailed)
+        {
             _ = compilation.OpenPartialHwir(requestSha256, snapshotDigest);
+            if (bir is not null || architecture is not null || hwir is not null)
+            {
+                if (bir is null || architecture is null || hwir is null ||
+                    !Digest(bir) || !Digest(architecture) || !Digest(hwir))
+                    throw new InvalidDataException("Incomplete RAM partial stage lineage.");
+                partial = new("circuitweave.partial-ram-stages/v1", new("Bir", bir),
+                    new("Architecture", architecture), new("Hwir", hwir), "transition-design",
+                    compilation.ArtifactSha("transition-design"));
+            }
+        }
         if (compilation.Outcome == CompilerOutcome.CandidateOnly)
             throw new InvalidDataException("A partial stage cannot be reported as a completed clocked failure.");
         return new(compilation.Outcome, JsonSerializer.Serialize(new
@@ -51,7 +67,8 @@ internal sealed partial class CSharpHlsCompileService
             status = compilation.Outcome.ToString(), code = "CWHLS2018",
             diagnostics = compilation.Diagnostics, snapshotDigest, requestSha256,
             invocation = compilation.Invocation, hwirSha256 = compilation.HwirSha256,
-            checkpointSha256 = (compilation.Profile as HardwareVariantResult)?.CheckpointSha256,
+            checkpointSha256 = (compilation.Profile as HardwareVariantResult)?.CheckpointSha256 ?? partial?.hwir.checkpointSha256,
+            partialStages = partial, failedSelection,
             publication = "NotRun", verification = "NotRun"
         }));
     }
@@ -113,7 +130,7 @@ internal sealed partial class CSharpHlsCompileService
     {
         _token.ThrowIfCancellationRequested();
         if (compilation.Outcome != CompilerOutcome.CandidateOnly)
-            return ClockedFailure(compilation, requestSha256, parsed.SnapshotDigest!);
+            return ClockedFailure(compilation, requestSha256, parsed.SnapshotDigest!, memoryBirCheckpointSha256, architecturePin, hwirPin);
         var variant = compilation as CompilationResult<HardwareVariantResult>;
         var (candidate, design) = compilation.OpenClockedPublication(requestSha256, parsed.SnapshotDigest!);
         var direct = parsed.PackedTransition;
@@ -183,12 +200,14 @@ internal sealed partial class CSharpHlsCompileService
                 physical.BirSha256 != ramBirSha256 || physical.SharedOpcode != ramSharedOpcode ||
                 physical.HwirSha256 != digest || !physical.MatchesDesign(module))
                 throw new InvalidDataException("RAM shared functional unit does not match the declared architecture strategy.");
+            if (!allocation.TryReservations(out var unitReservations))
+                throw new InvalidDataException("RAM unit reservations do not match the schedule.");
             allocationBytes = JsonSerializer.SerializeToUtf8Bytes(new
             {
                 schema = "circuitweave.ram-allocation/v1",
                 requestSha256, snapshotSha256 = parsed.SnapshotDigest,
                 hwirSha256 = digest, rtlSha256 = rtlPin, allocation, metrics = physical,
-                channelPools = allocation.ChannelPools(),
+                channelPools = allocation.ChannelPools(), unitReservations,
                 executionMap = new RamExecutionMapV1("circuitweave.ram-execution-map/v1", execution.Phases,
                     execution.MaximumEnabledEdges, bound.Clock, bound.Enable, true),
                 multiCycleUnits = RamMultiCycleUnitV1.FromPlan(allocation)
