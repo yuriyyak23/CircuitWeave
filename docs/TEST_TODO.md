@@ -268,3 +268,7 @@ Inputs: pinned Core request/capture and original BIR with a conditional expressi
 В работе в CORE — A §34 Semantic Core, B R4-F34/35/36 mapping, C R4-F28/29/31/33 retention, D T06 atomic publication. Интеграция и журнал у основного агента.
 
 Пауза 17.12.2026. HEAD при передаче 72ebeffc09378fed3117c7c7b0e17b24f770050f, во время работы HEAD менялся. Локальный результат TempEnv/r4-milestone/last-run.log, вход TempEnv/r4-milestone/Program.cs, команда & ./TempEnv/check-r4-local.ps1 (TEMP/TMP внутри CORE), exit 0. Roslyn Emit в памяти 7 production-проектов с локальными DLL и reference pack 11.0.1. Проверены прямой C# и BIR/HWIR для двух переданных объектов, disjoint и MustAlias, 8 итераций, signed wrap, две RAM, 5 вариантов на BIR, автоматическое открытие mul3 с переданным списком корней без extraction. Счётчики fresh накопительные. Ранее прошли RamWiringChecks и оба smoke StudioPublication/EXT14 в памяти, повтор после расширения receivers не запускался. T06 исторический AssertionError не идентифицирован однозначно. Открыты MSBuild, CLI/HB/Studio сквозная публикация, независимая RTL и fresh ADC.
+
+### Передача QA · StatefulRamMilestoneChecks · NotRun
+
+Проверить точные bank IDs и размеры, SSA version и динамические счётчики записей, повторные транзакции со stall/reset, nested helpers и полный набор feasible/infeasible budget rows. Отдельные gates — atomic publication smoke, независимый RTL/formal/PPA и push gate. Исполнение и receipts ожидаются отдельно.

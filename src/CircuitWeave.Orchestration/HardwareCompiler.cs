@@ -104,16 +104,15 @@ public sealed class HardwareCompiler
         if (birCheckpoint is not null && !HardwareBuildSession.IsSha256(birCheckpoint))
             throw new InvalidDataException("RAM variant selection requires a pinned BIR checkpoint.");
         var memoryStages = persistentMemory ?? throw new InvalidDataException("The RAM frontend cannot retain typed BIR.");
-        var index = birCheckpoint is null ? new PersistentHardwareMemoryStages.VariantIndex() : null;
-        var common = index is null
-            ? await CompileMemoryBirAsync(input, store, birCheckpoint, token, CompilerStep.Bir).ConfigureAwait(false)
-            : await memoryStages.DiscoverBatchAsync(input, snapshot, request, store, index, token).ConfigureAwait(false);
+        var index = new PersistentHardwareMemoryStages.VariantIndex();
+        var common = await memoryStages.DiscoverBatchAsync(input, snapshot, request, store, index, token, birCheckpoint)
+            .ConfigureAwait(false);
         birCheckpoint ??= common.BirCheckpointSha256;
         if (birCheckpoint is null || common.BirCheckpointSha256 != birCheckpoint || common.BirSha256 is not { } bir ||
             common.ReferenceState?.BirSha256 != bir || !common.Validation.Accepted)
             throw new InvalidDataException("Expected an admitted cyclic BIR with reference execution.");
 
-        var validatedBir = index is not null && index.Opened.TryGetValue(birCheckpoint, out var opened)
+        var validatedBir = index.Opened.TryGetValue(birCheckpoint, out var opened)
             ? opened : store.Open(birCheckpoint, token);
         var batch = new PersistentHardwareMemoryStages.BatchBir(birCheckpoint, validatedBir.Graph, validatedBir.Payload, budget, index);
         var compiler = Variants(null);

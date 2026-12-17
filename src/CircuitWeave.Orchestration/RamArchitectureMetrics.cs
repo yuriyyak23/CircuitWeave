@@ -7,6 +7,30 @@ namespace CircuitWeave.Orchestration;
 public sealed record RamArchitectureMetrics(string BirSha256, string HwirSha256, string? SharedOpcode,
     int Operations, int SharedUnits, int OperandMuxes, int Registers)
 {
+    /// <summary>Returns the non-dominated selections for component and declared timing costs.</summary>
+    public static IReadOnlyList<string> ParetoSelections(IEnumerable<(string Selection, IReadOnlyList<int> Costs)> candidates)
+    {
+        var rows = candidates.ToArray();
+        if (rows.Any(row => string.IsNullOrWhiteSpace(row.Selection) || row.Costs is null) ||
+            rows.Select(row => row.Selection).Distinct(StringComparer.Ordinal).Count() != rows.Length ||
+            rows.Select(row => row.Costs.Count).Distinct().Count() > 1)
+            throw new ArgumentException("Pareto candidates must have unique selections and equal cost dimensions.", nameof(candidates));
+
+        bool Dominates(IReadOnlyList<int> candidate, IReadOnlyList<int> other)
+        {
+            bool strictlyBetter = false;
+            for (int i = 0; i < candidate.Count; i++)
+            {
+                if (candidate[i] > other[i]) return false;
+                strictlyBetter |= candidate[i] < other[i];
+            }
+            return strictlyBetter;
+        }
+
+        return rows.Where(row => !rows.Any(other => Dominates(other.Costs, row.Costs)))
+            .Select(row => row.Selection).ToArray();
+    }
+
     public bool MatchesDesign(HwModule module) =>
         Matches(module, SharedOpcode, out int units, out int muxes) && units == SharedUnits &&
         muxes == OperandMuxes && Operations == module.Nodes.OfType<HwOperationNode>().Count() &&
@@ -27,13 +51,31 @@ public sealed record RamArchitectureMetrics(string BirSha256, string HwirSha256,
             !Matches(module, plan.Opcode, out int units, out int muxes) || units != plan.Units.Length)
             return false;
         var nodes = module.Nodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
-        if (nodes.Keys.Count(id => id.StartsWith("cw_pc_", StringComparison.Ordinal)) != plan.PhysicalPhaseCount() + 1 ||
-            nodes.Keys.Count(id => id.StartsWith("cw_mem_", StringComparison.Ordinal)) != plan.Banks.Sum(b => b.Elements))
+        int phases = plan.PhysicalPhaseCount() + 1;
+        if (nodes.Keys.Count(id => id.StartsWith("cw_pc_", StringComparison.Ordinal)) != phases)
             return false;
-        foreach (var bank in plan.Banks)
+        for (int phase = 0; phase < phases; phase++)
+            if (nodes.GetValueOrDefault($"cw_pc_{phase}") is not HwRegisterNode pc ||
+                pc.Type != new HwBitVectorType(1) || pc.Reset?.Value != (phase == 0 ? "1" : "0"))
+                return false;
+
+        var targets = new HashSet<string>(StringComparer.Ordinal);
+        long cells = 0;
+        for (int ordinal = 0; ordinal < plan.Banks.Length; ordinal++)
+        {
+            var bank = plan.Banks[ordinal];
+            if (bank is null || bank.Ordinal != ordinal || bank.Elements <= 0 ||
+                string.IsNullOrWhiteSpace(bank.Target) || !targets.Add(bank.Target))
+                return false;
+            cells += bank.Elements;
+            if (cells > nodes.Count) return false;
             for (int i = 0; i < bank.Elements; i++)
-                if (nodes.GetValueOrDefault($"cw_mem_{bank.Ordinal}_{i}") is not HwRegisterNode { Type.Width: 8 })
+                if (nodes.GetValueOrDefault($"cw_mem_{ordinal}_{i}") is not HwRegisterNode cell ||
+                    cell.Type != new HwBitVectorType(8))
                     return false;
+        }
+        if (nodes.Keys.Count(id => id.StartsWith("cw_mem_", StringComparison.Ordinal)) != cells)
+            return false;
         for (int lane = 0; lane < plan.Units.Length; lane++)
         {
             var unit = plan.Units[lane];

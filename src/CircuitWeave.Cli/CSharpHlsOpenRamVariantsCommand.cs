@@ -270,20 +270,9 @@ internal static class CSharpHlsOpenRamVariantsCommand
         objectives = new[] { "hwirNodes", "operations", "registers", "muxes",
             "maximumEnabledEdges", "declaredInitiationIntervalCeilingEnabledEdges" },
         direction = "Minimize",
-        selections = rows.Where(row => !rows.Any(other => Dominates(other, row)))
-            .Select(row => row.Selection).ToArray()
+        selections = RamArchitectureMetrics.ParetoSelections(rows.Select(row =>
+            (row.Selection, (IReadOnlyList<int>)row.Costs))).ToArray()
     };
-
-    private static bool Dominates(ComparisonRow candidate, ComparisonRow other)
-    {
-        bool strictlyBetter = false;
-        for (int i = 0; i < candidate.Costs.Length; i++)
-        {
-            if (candidate.Costs[i] > other.Costs[i]) return false;
-            strictlyBetter |= candidate.Costs[i] < other.Costs[i];
-        }
-        return strictlyBetter;
-    }
 
     private static void Bind(JsonElement row, string request, string snapshot, string hwir, string rtl, bool checkRtl = true) =>
         Require(Pin(row, "requestSha256") == request && Pin(row, "snapshotSha256") == snapshot &&

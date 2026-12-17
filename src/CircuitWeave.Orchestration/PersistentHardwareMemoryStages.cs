@@ -73,7 +73,7 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
     }
 
     private static string? Discover(CompilerStageStore store, CompilerStageGraph semantic, CompilerStep terminal,
-        string? unit, VariantIndex? index, CancellationToken token, out Dictionary<string, (CompilerStageGraph Graph, byte[] Payload)> opened)
+        string? unit, VariantIndex? index, CancellationToken token, out Dictionary<string, (CompilerStageGraph Graph, byte[] Payload)> opened, string? pinnedBir = null)
     {
         opened = index?.Opened ?? new(StringComparer.Ordinal);
         int remaining = 32 * 1024 * 1024;
@@ -93,13 +93,13 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
             switch (graph.Keys[^1].Step)
             {
                 case CompilerStep.Bir:
-                    Unique(ref bir, pin);
+                    if (pinnedBir is null || pin == pinnedBir) Unique(ref bir, pin);
                     break;
                 case CompilerStep.Architecture:
                     var plan = Decode<ArchitectureEntry>(payload);
                     if (index is not null)
                     {
-                        if (plan.Schema == CyclicArchitectureSchema)
+                        if (plan.Schema == CyclicArchitectureSchema && (pinnedBir is null || plan.Bir == pinnedBir))
                         {
                             if (string.IsNullOrEmpty(plan.Bir)) throw new InvalidDataException("Missing RAM variant BIR parent.");
                             index.AddPlan(plan.Bir, plan.TemporalUnit, pin);
@@ -142,8 +142,8 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
         RamPhysicalBudget? Budget, VariantIndex? Index);
 
     internal Task<MemoryBirCheckpointResult> DiscoverBatchAsync(HardwareMemoryBirRequest input,
-        string snapshot, string requestPin, CompilerStageStore store, VariantIndex index, CancellationToken token) =>
-        CompileCoreAsync(input, snapshot, requestPin, store, null, null, token, CompilerStep.Bir, index: index);
+        string snapshot, string requestPin, CompilerStageStore store, VariantIndex index, CancellationToken token, string? pinnedBir = null) =>
+        CompileCoreAsync(input, snapshot, requestPin, store, pinnedBir, null, token, CompilerStep.Bir, index: index);
 
     internal Task<MemoryBirCheckpointResult> CompileBatchVariantAsync(HardwareMemoryBirRequest request,
         string snapshot, string requestPin, CompilerStageStore store, BatchBir batch, string? unit, CancellationToken token) =>
@@ -196,6 +196,8 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
             Dictionary<string, (CompilerStageGraph Graph, byte[] Payload)> discovered = batch?.Index?.Opened ?? new(StringComparer.Ordinal);
             if (resumeSha256 is null)
                 resumeSha256 = Discover(store, semantic, stopAfter, temporalUnit, index, ct, out discovered);
+            else if (index is not null)
+                Discover(store, semantic, stopAfter, temporalUnit, index, ct, out discovered, resumeSha256);
             (CompilerStageGraph Graph, byte[] Payload)? retained = batch is not null && resumeSha256 == batch.Address
                 ? (batch.Graph, batch.Payload) : resumeSha256 is null ? null : discovered.TryGetValue(resumeSha256, out var selected)
                     ? selected : store.Open(resumeSha256, ct);
@@ -314,11 +316,6 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
                 : frontend.PlanTransaction(frozen, bir, temporalUnit, architectureEntry?.Allocation, ct);
             if (cyclic && (allocation is null || allocation.BirSha256 != birSha256 || allocation.Opcode != temporalUnit))
                 throw new InvalidDataException("Allocation differs from the admitted BIR or requested opcode.");
-            if (batch?.Budget is { } budget && allocation?.MinimumOperators is { } demand)
-            {
-                var minimum = new RamPhysicalBudget(demand.Add, demand.Mul);
-                if (!budget.Allows(minimum)) throw new RamOperatorLimitException(minimum);
-            }
             var plan = new ArchitectureEntry(schema, birAddress, implementation, temporalUnit, allocation);
             graph = graph.Add(CompilerStep.Architecture, plan, CompilerStep.Bir);
             if (architectureEntry is not null)
@@ -326,6 +323,12 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
                 if (!JsonSerializer.SerializeToUtf8Bytes(plan, Wire).AsSpan().SequenceEqual(savedArchitecture.Payload))
                     throw new InvalidDataException("Memory architecture differs from its admitted BIR.");
                 RequireGraph(savedArchitecture.Graph, graph);
+            }
+            // Retained HWIR must pass replay and lineage checks before budget classification.
+            if (savedHwir is null && batch?.Budget is { } budget && allocation?.MinimumOperators is { } demand)
+            {
+                var minimum = new RamPhysicalBudget(demand.Add, demand.Mul);
+                if (!budget.Allows(minimum)) throw new RamOperatorLimitException(minimum);
             }
             architectureAddress ??= store.Retain(graph, JsonSerializer.SerializeToUtf8Bytes(plan, Wire), ct);
             if (stopAfter == CompilerStep.Architecture)

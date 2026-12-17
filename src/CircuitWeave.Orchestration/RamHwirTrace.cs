@@ -29,6 +29,10 @@ public sealed class RamHwirTrace
             candidate.TransactionTiming is not { } timing || design.Design.Modules is not [var module] ||
             !RamArchitectureMetrics.MatchesPlan(module, allocation) || execution.Logical.BirSha256 != allocation.BirSha256)
             throw new InvalidDataException("Expected a pinned RAM transaction at reset.");
+        if (execution.Logical.Banks.Count != allocation.Banks.Length ||
+            allocation.Banks.Any(bank => !execution.Logical.Banks.TryGetValue(bank.Target, out var snapshot) ||
+                snapshot.Elements.IsDefault || snapshot.Elements.Length != bank.Elements))
+            throw new InvalidDataException("RAM bank targets or extents differ from the logical reset image.");
         plan = allocation;
         Reference = execution;
         nodes = module.Nodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
