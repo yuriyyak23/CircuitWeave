@@ -87,9 +87,20 @@ public sealed class HardwareCompiler
         (await ExploreRamVariantsAsync(input, store, birCheckpoint, token, emitRtl, capacities, search)
             .ConfigureAwait(false)).Variants;
 
-    public async Task<RamVariantSearchResult> ExploreRamVariantsAsync(HardwareMemoryBirRequest input,
+    public Task<RamVariantSearchResult> ExploreRamVariantsAsync(HardwareMemoryBirRequest input,
         CompilerStageStore store, string? birCheckpoint = null, CancellationToken token = default, bool emitRtl = false,
         IReadOnlyList<string>? capacities = null, RamCapacitySearch? search = null, RamPhysicalBudget? budget = null)
+        => ExploreCoreAsync(input, store, birCheckpoint, token, emitRtl, capacities, search, budget, false);
+
+    public async Task<RamExplorationReport> ExploreRamStructureAsync(HardwareMemoryBirRequest input, CompilerStageStore store,
+        string? birCheckpoint = null, CancellationToken token = default, IReadOnlyList<string>? capacities = null,
+        RamCapacitySearch? search = null, RamPhysicalBudget? budget = null) =>
+        (await ExploreCoreAsync(input, store, birCheckpoint, token, false, capacities, search, budget, true)
+            .ConfigureAwait(false)).Report ?? throw new InvalidDataException("Missing structural exploration report.");
+
+    private async Task<RamVariantSearchResult> ExploreCoreAsync(HardwareMemoryBirRequest input, CompilerStageStore store,
+        string? birCheckpoint, CancellationToken token, bool emitRtl, IReadOnlyList<string>? capacities,
+        RamCapacitySearch? search, RamPhysicalBudget? budget, bool allowMissingBase)
     {
         if (budget is not null && emitRtl)
             throw new InvalidDataException("Budget-constrained exploration stops at HWIR.");
@@ -116,7 +127,7 @@ public sealed class HardwareCompiler
 
         var validatedBir = index.Opened.TryGetValue(birCheckpoint, out var opened)
             ? opened : store.Open(birCheckpoint, token);
-        var batch = new PersistentHardwareMemoryStages.BatchBir(birCheckpoint, validatedBir.Graph, validatedBir.Payload, budget, index);
+        var batch = new PersistentHardwareMemoryStages.BatchBir(birCheckpoint, validatedBir.Graph, validatedBir.Payload, budget, index, allowMissingBase);
         var compiler = Variants(null);
         var structural = ImmutableArray.CreateBuilder<RamStructuralRow>();
         var achieved = ImmutableArray.CreateBuilder<RamOperatorUsage>();
@@ -137,7 +148,7 @@ public sealed class HardwareCompiler
                     { Available = budget, IsLowerBound = true });
                 continue;
             }
-            catch (RamCapacityUnavailableException unavailable) when (budget is not null || search is not null &&
+            catch (RamCapacityUnavailableException unavailable) when (allowMissingBase || budget is not null || search is not null &&
                 RamAllocationPlan.TryChannelCounts(opcode, out _, out _))
             {
                 rejected.Add(new(selection, unavailable.Message, null));

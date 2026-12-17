@@ -45,8 +45,12 @@ public static class RamStructuralComparison
 
     public static RamStructuralPareto Pareto(IEnumerable<RamStructuralRow> rows)
     {
-        var bounded = rows.Take(RamCapacitySearch.MaximumPairs + 4).ToArray();
-        if (bounded.Length > RamCapacitySearch.MaximumPairs + 3 ||
+        ArgumentNullException.ThrowIfNull(rows);
+        int maximumRows = RamCapacitySearch.MaximumPairs + RamExplorationCapabilities.Current.BaseSelections.Length;
+        var bounded = rows.Take(maximumRows + 1).ToArray();
+        if (bounded.Length > maximumRows || bounded.Any(r => r is null ||
+                string.IsNullOrWhiteSpace(r.Selection) || r.Metrics is null || r.Timing is null ||
+                !HardwareBuildSession.IsSha256(r.Metrics.BirSha256) || r.Costs.Any(cost => cost < 0)) ||
             bounded.Select(r => r.Metrics.BirSha256).Distinct(StringComparer.Ordinal).Skip(1).Any())
             throw new InvalidDataException("Expected a bounded comparison of one RAM BIR.");
         return new([.. Objectives.Select(m => m.Name)], "Minimize",
@@ -60,7 +64,8 @@ public static class RamStructuralComparison
         RamControlBinding certificate, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
-        if (hwirBytes.Length is < 1 or > 64 * 1024 * 1024 || !HardwareBuildSession.IsSha256(bir) ||
+        if (string.IsNullOrWhiteSpace(selection) || !HardwareBuildSession.IsSha256(request) ||
+            !HardwareBuildSession.IsSha256(snapshot) || hwirBytes.Length is < 1 or > 64 * 1024 * 1024 || !HardwareBuildSession.IsSha256(bir) ||
             rtl is not null && !HardwareBuildSession.IsSha256(rtl) ||
             Convert.ToHexStringLower(SHA256.HashData(hwirBytes)) != hwir ||
             certificate is not { Loop: { } loop, Architecture: { } metrics } || plan is null ||

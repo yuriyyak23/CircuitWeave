@@ -29,7 +29,7 @@ public sealed class RamExecutionState
         return new(phases, entry, reference, 0, 0, plan.MaximumEnabledEdges(reference.MaximumEnabledEdges));
     }
 
-    private static void RequireResetImage(RamAllocationPlan plan, IRamTransactionState reference, HwModule module)
+    internal static void RequireResetImage(RamAllocationPlan plan, IRamTransactionState reference, HwModule module)
     {
         static InvalidDataException Invalid() => new("Transaction reset storage differs from the pinned reference.");
         var nodes = module.Nodes.OfType<HwRegisterNode>().ToDictionary(r => r.Id, StringComparer.Ordinal);

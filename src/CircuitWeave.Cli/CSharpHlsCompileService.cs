@@ -196,8 +196,11 @@ internal sealed partial class CSharpHlsCompileService
 
     private async Task<CSharpHlsCompileResponse> ExecuteAsync(CSharpHlsCompileInput inputSpec, Dictionary<string, string> optional)
     {
-        bool unifiedResult = optional.TryGetValue("--result-format", out string? format);
-        if (unifiedResult && format != "compilation-v1")
+        string? format = optional.GetValueOrDefault("--result-format");
+        bool unifiedResult = format == "compilation-v1";
+        bool structuralReport = format == "ram-structural-v1";
+        if (structuralReport ? optional.GetValueOrDefault("--architecture") != "ram-variants" ||
+            optional.GetValueOrDefault("--stop-after") != "hwir" : format is not (null or "compilation-v1"))
         {
             return new(CompilerOutcome.Refused, null, true);
         }
@@ -229,8 +232,7 @@ internal sealed partial class CSharpHlsCompileService
                 ? capacitySearch is null && !HardwareCompiler.ValidRamVariantCapacities(capacities!)
                 : (architecture == "temporal") != (architectureUnit is not null)) ||
             architecture != "ram-variants" && architectureUnit is not null && !RamAllocationPlan.SupportsTemporalUnit(architectureUnit) ||
-            architecture != "fixed" && (!unifiedResult && !ramStageOnly || optional.ContainsKey("--temporal-unit") ||
-                optional.ContainsKey("--result-format") && optional["--result-format"] != "compilation-v1"))
+            architecture != "fixed" && (!unifiedResult && !ramStageOnly || optional.ContainsKey("--temporal-unit")))
             return new(CompilerOutcome.Refused, null, true);
         string[] attestationNames = ["--generator-attestation-public-key", "--generator-attestation-public-key-sha256", "--generator-attestation-key-id"];
         bool hasAnyAttestationOption = attestationNames.Any(optional.ContainsKey);
@@ -400,6 +402,18 @@ internal sealed partial class CSharpHlsCompileService
                     throw new InvalidDataException("RAM receiver images require --stage-store for persisted execution.");
                 if (variantSet)
                 {
+                    if (structuralReport)
+                    {
+                        var reportPayload = await domain.ExploreRamStructureAsync(memory, checkpointStore!,
+                            stageResume?.ToLowerInvariant(), _token, capacities, capacitySearch, requestedBudget).ConfigureAwait(false);
+                        byte[] reportBytes = JsonSerializer.SerializeToUtf8Bytes(reportPayload,
+                            new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+                        if (reportBytes.Length > 8 * 1024 * 1024)
+                            throw new InvalidDataException("Structural RAM report exceeds its 8 MiB envelope.");
+                        _token.ThrowIfCancellationRequested();
+                        return new(reportPayload.Variants.IsEmpty ? CompilerOutcome.Refused : CompilerOutcome.CandidateOnly,
+                            Encoding.UTF8.GetString(reportBytes));
+                    }
                     RamVariantSearchResult exploration;
                     try
                     {

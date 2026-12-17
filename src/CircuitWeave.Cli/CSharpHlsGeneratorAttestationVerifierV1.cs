@@ -15,14 +15,24 @@ internal static class CSharpHlsGeneratorAttestationVerifierV1
     {
         yield return new(root.GeneratorInputs, root.GeneratedSources, root.GeneratorObservation,
             root.GeneratorAttestation, root.Sources);
-        var pending = new Queue<CSharpHlsProjectNodeSnapshotV1>(root.ProjectReferences ?? []);
+        const int maximum = CircuitWeave.Frontend.Roslyn.RoslynProjectGraphOwnedClosureAnalyzer.MaxProjectNodes;
+        int remaining = maximum;
+        var pending = new Queue<CSharpHlsProjectNodeSnapshotV1>();
+        void Enqueue(IReadOnlyList<CSharpHlsProjectNodeSnapshotV1> children)
+        {
+            if (children.Count > remaining)
+                throw new InvalidDataException("Generator receipt graph exceeds the project-node limit.");
+            remaining -= children.Count;
+            foreach (var child in children) pending.Enqueue(child);
+        }
+        Enqueue(root.ProjectReferences ?? []);
         while (pending.TryDequeue(out var node))
         {
             if (node is null || node.ProjectReferences is null)
                 throw new InvalidDataException("Missing captured project or child list.");
             yield return new(node.GeneratorInputs, node.GeneratedSources, node.GeneratorObservation,
                 node.GeneratorAttestation, node.Sources);
-            foreach (var child in node.ProjectReferences) pending.Enqueue(child);
+            Enqueue(node.ProjectReferences);
         }
     }
 

@@ -55,7 +55,8 @@ public sealed class CompilerStageStore
         { IndexedQueries = Interlocked.Read(ref indexedQueries), RetainedReads = Interlocked.Read(ref retainedReads), DiscoveredEntries = Interlocked.Read(ref discoveredEntries) };
 
     internal IEnumerable<(string Address, CompilerStageGraph Graph, byte[] Payload)> Discover(
-        CompilerStageGraph prefix, CompilerStep terminal, CancellationToken token)
+        CompilerStageGraph prefix, CompilerStep terminal, CancellationToken token,
+        (string Address, CompilerStageGraph Graph, byte[] Payload)? opened = null)
     {
         if (WorkspaceCheckpoints is null && FindWorkspaceCheckpoints is null) yield break;
         ValidateGraph(prefix);
@@ -71,7 +72,8 @@ public sealed class CompilerStageStore
             if (++count > MaximumEntries)
                 throw new InvalidDataException("Workspace checkpoint discovery budget exceeded.");
             if (!seen.Add(pin)) throw new InvalidDataException("Duplicate workspace checkpoint.");
-            var entry = Open(pin, token);
+            var entry = opened is { } prior && prior.Address == pin
+                ? (prior.Graph, prior.Payload) : Open(pin, token);
             Interlocked.Increment(ref discoveredEntries);
             bytes += entry.Payload.Length;
             if (bytes > 1024L * 1024 * 1024)

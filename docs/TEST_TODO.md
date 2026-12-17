@@ -272,3 +272,9 @@ Inputs: pinned Core request/capture and original BIR with a conditional expressi
 ### Передача QA · StatefulRamMilestoneChecks · NotRun
 
 Проверить точные bank IDs и размеры, SSA version и динамические счётчики записей, повторные транзакции со stall/reset, nested helpers и полный набор feasible/infeasible budget rows. Отдельные gates — atomic publication smoke, независимый RTL/formal/PPA и push gate. Исполнение и receipts ожидаются отдельно.
+
+## Передача QA · пакет продолжения 17.12.2026
+
+DEV-21/24, R4-F15/25/31. Проверить новый SDK ExploreRamStructureAsync и CLI ram-structural-v1 при unavailable base selections, zero feasible budget, 256 capacity pairs плюс base triple, bounded report envelope и неизменность старых capabilities/publication readers. Выполнение NotRun.
+DEV-19, R4-F20/34–36. Проверить receiver compound unchecked int Subtract/Multiply, alias helper effects, hold last result после completion/relaunch/stall/reset через RamHwirTrace. Выполнение NotRun.
+DEV-15/20, R4-F16/19/22/24/26. Проверить explicit BIR prefix discovery с reuse проверенного envelope, corrupt prefix/parent rejection и равенство HB artifact addresses после устранения повторного hashing. HB-enabled Host build остаётся у владельца Host. Проверить bounded generator graph traversal, включая cyclic malformed object graph. Выполнение NotRun.

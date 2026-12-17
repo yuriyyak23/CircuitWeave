@@ -219,7 +219,7 @@ internal static class TransactionBoundaryProjector
                                 var target = update switch
                                 {
                                     ISimpleAssignmentOperation { IsRef: false } a => a.Target,
-                                    ICompoundAssignmentOperation { OperatorKind: BinaryOperatorKind.Add, IsChecked: false,
+                                    ICompoundAssignmentOperation { OperatorKind: BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or BinaryOperatorKind.Multiply, IsChecked: false,
                                         IsLifted: false, OperatorMethod: null, InConversion.IsIdentity: true,
                                         OutConversion.IsIdentity: true } a => a.Target,
                                     IIncrementOrDecrementOperation { Kind: OperationKind.Increment, IsChecked: false,
@@ -238,7 +238,13 @@ internal static class TransactionBoundaryProjector
                                         throw new InvalidDataException("Receiver compound updates require unchecked int.");
                                     string delta = update is ICompoundAssignmentOperation add ? rhs.Lower(add.Value) :
                                         Emit(BehavioralOpcode.Constant, [], fieldType, update, BigInteger.One, null, null);
-                                    fields[index] = Emit(BehavioralOpcode.Add, [fields[index], delta], fieldType,
+                                    var opcode = update switch
+                                    {
+                                        ICompoundAssignmentOperation { OperatorKind: BinaryOperatorKind.Subtract } => BehavioralOpcode.Subtract,
+                                        ICompoundAssignmentOperation { OperatorKind: BinaryOperatorKind.Multiply } => BehavioralOpcode.Multiply,
+                                        _ => BehavioralOpcode.Add
+                                    };
+                                    fields[index] = Emit(opcode, [fields[index], delta], fieldType,
                                         update, null, null, null);
                                 }
                             }

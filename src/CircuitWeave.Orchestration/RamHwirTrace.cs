@@ -29,10 +29,7 @@ public sealed class RamHwirTrace
             candidate.TransactionTiming is not { } timing || design.Design.Modules is not [var module] ||
             !RamArchitectureMetrics.MatchesPlan(module, allocation) || execution.Logical.BirSha256 != allocation.BirSha256)
             throw new InvalidDataException("Expected a pinned RAM transaction at reset.");
-        if (execution.Logical.Banks.Count != allocation.Banks.Length ||
-            allocation.Banks.Any(bank => !execution.Logical.Banks.TryGetValue(bank.Target, out var snapshot) ||
-                snapshot.Elements.IsDefault || snapshot.Elements.Length != bank.Elements))
-            throw new InvalidDataException("RAM bank targets or extents differ from the logical reset image.");
+        RamExecutionState.RequireResetImage(allocation, execution.Logical, module);
         plan = allocation;
         Reference = execution;
         nodes = module.Nodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
@@ -148,6 +145,7 @@ public sealed class RamHwirTrace
         Match(valid, expected.Logical.OutValid ? 1UL : 0UL);
         foreach (var (id, bits) in expected.Logical.CommittedFields)
             Match($"cw_state_{expected.Logical.FieldOrdinals[id]}", bits);
-        if (expected.Logical.OutValid) Match(result, expected.Logical.ResultBits);
+        // The registered result holds its last committed bits across stalls, relaunch and busy phases.
+        Match(result, expected.Logical.ResultBits);
     }
 }

@@ -73,7 +73,8 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
     }
 
     private static string? Discover(CompilerStageStore store, CompilerStageGraph semantic, CompilerStep terminal,
-        string? unit, VariantIndex? index, CancellationToken token, out Dictionary<string, (CompilerStageGraph Graph, byte[] Payload)> opened, string? pinnedBir = null)
+        string? unit, VariantIndex? index, CancellationToken token, out Dictionary<string, (CompilerStageGraph Graph, byte[] Payload)> opened, string? pinnedBir = null,
+        (string Address, CompilerStageGraph Graph, byte[] Payload)? verified = null)
     {
         opened = index?.Opened ?? new(StringComparer.Ordinal);
         int remaining = 32 * 1024 * 1024;
@@ -85,7 +86,7 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
                 throw new InvalidDataException("Ambiguous retained stages for the same RAM inputs and intent.");
             selected = address;
         }
-        foreach (var (pin, graph, payload) in store.Discover(semantic, index is null ? terminal : CompilerStep.Hwir, token))
+        foreach (var (pin, graph, payload) in store.Discover(semantic, index is null ? terminal : CompilerStep.Hwir, token, verified))
         {
             // The manifest address is a hash of the envelope, not a graph key.
             // Bound invocation-local retention, falling back to a fresh Open on cache misses.
@@ -139,7 +140,7 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
     // A batch owns the validated bytes just for this invocation. Never cache the handle
     // across requests or expose mutable payloads through a public result.
     internal sealed record BatchBir(string Address, CompilerStageGraph Graph, byte[] Payload,
-        RamPhysicalBudget? Budget, VariantIndex? Index);
+        RamPhysicalBudget? Budget, VariantIndex? Index, bool AllowMissingBase = false);
 
     internal Task<MemoryBirCheckpointResult> DiscoverBatchAsync(HardwareMemoryBirRequest input,
         string snapshot, string requestPin, CompilerStageStore store, VariantIndex index, CancellationToken token, string? pinnedBir = null) =>
@@ -194,6 +195,7 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
         return work.RunCpuBoundAsync<MemoryBirCheckpointResult>(ct =>
         {
             Dictionary<string, (CompilerStageGraph Graph, byte[] Payload)> discovered = batch?.Index?.Opened ?? new(StringComparer.Ordinal);
+            (string Address, CompilerStageGraph Graph, byte[] Payload)? verified = null;
             if (resumeSha256 is null)
                 resumeSha256 = Discover(store, semantic, stopAfter, temporalUnit, index, ct, out discovered);
             else if (index is not null)
@@ -204,11 +206,13 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
                     var pinned = store.Open(resumeSha256, ct);
                     prefix = Graph(pinned.Payload);
                     RequireGraph(pinned.Graph, prefix);
+                    verified = (resumeSha256, pinned.Graph, pinned.Payload);
                 }
-                Discover(store, prefix, stopAfter, temporalUnit, index, ct, out discovered, resumeSha256);
+                Discover(store, prefix, stopAfter, temporalUnit, index, ct, out discovered, resumeSha256, verified);
             }
             (CompilerStageGraph Graph, byte[] Payload)? retained = batch is not null && resumeSha256 == batch.Address
-                ? (batch.Graph, batch.Payload) : resumeSha256 is null ? null : discovered.TryGetValue(resumeSha256, out var selected)
+                ? (batch.Graph, batch.Payload) : verified is { } explicitBir ? (explicitBir.Graph, explicitBir.Payload) :
+                    resumeSha256 is null ? null : discovered.TryGetValue(resumeSha256, out var selected)
                     ? selected : store.Open(resumeSha256, ct);
             var last = retained?.Graph.Keys[^1].Step;
             if (last is not (null or CompilerStep.Bir or CompilerStep.Architecture or CompilerStep.Hwir) ||
@@ -320,7 +324,7 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
                 if (architectureEntry is null) Interlocked.Increment(ref plans);
                 else Interlocked.Increment(ref revalidations);
             }
-            var allocation = !cyclic ? null : batch?.Budget is not null && architectureEntry is null
+            var allocation = !cyclic ? null : (batch?.Budget is not null || batch?.AllowMissingBase == true) && architectureEntry is null
                 ? frontend.PlanExploration(frozen, bir, temporalUnit, ct)
                 : frontend.PlanTransaction(frozen, bir, temporalUnit, architectureEntry?.Allocation, ct);
             if (cyclic && (allocation is null || allocation.BirSha256 != birSha256 || allocation.Opcode != temporalUnit))

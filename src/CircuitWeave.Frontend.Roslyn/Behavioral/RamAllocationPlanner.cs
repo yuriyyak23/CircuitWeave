@@ -190,27 +190,34 @@ internal static class RamAllocationPlanner
                 // issues cyclically, at most once per phase on each lane.
                 if (sized && groups.Count - before.count < width)
                 {
-                    selected = before.selected;
-                    dependencies = before.dependencies;
                     groups.RemoveRange(before.count, groups.Count - before.count);
-                    var lanes = Enumerable.Range(0, width).Select(_ => new List<Candidate>()).ToArray();
-                    int cursor = 0;
-                    foreach (var row in rows)
+                    if (!Distribute(false) && !Distribute(true))
+                        throw Unavailable("Bounded channel search exhausted both issue orders without a valid binding.");
+
+                    bool Distribute(bool reverse)
                     {
-                        token.ThrowIfCancellationRequested();
-                        int issued = 0;
-                        foreach (var candidate in row)
+                        selected = before.selected;
+                        dependencies = before.dependencies;
+                        var lanes = Enumerable.Range(0, width).Select(_ => new List<Candidate>()).ToArray();
+                        int cursor = 0;
+                        foreach (var row in rows)
                         {
-                            if (!Independent(candidate)) continue;
-                            lanes[cursor].Add(candidate);
-                            SelectCandidate(candidate);
-                            cursor = (cursor + 1) % width;
-                            if (++issued == width) break;
+                            token.ThrowIfCancellationRequested();
+                            int issued = 0;
+                            foreach (var candidate in reverse ? row.Reverse() : row.AsEnumerable())
+                            {
+                                if (!Independent(candidate)) continue;
+                                lanes[cursor].Add(candidate);
+                                SelectCandidate(candidate);
+                                cursor = (cursor + 1) % width;
+                                if (++issued == width) break;
+                            }
                         }
+                        if (lanes.Any(lane => lane.Count < 2))
+                            return false;
+                        groups.AddRange(lanes);
+                        return true;
                     }
-                    if (lanes.Any(lane => lane.Count < 2))
-                        throw Unavailable("Too few independent issues to populate each requested shared channel.");
-                    groups.AddRange(lanes);
                 }
             }
         }
