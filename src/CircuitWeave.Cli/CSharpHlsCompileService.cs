@@ -404,9 +404,11 @@ internal sealed partial class CSharpHlsCompileService
                 transition is not null || isolatedRtl))
                 throw new InvalidDataException("A retained schedule requires a scalar pinned root.");
             using var retainedStages = HardwareBridgeStageRetention.Open(optional, stagePath, requestSha256, _token);
-            CompilerStageStore StageStore(string path) => retainedStages is null
-                ? new(path)
-                : new(path, retainedStages.OnCommitted, retainedStages.OpenRetained);
+            var checkpointStore = stagePath is null ? null : retainedStages is null
+                ? new CompilerStageStore(stagePath)
+                : new CompilerStageStore(stagePath, retainedStages.CommitRetained, retainedStages.OpenRetained);
+            if (retainedStages is not null && optional.ContainsKey("--bridge-collect"))
+                checkpointStore!.CollectRetainedCopies(retainedStages.WithRetained, _token);
 
             using var managedWork = new BoundedManagedWorkScheduler(1);
             var frontend = new BoundedRoslynHardwareFrontend(parsed.Inputs);
@@ -425,7 +427,7 @@ internal sealed partial class CSharpHlsCompileService
                 if (variantSet)
                 {
                     string birCheckpoint = stageResume!.ToLowerInvariant();
-                    var variants = await domain.CompileRamVariantsAsync(memory, StageStore(stagePath!),
+                    var variants = await domain.CompileRamVariantsAsync(memory, checkpointStore!,
                         birCheckpoint, _token, emitRtl: stopAfter is null).ConfigureAwait(false);
                     var publications = new List<JsonElement>(variants.Length);
                     var invocation = Guid.NewGuid();
@@ -486,7 +488,7 @@ internal sealed partial class CSharpHlsCompileService
                         memory.MemoryAliasing, memory.Toolchain, _token).ConfigureAwait(false);
                 else
                 {
-                    var saved = await domain.CompileMemoryBirAsync(memory, StageStore(stagePath),
+                    var saved = await domain.CompileMemoryBirAsync(memory, checkpointStore!,
                         stageResume?.ToLowerInvariant(), _token, stopAfter ?? CompilerStep.Hwir, architectureUnit,
                         selectCompatibleBir: alternateArchitecture).ConfigureAwait(false);
 
@@ -611,7 +613,7 @@ internal sealed partial class CSharpHlsCompileService
                     sources.Add(new(parsed.Inputs.CreateRequest(toolchain, selector),
                         other));
                 }
-                var checkpointStore = stagePath is null ? null : StageStore(stagePath);
+
                 string? checkpointAddress = stageResume?.ToLowerInvariant();
                 var graph = checkpointAddress is null
                     ? await domain.AnalyzeAsync([.. sources], _token).ConfigureAwait(false)

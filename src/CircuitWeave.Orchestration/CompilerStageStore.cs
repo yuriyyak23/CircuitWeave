@@ -21,20 +21,20 @@ public sealed class CompilerStageStore
 
     private readonly string directory;
 
-    private readonly Action<CompilerStageGraph, byte[], CancellationToken>? onCommitted;
+    private readonly Action<CompilerStageGraph, byte[], CancellationToken>? commitRetained;
 
     private readonly Func<string, CancellationToken, byte[]?>? openRetained;
 
     public CompilerStageStore(string directory) : this(directory, null) { }
 
     public CompilerStageStore(string directory,
-        Action<CompilerStageGraph, byte[], CancellationToken>? onCommitted,
+        Action<CompilerStageGraph, byte[], CancellationToken>? commitRetained,
         Func<string, CancellationToken, byte[]?>? openRetained = null)
     {
         if (!Path.IsPathFullyQualified(directory) || !Directory.Exists(directory))
             throw new InvalidDataException("An existing absolute compiler stage directory is required.");
         this.directory = Path.GetFullPath(directory);
-        this.onCommitted = onCommitted;
+        this.commitRetained = commitRetained;
         this.openRetained = openRetained;
         for (var parent = new DirectoryInfo(this.directory); parent is not null; parent = parent.Parent)
             if (parent.Attributes.HasFlag(FileAttributes.ReparsePoint))
@@ -62,15 +62,14 @@ public sealed class CompilerStageStore
             throw new InvalidDataException("Compiler stage entry exceeds its byte budget.");
         string digest = Convert.ToHexStringLower(SHA256.HashData(bytes));
         string path = Location(digest);
-        using var gate = new FileStream(Path.Combine(directory, ".cw-stage.lock"),
-            FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        using var gate = LockStore();
         token.ThrowIfCancellationRequested();
         if (File.Exists(path))
         {
             byte[] existing = Read(path, token);
             if (!bytes.AsSpan().SequenceEqual(existing))
                 throw new InvalidDataException("Conflicting immutable compiler stage entry.");
-            onCommitted?.Invoke(graph, bytes, token);
+            commitRetained?.Invoke(graph, bytes, token);
             return digest;
         }
         var entries = new DirectoryInfo(directory).EnumerateFiles("*.cw-stage").Take(MaximumEntries).ToArray();
@@ -87,15 +86,43 @@ public sealed class CompilerStageStore
                 output.Flush(true);
             }
             token.ThrowIfCancellationRequested();
+            // A retained checkpoint becomes authoritative before the local cache entry is visible.
+            commitRetained?.Invoke(graph, bytes, token);
             File.Move(pending, path);
         }
         finally
         {
             if (File.Exists(pending)) File.Delete(pending);
         }
-        onCommitted?.Invoke(graph, bytes, token);
         return digest;
     }
+
+    /// <summary>Evict only local cache entries whose retained copy is readable and byte-identical.</summary>
+    public void CollectRetainedCopies(Func<string, Action<byte[]>, CancellationToken, bool> withRetained,
+        CancellationToken token = default)
+    {
+        ArgumentNullException.ThrowIfNull(withRetained);
+
+        using var gate = LockStore();
+        foreach (var file in new DirectoryInfo(directory).EnumerateFiles("*.cw-stage"))
+        {
+            token.ThrowIfCancellationRequested();
+            string digest = Path.GetFileNameWithoutExtension(file.Name);
+            if (!Digest(digest)) continue;
+            withRetained(digest, retained =>
+            {
+                byte[] local = Read(file.FullName, token);
+                if (Convert.ToHexStringLower(SHA256.HashData(retained)) != digest ||
+                    !retained.AsSpan().SequenceEqual(local))
+                    throw new InvalidDataException("Local checkpoint does not match its retained copy.");
+                token.ThrowIfCancellationRequested();
+                File.Delete(file.FullName);
+            }, token);
+        }
+    }
+
+    private FileStream LockStore() => new(Path.Combine(directory, ".cw-stage.lock"),
+        FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
 
     internal (CompilerStageGraph Graph, byte[] Payload) Open(string manifestSha256, CancellationToken token)
     {

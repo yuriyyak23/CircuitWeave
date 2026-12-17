@@ -81,7 +81,7 @@ internal sealed class HardwareBridgeStageRetention : IDisposable
     }
 #endif
 
-    public void OnCommitted(CompilerStageGraph graph, byte[] manifest, CancellationToken token)
+    public void CommitRetained(CompilerStageGraph graph, byte[] manifest, CancellationToken token)
     {
 #if HARDWAREBRIDGE_CAPTURE_HOST
         var nodes = new List<CoreHlsCompilerStageArtifactV1>();
@@ -104,19 +104,20 @@ internal sealed class HardwareBridgeStageRetention : IDisposable
 #endif
     }
 
-    public byte[]? OpenRetained(string manifest, CancellationToken token)
+    public bool WithRetained(string manifest, Action<byte[]> use, CancellationToken token)
     {
 #if HARDWAREBRIDGE_CAPTURE_HOST
-        var root = engine.GetCompilerStageRoots(expected, token)
-            .SingleOrDefault(root => root.WorkspaceOwned && root.Stage == "checkpoint" &&
-                root.StageKeySha256 == manifest);
-        if (root is not null)
-        {
-            token.ThrowIfCancellationRequested();
-            return engine.ReadCompilerStageArtifact(root.ArtifactSha256).Payload;
-        }
+        return engine.WithRetainedCompilerCheckpoint(expected, manifest, use, token);
+#else
+        return false;
 #endif
-        return null;
+    }
+
+    public byte[]? OpenRetained(string manifest, CancellationToken token)
+    {
+        byte[]? result = null;
+        WithRetained(manifest, payload => result = payload, token);
+        return result;
     }
 
     public void Dispose()
