@@ -52,13 +52,17 @@ public sealed class RamHwirTrace
     public void RisingEdge(bool reset, bool enable, ReadOnlySpan<ulong> arguments, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
+        if (arguments.Length != inputs.Length)
+            throw new ArgumentException("Expected all RAM input ports.", nameof(arguments));
+        for (int i = 0; i < inputs.Length; i++)
+            if (inputs[i].Type.Width < 64 && (arguments[i] >> inputs[i].Type.Width) != 0)
+                throw new ArgumentOutOfRangeException(nameof(arguments), $"Input {inputs[i].Name} exceeds its declared width.");
         var reference = Reference.RisingEdge(reset, enable, arguments, token);
         var next = state;
         if (reset) next = Reset();
         else if (enable)
         {
             var values = new Dictionary<string, HwScalarValue>(state, StringComparer.Ordinal);
-            if (arguments.Length != inputs.Length) throw new ArgumentException("Expected all RAM input ports.");
             for (int i = 0; i < inputs.Length; i++)
                 values.Add(inputs[i].Name, new(inputs[i].Type, arguments[i]));
 
@@ -87,13 +91,19 @@ public sealed class RamHwirTrace
                 string output = unit.Id.Replace("shared_fu", "mul_result", StringComparison.Ordinal);
                 var lhs = state[stem + "_lhs"].Bits;
                 var rhs = state[stem + "_rhs"].Bits;
+                if (nodes.GetValueOrDefault(stem + "_lhs") is not HwRegisterNode lhsRegister ||
+                    nodes.GetValueOrDefault(stem + "_rhs") is not HwRegisterNode rhsRegister ||
+                    nodes.GetValueOrDefault(stem + "_partial") is not HwRegisterNode partialRegister ||
+                    nodes.GetValueOrDefault(output) is not HwRegisterNode outputRegister)
+                    throw new InvalidDataException("Split multiplier register binding is incomplete.");
                 var mask = (System.Numerics.BigInteger.One << unit.Width) - 1;
                 var low = (System.Numerics.BigInteger.One << (unit.Width / 2)) - 1;
+                RamUnitUse? activeUse = null;
                 bool issue = false, partial = false, commit = false;
                 foreach (var use in unit.Uses)
                 {
                     int launch = plan.LaunchPhase(use.Phase);
-                    issue |= Reference.Phase == launch;
+                    if (Reference.Phase == launch) { issue = true; activeUse = use; }
                     partial |= Reference.Phase == launch + 1;
                     commit |= Reference.Phase == launch + 2;
                 }
@@ -102,10 +112,25 @@ public sealed class RamHwirTrace
                     if (next[id].Bits != bits)
                         throw new InvalidDataException($"Split multiplier mismatch at {id}, phase {Reference.Phase}.");
                 }
-                CheckRegister(stem + "_lhs", issue ? Read(unit.Uses[1].LeftMux!, 0).Bits : lhs);
-                CheckRegister(stem + "_rhs", issue ? Read(unit.Uses[1].RightMux!, 0).Bits : rhs);
+                if (issue && activeUse is null) throw new InvalidDataException("Split multiplier launch has no planned SSA use.");
+                CheckRegister(stem + "_lhs", issue
+                    ? Read(activeUse!.LeftMux ?? activeUse.Left, 0).Bits : lhs);
+                CheckRegister(stem + "_rhs", issue
+                    ? Read(activeUse!.RightMux ?? activeUse.Right, 0).Bits : rhs);
                 CheckRegister(stem + "_partial", partial ? lhs * (rhs & low) & mask : state[stem + "_partial"].Bits);
                 CheckRegister(output, commit ? lhs * rhs & mask : state[output].Bits);
+                bool CaptureWasEnabled(HwRegisterNode register) =>
+                    nodes.GetValueOrDefault(register.NextValue) is HwMuxNode mux &&
+                    !Read(mux.Condition, 0).Bits.IsZero;
+                if (reset || !enable)
+                {
+                    foreach (var register in new[] { lhsRegister, rhsRegister, partialRegister, outputRegister })
+                        if (next[register.Id].Bits != (reset ? Convert.ToUInt64(register.Reset!.Value, 2) : state[register.Id].Bits))
+                            throw new InvalidDataException($"Split multiplier register {register.Id} violated reset or hold.");
+                }
+                else if ((!issue && (CaptureWasEnabled(lhsRegister) || CaptureWasEnabled(rhsRegister))) ||
+                         (!partial && CaptureWasEnabled(partialRegister)) || (!commit && CaptureWasEnabled(outputRegister)))
+                    throw new InvalidDataException("Split multiplier register captured outside its planned phase.");
             }
         }
         Check(next, reference);

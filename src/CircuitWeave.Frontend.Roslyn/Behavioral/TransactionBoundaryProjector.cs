@@ -84,6 +84,7 @@ internal static class TransactionBoundaryProjector
         var captureExits = new Dictionary<int, Dictionary<CaptureId, (string Value, BehavioralScalarType Type)>>();
         var memory = new TransactionBoundaryMemoryProjection(bir);
         int nextValue = 0, expansions = 0;
+        var activeReceiverHelpers = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
         void ChargeHelper()
         {
             if (++expansions > 256) throw new InvalidDataException("Cyclic helper expansion budget exceeded.");
@@ -177,7 +178,12 @@ internal static class TransactionBoundaryProjector
                         var rhs = new BehavioralScalarExpressionLowerer(Emit, new(SymbolEqualityComparer.Default),
                             actuals, ct, expansionDepth: 1, stateValues: op => op is IFieldReferenceOperation f
                                 ? fields[locations[f.Field.Name]] : null);
-                        foreach (var update in receivers.Updates[call.TargetMethod])
+                        var helperBody = receivers.Updates.TryGetValue(call.TargetMethod, out var directUpdates)
+                            ? directUpdates : receivers.HelperBodies[call.TargetMethod];
+                        if (!activeReceiverHelpers.Add(call.TargetMethod))
+                            throw new InvalidDataException("Recursive receiver helper expansion is unsupported.");
+                        try
+                        foreach (var update in helperBody)
                         {
                             ct.ThrowIfCancellationRequested();
                             var target = update switch
@@ -207,6 +213,7 @@ internal static class TransactionBoundaryProjector
                                     update, null, null, null);
                             }
                         }
+                        finally { activeReceiverHelpers.Remove(call.TargetMethod); }
                         break;
                     }
                     case ISimpleAssignmentOperation { IsRef: false, Target: ILocalReferenceOperation target } assign:

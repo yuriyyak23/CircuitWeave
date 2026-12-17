@@ -41,8 +41,9 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
         Interlocked.Read(ref revalidations), Interlocked.Read(ref materializations), Interlocked.Read(ref replays));
 
     private static string? Discover(CompilerStageStore store, CompilerStageGraph semantic, CompilerStep terminal,
-        string? unit, CancellationToken token)
+        string? unit, CancellationToken token, out Dictionary<string, (CompilerStageGraph Graph, byte[] Payload)> opened)
     {
+        opened = new(StringComparer.Ordinal);
         string? bir = null, architecture = null;
         var physical = new List<(string Pin, string Parent)>();
         static void Unique(ref string? selected, string address)
@@ -53,6 +54,7 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
         }
         foreach (var (pin, graph, payload) in store.Discover(semantic.Keys[0].Digest, terminal, token))
         {
+            opened.Add(pin, (graph, payload));
             switch (graph.Keys[^1].Step)
             {
                 case CompilerStep.Bir:
@@ -136,9 +138,12 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
 
         return work.RunCpuBoundAsync<MemoryBirCheckpointResult>(ct =>
         {
-            resumeSha256 ??= Discover(store, semantic, stopAfter, temporalUnit, ct);
+            Dictionary<string, (CompilerStageGraph Graph, byte[] Payload)> discovered = new(StringComparer.Ordinal);
+            if (resumeSha256 is null)
+                resumeSha256 = Discover(store, semantic, stopAfter, temporalUnit, ct, out discovered);
             (CompilerStageGraph Graph, byte[] Payload)? retained = batch is not null
-                ? (batch.Graph, batch.Payload) : resumeSha256 is null ? null : store.Open(resumeSha256, ct);
+                ? (batch.Graph, batch.Payload) : resumeSha256 is null ? null : discovered.TryGetValue(resumeSha256, out var selected)
+                    ? store.OpenDiscovered(resumeSha256, selected.Graph, selected.Payload, ct) : store.Open(resumeSha256, ct);
             var last = retained?.Graph.Keys[^1].Step;
             if (last is not (null or CompilerStep.Bir or CompilerStep.Architecture or CompilerStep.Hwir) ||
                 !selectCompatibleBir && last is { } step && step > stopAfter)
@@ -148,7 +153,10 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
             if (savedHwir is not null && !Digest(savedHwir.Architecture))
                 throw new InvalidDataException("Memory HWIR has no pinned Architecture parent.");
             var architectureAddress = savedHwir?.Architecture ?? (last == CompilerStep.Architecture ? resumeSha256 : null);
-            var savedArchitecture = last == CompilerStep.Architecture ? retained!.Value : architectureAddress is not null ? store.Open(architectureAddress, ct) : default;
+            var savedArchitecture = last == CompilerStep.Architecture ? retained!.Value : architectureAddress is not null
+                ? discovered.TryGetValue(architectureAddress, out var discoveredArchitecture)
+                    ? store.OpenDiscovered(architectureAddress, discoveredArchitecture.Graph, discoveredArchitecture.Payload, ct)
+                    : store.Open(architectureAddress, ct) : default;
             var architectureEntry = architectureAddress is not null ? Decode<ArchitectureEntry>(savedArchitecture.Payload) : null;
             if (architectureEntry is not null && (architectureEntry.Schema is not (ArchitectureSchema or CyclicArchitectureSchema) || !Digest(architectureEntry.Bir)))
                 throw new InvalidDataException("Invalid memory architecture checkpoint.");
@@ -158,7 +166,10 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
             if (!switchVariant && last is { } resumed && resumed > stopAfter)
                 throw new InvalidDataException("Cannot stop before the resumed memory stage.");
             string? birAddress = architectureEntry?.Bir ?? (last == CompilerStep.Bir ? resumeSha256 : null);
-            var birEntry = last == CompilerStep.Bir ? retained!.Value : birAddress is not null ? store.Open(birAddress, ct) : default;
+            var birEntry = last == CompilerStep.Bir ? retained!.Value : birAddress is not null
+                ? discovered.TryGetValue(birAddress, out var discoveredBir)
+                    ? store.OpenDiscovered(birAddress, discoveredBir.Graph, discoveredBir.Payload, ct)
+                    : store.Open(birAddress, ct) : default;
             byte[] bir;
 
             if (birAddress is not null)

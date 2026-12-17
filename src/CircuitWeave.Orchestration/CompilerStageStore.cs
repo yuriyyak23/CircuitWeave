@@ -70,6 +70,18 @@ public sealed class CompilerStageStore
         }
     }
 
+    // Open a discovered manifest without rereading it. Discovery yielded this exact
+    // validated object during the current invocation, so the address and graph stay pinned.
+    internal (CompilerStageGraph Graph, byte[] Payload) OpenDiscovered(
+        string address, CompilerStageGraph graph, byte[] payload, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (graph.Keys.IsDefaultOrEmpty || payload is null || !Digest(address) ||
+            !graph.Keys.Any(key => key.Digest == address))
+            throw new InvalidDataException("Invalid discovered compiler stage.");
+        return (graph, payload);
+    }
+
     private string Location(string digest)
     {
         if (digest is not { Length: 64 } || !digest.All(char.IsAsciiHexDigitLower))
