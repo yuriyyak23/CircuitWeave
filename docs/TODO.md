@@ -72,3 +72,7 @@ Core serialized `variant.Profile.ConditionalUnits` in `scheduled-lineage/v1` is 
 - **R4-F28:** RAM temporal/FSM stage-only разрешён только с `--stop-after` + `--stage-store`; full publication требует `compilation-v1`. Сохраняются fail-closed guards и проверка этой комбинации.
 - **R4-F29/31:** cyclic Architecture v3 checkpoint хранит `RamAllocationPlan`; старый cyclic Architecture v2 требует resume от Bir, где plan строится заново. `RamArchitectureMetrics` сверяет physical plan и HWIR. Продолжить allocation model за пределы одного opcode и bounded профиля.
 - **R4-F33:** новые cyclic RAM publications требуют allocation, согласованные metrics и `RamControlBinding`. Legacy route обозначать отдельно с ограниченным evidence. Structural witness не удостоверяет исполнение, termination или equivalence.
+
+### Передача 17.12.2026 · RAM FSM и CompilePipeline
+- Проверить ram-transition/v2 и partial-ram-stages/v1 с реальными Host/HB и Studio, сохранить совместимость v1. Завершить расследование исторического T06, recovery после аварии и межпроцессный reopen.
+- Расширить ограниченный receiver lowering и trace, проверить новые отказы, повторные транзакции, alias и независимую RTL. Общие memory hazards, pipelining/Elastic, hierarchy и измеренный target DSE остаются открыты.

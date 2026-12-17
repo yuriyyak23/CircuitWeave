@@ -81,6 +81,21 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
 
     public Task<MemoryBirCheckpointResult> CompileAsync(HardwareMemoryBirRequest request,
         string snapshotSha256, string requestSha256, CompilerStageStore store, string? resumeSha256,
+        CancellationToken token = default, CompilerStep stopAfter = CompilerStep.Hwir, string? temporalUnit = null,
+        bool selectCompatibleBir = false) =>
+        CompileCoreAsync(request, snapshotSha256, requestSha256, store, resumeSha256, null,
+            token, stopAfter, temporalUnit, selectCompatibleBir);
+
+    // A batch owns the validated bytes just for this invocation. Never cache the handle
+    // across requests or expose mutable payloads through a public result.
+    internal sealed record BatchBir(string Address, CompilerStageGraph Graph, byte[] Payload);
+
+    internal Task<MemoryBirCheckpointResult> CompileBatchVariantAsync(HardwareMemoryBirRequest request,
+        string snapshot, string requestPin, CompilerStageStore store, BatchBir batch, string? unit, CancellationToken token) =>
+        CompileCoreAsync(request, snapshot, requestPin, store, batch.Address, batch, token, CompilerStep.Hwir, unit);
+
+    private Task<MemoryBirCheckpointResult> CompileCoreAsync(HardwareMemoryBirRequest request,
+        string snapshotSha256, string requestSha256, CompilerStageStore store, string? resumeSha256, BatchBir? batch,
         CancellationToken token = default, CompilerStep stopAfter = CompilerStep.Hwir, string? temporalUnit = null, bool selectCompatibleBir = false)
     {
         token.ThrowIfCancellationRequested();
@@ -93,8 +108,16 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
             request.AdditionalImages.Any(row => row.Key < 0 || row.Value.Length is < 2 or > 4096) ||
             request.AdditionalImages.Count != 0 && request.MemoryAliasing != HardwareMemoryAliasing.Disjoint)
             throw new InvalidDataException("Expected independently pinned bounded memory inputs.");
+        if (!request.Receivers.IsDefault && (request.Receivers.Length is < 1 or > 16 ||
+            request.Receivers.Any(r => r is null || r.Fields is not { Count: > 0 and <= 16 } ||
+                r.StorageId is not { Length: > 0 and <= 64 } || r.StorageId.Any(c => !char.IsAsciiLetterOrDigit(c) && c != '_') ||
+                (uint)r.ParameterOrdinal >= request.Source.ParameterTypes.Count) ||
+            request.Receivers.Select(r => r.ParameterOrdinal).Distinct().Count() != request.Receivers.Length))
+            throw new InvalidDataException("Invalid receiver image binding.");
         request = request with
         {
+            Receivers = request.Receivers.IsDefault ? default : [.. request.Receivers.OrderBy(r => r.ParameterOrdinal)
+                .Select(r => r with { Fields = r.Fields.WithComparers(StringComparer.Ordinal) })],
             Source = request.Source with { ParameterTypes = [.. request.Source.ParameterTypes] },
             InitialBytes = request.InitialBytes.ToArray(),
             AdditionalImages = request.AdditionalImages.OrderBy(row => row.Key)
@@ -114,7 +137,8 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
         return work.RunCpuBoundAsync<MemoryBirCheckpointResult>(ct =>
         {
             resumeSha256 ??= Discover(store, semantic, stopAfter, temporalUnit, ct);
-            (CompilerStageGraph Graph, byte[] Payload)? retained = resumeSha256 is null ? null : store.Open(resumeSha256, ct);
+            (CompilerStageGraph Graph, byte[] Payload)? retained = batch is not null
+                ? (batch.Graph, batch.Payload) : resumeSha256 is null ? null : store.Open(resumeSha256, ct);
             var last = retained?.Graph.Keys[^1].Step;
             if (last is not (null or CompilerStep.Bir or CompilerStep.Architecture or CompilerStep.Hwir) ||
                 !selectCompatibleBir && last is { } step && step > stopAfter)

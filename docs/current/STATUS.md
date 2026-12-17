@@ -213,3 +213,6 @@ Roslyn Emit, сеанс 48246, выпустил 19 production-сборок Core 
 ## upd8 · R4-F35 · Физические фазы reference execution
 
 CompileRamAsync связывает исходное логическое состояние и проверенный allocation с RamExecutionState для fresh и retained cyclic кандидатов. На физическом commit оболочка делегирует шаг существующему BIR interpreter. На подготовительных фазах mul3 сохраняется логический snapshot. Счётчик физических фронтов учитывает stall, reset и повторный запуск из idle. CLI включает executionMap v1 с физическими фазами в закреплённый ram-allocation.json. Независимое сравнение HWIR/RTL и промежуточных значений остаётся в TEST_TODO.
+
+### 17.12.2026 · AD-03/04/05/07 · ограниченный RAM FSM
+SDK поддерживает переданные non-null sealed receivers с явным StorageId и начальными полями int/byte. Равные идентичности разделяют состояние. Изменения полей переносятся SSA и фиксируются при завершении. Проверен один локальный kernel с Update, двумя раздельными банками, signed int результатом и пятью CandidateOnly реализациями на каждую из двух конфигураций объектов. SDK discovery проверен на заданных корнях. Сведения о прогоне в TEST_TODO. Независимая RTL equivalence и интеграция внешних consumers не подтверждены.

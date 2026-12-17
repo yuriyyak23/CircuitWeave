@@ -18,6 +18,10 @@ public sealed class RamHwirTrace
     private Dictionary<string, HwScalarValue> state;
     public RamExecutionState Reference { get; private set; }
 
+    /// <summary>Read a frozen register value at the last successfully compared edge.</summary>
+    public HwScalarValue Register(string id) => state.TryGetValue(id, out var value)
+        ? value : throw new ArgumentException("Unknown RAM register.", nameof(id));
+
     public RamHwirTrace(CompilationResult<ClockedCompilationOutcome> compilation)
     {
         var (candidate, design) = compilation.OpenClockedPublication(compilation.RequestSha256, compilation.SnapshotSha256);
@@ -77,6 +81,32 @@ public sealed class RamHwirTrace
             }
             // All next-state equations see the same pre-edge register file.
             next = registers.ToDictionary(r => r.Id, r => Read(r.NextValue, 0), StringComparer.Ordinal);
+            foreach (var unit in plan.Units.Where(u => u.Timing is not null))
+            {
+                string stem = unit.Id.Replace("shared_fu", "mul_stage", StringComparison.Ordinal);
+                string output = unit.Id.Replace("shared_fu", "mul_result", StringComparison.Ordinal);
+                var lhs = state[stem + "_lhs"].Bits;
+                var rhs = state[stem + "_rhs"].Bits;
+                var mask = (System.Numerics.BigInteger.One << unit.Width) - 1;
+                var low = (System.Numerics.BigInteger.One << (unit.Width / 2)) - 1;
+                bool issue = false, partial = false, commit = false;
+                foreach (var use in unit.Uses)
+                {
+                    int launch = plan.LaunchPhase(use.Phase);
+                    issue |= Reference.Phase == launch;
+                    partial |= Reference.Phase == launch + 1;
+                    commit |= Reference.Phase == launch + 2;
+                }
+                void CheckRegister(string id, System.Numerics.BigInteger bits)
+                {
+                    if (next[id].Bits != bits)
+                        throw new InvalidDataException($"Split multiplier mismatch at {id}, phase {Reference.Phase}.");
+                }
+                CheckRegister(stem + "_lhs", issue ? Read(unit.Uses[1].LeftMux!, 0).Bits : lhs);
+                CheckRegister(stem + "_rhs", issue ? Read(unit.Uses[1].RightMux!, 0).Bits : rhs);
+                CheckRegister(stem + "_partial", partial ? lhs * (rhs & low) & mask : state[stem + "_partial"].Bits);
+                CheckRegister(output, commit ? lhs * rhs & mask : state[output].Bits);
+            }
         }
         Check(next, reference);
         token.ThrowIfCancellationRequested();

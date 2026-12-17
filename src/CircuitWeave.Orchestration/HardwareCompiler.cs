@@ -107,6 +107,8 @@ public sealed class HardwareCompiler
             common.ReferenceState?.BirSha256 != bir || !common.Validation.Accepted)
             throw new InvalidDataException("Expected an admitted cyclic BIR with reference execution.");
 
+        var validatedBir = store.Open(birCheckpoint, token);
+        var batch = new PersistentHardwareMemoryStages.BatchBir(birCheckpoint, validatedBir.Graph, validatedBir.Payload);
         var compiler = Variants(null);
         var rows = ImmutableArray.CreateBuilder<RamVariantCheckpoint>(selections.Length);
         foreach (string selection in selections)
@@ -116,7 +118,7 @@ public sealed class HardwareCompiler
             MemoryBirCheckpointResult saved;
             try
             {
-                saved = await CompileMemoryBirAsync(input, store, birCheckpoint, token, CompilerStep.Hwir, opcode)
+                saved = await persistentMemory!.CompileBatchVariantAsync(input, snapshot, request, store, batch, opcode, token)
                     .ConfigureAwait(false);
             }
             catch (RamCapacityUnavailableException unavailable) when (search is not null &&
