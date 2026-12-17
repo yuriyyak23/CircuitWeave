@@ -258,7 +258,7 @@ internal sealed partial class CSharpHlsCompileService
         string architecture = optional.GetValueOrDefault("--architecture", "fixed");
         string? architectureUnit = optional.GetValueOrDefault("--architecture-unit");
         bool ramStageOnly = optional.ContainsKey("--stop-after") && optional.ContainsKey("--stage-store");
-        if (architecture is not ("fixed" or "temporal" or "fsm") ||
+        if (architecture is not ("fixed" or "temporal" or "fsm" or "ram-variants") ||
             architecture == "temporal" != (architectureUnit is not null) ||
             architectureUnit is not null && architectureUnit is not ("mul3" or "add,mul" or "add" or "sub" or "mul" or "and" or "or" or "xor") ||
             architecture != "fixed" && (!unifiedResult && !ramStageOnly || optional.ContainsKey("--temporal-unit") ||
@@ -368,6 +368,10 @@ internal sealed partial class CSharpHlsCompileService
             if (compare && (compareMode != "both" || stopAfter is not (CompilerStep.Hwir or CompilerStep.Rtl) ||
                 optional.ContainsKey("--schedule-circt")))
                 throw new InvalidDataException("Forwarding comparison requires a retained schedule and an HWIR or RTL stop.");
+            bool variantSet = architecture == "ram-variants";
+            if (variantSet && (!pinnedRam || stopAfter != CompilerStep.Hwir || unifiedResult ||
+                !optional.ContainsKey("--resume-stage") || !optional.ContainsKey("--stage-store")))
+                throw new InvalidDataException("RAM variants require a cyclic RAM request, BIR resume and an HWIR stage response.");
             bool alternateArchitecture = architecture != "fixed";
             var schedule = ReadSchedule(optional, requestSha256, out var scheduleArtifact,
                 clockedInterfaceOnly: alternateArchitecture);
@@ -413,6 +417,19 @@ internal sealed partial class CSharpHlsCompileService
                     ram.ClockPort, ram.ReadDataPort, ram.InitialBytes, ram.AdditionalImagesByOrdinal(),
                     ram.AdditionalImages is { Count: > 0 } && ram.MemoryAliasing == "disjoint"
                         ? HardwareMemoryAliasing.Disjoint : HardwareMemoryAliasing.Unspecified, toolchain);
+                if (variantSet)
+                {
+                    string birCheckpoint = stageResume!.ToLowerInvariant();
+                    var variants = await domain.CompileRamVariantsAsync(memory, new CompilerStageStore(stagePath!),
+                        birCheckpoint, _token).ConfigureAwait(false);
+                    return new(CompilerOutcome.CandidateOnly, JsonSerializer.Serialize(new
+                    {
+                        schema = "circuitweave.ram-variant-set/v1", status = "CandidateOnly", invocation = Guid.NewGuid(),
+                        requestSha256, snapshotSha256 = parsed.SnapshotDigest, producerImageSha256,
+                        producerSourceSnapshotSha256, companionSha256 = request.Companion.Sha256,
+                        variants, publication = "NotRun", verification = "NotRun"
+                    }, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }));
+                }
                 HardwareRamAnalysis analysis;
                 string? memoryBirCheckpointSha256 = null;
                 string? retainedRamBirSha256 = null;

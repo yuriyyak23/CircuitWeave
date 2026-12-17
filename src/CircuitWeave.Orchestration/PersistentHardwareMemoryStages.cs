@@ -9,6 +9,10 @@ using CircuitWeave.ToolBridge;
 
 namespace CircuitWeave.Orchestration;
 
+public sealed record RamVariantCheckpoint(string Selection, string BirCheckpointSha256, string BirSha256,
+    string ArchitectureCheckpointSha256, string HwirCheckpointSha256, string HwirSha256,
+    RamArchitectureMetrics Metrics, int LogicalMaximumEnabledEdges, int PhysicalMaximumEnabledEdges);
+
 public sealed record MemoryBirCheckpointResult(HwValidationResult Validation, CompilerStageGraph Stages,
     string? CheckpointSha256)
 {

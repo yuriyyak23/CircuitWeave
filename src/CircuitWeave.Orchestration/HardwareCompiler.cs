@@ -45,6 +45,46 @@ public sealed class HardwareCompiler
         (persistentMemory ?? throw new InvalidDataException("The RAM frontend cannot retain typed BIR."))
             .CompileAsync(input, snapshot, request, store, resumeSha256, token, stopAfter, temporalUnit, selectCompatibleBir);
 
+    /// <summary>Build the bounded stateful architecture comparison from one retained BIR.</summary>
+    public async Task<ImmutableArray<RamVariantCheckpoint>> CompileRamVariantsAsync(HardwareMemoryBirRequest input,
+        CompilerStageStore store, string birCheckpoint, CancellationToken token = default)
+    {
+        if (!HardwareBuildSession.IsSha256(birCheckpoint))
+            throw new InvalidDataException("RAM variant selection requires a pinned BIR checkpoint.");
+        var common = await CompileMemoryBirAsync(input, store, birCheckpoint, token, CompilerStep.Bir)
+            .ConfigureAwait(false);
+        if (common.BirCheckpointSha256 != birCheckpoint || common.BirSha256 is not { } bir ||
+            common.ReferenceState?.BirSha256 != bir || !common.Validation.Accepted)
+            throw new InvalidDataException("Expected an admitted cyclic BIR with reference execution.");
+
+        var compiler = Variants(null);
+        var rows = ImmutableArray.CreateBuilder<RamVariantCheckpoint>(3);
+        foreach (string? opcode in new string?[] { null, "add,mul", "mul3" })
+        {
+            token.ThrowIfCancellationRequested();
+            var saved = await CompileMemoryBirAsync(input, store, birCheckpoint, token, CompilerStep.Hwir, opcode)
+                .ConfigureAwait(false);
+            if (saved.BirCheckpointSha256 != birCheckpoint || saved.BirSha256 != bir ||
+                saved.ArchitectureCheckpointSha256 is not { } architecture || saved.CheckpointSha256 is not { } hwir ||
+                saved.Allocation is not { } allocation || allocation.Opcode != opcode || allocation.BirSha256 != bir)
+                throw new InvalidDataException("RAM variant checkpoint lost its BIR or architecture binding.");
+            var result = await compiler.CompileRamAsync(new(saved.Validation) { RetainedAllocation = allocation },
+                false, token, opcode, bir, saved.ReferenceState).ConfigureAwait(false);
+            if (result.Outcome != CompilerOutcome.CandidateOnly)
+                throw new InvalidDataException("RAM variant refused: " + string.Join(", ", result.Diagnostics.Select(d => d.Message)));
+            var (_, design) = result.OpenClockedPublication(request, snapshot);
+            if (result.Profile.LoopBound is not { } witness || witness.Loop.BirSha256 != bir ||
+                witness.RequestSha256 != request || witness.SnapshotSha256 != snapshot ||
+                witness.Architecture.SharedOpcode != opcode || witness.HwirSha256 != design.CanonicalDigest ||
+                saved.Validation.Validated?.CanonicalDigest != design.CanonicalDigest)
+                throw new InvalidDataException("RAM variant lineage differs from the pinned candidate.");
+            rows.Add(new(opcode ?? "dedicated", birCheckpoint, bir, architecture, hwir, design.CanonicalDigest,
+                witness.Architecture, witness.Loop.MaximumEnabledEdges, allocation.MaximumEnabledEdges(witness.Loop.MaximumEnabledEdges)));
+        }
+        token.ThrowIfCancellationRequested();
+        return rows.MoveToImmutable();
+    }
+
     public Task<HardwareSemanticGraph> AnalyzeAsync(ImmutableArray<ScheduleRootSource> roots,
         CancellationToken token = default)
     {

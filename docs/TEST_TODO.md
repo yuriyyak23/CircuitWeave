@@ -192,3 +192,9 @@ Inputs: pinned Core request/capture and original BIR with a conditional expressi
 ## upd8 · Автоматический выбор BIR предка RAM/FSM
 
 Через produce передать --stage-store и --resume-stage с адресом cyclic Architecture v3 или его HWIR. Из dedicated выбрать явно temporal add,mul либо mul3, затем из temporal выбрать fsm и другой opcode. Проверить остановку на Bir, Architecture, Hwir и полную публикацию. Ожидать тот же BirCheckpointSha256, новый физический граф, отсутствие повторного source extraction и сохранение исходной ветки. При совпадающем выборе действует точный resume. При подмене request/snapshot, начальных образов, адреса родителя, payload, графа зависимостей, allocation или HWIR ожидать отказ и сохранение прежней публикации. Также проверить отмену, отсутствие родителя, несовместимую схему и запрос без явного выбора архитектуры.
+
+## upd8 · Stateful variant set из сохранённого BIR
+
+Через штатный csharp-hls produce передать закреплённый cyclic RAM request, --architecture ram-variants --stage-store DIR --resume-stage BIR_SHA256 --stop-after hwir. Исходный root должен содержать независимые пары ADD и MUL между фазами, MUL шириной 32 или 64. Ожидать один ram-variant-set/v1 с тремя строками dedicated, add,mul, mul3, едиными request/snapshot и BIR pins и отдельными Architecture/HWIR checkpoint addresses. Открыть каждый checkpoint через его одиночный режим и сверить canonical digest, allocation, метрики, logical/physical bounds и publication lineage. Убедиться в отсутствии повторного frontend extraction.
+
+Проверить отказ для чужого request/snapshot, straight RAM, Architecture/HWIR вместо Bir, подмены parent digest, неподдерживаемой пары или ширины, несовместимых CLI опций и отмены между вариантами. Частично записанные immutable checkpoints допустимы, успешный неполный набор и замена предыдущей публикации недопустимы.
