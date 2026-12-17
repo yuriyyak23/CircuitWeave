@@ -23,85 +23,7 @@ internal static class CSharpHlsOpenRamVariantsCommand
             byte[] manifest = ReadPinned(path, pin, 8 * 1024 * 1024);
             using var document = Parse(manifest);
             var set = document.RootElement;
-            Require(Text(set, "schema") == "circuitweave.ram-variant-set/v1" &&
-                Text(set, "publication") == "Committed" && Text(set, "status") == "CandidateOnly");
-            string request = Pin(set, "requestSha256"), snapshot = Pin(set, "snapshotSha256");
-            string generation = Path.Combine(workspace, $"ram-set-{set.GetProperty("invocation").GetGuid():N}");
-            var variants = set.GetProperty("variants").EnumerateArray().ToArray();
-            var publications = set.GetProperty("publications").EnumerateArray().ToArray();
-            string[] selections = ["dedicated", "add,mul", "mul3"];
-            Require(variants.Length == selections.Length && publications.Length == selections.Length);
-            string bir = Pin(variants[0], "birSha256"), checkpoint = Pin(variants[0], "birCheckpointSha256");
-            var comparisons = new List<object>(selections.Length);
-            for (int i = 0; i < selections.Length; i++)
-            {
-                string selection = selections[i];
-                var variant = variants[i];
-                var publication = publications[i];
-                Require(Text(variant, "selection") == selection && Pin(variant, "birSha256") == bir &&
-                    Pin(variant, "birCheckpointSha256") == checkpoint);
-                string hwir = Pin(variant, "hwirSha256"), rtl = Pin(variant, "rtlSha256");
-                string architecture = Pin(variant, "architectureCheckpointSha256"), physical = Pin(variant, "hwirCheckpointSha256");
-                string folder = Path.Combine(generation, selection.Replace(',', '-'));
-                string childPath = Path.Combine(folder, "studio.project.json");
-                Require(Text(publication, "publication") == childPath);
-                Bind(publication, request, snapshot, hwir, rtl, checkRtl: false);
-                foreach (string key in new[] { "companionSha256", "producerImageSha256", "producerSourceSnapshotSha256" })
-                    Require(Pin(publication, key) == Pin(set, key));
-                using var child = Parse(ReadPinned(childPath, Pin(publication, "manifestSha256"), 8 * 1024 * 1024));
-                var inventory = Inventory(child.RootElement);
-                var reported = Inventory(publication);
-                Require(inventory.Count == reported.Count);
-                string prefix = "snapshots/" + Pin(publication, "studioSnapshot") + "/";
-                foreach (var (id, row) in inventory)
-                {
-                    Require(reported.TryGetValue(id, out var reference) &&
-                        Text(row, "relativePath") == Text(reference, "relativePath") &&
-                        Pin(row, "sha256") == Pin(reference, "sha256") && Length(row) == Length(reference));
-                    VerifyArtifact(row);
-                }
-                Require(Pin(inventory["transition-design"], "sha256") == hwir &&
-                    Pin(inventory["transition-rtl"], "sha256") == rtl);
-                using var lineage = Artifact("ram-architecture-lineage");
-                using var allocation = Artifact("ram-allocation");
-                using var loop = Artifact("ram-loop-bound");
-                using var provenance = Artifact("transition-provenance");
-                var l = lineage.RootElement;
-                var a = allocation.RootElement;
-                var witness = loop.RootElement;
-                string? opcode = selection == "dedicated" ? null : selection;
-                Bind(l, request, snapshot, hwir, rtl);
-                Bind(a, request, snapshot, hwir, rtl);
-                Bind(witness.GetProperty("certificate"), request, snapshot, hwir, rtl);
-                Require(Text(l, "schema") == "circuitweave.ram-architecture-lineage/v1" &&
-                    Text(a, "schema") == "circuitweave.ram-allocation/v1" &&
-                    Pin(l, "ramBirSha256") == bir && l.GetProperty("sharedOpcode").GetString() == opcode &&
-                    Pin(l, "architectureCheckpointSha256") == architecture && Pin(l, "hwirCheckpointSha256") == physical &&
-                    Pin(a.GetProperty("allocation"), "birSha256") == bir &&
-                    a.GetProperty("allocation").GetProperty("opcode").GetString() == opcode &&
-                    Pin(witness.GetProperty("certificate").GetProperty("loop"), "birSha256") == bir &&
-                    Pin(provenance.RootElement, "memoryBirCheckpointSha256") == checkpoint &&
-                    Pin(witness, "architectureLineageSha256") == Pin(inventory["ram-architecture-lineage"], "sha256") &&
-                    Pin(witness, "allocationSha256") == Pin(inventory["ram-allocation"], "sha256"));
-
-                if (compare)
-                    comparisons.Add(CompareVariant(selection, variant, a, witness.GetProperty("certificate"),
-                        VerifyArtifact(inventory["transition-design"]), bir, hwir, opcode));
-
-                JsonDocument Artifact(string id) => Parse(VerifyArtifact(inventory[id]));
-                byte[] VerifyArtifact(JsonElement row)
-                {
-                    string relative = Text(row, "relativePath");
-                    Require(relative.StartsWith(prefix, StringComparison.Ordinal));
-                    string name = relative[prefix.Length..];
-                    Require(name.Length > 0 && name is not ("." or "..") &&
-                        name.IndexOfAny(['/', '\\', ':']) < 0 && name == Path.GetFileName(name));
-                    long length = Length(row);
-                    byte[] bytes = ReadPinned(Path.Combine(folder, relative), Pin(row, "sha256"), 64 * 1024 * 1024);
-                    Require(bytes.LongLength == length);
-                    return bytes;
-                }
-            }
+            var (request, snapshot, bir, checkpoint, comparisons) = Validate(workspace, set, compare, default);
             if (compare)
             {
                 Console.WriteLine(JsonSerializer.Serialize(new
@@ -119,11 +41,121 @@ internal static class CSharpHlsOpenRamVariantsCommand
             return 0;
         }
         catch (Exception error) when (error is InvalidDataException or IOException or UnauthorizedAccessException or JsonException or
-            ArgumentException or KeyNotFoundException or InvalidOperationException or FormatException)
+            OverflowException or ArgumentException or KeyNotFoundException or InvalidOperationException or FormatException)
         {
             Console.Error.WriteLine(JsonSerializer.Serialize(new { status = "Refused", message = error.Message }));
             return 1;
         }
+    }
+
+    internal const string CurrentSchema = "circuitweave.ram-variant-set/v2";
+
+    internal static void ValidatePending(string path, byte[] manifest, CancellationToken token)
+    {
+        Require(manifest.Length <= 8 * 1024 * 1024);
+        using var document = Parse(manifest);
+        Require(Text(document.RootElement, "schema") == CurrentSchema);
+        Validate(Path.GetDirectoryName(path)!, document.RootElement, true, token);
+    }
+
+    private static (string Request, string Snapshot, string Bir, string Checkpoint, List<object> Rows)
+        Validate(string workspace, JsonElement set, bool compare, CancellationToken token)
+    {
+        bool current = Text(set, "schema") == CurrentSchema;
+        Require((current || Text(set, "schema") == "circuitweave.ram-variant-set/v1") &&
+            Text(set, "publication") == "Committed" && Text(set, "status") == "CandidateOnly");
+        string request = Pin(set, "requestSha256"), snapshot = Pin(set, "snapshotSha256");
+        string generation = Path.Combine(workspace, $"ram-set-{set.GetProperty("invocation").GetGuid():N}");
+        var variants = set.GetProperty("variants").EnumerateArray().ToArray();
+        var publications = set.GetProperty("publications").EnumerateArray().ToArray();
+        string[] selections = current ? HardwareCompiler.RamVariantSelections.ToArray() : ["dedicated", "add,mul", "mul3"];
+        var stagePins = new HashSet<string>(StringComparer.Ordinal);
+        Require(variants.Length == selections.Length && publications.Length == selections.Length);
+        string bir = Pin(variants[0], "birSha256"), checkpoint = Pin(variants[0], "birCheckpointSha256");
+        JsonElement? commonLoop = null;
+        var comparisons = new List<object>(selections.Length);
+        for (int i = 0; i < selections.Length; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            string selection = selections[i];
+            var variant = variants[i];
+            var publication = publications[i];
+            Require(Text(variant, "selection") == selection && Pin(variant, "birSha256") == bir &&
+                Pin(variant, "birCheckpointSha256") == checkpoint);
+            string hwir = Pin(variant, "hwirSha256"), rtl = Pin(variant, "rtlSha256");
+            string architecture = Pin(variant, "architectureCheckpointSha256"), physical = Pin(variant, "hwirCheckpointSha256");
+            Require(stagePins.Add(architecture) && stagePins.Add(physical) &&
+                architecture != checkpoint && physical != checkpoint);
+            string folder = Path.Combine(generation, selection.Replace(',', '-'));
+            string childPath = Path.Combine(folder, "studio.project.json");
+            Require(Text(publication, "publication") == childPath);
+            Bind(publication, request, snapshot, hwir, rtl, checkRtl: false);
+            foreach (string key in new[] { "companionSha256", "producerImageSha256", "producerSourceSnapshotSha256" })
+                Require(Pin(publication, key) == Pin(set, key));
+            using var child = Parse(ReadPinned(childPath, Pin(publication, "manifestSha256"), 8 * 1024 * 1024));
+            var inventory = Inventory(child.RootElement);
+            var reported = Inventory(publication);
+            Require(inventory.Count == reported.Count);
+            string prefix = "snapshots/" + Pin(publication, "studioSnapshot") + "/";
+            foreach (var (id, row) in inventory)
+            {
+                Require(reported.TryGetValue(id, out var reference) &&
+                    Text(row, "relativePath") == Text(reference, "relativePath") &&
+                    Pin(row, "sha256") == Pin(reference, "sha256") && Length(row) == Length(reference));
+                VerifyArtifact(row);
+            }
+            Require(Pin(inventory["transition-design"], "sha256") == hwir &&
+                Pin(inventory["transition-rtl"], "sha256") == rtl);
+            using var lineage = Artifact("ram-architecture-lineage");
+            using var allocation = Artifact("ram-allocation");
+            using var loop = Artifact("ram-loop-bound");
+            using var provenance = Artifact("transition-provenance");
+            var l = lineage.RootElement;
+            var a = allocation.RootElement;
+            var witness = loop.RootElement;
+            string? opcode = selection == "dedicated" ? null : selection;
+            var logicalLoop = witness.GetProperty("certificate").GetProperty("loop");
+            commonLoop ??= logicalLoop.Clone();
+            Require(JsonElement.DeepEquals(commonLoop.Value, logicalLoop));
+            Bind(provenance.RootElement, request, snapshot, hwir, rtl);
+            foreach (string key in new[] { "companionSha256", "producerImageSha256", "producerSourceSnapshotSha256" })
+                Require(Pin(provenance.RootElement, key) == Pin(set, key));
+            Bind(l, request, snapshot, hwir, rtl);
+            Bind(a, request, snapshot, hwir, rtl);
+            Bind(witness.GetProperty("certificate"), request, snapshot, hwir, rtl);
+            Require(Text(l, "schema") == "circuitweave.ram-architecture-lineage/v1" &&
+                Text(a, "schema") == "circuitweave.ram-allocation/v1" &&
+                Text(l, "strategy") == (opcode is null ? "DedicatedFsm" : "TemporalSharing") &&
+                Pin(l, "ramBirSha256") == bir && l.GetProperty("sharedOpcode").GetString() == opcode &&
+                Pin(l, "architectureCheckpointSha256") == architecture && Pin(l, "hwirCheckpointSha256") == physical &&
+                Pin(a.GetProperty("allocation"), "birSha256") == bir &&
+                a.GetProperty("allocation").GetProperty("opcode").GetString() == opcode &&
+                Pin(witness.GetProperty("certificate").GetProperty("loop"), "birSha256") == bir &&
+                Pin(provenance.RootElement, "memoryBirCheckpointSha256") == checkpoint &&
+                Pin(witness, "architectureLineageSha256") == Pin(inventory["ram-architecture-lineage"], "sha256") &&
+                Pin(witness, "allocationSha256") == Pin(inventory["ram-allocation"], "sha256"));
+
+            if (current) Require(a.TryGetProperty("channelPools", out _));
+            if (current || compare)
+                comparisons.Add(CompareVariant(selection, variant, a, witness.GetProperty("certificate"),
+                    VerifyArtifact(inventory["transition-design"]), bir, hwir, opcode));
+
+            JsonDocument Artifact(string id) => Parse(VerifyArtifact(inventory[id]));
+            byte[] VerifyArtifact(JsonElement row)
+            {
+                token.ThrowIfCancellationRequested();
+                string relative = Text(row, "relativePath");
+                Require(relative.StartsWith(prefix, StringComparison.Ordinal));
+                string name = relative[prefix.Length..];
+                Require(name.Length > 0 && name is not ("." or "..") &&
+                    name.IndexOfAny(['/', '\\', ':']) < 0 && name == Path.GetFileName(name));
+                long length = Length(row);
+                byte[] bytes = ReadPinned(Path.Combine(folder, relative), Pin(row, "sha256"), 64 * 1024 * 1024);
+                Require(bytes.LongLength == length);
+                return bytes;
+            }
+        }
+        return (request, snapshot, bir, checkpoint, comparisons);
     }
 
     private static readonly JsonSerializerOptions Wire = new()
@@ -149,11 +181,15 @@ internal static class CSharpHlsOpenRamVariantsCommand
             design.TransactionFsm is not { } transaction)
             throw new InvalidDataException("RAM comparison requires canonical validated transaction HWIR.");
 
+        Require(!plan.Banks.IsDefaultOrEmpty && plan.Banks.All(b => b is not null && b.Elements is >= 2 and <= 16));
         Require(metrics == Read<RamArchitectureMetrics>(allocation.GetProperty("metrics")) &&
             metrics == Read<RamArchitectureMetrics>(certificate.GetProperty("architecture")) &&
             metrics.BirSha256 == bir && metrics.HwirSha256 == hwir && metrics.SharedOpcode == opcode &&
             metrics.MatchesDesign(module) && RamArchitectureMetrics.MatchesPlan(module, plan) &&
-            witness.Phases.SequenceEqual(plan.Phases));
+            !witness.Phases.IsDefault && witness.Phases.SequenceEqual(plan.Phases));
+        Require(plan.TryReservations(out var reservations));
+        if (allocation.TryGetProperty("channelPools", out var pools))
+            Require(JsonElement.DeepEquals(pools, JsonSerializer.SerializeToElement(plan.ChannelPools(), Wire)));
         int logicalBound = variant.GetProperty("logicalMaximumEnabledEdges").GetInt32();
         int physicalBound = variant.GetProperty("physicalMaximumEnabledEdges").GetInt32();
         Require(witness.MaximumEnabledEdges == logicalBound &&
@@ -163,7 +199,9 @@ internal static class CSharpHlsOpenRamVariantsCommand
 
         return new
         {
-            selection, hwirSha256 = hwir, rtlSha256 = Pin(variant, "rtlSha256"), metrics,
+            selection, architectureCheckpointSha256 = Pin(variant, "architectureCheckpointSha256"),
+            hwirCheckpointSha256 = Pin(variant, "hwirCheckpointSha256"),
+            hwirSha256 = hwir, rtlSha256 = Pin(variant, "rtlSha256"), metrics,
             hwirNodes = module.Nodes.Count,
             muxes = module.Nodes.OfType<HwMuxNode>().Count(),
             physicalPhases = plan.PhysicalPhaseCount(),
@@ -175,6 +213,8 @@ internal static class CSharpHlsOpenRamVariantsCommand
                 logicalMaximumEnabledEdges = logicalBound,
                 declaredInitiationIntervalCeilingEnabledEdges = timing.InitiationInterval
             },
+            channelPools = plan.ChannelPools(),
+            unitReservations = reservations,
             sharedFunctionalUnits = plan.Units.Select(u => new
             {
                 u.Id, opcode = u.Opcode ?? plan.Opcode, u.Width, u.Signed,

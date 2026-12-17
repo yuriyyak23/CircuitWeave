@@ -109,7 +109,7 @@ internal sealed partial class CSharpHlsCompileService
         RetainedSchedule? schedule, IReadOnlyList<ScheduledRootBinding>? scheduledRoots,
         HardwareSemanticGraph? graph = null, bool scalarClockedVariant = false,
         string? memoryBirCheckpointSha256 = null, string? ramBirSha256 = null,
-        string? ramSharedOpcode = null, RamVariantCheckpoint? variantCheckpoint = null, string? publicationSuffix = null)
+        string? ramSharedOpcode = null, string? architecturePin = null, string? hwirPin = null, string? publicationSuffix = null)
     {
         _token.ThrowIfCancellationRequested();
         if (compilation.Outcome != CompilerOutcome.CandidateOnly)
@@ -172,6 +172,9 @@ internal sealed partial class CSharpHlsCompileService
         string? ramAllocationPin = null;
         if (cyclicRamFsm)
         {
+            if (memoryBirCheckpointSha256 is not null &&
+                (architecturePin is null || !Digest(architecturePin) || hwirPin is null || !Digest(hwirPin)))
+                throw new InvalidDataException("Missing RAM physical checkpoint lineage.");
             string strategy = ramSharedOpcode is null ? "DedicatedFsm" : "TemporalSharing";
             if (compilation.Profile is not ClockedCompilationOutcome
                     { RamArchitecture: { } physical, Allocation: { } allocation, LoopBound: { } bound, Execution: { } execution } ||
@@ -185,6 +188,7 @@ internal sealed partial class CSharpHlsCompileService
                 schema = "circuitweave.ram-allocation/v1",
                 requestSha256, snapshotSha256 = parsed.SnapshotDigest,
                 hwirSha256 = digest, rtlSha256 = rtlPin, allocation, metrics = physical,
+                channelPools = allocation.ChannelPools(),
                 executionMap = new
                 {
                     schema = "circuitweave.ram-execution-map/v1", execution.Phases, execution.MaximumEnabledEdges,
@@ -209,8 +213,8 @@ internal sealed partial class CSharpHlsCompileService
                 profile = HwClockedProfiles.TransactionFsm,
                 ramBirSha256,
                 strategy,
-                architectureCheckpointSha256 = variantCheckpoint?.ArchitectureCheckpointSha256,
-                hwirCheckpointSha256 = variantCheckpoint?.HwirCheckpointSha256,
+                architectureCheckpointSha256 = architecturePin,
+                hwirCheckpointSha256 = hwirPin,
                 sharedOpcode = ramSharedOpcode,
                 requestSha256,
                 snapshotSha256 = parsed.SnapshotDigest,

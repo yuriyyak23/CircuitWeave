@@ -23,7 +23,7 @@ public sealed record RamArchitectureMetrics(string BirSha256, string HwirSha256,
 
     public static bool MatchesPlan(HwModule module, CircuitWeave.Frontend.RamAllocationPlan plan)
     {
-        if (plan.Units.IsDefault || plan.Phases.IsDefaultOrEmpty || plan.Banks.IsDefaultOrEmpty ||
+        if (!plan.TryReservations(out _) || plan.Banks.IsDefaultOrEmpty ||
             !Matches(module, plan.Opcode, out int units, out int muxes) || units != plan.Units.Length)
             return false;
         var nodes = module.Nodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
@@ -34,6 +34,16 @@ public sealed record RamArchitectureMetrics(string BirSha256, string HwirSha256,
             for (int i = 0; i < bank.Elements; i++)
                 if (nodes.GetValueOrDefault($"cw_mem_{bank.Ordinal}_{i}") is not HwRegisterNode { Type.Width: 8 })
                     return false;
+        for (int lane = 0; lane < plan.Units.Length; lane++)
+        {
+            var unit = plan.Units[lane];
+            string prefix = plan.Units.Length == 1 ? "cw_ram_share_operand_" : $"cw_ram_share_operand_{lane}_";
+            if (unit.Id != (lane == 0 ? "cw_ram_shared_fu" : $"cw_ram_shared_fu_{lane}") ||
+                unit.Uses[0].LeftMux is not null || unit.Uses[0].RightMux is not null) return false;
+            for (int depth = 1; depth < unit.Uses.Length; depth++)
+                if (unit.Uses[depth].LeftMux != $"{prefix}0_{depth}" ||
+                    unit.Uses[depth].RightMux != $"{prefix}1_{depth}") return false;
+        }
         foreach (var unit in plan.Units)
         {
             if (unit.Uses.IsDefault || unit.Uses.Length < 2 ||
@@ -120,12 +130,12 @@ public sealed record RamArchitectureMetrics(string BirSha256, string HwirSha256,
         units = nodes.Keys.Count(id => id == unit || id.StartsWith(unit + "_", StringComparison.Ordinal));
         muxes = nodes.Keys.Count(id => id.StartsWith(operand, StringComparison.Ordinal));
         if (opcode is null) return units == 0 && muxes == 0;
-        if (units == 0 || opcode is not ("mul3" or "add,mul" or "add" or "sub" or "mul" or "and" or "or" or "xor")) return false;
+        if (units == 0 || opcode is not ("mul3" or "add2,mul2" or "add,mul" or "add" or "sub" or "mul" or "and" or "or" or "xor")) return false;
         int visited = 0;
         for (int i = 0; i < units; i++)
         {
             string id = i == 0 ? unit : $"{unit}_{i}";
-            if (nodes.GetValueOrDefault(id) is not HwOperationNode op || (opcode == "add,mul" ? op.Opcode is not ("add" or "mul") : op.Opcode != (opcode == "mul3" ? "mul" : opcode)) ||
+            if (nodes.GetValueOrDefault(id) is not HwOperationNode op || (opcode is "add,mul" or "add2,mul2" ? op.Opcode is not ("add" or "mul") : op.Opcode != (opcode == "mul3" ? "mul" : opcode)) ||
                 op.Overflow != HwOverflowMode.Wrap || op.Faults != HwFaultSemantics.None ||
                 op.Operands is not [var left, var right]) return false;
             var steeringType = op.ResultType;
@@ -166,6 +176,10 @@ public sealed record RamArchitectureMetrics(string BirSha256, string HwirSha256,
                     !right.StartsWith(operand, StringComparison.Ordinal)) break;
             }
         }
+        if (opcode == "add2,mul2")
+            return visited == muxes && units == 4 && Enumerable.Range(0, 4).All(i =>
+                nodes[i == 0 ? unit : $"{unit}_{i}"] is HwOperationNode channel &&
+                channel.Opcode == (i < 2 ? "add" : "mul"));
         return visited == muxes && (opcode != "add,mul" ||
             nodes.Values.OfType<HwOperationNode>().Where(op => op.Id == unit ||
                 op.Id.StartsWith(unit + "_", StringComparison.Ordinal)).Select(op => op.Opcode).Distinct().Count() == 2);

@@ -40,9 +40,11 @@ internal static class RamAllocationPlanner
             if (retained is not null && !retained.Units.IsEmpty) throw Invalid();
             return retained ?? new(pin, null, phases, banks, []);
         }
+        bool dual = opcode == "add2,mul2";
+        bool combined = dual || opcode == "add,mul";
         var wanted = opcode switch
         {
-            "add,mul" or "add" => BehavioralOpcode.Add, "sub" => BehavioralOpcode.Subtract,
+            "add2,mul2" or "add,mul" or "add" => BehavioralOpcode.Add, "sub" => BehavioralOpcode.Subtract,
             "mul" or "mul3" => BehavioralOpcode.Multiply, "and" => BehavioralOpcode.BitwiseAnd,
             "or" => BehavioralOpcode.BitwiseOr, "xor" => BehavioralOpcode.BitwiseXor,
             _ => throw Invalid()
@@ -77,13 +79,13 @@ internal static class RamAllocationPlanner
                 if (instructions.TryGetValue(position, out var inst))
                 {
                     foreach (string id in inst.Operands) Input(id, inst.Result);
-                    if (inst.Opcode == wanted || opcode == "add,mul" && inst.Opcode == BehavioralOpcode.Multiply)
+                    if (inst.Opcode == wanted || combined && inst.Opcode == BehavioralOpcode.Multiply)
                     {
                         if (inst.Operands is not [var left, var right] || candidates.Count >= 3500) throw Invalid();
                         var use = new RamUnitUse(inst.Result, OriginalNode(inst.Opcode, phase.Phase, position)!, phase.Phase,
                             left, right, null, null, []);
                         var bit = BigInteger.One << candidates.Count;
-                        candidates.Add(inst.Result, new(use, opcode == "add,mul" ? (inst.Opcode == BehavioralOpcode.Add ? "add" : "mul") : opcode == "mul3" ? "mul" : opcode, inst.Type, bit, ancestors));
+                        candidates.Add(inst.Result, new(use, combined ? (inst.Opcode == BehavioralOpcode.Add ? "add" : "mul") : opcode == "mul3" ? "mul" : opcode, inst.Type, bit, ancestors));
                         ancestors |= bit;
                     }
                     paths.Add(inst.Result, ancestors);
@@ -126,11 +128,13 @@ internal static class RamAllocationPlanner
             {
                 var rows = resource.GroupBy(c => c.Use.Phase).OrderBy(g => g.Key)
                     .Select(g => g.ToArray()).ToArray();
-                int width = rows.Max(row => row.Length);
+                int width = dual ? 2 : rows.Max(row => row.Length);
                 for (int i = 0; i < width; i++)
                 {
                     token.ThrowIfCancellationRequested();
-                    var group = rows.Where(row => i < row.Length).Select(row => row[i])
+                    var group = dual
+                        ? rows.Select(row => row.FirstOrDefault(Independent)).OfType<Candidate>().ToList()
+                        : rows.Where(row => i < row.Length).Select(row => row[i])
                         .Where(Independent).ToList();
                     if (group.Count < 2) continue;
                     foreach (var c in group)
@@ -162,7 +166,7 @@ internal static class RamAllocationPlanner
                 groups.Add(group);
             }
         }
-        if (groups.Count == 0 || opcode == "add,mul" && groups.Select(g => g[0].Opcode).Distinct().Count() != 2) throw new InvalidDataException("No independent cross-phase pair for requested RAM unit.");
+        if (groups.Count == 0 || combined && groups.Select(g => g[0].Opcode).Distinct().Count() != 2) throw new InvalidDataException("No independent cross-phase pair for requested RAM unit.");
         var units = groups.Select((group, i) =>
         {
             string prefix = groups.Count == 1 ? "cw_ram_share_operand_" : $"cw_ram_share_operand_{i}_";
@@ -173,7 +177,7 @@ internal static class RamAllocationPlanner
                     LeftMux = j == 0 ? null : $"{prefix}0_{j}",
                     RightMux = j == 0 ? null : $"{prefix}1_{j}",
                     Consumers = uses.TryGetValue(c.Use.Result, out var consumers) ? [.. consumers] : []
-                })], opcode is "add,mul" or "mul3" ? group[0].Opcode : null, opcode == "mul3" ? new(3, 3, 4) : null);
+                })], combined || opcode == "mul3" ? group[0].Opcode : null, opcode == "mul3" ? new(3, 3, 4) : null);
         }).ToImmutableArray();
         if (retained is not null)
         {
@@ -189,9 +193,13 @@ internal static class RamAllocationPlanner
                         actual with { Consumers = expected.Consumers } != expected) throw Invalid();
                 }
             }
+            if (!retained.TryReservations(out _)) throw Invalid();
             return retained;
         }
-        return new(pin, opcode, phases, banks, units);
+        var plan = new RamAllocationPlan(pin, opcode, phases, banks, units);
+        if (!plan.TryReservations(out _))
+            throw new InvalidDataException("RAM sharing cannot satisfy the requested channel capacity and issue constraints.");
+        return plan;
     }
 
     private static InvalidDataException Invalid() =>

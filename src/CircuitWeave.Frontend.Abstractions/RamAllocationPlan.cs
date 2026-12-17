@@ -9,6 +9,87 @@ public sealed record RamAllocationPlan(string BirSha256, string? Opcode,
     ImmutableArray<RamControlPhase> Phases, ImmutableArray<RamRegisterBank> Banks,
     ImmutableArray<RamSharedUnit> Units)
 {
+    // Shortest nonempty CFG walk between launches. A diagonal entry must
+    // traverse a real backedge, so never seed it with zero.
+    public bool TryReservations(out ImmutableArray<RamUnitReservation> reservations)
+    {
+        reservations = [];
+        if (Phases.IsDefaultOrEmpty || Phases.Length > 32 || Units.IsDefault) return false;
+        int n = Phases.Length;
+        var index = new Dictionary<string, int>(StringComparer.Ordinal);
+        for (int i = 0; i < n; i++)
+            if (Phases[i] is not { } p || p.Phase != i + 1 || string.IsNullOrEmpty(p.Block) ||
+                !index.TryAdd(p.Block, i)) return false;
+
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        var results = new HashSet<string>(StringComparer.Ordinal);
+        var originals = new HashSet<string>(StringComparer.Ordinal);
+        var expanded = new bool[n];
+        foreach (var unit in Units)
+        {
+            if (unit is null || string.IsNullOrEmpty(unit.Id) || !ids.Add(unit.Id) ||
+                unit.Uses.IsDefault || unit.Uses.Length < 2 || unit.Uses.Length > n ||
+                (Opcode == "mul3") != (unit.Timing is not null)) return false;
+            int previous = 0;
+            foreach (var use in unit.Uses)
+            {
+                if (use is null || use.Phase <= previous || use.Phase > n ||
+                    string.IsNullOrEmpty(use.Result) || !results.Add(use.Result) ||
+                    string.IsNullOrEmpty(use.OriginalNode) || !originals.Add(use.OriginalNode)) return false;
+                previous = use.Phase;
+                expanded[previous - 1] = unit.Timing is not null;
+            }
+        }
+
+        const int unreachable = int.MaxValue / 2;
+        var distance = new int[n, n];
+        for (int i = 0; i < n; i++)
+        {
+            for (int j = 0; j < n; j++) distance[i, j] = unreachable;
+            foreach (var target in new[] { Phases[i].TrueTarget, Phases[i].FalseTarget })
+            {
+                if (target is null) continue;
+                if (!index.TryGetValue(target, out int next)) return false;
+                // Split product traverses launch, partial and result before commit.
+                distance[i, next] = expanded[i] ? 4 : 1;
+            }
+        }
+        for (int k = 0; k < n; k++)
+            for (int i = 0; i < n; i++)
+                for (int j = 0; j < n; j++)
+                    distance[i, j] = Math.Min(distance[i, j], distance[i, k] + distance[k, j]);
+
+        var rows = ImmutableArray.CreateBuilder<RamUnitReservation>(Units.Length);
+        foreach (var unit in Units)
+        {
+            var timing = unit.Timing ?? new RamUnitTiming(0, 1, 1);
+            if (timing.ResultLatency < 0 || timing.ResultLatency > (unit.Timing is null ? 0 : 3) ||
+                timing.Occupancy < 1 || timing.IssueInterval < 1) return false;
+            int gap = unreachable;
+            foreach (var from in unit.Uses)
+                foreach (var to in unit.Uses)
+                    gap = Math.Min(gap, distance[from.Phase - 1, to.Phase - 1]);
+            if (gap != unreachable && gap < Math.Max(timing.Occupancy, timing.IssueInterval)) return false;
+            rows.Add(new(unit.Id, 1, timing, gap == unreachable ? null : gap));
+        }
+        if (Opcode == "add2,mul2")
+        {
+            var pools = ChannelPools();
+            if (pools.Length != 2 || pools[0].Opcode != "add" || pools[1].Opcode != "mul" ||
+                pools.Any(pool => pool.Capacity != 2 || pool.PeakConcurrentIssues != 2)) return false;
+        }
+        reservations = rows.MoveToImmutable();
+        return true;
+    }
+
+    // Persisted unit order defines the lane index. Simultaneous issues are
+    // counted per one-hot phase, separately for each compatible datapath.
+    public ImmutableArray<RamChannelPool> ChannelPools() =>
+        [.. Units.GroupBy(u => (Opcode: u.Opcode ?? Opcode, u.Width, u.Signed))
+            .Select(group => new RamChannelPool(group.Key.Opcode, group.Key.Width, group.Key.Signed,
+                group.Count(), group.SelectMany(u => u.Uses).GroupBy(use => use.Phase).Max(g => g.Count()),
+                [.. group.Select(u => u.Id)]))];
+
     public int LaunchPhase(int phase)
     {
         var expanded = Units.Where(unit => unit.Timing is not null).SelectMany(unit => unit.Uses)
@@ -35,3 +116,9 @@ public sealed record RamSharedUnit(string Id, int Width, bool Signed, ImmutableA
 public sealed record RamUnitUse(string Result, string OriginalNode, int Phase, string Left, string Right,
     string? LeftMux, string? RightMux, ImmutableArray<string> Consumers);
 public sealed record RamMaterialization(HwValidationResult Validation, RamAllocationPlan? Allocation);
+
+public sealed record RamUnitReservation(string UnitId, int Capacity, RamUnitTiming Timing,
+    int? StructuralMinimumIntraTransactionIssueGapEnabledEdges);
+
+public sealed record RamChannelPool(string? Opcode, int Width, bool Signed, int Capacity,
+    int PeakConcurrentIssues, ImmutableArray<string> ChannelIds);

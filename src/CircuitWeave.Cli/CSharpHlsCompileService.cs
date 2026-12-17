@@ -260,7 +260,7 @@ internal sealed partial class CSharpHlsCompileService
         bool ramStageOnly = optional.ContainsKey("--stop-after") && optional.ContainsKey("--stage-store");
         if (architecture is not ("fixed" or "temporal" or "fsm" or "ram-variants") ||
             architecture == "temporal" != (architectureUnit is not null) ||
-            architectureUnit is not null && architectureUnit is not ("mul3" or "add,mul" or "add" or "sub" or "mul" or "and" or "or" or "xor") ||
+            architectureUnit is not null && architectureUnit is not ("mul3" or "add2,mul2" or "add,mul" or "add" or "sub" or "mul" or "and" or "or" or "xor") ||
             architecture != "fixed" && (!unifiedResult && !ramStageOnly || optional.ContainsKey("--temporal-unit") ||
                 optional.ContainsKey("--result-format") && optional["--result-format"] != "compilation-v1"))
             return new(CompilerOutcome.Refused, null, true);
@@ -363,7 +363,7 @@ internal sealed partial class CSharpHlsCompileService
             };
             bool compare = optional.TryGetValue("--compare-forwarding", out string? compareMode);
             bool pinnedRam = parsed.RamTransition is not null;
-            if (architectureUnit is ("add,mul" or "mul3") && !pinnedRam)
+            if (architectureUnit is ("add2,mul2" or "add,mul" or "mul3") && !pinnedRam)
                 throw new InvalidDataException("This temporal allocation requires a cyclic RAM input.");
             if (compare && (compareMode != "both" || stopAfter is not (CompilerStep.Hwir or CompilerStep.Rtl) ||
                 optional.ContainsKey("--schedule-circt")))
@@ -445,7 +445,7 @@ internal sealed partial class CSharpHlsCompileService
                         {
                             _token.ThrowIfCancellationRequested();
                             var variantOutcome = item.Candidate ?? throw new InvalidDataException("Missing RAM variant candidate.");
-                            string suffix = item.Selection == "add,mul" ? "add-mul" : item.Selection;
+                            string suffix = item.Selection.Replace(',', '-');
                             string variantWorkspace = Path.Combine(generation, suffix);
                             var folder = Directory.CreateDirectory(variantWorkspace);
                             if ((folder.Attributes & FileAttributes.ReparsePoint) != 0)
@@ -454,7 +454,7 @@ internal sealed partial class CSharpHlsCompileService
                                 producerImageSha256, producerSourceSnapshotSha256, variantWorkspace, captureSupplements,
                                 true, null, null, memoryBirCheckpointSha256: item.BirCheckpointSha256,
                                 ramBirSha256: item.BirSha256, ramSharedOpcode: variantOutcome.Profile.Allocation!.Opcode,
-                                variantCheckpoint: item, publicationSuffix: suffix).ConfigureAwait(false);
+                                architecturePin: item.ArchitectureCheckpointSha256, hwirPin: item.HwirCheckpointSha256, publicationSuffix: suffix).ConfigureAwait(false);
                             if (response.Publication != PublicationOutcome.Committed)
                                 return response;
                             publications.Add(ReadVariantPublication(response, item, requestSha256, parsed.SnapshotDigest!, variantWorkspace));
@@ -463,7 +463,7 @@ internal sealed partial class CSharpHlsCompileService
                     }
                     var report = new
                     {
-                        schema = "circuitweave.ram-variant-set/v1", status = "CandidateOnly", invocation,
+                        schema = CSharpHlsOpenRamVariantsCommand.CurrentSchema, status = "CandidateOnly", invocation,
                         requestSha256, snapshotSha256 = parsed.SnapshotDigest, producerImageSha256,
                         producerSourceSnapshotSha256, companionSha256 = request.Companion.Sha256,
                         variants, publications, publication = stopAfter is null ? "Committed" : "NotRun", verification = "NotRun"
@@ -475,12 +475,13 @@ internal sealed partial class CSharpHlsCompileService
                     byte[] manifest = JsonSerializer.SerializeToUtf8Bytes(report, wire);
                     setManifestSha256 = Sha(manifest);
                     string payload = JsonSerializer.Serialize(new { setManifest, setManifestSha256, report }, wire);
+                    CSharpHlsOpenRamVariantsCommand.ValidatePending(setManifest, manifest, _token);
                     CommitVariantSet(setManifest, manifest, _token);
                     return new(CompilerOutcome.CandidateOnly, payload, Publication: PublicationOutcome.Committed);
                 }
                 HardwareRamAnalysis analysis;
                 string? memoryBirCheckpointSha256 = null;
-                string? retainedRamBirSha256 = null;
+                string? retainedRamBirSha256 = null, architecturePin = null, hwirPin = null;
                 IRamTransactionState? retainedReference = null;
                 if (stagePath is null)
                     analysis = await domain.Memory.AnalyzeBoundedRamAsync(memory.Source, memory.ModuleName, memory.SemanticId,
@@ -509,6 +510,7 @@ internal sealed partial class CSharpHlsCompileService
                             invocation = Guid.NewGuid(), requestSha256, snapshotSha256 = parsed.SnapshotDigest,
                             producerImageSha256, producerSourceSnapshotSha256, companionSha256 = request.Companion.Sha256,
                             saved.CheckpointSha256, saved.BirCheckpointSha256, saved.ArchitectureCheckpointSha256,
+                            channelPools = saved.Allocation?.ChannelPools(),
                             hwirCanonicalDigest = saved.Validation.Validated?.CanonicalDigest, independentlyVerified = false,
                             saved.Stages, publication = "NotRun", verification = "NotRun"
                         }, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }));
@@ -516,6 +518,8 @@ internal sealed partial class CSharpHlsCompileService
                     analysis = new(saved.Validation) { RetainedAllocation = saved.Allocation };
                     memoryBirCheckpointSha256 = saved.BirCheckpointSha256;
                     retainedRamBirSha256 = saved.BirSha256;
+                    architecturePin = saved.ArchitectureCheckpointSha256;
+                    hwirPin = saved.CheckpointSha256;
                     retainedReference = saved.ReferenceState;
                 }
                 if (architecture == "fsm" && analysis.Validation.Accepted && analysis.Fsm is null &&
@@ -528,7 +532,8 @@ internal sealed partial class CSharpHlsCompileService
                     producerImageSha256, producerSourceSnapshotSha256, inputSpec.Workspace, captureSupplements,
                     unifiedResult, schedule: null, scheduledRoots: null,
                     memoryBirCheckpointSha256: memoryBirCheckpointSha256,
-                    ramBirSha256: analysis.Fsm?.BirSha256 ?? retainedRamBirSha256, ramSharedOpcode: architectureUnit).ConfigureAwait(false);
+                    ramBirSha256: analysis.Fsm?.BirSha256 ?? retainedRamBirSha256, ramSharedOpcode: architectureUnit,
+                    architecturePin: architecturePin, hwirPin: hwirPin).ConfigureAwait(false);
             }
             if (parsed.PackedTransition is { } direct)
             {

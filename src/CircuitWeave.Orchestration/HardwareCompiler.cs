@@ -45,6 +45,8 @@ public sealed class HardwareCompiler
         (persistentMemory ?? throw new InvalidDataException("The RAM frontend cannot retain typed BIR."))
             .CompileAsync(input, snapshot, request, store, resumeSha256, token, stopAfter, temporalUnit, selectCompatibleBir);
 
+    public static ImmutableArray<string> RamVariantSelections { get; } = ["dedicated", "add,mul", "mul3", "add2,mul2"];
+
     /// <summary>Build the bounded stateful architecture comparison from one retained BIR.</summary>
     public async Task<ImmutableArray<RamVariantCheckpoint>> CompileRamVariantsAsync(HardwareMemoryBirRequest input,
         CompilerStageStore store, string birCheckpoint, CancellationToken token = default, bool emitRtl = false)
@@ -58,9 +60,10 @@ public sealed class HardwareCompiler
             throw new InvalidDataException("Expected an admitted cyclic BIR with reference execution.");
 
         var compiler = Variants(null);
-        var rows = ImmutableArray.CreateBuilder<RamVariantCheckpoint>(3);
-        foreach (string? opcode in new string?[] { null, "add,mul", "mul3" })
+        var rows = ImmutableArray.CreateBuilder<RamVariantCheckpoint>(RamVariantSelections.Length);
+        foreach (string selection in RamVariantSelections)
         {
+            string? opcode = selection == "dedicated" ? null : selection;
             token.ThrowIfCancellationRequested();
             var saved = await CompileMemoryBirAsync(input, store, birCheckpoint, token, CompilerStep.Hwir, opcode)
                 .ConfigureAwait(false);
@@ -79,7 +82,7 @@ public sealed class HardwareCompiler
                 witness.RtlSha256 != candidate.RtlSha256 || emitRtl != (candidate.RtlSha256 is not null) ||
                 saved.Validation.Validated?.CanonicalDigest != design.CanonicalDigest)
                 throw new InvalidDataException("RAM variant lineage differs from the pinned candidate.");
-            rows.Add(new(opcode ?? "dedicated", birCheckpoint, bir, architecture, hwir, design.CanonicalDigest,
+            rows.Add(new(selection, birCheckpoint, bir, architecture, hwir, design.CanonicalDigest,
                 witness.Architecture, witness.Loop.MaximumEnabledEdges, allocation.MaximumEnabledEdges(witness.Loop.MaximumEnabledEdges))
             {
                 RtlSha256 = candidate.RtlSha256, Candidate = result
