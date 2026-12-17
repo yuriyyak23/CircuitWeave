@@ -63,11 +63,7 @@ public sealed class RamExecutionState
         CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
-        if (reset && !enable)
-        {
-            // Reset is synchronous and dominates enable in the materialized registers.
-            return new(Phases, entry, Logical.RisingEdge(true, false, inputs, token), 0, 0, MaximumEnabledEdges);
-        }
+
         if (reset) return new(Phases, entry, Logical.RisingEdge(true, enable, inputs, token), 0, 0, MaximumEnabledEdges);
         if (!enable) return this;
         int edges = Phase == 0 ? 1 : checked(EnabledEdges + 1);

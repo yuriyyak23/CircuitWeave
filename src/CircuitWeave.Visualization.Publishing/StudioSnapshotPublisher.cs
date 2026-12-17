@@ -170,9 +170,7 @@ public sealed class StudioSnapshotPublisher(
         }
         StudioBuildState buildState = new StudioBuildState(
             StudioPublishingSchemas.BuildState, request.ProjectId, request.BuildId,
-            publicationStatus == StudioPublicationStatus.CandidateOnly
-                ? "candidateOnly"
-                : System.Text.Json.JsonNamingPolicy.CamelCase.ConvertName(publicationStatus.ToString()),
+            publicationStatus,
             request.ValidatedDesign.CanonicalDigest,
             request.SourceDigest, request.BindingsLockDigest,
             request.Target.Name, request.Target.Family,

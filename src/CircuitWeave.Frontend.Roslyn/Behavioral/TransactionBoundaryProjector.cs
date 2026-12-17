@@ -170,22 +170,30 @@ internal static class TransactionBoundaryProjector
                         break;
                     case IInvocationOperation call when receivers.IsUpdate(call):
                     {
-                        ChargeHelper();
-                        var actuals = new Dictionary<IParameterSymbol, string>(SymbolEqualityComparer.Default);
-                        foreach (var actual in call.Arguments.OrderBy(a => a.Syntax.SpanStart))
-                            actuals.Add(actual.Parameter!, Lower(actual.Value));
                         var locations = receivers.Locations[TransactionLocalReceivers.Symbol(call.Instance)!];
-                        var rhs = new BehavioralScalarExpressionLowerer(Emit, new(SymbolEqualityComparer.Default),
-                            actuals, ct, expansionDepth: 1, stateValues: op => op is IFieldReferenceOperation f
-                                ? fields[locations[f.Field.Name]] : null);
-                        var helperBody = receivers.Updates.TryGetValue(call.TargetMethod, out var directUpdates)
-                            ? directUpdates : receivers.HelperBodies[call.TargetMethod];
-                        if (!activeReceiverHelpers.Add(call.TargetMethod))
-                            throw new InvalidDataException("Recursive receiver helper expansion is unsupported.");
-                        try
-                        foreach (var update in helperBody)
+                        Apply(call, Lower);
+                        break;
+
+                        void Apply(IInvocationOperation invocation, Func<IOperation, string> lowerArgument)
                         {
-                            ct.ThrowIfCancellationRequested();
+                            ChargeHelper();
+                            if (activeReceiverHelpers.Count >= 8 || !activeReceiverHelpers.Add(invocation.TargetMethod) ||
+                                !receivers.Updates.TryGetValue(invocation.TargetMethod, out var helperBody))
+                                throw new InvalidDataException("Recursive or unresolved receiver helper.");
+                            var actuals = new Dictionary<IParameterSymbol, string>(SymbolEqualityComparer.Default);
+                            foreach (var actual in invocation.Arguments.OrderBy(a => a.Syntax.SpanStart))
+                                actuals.Add(actual.Parameter!, lowerArgument(actual.Value));
+                            var rhs = new BehavioralScalarExpressionLowerer(Emit, new(SymbolEqualityComparer.Default),
+                                actuals, ct, expansionDepth: activeReceiverHelpers.Count, stateValues: op =>
+                                    op is IFieldReferenceOperation f ? fields[locations[f.Field.Name]] : null);
+                            foreach (var update in helperBody)
+                            {
+                                ct.ThrowIfCancellationRequested();
+                                if (update is IInvocationOperation nested)
+                                {
+                                    Apply(nested, rhs.Lower);
+                                    continue;
+                                }
                             var target = update switch
                             {
                                 ISimpleAssignmentOperation { IsRef: false } a => a.Target,
@@ -213,8 +221,8 @@ internal static class TransactionBoundaryProjector
                                     update, null, null, null);
                             }
                         }
-                        finally { activeReceiverHelpers.Remove(call.TargetMethod); }
-                        break;
+                            activeReceiverHelpers.Remove(invocation.TargetMethod);
+                        }
                     }
                     case ISimpleAssignmentOperation { IsRef: false, Target: ILocalReferenceOperation target } assign:
                         values[target.Local] = Lower(assign.Value);

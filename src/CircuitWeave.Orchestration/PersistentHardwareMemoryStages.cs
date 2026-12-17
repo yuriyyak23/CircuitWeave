@@ -44,6 +44,7 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
         string? unit, CancellationToken token, out Dictionary<string, (CompilerStageGraph Graph, byte[] Payload)> opened)
     {
         opened = new(StringComparer.Ordinal);
+        int remaining = 32 * 1024 * 1024;
         string? bir = null, architecture = null;
         var physical = new List<(string Pin, string Parent)>();
         static void Unique(ref string? selected, string address)
@@ -54,7 +55,9 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
         }
         foreach (var (pin, graph, payload) in store.Discover(semantic.Keys[0].Digest, terminal, token))
         {
-            opened.Add(pin, (graph, payload));
+            // The manifest address is a hash of the envelope, not a graph key.
+            // Bound invocation-local retention, falling back to a fresh Open on cache misses.
+            if (payload.Length <= remaining && opened.TryAdd(pin, (graph, payload))) remaining -= payload.Length;
             switch (graph.Keys[^1].Step)
             {
                 case CompilerStep.Bir:
@@ -143,7 +146,7 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
                 resumeSha256 = Discover(store, semantic, stopAfter, temporalUnit, ct, out discovered);
             (CompilerStageGraph Graph, byte[] Payload)? retained = batch is not null
                 ? (batch.Graph, batch.Payload) : resumeSha256 is null ? null : discovered.TryGetValue(resumeSha256, out var selected)
-                    ? store.OpenDiscovered(resumeSha256, selected.Graph, selected.Payload, ct) : store.Open(resumeSha256, ct);
+                    ? selected : store.Open(resumeSha256, ct);
             var last = retained?.Graph.Keys[^1].Step;
             if (last is not (null or CompilerStep.Bir or CompilerStep.Architecture or CompilerStep.Hwir) ||
                 !selectCompatibleBir && last is { } step && step > stopAfter)
@@ -155,7 +158,7 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
             var architectureAddress = savedHwir?.Architecture ?? (last == CompilerStep.Architecture ? resumeSha256 : null);
             var savedArchitecture = last == CompilerStep.Architecture ? retained!.Value : architectureAddress is not null
                 ? discovered.TryGetValue(architectureAddress, out var discoveredArchitecture)
-                    ? store.OpenDiscovered(architectureAddress, discoveredArchitecture.Graph, discoveredArchitecture.Payload, ct)
+                    ? discoveredArchitecture
                     : store.Open(architectureAddress, ct) : default;
             var architectureEntry = architectureAddress is not null ? Decode<ArchitectureEntry>(savedArchitecture.Payload) : null;
             if (architectureEntry is not null && (architectureEntry.Schema is not (ArchitectureSchema or CyclicArchitectureSchema) || !Digest(architectureEntry.Bir)))
@@ -168,7 +171,7 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
             string? birAddress = architectureEntry?.Bir ?? (last == CompilerStep.Bir ? resumeSha256 : null);
             var birEntry = last == CompilerStep.Bir ? retained!.Value : birAddress is not null
                 ? discovered.TryGetValue(birAddress, out var discoveredBir)
-                    ? store.OpenDiscovered(birAddress, discoveredBir.Graph, discoveredBir.Payload, ct)
+                    ? discoveredBir
                     : store.Open(birAddress, ct) : default;
             byte[] bir;
 

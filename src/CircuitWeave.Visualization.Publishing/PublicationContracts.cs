@@ -44,7 +44,7 @@ public sealed record StudioCompilationStageView(
     string Stage, string Status, string Message);
 
 public sealed record StudioBuildState(
-    string SchemaVersion, string ProjectId, string BuildId, string Status,
+    string SchemaVersion, string ProjectId, string BuildId, StudioPublicationStatus Status,
     string HwirDigest, string? SourceDigest, string? BindingsLockDigest,
     string TargetName, string TargetFamily, string BackendId,
     string? ToolchainDigest, IReadOnlyList<StudioCompilationStageView> Stages,

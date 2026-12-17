@@ -13,7 +13,7 @@ internal sealed class TransactionLocalReceivers
     internal List<Slot> Slots { get; } = [];
     internal Dictionary<ISymbol, Dictionary<string, int>> Locations { get; } = new(SymbolEqualityComparer.Default);
     internal Dictionary<IMethodSymbol, ImmutableArray<IOperation>> Updates { get; } = new(SymbolEqualityComparer.Default);
-    internal Dictionary<IMethodSymbol, ImmutableArray<IOperation>> HelperBodies { get; } = new(SymbolEqualityComparer.Default);
+
     internal static ISymbol? Symbol(IOperation? op) => op switch
     {
         ILocalReferenceOperation local => local.Local,
@@ -26,7 +26,7 @@ internal sealed class TransactionLocalReceivers
         SymbolEqualityComparer.Default.Equals(Slots[index].Field, field.Field) ? index : -1;
     internal bool IsField(IFieldReferenceOperation field) => FieldIndex(field) >= 0;
     internal bool IsUpdate(IInvocationOperation call) => Symbol(call.Instance) is { } receiver &&
-        Locations.ContainsKey(receiver) && (Updates.ContainsKey(call.TargetMethod) || HelperBodies.ContainsKey(call.TargetMethod)) &&
+        Locations.ContainsKey(receiver) && Updates.ContainsKey(call.TargetMethod) &&
         call.Arguments.Length == call.TargetMethod.Parameters.Length &&
         call.Arguments.All(a => a.ArgumentKind == ArgumentKind.Explicit && a.Parameter?.RefKind == RefKind.None);
 
@@ -106,25 +106,21 @@ internal sealed class TransactionLocalReceivers
             if (op.Parent is IVariableInitializerOperation { Parent: IVariableDeclaratorOperation alias } &&
                 result.Locations.ContainsKey(alias.Symbol)) continue;
             if (op.Parent is IFieldReferenceOperation read && result.IsField(read)) continue;
-            if (op.Parent is IArgumentOperation argument &&
-                (argument.Parent is not IInvocationOperation invocation || invocation.Instance is null ||
-                 !SymbolEqualityComparer.Default.Equals(invocation.TargetMethod.ContainingType, op.Type) ||
-                 invocation.TargetMethod.MethodKind != MethodKind.Ordinary ||
-                 invocation.TargetMethod.IsVirtual || invocation.TargetMethod.IsStatic ||
-                 invocation.TargetMethod.IsAsync || !invocation.TargetMethod.ReturnsVoid ||
-                 invocation.TargetMethod.Parameters.Any(p => p.RefKind != RefKind.None ||
-                     RoslynBehavioralScalarBuilder.ScalarType(p.Type) is null) ||
-                 invocation.Arguments.Any(a => a.ArgumentKind != ArgumentKind.Explicit ||
-                     a.Parameter?.RefKind != RefKind.None))) throw Invalid();
-            if (op.Parent is IConversionOperation conversion && conversion.Conversion.IsIdentity &&
-                conversion.Parent is IVariableInitializerOperation) continue;
+
             if (op.Parent is not IInvocationOperation call || call.Instance != op ||
                 call.Parent is not IExpressionStatementOperation) throw Invalid();
-            var method = call.TargetMethod;
-            if (result.Updates.ContainsKey(method)) continue;
+            CollectMethod(call.TargetMethod, op.Type, 0);
+        }
+        return result;
+
+        void CollectMethod(IMethodSymbol method, ITypeSymbol? owner, int depth)
+        {
+            token.ThrowIfCancellationRequested();
+            if (depth >= 8 || result.Updates.Count >= 64) throw Invalid();
+            if (result.Updates.ContainsKey(method)) return;
             if (method is not { MethodKind: MethodKind.Ordinary, IsVirtual: false, IsStatic: false,
                     IsOverride: false, IsGenericMethod: false, IsAsync: false, ReturnsVoid: true } ||
-                !SymbolEqualityComparer.Default.Equals(method.ContainingType, op.Type) ||
+                !SymbolEqualityComparer.Default.Equals(method.ContainingType, owner) ||
                 method.GetAttributes().Length != 0 || method.Parameters.Any(p => p.RefKind != RefKind.None ||
                     p.IsOptional || p.IsParams || RoslynBehavioralScalarBuilder.ScalarType(p.Type) is null) ||
                 method.DeclaringSyntaxReferences is not [var site] || site.SyntaxTree != body.Syntax.SyntaxTree ||
@@ -139,7 +135,7 @@ internal sealed class TransactionLocalReceivers
                     if (statement is not IExpressionStatementOperation { Operation: var update } ||
                         updates.Count >= 32 || update.DescendantsAndSelf().Any(x =>
                         x is IPropertyReferenceOperation ||
-                            x is IInvocationOperation nested && (nested.Instance is null || nested.TargetMethod.IsVirtual ||
+                            x is IInvocationOperation nested && (nested.Instance is not IInstanceReferenceOperation { ReferenceKind: InstanceReferenceKind.ContainingTypeInstance } || nested.TargetMethod.IsVirtual ||
                                 nested.TargetMethod.IsStatic || nested.TargetMethod.IsAsync || !nested.TargetMethod.ReturnsVoid ||
                                 !SymbolEqualityComparer.Default.Equals(nested.TargetMethod.ContainingType, method.ContainingType) ||
                                 nested.TargetMethod.Parameters.Any(p => p.RefKind != RefKind.None ||
@@ -153,10 +149,9 @@ internal sealed class TransactionLocalReceivers
             }
             CollectStatements(block);
             if (updates.Count == 0) throw Invalid();
-            if (updates.Any(u => u.DescendantsAndSelf().OfType<IInvocationOperation>().Any()))
-                result.HelperBodies.Add(method, updates.ToImmutable());
-            else result.Updates.Add(method, updates.ToImmutable());
+            result.Updates.Add(method, updates.ToImmutable());
+            foreach (var nested in updates.OfType<IInvocationOperation>())
+                CollectMethod(nested.TargetMethod, owner, depth + 1);
         }
-        return result;
     }
 }
