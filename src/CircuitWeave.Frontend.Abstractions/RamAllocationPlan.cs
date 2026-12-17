@@ -122,6 +122,39 @@ public sealed record RamAllocationPlan(string BirSha256, string? Opcode,
                 group.Count(), group.SelectMany(u => u.Uses).GroupBy(use => use.Phase).Max(g => g.Count()),
                 [.. group.Select(u => u.Id)]))];
 
+    // TransactionLoopBound and the allocator both enumerate the admitted boundary in target order.
+    public bool MatchesLoop(RamLoopBound loop)
+    {
+        if (loop is null || BirSha256 != loop.BirSha256 || Phases.IsDefaultOrEmpty || Phases.Length > 32 ||
+            loop.Phases.IsDefault || !Phases.SequenceEqual(loop.Phases) ||
+            loop.MaximumIterations is < 1 or > 256 ||
+            loop.MaximumEnabledEdges != 1 + (loop.MaximumIterations + 1) * Phases.Length ||
+            Banks.IsDefaultOrEmpty || loop.Banks.IsDefault || Banks.Length != loop.Banks.Length)
+            return false;
+        var targets = new HashSet<string>(StringComparer.Ordinal);
+        for (int i = 0; i < Banks.Length; i++)
+        {
+            if (Banks[i] is not { } bank || bank.Ordinal != i || bank.Elements is < 2 or > 16 ||
+                !System.Numerics.BitOperations.IsPow2(bank.Elements) || string.IsNullOrWhiteSpace(bank.Target) || !targets.Add(bank.Target) ||
+                loop.Banks[i] is not { } witness || witness.Target != bank.Target ||
+                witness.ReadCount < 0 || witness.WriteCount < 0 || witness.HeaderVersion < 0 ||
+                witness.PreheaderVersion < 0 || witness.LatchVersion < 0)
+                return false;
+        }
+        return true;
+    }
+
+    public bool MatchesChannelPolicy()
+    {
+        if (!TryChannelCounts(Opcode, out int add, out int mul)) return true;
+        if (Units.IsDefault || Units.Length != (long)add + mul ||
+            Units.Where((u, i) => u is null || u.Opcode != (i < add ? "add" : "mul") ||
+                u.Uses.IsDefaultOrEmpty || u.Uses.Any(use => use is null)).Any()) return false;
+        var pools = ChannelPools();
+        return pools.Length == 2 && pools[0].Capacity == add && pools[1].Capacity == mul &&
+            pools.All(pool => pool.PeakConcurrentIssues <= pool.Capacity);
+    }
+
     public int LaunchPhase(int phase)
     {
         var expanded = Units.Where(unit => unit.Timing is not null).SelectMany(unit => unit.Uses)

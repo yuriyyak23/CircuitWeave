@@ -1,0 +1,94 @@
+using System.Collections.Immutable;
+using System.Security.Cryptography;
+using CircuitWeave.Contracts;
+using CircuitWeave.Frontend;
+using CircuitWeave.HWIR;
+
+namespace CircuitWeave.Orchestration;
+
+public sealed record RamStructuralMetric(string Name, string Unit);
+public sealed record RamStructuralPareto(ImmutableArray<string> Objectives, string Direction,
+    ImmutableArray<string> Selections);
+
+/// <summary>Measured on canonical HWIR. Timing is declared in enabled edges, not wall time.</summary>
+public sealed record RamStructuralRow(string Selection, RamArchitectureMetrics Metrics, int HwirNodes,
+    int Muxes, int PhysicalPhases, RamPhysicalBudget PhysicalOperators, TransactionFsmTiming Timing,
+    int DeclaredInitiationIntervalCeilingEnabledEdges, ImmutableArray<RamChannelPool> ChannelPools,
+    ImmutableArray<RamUnitReservation> UnitReservations)
+{
+    internal IReadOnlyList<int> Costs => new int[] { HwirNodes, Metrics.Operations, Metrics.Registers, Muxes,
+        Timing.MaximumEnabledEdges, DeclaredInitiationIntervalCeilingEnabledEdges };
+}
+
+public sealed record RamExplorationReport(string RequestSha256, string SnapshotSha256,
+    string BirCheckpointSha256, string BirSha256, RamCapacitySearch? Search,
+    ImmutableArray<string> RequestedSelections, RamPhysicalBudget? Budget,
+    ImmutableArray<RamVariantCheckpoint> Variants, ImmutableArray<RamStructuralRow> StructuralRows,
+    ImmutableArray<RamInfeasibleSelection> Infeasible, RamStructuralPareto Pareto)
+{
+    public string Schema => "circuitweave.ram-structural-exploration/v1";
+    public string Status => Variants.IsEmpty ? "Infeasible" : "CandidateOnly";
+    public string EvidenceScope => "StructuralHwirAndDeclaredTiming";
+    public string BudgetScope => RamExplorationCapabilities.Current.BudgetScope;
+    public string Verification => "NotRun";
+    public string Publication => "NotRun";
+    public ImmutableArray<RamStructuralMetric> Objectives => RamStructuralComparison.Objectives;
+}
+
+public static class RamStructuralComparison
+{
+    public static ImmutableArray<RamStructuralMetric> Objectives { get; } =
+        [new("hwirNodes", "nodes"), new("operations", "operations"), new("registers", "registers"),
+         new("muxes", "muxes"), new("maximumEnabledEdges", "enabledEdges"),
+         new("declaredInitiationIntervalCeilingEnabledEdges", "enabledEdges")];
+
+    public static RamStructuralPareto Pareto(IEnumerable<RamStructuralRow> rows)
+    {
+        var bounded = rows.Take(RamCapacitySearch.MaximumPairs + 4).ToArray();
+        if (bounded.Length > RamCapacitySearch.MaximumPairs + 3 ||
+            bounded.Select(r => r.Metrics.BirSha256).Distinct(StringComparer.Ordinal).Skip(1).Any())
+            throw new InvalidDataException("Expected a bounded comparison of one RAM BIR.");
+        return new([.. Objectives.Select(m => m.Name)], "Minimize",
+            [.. RamArchitectureMetrics.ParetoSelections(bounded.Select(r => (r.Selection, r.Costs)))]);
+    }
+
+    /// <summary>Reconstruct a published control certificate from pinned canonical bytes.
+    /// The caller independently authenticates the manifest and RTL inventory.</summary>
+    public static RamStructuralRow Open(string selection, ReadOnlySpan<byte> hwirBytes, string request,
+        string snapshot, string bir, string hwir, string? rtl, RamAllocationPlan plan,
+        RamControlBinding certificate, CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        if (hwirBytes.Length is < 1 or > 64 * 1024 * 1024 || !HardwareBuildSession.IsSha256(bir) ||
+            rtl is not null && !HardwareBuildSession.IsSha256(rtl) ||
+            Convert.ToHexStringLower(SHA256.HashData(hwirBytes)) != hwir ||
+            certificate is not { Loop: { } loop, Architecture: { } metrics } || plan is null ||
+            plan.BirSha256 != bir || !plan.MatchesLoop(loop) || !plan.TryReservations(out _) ||
+            certificate.SharedUnits.IsDefault)
+            throw new InvalidDataException("Invalid RAM comparison inputs.");
+        var codec = new CanonicalHwirSerializer();
+        var validation = new FailClosedHardwareIrValidator().Validate(codec.Deserialize(hwirBytes.ToArray()), token);
+        if (!validation.Accepted || validation.Validated is not { TransactionFsm: { } transaction } design ||
+            !hwirBytes.SequenceEqual(codec.Serialize(design)))
+            throw new InvalidDataException("Expected canonical validated transaction HWIR.");
+        var timing = TransactionFsmTiming.From(transaction);
+        var derived = RamControlBinding.Derive(loop, design, timing, request, snapshot, hwir, rtl, metrics, plan);
+        if (!derived.SharedUnits.SequenceEqual(certificate.SharedUnits) ||
+            derived != (certificate with { SharedUnits = derived.SharedUnits }))
+            throw new InvalidDataException("RAM control certificate differs from physical bindings.");
+        return Measure(selection, design.Design.Modules.Single(), plan, derived, timing);
+    }
+
+    internal static RamStructuralRow Measure(string selection, HwModule module, RamAllocationPlan plan,
+        RamControlBinding binding, TransactionFsmTiming timing)
+    {
+        if (selection != (plan.Opcode ?? "dedicated") || !plan.MatchesLoop(binding.Loop) ||
+            !plan.TryReservations(out var reservations) || module.Contract?.Timing is not { } contract ||
+            timing.MaximumEnabledEdges != plan.MaximumEnabledEdges(binding.Loop.MaximumEnabledEdges) ||
+            contract.LatencyCycles != timing.MaximumEnabledEdges || contract.InitiationInterval != timing.MaximumEnabledEdges)
+            throw new InvalidDataException("RAM selection or declared timing differs from its allocation.");
+        return new(selection, binding.Architecture, module.Nodes.Count, module.Nodes.OfType<HwMuxNode>().Count(),
+            plan.PhysicalPhaseCount(), RamPhysicalBudget.Count(module), timing, contract.InitiationInterval,
+            plan.ChannelPools(), reservations);
+    }
+}

@@ -170,28 +170,50 @@ internal static class TransactionBoundaryProjector
                         break;
                     case IInvocationOperation call when receivers.IsUpdate(call):
                     {
-                        var locations = receivers.Locations[TransactionLocalReceivers.Symbol(call.Instance)!];
-                        Apply(call, Lower);
+                        Dictionary<string, int> RootStorage(IOperation? op) =>
+                            TransactionLocalReceivers.Symbol(op) is { } symbol &&
+                            receivers.Locations.TryGetValue(symbol, out var storage) ? storage :
+                                throw new InvalidDataException("Unbound receiver argument.");
+                        Apply(call, Lower, RootStorage);
                         break;
 
-                        void Apply(IInvocationOperation invocation, Func<IOperation, string> lowerArgument)
+                        void Apply(IInvocationOperation invocation, Func<IOperation, string> lowerArgument,
+                            Func<IOperation?, Dictionary<string, int>> callerStorage)
                         {
                             ChargeHelper();
                             if (activeReceiverHelpers.Count >= 8 || !activeReceiverHelpers.Add(invocation.TargetMethod) ||
                                 !receivers.Updates.TryGetValue(invocation.TargetMethod, out var helperBody))
                                 throw new InvalidDataException("Recursive or unresolved receiver helper.");
+                            // Scalar arguments snapshot their SSA values in source order. Object arguments
+                            // retain the exact caller slot map, including aliases of this or another formal.
+                            var self = callerStorage(invocation.Instance);
+                            var objects = new Dictionary<IParameterSymbol, Dictionary<string, int>>(SymbolEqualityComparer.Default);
                             var actuals = new Dictionary<IParameterSymbol, string>(SymbolEqualityComparer.Default);
                             foreach (var actual in invocation.Arguments.OrderBy(a => a.Syntax.SpanStart))
-                                actuals.Add(actual.Parameter!, lowerArgument(actual.Value));
+                            {
+                                var formal = actual.Parameter ?? throw new InvalidDataException("Missing helper parameter.");
+                                if (formal.Type.TypeKind == TypeKind.Class)
+                                    objects.Add(formal, callerStorage(actual.Value));
+                                else
+                                    actuals.Add(formal, lowerArgument(actual.Value));
+                            }
+                            Dictionary<string, int> Storage(IOperation? op) => op switch
+                            {
+                                IInstanceReferenceOperation { ReferenceKind: InstanceReferenceKind.ContainingTypeInstance } => self,
+                                IParameterReferenceOperation p when objects.TryGetValue(p.Parameter, out var slotsForArgument)
+                                    => slotsForArgument,
+                                _ => throw new InvalidDataException("Unknown helper receiver storage.")
+                            };
+                            int Slot(IFieldReferenceOperation f) => receivers.ResolveField(Storage(f.Instance), f.Field);
                             var rhs = new BehavioralScalarExpressionLowerer(Emit, new(SymbolEqualityComparer.Default),
                                 actuals, ct, expansionDepth: activeReceiverHelpers.Count, stateValues: op =>
-                                    op is IFieldReferenceOperation f ? fields[locations[f.Field.Name]] : null);
+                                    op is IFieldReferenceOperation f ? fields[Slot(f)] : null);
                             foreach (var update in helperBody)
                             {
                                 ct.ThrowIfCancellationRequested();
                                 if (update is IInvocationOperation nested)
                                 {
-                                    Apply(nested, rhs.Lower);
+                                    Apply(nested, rhs.Lower, Storage);
                                     continue;
                                 }
                                 var target = update switch
@@ -204,10 +226,9 @@ internal static class TransactionBoundaryProjector
                                         IsLifted: false, OperatorMethod: null } a => a.Target,
                                     _ => throw new InvalidDataException("Unsupported receiver effect.")
                                 };
-                                if (target is not IFieldReferenceOperation field ||
-                                    !locations.TryGetValue(field.Field.Name, out int index) ||
-                                    !SymbolEqualityComparer.Default.Equals(slots[index].Field, field.Field))
+                                if (target is not IFieldReferenceOperation field)
                                     throw new InvalidDataException("Unbound receiver field.");
+                                int index = Slot(field);
                                 var fieldType = Scalar(field.Type);
                                 if (update is ISimpleAssignmentOperation simple)
                                     fields[index] = rhs.Lower(simple.Value);

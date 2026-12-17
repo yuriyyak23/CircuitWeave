@@ -45,27 +45,44 @@ public sealed class CompilerStageStore
     // alone cannot authorize reuse of an unpinned semantic payload.
     public Func<CancellationToken, IEnumerable<string>>? WorkspaceCheckpoints { private get; init; }
 
-    private long opens, readBytes, writes, writtenBytes, validatedEntries;
+    /// <summary>Authoritative intersection of checkpoint roots by exact ancestor artifacts.</summary>
+    public Func<CompilerStageGraph, CancellationToken, IEnumerable<string>>? FindWorkspaceCheckpoints { private get; init; }
+    internal bool HasPrefixIndex => FindWorkspaceCheckpoints is not null;
+
+    private long opens, indexedQueries, readBytes, writes, writtenBytes, validatedEntries, retainedReads, discoveredEntries;
     public CompilerStageStoreMetrics Metrics => new(Interlocked.Read(ref opens), Interlocked.Read(ref readBytes),
-        Interlocked.Read(ref writes), Interlocked.Read(ref writtenBytes), Interlocked.Read(ref validatedEntries));
+        Interlocked.Read(ref writes), Interlocked.Read(ref writtenBytes), Interlocked.Read(ref validatedEntries))
+        { IndexedQueries = Interlocked.Read(ref indexedQueries), RetainedReads = Interlocked.Read(ref retainedReads), DiscoveredEntries = Interlocked.Read(ref discoveredEntries) };
 
     internal IEnumerable<(string Address, CompilerStageGraph Graph, byte[] Payload)> Discover(
-        string semanticKey, CompilerStep terminal, CancellationToken token)
+        CompilerStageGraph prefix, CompilerStep terminal, CancellationToken token)
     {
-        if (WorkspaceCheckpoints is null) yield break;
+        if (WorkspaceCheckpoints is null && FindWorkspaceCheckpoints is null) yield break;
+        ValidateGraph(prefix);
+        token.ThrowIfCancellationRequested();
+        if (HasPrefixIndex) Interlocked.Increment(ref indexedQueries);
+        var pins = FindWorkspaceCheckpoints is { } find ? find(prefix, token) : WorkspaceCheckpoints!(token);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
         int count = 0;
         long bytes = 0;
-        foreach (string pin in WorkspaceCheckpoints(token))
+        foreach (string pin in pins)
         {
             token.ThrowIfCancellationRequested();
             if (++count > MaximumEntries)
                 throw new InvalidDataException("Workspace checkpoint discovery budget exceeded.");
+            if (!seen.Add(pin)) throw new InvalidDataException("Duplicate workspace checkpoint.");
             var entry = Open(pin, token);
+            Interlocked.Increment(ref discoveredEntries);
             bytes += entry.Payload.Length;
             if (bytes > 1024L * 1024 * 1024)
                 throw new InvalidDataException("Workspace checkpoint discovery byte budget exceeded.");
             var keys = entry.Graph.Keys;
-            if (keys[0].Digest == semanticKey && keys[^1].Step <= terminal)
+            bool matches = keys.Length >= prefix.Keys.Length && prefix.Keys.Select((key, i) =>
+                key.Step == keys[i].Step && key.Digest == keys[i].Digest &&
+                key.Dependencies.SequenceEqual(keys[i].Dependencies)).All(match => match);
+            if (!matches && HasPrefixIndex)
+                throw new InvalidDataException("Indexed checkpoint differs from the requested compiler stage prefix.");
+            if (matches && keys[^1].Step <= terminal)
                 yield return (pin, entry.Graph, entry.Payload);
         }
     }
@@ -167,6 +184,7 @@ public sealed class CompilerStageStore
                 ?? throw new FileNotFoundException("Checkpoint is unavailable in the local store and retained project.", path);
             if (bytes.Length is < 1 or > MaximumEntryBytes)
                 throw new InvalidDataException("Retained checkpoint exceeds the stage entry budget.");
+            Interlocked.Increment(ref retainedReads);
         }
         Interlocked.Increment(ref opens);
         Interlocked.Add(ref readBytes, bytes.Length);
@@ -235,4 +253,9 @@ public sealed class CompilerStageStore
 }
 
 public readonly record struct CompilerStageStoreMetrics(long ManifestOpens, long ManifestBytesRead,
-    long LocalWrites, long LocalBytesWritten, long IntegrityValidations);
+    long LocalWrites, long LocalBytesWritten, long IntegrityValidations)
+{
+    public long IndexedQueries { get; init; }
+    public long RetainedReads { get; init; }
+    public long DiscoveredEntries { get; init; }
+}

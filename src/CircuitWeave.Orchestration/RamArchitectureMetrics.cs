@@ -47,7 +47,7 @@ public sealed record RamArchitectureMetrics(string BirSha256, string HwirSha256,
 
     public static bool MatchesPlan(HwModule module, CircuitWeave.Frontend.RamAllocationPlan plan)
     {
-        if (!plan.TryReservations(out _) || plan.Banks.IsDefaultOrEmpty ||
+        if (!plan.TryReservations(out _) || !plan.MatchesChannelPolicy() || plan.Banks.IsDefaultOrEmpty ||
             !Matches(module, plan.Opcode, out int units, out int muxes) || units != plan.Units.Length)
             return false;
         var nodes = module.Nodes.ToDictionary(n => n.Id, StringComparer.Ordinal);

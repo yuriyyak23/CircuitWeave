@@ -25,9 +25,13 @@ internal static class TransactionFsmMaterializer
             boundary.Parameters.Count != orderedInputPorts.Count ||
             boundary.Parameters.Where((p, i) => p.Ordinal != i).Any())
             throw new InvalidDataException("Transaction BIR exceeds the bounded FSM profile.");
-        var banks = allocation is null
-            ? boundary.MemoryTargets.Select((target, ordinal) => new MemoryBank(target, ordinal)).ToArray()
-            : allocation.Banks.Select(bank => new MemoryBank(boundary.MemoryTargets[bank.Ordinal], bank.Ordinal)).ToArray();
+        if (allocation is not null && (!allocation.TryReservations(out _) || !allocation.MatchesChannelPolicy() ||
+            allocation.Banks.IsDefault || !allocation.Banks.SequenceEqual(boundary.MemoryTargets.Select((target, ordinal) =>
+                new RamRegisterBank(target.Id, ordinal, target.ElementCount))) ||
+            !allocation.Phases.SequenceEqual(body.Blocks.Select((block, i) =>
+                new RamControlPhase(block.Id, i + 1, block.TrueTarget, block.FalseTarget)))))
+            throw new InvalidDataException("RAM allocation changed the ordered banks, extents or control edges.");
+        var banks = boundary.MemoryTargets.Select((target, ordinal) => new MemoryBank(target, ordinal)).ToArray();
         if (banks.Any(b => Type(b.Target.ElementType) != octet || b.Target.ElementOffset != 0 ||
                 b.Target.ElementCount is < 2 or > 16 || !System.Numerics.BitOperations.IsPow2(b.Target.ElementCount) ||
                 b.Target.InitialElements.Length != b.Target.ElementCount || b.Target.InitialElements.Any(v => v > 255)) ||
@@ -137,8 +141,7 @@ internal static class TransactionFsmMaterializer
             frame.Add(argument.Id, (wire, argument.Type));
         }
 
-        TransactionMemoryVersions.Check(boundary, token);
-        var memoryEffects = boundary.MemoryOperations.ToLookup(effect => effect.BlockId, StringComparer.Ordinal);
+        var orders = TransactionMemoryVersions.Check(boundary, token);
         string[] addresses = Enumerable.Range(0, banks.Max(bank => bank.Registers.Length))
             .Select(i => Const(i, int32)).ToArray();
         string? result = null;
@@ -149,7 +152,7 @@ internal static class TransactionFsmMaterializer
             int phase = slots[block.Id];
             var frame = frames[block.Id];
             var images = banks.ToDictionary(bank => bank.Target.Id, bank => bank.Registers.ToArray(), StringComparer.Ordinal);
-            var (instructions, effects, order) = TransactionBlockOrder.Create(block, memoryEffects[block.Id]);
+            var (instructions, effects, order) = orders[block.Id];
 
             (string Wire, BehavioralScalarType Type) Reference(string id) =>
                 frame.TryGetValue(id, out var value) ? value :
@@ -291,9 +294,10 @@ internal static class TransactionFsmMaterializer
         Register("cw_result", Type(resultType), Mux(completion, result, "cw_result", Type(resultType)), Bits(0, resultType.Width));
         nodes.Add(new HwOutputDriveNode("cw_return_drive", output, "cw_result"));
         nodes.Add(new HwOutputDriveNode("cw_valid_drive", HwClockedProfiles.ValidOutput, "cw_done"));
+        var dedicated = nodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
+        VerifyStorage();
         if (allocation?.Opcode is not null)
         {
-            var dedicated = nodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
             foreach (var use in allocation.Units.SelectMany(unit => unit.Uses))
             {
                 var frame = frames[allocation.Phases[use.Phase - 1].Block];
@@ -305,6 +309,82 @@ internal static class TransactionFsmMaterializer
             RamFsmTemporalAllocation.Apply(nodes, allocation, clock, enable, reset, token);
             RamFsmTemporalAllocation.VerifyBindings(dedicated, nodes, allocation, token);
         }
+        // Trace each register backwards through the phase muxes and each phase backwards
+        // through its ordered writes. A read must see exactly the image at that SSA position.
+        void VerifyStorage()
+        {
+            static InvalidDataException Invalid() => new("Transaction storage wiring differs from the ordered BIR effects.");
+            string Next(string id, HwBitVectorType type, string initial)
+            {
+                if (dedicated.GetValueOrDefault(id) is not HwRegisterNode reg || reg.Type != type ||
+                    reg.Clock != clock || reg.Enable != enable || reg.Reset != (reset with { Value = initial }) ||
+                    reg.EnablePolicy != HwRegisterEnablePolicy.ResetDominatesHold) throw Invalid();
+                return reg.NextValue;
+            }
+            void Commit(string id, string source, HwBitVectorType type, string initial)
+            {
+                string next = Next(id, type, initial);
+                if (source == id && next == id) return;
+                if (dedicated.GetValueOrDefault(next) is not HwMuxNode mux || mux.Condition != completion ||
+                    mux.WhenTrue != source || mux.WhenFalse != id || mux.ResultType != type) throw Invalid();
+            }
+            if (Next("cw_done", bit, "0") != completion) throw Invalid();
+            Commit("cw_result", frames[selector.BlockId][selector.Value].Wire, Type(resultType), Bits(0, resultType.Width));
+            for (int i = 0; i < boundary.StateTargets.Count; i++)
+            {
+                var target = boundary.StateTargets[i];
+                var commit = boundary.StateCommits[i];
+                string id = $"cw_state_{i}";
+                if (frames[body.EntryBlock][commit.Reads.Single().Value].Wire != id) throw Invalid();
+                Commit(id, frames[selector.BlockId][commit.Write.Incoming.Single().Value].Wire,
+                    Type(target.Type), Convert.ToString((long)target.InitialBits!.Value, 2).PadLeft(target.Type.Width, '0'));
+            }
+            foreach (var bank in banks)
+            {
+                var next = bank.Registers.Select((id, i) =>
+                    Next(id, octet, Bits((int)bank.Target.InitialElements[i], 8))).ToArray();
+                foreach (var block in body.Blocks.Reverse())
+                {
+                    token.ThrowIfCancellationRequested();
+                    var effects = orders[block.Id].Effects.Values.Where(e => e.TargetId == bank.Target.Id)
+                        .OrderByDescending(e => e.Order).ToArray();
+                    var image = bank.Registers.ToArray();
+                    if (effects.Any(e => e is BehavioralMemoryWriteOperation))
+                        for (int i = 0; i < image.Length; i++)
+                        {
+                            if (dedicated.GetValueOrDefault(next[i]) is not HwMuxNode mux ||
+                                mux.Condition != Pc(slots[block.Id]) || mux.ResultType != octet) throw Invalid();
+                            image[i] = mux.WhenTrue;
+                            next[i] = mux.WhenFalse;
+                        }
+                    var frame = frames[block.Id];
+                    foreach (var effect in effects)
+                    {
+                        string Previous(string wire, int cell, string data)
+                        {
+                            if (dedicated.GetValueOrDefault(wire) is not HwMuxNode mux || mux.ResultType != octet ||
+                                mux.WhenTrue != data || dedicated.GetValueOrDefault(mux.Condition) is not HwOperationNode
+                                    { Opcode: "eq", Operands: [var address, var constant] } ||
+                                address != frame[effect.IndexValueId].Wire || constant != addresses[cell]) throw Invalid();
+                            return mux.WhenFalse;
+                        }
+                        if (effect is BehavioralMemoryWriteOperation write)
+                            for (int i = 0; i < image.Length; i++)
+                                image[i] = Previous(image[i], i, frame[write.ValueId].Wire);
+                        else if (effect is BehavioralMemoryReadOperation read)
+                        {
+                            string wire = frame[read.ResultValueId].Wire;
+                            for (int i = image.Length - 1; i > 0; i--) wire = Previous(wire, i, image[i]);
+                            if (wire != image[0]) throw Invalid();
+                        }
+                        else throw Invalid();
+                    }
+                    if (!image.SequenceEqual(bank.Registers)) throw Invalid();
+                }
+                if (!next.SequenceEqual(bank.Registers)) throw Invalid();
+            }
+        }
+
         maximumEnabledEdges = allocation?.MaximumEnabledEdges(maximumEnabledEdges) ?? maximumEnabledEdges;
         var timing = new HwTimingContract(maximumEnabledEdges, maximumEnabledEdges, clock);
         var contract = new HwHardwareContract(semanticId, HwModuleKind.Clocked, ports.ToArray(), timing, reset);

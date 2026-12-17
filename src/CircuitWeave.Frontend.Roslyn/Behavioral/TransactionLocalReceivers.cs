@@ -9,7 +9,10 @@ namespace CircuitWeave.Frontend.Roslyn.Behavioral;
 /// attest non-null storage identity. Local allocations always have distinct identities.</summary>
 internal sealed class TransactionLocalReceivers
 {
-    internal sealed record Slot(string Id, IFieldSymbol Field, ulong? Initial);
+    internal sealed record Slot(string StorageId, IFieldSymbol Field, ulong? Initial)
+    {
+        internal string Id => StorageId + "." + Field.Name;
+    }
     internal List<Slot> Slots { get; } = [];
     internal Dictionary<ISymbol, Dictionary<string, int>> Locations { get; } = new(SymbolEqualityComparer.Default);
     internal Dictionary<IMethodSymbol, ImmutableArray<IOperation>> Updates { get; } = new(SymbolEqualityComparer.Default);
@@ -20,6 +23,11 @@ internal sealed class TransactionLocalReceivers
         IParameterReferenceOperation formal => formal.Parameter,
         _ => null
     };
+    internal int ResolveField(Dictionary<string, int> locations, IFieldSymbol field) =>
+        locations.TryGetValue(field.Name, out int index) &&
+        SymbolEqualityComparer.Default.Equals(Slots[index].Field, field) ? index :
+            throw new InvalidDataException("Field is outside the bound receiver storage.");
+
     internal int FieldIndex(IFieldReferenceOperation field) =>
         Symbol(field.Instance) is { } receiver && Locations.TryGetValue(receiver, out var fields) &&
         fields.TryGetValue(field.Field.Name, out int index) &&
@@ -69,7 +77,7 @@ internal sealed class TransactionLocalReceivers
                 }
                 if (result.Slots.Count >= 32) throw Invalid();
                 indices.Add(field.Name, result.Slots.Count);
-                result.Slots.Add(new(id + "." + field.Name, field, initial));
+                result.Slots.Add(new(id, field, initial));
             }
             if (!alias) storage.Add(id, (type, indices));
             result.Locations.Add(symbol, indices);
@@ -99,6 +107,10 @@ internal sealed class TransactionLocalReceivers
         if (result.Locations.Count == 0) return result;
         // A receiver may be hidden below conversions, conditionals, or argument wrappers.
         // Inspect every reference to a bound identity and admit only the uses modeled below.
+        var active = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
+        bool BoundType(ITypeSymbol? type) => type?.TypeKind == TypeKind.Class &&
+            result.Slots.Any(slot => SymbolEqualityComparer.Default.Equals(slot.Field.ContainingType, type));
+
         foreach (var op in body.DescendantsAndSelf())
         {
             token.ThrowIfCancellationRequested();
@@ -107,6 +119,14 @@ internal sealed class TransactionLocalReceivers
                 result.Locations.ContainsKey(alias.Symbol)) continue;
             if (op.Parent is IFieldReferenceOperation read && result.IsField(read)) continue;
 
+            if (op.Parent is IArgumentOperation { ArgumentKind: ArgumentKind.Explicit, Parameter: { RefKind: RefKind.None } formal,
+                    Parent: IInvocationOperation { Parent: IExpressionStatementOperation } outer } argument &&
+                argument.Value == op && SymbolEqualityComparer.Default.Equals(formal.Type, op.Type) &&
+                Symbol(outer.Instance) is { } instance && result.Locations.ContainsKey(instance))
+            {
+                CollectMethod(outer.TargetMethod, outer.Instance!.Type, 0);
+                continue;
+            }
             if (op.Parent is not IInvocationOperation call || call.Instance != op ||
                 call.Parent is not IExpressionStatementOperation) throw Invalid();
             CollectMethod(call.TargetMethod, op.Type, 0);
@@ -116,16 +136,26 @@ internal sealed class TransactionLocalReceivers
         void CollectMethod(IMethodSymbol method, ITypeSymbol? owner, int depth)
         {
             token.ThrowIfCancellationRequested();
-            if (depth >= 8 || result.Updates.Count >= 64) throw Invalid();
+            if (depth >= 8 || active.Contains(method) || !BoundType(owner) ||
+                !SymbolEqualityComparer.Default.Equals(method.ContainingType, owner)) throw Invalid();
             if (result.Updates.ContainsKey(method)) return;
+            if (result.Updates.Count >= 64) throw Invalid();
+            active.Add(method);
             if (method is not { MethodKind: MethodKind.Ordinary, IsVirtual: false, IsStatic: false,
                     IsOverride: false, IsGenericMethod: false, IsAsync: false, ReturnsVoid: true } ||
-                !SymbolEqualityComparer.Default.Equals(method.ContainingType, owner) ||
                 method.GetAttributes().Length != 0 || method.Parameters.Any(p => p.RefKind != RefKind.None ||
-                    p.IsOptional || p.IsParams || RoslynBehavioralScalarBuilder.ScalarType(p.Type) is null) ||
+                    p.IsOptional || p.IsParams || !BoundType(p.Type) && RoslynBehavioralScalarBuilder.ScalarType(p.Type) is null) ||
                 method.DeclaringSyntaxReferences is not [var site] || site.SyntaxTree != body.Syntax.SyntaxTree ||
                 compilation.GetSemanticModel(site.SyntaxTree).GetOperation(site.GetSyntax(token), token)
                     is not IMethodBodyOperation { BlockBody: { } block }) throw Invalid();
+            bool ObjectReference(IOperation? value) => value switch
+            {
+                IInstanceReferenceOperation { ReferenceKind: InstanceReferenceKind.ContainingTypeInstance } =>
+                    SymbolEqualityComparer.Default.Equals(value.Type, owner),
+                IParameterReferenceOperation p => BoundType(p.Type) &&
+                    SymbolEqualityComparer.Default.Equals(p.Parameter.ContainingSymbol, method),
+                _ => false
+            };
             var updates = ImmutableArray.CreateBuilder<IOperation>();
             void CollectStatements(IBlockOperation statements)
             {
@@ -135,14 +165,13 @@ internal sealed class TransactionLocalReceivers
                     if (statement is not IExpressionStatementOperation { Operation: var update } ||
                         updates.Count >= 32 || update.DescendantsAndSelf().Any(x =>
                         x is IPropertyReferenceOperation ||
-                            x is IInvocationOperation nested && (nested.Instance is not IInstanceReferenceOperation { ReferenceKind: InstanceReferenceKind.ContainingTypeInstance } || nested.TargetMethod.IsVirtual ||
-                                nested.TargetMethod.IsStatic || nested.TargetMethod.IsAsync || !nested.TargetMethod.ReturnsVoid ||
-                                !SymbolEqualityComparer.Default.Equals(nested.TargetMethod.ContainingType, method.ContainingType) ||
-                                nested.TargetMethod.Parameters.Any(p => p.RefKind != RefKind.None ||
-                                    RoslynBehavioralScalarBuilder.ScalarType(p.Type) is null) ||
-                                nested.Arguments.Any(a => a.ArgumentKind != ArgumentKind.Explicit || a.Parameter?.RefKind != RefKind.None)) ||
-                            x is IFieldReferenceOperation field && (field.Instance is not IInstanceReferenceOperation ||
-                                !SymbolEqualityComparer.Default.Equals(field.Field.ContainingType, method.ContainingType))))
+                            x is IInvocationOperation nested && (nested != update || !ObjectReference(nested.Instance) ||
+                                nested.Arguments.Length != nested.TargetMethod.Parameters.Length ||
+                                nested.Arguments.Any(a => a.ArgumentKind != ArgumentKind.Explicit || a.Parameter?.RefKind != RefKind.None ||
+                                    BoundType(a.Parameter.Type) && (!ObjectReference(a.Value) ||
+                                        !SymbolEqualityComparer.Default.Equals(a.Parameter.Type, a.Value.Type)))) ||
+                            x is IFieldReferenceOperation field && (!ObjectReference(field.Instance) ||
+                                !SymbolEqualityComparer.Default.Equals(field.Field.ContainingType, field.Instance!.Type))))
                         throw Invalid();
                     updates.Add(update);
                 }
@@ -151,7 +180,8 @@ internal sealed class TransactionLocalReceivers
             if (updates.Count == 0) throw Invalid();
             result.Updates.Add(method, updates.ToImmutable());
             foreach (var nested in updates.OfType<IInvocationOperation>())
-                CollectMethod(nested.TargetMethod, owner, depth + 1);
+                CollectMethod(nested.TargetMethod, nested.Instance!.Type, depth + 1);
+            active.Remove(method);
         }
     }
 }

@@ -116,6 +116,7 @@ public sealed class HardwareCompiler
             ? opened : store.Open(birCheckpoint, token);
         var batch = new PersistentHardwareMemoryStages.BatchBir(birCheckpoint, validatedBir.Graph, validatedBir.Payload, budget, index);
         var compiler = Variants(null);
+        var structural = ImmutableArray.CreateBuilder<RamStructuralRow>();
         var achieved = ImmutableArray.CreateBuilder<RamOperatorUsage>();
         var rows = ImmutableArray.CreateBuilder<RamVariantCheckpoint>(selections.Length);
         foreach (string selection in selections)
@@ -173,6 +174,11 @@ public sealed class HardwareCompiler
                 witness.RtlSha256 != candidate.RtlSha256 || emitRtl != (candidate.RtlSha256 is not null) ||
                 saved.Validation.Validated?.CanonicalDigest != design.CanonicalDigest)
                 throw new InvalidDataException("RAM variant lineage differs from the pinned candidate.");
+            var measured = RamStructuralComparison.Measure(selection, design.Design.Modules.Single(), allocation,
+                witness, candidate.TransactionTiming ?? throw new InvalidDataException("Missing RAM timing."));
+            if (measured.PhysicalOperators != achieved[^1].Operators)
+                throw new InvalidDataException("Candidate and checkpoint physical counts differ.");
+            structural.Add(measured);
             rows.Add(new(selection, birCheckpoint, bir, architecture, hwir, candidate.HwirSha256,
                 witness.Architecture, witness.Loop.MaximumEnabledEdges, allocation.MaximumEnabledEdges(witness.Loop.MaximumEnabledEdges))
             {
@@ -180,9 +186,15 @@ public sealed class HardwareCompiler
             });
         }
         token.ThrowIfCancellationRequested();
-        return new(rows.ToImmutable(), rejected.ToImmutable(), budget)
+        var feasible = rows.ToImmutable();
+        var infeasible = rejected.ToImmutable();
+        var measurements = structural.ToImmutable();
+        var report = new RamExplorationReport(request, snapshot, birCheckpoint, bir, search, selections,
+            budget, feasible, measurements, infeasible, RamStructuralComparison.Pareto(measurements));
+        token.ThrowIfCancellationRequested();
+        return new(feasible, infeasible, budget)
         {
-            BirCheckpointSha256 = birCheckpoint, BirSha256 = bir, Achieved = achieved.ToImmutable()
+            BirCheckpointSha256 = birCheckpoint, BirSha256 = bir, Achieved = achieved.ToImmutable(), Report = report
         };
     }
 
@@ -283,7 +295,7 @@ public sealed class HardwareCompiler
                 CompilationStage.HardwareIrValidation when validation is not null =>
                     validation.Accepted && validation.Validated is not null
                         ? CompilationStageStatus.Completed : CompilationStageStatus.Refused,
-                CompilationStage.RtlEmission when backendFailed => CompilationStageStatus.Refused,
+                CompilationStage.RtlEmission when backendFailed => CompilationStageStatus.NotRun,
                 CompilationStage.RtlEmission when rtl => CompilationStageStatus.Completed,
                 _ => CompilationStageStatus.NotRun
             };

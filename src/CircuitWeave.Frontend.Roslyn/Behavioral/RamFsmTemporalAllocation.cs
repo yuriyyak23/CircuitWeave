@@ -68,6 +68,8 @@ internal static class RamFsmTemporalAllocation
             token.ThrowIfCancellationRequested();
             if (outputs.ContainsKey(id)) continue;
             if (!physical.TryGetValue(id, out var current) || current.GetType() != prior.GetType() ||
+                prior is HwRegisterNode register && current is HwRegisterNode loweredRegister &&
+                    register with { NextValue = loweredRegister.NextValue } != loweredRegister ||
                 !Inputs(prior).Select(wire => outputs.GetValueOrDefault(wire, wire)).SequenceEqual(Inputs(current)))
                 throw Invalid();
         }

@@ -95,6 +95,8 @@ public sealed record RamVariantSearchResult(
     System.Collections.Immutable.ImmutableArray<RamInfeasibleSelection> Infeasible,
     RamPhysicalBudget? RequestedBudget)
 {
+    [System.Text.Json.Serialization.JsonIgnore]
+    public RamExplorationReport? Report { get; internal init; }
     public string? BirCheckpointSha256 { get; init; }
     public string? BirSha256 { get; init; }
     public System.Collections.Immutable.ImmutableArray<RamOperatorUsage> Achieved { get; init; } = [];

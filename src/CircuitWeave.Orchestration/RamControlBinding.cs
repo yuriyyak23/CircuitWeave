@@ -14,12 +14,20 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
     internal static RamControlBinding Bind(RamLoopBound loop, ClockedCandidate candidate,
         string request, string snapshot, RamArchitectureMetrics architecture, RamAllocationPlan? allocation)
     {
+        if (candidate.TransactionTiming is not { } timing)
+            throw new InvalidDataException("Missing RAM transaction timing.");
+        return Derive(loop, candidate.OpenDesign(), timing, request, snapshot, candidate.HwirSha256,
+            candidate.RtlSha256, architecture, allocation);
+    }
+
+    internal static RamControlBinding Derive(RamLoopBound loop, HwValidatedDesign design, TransactionFsmTiming timing,
+        string request, string snapshot, string hwir, string? rtl, RamArchitectureMetrics architecture, RamAllocationPlan? allocation)
+    {
         static InvalidDataException Invalid() => new("Transaction control differs from the BIR loop witness.");
-        var design = candidate.OpenDesign();
-        if (candidate.TransactionTiming is not { } timing || timing.MaximumEnabledEdges != (allocation?.MaximumEnabledEdges(loop.MaximumEnabledEdges) ?? loop.MaximumEnabledEdges) ||
+        if (timing.MaximumEnabledEdges != (allocation?.MaximumEnabledEdges(loop.MaximumEnabledEdges) ?? loop.MaximumEnabledEdges) ||
             design.Design.Toolchain.HardwareLanguageProfile != HwClockedProfiles.TransactionFsm ||
             design.Design.Modules is not [var module] || architecture.BirSha256 != loop.BirSha256 ||
-            architecture.HwirSha256 != candidate.HwirSha256 || !architecture.MatchesDesign(module) ||
+            architecture.HwirSha256 != hwir || !architecture.MatchesDesign(module) ||
             !HardwareBuildSession.IsSha256(request) || !HardwareBuildSession.IsSha256(snapshot))
             throw Invalid();
 
@@ -63,6 +71,7 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
             throw Invalid();
         if (allocation is not null)
         {
+            if (!allocation.MatchesLoop(loop) || allocation.Opcode != architecture.SharedOpcode) throw Invalid();
             var plannedUnits = allocation.Units.Select(unit => unit.Id).Order(StringComparer.Ordinal);
             var actualUnits = nodes.Keys.Where(id => id.StartsWith("cw_ram_shared_fu", StringComparison.Ordinal)).Order(StringComparer.Ordinal);
             if (!plannedUnits.SequenceEqual(actualUnits)) throw Invalid();
@@ -124,7 +133,7 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
         }
         CheckCarry(latch, Select(prior, $"cw_pc_{latch}", true));
         return new("circuitweave.ram-loop-bound/v1", loop, request, snapshot, architecture,
-            candidate.HwirSha256, candidate.RtlSha256, compare.Id, induction, increment, completion,
+            hwir, rtl, compare.Id, induction, increment, completion,
             timing.ClockPort, timing.EnablePort,
             [.. nodes.Keys.Where(id => id.StartsWith("cw_ram_shared_fu", StringComparison.Ordinal)).Order(StringComparer.Ordinal)]);
     }

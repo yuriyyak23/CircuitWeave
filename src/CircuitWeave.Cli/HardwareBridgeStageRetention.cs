@@ -45,7 +45,7 @@ internal sealed class HardwareBridgeStageRetention : IDisposable
             try
             {
                 _ = engine.GetCompilerStageRoots(expected, token);
-                if (collect) engine.CollectUnleasedCaptures();
+                if (collect) engine.CollectUnleasedCaptures(token);
                 return new(engine, expected);
             }
             catch
@@ -81,20 +81,22 @@ internal sealed class HardwareBridgeStageRetention : IDisposable
     }
 #endif
 
-    public IEnumerable<string> Checkpoints(CancellationToken token)
+    public IEnumerable<string> FindCheckpoints(CompilerStageGraph prefix, CancellationToken token)
     {
 #if HARDWAREBRIDGE_CAPTURE_HOST
-        return engine.GetCompilerStageRoots(expected, token)
-            .Where(root => root.WorkspaceOwned && root.Stage == "checkpoint")
-            .Select(root => root.StageKeySha256);
+        var artifacts = StageArtifacts(prefix, token);
+        var selection = engine.FindCompilerCheckpoints(expected, artifacts.Select(a => a.ComputeSha256()).ToArray(), token);
+        if (selection.Roots.Any(root => !root.WorkspaceOwned || root.Stage != "checkpoint"))
+            throw new InvalidDataException("Bridge returned a checkpoint outside the retained workspace.");
+        return selection.Roots.Select(root => root.StageKeySha256);
 #else
         return [];
 #endif
     }
 
-    public void CommitRetained(CompilerStageGraph graph, byte[] manifest, CancellationToken token)
-    {
 #if HARDWAREBRIDGE_CAPTURE_HOST
+    private static List<CoreHlsCompilerStageArtifactV1> StageArtifacts(CompilerStageGraph graph, CancellationToken token)
+    {
         var nodes = new List<CoreHlsCompilerStageArtifactV1>();
         var addresses = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var stage in graph.Keys)
@@ -105,9 +107,17 @@ internal sealed class HardwareBridgeStageRetention : IDisposable
             addresses.Add(stage.Digest, node.ComputeSha256());
             nodes.Add(node);
         }
+        return nodes;
+    }
+#endif
+
+    public void CommitRetained(CompilerStageGraph graph, byte[] manifest, CancellationToken token)
+    {
+#if HARDWAREBRIDGE_CAPTURE_HOST
+        var nodes = StageArtifacts(graph, token);
         // The checkpoint stores one payload for the complete graph. Preserve that
         // exact envelope at its root and share dependency nodes across variants.
-        var checkpoint = new CoreHlsCompilerStageArtifactV1(manifest, [.. addresses.Values]);
+        var checkpoint = new CoreHlsCompilerStageArtifactV1(manifest, [.. nodes.Select(node => node.ComputeSha256())]);
         nodes.Add(checkpoint);
         var root = new CoreHlsCompilerStageRootV1("checkpoint",
             Convert.ToHexStringLower(SHA256.HashData(manifest)), checkpoint.ComputeSha256());

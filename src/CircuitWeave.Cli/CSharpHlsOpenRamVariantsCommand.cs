@@ -32,7 +32,7 @@ internal static class CSharpHlsOpenRamVariantsCommand
                     manifest = path, manifestSha256 = pin, requestSha256 = request, snapshotSha256 = snapshot,
                     birSha256 = bir, birCheckpointSha256 = checkpoint,
                     variants = comparisons.Select(row => row.Report).ToArray(),
-                    pareto = Pareto(comparisons)
+                    pareto = RamStructuralComparison.Pareto(comparisons.Select(row => row.Structural))
                 }, Wire));
                 return 0;
             }
@@ -162,7 +162,7 @@ internal static class CSharpHlsOpenRamVariantsCommand
             if (current || explicitList || singleCapacity || fixedCapacity) Require(a.TryGetProperty("channelPools", out _));
             if (current || explicitList || singleCapacity || fixedCapacity || compare)
                 comparisons.Add(CompareVariant(selection, variant, a, witness.GetProperty("certificate"),
-                    evidence["transition-design"], bir, hwir, opcode));
+                    evidence["transition-design"], request, snapshot, bir, hwir, rtl, token));
 
             JsonDocument Artifact(string id) => Parse(evidence[id]);
             byte[] VerifyArtifact(JsonElement row)
@@ -192,36 +192,25 @@ internal static class CSharpHlsOpenRamVariantsCommand
         element.Deserialize<T>(Wire) ?? throw new InvalidDataException("Incomplete RAM comparison evidence.");
 
     private static ComparisonRow CompareVariant(string selection, JsonElement variant, JsonElement allocation,
-        JsonElement certificate, byte[] hwirBytes, string bir, string hwir, string? opcode)
+        JsonElement certificate, byte[] hwirBytes, string request, string snapshot, string bir, string hwir,
+        string rtl, CancellationToken token)
     {
         var plan = Read<RamAllocationPlan>(allocation.GetProperty("allocation"));
         var metrics = Read<RamArchitectureMetrics>(variant.GetProperty("metrics"));
-        var witness = Read<RamLoopBound>(certificate.GetProperty("loop"));
-        var codec = new CanonicalHwirSerializer();
-        var validation = new FailClosedHardwareIrValidator().Validate(codec.Deserialize(hwirBytes), default);
-        if (!validation.Accepted || validation.Validated is not { } design ||
-            Convert.ToHexStringLower(SHA256.HashData(hwirBytes)) != hwir || !hwirBytes.AsSpan().SequenceEqual(codec.Serialize(design)) ||
-            design.Design.Modules is not [var module] || module.Contract?.Timing is not { } timing ||
-            design.TransactionFsm is not { } transaction)
-            throw new InvalidDataException("RAM comparison requires canonical validated transaction HWIR.");
-
-        Require(!plan.Banks.IsDefaultOrEmpty && plan.Banks.All(b => b is not null && b.Elements is >= 2 and <= 16));
+        var binding = Read<RamControlBinding>(certificate);
+        var measured = RamStructuralComparison.Open(selection, hwirBytes, request, snapshot, bir, hwir, rtl,
+            plan, binding, token);
         Require(metrics == Read<RamArchitectureMetrics>(allocation.GetProperty("metrics")) &&
-            metrics == Read<RamArchitectureMetrics>(certificate.GetProperty("architecture")) &&
-            metrics.BirSha256 == bir && metrics.HwirSha256 == hwir && metrics.SharedOpcode == opcode &&
-            metrics.MatchesDesign(module) && RamArchitectureMetrics.MatchesPlan(module, plan) &&
-            !witness.Phases.IsDefault && witness.Phases.SequenceEqual(plan.Phases));
-        Require(plan.TryReservations(out var reservations));
+            metrics == measured.Metrics);
+        var transaction = measured.Timing;
+        var reservations = measured.UnitReservations;
         if (allocation.TryGetProperty("unitReservations", out var publishedReservations))
             Require(JsonElement.DeepEquals(publishedReservations, JsonSerializer.SerializeToElement(reservations, Wire)));
         if (allocation.TryGetProperty("channelPools", out var pools))
             Require(JsonElement.DeepEquals(pools, JsonSerializer.SerializeToElement(plan.ChannelPools(), Wire)));
         int logicalBound = variant.GetProperty("logicalMaximumEnabledEdges").GetInt32();
         int physicalBound = variant.GetProperty("physicalMaximumEnabledEdges").GetInt32();
-        Require(witness.MaximumEnabledEdges == logicalBound &&
-            physicalBound == plan.MaximumEnabledEdges(logicalBound) &&
-            transaction.MaximumEnabledEdges == physicalBound &&
-            timing.LatencyCycles == physicalBound && timing.InitiationInterval == physicalBound);
+        Require(binding.Loop.MaximumEnabledEdges == logicalBound && transaction.MaximumEnabledEdges == physicalBound);
 
         if (allocation.TryGetProperty("executionMap", out var map))
         {
@@ -233,27 +222,21 @@ internal static class CSharpHlsOpenRamVariantsCommand
         if (allocation.TryGetProperty("multiCycleUnits", out var multi))
             Require(JsonElement.DeepEquals(multi, JsonSerializer.SerializeToElement(RamMultiCycleUnitV1.FromPlan(plan), Wire)));
 
-        int muxes = module.Nodes.OfType<HwMuxNode>().Count();
-        int[] costs = [module.Nodes.Count, metrics.Operations, metrics.Registers, muxes,
-            physicalBound, timing.InitiationInterval];
-        return new(selection, costs, new
+        return new(measured, new
         {
             selection, architectureCheckpointSha256 = Pin(variant, "architectureCheckpointSha256"),
             hwirCheckpointSha256 = Pin(variant, "hwirCheckpointSha256"),
             hwirSha256 = hwir, rtlSha256 = Pin(variant, "rtlSha256"), metrics,
-            hwirNodes = module.Nodes.Count,
-            muxes,
-            physicalPhases = plan.PhysicalPhaseCount(),
-            physicalOperators = RamPhysicalBudget.Count(module),
+            measured.HwirNodes, measured.Muxes, measured.PhysicalPhases, measured.PhysicalOperators,
             transactionTiming = new
             {
                 model = "VariableEnabledEdges",
                 structuralMinimumEnabledEdges = transaction.MinimumEnabledEdges,
                 maximumEnabledEdges = physicalBound,
                 logicalMaximumEnabledEdges = logicalBound,
-                declaredInitiationIntervalCeilingEnabledEdges = timing.InitiationInterval
+                measured.DeclaredInitiationIntervalCeilingEnabledEdges
             },
-            channelPools = plan.ChannelPools(),
+            measured.ChannelPools,
             unitReservations = reservations,
             sharedFunctionalUnits = plan.Units.Select(u => new
             {
@@ -263,16 +246,7 @@ internal static class CSharpHlsOpenRamVariantsCommand
         });
     }
 
-    private sealed record ComparisonRow(string Selection, int[] Costs, object Report);
-
-    private static object Pareto(IReadOnlyList<ComparisonRow> rows) => new
-    {
-        objectives = new[] { "hwirNodes", "operations", "registers", "muxes",
-            "maximumEnabledEdges", "declaredInitiationIntervalCeilingEnabledEdges" },
-        direction = "Minimize",
-        selections = RamArchitectureMetrics.ParetoSelections(rows.Select(row =>
-            (row.Selection, (IReadOnlyList<int>)row.Costs))).ToArray()
-    };
+    private sealed record ComparisonRow(RamStructuralRow Structural, object Report);
 
     private static void Bind(JsonElement row, string request, string snapshot, string hwir, string rtl, bool checkRtl = true) =>
         Require(Pin(row, "requestSha256") == request && Pin(row, "snapshotSha256") == snapshot &&

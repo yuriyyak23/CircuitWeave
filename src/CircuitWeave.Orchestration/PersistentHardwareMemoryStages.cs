@@ -85,7 +85,7 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
                 throw new InvalidDataException("Ambiguous retained stages for the same RAM inputs and intent.");
             selected = address;
         }
-        foreach (var (pin, graph, payload) in store.Discover(semantic.Keys[0].Digest, index is null ? terminal : CompilerStep.Hwir, token))
+        foreach (var (pin, graph, payload) in store.Discover(semantic, index is null ? terminal : CompilerStep.Hwir, token))
         {
             // The manifest address is a hash of the envelope, not a graph key.
             // Bound invocation-local retention, falling back to a fresh Open on cache misses.
@@ -197,7 +197,16 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
             if (resumeSha256 is null)
                 resumeSha256 = Discover(store, semantic, stopAfter, temporalUnit, index, ct, out discovered);
             else if (index is not null)
-                Discover(store, semantic, stopAfter, temporalUnit, index, ct, out discovered, resumeSha256);
+            {
+                var prefix = semantic;
+                if (store.HasPrefixIndex)
+                {
+                    var pinned = store.Open(resumeSha256, ct);
+                    prefix = Graph(pinned.Payload);
+                    RequireGraph(pinned.Graph, prefix);
+                }
+                Discover(store, prefix, stopAfter, temporalUnit, index, ct, out discovered, resumeSha256);
+            }
             (CompilerStageGraph Graph, byte[] Payload)? retained = batch is not null && resumeSha256 == batch.Address
                 ? (batch.Graph, batch.Payload) : resumeSha256 is null ? null : discovered.TryGetValue(resumeSha256, out var selected)
                     ? selected : store.Open(resumeSha256, ct);

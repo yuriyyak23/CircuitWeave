@@ -502,7 +502,7 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
                     => CompilationStageStatus.Completed,
                 CompilationStage.HardwareIrValidation when refused && stages.Keys.Any(k => k.Step == CompilerStep.Schedule)
                     => CompilationStageStatus.Refused,
-                CompilationStage.RtlEmission when backendFailed => CompilationStageStatus.Refused,
+                CompilationStage.RtlEmission when backendFailed => CompilationStageStatus.NotRun,
                 CompilationStage.RtlEmission when stages.Keys.Any(k => k.Step == CompilerStep.Rtl)
                     => CompilationStageStatus.Completed,
                 _ => CompilationStageStatus.NotRun

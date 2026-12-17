@@ -18,7 +18,8 @@ public sealed class RamExecutionState
     internal static RamExecutionState Bind(RamAllocationPlan plan, IRamTransactionState reference)
     {
         if (reference.BirSha256 != plan.BirSha256 || reference.NextBlock is not null ||
-            reference.EnabledEdges != 0 || reference.OutValid || !plan.Phases.SequenceEqual(reference.LoopBound.Phases))
+            reference.MaximumEnabledEdges != reference.LoopBound.MaximumEnabledEdges ||
+            reference.EnabledEdges != 0 || reference.OutValid || !plan.MatchesLoop(reference.LoopBound))
             throw new InvalidDataException("Physical phase mapping requires the pinned BIR reset state.");
         var phases = Describe(plan);
         var entry = plan.Phases.ToImmutableDictionary(p => p.Block, p => plan.LaunchPhase(p.Phase), StringComparer.Ordinal);

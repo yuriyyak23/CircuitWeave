@@ -61,7 +61,7 @@ public sealed record CompilationResult<TProfile>(
         if (Outcome != CompilerOutcome.BackendFailed || Invocation == Guid.Empty || ManifestSha256 is not null ||
             !HardwareBuildSession.IsSha256(expectedRequest) || !HardwareBuildSession.IsSha256(expectedSnapshot) ||
             RequestSha256 != expectedRequest || SnapshotSha256 != expectedSnapshot ||
-            Artifacts.IsDefaultOrEmpty || Artifacts.Any(a => a.Id == "transition-rtl"))
+            Artifacts.IsDefaultOrEmpty)
             throw new InvalidDataException("Expected an unpublished backend failure for the admitted inputs.");
         var partial = Profile switch
         {
@@ -70,7 +70,8 @@ public sealed record CompilationResult<TProfile>(
             HardwareVariantResult { Candidate: null, PartialHwir: { RtlSha256: null } value } => value,
             _ => throw new InvalidDataException("The failed compilation has no isolated HWIR snapshot.")
         };
-        if (ArtifactSha("transition-design") != partial.HwirSha256 || HwirSha256 != partial.HwirSha256)
+        RequireClockedEvidence(partial);
+        if (HwirSha256 != partial.HwirSha256)
             throw new InvalidDataException("Partial HWIR differs from its compilation result.");
         return partial.OpenPinnedDesign(partial.HwirSha256);
     }
@@ -89,10 +90,32 @@ public sealed record CompilationResult<TProfile>(
             _ => throw new InvalidDataException("Missing clocked publication candidate.")
         };
         var design = RequireCandidateDesign(_ => candidate);
-        if (ArtifactSha("transition-design") != candidate.HwirSha256 ||
-            Artifacts.SingleOrDefault(a => a.Id == "transition-rtl")?.Sha256 != candidate.RtlSha256)
-            throw new InvalidDataException("Clocked artifact pins differ from the domain result.");
+        RequireClockedEvidence(candidate);
         return (candidate, design);
+    }
+
+    private void RequireClockedEvidence(ClockedCandidate candidate)
+    {
+        // Match the complete inventory, including lengths, before transferring publication authority.
+        bool rtl = candidate.RtlSha256 is not null;
+        if (Artifacts.Length != (rtl ? 2 : 1) ||
+            !Artifacts.Contains(new CompilerArtifact("transition-design", "HardwareIr", "transition.hwir.json",
+                candidate.HwirLength, candidate.HwirSha256)) ||
+            rtl && !Artifacts.Contains(new CompilerArtifact("transition-rtl", "SystemVerilog", "transition.sv",
+                candidate.RtlLength, candidate.RtlSha256!)))
+            throw new InvalidDataException("Clocked artifact inventory differs from the domain result.");
+
+        var stages = Enum.GetValues<CompilationStage>();
+        if (Stages.IsDefault || Stages.Length != stages.Length || Stages.Any(s => s is null) ||
+            !Stages.Select(s => s.Stage).SequenceEqual(stages) ||
+            Stages[(int)CompilationStage.SourceAdmission].Status != CompilationStageStatus.Completed ||
+            Stages[(int)CompilationStage.HardwareIrValidation].Status != CompilationStageStatus.Completed ||
+            Stages[(int)CompilationStage.RtlEmission].Status !=
+                (rtl ? CompilationStageStatus.Completed : CompilationStageStatus.NotRun) ||
+            Stages[(int)CompilationStage.IndependentVerification].Status != CompilationStageStatus.NotRun ||
+            Stages[(int)CompilationStage.EvidencePromotion].Status != CompilationStageStatus.NotRun ||
+            Stages.Any(s => s.Status is not (CompilationStageStatus.Completed or CompilationStageStatus.NotRun)))
+            throw new InvalidDataException("Clocked stage claims differ from the retained artifacts.");
     }
 
     public string ArtifactSha(string id) =>

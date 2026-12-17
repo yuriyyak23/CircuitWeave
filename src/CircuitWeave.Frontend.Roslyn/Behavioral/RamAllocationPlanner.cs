@@ -170,6 +170,7 @@ internal static class RamAllocationPlanner
                 int width = sized ? (resource.Key == "add" ? addCount : mulCount) : available;
                 if (width > available)
                     throw Unavailable("Requested channel capacity exceeds simultaneous operations in the BIR.");
+                var before = (selected, dependencies, count: groups.Count);
                 for (int i = 0; i < width; i++)
                 {
                     token.ThrowIfCancellationRequested();
@@ -183,6 +184,33 @@ internal static class RamAllocationPlanner
                         SelectCandidate(c);
                     }
                     groups.Add(group);
+                }
+                // A dense first lane can strand a singleton on a later lane. Keep successful
+                // historical bindings stable. For an underfilled pool distribute independent
+                // issues cyclically, at most once per phase on each lane.
+                if (sized && groups.Count - before.count < width)
+                {
+                    selected = before.selected;
+                    dependencies = before.dependencies;
+                    groups.RemoveRange(before.count, groups.Count - before.count);
+                    var lanes = Enumerable.Range(0, width).Select(_ => new List<Candidate>()).ToArray();
+                    int cursor = 0;
+                    foreach (var row in rows)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        int issued = 0;
+                        foreach (var candidate in row)
+                        {
+                            if (!Independent(candidate)) continue;
+                            lanes[cursor].Add(candidate);
+                            SelectCandidate(candidate);
+                            cursor = (cursor + 1) % width;
+                            if (++issued == width) break;
+                        }
+                    }
+                    if (lanes.Any(lane => lane.Count < 2))
+                        throw Unavailable("Too few independent issues to populate each requested shared channel.");
+                    groups.AddRange(lanes);
                 }
             }
         }
@@ -233,7 +261,7 @@ internal static class RamAllocationPlanner
                         actual with { Consumers = expected.Consumers } != expected) throw Invalid();
                 }
             }
-            if (!retained.TryReservations(out _)) throw Invalid();
+            if (!retained.TryReservations(out _) || !retained.MatchesChannelPolicy()) throw Invalid();
             return WithDemand(retained);
         }
         var plan = new RamAllocationPlan(pin, opcode, phases, banks, units);
