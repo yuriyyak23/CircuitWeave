@@ -53,7 +53,7 @@ This diagram describes the target ownership and data flow. Existing scalar/sched
 | Incremental compilation | Semantic/BIR, Architecture and HWIR checkpoints, scheduled stage retention, compatible BIR reuse and authoritative workspace discovery for supported RAM paths. | Full cross-profile dependency invalidation, lifecycle, efficient reuse and recovery acceptance remain open. |
 | Results and interchange | Typed `CompilationResult`, candidate publication, retained partial HWIR/checkpoint references on supported backend failures and versioned Studio artifacts. | Consumer contract alignment, complete partial-artifact transport and end-to-end acceptance remain open. |
 
-See the [Compiler Domain](docs/current/COMPILER_DOMAIN.md), [execution packages](docs/roadmap/unified-refactoring/07_EXECUTION_PACKAGES.md), [HLS semantic architecture](docs/roadmap/hls-semantic-architecture), [TODO](docs/TODO.md) and [test backlog](docs/TEST_TODO.md) for exact contracts and outstanding work.
+See the [Compiler Domain](docs/current/COMPILER_DOMAIN.md), [execution packages](docs/roadmap/unified-refactoring/07_EXECUTION_PACKAGES.md), [HLS semantic slices](docs/roadmap/unified-refactoring/08_SEMANTIC_SLICES.md), [TODO](docs/TODO.md) and [test backlog](docs/TEST_TODO.md) for exact contracts and outstanding work.
 
 ### Evidence and current integration gates
 
@@ -111,7 +111,7 @@ Upstream ISE: https://github.com/yuriyyak23/HybridCPU-v2 ; reference snapshot (n
 
 ## Implementation readiness audit
 
-See [the v0.2 architecture audit](docs/architecture/AUDIT_2026-11-10.md), [LiveHD-informed module pass waves](docs/architecture/Pass_Planning_LiveHD.md), and the [Russian master implementation prompt](docs/prompts/IMPLEMENTATION_MASTER_PROMPT_RU.md). The planner is planning-only; the separate bounded pass executor has concrete code. Neither establishes equivalence or arbitrary Describe() determinism.
+See [the v0.2 architecture audit](docs/architecture/AUDIT_2026-11-10.md), [LiveHD-informed module pass waves](docs/architecture/Pass_Planning_LiveHD.md), and the [current execution packages](docs/roadmap/unified-refactoring/07_EXECUTION_PACKAGES.md). The planner is planning-only; the separate bounded pass executor has concrete code. Neither establishes equivalence or arbitrary Describe() determinism.
 
 ## CircuitWeave-Studio interchange (.NET 11, cross-platform)
 
