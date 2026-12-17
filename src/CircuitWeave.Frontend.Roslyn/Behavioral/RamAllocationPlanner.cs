@@ -267,15 +267,8 @@ internal static class RamAllocationPlanner
         var plan = new RamAllocationPlan(pin, opcode, phases, banks, units);
         if (!plan.TryReservations(out var reservations))
             throw Unavailable("Requested capacity violates the phase-derived occupancy or issue-interval reservation constraints.");
-        if (sized)
-        {
-            var pools = plan.ChannelPools();
-            if (pools.Length != 2 || pools[0].Capacity != addCount || pools[1].Capacity != mulCount)
-                throw Unavailable("Requested addN,mulM capacity cannot be represented by the bound physical channels.");
-            foreach (var pool in pools)
-                if (pool.PeakConcurrentIssues > pool.Capacity)
-                    throw Unavailable($"Requested {pool.Opcode} capacity {pool.Capacity} is below the maximum simultaneous issue demand {pool.PeakConcurrentIssues}.");
-        }
+        if (!plan.MatchesChannelPolicy())
+            throw Unavailable("Requested addN,mulM capacity cannot be represented by the bound physical channels.");
         return WithDemand(plan);
     }
 

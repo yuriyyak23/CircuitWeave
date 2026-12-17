@@ -91,6 +91,8 @@ public sealed class HardwareCompiler
         CompilerStageStore store, string? birCheckpoint = null, CancellationToken token = default, bool emitRtl = false,
         IReadOnlyList<string>? capacities = null, RamCapacitySearch? search = null, RamPhysicalBudget? budget = null)
     {
+        if (budget is not null && emitRtl)
+            throw new InvalidDataException("Budget-constrained exploration stops at HWIR.");
         if (budget is { Add: < 0 } or { Mul: < 0 }) throw new ArgumentOutOfRangeException(nameof(budget));
         token.ThrowIfCancellationRequested();
         if (capacities is { Count: > RamCapacitySearch.MaximumPairs })

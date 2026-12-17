@@ -118,7 +118,7 @@ internal sealed partial class CSharpHlsCompileService
 
     internal static async Task<CSharpHlsCompileResponse> CompileAsync(CSharpHlsCompileInput input, CancellationToken token)
     {
-        token.ThrowIfCancellationRequested();
+        if (token.IsCancellationRequested) return Cancelled();
         var optional = new Dictionary<string, string>(input.Options, StringComparer.Ordinal);
         if (optional.Keys.Any(key => key is not ("--generator-attestation-public-key" or "--generator-attestation-public-key-sha256" or
                     "--generator-attestation-key-id" or "--producer-image-sha256" or "--producer-source-snapshot-sha256" or
@@ -130,14 +130,20 @@ internal sealed partial class CSharpHlsCompileService
             var response = await new CSharpHlsCompileService(token).ExecuteAsync(input, optional).ConfigureAwait(false);
             if (response.Outcome == CompilerOutcome.CandidateOnly &&
                 response.Publication != (optional.ContainsKey("--stop-after") ? PublicationOutcome.NotRun : PublicationOutcome.Committed))
-                throw new InvalidDataException("The requested execution scope and publication outcome disagree.");
+                return new(CompilerOutcome.Refused, JsonSerializer.Serialize(new
+                {
+                    status = "Refused", code = "CWHLS2003", publication = response.Publication.ToString(),
+                    message = "The requested execution scope and publication outcome disagree."
+                }), true, response.Publication);
             return response;
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
-            return new(CompilerOutcome.Cancelled, JsonSerializer.Serialize(new
-                { status = "Cancelled", publication = "NotRun", verification = "NotRun" }), true);
+            return Cancelled();
         }
+
+        static CSharpHlsCompileResponse Cancelled() => new(CompilerOutcome.Cancelled, JsonSerializer.Serialize(new
+            { status = "Cancelled", publication = "NotRun", verification = "NotRun" }), true);
     }
 
     private static async Task<byte[]> ReadRequestAsync(string path, CancellationToken token, int maximum = CSharpHlsRequestReaderV2.MaxRequestBytes)
