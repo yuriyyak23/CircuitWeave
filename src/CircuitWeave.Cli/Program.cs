@@ -13,13 +13,15 @@ public static class Program
 {
     public static async Task<int> Main(string[] args)
     {
-        if (args is ["csharp-hls", "ram-capabilities", "--result-format", "ram-structural-v1"])
+        if (args is ["csharp-hls", "ram-capabilities", "--result-format", var format] &&
+            format is "ram-structural-v1" or "ram-structural-v2")
         {
+            string version = format == "ram-structural-v2" ? "v2" : "v1";
             Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
             {
-                schema = "circuitweave.ram-structural-capabilities/v1",
-                resultSchema = "circuitweave.ram-structural-exploration/v1",
-                resultFormat = "ram-structural-v1", stopAfter = "hwir", maximumBytes = 8 * 1024 * 1024,
+                schema = $"circuitweave.ram-structural-capabilities/{version}",
+                resultSchema = $"circuitweave.ram-structural-exploration/{version}",
+                resultFormat = format, stopAfter = "hwir", maximumBytes = 8 * 1024 * 1024,
                 maximumPairs = RamCapacitySearch.MaximumPairs, budgetPublication = false
             }));
             return 0;

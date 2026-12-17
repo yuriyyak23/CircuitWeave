@@ -140,7 +140,7 @@ internal static class RamAllocationPlanner
         }
         if (candidates.Count < 2)
             throw Unavailable("Requested capacity cannot be met because fewer than two matching operations occur in the BIR.");
-        if (candidates.Values.GroupBy(c => c.Opcode).Any(g => g.Select(c => (c.Type.Width, c.Type.IsSigned)).Distinct().Count() != 1))
+        if (sized && candidates.Values.GroupBy(c => c.Opcode).Any(g => g.Select(c => (c.Type.Width, c.Type.IsSigned)).Distinct().Count() != 1))
             throw Unavailable("Requested capacity cannot be met because matching operations have incompatible width or signedness.");
 
         if (opcode == "mul3" && candidates.Values.Any(c => c.Type.Width is not (32 or 64)))
@@ -163,12 +163,13 @@ internal static class RamAllocationPlanner
         if (retained is null)
         {
             // One operation per phase per unit. Cross-unit paths follow the order above.
-            foreach (var resource in candidates.Values.GroupBy(c => c.Opcode).OrderBy(g => g.Key, StringComparer.Ordinal))
+            foreach (var resource in candidates.Values.GroupBy(c => (c.Opcode, c.Type.Width, c.Type.IsSigned))
+                .OrderBy(g => g.Key.Opcode, StringComparer.Ordinal).ThenBy(g => g.Key.Width).ThenBy(g => g.Key.IsSigned))
             {
                 var rows = resource.GroupBy(c => c.Use.Phase).OrderBy(g => g.Key)
                     .Select(g => g.ToArray()).ToArray();
                 int available = rows.Max(row => row.Length);
-                int width = sized ? (resource.Key == "add" ? addCount : mulCount) : available;
+                int width = sized ? (resource.Key.Opcode == "add" ? addCount : mulCount) : available;
                 if (width > available)
                     throw Unavailable("Requested channel capacity exceeds simultaneous operations in the BIR.");
                 var before = (selected, dependencies, count: groups.Count);
@@ -193,7 +194,7 @@ internal static class RamAllocationPlanner
                 {
                     groups.RemoveRange(before.count, groups.Count - before.count);
                     if (!Distribute(false) && !Distribute(true))
-                        throw Unavailable("Bounded channel search exhausted both issue orders without a valid binding.");
+                        throw new RamCapacityUnavailableException("Bounded channel search exhausted both issue orders without a valid binding.", searchExhausted: true);
 
                     bool Distribute(bool reverse)
                     {
@@ -234,7 +235,8 @@ internal static class RamAllocationPlanner
                 {
                     if (use?.Result is null || !candidates.TryGetValue(use.Result, out var c) ||
                         !Independent(c) ||
-                        group.Count > 0 && (group[^1].Use.Phase >= c.Use.Phase || group[0].Opcode != c.Opcode)) throw Invalid();
+                        group.Count > 0 && (group[^1].Use.Phase >= c.Use.Phase || group[0].Opcode != c.Opcode ||
+                            group[0].Type.Width != c.Type.Width || group[0].Type.IsSigned != c.Type.IsSigned)) throw Invalid();
                     SelectCandidate(c);
                     group.Add(c);
                 }

@@ -186,7 +186,9 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
             throw new InvalidDataException("Invalid temporal RAM unit opcode.");
         var semantic = new CompilerStageGraph([]).Add(CompilerStep.Semantic, new
         {
-            Contract = "circuitweave.memory-bir-checkpoint/v1", snapshotSha256, requestSha256, frozen
+            Contract = "circuitweave.memory-bir-checkpoint/v1",
+            // Helper joins and receiver aliases change extraction for the same source bytes.
+            SemanticRevision = 2, snapshotSha256, requestSha256, frozen
         });
         CompilerStageGraph Graph(byte[] payload) => semantic.Add(CompilerStep.Bir,
             new { Profile = "bounded-ram-or-transaction-fsm/v1", Sha256 = Convert.ToHexStringLower(SHA256.HashData(payload)) },
@@ -244,11 +246,13 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
                     ? discoveredBir
                     : store.Open(birAddress, ct) : default;
             byte[] bir;
+            CompilerStageGraph graph;
 
             if (birAddress is not null)
             {
                 bir = birEntry.Payload;
-                RequireGraph(birEntry.Graph, Graph(bir));
+                graph = Graph(bir);
+                RequireGraph(birEntry.Graph, graph);
             }
             else
             {
@@ -259,9 +263,9 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
                 bir = extracted.Bir ?? throw new InvalidDataException("Memory frontend omitted typed BIR.");
                 if (extracted.Validation.Validated is not null)
                     throw new InvalidDataException("Memory BIR extraction returned a materialized design.");
+                graph = Graph(bir);
             }
 
-            var graph = Graph(bir);
             string? birSha256 = frontend.GetMemoryBirSha256(frozen, bir, ct);
             var reference = birSha256 is null ? null : frontend.OpenTransaction(frozen, bir, birSha256, ct);
             if (reference is not null && (reference.BirSha256 != birSha256 || reference.NextBlock is not null ||
@@ -289,8 +293,9 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
                 {
                     var previous = OpenHwir(savedHwir, ct).Validated!;
                     Interlocked.Increment(ref replays);
-                var replay = frontend.MaterializeTransaction(frozen, bir, checkedPlan, ct);
-                    if (!replay.Accepted || replay.Validated?.CanonicalDigest != previous.CanonicalDigest ||
+                    var replay = frontend.MaterializeTransaction(frozen, bir, checkedPlan, ct);
+                    RequireReplay(replay, previous, savedHwir);
+                    if (
                         previous.Design.Toolchain.HardwareLanguageProfile != HwClockedProfiles.TransactionFsm ||
                         !RamArchitectureMetrics.MatchesPlan(previous.Design.Modules.Single(), checkedPlan))
                         throw new InvalidDataException("Retained HWIR differs from its allocation.");
@@ -362,18 +367,17 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
                     ? HwClockedProfiles.TransactionFsm : HwClockedProfiles.BoundedRam1R1W))
                 throw new InvalidDataException("Memory HWIR differs from the selected architecture.");
             // Replay the admitted BIR and plan to verify every data, guard and commit edge.
-            if (savedHwir is not null && allocation is not null)
+            if (savedHwir is not null)
             {
                 Interlocked.Increment(ref replays);
-                var replay = frontend.MaterializeTransaction(frozen, bir, allocation, ct);
-                if (!replay.Accepted || replay.Validated?.CanonicalDigest != design.CanonicalDigest)
-                    throw new InvalidDataException("Retained transaction wiring differs from the admitted BIR and allocation.");
+                var replay = allocation is null ? frontend.MaterializeMemoryBir(frozen, bir, ct, temporalUnit) :
+                    frontend.MaterializeTransaction(frozen, bir, allocation, ct);
+                RequireReplay(replay, design, savedHwir);
             }
             if (allocation is not null && !RamArchitectureMetrics.MatchesPlan(design.Design.Modules.Single(), allocation))
                 throw new InvalidDataException("Memory HWIR omitted or changed its selected temporal shared units.");
-            var codec = new CanonicalHwirSerializer();
             var module = design.Design.Modules.Single();
-            var hwir = new HwirEntry(HwirSchema, architectureAddress, codec.Serialize(design),
+            var hwir = savedHwir ?? new HwirEntry(HwirSchema, architectureAddress, new CanonicalHwirSerializer().Serialize(design),
                 module.Ports.Select(p => p.Name).ToArray(), module.Nodes.Select(n => n.Id).ToArray());
             graph = graph.Add(CompilerStep.Hwir, new { Schema = HwirSchema, design.CanonicalDigest, hwir.Ports, hwir.Nodes },
                 CompilerStep.Architecture);
@@ -412,6 +416,17 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
             pair.First.Step != pair.Second.Step || pair.First.Digest != pair.Second.Digest ||
             !pair.First.Dependencies.SequenceEqual(pair.Second.Dependencies)))
             throw new InvalidDataException("Memory checkpoint differs from the admitted inputs or stage dependencies.");
+    }
+
+    private static void RequireReplay(HwValidationResult replay, HwValidatedDesign reopened, HwirEntry entry)
+    {
+        // Canonicalization sorts declarations. Positional interface and node order
+        // are retained separately and must match the admitted materialization too.
+        if (!replay.Accepted || replay.Validated is not { } expected ||
+            expected.CanonicalDigest != reopened.CanonicalDigest || expected.Design.Modules is not [var module] ||
+            !module.Ports.Select(p => p.Name).SequenceEqual(entry.Ports, StringComparer.Ordinal) ||
+            !module.Nodes.Select(n => n.Id).SequenceEqual(entry.Nodes, StringComparer.Ordinal))
+            throw new InvalidDataException("Retained memory wiring or declaration order differs from its admitted BIR and architecture.");
     }
 
     private static HwValidationResult OpenHwir(HwirEntry entry, CancellationToken token)

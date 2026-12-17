@@ -125,8 +125,9 @@ internal static class CSharpHlsPublicationService
         string workspace, string requestSha256, string companionSha256, string hwirArtifactId, string hwirSha256,
         HlsProfileResult profile, Guid invocation, Func<CSharpHlsCompilationResult, TResult> prepare, CancellationToken token = default)
     {
-        if (publication.SourceDigest is not { Length: 64 } snapshot ||
-            requestSha256.Length != 64 || !requestSha256.All(Uri.IsHexDigit))
+        if (publication.SourceDigest is not { } snapshot || !CSharpHlsRequestDigest(snapshot) ||
+            !CSharpHlsRequestDigest(requestSha256) || !CSharpHlsRequestDigest(hwirSha256) ||
+            !CSharpHlsRequestDigest(companionSha256) || invocation == Guid.Empty)
             throw new InvalidDataException("Missing compilation identity.");
         var indexArtifact = publication.Supplements?.SingleOrDefault(a => a.Id == "csharp-hls-design-index");
         var index = indexArtifact is null ? null : CSharpHlsDesignIndexCodecV1.Parse(indexArtifact.Bytes);
@@ -134,7 +135,6 @@ internal static class CSharpHlsPublicationService
         return new StudioSnapshotPublisher().PublishWithResultAsync(publication, Path.GetFullPath(workspace),
             (receipt, artifacts) =>
             {
-                if (invocation == Guid.Empty) throw new InvalidDataException("Missing compiler invocation.");
                 var domain = new CompilationResult<HlsProfileResult>(
                     invocation, requestSha256, snapshot, hwirSha256,
                     CompilerOutcome.CandidateOnly, [.. publication.ValidatedDesign.Diagnostics],
@@ -151,6 +151,9 @@ internal static class CSharpHlsPublicationService
                 return prepare(result);
             }, token);
     }
+
+    private static bool CSharpHlsRequestDigest(string? pin) =>
+        pin is { Length: 64 } && pin.All(Uri.IsHexDigit);
 
     private static void VerifyIndex(CSharpHlsCompilationResult result, CSharpHlsDesignIndexV1 index,
         string indexSha256, string companionSha256, string hwirArtifactId)

@@ -198,7 +198,7 @@ internal sealed partial class CSharpHlsCompileService
     {
         string? format = optional.GetValueOrDefault("--result-format");
         bool unifiedResult = format == "compilation-v1";
-        bool structuralReport = format == "ram-structural-v1";
+        bool structuralReport = format is "ram-structural-v1" or "ram-structural-v2";
         if (structuralReport ? optional.GetValueOrDefault("--architecture") != "ram-variants" ||
             optional.GetValueOrDefault("--stop-after") != "hwir" : format is not (null or "compilation-v1"))
         {
@@ -406,7 +406,21 @@ internal sealed partial class CSharpHlsCompileService
                     {
                         var reportPayload = await domain.ExploreRamStructureAsync(memory, checkpointStore!,
                             stageResume?.ToLowerInvariant(), _token, capacities, capacitySearch, requestedBudget).ConfigureAwait(false);
-                        byte[] reportBytes = JsonSerializer.SerializeToUtf8Bytes(reportPayload,
+                        object wireReport = format == "ram-structural-v2" ? new
+                        {
+                            schema = "circuitweave.ram-structural-exploration/v2",
+                            status = reportPayload.Outcome.Disposition.ToString(),
+                            reportPayload.RequestSha256, reportPayload.SnapshotSha256, reportPayload.BirCheckpointSha256,
+                            reportPayload.BirSha256, reportPayload.Search, reportPayload.RequestedSelections, reportPayload.Budget,
+                            reportPayload.Loop, reportPayload.Banks, reportPayload.Fields, reportPayload.Variants,
+                            reportPayload.StructuralRows, reportPayload.Pareto, reportPayload.Objectives,
+                            rejected = reportPayload.Infeasible.Select(row => new
+                            {
+                                row.Selection, row.Reason, reasonCode = row.SearchReason, row.Required, row.Available, row.IsLowerBound
+                            }),
+                            reportPayload.EvidenceScope, reportPayload.BudgetScope, reportPayload.Verification, reportPayload.Publication
+                        } : reportPayload;
+                        byte[] reportBytes = JsonSerializer.SerializeToUtf8Bytes(wireReport,
                             new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
                         if (reportBytes.Length > 8 * 1024 * 1024)
                             throw new InvalidDataException("Structural RAM report exceeds its 8 MiB envelope.");

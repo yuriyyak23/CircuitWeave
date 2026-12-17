@@ -211,4 +211,11 @@ public sealed record RamChannelPool(string? Opcode, int Width, bool Signed, int 
     int PeakConcurrentIssues, ImmutableArray<string> ChannelIds);
 
 /// <summary>A fresh explicit capacity policy could not be bound to the admitted BIR.</summary>
-public sealed class RamCapacityUnavailableException(string message) : InvalidOperationException(message);
+public sealed class RamCapacityUnavailableException : InvalidOperationException
+{
+    public RamCapacityUnavailableException(string message) : this(message, false) { }
+    public RamCapacityUnavailableException(string message, bool searchExhausted) : base(message) =>
+        SearchExhausted = searchExhausted;
+
+    public bool SearchExhausted { get; }
+}

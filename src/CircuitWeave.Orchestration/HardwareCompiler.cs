@@ -151,7 +151,7 @@ public sealed class HardwareCompiler
             catch (RamCapacityUnavailableException unavailable) when (allowMissingBase || budget is not null || search is not null &&
                 RamAllocationPlan.TryChannelCounts(opcode, out _, out _))
             {
-                rejected.Add(new(selection, unavailable.Message, null));
+                rejected.Add(new(selection, unavailable.Message, null) { SearchExhausted = unavailable.SearchExhausted });
                 continue;
             }
             if (saved.BirCheckpointSha256 != birCheckpoint || saved.BirSha256 != bir ||

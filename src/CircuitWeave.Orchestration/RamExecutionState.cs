@@ -50,13 +50,18 @@ public sealed class RamExecutionState
         }
         if (!reference.FieldLayouts.IsDefaultOrEmpty)
         {
-            if (reference.FieldLayouts.Length != reference.FieldOrdinals.Count) throw Invalid();
+            if (reference.FieldLayouts.Length != reference.FieldOrdinals.Count ||
+                reference.FieldLayouts.Select(f => f?.Target).Distinct(StringComparer.Ordinal).Count() != reference.FieldLayouts.Length) throw Invalid();
             foreach (var field in reference.FieldLayouts)
-                if (!reference.FieldOrdinals.TryGetValue(field.Target, out int ordinal) || ordinal != field.Ordinal ||
+                if (field is null || field.Target is null || !reference.FieldOrdinals.TryGetValue(field.Target, out int ordinal) || ordinal != field.Ordinal ||
                     !Matches($"cw_state_{ordinal}", new HwBitVectorType(field.Width,
                         field.Signed ? HwSignedness.Signed : HwSignedness.Unsigned), field.InitialBits)) throw Invalid();
         }
-        if (!reference.BankLayouts.IsDefaultOrEmpty && reference.BankLayouts.Length != plan.Banks.Length) throw Invalid();
+        if (!reference.BankLayouts.IsDefaultOrEmpty &&
+            (reference.BankLayouts.Length != plan.Banks.Length ||
+             reference.BankLayouts.Any(b => b is null || string.IsNullOrWhiteSpace(b.BackingRegion) || b.Accesses.IsDefault) ||
+             reference.BankLayouts.Select(b => b.BackingRegion).Distinct(StringComparer.Ordinal).Count() != plan.Banks.Length))
+            throw Invalid();
         foreach (var bank in plan.Banks)
         {
             if (!reference.Banks.TryGetValue(bank.Target, out var snapshot) || snapshot.Writes != 0 ||

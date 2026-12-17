@@ -137,7 +137,11 @@ internal sealed class TransactionLocalReceivers
         void CollectMethod(IMethodSymbol method, ITypeSymbol? owner, int depth)
         {
             token.ThrowIfCancellationRequested();
-            if (depth >= 8 || active.Contains(method) || !BoundType(owner) ||
+            if (active.Contains(method)) throw new InvalidDataException("Recursive RAM receiver helper call.");
+            if (depth >= 8) throw new InvalidDataException("RAM receiver helper call depth exceeds eight methods.");
+            if (method.IsVirtual || method.IsOverride || method.IsAbstract)
+                throw new InvalidDataException("Dynamic dispatch is unsupported for RAM receiver helpers.");
+            if (!BoundType(owner) ||
                 !SymbolEqualityComparer.Default.Equals(method.ContainingType, owner)) throw Invalid();
             if (result.Updates.ContainsKey(method)) return;
             if (result.Updates.Count >= 64) throw Invalid();
@@ -152,10 +156,12 @@ internal sealed class TransactionLocalReceivers
             var model = compilation.GetSemanticModel(site.SyntaxTree);
             if (!SymbolEqualityComparer.Default.Equals(model.GetDeclaredSymbol(syntax, token), method) ||
                 model.GetOperation(syntax, token) is not IMethodBodyOperation { BlockBody: { } block }) throw Invalid();
+            var aliases = new HashSet<ILocalSymbol>(SymbolEqualityComparer.Default);
             bool ObjectReference(IOperation? value) => value switch
             {
                 IInstanceReferenceOperation { ReferenceKind: InstanceReferenceKind.ContainingTypeInstance } =>
                     SymbolEqualityComparer.Default.Equals(value.Type, owner),
+                ILocalReferenceOperation l => aliases.Contains(l.Local),
                 IParameterReferenceOperation p => BoundType(p.Type) &&
                     SymbolEqualityComparer.Default.Equals(p.Parameter.ContainingSymbol, method),
                 _ => false
@@ -165,6 +171,13 @@ internal sealed class TransactionLocalReceivers
             foreach (var operation in block.DescendantsAndSelf())
             {
                 token.ThrowIfCancellationRequested();
+                if (operation is IVariableDeclaratorOperation alias && BoundType(alias.Symbol.Type))
+                {
+                    if (alias.Symbol.RefKind != RefKind.None || !ObjectReference(alias.Initializer?.Value) ||
+                        !SymbolEqualityComparer.Default.Equals(alias.Symbol.Type, alias.Initializer!.Value.Type))
+                        throw Invalid();
+                    aliases.Add(alias.Symbol);
+                }
                 // Branch-local scalar graphs are speculated before Select. Faulting operations require
                 // explicit guarded control lowering and remain outside this bounded profile.
                 if (operation is IBinaryOperation { OperatorKind: BinaryOperatorKind.Divide or BinaryOperatorKind.Remainder } ||

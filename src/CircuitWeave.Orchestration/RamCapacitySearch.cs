@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Collections.Immutable;
 
 namespace CircuitWeave.Orchestration;
 
@@ -86,20 +87,62 @@ public sealed record RamPhysicalBudget(int Add, int Mul)
 public sealed record RamInfeasibleSelection(string Selection, string Reason, RamPhysicalBudget? Required)
 {
     public RamPhysicalBudget? Available { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string SearchReason => SearchExhausted ? "searchExhausted" : ReasonCode;
+
     public string ReasonCode => Required is null ? "channelUnavailable" :
         IsLowerBound ? "plannedMinimumExceeded" : "hwirBudgetExceeded";
     public bool IsLowerBound { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool SearchExhausted { get; init; }
 }
+
+/// <summary>Aggregate interpretation of a bounded structural search. It describes the
+/// observed search result and never claims proof of global infeasibility.</summary>
+public enum RamSearchDisposition
+{
+    CandidateFound,
+    ChannelUnavailable,
+    LowerBoundExceeded,
+    MeasuredBudgetExceeded,
+    SearchExhausted,
+    MixedRejections
+}
+
+public sealed record RamSearchOutcome(RamSearchDisposition Disposition,
+    System.Collections.Immutable.ImmutableArray<string> ReasonCodes);
+
 public sealed record RamVariantSearchResult(
     System.Collections.Immutable.ImmutableArray<RamVariantCheckpoint> Variants,
     System.Collections.Immutable.ImmutableArray<RamInfeasibleSelection> Infeasible,
     RamPhysicalBudget? RequestedBudget)
 {
     [System.Text.Json.Serialization.JsonIgnore]
+    public RamSearchOutcome Outcome => RamSearchOutcomeClassifier.Classify(Variants, Infeasible);
+    [System.Text.Json.Serialization.JsonIgnore]
     public RamExplorationReport? Report { get; internal init; }
     public string? BirCheckpointSha256 { get; init; }
     public string? BirSha256 { get; init; }
     public System.Collections.Immutable.ImmutableArray<RamOperatorUsage> Achieved { get; init; } = [];
+}
+
+public static class RamSearchOutcomeClassifier
+{
+    public static RamSearchOutcome Classify(
+        System.Collections.Immutable.ImmutableArray<RamVariantCheckpoint> variants,
+        System.Collections.Immutable.ImmutableArray<RamInfeasibleSelection> infeasible)
+    {
+        var reasons = infeasible.Select(item => item.SearchReason)
+            .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToImmutableArray();
+        var disposition = !variants.IsEmpty ? RamSearchDisposition.CandidateFound :
+            reasons.Contains("searchExhausted", StringComparer.Ordinal) ? RamSearchDisposition.SearchExhausted :
+            reasons.Length > 1 ? RamSearchDisposition.MixedRejections :
+            reasons.Contains("channelUnavailable", StringComparer.Ordinal) ? RamSearchDisposition.ChannelUnavailable :
+            reasons.Contains("plannedMinimumExceeded", StringComparer.Ordinal) ? RamSearchDisposition.LowerBoundExceeded :
+            reasons.Contains("hwirBudgetExceeded", StringComparer.Ordinal) ? RamSearchDisposition.MeasuredBudgetExceeded :
+            RamSearchDisposition.SearchExhausted;
+        return new(disposition, reasons);
+    }
 }
 
 public sealed record RamOperatorUsage(string Selection, RamPhysicalBudget Operators);

@@ -67,11 +67,22 @@ internal static class RamFsmTemporalAllocation
         {
             token.ThrowIfCancellationRequested();
             if (outputs.ContainsKey(id)) continue;
-            if (!physical.TryGetValue(id, out var current) || current.GetType() != prior.GetType() ||
-                prior is HwRegisterNode register && current is HwRegisterNode loweredRegister &&
-                    register with { NextValue = loweredRegister.NextValue } != loweredRegister ||
+            if (!physical.TryGetValue(id, out var current) ||
                 !Inputs(prior).Select(wire => outputs.GetValueOrDefault(wire, wire)).SequenceEqual(Inputs(current)))
                 throw Invalid();
+
+            // Only these input edges can change. Check the rest of each surviving
+            // node, including opcode, overflow, fault semantics and constant bits.
+            HwNode expected = (prior, current) switch
+            {
+                (HwOperationNode p, HwOperationNode n) => p with { Operands = n.Operands },
+                (HwMuxNode p, HwMuxNode n) => p with { Condition = n.Condition, WhenTrue = n.WhenTrue, WhenFalse = n.WhenFalse },
+                (HwRegisterNode p, HwRegisterNode n) => p with { NextValue = n.NextValue },
+                (HwRomReadNode p, HwRomReadNode n) => p with { Address = n.Address },
+                (HwOutputDriveNode p, HwOutputDriveNode n) => p with { Value = n.Value },
+                _ => prior
+            };
+            if (expected != current) throw Invalid();
         }
     }
 

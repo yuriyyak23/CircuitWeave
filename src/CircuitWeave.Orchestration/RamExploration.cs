@@ -29,6 +29,8 @@ public sealed record RamExplorationReport(string RequestSha256, string SnapshotS
 {
     public string Schema => "circuitweave.ram-structural-exploration/v1";
     public string Status => Variants.IsEmpty ? "Infeasible" : "CandidateOnly";
+    [System.Text.Json.Serialization.JsonIgnore]
+    public RamSearchOutcome Outcome => RamSearchOutcomeClassifier.Classify(Variants, Infeasible);
     public string EvidenceScope => "StructuralHwirAndDeclaredTiming";
     public string BudgetScope => RamExplorationCapabilities.Current.BudgetScope;
     public string Verification => "NotRun";

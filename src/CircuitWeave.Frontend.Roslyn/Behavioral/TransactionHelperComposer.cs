@@ -98,10 +98,12 @@ internal sealed class TransactionHelperComposer(TransactionLocalReceivers receiv
                 else arguments.Add(formal, lowerArgument(actual.Value));
             }
             active.Add(call.TargetMethod);
+            var objectLocals = new Dictionary<ILocalSymbol, Dictionary<string, int>>(SymbolEqualityComparer.Default);
             Dictionary<string, int> Storage(IOperation? op) => op switch
             {
                 IInstanceReferenceOperation { ReferenceKind: InstanceReferenceKind.ContainingTypeInstance } => self,
                 IParameterReferenceOperation p when objects.TryGetValue(p.Parameter, out var slots) => slots,
+                ILocalReferenceOperation l when objectLocals.TryGetValue(l.Local, out var slots) => slots,
                 _ => throw Invalid()
             };
             var memoryLocals = new Dictionary<ILocalSymbol, IParameterSymbol>(SymbolEqualityComparer.Default);
@@ -139,7 +141,7 @@ internal sealed class TransactionHelperComposer(TransactionLocalReceivers receiv
                     var flow = Statement(ordered[i]);
                     if (flow.Returned) return flow;
                 }
-                return (call.TargetMethod.ReturnsVoid, null);
+                return (false, null);
             }
             (bool Returned, string? Value) Statement(IOperation statement, IReadOnlyList<IOperation>? continuation = null)
             {
@@ -156,20 +158,35 @@ internal sealed class TransactionHelperComposer(TransactionLocalReceivers receiv
                         string condition = Lower(branch.Condition);
                         var before = fields.ToArray();
                         var priorLocals = new Dictionary<ILocalSymbol, string>(locals, SymbolEqualityComparer.Default);
-                        var left = OnPath(condition, true, branch, () => Execute(new[] { yes }.Concat(continuation ?? [])));
+                        // A returning arm needs its own guarded suffix. Otherwise the branch
+                        // joins here and its fallthrough is lowered once after the merge.
+                        bool hasReturn = branch.DescendantsAndSelf().Any(op => op is IReturnOperation);
+                        var suffix = hasReturn ? continuation ?? [] : Array.Empty<IOperation>();
+                        var left = OnPath(condition, true, branch, () => Execute(new[] { yes }.Concat(suffix)));
                         var leftFields = fields.ToArray();
                         var leftLocals = new Dictionary<ILocalSymbol, string>(locals, SymbolEqualityComparer.Default);
                         Array.Copy(before, fields, fields.Length);
                         locals.Clear();
                         foreach (var pair in priorLocals) locals.Add(pair.Key, pair.Value);
-                        var right = OnPath(condition, false, branch, () => Execute((branch.WhenFalse is { } no ? new[] { no } : Array.Empty<IOperation>()).Concat(continuation ?? [])));
-                        if (left.Returned != right.Item1) throw Invalid();
+                        var right = OnPath(condition, false, branch, () => Execute((branch.WhenFalse is { } no ? new[] { no } : Array.Empty<IOperation>()).Concat(suffix)));
+                        // Falling off a void helper and an explicit return are equivalent
+                        // after the complete suffix has been consumed.
+                        if (left.Returned != right.Returned && !call.TargetMethod.ReturnsVoid) throw Invalid();
                         Merge(condition, leftFields, fields.ToArray(), branch);
                         foreach (var pair in priorLocals)
                             locals[pair.Key] = Select(condition, leftLocals[pair.Key], locals[pair.Key], pair.Key.Type, branch);
-                        return (left.Returned, left.Value is null && right.Item2 is null ? null :
-                            Select(condition, left.Value ?? throw Invalid(), right.Item2 ?? throw Invalid(), call.TargetMethod.ReturnType, branch));
+                        if (left.Returned || right.Returned)
+                            return (true, left.Value is null && right.Item2 is null ? null :
+                                Select(condition, left.Value ?? throw Invalid(), right.Item2 ?? throw Invalid(), call.TargetMethod.ReturnType, branch));
+
+                        return !hasReturn && continuation is { Count: > 0 }
+                            ? Execute(continuation)
+                            : (false, null);
                     }
+                    case IVariableDeclaratorOperation { Symbol.RefKind: RefKind.None, Symbol.Type.TypeKind: TypeKind.Class,
+                        Initializer.Value: { } receiver } alias:
+                        objectLocals[alias.Symbol] = Storage(receiver);
+                        return (false, null);
                     case IVariableDeclaratorOperation { Symbol.RefKind: RefKind.None, Symbol.Type: IArrayTypeSymbol,
                         Initializer.Value: { } source } alias:
                         memoryLocals[alias.Symbol] = Memory(source);
