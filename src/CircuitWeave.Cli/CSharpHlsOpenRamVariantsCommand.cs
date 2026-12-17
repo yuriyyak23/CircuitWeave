@@ -30,7 +30,9 @@ internal static class CSharpHlsOpenRamVariantsCommand
                 {
                     schema = "circuitweave.ram-variant-comparison/v1", status = "Compared",
                     manifest = path, manifestSha256 = pin, requestSha256 = request, snapshotSha256 = snapshot,
-                    birSha256 = bir, birCheckpointSha256 = checkpoint, variants = comparisons
+                    birSha256 = bir, birCheckpointSha256 = checkpoint,
+                    variants = comparisons.Select(row => row.Report).ToArray(),
+                    pareto = Pareto(comparisons)
                 }, Wire));
                 return 0;
             }
@@ -58,7 +60,7 @@ internal static class CSharpHlsOpenRamVariantsCommand
         Validate(Path.GetDirectoryName(path)!, document.RootElement, true, token);
     }
 
-    private static (string Request, string Snapshot, string Bir, string Checkpoint, List<object> Rows)
+    private static (string Request, string Snapshot, string Bir, string Checkpoint, List<ComparisonRow> Rows)
         Validate(string workspace, JsonElement set, bool compare, CancellationToken token)
     {
         bool current = Text(set, "schema") == CurrentSchema;
@@ -85,7 +87,7 @@ internal static class CSharpHlsOpenRamVariantsCommand
         Require(variants.Length == selections.Length && publications.Length == selections.Length);
         string bir = Pin(variants[0], "birSha256"), checkpoint = Pin(variants[0], "birCheckpointSha256");
         JsonElement? commonLoop = null;
-        var comparisons = new List<object>(selections.Length);
+        var comparisons = new List<ComparisonRow>(selections.Length);
         for (int i = 0; i < selections.Length; i++)
         {
             token.ThrowIfCancellationRequested();
@@ -179,7 +181,7 @@ internal static class CSharpHlsOpenRamVariantsCommand
     private static T Read<T>(JsonElement element) where T : class =>
         element.Deserialize<T>(Wire) ?? throw new InvalidDataException("Incomplete RAM comparison evidence.");
 
-    private static object CompareVariant(string selection, JsonElement variant, JsonElement allocation,
+    private static ComparisonRow CompareVariant(string selection, JsonElement variant, JsonElement allocation,
         JsonElement certificate, byte[] hwirBytes, string bir, string hwir, string? opcode)
     {
         var plan = Read<RamAllocationPlan>(allocation.GetProperty("allocation"));
@@ -209,13 +211,16 @@ internal static class CSharpHlsOpenRamVariantsCommand
             transaction.MaximumEnabledEdges == physicalBound &&
             timing.LatencyCycles == physicalBound && timing.InitiationInterval == physicalBound);
 
-        return new
+        int muxes = module.Nodes.OfType<HwMuxNode>().Count();
+        int[] costs = [module.Nodes.Count, metrics.Operations, metrics.Registers, muxes,
+            physicalBound, timing.InitiationInterval];
+        return new(selection, costs, new
         {
             selection, architectureCheckpointSha256 = Pin(variant, "architectureCheckpointSha256"),
             hwirCheckpointSha256 = Pin(variant, "hwirCheckpointSha256"),
             hwirSha256 = hwir, rtlSha256 = Pin(variant, "rtlSha256"), metrics,
             hwirNodes = module.Nodes.Count,
-            muxes = module.Nodes.OfType<HwMuxNode>().Count(),
+            muxes,
             physicalPhases = plan.PhysicalPhaseCount(),
             transactionTiming = new
             {
@@ -232,7 +237,29 @@ internal static class CSharpHlsOpenRamVariantsCommand
                 u.Id, opcode = u.Opcode ?? plan.Opcode, u.Width, u.Signed,
                 timing = u.Timing
             }).ToArray()
-        };
+        });
+    }
+
+    private sealed record ComparisonRow(string Selection, int[] Costs, object Report);
+
+    private static object Pareto(IReadOnlyList<ComparisonRow> rows) => new
+    {
+        objectives = new[] { "hwirNodes", "operations", "registers", "muxes",
+            "maximumEnabledEdges", "declaredInitiationIntervalCeilingEnabledEdges" },
+        direction = "Minimize",
+        selections = rows.Where(row => !rows.Any(other => Dominates(other, row)))
+            .Select(row => row.Selection).ToArray()
+    };
+
+    private static bool Dominates(ComparisonRow candidate, ComparisonRow other)
+    {
+        bool strictlyBetter = false;
+        for (int i = 0; i < candidate.Costs.Length; i++)
+        {
+            if (candidate.Costs[i] > other.Costs[i]) return false;
+            strictlyBetter |= candidate.Costs[i] < other.Costs[i];
+        }
+        return strictlyBetter;
     }
 
     private static void Bind(JsonElement row, string request, string snapshot, string hwir, string rtl, bool checkRtl = true) =>
