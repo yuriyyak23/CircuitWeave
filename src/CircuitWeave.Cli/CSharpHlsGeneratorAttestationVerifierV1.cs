@@ -53,14 +53,16 @@ internal static class CSharpHlsGeneratorAttestationVerifierV1
     }
 
     public static bool HasUnconfirmedAnalyzerOutputs(CSharpHlsSnapshotV1 snapshot,
-        CSharpHlsGeneratorAttestationTrustV1? trust, bool pinnedCapture = true)
+        CSharpHlsGeneratorAttestationTrustV1? trust, bool pinnedCapture = true, CancellationToken token = default)
     {
         try
         {
+            token.ThrowIfCancellationRequested();
             if (snapshot is null || pinnedCapture && !HasExactReceiptCoverage(snapshot)) return true;
             byte[]? key = trust?.PublicKeyPem is { Length: > 0 and <= 16384 } bytes ? bytes.ToArray() : null;
             foreach (var node in Nodes(snapshot))
             {
+                token.ThrowIfCancellationRequested();
                 if (node.Attestation is not { } signed)
                 {
                     if (node.Inputs?.Analyzers is { Count: > 0 } && node.Outputs is not { Count: > 0 }) return true;
@@ -86,15 +88,17 @@ internal static class CSharpHlsGeneratorAttestationVerifierV1
                 if (observation.InputSnapshotSha256 != signed.InputSnapshotSha256 ||
                     observation.SandboxRequestSha256 != signed.RequestDigest) return true;
                 var files = node.Files.ToDictionary(f => f.Path, StringComparer.Ordinal);
+                var analyzers = node.Inputs?.Analyzers?.Where(a => a is not null)
+                    .Select(a => (a.Path, a.Sha256)).ToHashSet();
                 var entries = new List<CSharpHlsGeneratedSourceEntryV1>(outputs.Count);
                 foreach (var row in outputs.OrderBy(r => r.Path, StringComparer.Ordinal))
                 {
+                    token.ThrowIfCancellationRequested();
                     if (row.InputSnapshotSha256 != observation.InputSnapshotSha256 ||
                         row.SandboxRequestSha256 != observation.SandboxRequestSha256 ||
                         row.Evidence != observation.Evidence || row.Execution != observation.Execution ||
                         !files.TryGetValue(row.Path, out var file) || file.Sha256 != row.Sha256 ||
-                        file.Base64 is null || node.Inputs?.Analyzers?.Any(a => a is not null &&
-                            a.Path == row.AnalyzerPath && a.Sha256 == row.AnalyzerSha256) != true) return true;
+                        file.Base64 is null || analyzers?.Contains((row.AnalyzerPath, row.AnalyzerSha256)) != true) return true;
                     entries.Add(new(row.Path, row.HintName, row.GeneratorTypeIdentity, row.AnalyzerPath,
                         row.AnalyzerSha256, row.Sha256, file.Base64));
                 }

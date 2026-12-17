@@ -105,14 +105,14 @@ internal sealed partial class CSharpHlsCompileService
     private static bool ContainsProjectAttestations(IReadOnlyList<CSharpHlsProjectNodeSnapshotV1>? nodes) =>
         nodes?.Any(node => node.GeneratorAttestation is not null || ContainsProjectAttestations(node.ProjectReferences)) == true;
 
-    private static void VerifyGeneratorAttestations(CSharpHlsSnapshotV1 snapshot,
+    private void VerifyGeneratorAttestations(CSharpHlsSnapshotV1 snapshot,
         string publicKeyPath, string expectedPublicKeySha256, string trustedKeyId, bool pinnedCapture)
     {
         if (!CSharpHlsGeneratorAttestationTrustReaderV1.TryRead(Path.GetFullPath(publicKeyPath),
                 expectedPublicKeySha256, trustedKeyId,
                 out CSharpHlsGeneratorAttestationTrustV1? trust, out string? trustError) || trust is null)
             throw new InvalidDataException(trustError ?? "Pinned generator attestation trust is invalid.");
-        if (CSharpHlsGeneratorAttestationVerifierV1.HasUnconfirmedAnalyzerOutputs(snapshot, trust, pinnedCapture))
+        if (CSharpHlsGeneratorAttestationVerifierV1.HasUnconfirmedAnalyzerOutputs(snapshot, trust, pinnedCapture, _token))
             throw new InvalidDataException("CWHLS1017: generator signature, key pin, node inputs, receipt, output manifest or freshness check failed.");
     }
 
@@ -1233,7 +1233,7 @@ internal sealed partial class CSharpHlsCompileService
 
     private static string Sha(byte[] value) => Convert.ToHexString(SHA256.HashData(value)).ToLowerInvariant();
 
-    private static bool Digest(string? value) => value is { Length: 64 } && value.All(Uri.IsHexDigit);
+    internal static bool Digest(string? value) => value is { Length: 64 } && value.All(Uri.IsHexDigit);
 
     private static CSharpHlsRtlLocationMapV1 BuildRtlLocationMap(string snapshotSha256,
         string companionSha256, IReadOnlyList<CSharpHlsDesignIndexEntryV1> roots)

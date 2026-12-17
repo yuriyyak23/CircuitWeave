@@ -140,7 +140,7 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
     // A batch owns the validated bytes just for this invocation. Never cache the handle
     // across requests or expose mutable payloads through a public result.
     internal sealed record BatchBir(string Address, CompilerStageGraph Graph, byte[] Payload,
-        RamPhysicalBudget? Budget, VariantIndex? Index, bool AllowMissingBase = false);
+        RamPhysicalBudget? Budget, VariantIndex? Index, IRamTransactionState Reference, bool AllowMissingBase = false);
 
     internal Task<MemoryBirCheckpointResult> DiscoverBatchAsync(HardwareMemoryBirRequest input,
         string snapshot, string requestPin, CompilerStageStore store, VariantIndex index, CancellationToken token, string? pinnedBir = null) =>
@@ -266,8 +266,8 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
                 graph = Graph(bir);
             }
 
-            string? birSha256 = frontend.GetMemoryBirSha256(frozen, bir, ct);
-            var reference = birSha256 is null ? null : frontend.OpenTransaction(frozen, bir, birSha256, ct);
+            string? birSha256 = batch?.Reference.BirSha256 ?? frontend.GetMemoryBirSha256(frozen, bir, ct);
+            var reference = batch?.Reference ?? (birSha256 is null ? null : frontend.OpenTransaction(frozen, bir, birSha256, ct));
             if (reference is not null && (reference.BirSha256 != birSha256 || reference.NextBlock is not null ||
                 reference.EnabledEdges != 0 || reference.OutValid || reference.MaximumEnabledEdges is < 2 or > 65536))
                 throw new InvalidDataException("Memory reference state differs from the admitted BIR or reset phase.");
@@ -295,8 +295,7 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
                     Interlocked.Increment(ref replays);
                     var replay = frontend.MaterializeTransaction(frozen, bir, checkedPlan, ct);
                     RequireReplay(replay, previous, savedHwir);
-                    if (
-                        previous.Design.Toolchain.HardwareLanguageProfile != HwClockedProfiles.TransactionFsm ||
+                    if (previous.Design.Toolchain.HardwareLanguageProfile != HwClockedProfiles.TransactionFsm ||
                         !RamArchitectureMetrics.MatchesPlan(previous.Design.Modules.Single(), checkedPlan))
                         throw new InvalidDataException("Retained HWIR differs from its allocation.");
                     RequireGraph(retained!.Value.Graph, oldGraph.Add(CompilerStep.Hwir,

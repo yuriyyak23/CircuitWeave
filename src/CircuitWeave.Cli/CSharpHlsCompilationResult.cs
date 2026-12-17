@@ -125,9 +125,9 @@ internal static class CSharpHlsPublicationService
         string workspace, string requestSha256, string companionSha256, string hwirArtifactId, string hwirSha256,
         HlsProfileResult profile, Guid invocation, Func<CSharpHlsCompilationResult, TResult> prepare, CancellationToken token = default)
     {
-        if (publication.SourceDigest is not { } snapshot || !CSharpHlsRequestDigest(snapshot) ||
-            !CSharpHlsRequestDigest(requestSha256) || !CSharpHlsRequestDigest(hwirSha256) ||
-            !CSharpHlsRequestDigest(companionSha256) || invocation == Guid.Empty)
+        if (publication.SourceDigest is not { } snapshot || !CSharpHlsCompileService.Digest(snapshot) ||
+            !CSharpHlsCompileService.Digest(requestSha256) || !CSharpHlsCompileService.Digest(hwirSha256) ||
+            !CSharpHlsCompileService.Digest(companionSha256) || invocation == Guid.Empty)
             throw new InvalidDataException("Missing compilation identity.");
         var indexArtifact = publication.Supplements?.SingleOrDefault(a => a.Id == "csharp-hls-design-index");
         var index = indexArtifact is null ? null : CSharpHlsDesignIndexCodecV1.Parse(indexArtifact.Bytes);
@@ -151,9 +151,6 @@ internal static class CSharpHlsPublicationService
                 return prepare(result);
             }, token);
     }
-
-    private static bool CSharpHlsRequestDigest(string? pin) =>
-        pin is { Length: 64 } && pin.All(Uri.IsHexDigit);
 
     private static void VerifyIndex(CSharpHlsCompilationResult result, CSharpHlsDesignIndexV1 index,
         string indexSha256, string companionSha256, string hwirArtifactId)

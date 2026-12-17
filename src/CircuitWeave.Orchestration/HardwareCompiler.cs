@@ -127,7 +127,8 @@ public sealed class HardwareCompiler
 
         var validatedBir = index.Opened.TryGetValue(birCheckpoint, out var opened)
             ? opened : store.Open(birCheckpoint, token);
-        var batch = new PersistentHardwareMemoryStages.BatchBir(birCheckpoint, validatedBir.Graph, validatedBir.Payload, budget, index, allowMissingBase);
+        var batch = new PersistentHardwareMemoryStages.BatchBir(birCheckpoint, validatedBir.Graph, validatedBir.Payload,
+            budget, index, common.ReferenceState, allowMissingBase);
         var compiler = Variants(null);
         var structural = ImmutableArray.CreateBuilder<RamStructuralRow>();
         var achieved = ImmutableArray.CreateBuilder<RamOperatorUsage>();

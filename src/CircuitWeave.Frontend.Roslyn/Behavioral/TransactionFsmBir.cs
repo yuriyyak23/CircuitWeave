@@ -42,19 +42,6 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
                 condition.Kind() != SyntaxKind.LessThanExpression ||
                 condition.Left.ToString() != induction.Identifier.ValueText)
             { refusal = "Loop condition must be induction < bound."; return null; }
-            int bound;
-            if (int.TryParse(condition.Right.ToString(), out int constant) && constant is > 0 and <= 256)
-                bound = constant;
-            else if (condition.Right is IdentifierNameSyntax)
-            {
-                // A byte formal is intrinsically bounded; its full range is the conservative trip bound.
-                IParameterSymbol? parameter = method.Parameters.FirstOrDefault(p => p.Name == condition.Right.ToString());
-                if (parameter?.Type.SpecialType != SpecialType.System_Byte)
-                { refusal = "Loop bound must be a positive constant <=256 or a byte formal."; return null; }
-                bound = byte.MaxValue;
-            }
-            else { refusal = "Loop bound is not statically finite in the supported profile."; return null; }
-
             BasicBlock[] blocks = graph.Blocks.Where(b => b.Kind == BasicBlockKind.Block).OrderBy(b => b.Ordinal).ToArray();
             if (blocks.Length is < 1 or > 64 || graph.Blocks.Any(b => b.Kind is not (BasicBlockKind.Entry or BasicBlockKind.Exit or BasicBlockKind.Block)))
             { refusal = "CFG exceeds the transaction BIR block limit or contains unsupported regions."; return null; }
@@ -82,13 +69,19 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
             { refusal = "The unique CFG backedge is not controlled by the proven induction condition."; return null; }
             ILocalSymbol? inductionSymbol = conditionBlock.BranchValue is IBinaryOperation conditionOperation &&
                 conditionOperation.LeftOperand is ILocalReferenceOperation left ? left.Local : null;
-            bool validBoundOperation = conditionBlock.BranchValue is IBinaryOperation boundOperation &&
-                (boundOperation.RightOperand.ConstantValue is { HasValue: true, Value: int actualConstant } && actualConstant == bound ||
-                 boundOperation.RightOperand is IConversionOperation
-                 { IsImplicit: true, IsChecked: false, OperatorMethod: null,
-                    Operand: IParameterReferenceOperation boundParameter } &&
-                    boundParameter.Parameter.Type.SpecialType == SpecialType.System_Byte &&
-                    boundParameter.Parameter.Name == condition.Right.ToString());
+            var limit = ((IBinaryOperation)conditionBlock.BranchValue!).RightOperand;
+            int bound = limit switch
+            {
+                { ConstantValue: { HasValue: true, Value: int n } } when n is > 0 and <= 256 => n,
+                IConversionOperation { IsImplicit: true, IsChecked: false, OperatorMethod: null,
+                    Operand: IParameterReferenceOperation { Parameter.Type.SpecialType: SpecialType.System_Byte } } => byte.MaxValue,
+                IBinaryOperation { OperatorKind: BinaryOperatorKind.And, OperatorMethod: null, IsLifted: false,
+                    LeftOperand: IParameterReferenceOperation { Parameter.Type.SpecialType: SpecialType.System_Int32 },
+                    RightOperand.ConstantValue: { HasValue: true, Value: int mask } } when mask is > 0 and <= 256 => mask,
+                _ => 0
+            };
+            if (bound == 0)
+            { refusal = "Loop requires a constant, byte formal, or int formal AND a positive constant mask up to 256."; return null; }
             ControlFlowBranch[] preheaders = conditionBlock.Predecessors.Where(p =>
                 p.Source.Kind == BasicBlockKind.Block && !backEdges.Any(back =>
                     back.Source.Ordinal == p.Source.Ordinal && back.Target.Ordinal == conditionBlock.Ordinal)).ToArray();
@@ -101,7 +94,7 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
                     SymbolEqualityComparer.Default.Equals(target.Local, inductionSymbol),
                 _ => false
             };
-            if (!validBoundOperation || inductionSymbol is null || inductionSymbol.Type.SpecialType != SpecialType.System_Int32 ||
+            if (inductionSymbol is null || inductionSymbol.Type.SpecialType != SpecialType.System_Int32 ||
                 preheaders.Length != 1 || preheaders[0].Source.Operations.SelectMany(Flatten).Count(IsInitializer) != 1)
             { refusal = "Induction local must be an int initialized to constant zero on its preheader."; return null; }
             static IEnumerable<IOperation> Flatten(IOperation operation)

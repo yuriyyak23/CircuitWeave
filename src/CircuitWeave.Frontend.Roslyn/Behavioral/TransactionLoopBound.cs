@@ -114,6 +114,16 @@ internal static class TransactionLoopBound
             input = ordinal;
             iterations = byte.MaxValue;
         }
+        else if (bound is { Opcode: BehavioralOpcode.BitwiseAnd, Operands: [var argumentId, var maskId] } &&
+            Definition(header, argumentId) is { Opcode: BehavioralOpcode.Argument, ArgumentOrdinal: int parameter } masked &&
+            masked.Type == induction.Type && (uint)parameter < (uint)boundary.Parameters.Count &&
+            boundary.Parameters[parameter].Ordinal == parameter && boundary.Parameters[parameter].Type == masked.Type &&
+            Definition(header, maskId) is { Opcode: BehavioralOpcode.Constant, ConstantBits: { } mask } literal &&
+            literal.Type == induction.Type && mask > 0 && mask <= 256)
+        {
+            input = parameter;
+            iterations = (int)mask;
+        }
         else throw Invalid();
         int derivedMaximum = 1 + (iterations + 1) * blocks.Count;
         if (maximum is not null && maximum != derivedMaximum) throw Invalid();

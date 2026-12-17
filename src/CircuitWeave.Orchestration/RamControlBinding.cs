@@ -88,10 +88,19 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
             c.BitPattern == Convert.ToString(n, 2).PadLeft(32, '0');
         if (loop.BoundInput is int ordinal)
         {
-            if (nodes[bound] is not HwOperationNode { Opcode: "bitcast", Operands: [var extended] } ||
-                nodes[extended] is not HwOperationNode { Opcode: "zext", Operands: [var value] } ||
-                value != $"cw_arg_{ordinal}" || nodes[value] is not HwRegisterNode { Type.Width: 8 } ||
-                loop.MaximumIterations != byte.MaxValue) throw Invalid();
+            string argument = $"cw_arg_{ordinal}";
+            bool matches = nodes[bound] switch
+            {
+                HwOperationNode { Opcode: "bitcast", Operands: [var extended] } =>
+                    nodes[extended] is HwOperationNode { Opcode: "zext", Operands: [var value] } &&
+                    value == argument && nodes[value] is HwRegisterNode { Type.Width: 8 } &&
+                    loop.MaximumIterations == byte.MaxValue,
+                HwOperationNode { Opcode: "and", Operands: [var value, var mask] } =>
+                    value == argument && nodes[value] is HwRegisterNode { Type.Width: 32, Type.Signedness: HwSignedness.Signed } &&
+                    loop.MaximumIterations is > 0 and <= 256 && Constant(mask, loop.MaximumIterations),
+                _ => false
+            };
+            if (!matches) throw Invalid();
         }
         else if (!Constant(bound, loop.MaximumIterations)) throw Invalid();
 
