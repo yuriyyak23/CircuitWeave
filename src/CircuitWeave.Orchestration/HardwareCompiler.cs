@@ -105,11 +105,11 @@ public sealed class HardwareCompiler
             var (candidate, design) = result.OpenClockedPublication(request, snapshot);
             if (result.Profile.LoopBound is not { } witness || witness.Loop.BirSha256 != bir ||
                 witness.RequestSha256 != request || witness.SnapshotSha256 != snapshot ||
-                witness.Architecture.SharedOpcode != opcode || witness.HwirSha256 != design.CanonicalDigest ||
+                witness.Architecture.SharedOpcode != opcode || witness.HwirSha256 != candidate.HwirSha256 ||
                 witness.RtlSha256 != candidate.RtlSha256 || emitRtl != (candidate.RtlSha256 is not null) ||
                 saved.Validation.Validated?.CanonicalDigest != design.CanonicalDigest)
                 throw new InvalidDataException("RAM variant lineage differs from the pinned candidate.");
-            rows.Add(new(selection, birCheckpoint, bir, architecture, hwir, design.CanonicalDigest,
+            rows.Add(new(selection, birCheckpoint, bir, architecture, hwir, candidate.HwirSha256,
                 witness.Architecture, witness.Loop.MaximumEnabledEdges, allocation.MaximumEnabledEdges(witness.Loop.MaximumEnabledEdges))
             {
                 RtlSha256 = candidate.RtlSha256, Candidate = result

@@ -8,3 +8,4 @@ IfReturnBIRShapeChecks.Run();
 StraightLineScheduleEntryChecks.Run();
 TypedStateSnapshotCommitEntryChecks.Run();
 RamWiringChecks.Run();
+await RamVariantPipelineChecks.Run();

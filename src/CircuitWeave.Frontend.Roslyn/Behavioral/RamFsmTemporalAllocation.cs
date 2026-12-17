@@ -12,12 +12,14 @@ internal static class RamFsmTemporalAllocation
         IEnumerable<HwNode> lowered, RamAllocationPlan plan, CancellationToken token)
     {
         var physical = lowered.ToDictionary(node => node.Id, StringComparer.Ordinal);
-        var outputs = new Dictionary<string, string>(StringComparer.Ordinal);
+        var outputs = plan.Units.SelectMany(unit => unit.Uses.Select(use => (use.OriginalNode,
+            Wire: unit.Timing is null ? unit.Id : unit.Id.Replace("shared_fu", "mul_result"))))
+            .ToDictionary(pair => pair.OriginalNode, pair => pair.Wire, StringComparer.Ordinal);
         static InvalidDataException Invalid() => new("Shared RAM wiring differs from the scheduled operation.");
         foreach (var unit in plan.Units)
         {
             token.ThrowIfCancellationRequested();
-            string result = unit.Timing is null ? unit.Id : unit.Id.Replace("shared_fu", "mul_result");
+
             if (physical.GetValueOrDefault(unit.Id) is not HwOperationNode { Operands: [var left, var right] })
                 throw Invalid();
             if (unit.Timing is not null)
@@ -32,9 +34,11 @@ internal static class RamFsmTemporalAllocation
             for (int i = 1; i <= unit.Uses.Length; i++)
             {
                 var use = unit.Uses[i % unit.Uses.Length];
-                if (physical.ContainsKey(use.OriginalNode) || !outputs.TryAdd(use.OriginalNode, result) ||
+                if (physical.ContainsKey(use.OriginalNode) ||
                     dedicated.GetValueOrDefault(use.OriginalNode) is not HwOperationNode { Operands: [var a, var b] })
                     throw Invalid();
+                a = outputs.GetValueOrDefault(a, a);
+                b = outputs.GetValueOrDefault(b, b);
                 if (i == unit.Uses.Length)
                 {
                     if (left != a || right != b) throw Invalid();
@@ -172,7 +176,11 @@ internal static class RamFsmTemporalAllocation
                 _ => node
             });
         }
-        rewritten.AddRange(additions);
+        // Steering can consume a shared multiplier through a direct data edge.
+        foreach (var node in additions)
+            rewritten.Add(node is HwMuxNode mux
+                ? mux with { WhenTrue = Map(mux.WhenTrue), WhenFalse = Map(mux.WhenFalse) }
+                : node);
         nodes.Clear();
         nodes.AddRange(rewritten);
     }

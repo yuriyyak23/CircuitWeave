@@ -121,13 +121,22 @@ internal static class RamAllocationPlanner
             throw new InvalidDataException("Split MUL requires 32- or 64-bit wrapping operands.");
         var selected = BigInteger.Zero;
         var dependencies = BigInteger.Zero;
-        bool Independent(Candidate c) => ((selected | dependencies) & c.Bit).IsZero &&
-            (selected & c.Ancestors).IsZero;
+        // A common feed-forward MUL -> ADD chain is acyclic even when both stages
+        // share lanes. Never permit a reverse path or same-opcode feedback.
+        var multiplyBits = candidates.Values.Where(c => c.Opcode == "mul")
+            .Aggregate(BigInteger.Zero, (bits, c) => bits | c.Bit);
+        bool Independent(Candidate c) => (selected & c.Bit).IsZero &&
+            (dependencies & c.Bit).IsZero &&
+            (selected & c.Ancestors & (combined && c.Opcode == "add" ? ~multiplyBits : BigInteger.MinusOne)).IsZero;
+        void SelectCandidate(Candidate c)
+        {
+            selected |= c.Bit;
+            dependencies |= combined && c.Opcode == "add" ? c.Ancestors & ~multiplyBits : c.Ancestors;
+        }
         var groups = new List<List<Candidate>>();
         if (retained is null)
         {
-            // One operation per phase per unit. All selected operations must form an
-            // antichain, including across units, to exclude combinational feedback.
+            // One operation per phase per unit. Cross-unit paths follow the order above.
             foreach (var resource in candidates.Values.GroupBy(c => c.Opcode).OrderBy(g => g.Key, StringComparer.Ordinal))
             {
                 var rows = resource.GroupBy(c => c.Use.Phase).OrderBy(g => g.Key)
@@ -146,8 +155,7 @@ internal static class RamAllocationPlanner
                     if (group.Count < 2) continue;
                     foreach (var c in group)
                     {
-                        selected |= c.Bit;
-                        dependencies |= c.Ancestors;
+                        SelectCandidate(c);
                     }
                     groups.Add(group);
                 }
@@ -166,8 +174,7 @@ internal static class RamAllocationPlanner
                     if (use?.Result is null || !candidates.TryGetValue(use.Result, out var c) ||
                         !Independent(c) ||
                         group.Count > 0 && (group[^1].Use.Phase >= c.Use.Phase || group[0].Opcode != c.Opcode)) throw Invalid();
-                    selected |= c.Bit;
-                    dependencies |= c.Ancestors;
+                    SelectCandidate(c);
                     group.Add(c);
                 }
                 groups.Add(group);

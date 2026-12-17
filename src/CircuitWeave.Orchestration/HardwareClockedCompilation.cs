@@ -78,6 +78,18 @@ public sealed class ClockedCandidate
     public BoundedTransactionCompletion? ReadTransactionCompletion() =>
         TransactionTiming is { } timing ? new BoundedTransactionCompletion(timing) : null;
 
+    internal HwValidatedDesign OpenPinnedDesign(string artifactSha256)
+    {
+        var design = OpenDesign();
+        // Serialize verifies the domain-separated validator digest. Artifact pins hash
+        // the exact published bytes, without the HWIR identity domain prefix.
+        var bytes = new CanonicalHwirSerializer().Serialize(design);
+        if (!bytes.AsSpan().SequenceEqual(_hwir) ||
+            Convert.ToHexStringLower(SHA256.HashData(bytes)) != artifactSha256)
+            throw new InvalidDataException("Clocked design differs from its artifact pin.");
+        return design;
+    }
+
     public HwValidatedDesign OpenDesign()
     {
         // Canonical encoding sorts ports and nodes. Preserve declaration order for

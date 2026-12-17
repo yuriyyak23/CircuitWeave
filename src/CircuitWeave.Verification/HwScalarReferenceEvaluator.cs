@@ -42,6 +42,13 @@ public static class HwScalarReferenceEvaluator
             arguments[0].Type.Signedness == operation.ResultType.Signedness;
         bool valid = operation.Opcode switch
         {
+            "eq" or "lt_signed" or "lt_unsigned" => operation.ResultType == new HwBitVectorType(1) &&
+                arguments.Count == 2 && arguments[0].Type == arguments[1].Type &&
+                (operation.Opcode == "eq" || (operation.Opcode == "lt_signed") ==
+                    (arguments[0].Type.Signedness == HwSignedness.Signed)),
+            "shl64_mask6" or "lshr64_mask6" => operation.ResultType == new HwBitVectorType(64) &&
+                arguments.Count == 2 && arguments[0].Type == operation.ResultType &&
+                arguments[1].Type == new HwBitVectorType(32),
             "add" or "sub" or "mul" or "and" or "or" or "xor" => BinaryEqual(),
             "divw32_trunc0" => operation.ResultType == new HwBitVectorType(32) &&
                 arguments.Count == 2 && arguments.All(x => x.Type == new HwBitVectorType(32)),
@@ -69,6 +76,11 @@ public static class HwScalarReferenceEvaluator
 
         BigInteger bits = operation.Opcode switch
         {
+            "eq" => arguments[0].Bits == arguments[1].Bits ? 1 : 0,
+            "lt_signed" => SignExtend(arguments[0]) < SignExtend(arguments[1]) ? 1 : 0,
+            "lt_unsigned" => arguments[0].Bits < arguments[1].Bits ? 1 : 0,
+            "shl64_mask6" => arguments[0].Bits << (int)(arguments[1].Bits & 63),
+            "lshr64_mask6" => arguments[0].Bits >> (int)(arguments[1].Bits & 63),
             "add" => arguments[0].Bits + arguments[1].Bits,
             "sub" => arguments[0].Bits - arguments[1].Bits,
             "mul" => arguments[0].Bits * arguments[1].Bits,

@@ -190,7 +190,7 @@ internal static class CSharpHlsOpenRamVariantsCommand
         var codec = new CanonicalHwirSerializer();
         var validation = new FailClosedHardwareIrValidator().Validate(codec.Deserialize(hwirBytes), default);
         if (!validation.Accepted || validation.Validated is not { } design ||
-            design.CanonicalDigest != hwir || !hwirBytes.AsSpan().SequenceEqual(codec.Serialize(design)) ||
+            Convert.ToHexStringLower(SHA256.HashData(hwirBytes)) != hwir || !hwirBytes.AsSpan().SequenceEqual(codec.Serialize(design)) ||
             design.Design.Modules is not [var module] || module.Contract?.Timing is not { } timing ||
             design.TransactionFsm is not { } transaction)
             throw new InvalidDataException("RAM comparison requires canonical validated transaction HWIR.");

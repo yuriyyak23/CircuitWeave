@@ -52,10 +52,7 @@ public sealed record CompilationResult<TProfile>(
             candidateSelector(Profile) is not { } candidate || candidate.HwirSha256 != digest)
             throw new InvalidDataException("Compilation result does not contain a pinned candidate design.");
 
-        var design = candidate.OpenDesign();
-        if (design.CanonicalDigest != digest)
-            throw new InvalidDataException("Candidate design differs from its compilation result pin.");
-        return design;
+        return candidate.OpenPinnedDesign(digest);
     }
 
     /// <summary>Open validated HWIR for inspection following a failed RTL emission.</summary>
@@ -73,11 +70,9 @@ public sealed record CompilationResult<TProfile>(
             HardwareVariantResult { Candidate: null, PartialHwir: { RtlSha256: null } value } => value,
             _ => throw new InvalidDataException("The failed compilation has no isolated HWIR snapshot.")
         };
-        var design = partial.OpenDesign();
-        if (ArtifactSha("transition-design") != partial.HwirSha256 || HwirSha256 != partial.HwirSha256 ||
-            design.CanonicalDigest != HwirSha256)
+        if (ArtifactSha("transition-design") != partial.HwirSha256 || HwirSha256 != partial.HwirSha256)
             throw new InvalidDataException("Partial HWIR differs from its compilation result.");
-        return design;
+        return partial.OpenPinnedDesign(partial.HwirSha256);
     }
 
     /// <summary>Bind an unpublished clocked result to its intended request before staging any files.</summary>

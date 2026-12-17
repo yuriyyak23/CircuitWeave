@@ -1,0 +1,101 @@
+using CircuitWeave.Contracts;
+using CircuitWeave.Frontend;
+using CircuitWeave.HWIR;
+using CircuitWeave.Verification;
+
+namespace CircuitWeave.Orchestration;
+
+/// <summary>Two-state lockstep check of a pinned register-bank FSM against its BIR reference.
+/// Unsupported operations fail explicitly. This is not an RTL simulator.</summary>
+public sealed class RamHwirTrace
+{
+    private readonly Dictionary<string, HwNode> nodes;
+    private readonly HwRegisterNode[] registers;
+    private readonly HwPortContract[] inputs;
+    private readonly RamAllocationPlan plan;
+    private readonly string valid;
+    private readonly string result;
+    private Dictionary<string, HwScalarValue> state;
+    public RamExecutionState Reference { get; private set; }
+
+    public RamHwirTrace(CompilationResult<ClockedCompilationOutcome> compilation)
+    {
+        var (candidate, design) = compilation.OpenClockedPublication(compilation.RequestSha256, compilation.SnapshotSha256);
+        if (compilation.Profile is not { Allocation: { } allocation, Execution: { Phase: 0, EnabledEdges: 0 } execution } ||
+            candidate.TransactionTiming is not { } timing || design.Design.Modules is not [var module] ||
+            !RamArchitectureMetrics.MatchesPlan(module, allocation) || execution.Logical.BirSha256 != allocation.BirSha256)
+            throw new InvalidDataException("Expected a pinned RAM transaction at reset.");
+        plan = allocation;
+        Reference = execution;
+        nodes = module.Nodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
+        registers = [.. module.Nodes.OfType<HwRegisterNode>()];
+        if (registers.Any(r => r.Clock != timing.ClockPort || r.Enable != timing.EnablePort ||
+            r.EnablePolicy != HwRegisterEnablePolicy.ResetDominatesHold ||
+            r.Reset is not { Kind: HwResetKind.Synchronous, Polarity: HwResetPolarity.ActiveHigh, Signal: "reset" }))
+            throw new InvalidDataException("Unsupported register controls for RAM trace.");
+        inputs = [.. module.Ports.Where(p => p.Direction == HwPortDirection.Input &&
+            p.Name != timing.ClockPort && p.Name != timing.EnablePort && p.Name != "reset")];
+        var drives = module.Nodes.OfType<HwOutputDriveNode>();
+        valid = drives.Single(d => d.OutputPort == timing.CompletionPort).Value;
+        result = drives.Single(d => d.OutputPort != timing.CompletionPort).Value;
+        state = Reset();
+        Check(state, execution);
+    }
+
+    private Dictionary<string, HwScalarValue> Reset() => registers.ToDictionary(r => r.Id,
+        r => new HwScalarValue(r.Type, Convert.ToUInt64(r.Reset!.Value, 2)), StringComparer.Ordinal);
+
+    public void RisingEdge(bool reset, bool enable, ReadOnlySpan<ulong> arguments, CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        var reference = Reference.RisingEdge(reset, enable, arguments, token);
+        var next = state;
+        if (reset) next = Reset();
+        else if (enable)
+        {
+            var values = new Dictionary<string, HwScalarValue>(state, StringComparer.Ordinal);
+            if (arguments.Length != inputs.Length) throw new ArgumentException("Expected all RAM input ports.");
+            for (int i = 0; i < inputs.Length; i++)
+                values.Add(inputs[i].Name, new(inputs[i].Type, arguments[i]));
+
+            HwScalarValue Read(string id, int depth)
+            {
+                if (values.TryGetValue(id, out var value)) return value;
+                token.ThrowIfCancellationRequested();
+                if (depth > 512) throw new InvalidDataException("RAM expression depth limit exceeded.");
+                value = nodes[id] switch
+                {
+                    HwConstantNode c => new(c.Type, Convert.ToUInt64(c.BitPattern, 2)),
+                    HwMuxNode mux => Read(Read(mux.Condition, depth + 1).Bits.IsZero ?
+                        mux.WhenFalse : mux.WhenTrue, depth + 1),
+                    HwOperationNode op => HwScalarReferenceEvaluator.Evaluate(op,
+                        op.Operands.Select(w => Read(w, depth + 1)).ToArray()),
+                    _ => throw new InvalidDataException("Unsupported transaction wire " + id)
+                };
+                values.Add(id, value);
+                return value;
+            }
+            // All next-state equations see the same pre-edge register file.
+            next = registers.ToDictionary(r => r.Id, r => Read(r.NextValue, 0), StringComparer.Ordinal);
+        }
+        Check(next, reference);
+        token.ThrowIfCancellationRequested();
+        state = next;
+        Reference = reference;
+    }
+
+    private void Check(Dictionary<string, HwScalarValue> values, RamExecutionState expected)
+    {
+        void Match(string id, int bits)
+        {
+            if (values[id].Bits != bits)
+                throw new InvalidDataException($"RAM mismatch on {id} at enabled edge {expected.EnabledEdges}.");
+        }
+        foreach (var phase in expected.Phases) Match($"cw_pc_{phase.Phase}", expected.Phase == phase.Phase ? 1 : 0);
+        foreach (var bank in plan.Banks)
+            for (int i = 0; i < bank.Elements; i++)
+                Match($"cw_mem_{bank.Ordinal}_{i}", expected.Logical.Banks[bank.Target].Elements[i]);
+        Match(valid, expected.Logical.OutValid ? 1 : 0);
+        if (expected.Logical.OutValid) Match(result, expected.Logical.Result);
+    }
+}
