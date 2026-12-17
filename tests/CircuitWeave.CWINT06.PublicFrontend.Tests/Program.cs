@@ -7,3 +7,4 @@ ClockedTransitionEntryChecks.Run();
 IfReturnBIRShapeChecks.Run();
 StraightLineScheduleEntryChecks.Run();
 TypedStateSnapshotCommitEntryChecks.Run();
+RamWiringChecks.Run();

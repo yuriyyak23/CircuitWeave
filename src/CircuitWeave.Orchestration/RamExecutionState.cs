@@ -20,12 +20,20 @@ public sealed class RamExecutionState
         if (reference.BirSha256 != plan.BirSha256 || reference.NextBlock is not null ||
             reference.EnabledEdges != 0 || reference.OutValid || !plan.Phases.SequenceEqual(reference.LoopBound.Phases))
             throw new InvalidDataException("Physical phase mapping requires the pinned BIR reset state.");
+        var phases = Describe(plan);
+        var entry = plan.Phases.ToImmutableDictionary(p => p.Block, p => plan.LaunchPhase(p.Phase), StringComparer.Ordinal);
+        return new(phases, entry, reference, 0, 0, plan.MaximumEnabledEdges(reference.MaximumEnabledEdges));
+    }
+
+    public static ImmutableArray<RamExecutionPhase> Describe(RamAllocationPlan plan)
+    {
+        if (!plan.TryReservations(out _)) throw new InvalidDataException("Invalid RAM phase reservations.");
         var phases = new List<RamExecutionPhase> { new(0, null, "SampleInputs", null) };
-        var entry = ImmutableDictionary.CreateBuilder<string, int>(StringComparer.Ordinal);
+
         foreach (var block in plan.Phases)
         {
             int launch = plan.LaunchPhase(block.Phase);
-            entry.Add(block.Block, launch);
+
             if (launch != block.Phase)
             {
                 phases.Add(new(launch, block.Block, "CaptureOperands", launch + 1));
@@ -37,7 +45,7 @@ public sealed class RamExecutionState
         var ordered = phases.OrderBy(p => p.Phase).ToImmutableArray();
         if (ordered.Where((p, i) => p.Phase != i).Any() || ordered.Length != plan.PhysicalPhaseCount() + 1)
             throw new InvalidDataException("Incomplete physical phase mapping.");
-        return new(ordered, entry.ToImmutable(), reference, 0, 0, plan.MaximumEnabledEdges(reference.MaximumEnabledEdges));
+        return ordered;
     }
 
     private RamExecutionState(ImmutableArray<RamExecutionPhase> phases, ImmutableDictionary<string, int> entry,

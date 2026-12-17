@@ -211,6 +211,16 @@ internal static class CSharpHlsOpenRamVariantsCommand
             transaction.MaximumEnabledEdges == physicalBound &&
             timing.LatencyCycles == physicalBound && timing.InitiationInterval == physicalBound);
 
+        if (allocation.TryGetProperty("executionMap", out var map))
+        {
+            var expected = new RamExecutionMapV1("circuitweave.ram-execution-map/v1",
+                RamExecutionState.Describe(plan), physicalBound, transaction.ClockPort, transaction.EnablePort, true);
+            Require(Text(certificate, "clock") == expected.Clock && Text(certificate, "enable") == expected.Enable &&
+                JsonElement.DeepEquals(map, JsonSerializer.SerializeToElement(expected, Wire)));
+        }
+        if (allocation.TryGetProperty("multiCycleUnits", out var multi))
+            Require(JsonElement.DeepEquals(multi, JsonSerializer.SerializeToElement(RamMultiCycleUnitV1.FromPlan(plan), Wire)));
+
         int muxes = module.Nodes.OfType<HwMuxNode>().Count();
         int[] costs = [module.Nodes.Count, metrics.Operations, metrics.Registers, muxes,
             physicalBound, timing.InitiationInterval];

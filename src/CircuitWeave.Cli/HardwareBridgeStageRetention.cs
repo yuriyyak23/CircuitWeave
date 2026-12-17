@@ -81,6 +81,17 @@ internal sealed class HardwareBridgeStageRetention : IDisposable
     }
 #endif
 
+    public IEnumerable<string> Checkpoints(CancellationToken token)
+    {
+#if HARDWAREBRIDGE_CAPTURE_HOST
+        return engine.GetCompilerStageRoots(expected, token)
+            .Where(root => root.WorkspaceOwned && root.Stage == "checkpoint")
+            .Select(root => root.StageKeySha256);
+#else
+        return [];
+#endif
+    }
+
     public void CommitRetained(CompilerStageGraph graph, byte[] manifest, CancellationToken token)
     {
 #if HARDWAREBRIDGE_CAPTURE_HOST

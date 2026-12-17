@@ -376,8 +376,8 @@ internal sealed partial class CSharpHlsCompileService
                 throw new InvalidDataException("Forwarding comparison requires a retained schedule and an HWIR or RTL stop.");
             bool variantSet = architecture == "ram-variants";
             if (variantSet && (!pinnedRam || (stopAfter is null ? !unifiedResult : stopAfter != CompilerStep.Hwir || unifiedResult) ||
-                !optional.ContainsKey("--resume-stage") || !optional.ContainsKey("--stage-store")))
-                throw new InvalidDataException("RAM variants require a cyclic RAM request, BIR resume and either an HWIR stage response or compilation-v1 publication.");
+                !optional.ContainsKey("--stage-store")))
+                throw new InvalidDataException("RAM variants require a cyclic RAM request, a stage store and either an HWIR stage response or compilation-v1 publication.");
             bool alternateArchitecture = architecture != "fixed";
             var schedule = ReadSchedule(optional, requestSha256, out var scheduleArtifact,
                 clockedInterfaceOnly: alternateArchitecture);
@@ -412,7 +412,7 @@ internal sealed partial class CSharpHlsCompileService
             using var retainedStages = HardwareBridgeStageRetention.Open(optional, stagePath, requestSha256, _token);
             var checkpointStore = stagePath is null ? null : retainedStages is null
                 ? new CompilerStageStore(stagePath)
-                : new CompilerStageStore(stagePath, retainedStages.CommitRetained, retainedStages.OpenRetained);
+                : new CompilerStageStore(stagePath, retainedStages.CommitRetained, retainedStages.OpenRetained) { WorkspaceCheckpoints = retainedStages.Checkpoints };
             if (retainedStages is not null && optional.ContainsKey("--bridge-collect"))
                 checkpointStore!.CollectRetainedCopies(retainedStages.WithRetained, _token);
 
@@ -432,7 +432,10 @@ internal sealed partial class CSharpHlsCompileService
                         ? HardwareMemoryAliasing.Disjoint : HardwareMemoryAliasing.Unspecified, toolchain);
                 if (variantSet)
                 {
-                    string birCheckpoint = stageResume!.ToLowerInvariant();
+                    string birCheckpoint = stageResume?.ToLowerInvariant() ??
+                        (await domain.CompileMemoryBirAsync(memory, checkpointStore!, token: _token,
+                            stopAfter: CompilerStep.Bir).ConfigureAwait(false)).BirCheckpointSha256 ??
+                        throw new InvalidDataException("RAM variants require an admitted BIR.");
                     var variants = await domain.CompileRamVariantsAsync(memory, checkpointStore!,
                         birCheckpoint, _token, emitRtl: stopAfter is null, capacities: capacities, search: capacitySearch).ConfigureAwait(false);
                     var publications = new List<JsonElement>(variants.Length);

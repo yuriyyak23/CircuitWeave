@@ -12,7 +12,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
         Dictionary<BasicBlock, HashSet<BasicBlock>> successors, CancellationToken token)
     {
         var uses = new Dictionary<IOperation, uint>(ReferenceEqualityComparer.Instance);
-        var transfers = new Dictionary<BasicBlock, List<(ILocalSymbol Local, IOperation? Value, bool Read)>>();
+        var transfers = new Dictionary<BasicBlock, List<(ILocalSymbol? Local, IOperation? Value, bool Read)>>();
         int budget = 8192;
         foreach (var block in blocks)
         {
@@ -35,9 +35,15 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     case IIncrementOrDecrementOperation { Target: ILocalReferenceOperation increment }:
                         actions.Add((increment.Local, null, false));
                         break;
-                    case IArrayElementReferenceOperation { Indices: [ILocalReferenceOperation index] }
-                        when index.Local is { RefKind: RefKind.None, Type.SpecialType: SpecialType.System_Int32 }:
-                        actions.Add((index.Local, index, true));
+                    case ICompoundAssignmentOperation { Target: ILocalReferenceOperation target } compound:
+                        Scan(compound.Value, depth + 1);
+                        actions.Add((target.Local, null, false));
+                        break;
+                    case IArrayElementReferenceOperation { Indices: [var index] } access:
+                        Scan(access.ArrayReference, depth + 1);
+                        Scan(index, depth + 1);
+                        if (index.Type?.SpecialType == SpecialType.System_Int32)
+                            actions.Add((null, index, true));
                         break;
                     default:
                         foreach (var child in operation.ChildOperations) Scan(child, depth + 1);
@@ -72,13 +78,16 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 IConversionOperation { OperatorMethod: null, Conversion.IsIdentity: true } copy => Mask(copy.Operand),
                 IBinaryOperation { OperatorKind: BinaryOperatorKind.And, OperatorMethod: null, IsLifted: false,
                     Type.SpecialType: SpecialType.System_Int32 } andOp => Mask(andOp.LeftOperand) & Mask(andOp.RightOperand),
+                IBinaryOperation { OperatorKind: BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr,
+                    OperatorMethod: null, IsLifted: false, Type.SpecialType: SpecialType.System_Int32 } union =>
+                    Mask(union.LeftOperand) | Mask(union.RightOperand),
                 _ => uint.MaxValue
             };
             remaining -= transfers[block].Count + facts.Count + 1;
             if (remaining < 0) throw new InvalidOperationException("Memory index dataflow budget exhausted.");
             foreach (var (local, value, read) in transfers[block])
             {
-                if (read) uses[value!] = facts.GetValueOrDefault(local, uint.MaxValue);
+                if (read) uses[value!] = Mask(value);
                 else if (local is { Type.SpecialType: SpecialType.System_Int32, RefKind: RefKind.None })
                 {
                     uint bits = Mask(value);

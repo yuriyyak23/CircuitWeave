@@ -6,6 +6,69 @@ namespace CircuitWeave.Frontend.Roslyn.Behavioral;
 /// <summary>Lower a checked BIR allocation. No resource selection happens here.</summary>
 internal static class RamFsmTemporalAllocation
 {
+    // Compare the lowered graph to the dedicated edges while SSA wire identities still exist.
+    // Include both sides of each mux, including the implicit fallback and all consumer slots.
+    internal static void VerifyBindings(IReadOnlyDictionary<string, HwNode> dedicated,
+        IEnumerable<HwNode> lowered, RamAllocationPlan plan, CancellationToken token)
+    {
+        var physical = lowered.ToDictionary(node => node.Id, StringComparer.Ordinal);
+        var outputs = new Dictionary<string, string>(StringComparer.Ordinal);
+        static InvalidDataException Invalid() => new("Shared RAM wiring differs from the scheduled operation.");
+        foreach (var unit in plan.Units)
+        {
+            token.ThrowIfCancellationRequested();
+            string result = unit.Timing is null ? unit.Id : unit.Id.Replace("shared_fu", "mul_result");
+            if (physical.GetValueOrDefault(unit.Id) is not HwOperationNode { Operands: [var left, var right] })
+                throw Invalid();
+            if (unit.Timing is not null)
+            {
+                string prefix = unit.Id.Replace("shared_fu", "mul_stage");
+                string Source(string side) =>
+                    physical.GetValueOrDefault(prefix + side) is HwOperationNode { Opcode: "bitcast", Operands: [var source] }
+                        ? source : throw Invalid();
+                left = Source("_lhs_bits");
+                right = Source("_rhs_bits");
+            }
+            for (int i = 1; i <= unit.Uses.Length; i++)
+            {
+                var use = unit.Uses[i % unit.Uses.Length];
+                if (physical.ContainsKey(use.OriginalNode) || !outputs.TryAdd(use.OriginalNode, result) ||
+                    dedicated.GetValueOrDefault(use.OriginalNode) is not HwOperationNode { Operands: [var a, var b] })
+                    throw Invalid();
+                if (i == unit.Uses.Length)
+                {
+                    if (left != a || right != b) throw Invalid();
+                    break;
+                }
+                if (left != use.LeftMux || right != use.RightMux ||
+                    physical.GetValueOrDefault(left) is not HwMuxNode l ||
+                    physical.GetValueOrDefault(right) is not HwMuxNode r ||
+                    l.Condition != $"cw_pc_{plan.LaunchPhase(use.Phase)}" || r.Condition != l.Condition ||
+                    l.WhenTrue != a || r.WhenTrue != b) throw Invalid();
+                left = l.WhenFalse;
+                right = r.WhenFalse;
+            }
+        }
+
+        static IEnumerable<string> Inputs(HwNode node) => node switch
+        {
+            HwOperationNode op => op.Operands,
+            HwMuxNode mux => [mux.Condition, mux.WhenTrue, mux.WhenFalse],
+            HwRegisterNode register => [register.NextValue],
+            HwRomReadNode rom => [rom.Address],
+            HwOutputDriveNode drive => [drive.Value],
+            _ => []
+        };
+        foreach (var (id, prior) in dedicated)
+        {
+            token.ThrowIfCancellationRequested();
+            if (outputs.ContainsKey(id)) continue;
+            if (!physical.TryGetValue(id, out var current) || current.GetType() != prior.GetType() ||
+                !Inputs(prior).Select(wire => outputs.GetValueOrDefault(wire, wire)).SequenceEqual(Inputs(current)))
+                throw Invalid();
+        }
+    }
+
     internal static void Apply(List<HwNode> nodes, RamAllocationPlan plan, string clock, string enable, HwResetContract reset, CancellationToken token)
     {
         var byId = nodes.ToDictionary(node => node.Id, StringComparer.Ordinal);

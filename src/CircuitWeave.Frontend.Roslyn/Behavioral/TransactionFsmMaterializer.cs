@@ -277,7 +277,19 @@ internal static class TransactionFsmMaterializer
         nodes.Add(new HwOutputDriveNode("cw_return_drive", output, "cw_result"));
         nodes.Add(new HwOutputDriveNode("cw_valid_drive", HwClockedProfiles.ValidOutput, "cw_done"));
         if (allocation?.Opcode is not null)
+        {
+            var dedicated = nodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
+            foreach (var use in allocation.Units.SelectMany(unit => unit.Uses))
+            {
+                var frame = frames[allocation.Phases[use.Phase - 1].Block];
+                if (frame[use.Result].Wire != use.OriginalNode ||
+                    dedicated[use.OriginalNode] is not HwOperationNode { Operands: [var lhs, var rhs] } ||
+                    lhs != frame[use.Left].Wire || rhs != frame[use.Right].Wire)
+                    throw new InvalidDataException("Dedicated wires differ from the scheduled SSA operands or result.");
+            }
             RamFsmTemporalAllocation.Apply(nodes, allocation, clock, enable, reset, token);
+            RamFsmTemporalAllocation.VerifyBindings(dedicated, nodes, allocation, token);
+        }
         maximumEnabledEdges = allocation?.MaximumEnabledEdges(maximumEnabledEdges) ?? maximumEnabledEdges;
         var timing = new HwTimingContract(maximumEnabledEdges, maximumEnabledEdges, clock);
         var contract = new HwHardwareContract(semanticId, HwModuleKind.Clocked, ports.ToArray(), timing, reset);

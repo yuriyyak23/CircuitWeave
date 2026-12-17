@@ -67,6 +67,7 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
 
         return work.RunCpuBoundAsync<MemoryBirCheckpointResult>(ct =>
         {
+            resumeSha256 ??= store.DiscoverBir(semantic.Keys[0].Digest, ct);
             (CompilerStageGraph Graph, byte[] Payload)? retained = resumeSha256 is null ? null : store.Open(resumeSha256, ct);
             var last = retained?.Graph.Keys[^1].Step;
             if (last is not (null or CompilerStep.Bir or CompilerStep.Architecture or CompilerStep.Hwir) ||
@@ -87,7 +88,7 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
             if (!switchVariant && last is { } resumed && resumed > stopAfter)
                 throw new InvalidDataException("Cannot stop before the resumed memory stage.");
             string? birAddress = architectureEntry?.Bir ?? (last == CompilerStep.Bir ? resumeSha256 : null);
-            var birEntry = birAddress is not null ? store.Open(birAddress, ct) : default;
+            var birEntry = last == CompilerStep.Bir ? retained!.Value : birAddress is not null ? store.Open(birAddress, ct) : default;
             byte[] bir;
 
             if (birAddress is not null)
@@ -131,7 +132,9 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
                 if (savedHwir is not null)
                 {
                     var previous = OpenHwir(savedHwir, ct).Validated!;
-                    if (previous.Design.Toolchain.HardwareLanguageProfile != HwClockedProfiles.TransactionFsm ||
+                    var replay = frontend.MaterializeTransaction(frozen, bir, checkedPlan, ct);
+                    if (!replay.Accepted || replay.Validated?.CanonicalDigest != previous.CanonicalDigest ||
+                        previous.Design.Toolchain.HardwareLanguageProfile != HwClockedProfiles.TransactionFsm ||
                         !RamArchitectureMetrics.MatchesPlan(previous.Design.Modules.Single(), checkedPlan))
                         throw new InvalidDataException("Retained HWIR differs from its allocation.");
                     RequireGraph(retained!.Value.Graph, oldGraph.Add(CompilerStep.Hwir,
@@ -187,6 +190,13 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
             if (design.Design.Toolchain.HardwareLanguageProfile != (implementation == "transaction-fsm/v1"
                     ? HwClockedProfiles.TransactionFsm : HwClockedProfiles.BoundedRam1R1W))
                 throw new InvalidDataException("Memory HWIR differs from the selected architecture.");
+            // Replay the admitted BIR and plan to verify every data, guard and commit edge.
+            if (savedHwir is not null && allocation is not null)
+            {
+                var replay = frontend.MaterializeTransaction(frozen, bir, allocation, ct);
+                if (!replay.Accepted || replay.Validated?.CanonicalDigest != design.CanonicalDigest)
+                    throw new InvalidDataException("Retained transaction wiring differs from the admitted BIR and allocation.");
+            }
             if (allocation is not null && !RamArchitectureMetrics.MatchesPlan(design.Design.Modules.Single(), allocation))
                 throw new InvalidDataException("Memory HWIR omitted or changed its selected temporal shared units.");
             var codec = new CanonicalHwirSerializer();

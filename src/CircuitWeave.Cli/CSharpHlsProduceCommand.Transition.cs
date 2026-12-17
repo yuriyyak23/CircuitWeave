@@ -189,22 +189,9 @@ internal sealed partial class CSharpHlsCompileService
                 requestSha256, snapshotSha256 = parsed.SnapshotDigest,
                 hwirSha256 = digest, rtlSha256 = rtlPin, allocation, metrics = physical,
                 channelPools = allocation.ChannelPools(),
-                executionMap = new
-                {
-                    schema = "circuitweave.ram-execution-map/v1", execution.Phases, execution.MaximumEnabledEdges,
-                    clock = bound.Clock, enable = bound.Enable, resetDominatesHold = true
-                },
-                multiCycleUnits = allocation.Units.Where(unit => unit.Timing is not null).Select(unit => new
-                {
-                    unit.Id, unit.Timing,
-                    resultRegister = unit.Id.Replace("shared_fu", "mul_result", StringComparison.Ordinal),
-                    uses = unit.Uses.Select(use => new
-                    {
-                        use.Result, launch = allocation.LaunchPhase(use.Phase),
-                        low = allocation.LaunchPhase(use.Phase) + 1,
-                        high = allocation.LaunchPhase(use.Phase) + 2, commit = use.Phase
-                    })
-                })
+                executionMap = new RamExecutionMapV1("circuitweave.ram-execution-map/v1", execution.Phases,
+                    execution.MaximumEnabledEdges, bound.Clock, bound.Enable, true),
+                multiCycleUnits = RamMultiCycleUnitV1.FromPlan(allocation)
             }, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
             ramAllocationPin = Sha(allocationBytes);
             ramArchitectureLineage = JsonSerializer.SerializeToUtf8Bytes(new

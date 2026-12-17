@@ -58,6 +58,8 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
             if (constants.TryGetValue(id, out ulong constant)) masks.Add(id, (uint)constant);
             else if (instruction.Opcode == BehavioralOpcode.BitwiseAnd && operands.Count == 2)
                 Equation(id, true, [.. operands]);
+            else if (instruction.Opcode is BehavioralOpcode.BitwiseOr or BehavioralOpcode.BitwiseXor && operands.Count == 2)
+                Equation(id, false, [.. operands]);
             else if (instruction.Opcode is BehavioralOpcode.Copy or BehavioralOpcode.UnaryPlus && operands.Count == 1)
                 Equation(id, false, [operands[0]]);
             else masks.Add(id, uint.MaxValue);

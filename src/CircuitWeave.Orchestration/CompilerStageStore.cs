@@ -41,6 +41,30 @@ public sealed class CompilerStageStore
                 throw new InvalidDataException("Linked compiler stage directories are forbidden.");
     }
 
+    // Discovery requires an authoritative workspace index. A locally supplied file name
+    // alone cannot authorize reuse of an unpinned semantic payload.
+    public Func<CancellationToken, IEnumerable<string>>? WorkspaceCheckpoints { private get; init; }
+
+    internal string? DiscoverBir(string semanticKey, CancellationToken token)
+    {
+        if (WorkspaceCheckpoints is null) return null;
+        string? match = null;
+        int count = 0;
+        foreach (string pin in WorkspaceCheckpoints(token))
+        {
+            token.ThrowIfCancellationRequested();
+            if (++count > MaximumEntries)
+                throw new InvalidDataException("Workspace checkpoint discovery budget exceeded.");
+            var keys = Open(pin, token).Graph.Keys;
+            if (keys.Length != 2 || keys[1].Step != CompilerStep.Bir || keys[0].Digest != semanticKey)
+                continue;
+            if (match is not null && match != pin)
+                throw new InvalidDataException("Ambiguous BIR checkpoints for one semantic key.");
+            match = pin;
+        }
+        return match;
+    }
+
     private string Location(string digest)
     {
         if (digest is not { Length: 64 } || !digest.All(char.IsAsciiHexDigitLower))
