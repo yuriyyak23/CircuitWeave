@@ -74,6 +74,52 @@ public sealed record RamMemorySchedule(RamMemoryPortPolicy Policy,
         !other.Accesses.IsDefault && !other.Dependencies.IsDefault &&
         Accesses.SequenceEqual(other.Accesses) && Dependencies.SequenceEqual(other.Dependencies);
 
+    // Check the physical reservation table before using its cycle indices in
+    // readiness arithmetic. Full BIR replay additionally verifies completeness.
+    internal bool MatchesReservations(RamAllocationPlan plan)
+    {
+        var regions = new Dictionary<int, string>();
+        var reads = new HashSet<(int Phase, int Bank, int Cycle)>();
+        var writes = new Dictionary<(int Phase, int Bank), int>();
+        int phase = 0, order = -1;
+        foreach (var access in Accesses)
+        {
+            if (access.Cycle is < 0 or >= RamAllocationPlan.MaximumPhysicalPhases || access.Order < 0 || access.Phase < phase ||
+                access.Phase == phase && access.Order <= order || string.IsNullOrWhiteSpace(access.Region) ||
+                string.IsNullOrWhiteSpace(access.Address) || string.IsNullOrWhiteSpace(access.Data)) return false;
+            phase = access.Phase;
+            order = access.Order;
+            if (!regions.TryAdd(access.Bank, access.Region) && regions[access.Bank] != access.Region) return false;
+            if (access.OutputVersion is null)
+            {
+                if (access.Lane != 0 || !reads.Add((phase, access.Bank, access.Cycle))) return false;
+            }
+            else
+            {
+                var key = (phase, access.Bank);
+                if (access.Lane != writes.GetValueOrDefault(key)) return false;
+                writes[key] = access.Lane + 1;
+            }
+        }
+        if (regions.Values.Distinct(StringComparer.Ordinal).Count() != regions.Count) return false;
+        foreach (var write in Accesses)
+            if (write.OutputVersion.HasValue && write.Cycle != plan.CommitOffset(write.Phase)) return false;
+        foreach (var edge in Dependencies)
+        {
+            if (edge is null || (uint)edge.From >= Accesses.Length || (uint)edge.To >= Accesses.Length) return false;
+            var from = Accesses[edge.From];
+            var to = Accesses[edge.To];
+            if (from.Bank != to.Bank || from.OutputVersion is null && to.OutputVersion is null ||
+                !edge.AcrossIteration && from.Phase == to.Phase && from.Order >= to.Order ||
+                edge.Hazard != Hazard(from, to)) return false;
+        }
+        return true;
+    }
+
+    private static RamMemoryHazard Hazard(RamScheduledMemoryAccess from, RamScheduledMemoryAccess to) =>
+        from.OutputVersion is null ? RamMemoryHazard.War :
+        to.OutputVersion is null ? RamMemoryHazard.Raw : RamMemoryHazard.Waw;
+
     public static RamMemorySchedule Create(RamMemoryPortPolicy policy, ImmutableArray<RamBankLayout> banks,
         RamLoopBound loop, CancellationToken token, ImmutableArray<RamSharedUnit> units = default)
     {
@@ -113,7 +159,11 @@ public sealed record RamMemorySchedule(RamMemoryPortPolicy Policy,
                 token.ThrowIfCancellationRequested();
                 int lane = a.IsWrite ? writes[bank.Ordinal]++ : 0;
                 if (lane >= policy.WritePorts)
-                    throw new RamCapacityUnavailableException($"Bank {bank.Ordinal}, phase {a.Phase} needs more atomic write lanes.");
+                    throw new RamCapacityUnavailableException($"Bank {bank.Ordinal}, phase {a.Phase} needs more atomic write lanes.")
+                    {
+                        AtomicWriteDemand = new(bank.Ordinal, a.Phase,
+                            group.Count(row => row.Bank.Ordinal == bank.Ordinal && row.Access.IsWrite), policy.WritePorts)
+                    };
                 int issue = free[bank.Ordinal];
                 if (a.RequiredReadOrders.IsDefault) issue = free.Max();
                 else foreach (int producer in a.RequiredReadOrders)
@@ -141,8 +191,7 @@ public sealed record RamMemorySchedule(RamMemoryPortPolicy Policy,
             {
                 var y = rows[j];
                 if (x.Bank != y.Bank || x.OutputVersion is null && y.OutputVersion is null) continue;
-                var hazard = x.OutputVersion is null ? RamMemoryHazard.War :
-                    y.OutputVersion is null ? RamMemoryHazard.Raw : RamMemoryHazard.Waw;
+                var hazard = Hazard(x, y);
                 if (x.Phase == y.Phase ? x.Order < y.Order : paths.Contains((x.Phase, y.Phase, false)))
                     dependencies.Add(new(i, j, hazard, false));
                 if (paths.Contains((x.Phase, y.Phase, true))) dependencies.Add(new(i, j, hazard, true));

@@ -39,7 +39,14 @@ public sealed record RamAllocationPlan(string BirSha256, string? Opcode,
         }
     }
 
+    public const int MaximumPhysicalPhases = 128;
+
     public static string? RegisteredOpcode(string? policy) => RamStagedPolicy.Parse(policy)?.Opcode();
+
+    // The same physical implementation drives allocation and replay validation.
+    public static RamUnitTiming? UnitTiming(string? policy) =>
+        RegisteredOpcode(policy) is not null ? new(2, 2, 3) :
+        policy == "mul3" ? new(3, 3, 4) : null;
 
     public static bool SupportsTemporalUnit(string? policy) =>
         policy is "add,mul" or "mul3" or "add" or "sub" or "mul" or "and" or "or" or "xor" ||
@@ -76,13 +83,13 @@ public sealed record RamAllocationPlan(string BirSha256, string? Opcode,
             schedule.Dependencies.IsDefault || schedule.Accesses.Length > 512 || schedule.Dependencies.Length > 16384 ||
             schedule.Accesses.Any(a => a is null || a.Phase < 1 || a.Phase > n ||
                 a.Bank < 0 || a.Bank >= Banks.Length || a.Lane < 0 || a.Lane >= schedule.Policy.WritePorts))) return false;
+        var expectedTiming = UnitTiming(Opcode);
         foreach (var unit in Units)
         {
             if (unit is null || string.IsNullOrEmpty(unit.Id) || !ids.Add(unit.Id) ||
                 unit.Uses.IsDefault || unit.Uses.Length < 2 || unit.Uses.Length > n ||
                 unit.Width is < 1 or > 64 ||
-                (Opcode == "mul3" || registered is not null) != (unit.Timing is not null) ||
-                (registered is not null && (!combined && unit.Opcode != registered || unit.Timing != new RamUnitTiming(2, 2, 3))) ||
+                unit.Timing != expectedTiming || registered is not null && !combined && unit.Opcode != registered ||
                 (combined ? unit.Opcode is not ("add" or "mul") :
                     Opcode == "mul3" ? unit.Opcode != "mul" || unit.Width is not (32 or 64) :
                     unit.Opcode is not null && unit.Opcode != (registered ?? Opcode))) return false;
@@ -96,7 +103,8 @@ public sealed record RamAllocationPlan(string BirSha256, string? Opcode,
             }
         }
 
-        if (PhysicalPhaseCount() > 128) return false;
+        if (MemorySchedule is { } memory && !memory.MatchesReservations(this)) return false;
+        if (PhysicalPhaseCount() > MaximumPhysicalPhases) return false;
         const int unreachable = int.MaxValue / 2;
         var distance = new int[n, n];
         for (int i = 0; i < n; i++)
@@ -129,7 +137,7 @@ public sealed record RamAllocationPlan(string BirSha256, string? Opcode,
         foreach (var unit in Units)
         {
             var timing = unit.Timing ?? new RamUnitTiming(0, 1, 1);
-            if (Opcode == "mul3" && timing != new RamUnitTiming(3, 3, 4)) return false;
+
             int gap = unreachable;
             foreach (var from in unit.Uses)
                 foreach (var to in unit.Uses)
@@ -273,7 +281,9 @@ public sealed record RamChannelPool(string? Opcode, int Width, bool Signed, int 
     public string ResourceId() => FormattableString.Invariant($"{Opcode}/{Width}/{(Signed ? "s" : "u")}");
 }
 
-/// <summary>A fresh explicit capacity policy could not be bound to the admitted BIR.</summary>
+/// <summary>Parallel lanes required by the existing ordered atomic commit contract.</summary>
+public sealed record RamAtomicWriteDemand(int Bank, int Phase, int Required, int Available);
+
 public sealed class RamCapacityUnavailableException : InvalidOperationException
 {
     public RamCapacityUnavailableException(string message) : this(message, false) { }
@@ -281,4 +291,5 @@ public sealed class RamCapacityUnavailableException : InvalidOperationException
         SearchExhausted = searchExhausted;
 
     public bool SearchExhausted { get; }
+    public RamAtomicWriteDemand? AtomicWriteDemand { get; init; }
 }

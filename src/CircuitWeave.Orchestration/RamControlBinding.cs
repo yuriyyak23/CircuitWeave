@@ -72,9 +72,26 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
                 sample.ResultType != reg.Type || sample.WhenFalse != reg.Id)
                 throw Invalid();
         }
+        if (loop.Phases.IsDefaultOrEmpty || loop.Phases.Where((p, i) => p is null || p.Phase != i + 1).Any())
+            throw Invalid();
         var phases = loop.Phases.ToDictionary(p => p.Block, StringComparer.Ordinal);
         int Phase(string block) => phases[block].Phase;
-        string Edge(int from, int to) => $"cw_edge_{from}_{to}";
+        // The edge name alone does not prove which phase drives it. This also
+        // applies to imported canonical modules that have no declaration order.
+        string Edge(int from, int to)
+        {
+            if (from < 0 || to < 0) throw Invalid();
+            string id = $"cw_edge_{from}_{to}";
+            if (nodes.GetValueOrDefault(id) is not HwMuxNode mux ||
+                mux.Condition != $"cw_pc_{from}" ||
+                nodes.GetValueOrDefault(mux.WhenFalse) is not HwConstantNode { BitPattern: "0" })
+                throw Invalid();
+            bool unconditional = from == 0 || from > loop.Phases.Length ||
+                loop.Phases[from - 1].FalseTarget is null;
+            if (unconditional && nodes.GetValueOrDefault(mux.WhenTrue) is not HwConstantNode { BitPattern: "1" })
+                throw Invalid();
+            return id;
+        }
         int Launch(int phase) => allocation?.LaunchPhase(phase) ?? phase;
         var expected = new HashSet<string>(StringComparer.Ordinal) { Edge(0, Launch(Phase(loop.Entry))) };
         foreach (var p in loop.Phases)
@@ -85,9 +102,6 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
             for (int i = 0; i < count; i++)
             {
                 string edge = Edge(launch + i, i + 1 == count ? p.Phase : launch + i + 1);
-                if (nodes.GetValueOrDefault(edge) is not HwMuxNode mux ||
-                    nodes.GetValueOrDefault(mux.WhenTrue) is not HwConstantNode { BitPattern: "1" })
-                    throw Invalid();
                 expected.Add(edge);
             }
         }
@@ -97,6 +111,7 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
         {
             if (p.TrueTarget is null)
             {
+                if (completion is not null || p.FalseTarget is not null) throw Invalid();
                 completion = Edge(p.Phase, 0);
                 expected.Add(completion);
             }

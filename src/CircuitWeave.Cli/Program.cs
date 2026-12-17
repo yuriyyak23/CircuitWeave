@@ -13,6 +13,31 @@ public static class Program
 {
     public static async Task<int> Main(string[] args)
     {
+        if (args is ["csharp-hls", "ram-capabilities", "--result-format", "ram-structural-v3"])
+        {
+            Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+            {
+                schema = "circuitweave.ram-structural-capabilities/v3",
+                resultSchema = "circuitweave.ram-structural-exploration/v3",
+                resultFormat = "ram-structural-v3", stopAfter = "hwir",
+                maximumBytes = RamArchitectureIntent.MaximumReportBytes,
+                maximumPairs = RamCapacitySearch.MaximumPairs, maximumSeconds = RamArchitectureIntent.MaximumSeconds,
+                baseSelections = RamExplorationCapabilities.Current.BaseSelections,
+                stagedPolicies = RamArchitectureIntent.SupportedPolicies, channelPattern = "addN,mulM",
+                selectionSeparator = "/", executionModel = "TransactionFsm", timingUnit = "enabledEdges",
+                bounds = new[] { "--ram-max-edges", "--ram-max-ii", "--ram-operator-budget" },
+                searchResume = "Bir", budgetPublication = false, verification = "NotRun",
+                stagedStops = new { architecture = "temporal", stopAfter = new[] { "architecture", "hwir" },
+                    resultSchema = "circuitweave.memory-stage-result/v1", publication = "NotRun" },
+                registeredTiming = CircuitWeave.Frontend.RamAllocationPlan.UnitTiming("v1-reg-add"),
+                splitMultiplyTiming = CircuitWeave.Frontend.RamAllocationPlan.UnitTiming("mul3"),
+                storage = "RegisterBank", targetMeasurements = "NotRun",
+                stagedPublication = new { resultFormat = "ram-compilation-v2", resultSchema = CSharpHlsCompilationResult.RamSchemaV2, architecture = "temporal",
+                    resume = new[] { "Architecture", "Hwir" }, rtl = "CandidateOnly",
+                    allocation = "circuitweave.ram-allocation/v2", lineage = "circuitweave.ram-architecture-lineage/v2" }
+            }, System.Text.Json.JsonSerializerOptions.Web));
+            return 0;
+        }
         if (args is ["csharp-hls", "ram-capabilities", "--result-format", var format] &&
             format is "ram-structural-v1" or "ram-structural-v2")
         {

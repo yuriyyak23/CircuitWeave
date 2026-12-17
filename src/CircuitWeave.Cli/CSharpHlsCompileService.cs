@@ -105,25 +105,27 @@ internal sealed partial class CSharpHlsCompileService
     private static bool ContainsProjectAttestations(IReadOnlyList<CSharpHlsProjectNodeSnapshotV1>? nodes) =>
         nodes?.Any(node => node.GeneratorAttestation is not null || ContainsProjectAttestations(node.ProjectReferences)) == true;
 
+    private sealed class GeneratorAdmissionException(string message) : InvalidOperationException(message);
+
     private void VerifyGeneratorAttestations(CSharpHlsSnapshotV1 snapshot,
         string publicKeyPath, string expectedPublicKeySha256, string trustedKeyId, bool pinnedCapture)
     {
         if (!CSharpHlsGeneratorAttestationTrustReaderV1.TryRead(Path.GetFullPath(publicKeyPath),
                 expectedPublicKeySha256, trustedKeyId,
                 out CSharpHlsGeneratorAttestationTrustV1? trust, out string? trustError) || trust is null)
-            throw new InvalidDataException(trustError ?? "Pinned generator attestation trust is invalid.");
+            throw new GeneratorAdmissionException(trustError ?? "Pinned generator attestation trust is invalid.");
         if (CSharpHlsGeneratorAttestationVerifierV1.HasUnconfirmedAnalyzerOutputs(snapshot, trust, pinnedCapture, _token))
-            throw new InvalidDataException("CWHLS1017: generator signature, key pin, node inputs, receipt, output manifest or freshness check failed.");
+            throw new GeneratorAdmissionException("CWHLS1017: generator signature, key pin, node inputs, receipt, output manifest or freshness check failed.");
     }
 
     internal static async Task<CSharpHlsCompileResponse> CompileAsync(CSharpHlsCompileInput input, CancellationToken token)
     {
         if (token.IsCancellationRequested) return Cancelled();
         var optional = new Dictionary<string, string>(input.Options, StringComparer.Ordinal);
-        if (optional.Keys.Any(key => key is not ("--generator-attestation-public-key" or "--generator-attestation-public-key-sha256" or
+        if (optional.Keys.Any(key => key is not ("--root-sandbox-request" or "--root-sandbox-request-sha256" or "--generator-attestation-public-key" or "--generator-attestation-public-key-sha256" or
                     "--generator-attestation-key-id" or "--producer-image-sha256" or "--producer-source-snapshot-sha256" or
                     "--capture-receipt" or "--capture-receipt-sha256" or "--packed-state" or "--packed-state-sha256" or "--schedule" or "--schedule-sha256" or "--clocked-rtl" or "--prototype-rtl-profile" or "--prototype-rtl-profile-sha256" or "--prototype-rtl-run-id" or
-                    "--bridge-workspace" or "--bridge-key-file" or "--bridge-retention-manifest" or "--bridge-retention-sha256" or "--bridge-collect" or "--stage-store" or "--resume-stage" or "--schedule-store" or "--resume-schedule" or "--compare-forwarding" or "--snapshot-input" or "--stop-after" or "--result-format" or "--source-display-root" or "--schedule-circt" or "--validation-mode" or "--run-policy-session" or "--run-policy-result" or "--temporal-unit" or "--architecture" or "--architecture-unit" or "--ram-operator-budget")))
+                    "--bridge-workspace" or "--bridge-key-file" or "--bridge-retention-manifest" or "--bridge-retention-sha256" or "--bridge-collect" or "--stage-store" or "--resume-stage" or "--schedule-store" or "--resume-schedule" or "--compare-forwarding" or "--snapshot-input" or "--stop-after" or "--result-format" or "--source-display-root" or "--schedule-circt" or "--validation-mode" or "--run-policy-session" or "--run-policy-result" or "--temporal-unit" or "--architecture" or "--architecture-unit" or "--ram-operator-budget" or "--ram-max-edges" or "--ram-max-ii")))
             return new(CompilerOutcome.Refused, null, true);
         try
         {
@@ -197,10 +199,17 @@ internal sealed partial class CSharpHlsCompileService
     private async Task<CSharpHlsCompileResponse> ExecuteAsync(CSharpHlsCompileInput inputSpec, Dictionary<string, string> optional)
     {
         string? format = optional.GetValueOrDefault("--result-format");
-        bool unifiedResult = format == "compilation-v1";
-        bool structuralReport = format is "ram-structural-v1" or "ram-structural-v2";
+        bool extendedSearch = format == "ram-structural-v3";
+        bool exactPublication = format == "ram-compilation-v2";
+        bool unifiedResult = format == "compilation-v1" || exactPublication;
+        if (exactPublication && (optional.GetValueOrDefault("--architecture") != "temporal" ||
+            RamStagedPolicy.Parse(optional.GetValueOrDefault("--architecture-unit")) is null ||
+            !optional.ContainsKey("--resume-stage") || !optional.ContainsKey("--stage-store") ||
+            optional.GetValueOrDefault("--clocked-rtl") != "CandidateOnly" || optional.ContainsKey("--stop-after")))
+            return new(CompilerOutcome.Refused, "Expected an exact RAM architecture or HWIR and CandidateOnly RTL.", true);
+        bool structuralReport = extendedSearch || format is "ram-structural-v1" or "ram-structural-v2";
         if (structuralReport ? optional.GetValueOrDefault("--architecture") != "ram-variants" ||
-            optional.GetValueOrDefault("--stop-after") != "hwir" : format is not (null or "compilation-v1"))
+            optional.GetValueOrDefault("--stop-after") != "hwir" : format is not null && !unifiedResult)
         {
             return new(CompilerOutcome.Refused, null, true);
         }
@@ -218,6 +227,8 @@ internal sealed partial class CSharpHlsCompileService
         }
         string architecture = optional.GetValueOrDefault("--architecture", "fixed");
         string? architectureUnit = optional.GetValueOrDefault("--architecture-unit");
+        if (extendedSearch && architectureUnit is { Length: > 8192 })
+            return new(CompilerOutcome.Refused, "RAM policy list exceeds the bounded search envelope.", true);
         var capacitySearch = architecture == "ram-variants" ? RamCapacitySearch.Parse(architectureUnit) : null;
         string[]? capacities = architecture == "ram-variants" && capacitySearch is null
             ? (architectureUnit ?? HardwareCompiler.DefaultRamVariantCapacity).Split('/')
@@ -226,16 +237,44 @@ internal sealed partial class CSharpHlsCompileService
         if (optional.ContainsKey("--ram-operator-budget") && (requestedBudget is null || architecture != "ram-variants" ||
             optional.GetValueOrDefault("--stop-after") != "hwir"))
             return new(CompilerOutcome.Refused, "RAM operator budgets require ram-variants and --stop-after hwir.", true);
+        static int? Bound(string? text) => text is null ? null :
+            int.TryParse(text, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture,
+                out int value) && value > 0 && value.ToString(System.Globalization.CultureInfo.InvariantCulture) == text ? value : 0;
+        int? edges = Bound(optional.GetValueOrDefault("--ram-max-edges"));
+        int? interval = Bound(optional.GetValueOrDefault("--ram-max-ii"));
+        if (edges == 0 || interval == 0 || !extendedSearch && (edges.HasValue || interval.HasValue))
+            return new(CompilerOutcome.Refused, "Positive timing bounds require ram-structural-v3.", true);
+        RamArchitectureIntent? intentV3 = null;
+        if (extendedSearch)
+        {
+            try
+            {
+                intentV3 = RamArchitectureIntent.Parse(capacities ?? throw new InvalidDataException(
+                    "Use explicit policies for ram-structural-v3."), requestedBudget) with
+                    { MaximumEnabledEdges = edges, MaximumInitiationInterval = interval };
+            }
+            catch (InvalidDataException ex)
+            {
+                return new(CompilerOutcome.Refused, JsonSerializer.Serialize(new
+                { status = "UnsupportedPolicy", reasonCode = "unsupportedPolicy", message = ex.Message }), true);
+            }
+        }
         bool ramStageOnly = optional.ContainsKey("--stop-after") && optional.ContainsKey("--stage-store");
         if (architecture is not ("fixed" or "temporal" or "fsm" or "ram-variants") ||
             (architecture == "ram-variants"
-                ? capacitySearch is null && !HardwareCompiler.ValidRamVariantCapacities(capacities!)
+                ? !extendedSearch && capacitySearch is null && !HardwareCompiler.ValidRamVariantCapacities(capacities!)
                 : (architecture == "temporal") != (architectureUnit is not null)) ||
             architecture != "ram-variants" && architectureUnit is not null && !RamAllocationPlan.SupportsTemporalUnit(architectureUnit) ||
             architecture != "fixed" && (!unifiedResult && !ramStageOnly || optional.ContainsKey("--temporal-unit")))
             return new(CompilerOutcome.Refused, null, true);
         string[] attestationNames = ["--generator-attestation-public-key", "--generator-attestation-public-key-sha256", "--generator-attestation-key-id"];
         bool hasAnyAttestationOption = attestationNames.Any(optional.ContainsKey);
+        string? sandboxPath = optional.GetValueOrDefault("--root-sandbox-request");
+        string? sandboxPin = optional.GetValueOrDefault("--root-sandbox-request-sha256");
+        if ((sandboxPath is not null || sandboxPin is not null) &&
+            (string.IsNullOrWhiteSpace(sandboxPath) || !Digest(sandboxPin) || !attestationNames.All(optional.ContainsKey)))
+            return new(CompilerOutcome.Refused, JsonSerializer.Serialize(new
+            { status = "Refused", code = "CWHLS1017", message = "Root sandbox comparison requires the frozen document, its independent SHA-256 and all signer pins." }), true);
         bool hasAllAttestationOptions = attestationNames.All(optional.ContainsKey);
         string[] imageNames = ["--producer-image-sha256", "--producer-source-snapshot-sha256"];
         bool hasAnyImageIdentity = imageNames.Any(optional.ContainsKey);
@@ -248,15 +287,31 @@ internal sealed partial class CSharpHlsCompileService
         }
         string[] policyOptions = ["--validation-mode", "--run-policy-session", "--run-policy-result"];
         bool hasAnyPolicyOption = policyOptions.Any(optional.ContainsKey);
-        if (hasAnyPolicyOption && (!policyOptions.All(optional.ContainsKey) || optional["--validation-mode"] != "Prototype"))
-        {
-            return new(CompilerOutcome.Refused, JsonSerializer.Serialize(new
-            { status = "Refused", code = "CWHLS2010", message = "The experimental policy transport requires all three options and currently supports Prototype only; Engineering and Qualification remain NotRun." }), true);
-        }
         if (hasAnyPolicyOption)
         {
+            // An explicit mode cannot enter the legacy publisher. This is a
+            // preflight refusal, never a fabricated session/result or check receipt.
+            string? requested = optional.GetValueOrDefault("--validation-mode");
+            bool complete = policyOptions.All(name => !string.IsNullOrWhiteSpace(optional.GetValueOrDefault(name)));
+            string? mode = requested is "Prototype" or "Engineering" or "Qualification" ? requested : null;
+            string blocker = !complete || mode is null ? "InvalidPolicyRequest" : mode switch
+            {
+                "Prototype" => "ExecutionIsolationReceiptUnavailable",
+                "Engineering" => "SessionLockUnavailable",
+                _ => "IndependentQualificationEvidenceUnavailable"
+            };
             return new(CompilerOutcome.Refused, JsonSerializer.Serialize(new
-            { status = "Refused", code = "CWHLS2010", message = "Prototype policy publication requires a verifiable isolation receipt bound to this producer execution; no such receipt is available. The session/result pair and publication are left untouched." }), true);
+            {
+                status = "Refused", code = "CWHLS2010", requestedMode = mode, effectiveMode = (string?)null,
+                reasonCode = blocker, publication = "NotRun", verification = "NotRun",
+                message = blocker switch
+                {
+                    "InvalidPolicyRequest" => "Expected a supported explicit validation mode and both session and result paths.",
+                    "ExecutionIsolationReceiptUnavailable" => "Prototype policy publication requires a verifiable isolation receipt bound to this producer execution.",
+                    "SessionLockUnavailable" => "Engineering requires an accepted input and tool session lock before execution.",
+                    _ => "Qualification requires approved independent pins and an evidence decision for this execution."
+                }
+            }), true);
         }
         string[] rtlOptions = ["--prototype-rtl-profile", "--prototype-rtl-profile-sha256", "--prototype-rtl-run-id"];
         bool isolatedRtl = rtlOptions.Any(optional.ContainsKey);
@@ -303,17 +358,35 @@ internal sealed partial class CSharpHlsCompileService
             var captureSupplements = ReadCaptureReceipt(optional, bytes, requestSha256, request, transition is not null, segmented);
             bool hasGeneratorAttestations = request.Snapshot.GeneratorAttestation is not null ||
                 ContainsProjectAttestations(request.Snapshot.ProjectReferences);
+            if (sandboxPath is not null && request.Snapshot.GeneratorAttestation is null)
+                throw new GeneratorAdmissionException("The requested document has no signed root observation.");
             bool schemaSupportsGeneratorAttestations =
                 CSharpHlsRequestReaderV2.SupportsGeneratorAttestations(request.SchemaVersion);
             if (hasGeneratorAttestations)
             {
                 if (!signedOptions || !schemaSupportsGeneratorAttestations)
-                    throw new InvalidDataException("CWHLS1017: request schema with generator attestations requires the externally pinned public key and key id.");
+                    throw new GeneratorAdmissionException("CWHLS1017: request schema with generator attestations requires the externally pinned public key and key id.");
                 VerifyGeneratorAttestations(request.Snapshot, optional["--generator-attestation-public-key"],
                     optional["--generator-attestation-public-key-sha256"], optional["--generator-attestation-key-id"], request.CaptureSha256 is not null);
+                if (sandboxPath is not null)
+                {
+                    try
+                    {
+                        byte[] document = await ReadRequestAsync(sandboxPath, _token,
+                            CircuitWeave.RoslynSandbox.RoslynGeneratorSandboxRequestJsonV2.MaximumDocumentBytes).ConfigureAwait(false);
+                        if (!CSharpHlsGeneratorAttestationVerifierV1.MatchesRootDocument(request.Snapshot,
+                            document, sandboxPin!.ToLowerInvariant(), _token))
+                            throw new GeneratorAdmissionException("Frozen sandbox document differs from the signed root request.");
+                    }
+                    catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException
+                        or ArgumentException or JsonException or FormatException)
+                    {
+                        throw new GeneratorAdmissionException("Cannot authenticate the canonical root sandbox document.");
+                    }
+                }
             }
             else if (request.SchemaVersion == CSharpHlsRequestReaderV2.SchemaWithGeneratorAttestations)
-                throw new InvalidDataException("CWHLS1017: request schema v9 has no signed generator observation.");
+                throw new GeneratorAdmissionException("CWHLS1017: request schema v9 has no signed generator observation.");
             _token.ThrowIfCancellationRequested();
             CSharpHlsIntentV1 intent = request.Intent;
             HwToolchainIdentity toolchain = new(request.Toolchain.SdkVersion, request.Toolchain.LanguageVersion,
@@ -334,7 +407,7 @@ internal sealed partial class CSharpHlsCompileService
             bool compare = optional.TryGetValue("--compare-forwarding", out string? compareMode);
             bool pinnedRam = parsed.RamTransition is not null;
             if (architectureUnit?.StartsWith("v1-", StringComparison.Ordinal) == true &&
-                (!pinnedRam || unifiedResult || stopAfter is not (CompilerStep.Architecture or CompilerStep.Hwir)))
+                (!pinnedRam || !exactPublication && (unifiedResult || stopAfter is not (CompilerStep.Architecture or CompilerStep.Hwir))))
                 throw new InvalidDataException("This allocation requires a pinned RAM Architecture or HWIR stage request.");
             if ((architectureUnit is "add,mul" or "mul3" || RamAllocationPlan.TryChannelCounts(architectureUnit, out _, out _)) && !pinnedRam)
                 throw new InvalidDataException("This temporal allocation requires a cyclic RAM input.");
@@ -407,6 +480,20 @@ internal sealed partial class CSharpHlsCompileService
                 {
                     if (structuralReport)
                     {
+                        if (intentV3 is not null)
+                        {
+                            try
+                            {
+                                var architectureReport = await domain.ExploreRamArchitecturesAsync(memory, checkpointStore!,
+                                    intentV3, stageResume?.ToLowerInvariant(), _token).ConfigureAwait(false);
+                                return StructuralV3(architectureReport, intentV3, domain.MemoryMetrics, checkpointStore!.Metrics);
+                            }
+                            catch (TimeoutException)
+                            {
+                                return new(CompilerOutcome.Refused, JsonSerializer.Serialize(new
+                                { status = "SearchExhausted", reasonCode = "timeBudgetExceeded", publication = "NotRun" }), true);
+                            }
+                        }
                         var reportPayload = await domain.ExploreRamStructureAsync(memory, checkpointStore!,
                             stageResume?.ToLowerInvariant(), _token, capacities, capacitySearch, requestedBudget).ConfigureAwait(false);
                         object wireReport = format == "ram-structural-v2" ? new
@@ -522,9 +609,16 @@ internal sealed partial class CSharpHlsCompileService
                         memory.MemoryAliasing, memory.Toolchain, _token).ConfigureAwait(false);
                 else
                 {
-                    var saved = await domain.CompileMemoryBirAsync(memory, checkpointStore!,
+                    var saved = exactPublication
+                        ? await domain.ResumeRamPhysicalAsync(memory, checkpointStore!, stageResume!.ToLowerInvariant(),
+                            RamStagedPolicy.Parse(architectureUnit)!.Value, _token).ConfigureAwait(false)
+                        : await domain.CompileMemoryBirAsync(memory, checkpointStore!,
                         stageResume?.ToLowerInvariant(), _token, stopAfter ?? CompilerStep.Hwir, architectureUnit,
                         selectCompatibleBir: alternateArchitecture).ConfigureAwait(false);
+                    if (exactPublication && (saved.ReferenceState is null || saved.Allocation?.Opcode != architectureUnit ||
+                        !string.Equals(stageResume, saved.ArchitectureCheckpointSha256, StringComparison.OrdinalIgnoreCase) &&
+                        !string.Equals(stageResume, saved.CheckpointSha256, StringComparison.OrdinalIgnoreCase)))
+                        throw new InvalidDataException("Expected the exact selected RAM Architecture or HWIR checkpoint.");
 
                     if (stopAfter is { } terminal)
                     {
@@ -566,7 +660,8 @@ internal sealed partial class CSharpHlsCompileService
                     unifiedResult, schedule: null, scheduledRoots: null,
                     memoryBirCheckpointSha256: memoryBirCheckpointSha256,
                     ramBirSha256: analysis.Fsm?.BirSha256 ?? retainedRamBirSha256, ramSharedOpcode: architectureUnit,
-                    architecturePin: architecturePin, hwirPin: hwirPin).ConfigureAwait(false);
+                    architecturePin: architecturePin, hwirPin: hwirPin,
+                    publicationSuffix: exactPublication ? "ram-v2-" + hwirPin![..24] : null).ConfigureAwait(false);
             }
             if (parsed.PackedTransition is { } direct)
             {
@@ -1183,6 +1278,21 @@ internal sealed partial class CSharpHlsCompileService
             }
             return await CSharpHlsPublicationService.PublishAsync(publication, inputSpec.Workspace, requestSha256, request.Companion.Sha256,
                 selectedEvidenceRoot.DesignArtifactId!, primaryDigest, new ScalarProfileResult(request.ProfileId), primary.Invocation, PrepareResponse, _token).ConfigureAwait(false);
+        }
+        catch (GeneratorAdmissionException ex)
+        {
+            _token.ThrowIfCancellationRequested();
+            return new(CompilerOutcome.Refused, JsonSerializer.Serialize(new
+            { status = "Refused", code = "CWHLS1017", message = ex.Message, publication = "NotRun" }), true);
+        }
+        catch (InvalidDataException ex) when (ex.Data["reasonCode"] is PersistentHardwareMemoryStages.IncompatibleCheckpoint)
+        {
+            _token.ThrowIfCancellationRequested();
+            return new(CompilerOutcome.Refused, JsonSerializer.Serialize(new
+            {
+                status = "Refused", code = "CWHLS2003", message = ex.Message,
+                reasonCode = PersistentHardwareMemoryStages.IncompatibleCheckpoint
+            }), true);
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or JsonException or HwCanonicalException)
         {

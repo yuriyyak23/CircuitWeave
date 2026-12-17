@@ -57,6 +57,20 @@ internal static class CSharpHlsGeneratorAttestationVerifierV1
                 node.Observation is { GeneratedSourceCount: 0 });
     }
 
+    // The optional, independently supplied root document never supplies a trust key.
+    // The caller must still run HasUnconfirmedAnalyzerOutputs on the complete graph.
+    internal static bool MatchesRootDocument(CSharpHlsSnapshotV1 snapshot, ReadOnlySpan<byte> bytes,
+        string expectedSha256, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (snapshot.GeneratorAttestation is not { } signed ||
+            !string.Equals(signed.RequestDocumentSha256, expectedSha256, StringComparison.OrdinalIgnoreCase))
+            return false;
+        var request = RoslynGeneratorSandboxRequestJsonV2.Read(bytes, expectedSha256);
+        token.ThrowIfCancellationRequested();
+        return request.RequestDigest == signed.RequestDigest;
+    }
+
     public static bool HasUnconfirmedAnalyzerOutputs(CSharpHlsSnapshotV1 snapshot,
         CSharpHlsGeneratorAttestationTrustV1? trust, bool pinnedCapture = true, CancellationToken token = default)
     {

@@ -17,9 +17,12 @@ internal static class RamAllocationPlanner
             ? $"cw_alloc_{phase}_{position}" : null;
 
     internal static RamAllocationPlan Prepare(BehavioralFunctionBoundary boundary, string pin,
-        string? opcode, RamAllocationPlan? retained, CancellationToken token, bool exploring = false)
+        string? opcode, RamAllocationPlan? retained, CancellationToken token, bool exploring = false,
+        BehavioralStateSnapshotTransitionInterpreter.TransactionProgram? program = null)
     {
         token.ThrowIfCancellationRequested();
+        if (program is not null && (!ReferenceEquals(program.Boundary, boundary) || program.Bound.BirSha256 != pin))
+            throw Invalid();
         var body = boundary.Body;
         RamAllocationPlan WithDemand(RamAllocationPlan allocation)
         {
@@ -50,7 +53,7 @@ internal static class RamAllocationPlanner
             boundary.MemoryTargets.Select(t => t.BackingRegionId).Distinct(StringComparer.Ordinal).Count() !=
                 boundary.MemoryTargets.Count)
             throw new InvalidDataException("RAM allocation requires bounded independent register banks.");
-        var phases = body.Blocks.Select((b, i) => new RamControlPhase(b.Id, i + 1, b.TrueTarget, b.FalseTarget))
+        var phases = program?.Bound.Phases ?? body.Blocks.Select((b, i) => new RamControlPhase(b.Id, i + 1, b.TrueTarget, b.FalseTarget))
             .ToImmutableArray();
         var banks = boundary.MemoryTargets.Select((t, i) => new RamRegisterBank(t.Id, i, t.ElementCount))
             .ToImmutableArray();
@@ -64,9 +67,10 @@ internal static class RamAllocationPlanner
         {
             var result = new RamAllocationPlan(pin, opcode, phases, banks, channels);
             if (policy is null) return result;
-            var orders = TransactionMemoryVersions.Check(boundary, token);
-            var loop = TransactionLoopBound.Derive(boundary, pin, null);
-            var layouts = BehavioralStateSnapshotTransitionInterpreter.BankLayouts(boundary, phases, orders, token);
+            token.ThrowIfCancellationRequested();
+            var loop = program?.Bound ?? TransactionLoopBound.Derive(boundary, pin, null);
+            var layouts = program?.Layouts ?? BehavioralStateSnapshotTransitionInterpreter.BankLayouts(
+                boundary, phases, TransactionMemoryVersions.Check(boundary, token), token);
             var schedule = RamMemorySchedule.Create(policy, layouts, loop, token, channels);
             if (retained is not null && !schedule.SameSchedule(retained.MemorySchedule)) throw Invalid();
             return result with { MemorySchedule = schedule };
@@ -75,6 +79,8 @@ internal static class RamAllocationPlanner
         if (policy is not null && registered is null)
         {
             var portPlan = BindPorts([]);
+            if (retained is null && exploring && portPlan.PhysicalPhaseCount() > RamAllocationPlan.MaximumPhysicalPhases)
+                throw new RamCapacityUnavailableException("Port schedule exceeds the physical phase limit.", searchExhausted: true);
             if (retained is not null && !retained.Units.IsEmpty || !portPlan.TryReservations(out _)) throw Invalid();
             return WithDemand(portPlan);
         }
@@ -88,7 +94,7 @@ internal static class RamAllocationPlanner
             ? new RamCapacityUnavailableException(message)
             : new InvalidDataException(message);
         bool combined = sized || (registered ?? opcode) == "add,mul";
-        string? induction = registered is "add" or "add,mul" ? TransactionLoopBound.Derive(boundary, pin, null).Increment : null;
+        string? induction = registered is "add" or "add,mul" ? (program?.Bound ?? TransactionLoopBound.Derive(boundary, pin, null)).Increment : null;
         bool staged = registered is not null || opcode == "mul3";
         var wanted = (registered ?? opcode) switch
         {
@@ -108,11 +114,11 @@ internal static class RamAllocationPlanner
         }
         foreach (var phi in body.BlockArguments)
             foreach (var value in phi.IncomingByPredecessor.Values) Use(value, phi.Id);
-        var memory = boundary.MemoryOperations.ToLookup(e => e.BlockId, StringComparer.Ordinal);
+        var memory = program is not null ? null : boundary.MemoryOperations.ToLookup(e => e.BlockId, StringComparer.Ordinal);
         foreach (var phase in phases)
         {
             var block = body.Blocks[phase.Phase - 1];
-            var (instructions, effects, order) = TransactionBlockOrder.Create(block, memory[block.Id]);
+            var (instructions, effects, order) = program?.Orders[block.Id] ?? TransactionBlockOrder.Create(block, memory![block.Id]);
             // Block arguments and bank inputs cross a register. Within the block, reads
             // depend on the address and all preceding writes to the same bank.
             var paths = new Dictionary<string, BigInteger>(StringComparer.Ordinal);
@@ -332,8 +338,9 @@ internal static class RamAllocationPlanner
         if (!checkedAssignment && !Acyclic(groups)) throw Invalid();
         if (groups.Count == 0 || combined && groups.Select(g => g[0].Opcode).Distinct().Count() != 2)
         {
-            if (cyclicAttempt && (sized || exploring))
-                throw new RamCapacityUnavailableException("Bounded lane search exhausted after cyclic steering and conservative fallback.", searchExhausted: true);
+            if (retained is null && (sized || exploring) && (cyclicAttempt || staged &&
+                resources.Any(pool => pool.Rows.Length >= 2)))
+                throw new RamCapacityUnavailableException("Bounded lane search exhausted without a legal independent assignment.", searchExhausted: true);
             throw Unavailable("No compatible sharing group in distinct phases was selected.");
         }
         var units = groups.Select((group, i) =>
@@ -347,7 +354,7 @@ internal static class RamAllocationPlanner
                     RightMux = j == 0 ? null : $"{prefix}1_{j}",
                     Consumers = uses.TryGetValue(c.Use.Result, out var consumers) ? [.. consumers] : []
                 })], combined || staged ? group[0].Opcode : null,
-                registered is not null ? new(2, 2, 3) : opcode == "mul3" ? new(3, 3, 4) : null);
+                RamAllocationPlan.UnitTiming(opcode));
         }).ToImmutableArray();
         if (retained is not null)
         {
@@ -368,8 +375,12 @@ internal static class RamAllocationPlanner
             return WithDemand(retained);
         }
         var plan = BindPorts(units);
-        if (!plan.TryReservations(out var reservations))
+        if (!plan.TryReservations(out _))
+        {
+            if (exploring || sized)
+                throw new RamCapacityUnavailableException("Selected lanes violate phase readiness or reservation limits.", searchExhausted: true);
             throw Unavailable("Requested capacity violates the phase-derived occupancy or issue-interval reservation constraints.");
+        }
         if (!plan.MatchesChannelPolicy())
             throw Unavailable("Requested addN,mulM capacity cannot be represented by the bound physical channels.");
         return WithDemand(plan);

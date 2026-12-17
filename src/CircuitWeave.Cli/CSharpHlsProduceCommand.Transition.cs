@@ -188,12 +188,15 @@ internal sealed partial class CSharpHlsCompileService
         byte[]? ramArchitectureLineage = null;
         byte[]? allocationBytes = null;
         string? ramAllocationPin = null;
+        bool staged = CircuitWeave.Frontend.RamStagedPolicy.Parse(ramSharedOpcode) is not null;
+        if (staged && (!cyclicRamFsm || !unifiedResult || memoryBirCheckpointSha256 is null || rtlPin is null))
+            throw new InvalidDataException("Staged RAM publication requires exact checkpoint lineage and CandidateOnly RTL.");
         if (cyclicRamFsm)
         {
             if (memoryBirCheckpointSha256 is not null &&
                 (architecturePin is null || !Digest(architecturePin) || hwirPin is null || !Digest(hwirPin)))
                 throw new InvalidDataException("Missing RAM physical checkpoint lineage.");
-            string strategy = ramSharedOpcode is null ? "DedicatedFsm" : "TemporalSharing";
+            string strategy = staged ? "StagedFsm" : ramSharedOpcode is null ? "DedicatedFsm" : "TemporalSharing";
             if (compilation.Profile is not ClockedCompilationOutcome
                     { RamArchitecture: { } physical, Allocation: { } allocation, LoopBound: { } bound, Execution: { } execution } ||
                 bound.Architecture != physical || allocation.BirSha256 != ramBirSha256 ||
@@ -205,18 +208,28 @@ internal sealed partial class CSharpHlsCompileService
                 throw new InvalidDataException("RAM unit reservations do not match the schedule.");
             allocationBytes = JsonSerializer.SerializeToUtf8Bytes(new
             {
-                schema = "circuitweave.ram-allocation/v1",
+                schema = staged ? "circuitweave.ram-allocation/v2" : "circuitweave.ram-allocation/v1",
                 requestSha256, snapshotSha256 = parsed.SnapshotDigest,
                 hwirSha256 = digest, rtlSha256 = rtlPin, allocation, metrics = physical,
                 channelPools = allocation.ChannelPools(), unitReservations,
                 executionMap = new RamExecutionMapV1("circuitweave.ram-execution-map/v1", execution.Phases,
                     execution.MaximumEnabledEdges, bound.Clock, bound.Enable, true),
-                multiCycleUnits = RamMultiCycleUnitV1.FromPlan(allocation)
+                multiCycleUnits = staged ? (object)allocation.Units.Select(unit => new
+                {
+                    unit.Id, unit.Opcode, unit.Timing, resultRegister = unit.OutputWire(),
+                    uses = unit.Uses.Select(use => new
+                    {
+                        use.Result, launch = allocation.LaunchPhase(use.Phase),
+                        issue = allocation.IssuePhase(use.Phase),
+                        capture = allocation.IssuePhase(use.Phase) + unit.Timing!.ResultLatency - 1,
+                        commit = use.Phase
+                    })
+                }) : RamMultiCycleUnitV1.FromPlan(allocation)
             }, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
             ramAllocationPin = Sha(allocationBytes);
             ramArchitectureLineage = JsonSerializer.SerializeToUtf8Bytes(new
             {
-                schema = "circuitweave.ram-architecture-lineage/v1",
+                schema = staged ? "circuitweave.ram-architecture-lineage/v2" : "circuitweave.ram-architecture-lineage/v1",
                 profile = HwClockedProfiles.TransactionFsm,
                 ramBirSha256,
                 strategy,
@@ -496,6 +509,10 @@ internal sealed partial class CSharpHlsCompileService
                 constraintsSha256 is not null && compiled.ArtifactSha("schedule-constraints") != constraintsSha256 ||
                 rtlPin is not null && compiled.ArtifactSha("transition-rtl") != rtlPin)
                 throw new InvalidDataException("Transition schedule or RTL pin differs from the publication.");
+            if (staged)
+                return compiled.SerializeRamV2(request, producerImageSha256, producerSourceSnapshotSha256,
+                    new(ramSharedOpcode!, ramBirSha256!, memoryBirCheckpointSha256!, architecturePin!, hwirPin!,
+                        digest, rtlPin!, ramAllocationPin!, ramArchitectureLineagePin!));
             if (unifiedResult)
                 return compiled.SerializeV1(request, producerImageSha256,
                     producerSourceSnapshotSha256);

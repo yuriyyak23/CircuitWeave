@@ -13,6 +13,10 @@ internal sealed record CSharpHlsScheduledArchitecture(string ProblemDigest, long
     IReadOnlyList<ScheduleResourceCapacity> Resources,
     IReadOnlyList<ScheduledRootBinding> Roots, IReadOnlyList<ScheduleAssignment> Assignments);
 
+internal sealed record RamPhysicalPublication(string Selection, string BirSha256, string BirCheckpointSha256,
+    string ArchitectureCheckpointSha256, string HwirCheckpointSha256, string HwirSha256, string RtlSha256,
+    string AllocationSha256, string LineageSha256);
+
 internal abstract record HlsProfileResult(string ProfileId);
 internal sealed record ScalarProfileResult(string Id) : HlsProfileResult(Id);
 internal sealed record ClockedProfileResult(string Id, CSharpHlsScheduledArchitecture? Architecture,
@@ -23,6 +27,7 @@ internal sealed record ClockedProfileResult(string Id, CSharpHlsScheduledArchite
 internal sealed record CSharpHlsCompilationResult(CompilationResult<HlsProfileResult> Domain,
     StudioPublicationReceipt Publication, CSharpHlsDesignIndexV1? Index)
 {
+    internal const string RamSchemaV2 = "circuitweave.ram-compilation-result/v2";
     internal const string SchemaV1 = "circuitweave.csharp-hls-compilation-result/v1";
     internal string SnapshotSha256 => Domain.SnapshotSha256;
     internal string RequestSha256 => Domain.RequestSha256;
@@ -38,7 +43,23 @@ internal sealed record CSharpHlsCompilationResult(CompilationResult<HlsProfileRe
 
     internal string SerializeV1(CSharpHlsRequestV2 request,
         string producerImageSha256, string producerSourceSnapshotSha256,
-        JsonElement? producerReceipt = null)
+        JsonElement? producerReceipt = null) =>
+        Serialize(request, producerImageSha256, producerSourceSnapshotSha256, producerReceipt, null);
+
+    internal string SerializeRamV2(CSharpHlsRequestV2 request, string producerImageSha256,
+        string producerSourceSnapshotSha256, RamPhysicalPublication physical)
+    {
+        if (Domain.Profile.ProfileId != HwClockedProfiles.TransactionFsm ||
+            CircuitWeave.Frontend.RamStagedPolicy.Parse(physical.Selection) is null ||
+            physical.HwirSha256 != HwirSha256 || physical.RtlSha256 != ArtifactSha("transition-rtl") ||
+            physical.AllocationSha256 != ArtifactSha("ram-allocation") ||
+            physical.LineageSha256 != ArtifactSha("ram-architecture-lineage"))
+            throw new InvalidDataException("RAM publication differs from the selected physical candidate.");
+        return Serialize(request, producerImageSha256, producerSourceSnapshotSha256, null, physical);
+    }
+
+    private string Serialize(CSharpHlsRequestV2 request, string producerImageSha256,
+        string producerSourceSnapshotSha256, JsonElement? producerReceipt, RamPhysicalPublication? physical)
     {
         var index = Index ?? throw new InvalidDataException("A versioned compilation result requires a design index.");
         if (Domain.Outcome != CompilerOutcome.CandidateOnly || Domain.ManifestSha256 != Publication.ManifestSha256 ||
@@ -52,7 +73,7 @@ internal sealed record CSharpHlsCompilationResult(CompilationResult<HlsProfileRe
             throw new InvalidDataException("A finalized transaction FSM profile requires typed transaction timing.");
         var bytes = JsonSerializer.SerializeToUtf8Bytes(new
         {
-            schema = SchemaV1,
+            schema = physical is null ? SchemaV1 : RamSchemaV2,
             status = Domain.Outcome.ToString(), code = "CWHLS0000", profileId = Domain.Profile.ProfileId,
             requestSha256 = RequestSha256, snapshotSha256 = SnapshotSha256,
             captureSha256 = request.CaptureSha256, companionSha256 = index.CompanionSha256,
@@ -77,6 +98,8 @@ internal sealed record CSharpHlsCompilationResult(CompilationResult<HlsProfileRe
         if (transactionTiming is not null)
         {
             var root = JsonNode.Parse(bytes) as JsonObject ?? throw new InvalidDataException("Compilation result is not a JSON object.");
+            if (physical is not null)
+                root["physical"] = JsonSerializer.SerializeToNode(physical, JsonSerializerOptions.Web);
             root["transactionTiming"] = JsonSerializer.SerializeToNode(TransactionTimingWire(transactionTiming));
             bytes = JsonSerializer.SerializeToUtf8Bytes(root);
         }

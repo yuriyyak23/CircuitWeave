@@ -8,6 +8,12 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
     // This entry consumes the source-admitted transaction boundary. The straight-line
     // snapshot API retains its own acyclic admission and atomic commit contract.
     internal static IRamTransactionState StartTransaction(BehavioralFunctionBoundary boundary,
+        string pin, int maximum, CancellationToken token) =>
+        PrepareTransaction(boundary, pin, maximum, token).Reset();
+
+    // The admitted boundary, ordered effects and loop witness belong to one invocation.
+    // Physical variants share them with the interpreter without reopening serialized input.
+    internal static TransactionProgram PrepareTransaction(BehavioralFunctionBoundary boundary,
         string pin, int maximum, CancellationToken token)
     {
         if (boundary is null || pin is not { Length: 64 } || !pin.All(char.IsAsciiHexDigitLower) ||
@@ -25,7 +31,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                 t => new RamBankSnapshot(t.CurrentVersion, 0,
                     t.InitialElements.Select(element => checked((byte)element)).ToImmutableArray()),
                 StringComparer.Ordinal));
-        return program.Reset();
+        return program;
     }
 
     internal static ImmutableArray<RamBankLayout> BankLayouts(BehavioralFunctionBoundary boundary,
@@ -85,7 +91,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
             t.ElementCount, t.CurrentVersion, accesses[i].ToImmutable()))];
     }
 
-    private sealed record TransactionProgram(BehavioralFunctionBoundary Boundary, RamLoopBound Bound,
+    internal sealed record TransactionProgram(BehavioralFunctionBoundary Boundary, RamLoopBound Bound,
         ImmutableArray<RamBankLayout> Layouts,
         Dictionary<string, BehavioralFunctionBodyBlock> Blocks, Dictionary<string, TransactionBlockOrder> Orders,
         ILookup<string, BehavioralBlockArgument> Arguments,
@@ -99,7 +105,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
 
         internal ImmutableDictionary<string, int> FieldOrdinals { get; } = Boundary.StateTargets
             .Select((t, i) => (t.Id, i)).ToImmutableDictionary(pair => pair.Id, pair => pair.i, StringComparer.Ordinal);
-        internal TransactionState Reset() => new(this, null, 0, false, 0, Initial, [], null, null,
+        internal IRamTransactionState Reset() => new TransactionState(this, null, 0, false, 0, Initial, [], null, null,
             Boundary.StateTargets.ToImmutableDictionary(t => t.Id, t => t.InitialBits!.Value, StringComparer.Ordinal));
     }
 

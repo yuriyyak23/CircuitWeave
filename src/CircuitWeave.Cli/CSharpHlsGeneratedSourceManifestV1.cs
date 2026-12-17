@@ -133,7 +133,7 @@ public sealed record CSharpHlsGeneratedSourceManifestV1(string Schema,
         CSharpHlsSnapshotV1 attached = snapshot with
         {
             Sources = combined, GeneratedSources = ToSnapshotEntries(),
-            GeneratorObservation = Sources.Count == 0 || hostAttestation is not null ? ToObservation() : null,
+            GeneratorObservation = Sources.Count == 0 ? ToObservation() : null,
             GeneratorAttestation = hostAttestation
         };
         ValidateAttachedSnapshotBounds(attached);
@@ -189,7 +189,7 @@ public sealed record CSharpHlsGeneratedSourceManifestV1(string Schema,
             // Keep the project's captured compiler input order stable across attach.
             Sources = target.Sources.Concat(ToSnapshotFiles()).ToArray(),
             GeneratedSources = ToSnapshotEntries(),
-            GeneratorObservation = Sources.Count == 0 || hostAttestation is not null ? ToObservation() : null,
+            GeneratorObservation = Sources.Count == 0 ? ToObservation() : null,
             GeneratorAttestation = hostAttestation
         };
 
@@ -387,7 +387,8 @@ public sealed record CSharpHlsGeneratedSourceManifestV1(string Schema,
     {
         if (attestation is null) return;
         if (attestation.Schema != RoslynGeneratorExecutionAttestationV1Codec.Schema ||
-            !Digest(attestation.RequestDocumentSha256) || attestation.RequestDigest != request.RequestDigest ||
+            attestation.RequestDigest != request.RequestDigest ||
+            attestation.RequestDocumentSha256 != Sha(RoslynGeneratorSandboxRequestJsonV2.SerializeCanonical(request)) ||
             attestation.InputSnapshotSha256 != inputDigest ||
             attestation.ManifestSha256 != Sha(SerializeCanonical(this)) ||
             attestation.GeneratedSourceCount != Sources.Count ||

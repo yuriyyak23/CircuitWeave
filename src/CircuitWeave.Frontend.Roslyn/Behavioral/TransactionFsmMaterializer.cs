@@ -9,7 +9,8 @@ internal static class TransactionFsmMaterializer
     internal static HwDesign Build(BehavioralFunctionBoundary boundary,
         IReadOnlyList<string> orderedInputPorts, int maximumEnabledEdges,
         string moduleName, string semanticId, string clock, string output,
-        HwToolchainIdentity toolchain, HwSourceOrigin origin, CancellationToken token, RamAllocationPlan? allocation = null)
+        HwToolchainIdentity toolchain, HwSourceOrigin origin, CancellationToken token, RamAllocationPlan? allocation = null,
+        BehavioralStateSnapshotTransitionInterpreter.TransactionProgram? program = null)
     {
         const string resetSignal = "reset", enable = "enable";
         var bit = new HwBitVectorType(1);
@@ -142,9 +143,13 @@ internal static class TransactionFsmMaterializer
             frame.Add(argument.Id, (wire, argument.Type));
         }
 
-        var orders = TransactionMemoryVersions.Check(boundary, token);
+        token.ThrowIfCancellationRequested();
+        if (program is not null && (!ReferenceEquals(program.Boundary, boundary) ||
+            program.Bound.BirSha256 != allocation?.BirSha256 || program.Bound.MaximumEnabledEdges != maximumEnabledEdges))
+            throw new InvalidDataException("Physical plan differs from the admitted transaction program.");
+        var orders = program?.Orders ?? TransactionMemoryVersions.Check(boundary, token);
         // Direct materialization may not have opened a reference interpreter.
-        var loop = TransactionLoopBound.Derive(boundary, allocation?.BirSha256 ?? string.Empty, maximumEnabledEdges);
+        var loop = program?.Bound ?? TransactionLoopBound.Derive(boundary, allocation?.BirSha256 ?? string.Empty, maximumEnabledEdges);
         if (allocation is not null && !allocation.MatchesLoop(loop))
             throw new InvalidDataException("Transaction allocation differs from the executable loop witness.");
         string[] addresses = Enumerable.Range(0, banks.Max(bank => bank.Registers.Length))
@@ -350,7 +355,7 @@ internal static class TransactionFsmMaterializer
             }
         }
         if (schedule is not null) Ports(schedule, null);
-        if (result is null || boundary.Selectors is not [{ ResultOrdinal: 0 } selector] ||
+        if (result is null || returnBlock is null || boundary.Selectors is not [{ ResultOrdinal: 0 } selector] ||
             selector.BlockId != returnBlock || body.Blocks.Single(b => b.Id == returnBlock).ReturnValues[0] != selector.Value ||
             edges.Keys.Count(edge => edge.To == 0) != 1)
             throw new InvalidDataException("Transaction FSM requires one exact result and completion edge.");
@@ -442,14 +447,14 @@ internal static class TransactionFsmMaterializer
             }
             if (schedule is not null) Ports(schedule, dedicated);
             if (Next("cw_done", bit, "0") != completion) throw Invalid();
-            Commit("cw_result", frames[selector.BlockId][selector.Value].Wire, Type(resultType), Bits(0, resultType.Width));
+            Commit("cw_result", frames[returnBlock][selector.Value].Wire, Type(resultType), Bits(0, resultType.Width));
             for (int i = 0; i < boundary.StateTargets.Count; i++)
             {
                 var target = boundary.StateTargets[i];
                 var commit = boundary.StateCommits[i];
                 string id = $"cw_state_{i}";
                 if (frames[body.EntryBlock][commit.Reads.Single().Value].Wire != id) throw Invalid();
-                Commit(id, frames[selector.BlockId][commit.Write.Incoming.Single().Value].Wire,
+                Commit(id, frames[returnBlock][commit.Write.Incoming.Single().Value].Wire,
                     Type(target.Type), Convert.ToString((long)target.InitialBits!.Value, 2).PadLeft(target.Type.Width, '0'));
             }
             foreach (var bank in banks)

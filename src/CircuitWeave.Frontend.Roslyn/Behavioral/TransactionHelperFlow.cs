@@ -13,6 +13,10 @@ internal sealed class TransactionHelperFlow
 
     private ImmutableArray<(IOperation Statement, Split? Fork)> Steps { get; }
     internal bool CanFallThrough { get; }
+    // A value projection can reject an otherwise well-formed graph when a
+    // non-void helper has a reachable fallthrough path. Keep this invariant
+    // beside the shared graph so memory and scalar admission agree.
+    internal bool HasInvalidFallthrough(bool returnsVoid) => !returnsVoid && CanFallThrough;
     private TransactionHelperFlow(ImmutableArray<(IOperation, Split?)> steps, bool canFallThrough)
     {
         Steps = steps;

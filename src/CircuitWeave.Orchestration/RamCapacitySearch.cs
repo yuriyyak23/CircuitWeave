@@ -84,13 +84,20 @@ public sealed record RamPhysicalBudget(int Add, int Mul)
     }
 }
 
+public sealed record RamDeclaredTiming(int MaximumEnabledEdges, int InitiationInterval);
+
 public sealed record RamInfeasibleSelection(string Selection, string Reason, RamPhysicalBudget? Required)
 {
     public RamPhysicalBudget? Available { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
+    public RamDeclaredTiming? Timing { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public CircuitWeave.Frontend.RamAtomicWriteDemand? AtomicWriteDemand { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
     public string SearchReason => SearchExhausted ? "searchExhausted" : ReasonCode;
 
-    public string ReasonCode => Required is null ? "channelUnavailable" :
+    public string ReasonCode => AtomicWriteDemand is not null ? "atomicWriteLanesExceeded" :
+        Timing is not null ? "declaredTimingExceeded" : Required is null ? "channelUnavailable" :
         IsLowerBound ? "plannedMinimumExceeded" : "hwirBudgetExceeded";
     public bool IsLowerBound { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
@@ -106,7 +113,9 @@ public enum RamSearchDisposition
     LowerBoundExceeded,
     MeasuredBudgetExceeded,
     SearchExhausted,
-    MixedRejections
+    MixedRejections,
+    DeclaredTimingExceeded,
+    AtomicWriteLanesExceeded
 }
 
 public sealed record RamSearchOutcome(RamSearchDisposition Disposition,
@@ -137,6 +146,8 @@ public static class RamSearchOutcomeClassifier
         var disposition = !variants.IsEmpty ? RamSearchDisposition.CandidateFound :
             reasons.Contains("searchExhausted", StringComparer.Ordinal) ? RamSearchDisposition.SearchExhausted :
             reasons.Length > 1 ? RamSearchDisposition.MixedRejections :
+            reasons.Contains("atomicWriteLanesExceeded", StringComparer.Ordinal) ? RamSearchDisposition.AtomicWriteLanesExceeded :
+            reasons.Contains("declaredTimingExceeded", StringComparer.Ordinal) ? RamSearchDisposition.DeclaredTimingExceeded :
             reasons.Contains("channelUnavailable", StringComparer.Ordinal) ? RamSearchDisposition.ChannelUnavailable :
             reasons.Contains("plannedMinimumExceeded", StringComparer.Ordinal) ? RamSearchDisposition.LowerBoundExceeded :
             reasons.Contains("hwirBudgetExceeded", StringComparer.Ordinal) ? RamSearchDisposition.MeasuredBudgetExceeded :

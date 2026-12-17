@@ -6,6 +6,10 @@ using CircuitWeave.HWIR;
 
 namespace CircuitWeave.Orchestration;
 
+/// <summary>Physical use per independent register bank. Writes are parallel at commit.</summary>
+public sealed record RamBankReservations(int Bank, string Target, int ReadPorts, int WritePorts,
+    int ReadCaptures, int PeakWriteLanes, int MaximumReadCycles);
+
 public sealed record RamStructuralMetric(string Name, string Unit);
 public sealed record RamStructuralPareto(ImmutableArray<string> Objectives, string Direction,
     ImmutableArray<string> Selections);
@@ -16,6 +20,9 @@ public sealed record RamStructuralRow(string Selection, RamArchitectureMetrics M
     int DeclaredInitiationIntervalCeilingEnabledEdges, ImmutableArray<RamChannelPool> ChannelPools,
     ImmutableArray<RamUnitReservation> UnitReservations)
 {
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public ImmutableArray<RamBankReservations>? MemoryReservations { get; internal init; }
+
     internal IReadOnlyList<int> Costs => new int[] { HwirNodes, Metrics.Operations, Metrics.Registers, Muxes,
         Timing.MaximumEnabledEdges, DeclaredInitiationIntervalCeilingEnabledEdges };
 }
@@ -27,8 +34,11 @@ public sealed record RamExplorationReport(string RequestSha256, string SnapshotS
     ImmutableArray<RamVariantCheckpoint> Variants, ImmutableArray<RamStructuralRow> StructuralRows,
     ImmutableArray<RamInfeasibleSelection> Infeasible, RamStructuralPareto Pareto)
 {
-    public string Schema => "circuitweave.ram-structural-exploration/v1";
-    public string Status => Variants.IsEmpty ? "Infeasible" : "CandidateOnly";
+    [System.Text.Json.Serialization.JsonIgnore]
+    public RamArchitectureIntent? Intent { get; internal init; }
+    public string Schema => Intent is null ? "circuitweave.ram-structural-exploration/v1" :
+        "circuitweave.ram-structural-exploration/v3";
+    public string Status => Intent is not null ? Outcome.Disposition.ToString() : Variants.IsEmpty ? "Infeasible" : "CandidateOnly";
     [System.Text.Json.Serialization.JsonIgnore]
     public RamSearchOutcome Outcome => RamSearchOutcomeClassifier.Classify(Variants, Infeasible);
     public string EvidenceScope => "StructuralHwirAndDeclaredTiming";
@@ -97,6 +107,17 @@ public static class RamStructuralComparison
             throw new InvalidDataException("RAM selection or declared timing differs from its allocation.");
         return new(selection, binding.Architecture, module.Nodes.Count, module.Nodes.OfType<HwMuxNode>().Count(),
             plan.PhysicalPhaseCount(), RamPhysicalBudget.Count(module), timing, contract.InitiationInterval,
-            plan.ChannelPools(), reservations);
+            plan.ChannelPools(), reservations)
+        {
+            MemoryReservations = plan.MemorySchedule is not { } schedule ? null :
+                [.. plan.Banks.Select(bank =>
+                {
+                    var accesses = schedule.Accesses.Where(a => a.Bank == bank.Ordinal).ToArray();
+                    return new RamBankReservations(bank.Ordinal, bank.Target, 1, schedule.Policy.WritePorts,
+                        accesses.Count(a => a.OutputVersion is null),
+                        accesses.Where(a => a.OutputVersion.HasValue).Select(a => a.Lane + 1).DefaultIfEmpty().Max(),
+                        accesses.Where(a => a.OutputVersion is null).Select(a => a.Cycle + 1).DefaultIfEmpty().Max());
+                })]
+        };
     }
 }

@@ -252,7 +252,7 @@ internal sealed class TransactionLocalReceivers
                             !SymbolEqualityComparer.Default.Equals(a.Parameter.Type, a.Value.Type))))) throw Invalid();
             }
             var flow = TransactionHelperFlow.Build(block, token);
-            if (!method.ReturnsVoid && flow.CanFallThrough) throw Invalid();
+            if (flow.HasInvalidFallthrough(method.ReturnsVoid)) throw Invalid();
             result.Updates.Add(method, flow);
             foreach (var nested in block.DescendantsAndSelf().OfType<IInvocationOperation>())
             {

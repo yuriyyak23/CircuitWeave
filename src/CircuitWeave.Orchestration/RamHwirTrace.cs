@@ -93,6 +93,24 @@ public sealed class RamHwirTrace
                 if (next[id].Type != sampled.Type || next[id].Bits != sampled.Bits)
                     throw new InvalidDataException($"Input {inputs[i].Name} sample or hold differs at phase {Reference.Phase}.");
             }
+            // Observe the actual enable even when a redundant capture would
+            // write the previous value. The independent BIR value is checked at commit.
+            bool CaptureWasEnabled(HwRegisterNode register) =>
+                nodes.GetValueOrDefault(register.NextValue) is HwMuxNode mux &&
+                !Read(mux.Condition, 0).Bits.IsZero;
+            if (plan.MemorySchedule is { } ports)
+            {
+                foreach (var load in ports.Accesses)
+                {
+                    if (load.OutputVersion is not null) continue;
+                    token.ThrowIfCancellationRequested();
+                    string id = load.ReadRegister();
+                    bool capture = Reference.Phase == plan.LaunchPhase(load.Phase) + load.Cycle;
+                    if (nodes.GetValueOrDefault(id) is not HwRegisterNode reg ||
+                        CaptureWasEnabled(reg) != capture || !capture && next[id].Bits != state[id].Bits)
+                        throw new InvalidDataException($"RAM read capture or hold differs on {id} at phase {Reference.Phase}.");
+                }
+            }
             // Compare every captured load and shared FU result at logical commit,
             // including dead results and writes masked out by a later store.
             if (Reference.Phase > 0 && Reference.Phase <= plan.Phases.Length)
@@ -163,9 +181,6 @@ public sealed class RamHwirTrace
                     throw new InvalidDataException("Missing partial product register.");
                 CheckRegister(stem + "_partial", partial ? lhs * (rhs & low) & mask : state[stem + "_partial"].Bits);
                 CheckRegister(output, commit ? lhs * rhs & mask : state[output].Bits);
-                bool CaptureWasEnabled(HwRegisterNode register) =>
-                    nodes.GetValueOrDefault(register.NextValue) is HwMuxNode mux &&
-                    !Read(mux.Condition, 0).Bits.IsZero;
                 if (CaptureWasEnabled(lhsRegister) != issue || CaptureWasEnabled(rhsRegister) != issue ||
                     CaptureWasEnabled(partialRegister) != partial || CaptureWasEnabled(outputRegister) != commit)
                     throw new InvalidDataException("Split multiplier register captured outside its planned phase.");

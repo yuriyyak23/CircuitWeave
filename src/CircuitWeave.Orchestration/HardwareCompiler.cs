@@ -71,6 +71,12 @@ public sealed class HardwareCompiler
         CancellationToken token = default, CompilerStep stopAfter = CompilerStep.Hwir, bool selectCompatibleBir = false) =>
         CompileMemoryBirAsync(input, store, resumeSha256, token, stopAfter, policy.Selection(), selectCompatibleBir);
 
+    /// <summary>Never reselect an ancestor or allocate from a BIR-only pin.</summary>
+    public Task<MemoryBirCheckpointResult> ResumeRamPhysicalAsync(HardwareMemoryBirRequest input,
+        CompilerStageStore store, string checkpoint, RamStagedPolicy policy, CancellationToken token = default) =>
+        (persistentMemory ?? throw new InvalidDataException("The RAM frontend cannot retain typed BIR."))
+            .ResumePhysicalAsync(input, snapshot, request, store, checkpoint, policy, token);
+
     public const string DefaultRamVariantCapacity = "add2,mul2";
 
     public static bool ValidRamVariantCapacities(IReadOnlyList<string> capacities) =>
@@ -103,9 +109,30 @@ public sealed class HardwareCompiler
         (await ExploreCoreAsync(input, store, birCheckpoint, token, false, capacities, search, budget, true)
             .ConfigureAwait(false)).Report ?? throw new InvalidDataException("Missing structural exploration report.");
 
+    /// <summary>Bounded structural exploration. Only checkpoints and measurements
+    /// escape this call, never the full set of live compiler designs.</summary>
+    public async Task<RamExplorationReport> ExploreRamArchitecturesAsync(HardwareMemoryBirRequest input,
+        CompilerStageStore store, RamArchitectureIntent intent, string? birCheckpoint = null,
+        CancellationToken token = default)
+    {
+        ArgumentNullException.ThrowIfNull(intent);
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
+        limit.CancelAfter(TimeSpan.FromSeconds(RamArchitectureIntent.MaximumSeconds));
+        try
+        {
+            return (await ExploreCoreAsync(input, store, birCheckpoint, limit.Token, false, null, null,
+                intent.OperatorBudget, true, intent).ConfigureAwait(false)).Report
+                ?? throw new InvalidDataException("Missing RAM architecture report.");
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested && limit.IsCancellationRequested)
+        {
+            throw new TimeoutException("RAM architecture search exceeded its time budget.");
+        }
+    }
+
     private async Task<RamVariantSearchResult> ExploreCoreAsync(HardwareMemoryBirRequest input, CompilerStageStore store,
         string? birCheckpoint, CancellationToken token, bool emitRtl, IReadOnlyList<string>? capacities,
-        RamCapacitySearch? search, RamPhysicalBudget? budget, bool allowMissingBase)
+        RamCapacitySearch? search, RamPhysicalBudget? budget, bool allowMissingBase, RamArchitectureIntent? intent = null)
     {
         if (budget is not null && emitRtl)
             throw new InvalidDataException("Budget-constrained exploration stops at HWIR.");
@@ -116,7 +143,7 @@ public sealed class HardwareCompiler
         var rejected = ImmutableArray.CreateBuilder<RamInfeasibleSelection>();
         if (search is not null && (capacities is not null || !search.Valid))
             throw new InvalidDataException("Invalid RAM capacity search.");
-        var selections = search is null
+        var selections = intent is not null ? intent.Selections() : search is null
             ? RamVariantSelections(capacities ?? [DefaultRamVariantCapacity])
             : RamVariantSelections(search.Policies().ToArray());
         if (birCheckpoint is not null && !HardwareBuildSession.IsSha256(birCheckpoint))
@@ -157,7 +184,11 @@ public sealed class HardwareCompiler
             catch (RamCapacityUnavailableException unavailable) when (allowMissingBase || budget is not null || search is not null &&
                 RamAllocationPlan.TryChannelCounts(opcode, out _, out _))
             {
-                rejected.Add(new(selection, unavailable.Message, null) { SearchExhausted = unavailable.SearchExhausted });
+                rejected.Add(new(selection, unavailable.Message, null)
+                {
+                    SearchExhausted = unavailable.SearchExhausted,
+                    AtomicWriteDemand = unavailable.AtomicWriteDemand
+                });
                 continue;
             }
             if (saved.BirCheckpointSha256 != birCheckpoint || saved.BirSha256 != bir ||
@@ -197,11 +228,20 @@ public sealed class HardwareCompiler
                 witness, candidate.TransactionTiming ?? throw new InvalidDataException("Missing RAM timing."));
             if (measured.PhysicalOperators != achieved[^1].Operators)
                 throw new InvalidDataException("Candidate and checkpoint physical counts differ.");
+            if (intent is not null && (measured.Timing.MaximumEnabledEdges > intent.MaximumEnabledEdges ||
+                measured.DeclaredInitiationIntervalCeilingEnabledEdges > intent.MaximumInitiationInterval))
+            {
+                rejected.Add(new(selection, "Declared transaction timing exceeds the requested bound.", null)
+                {
+                    Timing = new(measured.Timing.MaximumEnabledEdges, measured.DeclaredInitiationIntervalCeilingEnabledEdges)
+                });
+                continue;
+            }
             structural.Add(measured);
             rows.Add(new(selection, birCheckpoint, bir, architecture, hwir, candidate.HwirSha256,
                 witness.Architecture, witness.Loop.MaximumEnabledEdges, allocation.MaximumEnabledEdges(witness.Loop.MaximumEnabledEdges))
             {
-                RtlSha256 = candidate.RtlSha256, Candidate = result
+                RtlSha256 = candidate.RtlSha256, Candidate = intent is null ? result : null
             });
         }
         token.ThrowIfCancellationRequested();
@@ -210,7 +250,7 @@ public sealed class HardwareCompiler
         var measurements = structural.ToImmutable();
         var report = new RamExplorationReport(request, snapshot, birCheckpoint, bir, search, selections,
             budget, common.ReferenceState.LoopBound, common.ReferenceState.BankLayouts, common.ReferenceState.FieldLayouts,
-            feasible, measurements, infeasible, RamStructuralComparison.Pareto(measurements));
+            feasible, measurements, infeasible, RamStructuralComparison.Pareto(measurements)) { Intent = intent };
         token.ThrowIfCancellationRequested();
         return new(feasible, infeasible, budget)
         {

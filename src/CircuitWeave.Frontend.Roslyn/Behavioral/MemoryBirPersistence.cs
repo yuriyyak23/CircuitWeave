@@ -74,13 +74,14 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
         string[] ports, int maximum, string module, string semantic, string clock, string output,
         HwToolchainIdentity toolchain, HwSourceOrigin origin, CancellationToken token)
     {
-        var reference = BehavioralStateSnapshotTransitionInterpreter.StartTransaction(boundary, pin, maximum, token);
+        var program = BehavioralStateSnapshotTransitionInterpreter.PrepareTransaction(boundary, pin, maximum, token);
+        var reference = program.Reset();
         return new HardwareRamFsmPlan(pin, reference,
-            (opcode, retained, exploring, ct) => RamAllocationPlanner.Prepare(boundary, pin, opcode, retained, ct, exploring),
+            (opcode, retained, exploring, ct) => RamAllocationPlanner.Prepare(boundary, pin, opcode, retained, ct, exploring, program),
             (plan, ct) =>
             {
                 var design = TransactionFsmMaterializer.Build(boundary, ports, maximum, module, semantic,
-                    clock, output, toolchain, origin, ct, plan);
+                    clock, output, toolchain, origin, ct, plan, program);
                 return new FailClosedHardwareIrValidator().Validate(design, ct);
             });
     }
