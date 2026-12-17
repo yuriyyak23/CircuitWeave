@@ -2,6 +2,18 @@ using System.Globalization;
 
 namespace CircuitWeave.Orchestration;
 
+public sealed record RamExplorationCapabilities(string Schema, int MaximumPairs,
+    System.Collections.Immutable.ImmutableArray<string> BaseSelections, string DefaultChannels,
+    string ChannelPattern, string SearchPattern, string OperatorBudgetPattern,
+    string BudgetScope, bool BudgetPublication, string Timing, string BudgetResponseSchema)
+{
+    public static RamExplorationCapabilities Current { get; } = new(
+        "circuitweave.ram-exploration-capabilities/v1", RamCapacitySearch.MaximumPairs,
+        HardwareCompiler.RamVariantSelections([], allowEmpty: true), HardwareCompiler.DefaultRamVariantCapacity,
+        "addN,mulM", "auto:addMin-addMax,mulMin-mulMax", "addN,mulM",
+        "allHwirAddMulOperators", false, "maximumEnabledEdges", "circuitweave.ram-budget-exploration/v1");
+}
+
 public sealed record RamCapacitySearch(int AddMin, int AddMax, int MulMin, int MulMax)
 {
     public const int MaximumPairs = 256;
@@ -71,8 +83,27 @@ public sealed record RamPhysicalBudget(int Add, int Mul)
     }
 }
 
-public sealed record RamInfeasibleSelection(string Selection, string Reason, RamPhysicalBudget? Required);
+public sealed record RamInfeasibleSelection(string Selection, string Reason, RamPhysicalBudget? Required)
+{
+    public RamPhysicalBudget? Available { get; init; }
+    public string ReasonCode => Required is null ? "channelUnavailable" :
+        IsLowerBound ? "plannedMinimumExceeded" : "hwirBudgetExceeded";
+    public bool IsLowerBound { get; init; }
+}
 public sealed record RamVariantSearchResult(
     System.Collections.Immutable.ImmutableArray<RamVariantCheckpoint> Variants,
     System.Collections.Immutable.ImmutableArray<RamInfeasibleSelection> Infeasible,
-    RamPhysicalBudget? RequestedBudget);
+    RamPhysicalBudget? RequestedBudget)
+{
+    public string? BirCheckpointSha256 { get; init; }
+    public string? BirSha256 { get; init; }
+    public System.Collections.Immutable.ImmutableArray<RamOperatorUsage> Achieved { get; init; } = [];
+}
+
+public sealed record RamOperatorUsage(string Selection, RamPhysicalBudget Operators);
+
+internal sealed class RamOperatorLimitException(RamPhysicalBudget minimum)
+    : InvalidOperationException("Planned operators exceed physical budget.")
+{
+    internal RamPhysicalBudget Minimum { get; } = minimum;
+}

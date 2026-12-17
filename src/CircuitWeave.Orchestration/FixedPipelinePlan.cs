@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using CircuitWeave.Contracts;
+using CircuitWeave.Frontend;
 using CircuitWeave.HWIR;
 using CircuitWeave.Verification.Scheduling;
 
@@ -12,6 +13,10 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
     ImmutableArray<PipelineRegister> Registers, HwOutputDriveNode Output,
     ImmutableDictionary<string, int> OperationCycles)
 {
+    [System.Text.Json.Serialization.JsonIgnore]
+    public ImmutableDictionary<string, FunctionalUnitReservation> Reservations { get; init; } =
+        ImmutableDictionary<string, FunctionalUnitReservation>.Empty;
+
     internal ImmutableDictionary<string, string> PhysicalAliases { get; init; } =
         ImmutableDictionary<string, string>.Empty;
     internal string PhysicalNode(string logical) => PhysicalAliases.GetValueOrDefault(logical, logical);
@@ -36,8 +41,18 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
         var starts = certificate.Assignments.ToDictionary(a => a.OperationId, a => a.StartCycle, StringComparer.Ordinal);
         // Model registered result latency by explicit forwarding after a single-cycle
         // combinational implementation. This never relaxes the clock period check.
-        var ready = problem.Operations.ToDictionary(op => op.Id,
-            op => starts[op.Id] + op.ResultLatencyCycles!.Value, StringComparer.Ordinal);
+        var capacities = problem.Resources.ToDictionary(r => r.Id, StringComparer.Ordinal);
+        var assignments = certificate.Assignments.ToDictionary(a => a.OperationId, StringComparer.Ordinal);
+        var reservations = problem.Operations.ToImmutableDictionary(op => op.Id, op =>
+        {
+            var resource = capacities[op.RequiredResourceId!];
+            // The dedicated pipeline can receive a new transaction every enabled cycle.
+            return new FunctionalUnitReservation(resource.Id, resource.Capacity,
+                assignments[op.Id].ResourceInstance!.Value, op.ResultLatencyCycles!.Value,
+                op.ResourceOccupancyCycles, resource.IssueIntervalCycles, MinimumLaunchGap: 1);
+        }, StringComparer.Ordinal);
+        var ready = reservations.ToDictionary(pair => pair.Key,
+            pair => pair.Value.ReadyCycle(starts[pair.Key]), StringComparer.Ordinal);
         // All outputs commit together. A registered terminal operation can finish
         // after the last issue cycle, even when it has no scheduled consumer.
         int latency = Math.Max(starts.Values.Max() + 1, ready.Values.Max());
@@ -152,7 +167,6 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
         // with the same resource class, input signals and availability can coalesce.
         var aliases = new Dictionary<string, string>(StringComparer.Ordinal);
         string ResolveAlias(string value) => aliases.GetValueOrDefault(value, value);
-        var assignments = certificate.Assignments.ToDictionary(a => a.OperationId, StringComparer.Ordinal);
         var resources = projection.Operations.ToDictionary(op => op.ResultValueId,
             op => assignments[op.OperationId].ResourceId, StringComparer.Ordinal);
         // Dedicated forwarding selects register replication only. Use the same
@@ -170,6 +184,11 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
             if (prior is null) representatives.Add(op);
             else aliases.Add(op.Id, prior.Id);
         }
+        var operationByValue = projection.Operations.ToDictionary(op => op.ResultValueId,
+            op => op.OperationId, StringComparer.Ordinal);
+        var physicalReservations = reservations.ToBuilder();
+        foreach (var (alias, representative) in aliases)
+            physicalReservations[operationByValue[alias]] = reservations[operationByValue[representative]];
         var rewritten = ImmutableArray.CreateBuilder<HwOperationNode>();
         var romReads = ImmutableArray.CreateBuilder<HwRomReadNode>();
         foreach (var op in module.Nodes.OfType<HwOperationNode>())
@@ -199,6 +218,9 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
         return new(certificate.ProblemDigest, latency, rewritten.ToImmutable(), constants,
             registers.ToImmutable(), outputs[0], cycles.ToImmutableDictionary(StringComparer.Ordinal))
         {
+            // A certified issue can disappear through CSE. Report its representative's
+            // instance rather than the unused slot in the pre-lowering certificate.
+            Reservations = physicalReservations.ToImmutable(),
             PhysicalAliases = aliases.ToImmutableDictionary(StringComparer.Ordinal),
             Outputs = outputs,
             Multiplexers = muxes,

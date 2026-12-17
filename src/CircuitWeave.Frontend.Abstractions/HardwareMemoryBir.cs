@@ -31,6 +31,8 @@ public interface IPersistentHardwareMemoryFrontend
     RamAllocationPlan PlanTransaction(HardwareMemoryBirRequest request, ReadOnlyMemory<byte> payload,
         string? opcode, RamAllocationPlan? retained, CancellationToken token) =>
         throw new NotSupportedException("This frontend cannot plan cyclic memory.");
+    RamAllocationPlan PlanExploration(HardwareMemoryBirRequest request, ReadOnlyMemory<byte> payload,
+        string? opcode, CancellationToken token) => PlanTransaction(request, payload, opcode, null, token);
     HwValidationResult MaterializeTransaction(HardwareMemoryBirRequest request, ReadOnlyMemory<byte> payload,
         RamAllocationPlan plan, CancellationToken token) =>
         throw new NotSupportedException("This frontend cannot lower a cyclic memory plan.");

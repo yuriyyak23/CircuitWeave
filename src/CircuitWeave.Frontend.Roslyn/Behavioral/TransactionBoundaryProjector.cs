@@ -194,33 +194,33 @@ internal static class TransactionBoundaryProjector
                                     Apply(nested, rhs.Lower);
                                     continue;
                                 }
-                            var target = update switch
-                            {
-                                ISimpleAssignmentOperation { IsRef: false } a => a.Target,
-                                ICompoundAssignmentOperation { OperatorKind: BinaryOperatorKind.Add, IsChecked: false,
-                                    IsLifted: false, OperatorMethod: null, InConversion.IsIdentity: true,
-                                    OutConversion.IsIdentity: true } a => a.Target,
-                                IIncrementOrDecrementOperation { Kind: OperationKind.Increment, IsChecked: false,
-                                    IsLifted: false, OperatorMethod: null } a => a.Target,
-                                _ => throw new InvalidDataException("Unsupported receiver effect.")
-                            };
-                            if (target is not IFieldReferenceOperation field ||
-                                !locations.TryGetValue(field.Field.Name, out int index) ||
-                                !SymbolEqualityComparer.Default.Equals(slots[index].Field, field.Field))
-                                throw new InvalidDataException("Unbound receiver field.");
-                            var fieldType = Scalar(field.Type);
-                            if (update is ISimpleAssignmentOperation simple)
-                                fields[index] = rhs.Lower(simple.Value);
-                            else
-                            {
-                                if (field.Type?.SpecialType != SpecialType.System_Int32)
-                                    throw new InvalidDataException("Receiver compound updates require unchecked int.");
-                                string delta = update is ICompoundAssignmentOperation add ? rhs.Lower(add.Value) :
-                                    Emit(BehavioralOpcode.Constant, [], fieldType, update, BigInteger.One, null, null);
-                                fields[index] = Emit(BehavioralOpcode.Add, [fields[index], delta], fieldType,
-                                    update, null, null, null);
+                                var target = update switch
+                                {
+                                    ISimpleAssignmentOperation { IsRef: false } a => a.Target,
+                                    ICompoundAssignmentOperation { OperatorKind: BinaryOperatorKind.Add, IsChecked: false,
+                                        IsLifted: false, OperatorMethod: null, InConversion.IsIdentity: true,
+                                        OutConversion.IsIdentity: true } a => a.Target,
+                                    IIncrementOrDecrementOperation { Kind: OperationKind.Increment, IsChecked: false,
+                                        IsLifted: false, OperatorMethod: null } a => a.Target,
+                                    _ => throw new InvalidDataException("Unsupported receiver effect.")
+                                };
+                                if (target is not IFieldReferenceOperation field ||
+                                    !locations.TryGetValue(field.Field.Name, out int index) ||
+                                    !SymbolEqualityComparer.Default.Equals(slots[index].Field, field.Field))
+                                    throw new InvalidDataException("Unbound receiver field.");
+                                var fieldType = Scalar(field.Type);
+                                if (update is ISimpleAssignmentOperation simple)
+                                    fields[index] = rhs.Lower(simple.Value);
+                                else
+                                {
+                                    if (field.Type?.SpecialType != SpecialType.System_Int32)
+                                        throw new InvalidDataException("Receiver compound updates require unchecked int.");
+                                    string delta = update is ICompoundAssignmentOperation add ? rhs.Lower(add.Value) :
+                                        Emit(BehavioralOpcode.Constant, [], fieldType, update, BigInteger.One, null, null);
+                                    fields[index] = Emit(BehavioralOpcode.Add, [fields[index], delta], fieldType,
+                                        update, null, null, null);
+                                }
                             }
-                        }
                             activeReceiverHelpers.Remove(invocation.TargetMethod);
                         }
                     }

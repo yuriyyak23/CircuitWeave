@@ -87,13 +87,21 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
         LowerMemory(request, payload, token, temporalUnit, null);
 
     RamAllocationPlan IPersistentHardwareMemoryFrontend.PlanTransaction(HardwareMemoryBirRequest request,
-        ReadOnlyMemory<byte> payload, string? opcode, RamAllocationPlan? retained, CancellationToken token)
+        ReadOnlyMemory<byte> payload, string? opcode, RamAllocationPlan? retained, CancellationToken token) =>
+        PlanMemoryVariant(request, payload, opcode, retained, token, exploring: false);
+
+    RamAllocationPlan IPersistentHardwareMemoryFrontend.PlanExploration(HardwareMemoryBirRequest request,
+        ReadOnlyMemory<byte> payload, string? opcode, CancellationToken token) =>
+        PlanMemoryVariant(request, payload, opcode, null, token, exploring: true);
+
+    private RamAllocationPlan PlanMemoryVariant(HardwareMemoryBirRequest request,
+        ReadOnlyMemory<byte> payload, string? opcode, RamAllocationPlan? retained, CancellationToken token, bool exploring)
     {
         var entry = ReadMemoryBirEnvelope(request, payload, token, out var boundary);
         if (entry.MaximumEnabledEdges is null || entry.Schema != MemoryBirSchemaV2)
             throw new InvalidDataException("Cyclic architecture planning requires a semantic v2 BIR.");
         return RamAllocationPlanner.Prepare(boundary, Convert.ToHexStringLower(SHA256.HashData(entry.Boundary)),
-            opcode, retained, token);
+            opcode, retained, token, exploring);
     }
 
     HwValidationResult IPersistentHardwareMemoryFrontend.MaterializeTransaction(HardwareMemoryBirRequest request,

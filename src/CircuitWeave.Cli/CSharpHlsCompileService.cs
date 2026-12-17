@@ -461,11 +461,12 @@ internal sealed partial class CSharpHlsCompileService
                         return new(variants.IsEmpty ? CompilerOutcome.Refused : CompilerOutcome.CandidateOnly,
                             JsonSerializer.Serialize(new
                             {
-                                schema = "circuitweave.ram-budget-exploration/v1",
+                                schema = RamExplorationCapabilities.Current.BudgetResponseSchema,
                                 status = variants.IsEmpty ? "Infeasible" : "CandidateOnly",
                                 requestSha256, snapshotSha256 = parsed.SnapshotDigest,
                                 requestedBudget, capacitySearch, requestedChannels = capacities,
-                                variants, infeasible = exploration.Infeasible,
+                                exploration.BirCheckpointSha256, exploration.BirSha256,
+                                variants, exploration.Achieved, infeasible = exploration.Infeasible,
                                 publication = "NotRun", verification = "NotRun"
                             }, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }));
                     }
@@ -503,7 +504,7 @@ internal sealed partial class CSharpHlsCompileService
                     {
                         schema = CSharpHlsOpenRamVariantsCommand.CurrentSchema, status = "CandidateOnly", invocation,
                         capacities = variants.Skip(3).Select(item => item.Selection).ToArray(), capacitySearch,
-                        infeasible = exploration.Infeasible,
+                        infeasible = exploration.Infeasible.Select(x => new { x.Selection, x.Reason, x.Required }),
                         requestSha256, snapshotSha256 = parsed.SnapshotDigest, producerImageSha256,
                         producerSourceSnapshotSha256, companionSha256 = request.Companion.Sha256,
                         variants, publications, publication = stopAfter is null ? "Committed" : "NotRun", verification = "NotRun"

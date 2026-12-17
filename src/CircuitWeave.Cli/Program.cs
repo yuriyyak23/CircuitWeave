@@ -5,7 +5,7 @@ using CircuitWeave.Visualization.Publishing;
 using CircuitWeave.Contracts;
 using CircuitWeave.HWIR;
 using CircuitWeave.Orchestration;
-using System.Security.Cryptography;
+
 
 namespace CircuitWeave.Cli;
 
@@ -13,6 +13,12 @@ public static class Program
 {
     public static async Task<int> Main(string[] args)
     {
+        if (args is ["csharp-hls", "ram-capabilities"])
+        {
+            Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(RamExplorationCapabilities.Current,
+                new System.Text.Json.JsonSerializerOptions { PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase }));
+            return 0;
+        }
         if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "open-ram-variants")
             return CSharpHlsOpenRamVariantsCommand.Run(args);
         if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "compare-ram-variants")
@@ -230,20 +236,8 @@ public static class Program
         {
             try
             {
-                // Synthetic fixture only. The digest below identifies serialized preview bytes,
-                // NOT a passed canonical HWIR validator, Golden ISE or RTL backend.
-                HwDesign design = StudioDemoDesign.Create();
-                byte[] preview = new StudioHwirPreviewSerializer().Serialize(design);
-                HwValidatedDesign candidate = new HwValidatedDesign(design,
-                    Convert.ToHexString(SHA256.HashData(preview)).ToLowerInvariant(), []);
-                StudioCompilerPublicationRequest request = new StudioCompilerPublicationRequest(
-                    "synthetic-scalar", "Synthetic scalar demonstration", "demo-v1",
-                    candidate, new HwTargetDescription("demonstration", "none", "none"),
-                    [new CompilationStageRecord(CompilationStage.SourceAdmission,
-                        CompilationStageStatus.NotRun,
-                        "Golden Roslyn frontend has NOT run; this is synthetic data.")]);
-                StudioPublicationReceipt receipt = await new StudioSnapshotPublisher().PublishAsync(request,
-                    Path.GetFullPath(args[2])).ConfigureAwait(false);
+                StudioPublicationReceipt receipt = await new StudioSnapshotPublisher()
+                    .PublishDemoAsync(Path.GetFullPath(args[2])).ConfigureAwait(false);
                 Console.WriteLine("Published candidate-only Studio project: " +
                     receipt.StableManifestPath);
                 Console.WriteLine("Snapshot " + receipt.SnapshotDigest +

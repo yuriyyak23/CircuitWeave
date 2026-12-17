@@ -9,6 +9,11 @@ public sealed record RamAllocationPlan(string BirSha256, string? Opcode,
     ImmutableArray<RamControlPhase> Phases, ImmutableArray<RamRegisterBank> Banks,
     ImmutableArray<RamSharedUnit> Units)
 {
+    // Derived from the admitted body on both fresh and retained paths. Never trust
+    // a serialized estimate in place of counting the actual lowered operators.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public RamOperatorDemand? MinimumOperators { get; init; }
+
     // Positive canonical decimal counts give every physical policy one stage key.
     public static bool TryChannelCounts(string? policy, out int add, out int mul)
     {
@@ -89,14 +94,14 @@ public sealed record RamAllocationPlan(string BirSha256, string? Opcode,
         foreach (var unit in Units)
         {
             var timing = unit.Timing ?? new RamUnitTiming(0, 1, 1);
-            if (timing.ResultLatency < 0 || timing.ResultLatency > (unit.Timing is null ? 0 : 3) ||
-                timing.Occupancy < 1 || timing.IssueInterval < 1) return false;
+            if (unit.Timing is not null && timing != new RamUnitTiming(3, 3, 4)) return false;
             int gap = unreachable;
             foreach (var from in unit.Uses)
                 foreach (var to in unit.Uses)
                     gap = Math.Min(gap, distance[from.Phase - 1, to.Phase - 1]);
-            if (gap != unreachable && gap < Math.Max(timing.Occupancy, timing.IssueInterval)) return false;
-            rows.Add(new(unit.Id, 1, timing, gap == unreachable ? null : gap));
+            var reservation = new RamUnitReservation(unit.Id, 1, timing, gap == unreachable ? null : gap);
+            if (!reservation.AsFunctionalUnit().Feasible) return false;
+            rows.Add(reservation);
         }
         if (TryChannelCounts(Opcode, out int add, out int mul))
         {
@@ -132,6 +137,23 @@ public sealed record RamAllocationPlan(string BirSha256, string? Opcode,
         checked(1 + (logicalMaximum - 1) / Phases.Length * PhysicalPhaseCount());
 }
 
+/// <summary>Reservation of one indexed instance. Gaps are measured along executable
+/// paths in enabled cycles. Null means no second launch within the observed scope.</summary>
+public sealed record FunctionalUnitReservation(string ResourceId, int Capacity, int Instance,
+    int ResultLatency, int Occupancy, int IssueInterval, int? MinimumLaunchGap)
+{
+    public bool Feasible => !string.IsNullOrWhiteSpace(ResourceId) && Instance >= 0 && Instance < Capacity &&
+        ResultLatency >= 0 && Occupancy >= 1 && IssueInterval >= 1 &&
+        (MinimumLaunchGap is null || MinimumLaunchGap >= Math.Max(Occupancy, IssueInterval));
+
+    public int ReadyCycle(int launch)
+    {
+        if (!Feasible || launch < 0) throw new InvalidDataException("Invalid functional unit reservation.");
+        return checked(launch + ResultLatency);
+    }
+}
+
+public sealed record RamOperatorDemand(int Add, int Mul);
 public sealed record RamUnitTiming(int ResultLatency, int Occupancy, int IssueInterval);
 
 public sealed record RamRegisterBank(string Target, int Ordinal, int Elements);
@@ -145,7 +167,12 @@ public sealed record RamUnitUse(string Result, string OriginalNode, int Phase, s
 public sealed record RamMaterialization(HwValidationResult Validation, RamAllocationPlan? Allocation);
 
 public sealed record RamUnitReservation(string UnitId, int Capacity, RamUnitTiming Timing,
-    int? StructuralMinimumIntraTransactionIssueGapEnabledEdges);
+    int? StructuralMinimumIntraTransactionIssueGapEnabledEdges)
+{
+    // UnitId names a single physical lane. Pool capacity is tracked separately.
+    public FunctionalUnitReservation AsFunctionalUnit() => new(UnitId, Capacity, 0, Timing.ResultLatency,
+        Timing.Occupancy, Timing.IssueInterval, StructuralMinimumIntraTransactionIssueGapEnabledEdges);
+}
 
 public sealed record RamChannelPool(string? Opcode, int Width, bool Signed, int Capacity,
     int PeakConcurrentIssues, ImmutableArray<string> ChannelIds);

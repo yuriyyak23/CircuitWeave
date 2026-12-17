@@ -17,10 +17,33 @@ internal static class RamAllocationPlanner
             ? $"cw_alloc_{phase}_{position}" : null;
 
     internal static RamAllocationPlan Prepare(BehavioralFunctionBoundary boundary, string pin,
-        string? opcode, RamAllocationPlan? retained, CancellationToken token)
+        string? opcode, RamAllocationPlan? retained, CancellationToken token, bool exploring = false)
     {
         token.ThrowIfCancellationRequested();
         var body = boundary.Body;
+        RamAllocationPlan WithDemand(RamAllocationPlan allocation)
+        {
+            int add = 0, mul = 0;
+            foreach (var block in body.Blocks)
+            {
+                token.ThrowIfCancellationRequested();
+                foreach (var instruction in block.Instructions)
+                    if (instruction.Opcode == BehavioralOpcode.Add) add++;
+                    else if (instruction.Opcode == BehavioralOpcode.Multiply) mul++;
+            }
+            foreach (var unit in allocation.Units)
+            {
+                // Each steering group replaces N original operators by one.
+                switch (unit.Opcode ?? opcode)
+                {
+                    case "add": add -= unit.Uses.Length - 1; break;
+                    case "mul": mul -= unit.Uses.Length - 1; break;
+                }
+                if (unit.Timing is not null) add++; // split-product recombination
+            }
+            if (add < 0 || mul < 0) throw Invalid();
+            return allocation with { MinimumOperators = new(add, mul) };
+        }
         if (body.Blocks.Count is < 2 or > 32 || boundary.MemoryTargets.Count is < 1 or > 4 ||
             boundary.MemoryTargets.Any(t => t.ElementOffset != 0 || t.ElementType.Width != 8 ||
                 t.ElementCount is < 2 or > 16 || !System.Numerics.BitOperations.IsPow2(t.ElementCount)) ||
@@ -38,10 +61,10 @@ internal static class RamAllocationPlanner
         if (opcode is null)
         {
             if (retained is not null && !retained.Units.IsEmpty) throw Invalid();
-            return retained ?? new(pin, null, phases, banks, []);
+            return WithDemand(retained ?? new(pin, null, phases, banks, []));
         }
         bool sized = RamAllocationPlan.TryChannelCounts(opcode, out int addCount, out int mulCount);
-        Exception Unavailable(string message) => sized && retained is null
+        Exception Unavailable(string message) => (sized || exploring) && retained is null
             ? new RamCapacityUnavailableException(message)
             : new InvalidDataException(message);
         bool combined = sized || opcode == "add,mul";
@@ -120,7 +143,7 @@ internal static class RamAllocationPlanner
             throw Unavailable("Requested capacity cannot be met because matching operations have incompatible width or signedness.");
 
         if (opcode == "mul3" && candidates.Values.Any(c => c.Type.Width is not (32 or 64)))
-            throw new InvalidDataException("Split MUL requires 32- or 64-bit wrapping operands.");
+            throw Unavailable("Split MUL requires 32- or 64-bit wrapping operands.");
         var selected = BigInteger.Zero;
         var dependencies = BigInteger.Zero;
         // A common feed-forward MUL -> ADD chain is acyclic even when both stages
@@ -211,7 +234,7 @@ internal static class RamAllocationPlanner
                 }
             }
             if (!retained.TryReservations(out _)) throw Invalid();
-            return retained;
+            return WithDemand(retained);
         }
         var plan = new RamAllocationPlan(pin, opcode, phases, banks, units);
         if (!plan.TryReservations(out var reservations))
@@ -225,7 +248,7 @@ internal static class RamAllocationPlanner
                 if (pool.PeakConcurrentIssues > pool.Capacity)
                     throw Unavailable($"Requested {pool.Opcode} capacity {pool.Capacity} is below the maximum simultaneous issue demand {pool.PeakConcurrentIssues}.");
         }
-        return plan;
+        return WithDemand(plan);
     }
 
     private static InvalidDataException Invalid() =>

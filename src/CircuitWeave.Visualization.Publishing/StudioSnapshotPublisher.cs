@@ -2,6 +2,8 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using CircuitWeave.Backend;
+using CircuitWeave.HWIR;
+using CircuitWeave.Contracts;
 using CircuitWeave.Orchestration;
 using CircuitWeave.Visualization;
 using CircuitWeave.Visualization.Export;
@@ -39,10 +41,31 @@ public sealed class StudioSnapshotPublisher(
 
     /// <summary>Prepare the caller's result under the publication lock. A failure leaves
     /// the stable pointer untouched. The result is returned only after atomic commit.</summary>
-    public async Task<TResult> PublishWithResultAsync<TResult>(
+    public Task<TResult> PublishWithResultAsync<TResult>(
         StudioCompilerPublicationRequest request, string workspaceRoot,
         Func<StudioPublicationReceipt, IReadOnlyList<StudioArtifactReference>, TResult> prepareResult,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        PublishCoreAsync(request, workspaceRoot, prepareResult, cancellationToken, syntheticDemo: false);
+
+    /// <summary>Fixed, source-free Studio interchange example. No caller-supplied design,
+    /// journal, backend evidence or promotion can enter this path.</summary>
+    public Task<StudioPublicationReceipt> PublishDemoAsync(string workspaceRoot, CancellationToken token = default)
+    {
+        var design = StudioDemoDesign.Create();
+        var structural = new HardwareIrStructuralPreflight().Check(design, token);
+        if (!structural.WellFormed) throw Refuse("Invalid synthetic Studio design.");
+        byte[] preview = new StudioHwirPreviewSerializer().Serialize(design);
+        var request = new StudioCompilerPublicationRequest("synthetic-scalar", "Synthetic scalar demonstration",
+            "demo-v1", new HwValidatedDesign(design, Sha(preview), structural.Diagnostics),
+            new HwTargetDescription("demonstration", "none", "none"),
+            [new CompilationStageRecord(CompilationStage.SourceAdmission, CompilationStageStatus.NotRun,
+                "Synthetic preview only. No source admission, semantic HWIR validation, RTL or verification.")]);
+        return PublishCoreAsync(request, workspaceRoot, static (receipt, _) => receipt, token, syntheticDemo: true);
+    }
+
+    private async Task<TResult> PublishCoreAsync<TResult>(StudioCompilerPublicationRequest request,
+        string workspaceRoot, Func<StudioPublicationReceipt, IReadOnlyList<StudioArtifactReference>, TResult> prepareResult,
+        CancellationToken cancellationToken, bool syntheticDemo)
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(prepareResult);
@@ -69,6 +92,17 @@ public sealed class StudioSnapshotPublisher(
             throw Refuse("Too many artifacts for a bounded Studio publication.");
 
         StudioPublicationStatus publicationStatus = StudioCandidateEvidenceGate.Stages(request.Stages);
+        if (syntheticDemo)
+        {
+            // The closed preview route publishes only the fixed example. A different
+            // journal or real compilation evidence must never inherit its classification.
+            if (publicationStatus != StudioPublicationStatus.Blocked ||
+                request.Stages is not [{ Stage: CompilationStage.SourceAdmission, Status: CompilationStageStatus.NotRun }] ||
+                request.Backend is not null || request.SourceDigest is not null ||
+                request.BindingsLockDigest is not null || request.Supplements is { Count: > 0 })
+                throw Refuse("Invalid synthetic preview evidence.");
+            publicationStatus = StudioPublicationStatus.CandidateOnly;
+        }
         // A status journal may describe RTL emission only if exact output bytes
         // accompany the publication, either as backend files or indexed
         // SystemVerilog supplements for independently emitted roots.
