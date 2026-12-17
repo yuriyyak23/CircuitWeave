@@ -133,9 +133,25 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
                 var rootBody = owner.Compilation.GetSemanticModel(cyclicSyntax.SyntaxTree)
                     .GetOperation(cyclicSyntax, cancellationToken);
                 if (rootBody is null) return Refuse("Missing cyclic method body.", source.Path);
-                var receivers = Behavioral.TransactionLocalReceivers.Collect(owner.Compilation, method, rootBody, receiverImages, cancellationToken);
+                var sources = new SortedDictionary<string, string>(StringComparer.Ordinal);
+                var validatedTrees = new HashSet<SyntaxTree>();
+                bool PinSource(SyntaxTree tree)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (validatedTrees.Contains(tree)) return true;
+                    string path = tree.FilePath.Replace('\\', '/');
+                    if (!owner.Compilation.ContainsSyntaxTree(tree) || sources.ContainsKey(path) ||
+                        !owner.PinnedTrees.TryGetValue(path, out var pin) ||
+                        RoslynHardwareSymbolFingerprint.ComputeSourceDigest(tree) != pin) return false;
+                    validatedTrees.Add(tree);
+                    sources.Add(path, pin);
+                    return true;
+                }
+                if (!PinSource(cyclicSyntax.SyntaxTree)) return Refuse("Missing or stale RAM root source pin.", source.Path);
+                var receivers = Behavioral.TransactionLocalReceivers.Collect(owner.Compilation, method, rootBody,
+                    receiverImages, PinSource, cancellationToken);
                 var helpers = Behavioral.OwnedScalarExpressions.Collect(owner.Compilation, rootBody,
-                    tree => tree == cyclicSyntax.SyntaxTree, cancellationToken, receivers.Updates.Keys.ToHashSet<IMethodSymbol>(SymbolEqualityComparer.Default));
+                    PinSource, cancellationToken, receivers.Updates.Keys.ToHashSet<IMethodSymbol>(SymbolEqualityComparer.Default));
                 if (helpers.Keys.Any(helper => !SymbolEqualityComparer.Default.Equals(helper.ContainingType,
                         method.ContainingType) || helper.ContainingType.StaticConstructors.Any(c => !c.IsImplicitlyDeclared)))
                     return Refuse("RAM helpers must be pure scalar methods of the same pinned type.", source.Path);
@@ -170,7 +186,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
                     exact.SymbolDigest, HwSourceRole.Primary, cyclicLine.Line + 1, cyclicLine.Character + 1,
                     cyclicSyntax.SpanStart, cyclicSyntax.Span.Length);
                 BehavioralFunctionBoundary cyclicBoundary = Behavioral.TransactionBoundaryProjector.Build(
-                    bir, method, cancellationToken, helpers, receivers);
+                    bir, method, cancellationToken, helpers, receivers, sources);
                 string[] orderedInputPorts = method.Parameters
                     .Where(parameter => !admittedMemoryParameters.Contains(parameter) && !receivers.Locations.ContainsKey(parameter))
                     .OrderBy(parameter => parameter.Ordinal)

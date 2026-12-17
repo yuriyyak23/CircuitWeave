@@ -13,7 +13,8 @@ namespace CircuitWeave.Frontend.Roslyn.Behavioral;
 internal static class TransactionBoundaryProjector
 {
     internal static BehavioralFunctionBoundary Build(TransactionFsmBir bir, IMethodSymbol method,
-        CancellationToken ct, IReadOnlyDictionary<IMethodSymbol, IOperation> helpers, TransactionLocalReceivers receivers)
+        CancellationToken ct, IReadOnlyDictionary<IMethodSymbol, IOperation> helpers, TransactionLocalReceivers receivers,
+        SortedDictionary<string, string> pinnedSources)
     {
         string BlockId(int ordinal) => ordinal == bir.Entry ? "entry" : $"b{ordinal.ToString(CultureInfo.InvariantCulture)}";
         var predecessors = bir.Blocks.ToDictionary(b => b.Ordinal, _ => new SortedSet<int>());
@@ -250,9 +251,23 @@ internal static class TransactionBoundaryProjector
                     new ReadOnlyDictionary<string, string>(predecessors[block.Ordinal].ToDictionary(
                         BlockId, pred => captureExits[pred][capture].Value, StringComparer.Ordinal))));
             }
-        var syntax = method.DeclaringSyntaxReferences.Single().GetSyntax(ct);
-        string semanticSha = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(
-            syntax.SyntaxTree.GetText(ct).ToString())));
+        string rootPath = method.DeclaringSyntaxReferences.Single().SyntaxTree.FilePath.Replace('\\', '/');
+        string semanticSha = pinnedSources[rootPath];
+        if (pinnedSources.Count > 1)
+        {
+            using var bytes = new MemoryStream();
+            using (var writer = new BinaryWriter(bytes, Encoding.UTF8, leaveOpen: true))
+            {
+                writer.Write("circuitweave.transaction-source-closure/v1");
+                writer.Write(rootPath);
+                foreach (var (path, digest) in pinnedSources)
+                {
+                    writer.Write(path);
+                    writer.Write(digest);
+                }
+            }
+            semanticSha = Convert.ToHexStringLower(SHA256.HashData(bytes.ToArray()));
+        }
         return memory.Attach(new BehavioralFunctionBoundary(
             method.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat), semanticSha,
             Array.AsReadOnly(parameters.Select((p, i) => new BehavioralFunctionParameter(i, Scalar(p.Type))).ToArray()),

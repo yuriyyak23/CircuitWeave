@@ -39,7 +39,7 @@ internal sealed class TransactionLocalReceivers
         call.Arguments.All(a => a.ArgumentKind == ArgumentKind.Explicit && a.Parameter?.RefKind == RefKind.None);
 
     internal static TransactionLocalReceivers Collect(Compilation compilation, IMethodSymbol root, IOperation body,
-        ImmutableArray<RamReceiverImage> images, CancellationToken token)
+        ImmutableArray<RamReceiverImage> images, Func<SyntaxTree, bool> isPinned, CancellationToken token)
     {
         var result = new TransactionLocalReceivers();
         static InvalidDataException Invalid() => new("RAM receivers require pinned, non-null, nonescaping objects with exact storage identities and bounded field updates.");
@@ -48,7 +48,7 @@ internal sealed class TransactionLocalReceivers
         {
             if (type is not INamedTypeSymbol { IsSealed: true, IsRecord: false, IsGenericType: false,
                     BaseType.SpecialType: SpecialType.System_Object } owner ||
-                owner.DeclaringSyntaxReferences is not [var site] || site.SyntaxTree != body.Syntax.SyntaxTree ||
+                owner.DeclaringSyntaxReferences is not [var site] || !isPinned(site.SyntaxTree) ||
                 owner.GetAttributes().Length != 0 || owner.StaticConstructors.Length != 0 ||
                 owner.GetMembers().Any(m => m is not (IFieldSymbol or IMethodSymbol
                     { MethodKind: MethodKind.Ordinary or MethodKind.Constructor }))) throw Invalid();
@@ -147,9 +147,11 @@ internal sealed class TransactionLocalReceivers
                 (!method.ReturnsVoid && RoslynBehavioralScalarBuilder.ScalarType(method.ReturnType) is null) ||
                 method.GetAttributes().Length != 0 || method.Parameters.Any(p => p.RefKind != RefKind.None ||
                     p.IsOptional || p.IsParams || !BoundType(p.Type) && !MemoryType(p.Type) && RoslynBehavioralScalarBuilder.ScalarType(p.Type) is null) ||
-                method.DeclaringSyntaxReferences is not [var site] || site.SyntaxTree != body.Syntax.SyntaxTree ||
-                compilation.GetSemanticModel(site.SyntaxTree).GetOperation(site.GetSyntax(token), token)
-                    is not IMethodBodyOperation { BlockBody: { } block }) throw Invalid();
+                method.DeclaringSyntaxReferences is not [var site] || !isPinned(site.SyntaxTree) ||
+                site.GetSyntax(token) is not MethodDeclarationSyntax syntax) throw Invalid();
+            var model = compilation.GetSemanticModel(site.SyntaxTree);
+            if (!SymbolEqualityComparer.Default.Equals(model.GetDeclaredSymbol(syntax, token), method) ||
+                model.GetOperation(syntax, token) is not IMethodBodyOperation { BlockBody: { } block }) throw Invalid();
             bool ObjectReference(IOperation? value) => value switch
             {
                 IInstanceReferenceOperation { ReferenceKind: InstanceReferenceKind.ContainingTypeInstance } =>

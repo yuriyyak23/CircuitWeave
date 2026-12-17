@@ -95,6 +95,37 @@ public sealed partial class BoundedRoslynHardwareFrontend
         static SourceMemorySsaReportV1 Refuse(string message) => RefuseMemory(message);
     }
 
+    private static bool TryInductionExtent(Compilation compilation, ILocalReferenceOperation address,
+        CancellationToken token, out int extent)
+    {
+        extent = 0;
+        var local = address.Local;
+        if (local.Type.SpecialType != SpecialType.System_Int32 || local.RefKind != RefKind.None ||
+            local.DeclaringSyntaxReferences is not [var site] || site.SyntaxTree != address.Syntax.SyntaxTree ||
+            site.GetSyntax(token) is not Microsoft.CodeAnalysis.CSharp.Syntax.VariableDeclaratorSyntax
+                { Parent.Parent: Microsoft.CodeAnalysis.CSharp.Syntax.ForStatementSyntax loop } ||
+            !loop.Statement.Span.Contains(address.Syntax.Span)) return false;
+
+        var model = compilation.GetSemanticModel(site.SyntaxTree);
+        if (model.GetOperation(loop, token) is not IForLoopOperation
+            {
+                Before: [IVariableDeclarationGroupOperation { Declarations: [ { Declarators: [var init] } ] }],
+                Condition: IBinaryOperation { OperatorKind: BinaryOperatorKind.LessThan, OperatorMethod: null,
+                    LeftOperand: ILocalReferenceOperation left, RightOperand.ConstantValue: { HasValue: true, Value: int limit } },
+                AtLoopBottom: [IExpressionStatementOperation { Operation: IIncrementOrDecrementOperation
+                    { Kind: OperationKind.Increment, OperatorMethod: null, Target: ILocalReferenceOperation step } }]
+            } || limit <= 0 || init.Initializer?.Value.ConstantValue is not { HasValue: true, Value: 0 } ||
+            !SymbolEqualityComparer.Default.Equals(init.Symbol, local) ||
+            !SymbolEqualityComparer.Default.Equals(left.Local, local) ||
+            !SymbolEqualityComparer.Default.Equals(step.Local, local)) return false;
+
+        var flow = model.AnalyzeDataFlow(loop.Statement);
+        if (flow is not { Succeeded: true } || flow.WrittenInside.Contains(local, SymbolEqualityComparer.Default))
+            return false;
+        extent = limit;
+        return true;
+    }
+
     private static SourceMemorySsaReportV1 RefuseMemory(string message) =>
         new(null, null, null, null, "Unavailable", [], new([], [], new Dictionary<string, string>(),
             new Dictionary<string, string>(), [new("HWMEM0002", HwDiagnosticSeverity.Error, message)]));
@@ -228,8 +259,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                         return false;
                     if (!SymbolEqualityComparer.Default.Equals(root, memory))
                         return admittedMemoryParameters?.Contains(root) == true;
-                    // Resolve a by-value scalar formal only when its actual is a proven
-                    // constant. Other indices must independently satisfy the existing bounds.
+                    // A by-value formal carries the range proven at its caller's evaluation site.
                     IOperation boundedAddress = address;
                     var seen = new HashSet<IParameterSymbol>(SymbolEqualityComparer.Default);
                     while (boundedAddress is IParameterReferenceOperation parameter &&
@@ -242,19 +272,12 @@ public sealed partial class BoundedRoslynHardwareFrontend
                         if (index < 0 || (ulong)index >= view.Extent) return false;
                         offset = (ulong)index;
                     }
-                    else if (localMasks.TryGetValue(address, out uint possible) &&
+                    else if (localMasks.TryGetValue(boundedAddress, out uint possible) &&
                              possible <= int.MaxValue && possible < view.Extent)
                         length = (ulong)possible + 1;
-                    // Only the cyclic extractor supplies receivers. TransactionFsmBir validates
-                    // the unique latch and TransactionLoopBound re-proves the SSA guard on reopen.
-                    else if (receivers is not null && address is ILocalReferenceOperation induction &&
-                        induction.Local.DeclaringSyntaxReferences is [var site] &&
-                        site.GetSyntax(cancellationToken) is Microsoft.CodeAnalysis.CSharp.Syntax.VariableDeclaratorSyntax
-                        { Parent.Parent: Microsoft.CodeAnalysis.CSharp.Syntax.ForStatementSyntax loop } &&
-                        loop.Statement.Span.Contains(address.Syntax.Span) &&
-                        loop.Condition is Microsoft.CodeAnalysis.CSharp.Syntax.BinaryExpressionSyntax predicate &&
-                        predicate.Left.ToString() == induction.Local.Name &&
-                        int.TryParse(predicate.Right.ToString(), out int bound) && bound > 0 && (ulong)bound <= view.Extent)
+                    else if (receivers is not null && boundedAddress is ILocalReferenceOperation induction &&
+                        TryInductionExtent(compilation, induction, cancellationToken, out var bound) &&
+                        (ulong)bound <= view.Extent)
                         length = (ulong)bound;
                     else if (TryMaskedAddress(boundedAddress, view.Extent, out _, out var mask))
                         length = (ulong)mask + 1;
