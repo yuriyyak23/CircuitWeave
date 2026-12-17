@@ -45,12 +45,26 @@ public sealed class HardwareCompiler
         (persistentMemory ?? throw new InvalidDataException("The RAM frontend cannot retain typed BIR."))
             .CompileAsync(input, snapshot, request, store, resumeSha256, token, stopAfter, temporalUnit, selectCompatibleBir);
 
-    public static ImmutableArray<string> RamVariantSelections { get; } = ["dedicated", "add,mul", "mul3", "add2,mul2"];
+    public const string DefaultRamVariantCapacity = "add2,mul2";
+
+    public static bool ValidRamVariantCapacities(IReadOnlyList<string> capacities) =>
+        capacities.Count > 0 &&
+        capacities.All(value => RamAllocationPlan.TryChannelCounts(value, out _, out _)) &&
+        capacities.Distinct(StringComparer.Ordinal).Count() == capacities.Count;
+
+    public static ImmutableArray<string> RamVariantSelections(IReadOnlyList<string> capacities)
+    {
+        if (!ValidRamVariantCapacities(capacities))
+            throw new InvalidDataException("RAM variant capacities must be distinct addN,mulM pairs with positive channel counts.");
+        return ["dedicated", "add,mul", "mul3", .. capacities];
+    }
 
     /// <summary>Build the bounded stateful architecture comparison from one retained BIR.</summary>
     public async Task<ImmutableArray<RamVariantCheckpoint>> CompileRamVariantsAsync(HardwareMemoryBirRequest input,
-        CompilerStageStore store, string birCheckpoint, CancellationToken token = default, bool emitRtl = false)
+        CompilerStageStore store, string birCheckpoint, CancellationToken token = default, bool emitRtl = false,
+        IReadOnlyList<string>? capacities = null)
     {
+        var selections = RamVariantSelections(capacities ?? [DefaultRamVariantCapacity]);
         if (!HardwareBuildSession.IsSha256(birCheckpoint))
             throw new InvalidDataException("RAM variant selection requires a pinned BIR checkpoint.");
         var common = await CompileMemoryBirAsync(input, store, birCheckpoint, token, CompilerStep.Bir)
@@ -60,8 +74,8 @@ public sealed class HardwareCompiler
             throw new InvalidDataException("Expected an admitted cyclic BIR with reference execution.");
 
         var compiler = Variants(null);
-        var rows = ImmutableArray.CreateBuilder<RamVariantCheckpoint>(RamVariantSelections.Length);
-        foreach (string selection in RamVariantSelections)
+        var rows = ImmutableArray.CreateBuilder<RamVariantCheckpoint>(selections.Length);
+        foreach (string selection in selections)
         {
             string? opcode = selection == "dedicated" ? null : selection;
             token.ThrowIfCancellationRequested();

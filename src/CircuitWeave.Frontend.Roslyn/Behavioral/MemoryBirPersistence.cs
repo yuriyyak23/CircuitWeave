@@ -130,7 +130,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
         return result;
     }
 
-    private static bool IsSupportedTemporalUnit(string opcode) => opcode is "mul3" or "add2,mul2" or "add,mul" or "add" or "sub" or "mul" or "and" or "or" or "xor";
+    private static bool IsSupportedTemporalUnit(string opcode) => RamAllocationPlan.SupportsTemporalUnit(opcode);
 
     private MemoryBirEnvelope ReadMemoryBirEnvelope(HardwareMemoryBirRequest request,
         ReadOnlyMemory<byte> payload, CancellationToken token, out BehavioralFunctionBoundary boundary)

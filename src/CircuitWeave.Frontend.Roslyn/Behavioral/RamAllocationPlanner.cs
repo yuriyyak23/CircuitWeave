@@ -40,11 +40,12 @@ internal static class RamAllocationPlanner
             if (retained is not null && !retained.Units.IsEmpty) throw Invalid();
             return retained ?? new(pin, null, phases, banks, []);
         }
-        bool dual = opcode == "add2,mul2";
-        bool combined = dual || opcode == "add,mul";
+        bool sized = RamAllocationPlan.TryChannelCounts(opcode, out int addCount, out int mulCount);
+        bool combined = sized || opcode == "add,mul";
         var wanted = opcode switch
         {
-            "add2,mul2" or "add,mul" or "add" => BehavioralOpcode.Add, "sub" => BehavioralOpcode.Subtract,
+            _ when combined => BehavioralOpcode.Add,
+            "add" => BehavioralOpcode.Add, "sub" => BehavioralOpcode.Subtract,
             "mul" or "mul3" => BehavioralOpcode.Multiply, "and" => BehavioralOpcode.BitwiseAnd,
             "or" => BehavioralOpcode.BitwiseOr, "xor" => BehavioralOpcode.BitwiseXor,
             _ => throw Invalid()
@@ -128,11 +129,14 @@ internal static class RamAllocationPlanner
             {
                 var rows = resource.GroupBy(c => c.Use.Phase).OrderBy(g => g.Key)
                     .Select(g => g.ToArray()).ToArray();
-                int width = dual ? 2 : rows.Max(row => row.Length);
+                int available = rows.Max(row => row.Length);
+                int width = sized ? (resource.Key == "add" ? addCount : mulCount) : available;
+                if (width > available)
+                    throw new InvalidDataException("Requested channel capacity exceeds simultaneous operations in the BIR.");
                 for (int i = 0; i < width; i++)
                 {
                     token.ThrowIfCancellationRequested();
-                    var group = dual
+                    var group = sized
                         ? rows.Select(row => row.FirstOrDefault(Independent)).OfType<Candidate>().ToList()
                         : rows.Where(row => i < row.Length).Select(row => row[i])
                         .Where(Independent).ToList();

@@ -130,12 +130,13 @@ public sealed record RamArchitectureMetrics(string BirSha256, string HwirSha256,
         units = nodes.Keys.Count(id => id == unit || id.StartsWith(unit + "_", StringComparison.Ordinal));
         muxes = nodes.Keys.Count(id => id.StartsWith(operand, StringComparison.Ordinal));
         if (opcode is null) return units == 0 && muxes == 0;
-        if (units == 0 || opcode is not ("mul3" or "add2,mul2" or "add,mul" or "add" or "sub" or "mul" or "and" or "or" or "xor")) return false;
+        bool sized = CircuitWeave.Frontend.RamAllocationPlan.TryChannelCounts(opcode, out int add, out int mul);
+        if (units == 0 || !CircuitWeave.Frontend.RamAllocationPlan.SupportsTemporalUnit(opcode)) return false;
         int visited = 0;
         for (int i = 0; i < units; i++)
         {
             string id = i == 0 ? unit : $"{unit}_{i}";
-            if (nodes.GetValueOrDefault(id) is not HwOperationNode op || (opcode is "add,mul" or "add2,mul2" ? op.Opcode is not ("add" or "mul") : op.Opcode != (opcode == "mul3" ? "mul" : opcode)) ||
+            if (nodes.GetValueOrDefault(id) is not HwOperationNode op || (sized || opcode == "add,mul" ? op.Opcode is not ("add" or "mul") : op.Opcode != (opcode == "mul3" ? "mul" : opcode)) ||
                 op.Overflow != HwOverflowMode.Wrap || op.Faults != HwFaultSemantics.None ||
                 op.Operands is not [var left, var right]) return false;
             var steeringType = op.ResultType;
@@ -176,10 +177,10 @@ public sealed record RamArchitectureMetrics(string BirSha256, string HwirSha256,
                     !right.StartsWith(operand, StringComparison.Ordinal)) break;
             }
         }
-        if (opcode == "add2,mul2")
-            return visited == muxes && units == 4 && Enumerable.Range(0, 4).All(i =>
+        if (sized)
+            return visited == muxes && units == (long)add + mul && Enumerable.Range(0, units).All(i =>
                 nodes[i == 0 ? unit : $"{unit}_{i}"] is HwOperationNode channel &&
-                channel.Opcode == (i < 2 ? "add" : "mul"));
+                channel.Opcode == (i < add ? "add" : "mul"));
         return visited == muxes && (opcode != "add,mul" ||
             nodes.Values.OfType<HwOperationNode>().Where(op => op.Id == unit ||
                 op.Id.StartsWith(unit + "_", StringComparison.Ordinal)).Select(op => op.Opcode).Distinct().Count() == 2);

@@ -9,6 +9,32 @@ public sealed record RamAllocationPlan(string BirSha256, string? Opcode,
     ImmutableArray<RamControlPhase> Phases, ImmutableArray<RamRegisterBank> Banks,
     ImmutableArray<RamSharedUnit> Units)
 {
+    // Positive canonical decimal counts give every physical policy one stage key.
+    public static bool TryChannelCounts(string? policy, out int add, out int mul)
+    {
+        add = mul = 0;
+        if (policy is null || !policy.StartsWith("add", StringComparison.Ordinal)) return false;
+        int split = policy.IndexOf(",mul", StringComparison.Ordinal);
+        return split > 3 && Count(policy.AsSpan(3, split - 3), out add) &&
+            Count(policy.AsSpan(split + 4), out mul);
+
+        static bool Count(ReadOnlySpan<char> digits, out int value)
+        {
+            value = 0;
+            if (digits.IsEmpty || digits[0] == '0') return false;
+            foreach (char digit in digits)
+            {
+                if (!char.IsAsciiDigit(digit) || value > (int.MaxValue - (digit - '0')) / 10) return false;
+                value = value * 10 + (digit - '0');
+            }
+            return true;
+        }
+    }
+
+    public static bool SupportsTemporalUnit(string? policy) =>
+        policy is "add,mul" or "mul3" or "add" or "sub" or "mul" or "and" or "or" or "xor" ||
+        TryChannelCounts(policy, out _, out _);
+
     // Shortest nonempty CFG walk between launches. A diagonal entry must
     // traverse a real backedge, so never seed it with zero.
     public bool TryReservations(out ImmutableArray<RamUnitReservation> reservations)
@@ -72,11 +98,12 @@ public sealed record RamAllocationPlan(string BirSha256, string? Opcode,
             if (gap != unreachable && gap < Math.Max(timing.Occupancy, timing.IssueInterval)) return false;
             rows.Add(new(unit.Id, 1, timing, gap == unreachable ? null : gap));
         }
-        if (Opcode == "add2,mul2")
+        if (TryChannelCounts(Opcode, out int add, out int mul))
         {
             var pools = ChannelPools();
             if (pools.Length != 2 || pools[0].Opcode != "add" || pools[1].Opcode != "mul" ||
-                pools.Any(pool => pool.Capacity != 2 || pool.PeakConcurrentIssues != 2)) return false;
+                pools[0].Capacity != add || pools[1].Capacity != mul ||
+                pools.Any(pool => pool.PeakConcurrentIssues != pool.Capacity)) return false;
         }
         reservations = rows.MoveToImmutable();
         return true;

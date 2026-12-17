@@ -257,10 +257,15 @@ internal sealed partial class CSharpHlsCompileService
         }
         string architecture = optional.GetValueOrDefault("--architecture", "fixed");
         string? architectureUnit = optional.GetValueOrDefault("--architecture-unit");
+        string[]? capacities = architecture == "ram-variants"
+            ? (architectureUnit ?? HardwareCompiler.DefaultRamVariantCapacity).Split('/')
+            : null;
         bool ramStageOnly = optional.ContainsKey("--stop-after") && optional.ContainsKey("--stage-store");
         if (architecture is not ("fixed" or "temporal" or "fsm" or "ram-variants") ||
-            architecture == "temporal" != (architectureUnit is not null) ||
-            architectureUnit is not null && architectureUnit is not ("mul3" or "add2,mul2" or "add,mul" or "add" or "sub" or "mul" or "and" or "or" or "xor") ||
+            (architecture == "ram-variants"
+                ? !HardwareCompiler.ValidRamVariantCapacities(capacities!)
+                : (architecture == "temporal") != (architectureUnit is not null)) ||
+            capacities is null && architectureUnit is not null && !RamAllocationPlan.SupportsTemporalUnit(architectureUnit) ||
             architecture != "fixed" && (!unifiedResult && !ramStageOnly || optional.ContainsKey("--temporal-unit") ||
                 optional.ContainsKey("--result-format") && optional["--result-format"] != "compilation-v1"))
             return new(CompilerOutcome.Refused, null, true);
@@ -363,7 +368,7 @@ internal sealed partial class CSharpHlsCompileService
             };
             bool compare = optional.TryGetValue("--compare-forwarding", out string? compareMode);
             bool pinnedRam = parsed.RamTransition is not null;
-            if (architectureUnit is ("add2,mul2" or "add,mul" or "mul3") && !pinnedRam)
+            if ((architectureUnit is "add,mul" or "mul3" || RamAllocationPlan.TryChannelCounts(architectureUnit, out _, out _)) && !pinnedRam)
                 throw new InvalidDataException("This temporal allocation requires a cyclic RAM input.");
             if (compare && (compareMode != "both" || stopAfter is not (CompilerStep.Hwir or CompilerStep.Rtl) ||
                 optional.ContainsKey("--schedule-circt")))
@@ -428,7 +433,7 @@ internal sealed partial class CSharpHlsCompileService
                 {
                     string birCheckpoint = stageResume!.ToLowerInvariant();
                     var variants = await domain.CompileRamVariantsAsync(memory, checkpointStore!,
-                        birCheckpoint, _token, emitRtl: stopAfter is null).ConfigureAwait(false);
+                        birCheckpoint, _token, emitRtl: stopAfter is null, capacities: capacities).ConfigureAwait(false);
                     var publications = new List<JsonElement>(variants.Length);
                     var invocation = Guid.NewGuid();
                     string? setManifest = null, setManifestSha256 = null;
@@ -463,7 +468,7 @@ internal sealed partial class CSharpHlsCompileService
                     }
                     var report = new
                     {
-                        schema = CSharpHlsOpenRamVariantsCommand.CurrentSchema, status = "CandidateOnly", invocation,
+                        schema = CSharpHlsOpenRamVariantsCommand.CurrentSchema, status = "CandidateOnly", invocation, capacities,
                         requestSha256, snapshotSha256 = parsed.SnapshotDigest, producerImageSha256,
                         producerSourceSnapshotSha256, companionSha256 = request.Companion.Sha256,
                         variants, publications, publication = stopAfter is null ? "Committed" : "NotRun", verification = "NotRun"
