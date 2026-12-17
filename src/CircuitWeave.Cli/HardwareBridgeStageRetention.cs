@@ -1,0 +1,128 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using CircuitWeave.Orchestration;
+#if HARDWAREBRIDGE_CAPTURE_HOST
+using HybridCPU.Compiler.HardwareBridge.CSharpCapture;
+using HybridCPU.Compiler.HardwareBridge.SourceSnapshot;
+#endif
+
+namespace CircuitWeave.Cli;
+
+internal sealed class HardwareBridgeStageRetention : IDisposable
+{
+    private static readonly string[] Required =
+        ["--bridge-workspace", "--bridge-key-file", "--bridge-retention-manifest", "--bridge-retention-sha256"];
+
+    public static HardwareBridgeStageRetention? Open(IReadOnlyDictionary<string, string> options,
+        string? stagePath, string requestSha256, CancellationToken token)
+    {
+        bool collect = options.TryGetValue("--bridge-collect", out var collectValue);
+        if (!collect && Required.All(key => !options.ContainsKey(key))) return null;
+        if (stagePath is null || Required.Any(key => !options.ContainsKey(key)) || collect && collectValue != "true")
+            throw new InvalidDataException("Bridge retention requires the stage store, workspace, key file and pinned reopen manifest.");
+#if HARDWAREBRIDGE_CAPTURE_HOST
+        token.ThrowIfCancellationRequested();
+        byte[] manifest = ReadBounded(options[Required[2]], 1024 * 1024);
+        if (Convert.ToHexStringLower(SHA256.HashData(manifest)) != options[Required[3]])
+            throw new InvalidDataException("Bridge reopen manifest address mismatch.");
+        using var json = JsonDocument.Parse(manifest, new JsonDocumentOptions { AllowDuplicateProperties = false });
+        var root = json.RootElement;
+        if (root.ValueKind != JsonValueKind.Object ||
+            !root.TryGetProperty("status", out var status) || status.ValueKind != JsonValueKind.String ||
+            status.GetString() != "Reopened" ||
+            !root.TryGetProperty("requestSha256", out var request) || request.ValueKind != JsonValueKind.String ||
+            request.GetString() != requestSha256 ||
+            !root.TryGetProperty("retention", out var pins) || pins.ValueKind != JsonValueKind.Object)
+            throw new InvalidDataException("Bridge reopen manifest does not identify the admitted request.");
+        var expected = JsonSerializer.Deserialize<CoreHlsProjectRetentionV1>(pins,
+            new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+                RespectRequiredConstructorParameters = true })
+            ?? throw new InvalidDataException("Bridge reopen manifest has no retention pins.");
+        byte[] key = ReadBounded(options[Required[1]], 32);
+        try
+        {
+            var engine = new CoreHlsCaptureEngineV1(options[Required[0]], key, create: false);
+            try
+            {
+                _ = engine.GetCompilerStageRoots(expected, token);
+                if (collect) engine.CollectUnleasedCaptures();
+                return new(engine, expected);
+            }
+            catch
+            {
+                engine.Dispose();
+                throw;
+            }
+        }
+        finally { CryptographicOperations.ZeroMemory(key); }
+#else
+        throw new InvalidDataException("This Host was built without BridgeCaptureProject support.");
+#endif
+    }
+
+#if HARDWAREBRIDGE_CAPTURE_HOST
+    private readonly CoreHlsCaptureEngineV1 engine;
+    private readonly CoreHlsProjectRetentionV1 expected;
+
+    private HardwareBridgeStageRetention(CoreHlsCaptureEngineV1 engine, CoreHlsProjectRetentionV1 expected)
+    {
+        this.engine = engine;
+        this.expected = expected;
+    }
+
+    private static byte[] ReadBounded(string path, int limit)
+    {
+        using var input = File.OpenRead(path);
+        if (input.Length is < 1 || input.Length > limit) throw new InvalidDataException("Invalid Bridge input size.");
+        var bytes = new byte[(int)input.Length];
+        input.ReadExactly(bytes);
+        if (input.ReadByte() != -1) throw new InvalidDataException("Bridge input changed while reading.");
+        return bytes;
+    }
+#endif
+
+    public void OnCommitted(CompilerStageGraph graph, byte[] manifest, CancellationToken token)
+    {
+#if HARDWAREBRIDGE_CAPTURE_HOST
+        var nodes = new List<CoreHlsCompilerStageArtifactV1>();
+        var addresses = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var stage in graph.Keys)
+        {
+            token.ThrowIfCancellationRequested();
+            var node = new CoreHlsCompilerStageArtifactV1(JsonSerializer.SerializeToUtf8Bytes(stage),
+                stage.Dependencies.Select(parent => addresses[parent]).ToArray());
+            addresses.Add(stage.Digest, node.ComputeSha256());
+            nodes.Add(node);
+        }
+        // The checkpoint stores one payload for the complete graph. Preserve that
+        // exact envelope at its root and share dependency nodes across variants.
+        var checkpoint = new CoreHlsCompilerStageArtifactV1(manifest, [.. addresses.Values]);
+        nodes.Add(checkpoint);
+        var root = new CoreHlsCompilerStageRootV1("checkpoint",
+            Convert.ToHexStringLower(SHA256.HashData(manifest)), checkpoint.ComputeSha256());
+        engine.PublishCompilerStageGraph(expected, root, nodes, token);
+#endif
+    }
+
+    public byte[]? OpenRetained(string manifest, CancellationToken token)
+    {
+#if HARDWAREBRIDGE_CAPTURE_HOST
+        var root = engine.GetCompilerStageRoots(expected, token)
+            .SingleOrDefault(root => root.WorkspaceOwned && root.Stage == "checkpoint" &&
+                root.StageKeySha256 == manifest);
+        if (root is not null)
+        {
+            token.ThrowIfCancellationRequested();
+            return engine.ReadCompilerStageArtifact(root.ArtifactSha256).Payload;
+        }
+#endif
+        return null;
+    }
+
+    public void Dispose()
+    {
+#if HARDWAREBRIDGE_CAPTURE_HOST
+        engine.Dispose();
+#endif
+    }
+}

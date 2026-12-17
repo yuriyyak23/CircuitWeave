@@ -13,6 +13,8 @@ public static class Program
 {
     public static async Task<int> Main(string[] args)
     {
+        if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "open-ram-variants")
+            return CSharpHlsOpenRamVariantsCommand.Run(args);
         if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "produce")
             return await CSharpHlsProduceCommand.RunAsync(args).ConfigureAwait(false);
         if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "attach-rtl-lineage")

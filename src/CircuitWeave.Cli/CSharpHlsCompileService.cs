@@ -183,7 +183,7 @@ internal sealed partial class CSharpHlsCompileService
         if (optional.Keys.Any(key => key is not ("--generator-attestation-public-key" or "--generator-attestation-public-key-sha256" or
                     "--generator-attestation-key-id" or "--producer-image-sha256" or "--producer-source-snapshot-sha256" or
                     "--capture-receipt" or "--capture-receipt-sha256" or "--packed-state" or "--packed-state-sha256" or "--schedule" or "--schedule-sha256" or "--clocked-rtl" or "--prototype-rtl-profile" or "--prototype-rtl-profile-sha256" or "--prototype-rtl-run-id" or
-                    "--stage-store" or "--resume-stage" or "--schedule-store" or "--resume-schedule" or "--compare-forwarding" or "--snapshot-input" or "--stop-after" or "--result-format" or "--source-display-root" or "--schedule-circt" or "--validation-mode" or "--run-policy-session" or "--run-policy-result" or "--temporal-unit" or "--architecture" or "--architecture-unit")))
+                    "--bridge-workspace" or "--bridge-key-file" or "--bridge-retention-manifest" or "--bridge-retention-sha256" or "--bridge-collect" or "--stage-store" or "--resume-stage" or "--schedule-store" or "--resume-schedule" or "--compare-forwarding" or "--snapshot-input" or "--stop-after" or "--result-format" or "--source-display-root" or "--schedule-circt" or "--validation-mode" or "--run-policy-session" or "--run-policy-result" or "--temporal-unit" or "--architecture" or "--architecture-unit")))
             return new(CompilerOutcome.Refused, null, true);
         return await new CSharpHlsCompileService(token).ExecuteAsync(input, optional).ConfigureAwait(false);
     }
@@ -403,6 +403,11 @@ internal sealed partial class CSharpHlsCompileService
             if (schedule is not null && (parsed.PackedTransition is not null || parsed.RamTransition is not null ||
                 transition is not null || isolatedRtl))
                 throw new InvalidDataException("A retained schedule requires a scalar pinned root.");
+            using var retainedStages = HardwareBridgeStageRetention.Open(optional, stagePath, requestSha256, _token);
+            CompilerStageStore StageStore(string path) => retainedStages is null
+                ? new(path)
+                : new(path, retainedStages.OnCommitted, retainedStages.OpenRetained);
+
             using var managedWork = new BoundedManagedWorkScheduler(1);
             var frontend = new BoundedRoslynHardwareFrontend(parsed.Inputs);
             var domain = new HardwareCompiler(requestSha256, parsed.SnapshotDigest!, frontend, managedWork,
@@ -420,7 +425,7 @@ internal sealed partial class CSharpHlsCompileService
                 if (variantSet)
                 {
                     string birCheckpoint = stageResume!.ToLowerInvariant();
-                    var variants = await domain.CompileRamVariantsAsync(memory, new CompilerStageStore(stagePath!),
+                    var variants = await domain.CompileRamVariantsAsync(memory, StageStore(stagePath!),
                         birCheckpoint, _token, emitRtl: stopAfter is null).ConfigureAwait(false);
                     var publications = new List<JsonElement>(variants.Length);
                     var invocation = Guid.NewGuid();
@@ -481,7 +486,7 @@ internal sealed partial class CSharpHlsCompileService
                         memory.MemoryAliasing, memory.Toolchain, _token).ConfigureAwait(false);
                 else
                 {
-                    var saved = await domain.CompileMemoryBirAsync(memory, new CompilerStageStore(stagePath),
+                    var saved = await domain.CompileMemoryBirAsync(memory, StageStore(stagePath),
                         stageResume?.ToLowerInvariant(), _token, stopAfter ?? CompilerStep.Hwir, architectureUnit,
                         selectCompatibleBir: alternateArchitecture).ConfigureAwait(false);
 
@@ -606,7 +611,7 @@ internal sealed partial class CSharpHlsCompileService
                     sources.Add(new(parsed.Inputs.CreateRequest(toolchain, selector),
                         other));
                 }
-                var checkpointStore = stagePath is null ? null : new CompilerStageStore(stagePath);
+                var checkpointStore = stagePath is null ? null : StageStore(stagePath);
                 string? checkpointAddress = stageResume?.ToLowerInvariant();
                 var graph = checkpointAddress is null
                     ? await domain.AnalyzeAsync([.. sources], _token).ConfigureAwait(false)

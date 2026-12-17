@@ -19,6 +19,12 @@
     <Error Condition="'$(BridgeHwirProject)' != '' and !Exists('$(BridgeHwirProject)')"
            Text="CWINT0201 MissingBridge: requested opt-in BridgeHwirProject is unavailable." />
   </Target>
+  <PropertyGroup Condition="'$(BridgeCaptureProject)' != ''">
+    <DefineConstants>$(DefineConstants);HARDWAREBRIDGE_CAPTURE_HOST</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(BridgeCaptureProject)' != ''">
+    <ProjectReference Include="$(BridgeCaptureProject)" />
+  </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.CodeAnalysis" />
   </ItemGroup>

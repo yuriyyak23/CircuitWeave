@@ -21,11 +21,21 @@ public sealed class CompilerStageStore
 
     private readonly string directory;
 
-    public CompilerStageStore(string directory)
+    private readonly Action<CompilerStageGraph, byte[], CancellationToken>? onCommitted;
+
+    private readonly Func<string, CancellationToken, byte[]?>? openRetained;
+
+    public CompilerStageStore(string directory) : this(directory, null) { }
+
+    public CompilerStageStore(string directory,
+        Action<CompilerStageGraph, byte[], CancellationToken>? onCommitted,
+        Func<string, CancellationToken, byte[]?>? openRetained = null)
     {
         if (!Path.IsPathFullyQualified(directory) || !Directory.Exists(directory))
             throw new InvalidDataException("An existing absolute compiler stage directory is required.");
         this.directory = Path.GetFullPath(directory);
+        this.onCommitted = onCommitted;
+        this.openRetained = openRetained;
         for (var parent = new DirectoryInfo(this.directory); parent is not null; parent = parent.Parent)
             if (parent.Attributes.HasFlag(FileAttributes.ReparsePoint))
                 throw new InvalidDataException("Linked compiler stage directories are forbidden.");
@@ -60,6 +70,7 @@ public sealed class CompilerStageStore
             byte[] existing = Read(path, token);
             if (!bytes.AsSpan().SequenceEqual(existing))
                 throw new InvalidDataException("Conflicting immutable compiler stage entry.");
+            onCommitted?.Invoke(graph, bytes, token);
             return digest;
         }
         var entries = new DirectoryInfo(directory).EnumerateFiles("*.cw-stage").Take(MaximumEntries).ToArray();
@@ -82,12 +93,22 @@ public sealed class CompilerStageStore
         {
             if (File.Exists(pending)) File.Delete(pending);
         }
+        onCommitted?.Invoke(graph, bytes, token);
         return digest;
     }
 
     internal (CompilerStageGraph Graph, byte[] Payload) Open(string manifestSha256, CancellationToken token)
     {
-        byte[] bytes = Read(Location(manifestSha256), token);
+        string path = Location(manifestSha256);
+        byte[] bytes;
+        try { bytes = Read(path, token); }
+        catch (FileNotFoundException) when (openRetained is not null)
+        {
+            bytes = openRetained(manifestSha256, token)
+                ?? throw new FileNotFoundException("Checkpoint is unavailable in the local store and retained project.", path);
+            if (bytes.Length is < 1 or > MaximumEntryBytes)
+                throw new InvalidDataException("Retained checkpoint exceeds the stage entry budget.");
+        }
         if (!CryptographicOperations.FixedTimeEquals(SHA256.HashData(bytes), Convert.FromHexString(manifestSha256)))
             throw new InvalidDataException("Compiler stage manifest address mismatch.");
         var entry = JsonSerializer.Deserialize<Entry>(bytes, Options);

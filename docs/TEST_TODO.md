@@ -206,3 +206,13 @@ Inputs: pinned Core request/capture and original BIR with a conditional expressi
 ## upd8 · Атомарная публикация набора RAM/FSM
 
 Через produce с ram-variants, BIR resume и compilation-v1 опубликовать набор дважды. Проверить общий ram-variants-<requestSha256>.json, digest ответа, отдельный каталог поколения, три дочерних manifest и их HWIR/RTL, allocation, loop-bound и architecture lineage pins. В параллельных запусках читатель должен видеть целое поколение. Прервать эмиссию, запись каждого дочернего manifest и общий commit до File.Move. Старый общий manifest и все указанные им файлы должны оставаться побайтово прежними. После успешного File.Move отмена не отзывает commit. Проверить подмену дочернего manifest, запрет reparse point и сохранность одиночной публикации. Незавершённые поколения могут остаться на диске, их сборка мусора вне этого среза.
+
+## upd8 · Открытие опубликованного RAM variant set
+
+Подать штатному open-ram-variants общий manifest и внешний SHA-256. Ожидать Opened для dedicated, add,mul и mul3 при отсутствии исходников и stage store. Сверить дочерние manifest, инвентари, байты HWIR/RTL, checkpoint pins и связи allocation, architecture lineage и loop witness. Проверить отказ при подмене каждый раз одного digest, файла или связи, перестановке вариантов, повторном ключе JSON, выходе из snapshot и reparse point. При параллельной публикации старый pin должен соответствовать целому поколению или приводить к отказу, если общий manifest уже заменён.
+
+## R4-F26.a · csharp-hls produce и HardwareBridge
+
+- Собрать production CLI с абсолютным BridgeCaptureProject. Получить request и retention manifest из штатного reopen и закрепить SHA-256 обоих файлов. Запустить produce с --stage-store, --bridge-workspace, --bridge-key-file, --bridge-retention-manifest и --bridge-retention-sha256. Проверить RAM BIR, варианты RAM и scheduled checkpoint, включая первый commit и повтор с уже существующим файлом.
+- На успешном commit сравнить SHA-256 локального checkpoint с ключом корня в HardwareBridge. Убрать только локальную копию в изолированном fixture и проверить --resume-stage через удерживаемый граф. Повреждение локальной копии должно приводить к отказу. Сверить результат GC при --bridge-collect true для двух проектов с общими зависимостями.
+- Проверить несовпадающий request digest, устаревшие pins, смену pin между admit и commit, отсутствие opt-in сборки, превышение лимита размера HardwareBridge и отказ записи в обеих точках. При отказе публикации корня возможен уже сохранённый локальный checkpoint. Его повторная фиксация должна повторить вызов HardwareBridge. Локальное checkpoint-хранилище имеет отдельную квоту и свой жизненный цикл.
