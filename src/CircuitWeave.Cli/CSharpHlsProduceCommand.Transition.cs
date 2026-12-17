@@ -56,6 +56,14 @@ internal sealed partial class CSharpHlsCompileService
         }));
     }
 
+    private static JsonElement ReadVariantPublication(CSharpHlsCompileResponse response)
+    {
+        if (response.Outcome != CompilerOutcome.CandidateOnly || response.Payload is null)
+            throw new InvalidDataException("RAM variant publication did not commit.");
+        using var document = JsonDocument.Parse(response.Payload);
+        return document.RootElement.Clone();
+    }
+
     private async Task<CSharpHlsCompileResponse> PublishTransitionAsync<TProfile>(CompilationResult<TProfile> compilation,
         CSharpHlsTransitionV1? transition, IReadOnlyList<ClockedStateWriteV1> writes,
         CSharpHlsRequestV2 request, CSharpHlsRequestResultV2 parsed, string requestSha256,
@@ -64,7 +72,7 @@ internal sealed partial class CSharpHlsCompileService
         RetainedSchedule? schedule, IReadOnlyList<ScheduledRootBinding>? scheduledRoots,
         HardwareSemanticGraph? graph = null, bool scalarClockedVariant = false,
         string? memoryBirCheckpointSha256 = null, string? ramBirSha256 = null,
-        string? ramSharedOpcode = null)
+        string? ramSharedOpcode = null, RamVariantCheckpoint? variantCheckpoint = null, string? publicationSuffix = null)
     {
         _token.ThrowIfCancellationRequested();
         if (compilation.Outcome != CompilerOutcome.CandidateOnly)
@@ -164,6 +172,8 @@ internal sealed partial class CSharpHlsCompileService
                 profile = HwClockedProfiles.TransactionFsm,
                 ramBirSha256,
                 strategy,
+                architectureCheckpointSha256 = variantCheckpoint?.ArchitectureCheckpointSha256,
+                hwirCheckpointSha256 = variantCheckpoint?.HwirCheckpointSha256,
                 sharedOpcode = ramSharedOpcode,
                 requestSha256,
                 snapshotSha256 = parsed.SnapshotDigest,
@@ -397,7 +407,8 @@ internal sealed partial class CSharpHlsCompileService
             supplements.Add(new("scheduled-lineage", StudioArtifactKind.CandidateRunProvenance,
                 "scheduled-lineage.json", lineage, lineagePin));
         }
-        var publication = new StudioCompilerPublicationRequest("transition-" + requestSha256[..24],
+        var publication = new StudioCompilerPublicationRequest("transition-" + requestSha256[..24] +
+            (publicationSuffix is null ? "" : "-" + publicationSuffix),
             "C# transition " + (schedule?.ModuleName ?? direct?.ModuleName ?? transition?.ModuleName ?? module.Name), "transition-" + digest[..24], design,
             new HwTargetDescription(request.Target.Name, request.Target.Family, request.Target.Backend),
             stages, Supplements: supplements, SourceDigest: parsed.SnapshotDigest);

@@ -47,7 +47,7 @@ public sealed class HardwareCompiler
 
     /// <summary>Build the bounded stateful architecture comparison from one retained BIR.</summary>
     public async Task<ImmutableArray<RamVariantCheckpoint>> CompileRamVariantsAsync(HardwareMemoryBirRequest input,
-        CompilerStageStore store, string birCheckpoint, CancellationToken token = default)
+        CompilerStageStore store, string birCheckpoint, CancellationToken token = default, bool emitRtl = false)
     {
         if (!HardwareBuildSession.IsSha256(birCheckpoint))
             throw new InvalidDataException("RAM variant selection requires a pinned BIR checkpoint.");
@@ -69,17 +69,21 @@ public sealed class HardwareCompiler
                 saved.Allocation is not { } allocation || allocation.Opcode != opcode || allocation.BirSha256 != bir)
                 throw new InvalidDataException("RAM variant checkpoint lost its BIR or architecture binding.");
             var result = await compiler.CompileRamAsync(new(saved.Validation) { RetainedAllocation = allocation },
-                false, token, opcode, bir, saved.ReferenceState).ConfigureAwait(false);
+                emitRtl, token, opcode, bir, saved.ReferenceState).ConfigureAwait(false);
             if (result.Outcome != CompilerOutcome.CandidateOnly)
                 throw new InvalidDataException("RAM variant refused: " + string.Join(", ", result.Diagnostics.Select(d => d.Message)));
-            var (_, design) = result.OpenClockedPublication(request, snapshot);
+            var (candidate, design) = result.OpenClockedPublication(request, snapshot);
             if (result.Profile.LoopBound is not { } witness || witness.Loop.BirSha256 != bir ||
                 witness.RequestSha256 != request || witness.SnapshotSha256 != snapshot ||
                 witness.Architecture.SharedOpcode != opcode || witness.HwirSha256 != design.CanonicalDigest ||
+                witness.RtlSha256 != candidate.RtlSha256 || emitRtl != (candidate.RtlSha256 is not null) ||
                 saved.Validation.Validated?.CanonicalDigest != design.CanonicalDigest)
                 throw new InvalidDataException("RAM variant lineage differs from the pinned candidate.");
             rows.Add(new(opcode ?? "dedicated", birCheckpoint, bir, architecture, hwir, design.CanonicalDigest,
-                witness.Architecture, witness.Loop.MaximumEnabledEdges, allocation.MaximumEnabledEdges(witness.Loop.MaximumEnabledEdges)));
+                witness.Architecture, witness.Loop.MaximumEnabledEdges, allocation.MaximumEnabledEdges(witness.Loop.MaximumEnabledEdges))
+            {
+                RtlSha256 = candidate.RtlSha256, Candidate = result
+            });
         }
         token.ThrowIfCancellationRequested();
         return rows.MoveToImmutable();

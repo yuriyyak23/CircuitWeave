@@ -369,9 +369,9 @@ internal sealed partial class CSharpHlsCompileService
                 optional.ContainsKey("--schedule-circt")))
                 throw new InvalidDataException("Forwarding comparison requires a retained schedule and an HWIR or RTL stop.");
             bool variantSet = architecture == "ram-variants";
-            if (variantSet && (!pinnedRam || stopAfter != CompilerStep.Hwir || unifiedResult ||
+            if (variantSet && (!pinnedRam || (stopAfter is null ? !unifiedResult : stopAfter != CompilerStep.Hwir || unifiedResult) ||
                 !optional.ContainsKey("--resume-stage") || !optional.ContainsKey("--stage-store")))
-                throw new InvalidDataException("RAM variants require a cyclic RAM request, BIR resume and an HWIR stage response.");
+                throw new InvalidDataException("RAM variants require a cyclic RAM request, BIR resume and either an HWIR stage response or compilation-v1 publication.");
             bool alternateArchitecture = architecture != "fixed";
             var schedule = ReadSchedule(optional, requestSha256, out var scheduleArtifact,
                 clockedInterfaceOnly: alternateArchitecture);
@@ -421,13 +421,33 @@ internal sealed partial class CSharpHlsCompileService
                 {
                     string birCheckpoint = stageResume!.ToLowerInvariant();
                     var variants = await domain.CompileRamVariantsAsync(memory, new CompilerStageStore(stagePath!),
-                        birCheckpoint, _token).ConfigureAwait(false);
+                        birCheckpoint, _token, emitRtl: stopAfter is null).ConfigureAwait(false);
+                    var publications = new List<JsonElement>(variants.Length);
+                    if (stopAfter is null)
+                    {
+                        foreach (var item in variants)
+                        {
+                            _token.ThrowIfCancellationRequested();
+                            var variantOutcome = item.Candidate ?? throw new InvalidDataException("Missing RAM variant candidate.");
+                            string suffix = item.Selection == "add,mul" ? "add-mul" : item.Selection;
+                            string variantWorkspace = Path.Combine(inputSpec.Workspace, $"ram-{requestSha256}-{suffix}");
+                            var folder = Directory.CreateDirectory(variantWorkspace);
+                            if ((folder.Attributes & FileAttributes.ReparsePoint) != 0)
+                                throw new InvalidDataException("RAM variant workspace cannot be a reparse point.");
+                            var response = await PublishTransitionAsync(variantOutcome, null, [], request, parsed, requestSha256,
+                                producerImageSha256, producerSourceSnapshotSha256, variantWorkspace, captureSupplements,
+                                true, null, null, memoryBirCheckpointSha256: item.BirCheckpointSha256,
+                                ramBirSha256: item.BirSha256, ramSharedOpcode: variantOutcome.Profile.Allocation!.Opcode,
+                                variantCheckpoint: item, publicationSuffix: suffix).ConfigureAwait(false);
+                            publications.Add(ReadVariantPublication(response));
+                        }
+                    }
                     return new(CompilerOutcome.CandidateOnly, JsonSerializer.Serialize(new
                     {
                         schema = "circuitweave.ram-variant-set/v1", status = "CandidateOnly", invocation = Guid.NewGuid(),
                         requestSha256, snapshotSha256 = parsed.SnapshotDigest, producerImageSha256,
                         producerSourceSnapshotSha256, companionSha256 = request.Companion.Sha256,
-                        variants, publication = "NotRun", verification = "NotRun"
+                        variants, publications, publication = stopAfter is null ? "Committed" : "NotRun", verification = "NotRun"
                     }, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }));
                 }
                 HardwareRamAnalysis analysis;
