@@ -17,10 +17,22 @@ public interface IRamTransactionState
     ImmutableDictionary<string, int> FieldOrdinals => ImmutableDictionary<string, int>.Empty;
     ImmutableDictionary<string, ulong> CommittedFields => ImmutableDictionary<string, ulong>.Empty;
     ImmutableDictionary<string, RamBankSnapshot> Banks { get; }
+    ImmutableArray<RamBankLayout> BankLayouts => [];
+    ImmutableArray<RamFieldLayout> FieldLayouts => [];
 
     /// <summary>Reset dominates hold. A failed edge leaves this snapshot unchanged.</summary>
     IRamTransactionState RisingEdge(bool reset, bool enable, ReadOnlySpan<ulong> inputs,
         CancellationToken token = default);
+}
+
+/// <summary>Logical storage identities derived from the admitted transaction boundary.</summary>
+public sealed record RamFieldLayout(string Target, int Ordinal, int Width, bool Signed, ulong InitialBits);
+public sealed record RamBankLayout(string Target, string BackingRegion, int Ordinal, int Offset, int Elements,
+    int InitialVersion, ImmutableArray<RamBankAccess> Accesses);
+public sealed record RamBankAccess(int Phase, int Order, string IndexValue, string DataValue,
+    int InputVersion, int? OutputVersion)
+{
+    public bool IsWrite => OutputVersion.HasValue;
 }
 
 /// <summary>Static SSA version and dynamic writes since reset are separate counters.</summary>

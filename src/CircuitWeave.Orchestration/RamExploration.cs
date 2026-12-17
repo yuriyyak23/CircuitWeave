@@ -23,6 +23,7 @@ public sealed record RamStructuralRow(string Selection, RamArchitectureMetrics M
 public sealed record RamExplorationReport(string RequestSha256, string SnapshotSha256,
     string BirCheckpointSha256, string BirSha256, RamCapacitySearch? Search,
     ImmutableArray<string> RequestedSelections, RamPhysicalBudget? Budget,
+    RamLoopBound Loop, ImmutableArray<RamBankLayout> Banks, ImmutableArray<RamFieldLayout> Fields,
     ImmutableArray<RamVariantCheckpoint> Variants, ImmutableArray<RamStructuralRow> StructuralRows,
     ImmutableArray<RamInfeasibleSelection> Infeasible, RamStructuralPareto Pareto)
 {

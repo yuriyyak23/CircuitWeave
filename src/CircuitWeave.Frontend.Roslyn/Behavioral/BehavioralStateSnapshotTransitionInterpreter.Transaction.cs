@@ -34,6 +34,21 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
         Dictionary<(string, string), BehavioralMemoryBlockVersion> Versions,
         ImmutableDictionary<string, RamBankSnapshot> Initial)
     {
+        internal ImmutableArray<RamFieldLayout> Fields { get; } = [.. Boundary.StateTargets.Select((t, i) =>
+            new RamFieldLayout(t.Id, i, t.Type.Width, t.Type.IsSigned, t.InitialBits!.Value))];
+
+        internal ImmutableArray<RamBankLayout> Layouts { get; } = [.. Boundary.MemoryTargets.Select((t, i) =>
+            new RamBankLayout(t.Id, t.BackingRegionId, i, t.ElementOffset, t.ElementCount, t.CurrentVersion,
+                [.. Bound.Phases.SelectMany(p => Orders[p.Block].Effects.Values.Where(e => e.TargetId == t.Id)
+                    .OrderBy(e => e.Order).Select(e => e switch
+                    {
+                        BehavioralMemoryReadOperation read => new RamBankAccess(p.Phase, e.Order, e.IndexValueId,
+                            read.ResultValueId, e.InputVersion, null),
+                        BehavioralMemoryWriteOperation write => new RamBankAccess(p.Phase, e.Order, e.IndexValueId,
+                            write.ValueId, e.InputVersion, write.OutputVersion),
+                        _ => throw new InvalidDataException("Unbound memory access.")
+                    }))]))];
+
         internal ImmutableDictionary<string, int> FieldOrdinals { get; } = Boundary.StateTargets
             .Select((t, i) => (t.Id, i)).ToImmutableDictionary(pair => pair.Id, pair => pair.i, StringComparer.Ordinal);
         internal TransactionState Reset() => new(this, null, 0, false, 0, Initial, [], null, null,
@@ -45,6 +60,8 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
         ImmutableArray<ulong> Inputs, string? Predecessor, Dictionary<string, ulong>? Previous,
         ImmutableDictionary<string, ulong> CommittedFields) : IRamTransactionState
     {
+        public ImmutableArray<RamBankLayout> BankLayouts => Program.Layouts;
+        public ImmutableArray<RamFieldLayout> FieldLayouts => Program.Fields;
         public ImmutableDictionary<string, int> FieldOrdinals => Program.FieldOrdinals;
         public byte Result => Program.Boundary.Results[0].Type.Width == 8 ? checked((byte)ResultBits) :
             throw new InvalidOperationException("Use ResultBits for non-byte transaction results.");

@@ -192,7 +192,8 @@ public sealed class HardwareCompiler
         var infeasible = rejected.ToImmutable();
         var measurements = structural.ToImmutable();
         var report = new RamExplorationReport(request, snapshot, birCheckpoint, bir, search, selections,
-            budget, feasible, measurements, infeasible, RamStructuralComparison.Pareto(measurements));
+            budget, common.ReferenceState.LoopBound, common.ReferenceState.BankLayouts, common.ReferenceState.FieldLayouts,
+            feasible, measurements, infeasible, RamStructuralComparison.Pareto(measurements));
         token.ThrowIfCancellationRequested();
         return new(feasible, infeasible, budget)
         {

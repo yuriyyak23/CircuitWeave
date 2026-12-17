@@ -11,12 +11,12 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
     string CompareNode, string InductionRegister, string IncrementNode, string CompletionEdge,
     string Clock, string Enable, ImmutableArray<string> SharedUnits)
 {
-    internal static RamControlBinding Bind(RamLoopBound loop, ClockedCandidate candidate,
+    internal static RamControlBinding Bind(RamLoopBound loop, HwValidatedDesign design, ClockedCandidate candidate,
         string request, string snapshot, RamArchitectureMetrics architecture, RamAllocationPlan? allocation)
     {
         if (candidate.TransactionTiming is not { } timing)
             throw new InvalidDataException("Missing RAM transaction timing.");
-        return Derive(loop, candidate.OpenDesign(), timing, request, snapshot, candidate.HwirSha256,
+        return Derive(loop, design, timing, request, snapshot, candidate.HwirSha256,
             candidate.RtlSha256, architecture, allocation);
     }
 

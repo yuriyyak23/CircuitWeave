@@ -98,17 +98,17 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
         token.ThrowIfCancellationRequested();
         if (bir is not null && result is { Outcome: CompilerOutcome.CandidateOnly, Candidate: { } candidate })
         {
-            var architecture = RamArchitectureMetrics.Read(candidate.OpenDesign().Design.Modules.Single(),
-                bir, candidate.HwirSha256, temporalUnit);
-
             try
             {
+                var design = candidate.OpenDesign();
+                var moduleForBinding = design.Design.Modules.Single();
+                var architecture = RamArchitectureMetrics.Read(moduleForBinding, bir, candidate.HwirSha256, temporalUnit);
                 result = result with
                 {
-                    Execution = RamExecutionState.Bind(allocation!, reference!),
+                    Execution = RamExecutionState.Bind(allocation!, reference!, moduleForBinding),
                     Allocation = allocation,
                     RamArchitecture = architecture,
-                    LoopBound = reference is null ? null : RamControlBinding.Bind(reference.LoopBound,
+                    LoopBound = reference is null ? null : RamControlBinding.Bind(reference.LoopBound, design,
                         candidate, requestPin, snapshotPin, architecture, allocation)
                 };
             }

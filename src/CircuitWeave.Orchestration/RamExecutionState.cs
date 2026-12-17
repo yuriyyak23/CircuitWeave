@@ -1,5 +1,7 @@
 using System.Collections.Immutable;
+using CircuitWeave.Contracts;
 using CircuitWeave.Frontend;
+using CircuitWeave.HWIR;
 
 namespace CircuitWeave.Orchestration;
 
@@ -15,15 +17,62 @@ public sealed class RamExecutionState
     public int EnabledEdges { get; }
     public int MaximumEnabledEdges { get; }
 
-    internal static RamExecutionState Bind(RamAllocationPlan plan, IRamTransactionState reference)
+    internal static RamExecutionState Bind(RamAllocationPlan plan, IRamTransactionState reference, HwModule module)
     {
         if (reference.BirSha256 != plan.BirSha256 || reference.NextBlock is not null ||
             reference.MaximumEnabledEdges != reference.LoopBound.MaximumEnabledEdges ||
             reference.EnabledEdges != 0 || reference.OutValid || !plan.MatchesLoop(reference.LoopBound))
             throw new InvalidDataException("Physical phase mapping requires the pinned BIR reset state.");
+        RequireResetImage(plan, reference, module);
         var phases = Describe(plan);
         var entry = plan.Phases.ToImmutableDictionary(p => p.Block, p => plan.LaunchPhase(p.Phase), StringComparer.Ordinal);
         return new(phases, entry, reference, 0, 0, plan.MaximumEnabledEdges(reference.MaximumEnabledEdges));
+    }
+
+    private static void RequireResetImage(RamAllocationPlan plan, IRamTransactionState reference, HwModule module)
+    {
+        static InvalidDataException Invalid() => new("Transaction reset storage differs from the pinned reference.");
+        var nodes = module.Nodes.OfType<HwRegisterNode>().ToDictionary(r => r.Id, StringComparer.Ordinal);
+        bool Matches(string id, HwBitVectorType type, ulong bits) =>
+            nodes.TryGetValue(id, out var reg) && reg.Type == type &&
+            reg.Reset?.Value == Convert.ToString((long)bits, 2).PadLeft(type.Width, '0') &&
+            reg.EnablePolicy == HwRegisterEnablePolicy.ResetDominatesHold;
+        if (reference.Banks.Count != plan.Banks.Length ||
+            reference.FieldOrdinals.Count != reference.CommittedFields.Count ||
+            nodes.Keys.Count(id => id.StartsWith("cw_state_", StringComparison.Ordinal)) != reference.FieldOrdinals.Count ||
+            !reference.FieldOrdinals.Values.Order().SequenceEqual(Enumerable.Range(0, reference.FieldOrdinals.Count)))
+            throw Invalid();
+        foreach (var (target, ordinal) in reference.FieldOrdinals)
+        {
+            string id = $"cw_state_{ordinal}";
+            if (!reference.CommittedFields.TryGetValue(target, out var bits) || !nodes.TryGetValue(id, out var reg) ||
+                !Matches(id, reg.Type, bits)) throw Invalid();
+        }
+        if (!reference.FieldLayouts.IsDefaultOrEmpty)
+        {
+            if (reference.FieldLayouts.Length != reference.FieldOrdinals.Count) throw Invalid();
+            foreach (var field in reference.FieldLayouts)
+                if (!reference.FieldOrdinals.TryGetValue(field.Target, out int ordinal) || ordinal != field.Ordinal ||
+                    !Matches($"cw_state_{ordinal}", new HwBitVectorType(field.Width,
+                        field.Signed ? HwSignedness.Signed : HwSignedness.Unsigned), field.InitialBits)) throw Invalid();
+        }
+        if (!reference.BankLayouts.IsDefaultOrEmpty && reference.BankLayouts.Length != plan.Banks.Length) throw Invalid();
+        foreach (var bank in plan.Banks)
+        {
+            if (!reference.Banks.TryGetValue(bank.Target, out var snapshot) || snapshot.Writes != 0 ||
+                snapshot.Elements.IsDefault || snapshot.Elements.Length != bank.Elements) throw Invalid();
+            if (!reference.BankLayouts.IsDefaultOrEmpty)
+            {
+                var layout = reference.BankLayouts[bank.Ordinal];
+                var witness = reference.LoopBound.Banks[bank.Ordinal];
+                if (layout.Target != bank.Target || layout.Ordinal != bank.Ordinal || layout.Offset != 0 ||
+                    layout.Elements != bank.Elements || layout.InitialVersion != snapshot.SsaVersion ||
+                    layout.Accesses.Count(a => a.IsWrite) != witness.WriteCount ||
+                    layout.Accesses.Count(a => !a.IsWrite) != witness.ReadCount) throw Invalid();
+            }
+            for (int i = 0; i < bank.Elements; i++)
+                if (!Matches($"cw_mem_{bank.Ordinal}_{i}", new HwBitVectorType(8), snapshot.Elements[i])) throw Invalid();
+        }
     }
 
     public static ImmutableArray<RamExecutionPhase> Describe(RamAllocationPlan plan)
