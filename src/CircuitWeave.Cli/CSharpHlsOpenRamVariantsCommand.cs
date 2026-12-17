@@ -48,7 +48,7 @@ internal static class CSharpHlsOpenRamVariantsCommand
         }
     }
 
-    internal const string CurrentSchema = "circuitweave.ram-variant-set/v4";
+    internal const string CurrentSchema = "circuitweave.ram-variant-set/v5";
 
     internal static void ValidatePending(string path, byte[] manifest, CancellationToken token)
     {
@@ -62,19 +62,24 @@ internal static class CSharpHlsOpenRamVariantsCommand
         Validate(string workspace, JsonElement set, bool compare, CancellationToken token)
     {
         bool current = Text(set, "schema") == CurrentSchema;
+        bool explicitList = Text(set, "schema") == "circuitweave.ram-variant-set/v4";
         bool singleCapacity = Text(set, "schema") == "circuitweave.ram-variant-set/v3";
         bool fixedCapacity = Text(set, "schema") == "circuitweave.ram-variant-set/v2";
-        Require((current || singleCapacity || fixedCapacity || Text(set, "schema") == "circuitweave.ram-variant-set/v1") &&
+        Require((current || explicitList || singleCapacity || fixedCapacity || Text(set, "schema") == "circuitweave.ram-variant-set/v1") &&
             Text(set, "publication") == "Committed" && Text(set, "status") == "CandidateOnly");
         string request = Pin(set, "requestSha256"), snapshot = Pin(set, "snapshotSha256");
         string generation = Path.Combine(workspace, $"ram-set-{set.GetProperty("invocation").GetGuid():N}");
         var variants = set.GetProperty("variants").EnumerateArray().ToArray();
         var publications = set.GetProperty("publications").EnumerateArray().ToArray();
-        string[] selections = current || singleCapacity || fixedCapacity
-            ? HardwareCompiler.RamVariantSelections(current
-                ? set.GetProperty("capacities").EnumerateArray().Select(item => item.GetString()
-                    ?? throw new InvalidDataException("Missing RAM variant capacity.")).ToArray()
-                : [singleCapacity ? Text(set, "capacity") : HardwareCompiler.DefaultRamVariantCapacity]).ToArray()
+        RamCapacitySearch? search = current && set.GetProperty("capacitySearch") is { ValueKind: not JsonValueKind.Null } range
+            ? Read<RamCapacitySearch>(range) : null;
+        string[] capacities = current || explicitList
+            ? set.GetProperty("capacities").EnumerateArray().Select(item => item.GetString()
+                ?? throw new InvalidDataException("Missing RAM variant capacity.")).ToArray()
+            : [singleCapacity ? Text(set, "capacity") : HardwareCompiler.DefaultRamVariantCapacity];
+        if (search is not null) Require(search.Matches(capacities));
+        string[] selections = current || explicitList || singleCapacity || fixedCapacity
+            ? HardwareCompiler.RamVariantSelections(capacities, allowEmpty: search is not null).ToArray()
             : ["dedicated", "add,mul", "mul3"];
         var stagePins = new HashSet<string>(StringComparer.Ordinal);
         Require(variants.Length == selections.Length && publications.Length == selections.Length);
@@ -142,8 +147,8 @@ internal static class CSharpHlsOpenRamVariantsCommand
                 Pin(witness, "architectureLineageSha256") == Pin(inventory["ram-architecture-lineage"], "sha256") &&
                 Pin(witness, "allocationSha256") == Pin(inventory["ram-allocation"], "sha256"));
 
-            if (current || singleCapacity || fixedCapacity) Require(a.TryGetProperty("channelPools", out _));
-            if (current || singleCapacity || fixedCapacity || compare)
+            if (current || explicitList || singleCapacity || fixedCapacity) Require(a.TryGetProperty("channelPools", out _));
+            if (current || explicitList || singleCapacity || fixedCapacity || compare)
                 comparisons.Add(CompareVariant(selection, variant, a, witness.GetProperty("certificate"),
                     VerifyArtifact(inventory["transition-design"]), bir, hwir, opcode));
 

@@ -257,15 +257,16 @@ internal sealed partial class CSharpHlsCompileService
         }
         string architecture = optional.GetValueOrDefault("--architecture", "fixed");
         string? architectureUnit = optional.GetValueOrDefault("--architecture-unit");
-        string[]? capacities = architecture == "ram-variants"
+        var capacitySearch = architecture == "ram-variants" ? RamCapacitySearch.Parse(architectureUnit) : null;
+        string[]? capacities = architecture == "ram-variants" && capacitySearch is null
             ? (architectureUnit ?? HardwareCompiler.DefaultRamVariantCapacity).Split('/')
             : null;
         bool ramStageOnly = optional.ContainsKey("--stop-after") && optional.ContainsKey("--stage-store");
         if (architecture is not ("fixed" or "temporal" or "fsm" or "ram-variants") ||
             (architecture == "ram-variants"
-                ? !HardwareCompiler.ValidRamVariantCapacities(capacities!)
+                ? capacitySearch is null && !HardwareCompiler.ValidRamVariantCapacities(capacities!)
                 : (architecture == "temporal") != (architectureUnit is not null)) ||
-            capacities is null && architectureUnit is not null && !RamAllocationPlan.SupportsTemporalUnit(architectureUnit) ||
+            architecture != "ram-variants" && architectureUnit is not null && !RamAllocationPlan.SupportsTemporalUnit(architectureUnit) ||
             architecture != "fixed" && (!unifiedResult && !ramStageOnly || optional.ContainsKey("--temporal-unit") ||
                 optional.ContainsKey("--result-format") && optional["--result-format"] != "compilation-v1"))
             return new(CompilerOutcome.Refused, null, true);
@@ -433,7 +434,7 @@ internal sealed partial class CSharpHlsCompileService
                 {
                     string birCheckpoint = stageResume!.ToLowerInvariant();
                     var variants = await domain.CompileRamVariantsAsync(memory, checkpointStore!,
-                        birCheckpoint, _token, emitRtl: stopAfter is null, capacities: capacities).ConfigureAwait(false);
+                        birCheckpoint, _token, emitRtl: stopAfter is null, capacities: capacities, search: capacitySearch).ConfigureAwait(false);
                     var publications = new List<JsonElement>(variants.Length);
                     var invocation = Guid.NewGuid();
                     string? setManifest = null, setManifestSha256 = null;
@@ -468,7 +469,8 @@ internal sealed partial class CSharpHlsCompileService
                     }
                     var report = new
                     {
-                        schema = CSharpHlsOpenRamVariantsCommand.CurrentSchema, status = "CandidateOnly", invocation, capacities,
+                        schema = CSharpHlsOpenRamVariantsCommand.CurrentSchema, status = "CandidateOnly", invocation,
+                        capacities = variants.Skip(3).Select(item => item.Selection).ToArray(), capacitySearch,
                         requestSha256, snapshotSha256 = parsed.SnapshotDigest, producerImageSha256,
                         producerSourceSnapshotSha256, companionSha256 = request.Companion.Sha256,
                         variants, publications, publication = stopAfter is null ? "Committed" : "NotRun", verification = "NotRun"

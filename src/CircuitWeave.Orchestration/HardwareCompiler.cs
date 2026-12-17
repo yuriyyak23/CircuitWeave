@@ -52,9 +52,9 @@ public sealed class HardwareCompiler
         capacities.All(value => RamAllocationPlan.TryChannelCounts(value, out _, out _)) &&
         capacities.Distinct(StringComparer.Ordinal).Count() == capacities.Count;
 
-    public static ImmutableArray<string> RamVariantSelections(IReadOnlyList<string> capacities)
+    public static ImmutableArray<string> RamVariantSelections(IReadOnlyList<string> capacities, bool allowEmpty = false)
     {
-        if (!ValidRamVariantCapacities(capacities))
+        if (!(allowEmpty && capacities.Count == 0) && !ValidRamVariantCapacities(capacities))
             throw new InvalidDataException("RAM variant capacities must be distinct addN,mulM pairs with positive channel counts.");
         return ["dedicated", "add,mul", "mul3", .. capacities];
     }
@@ -62,9 +62,13 @@ public sealed class HardwareCompiler
     /// <summary>Build the bounded stateful architecture comparison from one retained BIR.</summary>
     public async Task<ImmutableArray<RamVariantCheckpoint>> CompileRamVariantsAsync(HardwareMemoryBirRequest input,
         CompilerStageStore store, string birCheckpoint, CancellationToken token = default, bool emitRtl = false,
-        IReadOnlyList<string>? capacities = null)
+        IReadOnlyList<string>? capacities = null, RamCapacitySearch? search = null)
     {
-        var selections = RamVariantSelections(capacities ?? [DefaultRamVariantCapacity]);
+        if (search is not null && (capacities is not null || !search.Valid))
+            throw new InvalidDataException("Invalid RAM capacity search.");
+        var selections = search is null
+            ? RamVariantSelections(capacities ?? [DefaultRamVariantCapacity])
+            : RamVariantSelections(search.Policies().ToArray());
         if (!HardwareBuildSession.IsSha256(birCheckpoint))
             throw new InvalidDataException("RAM variant selection requires a pinned BIR checkpoint.");
         var common = await CompileMemoryBirAsync(input, store, birCheckpoint, token, CompilerStep.Bir)
@@ -79,8 +83,17 @@ public sealed class HardwareCompiler
         {
             string? opcode = selection == "dedicated" ? null : selection;
             token.ThrowIfCancellationRequested();
-            var saved = await CompileMemoryBirAsync(input, store, birCheckpoint, token, CompilerStep.Hwir, opcode)
-                .ConfigureAwait(false);
+            MemoryBirCheckpointResult saved;
+            try
+            {
+                saved = await CompileMemoryBirAsync(input, store, birCheckpoint, token, CompilerStep.Hwir, opcode)
+                    .ConfigureAwait(false);
+            }
+            catch (RamCapacityUnavailableException) when (search is not null &&
+                RamAllocationPlan.TryChannelCounts(opcode, out _, out _))
+            {
+                continue;
+            }
             if (saved.BirCheckpointSha256 != birCheckpoint || saved.BirSha256 != bir ||
                 saved.ArchitectureCheckpointSha256 is not { } architecture || saved.CheckpointSha256 is not { } hwir ||
                 saved.Allocation is not { } allocation || allocation.Opcode != opcode || allocation.BirSha256 != bir)
@@ -103,7 +116,7 @@ public sealed class HardwareCompiler
             });
         }
         token.ThrowIfCancellationRequested();
-        return rows.MoveToImmutable();
+        return rows.ToImmutable();
     }
 
     public Task<HardwareSemanticGraph> AnalyzeAsync(ImmutableArray<ScheduleRootSource> roots,

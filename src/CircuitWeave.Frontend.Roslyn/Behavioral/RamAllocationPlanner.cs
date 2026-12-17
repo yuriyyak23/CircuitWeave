@@ -41,6 +41,9 @@ internal static class RamAllocationPlanner
             return retained ?? new(pin, null, phases, banks, []);
         }
         bool sized = RamAllocationPlan.TryChannelCounts(opcode, out int addCount, out int mulCount);
+        Exception Unavailable(string message) => sized && retained is null
+            ? new RamCapacityUnavailableException(message)
+            : new InvalidDataException(message);
         bool combined = sized || opcode == "add,mul";
         var wanted = opcode switch
         {
@@ -112,7 +115,7 @@ internal static class RamAllocationPlanner
             foreach (string value in block.ReturnValues) Use(value, "cw_result");
         }
         if (candidates.Count < 2 || candidates.Values.GroupBy(c => c.Opcode).Any(g => g.Select(c => (c.Type.Width, c.Type.IsSigned)).Distinct().Count() != 1))
-            throw new InvalidDataException("Sharing requires compatible operations in different FSM phases.");
+            throw Unavailable("Sharing requires compatible operations in different FSM phases.");
 
         if (opcode == "mul3" && candidates.Values.Any(c => c.Type.Width is not (32 or 64)))
             throw new InvalidDataException("Split MUL requires 32- or 64-bit wrapping operands.");
@@ -132,7 +135,7 @@ internal static class RamAllocationPlanner
                 int available = rows.Max(row => row.Length);
                 int width = sized ? (resource.Key == "add" ? addCount : mulCount) : available;
                 if (width > available)
-                    throw new InvalidDataException("Requested channel capacity exceeds simultaneous operations in the BIR.");
+                    throw Unavailable("Requested channel capacity exceeds simultaneous operations in the BIR.");
                 for (int i = 0; i < width; i++)
                 {
                     token.ThrowIfCancellationRequested();
@@ -170,7 +173,7 @@ internal static class RamAllocationPlanner
                 groups.Add(group);
             }
         }
-        if (groups.Count == 0 || combined && groups.Select(g => g[0].Opcode).Distinct().Count() != 2) throw new InvalidDataException("No independent cross-phase pair for requested RAM unit.");
+        if (groups.Count == 0 || combined && groups.Select(g => g[0].Opcode).Distinct().Count() != 2) throw Unavailable("No independent cross-phase pair for requested RAM unit.");
         var units = groups.Select((group, i) =>
         {
             string prefix = groups.Count == 1 ? "cw_ram_share_operand_" : $"cw_ram_share_operand_{i}_";
@@ -202,7 +205,7 @@ internal static class RamAllocationPlanner
         }
         var plan = new RamAllocationPlan(pin, opcode, phases, banks, units);
         if (!plan.TryReservations(out _))
-            throw new InvalidDataException("RAM sharing cannot satisfy the requested channel capacity and issue constraints.");
+            throw Unavailable("RAM sharing cannot satisfy the requested channel capacity and issue constraints.");
         return plan;
     }
 

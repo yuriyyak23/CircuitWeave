@@ -149,3 +149,6 @@ public sealed record RamUnitReservation(string UnitId, int Capacity, RamUnitTimi
 
 public sealed record RamChannelPool(string? Opcode, int Width, bool Signed, int Capacity,
     int PeakConcurrentIssues, ImmutableArray<string> ChannelIds);
+
+/// <summary>A fresh explicit capacity policy could not be bound to the admitted BIR.</summary>
+public sealed class RamCapacityUnavailableException(string message) : InvalidOperationException(message);
