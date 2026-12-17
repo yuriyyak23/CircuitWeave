@@ -104,8 +104,13 @@ internal sealed class TransactionHelperComposer(TransactionLocalReceivers receiv
                 IParameterReferenceOperation p when objects.TryGetValue(p.Parameter, out var slots) => slots,
                 _ => throw Invalid()
             };
-            IParameterSymbol Memory(IOperation op) => op is IParameterReferenceOperation p &&
-                memories.TryGetValue(p.Parameter, out var root) ? root : throw Invalid();
+            var memoryLocals = new Dictionary<ILocalSymbol, IParameterSymbol>(SymbolEqualityComparer.Default);
+            IParameterSymbol Memory(IOperation op) => op switch
+            {
+                IParameterReferenceOperation p when memories.TryGetValue(p.Parameter, out var root) => root,
+                ILocalReferenceOperation l when memoryLocals.TryGetValue(l.Local, out var root) => root,
+                _ => throw Invalid()
+            };
             int Slot(IFieldReferenceOperation f) => receivers.ResolveField(Storage(f.Instance), f.Field);
             var locals = new Dictionary<ILocalSymbol, string>(SymbolEqualityComparer.Default);
             BehavioralScalarExpressionLowerer? rhs = null;
@@ -117,8 +122,13 @@ internal sealed class TransactionHelperComposer(TransactionLocalReceivers receiv
 
             (bool Returned, string? Value) Execute(IEnumerable<IOperation> statements)
             {
-                IEnumerable<IOperation> Flatten(IOperation operation) => operation is IBlockOperation block
-                    ? block.Operations.SelectMany(Flatten) : new[] { operation };
+                IEnumerable<IOperation> Flatten(IOperation operation) => operation switch
+                {
+                    IBlockOperation block => block.Operations.SelectMany(Flatten),
+                    IVariableDeclarationGroupOperation or IVariableDeclarationOperation =>
+                        operation.ChildOperations.SelectMany(Flatten),
+                    _ => new[] { operation }
+                };
                 var ordered = statements.SelectMany(Flatten).ToArray();
                 for (int i = 0; i < ordered.Length; i++)
                 {
@@ -160,8 +170,10 @@ internal sealed class TransactionHelperComposer(TransactionLocalReceivers receiv
                         return (left.Returned, left.Value is null && right.Item2 is null ? null :
                             Select(condition, left.Value ?? throw Invalid(), right.Item2 ?? throw Invalid(), call.TargetMethod.ReturnType, branch));
                     }
-                    case IVariableDeclarationGroupOperation or IVariableDeclarationOperation:
-                        return Execute(statement.ChildOperations);
+                    case IVariableDeclaratorOperation { Symbol.RefKind: RefKind.None, Symbol.Type: IArrayTypeSymbol,
+                        Initializer.Value: { } source } alias:
+                        memoryLocals[alias.Symbol] = Memory(source);
+                        return (false, null);
                     case IVariableDeclaratorOperation { Initializer.Value: { } value } local:
                         locals.Add(local.Symbol, Lower(value));
                         return (false, null);

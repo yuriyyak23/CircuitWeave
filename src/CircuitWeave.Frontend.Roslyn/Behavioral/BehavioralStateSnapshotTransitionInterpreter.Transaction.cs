@@ -45,7 +45,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                         BehavioralMemoryReadOperation read => new RamBankAccess(p.Phase, e.Order, e.IndexValueId,
                             read.ResultValueId, e.InputVersion, null),
                         BehavioralMemoryWriteOperation write => new RamBankAccess(p.Phase, e.Order, e.IndexValueId,
-                            write.ValueId, e.InputVersion, write.OutputVersion),
+                            write.ValueId, e.InputVersion, write.OutputVersion) { GuardValueId = write.GuardValueId },
                         _ => throw new InvalidDataException("Unbound memory access.")
                     }))]))];
 

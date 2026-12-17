@@ -212,7 +212,10 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 var arrayBindings = new Dictionary<IParameterSymbol, IParameterSymbol>(SymbolEqualityComparer.Default);
                 var scalarActuals = new Dictionary<IParameterSymbol, IOperation>(SymbolEqualityComparer.Default);
                 var activeHelpers = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
-                IParameterSymbol? RootArray(IOperation operation) => operation is IParameterReferenceOperation
+                var memoryLocals = new Dictionary<ILocalSymbol, IParameterSymbol>(SymbolEqualityComparer.Default);
+                IParameterSymbol? RootArray(IOperation operation) => operation is ILocalReferenceOperation local
+                    ? memoryLocals.GetValueOrDefault(local.Local)
+                    : operation is IParameterReferenceOperation
                     { Parameter.Type: IArrayTypeSymbol { IsSZArray: true, ElementType.SpecialType: SpecialType.System_Byte } } reference
                     ? arrayBindings.TryGetValue(reference.Parameter, out var root) ? root :
                         SymbolEqualityComparer.Default.Equals(reference.Parameter.ContainingSymbol, method)
@@ -311,6 +314,13 @@ public sealed partial class BoundedRoslynHardwareFrontend
                         case IParameterReferenceOperation parameter:
                             return RootArray(parameter) is null &&
                                 !SymbolEqualityComparer.Default.Equals(parameter.Parameter, memory);
+                        case IVariableDeclaratorOperation { Symbol.RefKind: RefKind.None, Symbol.Type: IArrayTypeSymbol,
+                            Initializer.Value: { } source } alias when activeHelpers.Count != 0:
+                            if (RootArray(source) is not { } backing) return false;
+                            memoryLocals[alias.Symbol] = backing;
+                            return true;
+                        case ILocalReferenceOperation { Local.Type: IArrayTypeSymbol }:
+                            return false;
                         case IVariableDeclaratorOperation local when local.Symbol.RefKind == RefKind.None &&
                             Behavioral.RoslynBehavioralScalarBuilder.ScalarType(local.Symbol.Type) is not null:
                         case ISimpleAssignmentOperation { IsRef: false, Target: ILocalReferenceOperation }:
@@ -380,8 +390,14 @@ public sealed partial class BoundedRoslynHardwareFrontend
                             scalars.Add(binding.Formal);
                         }
                         activeHelpers.Add(call.TargetMethod);
+                        var callerLocals = memoryLocals;
+                        memoryLocals = new(SymbolEqualityComparer.Default);
                         try { return Execute(helperBody, depth + 1, call.TargetMethod.ReturnsVoid, out _); }
-                        finally { activeHelpers.Remove(call.TargetMethod); }
+                        finally
+                        {
+                            memoryLocals = callerLocals;
+                            activeHelpers.Remove(call.TargetMethod);
+                        }
                     }
                     finally
                     {

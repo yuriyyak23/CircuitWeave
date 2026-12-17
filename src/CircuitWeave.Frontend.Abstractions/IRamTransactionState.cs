@@ -32,6 +32,9 @@ public sealed record RamBankLayout(string Target, string BackingRegion, int Ordi
 public sealed record RamBankAccess(int Phase, int Order, string IndexValue, string DataValue,
     int InputVersion, int? OutputVersion)
 {
+    /// <summary>BIR predicate controlling this write. Null denotes unconditional execution.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? GuardValueId { get; init; }
     public bool IsWrite => OutputVersion.HasValue;
 }
 
