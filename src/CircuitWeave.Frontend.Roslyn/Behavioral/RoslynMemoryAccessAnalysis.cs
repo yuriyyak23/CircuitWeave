@@ -131,7 +131,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 method.Parameters[parameterOrdinal].Type is not IArrayTypeSymbol
                     { IsSZArray: true, ElementType.SpecialType: SpecialType.System_Byte } ||
                 method.Parameters.Any(p => p.RefKind != RefKind.None || p.Ordinal != parameterOrdinal &&
-                    (admittedMemoryParameters?.Contains(p) != true &&
+                    (admittedMemoryParameters?.Contains(p) != true && receivers?.Locations.ContainsKey(p) != true &&
                      Behavioral.RoslynBehavioralScalarBuilder.ScalarType(p.Type) is null)) ||
                 !method.ReturnsVoid && Behavioral.RoslynBehavioralScalarBuilder.ScalarType(method.ReturnType) is null)
                 return Refuse("Expected one explicit byte-array parameter and ordinary scalar data.");
@@ -246,7 +246,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                         case IArrayElementReferenceOperation read:
                             return Access(read, HwMemoryAccessKind.Read);
                         case ISimpleAssignmentOperation { IsImplicit: true, Target: ILocalReferenceOperation created,
-                            Value: IObjectCreationOperation } when receivers?.Fields.ContainsKey(created.Local) == true:
+                            Value: IObjectCreationOperation or ILocalReferenceOperation or IParameterReferenceOperation } when receivers?.Locations.ContainsKey(created.Local) == true:
                             return true;
                         case IFieldReferenceOperation field when receivers?.IsField(field) == true:
                             return true;

@@ -31,7 +31,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
         var validation = ExtractBoundedRamCore(request.Source, request.ModuleName, request.SemanticId,
             request.ClockPort, request.ReadDataPort, request.InitialBytes, request.AdditionalImages,
             request.MemoryAliasing, request.Toolchain, out var boundary, out _, out var cyclicCapture,
-            deferFsm: false, deferMaterialization: true, cancellationToken: token);
+            deferFsm: false, deferMaterialization: true, cancellationToken: token, receiverImages: request.Receivers);
         if (!validation.Accepted || cyclicCapture is not { } captured)
             return new(validation, null);
         if (boundary is null || !ReferenceEquals(boundary, captured.Boundary) ||
@@ -161,6 +161,18 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
             entry.OrderedInputPorts.Where((port, index) => string.IsNullOrWhiteSpace(port) != (index == holdOrdinal)).Any() ||
             entry.MaximumEnabledEdges is null && (holdOrdinal < 0 || holdOrdinal >= entry.OrderedInputPorts.Length))
             throw new InvalidDataException("Memory materialization checkpoint has incompatible ports.");
+        var expectedFields = new Dictionary<string, ulong>(StringComparer.Ordinal);
+        if (!request.Receivers.IsDefault)
+        foreach (var receiver in request.Receivers)
+        foreach (var (name, value) in receiver.Fields)
+        {
+            string id = $"object:{receiver.StorageId}.{name}";
+            if (!expectedFields.TryAdd(id, unchecked((uint)value)) && expectedFields[id] != unchecked((uint)value))
+                throw new InvalidDataException("Conflicting state images for one receiver.");
+        }
+        if (expectedFields.Count != boundary.StateTargets.Count ||
+            boundary.StateTargets.Any(t => !expectedFields.TryGetValue(t.Id, out var bits) || bits != t.InitialBits))
+            throw new InvalidDataException("Receiver images differ from the pinned BIR.");
         var images = new[] { request.InitialBytes }.Concat(request.AdditionalImages.OrderBy(item => item.Key)
             .Select(item => item.Value)).ToArray();
         if (request.MemoryAliasing != (images.Length == 1 ? HardwareMemoryAliasing.Unspecified : HardwareMemoryAliasing.Disjoint) ||

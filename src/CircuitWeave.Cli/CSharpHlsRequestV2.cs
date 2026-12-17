@@ -352,8 +352,8 @@ public static class CSharpHlsRequestReaderV2
             bool hasAttestations = snapshot.GeneratorAttestation is not null || ContainsGeneratorAttestation(snapshot.ProjectReferences);
             if (attestationSchema != hasAttestations)
                 return Refuse("CWHLS1017", "Generator execution attestation is required exactly by request schema v9.");
-            if (attestationSchema && HasUnattestedGeneratorInputs(snapshot))
-                return Refuse("CWHLS1017", "Request schema v9 requires a signed generator execution attestation for every compilation with captured source generators.");
+            if (attestationSchema && TryFindUnattestedGeneratorInputs(snapshot, out string unattestedNode, out string unattestedAnalyzers))
+                return Refuse("CWHLS1017", $"Source-generator evidence missing at {unattestedNode}: signed generator execution attestation is required for analyzer(s) {unattestedAnalyzers}.");
             if (snapshot.GeneratorAttestation is { } rootAttestation &&
                 !ValidAttestationShape(rootAttestation, snapshot.GeneratorObservation,
                     snapshot.GeneratedSources?.Count ?? 0))
@@ -423,8 +423,8 @@ public static class CSharpHlsRequestReaderV2
             long graphMetadata = metadata.Sum(bytes => (long)bytes.Length);
             int graphNodes = 0;
             HashSet<string> graphIds = new(StringComparer.Ordinal);
-            if (HasUnobservedAnalyzerInputs(snapshot))
-                return Refuse("CWHLS1017", "Every analyzer-bearing compilation requires generated source bytes or a zero-output observation with its signed generator attestation.");
+            if (TryFindUnobservedAnalyzerInputs(snapshot, out string unobservedNode, out string unobservedAnalyzers))
+                return Refuse("CWHLS1017", $"Generator evidence incomplete at {unobservedNode}: analyzer(s) {unobservedAnalyzers} have no captured generated source bytes and no signed zero-output observation.");
             List<PinnedRoslynProjectNodeV1> decodedProjectReferences = [];
             foreach (CSharpHlsProjectNodeSnapshotV1 node in snapshot.ProjectReferences ?? [])
                 decodedProjectReferences.Add(DecodeProjectNode(node, request.Configuration,
@@ -912,6 +912,83 @@ public static class CSharpHlsRequestReaderV2
         return snapshot.GeneratorInputs?.Analyzers.Count > 0 && snapshot.GeneratedSources is not { Count: > 0 } &&
                 !ConfirmedZeroOutput(snapshot.GeneratorObservation, snapshot.GeneratorAttestation) ||
             (snapshot.ProjectReferences ?? []).Any(NodeHasUnobservedAnalyzers);
+    }
+
+    private static bool TryFindUnobservedAnalyzerInputs(CSharpHlsSnapshotV1 snapshot,
+        out string nodeIdentity, out string analyzerEvidence)
+    {
+        static bool ConfirmedZeroOutput(CSharpHlsGeneratorObservationV1? observation,
+            RoslynGeneratorExecutionAttestationV1? attestation) =>
+            observation is { GeneratedSourceCount: 0 } && attestation is not null;
+        static string Identity(string projectId, string assemblyName, string sourceRoot) =>
+            $"ProjectReference '{projectId}' ({assemblyName}) at '{sourceRoot}'";
+        static string Analyzers(CSharpHlsGeneratorInputCaptureV1? inputs) =>
+            inputs?.Analyzers is { Count: > 0 } rows
+                ? string.Join(", ", rows.Select(row => $"'{row.Path}' sha256={row.Sha256}"))
+                : "<captured analyzer list unavailable>";
+        static bool Visit(CSharpHlsProjectNodeSnapshotV1 node, out string identity, out string analyzers)
+        {
+            if (node.GeneratorInputs?.Analyzers.Count > 0 && node.GeneratedSources is not { Count: > 0 } &&
+                !ConfirmedZeroOutput(node.GeneratorObservation, node.GeneratorAttestation))
+            {
+                identity = Identity(node.ProjectId, node.AssemblyName, node.SourceRoot);
+                analyzers = Analyzers(node.GeneratorInputs);
+                return true;
+            }
+            foreach (CSharpHlsProjectNodeSnapshotV1 child in node.ProjectReferences)
+                if (Visit(child, out identity, out analyzers)) return true;
+            identity = analyzers = string.Empty;
+            return false;
+        }
+
+        if (snapshot.GeneratorInputs?.Analyzers.Count > 0 && snapshot.GeneratedSources is not { Count: > 0 } &&
+            !ConfirmedZeroOutput(snapshot.GeneratorObservation, snapshot.GeneratorAttestation))
+        {
+            nodeIdentity = $"root project '{snapshot.AssemblyName}' at '{snapshot.SourceRoot}'";
+            analyzerEvidence = Analyzers(snapshot.GeneratorInputs);
+            return true;
+        }
+        foreach (CSharpHlsProjectNodeSnapshotV1 node in snapshot.ProjectReferences ?? [])
+            if (Visit(node, out nodeIdentity, out analyzerEvidence)) return true;
+        nodeIdentity = analyzerEvidence = string.Empty;
+        return false;
+    }
+
+    private static bool TryFindUnattestedGeneratorInputs(CSharpHlsSnapshotV1 snapshot,
+        out string nodeIdentity, out string analyzerEvidence)
+    {
+        static string Analyzers(CSharpHlsGeneratorInputCaptureV1? inputs) =>
+            inputs?.Analyzers is { Count: > 0 } rows
+                ? string.Join(", ", rows.Select(row => $"'{row.Path}' sha256={row.Sha256}"))
+                : "<captured analyzer list unavailable>";
+        static bool Visit(CSharpHlsProjectNodeSnapshotV1 node, out string identity, out string analyzers)
+        {
+            if (node.GeneratorInputs is { } inputs &&
+                CSharpHlsProjectCaptureV1.ContainsSourceGenerators(inputs.Analyzers) &&
+                node.GeneratorAttestation is null)
+            {
+                identity = $"ProjectReference '{node.ProjectId}' ({node.AssemblyName}) at '{node.SourceRoot}'";
+                analyzers = Analyzers(inputs);
+                return true;
+            }
+            foreach (CSharpHlsProjectNodeSnapshotV1 child in node.ProjectReferences)
+                if (Visit(child, out identity, out analyzers)) return true;
+            identity = analyzers = string.Empty;
+            return false;
+        }
+
+        if (snapshot.GeneratorInputs is { } rootInputs &&
+            CSharpHlsProjectCaptureV1.ContainsSourceGenerators(rootInputs.Analyzers) &&
+            snapshot.GeneratorAttestation is null)
+        {
+            nodeIdentity = $"root project '{snapshot.AssemblyName}' at '{snapshot.SourceRoot}'";
+            analyzerEvidence = Analyzers(rootInputs);
+            return true;
+        }
+        foreach (CSharpHlsProjectNodeSnapshotV1 node in snapshot.ProjectReferences ?? [])
+            if (Visit(node, out nodeIdentity, out analyzerEvidence)) return true;
+        nodeIdentity = analyzerEvidence = string.Empty;
+        return false;
     }
 
     private static bool HasGeneratedSourceAnalyzerLineageMismatch(CSharpHlsSnapshotV1 snapshot)

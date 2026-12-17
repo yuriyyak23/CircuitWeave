@@ -32,11 +32,16 @@ internal static class TransactionBoundaryProjector
                 ILocalReferenceOperation use => use.Local,
                 IVariableDeclaratorOperation declaration => declaration.Symbol,
                 _ => null
-            }).OfType<ILocalSymbol>().Distinct<ILocalSymbol>(SymbolEqualityComparer.Default)
+            }).OfType<ILocalSymbol>().Where(local => !receivers.Locations.ContainsKey(local)).Distinct<ILocalSymbol>(SymbolEqualityComparer.Default)
             .OrderBy(local => local.DeclaringSyntaxReferences.FirstOrDefault()?.Span.Start ?? int.MaxValue)
             .ToArray();
-        BehavioralScalarType LocalType(ILocalSymbol local) =>
-            Scalar(receivers.Fields.TryGetValue(local, out var field) ? field.Type : local.Type);
+        var slots = receivers.Slots;
+        int total = locals.Length + slots.Count;
+        BehavioralScalarType SlotType(int index) =>
+            Scalar(index < locals.Length ? locals[index].Type : slots[index - locals.Length].Field.Type);
+        var targets = new List<BehavioralStateTarget>();
+        var reads = new List<BehavioralReadState>();
+        var commits = new List<BehavioralStateEffects>();
         var captureTypes = new Dictionary<CaptureId, BehavioralScalarType>();
         var captureOrder = new List<CaptureId>();
         var captureDefinitions = bir.Blocks.ToDictionary(block => block.Ordinal, _ => new HashSet<CaptureId>());
@@ -69,7 +74,7 @@ internal static class TransactionBoundaryProjector
         } while (changed);
         string CapturePhi(int ordinal, int capture) => $"capture_{BlockId(ordinal)}_{capture}";
         string Phi(int ordinal, int local) => $"phi_{BlockId(ordinal)}_{local}";
-        var parameters = method.Parameters.Where(p => !bir.Regions.Any(r =>
+        var parameters = method.Parameters.Where(p => !receivers.Locations.ContainsKey(p) && !bir.Regions.Any(r =>
             SymbolEqualityComparer.Default.Equals(r.Parameter, p))).ToArray();
         var ordinals = new Dictionary<IParameterSymbol, int>(SymbolEqualityComparer.Default);
         for (int i = 0; i < parameters.Length; i++) ordinals.Add(parameters[i], i);
@@ -111,16 +116,23 @@ internal static class TransactionBoundaryProjector
                     ordinal, conversion) { EffectOrder = order++ });
                 return result;
             }
-            for (int i = 0; i < locals.Length; i++)
+            var fields = new string[slots.Count];
+            for (int i = 0; i < total; i++)
             {
                 string value = Phi(block.Ordinal, i);
                 if (block.Ordinal == bir.Entry)
                 {
                     value = Fresh();
-                    instructions.Add(new(value, BehavioralOpcode.Constant, [], LocalType(locals[i]),
+                    if (i >= locals.Length && slots[i - locals.Length] is { Initial: { } bits } slot)
+                    {
+                        targets.Add(new(slot.Id, SlotType(i), 0) { InitialBits = bits });
+                        reads.Add(new(slot.Id, 0, value, SlotType(i), source));
+                    }
+                    else instructions.Add(new(value, BehavioralOpcode.Constant, [], SlotType(i),
                         BigInteger.Zero, source) { EffectOrder = order++ });
                 }
-                values.Add(locals[i], value);
+                if (i < locals.Length) values.Add(locals[i], value);
+                else fields[i - locals.Length] = value;
             }
 
             BehavioralScalarExpressionLowerer? lowerer = null;
@@ -134,8 +146,8 @@ internal static class TransactionBoundaryProjector
                 return result;
             }
             lowerer = new(Emit, values, arguments, ct, captures, helpers, chargeExpansion: ChargeHelper,
-                stateValues: op => op is IFieldReferenceOperation { Instance: ILocalReferenceOperation receiver } field &&
-                    receivers.IsField(field) ? values[receiver.Local] : null, loadMemory: Read);
+                stateValues: op => op is IFieldReferenceOperation field && receivers.FieldIndex(field) is int n && n >= 0
+                    ? fields[n] : null, loadMemory: Read);
 
             void Statement(IOperation operation)
             {
@@ -145,23 +157,56 @@ internal static class TransactionBoundaryProjector
                     case IExpressionStatementOperation statement:
                         Statement(statement.Operation);
                         break;
-                    case ISimpleAssignmentOperation { IsImplicit: true, Target: ILocalReferenceOperation created,
-                        Value: IObjectCreationOperation } when receivers.Fields.ContainsKey(created.Local):
-                        values[created.Local] = Emit(BehavioralOpcode.Constant, [], LocalType(created.Local),
-                            operation, BigInteger.Zero, null, null);
+                    case ISimpleAssignmentOperation { IsImplicit: true, Target: ILocalReferenceOperation created } init
+                        when receivers.Locations.TryGetValue(created.Local, out var owned):
+                        if (init.Value is IObjectCreationOperation)
+                            foreach (int slot in owned.Values)
+                                fields[slot] = Emit(BehavioralOpcode.Constant, [], Scalar(slots[slot].Field.Type),
+                                    operation, BigInteger.Zero, null, null);
+                        else if (TransactionLocalReceivers.Symbol(init.Value) is not { } original ||
+                            !ReferenceEquals(receivers.Locations[original], owned))
+                            throw new InvalidDataException("Receiver alias identity changed.");
                         break;
-                    case IInvocationOperation { Instance: ILocalReferenceOperation receiver } call when receivers.IsUpdate(call):
+                    case IInvocationOperation call when receivers.IsUpdate(call):
                     {
                         ChargeHelper();
                         var actuals = new Dictionary<IParameterSymbol, string>(SymbolEqualityComparer.Default);
                         foreach (var actual in call.Arguments.OrderBy(a => a.Syntax.SpanStart))
                             actuals.Add(actual.Parameter!, Lower(actual.Value));
-                        string prior = values[receiver.Local];
+                        var locations = receivers.Locations[TransactionLocalReceivers.Symbol(call.Instance)!];
                         var rhs = new BehavioralScalarExpressionLowerer(Emit, new(SymbolEqualityComparer.Default),
-                            actuals, ct, expansionDepth: 1, stateValues: op =>
-                                op is IFieldReferenceOperation f && SymbolEqualityComparer.Default.Equals(
-                                    f.Field, receivers.Fields[receiver.Local]) ? prior : null);
-                        values[receiver.Local] = rhs.Lower(receivers.Updates[call.TargetMethod]);
+                            actuals, ct, expansionDepth: 1, stateValues: op => op is IFieldReferenceOperation f
+                                ? fields[locations[f.Field.Name]] : null);
+                        foreach (var update in receivers.Updates[call.TargetMethod])
+                        {
+                            ct.ThrowIfCancellationRequested();
+                            var target = update switch
+                            {
+                                ISimpleAssignmentOperation { IsRef: false } a => a.Target,
+                                ICompoundAssignmentOperation { OperatorKind: BinaryOperatorKind.Add, IsChecked: false,
+                                    IsLifted: false, OperatorMethod: null, InConversion.IsIdentity: true,
+                                    OutConversion.IsIdentity: true } a => a.Target,
+                                IIncrementOrDecrementOperation { Kind: OperationKind.Increment, IsChecked: false,
+                                    IsLifted: false, OperatorMethod: null } a => a.Target,
+                                _ => throw new InvalidDataException("Unsupported receiver effect.")
+                            };
+                            if (target is not IFieldReferenceOperation field ||
+                                !locations.TryGetValue(field.Field.Name, out int index) ||
+                                !SymbolEqualityComparer.Default.Equals(slots[index].Field, field.Field))
+                                throw new InvalidDataException("Unbound receiver field.");
+                            var fieldType = Scalar(field.Type);
+                            if (update is ISimpleAssignmentOperation simple)
+                                fields[index] = rhs.Lower(simple.Value);
+                            else
+                            {
+                                if (field.Type?.SpecialType != SpecialType.System_Int32)
+                                    throw new InvalidDataException("Receiver compound updates require unchecked int.");
+                                string delta = update is ICompoundAssignmentOperation add ? rhs.Lower(add.Value) :
+                                    Emit(BehavioralOpcode.Constant, [], fieldType, update, BigInteger.One, null, null);
+                                fields[index] = Emit(BehavioralOpcode.Add, [fields[index], delta], fieldType,
+                                    update, null, null, null);
+                            }
+                        }
                         break;
                     }
                     case ISimpleAssignmentOperation { IsRef: false, Target: ILocalReferenceOperation target } assign:
@@ -198,6 +243,15 @@ internal static class TransactionBoundaryProjector
             if (block.IsReturn && branch is not null)
             {
                 selectors.Add(new(0, id, branch));
+                int next = 0;
+                for (int i = 0; i < slots.Count; i++)
+                {
+                    if (slots[i].Initial is null) continue;
+                    var target = targets[next];
+                    commits.Add(new([reads[next]], new(target.Id, 1, target.Type, [new(next, id, fields[i])]))
+                        { Target = target });
+                    next++;
+                }
                 blocks.Add(new(id, frozen, BehavioralTerminatorKind.Return, null, null, null, [branch]));
             }
             else if (block.OnTrue is int yes && block.OnFalse is int no && branch is not null)
@@ -208,13 +262,13 @@ internal static class TransactionBoundaryProjector
                 throw new InvalidDataException("Invalid transaction terminator.");
             memory.End();
             captureExits.Add(block.Ordinal, captures);
-            exits.Add(block.Ordinal, locals.Select(local => values[local]).ToArray());
+            exits.Add(block.Ordinal, locals.Select(local => values[local]).Concat(fields).ToArray());
         }
 
         var blockArguments = new List<BehavioralBlockArgument>();
         foreach (var block in bir.Blocks.Where(block => block.Ordinal != bir.Entry))
-            for (int i = 0; i < locals.Length; i++)
-                blockArguments.Add(new(Phi(block.Ordinal, i), BlockId(block.Ordinal), LocalType(locals[i]),
+            for (int i = 0; i < total; i++)
+                blockArguments.Add(new(Phi(block.Ordinal, i), BlockId(block.Ordinal), SlotType(i),
                     new ReadOnlyDictionary<string, string>(predecessors[block.Ordinal].ToDictionary(
                         BlockId, pred => exits[pred][i], StringComparer.Ordinal))));
 
@@ -234,7 +288,8 @@ internal static class TransactionBoundaryProjector
             method.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat), semanticSha,
             Array.AsReadOnly(parameters.Select((p, i) => new BehavioralFunctionParameter(i, Scalar(p.Type))).ToArray()),
             [new(0, "return", Scalar(method.ReturnType))], selectors.AsReadOnly(),
-            new("entry", blocks.AsReadOnly(), blockArguments.AsReadOnly(), BehavioralFunctionEffectStatus.ExplicitStateTransition)));
+            new("entry", blocks.AsReadOnly(), blockArguments.AsReadOnly(), BehavioralFunctionEffectStatus.ExplicitStateTransition))
+            { StateTargets = targets.AsReadOnly(), StateCommits = commits.AsReadOnly() });
     }
 
     private static BehavioralScalarType Scalar(ITypeSymbol? type) =>

@@ -13,6 +13,8 @@ public interface IRamTransactionState
     int MaximumEnabledEdges { get; }
     bool OutValid { get; }
     byte Result { get; }
+    ulong ResultBits => Result;
+    ImmutableDictionary<string, ulong> CommittedFields => ImmutableDictionary<string, ulong>.Empty;
     ImmutableDictionary<string, RamBankSnapshot> Banks { get; }
 
     /// <summary>Reset dominates hold. A failed edge leaves this snapshot unchanged.</summary>

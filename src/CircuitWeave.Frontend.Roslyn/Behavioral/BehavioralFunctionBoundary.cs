@@ -41,6 +41,7 @@ internal sealed record BehavioralWriteState(string State, int Version, Behaviora
 /// <summary>Typed identity and current SSA version for one explicitly bound state location.</summary>
 internal sealed record BehavioralStateTarget(string Id, BehavioralScalarType Type, int CurrentVersion)
 {
+    public ulong? InitialBits { get; init; }
     public int NextVersion => checked(CurrentVersion + 1);
 }
 internal sealed record BehavioralStateEffects(IReadOnlyList<BehavioralReadState> Reads, BehavioralWriteState Write)

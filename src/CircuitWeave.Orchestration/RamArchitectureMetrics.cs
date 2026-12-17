@@ -50,6 +50,9 @@ public sealed record RamArchitectureMetrics(string BirSha256, string HwirSha256,
                 nodes.GetValueOrDefault(unit.Id) is not HwOperationNode op ||
                 op.Opcode != (unit.Opcode ?? plan.Opcode) || op.ResultType.Width != unit.Width || unit.Timing is null && unit.Signed != (op.ResultType.Signedness == HwSignedness.Signed))
                 return false;
+            // Operand SSA names are resolved in TransactionFsmMaterializer before folding.
+            if (unit.Uses.Any(use => string.IsNullOrWhiteSpace(use.Left) || string.IsNullOrWhiteSpace(use.Right) ||
+                use.Consumers.IsDefault || use.Consumers.Any(string.IsNullOrWhiteSpace))) return false;
             if (plan.Opcode == "mul3")
             {
                 string prefix = unit.Id.Replace("shared_fu", "mul_stage");
@@ -108,7 +111,9 @@ public sealed record RamArchitectureMetrics(string BirSha256, string HwirSha256,
         string lhs = prefix + "lhs", rhs = prefix + "rhs", shift = prefix + "shift", mask = prefix + "mask";
         string low = prefix + "low_bits", high = prefix + "high_bits", partial = prefix + "partial";
         string shifted = prefix + "shifted", sum = prefix + "sum", converted = prefix + "result_bits";
-        return Capture(lhs, prefix + "lhs_bits", bits, 0) && Capture(rhs, prefix + "rhs_bits", bits, 0) &&
+        return Operation(prefix + "lhs_bits", "bitcast", bits, unit.Uses[1].LeftMux!) &&
+            Operation(prefix + "rhs_bits", "bitcast", bits, unit.Uses[1].RightMux!) &&
+            Capture(lhs, prefix + "lhs_bits", bits, 0) && Capture(rhs, prefix + "rhs_bits", bits, 0) &&
             nodes.GetValueOrDefault(mask) is HwConstantNode m && m.Type == bits &&
             m.BitPattern == new string('0', half) + new string('1', half) &&
             nodes.GetValueOrDefault(shift) is HwConstantNode s && s.Type == new HwBitVectorType(32) &&

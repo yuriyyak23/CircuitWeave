@@ -39,7 +39,7 @@ internal static class MemoryBoundaryCheckpointCodec
         {
             throw new InvalidDataException("Behavioral checkpoint has an invalid or unsupported schema.", exception);
         }
-        if (dto.SchemaVersion != SchemaVersion)
+        if (dto.SchemaVersion is not (SchemaVersion or 2))
             throw new InvalidDataException($"Unsupported behavioral checkpoint schema version {dto.SchemaVersion}.");
         byte[] canonical = JsonSerializer.SerializeToUtf8Bytes(dto, JsonOptions);
         if (!bytes.AsSpan().SequenceEqual(canonical))
@@ -118,7 +118,7 @@ internal static class MemoryBoundaryCheckpointCodec
 
     private static BoundaryDto ToDto(BehavioralFunctionBoundary b) => new()
     {
-        SchemaVersion = SchemaVersion,
+        SchemaVersion = b.StateTargets.Any(t => t.InitialBits is not null) ? 2 : SchemaVersion,
         ExactSymbol = Required(b.ExactSymbol), SemanticTextSha256 = Required(b.SemanticTextSha256),
         Parameters = b.Parameters.Select(p => new ParameterDto(p.Ordinal, TypeDto.From(p.Type))).ToArray(),
         Results = b.Results.Select(r => new ResultDto(r.Ordinal, Required(r.Name), TypeDto.From(r.Type))).ToArray(),
@@ -265,8 +265,11 @@ internal static class MemoryBoundaryCheckpointCodec
     private sealed record IntMapEntryDto(string Key, int Value);
     private sealed record StateTargetDto(string Id, TypeDto Type, int CurrentVersion)
     {
-        public static StateTargetDto From(BehavioralStateTarget x) => new(Required(x.Id), TypeDto.From(x.Type), x.CurrentVersion);
-        public BehavioralStateTarget ToModel() => new(Id, Type.ToModel(), CurrentVersion);
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public ulong? InitialBits { get; init; }
+        public static StateTargetDto From(BehavioralStateTarget x) =>
+            new(Required(x.Id), TypeDto.From(x.Type), x.CurrentVersion) { InitialBits = x.InitialBits };
+        public BehavioralStateTarget ToModel() => new(Id, Type.ToModel(), CurrentVersion) { InitialBits = InitialBits };
     }
     private sealed record ReadStateDto(string State, int Version, string Value, TypeDto Type, OriginDto Origin, int? EffectOrder);
     private sealed record WriteStateDto(string State, int Version, TypeDto Type, SelectorDto[] Incoming);

@@ -8,10 +8,26 @@ internal static class TransactionFrames
         Dictionary<string, HashSet<string>> predecessors, CancellationToken token)
     {
         if (boundary.Body.EffectStatus != BehavioralFunctionEffectStatus.ExplicitStateTransition ||
-            boundary.StateTargets.Count != 0 || boundary.StateCommits.Count != 0 ||
-            boundary.Results is not [{ Ordinal: 0, Type: { Width: 8, IsSigned: false } resultType }] ||
+            boundary.StateTargets.Count != boundary.StateCommits.Count || boundary.StateTargets.Count > 32 ||
+            boundary.Results is not [{ Ordinal: 0, Type: var resultType }] ||
+            resultType is not ({ Width: 8, IsSigned: false } or { Width: 32, IsSigned: true }) ||
             boundary.Selectors is not [{ ResultOrdinal: 0 } selector])
-            throw new InvalidDataException("Expected a single byte result and explicit transaction memory effects.");
+            throw new InvalidDataException("Expected a single byte or int result and explicit transaction memory effects.");
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        for (int i = 0; i < boundary.StateTargets.Count; i++)
+        {
+            var target = boundary.StateTargets[i];
+            var commit = boundary.StateCommits[i];
+            if (!ids.Add(target.Id) || target.CurrentVersion != 0 || target.InitialBits is not { } initial ||
+                target.Type is not ({ Width: 8, IsSigned: false } or { Width: 32, IsSigned: true }) ||
+                initial >= 1UL << target.Type.Width || commit.Target != target ||
+                commit.Reads is not [var read] || read.State != target.Id || read.Type != target.Type ||
+                read.Version != 0 || read.EffectOrder is not null ||
+                commit.Write.State != target.Id || commit.Write.Type != target.Type || commit.Write.Version != 1 ||
+                commit.Write.Incoming is not [var exit] || exit.BlockId != selector.BlockId ||
+                exit.ResultOrdinal != i || exit.EffectOrder is not null)
+                throw new InvalidDataException("Invalid persistent receiver read or commit.");
+        }
         var targets = boundary.MemoryTargets.ToDictionary(t => t.Id, StringComparer.Ordinal);
         if (targets.Values.Any(t => string.IsNullOrWhiteSpace(t.BackingRegionId) ||
                 t.ElementOffset != 0 || t.ElementCount is < 2 or > 16 ||
@@ -46,6 +62,8 @@ internal static class TransactionFrames
             }
             BehavioralScalarType TypeOf(string id) => frame.TryGetValue(id, out var type) ? type :
                 throw new InvalidDataException("Value unavailable at its transaction effect position.");
+            if (block.Id == boundary.Body.EntryBlock)
+                foreach (var commit in boundary.StateCommits) Define(commit.Reads[0].Value, commit.Reads[0].Type);
             foreach (var phi in arguments[block.Id]) Define(phi.Id, phi.Type);
             var order = TransactionBlockOrder.Create(block, memory[block.Id]);
             orders.Add(block.Id, order);
@@ -87,6 +105,9 @@ internal static class TransactionFrames
                 (block.ReturnValues is not [var result] || selector.BlockId != block.Id ||
                  selector.Value != result || TypeOf(result) != resultType))
                 throw new InvalidDataException("Invalid transaction predicate or return value.");
+            if (block.TerminatorKind == BehavioralTerminatorKind.Return &&
+                boundary.StateCommits.Any(c => TypeOf(c.Write.Incoming[0].Value) != c.Write.Type))
+                throw new InvalidDataException("Receiver commit type differs from its exit value.");
             frames.Add(block.Id, frame);
         }
 

@@ -71,7 +71,8 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
         IReadOnlyDictionary<int, ReadOnlyMemory<byte>> additionalImages, HardwareMemoryAliasing aliasing,
         HwToolchainIdentity toolchain, out BehavioralFunctionBoundary? projectedBoundary,
         out HardwareRamFsmPlan? fsmPlan, out CyclicRamBirCapture? cyclicCapture, bool deferFsm,
-        bool deferMaterialization = false, CancellationToken cancellationToken = default)
+        bool deferMaterialization = false, CancellationToken cancellationToken = default,
+        System.Collections.Immutable.ImmutableArray<RamReceiverImage> receiverImages = default)
     {
         projectedBoundary = null;
         fsmPlan = null;
@@ -101,6 +102,9 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
                 return Refuse("Additional RAM images must name at most three exact formal ordinals.", source.Path);
             if (aliasing != (additionalImages.Count == 0 ? HardwareMemoryAliasing.Unspecified : HardwareMemoryAliasing.Disjoint))
                 return Refuse("Multiple RAM images require explicit disjoint memory semantics.", source.Path);
+            if (!receiverImages.IsDefaultOrEmpty && method.DeclaringSyntaxReferences.Single().GetSyntax(cancellationToken)
+                .DescendantNodes().OfType<ForStatementSyntax>().Any() == false)
+                return Refuse("Persistent receivers require an admitted cyclic method.", source.Path);
             SyntaxNode exactDeclaration = method.DeclaringSyntaxReferences.Single().GetSyntax(cancellationToken);
             if (exactDeclaration is MethodDeclarationSyntax cyclicSyntax && cyclicSyntax.Body is not null &&
                 cyclicSyntax.DescendantNodes().OfType<ForStatementSyntax>().Any())
@@ -110,13 +114,14 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
                 var admittedMemoryParameters = new HashSet<IParameterSymbol>(cyclicMemories, SymbolEqualityComparer.Default);
                 if (!method.IsStatic || method.IsAsync || method.IsGenericMethod || method.IsAbstract ||
                     method.IsVirtual || method.IsOverride || method.ReturnsByRef || method.ReturnsByRefReadonly ||
-                    method.MethodKind != MethodKind.Ordinary || method.ReturnType.SpecialType != SpecialType.System_Byte ||
+                    method.MethodKind != MethodKind.Ordinary || method.ReturnType.SpecialType is not (SpecialType.System_Byte or SpecialType.System_Int32) ||
                     method.Parameters.Any(parameter => parameter.RefKind != RefKind.None) ||
                     cyclicMemories.Length is < 1 or > 4 || additionalImages.Count != cyclicMemories.Length - 1 ||
                     !additionalImages.Keys.ToHashSet().SetEquals(cyclicMemories.Skip(1).Select(parameter => parameter.Ordinal)) ||
                     method.Parameters.Where(parameter => parameter.Type is not IArrayTypeSymbol
                         { IsSZArray: true, ElementType.SpecialType: SpecialType.System_Byte })
-                        .Any(parameter => Behavioral.RoslynBehavioralScalarBuilder.ScalarType(parameter.Type) is null) ||
+                        .Any(parameter => Behavioral.RoslynBehavioralScalarBuilder.ScalarType(parameter.Type) is null &&
+                            (receiverImages.IsDefaultOrEmpty || !receiverImages.Any(r => r?.ParameterOrdinal == parameter.Ordinal))) ||
                     initialBytes.Length is < 2 or > 16 || (initialBytes.Length & (initialBytes.Length - 1)) != 0 ||
                     additionalImages.Values.Any(image => image.Length is < 2 or > 16 ||
                         (image.Length & (image.Length - 1)) != 0) ||
@@ -124,11 +129,11 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
                     method.GetAttributes().Concat(method.ContainingType.GetAttributes())
                         .Concat(method.ContainingAssembly.GetAttributes()).Any(attribute =>
                             attribute.AttributeClass?.Name is "HwIgnoreAttribute" or "HardwareIgnoreAttribute"))
-                    return Refuse("Cyclic RAM requires one to four exact byte-array images and an ordinary byte-returning method with by-value scalar controls.", source.Path);
+                    return Refuse("Cyclic RAM requires one to four exact byte-array images and an ordinary byte- or int-returning method with by-value scalar controls.", source.Path);
                 var rootBody = owner.Compilation.GetSemanticModel(cyclicSyntax.SyntaxTree)
                     .GetOperation(cyclicSyntax, cancellationToken);
                 if (rootBody is null) return Refuse("Missing cyclic method body.", source.Path);
-                var receivers = Behavioral.TransactionLocalReceivers.Collect(owner.Compilation, rootBody, cancellationToken);
+                var receivers = Behavioral.TransactionLocalReceivers.Collect(owner.Compilation, method, rootBody, receiverImages, cancellationToken);
                 var helpers = Behavioral.OwnedScalarExpressions.Collect(owner.Compilation, rootBody,
                     tree => tree == cyclicSyntax.SyntaxTree, cancellationToken, receivers.Updates.Keys.ToHashSet<IMethodSymbol>(SymbolEqualityComparer.Default));
                 if (helpers.Keys.Any(helper => !SymbolEqualityComparer.Default.Equals(helper.ContainingType,
@@ -167,7 +172,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
                 BehavioralFunctionBoundary cyclicBoundary = Behavioral.TransactionBoundaryProjector.Build(
                     bir, method, cancellationToken, helpers, receivers);
                 string[] orderedInputPorts = method.Parameters
-                    .Where(parameter => !admittedMemoryParameters.Contains(parameter))
+                    .Where(parameter => !admittedMemoryParameters.Contains(parameter) && !receivers.Locations.ContainsKey(parameter))
                     .OrderBy(parameter => parameter.Ordinal)
                     .Select(parameter => parameter.Name)
                     .ToArray();
@@ -221,7 +226,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
                 method.GetAttributes().Concat(method.ContainingType.GetAttributes())
                     .Concat(method.ContainingAssembly.GetAttributes()).Any(attribute =>
                         attribute.AttributeClass?.Name is "HwIgnoreAttribute" or "HardwareIgnoreAttribute"))
-                return Refuse("RAM source must be a static ordinary byte-returning method with seven by-value formals.", source.Path);
+                return Refuse("RAM source must be a static ordinary byte- or int-returning method with seven by-value formals.", source.Path);
 
             IParameterSymbol[] memories = method.Parameters.Where(parameter => parameter.Type is IArrayTypeSymbol
                 { IsSZArray: true, ElementType.SpecialType: SpecialType.System_Byte }).ToArray();

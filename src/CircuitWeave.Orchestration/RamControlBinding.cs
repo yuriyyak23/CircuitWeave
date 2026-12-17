@@ -61,6 +61,13 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
         if (completion is null || !expected.SetEquals(nodes.Keys.Where(id => id.StartsWith("cw_edge_", StringComparison.Ordinal))) ||
             nodes["cw_done"] is not HwRegisterNode done || done.NextValue != completion)
             throw Invalid();
+        if (allocation is not null)
+        {
+            var plannedUnits = allocation.Units.Select(unit => unit.Id).Order(StringComparer.Ordinal);
+            var actualUnits = nodes.Keys.Where(id => id.StartsWith("cw_ram_shared_fu", StringComparison.Ordinal)).Order(StringComparer.Ordinal);
+            if (!plannedUnits.SequenceEqual(actualUnits)) throw Invalid();
+            if (!RamArchitectureMetrics.MatchesPlan(module, allocation)) throw Invalid();
+        }
 
         int header = Phase(loop.Header), latch = Phase(loop.Latch);
         string trueEdge = Edge(header, Launch(Phase(phases[loop.Header].TrueTarget!)));

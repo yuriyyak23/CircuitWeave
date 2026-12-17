@@ -7,7 +7,15 @@ namespace CircuitWeave.Frontend;
 public sealed record HardwareMemoryBirRequest(HardwareBindingSource Source, string ModuleName,
     string SemanticId, string ClockPort, string ReadDataPort, ReadOnlyMemory<byte> InitialBytes,
     IReadOnlyDictionary<int, ReadOnlyMemory<byte>> AdditionalImages, HardwareMemoryAliasing MemoryAliasing,
-    HwToolchainIdentity Toolchain);
+    HwToolchainIdentity Toolchain)
+{
+    // Equal identities denote the same non-null object. Distinct identities certify disjoint storage.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public System.Collections.Immutable.ImmutableArray<RamReceiverImage> Receivers { get; init; }
+}
+
+public sealed record RamReceiverImage(int ParameterOrdinal, string StorageId,
+    System.Collections.Immutable.ImmutableSortedDictionary<string, int> Fields);
 
 public sealed record HardwareMemoryBirResult(HwValidationResult Validation, byte[]? Bir)
 {
