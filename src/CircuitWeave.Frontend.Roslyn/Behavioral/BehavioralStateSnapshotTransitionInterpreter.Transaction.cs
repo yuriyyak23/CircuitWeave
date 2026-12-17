@@ -34,13 +34,20 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
         Dictionary<(string, string), BehavioralMemoryBlockVersion> Versions,
         ImmutableDictionary<string, RamBankSnapshot> Initial)
     {
-        internal TransactionState Reset() => new(this, null, 0, false, 0, Initial, [], null, null);
+        internal ImmutableDictionary<string, int> FieldOrdinals { get; } = Boundary.StateTargets
+            .Select((t, i) => (t.Id, i)).ToImmutableDictionary(pair => pair.Id, pair => pair.i, StringComparer.Ordinal);
+        internal TransactionState Reset() => new(this, null, 0, false, 0, Initial, [], null, null,
+            Boundary.StateTargets.ToImmutableDictionary(t => t.Id, t => t.InitialBits!.Value, StringComparer.Ordinal));
     }
 
     private sealed record TransactionState(TransactionProgram Program, string? NextBlock, int EnabledEdges,
-        bool OutValid, byte Result, ImmutableDictionary<string, RamBankSnapshot> Banks,
-        ImmutableArray<ulong> Inputs, string? Predecessor, Dictionary<string, ulong>? Previous) : IRamTransactionState
+        bool OutValid, ulong ResultBits, ImmutableDictionary<string, RamBankSnapshot> Banks,
+        ImmutableArray<ulong> Inputs, string? Predecessor, Dictionary<string, ulong>? Previous,
+        ImmutableDictionary<string, ulong> CommittedFields) : IRamTransactionState
     {
+        public ImmutableDictionary<string, int> FieldOrdinals => Program.FieldOrdinals;
+        public byte Result => Program.Boundary.Results[0].Type.Width == 8 ? checked((byte)ResultBits) :
+            throw new InvalidOperationException("Use ResultBits for non-byte transaction results.");
         public RamLoopBound LoopBound => Program.Bound;
         public string BirSha256 => LoopBound.BirSha256;
         public int MaximumEnabledEdges => LoopBound.MaximumEnabledEdges;
@@ -64,8 +71,8 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                 // SSA names restart at entry. Bank contents survive successive transactions.
                 foreach (var t in boundary.MemoryTargets)
                     banks[t.Id] = banks[t.Id] with { SsaVersion = t.CurrentVersion };
-                return new TransactionState(Program, boundary.Body.EntryBlock, 1, false, Result,
-                    banks.ToImmutable(), sampled, null, null);
+                return new TransactionState(Program, boundary.Body.EntryBlock, 1, false, ResultBits,
+                    banks.ToImmutable(), sampled, null, null, CommittedFields);
             }
 
             if (EnabledEdges >= MaximumEnabledEdges)
@@ -82,6 +89,9 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
             ulong Read(string id) => values.TryGetValue(id, out var bits) ? bits :
                 throw new InvalidDataException("Unavailable block-local SSA value.");
 
+            if (block.Id == boundary.Body.EntryBlock)
+                foreach (var commit in boundary.StateCommits)
+                    Define(commit.Reads[0].Value, commit.Reads[0].Type, CommittedFields[commit.Write.State]);
             // Parallel copies read only the previous frame, including on the backedge.
             foreach (var phi in Program.Arguments[block.Id])
             {
@@ -155,8 +165,9 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
 
             int edges = EnabledEdges + 1;
             if (block.TerminatorKind == BehavioralTerminatorKind.Return && block.ReturnValues is [var result])
-                return new TransactionState(Program, null, edges, true, checked((byte)Read(result)),
-                    banks.ToImmutable(), [], null, null);
+                return new TransactionState(Program, null, edges, true, Read(result),
+                    banks.ToImmutable(), [], null, null, boundary.StateCommits.ToImmutableDictionary(
+                        c => c.Write.State, c => Read(c.Write.Incoming[0].Value), StringComparer.Ordinal));
             string next = block.TerminatorKind switch
             {
                 BehavioralTerminatorKind.Branch when block.TrueTarget is { } successor => successor,
@@ -166,7 +177,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
             };
             if (edges >= MaximumEnabledEdges || !Program.Blocks.ContainsKey(next))
                 throw new InvalidDataException("Transaction cannot complete within its enabled-edge budget.");
-            return new TransactionState(Program, next, edges, false, Result, banks.ToImmutable(), Inputs, block.Id, values);
+            return new TransactionState(Program, next, edges, false, ResultBits, banks.ToImmutable(), Inputs, block.Id, values, CommittedFields);
         }
     }
 }

@@ -14,6 +14,7 @@ public interface IRamTransactionState
     bool OutValid { get; }
     byte Result { get; }
     ulong ResultBits => Result;
+    ImmutableDictionary<string, int> FieldOrdinals => ImmutableDictionary<string, int>.Empty;
     ImmutableDictionary<string, ulong> CommittedFields => ImmutableDictionary<string, ulong>.Empty;
     ImmutableDictionary<string, RamBankSnapshot> Banks { get; }
 

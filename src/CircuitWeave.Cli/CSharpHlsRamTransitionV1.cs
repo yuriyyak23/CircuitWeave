@@ -13,7 +13,9 @@ internal sealed record CSharpHlsRamTransitionV1(string Schema, string AssemblyNa
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     IReadOnlyList<CSharpHlsRamImageV1>? AdditionalImages = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    string? MemoryAliasing = null)
+    string? MemoryAliasing = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    IReadOnlyList<CircuitWeave.Frontend.RamReceiverImage>? Receivers = null)
 {
     internal const string Profile = HwClockedProfiles.BoundedRam1R1W;
 
@@ -27,13 +29,22 @@ internal sealed record CSharpHlsRamTransitionV1(string Schema, string AssemblyNa
             AllowDuplicateProperties = false, RespectRequiredConstructorParameters = true,
             UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
         }) ?? throw new InvalidDataException("Missing RAM contract.");
-        if (binding.Schema != "circuitweave.ram-transition/v1" ||
+        bool stateful = binding.Schema == "circuitweave.ram-transition/v2";
+        if (stateful ? binding.Receivers is not { Count: > 0 and <= 16 } images ||
+                images.Any(image => image is null || !Name(image.StorageId) || image.StorageId.Length > 64 ||
+                    (uint)image.ParameterOrdinal >= request.Root.ParameterTypes.Count ||
+                    image.Fields is not { Count: > 0 and <= 16 } || image.Fields.Keys.Any(k => !Name(k))) ||
+                !images.Select(i => i.ParameterOrdinal).SequenceEqual(images.Select(i => i.ParameterOrdinal).Distinct().Order())
+            : binding.Schema != "circuitweave.ram-transition/v1" || binding.Receivers is not null)
+            throw new InvalidDataException("Invalid RAM receiver image contract.");
+        if (
             string.IsNullOrWhiteSpace(binding.AssemblyName) || string.IsNullOrWhiteSpace(binding.SourcePath) ||
             !Sha(binding.SourceSha256) || !Sha(binding.SymbolSha256) ||
             !inputs.MatchesSourcePin(binding.AssemblyName, binding.SourcePath, binding.SourceSha256) ||
             !Name(binding.ClockPort) || !Name(binding.ReadDataPort) || binding.ClockPort == binding.ReadDataPort ||
-            !Name(request.Intent.ModuleName) || request.Intent.ResultWidth != 8 ||
-            request.Intent.Signedness != "unsigned" || request.Root.ReturnType != "System.Byte" ||
+            !Name(request.Intent.ModuleName) ||
+            !(request.Intent.ResultWidth == 8 && request.Intent.Signedness == "unsigned" && request.Root.ReturnType == "System.Byte" ||
+              stateful && request.Intent.ResultWidth == 32 && request.Intent.Signedness == "signed" && request.Root.ReturnType == "System.Int32") ||
             binding.InitialBytes is not { Length: >= 2 and <= 4096 } initial ||
             !System.Numerics.BitOperations.IsPow2(initial.Length) ||
             Convert.ToHexStringLower(SHA256.HashData(initial)) != binding.InitialBytesSha256)

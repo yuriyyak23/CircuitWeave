@@ -18,10 +18,10 @@ internal static class TransactionFsmMaterializer
         var reset = new HwResetContract(resetSignal, HwResetKind.Synchronous, HwResetPolarity.ActiveHigh, "");
         var body = boundary.Body;
         if (body.EffectStatus != BehavioralFunctionEffectStatus.ExplicitStateTransition ||
-            boundary.StateCommits.Count != 0 || boundary.StateTargets.Count != 0 ||
+            boundary.StateCommits.Count != boundary.StateTargets.Count ||
             body.Blocks.Count is < 2 or > 32 || maximumEnabledEdges is < 2 or > 65536 ||
             boundary.MemoryTargets.Count is < 1 or > 4 ||
-            boundary.Results is not [{ Ordinal: 0, Type: var resultType }] || Type(resultType) != octet ||
+            boundary.Results is not [{ Ordinal: 0, Type: var resultType }] || Type(resultType) != octet && Type(resultType) != int32 ||
             boundary.Parameters.Count != orderedInputPorts.Count ||
             boundary.Parameters.Where((p, i) => p.Ordinal != i).Any())
             throw new InvalidDataException("Transaction BIR exceeds the bounded FSM profile.");
@@ -43,7 +43,7 @@ internal static class TransactionFsmMaterializer
             new(clock, HwPortDirection.Input, bit, HwSignalKind.Clock),
             new(resetSignal, HwPortDirection.Input, bit, HwSignalKind.Reset),
             new(enable, HwPortDirection.Input, bit),
-            new(output, HwPortDirection.Output, octet, ClockDomain: clock),
+            new(output, HwPortDirection.Output, Type(resultType), ClockDomain: clock),
             new(HwClockedProfiles.ValidOutput, HwPortDirection.Output, bit, ClockDomain: clock)
         };
         ports.AddRange(boundary.Parameters.Select(p =>
@@ -122,6 +122,12 @@ internal static class TransactionFsmMaterializer
         var frames = body.Blocks.ToDictionary(block => block.Id,
             _ => new Dictionary<string, (string Wire, BehavioralScalarType Type)>(StringComparer.Ordinal),
             StringComparer.Ordinal);
+        for (int i = 0; i < boundary.StateCommits.Count; i++)
+        {
+            var read = boundary.StateCommits[i].Reads.Single();
+            if (!globalDefinitions.Add(read.Value)) throw new InvalidDataException("Duplicate receiver input.");
+            frames[body.EntryBlock].Add(read.Value, ($"cw_state_{i}", read.Type));
+        }
         var blockArguments = body.BlockArguments.Select((argument, i) => (Argument: argument, Wire: $"cw_phi_{i}")).ToArray();
         foreach (var (argument, wire) in blockArguments)
         {
@@ -273,7 +279,16 @@ internal static class TransactionFsmMaterializer
                 Register(bank.Registers[i], octet, bank.Next[i], Bits((int)bank.Target.InitialElements[i], 8));
         string completion = edges.Single(edge => edge.Key.To == 0).Value;
         Register("cw_done", bit, completion, "0");
-        Register("cw_result", octet, Mux(completion, result, "cw_result", octet), Bits(0, 8));
+        for (int i = 0; i < boundary.StateCommits.Count; i++)
+        {
+            var target = boundary.StateTargets[i];
+            var exit = boundary.StateCommits[i].Write.Incoming.Single();
+            string id = $"cw_state_{i}";
+            var type = Type(target.Type);
+            Register(id, type, Mux(completion, frames[exit.BlockId!][exit.Value].Wire, id, type),
+                Convert.ToString((long)target.InitialBits!.Value, 2).PadLeft(type.Width, '0'));
+        }
+        Register("cw_result", Type(resultType), Mux(completion, result, "cw_result", Type(resultType)), Bits(0, resultType.Width));
         nodes.Add(new HwOutputDriveNode("cw_return_drive", output, "cw_result"));
         nodes.Add(new HwOutputDriveNode("cw_valid_drive", HwClockedProfiles.ValidOutput, "cw_done"));
         if (allocation?.Opcode is not null)

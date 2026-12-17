@@ -29,6 +29,11 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
             Schedule(id);
         }
 
+        foreach (var read in function.StateCommits.SelectMany(c => c.Reads))
+        {
+            types.Add(read.Value, read.Type);
+            if (read.Type is { Width: 32, IsSigned: true }) masks.Add(read.Value, uint.MaxValue);
+        }
         foreach (var phi in function.Body.BlockArguments)
         {
             types.Add(phi.Id, phi.Type);
@@ -94,11 +99,41 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
         }
         if (dependents.Keys.Any(input => !masks.ContainsKey(input)))
             throw new InvalidDataException("Unresolved transaction address SSA input.");
+        RamLoopBound? loop = null;
+        HashSet<string>? forbidden = null;
+        Dictionary<string, BehavioralBlockArgument>? arguments = null;
+        bool IsInduction(string block, string id, int length)
+        {
+            loop ??= TransactionLoopBound.Derive(function, string.Empty, null);
+            if (loop.MaximumIterations > length) return false;
+            arguments ??= function.Body.BlockArguments.ToDictionary(p => p.Id, StringComparer.Ordinal);
+            if (forbidden is null)
+            {
+                // Remove the true edge. All blocks still reachable may see the final i == bound.
+                forbidden = new(StringComparer.Ordinal) { loop.Entry };
+                foreach (var p in loop.Phases)
+                {
+                    if (!forbidden.Contains(p.Block)) continue;
+                    if (p.Block != loop.Header && p.TrueTarget is { } yes) forbidden.Add(yes);
+                    if (p.FalseTarget is { } no) forbidden.Add(no);
+                }
+            }
+            if (forbidden.Contains(block)) return false;
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            bool CopyOfInduction(string location, string value)
+            {
+                if (location == loop.Header) return value == loop.InductionPhi;
+                if (forbidden.Contains(location) || !arguments.TryGetValue(value, out var phi) ||
+                    phi.BlockId != location || phi.IncomingByPredecessor.Count == 0) return false;
+                return !seen.Add(value) || phi.IncomingByPredecessor.All(p => CopyOfInduction(p.Key, p.Value));
+            }
+            return CopyOfInduction(block, id);
+        }
         foreach (var effect in function.MemoryOperations)
         {
             var target = targets[effect.TargetId];
             if (!masks.TryGetValue(effect.IndexValueId, out uint upper) || target.ElementOffset != 0 ||
-                target.ElementCount <= 0 || upper >= target.ElementCount)
+                target.ElementCount <= 0 || upper >= target.ElementCount && !IsInduction(effect.BlockId, effect.IndexValueId, target.ElementCount))
                 throw new InvalidDataException("Transaction index is not proven within its logical bank.");
         }
     }

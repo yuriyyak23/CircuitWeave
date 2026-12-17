@@ -7,7 +7,7 @@ namespace CircuitWeave.Frontend.Roslyn.Behavioral;
 /// increasing block ordinals, so each of at most bound+1 segments visits each block once.</summary>
 internal static class TransactionLoopBound
 {
-    internal static RamLoopBound Derive(BehavioralFunctionBoundary boundary, string pin, int maximum)
+    internal static RamLoopBound Derive(BehavioralFunctionBoundary boundary, string pin, int? maximum)
     {
         static InvalidDataException Invalid() => new("Transaction BIR does not establish the declared loop bound.");
         var body = boundary.Body;
@@ -115,7 +115,8 @@ internal static class TransactionLoopBound
             iterations = byte.MaxValue;
         }
         else throw Invalid();
-        if (maximum != 1 + (iterations + 1) * blocks.Count) throw Invalid();
+        int derivedMaximum = 1 + (iterations + 1) * blocks.Count;
+        if (maximum is not null && maximum != derivedMaximum) throw Invalid();
 
         var banks = boundary.MemoryTargets.Select(t =>
         {
@@ -127,7 +128,7 @@ internal static class TransactionLoopBound
                 effects.OfType<BehavioralMemoryWriteOperation>().Count());
         });
         return new(pin, body.EntryBlock, header.Id, latch.Id, preheader, induction.Id, initial.Result,
-            increment.Result, comparison.Result, input, iterations, maximum,
+            increment.Result, comparison.Result, input, iterations, derivedMaximum,
             [.. body.Blocks.Select(b => phases[b.Id])], [.. banks]);
     }
 }

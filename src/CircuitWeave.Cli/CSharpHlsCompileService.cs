@@ -429,7 +429,12 @@ internal sealed partial class CSharpHlsCompileService
                 var memory = new HardwareMemoryBirRequest(ram.ToSource(request), intent.ModuleName, intent.SemanticId,
                     ram.ClockPort, ram.ReadDataPort, ram.InitialBytes, ram.AdditionalImagesByOrdinal(),
                     ram.AdditionalImages is { Count: > 0 } && ram.MemoryAliasing == "disjoint"
-                        ? HardwareMemoryAliasing.Disjoint : HardwareMemoryAliasing.Unspecified, toolchain);
+                        ? HardwareMemoryAliasing.Disjoint : HardwareMemoryAliasing.Unspecified, toolchain)
+                {
+                    Receivers = ram.Receivers is null ? default : [.. ram.Receivers]
+                };
+                if (ram.Receivers is not null && checkpointStore is null)
+                    throw new InvalidDataException("RAM receiver images require --stage-store for persisted execution.");
                 if (variantSet)
                 {
                     string birCheckpoint = stageResume?.ToLowerInvariant() ??

@@ -224,6 +224,17 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     else if (localMasks.TryGetValue(address, out uint possible) &&
                              possible <= int.MaxValue && possible < view.Extent)
                         length = (ulong)possible + 1;
+                    // Only the cyclic extractor supplies receivers. TransactionFsmBir validates
+                    // the unique latch and TransactionLoopBound re-proves the SSA guard on reopen.
+                    else if (receivers is not null && address is ILocalReferenceOperation induction &&
+                        induction.Local.DeclaringSyntaxReferences is [var site] &&
+                        site.GetSyntax(cancellationToken) is Microsoft.CodeAnalysis.CSharp.Syntax.VariableDeclaratorSyntax
+                        { Parent.Parent: Microsoft.CodeAnalysis.CSharp.Syntax.ForStatementSyntax loop } &&
+                        loop.Statement.Span.Contains(address.Syntax.Span) &&
+                        loop.Condition is Microsoft.CodeAnalysis.CSharp.Syntax.BinaryExpressionSyntax predicate &&
+                        predicate.Left.ToString() == induction.Local.Name &&
+                        int.TryParse(predicate.Right.ToString(), out int bound) && bound > 0 && (ulong)bound <= view.Extent)
+                        length = (ulong)bound;
                     else if (TryMaskedAddress(address, view.Extent, out _, out var mask))
                         length = (ulong)mask + 1;
                     else return false;

@@ -86,16 +86,18 @@ public sealed class RamHwirTrace
 
     private void Check(Dictionary<string, HwScalarValue> values, RamExecutionState expected)
     {
-        void Match(string id, int bits)
+        void Match(string id, ulong bits)
         {
             if (values[id].Bits != bits)
                 throw new InvalidDataException($"RAM mismatch on {id} at enabled edge {expected.EnabledEdges}.");
         }
-        foreach (var phase in expected.Phases) Match($"cw_pc_{phase.Phase}", expected.Phase == phase.Phase ? 1 : 0);
+        foreach (var phase in expected.Phases) Match($"cw_pc_{phase.Phase}", expected.Phase == phase.Phase ? 1UL : 0UL);
         foreach (var bank in plan.Banks)
             for (int i = 0; i < bank.Elements; i++)
                 Match($"cw_mem_{bank.Ordinal}_{i}", expected.Logical.Banks[bank.Target].Elements[i]);
-        Match(valid, expected.Logical.OutValid ? 1 : 0);
-        if (expected.Logical.OutValid) Match(result, expected.Logical.Result);
+        Match(valid, expected.Logical.OutValid ? 1UL : 0UL);
+        foreach (var (id, bits) in expected.Logical.CommittedFields)
+            Match($"cw_state_{expected.Logical.FieldOrdinals[id]}", bits);
+        if (expected.Logical.OutValid) Match(result, expected.Logical.ResultBits);
     }
 }

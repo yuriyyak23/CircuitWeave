@@ -213,8 +213,8 @@ internal static class TransactionBoundaryProjector
                         values[target.Local] = Lower(assign.Value);
                         break;
                     case ISimpleAssignmentOperation { IsRef: false, Target: IArrayElementReferenceOperation array } store:
-                        string index = Address(array), value = Lower(store.Value);
-                        memory.Write(array, index, value, order++);
+                        string address = Address(array), value = Lower(store.Value);
+                        memory.Write(array, address, value, order++);
                         break;
                     case IIncrementOrDecrementOperation { Kind: OperationKind.Increment, IsChecked: false,
                         OperatorMethod: null, Target: ILocalReferenceOperation target }:
