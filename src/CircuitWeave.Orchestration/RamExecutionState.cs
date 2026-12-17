@@ -62,6 +62,9 @@ public sealed class RamExecutionState
              reference.BankLayouts.Any(b => b is null || string.IsNullOrWhiteSpace(b.BackingRegion) || b.Accesses.IsDefault) ||
              reference.BankLayouts.Select(b => b.BackingRegion).Distinct(StringComparer.Ordinal).Count() != plan.Banks.Length))
             throw Invalid();
+        if (plan.MemorySchedule is { } schedule && (reference.BankLayouts.IsDefaultOrEmpty ||
+            !RamMemorySchedule.Create(schedule.Policy, reference.BankLayouts, reference.LoopBound, default, plan.Units)
+                .SameSchedule(schedule))) throw Invalid();
         foreach (var bank in plan.Banks)
         {
             if (!reference.Banks.TryGetValue(bank.Target, out var snapshot) || snapshot.Writes != 0 ||
@@ -89,11 +92,12 @@ public sealed class RamExecutionState
         {
             int launch = plan.LaunchPhase(block.Phase);
 
-            if (launch != block.Phase)
+            int count = plan.CommitOffset(block.Phase);
+            for (int i = 0; i < count; i++)
             {
-                phases.Add(new(launch, block.Block, "CaptureOperands", launch + 1));
-                phases.Add(new(launch + 1, block.Block, "CaptureLowProduct", launch + 2));
-                phases.Add(new(launch + 2, block.Block, "CaptureResult", block.Phase));
+                string action = i < plan.ReadCycles(block.Phase) ? "CaptureMemoryRead" :
+                    i == plan.ReadCycles(block.Phase) ? "CaptureOperands" : i + 1 == count ? "CaptureResult" : "CaptureLowProduct";
+                phases.Add(new(launch + i, block.Block, action, i + 1 == count ? block.Phase : launch + i + 1));
             }
             phases.Add(new(block.Phase, block.Block, "CommitBlock", null));
         }

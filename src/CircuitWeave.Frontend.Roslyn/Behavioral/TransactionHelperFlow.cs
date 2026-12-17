@@ -11,7 +11,7 @@ internal sealed class TransactionHelperFlow
     internal sealed record Split(IConditionalOperation Branch, TransactionHelperFlow TruePath,
         TransactionHelperFlow FalsePath);
 
-    internal ImmutableArray<(IOperation Statement, Split? Fork)> Steps { get; }
+    private ImmutableArray<(IOperation Statement, Split? Fork)> Steps { get; }
     internal bool CanFallThrough { get; }
     private TransactionHelperFlow(ImmutableArray<(IOperation, Split?)> steps, bool canFallThrough)
     {
@@ -19,6 +19,39 @@ internal sealed class TransactionHelperFlow
         CanFallThrough = canFallThrough;
     }
 
+
+    // Only this walker owns the successor relation. A split visits each arm
+    // up to its join. The join is outside both arms, even after a partial exit.
+    // The scalar projection carries the retired mask across that edge. The
+    // Memory SSA projection only needs the ordered, reachable effect sites.
+    internal T Project<T>(T fallthrough, int depth,
+        Func<IOperation, int, T> leaf,
+        Func<IConditionalOperation, int, Func<T>, Func<T>, T> split,
+        Func<T, bool> stop, CancellationToken token, Func<T, bool>? partial = null,
+        Func<IOperation, T, Func<T>, T>? resume = null)
+    {
+        T Walk(TransactionHelperFlow graph, int level, int start)
+        {
+            for (int i = start; i < graph.Steps.Length; i++)
+            {
+                token.ThrowIfCancellationRequested();
+                var (op, fork) = graph.Steps[i];
+                T result = fork is null ? leaf(op, level) :
+                    split(fork.Branch, level, () => Walk(fork.TruePath, level + 1, 0),
+                        () => Walk(fork.FalsePath, level + 1, 0));
+                if (op is IReturnOperation || stop(result) || i + 1 == graph.Steps.Length) return result;
+                if (partial?.Invoke(result) == true && resume is not null)
+                {
+                    int successor = i + 1;
+                    return resume(op, result, () => Walk(graph, level, successor));
+                }
+            }
+            return fallthrough;
+        }
+        return Walk(this, depth, 0);
+    }
+
+    internal sealed record CallEdge(TransactionHelperFlow Body, ImmutableArray<IArgumentOperation> Arguments);
 
     internal static IEnumerable<IArgumentOperation> Actuals(IInvocationOperation call) =>
         call.Arguments.OrderBy(a => a.Syntax.SpanStart);

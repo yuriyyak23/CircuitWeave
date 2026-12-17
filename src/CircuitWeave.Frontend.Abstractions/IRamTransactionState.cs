@@ -20,6 +20,13 @@ public interface IRamTransactionState
     ImmutableArray<RamBankLayout> BankLayouts => [];
     ImmutableArray<RamFieldLayout> FieldLayouts => [];
 
+    /// <summary>Read one SSA value of the last logical block without exposing its mutable frame.</summary>
+    bool TryReadLastValue(string block, string value, out ulong bits)
+    {
+        bits = 0;
+        return false;
+    }
+
     /// <summary>Reset dominates hold. A failed edge leaves this snapshot unchanged.</summary>
     IRamTransactionState RisingEdge(bool reset, bool enable, ReadOnlySpan<ulong> inputs,
         CancellationToken token = default);
@@ -35,6 +42,10 @@ public sealed record RamBankAccess(int Phase, int Order, string IndexValue, stri
     /// <summary>BIR predicate controlling this write. Null denotes unconditional execution.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public string? GuardValueId { get; init; }
+    /// <summary>Latest producer read in each contributing bank in this block.
+    /// Default means the dependency information is unavailable.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public ImmutableArray<int> RequiredReadOrders { get; init; }
     public bool IsWrite => OutputVersion.HasValue;
 }
 

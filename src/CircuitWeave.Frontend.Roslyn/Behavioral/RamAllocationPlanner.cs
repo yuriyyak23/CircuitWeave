@@ -39,7 +39,7 @@ internal static class RamAllocationPlanner
                     case "add": add -= unit.Uses.Length - 1; break;
                     case "mul": mul -= unit.Uses.Length - 1; break;
                 }
-                if (unit.Timing is not null) add++; // split-product recombination
+                if (opcode == "mul3") add++; // split-product recombination
             }
             if (add < 0 || mul < 0) throw Invalid();
             return allocation with { MinimumOperators = new(add, mul) };
@@ -58,6 +58,26 @@ internal static class RamAllocationPlanner
             retained.Phases.IsDefault || !phases.SequenceEqual(retained.Phases) ||
             retained.Banks.IsDefault || !banks.SequenceEqual(retained.Banks) || retained.Units.IsDefault))
             throw Invalid();
+        var policy = RamMemoryPortPolicy.Parse(opcode);
+        string? registered = RamAllocationPlan.RegisteredOpcode(opcode);
+        RamAllocationPlan BindPorts(ImmutableArray<RamSharedUnit> channels)
+        {
+            var result = new RamAllocationPlan(pin, opcode, phases, banks, channels);
+            if (policy is null) return result;
+            var orders = TransactionMemoryVersions.Check(boundary, token);
+            var loop = TransactionLoopBound.Derive(boundary, pin, null);
+            var layouts = BehavioralStateSnapshotTransitionInterpreter.BankLayouts(boundary, phases, orders, token);
+            var schedule = RamMemorySchedule.Create(policy, layouts, loop, token, channels);
+            if (retained is not null && !schedule.SameSchedule(retained.MemorySchedule)) throw Invalid();
+            return result with { MemorySchedule = schedule };
+        }
+        if (retained is not null && (policy is null) != (retained.MemorySchedule is null)) throw Invalid();
+        if (policy is not null && registered is null)
+        {
+            var portPlan = BindPorts([]);
+            if (retained is not null && !retained.Units.IsEmpty || !portPlan.TryReservations(out _)) throw Invalid();
+            return WithDemand(portPlan);
+        }
         if (opcode is null)
         {
             if (retained is not null && !retained.Units.IsEmpty) throw Invalid();
@@ -67,8 +87,10 @@ internal static class RamAllocationPlanner
         Exception Unavailable(string message) => (sized || exploring) && retained is null
             ? new RamCapacityUnavailableException(message)
             : new InvalidDataException(message);
-        bool combined = sized || opcode == "add,mul";
-        var wanted = opcode switch
+        bool combined = sized || (registered ?? opcode) == "add,mul";
+        string? induction = registered is "add" or "add,mul" ? TransactionLoopBound.Derive(boundary, pin, null).Increment : null;
+        bool staged = registered is not null || opcode == "mul3";
+        var wanted = (registered ?? opcode) switch
         {
             _ when combined => BehavioralOpcode.Add,
             "add" => BehavioralOpcode.Add, "sub" => BehavioralOpcode.Subtract,
@@ -76,6 +98,7 @@ internal static class RamAllocationPlanner
             "or" => BehavioralOpcode.BitwiseOr, "xor" => BehavioralOpcode.BitwiseXor,
             _ => throw Invalid()
         };
+        BigInteger neededByReads = BigInteger.Zero;
         var candidates = new Dictionary<string, Candidate>(StringComparer.Ordinal);
         var uses = new Dictionary<string, SortedSet<string>>(StringComparer.Ordinal);
         void Use(string id, string consumer)
@@ -106,13 +129,13 @@ internal static class RamAllocationPlanner
                 if (instructions.TryGetValue(position, out var inst))
                 {
                     foreach (string id in inst.Operands) Input(id, inst.Result);
-                    if (inst.Opcode == wanted || combined && inst.Opcode == BehavioralOpcode.Multiply)
+                    if (inst.Result != induction && (inst.Opcode == wanted || combined && inst.Opcode == BehavioralOpcode.Multiply))
                     {
                         if (inst.Operands is not [var left, var right] || candidates.Count >= 3500) throw Invalid();
                         var use = new RamUnitUse(inst.Result, OriginalNode(inst.Opcode, phase.Phase, position)!, phase.Phase,
                             left, right, null, null, []);
                         var bit = BigInteger.One << candidates.Count;
-                        candidates.Add(inst.Result, new(use, combined ? (inst.Opcode == BehavioralOpcode.Add ? "add" : "mul") : opcode == "mul3" ? "mul" : opcode, inst.Type, bit, ancestors));
+                        candidates.Add(inst.Result, new(use, combined ? (inst.Opcode == BehavioralOpcode.Add ? "add" : "mul") : opcode == "mul3" ? "mul" : registered ?? opcode, inst.Type, bit, ancestors));
                         ancestors |= bit;
                     }
                     paths.Add(inst.Result, ancestors);
@@ -131,6 +154,9 @@ internal static class RamAllocationPlanner
                 else if (effect is BehavioralMemoryReadOperation read)
                 {
                     Input(read.IndexValueId, read.ResultValueId);
+                    // The port stage precedes FU issue. Keep the entire same-block
+                    // address and forwarding cone available combinationally.
+                    if (policy is not null) neededByReads |= ancestors;
                     paths.Add(read.ResultValueId, ancestors);
                 }
                 else throw Invalid();
@@ -138,6 +164,9 @@ internal static class RamAllocationPlanner
             if (block.Condition is { } condition) Use(condition, $"branch:{block.Id}");
             foreach (string value in block.ReturnValues) Use(value, "cw_result");
         }
+        if (!neededByReads.IsZero)
+            foreach (var c in candidates.Values.Where(c => !(neededByReads & c.Bit).IsZero).ToArray())
+                candidates.Remove(c.Use.Result);
         if (candidates.Count < 2)
             throw Unavailable("Requested capacity cannot be met because fewer than two matching operations occur in the BIR.");
         if (sized && candidates.Values.GroupBy(c => c.Opcode).Any(g => g.Select(c => (c.Type.Width, c.Type.IsSigned)).Distinct().Count() != 1))
@@ -185,11 +214,11 @@ internal static class RamAllocationPlanner
             .Aggregate(BigInteger.Zero, (bits, c) => bits | c.Bit);
         bool Independent(Candidate c) => (selected & c.Bit).IsZero &&
             (dependencies & c.Bit).IsZero &&
-            (selected & c.Ancestors & (combined && c.Opcode == "add" ? ~multiplyBits : BigInteger.MinusOne)).IsZero;
+            (selected & c.Ancestors & (!staged && combined && c.Opcode == "add" ? ~multiplyBits : BigInteger.MinusOne)).IsZero;
         void SelectCandidate(Candidate c)
         {
             selected |= c.Bit;
-            dependencies |= combined && c.Opcode == "add" ? c.Ancestors & ~multiplyBits : c.Ancestors;
+            dependencies |= !staged && combined && c.Opcode == "add" ? c.Ancestors & ~multiplyBits : c.Ancestors;
         }
         var groups = new List<List<Candidate>>();
         var resources = candidates.Values.GroupBy(c => (c.Opcode, c.Type.Width, c.Type.IsSigned))
@@ -197,7 +226,7 @@ internal static class RamAllocationPlanner
             .Select(g => (g.Key, Rows: g.GroupBy(c => c.Use.Phase).OrderBy(row => row.Key)
                 .Select(row => row.ToArray()).ToArray())).ToArray();
         bool cyclicAttempt = false;
-        if (retained is null && opcode != "mul3")
+        if (retained is null && !staged)
         {
             // First try one lane per simultaneous issue, without assuming an
             // opcode ordering. Keep canonical pool and operand steering order.
@@ -291,7 +320,7 @@ internal static class RamAllocationPlanner
                 foreach (var use in unit.Uses)
                 {
                     if (use?.Result is null || !candidates.TryGetValue(use.Result, out var c) ||
-                        opcode == "mul3" && !Independent(c) ||
+                        staged && !Independent(c) ||
                         group.Count > 0 && (group[^1].Use.Phase >= c.Use.Phase || group[0].Opcode != c.Opcode ||
                             group[0].Type.Width != c.Type.Width || group[0].Type.IsSigned != c.Type.IsSigned)) throw Invalid();
                     SelectCandidate(c);
@@ -317,7 +346,8 @@ internal static class RamAllocationPlanner
                     LeftMux = j == 0 ? null : $"{prefix}0_{j}",
                     RightMux = j == 0 ? null : $"{prefix}1_{j}",
                     Consumers = uses.TryGetValue(c.Use.Result, out var consumers) ? [.. consumers] : []
-                })], combined || opcode == "mul3" ? group[0].Opcode : null, opcode == "mul3" ? new(3, 3, 4) : null);
+                })], combined || staged ? group[0].Opcode : null,
+                registered is not null ? new(2, 2, 3) : opcode == "mul3" ? new(3, 3, 4) : null);
         }).ToImmutableArray();
         if (retained is not null)
         {
@@ -333,10 +363,11 @@ internal static class RamAllocationPlanner
                         actual with { Consumers = expected.Consumers } != expected) throw Invalid();
                 }
             }
+            if (policy is not null) _ = BindPorts(units);
             if (!retained.TryReservations(out _) || !retained.MatchesChannelPolicy()) throw Invalid();
             return WithDemand(retained);
         }
-        var plan = new RamAllocationPlan(pin, opcode, phases, banks, units);
+        var plan = BindPorts(units);
         if (!plan.TryReservations(out var reservations))
             throw Unavailable("Requested capacity violates the phase-derived occupancy or issue-interval reservation constraints.");
         if (!plan.MatchesChannelPolicy())

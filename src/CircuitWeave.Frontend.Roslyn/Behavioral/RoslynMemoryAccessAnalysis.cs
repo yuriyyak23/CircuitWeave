@@ -86,7 +86,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
             return AnalyzeResolvedMemory(exact, owner.Compilation, parameterOrdinal, region, view, cancellationToken);
         }
         catch (Exception exception) when (exception is RoslynHardwareResolutionException or
-            BoundedRoslynCandidateException or ArgumentException or InvalidOperationException or
+            BoundedRoslynCandidateException or ArgumentException or InvalidOperationException or InvalidDataException or
             BadImageFormatException or OverflowException)
         {
             return Refuse(exception.Message);
@@ -379,8 +379,9 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 bool VisitHelper(IInvocationOperation call, int depth)
                 {
                     if (receivers is null || depth > 64 || activeHelpers.Count >= 8 ||
-                        activeHelpers.Contains(call.TargetMethod) || !receivers.Updates.TryGetValue(call.TargetMethod, out var helperBody))
+                        activeHelpers.Contains(call.TargetMethod))
                         return false;
+                    var bindingEdge = receivers.BindCall(call);
                     var arrays = new List<IParameterSymbol>();
                     var scalars = new List<IParameterSymbol>();
                     var pendingArrays = new List<(IParameterSymbol Formal, IParameterSymbol Root)>();
@@ -389,7 +390,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     {
                         // Resolve actuals before entering the callee. Object references carry
                         // storage identity and have no evaluation effects in this profile.
-                        foreach (var actual in Behavioral.TransactionHelperFlow.Actuals(call))
+                        foreach (var actual in bindingEdge.Arguments)
                         {
                             if (actual.ArgumentKind != ArgumentKind.Explicit || actual.Parameter is not { RefKind: RefKind.None } formal)
                                 return false;
@@ -425,7 +426,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                         using var frame = invocation.Enter(call);
                         var callerLocals = memoryLocals;
                         memoryLocals = new(SymbolEqualityComparer.Default);
-                        try { return Execute(helperBody, depth + 1); }
+                        try { return Execute(bindingEdge.Body, depth + 1); }
                         finally
                         {
                             memoryLocals = callerLocals;
@@ -443,31 +444,27 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 bool Execute(Behavioral.TransactionHelperFlow plan, int depth)
                 {
                     if (depth > 64 || --budget < 0) return false;
-                    foreach (var (statement, fork) in plan.Steps)
+                    bool Leaf(IOperation statement, int level)
                     {
-                        cancellationToken.ThrowIfCancellationRequested();
-                        if (--budget < 0) return false;
-                        if (statement is IReturnOperation ret)
-                        {
-                            return ret.ReturnedValue is null || Visit(ret.ReturnedValue, depth + 1);
-                        }
-                        if (fork is not null)
-                        {
-                            if (!Visit(fork.Branch.Condition, depth + 1)) return false;
-                            var outer = memoryLocals;
-                            try
-                            {
-                                memoryLocals = new(outer, SymbolEqualityComparer.Default);
-                                if (!Execute(fork.TruePath, depth + 1)) return false;
-                                memoryLocals = new(outer, SymbolEqualityComparer.Default);
-                                if (!Execute(fork.FalsePath, depth + 1)) return false;
-                            }
-                            finally { memoryLocals = outer; }
-                            continue;
-                        }
-                        if (!Visit(statement, depth + 1)) return false;
+                        if (level > 64 || --budget < 0) return false;
+                        return statement is IReturnOperation ret
+                            ? ret.ReturnedValue is null || Visit(ret.ReturnedValue, level + 1)
+                            : Visit(statement, level + 1);
                     }
-                    return true;
+                    bool Split(IConditionalOperation branch, int level, Func<bool> yes, Func<bool> no)
+                    {
+                        if (level >= 64 || --budget < 0 || !Visit(branch.Condition, level + 1)) return false;
+                        var outer = memoryLocals;
+                        try
+                        {
+                            memoryLocals = new(outer, SymbolEqualityComparer.Default);
+                            if (--budget < 0 || !yes()) return false;
+                            memoryLocals = new(outer, SymbolEqualityComparer.Default);
+                            return --budget >= 0 && no();
+                        }
+                        finally { memoryLocals = outer; }
+                    }
+                    return plan.Project(true, depth, Leaf, Split, ok => !ok, cancellationToken);
                 }
 
                 foreach (IOperation operation in block.Operations)
@@ -505,7 +502,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 blocks.AsReadOnly(), analysis);
         }
         catch (Exception exception) when (exception is RoslynHardwareResolutionException or
-            BoundedRoslynCandidateException or ArgumentException or InvalidOperationException or
+            BoundedRoslynCandidateException or ArgumentException or InvalidOperationException or InvalidDataException or
             BadImageFormatException or OverflowException)
         {
             return Refuse(exception.Message);

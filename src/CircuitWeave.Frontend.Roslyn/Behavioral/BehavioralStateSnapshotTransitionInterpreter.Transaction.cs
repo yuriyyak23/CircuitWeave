@@ -15,7 +15,8 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
             throw new InvalidDataException("Expected a pinned bounded transaction boundary.");
         var orders = TransactionMemoryVersions.Check(boundary, token);
         var blocks = boundary.Body.Blocks.ToDictionary(b => b.Id, StringComparer.Ordinal);
-        var program = new TransactionProgram(boundary, TransactionLoopBound.Derive(boundary, pin, maximum), blocks,
+        var bound = TransactionLoopBound.Derive(boundary, pin, maximum);
+        var program = new TransactionProgram(boundary, bound, BankLayouts(boundary, bound.Phases, orders, token), blocks,
             orders,
             boundary.Body.BlockArguments.ToLookup(p => p.BlockId, StringComparer.Ordinal),
             boundary.MemoryPhis.ToDictionary(p => (p.BlockId, p.TargetId)),
@@ -27,7 +28,65 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
         return program.Reset();
     }
 
+    internal static ImmutableArray<RamBankLayout> BankLayouts(BehavioralFunctionBoundary boundary,
+        ImmutableArray<RamControlPhase> phases, Dictionary<string, TransactionBlockOrder> orders, CancellationToken token)
+    {
+        var targets = boundary.MemoryTargets;
+        var ordinal = targets.Select((t, i) => (t.Id, i)).ToDictionary(x => x.Id, x => x.i, StringComparer.Ordinal);
+        var accesses = targets.Select(_ => ImmutableArray.CreateBuilder<RamBankAccess>()).ToArray();
+        foreach (var phase in phases)
+        {
+            // Block arguments and state are sampled at entry. Each bank issues in
+            // source order, so its latest required load subsumes all earlier ones.
+            var producers = new Dictionary<string, int[]>(StringComparer.Ordinal);
+            var pending = new int[targets.Count][];
+            var (instructions, effects, positions) = orders[phase.Block];
+            foreach (int position in positions)
+            {
+                token.ThrowIfCancellationRequested();
+                var deps = new int[targets.Count];
+                Array.Fill(deps, -1);
+                void Include(int[]? inputs)
+                {
+                    if (inputs is null) return;
+                    for (int i = 0; i < deps.Length; i++) deps[i] = Math.Max(deps[i], inputs[i]);
+                }
+                void Use(string id) => Include(producers.GetValueOrDefault(id));
+                if (instructions.TryGetValue(position, out var inst))
+                {
+                    foreach (var operand in inst.Operands) Use(operand);
+                    producers.Add(inst.Result, deps);
+                    continue;
+                }
+                var e = effects[position];
+                int bank = ordinal[e.TargetId];
+                Include(pending[bank]);
+                Use(e.IndexValueId);
+                if (e is BehavioralMemoryWriteOperation write)
+                {
+                    Use(write.ValueId);
+                    if (write.GuardValueId is { } guard) Use(guard);
+                    pending[bank] = deps;
+                    accesses[bank].Add(new RamBankAccess(phase.Phase, position, e.IndexValueId, write.ValueId,
+                        e.InputVersion, write.OutputVersion) { GuardValueId = write.GuardValueId,
+                        RequiredReadOrders = [.. deps.Where(d => d >= 0)] });
+                }
+                else if (e is BehavioralMemoryReadOperation read)
+                {
+                    accesses[bank].Add(new RamBankAccess(phase.Phase, position, e.IndexValueId,
+                        read.ResultValueId, e.InputVersion, null) { RequiredReadOrders = [.. deps.Where(d => d >= 0)] });
+                    deps[bank] = position;
+                    producers.Add(read.ResultValueId, deps);
+                }
+                else throw new InvalidDataException("Unbound memory access.");
+            }
+        }
+        return [.. targets.Select((t, i) => new RamBankLayout(t.Id, t.BackingRegionId, i, t.ElementOffset,
+            t.ElementCount, t.CurrentVersion, accesses[i].ToImmutable()))];
+    }
+
     private sealed record TransactionProgram(BehavioralFunctionBoundary Boundary, RamLoopBound Bound,
+        ImmutableArray<RamBankLayout> Layouts,
         Dictionary<string, BehavioralFunctionBodyBlock> Blocks, Dictionary<string, TransactionBlockOrder> Orders,
         ILookup<string, BehavioralBlockArgument> Arguments,
         Dictionary<(string, string), BehavioralMemoryPhi> Phis,
@@ -37,17 +96,6 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
         internal ImmutableArray<RamFieldLayout> Fields { get; } = [.. Boundary.StateTargets.Select((t, i) =>
             new RamFieldLayout(t.Id, i, t.Type.Width, t.Type.IsSigned, t.InitialBits!.Value))];
 
-        internal ImmutableArray<RamBankLayout> Layouts { get; } = [.. Boundary.MemoryTargets.Select((t, i) =>
-            new RamBankLayout(t.Id, t.BackingRegionId, i, t.ElementOffset, t.ElementCount, t.CurrentVersion,
-                [.. Bound.Phases.SelectMany(p => Orders[p.Block].Effects.Values.Where(e => e.TargetId == t.Id)
-                    .OrderBy(e => e.Order).Select(e => e switch
-                    {
-                        BehavioralMemoryReadOperation read => new RamBankAccess(p.Phase, e.Order, e.IndexValueId,
-                            read.ResultValueId, e.InputVersion, null),
-                        BehavioralMemoryWriteOperation write => new RamBankAccess(p.Phase, e.Order, e.IndexValueId,
-                            write.ValueId, e.InputVersion, write.OutputVersion) { GuardValueId = write.GuardValueId },
-                        _ => throw new InvalidDataException("Unbound memory access.")
-                    }))]))];
 
         internal ImmutableDictionary<string, int> FieldOrdinals { get; } = Boundary.StateTargets
             .Select((t, i) => (t.Id, i)).ToImmutableDictionary(pair => pair.Id, pair => pair.i, StringComparer.Ordinal);
@@ -68,6 +116,12 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
         public RamLoopBound LoopBound => Program.Bound;
         public string BirSha256 => LoopBound.BirSha256;
         public int MaximumEnabledEdges => LoopBound.MaximumEnabledEdges;
+
+        public bool TryReadLastValue(string block, string value, out ulong bits)
+        {
+            bits = 0;
+            return Predecessor == block && Previous is not null && Previous.TryGetValue(value, out bits);
+        }
 
         public IRamTransactionState RisingEdge(bool reset, bool enable, ReadOnlySpan<ulong> inputs,
             CancellationToken token = default)
@@ -185,7 +239,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
             int edges = EnabledEdges + 1;
             if (block.TerminatorKind == BehavioralTerminatorKind.Return && block.ReturnValues is [var result])
                 return new TransactionState(Program, null, edges, true, Read(result),
-                    banks.ToImmutable(), [], null, null, boundary.StateCommits.ToImmutableDictionary(
+                    banks.ToImmutable(), [], block.Id, values, boundary.StateCommits.ToImmutableDictionary(
                         c => c.Write.State, c => Read(c.Write.Incoming[0].Value), StringComparer.Ordinal));
             string next = block.TerminatorKind switch
             {

@@ -93,23 +93,47 @@ public sealed class RamHwirTrace
                 if (next[id].Type != sampled.Type || next[id].Bits != sampled.Bits)
                     throw new InvalidDataException($"Input {inputs[i].Name} sample or hold differs at phase {Reference.Phase}.");
             }
+            // Compare every captured load and shared FU result at logical commit,
+            // including dead results and writes masked out by a later store.
+            if (Reference.Phase > 0 && Reference.Phase <= plan.Phases.Length)
+            {
+                string block = plan.Phases[Reference.Phase - 1].Block;
+                void CompareValue(string name, string wire)
+                {
+                    if (!reference.Logical.TryReadLastValue(block, name, out ulong bits) || Read(wire, 0).Bits != bits)
+                        throw new InvalidDataException($"RAM value {name} differs on {wire} at commit of {block}.");
+                }
+                if (plan.MemorySchedule is { } schedule)
+                    foreach (var read in schedule.Accesses)
+                        if (read.Phase == Reference.Phase && read.OutputVersion is null)
+                            CompareValue(read.Data, read.ReadRegister());
+                foreach (var lane in plan.Units)
+                    foreach (var use in lane.Uses)
+                        if (use.Phase == Reference.Phase)
+                        {
+                            CompareValue(use.Result, lane.OutputWire());
+                            if (lane.Timing is null) continue;
+                            CompareValue(use.Left, lane.StagePrefix() + "_lhs");
+                            CompareValue(use.Right, lane.StagePrefix() + "_rhs");
+                        }
+            }
             foreach (var unit in plan.Units.Where(u => u.Timing is not null))
             {
-                string stem = unit.Id.Replace("shared_fu", "mul_stage", StringComparison.Ordinal);
-                string output = unit.Id.Replace("shared_fu", "mul_result", StringComparison.Ordinal);
+                string stem = unit.StagePrefix();
+                string output = unit.OutputWire();
                 var lhs = state[stem + "_lhs"].Bits;
                 var rhs = state[stem + "_rhs"].Bits;
                 if (nodes.GetValueOrDefault(stem + "_lhs") is not HwRegisterNode lhsRegister ||
                     nodes.GetValueOrDefault(stem + "_rhs") is not HwRegisterNode rhsRegister ||
-                    nodes.GetValueOrDefault(stem + "_partial") is not HwRegisterNode partialRegister ||
+
                     nodes.GetValueOrDefault(output) is not HwRegisterNode outputRegister)
-                    throw new InvalidDataException("Split multiplier register binding is incomplete.");
+                    throw new InvalidDataException("Staged FU register binding is incomplete.");
                 var mask = (System.Numerics.BigInteger.One << unit.Width) - 1;
                 var low = (System.Numerics.BigInteger.One << (unit.Width / 2)) - 1;
                 bool issue = false, partial = false, commit = false;
                 foreach (var use in unit.Uses)
                 {
-                    int launch = plan.LaunchPhase(use.Phase);
+                    int launch = plan.IssuePhase(use.Phase);
                     issue |= Reference.Phase == launch;
                     partial |= Reference.Phase == launch + 1;
                     commit |= Reference.Phase == launch + 2;
@@ -117,11 +141,26 @@ public sealed class RamHwirTrace
                 void CheckRegister(string id, System.Numerics.BigInteger bits)
                 {
                     if (next[id].Bits != bits)
-                        throw new InvalidDataException($"Split multiplier mismatch at {id}, phase {Reference.Phase}.");
+                        throw new InvalidDataException($"Staged FU mismatch at {id}, phase {Reference.Phase}.");
                 }
                 // The fallback use has no mux of its own. Resolve both complete steering trees.
                 CheckRegister(stem + "_lhs", issue ? Read(unit.Uses[1].LeftMux!, 0).Bits : lhs);
                 CheckRegister(stem + "_rhs", issue ? Read(unit.Uses[1].RightMux!, 0).Bits : rhs);
+                if (unit.Timing!.ResultLatency == 2)
+                {
+                    var value = unit.Opcode switch
+                    {
+                        "add" => lhs + rhs, "sub" => lhs - rhs, "mul" => lhs * rhs,
+                        _ => throw new InvalidDataException("Unknown registered RAM operator.")
+                    };
+                    CheckRegister(output, partial ? value & mask : state[output].Bits);
+                    if (CaptureWasEnabled(lhsRegister) != issue || CaptureWasEnabled(rhsRegister) != issue ||
+                        CaptureWasEnabled(outputRegister) != partial)
+                        throw new InvalidDataException("Registered FU captured outside its reservation.");
+                    continue;
+                }
+                if (nodes.GetValueOrDefault(stem + "_partial") is not HwRegisterNode partialRegister)
+                    throw new InvalidDataException("Missing partial product register.");
                 CheckRegister(stem + "_partial", partial ? lhs * (rhs & low) & mask : state[stem + "_partial"].Bits);
                 CheckRegister(output, commit ? lhs * rhs & mask : state[output].Bits);
                 bool CaptureWasEnabled(HwRegisterNode register) =>

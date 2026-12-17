@@ -333,6 +333,9 @@ internal sealed partial class CSharpHlsCompileService
             };
             bool compare = optional.TryGetValue("--compare-forwarding", out string? compareMode);
             bool pinnedRam = parsed.RamTransition is not null;
+            if (architectureUnit?.StartsWith("v1-", StringComparison.Ordinal) == true &&
+                (!pinnedRam || unifiedResult || stopAfter is not (CompilerStep.Architecture or CompilerStep.Hwir)))
+                throw new InvalidDataException("This allocation requires a pinned RAM Architecture or HWIR stage request.");
             if ((architectureUnit is "add,mul" or "mul3" || RamAllocationPlan.TryChannelCounts(architectureUnit, out _, out _)) && !pinnedRam)
                 throw new InvalidDataException("This temporal allocation requires a cyclic RAM input.");
             if (compare && (compareMode != "both" || stopAfter is not (CompilerStep.Hwir or CompilerStep.Rtl) ||

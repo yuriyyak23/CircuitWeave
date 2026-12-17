@@ -81,8 +81,10 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
         {
             int launch = Launch(p.Phase);
             if (launch == p.Phase) continue;
-            foreach (var edge in new[] { Edge(launch, launch + 1), Edge(launch + 1, launch + 2), Edge(launch + 2, p.Phase) })
+            int count = allocation!.CommitOffset(p.Phase);
+            for (int i = 0; i < count; i++)
             {
+                string edge = Edge(launch + i, i + 1 == count ? p.Phase : launch + i + 1);
                 if (nodes.GetValueOrDefault(edge) is not HwMuxNode mux ||
                     nodes.GetValueOrDefault(mux.WhenTrue) is not HwConstantNode { BitPattern: "1" })
                     throw Invalid();

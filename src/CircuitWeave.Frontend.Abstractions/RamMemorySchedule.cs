@@ -6,11 +6,52 @@ namespace CircuitWeave.Frontend;
 /// on parallel lanes, with the last enabled matching lane winning.</summary>
 public sealed record RamMemoryPortPolicy(int WritePorts)
 {
-    public static RamMemoryPortPolicy? Parse(string? policy) => policy switch
+    public static RamMemoryPortPolicy? Parse(string? policy) => RamStagedPolicy.Parse(policy)?.Ports;
+}
+
+public enum RamRegisteredOperations { None, Add, Subtract, Multiply, AddAndMultiply }
+
+/// <summary>Versioned constraints for the existing cyclic allocator. The canonical
+/// selection participates only in architecture and descendant checkpoint identity.</summary>
+public readonly record struct RamStagedPolicy(RamMemoryPortPolicy? Ports, RamRegisteredOperations Operations)
+{
+    public string? Opcode() => Operations switch
     {
-        "v1-r1w1" => new(1), "v1-r1w2" => new(2), "v1-r1w3" => new(3), "v1-r1w4" => new(4),
-        _ => null
+        RamRegisteredOperations.None => null, RamRegisteredOperations.Add => "add",
+        RamRegisteredOperations.Subtract => "sub", RamRegisteredOperations.Multiply => "mul",
+        RamRegisteredOperations.AddAndMultiply => "add,mul",
+        _ => throw new InvalidDataException("Unknown registered FU policy.")
     };
+
+    public string Selection()
+    {
+        string? opcode = Opcode();
+        if (Ports is { WritePorts: < 1 or > 4 } || Ports is null && opcode is null)
+            throw new InvalidDataException("Expected a supported port or registered FU constraint.");
+        string prefix = Ports is null ? "" : FormattableString.Invariant($"r1w{Ports.WritePorts}");
+        return "v1-" + prefix + (opcode is null ? "" : (Ports is null ? "reg-" : "+reg-") + opcode);
+    }
+
+    public static RamStagedPolicy? Parse(string? selection)
+    {
+        if (selection is null || !selection.StartsWith("v1-", StringComparison.Ordinal)) return null;
+        var tail = selection[3..];
+        RamMemoryPortPolicy? ports = null;
+        if (tail.Length >= 4 && tail.StartsWith("r1w", StringComparison.Ordinal) && tail[3] is >= '1' and <= '4')
+        {
+            ports = new(tail[3] - '0');
+            if (tail.Length == 4) return new RamStagedPolicy(ports, RamRegisteredOperations.None);
+            if (tail[4] != '+') return null;
+            tail = tail[5..];
+        }
+        var ops = tail switch
+        {
+            "reg-add" => RamRegisteredOperations.Add, "reg-sub" => RamRegisteredOperations.Subtract,
+            "reg-mul" => RamRegisteredOperations.Multiply, "reg-add,mul" => RamRegisteredOperations.AddAndMultiply,
+            _ => RamRegisteredOperations.None
+        };
+        return ops == RamRegisteredOperations.None ? null : new RamStagedPolicy(ports, ops);
+    }
 }
 
 public enum RamMemoryHazard { Raw, War, Waw }
@@ -26,10 +67,15 @@ public sealed record RamScheduledMemoryAccess(int Bank, string Region, int Phase
 public sealed record RamMemorySchedule(RamMemoryPortPolicy Policy,
     ImmutableArray<RamScheduledMemoryAccess> Accesses, ImmutableArray<RamMemoryDependency> Dependencies)
 {
-    public int ReadCycles(int phase) => Accesses.Count(a => a.Phase == phase && a.OutputVersion is null);
+    public int ReadCycles(int phase) => Accesses.Where(a => a.Phase == phase && a.OutputVersion is null)
+        .Select(a => a.Cycle + 1).DefaultIfEmpty().Max();
+
+    public bool SameSchedule(RamMemorySchedule? other) => other is not null && Policy == other.Policy &&
+        !other.Accesses.IsDefault && !other.Dependencies.IsDefault &&
+        Accesses.SequenceEqual(other.Accesses) && Dependencies.SequenceEqual(other.Dependencies);
 
     public static RamMemorySchedule Create(RamMemoryPortPolicy policy, ImmutableArray<RamBankLayout> banks,
-        RamLoopBound loop, CancellationToken token)
+        RamLoopBound loop, CancellationToken token, ImmutableArray<RamSharedUnit> units = default)
     {
         if (policy.WritePorts is < 1 or > 4 || banks.IsDefaultOrEmpty ||
             banks.Select(b => b.BackingRegion).Distinct(StringComparer.Ordinal).Count() != banks.Length ||
@@ -53,23 +99,38 @@ public sealed record RamMemorySchedule(RamMemoryPortPolicy Policy,
                 }
             }
         }
-        // Serialize reads in statement order even across banks. This also covers
-        // address, data and guard dependencies through arbitrary scalar expressions.
+        // One next-free cycle per independent backing region. A producer in
+        // another bank delays issue only when its registered data is required.
         foreach (var group in banks.SelectMany(b => b.Accesses.Select(a => (Bank: b, Access: a)))
             .OrderBy(x => x.Access.Phase).ThenBy(x => x.Access.Order).GroupBy(x => x.Access.Phase))
         {
             var writes = new int[banks.Length];
-            int reads = group.Count(x => !x.Access.IsWrite), cycle = 0;
+            var free = new int[banks.Length];
+            var ready = new Dictionary<int, int>();
+            int first = rows.Count;
             foreach (var (bank, a) in group)
             {
                 token.ThrowIfCancellationRequested();
                 int lane = a.IsWrite ? writes[bank.Ordinal]++ : 0;
                 if (lane >= policy.WritePorts)
                     throw new RamCapacityUnavailableException($"Bank {bank.Ordinal}, phase {a.Phase} needs more atomic write lanes.");
+                int issue = free[bank.Ordinal];
+                if (a.RequiredReadOrders.IsDefault) issue = free.Max();
+                else foreach (int producer in a.RequiredReadOrders)
+                {
+                    if (!ready.TryGetValue(producer, out int available))
+                        throw new InvalidDataException("Memory dependency is not a preceding read.");
+                    issue = Math.Max(issue, available);
+                }
+                if (!a.IsWrite) ready.Add(a.Order, free[bank.Ordinal] = issue + 1);
                 rows.Add(new(bank.Ordinal, bank.BackingRegion, a.Phase, a.Order, a.IndexValue, a.DataValue,
-                    a.GuardValueId, a.InputVersion, a.OutputVersion, a.IsWrite ? reads : cycle++, lane));
+                    a.GuardValueId, a.InputVersion, a.OutputVersion, issue, lane));
                 if (rows.Count > 512) throw new InvalidDataException("RAM port schedule exceeds the access limit.");
             }
+            int commit = free.Max() + (units.IsDefaultOrEmpty ? 0 : units.Where(u => u.Uses.Any(use => use.Phase == group.Key))
+                .Select(u => u.Timing?.ResultLatency ?? 0).DefaultIfEmpty().Max());
+            for (int i = first; i < rows.Count; i++)
+                if (rows[i].OutputVersion.HasValue) rows[i] = rows[i] with { Cycle = commit };
         }
         var dependencies = ImmutableArray.CreateBuilder<RamMemoryDependency>();
         for (int i = 0; i < rows.Count; i++)

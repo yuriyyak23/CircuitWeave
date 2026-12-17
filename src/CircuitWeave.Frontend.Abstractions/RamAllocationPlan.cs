@@ -14,6 +14,9 @@ public sealed record RamAllocationPlan(string BirSha256, string? Opcode,
     [System.Text.Json.Serialization.JsonIgnore]
     public RamOperatorDemand? MinimumOperators { get; init; }
 
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public RamMemorySchedule? MemorySchedule { get; init; }
+
     // Positive canonical decimal counts give every physical policy one stage key.
     public static bool TryChannelCounts(string? policy, out int add, out int mul)
     {
@@ -36,9 +39,11 @@ public sealed record RamAllocationPlan(string BirSha256, string? Opcode,
         }
     }
 
+    public static string? RegisteredOpcode(string? policy) => RamStagedPolicy.Parse(policy)?.Opcode();
+
     public static bool SupportsTemporalUnit(string? policy) =>
         policy is "add,mul" or "mul3" or "add" or "sub" or "mul" or "and" or "or" or "xor" ||
-        TryChannelCounts(policy, out _, out _);
+        RamStagedPolicy.Parse(policy) is not null || TryChannelCounts(policy, out _, out _);
 
     // Shortest nonempty CFG walk between launches. A diagonal entry must
     // traverse a real backedge, so never seed it with zero.
@@ -52,10 +57,12 @@ public sealed record RamAllocationPlan(string BirSha256, string? Opcode,
     {
         reservations = [];
         bindings = ImmutableDictionary<string, FunctionalUnitReservation>.Empty;
-        if (Phases.IsDefaultOrEmpty || Phases.Length > 32 || Units.IsDefault ||
-            (Opcode is null) != Units.IsEmpty || Opcode is not null && !SupportsTemporalUnit(Opcode))
+        string? registered = RegisteredOpcode(Opcode);
+        if (Phases.IsDefaultOrEmpty || Phases.Length > 32 || Units.IsDefault || Banks.IsDefaultOrEmpty ||
+            (Opcode is null || MemorySchedule is not null && registered is null) != Units.IsEmpty ||
+            RamMemoryPortPolicy.Parse(Opcode) != MemorySchedule?.Policy || Opcode is not null && !SupportsTemporalUnit(Opcode))
             return false;
-        bool combined = Opcode == "add,mul" || TryChannelCounts(Opcode, out _, out _);
+        bool combined = (registered ?? Opcode) == "add,mul" || TryChannelCounts(Opcode, out _, out _);
         int n = Phases.Length;
         var index = new Dictionary<string, int>(StringComparer.Ordinal);
         for (int i = 0; i < n; i++)
@@ -65,16 +72,20 @@ public sealed record RamAllocationPlan(string BirSha256, string? Opcode,
         var ids = new HashSet<string>(StringComparer.Ordinal);
         var results = new HashSet<string>(StringComparer.Ordinal);
         var originals = new HashSet<string>(StringComparer.Ordinal);
-        var expanded = new bool[n];
+        if (MemorySchedule is { } schedule && (schedule.Policy is null || schedule.Accesses.IsDefault ||
+            schedule.Dependencies.IsDefault || schedule.Accesses.Length > 512 || schedule.Dependencies.Length > 16384 ||
+            schedule.Accesses.Any(a => a is null || a.Phase < 1 || a.Phase > n ||
+                a.Bank < 0 || a.Bank >= Banks.Length || a.Lane < 0 || a.Lane >= schedule.Policy.WritePorts))) return false;
         foreach (var unit in Units)
         {
             if (unit is null || string.IsNullOrEmpty(unit.Id) || !ids.Add(unit.Id) ||
                 unit.Uses.IsDefault || unit.Uses.Length < 2 || unit.Uses.Length > n ||
                 unit.Width is < 1 or > 64 ||
-                (Opcode == "mul3") != (unit.Timing is not null) ||
+                (Opcode == "mul3" || registered is not null) != (unit.Timing is not null) ||
+                (registered is not null && (!combined && unit.Opcode != registered || unit.Timing != new RamUnitTiming(2, 2, 3))) ||
                 (combined ? unit.Opcode is not ("add" or "mul") :
                     Opcode == "mul3" ? unit.Opcode != "mul" || unit.Width is not (32 or 64) :
-                    unit.Opcode is not null && unit.Opcode != Opcode)) return false;
+                    unit.Opcode is not null && unit.Opcode != (registered ?? Opcode))) return false;
             int previous = 0;
             foreach (var use in unit.Uses)
             {
@@ -82,10 +93,10 @@ public sealed record RamAllocationPlan(string BirSha256, string? Opcode,
                     string.IsNullOrEmpty(use.Result) || !results.Add(use.Result) ||
                     string.IsNullOrEmpty(use.OriginalNode) || !originals.Add(use.OriginalNode)) return false;
                 previous = use.Phase;
-                expanded[previous - 1] = unit.Timing is not null;
             }
         }
 
+        if (PhysicalPhaseCount() > 128) return false;
         const int unreachable = int.MaxValue / 2;
         var distance = new int[n, n];
         for (int i = 0; i < n; i++)
@@ -96,7 +107,7 @@ public sealed record RamAllocationPlan(string BirSha256, string? Opcode,
                 if (target is null) continue;
                 if (!index.TryGetValue(target, out int next)) return false;
                 // Split product traverses launch, partial and result before commit.
-                distance[i, next] = expanded[i] ? 4 : 1;
+                distance[i, next] = CommitOffset(i + 1) + 1;
             }
         }
         for (int k = 0; k < n; k++)
@@ -118,11 +129,15 @@ public sealed record RamAllocationPlan(string BirSha256, string? Opcode,
         foreach (var unit in Units)
         {
             var timing = unit.Timing ?? new RamUnitTiming(0, 1, 1);
-            if (unit.Timing is not null && timing != new RamUnitTiming(3, 3, 4)) return false;
+            if (Opcode == "mul3" && timing != new RamUnitTiming(3, 3, 4)) return false;
             int gap = unreachable;
             foreach (var from in unit.Uses)
                 foreach (var to in unit.Uses)
-                    gap = Math.Min(gap, distance[from.Phase - 1, to.Phase - 1]);
+                {
+                    int path = distance[from.Phase - 1, to.Phase - 1];
+                    if (path != unreachable)
+                        gap = Math.Min(gap, path - ReadCycles(from.Phase) + ReadCycles(to.Phase));
+                }
             var reservation = new RamUnitReservation(unit.Id, 1, timing, gap == unreachable ? null : gap);
             var (pool, instance) = lanes[unit.Id];
             var binding = reservation.AsFunctionalUnit() with
@@ -134,10 +149,9 @@ public sealed record RamAllocationPlan(string BirSha256, string? Opcode,
             if (!binding.Feasible) return false;
             foreach (var use in unit.Uses)
             {
-                // Launch is cycle zero within the block. The final cycle consumes
-                // the result and commits all effects atomically.
-                int commit = expanded[use.Phase - 1] ? 3 : 0;
-                if (binding.ReadyCycle(0) > commit) return false;
+                // Registered operands sample after the final scheduled load.
+                int commit = CommitOffset(use.Phase);
+                if (binding.ReadyCycle(ReadCycles(use.Phase)) > commit) return false;
                 assigned.Add(use.Result, binding);
             }
             rows.Add(reservation);
@@ -194,16 +208,18 @@ public sealed record RamAllocationPlan(string BirSha256, string? Opcode,
             pools.All(pool => pool.PeakConcurrentIssues <= pool.Capacity);
     }
 
-    public int LaunchPhase(int phase)
-    {
-        var expanded = Units.Where(unit => unit.Timing is not null).SelectMany(unit => unit.Uses)
-            .Select(use => use.Phase).Distinct().Order().ToArray();
-        int index = Array.IndexOf(expanded, phase);
-        return index < 0 ? phase : Phases.Length + 1 + 3 * index;
-    }
+    public int ReadCycles(int phase) => MemorySchedule?.ReadCycles(phase) ?? 0;
 
-    public int PhysicalPhaseCount() => Phases.Length + 3 * Units.Where(unit => unit.Timing is not null)
-        .SelectMany(unit => unit.Uses).Select(use => use.Phase).Distinct().Count();
+    public int IssuePhase(int phase) => LaunchPhase(phase) + ReadCycles(phase);
+
+    public int CommitOffset(int phase) => ReadCycles(phase) +
+        Units.Where(unit => unit.Timing is not null && unit.Uses.Any(use => use.Phase == phase))
+            .Select(unit => unit.Timing!.ResultLatency).DefaultIfEmpty().Max();
+
+    public int LaunchPhase(int phase) => CommitOffset(phase) == 0 ? phase :
+        Phases.Length + 1 + Enumerable.Range(1, phase - 1).Sum(CommitOffset);
+
+    public int PhysicalPhaseCount() => Phases.Length + Enumerable.Range(1, Phases.Length).Sum(CommitOffset);
 
     public int MaximumEnabledEdges(int logicalMaximum) =>
         checked(1 + (logicalMaximum - 1) / Phases.Length * PhysicalPhaseCount());
@@ -233,7 +249,12 @@ public sealed record RamSharedUnit(string Id, int Width, bool Signed, ImmutableA
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     string? Opcode = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    RamUnitTiming? Timing = null);
+    RamUnitTiming? Timing = null)
+{
+    public string StagePrefix() => Id.Replace("shared_fu", Timing?.ResultLatency == 2 ? "reg_stage" : "mul_stage");
+    public string OutputWire() => Timing is null ? Id :
+        Id.Replace("shared_fu", Timing.ResultLatency == 2 ? "reg_result" : "mul_result");
+}
 public sealed record RamUnitUse(string Result, string OriginalNode, int Phase, string Left, string Right,
     string? LeftMux, string? RightMux, ImmutableArray<string> Consumers);
 public sealed record RamMaterialization(HwValidationResult Validation, RamAllocationPlan? Allocation);

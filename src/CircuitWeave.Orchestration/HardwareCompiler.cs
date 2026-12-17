@@ -66,6 +66,11 @@ public sealed class HardwareCompiler
         (persistentMemory ?? throw new InvalidDataException("The RAM frontend cannot retain typed BIR."))
             .CompileAsync(input, snapshot, request, store, resumeSha256, token, stopAfter, temporalUnit, selectCompatibleBir);
 
+    public Task<MemoryBirCheckpointResult> CompileMemoryBirAsync(HardwareMemoryBirRequest input,
+        RamStagedPolicy policy, CompilerStageStore store, string? resumeSha256 = null,
+        CancellationToken token = default, CompilerStep stopAfter = CompilerStep.Hwir, bool selectCompatibleBir = false) =>
+        CompileMemoryBirAsync(input, store, resumeSha256, token, stopAfter, policy.Selection(), selectCompatibleBir);
+
     public const string DefaultRamVariantCapacity = "add2,mul2";
 
     public static bool ValidRamVariantCapacities(IReadOnlyList<string> capacities) =>

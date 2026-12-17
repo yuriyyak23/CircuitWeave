@@ -80,15 +80,16 @@ internal sealed class TransactionHelperComposer(TransactionLocalReceivers receiv
     {
         token.ThrowIfCancellationRequested();
         charge();
-        if (active.Count >= 8 || active.Contains(call.TargetMethod) || !receivers.Updates.TryGetValue(call.TargetMethod, out var body))
+        if (active.Count >= 8 || active.Contains(call.TargetMethod))
             throw Invalid();
         try
         {
+            var edge = receivers.BindCall(call);
             var self = callerStorage(call.Instance);
             var objects = new Dictionary<IParameterSymbol, Dictionary<string, int>>(SymbolEqualityComparer.Default);
             var memories = new Dictionary<IParameterSymbol, IParameterSymbol>(SymbolEqualityComparer.Default);
             var arguments = new Dictionary<IParameterSymbol, string>(SymbolEqualityComparer.Default);
-            foreach (var actual in TransactionHelperFlow.Actuals(call))
+            foreach (var actual in edge.Arguments)
             {
                 var formal = actual.Parameter ?? throw Invalid();
                 if (formal.Type.TypeKind == TypeKind.Class) objects.Add(formal, callerStorage(actual.Value));
@@ -130,77 +131,24 @@ internal sealed class TransactionHelperComposer(TransactionLocalReceivers receiv
             string? Union(string? a, string? b, IOperation origin) => a is null ? b : b is null ? a :
                 emit(BehavioralOpcode.BitwiseOr, [a, b], boolean, origin, null, null, null);
 
-            Exit Execute(TransactionHelperFlow plan, int start = 0)
+            Exit Resume(IOperation statement, Exit flow, Func<Exit> continuation)
             {
-                for (int i = start; i < plan.Steps.Length; i++)
-                {
-                    token.ThrowIfCancellationRequested();
-                    charge();
-                    var (statement, fork) = plan.Steps[i];
-                    var flow = Statement(statement, fork);
-                    if (flow.Returned) return flow;
-                    if (flow.Guard is not { } done) continue;
-                    if (i + 1 == plan.Steps.Length) return flow;
-                    // Retired paths keep their state and result. Only the live
-                    // predecessor set executes the single continuation.
-                    var retired = fields.ToArray();
-                    var tail = OnPath(done, false, statement, () => Execute(plan, i + 1));
-                    Merge(done, retired, fields.ToArray(), statement);
-                    return new(tail.Returned, JoinValue(done, flow, tail, statement),
-                        tail.Returned ? null : Union(done, tail.Guard, statement));
-                }
-                return default;
+                string done = flow.Guard ?? throw Invalid();
+                var retired = fields.ToArray();
+                var tail = OnPath(done, false, statement, continuation);
+                Merge(done, retired, fields.ToArray(), statement);
+                return new(tail.Returned, JoinValue(done, flow, tail, statement),
+                    tail.Returned ? null : Union(done, tail.Guard, statement));
             }
-            Exit Statement(IOperation statement, TransactionHelperFlow.Split? fork)
+            Exit Statement(IOperation statement, int depth)
             {
+                charge();
                 switch (statement)
                 {
                     case IReturnOperation ret: return new(true, ret.ReturnedValue is { } returnedValue ? Lower(returnedValue) : null);
                     case IInvocationOperation nested:
                         _ = Call(nested, Lower, Storage, Memory);
                         return default;
-                    case IConditionalOperation branch when fork is not null:
-                    {
-                        string condition = Lower(branch.Condition);
-                        var before = fields.ToArray();
-                        var priorLocals = new Dictionary<ILocalSymbol, string>(locals, SymbolEqualityComparer.Default);
-                        var priorObjects = objectLocals.ToArray();
-                        var priorMemories = memoryLocals.ToArray();
-                        void RestoreAliases()
-                        {
-                            objectLocals.Clear();
-                            foreach (var pair in priorObjects) objectLocals.Add(pair.Key, pair.Value);
-                            memoryLocals.Clear();
-                            foreach (var pair in priorMemories) memoryLocals.Add(pair.Key, pair.Value);
-                        }
-                        var left = OnPath(condition, true, branch, () => Execute(fork.TruePath));
-                        var leftFields = fields.ToArray();
-                        var leftLocals = new Dictionary<ILocalSymbol, string>(locals, SymbolEqualityComparer.Default);
-                        Array.Copy(before, fields, fields.Length);
-                        locals.Clear();
-                        foreach (var pair in priorLocals) locals.Add(pair.Key, pair.Value);
-                        RestoreAliases();
-                        var right = OnPath(condition, false, branch, () => Execute(fork.FalsePath));
-                        RestoreAliases();
-
-                        Merge(condition, leftFields, fields.ToArray(), branch);
-                        var rightLocals = new Dictionary<ILocalSymbol, string>(locals, SymbolEqualityComparer.Default);
-                        locals.Clear();
-                        foreach (var pair in priorLocals)
-                            locals[pair.Key] = Select(condition, leftLocals[pair.Key], rightLocals[pair.Key], pair.Key.Type, branch);
-                        string? value = JoinValue(condition, left, right, branch);
-                        if (left.Returned && right.Returned) return new(true, value);
-                        string? Mask(Exit exit, bool positive)
-                        {
-                            if (!exit.Returned && exit.Guard is null) return null;
-                            string arm = positive ? condition :
-                                emit(BehavioralOpcode.LogicalNot, [condition], boolean, branch, null, null, null);
-                            return exit.Guard is { } guard
-                                ? emit(BehavioralOpcode.BitwiseAnd, [arm, guard], boolean, branch, null, null, null)
-                                : arm;
-                        }
-                        return new(false, value, Union(Mask(left, true), Mask(right, false), branch));
-                    }
                     case IVariableDeclaratorOperation { Symbol.RefKind: RefKind.None, Symbol.Type.TypeKind: TypeKind.Class,
                         Initializer.Value: { } receiver } alias:
                         objectLocals[alias.Symbol] = Storage(receiver);
@@ -256,7 +204,51 @@ internal sealed class TransactionHelperComposer(TransactionLocalReceivers receiv
                     default: throw Invalid();
                 }
             }
-            var result = Execute(body);
+            Exit Split(IConditionalOperation branch, int depth, Func<Exit> yes, Func<Exit> no)
+            {
+                charge();
+                string condition = Lower(branch.Condition);
+                var before = fields.ToArray();
+                var priorLocals = new Dictionary<ILocalSymbol, string>(locals, SymbolEqualityComparer.Default);
+                var priorObjects = objectLocals.ToArray();
+                var priorMemories = memoryLocals.ToArray();
+                void RestoreAliases()
+                {
+                    objectLocals.Clear();
+                    foreach (var pair in priorObjects) objectLocals.Add(pair.Key, pair.Value);
+                    memoryLocals.Clear();
+                    foreach (var pair in priorMemories) memoryLocals.Add(pair.Key, pair.Value);
+                }
+                var left = OnPath(condition, true, branch, yes);
+                var leftFields = fields.ToArray();
+                var leftLocals = new Dictionary<ILocalSymbol, string>(locals, SymbolEqualityComparer.Default);
+                Array.Copy(before, fields, fields.Length);
+                locals.Clear();
+                foreach (var pair in priorLocals) locals.Add(pair.Key, pair.Value);
+                RestoreAliases();
+                var right = OnPath(condition, false, branch, no);
+                RestoreAliases();
+
+                Merge(condition, leftFields, fields.ToArray(), branch);
+                var rightLocals = new Dictionary<ILocalSymbol, string>(locals, SymbolEqualityComparer.Default);
+                locals.Clear();
+                foreach (var pair in priorLocals)
+                    locals[pair.Key] = Select(condition, leftLocals[pair.Key], rightLocals[pair.Key], pair.Key.Type, branch);
+                string? value = JoinValue(condition, left, right, branch);
+                if (left.Returned && right.Returned) return new(true, value);
+                string? Mask(Exit exit, bool positive)
+                {
+                    if (!exit.Returned && exit.Guard is null) return null;
+                    string arm = positive ? condition :
+                        emit(BehavioralOpcode.LogicalNot, [condition], boolean, branch, null, null, null);
+                    return exit.Guard is { } guard
+                        ? emit(BehavioralOpcode.BitwiseAnd, [arm, guard], boolean, branch, null, null, null)
+                        : arm;
+                }
+                return new(false, value, Union(Mask(left, true), Mask(right, false), branch));
+            }
+            var result = edge.Body.Project<Exit>(default, 0, Statement, Split, exit => exit.Returned, token,
+                exit => exit.Guard is not null, Resume);
             if (!call.TargetMethod.ReturnsVoid && (!result.Returned || result.Value is null)) throw Invalid();
             return result.Value;
         }

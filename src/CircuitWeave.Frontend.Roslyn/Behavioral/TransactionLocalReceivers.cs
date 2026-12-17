@@ -17,6 +17,27 @@ internal sealed class TransactionLocalReceivers
     internal Dictionary<ISymbol, Dictionary<string, int>> Locations { get; } = new(SymbolEqualityComparer.Default);
     internal Dictionary<IMethodSymbol, TransactionHelperFlow> Updates { get; } = new(SymbolEqualityComparer.Default);
 
+    // The CFG operation is the call site, not its span. Bind once per admitted
+    // receiver graph. Argument evaluation still runs in the caller on every use.
+    private readonly Dictionary<IInvocationOperation, TransactionHelperFlow.CallEdge> calls =
+        new(ReferenceEqualityComparer.Instance);
+
+    internal TransactionHelperFlow.CallEdge BindCall(IInvocationOperation call)
+    {
+        if (calls.TryGetValue(call, out var edge)) return edge;
+        if (!Updates.TryGetValue(call.TargetMethod, out var body) ||
+            call.Arguments.Length != call.TargetMethod.Parameters.Length)
+            throw new InvalidDataException("Unbound receiver helper call.");
+        var arguments = TransactionHelperFlow.Actuals(call).ToImmutableArray();
+        var seen = new HashSet<IParameterSymbol>(SymbolEqualityComparer.Default);
+        foreach (var a in arguments)
+            if (a.ArgumentKind != ArgumentKind.Explicit || a.Parameter is not { RefKind: RefKind.None } formal ||
+                !SymbolEqualityComparer.Default.Equals(formal.ContainingSymbol, call.TargetMethod) || !seen.Add(formal))
+                throw new InvalidDataException("Ambiguous receiver helper parameter binding.");
+        calls.Add(call, edge = new(body, arguments));
+        return edge;
+    }
+
     // A local view is an immutable name for one admitted backing formal. It
     // creates neither a new logical bank nor an independent SSA version chain.
     private readonly Dictionary<ILocalSymbol, IParameterSymbol> views = new(SymbolEqualityComparer.Default);
@@ -234,7 +255,10 @@ internal sealed class TransactionLocalReceivers
             if (!method.ReturnsVoid && flow.CanFallThrough) throw Invalid();
             result.Updates.Add(method, flow);
             foreach (var nested in block.DescendantsAndSelf().OfType<IInvocationOperation>())
+            {
                 CollectMethod(nested.TargetMethod, nested.Instance!.Type, depth + 1);
+                result.BindCall(nested);
+            }
             active.Remove(method);
         }
     }

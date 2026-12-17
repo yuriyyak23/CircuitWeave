@@ -59,6 +59,17 @@ public sealed record RamArchitectureMetrics(string BirSha256, string HwirSha256,
                 pc.Type != new HwBitVectorType(1) || pc.Reset?.Value != (phase == 0 ? "1" : "0"))
                 return false;
 
+        if (plan.MemorySchedule is { } ports)
+        {
+            var reads = ports.Accesses.Where(a => a.OutputVersion is null).ToArray();
+            if (nodes.Keys.Count(id => id.StartsWith("cw_read_", StringComparison.Ordinal)) != reads.Length) return false;
+            foreach (var read in reads)
+                if (nodes.GetValueOrDefault(read.ReadRegister()) is not HwRegisterNode capture ||
+                    capture.Type != new HwBitVectorType(8) || capture.Reset?.Value != "00000000" ||
+                    nodes.GetValueOrDefault(capture.NextValue) is not HwMuxNode hold ||
+                    hold.WhenFalse != capture.Id || hold.Condition != $"cw_pc_{plan.LaunchPhase(read.Phase) + read.Cycle}")
+                    return false;
+        }
         var targets = new HashSet<string>(StringComparer.Ordinal);
         long cells = 0;
         for (int ordinal = 0; ordinal < plan.Banks.Length; ordinal++)
@@ -95,7 +106,13 @@ public sealed record RamArchitectureMetrics(string BirSha256, string HwirSha256,
             // Operand SSA names are resolved in TransactionFsmMaterializer before folding.
             if (unit.Uses.Any(use => string.IsNullOrWhiteSpace(use.Left) || string.IsNullOrWhiteSpace(use.Right) ||
                 use.Consumers.IsDefault || use.Consumers.Any(string.IsNullOrWhiteSpace))) return false;
-            if (plan.Opcode == "mul3")
+            if (unit.Timing?.ResultLatency == 2)
+            {
+                if (nodes.GetValueOrDefault(unit.OutputWire()) is not HwRegisterNode registered ||
+                    registered.Type != op.ResultType || unit.Signed != (registered.Type.Signedness == HwSignedness.Signed) ||
+                    !MatchesRegisteredUnit(nodes, plan, unit, op, registered)) return false;
+            }
+            else if (plan.Opcode == "mul3")
             {
                 string prefix = unit.Id.Replace("shared_fu", "mul_stage");
                 string result = unit.Id.Replace("shared_fu", "mul_result");
@@ -104,7 +121,7 @@ public sealed record RamArchitectureMetrics(string BirSha256, string HwirSha256,
                     output.Type.Width != unit.Width || unit.Signed != (output.Type.Signedness == HwSignedness.Signed) ||
                     nodes.GetValueOrDefault(prefix + "_partial") is not HwRegisterNode ||
                     !op.Operands.SequenceEqual(new[] { prefix + "_lhs", prefix + "_slice" }) ||
-                    !MatchesSplitProduct(nodes, plan, unit, op, output))
+                    !MatchesRegisteredUnit(nodes, plan, unit, op, output))
                     return false;
             }
             else if (unit.Timing is not null) return false;
@@ -114,20 +131,20 @@ public sealed record RamArchitectureMetrics(string BirSha256, string HwirSha256,
                 if (use.LeftMux is null || use.RightMux is null ||
                     nodes.GetValueOrDefault(use.LeftMux) is not HwMuxNode left ||
                     nodes.GetValueOrDefault(use.RightMux) is not HwMuxNode right ||
-                    left.Condition != $"cw_pc_{(unit.Timing is null ? use.Phase : plan.LaunchPhase(use.Phase))}" || right.Condition != left.Condition) return false;
+                    left.Condition != $"cw_pc_{(unit.Timing is null ? use.Phase : plan.IssuePhase(use.Phase))}" || right.Condition != left.Condition) return false;
                 muxes -= 2;
             }
         }
         return muxes == 0;
     }
 
-    private static bool MatchesSplitProduct(Dictionary<string, HwNode> nodes,
+    private static bool MatchesRegisteredUnit(Dictionary<string, HwNode> nodes,
         CircuitWeave.Frontend.RamAllocationPlan plan, CircuitWeave.Frontend.RamSharedUnit unit,
         HwOperationNode multiply, HwRegisterNode result)
     {
-        string prefix = unit.Id.Replace("shared_fu", "mul_stage") + "_";
+        string prefix = unit.StagePrefix() + "_";
         var bits = multiply.ResultType;
-        if (bits.Width is not (32 or 64) || bits.Signedness != HwSignedness.Unsigned) return false;
+
         int half = bits.Width / 2;
         bool Operation(string id, string opcode, HwBitVectorType type, params string[] inputs) =>
             nodes.GetValueOrDefault(id) is HwOperationNode op && op.Opcode == opcode &&
@@ -137,20 +154,28 @@ public sealed record RamArchitectureMetrics(string BirSha256, string HwirSha256,
             // Resolve the emitted OR tree to exactly the planned launch, low or high states.
             for (int i = unit.Uses.Length - 1; i > 0; i--)
             {
-                string pc = $"cw_pc_{plan.LaunchPhase(unit.Uses[i].Phase) + offset}";
+                string pc = $"cw_pc_{plan.IssuePhase(unit.Uses[i].Phase) + offset}";
                 if (nodes.GetValueOrDefault(condition) is not HwOperationNode
                     { Opcode: "or", ResultType.Width: 1, Operands: [var previous, var current] } || current != pc)
                     return false;
                 condition = previous;
             }
-            return condition == $"cw_pc_{plan.LaunchPhase(unit.Uses[0].Phase) + offset}";
+            return condition == $"cw_pc_{plan.IssuePhase(unit.Uses[0].Phase) + offset}";
         }
         bool Capture(string id, string data, HwBitVectorType type, int offset) =>
             nodes.GetValueOrDefault(id) is HwRegisterNode reg && reg.Type == type &&
+            reg.Reset?.Value == new string('0', type.Width) && reg.Enable == "enable" &&
+            reg.EnablePolicy == HwRegisterEnablePolicy.ResetDominatesHold &&
+            nodes.GetValueOrDefault("cw_pc_0") is HwRegisterNode idle && reg.Clock == idle.Clock &&
             nodes.GetValueOrDefault(reg.NextValue) is HwMuxNode mux && mux.WhenTrue == data &&
             mux.WhenFalse == id && mux.ResultType == type && ClockPhase(mux.Condition, offset);
 
         string lhs = prefix + "lhs", rhs = prefix + "rhs", shift = prefix + "shift", mask = prefix + "mask";
+        if (unit.Timing?.ResultLatency == 2)
+            return multiply.Operands.SequenceEqual(new[] { lhs, rhs }) &&
+                Capture(lhs, unit.Uses[1].LeftMux!, bits, 0) && Capture(rhs, unit.Uses[1].RightMux!, bits, 0) &&
+                Capture(result.Id, multiply.Id, bits, 1);
+        if (bits.Width is not (32 or 64) || bits.Signedness != HwSignedness.Unsigned) return false;
         string low = prefix + "low_bits", high = prefix + "high_bits", partial = prefix + "partial";
         string shifted = prefix + "shifted", sum = prefix + "sum", converted = prefix + "result_bits";
         return Operation(prefix + "lhs_bits", "bitcast", bits, unit.Uses[1].LeftMux!) &&
@@ -176,18 +201,28 @@ public sealed record RamArchitectureMetrics(string BirSha256, string HwirSha256,
         var nodes = module.Nodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
         units = nodes.Keys.Count(id => id == unit || id.StartsWith(unit + "_", StringComparison.Ordinal));
         muxes = nodes.Keys.Count(id => id.StartsWith(operand, StringComparison.Ordinal));
-        if (opcode is null) return units == 0 && muxes == 0;
+        if (opcode is null || CircuitWeave.Frontend.RamMemoryPortPolicy.Parse(opcode) is not null &&
+            CircuitWeave.Frontend.RamAllocationPlan.RegisteredOpcode(opcode) is null) return units == 0 && muxes == 0;
         bool sized = CircuitWeave.Frontend.RamAllocationPlan.TryChannelCounts(opcode, out int add, out int mul);
         if (units == 0 || !CircuitWeave.Frontend.RamAllocationPlan.SupportsTemporalUnit(opcode)) return false;
+        string? registered = CircuitWeave.Frontend.RamAllocationPlan.RegisteredOpcode(opcode);
         int visited = 0;
         for (int i = 0; i < units; i++)
         {
             string id = i == 0 ? unit : $"{unit}_{i}";
-            if (nodes.GetValueOrDefault(id) is not HwOperationNode op || (sized || opcode == "add,mul" ? op.Opcode is not ("add" or "mul") : op.Opcode != (opcode == "mul3" ? "mul" : opcode)) ||
+            if (nodes.GetValueOrDefault(id) is not HwOperationNode op || (sized || (registered ?? opcode) == "add,mul" ? op.Opcode is not ("add" or "mul") : op.Opcode != (opcode == "mul3" ? "mul" : registered ?? opcode)) ||
                 op.Overflow != HwOverflowMode.Wrap || op.Faults != HwFaultSemantics.None ||
                 op.Operands is not [var left, var right]) return false;
             var steeringType = op.ResultType;
-            if (opcode == "mul3")
+            if (registered is not null)
+            {
+                string Source(string wire) => nodes.GetValueOrDefault(wire) is HwRegisterNode reg &&
+                    reg.Type == op.ResultType && nodes.GetValueOrDefault(reg.NextValue) is HwMuxNode hold &&
+                    hold.WhenFalse == wire && hold.ResultType == reg.Type ? hold.WhenTrue : "";
+                left = Source(left);
+                right = Source(right);
+            }
+            else if (opcode == "mul3")
             {
                 string stem = id.Replace("shared_fu", "mul_stage");
                 if (nodes.GetValueOrDefault(id.Replace("shared_fu", "mul_result")) is not HwRegisterNode output ||
@@ -228,7 +263,7 @@ public sealed record RamArchitectureMetrics(string BirSha256, string HwirSha256,
             return visited == muxes && units == (long)add + mul && Enumerable.Range(0, units).All(i =>
                 nodes[i == 0 ? unit : $"{unit}_{i}"] is HwOperationNode channel &&
                 channel.Opcode == (i < add ? "add" : "mul"));
-        return visited == muxes && (opcode != "add,mul" ||
+        return visited == muxes && ((registered ?? opcode) != "add,mul" ||
             nodes.Values.OfType<HwOperationNode>().Where(op => op.Id == unit ||
                 op.Id.StartsWith(unit + "_", StringComparison.Ordinal)).Select(op => op.Opcode).Distinct().Count() == 2);
     }

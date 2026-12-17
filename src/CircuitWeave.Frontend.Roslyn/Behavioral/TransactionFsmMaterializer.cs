@@ -115,9 +115,9 @@ internal static class TransactionFsmMaterializer
         {
             int launch = Launch(phase);
             if (launch == phase) continue;
-            Edge(launch, launch + 1, one);
-            Edge(launch + 1, launch + 2, one);
-            Edge(launch + 2, phase, one);
+            int count = allocation!.CommitOffset(phase);
+            for (int i = 0; i < count; i++)
+                Edge(launch + i, i + 1 == count ? phase : launch + i + 1, one);
         }
         foreach (var p in boundary.Parameters)
         {
@@ -149,6 +149,8 @@ internal static class TransactionFsmMaterializer
             throw new InvalidDataException("Transaction allocation differs from the executable loop witness.");
         string[] addresses = Enumerable.Range(0, banks.Max(bank => bank.Registers.Length))
             .Select(i => Const(i, int32)).ToArray();
+        var schedule = allocation?.MemorySchedule;
+        var portRows = schedule?.Accesses.ToDictionary(a => (a.Phase, a.Order));
         string? result = null;
         string? returnBlock = null;
         foreach (var block in body.Blocks)
@@ -205,6 +207,21 @@ internal static class TransactionFsmMaterializer
                 var index = Reference(effect.IndexValueId);
                 if (Type(index.Type) != int32)
                     throw new InvalidDataException("Cyclic BIR memory index must be a signed int.");
+                if (portRows is not null)
+                {
+                    if (!portRows.Remove((phase, position), out var row) || banks[row.Bank] != bank ||
+                        row.Address != effect.IndexValueId || row.Region != bank.Target.BackingRegionId ||
+                        row.InputVersion != effect.InputVersion) throw new InvalidDataException("Invalid scheduled memory identity.");
+                    if (effect is BehavioralMemoryReadOperation { GuardValueId: null, HoldValueId: null } load &&
+                        row.OutputVersion is null && row.Data == load.ResultValueId && row.Guard is null)
+                        Define(load.ResultValueId, Fresh(row.ReadRegister()), bank.Target.ElementType);
+                    else if (effect is not BehavioralMemoryWriteOperation store || row.OutputVersion != store.OutputVersion ||
+                        row.Data != store.ValueId || row.Guard != store.GuardValueId ||
+                        Reference(store.ValueId).Type != bank.Target.ElementType ||
+                        row.Guard is { } predicateId && !Reference(predicateId).Type.IsBoolean)
+                        throw new InvalidDataException("Invalid scheduled memory data or guard.");
+                    continue;
+                }
                 var matches = addresses.Take(image.Length).Select(address => Op("eq", bit, index.Wire, address)).ToArray();
                 switch (effect)
                 {
@@ -254,6 +271,85 @@ internal static class TransactionFsmMaterializer
                         bank.Next[i] = Mux(Pc(phase), image[i], bank.Next[i], octet);
             }
         }
+        if (portRows is { Count: > 0 }) throw new InvalidDataException("Unconsumed memory port reservation.");
+        // Replay the same physical equations against immutable nodes during storage validation.
+        int portStart = nextId;
+        void Ports(RamMemorySchedule portsPlan, Dictionary<string, HwNode>? check)
+        {
+            int cursor = portStart;
+            string Logic(string opcode, string left, string right)
+            {
+                if (check is null) return Op(opcode, bit, left, right);
+                string wire = $"cw_v_{cursor++}";
+                if (check[wire] is not HwOperationNode op || op.Opcode != opcode || op.ResultType != bit ||
+                    op.Operands is not [var a, var b] || a != left || b != right) throw BadPort();
+                return wire;
+            }
+            string Select(string test, string yes, string no, HwBitVectorType type)
+            {
+                if (yes == no) return yes;
+                if (check is null) return Mux(test, yes, no, type);
+                string wire = $"cw_v_{cursor++}";
+                if (check[wire] is not HwMuxNode mux || mux.Condition != test || mux.WhenTrue != yes ||
+                    mux.WhenFalse != no || mux.ResultType != type) throw BadPort();
+                return wire;
+            }
+            static InvalidDataException BadPort() => new("RAM port steering differs from the ordered schedule.");
+            string Wire(RamScheduledMemoryAccess row, string name) => frames[body.Blocks[row.Phase - 1].Id][name].Wire;
+            string Sample(RamScheduledMemoryAccess row) => Pc(Launch(row.Phase) + row.Cycle);
+            var incoming = portsPlan.Dependencies.Where(d => !d.AcrossIteration && d.Hazard == RamMemoryHazard.Raw)
+                .ToLookup(d => d.To, d => portsPlan.Accesses[d.From]);
+            foreach (var group in portsPlan.Accesses.Select((row, i) => (row, i)).GroupBy(x => x.row.Bank))
+            {
+                token.ThrowIfCancellationRequested();
+                var bank = banks[group.Key];
+                var reads = group.Where(x => x.row.OutputVersion is null).ToArray();
+                if (reads.Length != 0)
+                {
+                    string address = addresses[0];
+                    foreach (var (read, _) in reads)
+                        address = Select(Sample(read), Wire(read, read.Address), address, int32);
+                    string bus = bank.Registers[0];
+                    for (int i = 1; i < bank.Registers.Length; i++)
+                        bus = Select(Logic("eq", address, addresses[i]), bank.Registers[i], bus, octet);
+                    foreach (var (read, index) in reads)
+                    {
+                        string value = bus;
+                        foreach (var prior in incoming[index].Where(w => w.Phase == read.Phase))
+                        {
+                            string hit = Logic("eq", address, Wire(prior, prior.Address));
+                            if (prior.Guard is { } guard) hit = Logic("and", hit, Wire(prior, guard));
+                            value = Select(hit, Wire(prior, prior.Data), value, octet);
+                        }
+                        string id = read.ReadRegister();
+                        string input = Select(Sample(read), value, id, octet);
+                        if (check is null) Register(id, octet, input, "00000000");
+                        else if (check[id] is not HwRegisterNode reg || reg.NextValue != input ||
+                            reg.Type != octet || reg.Reset != (reset with { Value = "00000000" }) ||
+                            reg.Enable != enable || reg.Clock != clock ||
+                            reg.EnablePolicy != HwRegisterEnablePolicy.ResetDominatesHold) throw BadPort();
+                    }
+                }
+                var next = bank.Registers.ToArray();
+                foreach (var lane in group.Select(x => x.row).Where(w => w.OutputVersion.HasValue)
+                    .GroupBy(w => w.Lane).OrderBy(g => g.Key))
+                {
+                    string address = addresses[0], data = bank.Registers[0], active = zero;
+                    foreach (var write in lane)
+                    {
+                        string pc = Pc(write.Phase);
+                        address = Select(pc, Wire(write, write.Address), address, int32);
+                        data = Select(pc, Wire(write, write.Data), data, octet);
+                        active = Select(pc, write.Guard is { } guard ? Wire(write, guard) : one, active, bit);
+                    }
+                    for (int i = 0; i < next.Length; i++)
+                        next[i] = Select(Logic("and", Logic("eq", address, addresses[i]), active), data, next[i], octet);
+                }
+                if (check is null) next.CopyTo(bank.Next, 0);
+                else if (!next.SequenceEqual(bank.Next)) throw BadPort();
+            }
+        }
+        if (schedule is not null) Ports(schedule, null);
         if (result is null || boundary.Selectors is not [{ ResultOrdinal: 0 } selector] ||
             selector.BlockId != returnBlock || body.Blocks.Single(b => b.Id == returnBlock).ReturnValues[0] != selector.Value ||
             edges.Keys.Count(edge => edge.To == 0) != 1)
@@ -302,7 +398,7 @@ internal static class TransactionFsmMaterializer
         nodes.Add(new HwOutputDriveNode("cw_valid_drive", HwClockedProfiles.ValidOutput, "cw_done"));
         var dedicated = nodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
         VerifyStorage();
-        if (allocation?.Opcode is not null)
+        if (allocation is { Units.IsEmpty: false })
         {
             var pools = allocation.ChannelPools().ToDictionary(pool => pool.ResourceId(), StringComparer.Ordinal);
             foreach (var unit in allocation.Units)
@@ -344,6 +440,7 @@ internal static class TransactionFsmMaterializer
                 if (dedicated.GetValueOrDefault(next) is not HwMuxNode mux || mux.Condition != completion ||
                     mux.WhenTrue != source || mux.WhenFalse != id || mux.ResultType != type) throw Invalid();
             }
+            if (schedule is not null) Ports(schedule, dedicated);
             if (Next("cw_done", bit, "0") != completion) throw Invalid();
             Commit("cw_result", frames[selector.BlockId][selector.Value].Wire, Type(resultType), Bits(0, resultType.Width));
             for (int i = 0; i < boundary.StateTargets.Count; i++)
@@ -359,6 +456,11 @@ internal static class TransactionFsmMaterializer
             {
                 var next = bank.Registers.Select((id, i) =>
                     Next(id, octet, Bits((int)bank.Target.InitialElements[i], 8))).ToArray();
+                if (schedule is not null)
+                {
+                    if (!next.SequenceEqual(bank.Next)) throw Invalid();
+                    continue;
+                }
                 foreach (var block in body.Blocks.Reverse())
                 {
                     token.ThrowIfCancellationRequested();

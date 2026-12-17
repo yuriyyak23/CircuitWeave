@@ -13,7 +13,7 @@ internal static class RamFsmTemporalAllocation
     {
         var physical = lowered.ToDictionary(node => node.Id, StringComparer.Ordinal);
         var outputs = plan.Units.SelectMany(unit => unit.Uses.Select(use => (use.OriginalNode,
-            Wire: unit.Timing is null ? unit.Id : unit.Id.Replace("shared_fu", "mul_result"))))
+            Wire: unit.OutputWire())))
             .ToDictionary(pair => pair.OriginalNode, pair => pair.Wire, StringComparer.Ordinal);
         static InvalidDataException Invalid() => new("Shared RAM wiring differs from the scheduled operation.");
         foreach (var unit in plan.Units)
@@ -22,9 +22,18 @@ internal static class RamFsmTemporalAllocation
 
             if (physical.GetValueOrDefault(unit.Id) is not HwOperationNode { Operands: [var left, var right] })
                 throw Invalid();
-            if (unit.Timing is not null)
+            if (unit.Timing?.ResultLatency == 2)
             {
-                string prefix = unit.Id.Replace("shared_fu", "mul_stage");
+                string Source(string register) =>
+                    physical.GetValueOrDefault(register) is HwRegisterNode reg &&
+                    physical.GetValueOrDefault(reg.NextValue) is HwMuxNode hold && hold.WhenFalse == register
+                        ? hold.WhenTrue : throw Invalid();
+                left = Source(left);
+                right = Source(right);
+            }
+            else if (unit.Timing is not null)
+            {
+                string prefix = unit.StagePrefix();
                 string Source(string side) =>
                     physical.GetValueOrDefault(prefix + side) is HwOperationNode { Opcode: "bitcast", Operands: [var source] }
                         ? source : throw Invalid();
@@ -47,7 +56,7 @@ internal static class RamFsmTemporalAllocation
                 if (left != use.LeftMux || right != use.RightMux ||
                     physical.GetValueOrDefault(left) is not HwMuxNode l ||
                     physical.GetValueOrDefault(right) is not HwMuxNode r ||
-                    l.Condition != $"cw_pc_{plan.LaunchPhase(use.Phase)}" || r.Condition != l.Condition ||
+                    l.Condition != $"cw_pc_{plan.IssuePhase(use.Phase)}" || r.Condition != l.Condition ||
                     l.WhenTrue != a || r.WhenTrue != b) throw Invalid();
                 left = l.WhenFalse;
                 right = r.WhenFalse;
@@ -103,7 +112,7 @@ internal static class RamFsmTemporalAllocation
                     op.Opcode != opcode || op.ResultType != type || op.Operands.Count != 2 ||
                     op.Overflow != HwOverflowMode.Wrap || op.Faults != HwFaultSemantics.None ||
                     byId.GetValueOrDefault($"cw_pc_{use.Phase}") is not HwRegisterNode ||
-                    !replacements.TryAdd(op.Id, unit.Timing is null ? unit.Id : unit.Id.Replace("shared_fu", "mul_result")))
+                    !replacements.TryAdd(op.Id, unit.OutputWire()))
                     throw new InvalidDataException("RAM allocation refers to an incompatible operation or phase.");
                 operations.Add(op);
             }
@@ -115,7 +124,7 @@ internal static class RamFsmTemporalAllocation
                     var use = unit.Uses[i];
                     string id = (index == 0 ? use.LeftMux : use.RightMux)
                         ?? throw new InvalidDataException("Missing phase operand selector.");
-                    additions.Add(new HwMuxNode(id, $"cw_pc_{(unit.Timing is null ? use.Phase : plan.LaunchPhase(use.Phase))}", operations[i].Operands[index], value, type));
+                    additions.Add(new HwMuxNode(id, $"cw_pc_{(unit.Timing is null ? use.Phase : plan.IssuePhase(use.Phase))}", operations[i].Operands[index], value, type));
                     value = id;
                 }
                 return value;
@@ -124,11 +133,11 @@ internal static class RamFsmTemporalAllocation
             if (unit.Timing is null)
                 additions.Add(new HwOperationNode(unit.Id, opcode, [left, right], type));
             else
-                SplitMultiply(unit, left, right, type);
+                RegisteredUnit(unit, left, right, type);
         }
-        void SplitMultiply(RamSharedUnit unit, string left, string right, HwBitVectorType type)
+        void RegisteredUnit(RamSharedUnit unit, string left, string right, HwBitVectorType type)
         {
-            string prefix = unit.Id.Replace("shared_fu", "mul_stage");
+            string prefix = unit.StagePrefix();
             var bits = type with { Signedness = HwSignedness.Unsigned };
             var bit = new HwBitVectorType(1);
             string Name(string suffix) => $"{prefix}_{suffix}";
@@ -138,7 +147,7 @@ internal static class RamFsmTemporalAllocation
                 additions.Add(new HwOperationNode(id, opcode, args, output));
                 return id;
             }
-            string Active(int offset) => unit.Uses.Select(u => $"cw_pc_{plan.LaunchPhase(u.Phase) + offset}")
+            string Active(int offset) => unit.Uses.Select(u => $"cw_pc_{plan.IssuePhase(u.Phase) + offset}")
                 .Aggregate((a, b) => Op($"active_{offset}_{b}", "or", bit, a, b));
             string Register(string id, string data, string phase, HwBitVectorType output)
             {
@@ -150,6 +159,15 @@ internal static class RamFsmTemporalAllocation
                 return id;
             }
 
+            if (unit.Timing?.ResultLatency == 2)
+            {
+                string capture = Active(0);
+                string lhs = Register(Name("lhs"), left, capture, type);
+                string rhs = Register(Name("rhs"), right, capture, type);
+                additions.Add(new HwOperationNode(unit.Id, unit.Opcode!, [lhs, rhs], type));
+                Register(unit.OutputWire(), unit.Id, Active(1), type);
+                return;
+            }
             int half = type.Width / 2;
             string shift = Name("shift"), mask = Name("mask");
             additions.Add(new HwConstantNode(shift, new HwBitVectorType(32),
@@ -166,7 +184,7 @@ internal static class RamFsmTemporalAllocation
             string partial = Register(Name("partial"), unit.Id, low, bits);
             string shifted = Op("shifted", type.Width == 32 ? "shl32_mask5" : "shl64_mask6", bits, unit.Id, shift);
             string sum = Op("sum", "add", bits, partial, shifted);
-            Register(unit.Id.Replace("shared_fu", "mul_result"), Op("result_bits", "bitcast", type, sum), high, type);
+            Register(unit.OutputWire(), Op("result_bits", "bitcast", type, sum), high, type);
         }
 
         if (additions.Any(node => byId.ContainsKey(node.Id)))
